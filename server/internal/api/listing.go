@@ -1,0 +1,214 @@
+package api
+
+import (
+	"fmt"
+	"html/template"
+	"net/http"
+	"sort"
+	"strings"
+)
+
+// The share listing page: branded, folder-aware, fully self-contained
+// (inline CSS + SVG, no JavaScript, no external assets). Folders are native
+// <details> disclosures — collapsible with zero script.
+var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} — HyperDrop</title>
+<style>
+  :root {
+    --ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
+    --indigo: #6B52F2; --sky: #1CADF8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #F2F2F7; --paper: #161618; --hairline: #3A3A3C; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, system-ui, "Segoe UI", sans-serif;
+    max-width: 760px; margin: 0 auto; padding: 2.2rem 1.2rem 1rem;
+    color: var(--ink); background: var(--paper);
+  }
+  header { display: flex; align-items: center; gap: .9rem; }
+  header .mark { flex: none; }
+  h1 { font-size: 1.35rem; margin: 0; letter-spacing: -.01em; }
+  .meta { color: var(--muted); font-size: .85rem; margin-top: .15rem; }
+  .rule { height: 2px; border: 0; margin: 1.1rem 0 1.2rem;
+          background: linear-gradient(90deg, var(--indigo), var(--sky)); border-radius: 1px; }
+  .zip {
+    display: inline-block; margin: 0 0 1.2rem; padding: .5rem 1rem;
+    color: #fff; font-weight: 600; font-size: .9rem; text-decoration: none;
+    background: linear-gradient(135deg, var(--indigo), var(--sky));
+    border-radius: 9px; box-shadow: 0 1px 4px rgba(107, 82, 242, .35);
+  }
+  .zip:hover { filter: brightness(1.07); text-decoration: none; }
+  .empty { color: var(--muted); padding: 1.2rem 0; }
+  .row { display: flex; align-items: baseline; gap: .8rem;
+         padding: .45rem .3rem; border-top: 1px solid var(--hairline); }
+  .row .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .row .size { color: var(--muted); font-size: .82rem;
+               font-family: ui-monospace, Menlo, monospace; white-space: nowrap; }
+  .row .actions { white-space: nowrap; font-size: .9rem; }
+  a { color: var(--indigo); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  @media (prefers-color-scheme: dark) { a { color: var(--sky); } }
+  details.dir { border-top: 1px solid var(--hairline); }
+  details.dir > summary {
+    cursor: pointer; list-style: none; display: flex; align-items: center;
+    gap: .5rem; padding: .45rem .3rem; font-weight: 600; user-select: none;
+  }
+  details.dir > summary > span:first-of-type { min-width: 0; overflow-wrap: anywhere; }
+  details.dir > summary::-webkit-details-marker { display: none; }
+  .chev { flex: none; transition: transform .12s ease; color: var(--muted); }
+  details[open] > summary .chev { transform: rotate(90deg); }
+  .count { color: var(--muted); font-weight: 400; font-size: .8rem; }
+  .children { margin-left: .55rem; padding-left: .8rem; border-left: 1px solid var(--hairline); }
+  footer { margin-top: 2.5rem; padding: .9rem 0; border-top: 1px solid var(--hairline);
+           display: flex; align-items: center; gap: .45rem;
+           color: var(--muted); font-size: .8rem; }
+  footer strong { color: var(--ink); }
+</style>
+</head>
+<body>
+<header>
+{{if .Folder}}{{template "foldermark" 40}}{{else}}{{template "filemark" 40}}{{end}}
+<div>
+  <h1>{{.Title}}</h1>
+  <div class="meta">{{.Count}} file{{if ne .Count 1}}s{{end}} · {{.TotalSize}}</div>
+</div>
+</header>
+<hr class="rule">
+{{if .Count}}<a class="zip" href="/z/{{.ID}}">Download all (.zip)</a>{{end}}
+<main>
+{{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
+</main>
+<footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span></footer>
+</body>
+</html>
+{{define "mark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#g{{.}})"/><path d="M32 14 L46 31 H38 V46 H26 V31 H18 Z" fill="#fff"/></svg>{{end}}
+{{define "foldermark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="gdir{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#gdir{{.}})"/><path d="M12 20 a3 3 0 0 1 3 -3 h11 l5 5 h18 a3 3 0 0 1 3 3 v19 a3 3 0 0 1 -3 3 H15 a3 3 0 0 1 -3 -3 Z" fill="#fff"/></svg>{{end}}
+{{define "filemark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="gdoc{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#gdoc{{.}})"/><path d="M22 14 h13 l9 9 v25 a3 3 0 0 1 -3 3 H22 a3 3 0 0 1 -3 -3 V17 a3 3 0 0 1 3 -3 Z" fill="#fff"/><path d="M35 14 l9 9 h-9 Z" fill="#6B52F2" fill-opacity=".45"/></svg>{{end}}
+{{define "node"}}{{range .Dirs}}<details class="dir" open>
+<summary><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1 L7 5 L3 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.Name}}</span><span class="count">{{.Count}} file{{if ne .Count 1}}s{{end}}</span></summary>
+<div class="children">{{template "node" .}}</div>
+</details>{{end}}{{range .Files}}<div class="row">
+<span class="name">{{.Name}}</span>
+<span class="size">{{.Size}}</span>
+<span class="actions"><a href="{{.View}}">View</a> · <a href="{{.Down}}">Download</a></span>
+</div>{{end}}{{end}}`))
+
+// listingFile is one file row. Name is display-only (basename after tree
+// building); View/Down are prebuilt slug hrefs so URLs never carry names.
+type listingFile struct {
+	Name string
+	View string
+	Down string
+	Size string
+}
+
+// treeNode is one folder level of a share's file tree.
+type treeNode struct {
+	Name  string
+	Count int // files anywhere beneath this node
+	Dirs  []*treeNode
+	Files []listingFile
+}
+
+// buildTree turns slash-separated relative paths (in Name) into a nested
+// tree: folders first, then files, both sorted case-insensitively; file
+// Names are reduced to basenames.
+func buildTree(files []listingFile) *treeNode {
+	root := &treeNode{}
+	for _, f := range files {
+		segs := strings.Split(f.Name, "/")
+		node := root
+		for _, dir := range segs[:len(segs)-1] {
+			node.Count++
+			node = node.child(dir)
+		}
+		node.Count++
+		f.Name = segs[len(segs)-1]
+		node.Files = append(node.Files, f)
+	}
+	root.sortRec()
+	return root
+}
+
+func (n *treeNode) child(name string) *treeNode {
+	for _, d := range n.Dirs {
+		if d.Name == name {
+			return d
+		}
+	}
+	d := &treeNode{Name: name}
+	n.Dirs = append(n.Dirs, d)
+	return d
+}
+
+func (n *treeNode) sortRec() {
+	sort.Slice(n.Dirs, func(i, j int) bool {
+		return strings.ToLower(n.Dirs[i].Name) < strings.ToLower(n.Dirs[j].Name)
+	})
+	sort.Slice(n.Files, func(i, j int) bool {
+		return strings.ToLower(n.Files[i].Name) < strings.ToLower(n.Files[j].Name)
+	})
+	for _, d := range n.Dirs {
+		d.sortRec()
+	}
+}
+
+type listingData struct {
+	ID        string
+	Title     string
+	Folder    bool
+	Count     int
+	TotalSize string
+	Tree      *treeNode
+}
+
+func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
+	sh, ok := h.loadPublicShare(w, r)
+	if !ok {
+		return
+	}
+	id := sh.ID
+	if len(sh.Files) == 1 {
+		http.Redirect(w, r, "/v/"+id+"/"+sh.Files[0].Slug, http.StatusFound)
+		return
+	}
+
+	title := sh.Name
+	if title == "" {
+		title = fmt.Sprintf("%d files", len(sh.Files))
+	}
+	var total int64
+	files := make([]listingFile, 0, len(sh.Files))
+	for _, f := range sh.Files {
+		total += f.Size
+		files = append(files, listingFile{
+			Name: f.Path,
+			View: "/v/" + id + "/" + f.Slug,
+			Down: "/d/" + id + "/" + f.Slug,
+			Size: humanSize(f.Size),
+		})
+	}
+	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
+		TotalSize: humanSize(total), Tree: buildTree(files)}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	listingTmpl.Execute(w, data)
+}
+
+func humanSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
+}

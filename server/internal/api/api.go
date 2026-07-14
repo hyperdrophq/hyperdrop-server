@@ -1,0 +1,196 @@
+// Package api wires the HyperDrop server's HTTP routes: the bearer-token
+// /api surface used by client apps and the public share routes. Self-hosted
+// VPS only — one token, filesystem store.
+package api
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"hyperdrop/server/internal/store"
+)
+
+type handler struct {
+	st      *store.Store
+	token   string
+	version string
+}
+
+// New returns the HTTP handler. token guards /api/* (except /api/health).
+func New(st *store.Store, token, version string) http.Handler {
+	h := &handler{st: st, token: token, version: version}
+	return h.routes()
+}
+
+func (h *handler) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", h.health)
+	mux.Handle("POST /api/shares", h.auth(h.createShare))
+	mux.Handle("GET /api/shares", h.auth(h.listShares))
+	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
+	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
+	mux.Handle("GET /api/usage", h.auth(h.usage))
+	mux.HandleFunc("GET /s/{id}", h.sharePage)
+	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
+	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
+	mux.HandleFunc("GET /z/{id}", h.zipShare)
+	mux.HandleFunc("POST /p/{id}", h.passwordSubmit)
+	return mux
+}
+
+// auth guards an /api route with the single bearer token.
+func (h *handler) auth(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("Authorization")
+		want := "Bearer " + h.token
+		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+			writeError(w, http.StatusUnauthorized, "invalid or missing token")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func (h *handler) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": h.version})
+}
+
+func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
+	du, err := h.st.Usage()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mode": "vps", "totalBytes": du.TotalBytes, "usedBytes": du.UsedBytes,
+		"freeBytes": du.FreeBytes, "hyperdropBytes": du.HyperdropBytes,
+		"reservePercent": du.ReservePercent,
+	})
+}
+
+// shareOut is the sanitized share view for API responses — passwordHash
+// never appears here; hasPassword is the only signal a client gets.
+type shareOut struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Folder      bool              `json:"folder,omitempty"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	ExpiresAt   *time.Time        `json:"expiresAt,omitempty"`
+	HasPassword bool              `json:"hasPassword,omitempty"`
+	Files       []store.FileEntry `json:"files"`
+	TotalSize   int64             `json:"totalSize"`
+}
+
+func toShareOut(sh store.Share) shareOut {
+	var total int64
+	for _, f := range sh.Files {
+		total += f.Size
+	}
+	return shareOut{
+		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, CreatedAt: sh.CreatedAt,
+		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
+		Files: sh.Files, TotalSize: total,
+	}
+}
+
+func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name             string `json:"name"`
+		Folder           bool   `json:"folder"`
+		Password         string `json:"password"`
+		ExpiresInSeconds int64  `json:"expiresInSeconds"`
+	}
+	if body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err == nil && len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+	}
+	opts := store.CreateOptions{Name: req.Name, Folder: req.Folder}
+	if req.Password != "" {
+		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "hashing password")
+			return
+		}
+		opts.PasswordHash = string(hash)
+	}
+	if req.ExpiresInSeconds > 0 {
+		exp := time.Now().Add(time.Duration(req.ExpiresInSeconds) * time.Second).UTC().Truncate(time.Second)
+		opts.ExpiresAt = &exp
+	}
+	sh, err := h.st.CreateShare(opts)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, toShareOut(sh))
+}
+
+func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
+	shares, err := h.st.List()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]shareOut, 0, len(shares))
+	for _, sh := range shares {
+		out = append(out, toShareOut(sh))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shares": out})
+}
+
+func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rel := r.PathValue("path")
+	size, err := h.st.AddFile(id, rel, r.Body, r.ContentLength)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "share not found")
+	case errors.Is(err, store.ErrBadPath):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrDiskFull):
+		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		slug := ""
+		if sh, err := h.st.Get(id); err == nil {
+			for _, f := range sh.Files {
+				if f.Path == rel {
+					slug = f.Slug
+					break
+				}
+			}
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"path": rel, "size": size, "slug": slug})
+	}
+}
+
+func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
+	err := h.st.Delete(r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "share not found")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}

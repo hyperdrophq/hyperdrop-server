@@ -1,0 +1,174 @@
+// hyperdrop-server: minimal self-hosted file share server.
+//
+// TLS modes:
+//   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
+//     short-lived (160 h) Let's Encrypt IP certificates; :80 serves the ACME
+//     HTTP-01 challenge, /api/health, and a redirect to https.
+//   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80) — private/
+//     LAN installs, or behind a TLS-terminating proxy.
+//
+// Storage: single-tenant self-hosted server — one bearer token
+// (HYPERDROP_TOKEN), shares on the local filesystem (HYPERDROP_DATA).
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/caddyserver/certmagic"
+
+	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/store"
+)
+
+const version = "2.5.0"
+
+// tlsSubject returns the certificate subject to manage — a public IPv4 from
+// HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
+// short-lived one; IP certificates require it.
+func tlsSubject(ip string) string {
+	if isPublicIPv4(ip) {
+		return ip
+	}
+	return ""
+}
+
+// isPublicIPv4 reports whether s is an IPv4 literal eligible for a public
+// ACME certificate. IPv6 is deliberately not accepted yet.
+func isPublicIPv4(s string) bool {
+	ip := net.ParseIP(s)
+	if ip == nil || ip.To4() == nil {
+		return false
+	}
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	// Ranges the stdlib predicates miss: 0.0.0.0/8 (this-network), class E
+	// 240.0.0.0/4 incl. broadcast, and CGNAT 100.64.0.0/10. Keep in agreement
+	// with the client-side PublicIPv4.isPublic (HyperDropProvision).
+	v4 := ip.To4()
+	if v4[0] == 0 || v4[0] >= 240 {
+		return false
+	}
+	cgnat := net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+	return !cgnat.Contains(ip)
+}
+
+func main() {
+	dataDir := envOr("HYPERDROP_DATA", "/data")
+	publicIP := os.Getenv("HYPERDROP_IP")
+	httpAddr := envOr("HYPERDROP_HTTP_ADDR", ":80")
+	subject := tlsSubject(publicIP)
+
+	token := os.Getenv("HYPERDROP_TOKEN")
+	if token == "" {
+		log.Fatal("HYPERDROP_TOKEN is required")
+	}
+	st, err := store.New(dataDir)
+	if err != nil {
+		log.Fatalf("opening store at %s: %v", dataDir, err)
+	}
+	st.ReservePercent = 10
+	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
+		pct, err := strconv.Atoi(v)
+		if err != nil || pct < 0 || pct > 90 {
+			log.Fatalf("HYPERDROP_DISK_RESERVE: invalid value %q (want 0-90)", v)
+		}
+		st.ReservePercent = pct
+	}
+
+	go func() {
+		for range time.Tick(5 * time.Minute) {
+			if n, err := st.DeleteExpired(); err != nil {
+				log.Printf("expiry sweep: %v", err)
+			} else if n > 0 {
+				log.Printf("expiry sweep: removed %d expired share(s)", n)
+			}
+		}
+	}()
+
+	mux := api.New(st, token, version)
+
+	if subject == "" {
+		if publicIP != "" {
+			log.Printf("HYPERDROP_IP=%q is not a public IPv4 — serving plain HTTP", publicIP)
+		}
+		log.Printf("hyperdrop-server %s serving HTTP on %s", version, httpAddr)
+		log.Fatal(newServer(httpAddr, mux).ListenAndServe())
+	}
+
+	certmagic.Default.Storage = &certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}
+	certmagic.DefaultACME.Agreed = true
+	certmagic.DefaultACME.Email = os.Getenv("HYPERDROP_ACME_EMAIL")
+	certmagic.DefaultACME.Profile = "shortlived"
+	if ca := os.Getenv("HYPERDROP_ACME_CA"); ca != "" {
+		certmagic.DefaultACME.CA = ca
+	}
+	// Test hook: trust a private ACME CA's TLS cert (e.g. Pebble). PEM content.
+	if pem := os.Getenv("HYPERDROP_ACME_CA_CERT"); pem != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(pem)) {
+			log.Fatal("HYPERDROP_ACME_CA_CERT: invalid PEM")
+		}
+		certmagic.DefaultACME.TrustedRoots = pool
+	}
+	magic := certmagic.NewDefault()
+	// IP-address URLs send no SNI (SNI forbids IP literals), and behind
+	// Docker NAT the connection's local address is the container IP, so
+	// certificate selection by local addr can never match. Serve the managed
+	// subject's certificate whenever the ClientHello carries no server name.
+	magic.DefaultServerName = subject
+	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
+	magic.Issuers = []certmagic.Issuer{acme}
+
+	// Async so a transient ACME/network outage doesn't crash-loop the
+	// container; issuance retries in the background while :80 stays up.
+	if err := magic.ManageAsync(context.Background(), []string{subject}); err != nil {
+		log.Fatalf("certmagic manage %s: %v", subject, err)
+	}
+
+	// :80 — ACME challenge + health + redirect to https.
+	httpMux := http.NewServeMux()
+	httpMux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": version})
+	})
+	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+subject+r.URL.RequestURI(), http.StatusPermanentRedirect)
+	})
+	go func() {
+		log.Fatal(newServer(":80", acme.HTTPChallengeHandler(httpMux)).ListenAndServe())
+	}()
+
+	tlsConfig := magic.TLSConfig()
+	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
+	ln, err := tls.Listen("tcp", ":443", tlsConfig)
+	if err != nil {
+		log.Fatalf("listen :443: %v", err)
+	}
+	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
+	log.Fatal(newServer("", mux).Serve(ln))
+}
+
+// newServer applies sane header timeouts while leaving body reads unlimited —
+// uploads and downloads can legitimately run for many minutes.
+func newServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}

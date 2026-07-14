@@ -1,0 +1,410 @@
+// Package store persists shares on the filesystem: one directory per share
+// holding meta.json and the uploaded files. No database.
+//
+//	<dataDir>/shares/<id>/meta.json
+//	<dataDir>/shares/<id>/files/<relative path>
+package store
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+var (
+	ErrNotFound = errors.New("share not found")
+	ErrBadPath  = errors.New("invalid file path")
+	// ErrDiskFull: the upload would dip into the configured free-disk
+	// reserve, or the disk ran out mid-write (ENOSPC).
+	ErrDiskFull = errors.New("disk almost full")
+)
+
+// DiskUsage is what GET /api/usage reports.
+type DiskUsage struct {
+	TotalBytes     int64 `json:"totalBytes"`
+	UsedBytes      int64 `json:"usedBytes"`
+	FreeBytes      int64 `json:"freeBytes"`
+	HyperdropBytes int64 `json:"hyperdropBytes"`
+	ReservePercent int   `json:"reservePercent"`
+}
+
+type FileEntry struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	// Slug is the file's public URL token (UUIDv4): links are
+	// /v/{share}/{slug}, so URLs never leak the original filename. The
+	// original name is restored via Content-Disposition when serving.
+	Slug string `json:"slug"`
+}
+
+type Share struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Folder marks a share created from a single folder (declared by the
+	// client at creation); the listing page shows a folder icon for it
+	// instead of a file icon.
+	Folder    bool      `json:"folder,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	// ExpiresAt: when set, the share is gone after this instant (public
+	// routes 404, the sweeper deletes it). nil = never expires.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// PasswordHash: bcrypt hash gating the public routes. Empty = open.
+	// Server-only — the API never returns it.
+	PasswordHash string      `json:"passwordHash,omitempty"`
+	Files        []FileEntry `json:"files"`
+}
+
+// Expired reports whether the share's expiry has passed.
+func (s Share) Expired() bool {
+	return s.ExpiresAt != nil && time.Now().After(*s.ExpiresAt)
+}
+
+// CreateOptions configures a new share.
+type CreateOptions struct {
+	Name         string
+	Folder       bool
+	PasswordHash string     // bcrypt hash, or "" for an open share
+	ExpiresAt    *time.Time // nil = never
+}
+
+// Store manages the shares directory tree.
+type Store struct {
+	dataDir string
+	mu      sync.Mutex // serializes meta.json read-modify-write
+	// ReservePercent is the share of total disk kept free: uploads that
+	// would dip into the reserve fail with ErrDiskFull. 0 disables the check.
+	ReservePercent int
+	// DiskSpace probes free/total bytes of the filesystem holding dir.
+	// Replaced in tests; New sets the real Statfs probe.
+	DiskSpace func(dir string) (free, total int64, err error)
+	// secret is the per-server HMAC key (see Secret).
+	secret []byte
+}
+
+// New opens (creating if needed) the data directory and removes any stray
+// .part files left by uploads interrupted by a crash.
+func New(dataDir string) (*Store, error) {
+	sharesDir := filepath.Join(dataDir, "shares")
+	if err := os.MkdirAll(sharesDir, 0o755); err != nil {
+		return nil, err
+	}
+	err := filepath.WalkDir(sharesDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(d.Name(), ".part") {
+			return os.Remove(path)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cleaning .part files: %w", err)
+	}
+	secret, err := loadOrCreateSecret(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret}, nil
+}
+
+// Secret returns the per-server HMAC key used to sign public-access cookies.
+func (s *Store) Secret() []byte { return s.secret }
+
+// loadOrCreateSecret reads <dataDir>/secret, creating a 32-byte random one on
+// first run. Persisted so cookies survive restarts.
+func loadOrCreateSecret(dataDir string) ([]byte, error) {
+	path := filepath.Join(dataDir, "secret")
+	if b, err := os.ReadFile(path); err == nil && len(b) >= 32 {
+		return b, nil
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+const idAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+// NewID returns a 10-char base58 identifier (~58 bits of entropy).
+func NewID() string {
+	b := make([]byte, 10)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand failure is unrecoverable
+	}
+	for i, v := range b {
+		b[i] = idAlphabet[int(v)%len(idAlphabet)]
+	}
+	return string(b)
+}
+
+// NewUUID returns a random (version 4) UUID string — the public slug for
+// uploaded files.
+func NewUUID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand failure is unrecoverable
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 variant
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// statfsSpace reads the filesystem stats for dir. Field widths differ
+// between darwin and Linux, hence the explicit conversions.
+func statfsSpace(dir string) (free, total int64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, 0, err
+	}
+	bsize := int64(st.Bsize)
+	return int64(st.Bavail) * bsize, int64(st.Blocks) * bsize, nil
+}
+
+// Usage reports whole-disk stats plus the total bytes held in shares.
+func (s *Store) Usage() (DiskUsage, error) {
+	free, total, err := s.DiskSpace(s.dataDir)
+	if err != nil {
+		return DiskUsage{}, err
+	}
+	shares, err := s.List()
+	if err != nil {
+		return DiskUsage{}, err
+	}
+	var hd int64
+	for _, sh := range shares {
+		for _, f := range sh.Files {
+			hd += f.Size
+		}
+	}
+	return DiskUsage{TotalBytes: total, UsedBytes: total - free, FreeBytes: free,
+		HyperdropBytes: hd, ReservePercent: s.ReservePercent}, nil
+}
+
+func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
+	sh := Share{
+		ID: NewID(), Name: opts.Name, Folder: opts.Folder,
+		CreatedAt: time.Now().UTC().Truncate(time.Second),
+		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
+		Files: []FileEntry{},
+	}
+	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
+		return Share{}, err
+	}
+	if err := s.writeMeta(sh); err != nil {
+		return Share{}, err
+	}
+	return sh, nil
+}
+
+func (s *Store) Get(id string) (Share, error) {
+	data, err := os.ReadFile(filepath.Join(s.shareDir(id), "meta.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Share{}, ErrNotFound
+	}
+	if err != nil {
+		return Share{}, err
+	}
+	var sh Share
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return Share{}, fmt.Errorf("corrupt meta for %s: %w", id, err)
+	}
+	if sh.Files == nil {
+		sh.Files = []FileEntry{}
+	}
+	return sh, nil
+}
+
+func (s *Store) List() ([]Share, error) {
+	entries, err := os.ReadDir(filepath.Join(s.dataDir, "shares"))
+	if err != nil {
+		return nil, err
+	}
+	shares := []Share{}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		sh, err := s.Get(e.Name())
+		if err != nil {
+			continue // skip half-created/corrupt entries rather than failing the list
+		}
+		shares = append(shares, sh)
+	}
+	sort.Slice(shares, func(i, j int) bool { return shares[i].CreatedAt.After(shares[j].CreatedAt) })
+	return shares, nil
+}
+
+func (s *Store) Delete(id string) error {
+	if _, err := s.Get(id); err != nil {
+		return err
+	}
+	return os.RemoveAll(s.shareDir(id))
+}
+
+// DeleteExpired removes every share whose expiry has passed. Returns the
+// number deleted. Errors on individual shares are skipped, not fatal.
+func (s *Store) DeleteExpired() (int, error) {
+	shares, err := s.List()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, sh := range shares {
+		if sh.Expired() {
+			if err := s.Delete(sh.ID); err == nil {
+				n++
+			}
+		}
+	}
+	return n, nil
+}
+
+// AddFile streams r into the share as relPath. expectedSize is the client's
+// declared upload size (-1 = unknown), used only for the free-disk reserve
+// pre-check. The write is atomic: bytes go to <path>.part first and are
+// renamed into place only after a full copy, so a dropped upload can never
+// leave a truncated file at the final path.
+func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (int64, error) {
+	if !ValidRelPath(relPath) {
+		return 0, fmt.Errorf("%w: %q", ErrBadPath, relPath)
+	}
+	if _, err := s.Get(id); err != nil {
+		return 0, err
+	}
+	if err := s.checkReserve(expectedSize); err != nil {
+		return 0, err
+	}
+	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return 0, err
+	}
+	part := final + ".part"
+	f, err := os.Create(part)
+	if err != nil {
+		return 0, err
+	}
+	n, err := io.Copy(f, r)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(part)
+		if errors.Is(err, syscall.ENOSPC) {
+			return 0, s.diskFullErr()
+		}
+		return 0, err
+	}
+	if err := os.Rename(part, final); err != nil {
+		os.Remove(part)
+		return 0, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.Get(id)
+	if err != nil {
+		return 0, err
+	}
+	entry := FileEntry{Path: relPath, Size: n, Slug: NewUUID()}
+	replaced := false
+	for i := range sh.Files {
+		if sh.Files[i].Path == relPath {
+			if sh.Files[i].Slug != "" {
+				entry.Slug = sh.Files[i].Slug // keep links stable on re-upload
+			}
+			sh.Files[i] = entry
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		sh.Files = append(sh.Files, entry)
+	}
+	if err := s.writeMeta(sh); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// checkReserve rejects an upload of a known size that would push free disk
+// below the reserve. A failing probe does not block the upload — the write
+// itself will fail if the disk is truly full.
+func (s *Store) checkReserve(expectedSize int64) error {
+	if s.ReservePercent <= 0 || expectedSize < 0 || s.DiskSpace == nil {
+		return nil
+	}
+	free, total, err := s.DiskSpace(s.dataDir)
+	if err != nil {
+		return nil
+	}
+	if free-expectedSize < total*int64(s.ReservePercent)/100 {
+		return s.diskFullErr()
+	}
+	return nil
+}
+
+// diskFullErr wraps ErrDiskFull with the reserve percentage; the API layer
+// sends err.Error() to clients verbatim.
+func (s *Store) diskFullErr() error {
+	if s.ReservePercent > 0 {
+		return fmt.Errorf("%w: the server keeps %d%% of disk in reserve", ErrDiskFull, s.ReservePercent)
+	}
+	return ErrDiskFull
+}
+
+// FilePath returns the absolute on-disk path for a stored file after
+// re-validating the relative path.
+func (s *Store) FilePath(id, relPath string) (string, error) {
+	if !ValidRelPath(relPath) {
+		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
+	}
+	return filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath)), nil
+}
+
+// ValidRelPath accepts clean, local, slash-separated relative paths only.
+func ValidRelPath(p string) bool {
+	if p == "" || p == "." || strings.ContainsAny(p, "\x00") || strings.Contains(p, "\\") {
+		return false
+	}
+	if !filepath.IsLocal(p) {
+		return false
+	}
+	// Require the path to already be clean so stored meta paths and URLs agree.
+	return path.Clean(p) == p
+}
+
+func (s *Store) shareDir(id string) string {
+	return filepath.Join(s.dataDir, "shares", id)
+}
+
+// writeMeta atomically replaces meta.json (tmp + rename).
+func (s *Store) writeMeta(sh Share) error {
+	data, err := json.MarshalIndent(sh, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.shareDir(sh.ID), "meta.json")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

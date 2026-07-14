@@ -1,0 +1,83 @@
+package api
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"html/template"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const accessTTL = 12 * time.Hour
+
+func (h *handler) cookieName(id string) string { return "hd_" + id }
+
+// signAccess returns "<expUnix>.<hexMAC>" binding the share id to an expiry.
+func (h *handler) signAccess(id string, exp time.Time) string {
+	// "|" is a safe delimiter here because share IDs are 10-char base58
+	// (crypto/rand) and never contain it.
+	msg := id + "|" + strconv.FormatInt(exp.Unix(), 10)
+	mac := hmac.New(sha256.New, h.st.Secret())
+	mac.Write([]byte(msg))
+	return strconv.FormatInt(exp.Unix(), 10) + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+// validAccess reports whether the request carries a valid, unexpired access
+// cookie for the share.
+func (h *handler) validAccess(r *http.Request, id string) bool {
+	c, err := r.Cookie(h.cookieName(id))
+	if err != nil {
+		return false
+	}
+	dot := strings.IndexByte(c.Value, '.')
+	if dot < 0 {
+		return false
+	}
+	expUnix, err := strconv.ParseInt(c.Value[:dot], 10, 64)
+	if err != nil || time.Now().Unix() > expUnix {
+		return false
+	}
+	want := h.signAccess(id, time.Unix(expUnix, 0))
+	return hmac.Equal([]byte(c.Value), []byte(want))
+}
+
+func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string) {
+	exp := time.Now().Add(accessTTL)
+	http.SetCookie(w, &http.Cookie{
+		Name: h.cookieName(id), Value: h.signAccess(id, exp),
+		Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: r.TLS != nil,
+	})
+}
+
+var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Password required — HyperDrop</title>
+<style>
+ body{font-family:-apple-system,system-ui,"Segoe UI",sans-serif;max-width:420px;margin:12vh auto;padding:0 1.2rem;color:#1D1D1F;background:#fff}
+ @media(prefers-color-scheme:dark){body{color:#F2F2F7;background:#161618}}
+ h1{font-size:1.2rem} .err{color:#d33;font-size:.9rem}
+ input{width:100%;padding:.6rem;font-size:1rem;margin:.5rem 0;border:1px solid #ccc;border-radius:8px}
+ button{padding:.55rem 1.1rem;font-weight:600;color:#fff;border:0;border-radius:8px;cursor:pointer;
+        background:linear-gradient(135deg,#6B52F2,#1CADF8)}
+</style></head><body>
+<h1>This share is password-protected</h1>
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+<form method="post" action="/p/{{.ID}}">
+ <input type="password" name="password" placeholder="Password" autofocus required>
+ <input type="hidden" name="next" value="{{.Next}}">
+ <button type="submit">Unlock</button>
+</form>
+</body></html>`))
+
+func (h *handler) renderPasswordForm(w http.ResponseWriter, id, next, errMsg string, code int) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	if err := passwordFormTmpl.Execute(w, map[string]string{"ID": id, "Next": next, "Error": errMsg}); err != nil {
+		log.Printf("password form: %v", err)
+	}
+}
