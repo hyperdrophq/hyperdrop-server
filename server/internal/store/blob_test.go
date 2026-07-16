@@ -1,0 +1,104 @@
+package store
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func nlink(t *testing.T, path string) uint64 {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("no Stat_t")
+	}
+	return uint64(st.Nlink)
+}
+
+func TestAddFileDedupsIntoBlobs(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "hello dedup world"
+	wantHash := sha256.Sum256([]byte(content))
+	wantHex := hex.EncodeToString(wantHash[:])
+
+	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
+	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	if _, err := s.AddFile(sh1.ID, "f.txt", strings.NewReader(content), -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddFile(sh2.ID, "other.txt", strings.NewReader(content), -1); err != nil {
+		t.Fatal(err)
+	}
+
+	blob := filepath.Join(dir, "blobs", wantHex[:2], wantHex)
+	if got := nlink(t, blob); got != 3 { // blob + two share links
+		t.Fatalf("blob nlink = %d, want 3", got)
+	}
+	got1, _ := s.Get(sh1.ID)
+	if got1.Files[0].SHA256 != wantHex {
+		t.Fatalf("meta sha256 = %q, want %q", got1.Files[0].SHA256, wantHex)
+	}
+	// Serving path still reads the original location.
+	p, _ := s.FilePath(sh1.ID, "f.txt")
+	data, err := os.ReadFile(p)
+	if err != nil || string(data) != content {
+		t.Fatalf("share file content = %q, %v", data, err)
+	}
+}
+
+func TestReuploadReplacesLinkKeepsSlug(t *testing.T) {
+	s, _ := New(t.TempDir())
+	sh, _ := s.CreateShare(CreateOptions{Name: "a"})
+	s.AddFile(sh.ID, "f.txt", strings.NewReader("v1"), -1)
+	before, _ := s.Get(sh.ID)
+	s.AddFile(sh.ID, "f.txt", strings.NewReader("v2 longer"), -1)
+	after, _ := s.Get(sh.ID)
+	if after.Files[0].Slug != before.Files[0].Slug {
+		t.Fatal("slug changed on re-upload")
+	}
+	if after.Files[0].SHA256 == before.Files[0].SHA256 {
+		t.Fatal("sha256 should change with new content")
+	}
+	p, _ := s.FilePath(sh.ID, "f.txt")
+	if data, _ := os.ReadFile(p); string(data) != "v2 longer" {
+		t.Fatalf("content = %q", data)
+	}
+}
+
+func TestResumableCommitDedups(t *testing.T) {
+	s, _ := New(t.TempDir())
+	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
+	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	content := "resumable content body"
+	s.AddFile(sh1.ID, "x", strings.NewReader(content), -1)
+	// Upload the same content via the offset path in two chunks.
+	half := int64(len(content) / 2)
+	if _, done, err := s.AddFileAt(sh2.ID, "y", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil || done {
+		t.Fatalf("first chunk: done=%v err=%v", done, err)
+	}
+	_, done, err := s.AddFileAt(sh2.ID, "y", strings.NewReader(content[half:]), half, int64(len(content)))
+	if err != nil || !done {
+		t.Fatalf("second chunk: done=%v err=%v", done, err)
+	}
+	got1, _ := s.Get(sh1.ID)
+	got2, _ := s.Get(sh2.ID)
+	if got1.Files[0].SHA256 == "" || got1.Files[0].SHA256 != got2.Files[0].SHA256 {
+		t.Fatalf("hashes differ: %q vs %q", got1.Files[0].SHA256, got2.Files[0].SHA256)
+	}
+	p, _ := s.FilePath(sh2.ID, "y")
+	if got := nlink(t, p); got != 3 {
+		t.Fatalf("share file nlink = %d, want 3", got)
+	}
+}

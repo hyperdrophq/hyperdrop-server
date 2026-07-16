@@ -59,6 +59,9 @@ type FileEntry struct {
 	// /v/{share}/{slug}, so URLs never leak the original filename. The
 	// original name is restored via Content-Disposition when serving.
 	Slug string `json:"slug"`
+	// SHA256 is the hex content hash — the file's identity in the blob
+	// store (dedup). Empty only for legacy entries created before 2.7.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type Share struct {
@@ -95,6 +98,7 @@ type CreateOptions struct {
 type Store struct {
 	dataDir string
 	mu      sync.Mutex // serializes meta.json read-modify-write
+	blobMu  sync.Mutex // serializes blob create/link vs GC
 	// ReservePercent is the share of total disk kept free: uploads that
 	// would dip into the reserve fail with ErrDiskFull. 0 disables the check.
 	ReservePercent int
@@ -328,11 +332,12 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (in
 		}
 		return 0, err
 	}
-	if err := os.Rename(part, final); err != nil {
+	hash, err := s.commitPart(part, final)
+	if err != nil {
 		os.Remove(part)
 		return 0, err
 	}
-	if err := s.recordFile(id, relPath, n); err != nil {
+	if err := s.recordFile(id, relPath, n, hash); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -340,14 +345,14 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (in
 
 // recordFile upserts relPath into the share's meta.json after the file has
 // been renamed into place, keeping the slug stable across re-uploads.
-func (s *Store) recordFile(id, relPath string, size int64) error {
+func (s *Store) recordFile(id, relPath string, size int64, hash string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sh, err := s.Get(id)
 	if err != nil {
 		return err
 	}
-	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID()}
+	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash}
 	replaced := false
 	for i := range sh.Files {
 		if sh.Files[i].Path == relPath {
@@ -445,11 +450,12 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 	if size < total {
 		return size, false, nil // clean partial — resumable
 	}
-	if err := os.Rename(part, final); err != nil {
+	hash, err := s.commitPart(part, final)
+	if err != nil {
 		os.Remove(part)
 		return 0, false, err
 	}
-	if err := s.recordFile(id, relPath, size); err != nil {
+	if err := s.recordFile(id, relPath, size, hash); err != nil {
 		return 0, false, err
 	}
 	return size, true, nil
