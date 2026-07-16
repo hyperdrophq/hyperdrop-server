@@ -6,7 +6,8 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"strings"
+
+	"hyperdrop/server/internal/mimetype"
 )
 
 // openStoredFile opens a stored file for reading (zip streaming).
@@ -47,7 +48,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, re
 		return
 	}
 	name := path.Base(rel)
-	w.Header().Set("Content-Type", detectMIME(f, name))
+	w.Header().Set("Content-Type", mimetype.Detect(f, name))
 	w.Header().Set("Content-Disposition", dispositionHeader(inline, name))
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
@@ -58,19 +59,4 @@ func dispositionHeader(inline bool, name string) string {
 		disp = "inline"
 	}
 	return mime.FormatMediaType(disp, map[string]string{"filename": name})
-}
-
-// detectMIME resolves by extension first, sniffing content only as fallback.
-func detectMIME(f *os.File, name string) string {
-	if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
-		return ct
-	}
-	buf := make([]byte, 512)
-	n, _ := f.Read(buf)
-	f.Seek(0, 0)
-	ct := http.DetectContentType(buf[:n])
-	if strings.HasPrefix(ct, "text/plain") {
-		return "text/plain; charset=utf-8"
-	}
-	return ct
 }
