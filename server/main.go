@@ -30,7 +30,7 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-const version = "2.7.0"
+const version = "2.8.0"
 
 // tlsSubject returns the certificate subject to manage — a public IPv4 from
 // HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
@@ -104,10 +104,8 @@ func main() {
 			log.Printf("blob gc: removed %d orphaned blob(s)", n)
 		}
 	}
-	if n, err := st.MigrateBlobs(); err != nil {
-		log.Printf("blob migration: %v", err)
-	} else if n > 0 {
-		log.Printf("blob migration: folded %d file(s) into the blob store", n)
+	if err := st.Migrate(); err != nil {
+		log.Fatalf("data migration: %v", err)
 	}
 	housekeep()
 	go func() {
