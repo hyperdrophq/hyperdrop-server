@@ -4,6 +4,7 @@ go 1.25.0
 
 require (
 	github.com/caddyserver/certmagic v0.25.4
+	github.com/klauspost/compress v1.19.0
 	golang.org/x/crypto v0.50.0
 )
 

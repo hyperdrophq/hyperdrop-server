@@ -7,11 +7,13 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"golang.org/x/crypto/bcrypt"
 
 	"hyperdrop/server/internal/store"
@@ -153,6 +155,27 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
 
+	// Optional transport compression: the body is decompressed while being
+	// received, so everything downstream (offsets, sizes, hashes) stays in
+	// original bytes.
+	body := io.Reader(r.Body)
+	expected := r.ContentLength
+	switch enc := r.Header.Get("Content-Encoding"); enc {
+	case "", "identity":
+	case "zstd":
+		zr, err := zstd.NewReader(r.Body, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid zstd stream")
+			return
+		}
+		defer zr.Close()
+		body = zstdBody{zr}
+		expected = -1 // wire length says nothing about the stored (original) size
+	default:
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported Content-Encoding "+enc)
+		return
+	}
+
 	// Offset mode (resumable): Upload-Offset + Upload-Total headers append to
 	// the pending .part; header-less PUT keeps legacy full-replace semantics.
 	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
@@ -167,7 +190,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
 			return
 		}
-		size, committed, err := h.st.AddFileAt(id, rel, r.Body, offset, total)
+		size, committed, err := h.st.AddFileAt(id, rel, body, offset, total)
 		var oe *store.OffsetError
 		switch {
 		case errors.As(err, &oe):
@@ -182,7 +205,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	size, err := h.st.AddFile(id, rel, r.Body, r.ContentLength)
+	size, err := h.st.AddFile(id, rel, body, expected)
 	if err != nil {
 		h.writeUploadError(w, err)
 		return
@@ -296,6 +319,22 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// zstdBody tags zstd corruption errors as ErrBadPath so they surface as 400
+// (client bug), while genuine transport errors keep flowing through as-is
+// (truncation → retried by the client).
+type zstdBody struct{ zr *zstd.Decoder }
+
+func (z zstdBody) Read(p []byte) (int, error) {
+	n, err := z.zr.Read(p)
+	if err != nil && err != io.EOF {
+		if errors.Is(err, zstd.ErrMagicMismatch) || errors.Is(err, zstd.ErrCRCMismatch) ||
+			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
+			err = fmt.Errorf("%w: corrupt zstd body: %v", store.ErrBadPath, err)
+		}
+	}
+	return n, err
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
