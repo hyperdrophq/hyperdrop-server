@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +75,26 @@ func TestLinkEchoAndUploadStatusViewable(t *testing.T) {
 	unmarshal(t, rec, &st)
 	if st["complete"] != true || st["viewable"] != true {
 		t.Errorf("upload status = %v, want complete+viewable", st)
+	}
+}
+
+func TestViewRouteAttachmentForNonViewable(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "v")
+	txt := uploadEcho(t, h, id, "a.txt", "text")
+	bin := uploadEcho(t, h, id, "app.pkg", "\x00\x01\xff")
+
+	get := func(slug string) string {
+		rec := doReq(t, h, "GET", "/v/"+id+"/"+slug, "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v: %d", rec.Code)
+		}
+		return rec.Header().Get("Content-Disposition")
+	}
+	if d := get(txt["slug"].(string)); !strings.HasPrefix(d, "inline") {
+		t.Errorf("viewable disposition = %q, want inline", d)
+	}
+	if d := get(bin["slug"].(string)); !strings.HasPrefix(d, "attachment") {
+		t.Errorf("non-viewable disposition = %q, want attachment", d)
 	}
 }

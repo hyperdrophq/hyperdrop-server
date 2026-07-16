@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
 
@@ -23,8 +24,9 @@ func resolveSlug(sh store.Share, slug string) (store.FileEntry, bool) {
 
 // serveFile resolves the slug against the share metadata, then streams the
 // file from disk (with Range support). View (inline=true) lets the browser
-// render what it can; anything it can't render falls back to a download —
-// that's the intended UX.
+// render what it can; types a browser can't render are served as attachment
+// outright — clients don't offer View links for them, but stale or
+// hand-built /v URLs still degrade into a clean download.
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool) {
 	sh, ok := h.loadPublicShare(w, r)
 	if !ok {
@@ -34,6 +36,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool)
 	if !ok {
 		http.NotFound(w, r)
 		return
+	}
+	if inline && !mimetype.Viewable(f.Mime) {
+		inline = false
 	}
 	h.serveStoredFile(w, r, sh.ID, f.Path, inline)
 }
