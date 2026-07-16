@@ -26,6 +26,7 @@ type migration struct {
 // bump. A server N versions behind still migrates step by step.
 var migrations = []migration{
 	{to: 1, name: "blob-dedup", run: func(s *Store) error { _, err := s.MigrateBlobs(); return err }},
+	{to: 2, name: "mime-backfill", run: func(s *Store) error { _, err := s.MigrateMimes(); return err }},
 }
 
 func (s *Store) schemaPath() string { return filepath.Join(s.dataDir, "schema") }

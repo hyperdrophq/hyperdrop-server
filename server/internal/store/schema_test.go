@@ -51,6 +51,33 @@ func TestMigrateFoldsPreSchemaData(t *testing.T) {
 	}
 }
 
+func TestMigrateBackfillsMimes(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := New(dir)
+	sh, _ := s.CreateShare(CreateOptions{Name: "old"})
+	s.AddFile(sh.ID, "doc.txt", strings.NewReader("pre-2.9 text"), -1)
+	// Fake a pre-2.9 entry: strip the recorded mime and the schema stamp.
+	got, _ := s.Get(sh.ID)
+	got.Files[0].Mime = ""
+	s.writeMeta(got)
+	os.Remove(filepath.Join(dir, "schema"))
+
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := s.Get(sh.ID)
+	if after.Files[0].Mime != "text/plain; charset=utf-8" {
+		t.Fatalf("mime after migrate = %q", after.Files[0].Mime)
+	}
+	if v, _ := s.SchemaVersion(); v != len(migrations) {
+		t.Fatalf("schema = %d, want %d", v, len(migrations))
+	}
+	// Idempotent second pass.
+	if n, err := s.MigrateMimes(); err != nil || n != 0 {
+		t.Fatalf("second pass migrated %d err %v, want 0", n, err)
+	}
+}
+
 func TestMigrateRefusesNewerSchema(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := New(dir)
