@@ -102,3 +102,30 @@ func TestResumableCommitDedups(t *testing.T) {
 		t.Fatalf("share file nlink = %d, want 3", got)
 	}
 }
+
+func TestDeleteGCsOrphanedBlobs(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := New(dir)
+	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
+	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	s.AddFile(sh1.ID, "shared.txt", strings.NewReader("both have this"), -1)
+	s.AddFile(sh2.ID, "shared.txt", strings.NewReader("both have this"), -1)
+	s.AddFile(sh1.ID, "only1.txt", strings.NewReader("only share one"), -1)
+
+	if err := s.Delete(sh1.ID); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	filepath.Walk(filepath.Join(dir, "blobs"), func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			left = append(left, p)
+		}
+		return nil
+	})
+	if len(left) != 1 { // only1's blob gone, shared blob kept (sh2 still links it)
+		t.Fatalf("blobs left = %v, want exactly 1", left)
+	}
+	if got := nlink(t, left[0]); got != 2 {
+		t.Fatalf("surviving blob nlink = %d, want 2", got)
+	}
+}

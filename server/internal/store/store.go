@@ -273,7 +273,11 @@ func (s *Store) Delete(id string) error {
 	if _, err := s.Get(id); err != nil {
 		return err
 	}
-	return os.RemoveAll(s.shareDir(id))
+	if err := os.RemoveAll(s.shareDir(id)); err != nil {
+		return err
+	}
+	_, _ = s.GCBlobs() // best-effort; orphans are retried by the periodic sweep
+	return nil
 }
 
 // DeleteExpired removes every share whose expiry has passed. Returns the

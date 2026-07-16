@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 func hashFile(path string) (string, error) {
@@ -69,4 +70,36 @@ func (s *Store) commitPart(part, final string) (string, error) {
 	}
 	os.Remove(part)
 	return hash, nil
+}
+
+// GCBlobs removes blobs no share references anymore (nlink == 1: only the
+// blobs/ entry itself). Serialized against commitPart/LinkExisting so a blob
+// can't vanish between an existence check and a link.
+func (s *Store) GCBlobs() (int, error) {
+	s.blobMu.Lock()
+	defer s.blobMu.Unlock()
+	n := 0
+	root := filepath.Join(s.dataDir, "blobs")
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil // no blobs yet
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink == 1 {
+			if os.Remove(p) == nil {
+				n++
+			}
+		}
+		return nil
+	})
+	return n, err
 }
