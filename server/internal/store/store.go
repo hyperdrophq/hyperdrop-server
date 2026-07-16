@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"hyperdrop/server/internal/mimetype"
 )
 
 var (
@@ -62,6 +64,11 @@ type FileEntry struct {
 	// SHA256 is the hex content hash — the file's identity in the blob
 	// store (dedup). Empty only for legacy entries created before 2.7.
 	SHA256 string `json:"sha256,omitempty"`
+	// Mime is the content type resolved at commit time (extension first,
+	// content sniff fallback) — the basis of the API's per-file "viewable"
+	// verdict. Empty only for entries recorded before 2.9 (backfilled by
+	// the schema-2 migration) or whose file was unreadable at commit.
+	Mime string `json:"mime,omitempty"`
 }
 
 type Share struct {
@@ -350,13 +357,17 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (in
 // recordFile upserts relPath into the share's meta.json after the file has
 // been renamed into place, keeping the slug stable across re-uploads.
 func (s *Store) recordFile(id, relPath string, size int64, hash string) error {
+	var mimeType string
+	if final, err := s.FilePath(id, relPath); err == nil {
+		mimeType = mimetype.DetectPath(final, path.Base(relPath))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sh, err := s.Get(id)
 	if err != nil {
 		return err
 	}
-	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash}
+	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash, Mime: mimeType}
 	replaced := false
 	for i := range sh.Files {
 		if sh.Files[i].Path == relPath {
