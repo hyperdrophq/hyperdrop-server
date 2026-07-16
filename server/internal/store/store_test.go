@@ -118,22 +118,6 @@ func TestDeleteRemovesShare(t *testing.T) {
 	}
 }
 
-func TestNewCleansStrayPartFiles(t *testing.T) {
-	dir := t.TempDir()
-	s1, _ := New(dir)
-	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
-	part := filepath.Join(dir, "shares", sh.ID, "files", "big.bin.part")
-	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(part, []byte("partial"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := New(dir); err != nil {
-		t.Fatalf("New over existing data: %v", err)
-	}
-	if _, err := os.Stat(part); !os.IsNotExist(err) {
-		t.Errorf(".part file survived startup cleanup")
-	}
-}
+// Startup .part handling is covered by TestNewKeepsFreshPartFiles and
+// TestNewRemovesStalePartFiles in resume_test.go: pending uploads survive a
+// restart, abandoned ones (>24 h) are swept.

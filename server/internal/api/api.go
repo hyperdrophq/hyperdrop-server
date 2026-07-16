@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -34,6 +35,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/shares", h.auth(h.createShare))
 	mux.Handle("GET /api/shares", h.auth(h.listShares))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
+	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	mux.Handle("GET /api/usage", h.auth(h.usage))
 	mux.HandleFunc("GET /s/{id}", h.sharePage)
@@ -149,7 +151,46 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
+
+	// Offset mode (resumable): Upload-Offset + Upload-Total headers append to
+	// the pending .part; header-less PUT keeps legacy full-replace semantics.
+	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
+	if (offH == "") != (totH == "") {
+		writeError(w, http.StatusBadRequest, "Upload-Offset and Upload-Total must be sent together")
+		return
+	}
+	if offH != "" {
+		offset, err1 := strconv.ParseInt(offH, 10, 64)
+		total, err2 := strconv.ParseInt(totH, 10, 64)
+		if err1 != nil || err2 != nil || offset < 0 || total <= 0 || offset > total {
+			writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
+			return
+		}
+		size, committed, err := h.st.AddFileAt(id, rel, r.Body, offset, total)
+		var oe *store.OffsetError
+		switch {
+		case errors.As(err, &oe):
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
+		case err != nil:
+			h.writeUploadError(w, err)
+		case !committed:
+			writeJSON(w, http.StatusAccepted, map[string]any{"offset": size})
+		default:
+			h.writeUploadDone(w, id, rel, size)
+		}
+		return
+	}
+
 	size, err := h.st.AddFile(id, rel, r.Body, r.ContentLength)
+	if err != nil {
+		h.writeUploadError(w, err)
+		return
+	}
+	h.writeUploadDone(w, id, rel, size)
+}
+
+// writeUploadError maps store errors to upload HTTP statuses.
+func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "share not found")
@@ -157,20 +198,62 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrDiskFull):
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		slug := ""
-		if sh, err := h.st.Get(id); err == nil {
-			for _, f := range sh.Files {
-				if f.Path == rel {
-					slug = f.Slug
-					break
-				}
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+// writeUploadDone sends the 201 upload response, echoing the stored size (the
+// client hard-fails on mismatch) and the file's public slug.
+func (h *handler) writeUploadDone(w http.ResponseWriter, id, rel string, size int64) {
+	slug := ""
+	if sh, err := h.st.Get(id); err == nil {
+		for _, f := range sh.Files {
+			if f.Path == rel {
+				slug = f.Slug
+				break
 			}
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"path": rel, "size": size, "slug": slug})
 	}
+	writeJSON(w, http.StatusCreated, map[string]any{"path": rel, "size": size, "slug": slug})
+}
+
+// uploadStatus tells a resuming client where an upload stands: pending bytes
+// on disk, or complete with the committed size + slug (covers "the final PUT
+// succeeded but the response was lost").
+func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rel := r.PathValue("path")
+	sh, err := h.st.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "share not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pending, err := h.st.PendingSize(id, rel)
+	if errors.Is(err, store.ErrBadPath) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if pending > 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"offset": pending, "complete": false})
+		return
+	}
+	for _, f := range sh.Files {
+		if f.Path == rel {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
 }
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {

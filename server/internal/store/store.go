@@ -30,6 +30,19 @@ var (
 	ErrDiskFull = errors.New("disk almost full")
 )
 
+// OffsetError rejects a resumable append whose Upload-Offset doesn't match
+// the pending bytes on disk; Offset is what the server actually has, so the
+// client can re-sync.
+type OffsetError struct{ Offset int64 }
+
+func (e *OffsetError) Error() string {
+	return fmt.Sprintf("offset mismatch: server has %d bytes", e.Offset)
+}
+
+// partMaxAge is how long an interrupted upload's .part file survives server
+// restarts before the startup sweep discards it.
+const partMaxAge = 24 * time.Hour
+
 // DiskUsage is what GET /api/usage reports.
 type DiskUsage struct {
 	TotalBytes     int64 `json:"totalBytes"`
@@ -92,8 +105,9 @@ type Store struct {
 	secret []byte
 }
 
-// New opens (creating if needed) the data directory and removes any stray
-// .part files left by uploads interrupted by a crash.
+// New opens (creating if needed) the data directory and removes abandoned
+// .part files (older than partMaxAge). Fresh .part files are kept — they are
+// the resume state of uploads interrupted by a restart.
 func New(dataDir string) (*Store, error) {
 	sharesDir := filepath.Join(dataDir, "shares")
 	if err := os.MkdirAll(sharesDir, 0o755); err != nil {
@@ -104,7 +118,9 @@ func New(dataDir string) (*Store, error) {
 			return err
 		}
 		if !d.IsDir() && strings.HasSuffix(d.Name(), ".part") {
-			return os.Remove(path)
+			if fi, err := d.Info(); err == nil && time.Since(fi.ModTime()) > partMaxAge {
+				return os.Remove(path)
+			}
 		}
 		return nil
 	})
@@ -316,14 +332,22 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (in
 		os.Remove(part)
 		return 0, err
 	}
+	if err := s.recordFile(id, relPath, n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
 
+// recordFile upserts relPath into the share's meta.json after the file has
+// been renamed into place, keeping the slug stable across re-uploads.
+func (s *Store) recordFile(id, relPath string, size int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sh, err := s.Get(id)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	entry := FileEntry{Path: relPath, Size: n, Slug: NewUUID()}
+	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID()}
 	replaced := false
 	for i := range sh.Files {
 		if sh.Files[i].Path == relPath {
@@ -338,10 +362,97 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (in
 	if !replaced {
 		sh.Files = append(sh.Files, entry)
 	}
-	if err := s.writeMeta(sh); err != nil {
+	return s.writeMeta(sh)
+}
+
+// PendingSize reports how many bytes of relPath's interrupted upload are
+// already on disk (the .part file), 0 if none is pending.
+func (s *Store) PendingSize(id, relPath string) (int64, error) {
+	final, err := s.FilePath(id, relPath)
+	if err != nil {
 		return 0, err
 	}
-	return n, nil
+	if _, err := s.Get(id); err != nil {
+		return 0, err
+	}
+	fi, err := os.Stat(final + ".part")
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), nil
+}
+
+// AddFileAt appends r to relPath's pending upload starting at offset (which
+// must equal PendingSize, else *OffsetError) and commits the file — rename
+// into place + meta update — once the pending bytes reach total. Unlike
+// AddFile, a failed write KEEPS the .part file: it is the resume state the
+// client comes back for. Returns the pending (or final) size and whether the
+// file was committed.
+func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) (int64, bool, error) {
+	if !ValidRelPath(relPath) {
+		return 0, false, fmt.Errorf("%w: %q", ErrBadPath, relPath)
+	}
+	if offset < 0 || total <= 0 || offset > total {
+		return 0, false, fmt.Errorf("%w: bad offset %d / total %d", ErrBadPath, offset, total)
+	}
+	if _, err := s.Get(id); err != nil {
+		return 0, false, err
+	}
+	if err := s.checkReserve(total - offset); err != nil {
+		return 0, false, err
+	}
+	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return 0, false, err
+	}
+	part := final + ".part"
+	var cur int64
+	if fi, err := os.Stat(part); err == nil {
+		cur = fi.Size()
+	}
+	if offset != cur {
+		return 0, false, &OffsetError{Offset: cur}
+	}
+
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return 0, false, err
+	}
+	// Read one byte past the declared remainder to detect an oversized body.
+	remaining := total - offset
+	n, err := io.Copy(f, io.LimitReader(r, remaining+1))
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		// Keep the .part — the client resumes from it.
+		if errors.Is(err, syscall.ENOSPC) {
+			return 0, false, s.diskFullErr()
+		}
+		return 0, false, err
+	}
+	if n > remaining {
+		os.Remove(part) // grew past the declared total: corrupt, discard
+		return 0, false, fmt.Errorf("%w: body exceeds declared total %d", ErrBadPath, total)
+	}
+	size := offset + n
+	if size < total {
+		return size, false, nil // clean partial — resumable
+	}
+	if err := os.Rename(part, final); err != nil {
+		os.Remove(part)
+		return 0, false, err
+	}
+	if err := s.recordFile(id, relPath, size); err != nil {
+		return 0, false, err
+	}
+	return size, true, nil
 }
 
 // checkReserve rejects an upload of a known size that would push free disk

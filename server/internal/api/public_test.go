@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -89,6 +91,56 @@ func TestRangeRequest(t *testing.T) {
 	}
 	if body := req.Body.String(); body != "01" {
 		t.Errorf("body = %q, want 01", body)
+	}
+}
+
+// The headers a browser needs to RESUME an interrupted download: a full
+// response advertises Accept-Ranges and carries Last-Modified (the If-Range
+// validator), and a mid-file range comes back 206 with the right
+// Content-Range slice.
+func TestDownloadResumeHeaders(t *testing.T) {
+	h := newTestAPI(t)
+	id, slugs := shareWithFiles(t, h, "resume", map[string]string{"data.bin": "0123456789"})
+
+	full := doReq(t, h, "GET", "/d/"+id+"/"+slugs["data.bin"], "", "")
+	if ar := full.Header().Get("Accept-Ranges"); ar != "bytes" {
+		t.Errorf("Accept-Ranges = %q, want bytes", ar)
+	}
+	if lm := full.Header().Get("Last-Modified"); lm == "" {
+		t.Error("no Last-Modified — browsers can't send If-Range to resume safely")
+	}
+
+	part := doReqWithHeader(t, h, "GET", "/d/"+id+"/"+slugs["data.bin"], "Range", "bytes=4-")
+	if part.Code != 206 {
+		t.Fatalf("status = %d, want 206", part.Code)
+	}
+	if cr := part.Header().Get("Content-Range"); cr != "bytes 4-9/10" {
+		t.Errorf("Content-Range = %q, want bytes 4-9/10", cr)
+	}
+	if body := part.Body.String(); body != "456789" {
+		t.Errorf("body = %q, want 456789", body)
+	}
+}
+
+// Range also works through the password gate once the access cookie is set.
+func TestDownloadResumeThroughPasswordGate(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	slug := uploadGetSlug(t, h, cr.ID, "data.bin", "0123456789")
+
+	body := url.Values{"password": {"hunter2"}, "next": {"/s/" + cr.ID}}.Encode()
+	sub := doReqForm(t, h, "POST", "/p/"+cr.ID, body)
+	cookie := strings.SplitN(sub.Header().Get("Set-Cookie"), ";", 2)[0]
+
+	req := httptest.NewRequest("GET", "/d/"+cr.ID+"/"+slug, nil)
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Range", "bytes=5-")
+	out := httptest.NewRecorder()
+	h.ServeHTTP(out, req)
+	if out.Code != 206 || out.Body.String() != "56789" {
+		t.Fatalf("gated range = %d %q, want 206 %q", out.Code, out.Body.String(), "56789")
 	}
 }
 
