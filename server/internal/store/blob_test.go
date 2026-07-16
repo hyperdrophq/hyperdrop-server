@@ -129,3 +129,43 @@ func TestDeleteGCsOrphanedBlobs(t *testing.T) {
 		t.Fatalf("surviving blob nlink = %d, want 2", got)
 	}
 }
+
+func TestMigrateBlobsFoldsLegacyFiles(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := New(dir)
+	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
+	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	s.AddFile(sh1.ID, "f.txt", strings.NewReader("legacy content"), -1)
+	s.AddFile(sh2.ID, "g.txt", strings.NewReader("legacy content"), -1)
+
+	// Simulate a pre-2.7 store: break links, strip hashes from meta.
+	for _, sh := range []Share{sh1, sh2} {
+		got, _ := s.Get(sh.ID)
+		p, _ := s.FilePath(sh.ID, got.Files[0].Path)
+		data, _ := os.ReadFile(p)
+		os.Remove(p)
+		os.WriteFile(p, data, 0o644) // fresh inode, nlink 1
+		got.Files[0].SHA256 = ""
+		if err := s.writeMeta(got); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.RemoveAll(filepath.Join(dir, "blobs"))
+
+	n, err := s.MigrateBlobs()
+	if err != nil || n != 2 {
+		t.Fatalf("migrated %d, err %v; want 2", n, err)
+	}
+	g1, _ := s.Get(sh1.ID)
+	g2, _ := s.Get(sh2.ID)
+	if g1.Files[0].SHA256 == "" || g1.Files[0].SHA256 != g2.Files[0].SHA256 {
+		t.Fatal("hashes not recorded/equal after migration")
+	}
+	p, _ := s.FilePath(sh1.ID, "f.txt")
+	if got := nlink(t, p); got != 3 { // blob + both shares
+		t.Fatalf("nlink = %d, want 3", got)
+	}
+	if n2, _ := s.MigrateBlobs(); n2 != 0 {
+		t.Fatalf("second run migrated %d, want 0 (idempotent)", n2)
+	}
+}
