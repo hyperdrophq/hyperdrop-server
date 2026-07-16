@@ -16,6 +16,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/crypto/bcrypt"
 
+	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
 
@@ -82,25 +83,42 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 // shareOut is the sanitized share view for API responses — passwordHash
 // never appears here; hasPassword is the only signal a client gets.
 type shareOut struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Folder      bool              `json:"folder,omitempty"`
-	CreatedAt   time.Time         `json:"createdAt"`
-	ExpiresAt   *time.Time        `json:"expiresAt,omitempty"`
-	HasPassword bool              `json:"hasPassword,omitempty"`
-	Files       []store.FileEntry `json:"files"`
-	TotalSize   int64             `json:"totalSize"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Folder      bool       `json:"folder,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	HasPassword bool       `json:"hasPassword,omitempty"`
+	Files       []fileOut  `json:"files"`
+	TotalSize   int64      `json:"totalSize"`
+}
+
+// fileOut is a FileEntry as API responses show it — the stored mime stays
+// internal; clients get the derived viewable verdict instead.
+type fileOut struct {
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	Slug     string `json:"slug"`
+	SHA256   string `json:"sha256,omitempty"`
+	Viewable bool   `json:"viewable"`
+}
+
+func toFileOut(f store.FileEntry) fileOut {
+	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
+		Viewable: mimetype.Viewable(f.Mime)}
 }
 
 func toShareOut(sh store.Share) shareOut {
 	var total int64
+	files := make([]fileOut, 0, len(sh.Files))
 	for _, f := range sh.Files {
 		total += f.Size
+		files = append(files, toFileOut(f))
 	}
 	return shareOut{
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
-		Files: sh.Files, TotalSize: total,
+		Files: files, TotalSize: total,
 	}
 }
 
@@ -259,16 +277,17 @@ func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 // writeUploadDone sends the 201 upload response, echoing the stored size (the
 // client hard-fails on mismatch) and the file's public slug.
 func (h *handler) writeUploadDone(w http.ResponseWriter, id, rel string, size int64) {
-	slug, sha := "", ""
+	slug, sha, viewable := "", "", false
 	if sh, err := h.st.Get(id); err == nil {
 		for _, f := range sh.Files {
 			if f.Path == rel {
-				slug, sha = f.Slug, f.SHA256
+				slug, sha, viewable = f.Slug, f.SHA256, mimetype.Viewable(f.Mime)
 				break
 			}
 		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"path": rel, "size": size, "slug": slug, "sha256": sha})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"path": rel, "size": size, "slug": slug, "sha256": sha, "viewable": viewable})
 }
 
 // uploadStatus tells a resuming client where an upload stands: pending bytes
@@ -302,7 +321,8 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	for _, f := range sh.Files {
 		if f.Path == rel {
 			writeJSON(w, http.StatusOK, map[string]any{
-				"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug})
+				"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
+				"viewable": mimetype.Viewable(f.Mime)})
 			return
 		}
 	}
