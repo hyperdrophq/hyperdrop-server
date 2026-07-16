@@ -139,12 +139,15 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 
 	mode := ""
 	exit, err := session.Execute(LaunchCommand(), func(line string) {
-		if line == "STARTED" || line == "ATTACHED" {
+		if line == "STARTED" || line == "ATTACHED" || line == "FAILED" {
 			mode = line
 		}
 	})
 	if err != nil {
 		return err
+	}
+	if mode == "FAILED" {
+		return errors.New("the provisioning run died immediately on the server — check that /tmp is writable and sh works there")
 	}
 	if exit != 0 || mode == "" {
 		return fmt.Errorf("provision launcher failed (exit %d)", exit)
@@ -250,14 +253,20 @@ func runScript(req Request) string {
 
 // LaunchCommand starts the detached run — or, when one is already going
 // (pid alive, no exit file), leaves it alone and reports ATTACHED so the
-// client resumes watching it instead of restarting.
+// client resumes watching it instead of restarting. setsid and nohup are
+// each used only when present (redirected fds alone keep a no-PTY exec
+// session's children alive); a run that dies within its first second makes
+// the launcher report FAILED so the client errors instead of polling a log
+// that will never grow.
 func LaunchCommand() string {
 	return fmt.Sprintf(
 		`sh -c 'if [ -f %[1]s ] && [ ! -f %[2]s ] && kill -0 "$(cat %[1]s)" 2>/dev/null; then `+
 			`rm -f %[3]s.new %[4]s.new %[5]s.new; echo ATTACHED; else `+
 			`mv -f %[3]s.new %[3]s; mv -f %[4]s.new %[4]s; mv -f %[5]s.new %[5]s; chmod 600 %[5]s; `+
-			`rm -f %[6]s %[2]s; SETSID=$(command -v setsid || true); `+
-			`$SETSID nohup sh %[5]s </dev/null >/dev/null 2>&1 & echo $! >%[1]s; echo STARTED; fi'`,
+			`rm -f %[6]s %[2]s; D=""; command -v setsid >/dev/null 2>&1 && D="setsid"; `+
+			`command -v nohup >/dev/null 2>&1 && D="$D nohup"; `+
+			`$D sh %[5]s </dev/null >/dev/null 2>&1 & echo $! >%[1]s; sleep 1; `+
+			`if kill -0 $! 2>/dev/null || [ -f %[2]s ]; then echo STARTED; else echo FAILED; fi; fi'`,
 		RemotePIDPath, RemoteExitPath, RemoteTarballPath, RemoteScriptPath, RemoteRunPath, RemoteLogPath)
 }
 

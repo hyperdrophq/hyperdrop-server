@@ -18,12 +18,13 @@ import (
 // answers STARTED/ATTACHED, and each poll serves complete log lines past the
 // requested offset plus the status marker — exactly the remote contract.
 type fakeVPS struct {
-	uploads   map[string][]byte
-	attached  bool     // launcher answers ATTACHED instead of STARTED
-	log       []string // the detached run's log, revealed pollsRevealed at a time
-	perPoll   int      // lines revealed per poll (0 = all at once)
-	exitAfter int      // poll number after which the exit file "appears"
-	exitCode  int
+	uploads      map[string][]byte
+	attached     bool     // launcher answers ATTACHED instead of STARTED
+	launcherSays string   // overrides the launcher reply entirely (e.g. "FAILED")
+	log          []string // the detached run's log, revealed pollsRevealed at a time
+	perPoll      int      // lines revealed per poll (0 = all at once)
+	exitAfter    int      // poll number after which the exit file "appears"
+	exitCode     int
 
 	// failPolls[n] = true → poll number n returns a transport error.
 	failPolls map[int]bool
@@ -45,9 +46,12 @@ func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
 	v := s.v
 	v.execs = append(v.execs, cmd)
 	if strings.Contains(cmd, "nohup") { // the launcher
-		if v.attached {
+		switch {
+		case v.launcherSays != "":
+			onLine(v.launcherSays)
+		case v.attached:
 			onLine("ATTACHED")
-		} else {
+		default:
 			onLine("STARTED")
 		}
 		return 0, nil
@@ -286,5 +290,16 @@ func TestBuildTarballExcludesGit(t *testing.T) {
 	j := strings.Join(names, " ")
 	if !strings.Contains(j, "main.go") || strings.Contains(j, ".git") {
 		t.Fatalf("names %v", names)
+	}
+}
+
+func TestLauncherFailedIsImmediateError(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, launcherSays: "FAILED"}
+	err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {})
+	if err == nil || !strings.Contains(err.Error(), "died immediately") {
+		t.Fatalf("err = %v, want immediate-death error", err)
+	}
+	if v.polls != 0 {
+		t.Fatalf("polled %d times after FAILED launch", v.polls)
 	}
 }
