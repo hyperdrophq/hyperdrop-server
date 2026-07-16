@@ -4,71 +4,144 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-type fakeSession struct {
-	uploads map[string][]byte
-	lines   []string
-	exit    int
-	execCmd string
+// fakeVPS simulates the detached run: uploads land in a map, the launcher
+// answers STARTED/ATTACHED, and each poll serves complete log lines past the
+// requested offset plus the status marker — exactly the remote contract.
+type fakeVPS struct {
+	uploads   map[string][]byte
+	attached  bool     // launcher answers ATTACHED instead of STARTED
+	log       []string // the detached run's log, revealed pollsRevealed at a time
+	perPoll   int      // lines revealed per poll (0 = all at once)
+	exitAfter int      // poll number after which the exit file "appears"
+	exitCode  int
+
+	// failPolls[n] = true → poll number n returns a transport error.
+	failPolls map[int]bool
+
+	execs    []string // every Execute command, in order
+	polls    int
+	revealed int
+	dials    int
+	okDials  int // this many initial Connects succeed before dialErrs kicks in
+	dialErrs int // Connect failures injected after the first okDials dials
 }
 
-func (f *fakeSession) Upload(data []byte, p string) error { f.uploads[p] = data; return nil }
-func (f *fakeSession) Execute(cmd string, onLine func(string)) (int, error) {
-	f.execCmd = cmd
-	for _, l := range f.lines {
-		onLine(l)
+type vpsSession struct{ v *fakeVPS }
+
+func (s *vpsSession) Upload(data []byte, p string) error { s.v.uploads[p] = data; return nil }
+func (s *vpsSession) Close()                             {}
+
+func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
+	v := s.v
+	v.execs = append(v.execs, cmd)
+	if strings.Contains(cmd, "nohup") { // the launcher
+		if v.attached {
+			onLine("ATTACHED")
+		} else {
+			onLine("STARTED")
+		}
+		return 0, nil
 	}
-	return f.exit, nil
+	// A poll.
+	v.polls++
+	if v.failPolls[v.polls] {
+		return -1, errors.New("connection reset")
+	}
+	// Reveal more of the log.
+	step := v.perPoll
+	if step == 0 {
+		step = len(v.log)
+	}
+	v.revealed = min(v.revealed+step, len(v.log))
+	// Serve lines after the offset the client asked for.
+	var after int
+	fmt.Sscanf(cmd[strings.Index(cmd, "-v a=")+5:], "%d", &after)
+	for i := after; i < v.revealed; i++ {
+		onLine(v.log[i])
+	}
+	status := "running"
+	if v.exitAfter > 0 && v.polls >= v.exitAfter && v.revealed == len(v.log) {
+		status = fmt.Sprintf("%d", v.exitCode)
+	}
+	onLine(fmt.Sprintf("HYPERDROP-POLL:%d:%s", v.revealed, status))
+	return 0, nil
 }
-func (f *fakeSession) Close() {}
 
-type fakeDialer struct{ s *fakeSession }
+type vpsDialer struct{ v *fakeVPS }
 
-func (d fakeDialer) Connect(host string, port int, user string, auth Auth) (Session, error) {
-	return d.s, nil
+func (d vpsDialer) Connect(host string, port int, user string, auth Auth) (Session, error) {
+	d.v.dials++
+	if d.v.dials > d.v.okDials && d.v.dialErrs > 0 {
+		d.v.dialErrs--
+		return nil, errors.New("no route to host")
+	}
+	return &vpsSession{v: d.v}, nil
 }
 
-func TestProvisionSuccess(t *testing.T) {
-	s := &fakeSession{uploads: map[string][]byte{}, lines: []string{
-		"HYPERDROP-STEP:1:docker", "installing…", "HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
-	p := &Provisioner{Dialer: fakeDialer{s}, Tarball: []byte("tgz")}
+func newProv(v *fakeVPS) *Provisioner {
+	return &Provisioner{Dialer: vpsDialer{v}, Tarball: []byte("tgz"),
+		PollInterval: time.Millisecond, Sleep: func(time.Duration) {}}
+}
+
+func kinds(events []Event) string {
+	out := ""
+	for _, e := range events {
+		out += e.Kind + " "
+	}
+	return out
+}
+
+func TestProvisionSuccessAcrossPolls(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, perPoll: 2, exitAfter: 2, exitCode: 0,
+		log: []string{"HYPERDROP-STEP:1:docker", "installing…", "HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
+	p := newProv(v)
 	var events []Event
 	err := p.Provision(Request{Host: "203.0.113.9", Port: 22, User: "root", Auth: Auth{Password: "pw"}, Token: "tok"},
 		func(e Event) { events = append(events, e) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(s.uploads[RemoteTarballPath]) != "tgz" || !strings.Contains(string(s.uploads[RemoteScriptPath]), "HYPERDROP-STEP") {
-		t.Fatal("uploads wrong (embed missing?)")
+	if kinds(events) != "step output step done " {
+		t.Fatalf("events %q", kinds(events))
 	}
-	kinds := ""
-	for _, e := range events {
-		kinds += e.Kind + " "
+	// Staged uploads + secrets in the run wrapper, not the exec command line.
+	if string(v.uploads[RemoteTarballPath+".new"]) != "tgz" {
+		t.Fatal("tarball not staged as .new")
 	}
-	if kinds != "step output step done " {
-		t.Fatalf("events %q", kinds)
+	if !strings.Contains(string(v.uploads[RemoteScriptPath+".new"]), "HYPERDROP-STEP") {
+		t.Fatal("script upload missing")
 	}
-	if !strings.Contains(s.execCmd, "HYPERDROP_TOKEN='tok'") || !strings.Contains(s.execCmd, "HYPERDROP_IP='203.0.113.9'") {
-		t.Fatalf("cmd %q", s.execCmd)
+	run := string(v.uploads[RemoteRunPath+".new"])
+	if !strings.Contains(run, "HYPERDROP_TOKEN='tok'") || !strings.Contains(run, "HYPERDROP_IP='203.0.113.9'") ||
+		!strings.Contains(run, RemoteExitPath) {
+		t.Fatalf("run wrapper %q", run)
 	}
-}
-
-func TestProvisionPrivateOmitsIP(t *testing.T) {
-	if strings.Contains(Command(Request{Host: "192.168.1.53", Token: "t"}), "HYPERDROP_IP") {
-		t.Fatal("private host should omit IP")
+	launcher := v.execs[0]
+	for _, want := range []string{"nohup", RemotePIDPath, RemoteLogPath, "chmod 600"} {
+		if !strings.Contains(launcher, want) {
+			t.Fatalf("launcher missing %q: %s", want, launcher)
+		}
+	}
+	// Second poll must resume after the 2 lines the first one consumed.
+	if !strings.Contains(v.execs[2], "-v a=2") {
+		t.Fatalf("second poll offset wrong: %s", v.execs[2])
 	}
 }
 
 func TestProvisionFailure(t *testing.T) {
-	s := &fakeSession{uploads: map[string][]byte{}, exit: 1, lines: []string{"HYPERDROP-STEP:3:build", "boom", "HYPERDROP-FAIL:build"}}
-	p := &Provisioner{Dialer: fakeDialer{s}, Tarball: []byte("x")}
-	err := p.Provision(Request{Host: "h", Token: "t", Auth: Auth{Password: "p"}}, func(Event) {})
+	v := &fakeVPS{uploads: map[string][]byte{}, exitAfter: 1, exitCode: 1,
+		log: []string{"HYPERDROP-STEP:3:build", "boom", "HYPERDROP-FAIL:build"}}
+	err := newProv(v).Provision(Request{Host: "h", Token: "t", Auth: Auth{Password: "p"}}, func(Event) {})
 	se, ok := err.(*ScriptError)
 	if !ok || se.Label != "build" || len(se.Tail) == 0 {
 		t.Fatalf("err %v", err)
@@ -76,10 +149,98 @@ func TestProvisionFailure(t *testing.T) {
 }
 
 func TestExitZeroWithoutDoneFails(t *testing.T) {
-	s := &fakeSession{uploads: map[string][]byte{}, lines: []string{"hi"}}
-	p := &Provisioner{Dialer: fakeDialer{s}, Tarball: []byte("x")}
-	if err := p.Provision(Request{Host: "h", Token: "t"}, func(Event) {}); err == nil {
+	v := &fakeVPS{uploads: map[string][]byte{}, exitAfter: 1, exitCode: 0, log: []string{"hi"}}
+	if err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {}); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestDropReconnectsAndResumes(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, perPoll: 1, exitAfter: 4, exitCode: 0,
+		failPolls: map[int]bool{2: true}, dialErrs: 0,
+		log: []string{"HYPERDROP-STEP:1:docker", "HYPERDROP-STEP:5:run", "HYPERDROP-DONE"}}
+	p := newProv(v)
+	var events []Event
+	err := p.Provision(Request{Host: "h", Token: "t"}, func(e Event) { events = append(events, e) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(kinds(events), "reconnect") {
+		t.Fatalf("no reconnect event: %q", kinds(events))
+	}
+	if v.dials < 2 {
+		t.Fatalf("dials = %d, want a re-dial after the drop", v.dials)
+	}
+	// The poll after the drop resumes from the 1 line already consumed.
+	resumed := false
+	for _, cmd := range v.execs {
+		if strings.Contains(cmd, "-v a=1") {
+			resumed = true
+		}
+	}
+	if !resumed {
+		t.Fatalf("no poll resumed from offset 1: %v", v.execs)
+	}
+	if kinds(events) != "step reconnect step done " {
+		t.Fatalf("events %q", kinds(events))
+	}
+}
+
+func TestOfflineBudgetExhausted(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, perPoll: 1,
+		failPolls: map[int]bool{1: true}, okDials: 1, dialErrs: 1 << 30, // never reconnects
+		log: []string{"x"}}
+	p := newProv(v)
+	var waited time.Duration
+	p.Sleep = func(d time.Duration) { waited += d }
+	err := p.Provision(Request{Host: "h", Token: "t"}, func(Event) {})
+	if !errors.Is(err, ErrWatchLost) {
+		t.Fatalf("err = %v, want ErrWatchLost", err)
+	}
+	if waited < offlineBudget {
+		t.Fatalf("gave up after only %v", waited)
+	}
+}
+
+func TestAttachedRunIsWatchedNotRestarted(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, attached: true, exitAfter: 1, exitCode: 0,
+		log: []string{"HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
+	var events []Event
+	err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(e Event) { events = append(events, e) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(events) != "step done " {
+		t.Fatalf("events %q", kinds(events))
+	}
+	// First poll starts from 0 → the whole log replays (checklist repopulates).
+	if !strings.Contains(v.execs[1], "-v a=0") {
+		t.Fatalf("attach did not replay from 0: %s", v.execs[1])
+	}
+}
+
+func TestParsePoll(t *testing.T) {
+	for line, want := range map[string]struct {
+		total  int64
+		status string
+		ok     bool
+	}{
+		"HYPERDROP-POLL:12:running": {12, "running", true},
+		"HYPERDROP-POLL:  3:0":      {3, "0", true},
+		"HYPERDROP-POLL:4:1":        {4, "1", true},
+		"random log line":           {0, "", false},
+		"HYPERDROP-POLL:xyz":        {0, "", false},
+	} {
+		total, status, ok := parsePoll(line)
+		if total != want.total || status != want.status || ok != want.ok {
+			t.Errorf("parsePoll(%q) = %d %q %v", line, total, status, ok)
+		}
+	}
+}
+
+func TestProvisionPrivateOmitsIP(t *testing.T) {
+	if strings.Contains(Command(Request{Host: "192.168.1.53", Token: "t"}), "HYPERDROP_IP") {
+		t.Fatal("private host should omit IP")
 	}
 }
 
