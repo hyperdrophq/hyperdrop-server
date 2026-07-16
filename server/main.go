@@ -30,7 +30,7 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-const version = "2.6.0"
+const version = "2.7.0"
 
 // tlsSubject returns the certificate subject to manage — a public IPv4 from
 // HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
@@ -87,13 +87,32 @@ func main() {
 		st.ReservePercent = pct
 	}
 
+	housekeep := func() {
+		if n, err := st.DeleteExpired(); err != nil {
+			log.Printf("expiry sweep: %v", err)
+		} else if n > 0 {
+			log.Printf("expiry sweep: removed %d expired share(s)", n)
+		}
+		if n, err := st.SweepEmpty(time.Hour); err != nil {
+			log.Printf("empty sweep: %v", err)
+		} else if n > 0 {
+			log.Printf("empty sweep: removed %d abandoned share(s)", n)
+		}
+		if n, err := st.GCBlobs(); err != nil {
+			log.Printf("blob gc: %v", err)
+		} else if n > 0 {
+			log.Printf("blob gc: removed %d orphaned blob(s)", n)
+		}
+	}
+	if n, err := st.MigrateBlobs(); err != nil {
+		log.Printf("blob migration: %v", err)
+	} else if n > 0 {
+		log.Printf("blob migration: folded %d file(s) into the blob store", n)
+	}
+	housekeep()
 	go func() {
 		for range time.Tick(5 * time.Minute) {
-			if n, err := st.DeleteExpired(); err != nil {
-				log.Printf("expiry sweep: %v", err)
-			} else if n > 0 {
-				log.Printf("expiry sweep: removed %d expired share(s)", n)
-			}
+			housekeep()
 		}
 	}()
 

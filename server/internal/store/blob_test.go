@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,5 +168,38 @@ func TestMigrateBlobsFoldsLegacyFiles(t *testing.T) {
 	}
 	if n2, _ := s.MigrateBlobs(); n2 != 0 {
 		t.Fatalf("second run migrated %d, want 0 (idempotent)", n2)
+	}
+}
+
+func TestLinkExisting(t *testing.T) {
+	s, _ := New(t.TempDir())
+	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
+	content := "content to be linked"
+	s.AddFile(sh1.ID, "orig.txt", strings.NewReader(content), -1)
+	g1, _ := s.Get(sh1.ID)
+	hash := g1.Files[0].SHA256
+
+	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	if err := s.LinkExisting(sh2.ID, "copy.txt", hash, int64(len(content))); err != nil {
+		t.Fatal(err)
+	}
+	g2, _ := s.Get(sh2.ID)
+	if g2.Files[0].SHA256 != hash || g2.Files[0].Size != int64(len(content)) {
+		t.Fatalf("linked entry = %+v", g2.Files[0])
+	}
+	p, _ := s.FilePath(sh2.ID, "copy.txt")
+	if data, _ := os.ReadFile(p); string(data) != content {
+		t.Fatalf("content = %q", data)
+	}
+	// Unknown hash and size mismatch both miss.
+	bogus := strings.Repeat("ab", 32)
+	if err := s.LinkExisting(sh2.ID, "x.txt", bogus, 5); !errors.Is(err, ErrNoBlob) {
+		t.Fatalf("unknown hash: %v, want ErrNoBlob", err)
+	}
+	if err := s.LinkExisting(sh2.ID, "x.txt", hash, 999); !errors.Is(err, ErrNoBlob) {
+		t.Fatalf("size mismatch: %v, want ErrNoBlob", err)
+	}
+	if err := s.LinkExisting(sh2.ID, "x.txt", "nothex", 1); !errors.Is(err, ErrBadPath) {
+		t.Fatalf("bad hash: %v, want ErrBadPath", err)
 	}
 }

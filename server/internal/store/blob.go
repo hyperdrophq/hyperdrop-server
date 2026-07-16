@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -70,6 +71,58 @@ func (s *Store) commitPart(part, final string) (string, error) {
 	}
 	os.Remove(part)
 	return hash, nil
+}
+
+// ErrNoBlob: LinkExisting found no stored content with that hash/size — the
+// client must upload the bytes.
+var ErrNoBlob = errors.New("no such blob")
+
+func isHexHash(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// LinkExisting satisfies an upload from the blob store: when content with
+// the given hash (and size, as a sanity check) already exists, it is
+// hardlinked into the share and recorded — no transfer needed.
+func (s *Store) LinkExisting(id, relPath, hash string, size int64) error {
+	if !ValidRelPath(relPath) {
+		return fmt.Errorf("%w: %q", ErrBadPath, relPath)
+	}
+	if !isHexHash(hash) {
+		return fmt.Errorf("%w: sha256 must be 64 lowercase hex chars", ErrBadPath)
+	}
+	if _, err := s.Get(id); err != nil {
+		return err
+	}
+	s.blobMu.Lock()
+	defer s.blobMu.Unlock()
+	blob := s.blobPath(hash)
+	fi, err := os.Stat(blob)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrNoBlob
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Size() != size {
+		return ErrNoBlob
+	}
+	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return err
+	}
+	if err := linkInto(blob, final); err != nil {
+		return err
+	}
+	return s.recordFile(id, relPath, size, hash)
 }
 
 // MigrateBlobs folds files stored before the dedup era (meta entries with no

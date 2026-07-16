@@ -35,6 +35,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/shares", h.auth(h.createShare))
 	mux.Handle("GET /api/shares", h.auth(h.listShares))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
+	mux.Handle("POST /api/shares/{id}/link", h.auth(h.linkFile))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	mux.Handle("GET /api/usage", h.auth(h.usage))
@@ -189,6 +190,35 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	h.writeUploadDone(w, id, rel, size)
 }
 
+// linkFile is the dedup skip-upload: if the server already holds content
+// with the client's hash, it links it into the share — 201 like a completed
+// upload. 404 "no blob" tells the client to PUT the bytes normally.
+func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path   string `json:"path"`
+		SHA256 string `json:"sha256"`
+		Size   int64  `json:"size"`
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	err = h.st.LinkExisting(r.PathValue("id"), req.Path, req.SHA256, req.Size)
+	switch {
+	case errors.Is(err, store.ErrNoBlob):
+		writeError(w, http.StatusNotFound, "no blob")
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "share not found")
+	case errors.Is(err, store.ErrBadPath):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		h.writeUploadDone(w, r.PathValue("id"), req.Path, req.Size)
+	}
+}
+
 // writeUploadError maps store errors to upload HTTP statuses.
 func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 	switch {
@@ -206,16 +236,16 @@ func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 // writeUploadDone sends the 201 upload response, echoing the stored size (the
 // client hard-fails on mismatch) and the file's public slug.
 func (h *handler) writeUploadDone(w http.ResponseWriter, id, rel string, size int64) {
-	slug := ""
+	slug, sha := "", ""
 	if sh, err := h.st.Get(id); err == nil {
 		for _, f := range sh.Files {
 			if f.Path == rel {
-				slug = f.Slug
+				slug, sha = f.Slug, f.SHA256
 				break
 			}
 		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"path": rel, "size": size, "slug": slug})
+	writeJSON(w, http.StatusCreated, map[string]any{"path": rel, "size": size, "slug": slug, "sha256": sha})
 }
 
 // uploadStatus tells a resuming client where an upload stands: pending bytes
