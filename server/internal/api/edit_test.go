@@ -1,0 +1,257 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/store"
+)
+
+func patchShare(t *testing.T, h http.Handler, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body)
+}
+
+type patchResp struct {
+	ID          string `json:"id"`
+	HasPassword bool   `json:"hasPassword"`
+	ExpiresAt   *time.Time
+	Pending     []struct {
+		Kind    string    `json:"kind"`
+		ApplyAt time.Time `json:"applyAt"`
+		Clear   bool      `json:"clear"`
+	} `json:"pending"`
+}
+
+// decodePatch decodes into a FRESH struct — omitempty fields would
+// otherwise keep stale values when reusing one across responses.
+func decodePatch(t *testing.T, rec *httptest.ResponseRecorder) patchResp {
+	t.Helper()
+	var r patchResp
+	unmarshal(t, rec, &r)
+	return r
+}
+
+func TestPatchSetAndRemovePassword(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "x")
+
+	rec := patchShare(t, h, id, `{"password":"secret"}`)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
+	}
+	resp := decodePatch(t, rec)
+	if !resp.HasPassword {
+		t.Fatal("hasPassword should be true after set")
+	}
+
+	rec = patchShare(t, h, id, `{"password":""}`)
+	resp = decodePatch(t, rec)
+	if resp.HasPassword {
+		t.Fatal("hasPassword should be false after removal")
+	}
+}
+
+func TestPatchSetAndRemoveExpiry(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "x")
+
+	rec := patchShare(t, h, id, `{"expiresInSeconds":3600}`)
+	resp := decodePatch(t, rec)
+	if resp.ExpiresAt == nil {
+		t.Fatal("expiresAt not set")
+	}
+
+	rec = patchShare(t, h, id, `{"expiresInSeconds":0}`)
+	resp = decodePatch(t, rec)
+	if resp.ExpiresAt != nil {
+		t.Fatalf("expiresAt = %v, want cleared", resp.ExpiresAt)
+	}
+}
+
+func TestPatchScheduledChange(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	id := createShare(t, h, "x")
+
+	rec := patchShare(t, h, id, `{"password":"secret","applyInSeconds":3600}`)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
+	}
+	resp := decodePatch(t, rec)
+	if resp.HasPassword {
+		t.Fatal("password must not apply before its time")
+	}
+	if len(resp.Pending) != 1 || resp.Pending[0].Kind != "password" || resp.Pending[0].Clear {
+		t.Fatalf("pending = %+v", resp.Pending)
+	}
+
+	// Force the action due (the schedule-time hash is preserved), then read.
+	sh, _ := st.Get(id)
+	st.SchedulePending(id, store.PendingAction{Kind: store.PendingPassword,
+		ApplyAt: time.Now().Add(-time.Second), PasswordHash: mustPendingHash(t, st, id)})
+	_ = sh
+	rec = doReq(t, h, "GET", "/api/shares", testToken, "")
+	var list struct {
+		Shares []patchResp `json:"shares"`
+	}
+	unmarshal(t, rec, &list)
+	if len(list.Shares) != 1 || !list.Shares[0].HasPassword || len(list.Shares[0].Pending) != 0 {
+		t.Fatalf("due schedule not applied on read: %+v", list.Shares)
+	}
+}
+
+// mustPendingHash digs the scheduled bcrypt hash back out so the test can
+// re-schedule it in the past without knowing bcrypt internals.
+func mustPendingHash(t *testing.T, st *store.Store, id string) string {
+	t.Helper()
+	sh, err := st.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range sh.Pending {
+		if p.Kind == store.PendingPassword {
+			return p.PasswordHash
+		}
+	}
+	t.Fatal("no pending password action")
+	return ""
+}
+
+func TestPatchScheduledExpiryStartsAtApply(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "x")
+
+	rec := patchShare(t, h, id, `{"expiresInSeconds":3600,"applyInSeconds":600}`)
+	resp := decodePatch(t, rec)
+	if resp.ExpiresAt != nil {
+		t.Fatal("expiry must not be live yet")
+	}
+	if len(resp.Pending) != 1 || resp.Pending[0].Kind != "expiry" {
+		t.Fatalf("pending = %+v", resp.Pending)
+	}
+	// applyAt ≈ now+600s (the stored ExpiresAt = applyAt+3600 is internal).
+	wantApply := time.Now().Add(600 * time.Second)
+	if d := resp.Pending[0].ApplyAt.Sub(wantApply); d < -5*time.Second || d > 5*time.Second {
+		t.Fatalf("applyAt = %v, want ≈ %v", resp.Pending[0].ApplyAt, wantApply)
+	}
+}
+
+func TestPatchCancelPending(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "x")
+	patchShare(t, h, id, `{"password":"p","applyInSeconds":3600}`)
+	patchShare(t, h, id, `{"expiresInSeconds":60,"applyInSeconds":3600}`)
+
+	rec := patchShare(t, h, id, `{"cancelPending":"password"}`)
+	resp := decodePatch(t, rec)
+	if len(resp.Pending) != 1 || resp.Pending[0].Kind != "expiry" {
+		t.Fatalf("pending = %+v, want only expiry", resp.Pending)
+	}
+
+	rec = patchShare(t, h, id, `{"cancelPending":"all"}`)
+	resp = decodePatch(t, rec)
+	if len(resp.Pending) != 0 {
+		t.Fatalf("pending = %+v, want none", resp.Pending)
+	}
+}
+
+func TestPatchValidation(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "x")
+	for body, want := range map[string]int{
+		``:                                     400,
+		`{}`:                                   400,
+		`{"cancelPending":"bogus"}`:            400,
+		`{"expiresInSeconds":-5}`:              400,
+		`{"password":"x","applyInSeconds":-1}`: 400,
+	} {
+		if rec := patchShare(t, h, id, body); rec.Code != want {
+			t.Errorf("body %q: status = %d, want %d (%s)", body, rec.Code, want, rec.Body)
+		}
+	}
+	if rec := patchShare(t, h, "missing123", `{"password":"x"}`); rec.Code != 404 {
+		t.Errorf("missing share: status = %d, want 404", rec.Code)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, "", `{"password":"x"}`); rec.Code != 401 {
+		t.Errorf("no token: status = %d, want 401", rec.Code)
+	}
+}
+
+func TestPasswordChangeRevokesCookies(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"x","password":"first"}`)
+	var created struct {
+		ID string `json:"id"`
+	}
+	unmarshal(t, rec, &created)
+	id := created.ID
+	doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", testToken, "hello")
+
+	// Unlock with the password → cookie.
+	rec = doReqForm(t, h, "POST", "/p/"+id, "password=first&next=/s/"+id)
+	if rec.Code != 303 {
+		t.Fatalf("unlock status = %d", rec.Code)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("no access cookie set")
+	}
+
+	withCookie := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/s/"+id, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	// A single-file share listing 302s to the file when access is granted.
+	if w := withCookie(); w.Code != 302 {
+		t.Fatalf("cookie should grant access (302 to the file): %d %s", w.Code, w.Body)
+	}
+
+	// Change the password → old cookie must stop working.
+	patchShare(t, h, id, `{"password":"second"}`)
+	if w := withCookie(); w.Code != 200 || !strings.Contains(w.Body.String(), "password-protected") {
+		t.Fatalf("old cookie survived a password change: %d", w.Code)
+	}
+}
+
+func TestUploadReplaces(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "x")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/report-v1.pdf", testToken, "old bytes")
+	var up struct {
+		Slug string `json:"slug"`
+	}
+	unmarshal(t, rec, &up)
+	oldSlug := up.Slug
+
+	rec = doReq(t, h, "PUT", "/api/shares/"+id+"/files/report-final.pdf?replaces=report-v1.pdf", testToken, "new bytes")
+	if rec.Code != 201 {
+		t.Fatalf("replace upload status = %d body %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &up)
+	if up.Slug != oldSlug {
+		t.Fatalf("slug = %s, want inherited %s", up.Slug, oldSlug)
+	}
+
+	// The old public link now serves the new content under the new name.
+	w := doReq(t, h, "GET", "/d/"+id+"/"+oldSlug, "", "")
+	if w.Code != 200 || w.Body.String() != "new bytes" {
+		t.Fatalf("old link: %d %q", w.Code, w.Body)
+	}
+	if cd := w.Header().Get("Content-Disposition"); !strings.Contains(cd, "report-final.pdf") {
+		t.Fatalf("Content-Disposition = %q, want the new name", cd)
+	}
+
+	// Ghost target → 400.
+	rec = doReq(t, h, "PUT", "/api/shares/"+id+"/files/other.txt?replaces=ghost.txt", testToken, "x")
+	if rec.Code != 400 {
+		t.Fatalf("ghost replaces: status = %d, want 400", rec.Code)
+	}
+}

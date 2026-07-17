@@ -86,8 +86,15 @@ type Share struct {
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// PasswordHash: bcrypt hash gating the public routes. Empty = open.
 	// Server-only — the API never returns it.
-	PasswordHash string      `json:"passwordHash,omitempty"`
-	Files        []FileEntry `json:"files"`
+	PasswordHash string `json:"passwordHash,omitempty"`
+	// PasswordGen increments on every password set/change/removal. Access
+	// cookies are HMAC-bound to it, so any password change revokes cookies
+	// issued before it.
+	PasswordGen int `json:"passwordGen,omitempty"`
+	// Pending holds scheduled password/expiry changes (at most one per
+	// kind), applied when their time comes. See edit.go.
+	Pending []PendingAction `json:"pending,omitempty"`
+	Files   []FileEntry     `json:"files"`
 }
 
 // Expired reports whether the share's expiry has passed.
@@ -244,7 +251,23 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	return sh, nil
 }
 
+// Get returns the share, first applying (and persisting) any scheduled
+// change whose time has come — so a pending "remove password in 1 h" takes
+// effect at the exact scheduled second for every reader.
 func (s *Store) Get(id string) (Share, error) {
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	if sh.hasDue(time.Now()) {
+		return s.applyDueAndPersist(id)
+	}
+	return sh, nil
+}
+
+// getRaw reads meta.json without touching pending actions. Internal callers
+// that already hold s.mu MUST use this, not Get.
+func (s *Store) getRaw(id string) (Share, error) {
 	data, err := os.ReadFile(filepath.Join(s.shareDir(id), "meta.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return Share{}, ErrNotFound
@@ -371,7 +394,7 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sh, err := s.Get(id)
+	sh, err := s.getRaw(id)
 	if err != nil {
 		return err
 	}

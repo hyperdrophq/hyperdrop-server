@@ -40,6 +40,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(h.linkFile))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
+	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	mux.Handle("GET /api/usage", h.auth(h.usage))
 	mux.HandleFunc("GET /s/{id}", h.sharePage)
@@ -97,8 +98,17 @@ type shareOut struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
-	Files       []fileOut  `json:"files"`
-	TotalSize   int64      `json:"totalSize"`
+	// Pending mirrors scheduled password/expiry changes — hashes stay
+	// server-only, clients see only kind/when/set-vs-clear.
+	Pending   []pendingOut `json:"pending,omitempty"`
+	Files     []fileOut    `json:"files"`
+	TotalSize int64        `json:"totalSize"`
+}
+
+type pendingOut struct {
+	Kind    string    `json:"kind"`
+	ApplyAt time.Time `json:"applyAt"`
+	Clear   bool      `json:"clear,omitempty"`
 }
 
 // fileOut is a FileEntry as API responses show it — the stored mime stays
@@ -123,11 +133,127 @@ func toShareOut(sh store.Share) shareOut {
 		total += f.Size
 		files = append(files, toFileOut(f))
 	}
+	var pending []pendingOut
+	for _, p := range sh.Pending {
+		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
+	}
 	return shareOut{
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
-		Files: files, TotalSize: total,
+		Pending: pending, Files: files, TotalSize: total,
 	}
+}
+
+// updateShare edits an existing share's password/expiry — immediately, or
+// scheduled via applyInSeconds (the server applies it later; the client can
+// be offline). Editing an already-expired-but-unswept share is allowed and
+// can rescue it by setting a new expiry.
+func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		// Pointer semantics: absent = leave unchanged. "" removes the
+		// password; expiresInSeconds 0 removes the expiry.
+		Password         *string `json:"password"`
+		ExpiresInSeconds *int64  `json:"expiresInSeconds"`
+		// ApplyInSeconds > 0 schedules the change(s) instead of applying now.
+		ApplyInSeconds int64 `json:"applyInSeconds"`
+		// CancelPending: "password" | "expiry" | "all".
+		CancelPending string `json:"cancelPending"`
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" {
+		writeError(w, http.StatusBadRequest, "nothing to change")
+		return
+	}
+	if req.ApplyInSeconds < 0 || (req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0) {
+		writeError(w, http.StatusBadRequest, "negative duration")
+		return
+	}
+	var hash string
+	if req.Password != nil && *req.Password != "" {
+		b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "hashing password")
+			return
+		}
+		hash = string(b)
+	}
+
+	var sh store.Share
+	apply := func(f func() (store.Share, error)) bool {
+		sh, err = f()
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "share not found")
+			return false
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return false
+		}
+		return true
+	}
+
+	switch req.CancelPending {
+	case "":
+	case store.PendingPassword, store.PendingExpiry, "all":
+		if !apply(func() (store.Share, error) { return h.st.CancelPending(id, req.CancelPending) }) {
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "cancelPending must be password, expiry, or all")
+		return
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if req.ApplyInSeconds == 0 {
+		opts := store.UpdateOptions{}
+		if req.Password != nil {
+			opts.SetPassword, opts.PasswordHash = true, hash
+		}
+		if req.ExpiresInSeconds != nil {
+			opts.SetExpiry = true
+			if *req.ExpiresInSeconds > 0 {
+				exp := now.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
+				opts.ExpiresAt = &exp
+			}
+		}
+		if opts.SetPassword || opts.SetExpiry {
+			if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
+				return
+			}
+		}
+	} else {
+		applyAt := now.Add(time.Duration(req.ApplyInSeconds) * time.Second)
+		if req.Password != nil {
+			a := store.PendingAction{Kind: store.PendingPassword, ApplyAt: applyAt,
+				Clear: *req.Password == "", PasswordHash: hash}
+			if !apply(func() (store.Share, error) { return h.st.SchedulePending(id, a) }) {
+				return
+			}
+		}
+		if req.ExpiresInSeconds != nil {
+			a := store.PendingAction{Kind: store.PendingExpiry, ApplyAt: applyAt,
+				Clear: *req.ExpiresInSeconds == 0}
+			if *req.ExpiresInSeconds > 0 {
+				exp := applyAt.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
+				a.ExpiresAt = &exp
+			}
+			if !apply(func() (store.Share, error) { return h.st.SchedulePending(id, a) }) {
+				return
+			}
+		}
+	}
+
+	if sh.ID == "" { // only a cancel of nothing, or no-op combination
+		if !apply(func() (store.Share, error) { return h.st.Get(id) }) {
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, toShareOut(sh))
 }
 
 func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
@@ -191,6 +317,9 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
+	// ?replaces=<oldpath>: once this upload commits, the new file inherits
+	// oldpath's public slug and oldpath is removed — links keep working.
+	replaces := r.URL.Query().Get("replaces")
 
 	// Optional transport compression: the body is decompressed while being
 	// received, so everything downstream (offsets, sizes, hashes) stays in
@@ -237,6 +366,9 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		case !committed:
 			writeJSON(w, http.StatusAccepted, map[string]any{"offset": size})
 		default:
+			if !h.applyReplaces(w, id, rel, replaces) {
+				return
+			}
 			h.writeUploadDone(w, id, rel, size)
 		}
 		return
@@ -247,7 +379,30 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		h.writeUploadError(w, err)
 		return
 	}
+	if !h.applyReplaces(w, id, rel, replaces) {
+		return
+	}
 	h.writeUploadDone(w, id, rel, size)
+}
+
+// applyReplaces runs the ?replaces= slug transfer after a committed upload.
+// Returns false if it wrote an error response.
+func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string) bool {
+	if replaces == "" {
+		return true
+	}
+	if _, err := h.st.ReplaceEntry(id, rel, replaces); err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, store.ErrBadPath):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return false
+	}
+	return true
 }
 
 // linkFile is the dedup skip-upload: if the server already holds content

@@ -13,10 +13,11 @@ import (
 )
 
 // currentSchema is the data layout this binary writes: content-addressed
-// blobs + per-file recorded MIME. (The number is not 1 because pre-release
-// dev servers already stamped 2; the value only ever compares, never
-// resets.)
-const currentSchema = 2
+// blobs + per-file recorded MIME (2), plus share editing state — pending
+// actions, password generation, share kind (3). (The number is not 1
+// because pre-release dev servers already stamped 2; the value only ever
+// compares, never resets.)
+const currentSchema = 3
 
 // ErrSchemaTooNew: the data dir was written by a newer server binary.
 var ErrSchemaTooNew = errors.New("data schema is newer than this server — deploy the current server version")

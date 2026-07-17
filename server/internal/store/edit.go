@@ -1,0 +1,226 @@
+// Post-creation share editing: immediate or scheduled password/expiry
+// changes, and slug-preserving content replacement. Scheduled changes are
+// PendingActions in meta.json, applied lazily whenever the share is read
+// (Get) — so they take effect at the exact scheduled second for readers —
+// and swept up by the periodic housekeeping List pass for shares nobody
+// reads.
+package store
+
+import (
+	"fmt"
+	"os"
+	"time"
+)
+
+// Pending-action kinds.
+const (
+	PendingPassword = "password"
+	PendingExpiry   = "expiry"
+)
+
+// PendingAction is a scheduled mutation of a share's access controls. At
+// most one action per Kind is held; scheduling a new one replaces it.
+type PendingAction struct {
+	Kind    string    `json:"kind"` // PendingPassword | PendingExpiry
+	ApplyAt time.Time `json:"applyAt"`
+	// Clear removes the field instead of setting it.
+	Clear bool `json:"clear,omitempty"`
+	// PasswordHash: bcrypt, hashed at schedule time — plaintext is never
+	// persisted.
+	PasswordHash string `json:"passwordHash,omitempty"`
+	// ExpiresAt: the absolute expiry instant, computed at schedule time
+	// (applyAt + requested duration — the expiry clock starts at apply).
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+}
+
+// UpdateOptions is an immediate share mutation. The Set flags give tri-state
+// semantics: false = leave the field alone.
+type UpdateOptions struct {
+	SetPassword  bool
+	PasswordHash string // "" with SetPassword = remove the password
+	SetExpiry    bool
+	ExpiresAt    *time.Time // nil with SetExpiry = never expires
+}
+
+// hasDue reports whether any pending action's time has come.
+func (s Share) hasDue(now time.Time) bool {
+	for _, p := range s.Pending {
+		if !now.Before(p.ApplyAt) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyDue mutates sh in place, applying (and removing) every due pending
+// action. Reports whether anything changed.
+func applyDue(sh *Share, now time.Time) bool {
+	remaining := sh.Pending[:0]
+	changed := false
+	for _, p := range sh.Pending {
+		if now.Before(p.ApplyAt) {
+			remaining = append(remaining, p)
+			continue
+		}
+		switch p.Kind {
+		case PendingPassword:
+			if p.Clear {
+				sh.PasswordHash = ""
+			} else {
+				sh.PasswordHash = p.PasswordHash
+			}
+			sh.PasswordGen++ // revoke previously issued access cookies
+		case PendingExpiry:
+			if p.Clear {
+				sh.ExpiresAt = nil
+			} else {
+				sh.ExpiresAt = p.ExpiresAt
+			}
+		}
+		changed = true
+	}
+	sh.Pending = remaining
+	if len(sh.Pending) == 0 {
+		sh.Pending = nil
+	}
+	return changed
+}
+
+func dropPending(sh *Share, kind string) {
+	remaining := sh.Pending[:0]
+	for _, p := range sh.Pending {
+		if p.Kind != kind {
+			remaining = append(remaining, p)
+		}
+	}
+	sh.Pending = remaining
+	if len(sh.Pending) == 0 {
+		sh.Pending = nil
+	}
+}
+
+// applyDueAndPersist re-reads the share under the meta lock, applies due
+// pending actions, and persists. Called from Get when a stale read shows
+// due work.
+func (s *Store) applyDueAndPersist(id string) (Share, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	if applyDue(&sh, time.Now()) {
+		if err := s.writeMeta(sh); err != nil {
+			return Share{}, err
+		}
+	}
+	return sh, nil
+}
+
+// UpdateShare applies an immediate password/expiry change. An immediate
+// change to a field also cancels any pending action on that same field.
+// Due pending actions on other fields are applied first.
+func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	applyDue(&sh, time.Now())
+	if opts.SetPassword {
+		sh.PasswordHash = opts.PasswordHash
+		sh.PasswordGen++
+		dropPending(&sh, PendingPassword)
+	}
+	if opts.SetExpiry {
+		sh.ExpiresAt = opts.ExpiresAt
+		dropPending(&sh, PendingExpiry)
+	}
+	if err := s.writeMeta(sh); err != nil {
+		return Share{}, err
+	}
+	return sh, nil
+}
+
+// SchedulePending queues a delayed change, replacing any pending action of
+// the same kind.
+func (s *Store) SchedulePending(id string, a PendingAction) (Share, error) {
+	if a.Kind != PendingPassword && a.Kind != PendingExpiry {
+		return Share{}, fmt.Errorf("unknown pending kind %q", a.Kind)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	applyDue(&sh, time.Now())
+	dropPending(&sh, a.Kind)
+	sh.Pending = append(sh.Pending, a)
+	if err := s.writeMeta(sh); err != nil {
+		return Share{}, err
+	}
+	return sh, nil
+}
+
+// ReplaceEntry transfers oldPath's public slug to newPath and removes
+// oldPath from the share (meta + disk), so a link that was already sent
+// keeps working with the new content — even under a different filename.
+// The new file must already be committed (recordFile ran). A same-path
+// "replace" is a no-op: plain re-upload already preserved the slug.
+func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
+	if !ValidRelPath(oldPath) {
+		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, oldPath)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	if oldPath == newPath {
+		return sh, nil
+	}
+	oldIdx, newIdx := -1, -1
+	for i := range sh.Files {
+		switch sh.Files[i].Path {
+		case oldPath:
+			oldIdx = i
+		case newPath:
+			newIdx = i
+		}
+	}
+	if oldIdx < 0 || newIdx < 0 {
+		return Share{}, fmt.Errorf("%w: replace target %q", ErrNotFound, oldPath)
+	}
+	sh.Files[newIdx].Slug = sh.Files[oldIdx].Slug
+	sh.Files = append(sh.Files[:oldIdx], sh.Files[oldIdx+1:]...)
+	if err := s.writeMeta(sh); err != nil {
+		return Share{}, err
+	}
+	if p, err := s.FilePath(id, oldPath); err == nil {
+		_ = os.Remove(p) // blob GC reclaims the content if orphaned
+	}
+	return sh, nil
+}
+
+// CancelPending removes pending actions: one kind, or all with kind "all".
+func (s *Store) CancelPending(id, kind string) (Share, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	applyDue(&sh, time.Now())
+	if kind == "all" {
+		sh.Pending = nil
+	} else {
+		dropPending(&sh, kind)
+	}
+	if err := s.writeMeta(sh); err != nil {
+		return Share{}, err
+	}
+	return sh, nil
+}

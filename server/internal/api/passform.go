@@ -16,19 +16,22 @@ const accessTTL = 12 * time.Hour
 
 func (h *handler) cookieName(id string) string { return "hd_" + id }
 
-// signAccess returns "<expUnix>.<hexMAC>" binding the share id to an expiry.
-func (h *handler) signAccess(id string, exp time.Time) string {
+// signAccess returns "<expUnix>.<hexMAC>" binding the share id to an expiry
+// and the share's password generation — changing or removing the password
+// bumps the generation, so cookies issued under the old password stop
+// verifying.
+func (h *handler) signAccess(id string, gen int, exp time.Time) string {
 	// "|" is a safe delimiter here because share IDs are 10-char base58
 	// (crypto/rand) and never contain it.
-	msg := id + "|" + strconv.FormatInt(exp.Unix(), 10)
+	msg := id + "|" + strconv.FormatInt(exp.Unix(), 10) + "|" + strconv.Itoa(gen)
 	mac := hmac.New(sha256.New, h.st.Secret())
 	mac.Write([]byte(msg))
 	return strconv.FormatInt(exp.Unix(), 10) + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
 // validAccess reports whether the request carries a valid, unexpired access
-// cookie for the share.
-func (h *handler) validAccess(r *http.Request, id string) bool {
+// cookie for the share at its current password generation.
+func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 	c, err := r.Cookie(h.cookieName(id))
 	if err != nil {
 		return false
@@ -41,14 +44,14 @@ func (h *handler) validAccess(r *http.Request, id string) bool {
 	if err != nil || time.Now().Unix() > expUnix {
 		return false
 	}
-	want := h.signAccess(id, time.Unix(expUnix, 0))
+	want := h.signAccess(id, gen, time.Unix(expUnix, 0))
 	return hmac.Equal([]byte(c.Value), []byte(want))
 }
 
-func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string) {
+func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {
 	exp := time.Now().Add(accessTTL)
 	http.SetCookie(w, &http.Cookie{
-		Name: h.cookieName(id), Value: h.signAccess(id, exp),
+		Name: h.cookieName(id), Value: h.signAccess(id, gen, exp),
 		Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil,
 	})

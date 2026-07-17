@@ -23,12 +23,12 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 	if sh.PasswordHash == "" {
 		return sh, true
 	}
-	if h.validAccess(r, sh.ID) {
+	if h.validAccess(r, sh.ID, sh.PasswordGen) {
 		return sh, true
 	}
 	if pw := r.URL.Query().Get("pw"); pw != "" &&
 		bcrypt.CompareHashAndPassword([]byte(sh.PasswordHash), []byte(pw)) == nil {
-		h.setAccessCookie(w, r, sh.ID)
+		h.setAccessCookie(w, r, sh.ID, sh.PasswordGen)
 		return sh, true
 	}
 	// Browser: show the password form, pre-filling the current path as `next`.
@@ -65,6 +65,6 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		h.renderPasswordForm(w, id, next, "Incorrect password — try again.", http.StatusUnauthorized)
 		return
 	}
-	h.setAccessCookie(w, r, id)
+	h.setAccessCookie(w, r, id, sh.PasswordGen)
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
