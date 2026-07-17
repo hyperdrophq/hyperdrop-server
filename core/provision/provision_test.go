@@ -248,6 +248,41 @@ func TestProvisionPrivateOmitsIP(t *testing.T) {
 	}
 }
 
+func TestCommandRootRunsDirect(t *testing.T) {
+	for _, user := range []string{"", "root"} {
+		cmd := Command(Request{Host: "203.0.113.9", Token: "t", User: user})
+		if strings.Contains(cmd, "sudo") {
+			t.Errorf("user %q: unexpected sudo in %q", user, cmd)
+		}
+		if !strings.HasPrefix(cmd, "HYPERDROP_TOKEN=") {
+			t.Errorf("user %q: command changed shape: %q", user, cmd)
+		}
+	}
+}
+
+func TestCommandNonRootWrapsSudo(t *testing.T) {
+	cmd := Command(Request{Host: "203.0.113.9", Token: "t", User: "ubuntu"})
+	want := "sudo -n env HYPERDROP_TOKEN='t' HYPERDROP_IP='203.0.113.9' sh " + RemoteScriptPath
+	if cmd != want {
+		t.Fatalf("cmd = %q, want %q", cmd, want)
+	}
+}
+
+func TestCommandNonRootQuoting(t *testing.T) {
+	cmd := Command(Request{Host: "h", Token: "a'b", User: "deploy"})
+	if !strings.HasPrefix(cmd, "sudo -n env ") || !strings.Contains(cmd, `HYPERDROP_TOKEN='a'\''b'`) {
+		t.Fatalf("cmd = %q", cmd)
+	}
+}
+
+func TestNeedsSudo(t *testing.T) {
+	for user, want := range map[string]bool{"": false, "root": false, "ubuntu": true, "ec2-user": true} {
+		if got := NeedsSudo(user); got != want {
+			t.Errorf("NeedsSudo(%q) = %v, want %v", user, got, want)
+		}
+	}
+}
+
 func TestShellQuote(t *testing.T) {
 	if !strings.Contains(Command(Request{Host: "h", Token: "a'b"}), `HYPERDROP_TOKEN='a'\''b'`) {
 		t.Fatal("bad quoting")

@@ -300,6 +300,14 @@ func parsePoll(line string) (total int64, status string, ok bool) {
 	return t, strings.TrimSpace(status), true
 }
 
+// SudoCheckCommand verifies passwordless sudo without side effects; -n
+// makes sudo fail instead of prompting (a prompt would hang a no-PTY exec).
+const SudoCheckCommand = "sudo -n true"
+
+// NeedsSudo reports whether provisioning as this SSH user requires
+// privilege elevation (anyone but root; empty defaults to root).
+func NeedsSudo(user string) bool { return user != "" && user != "root" }
+
 func Command(req Request) string {
 	env := []string{"HYPERDROP_TOKEN=" + shellQuote(req.Token)}
 	if IsPublicIPv4(req.Host) {
@@ -307,6 +315,12 @@ func Command(req Request) string {
 	}
 	if req.AcmeCA != "" {
 		env = append(env, "HYPERDROP_ACME_CA="+shellQuote(req.AcmeCA))
+	}
+	if NeedsSudo(req.User) {
+		// sudo strips the environment, so the vars ride on env(1); -n fails
+		// fast if sudo wants a password (the --check preflight catches that
+		// with an actionable message before any install starts).
+		return "sudo -n env " + strings.Join(env, " ") + " sh " + RemoteScriptPath
 	}
 	return strings.Join(env, " ") + " sh " + RemoteScriptPath
 }
