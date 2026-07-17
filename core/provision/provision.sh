@@ -36,6 +36,21 @@ fail() {
 
 echo "HYPERDROP-STEP:1:docker"
 if ! command -v docker >/dev/null 2>&1; then
+    # Fresh cloud VMs run their own package updates on first boot
+    # (cloud-init, unattended-upgrades) and hold the dpkg lock — installing
+    # Docker right away fails with "Could not get lock". Wait them out.
+    if command -v cloud-init >/dev/null 2>&1; then
+        cloud-init status --wait >/dev/null 2>&1 || true
+    fi
+    if command -v apt-get >/dev/null 2>&1; then
+        n=0
+        while ! apt-get -qq -o DPkg::Lock::Timeout=10 check >/dev/null 2>&1; do
+            n=$((n + 1))
+            if [ "$n" -eq 1 ]; then echo "waiting for the system's first-boot package updates to finish…"; fi
+            if [ "$n" -gt 40 ]; then fail "another package manager held the apt lock for over 10 minutes"; fi
+            sleep 5
+        done
+    fi
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL https://get.docker.com | sh || fail "docker install"
     elif command -v wget >/dev/null 2>&1; then
