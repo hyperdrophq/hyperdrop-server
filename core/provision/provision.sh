@@ -82,7 +82,15 @@ docker info >/dev/null 2>&1 || fail "docker daemon not running"
 echo "HYPERDROP-STEP:2:extract"
 rm -rf "$SRC_DIR"
 mkdir -p "$SRC_DIR"
-tar -xzf "$SRC_TARBALL" -C "$SRC_DIR" || fail "extract source"
+# Tarballs built by macOS bsdtar carry Apple xattr pax headers; GNU tar
+# warns once per file ("Ignoring unknown extended header keyword…") and
+# floods the log. Suppress when the flag exists (GNU tar); harmless keys
+# are skipped either way.
+TAR_QUIET=""
+if tar --warning=no-unknown-keys --version >/dev/null 2>&1; then
+    TAR_QUIET="--warning=no-unknown-keys"
+fi
+tar $TAR_QUIET -xzf "$SRC_TARBALL" -C "$SRC_DIR" || fail "extract source"
 
 echo "HYPERDROP-STEP:3:build"
 docker build -t "$IMAGE" "$SRC_DIR" || fail "docker build"
