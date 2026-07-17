@@ -95,6 +95,7 @@ type shareOut struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	Folder      bool       `json:"folder,omitempty"`
+	Kind        string     `json:"kind,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
@@ -138,7 +139,7 @@ func toShareOut(sh store.Share) shareOut {
 		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
 	}
 	return shareOut{
-		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, CreatedAt: sh.CreatedAt,
+		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Kind: sh.Kind, CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Pending: pending, Files: files, TotalSize: total,
 	}
@@ -260,6 +261,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name             string `json:"name"`
 		Folder           bool   `json:"folder"`
+		Kind             string `json:"kind"`
 		Password         string `json:"password"`
 		ExpiresInSeconds int64  `json:"expiresInSeconds"`
 		// ReserveBytes: the client's total upload size — admission-checked
@@ -273,7 +275,11 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	opts := store.CreateOptions{Name: req.Name, Folder: req.Folder}
+	if req.Kind != "" && req.Kind != "note" {
+		writeError(w, http.StatusBadRequest, "unknown share kind "+req.Kind)
+		return
+	}
+	opts := store.CreateOptions{Name: req.Name, Folder: req.Folder, Kind: req.Kind}
 	if req.Password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 		if err != nil {

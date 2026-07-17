@@ -79,7 +79,11 @@ type Share struct {
 	// Folder marks a share created from a single folder (declared by the
 	// client at creation); the listing page shows a folder icon for it
 	// instead of a file icon.
-	Folder    bool      `json:"folder,omitempty"`
+	Folder bool `json:"folder,omitempty"`
+	// Kind distinguishes special share types. "" = regular files;
+	// "note" = a client-side-encrypted secure note (the single stored file
+	// is the ciphertext envelope; /s/{id} renders the decrypt page).
+	Kind      string    `json:"kind,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	// ExpiresAt: when set, the share is gone after this instant (public
 	// routes 404, the sweeper deletes it). nil = never expires.
@@ -106,6 +110,7 @@ func (s Share) Expired() bool {
 type CreateOptions struct {
 	Name         string
 	Folder       bool
+	Kind         string     // "" = files, "note" = secure note
 	PasswordHash string     // bcrypt hash, or "" for an open share
 	ExpiresAt    *time.Time // nil = never
 }
@@ -237,7 +242,7 @@ func (s *Store) Usage() (DiskUsage, error) {
 
 func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	sh := Share{
-		ID: NewID(), Name: opts.Name, Folder: opts.Folder,
+		ID: NewID(), Name: opts.Name, Folder: opts.Folder, Kind: opts.Kind,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
 		Files: []FileEntry{},

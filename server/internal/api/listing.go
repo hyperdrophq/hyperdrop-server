@@ -173,6 +173,10 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if sh.Kind == "note" {
+		h.notePage(w, r, sh)
+		return
+	}
 	id := sh.ID
 	if len(sh.Files) == 1 {
 		http.Redirect(w, r, "/v/"+id+"/"+sh.Files[0].Slug, http.StatusFound)

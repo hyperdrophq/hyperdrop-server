@@ -17,6 +17,10 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if sh.Kind == "note" {
+		http.NotFound(w, r) // a zip of one ciphertext envelope helps nobody
+		return
+	}
 	id := sh.ID
 	name := sh.Name
 	if name == "" {
