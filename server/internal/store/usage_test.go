@@ -20,7 +20,7 @@ func TestUsageReportsDiskAndShareTotals(t *testing.T) {
 		t.Fatalf("Usage: %v", err)
 	}
 	want := DiskUsage{TotalBytes: 1000, UsedBytes: 600, FreeBytes: 400,
-		HyperdropBytes: 5, ReservePercent: 10}
+		HyperdropBytes: 5, ReservePercent: 10, ReserveBytes: 100}
 	if du != want {
 		t.Errorf("Usage() = %+v, want %+v", du, want)
 	}

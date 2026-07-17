@@ -30,7 +30,7 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-const version = "2.9.1"
+const version = "2.9.2"
 
 // tlsSubject returns the certificate subject to manage — a public IPv4 from
 // HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
@@ -88,6 +88,9 @@ func main() {
 	}
 
 	housekeep := func() {
+		if n := st.SweepReservations(); n > 0 {
+			log.Printf("reservation sweep: dropped %d idle hold(s)", n)
+		}
 		if n, err := st.DeleteExpired(); err != nil {
 			log.Printf("expiry sweep: %v", err)
 		} else if n > 0 {

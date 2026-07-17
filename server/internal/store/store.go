@@ -52,6 +52,9 @@ type DiskUsage struct {
 	FreeBytes      int64 `json:"freeBytes"`
 	HyperdropBytes int64 `json:"hyperdropBytes"`
 	ReservePercent int   `json:"reservePercent"`
+	// ReserveBytes: the actual bytes kept free for the system —
+	// max(percent, 1 GB floor on real disks).
+	ReserveBytes int64 `json:"reserveBytes"`
 }
 
 type FileEntry struct {
@@ -114,6 +117,9 @@ type Store struct {
 	DiskSpace func(dir string) (free, total int64, err error)
 	// secret is the per-server HMAC key (see Secret).
 	secret []byte
+	// resMu guards reservations (see reserve.go).
+	resMu        sync.Mutex
+	reservations map[string]reservation
 }
 
 // New opens (creating if needed) the data directory and removes abandoned
@@ -219,7 +225,8 @@ func (s *Store) Usage() (DiskUsage, error) {
 		}
 	}
 	return DiskUsage{TotalBytes: total, UsedBytes: total - free, FreeBytes: free,
-		HyperdropBytes: hd, ReservePercent: s.ReservePercent}, nil
+		HyperdropBytes: hd, ReservePercent: s.ReservePercent,
+		ReserveBytes: s.systemReserve(total)}, nil
 }
 
 func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
@@ -283,6 +290,7 @@ func (s *Store) Delete(id string) error {
 	if err := os.RemoveAll(s.shareDir(id)); err != nil {
 		return err
 	}
+	s.ReleaseReservation(id)
 	_, _ = s.GCBlobs() // best-effort; orphans are retried by the periodic sweep
 	return nil
 }
@@ -317,9 +325,10 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (in
 	if _, err := s.Get(id); err != nil {
 		return 0, err
 	}
-	if err := s.checkReserve(expectedSize); err != nil {
+	if err := s.checkReserve(id, expectedSize); err != nil {
 		return 0, err
 	}
+	s.TouchReservation(id)
 	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return 0, err
@@ -421,7 +430,8 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 	if _, err := s.Get(id); err != nil {
 		return 0, false, err
 	}
-	if err := s.checkReserve(total - offset); err != nil {
+	s.TouchReservation(id)
+	if err := s.checkReserve(id, total-offset); err != nil {
 		return 0, false, err
 	}
 	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
@@ -479,7 +489,7 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 // checkReserve rejects an upload of a known size that would push free disk
 // below the reserve. A failing probe does not block the upload — the write
 // itself will fail if the disk is truly full.
-func (s *Store) checkReserve(expectedSize int64) error {
+func (s *Store) checkReserve(shareID string, expectedSize int64) error {
 	if s.ReservePercent <= 0 || expectedSize < 0 || s.DiskSpace == nil {
 		return nil
 	}
@@ -487,7 +497,7 @@ func (s *Store) checkReserve(expectedSize int64) error {
 	if err != nil {
 		return nil
 	}
-	if free-expectedSize < total*int64(s.ReservePercent)/100 {
+	if free-expectedSize-s.reservedByOthers(shareID) < s.systemReserve(total) {
 		return s.diskFullErr()
 	}
 	return nil

@@ -1,0 +1,116 @@
+package store
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func reserveStore(t *testing.T, free, total int64) *Store {
+	t.Helper()
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ReservePercent = 10
+	s.DiskSpace = func(string) (int64, int64, error) { return free, total, nil }
+	return s
+}
+
+func TestReserveAdmissionAndConflict(t *testing.T) {
+	// 15 GB free of 100 GB; reserve = max(10 GB, floor) = 10 GB → 5 GB usable.
+	s := reserveStore(t, 15<<30, 100<<30)
+	if err := s.Reserve("a", 4<<30); err != nil {
+		t.Fatalf("first 4 GB must fit: %v", err)
+	}
+	// Second client wants 4 GB but only 1 GB is usable after a's hold.
+	err := s.Reserve("b", 4<<30)
+	if !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("want ErrNoSpace, got %v", err)
+	}
+	if msg := err.Error(); !contains(msg, "promised to other uploads") {
+		t.Fatalf("message not actionable: %q", msg)
+	}
+	// a re-reserving replaces (not stacks) its own hold.
+	if err := s.Reserve("a", 5<<30); err != nil {
+		t.Fatalf("re-reserve: %v", err)
+	}
+	// Releasing a frees the space for b.
+	s.ReleaseReservation("a")
+	if err := s.Reserve("b", 4<<30); err != nil {
+		t.Fatalf("after release: %v", err)
+	}
+}
+
+func TestReserveFloorOnRealDisks(t *testing.T) {
+	// 25 GB disk: 10% = 2.5 GB > 1 GB floor → percentage wins.
+	s := reserveStore(t, 20<<30, 25<<30)
+	if got := s.systemReserve(25 << 30); got != (25<<30)*10/100 {
+		t.Fatalf("reserve = %d", got)
+	}
+	// 8 GB disk: 10% = 0.8 GB < 1 GB floor → floor wins.
+	if got := s.systemReserve(8 << 30); got != 1<<30 {
+		t.Fatalf("reserve = %d", got)
+	}
+	// Tiny test filesystem: floor NOT applied.
+	if got := s.systemReserve(1000); got != 100 {
+		t.Fatalf("reserve = %d", got)
+	}
+}
+
+func TestReservationSweepAndTouch(t *testing.T) {
+	s := reserveStore(t, 50<<30, 100<<30)
+	if err := s.Reserve("a", 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	// Age the hold beyond the idle window, then touch to refresh.
+	s.resMu.Lock()
+	r := s.reservations["a"]
+	r.lastActivity = time.Now().Add(-20 * time.Minute)
+	s.reservations["a"] = r
+	s.resMu.Unlock()
+	s.TouchReservation("a")
+	if n := s.SweepReservations(); n != 0 {
+		t.Fatalf("touched hold swept: %d", n)
+	}
+	s.resMu.Lock()
+	r = s.reservations["a"]
+	r.lastActivity = time.Now().Add(-20 * time.Minute)
+	s.reservations["a"] = r
+	s.resMu.Unlock()
+	if n := s.SweepReservations(); n != 1 {
+		t.Fatalf("idle hold not swept: %d", n)
+	}
+	// An expired (but unswept) hold no longer counts against others.
+	if err := s.Reserve("b", 50<<30-((100<<30)*10/100)); err != nil {
+		t.Fatalf("expired hold still counted: %v", err)
+	}
+}
+
+func TestUploadCheckCountsOthersReservations(t *testing.T) {
+	// 15 GB free of 100 GB → 5 GB usable after the 10 GB reserve.
+	s := reserveStore(t, 15<<30, 100<<30)
+	if err := s.Reserve("other", 4<<30); err != nil {
+		t.Fatal(err)
+	}
+	// A 2 GB upload into a DIFFERENT share collides with other's hold.
+	if err := s.checkReserve("mine", 2<<30); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("want ErrDiskFull, got %v", err)
+	}
+	// The same upload into the reserving share itself is fine.
+	if err := s.checkReserve("other", 2<<30); err != nil {
+		t.Fatalf("own reservation must not block: %v", err)
+	}
+}
+
+func contains(s, sub string) bool {
+	return len(s) >= len(sub) && (s == sub || len(sub) == 0 ||
+		func() bool {
+			for i := 0; i+len(sub) <= len(s); i++ {
+				if s[i:i+len(sub)] == sub {
+					return true
+				}
+			}
+			return false
+		}())
+}

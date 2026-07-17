@@ -76,7 +76,7 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"mode": "vps", "totalBytes": du.TotalBytes, "usedBytes": du.UsedBytes,
 		"freeBytes": du.FreeBytes, "hyperdropBytes": du.HyperdropBytes,
-		"reservePercent": du.ReservePercent,
+		"reservePercent": du.ReservePercent, "reserveBytes": du.ReserveBytes,
 	}
 	// Server health beyond disk (2.9.1+): clients turn these into "your
 	// server needs attention" warnings instead of looking broken.
@@ -136,6 +136,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		Folder           bool   `json:"folder"`
 		Password         string `json:"password"`
 		ExpiresInSeconds int64  `json:"expiresInSeconds"`
+		// ReserveBytes: the client's total upload size — admission-checked
+		// against free space minus other uploads' live reservations, so two
+		// clients can't both start into space that fits only one.
+		ReserveBytes int64 `json:"reserveBytes"`
 	}
 	if body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err == nil && len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -160,6 +164,13 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if req.ReserveBytes > 0 {
+		if err := h.st.Reserve(sh.ID, req.ReserveBytes); err != nil {
+			_ = h.st.Delete(sh.ID)
+			writeError(w, http.StatusInsufficientStorage, err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, toShareOut(sh))
 }

@@ -69,3 +69,46 @@ func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 		t.Errorf("body should say disk almost full, got %s", rec.Body)
 	}
 }
+
+func TestCreateShareWithReservation(t *testing.T) {
+	// 400 free of 1000, 10% reserve (100) → 300 usable.
+	st := newTestAPIWithDisk(t, 400)
+	h := New(st, testToken, "2.9.2")
+
+	// Fits: share created, reservation held.
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"a","reserveBytes":200}`)
+	if rec.Code != 201 {
+		t.Fatalf("fitting reservation: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Second upload of 200 no longer fits (only 100 usable) → 507 and NO share left behind.
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"name":"b","reserveBytes":200}`)
+	if rec.Code != 507 {
+		t.Fatalf("overcommit must 507, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "not enough space") {
+		t.Fatalf("message: %s", rec.Body.String())
+	}
+	shares, _ := st.List()
+	if len(shares) != 1 {
+		t.Fatalf("rejected share must be deleted, have %d", len(shares))
+	}
+
+	// No reserveBytes → old-client behavior, always admitted.
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"name":"c"}`)
+	if rec.Code != 201 {
+		t.Fatalf("plain create: %d", rec.Code)
+	}
+}
+
+func TestUsageReportsReserveBytes(t *testing.T) {
+	h := New(newTestAPIWithDisk(t, 400), testToken, "2.9.2")
+	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+	var out struct {
+		ReserveBytes int64 `json:"reserveBytes"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.ReserveBytes != 100 { // 10% of 1000; tiny disk → no floor
+		t.Fatalf("reserveBytes = %d", out.ReserveBytes)
+	}
+}

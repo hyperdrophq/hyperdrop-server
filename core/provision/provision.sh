@@ -92,7 +92,10 @@ docker volume create "$VOLUME" >/dev/null || fail "docker volume"
 
 echo "HYPERDROP-STEP:5:run"
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+# Log rotation (--log-opt): unbounded json-file logs are the classic
+# years-later disk killer on a set-and-forget server.
 docker run -d --name "$CONTAINER" --restart unless-stopped \
+    --log-opt max-size=20m --log-opt max-file=3 \
     -p 80:80 -p 443:443 \
     -v "$VOLUME":/data \
     -e HYPERDROP_TOKEN="$HYPERDROP_TOKEN" \
