@@ -125,61 +125,6 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64) error {
 	return s.recordFile(id, relPath, size, hash)
 }
 
-// MigrateBlobs folds files stored before the dedup era (meta entries with no
-// sha256) into the blob store and records their hashes. Entries that already
-// carry a hash are skipped, so after the first pass this is nearly free.
-func (s *Store) MigrateBlobs() (int, error) {
-	shares, err := s.List()
-	if err != nil {
-		return 0, err
-	}
-	migrated := 0
-	for _, sh := range shares {
-		hashes := map[string]string{} // relPath → hash for this share
-		for _, f := range sh.Files {
-			if f.SHA256 != "" {
-				continue
-			}
-			final, err := s.FilePath(sh.ID, f.Path)
-			if err != nil {
-				continue
-			}
-			hash, err := hashFile(final)
-			if err != nil {
-				continue // missing/unreadable file: leave the entry alone
-			}
-			s.blobMu.Lock()
-			blob := s.blobPath(hash)
-			os.MkdirAll(filepath.Dir(blob), 0o755)
-			err = os.Link(final, blob)
-			if errors.Is(err, fs.ErrExist) {
-				// Identical content already has a blob — point the share at it.
-				err = linkInto(blob, final)
-			}
-			s.blobMu.Unlock()
-			if err != nil {
-				continue
-			}
-			hashes[f.Path] = hash
-			migrated++
-		}
-		if len(hashes) == 0 {
-			continue
-		}
-		s.mu.Lock()
-		if cur, err := s.Get(sh.ID); err == nil {
-			for i := range cur.Files {
-				if h, ok := hashes[cur.Files[i].Path]; ok {
-					cur.Files[i].SHA256 = h
-				}
-			}
-			_ = s.writeMeta(cur)
-		}
-		s.mu.Unlock()
-	}
-	return migrated, nil
-}
-
 // GCBlobs removes blobs no share references anymore (nlink == 1: only the
 // blobs/ entry itself). Serialized against commitPart/LinkExisting so a blob
 // can't vanish between an existence check and a link.

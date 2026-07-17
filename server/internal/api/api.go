@@ -78,8 +78,8 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 		"freeBytes": du.FreeBytes, "hyperdropBytes": du.HyperdropBytes,
 		"reservePercent": du.ReservePercent, "reserveBytes": du.ReserveBytes,
 	}
-	// Server health beyond disk (2.9.1+): clients turn these into "your
-	// server needs attention" warnings instead of looking broken.
+	// Server health beyond disk: clients turn these into "your server
+	// needs attention" warnings instead of looking broken.
 	if memTotal, memAvail, load1 := readSysinfo(); memTotal > 0 {
 		out["memTotalBytes"] = memTotal
 		out["memAvailableBytes"] = memAvail

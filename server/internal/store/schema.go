@@ -1,7 +1,6 @@
-// Data-schema versioning: <dataDir>/schema holds an integer stamp; the
-// binary embeds the full ordered migration chain and applies missing steps
-// one at a time on startup, re-stamping after each. Data stamped NEWER than
-// the chain refuses to load (downgrade protection).
+// Data-schema versioning: <dataDir>/schema holds an integer stamp. The
+// binary refuses to load data stamped NEWER than the schema it knows
+// (downgrade protection); anything else is stamped up to current at boot.
 package store
 
 import (
@@ -13,26 +12,19 @@ import (
 	"strings"
 )
 
+// currentSchema is the data layout this binary writes: content-addressed
+// blobs + per-file recorded MIME. (The number is not 1 because pre-release
+// dev servers already stamped 2; the value only ever compares, never
+// resets.)
+const currentSchema = 2
+
 // ErrSchemaTooNew: the data dir was written by a newer server binary.
 var ErrSchemaTooNew = errors.New("data schema is newer than this server — deploy the current server version")
 
-type migration struct {
-	to   int    // schema version this step produces
-	name string // for logs
-	run  func(*Store) error
-}
-
-// migrations is the full ordered chain; append-only, one entry per schema
-// bump. A server N versions behind still migrates step by step.
-var migrations = []migration{
-	{to: 1, name: "blob-dedup", run: func(s *Store) error { _, err := s.MigrateBlobs(); return err }},
-	{to: 2, name: "mime-backfill", run: func(s *Store) error { _, err := s.MigrateMimes(); return err }},
-}
-
 func (s *Store) schemaPath() string { return filepath.Join(s.dataDir, "schema") }
 
-// SchemaVersion reads the stamp; a missing file is version 0 (pre-schema
-// data or a brand-new data dir).
+// SchemaVersion reads the stamp; a missing file is version 0 (a brand-new
+// data dir).
 func (s *Store) SchemaVersion() (int, error) {
 	data, err := os.ReadFile(s.schemaPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -56,31 +48,18 @@ func (s *Store) writeSchema(v int) error {
 	return os.Rename(tmp, s.schemaPath())
 }
 
-// Migrate brings the data dir up to the latest schema, one step at a time.
-// Call before serving; on error the server must not start.
+// Migrate stamps the data dir at the current schema. Call before serving;
+// on error the server must not start.
 func (s *Store) Migrate() error {
 	cur, err := s.SchemaVersion()
 	if err != nil {
 		return err
 	}
-	latest := 0
-	if len(migrations) > 0 {
-		latest = migrations[len(migrations)-1].to
+	if cur > currentSchema {
+		return fmt.Errorf("%w (data schema %d, this server knows %d)", ErrSchemaTooNew, cur, currentSchema)
 	}
-	if cur > latest {
-		return fmt.Errorf("%w (data schema %d, this server knows %d)", ErrSchemaTooNew, cur, latest)
+	if cur == currentSchema {
+		return nil
 	}
-	for _, m := range migrations {
-		if m.to <= cur {
-			continue
-		}
-		if err := m.run(s); err != nil {
-			return fmt.Errorf("migration %d (%s): %w", m.to, m.name, err)
-		}
-		if err := s.writeSchema(m.to); err != nil {
-			return fmt.Errorf("stamping schema %d: %w", m.to, err)
-		}
-		cur = m.to
-	}
-	return nil
+	return s.writeSchema(currentSchema)
 }

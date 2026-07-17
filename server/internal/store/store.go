@@ -65,12 +65,11 @@ type FileEntry struct {
 	// original name is restored via Content-Disposition when serving.
 	Slug string `json:"slug"`
 	// SHA256 is the hex content hash — the file's identity in the blob
-	// store (dedup). Empty only for legacy entries created before 2.7.
+	// store (dedup).
 	SHA256 string `json:"sha256,omitempty"`
 	// Mime is the content type resolved at commit time (extension first,
 	// content sniff fallback) — the basis of the API's per-file "viewable"
-	// verdict. Empty only for entries recorded before 2.9 (backfilled by
-	// the schema-2 migration) or whose file was unreadable at commit.
+	// verdict. Empty only when the file was unreadable at commit.
 	Mime string `json:"mime,omitempty"`
 }
 

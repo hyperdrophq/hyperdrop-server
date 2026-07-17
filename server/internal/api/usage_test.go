@@ -73,7 +73,7 @@ func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 func TestCreateShareWithReservation(t *testing.T) {
 	// 400 free of 1000, 10% reserve (100) → 300 usable.
 	st := newTestAPIWithDisk(t, 400)
-	h := New(st, testToken, "2.9.2")
+	h := New(st, testToken, "1.0.0")
 
 	// Fits: share created, reservation held.
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"a","reserveBytes":200}`)
@@ -102,7 +102,7 @@ func TestCreateShareWithReservation(t *testing.T) {
 }
 
 func TestUsageReportsReserveBytes(t *testing.T) {
-	h := New(newTestAPIWithDisk(t, 400), testToken, "2.9.2")
+	h := New(newTestAPIWithDisk(t, 400), testToken, "1.0.0")
 	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
 	var out struct {
 		ReserveBytes int64 `json:"reserveBytes"`
