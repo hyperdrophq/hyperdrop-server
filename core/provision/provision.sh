@@ -35,6 +35,24 @@ fail() {
 [ -f "$SRC_TARBALL" ] || fail "source tarball missing at $SRC_TARBALL"
 
 echo "HYPERDROP-STEP:1:docker"
+# Small VPSes (<1.5 GB RAM, no swap) get a 1 GB swapfile first: the server
+# is compiled on-box by `docker build`, and the Go compiler on a 512 MB
+# machine runs out of memory without it. Idempotent, persisted via fstab.
+if [ ! -f /swapfile ]; then
+    mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    has_swap=$(awk 'NR>1 {print $1}' /proc/swaps 2>/dev/null)
+    if [ "$mem_kb" -gt 0 ] && [ "$mem_kb" -lt 1500000 ] && [ -z "$has_swap" ]; then
+        echo "small server: adding a 1 GB swapfile so the build cannot run out of memory…"
+        if fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 >/dev/null 2>&1; then
+            chmod 600 /swapfile
+            mkswap /swapfile >/dev/null 2>&1 || true
+            swapon /swapfile 2>/dev/null || true
+            if ! grep -q '^/swapfile' /etc/fstab 2>/dev/null; then
+                echo '/swapfile none swap sw 0 0' >>/etc/fstab
+            fi
+        fi
+    fi
+fi
 if ! command -v docker >/dev/null 2>&1; then
     # Fresh cloud VMs run their own package updates on first boot
     # (cloud-init, unattended-upgrades) and hold the dpkg lock — installing

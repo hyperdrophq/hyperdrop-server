@@ -73,11 +73,19 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"mode": "vps", "totalBytes": du.TotalBytes, "usedBytes": du.UsedBytes,
 		"freeBytes": du.FreeBytes, "hyperdropBytes": du.HyperdropBytes,
 		"reservePercent": du.ReservePercent,
-	})
+	}
+	// Server health beyond disk (2.9.1+): clients turn these into "your
+	// server needs attention" warnings instead of looking broken.
+	if memTotal, memAvail, load1 := readSysinfo(); memTotal > 0 {
+		out["memTotalBytes"] = memTotal
+		out["memAvailableBytes"] = memAvail
+		out["load1"] = load1
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // shareOut is the sanitized share view for API responses — passwordHash
