@@ -118,6 +118,30 @@ func TestDeleteRemovesShare(t *testing.T) {
 	}
 }
 
+func TestDeleteRemovesCorruptMetaShare(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("data"), -1); err != nil {
+		t.Fatal(err)
+	}
+	// Truncated meta.json (e.g. power loss) must not strand the share: List
+	// already skips it, so Delete is the only way it can ever go away.
+	meta := filepath.Join(s.shareDir(sh.ID), "meta.json")
+	if err := os.WriteFile(meta, []byte(`{"id":"trunc`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(sh.ID); err != nil {
+		t.Fatalf("Delete of corrupt-meta share: %v", err)
+	}
+	if _, err := os.Stat(s.shareDir(sh.ID)); !os.IsNotExist(err) {
+		t.Fatal("share dir survived")
+	}
+	// The blob-GC hint was lost with the file list; the full pass reclaims it.
+	if n, err := s.GCBlobs(); err != nil || n != 1 {
+		t.Fatalf("GCBlobs = (%d, %v), want (1, nil)", n, err)
+	}
+}
+
 // Startup .part handling is covered by TestNewKeepsFreshPartFiles and
 // TestNewRemovesStalePartFiles in resume_test.go: pending uploads survive a
 // restart, abandoned ones (>24 h) are swept.

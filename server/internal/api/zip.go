@@ -2,12 +2,13 @@ package api
 
 import (
 	"archive/zip"
-	"io"
 	"log"
 	"mime"
 	"net/http"
 	"sort"
 	"time"
+
+	"hyperdrop/server/internal/store"
 )
 
 // zipShare streams the whole share as an uncompressed zip (Store method —
@@ -41,7 +42,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		}
 		dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: now})
 		if err == nil {
-			_, err = io.Copy(dst, src)
+			_, err = store.CopyBuffer(dst, src) // pooled 1 MB buffer for multi-GB shares
 		}
 		src.Close()
 		if err != nil {

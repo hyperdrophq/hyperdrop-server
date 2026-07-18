@@ -58,7 +58,12 @@ if ! command -v docker >/dev/null 2>&1; then
     # (cloud-init, unattended-upgrades) and hold the dpkg lock — installing
     # Docker right away fails with "Could not get lock". Wait them out.
     if command -v cloud-init >/dev/null 2>&1; then
-        cloud-init status --wait >/dev/null 2>&1 || true
+        # Cap the wait: a wedged cloud-init must not hang provisioning forever.
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 600 cloud-init status --wait >/dev/null 2>&1 || true
+        else
+            cloud-init status --wait >/dev/null 2>&1 || true
+        fi
     fi
     if command -v apt-get >/dev/null 2>&1; then
         n=0

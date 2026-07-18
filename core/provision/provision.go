@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,8 +26,11 @@ const (
 	RemoteTarballPath = "/tmp/hyperdrop-server-src.tar.gz"
 	RemoteScriptPath  = "/tmp/hyperdrop-provision.sh"
 	// RemoteRunPath wraps the script with env + log/exit bookkeeping; it holds
-	// the token, so the launcher chmods it 600 before starting.
-	RemoteRunPath  = "/tmp/hyperdrop-run.sh"
+	// the token, so it is uploaded mode 0600 (and the launcher re-chmods).
+	RemoteRunPath = "/tmp/hyperdrop-run.sh"
+	// RemoteEnvPath is written by the run wrapper on sudo targets (umask 077)
+	// and sourced by the root shell — the token never appears on an argv.
+	RemoteEnvPath  = "/tmp/hyperdrop-run.env"
 	RemoteLogPath  = "/tmp/hyperdrop-provision.log"
 	RemoteExitPath = "/tmp/hyperdrop-provision.exit"
 	RemotePIDPath  = "/tmp/hyperdrop-provision.pid"
@@ -34,8 +38,19 @@ const (
 
 // offlineBudget is how long the client keeps trying to reconnect to a run
 // that is still going server-side before giving up on WATCHING it (the run
-// itself is unaffected).
+// itself is unaffected). It is measured against WALL time since the drop, so
+// a black-holed connection that hangs inside a poll still counts against it.
 const offlineBudget = 5 * time.Minute
+
+// pollWatchdog bounds a single poll Execute: polls normally finish in well
+// under a second, so if one takes this long the connection is black-holed —
+// close it and let the watch loop's reconnect ladder take over.
+const pollWatchdog = 45 * time.Second
+
+// deadPollGrace is how many consecutive "pid dead, no exit file yet" polls to
+// tolerate before declaring the run dead — a process that just exited may not
+// have flushed its exit file for a poll or two.
+const deadPollGrace = 2
 
 // ErrWatchLost: the client could not re-reach the VPS, but the detached run
 // keeps going and finishes by itself.
@@ -88,6 +103,8 @@ type Provisioner struct {
 	// sleep in tests.
 	PollInterval time.Duration
 	Sleep        func(time.Duration)
+	// Now replaces the real clock in tests (offline-budget accounting).
+	Now func() time.Time
 }
 
 func (p *Provisioner) sleep(d time.Duration) {
@@ -96,6 +113,13 @@ func (p *Provisioner) sleep(d time.Duration) {
 		return
 	}
 	time.Sleep(d)
+}
+
+func (p *Provisioner) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
 }
 
 func (p *Provisioner) pollInterval() time.Duration {
@@ -180,30 +204,34 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	}
 
 	var after int64 // complete log lines already consumed
-	var offline time.Duration
+	var offlineStart time.Time
 	attempt := 0
+	deadPolls := 0
 	for {
-		total, status := int64(-1), ""
-		exit, err := session.Execute(pollCommand(after), func(line string) {
-			if t, s, ok := parsePoll(line); ok {
-				total, status = t, s
+		total, status, alive := int64(-1), "", true
+		exit, err := p.pollExecute(session, pollCommand(after), func(line string) {
+			if t, s, a, ok := parsePoll(line); ok {
+				total, status, alive = t, s, a
 				return
 			}
 			handleLine(line)
 		})
 		if err != nil || exit != 0 || total < 0 {
 			// Transport trouble: the run continues server-side. Reconnect
-			// with backoff until the offline budget runs out.
+			// with backoff until the offline budget runs out (measured as
+			// wall time so a hung poll still counts against it).
 			session.Close()
+			if offlineStart.IsZero() {
+				offlineStart = p.now()
+			}
 			for {
-				if offline >= offlineBudget {
+				if p.now().Sub(offlineStart) >= offlineBudget {
 					return ErrWatchLost
 				}
 				attempt++
 				wait := backoffFor(attempt)
 				onEvent(Event{Kind: "reconnect"})
 				p.sleep(wait)
-				offline += wait
 				s2, cerr := p.Dialer.Connect(req.Host, port, user, req.Auth)
 				if cerr == nil {
 					session = s2
@@ -212,12 +240,24 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 			}
 			continue
 		}
-		offline, attempt = 0, 0
+		offlineStart, attempt = time.Time{}, 0
 		after = total
 		if status == "running" {
+			// The detached wrapper's pid is gone but no exit file appeared:
+			// the run was killed (OOM, reboot) and will never finish. Allow a
+			// couple of polls of grace in case it exited mid-write.
+			if !alive {
+				deadPolls++
+				if deadPolls > deadPollGrace {
+					return &ScriptError{Label: "the provisioning process was killed before it finished (out of memory?)", Tail: tail}
+				}
+			} else {
+				deadPolls = 0
+			}
 			p.sleep(p.pollInterval())
 			continue
 		}
+		deadPolls = 0
 		code, cerr := strconv.Atoi(status)
 		if cerr != nil {
 			return fmt.Errorf("provision run ended with unreadable exit %q", status)
@@ -234,6 +274,38 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	}
 }
 
+// pollExecute runs a short poll command under a watchdog: if the connection
+// is black-holed the Execute never returns, so after pollWatchdog we close the
+// session to unblock it and report the failure, letting the caller reconnect.
+// The onLine callback is fenced off after a timeout so a late line from the
+// abandoned goroutine can't race the next iteration.
+func (p *Provisioner) pollExecute(session Session, cmd string, onLine func(string)) (int, error) {
+	var stopped atomic.Bool
+	type result struct {
+		exit int
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		exit, err := session.Execute(cmd, func(line string) {
+			if !stopped.Load() {
+				onLine(line)
+			}
+		})
+		ch <- result{exit, err}
+	}()
+	timer := time.NewTimer(pollWatchdog)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.exit, r.err
+	case <-timer.C:
+		stopped.Store(true)
+		session.Close() // unblock the Execute; it drains into ch and exits
+		return -1, errors.New("poll timed out — connection stalled")
+	}
+}
+
 // backoffFor mirrors the upload retry ladder: 1, 2, 4, 8, then 15 s.
 func backoffFor(n int) time.Duration {
 	steps := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
@@ -244,11 +316,36 @@ func backoffFor(n int) time.Duration {
 }
 
 // runScript is the detached wrapper uploaded beside provision.sh: env +
-// script, all output to the log, exit code to the marker file.
+// script, all output to the log, exit code to the marker file — written via
+// tmp+mv so a poll can never read a half-written exit file. On sudo targets
+// the env rides in a 0600 file sourced by the root shell instead of an
+// `env` argv, which would expose the token in /proc/*/cmdline for the whole
+// run; the log/exit/pid bookkeeping stays with the SSH user either way.
 func runScript(req Request) string {
+	writeExit := "echo $s >" + RemoteExitPath + ".tmp && mv -f " + RemoteExitPath + ".tmp " + RemoteExitPath + "\n"
+	if NeedsSudo(req.User) {
+		assigns := envAssigns(req)
+		names := make([]string, len(assigns))
+		for i, kv := range assigns {
+			names[i], _, _ = strings.Cut(kv, "=")
+		}
+		return "#!/bin/sh\n" +
+			"umask 077\n" +
+			"cat >" + RemoteEnvPath + " <<'HYPERDROP_ENV'\n" +
+			strings.Join(assigns, "\n") + "\n" +
+			"export " + strings.Join(names, " ") + "\n" +
+			"HYPERDROP_ENV\n" +
+			// -n fails fast if sudo wants a password (the --check preflight
+			// catches that with an actionable message before any install).
+			"sudo -n sh -c '. " + RemoteEnvPath + " && exec sh " + RemoteScriptPath + "' >>" + RemoteLogPath + " 2>&1\n" +
+			"s=$?\n" +
+			"rm -f " + RemoteEnvPath + "\n" +
+			writeExit
+	}
 	return "#!/bin/sh\n" +
 		Command(req) + " >>" + RemoteLogPath + " 2>&1\n" +
-		"echo $? >" + RemoteExitPath + "\n"
+		"s=$?\n" +
+		writeExit
 }
 
 // LaunchCommand starts the detached run — or, when one is already going
@@ -273,31 +370,37 @@ func LaunchCommand() string {
 // pollCommand prints the log's complete lines after line `after` (capturing
 // the line count FIRST so nothing is skipped by growth mid-poll, and never
 // emitting a half-written final line), then a status marker:
-// HYPERDROP-POLL:<total-lines>:<exit-code|running>.
+// HYPERDROP-POLL:<total-lines>:<exit-code|running>:<alive|dead>. The liveness
+// field (kill -0 on the recorded pid) lets the watcher notice a run that was
+// killed without ever writing its exit file.
 func pollCommand(after int64) string {
 	return fmt.Sprintf(
 		`sh -c 't=$(wc -l < %[1]s 2>/dev/null || echo 0); `+
 			`awk -v a=%[2]d -v b="$t" "NR>a && NR<=b" %[1]s 2>/dev/null; `+
-			`if [ -f %[3]s ]; then echo "HYPERDROP-POLL:$t:$(cat %[3]s)"; else echo "HYPERDROP-POLL:$t:running"; fi'`,
-		RemoteLogPath, after, RemoteExitPath)
+			`if kill -0 "$(cat %[4]s 2>/dev/null)" 2>/dev/null; then a=alive; else a=dead; fi; `+
+			`if [ -f %[3]s ]; then echo "HYPERDROP-POLL:$t:$(cat %[3]s):$a"; else echo "HYPERDROP-POLL:$t:running:$a"; fi'`,
+		RemoteLogPath, after, RemoteExitPath, RemotePIDPath)
 }
 
-// parsePoll extracts the poll status marker: total complete log lines and
-// "running" or the run's exit code.
-func parsePoll(line string) (total int64, status string, ok bool) {
+// parsePoll extracts the poll status marker: total complete log lines,
+// "running" or the run's exit code, and whether the run's pid is still alive.
+// The liveness field is optional — an absent one defaults to alive so a stale
+// marker never reads as a spurious death.
+func parsePoll(line string) (total int64, status string, alive bool, ok bool) {
 	rest, found := strings.CutPrefix(line, "HYPERDROP-POLL:")
 	if !found {
-		return 0, "", false
+		return 0, "", false, false
 	}
-	totalStr, status, found := strings.Cut(rest, ":")
+	totalStr, rest, found := strings.Cut(rest, ":")
 	if !found {
-		return 0, "", false
+		return 0, "", false, false
 	}
 	t, err := strconv.ParseInt(strings.TrimSpace(totalStr), 10, 64)
 	if err != nil {
-		return 0, "", false
+		return 0, "", false, false
 	}
-	return t, strings.TrimSpace(status), true
+	status, aliveStr, _ := strings.Cut(rest, ":")
+	return t, strings.TrimSpace(status), strings.TrimSpace(aliveStr) != "dead", true
 }
 
 // SudoCheckCommand verifies passwordless sudo without side effects; -n
@@ -308,7 +411,9 @@ const SudoCheckCommand = "sudo -n true"
 // privilege elevation (anyone but root; empty defaults to root).
 func NeedsSudo(user string) bool { return user != "" && user != "root" }
 
-func Command(req Request) string {
+// envAssigns builds the shell-quoted VAR='value' assignments provision.sh
+// needs.
+func envAssigns(req Request) []string {
 	env := []string{"HYPERDROP_TOKEN=" + shellQuote(req.Token)}
 	if IsPublicIPv4(req.Host) {
 		env = append(env, "HYPERDROP_IP="+shellQuote(req.Host))
@@ -316,13 +421,14 @@ func Command(req Request) string {
 	if req.AcmeCA != "" {
 		env = append(env, "HYPERDROP_ACME_CA="+shellQuote(req.AcmeCA))
 	}
-	if NeedsSudo(req.User) {
-		// sudo strips the environment, so the vars ride on env(1); -n fails
-		// fast if sudo wants a password (the --check preflight catches that
-		// with an actionable message before any install starts).
-		return "sudo -n env " + strings.Join(env, " ") + " sh " + RemoteScriptPath
-	}
-	return strings.Join(env, " ") + " sh " + RemoteScriptPath
+	return env
+}
+
+// Command is the direct (root) invocation: prefix assignments never appear
+// on an argv. Sudo targets don't use it — runScript routes their env
+// through the 0600 env file instead.
+func Command(req Request) string {
+	return strings.Join(envAssigns(req), " ") + " sh " + RemoteScriptPath
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

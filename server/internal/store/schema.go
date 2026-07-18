@@ -40,11 +40,7 @@ func (s *Store) SchemaVersion() (int, error) {
 }
 
 func (s *Store) writeSchema(v int) error {
-	tmp := s.schemaPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(fmt.Sprintf("%d\n", v)), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.schemaPath())
+	return writeFileSync(s.schemaPath(), []byte(fmt.Sprintf("%d\n", v)))
 }
 
 // Migrate stamps the data dir at the current schema. Call before serving;

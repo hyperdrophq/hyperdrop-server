@@ -89,6 +89,33 @@ func TestSchedulePendingReplacesSameKind(t *testing.T) {
 	}
 }
 
+func TestSchedulePendingActionsAtomic(t *testing.T) {
+	st := newTestStore(t)
+	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	future := time.Now().Add(time.Hour)
+
+	got, err := st.SchedulePendingActions(sh.ID,
+		PendingAction{Kind: PendingPassword, ApplyAt: future, PasswordHash: "h1"},
+		PendingAction{Kind: PendingExpiry, ApplyAt: future, Clear: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Pending) != 2 {
+		t.Fatalf("pending = %+v, want both actions in one write", got.Pending)
+	}
+
+	// A bad kind rejects the whole batch — nothing is written.
+	if _, err := st.SchedulePendingActions(sh.ID,
+		PendingAction{Kind: PendingPassword, ApplyAt: future, PasswordHash: "h2"},
+		PendingAction{Kind: "nope", ApplyAt: future}); err == nil {
+		t.Fatal("want error for unknown kind in batch")
+	}
+	after, _ := st.Get(sh.ID)
+	if len(after.Pending) != 2 || after.Pending[0].PasswordHash != "h1" {
+		t.Fatalf("rejected batch mutated state: %+v", after.Pending)
+	}
+}
+
 func TestSchedulePendingBadKind(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "x"})

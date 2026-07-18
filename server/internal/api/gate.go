@@ -10,6 +10,18 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
+// bcryptSem caps concurrent bcrypt compares. Each costs ~100 ms of pure CPU
+// and the routes are unauthenticated, so without a cap a burst of parallel
+// password attempts pegs a 1-vCPU box.
+var bcryptSem = make(chan struct{}, 2)
+
+// passwordMatches runs the bcrypt compare under the concurrency cap.
+func passwordMatches(hash, password string) bool {
+	bcryptSem <- struct{}{}
+	defer func() { <-bcryptSem }()
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+}
+
 // loadPublicShare fetches the share for a public route and enforces access:
 // 404 if missing or expired; for a password-protected share, access requires
 // a valid access cookie or a correct ?pw= query. Otherwise it renders the
@@ -26,8 +38,7 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 	if h.validAccess(r, sh.ID, sh.PasswordGen) {
 		return sh, true
 	}
-	if pw := r.URL.Query().Get("pw"); pw != "" &&
-		bcrypt.CompareHashAndPassword([]byte(sh.PasswordHash), []byte(pw)) == nil {
+	if pw := r.URL.Query().Get("pw"); pw != "" && passwordMatches(sh.PasswordHash, pw) {
 		h.setAccessCookie(w, r, sh.ID, sh.PasswordGen)
 		return sh, true
 	}
@@ -46,6 +57,8 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The form is tiny; anything bigger is abuse, not a password.
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
 		writeError(w, http.StatusBadRequest, "bad form")
 		return
@@ -61,7 +74,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		!strings.Contains(u.Path, "\\") {
 		next = u.Path
 	}
-	if bcrypt.CompareHashAndPassword([]byte(sh.PasswordHash), []byte(r.FormValue("password"))) != nil {
+	if !passwordMatches(sh.PasswordHash, r.FormValue("password")) {
 		h.renderPasswordForm(w, id, next, "Incorrect password — try again.", http.StatusUnauthorized)
 		return
 	}

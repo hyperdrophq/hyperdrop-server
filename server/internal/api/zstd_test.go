@@ -101,6 +101,23 @@ func TestZstdUploadOffsetModeAndResume(t *testing.T) {
 	}
 }
 
+func TestZstdOffsetModeChecksFreeDisk(t *testing.T) {
+	// In offset mode the true remaining size is total-offset regardless of
+	// the transport encoding, so the per-PUT free-disk check must fire even
+	// though the zstd wire length says nothing about the stored size.
+	h, st := newTestAPIStore(t)
+	st.ReservePercent = 10 // reserve = 10 GB of the 100 GB disk
+	st.DiskSpace = func(string) (int64, int64, error) { return 15 << 30, 100 << 30, nil }
+	id := createShare(t, h, "z")
+
+	rec := putRaw(t, h, "/api/shares/"+id+"/files/big.bin", zstdBytes(t, "x"),
+		map[string]string{"Content-Encoding": "zstd",
+			"Upload-Offset": "0", "Upload-Total": strconv.FormatInt(6<<30, 10)})
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d body %s, want 413", rec.Code, rec.Body)
+	}
+}
+
 func TestZstdGarbageRejected(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "z")

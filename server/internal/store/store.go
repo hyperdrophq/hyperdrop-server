@@ -8,10 +8,13 @@ package store
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -20,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -145,6 +149,48 @@ type Store struct {
 	// resMu guards reservations (see reserve.go).
 	resMu        sync.Mutex
 	reservations map[string]reservation
+	// pathMu guards pathLocks, the per-{share,relpath} upload locks (see
+	// lockPath).
+	pathMu    sync.Mutex
+	pathLocks map[string]*pathLock
+	// blobsDirty: a delete/replace may have orphaned a blob since the last
+	// full GC pass; while clear, GCBlobs skips the tree walk entirely.
+	blobsDirty atomic.Bool
+}
+
+// pathLock is one {share, relpath} upload lock; refs counts waiters so the
+// map entry can be dropped when the last one releases.
+type pathLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockPath serializes uploads to one {share, relpath} from .part open
+// through commit — two concurrent PUTs interleaving into the same .part
+// would commit mixed content under one stream's hash and poison the blob
+// store. Returns the unlock func.
+func (s *Store) lockPath(id, relPath string) func() {
+	key := id + "\x00" + relPath
+	s.pathMu.Lock()
+	l := s.pathLocks[key]
+	if l == nil {
+		if s.pathLocks == nil {
+			s.pathLocks = map[string]*pathLock{}
+		}
+		l = &pathLock{}
+		s.pathLocks[key] = l
+	}
+	l.refs++
+	s.pathMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.pathMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(s.pathLocks, key)
+		}
+		s.pathMu.Unlock()
+	}
 }
 
 // New opens (creating if needed) the data directory and removes abandoned
@@ -159,8 +205,18 @@ func New(dataDir string) (*Store, error) {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasSuffix(d.Name(), ".part") {
+		if d.IsDir() {
+			return nil
+		}
+		switch {
+		case strings.HasSuffix(d.Name(), ".part"):
 			if fi, err := d.Info(); err == nil && time.Since(fi.ModTime()) > partMaxAge {
+				return os.Remove(path)
+			}
+		case strings.HasSuffix(d.Name(), ".part.hash"):
+			// Orphaned digest sidecar: its .part is gone (the walk is
+			// lexical, so a stale foo.part was removed just above).
+			if _, err := os.Stat(strings.TrimSuffix(path, ".hash")); err != nil {
 				return os.Remove(path)
 			}
 		}
@@ -173,7 +229,9 @@ func New(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret}, nil
+	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret}
+	s.blobsDirty.Store(true) // the startup GC pass always runs
+	return s, nil
 }
 
 // Secret returns the per-server HMAC key used to sign public-access cookies.
@@ -325,14 +383,31 @@ func (s *Store) List() ([]Share, error) {
 }
 
 func (s *Store) Delete(id string) error {
-	sh, err := s.Get(id)
+	// Hold the meta lock across read + RemoveAll so a concurrent writer's
+	// meta.json tmp+rename can't land under a half-removed directory.
+	s.mu.Lock()
+	sh, err := s.getRaw(id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		// Corrupt meta must not make the share undeletable/unsweepable:
+		// remove the directory anyway. The blob-GC hint is lost with the
+		// file list; the periodic GCBlobs pass reclaims any orphans.
+		err = os.RemoveAll(s.shareDir(id))
+		s.mu.Unlock()
+		if err == nil {
+			s.ReleaseReservation(id)
+			s.blobsDirty.Store(true)
+		}
+		return err
+	}
+	if err == nil {
+		err = os.RemoveAll(s.shareDir(id))
+	}
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(s.shareDir(id)); err != nil {
-		return err
-	}
 	s.ReleaseReservation(id)
+	s.blobsDirty.Store(true)
 	// Only this share's blobs can have just become orphans, so GC exactly
 	// those; the periodic sweep's full GCBlobs still catches any stray.
 	hashes := make(map[string]bool, len(sh.Files))
@@ -369,6 +444,8 @@ func (s *Store) DeleteExpired() (int, error) {
 // renamed into place only after a full copy, so a dropped upload can never
 // leave a truncated file at the final path. Returns the committed entry.
 func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (FileEntry, error) {
+	unlock := s.lockPath(id, relPath)
+	defer unlock()
 	final, err := s.prepareWrite(id, relPath, expectedSize)
 	if err != nil {
 		return FileEntry{}, err
@@ -382,7 +459,7 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (Fi
 	h := sha256.New()
 	n, err := s.copyToFile(f, io.TeeReader(r, h))
 	if err != nil {
-		os.Remove(part)
+		removePart(part)
 		return FileEntry{}, err
 	}
 	return s.commitAndRecord(id, relPath, part, final, n, hex.EncodeToString(h.Sum(nil)))
@@ -412,7 +489,7 @@ func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, er
 // copyToFile copies r into f, then syncs and closes it, mapping ENOSPC to
 // ErrDiskFull. Callers decide the .part file's fate on error.
 func (s *Store) copyToFile(f *os.File, r io.Reader) (int64, error) {
-	n, err := io.Copy(f, r)
+	n, err := CopyBuffer(f, r)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -425,13 +502,25 @@ func (s *Store) copyToFile(f *os.File, r io.Reader) (int64, error) {
 	return n, err
 }
 
+// copyBufs pools 1 MB buffers for the multi-GB copy paths — the 32 KB
+// io.Copy default costs measurable per-chunk overhead at that scale.
+var copyBufs = sync.Pool{New: func() any { b := make([]byte, 1<<20); return &b }}
+
+// CopyBuffer copies src into dst through a pooled 1 MB buffer. The wrappers
+// hide WriterTo/ReaderFrom so io.CopyBuffer actually uses the buffer.
+func CopyBuffer(dst io.Writer, src io.Reader) (int64, error) {
+	bp := copyBufs.Get().(*[]byte)
+	defer copyBufs.Put(bp)
+	return io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, *bp)
+}
+
 // commitAndRecord folds the completed .part into the blob store and records
 // the file in meta.json. hash is the streamed sha256 when the caller has one,
-// "" to hash the .part from disk (the resumable path).
+// "" to hash the .part from disk (the resumable fallback).
 func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, hash string) (FileEntry, error) {
 	hash, err := s.commitPart(part, final, hash)
 	if err != nil {
-		os.Remove(part)
+		removePart(part)
 		return FileEntry{}, err
 	}
 	return s.recordFile(id, relPath, size, hash)
@@ -469,6 +558,8 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	if err := s.writeMeta(sh); err != nil {
 		return FileEntry{}, err
 	}
+	// The bytes are on disk now — stop counting them against the hold too.
+	s.ConsumeReservation(id, size)
 	return entry, nil
 }
 
@@ -502,6 +593,8 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 	if offset < 0 || total <= 0 || offset > total {
 		return FileEntry{}, false, fmt.Errorf("%w: bad offset %d / total %d", ErrBadRequest, offset, total)
 	}
+	unlock := s.lockPath(id, relPath)
+	defer unlock()
 	final, err := s.prepareWrite(id, relPath, total-offset)
 	if err != nil {
 		return FileEntry{}, false, err
@@ -519,27 +612,91 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 	if err != nil {
 		return FileEntry{}, false, err
 	}
+	// Maintain the running digest across requests via the sidecar so commit
+	// needn't re-read a multi-GB .part. nil (missing/corrupt/mismatched
+	// sidecar) simply means commit falls back to hashing from disk.
+	h := loadPartDigest(part, offset)
 	// Read one byte past the declared remainder to detect an oversized body.
 	remaining := total - offset
-	n, err := s.copyToFile(f, io.LimitReader(r, remaining+1))
+	src := io.LimitReader(r, remaining+1)
+	if h != nil {
+		src = io.TeeReader(src, h)
+	}
+	n, err := s.copyToFile(f, src)
 	if err != nil {
-		// Keep the .part — the client resumes from it.
+		// Keep the .part — the client resumes from it. The digest may have
+		// run ahead of the bytes that actually landed, so drop the sidecar.
+		os.Remove(part + partHashExt)
 		return FileEntry{}, false, err
 	}
 	if n > remaining {
-		os.Remove(part) // grew past the declared total: corrupt, discard
+		removePart(part) // grew past the declared total: corrupt, discard
 		return FileEntry{}, false, fmt.Errorf("%w: body exceeds declared total %d", ErrBadRequest, total)
 	}
 	size := offset + n
 	if size < total {
+		if h != nil {
+			savePartDigest(part, h, size)
+		}
 		return FileEntry{Path: relPath, Size: size}, false, nil // clean partial — resumable
 	}
-	// The hash state spans requests, so commit re-reads the .part to hash it.
-	entry, err := s.commitAndRecord(id, relPath, part, final, size, "")
+	var hash string
+	if h != nil {
+		hash = hex.EncodeToString(h.Sum(nil))
+	}
+	entry, err := s.commitAndRecord(id, relPath, part, final, size, hash)
 	if err != nil {
 		return FileEntry{}, false, err
 	}
 	return entry, true, nil
+}
+
+// The resumable upload's hash sidecar: <path>.part.hash persists the running
+// SHA-256 across PUTs as an 8-byte big-endian count of the bytes hashed plus
+// the digest's marshaled state. Purely an optimization — anything off about
+// the sidecar falls back to re-hashing the .part at commit.
+const partHashExt = ".hash"
+
+// loadPartDigest restores the digest covering exactly count bytes, or nil
+// (and drops the sidecar) when there is no matching state. count 0 always
+// starts a fresh digest.
+func loadPartDigest(part string, count int64) hash.Hash {
+	h := sha256.New()
+	if count == 0 {
+		return h
+	}
+	sidecar := part + partHashExt
+	data, err := os.ReadFile(sidecar)
+	if err != nil {
+		return nil
+	}
+	if len(data) < 8 || int64(binary.BigEndian.Uint64(data)) != count ||
+		h.(encoding.BinaryUnmarshaler).UnmarshalBinary(data[8:]) != nil {
+		os.Remove(sidecar) // stale or corrupt — useless from here on
+		return nil
+	}
+	return h
+}
+
+// savePartDigest persists the digest state as covering count bytes.
+// Best-effort: on any failure the sidecar is removed, never half-written.
+func savePartDigest(part string, h hash.Hash, count int64) {
+	state, err := h.(encoding.BinaryMarshaler).MarshalBinary()
+	if err != nil {
+		os.Remove(part + partHashExt)
+		return
+	}
+	buf := make([]byte, 8, 8+len(state))
+	binary.BigEndian.PutUint64(buf, uint64(count))
+	if os.WriteFile(part+partHashExt, append(buf, state...), 0o644) != nil {
+		os.Remove(part + partHashExt)
+	}
+}
+
+// removePart discards a pending upload's .part and its digest sidecar.
+func removePart(part string) {
+	os.Remove(part)
+	os.Remove(part + partHashExt)
 }
 
 // checkReserve rejects an upload of a known size that would push free disk
@@ -593,15 +750,32 @@ func (s *Store) shareDir(id string) string {
 	return filepath.Join(s.dataDir, "shares", id)
 }
 
-// writeMeta atomically replaces meta.json (tmp + rename).
+// writeMeta atomically replaces meta.json (tmp + fsync + rename).
 func (s *Store) writeMeta(sh Share) error {
 	data, err := json.MarshalIndent(sh, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.shareDir(sh.ID), "meta.json")
+	return writeFileSync(filepath.Join(s.shareDir(sh.ID), "meta.json"), data)
+}
+
+// writeFileSync atomically replaces path via tmp + fsync + rename — without
+// the fsync a power loss right after the rename can leave an empty file.
+func writeFileSync(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, path)

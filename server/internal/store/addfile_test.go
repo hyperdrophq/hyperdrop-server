@@ -1,11 +1,15 @@
 package store
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -105,6 +109,48 @@ func TestAddFileFailedReaderLeavesNothing(t *testing.T) {
 	got, _ := s.Get(sh.ID)
 	if len(got.Files) != 0 {
 		t.Errorf("meta gained entry from failed upload: %+v", got.Files)
+	}
+}
+
+func TestConcurrentSamePathUploadsDontPoisonBlobs(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "race"})
+	// Two large concurrent PUTs to the same path: without the per-path lock
+	// they interleave into one .part and commit mixed content under a single
+	// stream's hash — which dedup then serves forever.
+	bodies := [][]byte{bytes.Repeat([]byte("A"), 1<<20), bytes.Repeat([]byte("B"), 1<<20)}
+	var wg sync.WaitGroup
+	for _, body := range bodies {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.AddFile(sh.ID, "f.bin", bytes.NewReader(body), -1); err != nil {
+				t.Errorf("AddFile: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	got, err := s.Get(sh.ID)
+	if err != nil || len(got.Files) != 1 {
+		t.Fatalf("meta = %+v, %v", got.Files, err)
+	}
+	entry := got.Files[0]
+	p, _ := s.FilePath(sh.ID, "f.bin")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != entry.SHA256 {
+		t.Fatal("stored content does not match its recorded hash")
+	}
+	// The blob under the recorded hash must actually hash to it.
+	blob, err := os.ReadFile(s.blobPath(entry.SHA256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(blob); hex.EncodeToString(sum[:]) != entry.SHA256 {
+		t.Fatal("blob content poisoned: does not match its own hash")
 	}
 }
 

@@ -45,6 +45,18 @@ func TestPublicRoutesRequirePasswordViaQuery(t *testing.T) {
 	}
 }
 
+func TestPasswordFormBodyCapped(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"x"}`)
+	var cr struct{ ID string }
+	json.Unmarshal(rec.Body.Bytes(), &cr)
+	// The form is capped at 64 KB; an oversized body is rejected, not parsed.
+	big := doReqForm(t, h, "POST", "/p/"+cr.ID, "password="+strings.Repeat("a", 65<<10))
+	if big.Code != 400 {
+		t.Fatalf("oversized form status = %d, want 400", big.Code)
+	}
+}
+
 func TestListReportsHasPassword(t *testing.T) {
 	h := newTestAPI(t)
 	doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"x"}`)

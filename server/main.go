@@ -19,8 +19,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/caddyserver/certmagic"
@@ -65,6 +68,11 @@ func isPublicIPv4(s string) bool {
 }
 
 func main() {
+	// SIGINT/SIGTERM (docker stop) trigger a graceful shutdown instead of
+	// truncating in-flight transfers.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	dataDir := envOr("HYPERDROP_DATA", "/data")
 	publicIP := os.Getenv("HYPERDROP_IP")
 	httpAddr := envOr("HYPERDROP_HTTP_ADDR", ":80")
@@ -132,7 +140,9 @@ func main() {
 			log.Printf("HYPERDROP_IP=%q is not a public IPv4 — serving plain HTTP", publicIP)
 		}
 		log.Printf("hyperdrop-server %s serving HTTP on %s", version, httpAddr)
-		log.Fatal(newServer(httpAddr, mux).ListenAndServe())
+		srv := newServer(httpAddr, mux)
+		serveUntilShutdown(ctx, serverRun{srv, srv.ListenAndServe})
+		return
 	}
 
 	certmagic.Default.Storage = &certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}
@@ -188,9 +198,7 @@ func main() {
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})
-	go func() {
-		log.Fatal(newServer(":80", acme.HTTPChallengeHandler(httpMux)).ListenAndServe())
-	}()
+	httpSrv := newServer(":80", acme.HTTPChallengeHandler(httpMux))
 
 	tlsConfig := magic.TLSConfig()
 	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
@@ -199,13 +207,51 @@ func main() {
 		log.Fatalf("listen :443: %v", err)
 	}
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
-	log.Fatal(newServer("", mux).Serve(ln))
+	tlsSrv := newServer("", mux)
+	serveUntilShutdown(ctx,
+		serverRun{httpSrv, httpSrv.ListenAndServe},
+		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
 }
 
 // newServer applies sane header timeouts while leaving body reads unlimited —
-// uploads and downloads can legitimately run for many minutes.
+// uploads and downloads can legitimately run for many minutes. IdleTimeout
+// only reaps keep-alive connections between requests, so it is safe to set.
 func newServer(addr string, h http.Handler) *http.Server {
-	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	return &http.Server{Addr: addr, Handler: h,
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+}
+
+// serverRun pairs a server with its (blocking) serve call.
+type serverRun struct {
+	srv   *http.Server
+	serve func() error
+}
+
+// serveUntilShutdown runs the servers and, when ctx is canceled (SIGINT/
+// SIGTERM), gives each a 30 s graceful Shutdown so in-flight transfers can
+// finish. A serve error before that is fatal, as before.
+func serveUntilShutdown(ctx context.Context, servers ...serverRun) {
+	errc := make(chan error, len(servers))
+	for _, s := range servers {
+		go func() { errc <- s.serve() }()
+	}
+	select {
+	case err := <-errc:
+		log.Fatal(err)
+	case <-ctx.Done():
+	}
+	log.Print("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, s := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.srv.Shutdown(shutdownCtx)
+		}()
+	}
+	wg.Wait()
 }
 
 func envOr(key, def string) string {

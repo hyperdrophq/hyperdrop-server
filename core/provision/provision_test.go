@@ -25,6 +25,7 @@ type fakeVPS struct {
 	perPoll      int      // lines revealed per poll (0 = all at once)
 	exitAfter    int      // poll number after which the exit file "appears"
 	exitCode     int
+	pidDead      bool     // polls report the run's pid as dead (kill -0 fails)
 
 	// failPolls[n] = true → poll number n returns a transport error.
 	failPolls map[int]bool
@@ -77,7 +78,11 @@ func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
 	if v.exitAfter > 0 && v.polls >= v.exitAfter && v.revealed == len(v.log) {
 		status = fmt.Sprintf("%d", v.exitCode)
 	}
-	onLine(fmt.Sprintf("HYPERDROP-POLL:%d:%s", v.revealed, status))
+	alive := "alive"
+	if v.pidDead {
+		alive = "dead"
+	}
+	onLine(fmt.Sprintf("HYPERDROP-POLL:%d:%s:%s", v.revealed, status, alive))
 	return 0, nil
 }
 
@@ -98,11 +103,11 @@ func newProv(v *fakeVPS) *Provisioner {
 }
 
 func kinds(events []Event) string {
-	out := ""
+	var out strings.Builder
 	for _, e := range events {
-		out += e.Kind + " "
+		out.WriteString(e.Kind + " ")
 	}
-	return out
+	return out.String()
 }
 
 func TestProvisionSuccessAcrossPolls(t *testing.T) {
@@ -195,14 +200,42 @@ func TestOfflineBudgetExhausted(t *testing.T) {
 		failPolls: map[int]bool{1: true}, okDials: 1, dialErrs: 1 << 30, // never reconnects
 		log: []string{"x"}}
 	p := newProv(v)
-	var waited time.Duration
-	p.Sleep = func(d time.Duration) { waited += d }
+	// A virtual clock advanced only by the backoff sleeps: the budget is now
+	// measured against wall time, so time.Since(offlineStart) must exhaust it.
+	clock := time.Unix(0, 0)
+	p.Now = func() time.Time { return clock }
+	p.Sleep = func(d time.Duration) { clock = clock.Add(d) }
+	start := clock
 	err := p.Provision(Request{Host: "h", Token: "t"}, func(Event) {})
 	if !errors.Is(err, ErrWatchLost) {
 		t.Fatalf("err = %v, want ErrWatchLost", err)
 	}
-	if waited < offlineBudget {
-		t.Fatalf("gave up after only %v", waited)
+	if clock.Sub(start) < offlineBudget {
+		t.Fatalf("gave up after only %v", clock.Sub(start))
+	}
+}
+
+// A run whose pid dies without ever writing an exit file must be declared dead
+// after the grace window, not polled forever.
+func TestDeadPidWithoutExitFails(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, pidDead: true,
+		log: []string{"HYPERDROP-STEP:1:docker"}} // never exits, never done
+	err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {})
+	if _, ok := err.(*ScriptError); !ok {
+		t.Fatalf("err = %v, want *ScriptError for a killed run", err)
+	}
+	// grace of deadPollGrace + the one that trips it.
+	if v.polls != deadPollGrace+1 {
+		t.Fatalf("polled %d times, want %d (grace + trip)", v.polls, deadPollGrace+1)
+	}
+}
+
+// A present exit file wins even when the pid already reads dead.
+func TestExitWinsOverDeadPid(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, pidDead: true, exitAfter: 1, exitCode: 0,
+		log: []string{"HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
+	if err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {}); err != nil {
+		t.Fatalf("exit file present should win over dead pid: %v", err)
 	}
 }
 
@@ -227,17 +260,21 @@ func TestParsePoll(t *testing.T) {
 	for line, want := range map[string]struct {
 		total  int64
 		status string
+		alive  bool
 		ok     bool
 	}{
-		"HYPERDROP-POLL:12:running": {12, "running", true},
-		"HYPERDROP-POLL:  3:0":      {3, "0", true},
-		"HYPERDROP-POLL:4:1":        {4, "1", true},
-		"random log line":           {0, "", false},
-		"HYPERDROP-POLL:xyz":        {0, "", false},
+		"HYPERDROP-POLL:12:running:alive": {12, "running", true, true},
+		"HYPERDROP-POLL:12:running:dead":  {12, "running", false, true},
+		"HYPERDROP-POLL:  3:0:alive":      {3, "0", true, true},
+		"HYPERDROP-POLL:4:1:dead":         {4, "1", false, true},
+		// A liveness-less marker (legacy shape) defaults to alive.
+		"HYPERDROP-POLL:5:running": {5, "running", true, true},
+		"random log line":          {0, "", false, false},
+		"HYPERDROP-POLL:xyz":       {0, "", false, false},
 	} {
-		total, status, ok := parsePoll(line)
-		if total != want.total || status != want.status || ok != want.ok {
-			t.Errorf("parsePoll(%q) = %d %q %v", line, total, status, ok)
+		total, status, alive, ok := parsePoll(line)
+		if total != want.total || status != want.status || alive != want.alive || ok != want.ok {
+			t.Errorf("parsePoll(%q) = %d %q alive=%v %v", line, total, status, alive, ok)
 		}
 	}
 }
@@ -260,18 +297,46 @@ func TestCommandRootRunsDirect(t *testing.T) {
 	}
 }
 
-func TestCommandNonRootWrapsSudo(t *testing.T) {
-	cmd := Command(Request{Host: "203.0.113.9", Token: "t", User: "ubuntu"})
-	want := "sudo -n env HYPERDROP_TOKEN='t' HYPERDROP_IP='203.0.113.9' sh " + RemoteScriptPath
-	if cmd != want {
-		t.Fatalf("cmd = %q, want %q", cmd, want)
+// Command is now root-only (prefix assignments, no sudo) for every user — the
+// sudo path moved into runScript, which keeps the token off every argv.
+func TestCommandIsRootFormForAllUsers(t *testing.T) {
+	for _, user := range []string{"", "root", "ubuntu", "deploy"} {
+		cmd := Command(Request{Host: "203.0.113.9", Token: "t", User: user})
+		if strings.Contains(cmd, "sudo") {
+			t.Errorf("user %q: Command must not carry sudo now: %q", user, cmd)
+		}
+		if !strings.HasPrefix(cmd, "HYPERDROP_TOKEN='t'") {
+			t.Errorf("user %q: Command shape changed: %q", user, cmd)
+		}
 	}
 }
 
-func TestCommandNonRootQuoting(t *testing.T) {
-	cmd := Command(Request{Host: "h", Token: "a'b", User: "deploy"})
-	if !strings.HasPrefix(cmd, "sudo -n env ") || !strings.Contains(cmd, `HYPERDROP_TOKEN='a'\''b'`) {
-		t.Fatalf("cmd = %q", cmd)
+// On sudo targets runScript must keep the token out of every argv: it belongs
+// only in the 0600 env-file heredoc, which the root shell sources.
+func TestRunScriptSudoKeepsTokenOffArgv(t *testing.T) {
+	script := runScript(Request{Host: "203.0.113.9", Token: "s3cr3t", User: "ubuntu"})
+	// The env file heredoc carries the token…
+	if !strings.Contains(script, "cat >"+RemoteEnvPath) ||
+		!strings.Contains(script, "HYPERDROP_TOKEN='s3cr3t'") {
+		t.Fatalf("token not written to env-file heredoc: %q", script)
+	}
+	// …and the root shell sources it via sudo -n sh -c.
+	if !strings.Contains(script, "sudo -n sh -c '. "+RemoteEnvPath) {
+		t.Fatalf("sudo path does not source the env file: %q", script)
+	}
+	// The token must NOT appear on the sudo invocation's argv (only inside the
+	// heredoc that precedes it).
+	for line := range strings.SplitSeq(script, "\n") {
+		if strings.HasPrefix(line, "sudo ") && strings.Contains(line, "s3cr3t") {
+			t.Fatalf("token leaked onto the sudo argv: %q", line)
+		}
+	}
+}
+
+func TestRunScriptSudoQuoting(t *testing.T) {
+	script := runScript(Request{Host: "h", Token: "a'b", User: "deploy"})
+	if !strings.Contains(script, `HYPERDROP_TOKEN='a'\''b'`) {
+		t.Fatalf("bad quoting in env heredoc: %q", script)
 	}
 }
 

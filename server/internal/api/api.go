@@ -40,6 +40,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.Handle("POST /api/shares", h.auth(h.createShare))
 	mux.Handle("GET /api/shares", h.auth(h.listShares))
+	mux.Handle("GET /api/shares/{id}", h.auth(h.getShare))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(h.linkFile))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
@@ -235,12 +236,10 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		applyAt := now.Add(time.Duration(req.ApplyInSeconds) * time.Second)
+		var actions []store.PendingAction
 		if req.Password != nil {
-			a := store.PendingAction{Kind: store.PendingPassword, ApplyAt: applyAt,
-				Clear: *req.Password == "", PasswordHash: hash}
-			if !apply(func() (store.Share, error) { return h.st.SchedulePending(id, a) }) {
-				return
-			}
+			actions = append(actions, store.PendingAction{Kind: store.PendingPassword,
+				ApplyAt: applyAt, Clear: *req.Password == "", PasswordHash: hash})
 		}
 		if req.ExpiresInSeconds != nil {
 			a := store.PendingAction{Kind: store.PendingExpiry, ApplyAt: applyAt,
@@ -249,7 +248,12 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 				exp := applyAt.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
 				a.ExpiresAt = &exp
 			}
-			if !apply(func() (store.Share, error) { return h.st.SchedulePending(id, a) }) {
+			actions = append(actions, a)
+		}
+		// One atomic write so a combined password+expiry edit can't
+		// half-persist (client sees failure, one change silently lingers).
+		if len(actions) > 0 {
+			if !apply(func() (store.Share, error) { return h.st.SchedulePendingActions(id, actions...) }) {
 				return
 			}
 		}
@@ -311,6 +315,20 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusCreated, toShareOut(sh))
+}
+
+// getShare returns one share by ID — the single-share read the client uses
+// after a replace/edit, so it doesn't fetch the whole listing for one entry.
+func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
+	sh, err := h.st.Get(r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "share not found")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, toShareOut(sh))
+	}
 }
 
 func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {

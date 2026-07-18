@@ -146,8 +146,18 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 // SchedulePending queues a delayed change, replacing any pending action of
 // the same kind.
 func (s *Store) SchedulePending(id string, a PendingAction) (Share, error) {
-	if a.Kind != PendingPassword && a.Kind != PendingExpiry {
-		return Share{}, fmt.Errorf("unknown pending kind %q", a.Kind)
+	return s.SchedulePendingActions(id, a)
+}
+
+// SchedulePendingActions schedules one or more pending actions in a single
+// atomic meta write. A combined password+expiry edit must not half-persist:
+// if it did, the client would see the whole PATCH fail while one change was
+// silently left scheduled to fire later.
+func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Share, error) {
+	for _, a := range actions {
+		if a.Kind != PendingPassword && a.Kind != PendingExpiry {
+			return Share{}, fmt.Errorf("unknown pending kind %q", a.Kind)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -156,8 +166,10 @@ func (s *Store) SchedulePending(id string, a PendingAction) (Share, error) {
 		return Share{}, err
 	}
 	applyDue(&sh, time.Now())
-	dropPending(&sh, a.Kind)
-	sh.Pending = append(sh.Pending, a)
+	for _, a := range actions {
+		dropPending(&sh, a.Kind)
+		sh.Pending = append(sh.Pending, a)
+	}
 	if err := s.writeMeta(sh); err != nil {
 		return Share{}, err
 	}
@@ -201,6 +213,7 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	}
 	if p, err := s.FilePath(id, oldPath); err == nil {
 		_ = os.Remove(p) // blob GC reclaims the content if orphaned
+		s.blobsDirty.Store(true)
 	}
 	return sh, nil
 }

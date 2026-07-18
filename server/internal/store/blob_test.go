@@ -131,6 +131,38 @@ func TestDeleteGCsOrphanedBlobs(t *testing.T) {
 	}
 }
 
+func TestGCBlobsDirtyFlagSkipsCleanRuns(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := New(dir)
+	// The startup pass always runs (New leaves the flag set).
+	if _, err := s.GCBlobs(); err != nil {
+		t.Fatal(err)
+	}
+	// Plant an orphan; with no delete/replace since the last pass, the
+	// periodic run skips the walk and leaves it alone.
+	orphan := filepath.Join(dir, "blobs", "ab", "ab"+strings.Repeat("cd", 31))
+	if err := os.MkdirAll(filepath.Dir(orphan), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphan, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.GCBlobs(); err != nil || n != 0 {
+		t.Fatalf("clean run = (%d, %v), want (0, nil)", n, err)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("skipped run still removed the orphan: %v", err)
+	}
+	// Any share deletion marks the store dirty → the next pass collects.
+	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	if err := s.Delete(sh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.GCBlobs(); err != nil || n != 1 {
+		t.Fatalf("dirty run = (%d, %v), want (1, nil)", n, err)
+	}
+}
+
 func TestLinkExisting(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})

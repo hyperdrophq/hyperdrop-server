@@ -61,10 +61,34 @@ func (SSHDialer) Connect(host string, port int, user string, auth Auth) (Session
 	if err != nil {
 		return nil, classifyConnectError(err)
 	}
-	return &sshSession{client: client}, nil
+	s := &sshSession{client: client, done: make(chan struct{})}
+	go s.keepalive()
+	return s, nil
 }
 
-type sshSession struct{ client *ssh.Client }
+type sshSession struct {
+	client *ssh.Client
+	done   chan struct{}
+}
+
+// keepalive pings the server every 15 s so a silently dropped connection is
+// detected promptly; on the first failed ping it closes the client, which
+// unblocks any Execute stuck in sess.Wait(). It stops when the session closes.
+func (s *sshSession) keepalive() {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-t.C:
+			if _, _, err := s.client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+				s.client.Close()
+				return
+			}
+		}
+	}
+}
 
 func (s *sshSession) Upload(data []byte, remotePath string) error {
 	c, err := sftp.NewClient(s.client)
@@ -123,4 +147,11 @@ func scanLines(r io.Reader, onLine func(string)) {
 	}
 }
 
-func (s *sshSession) Close() { s.client.Close() }
+func (s *sshSession) Close() {
+	select {
+	case <-s.done:
+	default:
+		close(s.done)
+	}
+	s.client.Close()
+}

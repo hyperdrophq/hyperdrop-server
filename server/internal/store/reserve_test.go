@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,6 +101,38 @@ func TestUploadCheckCountsOthersReservations(t *testing.T) {
 	// The same upload into the reserving share itself is fine.
 	if err := s.checkReserve("other", 2<<30); err != nil {
 		t.Fatalf("own reservation must not block: %v", err)
+	}
+}
+
+func TestReservationShrinksOnCommit(t *testing.T) {
+	s := reserveStore(t, 50<<30, 100<<30)
+	sh, err := s.CreateShare(CreateOptions{Name: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reserve(sh.ID, 100); err != nil {
+		t.Fatal(err)
+	}
+	// Committing a 10-byte file must shrink the hold by 10 — the bytes are
+	// on disk now and would otherwise be double-counted against others.
+	if _, err := s.AddFile(sh.ID, "a.bin", strings.NewReader("0123456789"), -1); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.reservedByOthers("someone-else"); got != 90 {
+		t.Fatalf("hold after 10-byte commit = %d, want 90", got)
+	}
+	// Committing more than remains floors at 0 and deletes the hold.
+	if _, err := s.AddFile(sh.ID, "b.bin", strings.NewReader(strings.Repeat("x", 95)), -1); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.reservedByOthers("someone-else"); got != 0 {
+		t.Fatalf("hold after over-commit = %d, want 0", got)
+	}
+	s.resMu.Lock()
+	_, held := s.reservations[sh.ID]
+	s.resMu.Unlock()
+	if held {
+		t.Fatal("empty hold not deleted")
 	}
 }
 

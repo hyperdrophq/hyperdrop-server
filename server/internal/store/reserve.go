@@ -96,6 +96,28 @@ func (s *Store) TouchReservation(shareID string) {
 	s.resMu.Unlock()
 }
 
+// ConsumeReservation shrinks a share's hold by bytes that have landed on
+// disk (recordFile calls it on every commit) — otherwise committed files
+// stay double-counted (on disk AND in the hold) against other uploads'
+// admission checks until the hold idles out. The hold is deleted at 0.
+func (s *Store) ConsumeReservation(shareID string, bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	s.resMu.Lock()
+	defer s.resMu.Unlock()
+	r, ok := s.reservations[shareID]
+	if !ok {
+		return
+	}
+	if r.bytes -= bytes; r.bytes <= 0 {
+		delete(s.reservations, shareID)
+		return
+	}
+	r.lastActivity = time.Now()
+	s.reservations[shareID] = r
+}
+
 // ReleaseReservation drops a share's hold (share deleted).
 func (s *Store) ReleaseReservation(shareID string) {
 	s.resMu.Lock()

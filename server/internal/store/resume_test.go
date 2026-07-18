@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -109,6 +111,150 @@ func TestPendingSizeValidatesShareAndPath(t *testing.T) {
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
 	if _, err := s.PendingSize(sh.ID, "../evil"); !errors.Is(err, ErrBadPath) {
 		t.Errorf("bad path err = %v, want ErrBadPath", err)
+	}
+}
+
+// partPath returns the .part path AddFileAt uses for relPath.
+func partPath(s *Store, id, relPath string) string {
+	return filepath.Join(s.shareDir(id), "files", relPath+".part")
+}
+
+func TestResumableCommitHashAcrossPUTs(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	content := "resume hash correctness body"
+	half := len(content) / 2
+	sum := sha256.Sum256([]byte(content))
+	want := hex.EncodeToString(sum[:])
+
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil {
+		t.Fatal(err)
+	}
+	part := partPath(s, sh.ID, "f.bin")
+	if _, err := os.Stat(part + partHashExt); err != nil {
+		t.Fatalf("digest sidecar missing after partial: %v", err)
+	}
+	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)))
+	if err != nil || !committed {
+		t.Fatalf("commit = (%v, %v)", committed, err)
+	}
+	if entry.SHA256 != want {
+		t.Fatalf("committed hash = %q, want %q", entry.SHA256, want)
+	}
+	// Both the .part and its sidecar are gone after commit.
+	for _, p := range []string{part, part + partHashExt} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s survived commit", p)
+		}
+	}
+}
+
+func TestResumableCommitUsesDigestSidecar(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	content := "sidecar-fast-path content!"
+	half := len(content) / 2
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil {
+		t.Fatal(err)
+	}
+	// Rewrite the pending bytes on disk (same length). A commit that
+	// re-hashed the .part would record the altered content's hash; the
+	// sidecar digest carries the original stream's.
+	part := partPath(s, sh.ID, "f.bin")
+	if err := os.WriteFile(part, []byte(strings.ToUpper(content[:half])), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)))
+	if err != nil || !committed {
+		t.Fatalf("commit = (%v, %v)", committed, err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	if want := hex.EncodeToString(sum[:]); entry.SHA256 != want {
+		t.Fatalf("hash = %q, want the stream digest %q (commit re-read the .part)", entry.SHA256, want)
+	}
+}
+
+func TestResumableCommitCorruptSidecarFallsBack(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	content := "corrupt sidecar fallback body"
+	half := len(content) / 2
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil {
+		t.Fatal(err)
+	}
+	part := partPath(s, sh.ID, "f.bin")
+	if err := os.WriteFile(part+partHashExt, []byte("not a digest state"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)))
+	if err != nil || !committed {
+		t.Fatalf("commit = (%v, %v)", committed, err)
+	}
+	// Fallback re-hash from disk still yields the true content hash.
+	sum := sha256.Sum256([]byte(content))
+	if want := hex.EncodeToString(sum[:]); entry.SHA256 != want {
+		t.Fatalf("hash = %q, want %q", entry.SHA256, want)
+	}
+	if _, err := os.Stat(s.blobPath(entry.SHA256)); err != nil {
+		t.Fatalf("blob missing: %v", err)
+	}
+}
+
+func TestOversizedBodyDiscardsSidecarToo(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("1234"), 0, 8); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("way past the total"), 4, 8); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("err = %v, want ErrBadRequest", err)
+	}
+	part := partPath(s, sh.ID, "f.bin")
+	for _, p := range []string{part, part + partHashExt} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s survived the discard", p)
+		}
+	}
+}
+
+func TestNewCleansOrphanSidecars(t *testing.T) {
+	dir := t.TempDir()
+	s1, _ := New(dir)
+	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
+	filesDir := filepath.Join(dir, "shares", sh.ID, "files")
+	old := time.Now().Add(-25 * time.Hour)
+
+	// A sidecar with no .part at all, and a stale pair — all three must go.
+	orphan := filepath.Join(filesDir, "gone.bin.part.hash")
+	stalePart := filepath.Join(filesDir, "old.bin.part")
+	for _, p := range []string{orphan, stalePart, stalePart + ".hash"} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(stalePart, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh pair is live resume state and must survive.
+	freshPart := filepath.Join(filesDir, "new.bin.part")
+	for _, p := range []string{freshPart, freshPart + ".hash"} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := New(dir); err != nil {
+		t.Fatalf("New over existing data: %v", err)
+	}
+	for _, p := range []string{orphan, stalePart, stalePart + ".hash"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s survived startup cleanup", p)
+		}
+	}
+	for _, p := range []string{freshPart, freshPart + ".hash"} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("fresh %s removed at startup: %v", p, err)
+		}
 	}
 }
 

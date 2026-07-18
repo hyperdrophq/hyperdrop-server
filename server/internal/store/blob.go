@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,7 +22,7 @@ func hashFile(path string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := CopyBuffer(h, f); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -73,7 +72,7 @@ func (s *Store) commitPart(part, final, hash string) (string, error) {
 	if err := linkInto(blob, final); err != nil {
 		return "", err
 	}
-	os.Remove(part)
+	removePart(part)
 	return hash, nil
 }
 
@@ -130,6 +129,20 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64) (FileEntry, e
 	return s.recordFile(id, relPath, size, hash)
 }
 
+// removeIfOrphan deletes a blob file iff nothing else links it (nlink == 1:
+// only the blobs/ entry itself). Callers MUST hold blobMu, so the count
+// can't change between the check and the remove. Reports whether it removed.
+func (s *Store) removeIfOrphan(path string) bool {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink == 1 {
+		return os.Remove(path) == nil
+	}
+	return false
+}
+
 // gcBlobHashes removes exactly the given blobs when nothing references them
 // anymore (nlink == 1) — the targeted form of GCBlobs a share deletion uses.
 // Best-effort; serialized against commitPart/LinkExisting like GCBlobs.
@@ -140,23 +153,21 @@ func (s *Store) gcBlobHashes(hashes map[string]bool) {
 	s.blobMu.Lock()
 	defer s.blobMu.Unlock()
 	for h := range hashes {
-		fi, err := os.Stat(s.blobPath(h))
-		if err != nil {
-			continue
-		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink == 1 {
-			os.Remove(s.blobPath(h))
-		}
+		s.removeIfOrphan(s.blobPath(h))
 	}
 }
 
 // GCBlobs removes blobs no share references anymore (nlink == 1: only the
-// blobs/ entry itself). Serialized against commitPart/LinkExisting so a blob
-// can't vanish between an existence check and a link.
+// blobs/ entry itself). The pass is skipped entirely while blobsDirty is
+// clear — nothing can have become orphaned without a delete/replace. The
+// tree walk runs lock-free so it never stalls upload commits; candidates
+// are re-checked under blobMu (serialized against commitPart/LinkExisting)
+// before removal, so a blob can't vanish under a concurrent link.
 func (s *Store) GCBlobs() (int, error) {
-	s.blobMu.Lock()
-	defer s.blobMu.Unlock()
-	n := 0
+	if !s.blobsDirty.Swap(false) {
+		return 0, nil
+	}
+	var candidates []string
 	root := filepath.Join(s.dataDir, "blobs")
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -173,11 +184,21 @@ func (s *Store) GCBlobs() (int, error) {
 			return nil
 		}
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink == 1 {
-			if os.Remove(p) == nil {
-				n++
-			}
+			candidates = append(candidates, p)
 		}
 		return nil
 	})
-	return n, err
+	if err != nil {
+		s.blobsDirty.Store(true) // walk failed; retry next tick
+		return 0, err
+	}
+	n := 0
+	s.blobMu.Lock()
+	defer s.blobMu.Unlock()
+	for _, p := range candidates {
+		if s.removeIfOrphan(p) {
+			n++
+		}
+	}
+	return n, nil
 }
