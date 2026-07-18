@@ -1,0 +1,170 @@
+// Package domain owns the server's optional custom domain: syntax
+// validation, the "does this domain actually point at me" pre-check (which
+// also protects Let's Encrypt's failed-issuance rate limit), persistence in
+// the data directory, and the hookup that puts the domain under certificate
+// management. The domain lives in <dataDir>/domain so it survives container
+// redeploys and server updates.
+package domain
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrNoTLS     = errors.New("server has no public IP — a domain needs the HTTPS (public IPv4) mode")
+	ErrBadDomain = errors.New("invalid domain")
+)
+
+// ErrNotPointing: the domain's A records don't (yet) include the server's
+// public IP — DNS not created or not propagated.
+type ErrNotPointing struct {
+	Domain, IP string
+	Got        []string
+}
+
+func (e *ErrNotPointing) Error() string {
+	got := "no A records"
+	if len(e.Got) > 0 {
+		got = "resolves to " + strings.Join(e.Got, ", ")
+	}
+	return fmt.Sprintf("%s does not point at this server yet (%s, need %s) — check the DNS record and allow time to propagate", e.Domain, got, e.IP)
+}
+
+// Manager is the domain state machine. Zero value is not usable — construct
+// with Load.
+type Manager struct {
+	Path string // persistence file, <dataDir>/domain
+	IP   string // server public IPv4; "" = plain-HTTP mode, domains refused
+	// Lookup resolves A/AAAA records; nil uses net.DefaultResolver.
+	Lookup func(ctx context.Context, host string) ([]net.IP, error)
+	// Manage puts a domain under certificate management; nil = no-op.
+	Manage func(domain string) error
+
+	mu      sync.Mutex
+	current string
+}
+
+// Load reads the persisted domain (missing file = none configured).
+func Load(path, ip string) (*Manager, error) {
+	m := &Manager{Path: path, IP: ip}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m.current = strings.TrimSpace(string(data))
+	return m, nil
+}
+
+func (m *Manager) Current() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.current
+}
+
+// Set runs the full pipeline: normalize → validate → DNS pre-check →
+// persist → manage certificate. A failed pre-check leaves state untouched;
+// a Manage error is returned but the domain stays configured (issuance
+// keeps retrying in certmagic's background loop on next boot).
+func (m *Manager) Set(ctx context.Context, d string) error {
+	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
+	if !Valid(d) {
+		return fmt.Errorf("%w: %q", ErrBadDomain, d)
+	}
+	if m.IP == "" {
+		return ErrNoTLS
+	}
+	if err := m.checkPointsHere(ctx, d); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := os.WriteFile(m.Path, []byte(d+"\n"), 0o600); err != nil {
+		return err
+	}
+	m.current = d
+	if m.Manage != nil {
+		if err := m.Manage(d); err != nil {
+			return fmt.Errorf("certificate management for %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
+// Remove clears the configured domain. Idempotent. The certificate stays
+// cached/managed until the next restart — inert and harmless.
+func (m *Manager) Remove() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := os.Remove(m.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	m.current = ""
+	return nil
+}
+
+func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
+	lookup := m.Lookup
+	if lookup == nil {
+		lookup = func(ctx context.Context, host string) ([]net.IP, error) {
+			addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			ips := make([]net.IP, 0, len(addrs))
+			for _, a := range addrs {
+				ips = append(ips, a.IP)
+			}
+			return ips, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ips, err := lookup(ctx, d)
+	var got []string
+	for _, ip := range ips {
+		if ip.String() == m.IP {
+			return nil
+		}
+		got = append(got, ip.String())
+	}
+	if err != nil {
+		got = append(got, "lookup error: "+err.Error())
+	}
+	return &ErrNotPointing{Domain: d, IP: m.IP, Got: got}
+}
+
+// Valid reports whether d is a plausible FQDN we can put on a certificate:
+// 2+ LDH labels, no port/scheme/IP-literal, ≤253 chars. Unicode names must
+// arrive already punycoded (clients IDNA-encode).
+func Valid(d string) bool {
+	if len(d) == 0 || len(d) > 253 || net.ParseIP(d) != nil {
+		return false
+	}
+	labels := strings.Split(d, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			ok := c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
