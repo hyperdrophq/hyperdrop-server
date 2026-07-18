@@ -2,15 +2,37 @@ package provision
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
+
+// ErrAuth marks an SSH handshake that failed because the server rejected the
+// credentials. x/crypto/ssh exports no typed auth error, so the one substring
+// check on its handshake message lives here; detect with errors.Is — the
+// original error text is preserved.
+var ErrAuth = errors.New("ssh authentication failed")
+
+type authError struct{ cause error }
+
+func (e *authError) Error() string   { return e.cause.Error() }
+func (e *authError) Unwrap() []error { return []error{ErrAuth, e.cause} }
+
+// classifyConnectError wraps credential rejections so callers can
+// errors.Is(err, ErrAuth); everything else passes through untouched.
+func classifyConnectError(err error) error {
+	if err != nil && strings.Contains(err.Error(), "unable to authenticate") {
+		return &authError{cause: err}
+	}
+	return err
+}
 
 // SSHDialer is the real transport. Host keys are not verified — provisioning
 // targets are fresh VPSes contacted for the first time.
@@ -37,7 +59,7 @@ func (SSHDialer) Connect(host string, port int, user string, auth Auth) (Session
 		User: user, Auth: methods, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 30 * time.Second,
 	})
 	if err != nil {
-		return nil, err
+		return nil, classifyConnectError(err)
 	}
 	return &sshSession{client: client}, nil
 }
