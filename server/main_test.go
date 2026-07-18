@@ -1,6 +1,29 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestRunCheckSchema(t *testing.T) {
+	// Fresh data dir (no stamp) → loadable.
+	if code := runCheckSchema(t.TempDir()); code != 0 {
+		t.Fatalf("fresh dir exit = %d, want 0", code)
+	}
+	// Stamp newer than this binary → 3 (app out of date).
+	newer := t.TempDir()
+	os.WriteFile(filepath.Join(newer, "schema"), []byte("999\n"), 0o644)
+	if code := runCheckSchema(newer); code != 3 {
+		t.Fatalf("newer stamp exit = %d, want 3", code)
+	}
+	// Corrupt stamp → 1 (unreadable).
+	bad := t.TempDir()
+	os.WriteFile(filepath.Join(bad, "schema"), []byte("not-a-number\n"), 0o644)
+	if code := runCheckSchema(bad); code != 1 {
+		t.Fatalf("corrupt stamp exit = %d, want 1", code)
+	}
+}
 
 func TestTLSSubject(t *testing.T) {
 	for ip, want := range map[string]string{

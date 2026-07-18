@@ -15,6 +15,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -67,7 +69,35 @@ func isPublicIPv4(s string) bool {
 	return !cgnat.Contains(ip)
 }
 
+// runCheckSchema powers the `checkschema` subcommand. Exit codes:
+//
+//	0 — this binary can load the data (stamp <= currentSchema, or fresh)
+//	3 — data is newer than this binary knows (the client app is out of date)
+//	1 — the data dir could not be read
+func runCheckSchema(dataDir string) int {
+	st, err := store.New(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "checkschema: opening store at %s: %v\n", dataDir, err)
+		return 1
+	}
+	if err := st.CheckSchema(); err != nil {
+		fmt.Fprintf(os.Stderr, "checkschema: %v\n", err)
+		if errors.Is(err, store.ErrSchemaTooNew) {
+			return 3
+		}
+		return 1
+	}
+	return 0
+}
+
 func main() {
+	// checkschema: a read-only pre-flight the provisioner runs against the
+	// data volume BEFORE replacing the running container, so a downgrade is
+	// refused while the old server is still serving. Exits without serving.
+	if len(os.Args) > 1 && os.Args[1] == "checkschema" {
+		os.Exit(runCheckSchema(envOr("HYPERDROP_DATA", "/data")))
+	}
+
 	// SIGINT/SIGTERM (docker stop) trigger a graceful shutdown instead of
 	// truncating in-flight transfers.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

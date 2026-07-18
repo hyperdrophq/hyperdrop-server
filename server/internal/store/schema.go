@@ -43,15 +43,34 @@ func (s *Store) writeSchema(v int) error {
 	return writeFileSync(s.schemaPath(), []byte(fmt.Sprintf("%d\n", v)))
 }
 
+// schemaGuard reads the stamp and returns ErrSchemaTooNew (with counts) when
+// the data was written by a newer binary. The returned int is the stamp.
+func (s *Store) schemaGuard() (int, error) {
+	cur, err := s.SchemaVersion()
+	if err != nil {
+		return 0, err
+	}
+	if cur > currentSchema {
+		return cur, fmt.Errorf("%w (data schema %d, this server knows %d)", ErrSchemaTooNew, cur, currentSchema)
+	}
+	return cur, nil
+}
+
+// CheckSchema reports whether THIS binary can load the data as-is, WITHOUT
+// modifying the stamp (unlike Migrate). Returns ErrSchemaTooNew when the data
+// is newer than this server knows. Used by the `checkschema` pre-flight so a
+// downgrade is refused before the running container is replaced.
+func (s *Store) CheckSchema() error {
+	_, err := s.schemaGuard()
+	return err
+}
+
 // Migrate stamps the data dir at the current schema. Call before serving;
 // on error the server must not start.
 func (s *Store) Migrate() error {
-	cur, err := s.SchemaVersion()
+	cur, err := s.schemaGuard()
 	if err != nil {
 		return err
-	}
-	if cur > currentSchema {
-		return fmt.Errorf("%w (data schema %d, this server knows %d)", ErrSchemaTooNew, cur, currentSchema)
 	}
 	if cur == currentSchema {
 		return nil
