@@ -72,7 +72,9 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 }
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": h.version})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status": "ok", "version": h.version, "serverID": h.st.ServerID(),
+	})
 }
 
 func (h *handler) usage(w http.ResponseWriter, r *http.Request) {

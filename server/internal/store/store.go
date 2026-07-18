@@ -6,6 +6,7 @@
 package store
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding"
@@ -236,6 +237,18 @@ func New(dataDir string) (*Store, error) {
 
 // Secret returns the per-server HMAC key used to sign public-access cookies.
 func (s *Store) Secret() []byte { return s.secret }
+
+// ServerID is a stable, non-secret identifier for this install, derived from
+// the per-volume secret. Same data volume → same ID across restarts,
+// redeploys, and IP changes; a fresh volume → a new ID. Safe to expose (it's a
+// one-way, domain-separated HMAC of the secret, so publishing it never weakens
+// the cookie key). Clients bind a registry entry to this value to detect when
+// its connection settings have been pointed at a different server.
+func (s *Store) ServerID() string {
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write([]byte("hyperdrop-server-id-v1"))
+	return hex.EncodeToString(mac.Sum(nil)[:8])
+}
 
 // loadOrCreateSecret reads <dataDir>/secret, creating a 32-byte random one on
 // first run. Persisted so cookies survive restarts.
