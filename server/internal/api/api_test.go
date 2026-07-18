@@ -7,7 +7,7 @@ import (
 )
 
 func TestHealthNoAuth(t *testing.T) {
-	h := New(nil, "secret-token", "2.0.0")
+	h := New(nil, "secret-token", "2.0.0", testDomain(t))
 	req := httptest.NewRequest("GET", "/api/health", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

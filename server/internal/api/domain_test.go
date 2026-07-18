@@ -1,0 +1,121 @@
+package api
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/store"
+)
+
+func newDomainAPI(t *testing.T, ip string) (http.Handler, *domain.Manager) {
+	t.Helper()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), ip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP(ip)}, nil
+	}
+	return New(st, testToken, "2.0.0", dom), dom
+}
+
+func TestDomainRequiresAuth(t *testing.T) {
+	h, _ := newDomainAPI(t, "203.0.113.7")
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		if rec := doReq(t, h, method, "/api/domain", "", ""); rec.Code != 401 {
+			t.Errorf("%s /api/domain without token = %d, want 401", method, rec.Code)
+		}
+	}
+}
+
+func TestDomainGetEmpty(t *testing.T) {
+	h, _ := newDomainAPI(t, "203.0.113.7")
+	rec := doReq(t, h, "GET", "/api/domain", testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("GET = %d body %s", rec.Code, rec.Body)
+	}
+	var out struct{ Domain, IP string }
+	unmarshal(t, rec, &out)
+	if out.Domain != "" || out.IP != "203.0.113.7" {
+		t.Fatalf("got %+v", out)
+	}
+}
+
+func TestDomainPutThenGetThenDelete(t *testing.T) {
+	h, _ := newDomainAPI(t, "203.0.113.7")
+	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"Drop.Example.com"}`)
+	if rec.Code != 200 {
+		t.Fatalf("PUT = %d body %s", rec.Code, rec.Body)
+	}
+	var out struct{ Domain, IP string }
+	unmarshal(t, rec, &out)
+	if out.Domain != "drop.example.com" || out.IP != "203.0.113.7" {
+		t.Fatalf("PUT response %+v", out)
+	}
+
+	rec = doReq(t, h, "GET", "/api/domain", testToken, "")
+	unmarshal(t, rec, &out)
+	if out.Domain != "drop.example.com" {
+		t.Fatalf("GET after PUT %+v", out)
+	}
+
+	if rec = doReq(t, h, "DELETE", "/api/domain", testToken, ""); rec.Code != 204 {
+		t.Fatalf("DELETE = %d", rec.Code)
+	}
+	rec = doReq(t, h, "GET", "/api/domain", testToken, "")
+	unmarshal(t, rec, &out)
+	if out.Domain != "" {
+		t.Fatalf("GET after DELETE %+v", out)
+	}
+	// Idempotent delete.
+	if rec = doReq(t, h, "DELETE", "/api/domain", testToken, ""); rec.Code != 204 {
+		t.Fatalf("second DELETE = %d", rec.Code)
+	}
+}
+
+func TestDomainPutBadRequests(t *testing.T) {
+	h, _ := newDomainAPI(t, "203.0.113.7")
+	for _, body := range []string{"", "{", `{"domain":""}`, `{"domain":"nodots"}`} {
+		if rec := doReq(t, h, "PUT", "/api/domain", testToken, body); rec.Code != 400 {
+			t.Errorf("PUT %q = %d, want 400", body, rec.Code)
+		}
+	}
+}
+
+func TestDomainPutPlainHTTPMode(t *testing.T) {
+	h, _ := newDomainAPI(t, "")
+	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"drop.example.com"}`)
+	if rec.Code != 409 {
+		t.Fatalf("PUT in plain mode = %d, want 409", rec.Code)
+	}
+	var out struct{ Error string }
+	unmarshal(t, rec, &out)
+	if out.Error == "" {
+		t.Fatal("want an error message about public IP")
+	}
+}
+
+func TestDomainPutNotPointing(t *testing.T) {
+	h, dom := newDomainAPI(t, "203.0.113.7")
+	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("198.51.100.9")}, nil
+	}
+	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"drop.example.com"}`)
+	if rec.Code != 409 {
+		t.Fatalf("PUT not-pointing = %d, want 409", rec.Code)
+	}
+	var out struct{ Error string }
+	unmarshal(t, rec, &out)
+	if !strings.Contains(out.Error, "203.0.113.7") {
+		t.Fatalf("409 error should name the expected IP, got %q", out.Error)
+	}
+}

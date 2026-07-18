@@ -27,10 +27,11 @@ import (
 	"github.com/caddyserver/certmagic"
 
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/store"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 // tlsSubject returns the certificate subject to manage — a public IPv4 from
 // HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
@@ -117,7 +118,15 @@ func main() {
 		}
 	}()
 
-	mux := api.New(st, token, version)
+	// Custom domain: persisted in the data volume, configurable at runtime
+	// via PUT /api/domain. In TLS mode its certificate is managed alongside
+	// the IP certificate; in plain-HTTP mode setting one is refused.
+	dom, err := domain.Load(filepath.Join(dataDir, "domain"), subject)
+	if err != nil {
+		log.Fatalf("reading domain state: %v", err)
+	}
+
+	mux := api.New(st, token, version, dom)
 
 	if subject == "" {
 		if publicIP != "" {
@@ -153,8 +162,15 @@ func main() {
 
 	// Async so a transient ACME/network outage doesn't crash-loop the
 	// container; issuance retries in the background while :80 stays up.
-	if err := magic.ManageAsync(context.Background(), []string{subject}); err != nil {
-		log.Fatalf("certmagic manage %s: %v", subject, err)
+	subjects := []string{subject}
+	if d := dom.Current(); d != "" {
+		subjects = append(subjects, d)
+	}
+	if err := magic.ManageAsync(context.Background(), subjects); err != nil {
+		log.Fatalf("certmagic manage %v: %v", subjects, err)
+	}
+	dom.Manage = func(d string) error {
+		return magic.ManageAsync(context.Background(), []string{d})
 	}
 
 	// :80 — ACME challenge + health + redirect to https.
@@ -164,7 +180,17 @@ func main() {
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": version})
 	})
 	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://"+subject+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		// Host-aware: requests for the managed custom domain redirect to
+		// it; everything else (IP, stale domains) goes to the IP subject.
+		target := subject
+		if host, _, err := net.SplitHostPort(r.Host); err == nil {
+			if host == dom.Current() {
+				target = host
+			}
+		} else if r.Host == dom.Current() {
+			target = r.Host
+		}
+		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})
 	go func() {
 		log.Fatal(newServer(":80", acme.HTTPChallengeHandler(httpMux)).ListenAndServe())

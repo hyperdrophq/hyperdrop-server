@@ -16,6 +16,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/crypto/bcrypt"
 
+	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
@@ -24,11 +25,12 @@ type handler struct {
 	st      *store.Store
 	token   string
 	version string
+	dom     *domain.Manager
 }
 
 // New returns the HTTP handler. token guards /api/* (except /api/health).
-func New(st *store.Store, token, version string) http.Handler {
-	h := &handler{st: st, token: token, version: version}
+func New(st *store.Store, token, version string, dom *domain.Manager) http.Handler {
+	h := &handler{st: st, token: token, version: version, dom: dom}
 	return h.routes()
 }
 
@@ -43,6 +45,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	mux.Handle("GET /api/usage", h.auth(h.usage))
+	mux.Handle("GET /api/domain", h.auth(h.getDomain))
+	mux.Handle("PUT /api/domain", h.auth(h.putDomain))
+	mux.Handle("DELETE /api/domain", h.auth(h.deleteDomain))
 	mux.HandleFunc("GET /s/{id}", h.sharePage)
 	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
 	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)

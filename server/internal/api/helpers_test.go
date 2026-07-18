@@ -4,9 +4,23 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/domain"
 )
+
+// testDomain is the domain manager most handler tests pass to New — TLS
+// mode (a public IP) with no domain configured.
+func testDomain(t *testing.T) *domain.Manager {
+	t.Helper()
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dom
+}
 
 func doReqWithHeader(t *testing.T, h http.Handler, method, path, header, value string) *httptest.ResponseRecorder {
 	t.Helper()
