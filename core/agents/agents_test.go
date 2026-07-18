@@ -28,7 +28,7 @@ func testEnv(t *testing.T) (Env, *[][]string) {
 func TestListKnowsAllClientsInOrder(t *testing.T) {
 	e, _ := testEnv(t)
 	got := List(e)
-	want := []string{"claude-code", "claude-desktop", "cursor", "codex"}
+	want := []string{"claude-code", "claude-desktop", "cursor", "codex", "pi"}
 	if len(got) != len(want) {
 		t.Fatalf("got %d agents", len(got))
 	}
@@ -50,6 +50,7 @@ func TestConnectDesktopAndCursorRoundTrip(t *testing.T) {
 	for id, rel := range map[string]string{
 		"claude-desktop": "Library/Application Support/Claude/claude_desktop_config.json",
 		"cursor":         ".cursor/mcp.json",
+		"pi":             ".pi/agent/mcp.json",
 	} {
 		st, err := Connect(e, id)
 		if err != nil {
@@ -84,6 +85,7 @@ func TestInstalledDetectionFromHome(t *testing.T) {
 	// Fresh home, no lookups succeed: cursor/codex home markers absent.
 	os.MkdirAll(filepath.Join(e.Home, ".cursor"), 0o755)
 	os.MkdirAll(filepath.Join(e.Home, ".codex"), 0o755)
+	os.MkdirAll(filepath.Join(e.Home, ".pi"), 0o755)
 	os.MkdirAll(filepath.Join(e.Home, "Library", "Application Support", "Claude"), 0o755)
 	for _, st := range List(e) {
 		if st.ID == "claude-code" {

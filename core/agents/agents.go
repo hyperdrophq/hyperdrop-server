@@ -1,5 +1,5 @@
 // Package agents connects AI agent clients (Claude Code, Claude Desktop,
-// Cursor, Codex) to HyperDrop's MCP server by writing a `hyperdrop mcp`
+// Cursor, Codex, Pi) to HyperDrop's MCP server by writing a `hyperdrop mcp`
 // entry into each client's own config, with a backup before every real write.
 package agents
 
@@ -43,12 +43,12 @@ type client interface {
 }
 
 func registry() []client {
-	return []client{claudeCode{}, claudeDesktop{}, cursor{}, codex{}}
+	return []client{claudeCode{}, claudeDesktop{}, cursor{}, codex{}, pi{}}
 }
 
 // List reports every known client's state.
 func List(e Env) []Status {
-	out := make([]Status, 0, 4)
+	out := make([]Status, 0, 5)
 	for _, c := range registry() {
 		out = append(out, status(c, e))
 	}
@@ -93,7 +93,7 @@ func GenericSnippet(binPath string) string {
 }
 
 func find(id string) (client, error) {
-	ids := make([]string, 0, 4)
+	ids := make([]string, 0, 5)
 	for _, c := range registry() {
 		if c.id() == id {
 			return c, nil
