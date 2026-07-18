@@ -103,6 +103,16 @@ docker build -t "$IMAGE" "$SRC_DIR" || fail "docker build"
 echo "HYPERDROP-STEP:4:volume"
 docker volume create "$VOLUME" >/dev/null || fail "docker volume"
 
+# Downgrade guard: before we tear down the running container, verify THIS
+# freshly-built image can load the existing data volume. A data schema newer
+# than this binary (exit 3) means the client app is out of date — abort with a
+# distinct label and leave the working server untouched. Exit 0 = ok to deploy;
+# any other non-zero = the check itself failed (broken image / unreadable data).
+rc=0
+docker run --rm -v "$VOLUME":/data "$IMAGE" checkschema || rc=$?
+[ "$rc" = 3 ] && fail "app-outdated"
+[ "$rc" = 0 ] || fail "schema-check"
+
 echo "HYPERDROP-STEP:5:run"
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 # Log rotation (--log-opt): unbounded json-file logs are the classic
