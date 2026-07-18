@@ -7,6 +7,8 @@ package store
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,11 +28,23 @@ import (
 
 var (
 	ErrNotFound = errors.New("share not found")
-	ErrBadPath  = errors.New("invalid file path")
+	// ErrBadRequest: the client sent something malformed (bad path, bad
+	// offsets, corrupt body) — the API maps anything wrapping it to 400.
+	ErrBadRequest = errors.New("bad request")
+	// ErrBadPath rejects malformed relative file paths. It chains to
+	// ErrBadRequest, so the API's single 400 mapping covers it too.
+	ErrBadPath error = badPath{}
 	// ErrDiskFull: the upload would dip into the configured free-disk
 	// reserve, or the disk ran out mid-write (ENOSPC).
 	ErrDiskFull = errors.New("disk almost full")
 )
+
+// badPath is ErrBadPath's type: its own message, Unwrap-chained to
+// ErrBadRequest.
+type badPath struct{}
+
+func (badPath) Error() string { return "invalid file path" }
+func (badPath) Unwrap() error { return ErrBadRequest }
 
 // OffsetError rejects a resumable append whose Upload-Offset doesn't match
 // the pending bytes on disk; Offset is what the server actually has, so the
@@ -311,14 +325,23 @@ func (s *Store) List() ([]Share, error) {
 }
 
 func (s *Store) Delete(id string) error {
-	if _, err := s.Get(id); err != nil {
+	sh, err := s.Get(id)
+	if err != nil {
 		return err
 	}
 	if err := os.RemoveAll(s.shareDir(id)); err != nil {
 		return err
 	}
 	s.ReleaseReservation(id)
-	_, _ = s.GCBlobs() // best-effort; orphans are retried by the periodic sweep
+	// Only this share's blobs can have just become orphans, so GC exactly
+	// those; the periodic sweep's full GCBlobs still catches any stray.
+	hashes := make(map[string]bool, len(sh.Files))
+	for _, f := range sh.Files {
+		if isHexHash(f.SHA256) {
+			hashes[f.SHA256] = true
+		}
+	}
+	s.gcBlobHashes(hashes) // best-effort
 	return nil
 }
 
@@ -344,27 +367,51 @@ func (s *Store) DeleteExpired() (int, error) {
 // declared upload size (-1 = unknown), used only for the free-disk reserve
 // pre-check. The write is atomic: bytes go to <path>.part first and are
 // renamed into place only after a full copy, so a dropped upload can never
-// leave a truncated file at the final path.
-func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (int64, error) {
-	if !ValidRelPath(relPath) {
-		return 0, fmt.Errorf("%w: %q", ErrBadPath, relPath)
-	}
-	if _, err := s.Get(id); err != nil {
-		return 0, err
-	}
-	if err := s.checkReserve(id, expectedSize); err != nil {
-		return 0, err
-	}
-	s.TouchReservation(id)
-	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-		return 0, err
+// leave a truncated file at the final path. Returns the committed entry.
+func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (FileEntry, error) {
+	final, err := s.prepareWrite(id, relPath, expectedSize)
+	if err != nil {
+		return FileEntry{}, err
 	}
 	part := final + ".part"
 	f, err := os.Create(part)
 	if err != nil {
-		return 0, err
+		return FileEntry{}, err
 	}
+	// Hash while streaming — commit then needs no second read of the bytes.
+	h := sha256.New()
+	n, err := s.copyToFile(f, io.TeeReader(r, h))
+	if err != nil {
+		os.Remove(part)
+		return FileEntry{}, err
+	}
+	return s.commitAndRecord(id, relPath, part, final, n, hex.EncodeToString(h.Sum(nil)))
+}
+
+// prepareWrite runs the shared upload preamble — path validation, share
+// existence, reservation touch + free-disk check, parent directories — and
+// returns the file's final on-disk path.
+func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, error) {
+	if !ValidRelPath(relPath) {
+		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
+	}
+	if _, err := s.Get(id); err != nil {
+		return "", err
+	}
+	s.TouchReservation(id)
+	if err := s.checkReserve(id, expectedSize); err != nil {
+		return "", err
+	}
+	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return "", err
+	}
+	return final, nil
+}
+
+// copyToFile copies r into f, then syncs and closes it, mapping ENOSPC to
+// ErrDiskFull. Callers decide the .part file's fate on error.
+func (s *Store) copyToFile(f *os.File, r io.Reader) (int64, error) {
 	n, err := io.Copy(f, r)
 	if err == nil {
 		err = f.Sync()
@@ -372,27 +419,28 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (in
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
+	if errors.Is(err, syscall.ENOSPC) {
+		return n, s.diskFullErr()
+	}
+	return n, err
+}
+
+// commitAndRecord folds the completed .part into the blob store and records
+// the file in meta.json. hash is the streamed sha256 when the caller has one,
+// "" to hash the .part from disk (the resumable path).
+func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, hash string) (FileEntry, error) {
+	hash, err := s.commitPart(part, final, hash)
 	if err != nil {
 		os.Remove(part)
-		if errors.Is(err, syscall.ENOSPC) {
-			return 0, s.diskFullErr()
-		}
-		return 0, err
+		return FileEntry{}, err
 	}
-	hash, err := s.commitPart(part, final)
-	if err != nil {
-		os.Remove(part)
-		return 0, err
-	}
-	if err := s.recordFile(id, relPath, n, hash); err != nil {
-		return 0, err
-	}
-	return n, nil
+	return s.recordFile(id, relPath, size, hash)
 }
 
 // recordFile upserts relPath into the share's meta.json after the file has
 // been renamed into place, keeping the slug stable across re-uploads.
-func (s *Store) recordFile(id, relPath string, size int64, hash string) error {
+// Returns the entry as written.
+func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEntry, error) {
 	var mimeType string
 	if final, err := s.FilePath(id, relPath); err == nil {
 		mimeType = mimetype.DetectPath(final, path.Base(relPath))
@@ -401,7 +449,7 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) error {
 	defer s.mu.Unlock()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return err
+		return FileEntry{}, err
 	}
 	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash, Mime: mimeType}
 	replaced := false
@@ -418,7 +466,10 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) error {
 	if !replaced {
 		sh.Files = append(sh.Files, entry)
 	}
-	return s.writeMeta(sh)
+	if err := s.writeMeta(sh); err != nil {
+		return FileEntry{}, err
+	}
+	return entry, nil
 }
 
 // PendingSize reports how many bytes of relPath's interrupted upload are
@@ -445,25 +496,15 @@ func (s *Store) PendingSize(id, relPath string) (int64, error) {
 // must equal PendingSize, else *OffsetError) and commits the file — rename
 // into place + meta update — once the pending bytes reach total. Unlike
 // AddFile, a failed write KEEPS the .part file: it is the resume state the
-// client comes back for. Returns the pending (or final) size and whether the
-// file was committed.
-func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) (int64, bool, error) {
-	if !ValidRelPath(relPath) {
-		return 0, false, fmt.Errorf("%w: %q", ErrBadPath, relPath)
-	}
+// client comes back for. On commit the returned entry is the committed file;
+// on a clean partial only its Size (the pending bytes) is meaningful.
+func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) (FileEntry, bool, error) {
 	if offset < 0 || total <= 0 || offset > total {
-		return 0, false, fmt.Errorf("%w: bad offset %d / total %d", ErrBadPath, offset, total)
+		return FileEntry{}, false, fmt.Errorf("%w: bad offset %d / total %d", ErrBadRequest, offset, total)
 	}
-	if _, err := s.Get(id); err != nil {
-		return 0, false, err
-	}
-	s.TouchReservation(id)
-	if err := s.checkReserve(id, total-offset); err != nil {
-		return 0, false, err
-	}
-	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-		return 0, false, err
+	final, err := s.prepareWrite(id, relPath, total-offset)
+	if err != nil {
+		return FileEntry{}, false, err
 	}
 	part := final + ".part"
 	var cur int64
@@ -471,46 +512,34 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 		cur = fi.Size()
 	}
 	if offset != cur {
-		return 0, false, &OffsetError{Offset: cur}
+		return FileEntry{}, false, &OffsetError{Offset: cur}
 	}
 
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return 0, false, err
+		return FileEntry{}, false, err
 	}
 	// Read one byte past the declared remainder to detect an oversized body.
 	remaining := total - offset
-	n, err := io.Copy(f, io.LimitReader(r, remaining+1))
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
+	n, err := s.copyToFile(f, io.LimitReader(r, remaining+1))
 	if err != nil {
 		// Keep the .part — the client resumes from it.
-		if errors.Is(err, syscall.ENOSPC) {
-			return 0, false, s.diskFullErr()
-		}
-		return 0, false, err
+		return FileEntry{}, false, err
 	}
 	if n > remaining {
 		os.Remove(part) // grew past the declared total: corrupt, discard
-		return 0, false, fmt.Errorf("%w: body exceeds declared total %d", ErrBadPath, total)
+		return FileEntry{}, false, fmt.Errorf("%w: body exceeds declared total %d", ErrBadRequest, total)
 	}
 	size := offset + n
 	if size < total {
-		return size, false, nil // clean partial — resumable
+		return FileEntry{Path: relPath, Size: size}, false, nil // clean partial — resumable
 	}
-	hash, err := s.commitPart(part, final)
+	// The hash state spans requests, so commit re-reads the .part to hash it.
+	entry, err := s.commitAndRecord(id, relPath, part, final, size, "")
 	if err != nil {
-		os.Remove(part)
-		return 0, false, err
+		return FileEntry{}, false, err
 	}
-	if err := s.recordFile(id, relPath, size, hash); err != nil {
-		return 0, false, err
-	}
-	return size, true, nil
+	return entry, true, nil
 }
 
 // checkReserve rejects an upload of a known size that would push free disk

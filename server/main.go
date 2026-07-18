@@ -15,7 +15,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -175,10 +174,7 @@ func main() {
 
 	// :80 — ACME challenge + health + redirect to https.
 	httpMux := http.NewServeMux()
-	httpMux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": version})
-	})
+	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
 	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Host-aware: requests for the managed custom domain redirect to
 		// it; everything else (IP, stale domains) goes to the IP subject.

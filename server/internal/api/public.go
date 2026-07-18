@@ -40,7 +40,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool)
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
-	h.serveStoredFile(w, r, sh.ID, f.Path, inline)
+	h.serveStoredFile(w, r, sh.ID, f.Path, f.Mime, inline)
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {

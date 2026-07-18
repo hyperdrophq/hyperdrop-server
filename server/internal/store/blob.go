@@ -49,12 +49,16 @@ func linkInto(src, dst string) error {
 }
 
 // commitPart replaces the old rename-into-place: the completed .part is
-// hashed, folded into the blob store (or dropped in favor of an existing
-// identical blob), and hardlinked at final. Returns the content hash.
-func (s *Store) commitPart(part, final string) (string, error) {
-	hash, err := hashFile(part)
-	if err != nil {
-		return "", err
+// folded into the blob store (or dropped in favor of an existing identical
+// blob) and hardlinked at final. hash is the content's sha256 when the caller
+// streamed it through a digest already; "" hashes the .part from disk.
+// Returns the content hash.
+func (s *Store) commitPart(part, final, hash string) (string, error) {
+	if hash == "" {
+		var err error
+		if hash, err = hashFile(part); err != nil {
+			return "", err
+		}
 	}
 	s.blobMu.Lock()
 	defer s.blobMu.Unlock()
@@ -91,38 +95,59 @@ func isHexHash(s string) bool {
 
 // LinkExisting satisfies an upload from the blob store: when content with
 // the given hash (and size, as a sanity check) already exists, it is
-// hardlinked into the share and recorded — no transfer needed.
-func (s *Store) LinkExisting(id, relPath, hash string, size int64) error {
+// hardlinked into the share and recorded — no transfer needed. Returns the
+// committed entry.
+func (s *Store) LinkExisting(id, relPath, hash string, size int64) (FileEntry, error) {
 	if !ValidRelPath(relPath) {
-		return fmt.Errorf("%w: %q", ErrBadPath, relPath)
+		return FileEntry{}, fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
 	if !isHexHash(hash) {
-		return fmt.Errorf("%w: sha256 must be 64 lowercase hex chars", ErrBadPath)
+		return FileEntry{}, fmt.Errorf("%w: sha256 must be 64 lowercase hex chars", ErrBadRequest)
 	}
 	if _, err := s.Get(id); err != nil {
-		return err
+		return FileEntry{}, err
 	}
 	s.blobMu.Lock()
 	defer s.blobMu.Unlock()
 	blob := s.blobPath(hash)
 	fi, err := os.Stat(blob)
 	if errors.Is(err, fs.ErrNotExist) {
-		return ErrNoBlob
+		return FileEntry{}, ErrNoBlob
 	}
 	if err != nil {
-		return err
+		return FileEntry{}, err
 	}
 	if fi.Size() != size {
-		return ErrNoBlob
+		return FileEntry{}, ErrNoBlob
 	}
 	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-		return err
+		return FileEntry{}, err
 	}
 	if err := linkInto(blob, final); err != nil {
-		return err
+		return FileEntry{}, err
 	}
 	return s.recordFile(id, relPath, size, hash)
+}
+
+// gcBlobHashes removes exactly the given blobs when nothing references them
+// anymore (nlink == 1) — the targeted form of GCBlobs a share deletion uses.
+// Best-effort; serialized against commitPart/LinkExisting like GCBlobs.
+func (s *Store) gcBlobHashes(hashes map[string]bool) {
+	if len(hashes) == 0 {
+		return
+	}
+	s.blobMu.Lock()
+	defer s.blobMu.Unlock()
+	for h := range hashes {
+		fi, err := os.Stat(s.blobPath(h))
+		if err != nil {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink == 1 {
+			os.Remove(s.blobPath(h))
+		}
+	}
 }
 
 // GCBlobs removes blobs no share references anymore (nlink == 1: only the

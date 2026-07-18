@@ -140,8 +140,12 @@ func TestLinkExisting(t *testing.T) {
 	hash := g1.Files[0].SHA256
 
 	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
-	if err := s.LinkExisting(sh2.ID, "copy.txt", hash, int64(len(content))); err != nil {
+	entry, err := s.LinkExisting(sh2.ID, "copy.txt", hash, int64(len(content)))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if entry.SHA256 != hash || entry.Slug == "" {
+		t.Fatalf("returned entry = %+v", entry)
 	}
 	g2, _ := s.Get(sh2.ID)
 	if g2.Files[0].SHA256 != hash || g2.Files[0].Size != int64(len(content)) {
@@ -153,13 +157,13 @@ func TestLinkExisting(t *testing.T) {
 	}
 	// Unknown hash and size mismatch both miss.
 	bogus := strings.Repeat("ab", 32)
-	if err := s.LinkExisting(sh2.ID, "x.txt", bogus, 5); !errors.Is(err, ErrNoBlob) {
+	if _, err := s.LinkExisting(sh2.ID, "x.txt", bogus, 5); !errors.Is(err, ErrNoBlob) {
 		t.Fatalf("unknown hash: %v, want ErrNoBlob", err)
 	}
-	if err := s.LinkExisting(sh2.ID, "x.txt", hash, 999); !errors.Is(err, ErrNoBlob) {
+	if _, err := s.LinkExisting(sh2.ID, "x.txt", hash, 999); !errors.Is(err, ErrNoBlob) {
 		t.Fatalf("size mismatch: %v, want ErrNoBlob", err)
 	}
-	if err := s.LinkExisting(sh2.ID, "x.txt", "nothex", 1); !errors.Is(err, ErrBadPath) {
-		t.Fatalf("bad hash: %v, want ErrBadPath", err)
+	if _, err := s.LinkExisting(sh2.ID, "x.txt", "nothex", 1); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("bad hash: %v, want ErrBadRequest", err)
 	}
 }

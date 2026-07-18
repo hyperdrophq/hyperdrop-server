@@ -34,7 +34,7 @@ func TestLinkExistingRecordsMime(t *testing.T) {
 	src, _ := s.Get(sh1.ID)
 
 	sh2, _ := s.CreateShare(CreateOptions{Name: "dst"})
-	if err := s.LinkExisting(sh2.ID, "copy.txt", src.Files[0].SHA256, src.Files[0].Size); err != nil {
+	if _, err := s.LinkExisting(sh2.ID, "copy.txt", src.Files[0].SHA256, src.Files[0].Size); err != nil {
 		t.Fatal(err)
 	}
 	dst, _ := s.Get(sh2.ID)

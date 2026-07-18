@@ -13,12 +13,12 @@ func TestAddFileHappyPath(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "docs"})
 
-	n, err := s.AddFile(sh.ID, "hello.txt", strings.NewReader("hello"), -1)
+	entry, err := s.AddFile(sh.ID, "hello.txt", strings.NewReader("hello"), -1)
 	if err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
-	if n != 5 {
-		t.Errorf("n = %d, want 5", n)
+	if entry.Size != 5 || entry.Path != "hello.txt" || entry.Slug == "" {
+		t.Errorf("entry = %+v, want size 5, path hello.txt, a slug", entry)
 	}
 	data, err := os.ReadFile(filepath.Join(s.shareDir(sh.ID), "files", "hello.txt"))
 	if err != nil || string(data) != "hello" {

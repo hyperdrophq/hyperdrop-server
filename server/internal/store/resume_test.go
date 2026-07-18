@@ -14,24 +14,24 @@ func TestAddFileAtAppendAndCommit(t *testing.T) {
 	sh, _ := s.CreateShare(CreateOptions{Name: "big"})
 
 	// First half: clean EOF short of total → kept as pending, not committed.
-	size, committed, err := s.AddFileAt(sh.ID, "big.bin", strings.NewReader("hello "), 0, 11)
+	entry, committed, err := s.AddFileAt(sh.ID, "big.bin", strings.NewReader("hello "), 0, 11)
 	if err != nil {
 		t.Fatalf("first AddFileAt: %v", err)
 	}
-	if committed || size != 6 {
-		t.Fatalf("first AddFileAt = (%d, %v), want (6, false)", size, committed)
+	if committed || entry.Size != 6 {
+		t.Fatalf("first AddFileAt = (%d, %v), want (6, false)", entry.Size, committed)
 	}
 	if n, err := s.PendingSize(sh.ID, "big.bin"); err != nil || n != 6 {
 		t.Fatalf("PendingSize = (%d, %v), want (6, nil)", n, err)
 	}
 
 	// Remainder from offset 6 → committed.
-	size, committed, err = s.AddFileAt(sh.ID, "big.bin", strings.NewReader("world"), 6, 11)
+	entry, committed, err = s.AddFileAt(sh.ID, "big.bin", strings.NewReader("world"), 6, 11)
 	if err != nil {
 		t.Fatalf("second AddFileAt: %v", err)
 	}
-	if !committed || size != 11 {
-		t.Fatalf("second AddFileAt = (%d, %v), want (11, true)", size, committed)
+	if !committed || entry.Size != 11 || entry.Slug == "" {
+		t.Fatalf("second AddFileAt = (%+v, %v), want (size 11 + slug, true)", entry, committed)
 	}
 	if n, _ := s.PendingSize(sh.ID, "big.bin"); n != 0 {
 		t.Errorf("PendingSize after commit = %d, want 0", n)
@@ -70,8 +70,8 @@ func TestAddFileAtBodyExceedsTotal(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
 	_, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("way too many bytes"), 0, 4)
-	if !errors.Is(err, ErrBadPath) {
-		t.Fatalf("err = %v, want ErrBadPath", err)
+	if !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("err = %v, want ErrBadRequest", err)
 	}
 	// Corrupt resume state is discarded.
 	if n, _ := s.PendingSize(sh.ID, "a.bin"); n != 0 {
@@ -95,9 +95,9 @@ func TestAddFileAtZeroRemainingCommits(t *testing.T) {
 	if _, _, err := s.AddFileAt(sh.ID, "b.bin", strings.NewReader("ll"), 2, 4); err != nil {
 		t.Fatal(err)
 	}
-	size, committed, err := s.AddFileAt(sh.ID, "c.bin", strings.NewReader(""), 0, 4)
-	if err != nil || committed || size != 0 {
-		t.Fatalf("empty first chunk = (%d, %v, %v), want (0, false, nil)", size, committed, err)
+	entry, committed, err := s.AddFileAt(sh.ID, "c.bin", strings.NewReader(""), 0, 4)
+	if err != nil || committed || entry.Size != 0 {
+		t.Fatalf("empty first chunk = (%d, %v, %v), want (0, false, nil)", entry.Size, committed, err)
 	}
 }
 

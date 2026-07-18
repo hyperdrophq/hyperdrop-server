@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -340,12 +341,16 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	switch enc := r.Header.Get("Content-Encoding"); enc {
 	case "", "identity":
 	case "zstd":
-		zr, err := zstd.NewReader(r.Body, zstd.WithDecoderConcurrency(1))
-		if err != nil {
+		zr := zstdDecoders.Get().(*zstd.Decoder)
+		if err := zr.Reset(r.Body); err != nil {
+			zstdDecoders.Put(zr)
 			writeError(w, http.StatusBadRequest, "invalid zstd stream")
 			return
 		}
-		defer zr.Close()
+		defer func() {
+			zr.Reset(nil) // drop the request-body reference before pooling
+			zstdDecoders.Put(zr)
+		}()
 		body = zstdBody{zr}
 		expected = -1 // wire length says nothing about the stored (original) size
 	default:
@@ -367,7 +372,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
 			return
 		}
-		size, committed, err := h.st.AddFileAt(id, rel, body, offset, total)
+		entry, committed, err := h.st.AddFileAt(id, rel, body, offset, total)
 		var oe *store.OffsetError
 		switch {
 		case errors.As(err, &oe):
@@ -375,45 +380,53 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			h.writeUploadError(w, err)
 		case !committed:
-			writeJSON(w, http.StatusAccepted, map[string]any{"offset": size})
+			writeJSON(w, http.StatusAccepted, map[string]any{"offset": entry.Size})
 		default:
-			if !h.applyReplaces(w, id, rel, replaces) {
+			entry, ok := h.applyReplaces(w, id, rel, replaces, entry)
+			if !ok {
 				return
 			}
-			h.writeUploadDone(w, id, rel, size)
+			h.writeUploadDone(w, entry)
 		}
 		return
 	}
 
-	size, err := h.st.AddFile(id, rel, body, expected)
+	entry, err := h.st.AddFile(id, rel, body, expected)
 	if err != nil {
 		h.writeUploadError(w, err)
 		return
 	}
-	if !h.applyReplaces(w, id, rel, replaces) {
+	entry, ok := h.applyReplaces(w, id, rel, replaces, entry)
+	if !ok {
 		return
 	}
-	h.writeUploadDone(w, id, rel, size)
+	h.writeUploadDone(w, entry)
 }
 
-// applyReplaces runs the ?replaces= slug transfer after a committed upload.
-// Returns false if it wrote an error response.
-func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string) bool {
+// applyReplaces runs the ?replaces= slug transfer after a committed upload,
+// returning the entry with its final (inherited) slug. ok=false means it
+// already wrote an error response.
+func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string, entry store.FileEntry) (store.FileEntry, bool) {
 	if replaces == "" {
-		return true
+		return entry, true
 	}
-	if _, err := h.st.ReplaceEntry(id, rel, replaces); err != nil {
+	sh, err := h.st.ReplaceEntry(id, rel, replaces)
+	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, store.ErrBadPath):
+		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrBadRequest):
 			writeError(w, http.StatusBadRequest, err.Error())
 		default:
 			writeError(w, http.StatusInternalServerError, err.Error())
 		}
-		return false
+		return entry, false
 	}
-	return true
+	for _, f := range sh.Files {
+		if f.Path == rel {
+			entry = f
+			break
+		}
+	}
+	return entry, true
 }
 
 // linkFile is the dedup skip-upload: if the server already holds content
@@ -430,18 +443,18 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	err = h.st.LinkExisting(r.PathValue("id"), req.Path, req.SHA256, req.Size)
+	entry, err := h.st.LinkExisting(r.PathValue("id"), req.Path, req.SHA256, req.Size)
 	switch {
 	case errors.Is(err, store.ErrNoBlob):
 		writeError(w, http.StatusNotFound, "no blob")
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "share not found")
-	case errors.Is(err, store.ErrBadPath):
+	case errors.Is(err, store.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		h.writeUploadDone(w, r.PathValue("id"), req.Path, req.Size)
+		h.writeUploadDone(w, entry)
 	}
 }
 
@@ -450,7 +463,7 @@ func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "share not found")
-	case errors.Is(err, store.ErrBadPath):
+	case errors.Is(err, store.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrDiskFull):
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
@@ -461,18 +474,10 @@ func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 
 // writeUploadDone sends the 201 upload response, echoing the stored size (the
 // client hard-fails on mismatch) and the file's public slug.
-func (h *handler) writeUploadDone(w http.ResponseWriter, id, rel string, size int64) {
-	slug, sha, viewable := "", "", false
-	if sh, err := h.st.Get(id); err == nil {
-		for _, f := range sh.Files {
-			if f.Path == rel {
-				slug, sha, viewable = f.Slug, f.SHA256, mimetype.Viewable(f.Mime)
-				break
-			}
-		}
-	}
+func (h *handler) writeUploadDone(w http.ResponseWriter, entry store.FileEntry) {
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"path": rel, "size": size, "slug": slug, "sha256": sha, "viewable": viewable})
+		"path": entry.Path, "size": entry.Size, "slug": entry.Slug,
+		"sha256": entry.SHA256, "viewable": mimetype.Viewable(entry.Mime)})
 }
 
 // uploadStatus tells a resuming client where an upload stands: pending bytes
@@ -491,7 +496,7 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pending, err := h.st.PendingSize(id, rel)
-	if errors.Is(err, store.ErrBadPath) {
+	if errors.Is(err, store.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -526,8 +531,16 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// zstdBody tags zstd corruption errors as ErrBadPath so they surface as 400
-// (client bug), while genuine transport errors keep flowing through as-is
+// zstdDecoders pools stream decoders across compressed PUTs — building one
+// per request is expensive; klauspost's documented reuse is Reset per stream.
+// Pooled decoders are never Closed.
+var zstdDecoders = sync.Pool{New: func() any {
+	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	return zr
+}}
+
+// zstdBody tags zstd corruption errors as ErrBadRequest so they surface as
+// 400 (client bug), while genuine transport errors keep flowing through as-is
 // (truncation → retried by the client).
 type zstdBody struct{ zr *zstd.Decoder }
 
@@ -536,7 +549,7 @@ func (z zstdBody) Read(p []byte) (int, error) {
 	if err != nil && err != io.EOF {
 		if errors.Is(err, zstd.ErrMagicMismatch) || errors.Is(err, zstd.ErrCRCMismatch) ||
 			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
-			err = fmt.Errorf("%w: corrupt zstd body: %v", store.ErrBadPath, err)
+			err = fmt.Errorf("%w: corrupt zstd body: %v", store.ErrBadRequest, err)
 		}
 	}
 	return n, err

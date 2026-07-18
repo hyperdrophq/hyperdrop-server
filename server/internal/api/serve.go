@@ -1,7 +1,6 @@
 package api
 
 import (
-	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -10,45 +9,40 @@ import (
 	"hyperdrop/server/internal/mimetype"
 )
 
-// openStoredFile opens a stored file for reading (zip streaming).
-func (h *handler) openStoredFile(id, rel string) (io.ReadCloser, int64, error) {
+// openStoredFile opens a stored file for reading, rejecting directories.
+func (h *handler) openStoredFile(id, rel string) (*os.File, os.FileInfo, error) {
 	abs, err := h.st.FilePath(id, rel)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	f, err := os.Open(abs)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	fi, err := f.Stat()
 	if err != nil || fi.IsDir() {
 		f.Close()
-		return nil, 0, os.ErrNotExist
+		return nil, nil, os.ErrNotExist
 	}
-	return f, fi.Size(), nil
+	return f, fi, nil
 }
 
 // serveStoredFile streams from disk with correct MIME + disposition and full
-// Range support. The caller has already verified rel exists in the share.
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, rel string, inline bool) {
-	abs, err := h.st.FilePath(id, rel)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	f, err := os.Open(abs)
+// Range support. The caller has already verified rel exists in the share and
+// passes the entry's commit-time mime — the same one the viewable verdict
+// came from; sniffing is only the fallback for pre-mime metadata.
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, rel, mimeType string, inline bool) {
+	f, fi, err := h.openStoredFile(id, rel)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || fi.IsDir() {
-		http.NotFound(w, r)
-		return
-	}
 	name := path.Base(rel)
-	w.Header().Set("Content-Type", mimetype.Detect(f, name))
+	if mimeType == "" {
+		mimeType = mimetype.Detect(f, name)
+	}
+	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Content-Disposition", dispositionHeader(inline, name))
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
