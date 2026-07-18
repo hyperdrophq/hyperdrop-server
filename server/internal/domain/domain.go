@@ -51,7 +51,9 @@ type Manager struct {
 	current string
 }
 
-// Load reads the persisted domain (missing file = none configured).
+// Load reads the persisted domain (missing file = none configured). An
+// invalid persisted value is dropped, not fatal — a corrupted file in the
+// data volume must never crash-loop the whole share server at boot.
 func Load(path, ip string) (*Manager, error) {
 	m := &Manager{Path: path, IP: ip}
 	data, err := os.ReadFile(path)
@@ -61,8 +63,18 @@ func Load(path, ip string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m.current = strings.TrimSpace(string(data))
+	if d := strings.TrimSpace(string(data)); Valid(d) {
+		m.current = d
+	}
 	return m, nil
+}
+
+// IsCurrent reports whether a request Host names the configured domain.
+// Host comparison is case-insensitive and ignores a trailing dot (both
+// legal spellings of the same name); ports are the caller's business.
+func (m *Manager) IsCurrent(host string) bool {
+	d := m.Current()
+	return d != "" && strings.EqualFold(strings.TrimSuffix(host, "."), d)
 }
 
 func (m *Manager) Current() string {
@@ -72,9 +84,11 @@ func (m *Manager) Current() string {
 }
 
 // Set runs the full pipeline: normalize → validate → DNS pre-check →
-// persist → manage certificate. A failed pre-check leaves state untouched;
-// a Manage error is returned but the domain stays configured (issuance
-// keeps retrying in certmagic's background loop on next boot).
+// manage certificate → persist. An error at ANY stage leaves the
+// configured state unchanged (an error response never hides a committed
+// mutation); a synchronous Manage failure with a fsync'd file would be the
+// worse inconsistency, so persistence comes last — if the write itself
+// fails, the extra managed cert is inert and vanishes on restart.
 func (m *Manager) Set(ctx context.Context, d string) error {
 	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
 	if !Valid(d) {
@@ -88,15 +102,15 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := os.WriteFile(m.Path, []byte(d+"\n"), 0o600); err != nil {
-		return err
-	}
-	m.current = d
 	if m.Manage != nil {
 		if err := m.Manage(d); err != nil {
 			return fmt.Errorf("certificate management for %s: %w", d, err)
 		}
 	}
+	if err := os.WriteFile(m.Path, []byte(d+"\n"), 0o600); err != nil {
+		return err
+	}
+	m.current = d
 	return nil
 }
 

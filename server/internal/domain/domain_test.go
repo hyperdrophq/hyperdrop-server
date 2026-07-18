@@ -159,14 +159,48 @@ func TestRemove(t *testing.T) {
 	}
 }
 
-func TestManageErrorKeepsState(t *testing.T) {
+func TestManageErrorLeavesStateUnset(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
 	m.Manage = func(string) error { return errors.New("acme down") }
 	err := m.Set(context.Background(), "drop.example.com")
 	if err == nil {
 		t.Fatal("want error from Manage")
 	}
-	if m.Current() != "drop.example.com" {
-		t.Fatalf("state should persist despite Manage error, got %q", m.Current())
+	// Error responses never hide a committed mutation.
+	if m.Current() != "" {
+		t.Fatalf("state must stay unset on Manage error, got %q", m.Current())
+	}
+	if _, err := os.Stat(m.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("domain file must not be written on Manage error, stat err=%v", err)
+	}
+}
+
+func TestLoadDropsInvalidPersistedDomain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "domain")
+	os.WriteFile(path, []byte("not a domain!!\n"), 0o600)
+	m, err := Load(path, "203.0.113.7")
+	if err != nil || m.Current() != "" {
+		t.Fatalf("invalid persisted domain must be dropped: err=%v current=%q", err, m.Current())
+	}
+}
+
+func TestIsCurrent(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	if err := m.Set(context.Background(), "drop.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"drop.example.com", "Drop.Example.COM", "drop.example.com."} {
+		if !m.IsCurrent(host) {
+			t.Errorf("IsCurrent(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{"other.example.com", "203.0.113.7", ""} {
+		if m.IsCurrent(host) {
+			t.Errorf("IsCurrent(%q) = true, want false", host)
+		}
+	}
+	m.Remove()
+	if m.IsCurrent("drop.example.com") {
+		t.Error("IsCurrent must be false after Remove")
 	}
 }

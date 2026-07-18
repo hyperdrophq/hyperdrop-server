@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,8 +30,10 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	// Detached from the request context: a client disconnect mid-Set must
+	// not half-apply the pipeline or masquerade as a DNS failure.
 	var np *domain.ErrNotPointing
-	switch err := h.dom.Set(r.Context(), req.Domain); {
+	switch err := h.dom.Set(context.WithoutCancel(r.Context()), req.Domain); {
 	case errors.Is(err, domain.ErrBadDomain):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrNoTLS):

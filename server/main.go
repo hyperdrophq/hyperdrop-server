@@ -183,12 +183,12 @@ func main() {
 		// Host-aware: requests for the managed custom domain redirect to
 		// it; everything else (IP, stale domains) goes to the IP subject.
 		target := subject
-		if host, _, err := net.SplitHostPort(r.Host); err == nil {
-			if host == dom.Current() {
-				target = host
-			}
-		} else if r.Host == dom.Current() {
-			target = r.Host
+		host := r.Host
+		if h, _, err := net.SplitHostPort(r.Host); err == nil {
+			host = h
+		}
+		if dom.IsCurrent(host) {
+			target = dom.Current()
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})
