@@ -26,6 +26,17 @@ func TestCodexConnectCreatesConfig(t *testing.T) {
 	}
 }
 
+func TestCodexHintSaysRestart(t *testing.T) {
+	e, _ := testEnv(t)
+	st, err := Connect(e, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.Hint, "Restart Codex") {
+		t.Fatalf("Codex reads MCP servers at startup — hint should say to restart: %q", st.Hint)
+	}
+}
+
 func TestCodexConnectAppendsAndIsIdempotent(t *testing.T) {
 	e, _ := testEnv(t)
 	existing := "model = \"o4\"\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"

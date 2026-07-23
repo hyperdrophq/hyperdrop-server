@@ -5,7 +5,8 @@ import (
 	"path/filepath"
 )
 
-// pi is the Pi coding agent (pi-mono). Pi has no native MCP support — the
+// pi is the Pi coding agent (earendil-works/pi, formerly badlogic/pi-mono).
+// Pi has no native MCP support by design — the
 // pi-mcp-adapter extension adds it and reads the same mcpServers JSON shape
 // Cursor uses, from ~/.pi/agent/mcp.json. Writing the entry before the
 // adapter is installed is harmless; it's picked up as soon as the adapter runs.
