@@ -9,6 +9,7 @@ package store
 import (
 	"fmt"
 	"os"
+	"path"
 	"time"
 )
 
@@ -213,6 +214,73 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	}
 	if p, err := s.FilePath(id, oldPath); err == nil {
 		_ = os.Remove(p) // blob GC reclaims the content if orphaned
+		s.blobsDirty.Store(true)
+	}
+	return sh, nil
+}
+
+// ReplaceAll makes newPath the share's ONLY file: every other entry leaves
+// meta and disk (blob GC reclaims orphaned content). Link continuity: when
+// exactly one removed file shares newPath's basename — or the share held
+// exactly one other file — newPath inherits its slug, so already-sent links
+// serve the new content. A share named after its single old file is renamed
+// to the new file's basename. Secure notes refuse.
+func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
+	if !ValidRelPath(newPath) {
+		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, newPath)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	if sh.Kind == "note" {
+		return Share{}, fmt.Errorf("%w: secure notes can't be replaced", ErrBadRequest)
+	}
+	newIdx := -1
+	var removed []FileEntry
+	for i := range sh.Files {
+		if sh.Files[i].Path == newPath {
+			newIdx = i
+		} else {
+			removed = append(removed, sh.Files[i])
+		}
+	}
+	if newIdx < 0 {
+		return Share{}, fmt.Errorf("%w: replace source %q", ErrNotFound, newPath)
+	}
+	keep := sh.Files[newIdx]
+	newBase := path.Base(newPath)
+	matchIdx := -1
+	for i, f := range removed {
+		if path.Base(f.Path) == newBase {
+			if matchIdx >= 0 {
+				matchIdx = -2 // ambiguous — nobody donates
+				break
+			}
+			matchIdx = i
+		}
+	}
+	switch {
+	case matchIdx >= 0:
+		keep.Slug = removed[matchIdx].Slug
+	case matchIdx == -1 && len(removed) == 1:
+		keep.Slug = removed[0].Slug
+	}
+	if len(removed) == 1 && sh.Name == path.Base(removed[0].Path) {
+		sh.Name = newBase // auto-derived name follows the content
+	}
+	sh.Files = []FileEntry{keep}
+	if err := s.writeMeta(sh); err != nil {
+		return Share{}, err
+	}
+	for _, f := range removed {
+		if p, err := s.FilePath(id, f.Path); err == nil {
+			_ = os.Remove(p)
+		}
+	}
+	if len(removed) > 0 {
 		s.blobsDirty.Store(true)
 	}
 	return sh, nil

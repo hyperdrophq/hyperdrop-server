@@ -27,11 +27,12 @@ type handler struct {
 	token   string
 	version string
 	dom     *domain.Manager
+	pwLimit *pwLimiter
 }
 
 // New returns the HTTP handler. token guards /api/* (except /api/health).
 func New(st *store.Store, token, version string, dom *domain.Manager) http.Handler {
-	h := &handler{st: st, token: token, version: version, dom: dom}
+	h := &handler{st: st, token: token, version: version, dom: dom, pwLimit: newPWLimiter()}
 	return h.routes()
 }
 
@@ -351,7 +352,14 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	rel := r.PathValue("path")
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
 	// oldpath's public slug and oldpath is removed — links keep working.
+	// ?replaceAll=1: on commit the new file becomes the share's ONLY file
+	// (slug inheritance per store.ReplaceAll) — whole-share replacement.
 	replaces := r.URL.Query().Get("replaces")
+	replaceAll := r.URL.Query().Get("replaceAll") == "1"
+	if replaces != "" && replaceAll {
+		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
+		return
+	}
 
 	// Optional transport compression: the body is decompressed while being
 	// received, so everything downstream (offsets, sizes, hashes) stays in
@@ -402,7 +410,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		case !committed:
 			writeJSON(w, http.StatusAccepted, map[string]any{"offset": entry.Size})
 		default:
-			entry, ok := h.applyReplaces(w, id, rel, replaces, entry)
+			entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
 			if !ok {
 				return
 			}
@@ -416,21 +424,28 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		h.writeUploadError(w, err)
 		return
 	}
-	entry, ok := h.applyReplaces(w, id, rel, replaces, entry)
+	entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
 	if !ok {
 		return
 	}
 	h.writeUploadDone(w, entry)
 }
 
-// applyReplaces runs the ?replaces= slug transfer after a committed upload,
-// returning the entry with its final (inherited) slug. ok=false means it
-// already wrote an error response.
-func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string, entry store.FileEntry) (store.FileEntry, bool) {
-	if replaces == "" {
+// applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
+// whole-share collapse) after a committed upload, returning the entry with
+// its final (inherited) slug. ok=false means it already wrote an error
+// response.
+func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string, replaceAll bool, entry store.FileEntry) (store.FileEntry, bool) {
+	if replaces == "" && !replaceAll {
 		return entry, true
 	}
-	sh, err := h.st.ReplaceEntry(id, rel, replaces)
+	var sh store.Share
+	var err error
+	if replaceAll {
+		sh, err = h.st.ReplaceAll(id, rel)
+	} else {
+		sh, err = h.st.ReplaceEntry(id, rel, replaces)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrBadRequest):

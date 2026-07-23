@@ -67,6 +67,7 @@ var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
  input{width:100%;padding:.6rem;font-size:1rem;margin:.5rem 0;border:1px solid #ccc;border-radius:8px}
  button{padding:.55rem 1.1rem;font-weight:600;color:#fff;border:0;border-radius:8px;cursor:pointer;
         background:linear-gradient(135deg,#6B52F2,#1CADF8)}
+ .note{color:#86868B;font-size:.8rem;margin-top:1.1rem}
 </style></head><body>
 <h1>This share is password-protected</h1>
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
@@ -75,6 +76,7 @@ var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
  <input type="hidden" name="next" value="{{.Next}}">
  <button type="submit">Unlock</button>
 </form>
+<p class="note">Wrong guesses are limited: 10 within an hour blocks your address for 12 hours.</p>
 </body></html>`))
 
 func (h *handler) renderPasswordForm(w http.ResponseWriter, id, next, errMsg string, code int) {
@@ -82,5 +84,37 @@ func (h *handler) renderPasswordForm(w http.ResponseWriter, id, next, errMsg str
 	w.WriteHeader(code)
 	if err := passwordFormTmpl.Execute(w, map[string]string{"ID": id, "Next": next, "Error": errMsg}); err != nil {
 		log.Printf("password form: %v", err)
+	}
+}
+
+var lockedOutTmpl = template.Must(template.New("locked").Parse(`<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Too many attempts — HyperDrop</title>
+<style>
+ body{font-family:-apple-system,system-ui,"Segoe UI",sans-serif;max-width:420px;margin:12vh auto;padding:0 1.2rem;color:#1D1D1F;background:#fff}
+ @media(prefers-color-scheme:dark){body{color:#F2F2F7;background:#161618}}
+ h1{font-size:1.2rem} p{color:#86868B}
+</style></head><body>
+<h1>Too many wrong attempts</h1>
+<p>Password entry from your address is paused. Try again in about {{.Wait}}.</p>
+</body></html>`))
+
+// renderLockedOut is the 429 page a blocked IP gets on every password
+// attempt, right or wrong.
+func (h *handler) renderLockedOut(w http.ResponseWriter, until, now time.Time) {
+	wait := "12 hours"
+	if left := until.Sub(now).Round(time.Hour); left > 0 {
+		if hrs := int(left / time.Hour); hrs <= 1 {
+			wait = "an hour"
+		} else {
+			wait = strconv.Itoa(hrs) + " hours"
+		}
+	} else {
+		wait = "a minute"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusTooManyRequests)
+	if err := lockedOutTmpl.Execute(w, map[string]string{"Wait": wait}); err != nil {
+		log.Printf("lockout page: %v", err)
 	}
 }

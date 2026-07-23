@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -38,9 +39,24 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 	if h.validAccess(r, sh.ID, sh.PasswordGen) {
 		return sh, true
 	}
-	if pw := r.URL.Query().Get("pw"); pw != "" && passwordMatches(sh.PasswordHash, pw) {
-		h.setAccessCookie(w, r, sh.ID, sh.PasswordGen)
-		return sh, true
+	// ?pw= burns the same per-IP guess budget as the form — otherwise the
+	// lockout is trivially sidestepped by brute-forcing the query parameter.
+	if pw := r.URL.Query().Get("pw"); pw != "" {
+		ip, now := clientIP(r), time.Now()
+		if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+			h.renderLockedOut(w, until, now)
+			return store.Share{}, false
+		}
+		if passwordMatches(sh.PasswordHash, pw) {
+			h.pwLimit.success(ip)
+			h.setAccessCookie(w, r, sh.ID, sh.PasswordGen)
+			return sh, true
+		}
+		h.pwLimit.fail(ip, now)
+		if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+			h.renderLockedOut(w, until, now)
+			return store.Share{}, false
+		}
 	}
 	// Browser: show the password form, pre-filling the current path as `next`.
 	h.renderPasswordForm(w, sh.ID, r.URL.RequestURI(), "", http.StatusOK)
@@ -55,6 +71,11 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	sh, err := h.st.Get(id)
 	if err != nil || sh.Expired() || sh.PasswordHash == "" {
 		http.NotFound(w, r)
+		return
+	}
+	ip, now := clientIP(r), time.Now()
+	if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+		h.renderLockedOut(w, until, now)
 		return
 	}
 	// The form is tiny; anything bigger is abuse, not a password.
@@ -75,9 +96,15 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		next = u.Path
 	}
 	if !passwordMatches(sh.PasswordHash, r.FormValue("password")) {
+		h.pwLimit.fail(ip, now)
+		if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+			h.renderLockedOut(w, until, now)
+			return
+		}
 		h.renderPasswordForm(w, id, next, "Incorrect password — try again.", http.StatusUnauthorized)
 		return
 	}
+	h.pwLimit.success(ip)
 	h.setAccessCookie(w, r, id, sh.PasswordGen)
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
