@@ -18,6 +18,21 @@ func TestSingleFileShareRedirectsToView(t *testing.T) {
 	}
 }
 
+func TestListingFilenameLinksToView(t *testing.T) {
+	h := newTestAPI(t)
+	id, slugs := shareWithFiles(t, h, "click", map[string]string{
+		"IMG_1.jpg":      "a",
+		"notes/day1.txt": "b",
+	})
+	body := doReq(t, h, "GET", "/s/"+id, "", "").Body.String()
+	for file, base := range map[string]string{"IMG_1.jpg": "IMG_1.jpg", "notes/day1.txt": "day1.txt"} {
+		want := `<a class="name" href="/v/` + id + `/` + slugs[file] + `">` + base + `</a>`
+		if !strings.Contains(body, want) {
+			t.Errorf("listing missing clickable name %q", want)
+		}
+	}
+}
+
 func TestListingPageMultiFile(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "vacation", map[string]string{

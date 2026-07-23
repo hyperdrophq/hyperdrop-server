@@ -48,6 +48,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
   .row { display: flex; align-items: baseline; gap: .8rem;
          padding: .45rem .3rem; border-top: 1px solid var(--hairline); }
   .row .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  a.name { color: var(--ink); }
   .row .size { color: var(--muted); font-size: .82rem;
                font-family: ui-monospace, Menlo, monospace; white-space: nowrap; }
   .row .actions { white-space: nowrap; font-size: .9rem; }
@@ -94,7 +95,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 <summary><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1 L7 5 L3 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.Name}}</span><span class="count">{{.Count}} file{{if ne .Count 1}}s{{end}}</span></summary>
 <div class="children">{{template "node" .}}</div>
 </details>{{end}}{{range .Files}}<div class="row">
-<span class="name">{{.Name}}</span>
+<a class="name" href="{{.View}}">{{.Name}}</a>
 <span class="size">{{.Size}}</span>
 <span class="actions"><a href="{{.View}}">View</a> · <a href="{{.Down}}">Download</a></span>
 </div>{{end}}{{end}}`))
