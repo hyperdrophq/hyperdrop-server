@@ -2,17 +2,74 @@ package api
 
 import (
 	"archive/zip"
+	"io"
 	"log"
 	"mime"
 	"net/http"
 	"sort"
+	"strconv"
 	"time"
 
 	"hyperdrop/server/internal/store"
 )
 
+// zipSem caps concurrent zip streams — each one is a full-share disk read,
+// and a burst of them saturates a small VPS's disk and starves uploads.
+// Waiters hold no resources and give up when their client disconnects.
+var zipSem = make(chan struct{}, 2)
+
+// zipNoZip64 is the boundary above which the zip needs zip64 records (whose
+// lengths the size predictor doesn't model): any single file, or the whole
+// archive, at or past 4 GiB.
+const zipNoZip64 = 1<<32 - 1
+
+// zipTotalSize predicts the exact byte length of the store-mode zip stream
+// for entries by dry-running the very writer zipShare uses with empty
+// bodies (headers, descriptors and central directory have data-independent
+// lengths) and adding the raw data lengths. ok=false when the archive
+// would need zip64 records or 65k+ entries — callers fall back to a
+// chunked stream with no declared length there.
+func zipTotalSize(entries []store.FileEntry, modified time.Time) (int64, bool) {
+	if len(entries) >= 0xFFFF {
+		return 0, false
+	}
+	var data int64
+	for _, f := range entries {
+		if f.Size >= zipNoZip64 {
+			return 0, false
+		}
+		data += f.Size
+	}
+	cw := &countingWriter{}
+	zw := zip.NewWriter(cw)
+	for _, f := range entries {
+		if _, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: modified}); err != nil {
+			return 0, false
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return 0, false
+	}
+	total := cw.n + data
+	if total >= zipNoZip64 {
+		return 0, false
+	}
+	return total, true
+}
+
+type countingWriter struct{ n int64 }
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+var _ io.Writer = (*countingWriter)(nil)
+
 // zipShare streams the whole share as an uncompressed zip (Store method —
 // no point recompressing arbitrary user files; streaming stays CPU-cheap).
+// When the archive fits without zip64 records the response carries an exact
+// Content-Length, so recipients get a real progress bar.
 func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	sh, ok := h.loadPublicShare(w, r)
 	if !ok {
@@ -22,19 +79,29 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r) // a zip of one ciphertext envelope helps nobody
 		return
 	}
+	select {
+	case zipSem <- struct{}{}:
+		defer func() { <-zipSem }()
+	case <-r.Context().Done():
+		return // client gave up while waiting for a stream slot
+	}
 	id := sh.ID
 	name := sh.Name
 	if name == "" {
 		name = sh.ID
 	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
 
 	entries := sh.Files
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	now := time.Now()
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
+	if size, ok := zipTotalSize(entries, now); ok {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
 
 	zw := zip.NewWriter(w)
-	now := time.Now()
 	for _, f := range entries {
 		src, _, err := h.openStoredFile(id, f.Path)
 		if err != nil {
