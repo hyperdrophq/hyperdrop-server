@@ -98,7 +98,10 @@ fi
 tar $TAR_QUIET -xzf "$SRC_TARBALL" -C "$SRC_DIR" || fail "extract source"
 
 echo "HYPERDROP-STEP:3:build"
-docker build -t "$IMAGE" "$SRC_DIR" || fail "docker build"
+# DOCKER_BUILDKIT=1: the Dockerfile uses BuildKit cache mounts (incremental
+# Go compiles across updates). Default since Docker 23; the env makes older
+# pre-existing daemons (≥18.09) use it too.
+DOCKER_BUILDKIT=1 docker build -t "$IMAGE" "$SRC_DIR" || fail "docker build"
 
 echo "HYPERDROP-STEP:4:volume"
 docker volume create "$VOLUME" >/dev/null || fail "docker volume"
