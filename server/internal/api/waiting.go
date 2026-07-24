@@ -59,6 +59,7 @@ var waitingTmpl = template.Must(template.New("waiting").Parse(`<!doctype html>
 <script>
 const shareID = {{.ID}};
 const slug = {{.Slug}};
+const goneMsg = {{.Gone}};
 function human(n) {
   if (n < 1024) return n + " B";
   const u = ["KB","MB","GB","TB"]; let i = -1;
@@ -69,9 +70,13 @@ async function tick() {
   try {
     const res = await fetch("/s/" + shareID + "/status", {cache: "no-store"});
     if (res.status === 404) {
-      document.getElementById("status").textContent = "This share is no longer available.";
+      // The share existed when this page was served, so vanishing mid-wait
+      // means the sender canceled (or removed) it — say so, and drop the
+      // frozen progress bar that would otherwise look stuck.
+      document.getElementById("status").textContent = goneMsg;
       document.getElementById("status").className = "gone";
       document.getElementById("pct").textContent = "";
+      document.querySelector(".bar").style.display = "none";
       return; // stop polling
     }
     if (res.status === 401) { location.reload(); return; } // password gate re-renders
@@ -101,6 +106,9 @@ type waitingData struct {
 	// Waiting tells the visitor what happens when the upload finishes —
 	// the file appearing right here (view) vs a download starting.
 	Waiting string
+	// Gone is shown when the share 404s mid-wait: it existed when this page
+	// was served, so it was canceled/removed on the sender's side.
+	Gone string
 }
 
 // renderWaiting serves the still-uploading page. f selects single-file mode
@@ -117,6 +125,11 @@ func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Share, f *store.
 		d.Waiting = "Still uploading — your download will start automatically the moment it's ready."
 	default:
 		d.Waiting = "Still uploading — your download will start automatically when all files are ready."
+	}
+	if f != nil {
+		d.Gone = "The upload was canceled or the share was removed on the sender's side — the file isn't coming. Ask the sender to share it again."
+	} else {
+		d.Gone = "The upload was canceled or the share was removed on the sender's side — the files aren't coming. Ask the sender to share them again."
 	}
 	if f != nil {
 		d.Slug = f.Slug

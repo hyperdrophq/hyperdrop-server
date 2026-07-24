@@ -62,6 +62,11 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("GET %s body missing %q: %s", path, want, body)
 		}
+		// The mid-wait 404 message explains WHY (sender canceled/removed),
+		// embedded for the poller to show.
+		if !strings.Contains(body, "canceled or the share was removed") {
+			t.Fatalf("GET %s body missing the cancel explanation: %s", path, body)
+		}
 	}
 }
 
