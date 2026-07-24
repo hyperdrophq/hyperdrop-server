@@ -115,7 +115,7 @@ func TestProvisionSuccessAcrossPolls(t *testing.T) {
 		log: []string{"HYPERDROP-STEP:1:docker", "installing…", "HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
 	p := newProv(v)
 	var events []Event
-	err := p.Provision(Request{Host: "203.0.113.9", Port: 22, User: "root", Auth: Auth{Password: "pw"}, Token: "tok"},
+	err := p.Provision(Request{Host: "203.0.113.9", Port: 22, User: "root", Auth: Auth{Password: "pw"}, AdminPassword: "tok"},
 		func(e Event) { events = append(events, e) })
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestProvisionSuccessAcrossPolls(t *testing.T) {
 		t.Fatal("script upload missing")
 	}
 	run := string(v.uploads[RemoteRunPath+".new"])
-	if !strings.Contains(run, "HYPERDROP_TOKEN='tok'") || !strings.Contains(run, "HYPERDROP_IP='203.0.113.9'") ||
+	if !strings.Contains(run, "HYPERDROP_ADMIN_PASSWORD='tok'") || !strings.Contains(run, "HYPERDROP_IP='203.0.113.9'") ||
 		!strings.Contains(run, RemoteExitPath) {
 		t.Fatalf("run wrapper %q", run)
 	}
@@ -150,7 +150,7 @@ func TestProvisionSuccessAcrossPolls(t *testing.T) {
 func TestProvisionFailure(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, exitAfter: 1, exitCode: 1,
 		log: []string{"HYPERDROP-STEP:3:build", "boom", "HYPERDROP-FAIL:build"}}
-	err := newProv(v).Provision(Request{Host: "h", Token: "t", Auth: Auth{Password: "p"}}, func(Event) {})
+	err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t", Auth: Auth{Password: "p"}}, func(Event) {})
 	se, ok := err.(*ScriptError)
 	if !ok || se.Label != "build" || len(se.Tail) == 0 {
 		t.Fatalf("err %v", err)
@@ -159,7 +159,7 @@ func TestProvisionFailure(t *testing.T) {
 
 func TestExitZeroWithoutDoneFails(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, exitAfter: 1, exitCode: 0, log: []string{"hi"}}
-	if err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {}); err == nil {
+	if err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {}); err == nil {
 		t.Fatal("want error")
 	}
 }
@@ -170,7 +170,7 @@ func TestDropReconnectsAndResumes(t *testing.T) {
 		log: []string{"HYPERDROP-STEP:1:docker", "HYPERDROP-STEP:5:run", "HYPERDROP-DONE"}}
 	p := newProv(v)
 	var events []Event
-	err := p.Provision(Request{Host: "h", Token: "t"}, func(e Event) { events = append(events, e) })
+	err := p.Provision(Request{Host: "h", AdminPassword: "t"}, func(e Event) { events = append(events, e) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestOfflineBudgetExhausted(t *testing.T) {
 	p.Now = func() time.Time { return clock }
 	p.Sleep = func(d time.Duration) { clock = clock.Add(d) }
 	start := clock
-	err := p.Provision(Request{Host: "h", Token: "t"}, func(Event) {})
+	err := p.Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {})
 	if !errors.Is(err, ErrWatchLost) {
 		t.Fatalf("err = %v, want ErrWatchLost", err)
 	}
@@ -220,7 +220,7 @@ func TestOfflineBudgetExhausted(t *testing.T) {
 func TestDeadPidWithoutExitFails(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, pidDead: true,
 		log: []string{"HYPERDROP-STEP:1:docker"}} // never exits, never done
-	err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {})
+	err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {})
 	if _, ok := err.(*ScriptError); !ok {
 		t.Fatalf("err = %v, want *ScriptError for a killed run", err)
 	}
@@ -234,7 +234,7 @@ func TestDeadPidWithoutExitFails(t *testing.T) {
 func TestExitWinsOverDeadPid(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, pidDead: true, exitAfter: 1, exitCode: 0,
 		log: []string{"HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
-	if err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {}); err != nil {
+	if err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {}); err != nil {
 		t.Fatalf("exit file present should win over dead pid: %v", err)
 	}
 }
@@ -243,7 +243,7 @@ func TestAttachedRunIsWatchedNotRestarted(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, attached: true, exitAfter: 1, exitCode: 0,
 		log: []string{"HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
 	var events []Event
-	err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(e Event) { events = append(events, e) })
+	err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(e Event) { events = append(events, e) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,18 +280,18 @@ func TestParsePoll(t *testing.T) {
 }
 
 func TestProvisionPrivateOmitsIP(t *testing.T) {
-	if strings.Contains(Command(Request{Host: "192.168.1.53", Token: "t"}), "HYPERDROP_IP") {
+	if strings.Contains(Command(Request{Host: "192.168.1.53", AdminPassword: "t"}), "HYPERDROP_IP") {
 		t.Fatal("private host should omit IP")
 	}
 }
 
 func TestCommandRootRunsDirect(t *testing.T) {
 	for _, user := range []string{"", "root"} {
-		cmd := Command(Request{Host: "203.0.113.9", Token: "t", User: user})
+		cmd := Command(Request{Host: "203.0.113.9", AdminPassword: "t", User: user})
 		if strings.Contains(cmd, "sudo") {
 			t.Errorf("user %q: unexpected sudo in %q", user, cmd)
 		}
-		if !strings.HasPrefix(cmd, "HYPERDROP_TOKEN=") {
+		if !strings.HasPrefix(cmd, "HYPERDROP_ADMIN_PASSWORD=") {
 			t.Errorf("user %q: command changed shape: %q", user, cmd)
 		}
 	}
@@ -301,11 +301,11 @@ func TestCommandRootRunsDirect(t *testing.T) {
 // sudo path moved into runScript, which keeps the token off every argv.
 func TestCommandIsRootFormForAllUsers(t *testing.T) {
 	for _, user := range []string{"", "root", "ubuntu", "deploy"} {
-		cmd := Command(Request{Host: "203.0.113.9", Token: "t", User: user})
+		cmd := Command(Request{Host: "203.0.113.9", AdminPassword: "t", User: user})
 		if strings.Contains(cmd, "sudo") {
 			t.Errorf("user %q: Command must not carry sudo now: %q", user, cmd)
 		}
-		if !strings.HasPrefix(cmd, "HYPERDROP_TOKEN='t'") {
+		if !strings.HasPrefix(cmd, "HYPERDROP_ADMIN_PASSWORD='t'") {
 			t.Errorf("user %q: Command shape changed: %q", user, cmd)
 		}
 	}
@@ -314,10 +314,10 @@ func TestCommandIsRootFormForAllUsers(t *testing.T) {
 // On sudo targets runScript must keep the token out of every argv: it belongs
 // only in the 0600 env-file heredoc, which the root shell sources.
 func TestRunScriptSudoKeepsTokenOffArgv(t *testing.T) {
-	script := runScript(Request{Host: "203.0.113.9", Token: "s3cr3t", User: "ubuntu"})
+	script := runScript(Request{Host: "203.0.113.9", AdminPassword: "s3cr3t", User: "ubuntu"})
 	// The env file heredoc carries the token…
 	if !strings.Contains(script, "cat >"+RemoteEnvPath) ||
-		!strings.Contains(script, "HYPERDROP_TOKEN='s3cr3t'") {
+		!strings.Contains(script, "HYPERDROP_ADMIN_PASSWORD='s3cr3t'") {
 		t.Fatalf("token not written to env-file heredoc: %q", script)
 	}
 	// …and the root shell sources it via sudo -n sh -c.
@@ -334,8 +334,8 @@ func TestRunScriptSudoKeepsTokenOffArgv(t *testing.T) {
 }
 
 func TestRunScriptSudoQuoting(t *testing.T) {
-	script := runScript(Request{Host: "h", Token: "a'b", User: "deploy"})
-	if !strings.Contains(script, `HYPERDROP_TOKEN='a'\''b'`) {
+	script := runScript(Request{Host: "h", AdminPassword: "a'b", User: "deploy"})
+	if !strings.Contains(script, `HYPERDROP_ADMIN_PASSWORD='a'\''b'`) {
 		t.Fatalf("bad quoting in env heredoc: %q", script)
 	}
 }
@@ -349,7 +349,7 @@ func TestNeedsSudo(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
-	if !strings.Contains(Command(Request{Host: "h", Token: "a'b"}), `HYPERDROP_TOKEN='a'\''b'`) {
+	if !strings.Contains(Command(Request{Host: "h", AdminPassword: "a'b"}), `HYPERDROP_ADMIN_PASSWORD='a'\''b'`) {
 		t.Fatal("bad quoting")
 	}
 }
@@ -395,7 +395,7 @@ func TestBuildTarballExcludesGit(t *testing.T) {
 
 func TestLauncherFailedIsImmediateError(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, launcherSays: "FAILED"}
-	err := newProv(v).Provision(Request{Host: "h", Token: "t"}, func(Event) {})
+	err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {})
 	if err == nil || !strings.Contains(err.Error(), "died immediately") {
 		t.Fatalf("err = %v, want immediate-death error", err)
 	}

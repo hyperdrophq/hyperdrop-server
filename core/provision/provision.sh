@@ -4,7 +4,9 @@
 # hyperdrop-data volume and survives).
 #
 # Inputs (env):
-#   HYPERDROP_TOKEN       required — bearer token for the API
+#   HYPERDROP_ADMIN_PASSWORD  required — first-boot admin password (the server
+#                             creates the admin account from it once; an
+#                             existing admin always wins)
 #   HYPERDROP_IP          optional — public IPv4; enables HTTPS via LE IP cert
 #   HYPERDROP_ACME_EMAIL  optional — ACME account email
 #   HYPERDROP_ACME_CA     optional — ACME directory override (staging/tests)
@@ -31,7 +33,7 @@ fail() {
 }
 
 [ "$(id -u)" = "0" ] || fail "must run as root"
-[ -n "${HYPERDROP_TOKEN:-}" ] || fail "HYPERDROP_TOKEN not set"
+[ -n "${HYPERDROP_ADMIN_PASSWORD:-}" ] || fail "HYPERDROP_ADMIN_PASSWORD not set"
 [ -f "$SRC_TARBALL" ] || fail "source tarball missing at $SRC_TARBALL"
 
 echo "HYPERDROP-STEP:1:docker"
@@ -124,7 +126,7 @@ docker run -d --name "$CONTAINER" --restart unless-stopped \
     --log-opt max-size=20m --log-opt max-file=3 \
     -p 80:80 -p 443:443 \
     -v "$VOLUME":/data \
-    -e HYPERDROP_TOKEN="$HYPERDROP_TOKEN" \
+    -e HYPERDROP_ADMIN_PASSWORD="$HYPERDROP_ADMIN_PASSWORD" \
     -e HYPERDROP_IP="${HYPERDROP_IP:-}" \
     -e HYPERDROP_ACME_EMAIL="${HYPERDROP_ACME_EMAIL:-}" \
     -e HYPERDROP_ACME_CA="${HYPERDROP_ACME_CA:-}" \

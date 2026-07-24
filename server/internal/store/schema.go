@@ -15,7 +15,10 @@ import (
 // currentSchema is the data layout this binary writes. The stamp exists
 // for downgrade protection (a newer stamp refuses to start); bump it on
 // breaking data-format changes.
-const currentSchema = 1
+//
+// 2 (v1.6): per-user accounts — <data>/users/, owner field on share metas,
+// admin bootstrapped from HYPERDROP_ADMIN_PASSWORD (HYPERDROP_TOKEN gone).
+const currentSchema = 2
 
 // ErrSchemaTooNew: the data dir was written by a newer server binary.
 var ErrSchemaTooNew = errors.New("data schema is newer than this server — deploy the current server version")

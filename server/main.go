@@ -7,8 +7,9 @@
 //   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80) — private/
 //     LAN installs, or behind a TLS-terminating proxy.
 //
-// Storage: single-tenant self-hosted server — one bearer token
-// (HYPERDROP_TOKEN), shares on the local filesystem (HYPERDROP_DATA).
+// Storage: self-hosted server — file-based user accounts (login-minted
+// bearer tokens; admin bootstrapped from HYPERDROP_ADMIN_PASSWORD), shares
+// on the local filesystem (HYPERDROP_DATA).
 package main
 
 import (
@@ -36,7 +37,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.5.0"
+const version = "1.6.0"
 
 // tlsSubject returns the certificate subject to manage — a public IPv4 from
 // HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the

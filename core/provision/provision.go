@@ -63,12 +63,16 @@ type Auth struct {
 }
 
 type Request struct {
-	Host   string
-	Port   int
-	User   string
-	Auth   Auth
-	Token  string
-	AcmeCA string
+	Host string
+	Port int
+	User string
+	Auth Auth
+	// AdminPassword seeds the server's admin account on first boot
+	// (HYPERDROP_ADMIN_PASSWORD). The client logs in with it right after
+	// provisioning to mint its bearer token; the password itself is never
+	// stored client-side beyond the pending-install keychain entry.
+	AdminPassword string
+	AcmeCA        string
 }
 
 type Event struct {
@@ -414,7 +418,7 @@ func NeedsSudo(user string) bool { return user != "" && user != "root" }
 // envAssigns builds the shell-quoted VAR='value' assignments provision.sh
 // needs.
 func envAssigns(req Request) []string {
-	env := []string{"HYPERDROP_TOKEN=" + shellQuote(req.Token)}
+	env := []string{"HYPERDROP_ADMIN_PASSWORD=" + shellQuote(req.AdminPassword)}
 	if IsPublicIPv4(req.Host) {
 		env = append(env, "HYPERDROP_IP="+shellQuote(req.Host))
 	}
