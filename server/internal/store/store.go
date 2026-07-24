@@ -100,6 +100,9 @@ type FileEntry struct {
 type Share struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Owner is the username the share belongs to. Metas written before 1.6
+	// have no owner field; getRaw defaults it to "admin".
+	Owner string `json:"owner,omitempty"`
 	// Folder marks a share created from a single folder (declared by the
 	// client at creation); the listing page shows a folder icon for it
 	// instead of a file icon.
@@ -161,6 +164,7 @@ type PendingFile struct {
 // CreateOptions configures a new share.
 type CreateOptions struct {
 	Name         string
+	Owner        string // "" = admin
 	Folder       bool
 	Kind         string     // "" = files, "note" = secure note
 	PasswordHash string     // bcrypt hash, or "" for an open share
@@ -194,6 +198,8 @@ type Store struct {
 	// blobsDirty: a delete/replace may have orphaned a blob since the last
 	// full GC pass; while clear, GCBlobs skips the tree walk entirely.
 	blobsDirty atomic.Bool
+	// owners is the per-owner usage index (see ownerusage.go).
+	owners ownerIndex
 }
 
 // pathLock is one {share, relpath} upload lock; refs counts waiters so the
@@ -381,8 +387,12 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		files = append(files, FileEntry{Path: pf.Path, Size: pf.Size, Slug: NewUUID(),
 			Mime: mimetype.ByName(path.Base(pf.Path)), Pending: true})
 	}
+	owner := opts.Owner
+	if owner == "" {
+		owner = "admin"
+	}
 	sh := Share{
-		ID: NewID(), Name: opts.Name, Folder: opts.Folder, Kind: opts.Kind,
+		ID: NewID(), Name: opts.Name, Owner: owner, Folder: opts.Folder, Kind: opts.Kind,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
 		Files: files,
@@ -427,6 +437,9 @@ func (s *Store) getRaw(id string) (Share, error) {
 	if sh.Files == nil {
 		sh.Files = []FileEntry{}
 	}
+	if sh.Owner == "" {
+		sh.Owner = "admin" // metas written before 1.6 carry no owner
+	}
 	return sh, nil
 }
 
@@ -464,6 +477,7 @@ func (s *Store) Delete(id string) error {
 		if err == nil {
 			s.ReleaseReservation(id)
 			s.blobsDirty.Store(true)
+			s.dropShare(id)
 		}
 		return err
 	}
@@ -476,6 +490,7 @@ func (s *Store) Delete(id string) error {
 	}
 	s.ReleaseReservation(id)
 	s.blobsDirty.Store(true)
+	s.dropShare(id)
 	// Only this share's blobs can have just become orphans, so GC exactly
 	// those; the periodic sweep's full GCBlobs still catches any stray.
 	hashes := make(map[string]bool, len(sh.Files))
@@ -818,13 +833,19 @@ func (s *Store) shareDir(id string) string {
 	return filepath.Join(s.dataDir, "shares", id)
 }
 
-// writeMeta atomically replaces meta.json (tmp + fsync + rename).
+// writeMeta atomically replaces meta.json (tmp + fsync + rename). Every meta
+// mutation funnels through here, so it is also the single point that keeps
+// the per-owner usage index current.
 func (s *Store) writeMeta(sh Share) error {
 	data, err := json.MarshalIndent(sh, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileSync(filepath.Join(s.shareDir(sh.ID), "meta.json"), data)
+	if err := writeFileSync(filepath.Join(s.shareDir(sh.ID), "meta.json"), data); err != nil {
+		return err
+	}
+	s.noteShareMeta(sh)
+	return nil
 }
 
 // writeFileSync atomically replaces path via tmp + fsync + rename — without
