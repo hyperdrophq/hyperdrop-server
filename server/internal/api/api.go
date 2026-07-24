@@ -130,11 +130,14 @@ type fileOut struct {
 	Slug     string `json:"slug"`
 	SHA256   string `json:"sha256,omitempty"`
 	Viewable bool   `json:"viewable"`
+	// Pending: declared in the creation manifest, bytes not yet uploaded.
+	// (Distinct from the share-level pending scheduled-actions array.)
+	Pending bool `json:"pending,omitempty"`
 }
 
 func toFileOut(f store.FileEntry) fileOut {
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
-		Viewable: mimetype.Viewable(f.Mime)}
+		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending}
 }
 
 func toShareOut(sh store.Share) shareOut {
@@ -281,6 +284,12 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		// against free space minus other uploads' live reservations, so two
 		// clients can't both start into space that fits only one.
 		ReserveBytes int64 `json:"reserveBytes"`
+		// Files: optional manifest — each entry becomes a pending FileEntry
+		// with a pre-minted slug, so links exist before the upload starts.
+		Files []struct {
+			Path string `json:"path"`
+			Size int64  `json:"size"`
+		} `json:"files"`
 	}
 	if body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err == nil && len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -292,7 +301,14 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unknown share kind "+req.Kind)
 		return
 	}
+	if req.Kind == "note" && len(req.Files) > 0 {
+		writeError(w, http.StatusBadRequest, "secure notes take no file manifest")
+		return
+	}
 	opts := store.CreateOptions{Name: req.Name, Folder: req.Folder, Kind: req.Kind}
+	for _, f := range req.Files {
+		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
+	}
 	if req.Password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 		if err != nil {
@@ -306,6 +322,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		opts.ExpiresAt = &exp
 	}
 	sh, err := h.st.CreateShare(opts)
+	if errors.Is(err, store.ErrBadRequest) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
