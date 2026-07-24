@@ -1,0 +1,461 @@
+// Package users manages the server's accounts: one JSON file per user under
+// <dataDir>/users, bcrypt passwords, per-user limits, and login-minted API
+// tokens (raw token returned once; only its SHA-256 is stored). File-based on
+// purpose — user state lives on the same volume as the shares it governs, so
+// any backup/replication of the volume carries both consistently.
+//
+//	<dataDir>/users/<username>.json
+package users
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+var (
+	ErrUserNotFound = errors.New("user not found")
+	ErrExists       = errors.New("user already exists")
+	ErrBadName      = errors.New("invalid username: use 3-32 of a-z, 0-9, dot, dash, underscore")
+	// ErrBadCredentials covers wrong password AND unknown user — callers must
+	// not be able to probe which usernames exist.
+	ErrBadCredentials = errors.New("invalid username or password")
+	ErrInactive       = errors.New("account is disabled or expired")
+)
+
+const (
+	RoleAdmin = "admin"
+	RoleUser  = "user"
+	// AdminName is the built-in administrator, created at first boot from
+	// HYPERDROP_ADMIN_PASSWORD (see EnsureAdmin).
+	AdminName = "admin"
+)
+
+// Token is one login-minted device token. The raw value is shown once at
+// login; only its SHA-256 lands on disk.
+type Token struct {
+	ID         string    `json:"id"`
+	SHA256     string    `json:"sha256"`
+	Label      string    `json:"label,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	LastUsedAt time.Time `json:"lastUsedAt,omitempty"`
+}
+
+type User struct {
+	Username     string    `json:"username"`
+	PasswordHash string    `json:"passwordHash"`
+	Role         string    `json:"role"`
+	CreatedAt    time.Time `json:"createdAt"`
+	// Disabled suspends the account: login and tokens are refused and the
+	// user's public share links 404 (reversible — content stays on disk).
+	Disabled bool `json:"disabled,omitempty"`
+	// AccountExpiresAt: past this instant the account behaves as disabled.
+	AccountExpiresAt *time.Time `json:"accountExpiresAt,omitempty"`
+	// Limits; zero = unlimited/off.
+	QuotaBytes         int64 `json:"quotaBytes,omitempty"`
+	MaxShareBytes      int64 `json:"maxShareBytes,omitempty"`
+	MaxShareTTLSeconds int64 `json:"maxShareTTLSeconds,omitempty"`
+	// NoEmbed blocks third-party sites from embedding this user's files
+	// (CORP header + cross-site fetch redirect on /v and /d).
+	NoEmbed bool    `json:"noEmbed,omitempty"`
+	Tokens  []Token `json:"tokens,omitempty"`
+}
+
+func (u User) IsAdmin() bool { return u.Role == RoleAdmin }
+
+// Active reports whether the account may authenticate and its shares may be
+// served.
+func (u User) Active(now time.Time) bool {
+	return !u.Disabled && (u.AccountExpiresAt == nil || now.Before(*u.AccountExpiresAt))
+}
+
+// Settings are the editable per-user knobs. Pointer fields: nil = leave
+// unchanged (PATCH semantics); ClearAccountExpiry removes the account expiry.
+type Settings struct {
+	QuotaBytes         *int64
+	MaxShareBytes      *int64
+	MaxShareTTLSeconds *int64
+	NoEmbed            *bool
+	Disabled           *bool
+	AccountExpiresAt   *time.Time
+	ClearAccountExpiry bool
+}
+
+func (s Settings) apply(u *User) {
+	if s.QuotaBytes != nil {
+		u.QuotaBytes = *s.QuotaBytes
+	}
+	if s.MaxShareBytes != nil {
+		u.MaxShareBytes = *s.MaxShareBytes
+	}
+	if s.MaxShareTTLSeconds != nil {
+		u.MaxShareTTLSeconds = *s.MaxShareTTLSeconds
+	}
+	if s.NoEmbed != nil {
+		u.NoEmbed = *s.NoEmbed
+	}
+	if s.Disabled != nil {
+		u.Disabled = *s.Disabled
+	}
+	if s.AccountExpiresAt != nil {
+		t := s.AccountExpiresAt.UTC().Truncate(time.Second)
+		u.AccountExpiresAt = &t
+	}
+	if s.ClearAccountExpiry {
+		u.AccountExpiresAt = nil
+	}
+}
+
+var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
+
+// ValidUsername enforces the lowercase 3-32 char [a-z0-9._-] rule (the name
+// is also the on-disk filename).
+func ValidUsername(name string) bool { return nameRe.MatchString(name) }
+
+// Manager owns the users directory. All mutations serialize on mu; every
+// write is atomic (tmp + fsync + rename).
+type Manager struct {
+	dir string
+	mu  sync.Mutex
+	// byTokenHash maps a token's SHA-256 hex to its username — the O(1)
+	// per-request auth lookup. Rebuilt on Load, maintained on every token
+	// mutation.
+	byTokenHash map[string]string
+}
+
+// Load opens (creating if needed) the users directory and indexes all tokens.
+func Load(dir string) (*Manager, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	m := &Manager{dir: dir, byTokenHash: map[string]string{}}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		u, err := m.read(strings.TrimSuffix(e.Name(), ".json"))
+		if err != nil {
+			return nil, fmt.Errorf("reading user file %s: %w", e.Name(), err)
+		}
+		for _, tok := range u.Tokens {
+			m.byTokenHash[tok.SHA256] = u.Username
+		}
+	}
+	return m, nil
+}
+
+// EnsureAdmin creates the built-in admin account from the boot password when
+// no admin exists yet. An existing admin always wins — the env value is only
+// a first-boot seed, later password changes live in the user file.
+func (m *Manager) EnsureAdmin(password string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.read(AdminName); err == nil {
+		return nil
+	} else if !errors.Is(err, ErrUserNotFound) {
+		return err
+	}
+	if password == "" {
+		return errors.New("no admin account exists and HYPERDROP_ADMIN_PASSWORD is not set")
+	}
+	_, err := m.createLocked(AdminName, password, RoleAdmin, Settings{})
+	return err
+}
+
+func (m *Manager) Create(name, password, role string, s Settings) (User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.createLocked(name, password, role, s)
+}
+
+func (m *Manager) createLocked(name, password, role string, s Settings) (User, error) {
+	if !ValidUsername(name) {
+		return User{}, fmt.Errorf("%w (got %q)", ErrBadName, name)
+	}
+	if _, err := m.read(name); err == nil {
+		return User{}, fmt.Errorf("%w: %s", ErrExists, name)
+	} else if !errors.Is(err, ErrUserNotFound) {
+		return User{}, err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return User{}, err
+	}
+	u := User{Username: name, PasswordHash: string(hash), Role: role,
+		CreatedAt: time.Now().UTC().Truncate(time.Second)}
+	s.apply(&u)
+	if err := m.write(u); err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
+
+func (m *Manager) Get(name string) (User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.read(name)
+}
+
+func (m *Manager) List() ([]User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []User
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		u, err := m.read(strings.TrimSuffix(e.Name(), ".json"))
+		if err != nil {
+			continue // skip corrupt entries rather than failing the list
+		}
+		out = append(out, u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out, nil
+}
+
+func (m *Manager) Update(name string, s Settings) (User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, err := m.read(name)
+	if err != nil {
+		return User{}, err
+	}
+	s.apply(&u)
+	if err := m.write(u); err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
+
+// Delete removes the account and forgets its tokens. The caller is
+// responsible for deleting the user's shares first.
+func (m *Manager) Delete(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, err := m.read(name)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(m.path(name)); err != nil {
+		return err
+	}
+	for _, tok := range u.Tokens {
+		delete(m.byTokenHash, tok.SHA256)
+	}
+	return nil
+}
+
+// dummyHash burns a real bcrypt compare for unknown usernames so login
+// timing can't reveal which accounts exist.
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("hyperdrop-timing-dummy"), bcrypt.DefaultCost)
+
+// Authenticate verifies a password login. Unknown user and wrong password
+// return the same ErrBadCredentials; inactive accounts ErrInactive.
+func (m *Manager) Authenticate(name, password string) (User, error) {
+	m.mu.Lock()
+	u, err := m.read(name)
+	m.mu.Unlock()
+	if err != nil {
+		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		return User{}, ErrBadCredentials
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		return User{}, ErrBadCredentials
+	}
+	if !u.Active(time.Now()) {
+		return User{}, ErrInactive
+	}
+	return u, nil
+}
+
+// SetPassword replaces the password and revokes ALL of the user's tokens
+// (every device must log in again — mirrors the share-cookie PasswordGen
+// revocation pattern).
+func (m *Manager) SetPassword(name, password string) error {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, err := m.read(name)
+	if err != nil {
+		return err
+	}
+	for _, tok := range u.Tokens {
+		delete(m.byTokenHash, tok.SHA256)
+	}
+	u.PasswordHash = string(hash)
+	u.Tokens = nil
+	return m.write(u)
+}
+
+// lastUsedGranularity bounds LastUsedAt disk writes to one per hour per token.
+const lastUsedGranularity = time.Hour
+
+// UserByToken resolves a raw bearer token to its user. ErrBadCredentials for
+// unknown tokens, ErrInactive for suspended/expired accounts.
+func (m *Manager) UserByToken(raw string) (User, error) {
+	h := TokenHash(raw)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	name, ok := m.byTokenHash[h]
+	if !ok {
+		return User{}, ErrBadCredentials
+	}
+	u, err := m.read(name)
+	if err != nil {
+		return User{}, ErrBadCredentials
+	}
+	idx := -1
+	for i, tok := range u.Tokens {
+		if tok.SHA256 == h {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 { // index stale (shouldn't happen) — heal it
+		delete(m.byTokenHash, h)
+		return User{}, ErrBadCredentials
+	}
+	if !u.Active(time.Now()) {
+		return User{}, ErrInactive
+	}
+	if now := time.Now().UTC().Truncate(time.Second); now.Sub(u.Tokens[idx].LastUsedAt) > lastUsedGranularity {
+		u.Tokens[idx].LastUsedAt = now
+		_ = m.write(u) // best-effort bookkeeping
+	}
+	return u, nil
+}
+
+// MintToken creates a device token for the user and returns the raw value —
+// the only time it exists outside the caller.
+func (m *Manager) MintToken(name, label string) (string, error) {
+	raw := "hd_u_" + randomHex(32)
+	tok := Token{ID: randomHex(4), SHA256: TokenHash(raw), Label: label,
+		CreatedAt: time.Now().UTC().Truncate(time.Second)}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, err := m.read(name)
+	if err != nil {
+		return "", err
+	}
+	u.Tokens = append(u.Tokens, tok)
+	if err := m.write(u); err != nil {
+		return "", err
+	}
+	m.byTokenHash[tok.SHA256] = name
+	return raw, nil
+}
+
+// RevokeToken drops one device token by its ID.
+func (m *Manager) RevokeToken(name, tokenID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, err := m.read(name)
+	if err != nil {
+		return err
+	}
+	kept := u.Tokens[:0]
+	for _, tok := range u.Tokens {
+		if tok.ID == tokenID {
+			delete(m.byTokenHash, tok.SHA256)
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	u.Tokens = kept
+	return m.write(u)
+}
+
+const passwordAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+// GeneratePassword returns a 16-char random password over the base58
+// alphabet (no 0/O/I/l lookalikes — these get read out loud).
+func GeneratePassword() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand failure is unrecoverable
+	}
+	for i, v := range b {
+		b[i] = passwordAlphabet[int(v)%len(passwordAlphabet)]
+	}
+	return string(b)
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand failure is unrecoverable
+	}
+	return fmt.Sprintf("%x", b)
+}
+
+func (m *Manager) path(name string) string { return filepath.Join(m.dir, name+".json") }
+
+// read loads one user file. Callers hold m.mu (or are constructing the
+// Manager).
+func (m *Manager) read(name string) (User, error) {
+	if !ValidUsername(name) {
+		return User{}, ErrUserNotFound
+	}
+	data, err := os.ReadFile(m.path(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return User{}, ErrUserNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	var u User
+	if err := json.Unmarshal(data, &u); err != nil {
+		return User{}, fmt.Errorf("corrupt user file for %s: %w", name, err)
+	}
+	return u, nil
+}
+
+// write atomically replaces the user's file (tmp + fsync + rename), 0600 —
+// it holds password and token hashes.
+func (m *Manager) write(u User) error {
+	data, err := json.MarshalIndent(u, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := m.path(u.Username)
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
