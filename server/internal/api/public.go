@@ -41,10 +41,39 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool)
 		h.renderWaiting(w, sh, &f)
 		return
 	}
+	if h.ownerNoEmbed(sh.Owner) && !h.applyNoEmbed(w, r, sh.ID) {
+		return
+	}
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
 	h.serveStoredFile(w, r, sh.ID, f.Path, f.Mime, f.SHA256, inline)
+}
+
+// ownerNoEmbed reports whether the share owner has embedding blocked.
+func (h *handler) ownerNoEmbed(owner string) bool {
+	u, err := h.um.Get(owner)
+	return err == nil && u.NoEmbed
+}
+
+// embedDests are the Sec-Fetch-Dest values of subresource loads — the ways a
+// third-party page pulls a file INTO itself, as opposed to navigating to it.
+var embedDests = map[string]bool{"image": true, "video": true, "audio": true,
+	"iframe": true, "embed": true, "object": true}
+
+// applyNoEmbed enforces the owner's no-embed setting on a file response:
+// Cross-Origin-Resource-Policy makes compliant browsers refuse the bytes as
+// another origin's subresource, and an explicitly cross-site embed fetch is
+// redirected to the share page instead of served. Direct opens (navigations,
+// same-origin previews, curl) are untouched. Returns false when it wrote the
+// redirect.
+func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, shareID string) bool {
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && embedDests[r.Header.Get("Sec-Fetch-Dest")] {
+		http.Redirect(w, r, "/s/"+shareID, http.StatusFound)
+		return false
+	}
+	return true
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {

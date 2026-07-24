@@ -1,10 +1,10 @@
-// Package api wires the HyperDrop server's HTTP routes: the bearer-token
-// /api surface used by client apps and the public share routes. Self-hosted
-// VPS only — one token, filesystem store.
+// Package api wires the HyperDrop server's HTTP routes: the /api surface
+// used by client apps (login-minted per-user bearer tokens) and the public
+// share routes. Self-hosted VPS only — filesystem store, file-based users.
 package api
 
 import (
-	"crypto/subtle"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,25 +20,43 @@ import (
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/users"
 )
 
 type handler struct {
 	st      *store.Store
-	token   string
+	um      *users.Manager
 	version string
 	dom     *domain.Manager
-	pwLimit *pwLimiter
+	// pwLimit throttles share-password guessing; loginLimit account logins.
+	// Separate instances so a share-password attacker can't lock out logins.
+	pwLimit    *pwLimiter
+	loginLimit *pwLimiter
 }
 
-// New returns the HTTP handler. token guards /api/* (except /api/health).
-func New(st *store.Store, token, version string, dom *domain.Manager) http.Handler {
-	h := &handler{st: st, token: token, version: version, dom: dom, pwLimit: newPWLimiter()}
+// New returns the HTTP handler. um authenticates /api/* (except /api/health
+// and /api/auth/login) and is also wired in as the store's per-owner limits
+// source — here, so no caller can construct an API that skips quotas.
+func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager) http.Handler {
+	st.Limits = func(owner string) (quota, maxShare int64) {
+		u, err := um.Get(owner)
+		if err != nil {
+			return 0, 0
+		}
+		return u.QuotaBytes, u.MaxShareBytes
+	}
+	h := &handler{st: st, um: um, version: version, dom: dom,
+		pwLimit: newPWLimiter(), loginLimit: newPWLimiter()}
 	return h.routes()
 }
 
 func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", h.health)
+	mux.HandleFunc("POST /api/auth/login", h.login)
+	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
+	mux.Handle("GET /api/me", h.auth(h.me))
+	mux.Handle("PATCH /api/me/password", h.auth(h.changeOwnPassword))
 	mux.Handle("POST /api/shares", h.auth(h.createShare))
 	mux.Handle("GET /api/shares", h.auth(h.listShares))
 	mux.Handle("GET /api/shares/{id}", h.auth(h.getShare))
@@ -47,10 +65,15 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
-	mux.Handle("GET /api/usage", h.auth(h.usage))
-	mux.Handle("GET /api/domain", h.auth(h.getDomain))
-	mux.Handle("PUT /api/domain", h.auth(h.putDomain))
-	mux.Handle("DELETE /api/domain", h.auth(h.deleteDomain))
+	mux.Handle("GET /api/users", h.admin(h.listUsers))
+	mux.Handle("POST /api/users", h.admin(h.createUser))
+	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
+	mux.Handle("PATCH /api/users/{name}", h.admin(h.updateUser))
+	mux.Handle("DELETE /api/users/{name}", h.admin(h.deleteUser))
+	mux.Handle("GET /api/usage", h.admin(h.usage))
+	mux.Handle("GET /api/domain", h.admin(h.getDomain))
+	mux.Handle("PUT /api/domain", h.admin(h.putDomain))
+	mux.Handle("DELETE /api/domain", h.admin(h.deleteDomain))
 	mux.HandleFunc("GET /s/{id}", h.sharePage)
 	mux.HandleFunc("GET /s/{id}/status", h.shareStatus)
 	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
@@ -60,17 +83,52 @@ func (h *handler) routes() http.Handler {
 	return mux
 }
 
-// auth guards an /api route with the single bearer token.
+// userKey carries the authenticated user through the request context.
+type ctxKey int
+
+const userKey ctxKey = 0
+
+// reqUser returns the authenticated user an auth-wrapped handler runs as.
+func reqUser(r *http.Request) users.User {
+	u, _ := r.Context().Value(userKey).(users.User)
+	return u
+}
+
+// auth resolves the bearer token to its user (401 unknown, 403 inactive)
+// and stores it in the request context.
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get("Authorization")
-		want := "Bearer " + h.token
-		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		u, err := h.um.UserByToken(bearerToken(r))
+		switch {
+		case errors.Is(err, users.ErrInactive):
+			writeError(w, http.StatusForbidden, "account is disabled or expired")
+			return
+		case err != nil:
 			writeError(w, http.StatusUnauthorized, "invalid or missing token")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
+	})
+}
+
+// admin guards an /api route for the admin role.
+func (h *handler) admin(next http.HandlerFunc) http.Handler {
+	return h.auth(func(w http.ResponseWriter, r *http.Request) {
+		if !reqUser(r).IsAdmin() {
+			writeError(w, http.StatusForbidden, "admin only")
 			return
 		}
 		next(w, r)
 	})
+}
+
+func bearerToken(r *http.Request) string {
+	const prefix = "Bearer "
+	got := r.Header.Get("Authorization")
+	if len(got) > len(prefix) && got[:len(prefix)] == prefix {
+		return got[len(prefix):]
+	}
+	return ""
 }
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
@@ -103,8 +161,11 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 // shareOut is the sanitized share view for API responses — passwordHash
 // never appears here; hasPassword is the only signal a client gets.
 type shareOut struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Owner appears only in responses to admin callers — a user's own
+	// listing is always implicitly theirs.
+	Owner       string     `json:"owner,omitempty"`
 	Folder      bool       `json:"folder,omitempty"`
 	Kind        string     `json:"kind,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
@@ -141,7 +202,7 @@ func toFileOut(f store.FileEntry) fileOut {
 		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending}
 }
 
-func toShareOut(sh store.Share) shareOut {
+func toShareOut(sh store.Share, withOwner bool) shareOut {
 	var total int64
 	files := make([]fileOut, 0, len(sh.Files))
 	for _, f := range sh.Files {
@@ -152,11 +213,49 @@ func toShareOut(sh store.Share) shareOut {
 	for _, p := range sh.Pending {
 		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
 	}
-	return shareOut{
+	out := shareOut{
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Kind: sh.Kind, CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Pending: pending, Files: files, TotalSize: total,
 	}
+	if withOwner {
+		out.Owner = sh.Owner
+	}
+	return out
+}
+
+// ownedShare loads a share for an authenticated share route and enforces
+// ownership: non-admin callers only ever see their own shares — anything
+// else is a plain 404, indistinguishable from a share that doesn't exist.
+// ok=false means the response has been written.
+func (h *handler) ownedShare(w http.ResponseWriter, r *http.Request) (store.Share, users.User, bool) {
+	u := reqUser(r)
+	sh, err := h.st.Get(r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "share not found")
+		return store.Share{}, u, false
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return store.Share{}, u, false
+	case sh.Owner != u.Username && !u.IsAdmin():
+		writeError(w, http.StatusNotFound, "share not found")
+		return store.Share{}, u, false
+	}
+	return sh, u, true
+}
+
+// clampExpiry enforces a max share lifetime (0 = unlimited): the effective
+// expiry never exceeds now+TTL, and "no expiry" becomes exactly now+TTL.
+func clampExpiry(ttlSeconds int64, requested *time.Time, now time.Time) *time.Time {
+	if ttlSeconds <= 0 {
+		return requested
+	}
+	limit := now.Add(time.Duration(ttlSeconds) * time.Second).UTC().Truncate(time.Second)
+	if requested == nil || requested.After(limit) {
+		return &limit
+	}
+	return requested
 }
 
 // updateShare edits an existing share's password/expiry — immediately, or
@@ -165,6 +264,20 @@ func toShareOut(sh store.Share) shareOut {
 // can rescue it by setting a new expiry.
 func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	owned, caller, ok := h.ownedShare(w, r)
+	if !ok {
+		return
+	}
+	// The max-lifetime clamp follows the share OWNER's limit — an admin
+	// editing a user's share cannot exceed what that user could set.
+	ownerTTL := caller.MaxShareTTLSeconds
+	if owned.Owner != caller.Username {
+		if ou, err := h.um.Get(owned.Owner); err == nil {
+			ownerTTL = ou.MaxShareTTLSeconds
+		} else {
+			ownerTTL = 0
+		}
+	}
 	var req struct {
 		// Pointer semantics: absent = leave unchanged. "" removes the
 		// password; expiresInSeconds 0 removes the expiry.
@@ -235,6 +348,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 				exp := now.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
 				opts.ExpiresAt = &exp
 			}
+			opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
 		}
 		if opts.SetPassword || opts.SetExpiry {
 			if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
@@ -255,6 +369,12 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 				exp := applyAt.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
 				a.ExpiresAt = &exp
 			}
+			// The clamp is relative to when the change takes effect; a
+			// clamped "remove expiry" becomes a set-to-limit instead.
+			a.ExpiresAt = clampExpiry(ownerTTL, a.ExpiresAt, applyAt)
+			if a.ExpiresAt != nil {
+				a.Clear = false
+			}
 			actions = append(actions, a)
 		}
 		// One atomic write so a combined password+expiry edit can't
@@ -271,7 +391,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, toShareOut(sh))
+	writeJSON(w, http.StatusOK, toShareOut(sh, caller.IsAdmin()))
 }
 
 func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
@@ -306,7 +426,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "secure notes take no file manifest")
 		return
 	}
-	opts := store.CreateOptions{Name: req.Name, Folder: req.Folder, Kind: req.Kind}
+	u := reqUser(r)
+	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder, Kind: req.Kind}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
 	}
@@ -322,6 +443,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		exp := time.Now().Add(time.Duration(req.ExpiresInSeconds) * time.Second).UTC().Truncate(time.Second)
 		opts.ExpiresAt = &exp
 	}
+	opts.ExpiresAt = clampExpiry(u.MaxShareTTLSeconds, opts.ExpiresAt, time.Now())
 	sh, err := h.st.CreateShare(opts)
 	if errors.Is(err, store.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -334,28 +456,34 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	if req.ReserveBytes > 0 {
 		if err := h.st.Reserve(sh.ID, sh.Owner, req.ReserveBytes); err != nil {
 			_ = h.st.Delete(sh.ID)
-			writeError(w, http.StatusInsufficientStorage, err.Error())
+			switch {
+			case errors.Is(err, store.ErrQuota):
+				writeErrorCode(w, http.StatusInsufficientStorage, "quota", err.Error())
+			case errors.Is(err, store.ErrShareTooBig):
+				writeErrorCode(w, http.StatusRequestEntityTooLarge, "share-too-big", err.Error())
+			default:
+				writeError(w, http.StatusInsufficientStorage, err.Error())
+			}
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, toShareOut(sh))
+	writeJSON(w, http.StatusCreated, toShareOut(sh, u.IsAdmin()))
 }
 
 // getShare returns one share by ID — the single-share read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
 func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
-	sh, err := h.st.Get(r.PathValue("id"))
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "share not found")
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
-	default:
-		writeJSON(w, http.StatusOK, toShareOut(sh))
+	sh, u, ok := h.ownedShare(w, r)
+	if !ok {
+		return
 	}
+	writeJSON(w, http.StatusOK, toShareOut(sh, u.IsAdmin()))
 }
 
+// listShares returns the caller's shares; admin sees everyone's, with the
+// owner on each entry.
 func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
+	u := reqUser(r)
 	shares, err := h.st.List()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -363,7 +491,10 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]shareOut, 0, len(shares))
 	for _, sh := range shares {
-		out = append(out, toShareOut(sh))
+		if sh.Owner != u.Username && !u.IsAdmin() {
+			continue
+		}
+		out = append(out, toShareOut(sh, u.IsAdmin()))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shares": out})
 }
@@ -371,6 +502,9 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
+	if _, _, ok := h.ownedShare(w, r); !ok {
+		return
+	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
 	// oldpath's public slug and oldpath is removed — links keep working.
 	// ?replaceAll=1: on commit the new file becomes the share's ONLY file
@@ -494,6 +628,9 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 		SHA256 string `json:"sha256"`
 		Size   int64  `json:"size"`
 	}
+	if _, _, ok := h.ownedShare(w, r); !ok {
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -521,6 +658,10 @@ func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "share not found")
 	case errors.Is(err, store.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrQuota):
+		writeErrorCode(w, http.StatusInsufficientStorage, "quota", err.Error())
+	case errors.Is(err, store.ErrShareTooBig):
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "share-too-big", err.Error())
 	case errors.Is(err, store.ErrDiskFull):
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 	default:
@@ -542,13 +683,8 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, entry store.FileEntry) 
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	sh, err := h.st.Get(id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "share not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	sh, _, ok := h.ownedShare(w, r)
+	if !ok {
 		return
 	}
 	pending, err := h.st.PendingSize(id, rel)
@@ -576,6 +712,9 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := h.ownedShare(w, r); !ok {
+		return
+	}
 	err := h.st.Delete(r.PathValue("id"))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -619,4 +758,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// writeErrorCode is writeError plus a machine-readable code clients react to
+// (e.g. "quota" → the app words the failure as a quota, not a full disk).
+func writeErrorCode(w http.ResponseWriter, code int, errCode, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg, "code": errCode})
 }

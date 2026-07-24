@@ -31,7 +31,7 @@ type usageResp struct {
 }
 
 func TestUsageEndpointVPS(t *testing.T) {
-	h := New(newTestAPIWithDisk(t, 400), testToken, "2.0.0", testDomain(t))
+	h := New(newTestAPIWithDisk(t, 400), testUsers(t), "2.0.0", testDomain(t))
 
 	if rec := doReq(t, h, "GET", "/api/usage", "", ""); rec.Code != 401 {
 		t.Errorf("no token: status = %d, want 401", rec.Code)
@@ -57,7 +57,7 @@ func TestUsageEndpointVPS(t *testing.T) {
 
 func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 	// 50 free of 1000, reserve 100: a 10-byte upload leaves 40 < 100 → 413.
-	h := New(newTestAPIWithDisk(t, 50), testToken, "2.0.0", testDomain(t))
+	h := New(newTestAPIWithDisk(t, 50), testUsers(t), "2.0.0", testDomain(t))
 	id := createShare(t, h, "big")
 
 	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/big.bin", testToken,
@@ -73,7 +73,7 @@ func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 func TestCreateShareWithReservation(t *testing.T) {
 	// 400 free of 1000, 10% reserve (100) → 300 usable.
 	st := newTestAPIWithDisk(t, 400)
-	h := New(st, testToken, "1.0.0", testDomain(t))
+	h := New(st, testUsers(t), "1.0.0", testDomain(t))
 
 	// Fits: share created, reservation held.
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"a","reserveBytes":200}`)
@@ -102,7 +102,7 @@ func TestCreateShareWithReservation(t *testing.T) {
 }
 
 func TestUsageReportsReserveBytes(t *testing.T) {
-	h := New(newTestAPIWithDisk(t, 400), testToken, "1.0.0", testDomain(t))
+	h := New(newTestAPIWithDisk(t, 400), testUsers(t), "1.0.0", testDomain(t))
 	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
 	var out struct {
 		ReserveBytes int64 `json:"reserveBytes"`

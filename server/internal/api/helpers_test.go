@@ -4,12 +4,64 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/users"
 )
+
+// testAdminPassword is the seeded admin password (bcrypt.MinCost — this is a
+// fixture, not a security boundary).
+const testAdminPassword = "admin-test-pw"
+
+// testUsers builds a users.Manager whose admin account already holds a
+// device token equal to testToken, so existing tests keep passing the same
+// constant bearer. The user file is written directly (MinCost bcrypt) —
+// EnsureAdmin's DefaultCost hash per test would slow the suite noticeably.
+func testUsers(t *testing.T) *users.Manager {
+	t.Helper()
+	dir := t.TempDir()
+	hash, err := bcrypt.GenerateFromPassword([]byte(testAdminPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := users.User{Username: users.AdminName, PasswordHash: string(hash),
+		Role: users.RoleAdmin, CreatedAt: time.Now().UTC(),
+		Tokens: []users.Token{{ID: "seeded", SHA256: users.TokenHash(testToken),
+			CreatedAt: time.Now().UTC()}}}
+	data, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, users.AdminName+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := users.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// seedUser creates a normal user with a known password and returns a device
+// token for them.
+func seedUser(t *testing.T, m *users.Manager, name string) string {
+	t.Helper()
+	if _, err := m.Create(name, name+"-pw", users.RoleUser, users.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := m.MintToken(name, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
 
 // testDomain is the domain manager most handler tests pass to New — TLS
 // mode (a public IP) with no domain configured.

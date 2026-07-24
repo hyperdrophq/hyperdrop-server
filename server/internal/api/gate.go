@@ -33,6 +33,12 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 		http.NotFound(w, r)
 		return store.Share{}, false
 	}
+	// A suspended, expired, or deleted owner takes their public links with
+	// them — same 404 as an expired share; re-enabling restores everything.
+	if u, err := h.um.Get(sh.Owner); err != nil || !u.Active(time.Now()) {
+		http.NotFound(w, r)
+		return store.Share{}, false
+	}
 	if sh.PasswordHash == "" {
 		return sh, true
 	}

@@ -33,6 +33,7 @@ import (
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/users"
 )
 
 const version = "1.5.0"
@@ -108,13 +109,19 @@ func main() {
 	httpAddr := envOr("HYPERDROP_HTTP_ADDR", ":80")
 	subject := tlsSubject(publicIP)
 
-	token := os.Getenv("HYPERDROP_TOKEN")
-	if token == "" {
-		log.Fatal("HYPERDROP_TOKEN is required")
-	}
 	st, err := store.New(dataDir)
 	if err != nil {
 		log.Fatalf("opening store at %s: %v", dataDir, err)
+	}
+	// Users live on the data volume next to the shares they own. The admin
+	// account is bootstrapped from HYPERDROP_ADMIN_PASSWORD on first boot;
+	// once it exists the env value is ignored (password changes win).
+	um, err := users.Load(filepath.Join(dataDir, "users"))
+	if err != nil {
+		log.Fatalf("loading users: %v", err)
+	}
+	if err := um.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
+		log.Fatalf("admin bootstrap: %v", err)
 	}
 	st.ReservePercent = 10
 	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
@@ -148,6 +155,9 @@ func main() {
 	if err := st.Migrate(); err != nil {
 		log.Fatalf("data migration: %v", err)
 	}
+	if err := st.BuildOwnerIndex(); err != nil {
+		log.Fatalf("building owner usage index: %v", err)
+	}
 	housekeep()
 	go func() {
 		for range time.Tick(5 * time.Minute) {
@@ -163,7 +173,7 @@ func main() {
 		log.Fatalf("reading domain state: %v", err)
 	}
 
-	mux := api.New(st, token, version, dom)
+	mux := api.New(st, um, version, dom)
 
 	if subject == "" {
 		if publicIP != "" {

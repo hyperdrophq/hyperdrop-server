@@ -25,7 +25,7 @@ func newDomainAPI(t *testing.T, ip string) (http.Handler, *domain.Manager) {
 	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
 		return []net.IP{net.ParseIP(ip)}, nil
 	}
-	return New(st, testToken, "2.0.0", dom), dom
+	return New(st, testUsers(t), "2.0.0", dom), dom
 }
 
 func TestDomainRequiresAuth(t *testing.T) {

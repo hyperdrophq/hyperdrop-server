@@ -18,7 +18,7 @@ func newTestAPI(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(st, testToken, "2.0.0", testDomain(t))
+	return New(st, testUsers(t), "2.0.0", testDomain(t))
 }
 
 func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {
@@ -27,7 +27,7 @@ func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(st, testToken, "2.0.0", testDomain(t)), st
+	return New(st, testUsers(t), "2.0.0", testDomain(t)), st
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
