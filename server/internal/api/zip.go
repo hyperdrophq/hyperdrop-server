@@ -82,7 +82,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	if sh.AnyPending() {
 		// Can't zip what hasn't arrived: the waiting page reloads into the
 		// real zip once every file has committed.
-		h.renderWaiting(w, sh, nil)
+		h.renderWaiting(w, sh, nil, false)
 		return
 	}
 	select {

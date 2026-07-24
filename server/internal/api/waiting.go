@@ -52,7 +52,7 @@ var waitingTmpl = template.Must(template.New("waiting").Parse(`<!doctype html>
 <body>
 {{template "mark" 44}}
 <h1>{{.Title}}</h1>
-<div class="meta" id="status">Still uploading — this page updates itself.</div>
+<div class="meta" id="status">{{.Waiting}}</div>
 <div class="bar"><div id="fill"></div></div>
 <div class="pct" id="pct">waiting for the first bytes…</div>
 <footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span></footer>
@@ -98,13 +98,26 @@ type waitingData struct {
 	ID    string
 	Slug  string // "" = whole-share mode (/z)
 	Title string
+	// Waiting tells the visitor what happens when the upload finishes —
+	// the file appearing right here (view) vs a download starting.
+	Waiting string
 }
 
 // renderWaiting serves the still-uploading page. f selects single-file mode
 // (progress for that slug; reload serves the file) — nil means whole-share
-// (/z: progress across all files; reload starts the zip).
-func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Share, f *store.FileEntry) {
+// (/z: progress across all files; reload starts the zip). willView says the
+// finished reload renders the content in the browser (a /v of a viewable
+// file), as opposed to starting a download.
+func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Share, f *store.FileEntry, willView bool) {
 	d := waitingData{ID: sh.ID}
+	switch {
+	case f != nil && willView:
+		d.Waiting = "Still uploading — the file will appear right here the moment it's ready."
+	case f != nil:
+		d.Waiting = "Still uploading — your download will start automatically the moment it's ready."
+	default:
+		d.Waiting = "Still uploading — your download will start automatically when all files are ready."
+	}
 	if f != nil {
 		d.Slug = f.Slug
 		d.Title = f.Path

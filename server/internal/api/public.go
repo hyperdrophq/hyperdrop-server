@@ -38,7 +38,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool)
 		return
 	}
 	if f.Pending {
-		h.renderWaiting(w, sh, &f)
+		// The mime is an extension guess while pending — good enough to
+		// predict whether the finished reload shows the file or downloads it.
+		h.renderWaiting(w, sh, &f, inline && mimetype.Viewable(f.Mime))
 		return
 	}
 	if h.ownerNoEmbed(sh.Owner) && !h.applyNoEmbed(w, r, sh.ID) {

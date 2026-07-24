@@ -53,6 +53,34 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 		if !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
 			t.Fatalf("GET %s body missing shareID = %q: %s", path, cr.ID, body)
 		}
+		// The status line tells the visitor what to expect when the upload
+		// finishes: /v of a viewable file shows it in place, /d downloads.
+		want := "the file will appear right here"
+		if strings.HasPrefix(path, "/d/") {
+			want = "your download will start automatically"
+		}
+		if !strings.Contains(body, want) {
+			t.Fatalf("GET %s body missing %q: %s", path, want, body)
+		}
+	}
+}
+
+// A pending file that WON'T render inline (extension guess) tells the /v
+// visitor a download will start — /v degrades to attachment for it anyway.
+func TestWaitingCopyNonViewableFile(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"s","files":[{"path":"setup.exe","size":100}]}`)
+	var cr struct {
+		ID    string `json:"id"`
+		Files []struct {
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &cr)
+	got := doReq(t, h, "GET", "/v/"+cr.ID+"/"+cr.Files[0].Slug, "", "")
+	if !strings.Contains(got.Body.String(), "your download will start automatically") {
+		t.Fatalf("non-viewable /v waiting copy: %s", got.Body)
 	}
 }
 
