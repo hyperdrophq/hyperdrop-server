@@ -332,7 +332,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ReserveBytes > 0 {
-		if err := h.st.Reserve(sh.ID, req.ReserveBytes); err != nil {
+		if err := h.st.Reserve(sh.ID, sh.Owner, req.ReserveBytes); err != nil {
 			_ = h.st.Delete(sh.ID)
 			writeError(w, http.StatusInsufficientStorage, err.Error())
 			return

@@ -21,11 +21,11 @@ func reserveStore(t *testing.T, free, total int64) *Store {
 func TestReserveAdmissionAndConflict(t *testing.T) {
 	// 15 GB free of 100 GB; reserve = max(10 GB, floor) = 10 GB → 5 GB usable.
 	s := reserveStore(t, 15<<30, 100<<30)
-	if err := s.Reserve("a", 4<<30); err != nil {
+	if err := s.Reserve("a", "admin", 4<<30); err != nil {
 		t.Fatalf("first 4 GB must fit: %v", err)
 	}
 	// Second client wants 4 GB but only 1 GB is usable after a's hold.
-	err := s.Reserve("b", 4<<30)
+	err := s.Reserve("b", "admin", 4<<30)
 	if !errors.Is(err, ErrNoSpace) {
 		t.Fatalf("want ErrNoSpace, got %v", err)
 	}
@@ -33,12 +33,12 @@ func TestReserveAdmissionAndConflict(t *testing.T) {
 		t.Fatalf("message not actionable: %q", msg)
 	}
 	// a re-reserving replaces (not stacks) its own hold.
-	if err := s.Reserve("a", 5<<30); err != nil {
+	if err := s.Reserve("a", "admin", 5<<30); err != nil {
 		t.Fatalf("re-reserve: %v", err)
 	}
 	// Releasing a frees the space for b.
 	s.ReleaseReservation("a")
-	if err := s.Reserve("b", 4<<30); err != nil {
+	if err := s.Reserve("b", "admin", 4<<30); err != nil {
 		t.Fatalf("after release: %v", err)
 	}
 }
@@ -61,7 +61,7 @@ func TestReserveFloorOnRealDisks(t *testing.T) {
 
 func TestReservationSweepAndTouch(t *testing.T) {
 	s := reserveStore(t, 50<<30, 100<<30)
-	if err := s.Reserve("a", 1<<30); err != nil {
+	if err := s.Reserve("a", "admin", 1<<30); err != nil {
 		t.Fatal(err)
 	}
 	// Age the hold beyond the idle window, then touch to refresh.
@@ -83,7 +83,7 @@ func TestReservationSweepAndTouch(t *testing.T) {
 		t.Fatalf("idle hold not swept: %d", n)
 	}
 	// An expired (but unswept) hold no longer counts against others.
-	if err := s.Reserve("b", 50<<30-((100<<30)*10/100)); err != nil {
+	if err := s.Reserve("b", "admin", 50<<30-((100<<30)*10/100)); err != nil {
 		t.Fatalf("expired hold still counted: %v", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestReservationSweepAndTouch(t *testing.T) {
 func TestUploadCheckCountsOthersReservations(t *testing.T) {
 	// 15 GB free of 100 GB → 5 GB usable after the 10 GB reserve.
 	s := reserveStore(t, 15<<30, 100<<30)
-	if err := s.Reserve("other", 4<<30); err != nil {
+	if err := s.Reserve("other", "admin", 4<<30); err != nil {
 		t.Fatal(err)
 	}
 	// A 2 GB upload into a DIFFERENT share collides with other's hold.
@@ -110,7 +110,7 @@ func TestReservationShrinksOnCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reserve(sh.ID, 100); err != nil {
+	if err := s.Reserve(sh.ID, "admin", 100); err != nil {
 		t.Fatal(err)
 	}
 	// Committing a 10-byte file must shrink the hold by 10 — the bytes are

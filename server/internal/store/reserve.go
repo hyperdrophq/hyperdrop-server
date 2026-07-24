@@ -27,6 +27,7 @@ const reserveFloorBytes int64 = 1 << 30
 
 type reservation struct {
 	bytes        int64
+	owner        string
 	lastActivity time.Time
 }
 
@@ -56,15 +57,23 @@ func (s *Store) reservedByOthers(shareID string) int64 {
 	return sum
 }
 
-// Reserve admits an upload of `bytes` for the share or fails with an
-// actionable ErrNoSpace. Re-reserving replaces the share's existing hold.
-func (s *Store) Reserve(shareID string, bytes int64) error {
-	if bytes <= 0 || s.DiskSpace == nil {
+// Reserve admits an upload of `bytes` for the share, checking the owner's
+// per-share cap and quota before the disk itself. Fails with ErrShareTooBig,
+// ErrQuota, or an actionable ErrNoSpace. Re-reserving replaces the share's
+// existing hold.
+func (s *Store) Reserve(shareID, owner string, bytes int64) error {
+	if bytes <= 0 {
 		return nil
+	}
+	if err := s.checkOwnerLimits(shareID, owner, bytes, 0, 0); err != nil {
+		return err
+	}
+	if s.DiskSpace == nil {
+		return s.recordReservation(shareID, owner, bytes)
 	}
 	free, total, err := s.DiskSpace(s.dataDir)
 	if err != nil {
-		return nil // probe trouble never blocks; the write itself will fail
+		return s.recordReservation(shareID, owner, bytes) // probe trouble never blocks; the write itself will fail
 	}
 	promised := s.reservedByOthers(shareID)
 	usable := free - promised - s.systemReserve(total)
@@ -76,12 +85,57 @@ func (s *Store) Reserve(shareID string, bytes int64) error {
 		return fmt.Errorf("%w: it has %s usable and this upload needs %s — free up space or use a bigger server",
 			ErrNoSpace, fmtBytes(max64(usable, 0)), fmtBytes(bytes))
 	}
+	return s.recordReservation(shareID, owner, bytes)
+}
+
+func (s *Store) recordReservation(shareID, owner string, bytes int64) error {
 	s.resMu.Lock()
 	if s.reservations == nil {
 		s.reservations = map[string]reservation{}
 	}
-	s.reservations[shareID] = reservation{bytes: bytes, lastActivity: time.Now()}
+	s.reservations[shareID] = reservation{bytes: bytes, owner: owner, lastActivity: time.Now()}
 	s.resMu.Unlock()
+	return nil
+}
+
+// reservedForOwner sums the owner's live holds, excluding exceptShare's own
+// (a re-reserve or an upload within an existing hold must not double-count
+// itself).
+func (s *Store) reservedForOwner(owner, exceptShare string) int64 {
+	s.resMu.Lock()
+	defer s.resMu.Unlock()
+	var sum int64
+	for id, r := range s.reservations {
+		if r.owner == owner && id != exceptShare && time.Since(r.lastActivity) <= reservationIdle {
+			sum += r.bytes
+		}
+	}
+	return sum
+}
+
+// checkOwnerLimits enforces the owner's per-share cap and storage quota for
+// `bytes` about to enter shareID. shareCommitted is the share's committed
+// size excluding a file being replaced; usedCredit is that replaced file's
+// size (already inside OwnerUsage, about to be freed).
+func (s *Store) checkOwnerLimits(shareID, owner string, bytes, shareCommitted, usedCredit int64) error {
+	if s.Limits == nil || bytes <= 0 {
+		return nil
+	}
+	quota, maxShare := s.Limits(owner)
+	if maxShare > 0 && shareCommitted+bytes > maxShare {
+		return fmt.Errorf("%w: this share would be %s and the limit for your account is %s per share",
+			ErrShareTooBig, fmtBytes(shareCommitted+bytes), fmtBytes(maxShare))
+	}
+	if quota > 0 {
+		used, _ := s.OwnerUsage(owner)
+		used = max64(used-usedCredit, 0)
+		promised := s.reservedForOwner(owner, shareID)
+		if used+promised+bytes > quota {
+			left := max64(quota-used-promised, 0)
+			return fmt.Errorf("%w: %s of your %s quota is left and this upload needs %s",
+				ErrQuota, fmtBytes(left), fmtBytes(quota), fmtBytes(bytes))
+		}
+	}
 	return nil
 }
 
@@ -137,6 +191,33 @@ func (s *Store) SweepReservations() int {
 		}
 	}
 	return n
+}
+
+// recheckLimits verifies a share's post-commit totals against its owner's
+// limits. oldTotal is the share's committed size before this commit (still
+// what the usage index holds — meta not yet written).
+func (s *Store) recheckLimits(sh Share, oldTotal int64) error {
+	if s.Limits == nil {
+		return nil
+	}
+	quota, maxShare := s.Limits(sh.Owner)
+	var newTotal int64
+	for _, f := range sh.Files {
+		if !f.Pending {
+			newTotal += f.Size
+		}
+	}
+	if maxShare > 0 && newTotal > maxShare {
+		return fmt.Errorf("%w: this share would be %s and the limit for your account is %s per share",
+			ErrShareTooBig, fmtBytes(newTotal), fmtBytes(maxShare))
+	}
+	if quota > 0 {
+		used, _ := s.OwnerUsage(sh.Owner)
+		if used-oldTotal+newTotal > quota {
+			return fmt.Errorf("%w: your account's quota is %s", ErrQuota, fmtBytes(quota))
+		}
+	}
+	return nil
 }
 
 func max64(a, b int64) int64 {

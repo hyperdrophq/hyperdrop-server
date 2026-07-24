@@ -42,6 +42,10 @@ var (
 	// ErrDiskFull: the upload would dip into the configured free-disk
 	// reserve, or the disk ran out mid-write (ENOSPC).
 	ErrDiskFull = errors.New("disk almost full")
+	// ErrQuota: the upload would push the owner past their storage quota.
+	ErrQuota = errors.New("storage quota exceeded")
+	// ErrShareTooBig: the share would exceed the owner's per-share size cap.
+	ErrShareTooBig = errors.New("share exceeds the per-share size limit")
 )
 
 // badPath is ErrBadPath's type: its own message, Unwrap-chained to
@@ -186,6 +190,10 @@ type Store struct {
 	// DiskSpace probes free/total bytes of the filesystem holding dir.
 	// Replaced in tests; New sets the real Statfs probe.
 	DiskSpace func(dir string) (free, total int64, err error)
+	// Limits resolves an owner's storage quota and per-share size cap
+	// (0 = unlimited). nil disables per-owner limit checks. Wired to the
+	// users manager by main; a callback so store never imports users.
+	Limits func(owner string) (quota, maxShare int64)
 	// secret is the per-server HMAC key (see Secret).
 	secret []byte
 	// resMu guards reservations (see reserve.go).
@@ -555,10 +563,29 @@ func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, er
 	if !ValidRelPath(relPath) {
 		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
-	if _, err := s.Get(id); err != nil {
+	sh, err := s.Get(id)
+	if err != nil {
 		return "", err
 	}
 	s.TouchReservation(id)
+	if expectedSize > 0 {
+		// Owner-limit admission. A re-upload replaces relPath's bytes, so
+		// its current size is credited against both the share total and the
+		// owner's usage.
+		var committed, credit int64
+		for _, f := range sh.Files {
+			switch {
+			case f.Pending:
+			case f.Path == relPath:
+				credit = f.Size
+			default:
+				committed += f.Size
+			}
+		}
+		if err := s.checkOwnerLimits(id, sh.Owner, expectedSize, committed, credit); err != nil {
+			return "", err
+		}
+	}
 	if err := s.checkReserve(id, expectedSize); err != nil {
 		return "", err
 	}
@@ -623,6 +650,12 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	if err != nil {
 		return FileEntry{}, err
 	}
+	var oldTotal int64
+	for _, f := range sh.Files {
+		if !f.Pending {
+			oldTotal += f.Size
+		}
+	}
 	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash, Mime: mimeType}
 	replaced := false
 	for i := range sh.Files {
@@ -637,6 +670,17 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	}
 	if !replaced {
 		sh.Files = append(sh.Files, entry)
+	}
+	// Commit re-check: admission trusted the client-declared size; the bytes
+	// that actually landed are authoritative. An over-limit commit is rolled
+	// back (file removed, meta untouched) — quota is not opt-in for clients
+	// that lie about (or omit) upload sizes.
+	if err := s.recheckLimits(sh, oldTotal); err != nil {
+		if final, ferr := s.FilePath(id, relPath); ferr == nil {
+			os.Remove(final)
+			s.blobsDirty.Store(true)
+		}
+		return FileEntry{}, err
 	}
 	if err := s.writeMeta(sh); err != nil {
 		return FileEntry{}, err
