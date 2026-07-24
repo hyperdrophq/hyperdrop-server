@@ -52,6 +52,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/domain", h.auth(h.putDomain))
 	mux.Handle("DELETE /api/domain", h.auth(h.deleteDomain))
 	mux.HandleFunc("GET /s/{id}", h.sharePage)
+	mux.HandleFunc("GET /s/{id}/status", h.shareStatus)
 	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
 	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
 	mux.HandleFunc("GET /z/{id}", h.zipShare)
