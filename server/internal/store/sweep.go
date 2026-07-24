@@ -9,8 +9,9 @@ import (
 
 // SweepEmpty deletes shares that were created but never received a file —
 // the client crashed or lost its network for good. A share survives if it
-// has any committed file, is younger than grace, or has a .part touched
-// within grace (an upload is in flight). Returns the number deleted.
+// has any **committed** file (a pending-only manifest doesn't count), is
+// younger than grace, or has a .part touched within grace (an upload is in
+// flight). Returns the number deleted.
 func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 	shares, err := s.List()
 	if err != nil {
@@ -18,7 +19,7 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 	}
 	n := 0
 	for _, sh := range shares {
-		if len(sh.Files) > 0 || time.Since(sh.CreatedAt) < grace {
+		if sh.HasCommitted() || time.Since(sh.CreatedAt) < grace {
 			continue
 		}
 		if s.hasRecentPart(sh.ID, grace) {

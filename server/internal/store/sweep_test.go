@@ -62,3 +62,21 @@ func TestSweepEmptyMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepEmptyIgnoresPendingOnlyManifest(t *testing.T) {
+	s := newTestStore(t)
+	sh, err := s.CreateShare(CreateOptions{Files: []PendingFile{{Path: "a.txt", Size: 5}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Backdate creation past the grace window (same technique as the
+	// existing sweep tests — rewrite meta.json's CreatedAt).
+	sh.CreatedAt = sh.CreatedAt.Add(-2 * time.Hour)
+	if err := s.writeMeta(sh); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.SweepEmpty(time.Hour)
+	if err != nil || n != 1 {
+		t.Fatalf("pending-only share must be swept: n=%d err=%v", n, err)
+	}
+}

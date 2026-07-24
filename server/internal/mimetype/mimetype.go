@@ -39,6 +39,14 @@ func DetectPath(fsPath, name string) string {
 	return Detect(f, name)
 }
 
+// ByName guesses a MIME type from the filename's extension alone — for
+// pending (declared-but-not-uploaded) manifest entries where no bytes
+// exist yet. Empty for unknown extensions; the commit-time Detect verdict
+// overwrites it either way.
+func ByName(name string) string {
+	return mime.TypeByExtension(path.Ext(name))
+}
+
 // Viewable reports whether browsers render this MIME type inline. Anything
 // else downloads either way, so a View link would be meaningless. Empty or
 // unparseable MIME is not viewable.

@@ -90,6 +90,11 @@ type FileEntry struct {
 	// content sniff fallback) — the basis of the API's per-file "viewable"
 	// verdict. Empty only when the file was unreadable at commit.
 	Mime string `json:"mime,omitempty"`
+	// Pending marks a declared-but-not-yet-uploaded file (from the
+	// share-creation manifest): the slug is pre-minted so public links
+	// exist before the bytes arrive; Size is the client-declared expected
+	// size and Mime an extension guess until commit overwrites both.
+	Pending bool `json:"pending,omitempty"`
 }
 
 type Share struct {
@@ -125,6 +130,34 @@ func (s Share) Expired() bool {
 	return s.ExpiresAt != nil && time.Now().After(*s.ExpiresAt)
 }
 
+// HasCommitted reports whether any file's bytes have actually landed —
+// pending manifest entries don't count.
+func (s Share) HasCommitted() bool {
+	for _, f := range s.Files {
+		if !f.Pending {
+			return true
+		}
+	}
+	return false
+}
+
+// AnyPending reports whether any declared file is still awaiting upload.
+func (s Share) AnyPending() bool {
+	for _, f := range s.Files {
+		if f.Pending {
+			return true
+		}
+	}
+	return false
+}
+
+// PendingFile is one manifest entry at share creation: the file's
+// relative path and its client-declared size.
+type PendingFile struct {
+	Path string
+	Size int64
+}
+
 // CreateOptions configures a new share.
 type CreateOptions struct {
 	Name         string
@@ -132,6 +165,10 @@ type CreateOptions struct {
 	Kind         string     // "" = files, "note" = secure note
 	PasswordHash string     // bcrypt hash, or "" for an open share
 	ExpiresAt    *time.Time // nil = never
+	// Files declares the share's expected files up front: each becomes a
+	// pending FileEntry with a pre-minted slug, so links exist before the
+	// first byte is uploaded.
+	Files []PendingFile
 }
 
 // Store manages the shares directory tree.
@@ -317,7 +354,9 @@ func (s *Store) Usage() (DiskUsage, error) {
 	var hd int64
 	for _, sh := range shares {
 		for _, f := range sh.Files {
-			hd += f.Size
+			if !f.Pending {
+				hd += f.Size
+			}
 		}
 	}
 	return DiskUsage{TotalBytes: total, UsedBytes: total - free, FreeBytes: free,
@@ -326,11 +365,27 @@ func (s *Store) Usage() (DiskUsage, error) {
 }
 
 func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
+	files := make([]FileEntry, 0, len(opts.Files))
+	seen := make(map[string]bool, len(opts.Files))
+	for _, pf := range opts.Files {
+		if !ValidRelPath(pf.Path) {
+			return Share{}, fmt.Errorf("%w: %q", ErrBadPath, pf.Path)
+		}
+		if pf.Size < 0 {
+			return Share{}, fmt.Errorf("%w: negative size for %q", ErrBadRequest, pf.Path)
+		}
+		if seen[pf.Path] {
+			return Share{}, fmt.Errorf("%w: duplicate manifest path %q", ErrBadRequest, pf.Path)
+		}
+		seen[pf.Path] = true
+		files = append(files, FileEntry{Path: pf.Path, Size: pf.Size, Slug: NewUUID(),
+			Mime: mimetype.ByName(path.Base(pf.Path)), Pending: true})
+	}
 	sh := Share{
 		ID: NewID(), Name: opts.Name, Folder: opts.Folder, Kind: opts.Kind,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
-		Files: []FileEntry{},
+		Files: files,
 	}
 	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
 		return Share{}, err
