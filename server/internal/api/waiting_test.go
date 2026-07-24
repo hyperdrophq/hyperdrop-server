@@ -1,0 +1,123 @@
+package api
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestViewPendingShowsWaitingPage: manifest share, nothing uploaded.
+// GET /v/{id}/{slug} → 200, Content-Type text/html, body contains the
+// file name, "uploading", and "/s/<id>/status" (the poll URL).
+// GET /d/{id}/{slug} → same waiting page (a download can't start yet).
+func TestViewPendingShowsWaitingPage(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"s","files":[{"path":"report.pdf","size":100}]}`)
+	if rec.Code != 201 {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var cr struct {
+		ID    string `json:"id"`
+		Files []struct {
+			Path string `json:"path"`
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &cr)
+	if len(cr.Files) != 1 || cr.Files[0].Slug == "" {
+		t.Fatalf("expected 1 pending file with a pre-minted slug: %+v", cr.Files)
+	}
+	slug := cr.Files[0].Slug
+
+	for _, path := range []string{"/v/" + cr.ID + "/" + slug, "/d/" + cr.ID + "/" + slug} {
+		got := doReq(t, h, "GET", path, "", "")
+		if got.Code != 200 {
+			t.Fatalf("GET %s = %d %s", path, got.Code, got.Body)
+		}
+		if ct := got.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Fatalf("GET %s Content-Type = %q, want text/html", path, ct)
+		}
+		body := got.Body.String()
+		if !strings.Contains(body, "report.pdf") {
+			t.Fatalf("GET %s body missing file name: %s", path, body)
+		}
+		if !strings.Contains(strings.ToLower(body), "uploading") {
+			t.Fatalf("GET %s body missing 'uploading': %s", path, body)
+		}
+		// The poll URL is assembled client-side as "/s/" + shareID + "/status";
+		// check the literal fetch pattern and that shareID is set to this
+		// share's ID (the two together are the actual poll URL contract).
+		if !strings.Contains(body, `fetch("/s/" + shareID + "/status"`) {
+			t.Fatalf("GET %s body missing the /s/{id}/status poll fetch: %s", path, body)
+		}
+		if !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
+			t.Fatalf("GET %s body missing shareID = %q: %s", path, cr.ID, body)
+		}
+	}
+}
+
+// TestViewCommittedUnaffected: after the PUT commits, GET /v/{id}/{slug}
+// serves the file bytes with the real Content-Type (existing behavior).
+func TestViewCommittedUnaffected(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"s","files":[{"path":"note.txt","size":5}]}`)
+	var cr struct {
+		ID    string `json:"id"`
+		Files []struct {
+			Path string `json:"path"`
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &cr)
+	slug := cr.Files[0].Slug
+
+	up := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/note.txt", testToken, "hello")
+	if up.Code != 201 {
+		t.Fatalf("upload = %d %s", up.Code, up.Body)
+	}
+
+	got := doReq(t, h, "GET", "/v/"+cr.ID+"/"+slug, "", "")
+	if got.Code != 200 {
+		t.Fatalf("view committed = %d %s", got.Code, got.Body)
+	}
+	if body := got.Body.String(); body != "hello" {
+		t.Fatalf("view committed body = %q, want file bytes %q", body, "hello")
+	}
+	if ct := got.Header().Get("Content-Type"); strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("view committed Content-Type = %q, want the file's real type, not html", ct)
+	}
+}
+
+// TestWaitingPagePasswordGated: password share + pending file, no cookie →
+// GET /v/{id}/{slug} renders the password form (same as today), NOT the
+// waiting page or file.
+func TestWaitingPagePasswordGated(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"secret","password":"hunter2","files":[{"path":"a.txt","size":5}]}`)
+	if rec.Code != 201 {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var cr struct {
+		ID    string `json:"id"`
+		Files []struct {
+			Path string `json:"path"`
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &cr)
+	slug := cr.Files[0].Slug
+
+	got := doReq(t, h, "GET", "/v/"+cr.ID+"/"+slug, "", "")
+	if got.Code != 200 {
+		t.Fatalf("GET without cookie = %d %s", got.Code, got.Body)
+	}
+	body := strings.ToLower(got.Body.String())
+	if !strings.Contains(body, "<form") {
+		t.Fatalf("expected the password form, got: %s", got.Body)
+	}
+	if strings.Contains(body, "uploading") {
+		t.Fatalf("password form must not leak the waiting page: %s", got.Body)
+	}
+}

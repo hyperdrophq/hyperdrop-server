@@ -37,6 +37,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool)
 		http.NotFound(w, r)
 		return
 	}
+	if f.Pending {
+		h.renderWaiting(w, sh, &f)
+		return
+	}
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
