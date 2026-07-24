@@ -79,6 +79,12 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r) // a zip of one ciphertext envelope helps nobody
 		return
 	}
+	if sh.AnyPending() {
+		// Can't zip what hasn't arrived: the waiting page reloads into the
+		// real zip once every file has committed.
+		h.renderWaiting(w, sh, nil)
+		return
+	}
 	select {
 	case zipSem <- struct{}{}:
 		defer func() { <-zipSem }()

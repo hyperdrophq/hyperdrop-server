@@ -89,6 +89,56 @@ func TestViewCommittedUnaffected(t *testing.T) {
 	}
 }
 
+// TestZipPendingShowsWaitingPage: manifest share (2 files), 1 committed →
+// GET /z/{id} → 200 text/html containing "/s/<id>/status" (waiting page),
+// NOT a zip (Content-Type not application/zip). After both commit →
+// GET /z/{id} streams a zip (existing behavior).
+func TestZipPendingShowsWaitingPage(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"bundle","files":[{"path":"a.txt","size":5},{"path":"b.txt","size":5}]}`)
+	if rec.Code != 201 {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var cr shareResp
+	unmarshal(t, rec, &cr)
+	if len(cr.Files) != 2 {
+		t.Fatalf("expected 2 pending files: %+v", cr.Files)
+	}
+
+	up := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/a.txt", testToken, "hello")
+	if up.Code != 201 {
+		t.Fatalf("upload a.txt = %d %s", up.Code, up.Body)
+	}
+
+	got := doReq(t, h, "GET", "/z/"+cr.ID, "", "")
+	if got.Code != 200 {
+		t.Fatalf("GET /z (pending) = %d %s", got.Code, got.Body)
+	}
+	if ct := got.Header().Get("Content-Type"); strings.HasPrefix(ct, "application/zip") {
+		t.Fatalf("GET /z (pending) Content-Type = %q, want NOT application/zip", ct)
+	}
+	if !strings.HasPrefix(got.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("GET /z (pending) Content-Type = %q, want text/html", got.Header().Get("Content-Type"))
+	}
+	body := got.Body.String()
+	if !strings.Contains(body, "/s/"+cr.ID+"/status") && !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
+		t.Fatalf("GET /z (pending) body missing the /s/{id}/status poll wiring: %s", body)
+	}
+
+	up2 := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/b.txt", testToken, "world")
+	if up2.Code != 201 {
+		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)
+	}
+	done := doReq(t, h, "GET", "/z/"+cr.ID, "", "")
+	if done.Code != 200 {
+		t.Fatalf("GET /z (complete) = %d %s", done.Code, done.Body)
+	}
+	if ct := done.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("GET /z (complete) Content-Type = %q, want application/zip", ct)
+	}
+}
+
 // TestWaitingPagePasswordGated: password share + pending file, no cookie →
 // GET /v/{id}/{slug} renders the password form (same as today), NOT the
 // waiting page or file.

@@ -9,8 +9,9 @@ import (
 )
 
 // The share listing page: branded, folder-aware, fully self-contained
-// (inline CSS + SVG, no JavaScript, no external assets). Folders are native
-// <details> disclosures — collapsible with zero script.
+// (inline CSS + SVG, no JavaScript except the pending-upload poller, which
+// appears only while a manifest file is still uploading). Folders are
+// native <details> disclosures — collapsible with zero script.
 var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 <html>
 <head>
@@ -70,6 +71,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
            display: flex; align-items: center; gap: .45rem;
            color: var(--muted); font-size: .8rem; }
   footer strong { color: var(--ink); }
+  .pending { color: var(--muted); font-style: italic; }
 </style>
 </head>
 <body>
@@ -86,6 +88,26 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 {{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
 </main>
 <footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span></footer>
+{{if .AnyPending}}<script>
+const shareID = {{.ID}};
+async function tick() {
+  try {
+    const res = await fetch("/s/" + shareID + "/status", {cache: "no-store"});
+    if (res.status === 404 || res.status === 401) { location.reload(); return; }
+    const st = await res.json();
+    if (st.complete) { location.reload(); return; }
+    for (const f of st.files) {
+      const row = document.querySelector('[data-slug="' + f.slug + '"]');
+      if (!row) continue;
+      const pct = Math.min(100, Math.floor(f.bytes * 100 / Math.max(f.size, 1)));
+      row.querySelector(".pendpct").textContent =
+        f.complete ? "ready — refresh" : "uploading… " + pct + "%";
+    }
+  } catch (e) { /* keep polling */ }
+  setTimeout(tick, 1500);
+}
+tick();
+</script>{{end}}
 </body>
 </html>
 {{define "mark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#g{{.}})"/><path d="M32 14 L46 31 H38 V46 H26 V31 H18 Z" fill="#fff"/></svg>{{end}}
@@ -94,19 +116,25 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 {{define "node"}}{{range .Dirs}}<details class="dir" open>
 <summary><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1 L7 5 L3 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.Name}}</span><span class="count">{{.Count}} file{{if ne .Count 1}}s{{end}}</span></summary>
 <div class="children">{{template "node" .}}</div>
-</details>{{end}}{{range .Files}}<div class="row">
+</details>{{end}}{{range .Files}}{{if .Pending}}<div class="row" data-slug="{{.Slug}}">
+<span class="name pending">{{.Name}}</span>
+<span class="size">{{.Size}}</span>
+<span class="actions pending pendpct">uploading…</span>
+</div>{{else}}<div class="row">
 <a class="name" href="{{.View}}">{{.Name}}</a>
 <span class="size">{{.Size}}</span>
 <span class="actions"><a href="{{.View}}">View</a> · <a href="{{.Down}}">Download</a></span>
-</div>{{end}}{{end}}`))
+</div>{{end}}{{end}}{{end}}`))
 
 // listingFile is one file row. Name is display-only (basename after tree
 // building); View/Down are prebuilt slug hrefs so URLs never carry names.
 type listingFile struct {
-	Name string
-	View string
-	Down string
-	Size string
+	Name    string
+	View    string
+	Down    string
+	Size    string
+	Pending bool
+	Slug    string // set only for pending rows (the poller's row key)
 }
 
 // treeNode is one folder level of a share's file tree.
@@ -161,12 +189,13 @@ func (n *treeNode) sortRec() {
 }
 
 type listingData struct {
-	ID        string
-	Title     string
-	Folder    bool
-	Count     int
-	TotalSize string
-	Tree      *treeNode
+	ID         string
+	Title      string
+	Folder     bool
+	Count      int
+	TotalSize  string
+	Tree       *treeNode
+	AnyPending bool
 }
 
 func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
@@ -193,14 +222,16 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	for _, f := range sh.Files {
 		total += f.Size
 		files = append(files, listingFile{
-			Name: f.Path,
-			View: "/v/" + id + "/" + f.Slug,
-			Down: "/d/" + id + "/" + f.Slug,
-			Size: humanSize(f.Size),
+			Name:    f.Path,
+			View:    "/v/" + id + "/" + f.Slug,
+			Down:    "/d/" + id + "/" + f.Slug,
+			Size:    humanSize(f.Size),
+			Pending: f.Pending,
+			Slug:    f.Slug,
 		})
 	}
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
-		TotalSize: humanSize(total), Tree: buildTree(files)}
+		TotalSize: humanSize(total), Tree: buildTree(files), AnyPending: sh.AnyPending()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	listingTmpl.Execute(w, data)
 }
