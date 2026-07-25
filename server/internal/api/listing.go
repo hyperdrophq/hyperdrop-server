@@ -18,6 +18,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} — HyperDrop</title>
+{{.OG}}
 <style>
   :root {
     --ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
@@ -196,11 +197,31 @@ type listingData struct {
 	TotalSize  string
 	Tree       *treeNode
 	AnyPending bool
+	OG         template.HTML
 }
 
 func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	sh, ok := h.loadPublicShare(w, r)
 	if !ok {
+		return
+	}
+	// Every unfurler is answered here, before the note page and before the
+	// single-file redirect: notes must never hand a crawler their (plaintext)
+	// name, and unfurlers that don't follow redirects would otherwise see
+	// nothing at all.
+	if isUnfurler(r.UserAgent()) {
+		switch {
+		case sh.Kind == "note":
+			if len(sh.Files) == 0 {
+				http.NotFound(w, r) // matches notePage: an empty note doesn't exist yet
+				return
+			}
+			h.renderCard(w, h.noteCard(r, sh.ID))
+		case len(sh.Files) == 1:
+			h.renderCard(w, h.fileCard(r, sh, sh.Files[0]))
+		default:
+			h.renderCard(w, h.shareCard(r, sh))
+		}
 		return
 	}
 	if sh.Kind == "note" {
@@ -231,8 +252,10 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
-		TotalSize: humanSize(total), Tree: buildTree(files), AnyPending: sh.AnyPending()}
+		TotalSize: humanSize(total), Tree: buildTree(files), AnyPending: sh.AnyPending(),
+		OG: h.shareCard(r, sh).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	noIndex(w)
 	listingTmpl.Execute(w, data)
 }
 

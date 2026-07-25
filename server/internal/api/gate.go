@@ -65,7 +65,7 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 		}
 	}
 	// Browser: show the password form, pre-filling the current path as `next`.
-	h.renderPasswordForm(w, sh.ID, r.URL.RequestURI(), "", http.StatusOK)
+	h.renderPasswordForm(w, r, sh.ID, r.URL.RequestURI(), "", http.StatusOK)
 	return store.Share{}, false
 }
 
@@ -107,7 +107,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 			h.renderLockedOut(w, until, now)
 			return
 		}
-		h.renderPasswordForm(w, id, next, "Incorrect password — try again.", http.StatusUnauthorized)
+		h.renderPasswordForm(w, r, id, next, "Incorrect password — try again.", http.StatusUnauthorized)
 		return
 	}
 	h.pwLimit.success(ip)

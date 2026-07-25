@@ -60,6 +60,7 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Password required — HyperDrop</title>
+{{.OG}}
 <style>
  body{font-family:-apple-system,system-ui,"Segoe UI",sans-serif;max-width:420px;margin:12vh auto;padding:0 1.2rem;color:#1D1D1F;background:#fff}
  @media(prefers-color-scheme:dark){body{color:#F2F2F7;background:#161618}}
@@ -79,10 +80,16 @@ var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
 <p class="note">Wrong guesses are limited: 10 within an hour blocks your address for 12 hours.</p>
 </body></html>`))
 
-func (h *handler) renderPasswordForm(w http.ResponseWriter, id, next, errMsg string, code int) {
+// renderPasswordForm is also what a link unfurler sees for a protected
+// share, so it carries the deliberately blank "Password-protected" card —
+// the share's name stays behind the password.
+func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id, next, errMsg string, code int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	noIndex(w)
 	w.WriteHeader(code)
-	if err := passwordFormTmpl.Execute(w, map[string]string{"ID": id, "Next": next, "Error": errMsg}); err != nil {
+	if err := passwordFormTmpl.Execute(w, map[string]any{
+		"ID": id, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, id).tags(),
+	}); err != nil {
 		log.Printf("password form: %v", err)
 	}
 }
@@ -90,6 +97,7 @@ func (h *handler) renderPasswordForm(w http.ResponseWriter, id, next, errMsg str
 var lockedOutTmpl = template.Must(template.New("locked").Parse(`<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Too many attempts — HyperDrop</title>
+<meta name="robots" content="noindex">
 <style>
  body{font-family:-apple-system,system-ui,"Segoe UI",sans-serif;max-width:420px;margin:12vh auto;padding:0 1.2rem;color:#1D1D1F;background:#fff}
  @media(prefers-color-scheme:dark){body{color:#F2F2F7;background:#161618}}

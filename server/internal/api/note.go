@@ -17,8 +17,8 @@ var noteTmpl = template.Must(template.New("note").Parse(`<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
 <title>{{.Title}} — HyperDrop</title>
+{{.OG}}
 <style>
   :root {
     --ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
@@ -127,11 +127,15 @@ func (h *handler) notePage(w http.ResponseWriter, r *http.Request, sh store.Shar
 	if title == "" {
 		title = "Secure note"
 	}
-	data := map[string]string{
+	// The card says only "Secure note": the contents are zero-knowledge, but
+	// the NAME is plaintext here — and a note is private by nature.
+	data := map[string]any{
 		"Title":       title,
 		"EnvelopeURL": "/v/" + sh.ID + "/" + sh.Files[0].Slug,
+		"OG":          h.noteCard(r, sh.ID).tags(),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	noIndex(w)
 	if err := noteTmpl.Execute(w, data); err != nil {
 		log.Printf("note page: %v", err)
 	}

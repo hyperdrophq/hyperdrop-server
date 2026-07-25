@@ -18,6 +18,7 @@ var waitingTmpl = template.Must(template.New("waiting").Parse(`<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} — HyperDrop</title>
+<meta name="robots" content="noindex">
 <style>
   :root {
     --ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;

@@ -28,6 +28,7 @@ func resolveSlug(sh store.Share, slug string) (store.FileEntry, bool) {
 // outright — clients don't offer View links for them, but stale or
 // hand-built /v URLs still degrade into a clean download.
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool) {
+	noIndex(w)
 	sh, ok := h.loadPublicShare(w, r)
 	if !ok {
 		return
@@ -35,6 +36,18 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool)
 	f, ok := resolveSlug(sh, r.PathValue("path"))
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	// A link unfurler gets a metadata card instead of the bytes — it wants a
+	// preview, not the file. Ahead of the pending branch so early links
+	// preview from the moment they exist, and ahead of applyNoEmbed, which
+	// has nothing to guard when no content is served.
+	if isUnfurler(r.UserAgent()) {
+		if sh.Kind == "note" {
+			h.renderCard(w, h.noteCard(r, sh.ID))
+		} else {
+			h.renderCard(w, h.fileCard(r, sh, f))
+		}
 		return
 	}
 	if f.Pending {

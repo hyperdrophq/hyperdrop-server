@@ -71,12 +71,19 @@ var _ io.Writer = (*countingWriter)(nil)
 // When the archive fits without zip64 records the response carries an exact
 // Content-Length, so recipients get a real progress bar.
 func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
+	noIndex(w)
 	sh, ok := h.loadPublicShare(w, r)
 	if !ok {
 		return
 	}
 	if sh.Kind == "note" {
 		http.NotFound(w, r) // a zip of one ciphertext envelope helps nobody
+		return
+	}
+	// Building a whole archive for a link preview costs a full disk read and
+	// a stream slot, and the bot discards it. Hand over the card instead.
+	if isUnfurler(r.UserAgent()) {
+		h.renderCard(w, h.shareCard(r, sh))
 		return
 	}
 	if sh.AnyPending() {
