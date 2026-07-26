@@ -70,3 +70,17 @@ func URLHost(host string) string {
 	}
 	return host
 }
+
+// IPv6OnlyWarning is the caveat a v6-only server owes its owner. HyperDrop
+// exists to hand a link to ANYONE, and roughly half the internet still can't
+// open an IPv6 one — Google measured IPv6 at ~50% of its traffic in 2026, but
+// that average hides Italy at 17%, Spain at 10%, Egypt at 4%. A v6-only
+// install works perfectly for the owner and fails silently for recipients, so
+// say it out loud rather than let them learn it from "your link is broken".
+// Empty when the host is IPv4 or dual-stack.
+func IPv6OnlyWarning(host string) string {
+	if !IsPublicIP(host) || IsPublicIPv4(host) {
+		return ""
+	}
+	return "this server is reachable over IPv6 only — recipients on IPv4-only networks (still around half the internet, and far more in some countries) will NOT be able to open its links. Add an IPv4 address to the server, or use it only with recipients you know have IPv6."
+}
