@@ -2,11 +2,14 @@ package api
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	_ "image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -394,5 +397,198 @@ func TestPublicRoutesAreNoIndex(t *testing.T) {
 	rec := doReqUA(t, h, "/s/"+id, chromeUA)
 	if !strings.Contains(rec.Body.String(), `name="robots" content="noindex"`) {
 		t.Error("listing page has no robots noindex meta")
+	}
+}
+
+// --- playable video cards ---------------------------------------------------
+
+// mp4Fixture builds a minimal but structurally valid MP4 header: ftyp, then
+// moov{mvhd, trak{tkhd}}, then an mdat of filler. Enough for the metadata
+// walk, which reads header integers and decodes nothing.
+func mp4Fixture(durationSec, width, height, fillerBytes int) string {
+	box := func(name string, payload []byte) []byte {
+		out := make([]byte, 8, 8+len(payload))
+		binary.BigEndian.PutUint32(out[0:4], uint32(8+len(payload)))
+		copy(out[4:8], name)
+		return append(out, payload...)
+	}
+	// mvhd v0: version+flags, ctime, mtime, timescale, duration, then the
+	// rate/volume/matrix/predefined tail the spec fixes at 80 bytes.
+	mvhd := make([]byte, 100)
+	mvhd[0] = 0                                                       // version 0
+	binary.BigEndian.PutUint32(mvhd[12:16], 1000)                     // timescale
+	binary.BigEndian.PutUint32(mvhd[16:20], uint32(durationSec*1000)) // duration
+	// tkhd v0: 84-byte body with 16.16 fixed-point width/height at the end.
+	tkhd := make([]byte, 84)
+	tkhd[0] = 0
+	binary.BigEndian.PutUint32(tkhd[76:80], uint32(width)<<16)
+	binary.BigEndian.PutUint32(tkhd[80:84], uint32(height)<<16)
+
+	var out []byte
+	out = append(out, box("ftyp", []byte("isomiso2avc1mp41"))...)
+	moov := append(box("mvhd", mvhd), box("trak", box("tkhd", tkhd))...)
+	out = append(out, box("moov", moov)...)
+	out = append(out, box("mdat", bytes.Repeat([]byte("v"), fillerBytes))...)
+	return string(out)
+}
+
+func TestVideoCardIsPlayable(t *testing.T) {
+	h := newTestAPI(t)
+	id, slugs := shareWithFiles(t, h, "demo",
+		map[string]string{"screencast.mp4": mp4Fixture(23, 1920, 1200, 4096)})
+	body := doReqUA(t, h, "/v/"+id+"/"+slugs["screencast.mp4"], telegramUA).Body.String()
+
+	if got := metaContent(body, "og:type"); got != "video.other" {
+		t.Errorf("og:type = %q, want video.other (else chat apps show a still tile)", got)
+	}
+	wantVideo := "https://203.0.113.7/v/" + id + "/" + slugs["screencast.mp4"] + "?ogmedia=1"
+	if got := metaContent(body, "og:video"); got != wantVideo {
+		t.Errorf("og:video = %q, want %q", got, wantVideo)
+	}
+	if got := metaContent(body, "og:video:secure_url"); got != wantVideo {
+		t.Errorf("og:video:secure_url = %q", got)
+	}
+	if got := metaContent(body, "og:video:type"); got != "video/mp4" {
+		t.Errorf("og:video:type = %q", got)
+	}
+	if got := metaContent(body, "og:video:width"); got != "1920" {
+		t.Errorf("og:video:width = %q, want 1920 from the mp4 header", got)
+	}
+	if got := metaContent(body, "og:video:height"); got != "1200" {
+		t.Errorf("og:video:height = %q", got)
+	}
+	// The duration comes from the header too, and reads like a player.
+	if desc := metaContent(body, "og:description"); !strings.Contains(desc, "0:23") {
+		t.Errorf("og:description = %q, want the 0:23 duration", desc)
+	}
+	// Still metadata only: the card itself carries no frame of the file.
+	if strings.Contains(body, strings.Repeat("v", 100)) {
+		t.Error("card contains file content")
+	}
+}
+
+// The card points og:video at its OWN url, which the chat app fetches with the
+// same bot User-Agent — without the escape hatch we would answer our own
+// preview with HTML and nothing would ever play.
+func TestOGMediaFetchGetsBytesNotCard(t *testing.T) {
+	h := newTestAPI(t)
+	content := mp4Fixture(5, 640, 480, 2048)
+	id, slugs := shareWithFiles(t, h, "demo", map[string]string{"clip.mp4": content})
+	rec := doReqUA(t, h, "/v/"+id+"/"+slugs["clip.mp4"]+"?ogmedia=1", telegramUA)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Errorf("Content-Type = %q, want video/mp4", ct)
+	}
+	if rec.Body.Len() != len(content) {
+		t.Errorf("body = %d bytes, want the whole file (%d)", rec.Body.Len(), len(content))
+	}
+	// The plain bot fetch of the same URL still gets the card.
+	plain := doReqUA(t, h, "/v/"+id+"/"+slugs["clip.mp4"], telegramUA)
+	if ct := plain.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("without ogmedia: Content-Type = %q, want the card", ct)
+	}
+}
+
+// Only MP4 is advertised as playable: a raw .mov (what Finder hands over) would
+// be downloaded by the chat app and then fail to play.
+func TestNonMP4GetsNoPlayableCard(t *testing.T) {
+	h := newTestAPI(t)
+	id, slugs := shareWithFiles(t, h, "raw",
+		map[string]string{"recording.mov": mp4Fixture(10, 1280, 720, 1024)})
+	body := doReqUA(t, h, "/v/"+id+"/"+slugs["recording.mov"], telegramUA).Body.String()
+	if got := metaContent(body, "og:video"); got != "" {
+		t.Errorf("og:video = %q, want none for a .mov", got)
+	}
+	if got := metaContent(body, "og:type"); got != "website" {
+		t.Errorf("og:type = %q, want website", got)
+	}
+}
+
+func TestProtectedVideoRevealsNothing(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"demo","password":"s3cret"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	unmarshal(t, rec, &created)
+	id := created.ID
+	slug := uploadGetSlug(t, h, id, "screencast.mp4", mp4Fixture(23, 1920, 1200, 4096))
+	body := doReqUA(t, h, "/v/"+id+"/"+slug, telegramUA).Body.String()
+	if got := metaContent(body, "og:video"); got != "" {
+		t.Errorf("og:video = %q — a protected share must reveal no content", got)
+	}
+	if got := metaContent(body, "og:title"); got != "Password-protected" {
+		t.Errorf("og:title = %q", got)
+	}
+}
+
+// The gates that are cheaper to test directly than by staging the file.
+func TestVideoCardFieldsGates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	if err := os.WriteFile(path, []byte(mp4Fixture(9, 800, 600, 256)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok := store.FileEntry{Path: "clip.mp4", Mime: "video/mp4", Size: 1 << 20}
+	if _, info, got := videoCardFields(ok, path); !got || info.Width != 800 || info.Duration != 9 {
+		t.Errorf("committed small mp4: ok=%v info=%+v", got, info)
+	}
+	// A pending (early-link) file's /v serves a waiting page; a preview cache
+	// would freeze "broken" forever.
+	pending := ok
+	pending.Pending = true
+	if _, _, got := videoCardFields(pending, path); got {
+		t.Error("pending file must not be advertised as playable")
+	}
+	// Past the cap the chat app gives up anyway — and fetching it would cost a
+	// full transfer of the file for nothing.
+	big := ok
+	big.Size = ogVideoMaxBytes + 1
+	if _, _, got := videoCardFields(big, path); got {
+		t.Error("oversized video must not be advertised as playable")
+	}
+	// Parameterised mime ("video/mp4; codecs=…") still counts.
+	param := ok
+	param.Mime = "video/mp4; codecs=avc1.640028"
+	if _, _, got := videoCardFields(param, path); !got {
+		t.Error("mime with parameters must still count as mp4")
+	}
+}
+
+func TestReadMP4InfoSurvivesGarbage(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]string{
+		"empty.mp4":     "",
+		"short.mp4":     "abc",
+		"lying.mp4":     string([]byte{0xff, 0xff, 0xff, 0xff}) + "moov" + strings.Repeat("\x00", 40),
+		"notavideo.mp4": strings.Repeat("garbage", 100),
+	}
+	for name, content := range cases {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Must not panic, must not hang, must report nothing.
+		if info := readMP4Info(p); info != (mp4Info{}) {
+			t.Errorf("%s: info = %+v, want zero", name, info)
+		}
+	}
+	if info := readMP4Info(filepath.Join(dir, "missing.mp4")); info != (mp4Info{}) {
+		t.Errorf("missing file: info = %+v", info)
+	}
+}
+
+func TestHumanDuration(t *testing.T) {
+	for _, c := range []struct {
+		in   int
+		want string
+	}{{0, "0:00"}, {5, "0:05"}, {23, "0:23"}, {247, "4:07"}, {3731, "1:02:11"}, {-3, "0:00"}} {
+		if got := humanDuration(c.in); got != c.want {
+			t.Errorf("humanDuration(%d) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

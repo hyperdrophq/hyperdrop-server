@@ -117,12 +117,105 @@ func newProv(v *fakeVPS) *Provisioner {
 		PollInterval: time.Millisecond, Sleep: func(time.Duration) {}}
 }
 
+// kinds summarises the REMOTE protocol's events. Client-side phases (connect,
+// payload upload) bracket every run and would drown out what these tests are
+// about; TestClientPhasesAreReported covers them instead.
 func kinds(events []Event) string {
 	var out strings.Builder
 	for _, e := range events {
+		if e.Kind == "phase" {
+			continue
+		}
 		out.WriteString(e.Kind + " ")
 	}
 	return out.String()
+}
+
+// progressVPS is a fakeVPS whose session reports upload progress — the real
+// SSH session does, so the checklist can show bytes moving.
+type progressVPS struct{ *fakeVPS }
+
+type progressSession struct{ *vpsSession }
+
+func (d progressVPS) Connect(host string, port int, user string, auth Auth) (Session, error) {
+	s, err := vpsDialer{d.fakeVPS}.Connect(host, port, user, auth)
+	if err != nil {
+		return nil, err
+	}
+	return &progressSession{s.(*vpsSession)}, nil
+}
+
+func (s *progressSession) UploadProgress(data []byte, p string, onProgress func(int64)) error {
+	// Two half-sized writes: enough to prove the callback is wired through
+	// and throttled to whole chunks.
+	half := len(data) / 2
+	if err := s.Upload(data[:half], p); err != nil {
+		return err
+	}
+	onProgress(int64(half))
+	s.v.uploads[p] = data
+	onProgress(int64(len(data)))
+	return nil
+}
+
+// The install's first four script steps take under a second between them,
+// while the payload upload is the longest single stretch on a home uplink.
+// Without these events the checklist sits on "connecting" and then flips
+// four steps at once — which is exactly what it looked like in the app.
+func TestClientPhasesAreReported(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, exitAfter: 1, exitCode: 0,
+		log: []string{"HYPERDROP-STEP:1:preflight", "HYPERDROP-DONE"}}
+	p := newProv(v)
+	p.Dialer = progressVPS{v}
+	// A payload big enough that the throttle can't swallow the mid-upload tick.
+	binary := make([]byte, 4<<20)
+	p.ServerBinary = func(goarch string) ([]byte, error) { return binary, nil }
+	var phases []Event
+	err := p.Provision(Request{Host: "203.0.113.9", User: "root", Auth: Auth{Password: "pw"}},
+		func(e Event) {
+			if e.Kind == "phase" {
+				phases = append(phases, e)
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(phases) < 3 {
+		t.Fatalf("want connect + upload start + progress, got %+v", phases)
+	}
+	if phases[0].Label != PhaseConnect {
+		t.Errorf("first phase = %q, want %q", phases[0].Label, PhaseConnect)
+	}
+	if phases[1].Label != PhaseUpload || phases[1].Done != 0 || phases[1].Total != int64(len(binary)) {
+		t.Errorf("upload start = %+v", phases[1])
+	}
+	last := phases[len(phases)-1]
+	if last.Done != int64(len(binary)) || last.Total != last.Done {
+		t.Errorf("last upload event = %+v, want the full payload", last)
+	}
+	if string(v.uploads[RemoteBinaryPath+".new"]) != string(binary) {
+		t.Error("progress upload did not deliver the whole payload")
+	}
+}
+
+// A session that can't report progress must still show the phase — the
+// bracket events are what put the upload on the checklist at all.
+func TestUploadPhaseShowsWithoutProgressSupport(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, exitAfter: 1, exitCode: 0,
+		log: []string{"HYPERDROP-DONE"}}
+	var phases []Event
+	err := newProv(v).Provision(Request{Host: "203.0.113.9", User: "root", Auth: Auth{Password: "pw"}},
+		func(e Event) {
+			if e.Kind == "phase" {
+				phases = append(phases, e)
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(phases) != 2 || phases[1].Label != PhaseUpload || phases[1].Total == 0 {
+		t.Fatalf("phases %+v", phases)
+	}
 }
 
 func TestProvisionSuccessAcrossPolls(t *testing.T) {
@@ -474,6 +567,37 @@ func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
 	}
 	if !strings.Contains(Script, "no-systemd") {
 		t.Error("preflight must refuse a host without systemd by name")
+	}
+	// The rollback restores the previous binary and restarts it — but a
+	// binary that exits on start has already burned systemd's start limit by
+	// then, so without reset-failed the restart is refused and the safety
+	// net silently drops the box.
+	rollback := strings.Index(Script, "health-rollback")
+	reset := strings.Index(Script, "systemctl reset-failed hyperdrop")
+	if rollback < 0 || reset < 0 || reset > rollback {
+		t.Error("the rollback must reset the start-limit counter before restarting")
+	}
+	if !strings.Contains(Script, "StartLimitIntervalSec=0") {
+		t.Error("Restart=always is a lie under the default rate limit: a transient crash loop kills the server for good")
+	}
+}
+
+// Having systemd is not the same as being allowed to add a unit to it. On
+// NixOS /etc/systemd/system is a read-only symlink into the Nix store; the
+// install used to get all the way to step 4 — user created, binary written,
+// schema stamped — before dying on the redirect with a bare "Read-only file
+// system". The check has to sit in preflight, before any of that.
+func TestReadOnlyUnitDirRefusedInPreflight(t *testing.T) {
+	probe := strings.Index(Script, "systemd-readonly")
+	if probe < 0 {
+		t.Fatal("no systemd-readonly refusal")
+	}
+	install := strings.Index(Script, "HYPERDROP-STEP:2:install")
+	if install < 0 {
+		t.Fatal("no install step")
+	}
+	if probe > install {
+		t.Error("the read-only check runs after the install step, so it can only catch a half-install")
 	}
 }
 

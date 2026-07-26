@@ -42,7 +42,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool)
 	// preview, not the file. Ahead of the pending branch so early links
 	// preview from the moment they exist, and ahead of applyNoEmbed, which
 	// has nothing to guard when no content is served.
-	if isUnfurler(r.UserAgent()) {
+	//
+	// …unless this IS the card's own video fetch (ogMediaParam): a playable
+	// card points og:video at this same URL, and the chat app fetches it with
+	// the same bot User-Agent, so without the escape hatch we would answer our
+	// own preview with HTML and the video would never play. The parameter
+	// grants nothing a human with the link doesn't already have.
+	if isUnfurler(r.UserAgent()) && r.URL.Query().Get(ogMediaParam) != "1" {
 		if sh.Kind == "note" {
 			h.renderCard(w, h.noteCard(r, sh.ID))
 		} else {

@@ -91,6 +91,18 @@ func (s *sshSession) keepalive() {
 }
 
 func (s *sshSession) Upload(data []byte, remotePath string) error {
+	return s.UploadProgress(data, remotePath, nil)
+}
+
+// uploadChunk is the write size of a progress-reporting upload. sftp pipelines
+// its own packets, so the chunking costs nothing measurable; it only decides
+// how often the caller hears about progress.
+const uploadChunk = 128 << 10
+
+// UploadProgress writes in chunks so the caller can report a moving
+// percentage — the payload upload is the longest phase of an install on a
+// home uplink, and one blocking Write made it invisible.
+func (s *sshSession) UploadProgress(data []byte, remotePath string, onProgress func(done int64)) error {
 	c, err := sftp.NewClient(s.client)
 	if err != nil {
 		return err
@@ -100,9 +112,21 @@ func (s *sshSession) Upload(data []byte, remotePath string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
+	var done int64
+	for off := 0; off < len(data); off += uploadChunk {
+		end := min(off+uploadChunk, len(data))
+		n, err := f.Write(data[off:end])
+		if err != nil {
+			f.Close()
+			return err
+		}
+		done += int64(n)
+		if onProgress != nil {
+			onProgress(done)
+		}
+	}
+	if len(data) == 0 && onProgress != nil {
+		onProgress(0)
 	}
 	return f.Close()
 }

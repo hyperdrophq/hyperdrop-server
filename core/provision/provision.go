@@ -81,16 +81,42 @@ type Request struct {
 }
 
 type Event struct {
-	Kind  string // "step" | "output" | "done" | "reconnect"
+	Kind  string // "step" | "phase" | "output" | "done" | "reconnect"
 	N     int
 	Label string
 	Line  string
+	// Done/Total carry byte progress on "phase" events (the payload upload);
+	// zero on every other kind.
+	Done  int64
+	Total int64
 }
+
+// Phase labels for the client-side work that happens BEFORE the remote script
+// says anything — the part that used to look like a stalled first step. On a
+// home uplink the ~5 MB payload upload is the longest single stretch of an
+// install, while the script's own first four steps take under a second
+// between them, so hiding the upload inside "connecting" made the checklist
+// sit still and then jump.
+const (
+	PhaseConnect = "connect"
+	PhaseUpload  = "upload"
+)
+
+// uploadProgressStep is how much must land before another progress event is
+// emitted — the events are a UI feed, not a byte counter.
+const uploadProgressStep = 256 << 10
 
 type Session interface {
 	Upload(data []byte, remotePath string) error
 	Execute(cmd string, onLine func(string)) (exit int, err error)
 	Close()
+}
+
+// ProgressUploader is the optional Session extension that reports bytes as
+// they land. The real SSH session implements it; a Session without it just
+// uploads silently (the phase still shows, without a percentage).
+type ProgressUploader interface {
+	UploadProgress(data []byte, remotePath string, onProgress func(done int64)) error
 }
 
 type Dialer interface {
@@ -170,6 +196,27 @@ func (p *Provisioner) pollInterval() time.Duration {
 	return time.Second
 }
 
+// uploadBinary sends the payload, reporting progress when the session can
+// (the SSH one can). The events bracket the transfer even without progress
+// support, so the checklist always shows the upload as its own phase.
+func (p *Provisioner) uploadBinary(session Session, binary []byte, onEvent func(Event)) error {
+	total := int64(len(binary))
+	onEvent(Event{Kind: "phase", Label: PhaseUpload, Done: 0, Total: total})
+	up, ok := session.(ProgressUploader)
+	if !ok {
+		return session.Upload(binary, RemoteBinaryPath+".new")
+	}
+	var reported int64
+	err := up.UploadProgress(binary, RemoteBinaryPath+".new", func(done int64) {
+		if done-reported < uploadProgressStep && done < total {
+			return
+		}
+		reported = done
+		onEvent(Event{Kind: "phase", Label: PhaseUpload, Done: done, Total: total})
+	})
+	return err
+}
+
 func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	port := req.Port
 	if port == 0 {
@@ -183,6 +230,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	if script == "" {
 		script = Script
 	}
+	onEvent(Event{Kind: "phase", Label: PhaseConnect})
 	session, err := p.Dialer.Connect(req.Host, port, user, req.Auth)
 	if err != nil {
 		return err
@@ -201,7 +249,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// Stage everything under .new names so a still-running earlier run never
 	// has its files truncated underneath it; the launcher mv's them into
 	// place only when it actually starts a fresh run.
-	if err := session.Upload(binary, RemoteBinaryPath+".new"); err != nil {
+	if err := p.uploadBinary(session, binary, onEvent); err != nil {
 		return err
 	}
 	if err := session.Upload([]byte(script), RemoteScriptPath+".new"); err != nil {

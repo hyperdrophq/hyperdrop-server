@@ -60,6 +60,58 @@ type ogCard struct {
 	Description string
 	URL         string
 	Image       string
+	// Video, when set, makes the card a PLAYABLE one: chat apps that support
+	// og:video fetch this URL and play the clip inline instead of showing a
+	// still card. It is the file's own /v link.
+	//
+	// This is the one place a preview hands over file CONTENT rather than
+	// metadata, so it is deliberately narrow — see videoCardFields for every
+	// condition. The
+	// unfurler downloads the whole clip and caches a copy that outlives
+	// deleting the share.
+	Video       string
+	VideoType   string
+	VideoWidth  int
+	VideoHeight int
+}
+
+// HasVideo drives the template: og:type and the player tags only appear for
+// a card that really has a playable video. Exported because html/template
+// can only call exported methods.
+func (c ogCard) HasVideo() bool { return c.Video != "" }
+
+// ogMediaParam marks a fetch as the card's own video request, so the
+// unfurler branch hands over the bytes instead of the HTML card it would
+// otherwise answer its own og:video URL with (see serveFile).
+const ogMediaParam = "ogmedia"
+
+// ogVideoMaxBytes caps what we advertise as inline-playable. Chat apps refuse
+// to inline anything much larger anyway (Telegram's preview fetch gives up in
+// this range), so past it the card would cost a full upload of the file for a
+// preview that still falls back to the static image. Screen recordings out of
+// HyperDrop's own encoder land far below it.
+const ogVideoMaxBytes = 20 << 20
+
+// videoCardFields decides whether a file may be advertised as a playable
+// video, and returns the tag values when it may. Every condition exists for a
+// reason a comment can name:
+//
+//   - MP4 only: it is the container/codec combination every unfurler and
+//     browser plays, and the only one our own encoder produces. A raw .mov
+//     shared from Finder would be fetched and then fail to play.
+//   - committed only: a pending (early-link) file's /v serves a waiting page.
+//     Preview caches freeze whatever they see first, so advertising a video
+//     that isn't there yet would cache "broken" forever.
+//   - size-capped: see ogVideoMaxBytes.
+//
+// Password-protected shares never reach here — they get protectedCard, whose
+// whole point is revealing nothing.
+func videoCardFields(f store.FileEntry, filePath string) (mime string, info mp4Info, ok bool) {
+	mt, _, _ := strings.Cut(f.Mime, ";")
+	if strings.TrimSpace(mt) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
+		return "", mp4Info{}, false
+	}
+	return "video/mp4", readMP4Info(filePath), true
 }
 
 const cardFooter = "Shared via HyperDrop"
@@ -70,7 +122,7 @@ const cardFooter = "Shared via HyperDrop"
 // an unguessable one is not.
 var ogTagsTmpl = template.Must(template.New("ogtags").Parse(
 	`<meta name="robots" content="noindex">
-<meta property="og:type" content="website">
+<meta property="og:type" content="{{if .HasVideo}}video.other{{else}}website{{end}}">
 <meta property="og:site_name" content="HyperDrop">
 <meta property="og:title" content="{{.Title}}">
 <meta property="og:description" content="{{.Description}}">
@@ -78,6 +130,15 @@ var ogTagsTmpl = template.Must(template.New("ogtags").Parse(
 <meta property="og:image" content="{{.Image}}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+{{- if .HasVideo}}
+<meta property="og:video" content="{{.Video}}">
+<meta property="og:video:secure_url" content="{{.Video}}">
+<meta property="og:video:type" content="{{.VideoType}}">
+{{- if .VideoWidth}}
+<meta property="og:video:width" content="{{.VideoWidth}}">
+<meta property="og:video:height" content="{{.VideoHeight}}">
+{{- end}}
+{{- end}}
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{{.Title}}">
 <meta name="twitter:description" content="{{.Description}}">
@@ -152,8 +213,48 @@ func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 // an early link previews correctly from the moment it is created.
 func (h *handler) fileCard(r *http.Request, sh store.Share, f store.FileEntry) ogCard {
 	name := path.Base(f.Path)
-	desc := typeLabel(f.Mime, f.Path) + " · " + humanSize(f.Size) + " · " + cardFooter
-	return h.newCard(r, name, desc, "/v/"+sh.ID+"/"+f.Slug)
+	view := "/v/" + sh.ID + "/" + f.Slug
+	card := h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view)
+	// An MP4 gets a playable card: the clip plays inside the chat message
+	// instead of a static tile. The duration goes in the description whether
+	// or not the video qualifies for inline play — it is header metadata, the
+	// same class of fact as the size.
+	filePath, err := h.st.FilePath(sh.ID, f.Path)
+	if err != nil {
+		return card
+	}
+	mime, info, ok := videoCardFields(f, filePath)
+	if info.Duration > 0 {
+		card.Description = typeLabel(f.Mime, f.Path) + " · " + humanDuration(info.Duration) +
+			" · " + humanSize(f.Size) + " · " + cardFooter
+	}
+	if !ok {
+		return card
+	}
+	card.Video = card.URL + "?" + ogMediaParam + "=1"
+	card.VideoType = mime
+	card.VideoWidth, card.VideoHeight = info.Width, info.Height
+	return card
+}
+
+// humanDuration renders a clip length the way a player does: "0:23", "4:07",
+// "1:02:11".
+func humanDuration(seconds int) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	h, m, s := seconds/3600, (seconds%3600)/60, seconds%60
+	if h > 0 {
+		return strconv.Itoa(h) + ":" + twoDigits(m) + ":" + twoDigits(s)
+	}
+	return strconv.Itoa(m) + ":" + twoDigits(s)
+}
+
+func twoDigits(n int) string {
+	if n < 10 {
+		return "0" + strconv.Itoa(n)
+	}
+	return strconv.Itoa(n)
 }
 
 // shareCard describes a whole share — the card for a folder listing or a

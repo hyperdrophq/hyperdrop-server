@@ -85,6 +85,19 @@ echo "HYPERDROP-STEP:1:preflight"
 command -v systemctl >/dev/null 2>&1 || fail "no-systemd"
 command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
 
+# Having systemd is not the same as being allowed to add a unit to it. On
+# NixOS every /etc file is a read-only symlink into the store (units come
+# from the system configuration, not from a script), and some appliance
+# images mount /etc read-only too. Without this check the install runs to
+# step 4 — user created, binary in place, schema stamped — and only then
+# dies on the redirect with a bare "Read-only file system", leaving a
+# half-install behind. Refuse up front, by name, having touched nothing.
+probe="$(dirname "$UNIT")/.hyperdrop-write-probe"
+if ! (: > "$probe") 2>/dev/null; then
+    fail "systemd-readonly"
+fi
+rm -f "$probe"
+
 # Integrity: a truncated upload must fail HERE, not as an exec-format error
 # five steps later. Skipped (loudly) when the box has no sha256 tool.
 if [ -n "${HYPERDROP_BIN_SHA256:-}" ]; then
@@ -197,6 +210,12 @@ Description=HyperDrop file share server
 Documentation=https://github.com/hyperdrophq/hyperdrop-server
 After=network-online.target
 Wants=network-online.target
+# Restart=always means always. The default rate limit (5 starts / 10 s) turns
+# a TRANSIENT crash loop — a disk hiccup, a network blip during ACME — into a
+# permanently dead server that only an SSH session can revive, which is the
+# opposite of what this appliance owes its owner. RestartSec=2 already bounds
+# the loop to one attempt every two seconds.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -256,6 +275,12 @@ journalctl -u hyperdrop -n 20 --no-pager >&2 2>/dev/null || true
 if [ -f "$BIN.old" ]; then
     echo "new server did not become healthy — rolling back to the previous binary" >&2
     mv -f "$BIN.old" "$BIN"
+    # A binary that exits on start burns through systemd's start limit
+    # (5 attempts / 10 s by default) long before the 30 s health budget is
+    # up, leaving the unit in `failed` — and then `systemctl restart` answers
+    # "start request repeated too quickly" and the rollback silently does
+    # NOTHING. Clear the counter first, or the safety net drops the box.
+    systemctl reset-failed hyperdrop >/dev/null 2>&1 || true
     systemctl restart hyperdrop >/dev/null 2>&1 || true
     fail "health-rollback"
 fi
