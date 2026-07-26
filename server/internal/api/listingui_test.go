@@ -62,3 +62,35 @@ func TestSingleFileShareStillRedirects(t *testing.T) {
 		t.Fatalf("single-file /s → %d, want 302", rec.Code)
 	}
 }
+
+// Searching a FOLDER name must find the folder and everything inside it.
+// Before this, matching was file-names-only, so typing the name of a folder
+// that plainly exists in the listing returned "0 of N match".
+func TestListingFilterMatchesFolderNames(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	files := map[string]string{}
+	for i := 0; i < listingFilterAbove+5; i++ {
+		files[fmt.Sprintf("Archive/2024/beta/script-%04d.json", i)] = "x"
+	}
+	id, _ := shareWithFiles(t, h, "bundle", files)
+	page := doReq(t, h, "GET", "/s/"+id, "", "").Body.String()
+
+	if !strings.Contains(page, `id="q"`) {
+		t.Fatal("no filter box on a share this size")
+	}
+	// The script must consider directory names, and treat everything under a
+	// matching directory as a match.
+	for _, want := range []string{
+		"dirNames", // folder names are collected
+		"selfHit",  // a folder can match on its own name
+		"inHitDir", // …and that match propagates to its descendants
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("filter script missing %q — folder matching is not wired up", want)
+		}
+	}
+	// The placeholder should say what it actually searches.
+	if !strings.Contains(page, "folder name") {
+		t.Error("the filter placeholder still claims it only searches file names")
+	}
+}

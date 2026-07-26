@@ -91,7 +91,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 </header>
 <hr class="rule">
 {{if .Count}}<a class="zip" href="/z/{{.ID}}">Download all (.zip)</a>{{end}}
-{{if .Filter}}<div class="filter"><input id="q" type="search" placeholder="Filter {{.Count}} files by name…" autocomplete="off" spellcheck="false"><span id="qn" class="meta"></span></div>{{end}}
+{{if .Filter}}<div class="filter"><input id="q" type="search" placeholder="Filter {{.Count}} files by file or folder name…" autocomplete="off" spellcheck="false"><span id="qn" class="meta"></span></div>{{end}}
 <main>
 {{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
 </main>
@@ -99,7 +99,9 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 {{if .Filter}}<script>
 // Client-side filter: a share with thousands of rows is otherwise navigable
 // only by Cmd-F over a multi-megabyte page. Matching is a case-insensitive
-// substring of the file name; a directory hides when nothing in it matches,
+// substring of the FILE name OR of any FOLDER name on its path — searching
+// "2024" should find the folder called 2024 and everything in it, not
+// nothing. A directory hides when neither it nor anything inside it matches,
 // and opens while a filter is active so matches aren't buried in a collapsed
 // <details>.
 (function () {
@@ -107,21 +109,27 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
   const rows = Array.from(document.querySelectorAll("main .row"));
   const dirs = Array.from(document.querySelectorAll("main details.dir"));
   const names = rows.map(r => (r.querySelector(".name")?.textContent || "").toLowerCase());
+  const dirNames = dirs.map(d => (d.querySelector(":scope > summary > span")?.textContent || "").toLowerCase());
   let timer;
   function apply() {
     const term = q.value.trim().toLowerCase();
+    // Which directories match by their own name: everything inside one of
+    // those counts as a match, however deep.
+    const selfHit = dirNames.map(n => term !== "" && n.includes(term));
+    const inHitDir = dirs.map((d, i) => selfHit[i] || dirs.some((o, j) => selfHit[j] && o !== d && o.contains(d)));
     let shown = 0;
     rows.forEach((row, i) => {
-      const hit = term === "" || names[i].includes(term);
+      const underHit = dirs.some((d, j) => inHitDir[j] && d.contains(row));
+      const hit = term === "" || names[i].includes(term) || underHit;
       row.classList.toggle("hidden", !hit);
       if (hit) shown++;
     });
-    // A directory is relevant only if it still contains a visible row, and
-    // its count must describe what's VISIBLE — leaving "314 files" next to
-    // one match reads as a broken filter.
-    dirs.forEach(d => {
+    // A directory is relevant if its own name matched or it still contains a
+    // visible row, and its count must describe what's VISIBLE — leaving
+    // "314 files" next to one match reads as a broken filter.
+    dirs.forEach((d, i) => {
       const visible = d.querySelectorAll(".row:not(.hidden)").length;
-      const hit = term === "" || visible > 0;
+      const hit = term === "" || inHitDir[i] || visible > 0;
       d.classList.toggle("hidden", !hit);
       if (term !== "" && hit) d.open = true;
       const c = d.querySelector(":scope > summary .count");
