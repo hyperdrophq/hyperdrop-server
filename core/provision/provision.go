@@ -468,7 +468,8 @@ func envAssigns(req Request) []string {
 	if req.binarySHA256 != "" {
 		env = append(env, "HYPERDROP_BIN_SHA256="+shellQuote(req.binarySHA256))
 	}
-	if IsPublicIPv4(req.Host) {
+	// v4 or v6: the server turns a public IP into an HTTPS-on-IP certificate.
+	if IsPublicIP(req.Host) {
 		env = append(env, "HYPERDROP_IP="+shellQuote(req.Host))
 	}
 	if req.AcmeCA != "" {

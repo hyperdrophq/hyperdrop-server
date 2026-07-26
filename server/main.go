@@ -1,7 +1,7 @@
 // hyperdrop-server: minimal self-hosted file share server.
 //
 // TLS modes:
-//   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
+//   - HYPERDROP_IP set to a public IP (v4 or v6): HTTPS on :443 with automatic
 //     short-lived (160 h) Let's Encrypt IP certificates; :80 serves the ACME
 //     HTTP-01 challenge, /api/health, and a redirect to https.
 //   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80) — private/
@@ -39,36 +39,14 @@ import (
 
 const version = "1.0.0"
 
-// tlsSubject returns the certificate subject to manage — a public IPv4 from
-// HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
-// short-lived one; IP certificates require it.
+// tlsSubject returns the certificate subject to manage — a public IP from
+// HYPERDROP_IP, v4 or v6 — or empty for plain HTTP. The ACME profile is
+// always the short-lived one; IP certificates require it.
 func tlsSubject(ip string) string {
-	if isPublicIPv4(ip) {
+	if isPublicIP(ip) {
 		return ip
 	}
 	return ""
-}
-
-// isPublicIPv4 reports whether s is an IPv4 literal eligible for a public
-// ACME certificate. IPv6 is deliberately not accepted yet.
-func isPublicIPv4(s string) bool {
-	ip := net.ParseIP(s)
-	if ip == nil || ip.To4() == nil {
-		return false
-	}
-	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
-		ip.IsMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	// Ranges the stdlib predicates miss: 0.0.0.0/8 (this-network), class E
-	// 240.0.0.0/4 incl. broadcast, and CGNAT 100.64.0.0/10. Keep in agreement
-	// with the client-side PublicIPv4.isPublic (HyperDropProvision).
-	v4 := ip.To4()
-	if v4[0] == 0 || v4[0] >= 240 {
-		return false
-	}
-	cgnat := net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
-	return !cgnat.Contains(ip)
 }
 
 // runCheckSchema powers the `checkschema` subcommand. Exit codes:
@@ -178,7 +156,7 @@ func main() {
 
 	if subject == "" {
 		if publicIP != "" {
-			log.Printf("HYPERDROP_IP=%q is not a public IPv4 — serving plain HTTP", publicIP)
+			log.Printf("HYPERDROP_IP=%q is not a public IP — serving plain HTTP", publicIP)
 		}
 		log.Printf("hyperdrop-server %s serving HTTP on %s", version, httpAddr)
 		srv := newServer(httpAddr, mux)

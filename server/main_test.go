@@ -31,7 +31,9 @@ func TestTLSSubject(t *testing.T) {
 		"":              "",
 		"192.168.1.53": "", // private → plain HTTP
 		"not-an-ip":     "",
-		"2001:db8::1":  "", // IPv6 deferred
+		"2001:db8::1":  "2001:db8::1", // public IPv6 gets a cert too
+		"fe80::1":       "",             // link-local → plain HTTP
+		"fd00::1":       "",             // ULA → plain HTTP
 	} {
 		if got := tlsSubject(ip); got != want {
 			t.Errorf("tlsSubject(%q) = %q, want %q", ip, got, want)
