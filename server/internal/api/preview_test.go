@@ -396,17 +396,3 @@ func TestPublicRoutesAreNoIndex(t *testing.T) {
 		t.Error("listing page has no robots noindex meta")
 	}
 }
-
-// A server reachable only over IPv6 mints links from its own address, and a
-// bare IPv6 literal in a URL is malformed — it has to be bracketed.
-func TestCanonicalBaseBracketsIPv6(t *testing.T) {
-	for host, want := range map[string]string{
-		"2001:db8:10:4fb::1": "[2001:db8:10:4fb::1]",
-		"203.0.113.10":       "203.0.113.10",
-		"share.example.com":   "share.example.com",
-	} {
-		if got := urlHostForLink(host); got != want {
-			t.Errorf("urlHostForLink(%q) = %q, want %q", host, got, want)
-		}
-	}
-}

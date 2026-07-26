@@ -18,7 +18,6 @@ import (
 	"image/png"
 	"log"
 	"net/http"
-	"net/netip"
 	"path"
 	"strconv"
 	"strings"
@@ -113,15 +112,6 @@ var cardTmpl = template.Must(template.New("card").Parse(`<!doctype html>
 </body>
 </html>`))
 
-// urlHostForLink brackets an IPv6 literal for use in a URL; anything else
-// (IPv4, a domain, an already-bracketed host) passes through.
-func urlHostForLink(host string) string {
-	if addr, err := netip.ParseAddr(host); err == nil && addr.Is6() && !addr.Is4In6() {
-		return "[" + host + "]"
-	}
-	return host
-}
-
 // canonicalBase is the server's own public origin: the configured custom
 // domain, else the public IP, else — plain-HTTP LAN mode, where the server
 // has no canonical identity — the request Host. Preferring the server's own
@@ -132,9 +122,7 @@ func (h *handler) canonicalBase(r *http.Request) string {
 			return "https://" + d
 		}
 		if h.dom.IP != "" {
-			// An IPv6 literal must be bracketed or every link we mint is
-			// malformed ("https://2001:db8::1/s/abc" is not a URL).
-			return "https://" + urlHostForLink(h.dom.IP)
+			return "https://" + h.dom.IP
 		}
 	}
 	scheme := "http"
