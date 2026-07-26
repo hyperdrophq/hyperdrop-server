@@ -33,7 +33,7 @@ func TestCreateUserGeneratedPassword(t *testing.T) {
 
 func TestCreateUserExplicitPassword(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","password":"chosen-one"}`)
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","password":"chosen-one","quotaBytes":1024}`)
 	if rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
@@ -50,8 +50,8 @@ func TestCreateUserValidation(t *testing.T) {
 	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"Bad Name"}`); rec.Code != 400 {
 		t.Fatalf("bad name: %d", rec.Code)
 	}
-	doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol"}`)
-	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol"}`); rec.Code != 409 {
+	doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","quotaBytes":1024}`)
+	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","quotaBytes":1024}`); rec.Code != 409 {
 		t.Fatalf("duplicate: %d, want 409", rec.Code)
 	}
 	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"neg","quotaBytes":-5}`); rec.Code != 400 {

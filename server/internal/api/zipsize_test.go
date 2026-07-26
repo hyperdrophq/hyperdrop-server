@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -91,12 +92,16 @@ func TestZipStreamCapRespectsCancel(t *testing.T) {
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "bundle", map[string]string{"a.txt": "alpha"})
 
-	for i := 0; i < cap(zipSem); i++ {
-		zipSem <- struct{}{}
+	// Fill every global slot, each from a DIFFERENT owner so the per-owner
+	// sub-cap isn't what blocks this request.
+	for i := 0; i < cap(zipSem.global); i++ {
+		if !zipSem.acquire(context.Background(), fmt.Sprintf("hog-%d", i)) {
+			t.Fatal("could not fill the zip slots")
+		}
 	}
 	defer func() {
-		for i := 0; i < cap(zipSem); i++ {
-			<-zipSem
+		for i := 0; i < cap(zipSem.global); i++ {
+			zipSem.release(fmt.Sprintf("hog-%d", i))
 		}
 	}()
 

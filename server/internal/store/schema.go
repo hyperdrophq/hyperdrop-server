@@ -1,6 +1,6 @@
-// Data-schema versioning: <dataDir>/schema holds an integer stamp. The
-// binary refuses to load data stamped NEWER than the schema it knows
-// (downgrade protection); anything else is stamped up to current at boot.
+// Data-schema versioning: <dataDir>/schema holds an integer stamp. There is one
+// schema (see currentSchema); the binary refuses data stamped NEWER than it
+// knows (downgrade protection) and stamps a fresh volume at boot.
 package store
 
 import (
@@ -12,13 +12,15 @@ import (
 	"strings"
 )
 
-// currentSchema is the data layout this binary writes. The stamp exists
-// for downgrade protection (a newer stamp refuses to start); bump it on
-// breaking data-format changes.
+// currentSchema is the data layout this binary writes. HyperDrop has never
+// been released, so there is exactly ONE schema and no history to carry: every
+// earlier numbering was development churn and is gone. The stamp exists purely
+// as downgrade protection — a volume written by a NEWER binary refuses to load.
 //
-// 2 (v1.6): per-user accounts — <data>/users/, owner field on share metas,
-// admin bootstrapped from HYPERDROP_ADMIN_PASSWORD (HYPERDROP_TOKEN gone).
-const currentSchema = 2
+// Bump it on a breaking data-format change. From the first release onward a bump
+// also owes a forward migration;
+// until then, a dev volume that can't be read is simply wiped.
+const currentSchema = 1
 
 // ErrSchemaTooNew: the data dir was written by a newer server binary.
 var ErrSchemaTooNew = errors.New("data schema is newer than this server — deploy the current server version")
@@ -78,5 +80,7 @@ func (s *Store) Migrate() error {
 	if cur == currentSchema {
 		return nil
 	}
+	// Only a fresh volume (stamp 0) reaches here — schemaGuard already refused
+	// anything newer, and with a single schema there is nothing older.
 	return s.writeSchema(currentSchema)
 }

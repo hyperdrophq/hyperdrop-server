@@ -1,8 +1,6 @@
 package store
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -40,34 +38,13 @@ func TestOwnerPersistsAndDefaults(t *testing.T) {
 	}
 }
 
-func TestLegacyMetaWithoutOwnerReadsAdmin(t *testing.T) {
-	s := newOwnerStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
-	// Simulate a pre-1.6 meta.json: strip the owner field.
-	metaPath := filepath.Join(s.shareDir(sh.ID), "meta.json")
-	data, err := os.ReadFile(metaPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stripped := strings.Replace(string(data), `"owner": "alice",`, "", 1)
-	if stripped == string(data) {
-		t.Fatalf("test setup: owner field not found in %s", data)
-	}
-	if err := os.WriteFile(metaPath, []byte(stripped), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.Get(sh.ID); got.Owner != "admin" {
-		t.Fatalf("legacy meta owner: %q", got.Owner)
-	}
-}
-
 func TestOwnerUsageLifecycle(t *testing.T) {
 	s := newOwnerStore(t)
 	a, _ := s.CreateShare(CreateOptions{Name: "a", Owner: "alice"})
 	b, _ := s.CreateShare(CreateOptions{Name: "b", Owner: "bob"})
 
-	addFile(t, s, a.ID, "one.txt", "12345")     // alice 5
-	addFile(t, s, a.ID, "two.txt", "1234567")   // alice 12
+	addFile(t, s, a.ID, "one.txt", "12345")      // alice 5
+	addFile(t, s, a.ID, "two.txt", "1234567")    // alice 12
 	addFile(t, s, b.ID, "big.bin", "0123456789") // bob 10
 
 	if used, n := s.OwnerUsage("alice"); used != 12 || n != 1 {

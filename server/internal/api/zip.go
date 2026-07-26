@@ -16,7 +16,10 @@ import (
 // zipSem caps concurrent zip streams — each one is a full-share disk read,
 // and a burst of them saturates a small VPS's disk and starves uploads.
 // Waiters hold no resources and give up when their client disconnects.
-var zipSem = make(chan struct{}, 2)
+// The per-owner sub-cap of 1 keeps one account's shares (however popular, or
+// however deliberately hammered) from holding every slot: two different owners
+// can still stream at once.
+var zipSem = newFairSem(2, 1)
 
 // zipNoZip64 is the boundary above which the zip needs zip64 records (whose
 // lengths the size predictor doesn't model): any single file, or the whole
@@ -92,12 +95,10 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.renderWaiting(w, sh, nil, false)
 		return
 	}
-	select {
-	case zipSem <- struct{}{}:
-		defer func() { <-zipSem }()
-	case <-r.Context().Done():
+	if !zipSem.acquire(r.Context(), sh.Owner) {
 		return // client gave up while waiting for a stream slot
 	}
+	defer zipSem.release(sh.Owner)
 	id := sh.ID
 	name := sh.Name
 	if name == "" {

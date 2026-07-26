@@ -32,6 +32,8 @@ type handler struct {
 	// Separate instances so a share-password attacker can't lock out logins.
 	pwLimit    *pwLimiter
 	loginLimit *pwLimiter
+	// createLimit throttles share creation per account (non-admins).
+	createLimit *createLimiter
 }
 
 // New returns the HTTP handler. um authenticates /api/* (except /api/health
@@ -46,7 +48,8 @@ func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager
 		return u.QuotaBytes, u.MaxShareBytes
 	}
 	h := &handler{st: st, um: um, version: version, dom: dom,
-		pwLimit: newPWLimiter(), loginLimit: newPWLimiter()}
+		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
+		createLimit: newCreateLimiter()}
 	return h.routes()
 }
 
@@ -55,17 +58,18 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.HandleFunc("POST /api/auth/login", h.login)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
-	mux.Handle("GET /api/me", h.auth(h.me))
+	mux.Handle("GET /api/me", h.auth(compressText(h.me)))
 	mux.Handle("PATCH /api/me/password", h.auth(h.changeOwnPassword))
 	mux.Handle("POST /api/shares", h.auth(h.createShare))
-	mux.Handle("GET /api/shares", h.auth(h.listShares))
-	mux.Handle("GET /api/shares/{id}", h.auth(h.getShare))
+	mux.Handle("GET /api/shares", h.auth(compressText(h.listShares)))
+	mux.Handle("GET /api/shares/{id}", h.auth(compressText(h.getShare)))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
+	mux.Handle("POST /api/shares/{id}/batch", h.auth(h.uploadBatch))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(h.linkFile))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
-	mux.Handle("GET /api/users", h.admin(h.listUsers))
+	mux.Handle("GET /api/users", h.admin(compressText(h.listUsers)))
 	mux.Handle("POST /api/users", h.admin(h.createUser))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
 	mux.Handle("PATCH /api/users/{name}", h.admin(h.updateUser))
@@ -75,8 +79,8 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/domain", h.admin(h.putDomain))
 	mux.Handle("DELETE /api/domain", h.admin(h.deleteDomain))
 	mux.HandleFunc("GET /og.png", h.ogImage)
-	mux.HandleFunc("GET /s/{id}", h.sharePage)
-	mux.HandleFunc("GET /s/{id}/status", h.shareStatus)
+	mux.HandleFunc("GET /s/{id}", compressText(h.sharePage))
+	mux.HandleFunc("GET /s/{id}/status", compressText(h.shareStatus))
 	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
 	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
 	mux.HandleFunc("GET /z/{id}", h.zipShare)
@@ -395,6 +399,16 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toShareOut(sh, caller.IsAdmin()))
 }
 
+// Manifest bounds for share creation. maxManifestFiles is what the per-share
+// meta.json can carry sanely: every commit rewrites the WHOLE file, so entry
+// count is quadratic work over the life of a share. createBodyLimit is sized
+// to hold that many entries with room to spare (~90 bytes each) plus the rest
+// of the request.
+const (
+	maxManifestFiles = 10000
+	createBodyLimit  = 4 << 20
+)
+
 func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name             string `json:"name"`
@@ -413,11 +427,25 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			Size int64  `json:"size"`
 		} `json:"files"`
 	}
-	if body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err == nil && len(body) > 0 {
+	// A LimitReader would truncate an oversized manifest into invalid JSON and
+	// report it as a syntax error — which is exactly how a 765k-file folder
+	// share used to fail. MaxBytesReader makes the size the error.
+	if body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit)); err != nil {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
+			fmt.Sprintf("share request too large (limit %d bytes) — send at most %d files in the manifest",
+				createBodyLimit, maxManifestFiles))
+		return
+	} else if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
+	}
+	if len(req.Files) > maxManifestFiles {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
+			fmt.Sprintf("manifest has %d files, the limit is %d — create the share without a manifest and upload into it",
+				len(req.Files), maxManifestFiles))
+		return
 	}
 	if req.Kind != "" && req.Kind != "note" {
 		writeError(w, http.StatusBadRequest, "unknown share kind "+req.Kind)
@@ -428,6 +456,16 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := reqUser(r)
+	// Rate-limited per account, admin exempt (they own the box). Quotas cap
+	// how much a guest can STORE; this caps how fast they can create.
+	if !u.IsAdmin() && h.createLimit != nil {
+		if retry, ok := h.createLimit.allow(u.Username, time.Now()); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
+			writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
+				"too many shares created just now — wait a moment and try again")
+			return
+		}
+	}
 	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder, Kind: req.Kind}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
@@ -463,7 +501,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, store.ErrShareTooBig):
 				writeErrorCode(w, http.StatusRequestEntityTooLarge, "share-too-big", err.Error())
 			default:
-				writeError(w, http.StatusInsufficientStorage, err.Error())
+				writeError(w, http.StatusInsufficientStorage, spaceMessage(err, u.IsAdmin()))
 			}
 			return
 		}
@@ -650,6 +688,18 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.writeUploadDone(w, entry)
 	}
+}
+
+// spaceMessage keeps the server-wide detail (how much room is left, how much
+// other uploads have promised) for the admin and gives a guest the bare fact.
+// /api/usage is admin-only for the same reason — a 507 a guest can trigger at
+// will must not become a side channel for it. Quota messages are NOT routed
+// through here: those describe the caller's own account.
+func spaceMessage(err error, isAdmin bool) string {
+	if isAdmin {
+		return err.Error()
+	}
+	return "not enough space on the server right now — ask whoever runs it"
 }
 
 // writeUploadError maps store errors to upload HTTP statuses.

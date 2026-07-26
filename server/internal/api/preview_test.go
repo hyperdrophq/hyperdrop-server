@@ -83,7 +83,7 @@ func TestIsUnfurler(t *testing.T) {
 		"curl/8.6.0",
 		"Wget/1.21.4",
 		"Go-http-client/2.0",
-		"hyperdrop/1.6.2",
+		"hyperdrop/1.0.0",
 	}
 	for _, ua := range humans {
 		if isUnfurler(ua) {

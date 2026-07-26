@@ -46,6 +46,12 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
     border-radius: 9px; box-shadow: 0 1px 4px rgba(107, 82, 242, .35);
   }
   .zip:hover { filter: brightness(1.07); text-decoration: none; }
+  .filter { display: flex; align-items: center; gap: .6rem; margin: 0 0 .9rem; }
+  .filter input { flex: 1; min-width: 0; padding: .45rem .6rem; font: inherit; font-size: .92rem;
+                  color: inherit; background: var(--card, transparent);
+                  border: 1px solid var(--hairline); border-radius: 8px; }
+  .filter input:focus { outline: 2px solid var(--sky); outline-offset: 1px; }
+  .hidden { display: none !important; }
   .empty { color: var(--muted); padding: 1.2rem 0; }
   .row { display: flex; align-items: baseline; gap: .8rem;
          padding: .45rem .3rem; border-top: 1px solid var(--hairline); }
@@ -85,10 +91,53 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 </header>
 <hr class="rule">
 {{if .Count}}<a class="zip" href="/z/{{.ID}}">Download all (.zip)</a>{{end}}
+{{if .Filter}}<div class="filter"><input id="q" type="search" placeholder="Filter {{.Count}} files by name…" autocomplete="off" spellcheck="false"><span id="qn" class="meta"></span></div>{{end}}
 <main>
 {{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
 </main>
 <footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span></footer>
+{{if .Filter}}<script>
+// Client-side filter: a share with thousands of rows is otherwise navigable
+// only by Cmd-F over a multi-megabyte page. Matching is a case-insensitive
+// substring of the file name; a directory hides when nothing in it matches,
+// and opens while a filter is active so matches aren't buried in a collapsed
+// <details>.
+(function () {
+  const q = document.getElementById("q"), out = document.getElementById("qn");
+  const rows = Array.from(document.querySelectorAll("main .row"));
+  const dirs = Array.from(document.querySelectorAll("main details.dir"));
+  const names = rows.map(r => (r.querySelector(".name")?.textContent || "").toLowerCase());
+  let timer;
+  function apply() {
+    const term = q.value.trim().toLowerCase();
+    let shown = 0;
+    rows.forEach((row, i) => {
+      const hit = term === "" || names[i].includes(term);
+      row.classList.toggle("hidden", !hit);
+      if (hit) shown++;
+    });
+    // A directory is relevant only if it still contains a visible row, and
+    // its count must describe what's VISIBLE — leaving "314 files" next to
+    // one match reads as a broken filter.
+    dirs.forEach(d => {
+      const visible = d.querySelectorAll(".row:not(.hidden)").length;
+      const hit = term === "" || visible > 0;
+      d.classList.toggle("hidden", !hit);
+      if (term !== "" && hit) d.open = true;
+      const c = d.querySelector(":scope > summary .count");
+      if (c) {
+        const total = c.dataset.total;
+        const n = term === "" ? total : visible;
+        c.textContent = n + " file" + (n === "1" || n === 1 ? "" : "s") +
+          (term !== "" && visible < Number(total) ? " matching" : "");
+      }
+    });
+    out.textContent = term === "" ? "" : shown + " of " + rows.length + " match";
+  }
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(apply, 120); });
+  q.addEventListener("search", apply);
+})();
+</script>{{end}}
 {{if .AnyPending}}<script>
 const shareID = {{.ID}};
 async function tick() {
@@ -114,8 +163,8 @@ tick();
 {{define "mark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#g{{.}})"/><path d="M32 14 L46 31 H38 V46 H26 V31 H18 Z" fill="#fff"/></svg>{{end}}
 {{define "foldermark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="gdir{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#gdir{{.}})"/><path d="M12 20 a3 3 0 0 1 3 -3 h11 l5 5 h18 a3 3 0 0 1 3 3 v19 a3 3 0 0 1 -3 3 H15 a3 3 0 0 1 -3 -3 Z" fill="#fff"/></svg>{{end}}
 {{define "filemark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="gdoc{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#gdoc{{.}})"/><path d="M22 14 h13 l9 9 v25 a3 3 0 0 1 -3 3 H22 a3 3 0 0 1 -3 -3 V17 a3 3 0 0 1 3 -3 Z" fill="#fff"/><path d="M35 14 l9 9 h-9 Z" fill="#6B52F2" fill-opacity=".45"/></svg>{{end}}
-{{define "node"}}{{range .Dirs}}<details class="dir" open>
-<summary><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1 L7 5 L3 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.Name}}</span><span class="count">{{.Count}} file{{if ne .Count 1}}s{{end}}</span></summary>
+{{define "node"}}{{range .Dirs}}<details class="dir"{{if .Open}} open{{end}}>
+<summary><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1 L7 5 L3 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.Name}}</span><span class="count" data-total="{{.Count}}">{{.Count}} file{{if ne .Count 1}}s{{end}}</span></summary>
 <div class="children">{{template "node" .}}</div>
 </details>{{end}}{{range .Files}}{{if .Pending}}<div class="row" data-slug="{{.Slug}}">
 <span class="name pending">{{.Name}}</span>
@@ -144,6 +193,21 @@ type treeNode struct {
 	Count int // files anywhere beneath this node
 	Dirs  []*treeNode
 	Files []listingFile
+	// Open renders this directory expanded. Set per node (not read off the
+	// page data) because the recursive "node" template rebinds $ to the node
+	// it was handed.
+	Open bool
+}
+
+// setTreeOpen marks every directory in the tree expanded (or not).
+func setTreeOpen(n *treeNode, open bool) {
+	if n == nil {
+		return
+	}
+	n.Open = open
+	for _, d := range n.Dirs {
+		setTreeOpen(d, open)
+	}
 }
 
 // buildTree turns slash-separated relative paths (in Name) into a nested
@@ -197,7 +261,14 @@ type listingData struct {
 	TotalSize  string
 	Tree       *treeNode
 	AnyPending bool
-	OG         template.HTML
+	// Expand: open every directory on load. Cheap and friendly for a normal
+	// share; past listingCollapseAbove files it makes the browser lay out
+	// thousands of rows at once, so big shares open collapsed instead.
+	Expand bool
+	// Filter: show the name filter box (only worth its script past a size
+	// where scanning by eye stops working).
+	Filter bool
+	OG     template.HTML
 }
 
 func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
@@ -251,13 +322,25 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 			Slug:    f.Slug,
 		})
 	}
+	tree := buildTree(files)
+	setTreeOpen(tree, len(sh.Files) <= listingCollapseAbove)
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
-		TotalSize: humanSize(total), Tree: buildTree(files), AnyPending: sh.AnyPending(),
-		OG: h.shareCard(r, sh).tags()}
+		TotalSize: humanSize(total), Tree: tree, AnyPending: sh.AnyPending(),
+		Expand: len(sh.Files) <= listingCollapseAbove,
+		Filter: len(sh.Files) >= listingFilterAbove,
+		OG:     h.shareCard(r, sh).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
 	listingTmpl.Execute(w, data)
 }
+
+// Listing behaviour thresholds. Below collapse, everything opens as before;
+// at/above filter, the page gains a name filter (a thousand rows can't be
+// scanned by eye).
+const (
+	listingCollapseAbove = 200
+	listingFilterAbove   = 50
+)
 
 func humanSize(n int64) string {
 	const unit = 1024

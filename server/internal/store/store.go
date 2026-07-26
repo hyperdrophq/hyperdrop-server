@@ -104,8 +104,7 @@ type FileEntry struct {
 type Share struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Owner is the username the share belongs to. Metas written before 1.6
-	// have no owner field; getRaw defaults it to "admin".
+	// Owner is the username the share belongs to (always set).
 	Owner string `json:"owner,omitempty"`
 	// Folder marks a share created from a single folder (declared by the
 	// client at creation); the listing page shows a folder icon for it
@@ -129,7 +128,7 @@ type Share struct {
 	// Pending holds scheduled password/expiry changes (at most one per
 	// kind), applied when their time comes. See edit.go.
 	Pending []PendingAction `json:"pending,omitempty"`
-	Files   []FileEntry     `json:"files"`
+	Files   []FileEntry     `json:"files,omitempty"`
 }
 
 // Expired reports whether the share's expiry has passed.
@@ -442,11 +441,16 @@ func (s *Store) getRaw(id string) (Share, error) {
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return Share{}, fmt.Errorf("corrupt meta for %s: %w", id, err)
 	}
-	if sh.Files == nil {
+	// Entries always come from the log. A share dir with a meta but
+	// no log is one whose creation didn't finish — empty, not broken.
+	files, ferr := s.readEntries(id)
+	switch {
+	case ferr == nil:
+		sh.Files = files
+	case errors.Is(ferr, fs.ErrNotExist):
 		sh.Files = []FileEntry{}
-	}
-	if sh.Owner == "" {
-		sh.Owner = "admin" // metas written before 1.6 carry no owner
+	default:
+		return Share{}, fmt.Errorf("corrupt entries for %s: %w", id, ferr)
 	}
 	return sh, nil
 }
@@ -682,7 +686,10 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 		}
 		return FileEntry{}, err
 	}
-	if err := s.writeMeta(sh); err != nil {
+	// One appended record — NOT a whole-share rewrite. This is the path that
+	// runs once per file, and rewriting every entry here is what made a big
+	// folder share quadratic.
+	if err := s.appendFileEntry(sh, entry); err != nil {
 		return FileEntry{}, err
 	}
 	// The bytes are on disk now — stop counting them against the hold too.
@@ -881,11 +888,31 @@ func (s *Store) shareDir(id string) string {
 // mutation funnels through here, so it is also the single point that keeps
 // the per-owner usage index current.
 func (s *Store) writeMeta(sh Share) error {
-	data, err := json.MarshalIndent(sh, "", "  ")
+	// The file entries live in their own append-only log (see entries.go), so
+	// meta.json holds share-level fields only — that's what makes a commit
+	// O(1) instead of a full rewrite. Writing the log FIRST means a crash in
+	// between leaves entries that meta.json doesn't yet mention (harmless and
+	// self-correcting) rather than a share whose files vanished.
+	if err := s.writeEntries(sh.ID, sh.Files); err != nil {
+		return err
+	}
+	meta := sh
+	meta.Files = nil
+	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
 	}
 	if err := writeFileSync(filepath.Join(s.shareDir(sh.ID), "meta.json"), data); err != nil {
+		return err
+	}
+	s.noteShareMeta(sh)
+	return nil
+}
+
+// appendFileEntry persists ONE committed entry (the hot path) and refreshes the
+// usage index from the caller's already-updated share. sh must carry the entry.
+func (s *Store) appendFileEntry(sh Share, entry FileEntry) error {
+	if err := s.appendEntry(sh.ID, entryRecord{Op: entryPut, FileEntry: entry}); err != nil {
 		return err
 	}
 	s.noteShareMeta(sh)

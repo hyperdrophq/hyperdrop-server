@@ -63,6 +63,15 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
 	}
+	// An account with no quota is not merely generous — an unset limit skips
+	// the per-owner admission check entirely, so the only thing between that
+	// account and a full disk is the system reserve floor. Creation therefore
+	// refuses to guess: send a quota, or 0 to mean "no limit" deliberately.
+	if req.QuotaBytes == nil {
+		writeErrorCode(w, http.StatusBadRequest, "quota-required",
+			"set a storage quota for this account (quotaBytes; send 0 for no limit)")
+		return
+	}
 	s, err := req.settings()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

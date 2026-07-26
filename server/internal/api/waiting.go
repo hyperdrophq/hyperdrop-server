@@ -69,7 +69,7 @@ function human(n) {
 }
 async function tick() {
   try {
-    const res = await fetch("/s/" + shareID + "/status", {cache: "no-store"});
+    const res = await fetch("/s/" + shareID + "/status" + (slug ? "?slug=" + encodeURIComponent(slug) : ""), {cache: "no-store"});
     if (res.status === 404) {
       // The share existed when this page was served, so vanishing mid-wait
       // means the sender canceled (or removed) it — say so, and drop the
@@ -82,7 +82,9 @@ async function tick() {
     }
     if (res.status === 401) { location.reload(); return; } // password gate re-renders
     const st = await res.json();
-    const f = slug ? st.files.find(x => x.slug === slug) : null;
+    // The server returns just this slug's entry (a big share sends no
+    // per-file array at all).
+    const f = slug ? (st.file || (st.files || []).find(x => x.slug === slug)) : null;
     const done = slug ? (f ? f.complete : st.complete) : st.complete;
     if (done) { location.reload(); return; }
     const bytes = f ? f.bytes : st.uploadedBytes;

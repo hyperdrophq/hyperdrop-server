@@ -1,0 +1,154 @@
+package store
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+// A share's file entries live in an append-only log, `entries.jsonl`, instead
+// of inside meta.json.
+//
+// Why: meta.json is rewritten WHOLE (marshal + fsync) on every change, so with
+// the entries inside it, committing N files cost O(N²) — measured at ~7 minutes
+// of pure churn and ~94 GiB of writes for a 20k-file share, and days for a
+// 765k-file one. Appending one line per commit makes that O(N).
+//
+// Why a log rather than one file per entry: reads stay a single sequential file
+// (a listing, zip or status poll needs every entry, and 10k `open()` calls per
+// request is its own problem), and a share never grows a 10k-inode directory.
+//
+// Format: one JSON object per line, `{"op":"put"|"del", …FileEntry}`. Later
+// records supersede earlier ones for the same path, so a re-upload or a replace
+// is another append. writeMeta rewrites the log from the live set, which is
+// also how it gets compacted.
+const entriesFileName = "entries.jsonl"
+
+type entryOp string
+
+const (
+	entryPut entryOp = "put"
+	entryDel entryOp = "del"
+)
+
+type entryRecord struct {
+	Op entryOp `json:"op"`
+	FileEntry
+}
+
+func (s *Store) entriesPath(id string) string {
+	return filepath.Join(s.shareDir(id), entriesFileName)
+}
+
+// hasEntriesLog reports whether this share's entries have been moved out of
+// meta.json yet (false only for a share whose creation did not finish).
+func (s *Store) hasEntriesLog(id string) bool {
+	_, err := os.Stat(s.entriesPath(id))
+	return err == nil
+}
+
+// appendEntry adds ONE record to the log and fsyncs it — the O(1) commit path.
+func (s *Store) appendEntry(id string, rec entryRecord) error {
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	f, err := os.OpenFile(s.entriesPath(id), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(line); err != nil {
+		f.Close()
+		return err
+	}
+	// Without the fsync a power loss can leave the bytes on disk but the
+	// entry invisible — the same guarantee writeFileSync gives meta.json.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// writeEntries rewrites the whole log from files (tmp + fsync + rename). This
+// is how the log is created and compacted; callers that already hold the full
+// set use it instead of appending.
+func (s *Store) writeEntries(id string, files []FileEntry) error {
+	var buf []byte
+	for _, f := range files {
+		line, err := json.Marshal(entryRecord{Op: entryPut, FileEntry: f})
+		if err != nil {
+			return err
+		}
+		buf = append(buf, line...)
+		buf = append(buf, '\n')
+	}
+	return writeFileSync(s.entriesPath(id), buf)
+}
+
+// readEntries replays the log into the live entry set: later records win for a
+// given path, "del" drops it, and first-appearance order is preserved (matching
+// how entries used to accumulate in meta.json).
+//
+// A crash mid-append can leave a partial final line; it's ignored rather than
+// failing the whole share — the client re-uploads that file, and the bytes are
+// only ever committed after the record lands.
+func (s *Store) readEntries(id string) ([]FileEntry, error) {
+	f, err := os.Open(s.entriesPath(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fs.ErrNotExist
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var out []FileEntry
+	at := map[string]int{} // path → index in out
+	sc := bufio.NewScanner(f)
+	// A single entry is small, but a long path plus a hash can exceed the
+	// default 64 KiB token limit on pathological input.
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var rec entryRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			// Torn trailing write (or a line from a newer format): stop here
+			// rather than guessing — everything before it is intact.
+			break
+		}
+		switch rec.Op {
+		case entryDel:
+			if i, ok := at[rec.Path]; ok {
+				out = append(out[:i], out[i+1:]...)
+				delete(at, rec.Path)
+				for p, j := range at {
+					if j > i {
+						at[p] = j - 1
+					}
+				}
+			}
+		default: // put (also the zero value, for forward tolerance)
+			if i, ok := at[rec.Path]; ok {
+				out[i] = rec.FileEntry
+				continue
+			}
+			at[rec.Path] = len(out)
+			out = append(out, rec.FileEntry)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []FileEntry{}
+	}
+	return out, nil
+}

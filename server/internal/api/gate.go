@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,11 +17,23 @@ import (
 // password attempts pegs a 1-vCPU box.
 var bcryptSem = make(chan struct{}, 2)
 
-// passwordMatches runs the bcrypt compare under the concurrency cap.
-func passwordMatches(hash, password string) bool {
-	bcryptSem <- struct{}{}
-	defer func() { <-bcryptSem }()
-	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+// shareBcryptSem adds per-owner fairness to the share-password compares: one
+// account's protected shares can hold at most one of the two slots, so a guest
+// (or a stranger hammering that guest's links) can't stall everyone else's
+// password checks. Login compares keep the plain global cap — their key would
+// have to come from request input, and they already have the per-IP lockout.
+var shareBcryptSem = newFairSem(cap(bcryptSem), 1)
+
+// passwordMatchesForOwner runs a share-password compare under the owner-fair
+// cap. aborted = ctx ended while queueing for a slot (the client gave up), and
+// is reported separately from a wrong password so a disconnect never counts
+// against the guess budget of whoever's IP it was.
+func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) (matched, aborted bool) {
+	if !shareBcryptSem.acquire(ctx, owner) {
+		return false, true
+	}
+	defer shareBcryptSem.release(owner)
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil, false
 }
 
 // loadPublicShare fetches the share for a public route and enforces access:
@@ -53,7 +66,11 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 			h.renderLockedOut(w, until, now)
 			return store.Share{}, false
 		}
-		if passwordMatches(sh.PasswordHash, pw) {
+		matched, aborted := passwordMatchesForOwner(r.Context(), sh.Owner, sh.PasswordHash, pw)
+		if aborted {
+			return store.Share{}, false // client gave up waiting for a compare slot
+		}
+		if matched {
 			h.pwLimit.success(ip)
 			h.setAccessCookie(w, r, sh.ID, sh.PasswordGen)
 			return sh, true
@@ -101,7 +118,11 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		!strings.Contains(u.Path, "\\") {
 		next = u.Path
 	}
-	if !passwordMatches(sh.PasswordHash, r.FormValue("password")) {
+	matched, aborted := passwordMatchesForOwner(r.Context(), sh.Owner, sh.PasswordHash, r.FormValue("password"))
+	if aborted {
+		return // client gave up waiting for a compare slot
+	}
+	if !matched {
 		h.pwLimit.fail(ip, now)
 		if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
 			h.renderLockedOut(w, until, now)
