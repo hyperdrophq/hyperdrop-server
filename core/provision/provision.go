@@ -23,8 +23,10 @@ import (
 var Script string
 
 const (
-	RemoteTarballPath = "/tmp/hyperdrop-server-src.tar.gz"
-	RemoteScriptPath  = "/tmp/hyperdrop-provision.sh"
+	// RemoteBinaryPath is the gzipped prebuilt server binary — the whole
+	// payload. Nothing is compiled on the target.
+	RemoteBinaryPath = "/tmp/hyperdrop-server.gz"
+	RemoteScriptPath = "/tmp/hyperdrop-provision.sh"
 	// RemoteRunPath wraps the script with env + log/exit bookkeeping; it holds
 	// the token, so it is uploaded mode 0600 (and the launcher re-chmods).
 	RemoteRunPath = "/tmp/hyperdrop-run.sh"
@@ -73,6 +75,9 @@ type Request struct {
 	// stored client-side beyond the pending-install keychain entry.
 	AdminPassword string
 	AcmeCA        string
+	// binarySHA256 is filled in by Provision once the payload is known; the
+	// script re-hashes the uploaded file and refuses a mismatch.
+	binarySHA256 string
 }
 
 type Event struct {
@@ -100,15 +105,47 @@ type ScriptError struct {
 func (e *ScriptError) Error() string { return fmt.Sprintf("provisioning failed at %s", e.Label) }
 
 type Provisioner struct {
-	Dialer  Dialer
-	Tarball []byte
-	Script  string
+	Dialer Dialer
+	// ServerBinary returns the GZIPPED static server binary for a Linux
+	// GOARCH — called after the target's own architecture is probed, so
+	// only the matching build ever goes over the wire.
+	ServerBinary func(goarch string) ([]byte, error)
+	Script       string
 	// PollInterval between log polls (0 = 1 s). Sleep replaces the real
 	// sleep in tests.
 	PollInterval time.Duration
 	Sleep        func(time.Duration)
 	// Now replaces the real clock in tests (offline-budget accounting).
 	Now func() time.Time
+}
+
+// ArchProbeCommand asks the target what it is. Kept as a constant so the
+// e2e harness and tests use the exact command the provisioner runs.
+const ArchProbeCommand = "uname -m"
+
+// serverBinaryFor probes the target's architecture and loads the matching
+// gzipped build.
+func (p *Provisioner) serverBinaryFor(session Session) ([]byte, error) {
+	if p.ServerBinary == nil {
+		return nil, errors.New("no server binary source configured")
+	}
+	var out strings.Builder
+	exit, err := session.Execute(ArchProbeCommand, func(line string) {
+		if out.Len() == 0 {
+			out.WriteString(line)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if exit != 0 {
+		return nil, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", ArchProbeCommand, exit)
+	}
+	goarch, err := ArchFor(out.String())
+	if err != nil {
+		return nil, err
+	}
+	return p.ServerBinary(goarch)
 }
 
 func (p *Provisioner) sleep(d time.Duration) {
@@ -152,10 +189,19 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	}
 	defer func() { session.Close() }()
 
+	// Which build to send is the target's decision: ask before uploading
+	// 5 MB, so a mismatch is a sentence about CPUs instead of an
+	// exec-format error nobody can read.
+	binary, err := p.serverBinaryFor(session)
+	if err != nil {
+		return err
+	}
+	req.binarySHA256 = SHA256Hex(binary)
+
 	// Stage everything under .new names so a still-running earlier run never
 	// has its files truncated underneath it; the launcher mv's them into
 	// place only when it actually starts a fresh run.
-	if err := session.Upload(p.Tarball, RemoteTarballPath+".new"); err != nil {
+	if err := session.Upload(binary, RemoteBinaryPath+".new"); err != nil {
 		return err
 	}
 	if err := session.Upload([]byte(script), RemoteScriptPath+".new"); err != nil {
@@ -368,7 +414,7 @@ func LaunchCommand() string {
 			`command -v nohup >/dev/null 2>&1 && D="$D nohup"; `+
 			`$D sh %[5]s </dev/null >/dev/null 2>&1 & echo $! >%[1]s; sleep 1; `+
 			`if kill -0 $! 2>/dev/null || [ -f %[2]s ]; then echo STARTED; else echo FAILED; fi; fi'`,
-		RemotePIDPath, RemoteExitPath, RemoteTarballPath, RemoteScriptPath, RemoteRunPath, RemoteLogPath)
+		RemotePIDPath, RemoteExitPath, RemoteBinaryPath, RemoteScriptPath, RemoteRunPath, RemoteLogPath)
 }
 
 // pollCommand prints the log's complete lines after line `after` (capturing
@@ -419,6 +465,9 @@ func NeedsSudo(user string) bool { return user != "" && user != "root" }
 // needs.
 func envAssigns(req Request) []string {
 	env := []string{"HYPERDROP_ADMIN_PASSWORD=" + shellQuote(req.AdminPassword)}
+	if req.binarySHA256 != "" {
+		env = append(env, "HYPERDROP_BIN_SHA256="+shellQuote(req.binarySHA256))
+	}
 	if IsPublicIPv4(req.Host) {
 		env = append(env, "HYPERDROP_IP="+shellQuote(req.Host))
 	}

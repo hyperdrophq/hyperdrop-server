@@ -1,17 +1,26 @@
 #!/bin/sh
 # HyperDrop server provisioner. Runs as root on the target VPS. Idempotent:
-# safe to re-run for redeploys and upgrades (data lives in the
-# hyperdrop-data volume and survives).
+# safe to re-run for redeploys and upgrades (data lives in /var/lib/hyperdrop
+# and survives).
+#
+# The payload is a PREBUILT static binary (CGO_ENABLED=0) uploaded by the
+# client — nothing is compiled here, no package manager is touched, and no
+# container runtime is installed. That is what makes this work the same on
+# Ubuntu, Debian, RHEL-family, an EOL distro whose mirrors are gone, and
+# inside an LXC container. The only host requirement is systemd.
 #
 # Inputs (env):
 #   HYPERDROP_ADMIN_PASSWORD  required — first-boot admin password (the server
 #                             creates the admin account from it once; an
 #                             existing admin always wins)
+#   HYPERDROP_BIN_SHA256  optional — sha256 of the uploaded .gz; verified
 #   HYPERDROP_IP          optional — public IPv4; enables HTTPS via LE IP cert
 #   HYPERDROP_ACME_EMAIL  optional — ACME account email
 #   HYPERDROP_ACME_CA     optional — ACME directory override (staging/tests)
+#   HYPERDROP_UNINSTALL   optional — 1 = remove the service and binary
+#   HYPERDROP_PURGE       optional — 1 = with UNINSTALL, also delete the data
 #
-# Expects the server source at /tmp/hyperdrop-server-src.tar.gz (uploaded by
+# Expects the gzipped server binary at /tmp/hyperdrop-server.gz (uploaded by
 # the client before running this script).
 #
 # Progress protocol (parsed by the HyperDrop apps):
@@ -21,127 +30,233 @@
 
 set -eu
 
-SRC_TARBALL=/tmp/hyperdrop-server-src.tar.gz
-SRC_DIR=/opt/hyperdrop/src
-IMAGE=hyperdrop-server:latest
-CONTAINER=hyperdrop
-VOLUME=hyperdrop-data
+BIN_GZ=/tmp/hyperdrop-server.gz
+# /usr/local/bin, NOT a lib dir: on SELinux systems a binary under
+# /usr/local/lib is labelled lib_t, the service stays in the init_t domain,
+# and its OUTBOUND connections are denied — silently, because the denials are
+# dontaudit'ed. Let's Encrypt then never issues a certificate. A bin_t binary
+# transitions to unconfined_service_t, which works. (Verified on CentOS
+# Stream 8 with SELinux enforcing.)
+BIN=/usr/local/bin/hyperdrop-server
+DATA_DIR=/var/lib/hyperdrop
+CONF_DIR=/etc/hyperdrop
+ENV_FILE="$CONF_DIR/server.env"
+UNIT=/etc/systemd/system/hyperdrop.service
+SVC_USER=hyperdrop
 
 fail() {
     echo "HYPERDROP-FAIL:$1" >&2
     exit 1
 }
 
+# ---------------------------------------------------------------- uninstall
+
+if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
+    [ "$(id -u)" = "0" ] || fail "must run as root"
+    echo "HYPERDROP-STEP:1:uninstall"
+    systemctl disable --now hyperdrop >/dev/null 2>&1 || true
+    rm -f "$UNIT"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed hyperdrop >/dev/null 2>&1 || true
+    # Only our own files — INSTALL_DIR is /usr/local/bin, shared with the
+    # rest of the system, so never remove the directory itself.
+    rm -f "$BIN" "$BIN.old"
+    rm -rf "$CONF_DIR"
+    if [ "${HYPERDROP_PURGE:-}" = "1" ]; then
+        # Only ever the directory this installer created — never a wildcard.
+        rm -rf "$DATA_DIR"
+        userdel "$SVC_USER" >/dev/null 2>&1 || true
+    fi
+    rm -f "$BIN_GZ"
+    echo "HYPERDROP-DONE"
+    exit 0
+fi
+
+# ---------------------------------------------------------------- preflight
+
+echo "HYPERDROP-STEP:1:preflight"
 [ "$(id -u)" = "0" ] || fail "must run as root"
 [ -n "${HYPERDROP_ADMIN_PASSWORD:-}" ] || fail "HYPERDROP_ADMIN_PASSWORD not set"
-[ -f "$SRC_TARBALL" ] || fail "source tarball missing at $SRC_TARBALL"
+[ -f "$BIN_GZ" ] || fail "server binary missing at $BIN_GZ"
 
-echo "HYPERDROP-STEP:1:docker"
-# Small VPSes (<1.5 GB RAM, no swap) get a 1 GB swapfile first: the server
-# is compiled on-box by `docker build`, and the Go compiler on a 512 MB
-# machine runs out of memory without it. Idempotent, persisted via fstab.
-if [ ! -f /swapfile ]; then
-    mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
-    has_swap=$(awk 'NR>1 {print $1}' /proc/swaps 2>/dev/null)
-    if [ "$mem_kb" -gt 0 ] && [ "$mem_kb" -lt 1500000 ] && [ -z "$has_swap" ]; then
-        echo "small server: adding a 1 GB swapfile so the build cannot run out of memory…"
-        if fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 >/dev/null 2>&1; then
-            chmod 600 /swapfile
-            mkswap /swapfile >/dev/null 2>&1 || true
-            swapon /swapfile 2>/dev/null || true
-            if ! grep -q '^/swapfile' /etc/fstab 2>/dev/null; then
-                echo '/swapfile none swap sw 0 0' >>/etc/fstab
-            fi
-        fi
+# systemd is the one host dependency. Say so plainly rather than half
+# installing and leaving a binary nothing ever starts.
+[ -d /run/systemd/system ] || fail "no-systemd"
+command -v systemctl >/dev/null 2>&1 || fail "no-systemd"
+command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
+
+# Integrity: a truncated upload must fail HERE, not as an exec-format error
+# five steps later. Skipped (loudly) when the box has no sha256 tool.
+if [ -n "${HYPERDROP_BIN_SHA256:-}" ]; then
+    actual=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$BIN_GZ" | cut -d' ' -f1)
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "$BIN_GZ" | cut -d' ' -f1)
+    fi
+    if [ -z "$actual" ]; then
+        echo "no sha256 tool on this host — skipping upload integrity check"
+    elif [ "$actual" != "$HYPERDROP_BIN_SHA256" ]; then
+        fail "binary-corrupt"
     fi
 fi
-if ! command -v docker >/dev/null 2>&1; then
-    # Fresh cloud VMs run their own package updates on first boot
-    # (cloud-init, unattended-upgrades) and hold the dpkg lock — installing
-    # Docker right away fails with "Could not get lock". Wait them out.
-    if command -v cloud-init >/dev/null 2>&1; then
-        # Cap the wait: a wedged cloud-init must not hang provisioning forever.
-        if command -v timeout >/dev/null 2>&1; then
-            timeout 600 cloud-init status --wait >/dev/null 2>&1 || true
-        else
-            cloud-init status --wait >/dev/null 2>&1 || true
-        fi
-    fi
-    if command -v apt-get >/dev/null 2>&1; then
-        n=0
-        while ! apt-get -qq -o DPkg::Lock::Timeout=10 check >/dev/null 2>&1; do
-            n=$((n + 1))
-            if [ "$n" -eq 1 ]; then echo "waiting for the system's first-boot package updates to finish…"; fi
-            if [ "$n" -gt 40 ]; then fail "another package manager held the apt lock for over 10 minutes"; fi
-            sleep 5
-        done
-    fi
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL https://get.docker.com | sh || fail "docker install"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO- https://get.docker.com | sh || fail "docker install"
-    else
-        fail "need curl or wget to install docker"
-    fi
+
+arch=$(uname -m 2>/dev/null || echo unknown)
+case "$arch" in
+    x86_64 | amd64 | aarch64 | arm64) : ;;
+    *) fail "arch-unsupported" ;;
+esac
+echo "host: $(uname -s) $arch, systemd $(systemctl --version 2>/dev/null | head -1 | awk '{print $2}')"
+
+# ------------------------------------------------------------------ install
+
+echo "HYPERDROP-STEP:2:install"
+if ! id -u "$SVC_USER" >/dev/null 2>&1; then
+    # --system is portable across shadow-utils and busybox variants; fall
+    # back to adduser for images that ship only that.
+    useradd --system --no-create-home --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SVC_USER" >/dev/null 2>&1 ||
+        useradd -r -M -d "$DATA_DIR" -s /bin/false "$SVC_USER" >/dev/null 2>&1 ||
+        adduser -S -H -h "$DATA_DIR" "$SVC_USER" >/dev/null 2>&1 ||
+        fail "could not create the $SVC_USER system user"
 fi
-docker info >/dev/null 2>&1 || fail "docker daemon not running"
+mkdir -p "$(dirname "$BIN")" "$CONF_DIR" "$DATA_DIR"
+chmod 0700 "$CONF_DIR"
+chmod 0700 "$DATA_DIR"
+chown -R "$SVC_USER" "$DATA_DIR" 2>/dev/null || true
 
-echo "HYPERDROP-STEP:2:extract"
-rm -rf "$SRC_DIR"
-mkdir -p "$SRC_DIR"
-# Tarballs built by macOS bsdtar carry Apple xattr pax headers; GNU tar
-# warns once per file ("Ignoring unknown extended header keyword…") and
-# floods the log. Suppress when the flag exists (GNU tar); harmless keys
-# are skipped either way.
-TAR_QUIET=""
-if tar --warning=no-unknown-keys --version >/dev/null 2>&1; then
-    TAR_QUIET="--warning=no-unknown-keys"
+gzip -dc "$BIN_GZ" > "$BIN.new" || fail "unpack server binary"
+chmod 0755 "$BIN.new"
+# NB: never run the binary bare to "smoke test" it — any argv it doesn't
+# recognise means "serve", and it would block here forever. The schema step
+# below exercises it with a subcommand that exits.
+# Keep the outgoing binary: if the new one can't serve, step 5 puts it back.
+if [ -f "$BIN" ]; then
+    cp -f "$BIN" "$BIN.old"
 fi
-tar $TAR_QUIET -xzf "$SRC_TARBALL" -C "$SRC_DIR" || fail "extract source"
+mv -f "$BIN.new" "$BIN"
+# Give it the bin_t label (see the BIN comment above). restorecon is the
+# right tool; chcon is the fallback; neither existing is fine (no SELinux).
+restorecon -F "$BIN" >/dev/null 2>&1 || chcon -t bin_t "$BIN" >/dev/null 2>&1 || true
 
-echo "HYPERDROP-STEP:3:build"
-# DOCKER_BUILDKIT=1: the Dockerfile uses BuildKit cache mounts (incremental
-# Go compiles across updates). Default since Docker 23; the env makes older
-# pre-existing daemons (≥18.09) use it too.
-DOCKER_BUILDKIT=1 docker build -t "$IMAGE" "$SRC_DIR" || fail "docker build"
+# ------------------------------------------------------------------- schema
 
-echo "HYPERDROP-STEP:4:volume"
-docker volume create "$VOLUME" >/dev/null || fail "docker volume"
-
-# Downgrade guard: before we tear down the running container, verify THIS
-# freshly-built image can load the existing data volume. A data schema newer
-# than this binary (exit 3) means the client app is out of date — abort with a
-# distinct label and leave the working server untouched. Exit 0 = ok to deploy;
-# any other non-zero = the check itself failed (broken image / unreadable data).
+echo "HYPERDROP-STEP:3:schema"
+# Downgrade guard, run BEFORE the service is touched: data written by a NEWER
+# server (exit 3) means this client is out of date — abort with the running
+# server still serving, exactly as the container-era check did.
 rc=0
-docker run --rm -v "$VOLUME":/data "$IMAGE" checkschema || rc=$?
-[ "$rc" = 3 ] && fail "app-outdated"
-[ "$rc" = 0 ] || fail "schema-check"
+HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema || rc=$?
+if [ "$rc" != "0" ]; then
+    # Restore the previous binary before bailing: the box keeps what worked.
+    if [ -f "$BIN.old" ]; then mv -f "$BIN.old" "$BIN"; fi
+    [ "$rc" = "3" ] && fail "app-outdated"
+    fail "schema-check"
+fi
 
-echo "HYPERDROP-STEP:5:run"
-docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-# Log rotation (--log-opt): unbounded json-file logs are the classic
-# years-later disk killer on a set-and-forget server.
-docker run -d --name "$CONTAINER" --restart unless-stopped \
-    --log-opt max-size=20m --log-opt max-file=3 \
-    -p 80:80 -p 443:443 \
-    -v "$VOLUME":/data \
-    -e HYPERDROP_ADMIN_PASSWORD="$HYPERDROP_ADMIN_PASSWORD" \
-    -e HYPERDROP_IP="${HYPERDROP_IP:-}" \
-    -e HYPERDROP_ACME_EMAIL="${HYPERDROP_ACME_EMAIL:-}" \
-    -e HYPERDROP_ACME_CA="${HYPERDROP_ACME_CA:-}" \
-    "$IMAGE" >/dev/null || fail "docker run"
+# ------------------------------------------------------------------ service
 
-echo "HYPERDROP-STEP:6:health"
+echo "HYPERDROP-STEP:4:service"
+umask 077
+cat > "$ENV_FILE" <<EOF
+HYPERDROP_DATA=$DATA_DIR
+HYPERDROP_ADMIN_PASSWORD=$HYPERDROP_ADMIN_PASSWORD
+HYPERDROP_IP=${HYPERDROP_IP:-}
+HYPERDROP_ACME_EMAIL=${HYPERDROP_ACME_EMAIL:-}
+HYPERDROP_ACME_CA=${HYPERDROP_ACME_CA:-}
+EOF
+chmod 0600 "$ENV_FILE"
+umask 022
+
+# Binding :80/:443 as a non-root user needs an ambient capability. Some
+# unprivileged containers drop it from the bounding set entirely, and a unit
+# that asks for it there never starts — so check the host's own bounding set
+# and fall back to root rather than shipping a service that can't run.
+svc_user="$SVC_USER"
+caps="AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
+if systemd-detect-virt --container >/dev/null 2>&1; then
+    # In a container the capability may be unavailable no matter what the
+    # unit asks for; root inside an already-isolated container is the
+    # pragmatic choice, and the other sandboxing directives still apply.
+    echo "container detected ($(systemd-detect-virt --container 2>/dev/null)) — running the service as root"
+    svc_user=root
+    caps=""
+fi
+
+# The schema check above ran as ROOT and creates files in the data directory
+# (the schema stamp, the server secret). If the service then starts as a
+# non-root user it cannot read them — "open /var/lib/hyperdrop/secret:
+# permission denied", restart-looping forever. Re-own everything now that
+# the final service user is known. (Containers never hit this: there the
+# service runs as root too.)
+chown -R "$svc_user" "$DATA_DIR" 2>/dev/null || true
+
+cat > "$UNIT" <<EOF
+[Unit]
+Description=HyperDrop file share server
+Documentation=https://github.com/hyperdrophq/hyperdrop-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$svc_user
+ExecStart=$BIN
+EnvironmentFile=$ENV_FILE
+WorkingDirectory=$DATA_DIR
+Restart=always
+RestartSec=2
+$caps
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=$DATA_DIR
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload || fail "systemctl daemon-reload"
+systemctl enable hyperdrop >/dev/null 2>&1 || fail "systemctl enable"
+systemctl restart hyperdrop || fail "systemctl restart"
+
+# ------------------------------------------------------------------- health
+
+echo "HYPERDROP-STEP:5:health"
+probe_health() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS http://127.0.0.1/api/health >/dev/null 2>&1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- http://127.0.0.1/api/health >/dev/null 2>&1
+    else
+        # No HTTP client on the box: fall back to systemd's own view.
+        systemctl is-active --quiet hyperdrop
+    fi
+}
+
 i=0
 while [ $i -lt 30 ]; do
     i=$((i + 1))
     sleep 1
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsS http://127.0.0.1/api/health >/dev/null 2>&1 && { echo "HYPERDROP-DONE"; exit 0; }
-    else
-        wget -qO- http://127.0.0.1/api/health >/dev/null 2>&1 && { echo "HYPERDROP-DONE"; exit 0; }
+    if probe_health; then
+        rm -f "$BIN.old" "$BIN_GZ"
+        echo "HYPERDROP-DONE"
+        exit 0
     fi
 done
-docker logs --tail 20 "$CONTAINER" >&2 || true
+
+journalctl -u hyperdrop -n 20 --no-pager >&2 2>/dev/null || true
+
+# An UPDATE that can't serve must not leave the box worse than it was: put
+# the previous binary back and restart it. This is the safety net the
+# rebuild-the-image flow never had.
+if [ -f "$BIN.old" ]; then
+    echo "new server did not become healthy — rolling back to the previous binary" >&2
+    mv -f "$BIN.old" "$BIN"
+    systemctl restart hyperdrop >/dev/null 2>&1 || true
+    fail "health-rollback"
+fi
 fail "health check timed out"

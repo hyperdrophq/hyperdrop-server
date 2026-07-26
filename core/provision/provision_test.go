@@ -1,14 +1,8 @@
 package provision
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +12,12 @@ import (
 // answers STARTED/ATTACHED, and each poll serves complete log lines past the
 // requested offset plus the status marker — exactly the remote contract.
 type fakeVPS struct {
+	// arch is what `uname -m` reports (default x86_64); archExit != 0 makes
+	// the probe itself fail. servedArch records which build was asked for.
+	arch       string
+	archExit   int
+	servedArch string
+
 	uploads      map[string][]byte
 	attached     bool     // launcher answers ATTACHED instead of STARTED
 	launcherSays string   // overrides the launcher reply entirely (e.g. "FAILED")
@@ -25,7 +25,7 @@ type fakeVPS struct {
 	perPoll      int      // lines revealed per poll (0 = all at once)
 	exitAfter    int      // poll number after which the exit file "appears"
 	exitCode     int
-	pidDead      bool     // polls report the run's pid as dead (kill -0 fails)
+	pidDead      bool // polls report the run's pid as dead (kill -0 fails)
 
 	// failPolls[n] = true → poll number n returns a transport error.
 	failPolls map[int]bool
@@ -46,6 +46,17 @@ func (s *vpsSession) Close()                             {}
 func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
 	v := s.v
 	v.execs = append(v.execs, cmd)
+	if cmd == ArchProbeCommand { // "which build do you need?"
+		arch := v.arch
+		if arch == "" {
+			arch = "x86_64"
+		}
+		if v.archExit != 0 {
+			return v.archExit, nil
+		}
+		onLine(arch)
+		return 0, nil
+	}
 	if strings.Contains(cmd, "nohup") { // the launcher
 		switch {
 		case v.launcherSays != "":
@@ -98,7 +109,11 @@ func (d vpsDialer) Connect(host string, port int, user string, auth Auth) (Sessi
 }
 
 func newProv(v *fakeVPS) *Provisioner {
-	return &Provisioner{Dialer: vpsDialer{v}, Tarball: []byte("tgz"),
+	return &Provisioner{Dialer: vpsDialer{v},
+		ServerBinary: func(goarch string) ([]byte, error) {
+			v.servedArch = goarch
+			return []byte("gz:" + goarch), nil
+		},
 		PollInterval: time.Millisecond, Sleep: func(time.Duration) {}}
 }
 
@@ -112,7 +127,7 @@ func kinds(events []Event) string {
 
 func TestProvisionSuccessAcrossPolls(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, perPoll: 2, exitAfter: 2, exitCode: 0,
-		log: []string{"HYPERDROP-STEP:1:docker", "installing…", "HYPERDROP-STEP:6:health", "HYPERDROP-DONE"}}
+		log: []string{"HYPERDROP-STEP:1:preflight", "installing…", "HYPERDROP-STEP:5:health", "HYPERDROP-DONE"}}
 	p := newProv(v)
 	var events []Event
 	err := p.Provision(Request{Host: "203.0.113.9", Port: 22, User: "root", Auth: Auth{Password: "pw"}, AdminPassword: "tok"},
@@ -124,8 +139,8 @@ func TestProvisionSuccessAcrossPolls(t *testing.T) {
 		t.Fatalf("events %q", kinds(events))
 	}
 	// Staged uploads + secrets in the run wrapper, not the exec command line.
-	if string(v.uploads[RemoteTarballPath+".new"]) != "tgz" {
-		t.Fatal("tarball not staged as .new")
+	if string(v.uploads[RemoteBinaryPath+".new"]) != "gz:amd64" {
+		t.Fatalf("server binary not staged as .new (got %q)", v.uploads[RemoteBinaryPath+".new"])
 	}
 	if !strings.Contains(string(v.uploads[RemoteScriptPath+".new"]), "HYPERDROP-STEP") {
 		t.Fatal("script upload missing")
@@ -135,14 +150,21 @@ func TestProvisionSuccessAcrossPolls(t *testing.T) {
 		!strings.Contains(run, RemoteExitPath) {
 		t.Fatalf("run wrapper %q", run)
 	}
-	launcher := v.execs[0]
+	// execs[0] is the arch probe; the launcher follows it.
+	if v.execs[0] != ArchProbeCommand {
+		t.Fatalf("first command was %q, want the arch probe", v.execs[0])
+	}
+	if v.servedArch != "amd64" {
+		t.Fatalf("served arch %q for a x86_64 host", v.servedArch)
+	}
+	launcher := v.execs[1]
 	for _, want := range []string{"nohup", RemotePIDPath, RemoteLogPath, "chmod 600"} {
 		if !strings.Contains(launcher, want) {
 			t.Fatalf("launcher missing %q: %s", want, launcher)
 		}
 	}
 	// Second poll must resume after the 2 lines the first one consumed.
-	if !strings.Contains(v.execs[2], "-v a=2") {
+	if !strings.Contains(v.execs[3], "-v a=2") {
 		t.Fatalf("second poll offset wrong: %s", v.execs[2])
 	}
 }
@@ -251,8 +273,8 @@ func TestAttachedRunIsWatchedNotRestarted(t *testing.T) {
 		t.Fatalf("events %q", kinds(events))
 	}
 	// First poll starts from 0 → the whole log replays (checklist repopulates).
-	if !strings.Contains(v.execs[1], "-v a=0") {
-		t.Fatalf("attach did not replay from 0: %s", v.execs[1])
+	if !strings.Contains(v.execs[2], "-v a=0") {
+		t.Fatalf("attach did not replay from 0: %s", v.execs[2])
 	}
 }
 
@@ -365,34 +387,6 @@ func TestIsPublicIPv4(t *testing.T) {
 	}
 }
 
-func TestBuildTarballExcludesGit(t *testing.T) {
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main"), 0o644)
-	os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
-	os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref"), 0o644)
-	data, err := BuildTarball(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gz, _ := gzip.NewReader(bytes.NewReader(data))
-	tr := tar.NewReader(gz)
-	var names []string
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, h.Name)
-	}
-	j := strings.Join(names, " ")
-	if !strings.Contains(j, "main.go") || strings.Contains(j, ".git") {
-		t.Fatalf("names %v", names)
-	}
-}
-
 func TestLauncherFailedIsImmediateError(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, launcherSays: "FAILED"}
 	err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {})
@@ -401,5 +395,180 @@ func TestLauncherFailedIsImmediateError(t *testing.T) {
 	}
 	if v.polls != 0 {
 		t.Fatalf("polled %d times after FAILED launch", v.polls)
+	}
+}
+
+// The script's whole premise: a prebuilt binary under systemd, with nothing
+// distro-specific left in it. If any of this drifts, provisioning silently
+// grows back a dependency on the target's package manager.
+func TestScriptInstallsBinaryUnderSystemd(t *testing.T) {
+	if strings.Contains(Script, "get.docker.com") || strings.Contains(Script, "docker run") {
+		t.Error("script still installs or runs Docker")
+	}
+	for _, pm := range []string{"apt-get install", "dnf -y install", "yum install", "mirrorlist"} {
+		if strings.Contains(Script, pm) {
+			t.Errorf("script touches the package manager (%q) — that is the dependency we removed", pm)
+		}
+	}
+	// Steps in order, 5 of them.
+	order := []string{"STEP:1:preflight", "STEP:2:install", "STEP:3:schema", "STEP:4:service", "STEP:5:health"}
+	last := -1
+	for _, step := range order {
+		i := strings.Index(Script, step)
+		if i < 0 {
+			t.Fatalf("missing %s", step)
+		}
+		if i < last {
+			t.Errorf("%s runs out of order", step)
+		}
+		last = i
+	}
+	if strings.Contains(Script, "STEP:6") {
+		t.Error("a 6th step appeared — the CLI reports totals of 5")
+	}
+}
+
+// The downgrade guard must decide BEFORE the service is restarted, or a
+// too-new data dir takes the running server down with it.
+func TestScriptChecksSchemaBeforeRestartingService(t *testing.T) {
+	schema := strings.Index(Script, "checkschema")
+	restart := strings.Index(Script, "systemctl restart hyperdrop")
+	if schema < 0 || restart < 0 {
+		t.Fatalf("checkschema=%d restart=%d", schema, restart)
+	}
+	if schema > restart {
+		t.Error("checkschema runs after the service restart")
+	}
+	if !strings.Contains(Script, "app-outdated") {
+		t.Error("exit 3 no longer maps to app-outdated")
+	}
+}
+
+// An update that cannot serve must put back what worked.
+func TestScriptRollsBackWhenNewBinaryIsUnhealthy(t *testing.T) {
+	for _, want := range []string{"$BIN.old", "health-rollback", "rolling back to the previous binary"} {
+		if !strings.Contains(Script, want) {
+			t.Errorf("rollback path missing %q", want)
+		}
+	}
+}
+
+// Hardening + the container escape hatch (unprivileged LXC may not grant
+// CAP_NET_BIND_SERVICE at all, and a unit that demands it never starts).
+func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
+	for _, want := range []string{
+		"Restart=always",
+		"NoNewPrivileges=true",
+		"ProtectSystem=strict",
+		"ReadWritePaths=$DATA_DIR",
+		"EnvironmentFile=$ENV_FILE",
+		"AmbientCapabilities=CAP_NET_BIND_SERVICE",
+		"WantedBy=multi-user.target",
+	} {
+		if !strings.Contains(Script, want) {
+			t.Errorf("unit missing %q", want)
+		}
+	}
+	if !strings.Contains(Script, "systemd-detect-virt --container") || !strings.Contains(Script, "svc_user=root") {
+		t.Error("container fallback missing — the unit would fail to start in unprivileged LXC")
+	}
+	if !strings.Contains(Script, "no-systemd") {
+		t.Error("preflight must refuse a host without systemd by name")
+	}
+}
+
+// Uninstall is what lets the e2e suite reuse a box, so it has to be
+// idempotent and must not delete data unless explicitly asked.
+func TestScriptUninstallPurgesOnlyOnRequest(t *testing.T) {
+	if !strings.Contains(Script, `HYPERDROP_UNINSTALL:-`) {
+		t.Fatal("no uninstall mode")
+	}
+	purge := strings.Index(Script, `HYPERDROP_PURGE:-`)
+	data := strings.Index(Script, `rm -rf "$DATA_DIR"`)
+	if purge < 0 || data < 0 || data < purge {
+		t.Error("the data directory is removed outside the purge branch")
+	}
+}
+
+// An unsupported CPU must be refused BEFORE anything is uploaded — a 5 MB
+// transfer and a half-install are the alternative.
+func TestUnsupportedArchFailsBeforeUpload(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, arch: "armv7l"}
+	err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {})
+	if err == nil || !strings.Contains(err.Error(), "armv7l") {
+		t.Fatalf("err = %v, want one naming armv7l", err)
+	}
+	if len(v.uploads) != 0 {
+		t.Fatalf("uploaded %d files despite an unsupported arch", len(v.uploads))
+	}
+}
+
+// An arm64 host gets the arm64 build. Sending the wrong one produces an
+// exec-format error on the box that reads like a corrupt download.
+func TestArm64HostGetsArm64Build(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, arch: "aarch64", perPoll: 4, exitAfter: 1, exitCode: 0,
+		log: []string{"HYPERDROP-STEP:1:preflight", "HYPERDROP-DONE"}}
+	if err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if v.servedArch != "arm64" {
+		t.Fatalf("served %q to an aarch64 host", v.servedArch)
+	}
+	if string(v.uploads[RemoteBinaryPath+".new"]) != "gz:arm64" {
+		t.Fatalf("uploaded %q", v.uploads[RemoteBinaryPath+".new"])
+	}
+}
+
+// The uploaded payload's checksum reaches the script, which re-hashes it.
+func TestBinaryChecksumTravelsToTheScript(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, perPoll: 4, exitAfter: 1, exitCode: 0,
+		log: []string{"HYPERDROP-STEP:1:preflight", "HYPERDROP-DONE"}}
+	if err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	want := SHA256Hex([]byte("gz:amd64"))
+	if run := string(v.uploads[RemoteRunPath+".new"]); !strings.Contains(run, "HYPERDROP_BIN_SHA256='"+want+"'") {
+		t.Fatalf("checksum not passed to the script: %s", run)
+	}
+}
+
+// The schema check runs as root and creates files in the data directory; on
+// a real VM the service then starts as an unprivileged user. Without a
+// re-chown after that check, the server cannot read its own secret and
+// restart-loops. Containers never catch this (service runs as root there).
+func TestScriptReownsDataDirAfterRootSchemaCheck(t *testing.T) {
+	schema := strings.Index(Script, "checkschema")
+	chown := strings.LastIndex(Script, `chown -R "$svc_user" "$DATA_DIR"`)
+	unit := strings.Index(Script, "cat > \"$UNIT\"")
+	if chown < 0 {
+		t.Fatal("no re-chown of the data directory to the service user")
+	}
+	if chown < schema {
+		t.Error("the data directory is re-owned before the root-run schema check, so root-created files stay root-owned")
+	}
+	if chown > unit {
+		t.Error("re-chown must happen before the unit starts the service")
+	}
+}
+
+// SELinux (RHEL family) labels a binary under /usr/local/lib as lib_t, which
+// leaves the service in the init_t domain where its OUTBOUND connections are
+// denied — silently, since those denials are dontaudit'ed. Let's Encrypt then
+// never issues. A bin_t binary transitions to unconfined_service_t. Verified
+// on CentOS Stream 8 enforcing.
+func TestScriptInstallsBinaryWhereSELinuxLabelsItExecutable(t *testing.T) {
+	if !strings.Contains(Script, "BIN=/usr/local/bin/hyperdrop-server") {
+		t.Error("the server binary must live in a bin directory (bin_t), not a lib directory")
+	}
+	if !strings.Contains(Script, "restorecon -F") || !strings.Contains(Script, "chcon -t bin_t") {
+		t.Error("no SELinux relabel after install (restorecon with a chcon fallback)")
+	}
+	// /usr/local/bin is shared with the whole system: uninstall must remove
+	// our files, never the directory.
+	if strings.Contains(Script, `rm -rf "$INSTALL_DIR"`) {
+		t.Error("uninstall would delete a shared bin directory")
+	}
+	if !strings.Contains(Script, `rm -f "$BIN" "$BIN.old"`) {
+		t.Error("uninstall must remove the binary and its rollback copy by name")
 	}
 }
