@@ -1,0 +1,393 @@
+package migrate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"sync"
+	"time"
+
+	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/users"
+)
+
+// Source is the slice of *store.Store the controller needs — an interface so
+// the controller can be reasoned about (and faked) without a whole server.
+type Source interface {
+	ShareFingerprints() (map[string]store.Fingerprint, error)
+	Get(id string) (store.Share, error)
+	FilePath(id, relPath string) (string, error)
+	Secret() []byte
+	SetReadOnly(bool)
+	ServerID() string
+	Usage() (store.DiskUsage, error)
+}
+
+const (
+	// hashBatch bounds one /blobs/missing probe: large enough that a big share
+	// costs few round trips, small enough to stay inside the body cap.
+	hashBatch = 1000
+	// stallRetry is how long to wait before re-trying an unreachable
+	// destination. Deliberately unbounded in count — abandoning a half-copied
+	// migration because a VPS rebooted would be the worse outcome.
+	stallRetry = 15 * time.Second
+	// maxDeltaPasses bounds convergence. Each pass copies what changed during
+	// the previous one, so it shrinks fast; this only stops a pathological
+	// source written to faster than it can be read.
+	maxDeltaPasses = 10
+)
+
+// Controller drives one migration from the source side.
+type Controller struct {
+	src       Source
+	um        *users.Manager
+	c         *Client
+	statePath string
+	version   string
+
+	mu     sync.Mutex
+	state  State
+	cancel context.CancelFunc
+	// retryWait is the stall backoff; overridden in tests so a stalled run
+	// does not take a quarter of a minute per attempt.
+	retryWait time.Duration
+}
+
+func NewController(src Source, um *users.Manager, c *Client, statePath, version string) *Controller {
+	st, _ := LoadState(statePath)
+	return &Controller{src: src, um: um, c: c, statePath: statePath, version: version,
+		state: st, retryWait: stallRetry}
+}
+
+// Snapshot returns the current state — what GET /api/migrate serves.
+func (ct *Controller) Snapshot() State {
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	return ct.state
+}
+
+func (ct *Controller) set(mutate func(*State)) {
+	ct.mu.Lock()
+	mutate(&ct.state)
+	snapshot := ct.state
+	ct.mu.Unlock()
+	if err := SaveState(ct.statePath, snapshot); err != nil {
+		log.Printf("migrate: saving state: %v", err)
+	}
+}
+
+// Cancel stops a running migration. Nothing on the source is altered by it —
+// the source is never mutated except for its read-only flag, which this clears.
+func (ct *Controller) Cancel() {
+	ct.mu.Lock()
+	cancel := ct.cancel
+	ct.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	ct.src.SetReadOnly(false)
+	ct.set(func(s *State) { s.Phase = PhaseCancelled; s.ReadOnly = false })
+}
+
+// Rollback leaves read-only. The caller points DNS back at the source FIRST —
+// lifting the freeze while the world is still being sent elsewhere would accept
+// writes nobody can reach.
+func (ct *Controller) Rollback() {
+	ct.src.SetReadOnly(false)
+	ct.set(func(s *State) { s.Phase = PhaseCancelled; s.ReadOnly = false })
+}
+
+// Run performs the seed, the bulk copy and delta passes until the two sides
+// agree. It does NOT cut over — that is a separate, user-confirmed step.
+func (ct *Controller) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	ct.mu.Lock()
+	ct.cancel = cancel
+	ct.mu.Unlock()
+	defer cancel()
+
+	du, err := ct.src.Usage()
+	if err != nil {
+		return ct.fail(err)
+	}
+	fps, err := ct.src.ShareFingerprints()
+	if err != nil {
+		return ct.fail(err)
+	}
+	ct.set(func(s *State) {
+		s.Phase = PhasePreflight
+		s.BytesTotal, s.FilesTotal = du.HyperdropBytes, int64(len(fps))
+		s.BytesDone, s.FilesDone = 0, 0
+		s.StartedAt, s.Err, s.StalledErr = time.Now(), "", ""
+	})
+	if err := ctx.Err(); err != nil {
+		ct.set(func(s *State) { s.Phase = PhaseCancelled })
+		return err
+	}
+
+	if err := ct.ensureSession(ctx, du.HyperdropBytes, int64(len(fps))); err != nil {
+		return ct.fail(err)
+	}
+
+	// Seed: identity first, then accounts. Both are tiny and both must land
+	// before any share, so the destination is already "this server" by the time
+	// the first link could resolve against it.
+	ct.set(func(s *State) { s.Phase = PhaseSeed })
+	if err := ct.retrying(ctx, func() error { return ct.c.PutIdentity(ctx, ct.src.Secret()) }); err != nil {
+		return ct.fail(err)
+	}
+	list, err := ct.um.List()
+	if err != nil {
+		return ct.fail(err)
+	}
+	if err := ct.retrying(ctx, func() error { return ct.c.PutUsers(ctx, list) }); err != nil {
+		return ct.fail(err)
+	}
+
+	ct.set(func(s *State) { s.Phase = PhaseBulk })
+	for pass := 0; pass < maxDeltaPasses; pass++ {
+		n, err := ct.onePass(ctx)
+		if err != nil {
+			return ct.fail(err)
+		}
+		if n == 0 {
+			break
+		}
+		ct.set(func(s *State) { s.Phase = PhaseDelta })
+	}
+	ct.set(func(s *State) { s.Phase = PhaseDelta; s.CurrentShare = "" })
+	return nil
+}
+
+// ensureSession gets the controller an authenticated session, preferring one
+// already open.
+//
+// This has to prefer the stored token, and the reason is not an optimisation.
+// The handshake is authenticated with the DESTINATION's admin token — and the
+// seed replaces the destination's accounts with the source's, which kills that
+// token permanently. So the handshake works exactly once per destination: any
+// resumed or re-run migration must present the session token it was given the
+// first time. That token is persisted in migration.json for this purpose, and
+// the destination keeps the session open until finalize.
+func (ct *Controller) ensureSession(ctx context.Context, bytesExpected, sharesExpected int64) error {
+	admin := ct.c.Token
+	if tok := ct.Snapshot().DestToken; tok != "" {
+		ct.c.Token = tok
+		if _, err := ct.c.State(ctx); err == nil {
+			return nil // the stored session is still live
+		}
+		ct.c.Token = admin // stale session; fall back to the handshake
+	}
+	if err := ct.retrying(ctx, func() error {
+		return ct.c.OpenSession(ctx, ct.src.ServerID(), ct.version, 1, bytesExpected, sharesExpected)
+	}); err != nil {
+		return err
+	}
+	ct.set(func(s *State) { s.DestToken = ct.c.Token; s.DestBaseURL = ct.c.BaseURL })
+	return nil
+}
+
+// Cutover freezes the source, runs a final delta, and hands the domain and its
+// certificate to the destination.
+//
+// Read-only comes FIRST and is persisted before anything else: from here on the
+// source must not accept a write it cannot forward, and a crash in the middle
+// must not bring it back writable while DNS points elsewhere.
+func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[string][]byte) error {
+	ct.src.SetReadOnly(true)
+	ct.set(func(s *State) { s.Phase = PhaseCutover; s.ReadOnly = true })
+
+	// A cutover can be driven by a controller rehydrated after a restart, so it
+	// cannot assume Run left a live session on this instance.
+	if err := ct.ensureSession(ctx, 0, 0); err != nil {
+		return ct.fail(err)
+	}
+
+	for pass := 0; pass < maxDeltaPasses; pass++ {
+		n, err := ct.onePass(ctx)
+		if err != nil {
+			return ct.fail(err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	if err := ct.retrying(ctx, func() error { return ct.c.Finalize(ctx, domain, certs) }); err != nil {
+		return ct.fail(err)
+	}
+	ct.set(func(s *State) { s.Phase = PhaseDone; s.CurrentShare = "" })
+	return nil
+}
+
+// onePass copies everything the destination is missing or holds stale, and
+// deletes what the source no longer has. Returns how many actions it took, so
+// the caller can loop until the two sides agree.
+func (ct *Controller) onePass(ctx context.Context) (int, error) {
+	srcFps, err := ct.src.ShareFingerprints()
+	if err != nil {
+		return 0, err
+	}
+	var destFps map[string]store.Fingerprint
+	if err := ct.retrying(ctx, func() error {
+		var e error
+		destFps, e = ct.c.State(ctx)
+		return e
+	}); err != nil {
+		return 0, err
+	}
+
+	actions := PlanShares(srcFps, destFps)
+	for _, a := range actions {
+		if err := ctx.Err(); err != nil {
+			ct.set(func(s *State) { s.Phase = PhaseCancelled })
+			return 0, err
+		}
+		ct.set(func(s *State) { s.CurrentShare = a.ShareID })
+		if a.Delete {
+			// A share deleted on the source during the copy must not survive
+			// here: its links would still resolve. Privacy, not tidiness.
+			if err := ct.retrying(ctx, func() error { return ct.c.DeleteShare(ctx, a.ShareID) }); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if err := ct.copyShare(ctx, a.ShareID); err != nil {
+			return 0, err
+		}
+		ct.set(func(s *State) { s.FilesDone++ })
+	}
+	return len(actions), nil
+}
+
+// copyShare uploads whatever blobs the destination lacks, then the record.
+func (ct *Controller) copyShare(ctx context.Context, id string) error {
+	sh, err := ct.src.Get(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // deleted between the plan and now; the next pass tidies up
+	}
+	if err != nil {
+		return err
+	}
+
+	var hashes []string
+	for _, f := range sh.Files {
+		if !f.Pending && f.SHA256 != "" {
+			hashes = append(hashes, f.SHA256)
+		}
+	}
+	for start := 0; start < len(hashes); start += hashBatch {
+		end := min(start+hashBatch, len(hashes))
+		var missing []string
+		if err := ct.retrying(ctx, func() error {
+			var e error
+			missing, e = ct.c.MissingBlobs(ctx, hashes[start:end])
+			return e
+		}); err != nil {
+			return err
+		}
+		for _, hash := range missing {
+			if err := ct.sendBlob(ctx, sh, hash); err != nil {
+				return err
+			}
+		}
+	}
+
+	// A 409 naming blobs means one arrived between the probe and now (or a pass
+	// raced); send those and retry once.
+	missing, err := ct.c.PutShare(ctx, sh)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	for _, hash := range missing {
+		if err := ct.sendBlob(ctx, sh, hash); err != nil {
+			return err
+		}
+	}
+	if missing, err = ct.c.PutShare(ctx, sh); err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("share %s: destination still missing %d blob(s) after upload", id, len(missing))
+	}
+	return nil
+}
+
+// sendBlob streams one blob's bytes from the source's own file for it.
+func (ct *Controller) sendBlob(ctx context.Context, sh store.Share, hash string) error {
+	var relPath string
+	var size int64
+	for _, f := range sh.Files {
+		if f.SHA256 == hash && !f.Pending {
+			relPath, size = f.Path, f.Size
+			break
+		}
+	}
+	if relPath == "" {
+		return fmt.Errorf("share %s: no file for hash %s", sh.ID, hash)
+	}
+	path, err := ct.src.FilePath(sh.ID, relPath)
+	if err != nil {
+		return err
+	}
+	return ct.retrying(ctx, func() error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		// Always restart this blob from 0 on retry: the destination discards a
+		// corrupt partial, and a blob is bounded by one file.
+		if err := ct.c.PutBlob(ctx, hash, f, 0, size); err != nil {
+			return err
+		}
+		ct.set(func(s *State) { s.BytesDone += size })
+		return nil
+	})
+}
+
+// retrying runs fn until it succeeds, the context is cancelled, or it fails
+// with something a retry cannot fix.
+//
+// An unreachable destination is a STALL, not a failure: it is reported and
+// retried indefinitely, because abandoning a half-copied migration because a
+// VPS rebooted would be worse. Corruption and refusals-on-the-merits are the
+// exception — retrying those only hides them.
+func (ct *Controller) retrying(ctx context.Context, fn func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := fn()
+		if err == nil {
+			if attempt > 0 {
+				ct.set(func(s *State) { s.StalledErr = "" })
+			}
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 429 {
+			return err // refused on the merits; retrying will not help
+		}
+		ct.set(func(s *State) { s.StalledErr = err.Error() })
+		log.Printf("migrate: stalled (attempt %d): %v", attempt+1, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(ct.retryWait):
+		}
+	}
+}
+
+func (ct *Controller) fail(err error) error {
+	if errors.Is(err, context.Canceled) {
+		ct.set(func(s *State) { s.Phase = PhaseCancelled })
+		return err
+	}
+	ct.set(func(s *State) { s.Phase = PhaseFailed; s.Err = err.Error() })
+	return err
+}
