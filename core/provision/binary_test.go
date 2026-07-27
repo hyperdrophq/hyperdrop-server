@@ -160,3 +160,77 @@ func TestServerBinaryLoaderCachesPerArch(t *testing.T) {
 		t.Fatal("loader re-read the binary instead of caching")
 	}
 }
+
+// A repo checkout must beat the binary bundled next to the executable.
+//
+// The order used to be the other way round, and it silently deploys stale code:
+// `build-app-xcode.sh` writes hyperdrop-server-linux-<arch>.gz next to the CLI,
+// so after editing server/ and running `hyperdrop setup` from the checkout you
+// ship YESTERDAY's server and every symptom points at your new code. Measured
+// live: two consecutive deploys of a pre-fix binary, caught only by comparing
+// SHA-256s by hand.
+func TestCheckoutBeatsTheBundledBinary(t *testing.T) {
+	dir := t.TempDir()
+	// A bundled .gz next to the "executable" — deliberately not a real server.
+	bundled, gzErr := gzipBytes([]byte("STALE BUNDLED BINARY"))
+	if gzErr != nil {
+		t.Fatal(gzErr)
+	}
+	if err := os.WriteFile(filepath.Join(dir, BundledBinaryName("amd64")), bundled, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A checkout in the working directory.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	srv := filepath.Join(work, "server")
+	if err := os.MkdirAll(srv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"go.mod":  "module hyperdrop/server\n\ngo 1.25\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(srv, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chdir(work); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(cwd) })
+
+	if !looksLikeCheckout("server") {
+		t.Fatal("looksLikeCheckout did not recognise a server/ with go.mod and main.go")
+	}
+
+	got, err := LocateServerBinary(func(string) string { return "" }, "amd64")
+	if err != nil {
+		t.Fatalf("LocateServerBinary from a checkout: %v", err)
+	}
+	if bytes.Equal(got, bundled) {
+		t.Fatal("used the bundled .gz while standing in a repo checkout — " +
+			"an edit to server/ would deploy as the previous build")
+	}
+}
+
+// A stray directory called "server" must NOT be mistaken for a checkout, or an
+// ordinary user in the wrong folder gets a confusing build failure instead of
+// the binary shipped with their app.
+func TestStrayServerDirIsNotACheckout(t *testing.T) {
+	work := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(work, "server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cwd, _ := os.Getwd()
+	if err := os.Chdir(work); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(cwd) })
+	if looksLikeCheckout("server") {
+		t.Fatal("an empty server/ directory was treated as a repo checkout")
+	}
+}

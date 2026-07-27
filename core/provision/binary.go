@@ -60,10 +60,12 @@ func BundledBinaryName(goarch string) string {
 //
 //  1. $HYPERDROP_SERVER_BIN_<ARCH> — an explicit path (dev, tests). Raw or
 //     gzipped; raw is compressed on the fly.
-//  2. next to the executable — the app bundle's Resources and the
+//  2. a repo checkout (./server holds go.mod and main.go) — cross-compile with
+//     the local Go toolchain. Ahead of the bundled copy on purpose: in a source
+//     tree the source is what you mean, and preferring the bundle silently
+//     deploys the previous build.
+//  3. next to the executable — the app bundle's Resources and the
 //     ~/.local/bin CLI install both keep the two .gz files there.
-//  3. a repo checkout (./server exists) — cross-compile with the local Go
-//     toolchain, so `hyperdrop setup` keeps working from a source tree.
 func LocateServerBinary(getenv func(string) string, goarch string) ([]byte, error) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -75,17 +77,43 @@ func LocateServerBinary(getenv func(string) string, goarch string) ([]byte, erro
 		}
 		return ensureGzip(data)
 	}
+	// A repo checkout wins over the bundled binary, and the order matters.
+	//
+	// build-app-xcode.sh writes hyperdrop-server-linux-<arch>.gz next to the
+	// CLI, so with the old precedence anyone who edited server/ and ran
+	// `hyperdrop setup` from their checkout shipped the PREVIOUS build — every
+	// symptom pointing at code that was never deployed. Observed live: two
+	// consecutive deploys of a pre-fix server, caught only by comparing
+	// SHA-256s by hand. Standing in the source tree is an unambiguous
+	// statement that the source tree is what you mean.
+	if looksLikeCheckout("server") {
+		return BuildServerBinary("server", goarch)
+	}
 	if exe, err := os.Executable(); err == nil {
 		p := filepath.Join(filepath.Dir(exe), BundledBinaryName(goarch))
 		if data, err := os.ReadFile(p); err == nil {
 			return ensureGzip(data)
 		}
 	}
-	if fi, err := os.Stat("server"); err == nil && fi.IsDir() {
-		return BuildServerBinary("server", goarch)
-	}
 	return nil, fmt.Errorf("no %s server binary found: set %s, run from a repo checkout, or reinstall the app (expected %s next to the hyperdrop binary)",
 		goarch, envBinKey(goarch), BundledBinaryName(goarch))
+}
+
+// looksLikeCheckout reports whether dir is really the server source tree, not
+// just something called "server". A bare directory name would send an ordinary
+// user in the wrong folder into a build failure instead of the binary that
+// shipped with their app.
+func looksLikeCheckout(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	for _, f := range []string{"go.mod", "main.go"} {
+		if st, err := os.Stat(filepath.Join(dir, f)); err != nil || st.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // ServerBinaryLoader adapts LocateServerBinary to Provisioner.ServerBinary,
