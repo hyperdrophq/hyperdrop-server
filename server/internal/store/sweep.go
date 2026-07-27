@@ -13,6 +13,11 @@ import (
 // younger than grace, or has a .part touched within grace (an upload is in
 // flight). Returns the number deleted.
 func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
+	// A migration import lands share records before all their blobs, so an
+	// in-flight import looks exactly like a pile of abandoned empty shares.
+	if s.Importing() {
+		return 0, nil
+	}
 	shares, err := s.List()
 	if err != nil {
 		return 0, err

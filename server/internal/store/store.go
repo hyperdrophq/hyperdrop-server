@@ -205,6 +205,16 @@ type Store struct {
 	// blobsDirty: a delete/replace may have orphaned a blob since the last
 	// full GC pass; while clear, GCBlobs skips the tree walk entirely.
 	blobsDirty atomic.Bool
+	// readOnly makes every mutating store call refuse. Set during a migration
+	// cutover: the source must keep SERVING while it stops ACCEPTING, so
+	// reads go on working and writes fail.
+	readOnly atomic.Bool
+	// importing suspends both sweepers for the duration of a migration
+	// import. Without it the migration eats itself: blob GC reclaims any blob
+	// still at nlink == 1 (which every blob is, between its upload and the
+	// share record that links it), and a share whose blobs have not all
+	// arrived is indistinguishable from an abandoned empty one.
+	importing atomic.Bool
 	// owners is the per-owner usage index (see ownerusage.go).
 	owners ownerIndex
 }

@@ -164,6 +164,11 @@ func (s *Store) gcBlobHashes(hashes map[string]bool) {
 // are re-checked under blobMu (serialized against commitPart/LinkExisting)
 // before removal, so a blob can't vanish under a concurrent link.
 func (s *Store) GCBlobs() (int, error) {
+	// Checked BEFORE the dirty flag is consumed, so the pass that was skipped
+	// during an import still runs once the import finishes.
+	if s.Importing() {
+		return 0, nil
+	}
 	if !s.blobsDirty.Swap(false) {
 		return 0, nil
 	}
