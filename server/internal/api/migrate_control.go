@@ -53,6 +53,29 @@ func (h *handler) controller() *migrate.Controller {
 	return h.mctl.ct
 }
 
+// liveController returns the running controller, rebuilding one from the
+// persisted state when this process has none.
+//
+// A migration outlives the process that started it — the copy can run for
+// hours, and a reboot, a deploy or an OOM in between is ordinary. Without this,
+// the cutover answered 409 "no migration is running" forever after any restart,
+// even though migration.json still held everything needed to finish: the
+// destination's URL and its session token. The state is persisted precisely so
+// this survives; only this path failed to read it.
+func (h *handler) liveController() *migrate.Controller {
+	if ct := h.controller(); ct != nil {
+		return ct
+	}
+	st, _ := migrate.LoadState(h.migrateStatePath())
+	if st.DestBaseURL == "" || st.DestToken == "" {
+		return nil // nothing was ever started here
+	}
+	ct := migrate.NewController(h.st, h.um,
+		migrate.NewClient(st.DestBaseURL, st.DestToken), h.migrateStatePath(), h.version)
+	h.setController(ct)
+	return ct
+}
+
 func (h *handler) setController(ct *migrate.Controller) {
 	h.mctl.mu.Lock()
 	defer h.mctl.mu.Unlock()
@@ -112,7 +135,7 @@ func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
 		Domain string `json:"domain"`
 	}
 	json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in)
-	ct := h.controller()
+	ct := h.liveController()
 	if ct == nil {
 		writeErrorCode(w, http.StatusConflict, "not-migrating", "no migration is running")
 		return
@@ -131,7 +154,7 @@ func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) migrateRollback(w http.ResponseWriter, r *http.Request) {
-	if ct := h.controller(); ct != nil {
+	if ct := h.liveController(); ct != nil {
 		ct.Rollback()
 	} else {
 		h.st.SetReadOnly(false)
@@ -140,7 +163,7 @@ func (h *handler) migrateRollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) migrateCancel(w http.ResponseWriter, r *http.Request) {
-	if ct := h.controller(); ct != nil {
+	if ct := h.liveController(); ct != nil {
 		ct.Cancel()
 	} else {
 		h.st.SetReadOnly(false)

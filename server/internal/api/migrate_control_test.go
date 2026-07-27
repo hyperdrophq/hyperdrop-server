@@ -2,7 +2,11 @@ package api
 
 import (
 	"net/http"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"hyperdrop/server/internal/migrate"
 )
 
 // A read-only source must keep SERVING while it stops ACCEPTING: that is what
@@ -110,5 +114,53 @@ func TestFinishRetiresTheSource(t *testing.T) {
 	}
 	if !st.ReadOnly() {
 		t.Fatal("a retired source is still accepting writes")
+	}
+}
+
+// A migration outlives the process that started it: the copy runs for hours and
+// a reboot, a deploy or an OOM in between is ordinary. The cutover must pick up
+// from the persisted state rather than answering "no migration is running"
+// forever — which is what a restart between copy and cutover used to cause.
+func TestCutoverWorksAfterARestart(t *testing.T) {
+	h, _, dir := newMigrateAPI(t)
+
+	// A migration that got as far as a converged copy, with no live controller
+	// in this process — exactly the state a restart leaves behind.
+	if err := migrate.SaveState(filepath.Join(dir, "migration.json"), migrate.State{
+		Phase:       migrate.PhaseCopied,
+		DestBaseURL: "http://127.0.0.1:9", // unreachable is fine; it must not 409
+		DestToken:   "hd_m_persisted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doReq(t, h, "POST", "/api/migrate/cutover", testToken, `{"domain":""}`)
+	if rec.Code == http.StatusConflict {
+		t.Fatalf("cutover after a restart = 409 %s — the persisted migration "+
+			"can never be finished", rec.Body)
+	}
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("cutover = %d, want 202 (%s)", rec.Code, rec.Body)
+	}
+
+	// The cutover it started is now retrying against an unreachable
+	// destination — correctly, and forever. Stop it, or the goroutine keeps
+	// rewriting migration.json while the temp dir is being removed.
+	doReq(t, h, "DELETE", "/api/migrate", testToken, "")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, _ := migrate.LoadState(filepath.Join(dir, "migration.json"))
+		if !st.Active() || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// With nothing ever started, it must still refuse.
+func TestCutoverWithNoMigrationAtAllIsRefused(t *testing.T) {
+	h, _, _ := newMigrateAPI(t)
+	if rec := doReq(t, h, "POST", "/api/migrate/cutover", testToken, `{}`); rec.Code != http.StatusConflict {
+		t.Fatalf("cutover with no migration = %d, want 409", rec.Code)
 	}
 }
