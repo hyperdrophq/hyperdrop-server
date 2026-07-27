@@ -878,6 +878,21 @@ func (s *Store) FilePath(id, relPath string) (string, error) {
 	return filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath)), nil
 }
 
+// ValidID accepts only what NewID mints: 10 characters of the base58 alphabet.
+// A caller-supplied share ID becomes a directory name, so anything looser is a
+// path traversal waiting to happen.
+func ValidID(id string) bool {
+	if len(id) != 10 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if !strings.ContainsRune(idAlphabet, rune(id[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidRelPath accepts clean, local, slash-separated relative paths only.
 func ValidRelPath(p string) bool {
 	if p == "" || p == "." || strings.ContainsAny(p, "\x00") || strings.Contains(p, "\\") {

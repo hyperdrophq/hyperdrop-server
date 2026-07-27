@@ -191,6 +191,94 @@ func (s *Store) ShareFingerprints() (map[string]Fingerprint, error) {
 	return out, nil
 }
 
+// MissingBlobsError names the content the destination does not yet hold, so
+// the source uploads exactly those and retries rather than guessing.
+type MissingBlobsError struct{ Hashes []string }
+
+func (e *MissingBlobsError) Error() string {
+	return fmt.Sprintf("%d blob(s) not yet uploaded", len(e.Hashes))
+}
+
+// ImportShare writes a share received from another server verbatim: same ID,
+// same slugs, same createdAt, same bcrypt hash. sh.Files carries the entries.
+//
+// Committed entries are hardlinked from the blob store, never copied — a copy
+// would multiply a deduped file by the number of shares holding it and destroy
+// dedup on every migration.
+//
+// Idempotent: re-importing rewrites meta and the entries log wholesale, so a
+// retry after a lost response converges instead of duplicating.
+func (s *Store) ImportShare(sh Share) error {
+	if !ValidID(sh.ID) {
+		return fmt.Errorf("%w: bad share id %q", ErrBadRequest, sh.ID)
+	}
+	var missing []string
+	seen := map[string]bool{}
+	for _, f := range sh.Files {
+		if !ValidRelPath(f.Path) {
+			return fmt.Errorf("%w: %q", ErrBadPath, f.Path)
+		}
+		if f.Pending {
+			continue // declared, not uploaded: no content to link yet
+		}
+		if !validHash(f.SHA256) {
+			return fmt.Errorf("%w for %q", ErrBadHash, f.Path)
+		}
+		if !s.HasBlob(f.SHA256) && !seen[f.SHA256] {
+			seen[f.SHA256] = true
+			missing = append(missing, f.SHA256)
+		}
+	}
+	if len(missing) > 0 {
+		return &MissingBlobsError{Hashes: missing}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := s.shareDir(sh.ID)
+	if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
+		return err
+	}
+	for _, f := range sh.Files {
+		if f.Pending {
+			continue
+		}
+		final := filepath.Join(dir, "files", filepath.FromSlash(f.Path))
+		if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+			return err
+		}
+		if err := linkInto(s.blobPath(f.SHA256), final); err != nil {
+			return err
+		}
+	}
+	// writeMeta writes the entries log first, then meta.json, and keeps the
+	// per-owner usage index current — exactly the invariants an import needs.
+	return s.writeMeta(sh)
+}
+
+// secretLen is the size loadOrCreateSecret mints; an import must match it.
+const secretLen = 32
+
+// SetSecret replaces the per-volume HMAC key with the source server's, which is
+// what makes ServerID() survive a migration. Without it, every client
+// hard-blocks with "server-changed" the moment DNS points here.
+//
+// Safe to do in place only because a migration destination has no shares yet,
+// and therefore no access cookies HMAC-bound to the old secret.
+func (s *Store) SetSecret(secret []byte) error {
+	if len(secret) != secretLen {
+		return fmt.Errorf("%w: secret must be %d bytes, got %d", ErrBadRequest, secretLen, len(secret))
+	}
+	// 0600, matching loadOrCreateSecret — this is the cookie-signing key.
+	if err := os.WriteFile(filepath.Join(s.dataDir, "secret"), secret, 0o600); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.secret = append([]byte(nil), secret...)
+	return nil
+}
+
 // SetReadOnly switches the store between accepting and refusing mutations.
 // Reads are never affected — during a migration cutover the source must go on
 // serving downloads while it stops accepting new shares.
