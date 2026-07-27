@@ -262,10 +262,12 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Domain != "" && h.dom != nil {
-		// Set() verifies the domain resolves here and adds the cert via
-		// incremental ManageAsync — the copied assets mean it does not have to
-		// wait on ACME.
-		if err := h.dom.Set(r.Context(), in.Domain); err != nil {
+		// Adopt, not Set: the record still points at the SOURCE at this instant
+		// and only moves once this server can answer for the domain. Set's
+		// points-here check would deadlock that, and it is the wrong check here
+		// anyway — the source controls the domain and is handing over a
+		// certificate it already holds for it.
+		if err := h.dom.Adopt(in.Domain); err != nil {
 			writeErrorCode(w, http.StatusConflict, "domain", err.Error())
 			return
 		}

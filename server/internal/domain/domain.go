@@ -114,6 +114,41 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 	return nil
 }
 
+// Adopt configures the domain WITHOUT the points-here pre-check — the
+// migration handover, and the one case where that check is exactly backwards.
+//
+// Set's check exists so nobody can claim a domain they do not control. During a
+// cutover the DNS record still points at the SOURCE, and it is the source —
+// which does control the domain, and is handing over a certificate it already
+// holds for it — that asks this server to take it on. Requiring the record to
+// have moved first is a deadlock: the record cannot move until this server can
+// serve the domain, and it cannot serve it until the record moves.
+//
+// Adopting early is also what makes the cutover invisible: the certificate is
+// already here, so the destination answers the domain the instant resolvers
+// switch, with no ACME round trip in the path.
+func (m *Manager) Adopt(d string) error {
+	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
+	if !Valid(d) {
+		return fmt.Errorf("%w: %q", ErrBadDomain, d)
+	}
+	if m.IP == "" {
+		return ErrNoTLS
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Manage != nil {
+		if err := m.Manage(d); err != nil {
+			return fmt.Errorf("certificate management for %s: %w", d, err)
+		}
+	}
+	if err := os.WriteFile(m.Path, []byte(d+"\n"), 0o600); err != nil {
+		return err
+	}
+	m.current = d
+	return nil
+}
+
 // Remove clears the configured domain. Idempotent. The certificate stays
 // cached/managed until the next restart — inert and harmless.
 func (m *Manager) Remove() error {

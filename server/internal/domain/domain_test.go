@@ -204,3 +204,38 @@ func TestIsCurrent(t *testing.T) {
 		t.Error("IsCurrent must be false after Remove")
 	}
 }
+
+// Adopt must NOT require the record to point here yet.
+//
+// During a migration cutover the domain still resolves to the SOURCE, and it
+// only moves once this server can answer for it. Requiring the move first is a
+// deadlock — which is exactly what a live cutover hit: "does not point at this
+// server yet (resolves to <source>, need <destination>)".
+func TestAdoptSkipsThePointsHereCheck(t *testing.T) {
+	m, managed := newTestManager(t, "203.0.113.7")
+	// Resolves somewhere else entirely — the source, mid-cutover.
+	m.Lookup = lookupReturning("198.51.100.1")
+
+	if err := m.Set(context.Background(), "drop.example.com"); err == nil {
+		t.Fatal("Set accepted a domain pointing elsewhere — its check is the reason Adopt exists")
+	}
+	if err := m.Adopt("drop.example.com"); err != nil {
+		t.Fatalf("Adopt refused a handover: %v", err)
+	}
+	if m.Current() != "drop.example.com" {
+		t.Fatalf("Current() = %q after Adopt", m.Current())
+	}
+	if len(*managed) != 1 || (*managed)[0] != "drop.example.com" {
+		t.Fatalf("certificate not managed after Adopt: %v", *managed)
+	}
+}
+
+// It still refuses nonsense — skipping the DNS check is not skipping validation.
+func TestAdoptStillValidates(t *testing.T) {
+	m, _ := newTestManager(t, "203.0.113.7")
+	for _, bad := range []string{"", "example", "203.0.113.7", "http://drop.example.com"} {
+		if err := m.Adopt(bad); err == nil {
+			t.Fatalf("Adopt accepted %q", bad)
+		}
+	}
+}
