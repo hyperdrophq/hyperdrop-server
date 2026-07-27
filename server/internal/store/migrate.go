@@ -146,6 +146,51 @@ func (s *Store) adoptBlob(part, hash string) error {
 	return os.Remove(part)
 }
 
+// Fingerprint is the delta pass's "has this share changed?" key.
+//
+// Both files matter. meta.json alone misses a file committed into a share the
+// bulk pass already copied — exactly what happens to an early-links share whose
+// uploads were still in flight — and entries.jsonl alone misses a password or
+// expiry edited mid-migration.
+//
+// Comparable by ==, which is what makes the planner a plain map diff.
+type Fingerprint struct {
+	MetaMod     int64 `json:"metaMod"`
+	MetaSize    int64 `json:"metaSize"`
+	EntriesMod  int64 `json:"entriesMod"`
+	EntriesSize int64 `json:"entriesSize"`
+}
+
+// ShareFingerprints stats every share directory. Cheap: two stats per share,
+// no meta parsing.
+func (s *Store) ShareFingerprints() (map[string]Fingerprint, error) {
+	entries, err := os.ReadDir(filepath.Join(s.dataDir, "shares"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]Fingerprint{}, nil
+		}
+		return nil, err
+	}
+	out := make(map[string]Fingerprint, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		id := e.Name()
+		var fp Fingerprint
+		fi, err := os.Stat(filepath.Join(s.shareDir(id), "meta.json"))
+		if err != nil {
+			continue // half-created share: nothing to migrate yet
+		}
+		fp.MetaMod, fp.MetaSize = fi.ModTime().UnixNano(), fi.Size()
+		if fi, err := os.Stat(s.entriesPath(id)); err == nil {
+			fp.EntriesMod, fp.EntriesSize = fi.ModTime().UnixNano(), fi.Size()
+		}
+		out[id] = fp
+	}
+	return out, nil
+}
+
 // SetReadOnly switches the store between accepting and refusing mutations.
 // Reads are never affected — during a migration cutover the source must go on
 // serving downloads while it stops accepting new shares.
