@@ -3,8 +3,14 @@ package migrate_test
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
@@ -349,5 +355,108 @@ func TestProgressNeverExceedsTotal(t *testing.T) {
 			t.Fatalf("run %d overshot: %d/%d bytes, %d/%d shares",
 				i, st.BytesDone, st.BytesTotal, st.FilesDone, st.FilesTotal)
 		}
+	}
+}
+
+// flakyTransport fails the first `fail` requests whose path contains `on`,
+// then behaves normally — a destination that blinks, not one that is gone.
+type flakyTransport struct {
+	base http.RoundTripper
+	on   string
+	fail int
+	mu   sync.Mutex
+}
+
+func (f *flakyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	if strings.Contains(r.URL.Path, f.on) && f.fail > 0 {
+		f.fail--
+		f.mu.Unlock()
+		return nil, fmt.Errorf("simulated network failure")
+	}
+	f.mu.Unlock()
+	return f.base.RoundTrip(r)
+}
+
+// A blip on the SHARE-RECORD PUT must stall and retry, exactly like a blip on a
+// blob upload — not abort the migration.
+//
+// PutShare was the one call in copyShare that skipped the retry wrapper, so a
+// dropped connection there ended the whole run. The happy path cannot see it;
+// it took interrupting a live copy to surface it, and this pins it cheaply.
+func TestTransientShareImportFailureRetries(t *testing.T) {
+	src, um := sourceServer(t)
+	addShare(t, src, "one", []byte("share record retry"))
+
+	url, adminToken := destination(t)
+	c := migrate.NewClient(url, adminToken)
+	c.HTTP = &http.Client{Transport: &flakyTransport{
+		base: http.DefaultTransport, on: "/api/migrate/shares/", fail: 2}}
+
+	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	migrate.SetRetryWait(ct, 10*time.Millisecond)
+
+	if err := ct.Run(context.Background()); err != nil {
+		t.Fatalf("a transient failure on the share import aborted the migration: %v", err)
+	}
+	if st := ct.Snapshot(); st.Phase != migrate.PhaseCopied {
+		t.Fatalf("phase = %q, want %q", st.Phase, migrate.PhaseCopied)
+	}
+}
+
+// cuttingTransport lets the first `cut` blob PUTs deliver a prefix and then
+// die, exactly as a killed destination does: bytes land and are staged, the
+// connection drops mid-body.
+type cuttingTransport struct {
+	base  http.RoundTripper
+	after int64
+	cut   int
+	mu    sync.Mutex
+}
+
+func (f *cuttingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	cutting := strings.Contains(r.URL.Path, "/api/migrate/blobs/") && r.Method == "PUT" && f.cut > 0
+	if cutting {
+		f.cut--
+	}
+	f.mu.Unlock()
+	if cutting && r.Body != nil {
+		// Deliver a prefix, then break the stream.
+		r.Body = io.NopCloser(io.MultiReader(
+			io.LimitReader(r.Body, f.after), errReader{}))
+	}
+	return f.base.RoundTrip(r)
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, fmt.Errorf("connection cut mid-blob") }
+
+// A blob interrupted MID-UPLOAD must resume from what the destination staged.
+//
+// The destination keeps a partial on purpose — that is what makes resume
+// possible — so an attempt that restarts at offset 0 gets 409 "offset
+// mismatch". That is a 4xx, which the retry wrapper treated as a refusal on the
+// merits, so the migration died permanently at exactly the moment resume is
+// supposed to save it. Only killing a destination mid-blob reveals this.
+func TestBlobResumesFromTheDestinationsOffset(t *testing.T) {
+	src, um := sourceServer(t)
+	payload := bytes.Repeat([]byte("resume me "), 300_000) // ~3 MB, worth cutting
+	addShare(t, src, "big", payload)
+
+	url, adminToken := destination(t)
+	c := migrate.NewClient(url, adminToken)
+	c.HTTP = &http.Client{Transport: &cuttingTransport{
+		base: http.DefaultTransport, after: 1 << 20, cut: 1}}
+
+	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	migrate.SetRetryWait(ct, 10*time.Millisecond)
+
+	if err := ct.Run(context.Background()); err != nil {
+		t.Fatalf("a blob cut mid-upload did not resume: %v", err)
+	}
+	if st := ct.Snapshot(); st.Phase != migrate.PhaseCopied {
+		t.Fatalf("phase = %q, want %q", st.Phase, migrate.PhaseCopied)
 	}
 }

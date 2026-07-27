@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"sync"
@@ -349,9 +350,24 @@ func (ct *Controller) copyShare(ctx context.Context, id string) error {
 		}
 	}
 
+	// Through retrying, like every other call to the destination. Calling
+	// PutShare directly made a transient network failure here ABORT the whole
+	// migration instead of stalling it — the one call that skipped the retry
+	// wrapper, and the exact opposite of what the rest of this file promises.
+	// Only interrupting a copy mid-flight reveals it; the happy path never does.
+	putShare := func() ([]string, error) {
+		var missing []string
+		err := ct.retrying(ctx, func() error {
+			var e error
+			missing, e = ct.c.PutShare(ctx, sh)
+			return e
+		})
+		return missing, err
+	}
+
 	// A 409 naming blobs means one arrived between the probe and now (or a pass
 	// raced); send those and retry once.
-	missing, err := ct.c.PutShare(ctx, sh)
+	missing, err := putShare()
 	if err != nil {
 		return err
 	}
@@ -363,7 +379,7 @@ func (ct *Controller) copyShare(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	if missing, err = ct.c.PutShare(ctx, sh); err != nil {
+	if missing, err = putShare(); err != nil {
 		return err
 	}
 	if len(missing) > 0 {
@@ -389,15 +405,29 @@ func (ct *Controller) sendBlob(ctx context.Context, sh store.Share, hash string)
 	if err != nil {
 		return err
 	}
+
+	// offset survives across attempts. A destination killed mid-blob KEEPS what
+	// it staged — that is what makes resume possible — so restarting from 0
+	// earns a 409 offset mismatch forever. The 409 carries the offset the
+	// destination actually holds, so the next attempt seeks there and continues.
+	var offset int64
 	return ct.retrying(ctx, func() error {
 		f, err := os.Open(path)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		// Always restart this blob from 0 on retry: the destination discards a
-		// corrupt partial, and a blob is bounded by one file.
-		if err := ct.c.PutBlob(ctx, hash, f, 0, size); err != nil {
+		if offset > 0 {
+			if _, err := f.Seek(offset, io.SeekStart); err != nil {
+				return err
+			}
+		}
+		if err := ct.c.PutBlob(ctx, hash, f, offset, size); err != nil {
+			var ae *APIError
+			if errors.As(err, &ae) && ae.Code == "offset" {
+				// Resync and let retrying come round again.
+				offset = ae.Offset
+			}
 			return err
 		}
 		// Provisional: a big share should visibly advance the bar while it
@@ -432,8 +462,12 @@ func (ct *Controller) retrying(ctx context.Context, fn func() error) error {
 			return ctx.Err()
 		}
 		var ae *APIError
-		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 429 {
-			return err // refused on the merits; retrying will not help
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 429 &&
+			ae.Code != "offset" {
+			// Refused on the merits; retrying will not help. An offset 409 is
+			// the exception: it is a RESYNC — the destination telling us where
+			// its staged bytes end — and the caller has already adjusted.
+			return err
 		}
 		ct.set(func(s *State) { s.StalledErr = err.Error() })
 		log.Printf("migrate: stalled (attempt %d): %v", attempt+1, err)
