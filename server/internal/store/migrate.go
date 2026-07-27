@@ -187,18 +187,51 @@ func shareFingerprint(sh Share) Fingerprint {
 	return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
-// ShareFingerprints fingerprints every share, for the delta planner.
-func (s *Store) ShareFingerprints() (map[string]Fingerprint, error) {
+// ShareState is what the delta planner and the progress meter each need from
+// one share: whether it matches, and how much it weighs.
+//
+// Bytes is the sum of COMMITTED file sizes — the same basis as
+// DiskUsage.HyperdropBytes, so progress and its total are measured the same
+// way. Counting transferred blobs instead cannot reach 100% whenever dedup
+// applies, because a blob shared by two files transfers once but counts twice
+// in the total.
+type ShareState struct {
+	Fingerprint Fingerprint
+	Bytes       int64
+}
+
+// ShareStates describes every share in one pass over the store.
+func (s *Store) ShareStates() (map[string]ShareState, error) {
 	shares, err := s.List()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return map[string]Fingerprint{}, nil
+			return map[string]ShareState{}, nil
 		}
 		return nil, err
 	}
-	out := make(map[string]Fingerprint, len(shares))
+	out := make(map[string]ShareState, len(shares))
 	for _, sh := range shares {
-		out[sh.ID] = shareFingerprint(sh)
+		var bytes int64
+		for _, f := range sh.Files {
+			if !f.Pending {
+				bytes += f.Size
+			}
+		}
+		out[sh.ID] = ShareState{Fingerprint: shareFingerprint(sh), Bytes: bytes}
+	}
+	return out, nil
+}
+
+// ShareFingerprints is the wire view: what the destination reports and the
+// planner diffs.
+func (s *Store) ShareFingerprints() (map[string]Fingerprint, error) {
+	states, err := s.ShareStates()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]Fingerprint, len(states))
+	for id, st := range states {
+		out[id] = st.Fingerprint
 	}
 	return out, nil
 }

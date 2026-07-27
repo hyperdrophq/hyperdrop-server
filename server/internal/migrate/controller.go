@@ -17,6 +17,7 @@ import (
 // the controller can be reasoned about (and faked) without a whole server.
 type Source interface {
 	ShareFingerprints() (map[string]store.Fingerprint, error)
+	ShareStates() (map[string]store.ShareState, error)
 	Get(id string) (store.Share, error)
 	FilePath(id, relPath string) (string, error)
 	Secret() []byte
@@ -53,6 +54,13 @@ type Controller struct {
 	// retryWait is the stall backoff; overridden in tests so a stalled run
 	// does not take a quarter of a minute per attempt.
 	retryWait time.Duration
+
+	// baseDone is the reconciled byte total — shares the destination is
+	// confirmed to hold. inFlight is what has been pushed for the share
+	// currently being copied. Reported progress is the sum, so a single huge
+	// share still moves the bar while the final figure stays exact.
+	baseDone int64
+	inFlight int64
 }
 
 func NewController(src Source, um *users.Manager, c *Client, statePath, version string) *Controller {
@@ -225,9 +233,13 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 // deletes what the source no longer has. Returns how many actions it took, so
 // the caller can loop until the two sides agree.
 func (ct *Controller) onePass(ctx context.Context) (int, error) {
-	srcFps, err := ct.src.ShareFingerprints()
+	srcStates, err := ct.src.ShareStates()
 	if err != nil {
 		return 0, err
+	}
+	srcFps := make(map[string]store.Fingerprint, len(srcStates))
+	for id, st := range srcStates {
+		srcFps[id] = st.Fingerprint
 	}
 	var destFps map[string]store.Fingerprint
 	if err := ct.retrying(ctx, func() error {
@@ -239,6 +251,32 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 	}
 
 	actions := PlanShares(srcFps, destFps)
+
+	// Progress is measured against what is RECONCILED, not against what has
+	// been pushed: every share the destination already matches counts as done
+	// before this pass sends anything. Without that, a converged re-run would
+	// report 0 of N and a deduped migration could never reach 100%.
+	copying := make(map[string]bool, len(actions))
+	for _, a := range actions {
+		if !a.Delete {
+			copying[a.ShareID] = true
+		}
+	}
+	var doneBytes, doneCount int64
+	for id, st := range srcStates {
+		if !copying[id] {
+			doneBytes += st.Bytes
+			doneCount++
+		}
+	}
+	ct.mu.Lock()
+	ct.baseDone, ct.inFlight = doneBytes, 0
+	ct.mu.Unlock()
+	ct.set(func(s *State) {
+		s.BytesDone, s.FilesDone = doneBytes, doneCount
+		s.BytesTotal, s.FilesTotal = totalBytes(srcStates), int64(len(srcStates))
+	})
+
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
 			ct.set(func(s *State) { s.Phase = PhaseCancelled })
@@ -256,9 +294,26 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 		if err := ct.copyShare(ctx, a.ShareID); err != nil {
 			return 0, err
 		}
-		ct.set(func(s *State) { s.FilesDone++ })
+		// Fold this share's weight into the reconciled total and drop the
+		// provisional in-flight figure, so the two can never drift.
+		ct.mu.Lock()
+		ct.baseDone += srcStates[a.ShareID].Bytes
+		ct.inFlight = 0
+		done := ct.baseDone
+		ct.mu.Unlock()
+		ct.set(func(s *State) { s.BytesDone = done; s.FilesDone++ })
 	}
 	return len(actions), nil
+}
+
+// totalBytes is the denominator: committed bytes across every share, the same
+// basis as DiskUsage.HyperdropBytes.
+func totalBytes(states map[string]store.ShareState) int64 {
+	var n int64
+	for _, st := range states {
+		n += st.Bytes
+	}
+	return n
 }
 
 // copyShare uploads whatever blobs the destination lacks, then the record.
@@ -345,7 +400,14 @@ func (ct *Controller) sendBlob(ctx context.Context, sh store.Share, hash string)
 		if err := ct.c.PutBlob(ctx, hash, f, 0, size); err != nil {
 			return err
 		}
-		ct.set(func(s *State) { s.BytesDone += size })
+		// Provisional: a big share should visibly advance the bar while it
+		// copies. onePass replaces this with the reconciled figure the moment
+		// the share lands, so the two never drift.
+		ct.mu.Lock()
+		ct.inFlight += size
+		done := ct.baseDone + ct.inFlight
+		ct.mu.Unlock()
+		ct.set(func(s *State) { s.BytesDone = done })
 		return nil
 	})
 }

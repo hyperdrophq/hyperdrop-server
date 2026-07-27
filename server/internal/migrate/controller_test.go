@@ -233,10 +233,14 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 	}
 }
 
-// Convergence is not decoration: onePass must actually report "nothing left to
-// do", or Run burns every pass in its cap and Cutover freezes the source for
+// Convergence is not decoration: after one run the planner must find NOTHING
+// left to do, or Run burns every pass in its cap and Cutover freezes the source
 // far longer than it needs to. A live 14-share migration did 140 share-copies
 // before fingerprints compared content instead of file timestamps.
+//
+// Asserted against the planner rather than a progress counter: FilesDone now
+// means "shares reconciled", which reads N-of-N whether this pass copied them
+// or found them already there — true, but useless for telling the two apart.
 func TestSecondRunCopiesNothing(t *testing.T) {
 	src, um := sourceServer(t)
 	for i := 0; i < 3; i++ {
@@ -245,18 +249,105 @@ func TestSecondRunCopiesNothing(t *testing.T) {
 	url, adminToken := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 
-	first := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
-	if err := first.Run(context.Background()); err != nil {
+	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+		Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	copiedFirst := first.Snapshot().FilesDone
 
+	srcFps, err := src.ShareFingerprints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := migrate.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destFps, err := migrate.NewClient(url, st.DestToken).State(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actions := migrate.PlanShares(srcFps, destFps); len(actions) != 0 {
+		t.Fatalf("an unchanged source still plans %d action(s) — the delta never "+
+			"converges and every pass re-copies everything: %+v", len(actions), actions)
+	}
+}
+
+// Progress must reach its own total, and dedup is exactly where it used not to.
+//
+// bytesTotal sums committed FILE sizes, so a blob shared by two shares counts
+// twice; the old meter counted blobs TRANSFERRED, which counts it once. A local
+// run of 4 shares over 1 blob therefore finished at 300 KB of 1.2 MB — 25% —
+// and only looked right when the content happened to be distinct.
+func TestProgressReachesTotalWithDedup(t *testing.T) {
+	src, um := sourceServer(t)
+	shared := bytes.Repeat([]byte("identical"), 512)
+	for i := 0; i < 4; i++ {
+		addShare(t, src, "dup", shared)
+	}
+
+	url, adminToken := destination(t)
+	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken),
+		filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	if err := ct.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st := ct.Snapshot()
+	if st.BytesTotal == 0 {
+		t.Fatal("no total to measure against")
+	}
+	if st.BytesDone != st.BytesTotal {
+		t.Fatalf("finished at %d of %d bytes (%d%%) — the meter cannot reach its own "+
+			"total when shares share a blob", st.BytesDone, st.BytesTotal,
+			st.BytesDone*100/st.BytesTotal)
+	}
+	if st.FilesDone != st.FilesTotal || st.FilesTotal != 4 {
+		t.Fatalf("shares %d of %d, want 4 of 4", st.FilesDone, st.FilesTotal)
+	}
+}
+
+// A converged re-run has nothing to do, and must say so as "all of them done" —
+// not "none done". Accumulating across passes is what produced "140 of 14".
+func TestConvergedRunReportsEverythingDone(t *testing.T) {
+	src, um := sourceServer(t)
+	for i := 0; i < 3; i++ {
+		addShare(t, src, "s", []byte{byte(i), 0x7f})
+	}
+	url, adminToken := destination(t)
+	statePath := filepath.Join(t.TempDir(), "migration.json")
+
+	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+		Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	second := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
 	if err := second.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := second.Snapshot().FilesDone; got != 0 {
-		t.Fatalf("an unchanged source re-copied %d share(s) on the second run "+
-			"(first run copied %d) — the delta never converges", got, copiedFirst)
+	st := second.Snapshot()
+	if st.FilesDone != 3 || st.FilesTotal != 3 {
+		t.Fatalf("converged run reports %d of %d shares, want 3 of 3", st.FilesDone, st.FilesTotal)
+	}
+	if st.BytesDone != st.BytesTotal {
+		t.Fatalf("converged run reports %d of %d bytes", st.BytesDone, st.BytesTotal)
+	}
+}
+
+// Progress must never exceed its total, whatever order passes land in.
+func TestProgressNeverExceedsTotal(t *testing.T) {
+	src, um := sourceServer(t)
+	addShare(t, src, "a", []byte("aaaa"))
+	addShare(t, src, "b", []byte("bbbb"))
+	url, adminToken := destination(t)
+	statePath := filepath.Join(t.TempDir(), "migration.json")
+	for i := 0; i < 3; i++ {
+		ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+		if err := ct.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		st := ct.Snapshot()
+		if st.BytesDone > st.BytesTotal || st.FilesDone > st.FilesTotal {
+			t.Fatalf("run %d overshot: %d/%d bytes, %d/%d shares",
+				i, st.BytesDone, st.BytesTotal, st.FilesDone, st.FilesTotal)
+		}
 	}
 }
