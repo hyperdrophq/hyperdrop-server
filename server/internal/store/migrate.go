@@ -4,11 +4,14 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 )
 
 var (
@@ -146,53 +149,62 @@ func (s *Store) adoptBlob(part, hash string) error {
 	return os.Remove(part)
 }
 
-// Fingerprint is the delta pass's "has this share changed?" key.
+// Fingerprint identifies a share's CONTENT — deliberately NOT its files'
+// timestamps.
 //
-// Both files matter. meta.json alone misses a file committed into a share the
-// bulk pass already copied — exactly what happens to an early-links share whose
-// uploads were still in flight — and entries.jsonl alone misses a password or
-// expiry edited mid-migration.
+// An earlier version hashed the mtime and size of meta.json and entries.jsonl.
+// That can never work across two servers: the destination writes its own files
+// when it imports, so its mtimes differ from the source's by construction, every
+// share looked "changed" on every delta pass, and the loop only ever stopped at
+// its pass cap. Measured on a live 14-share migration: 140 share-copies instead
+// of 14, and a converged copy indistinguishable from a churning one.
 //
-// Comparable by ==, which is what makes the planner a plain map diff.
-type Fingerprint struct {
-	MetaMod     int64 `json:"metaMod"`
-	MetaSize    int64 `json:"metaSize"`
-	EntriesMod  int64 `json:"entriesMod"`
-	EntriesSize int64 `json:"entriesSize"`
+// A hash over the canonical fields both sides store is identical on both sides
+// whenever the share really is identical, which is the only property the delta
+// planner needs.
+type Fingerprint string
+
+// shareFingerprint hashes everything a migration is supposed to reproduce, so
+// any difference that matters shows up and nothing else does.
+func shareFingerprint(sh Share) Fingerprint {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\n%s\n%s\n%t\n%s\n%s\n%d\n%d\n",
+		sh.ID, sh.Name, sh.Owner, sh.Folder, sh.Kind,
+		sh.PasswordHash, sh.PasswordGen, sh.CreatedAt.UnixNano())
+	if sh.ExpiresAt != nil {
+		fmt.Fprintf(h, "exp:%d\n", sh.ExpiresAt.UnixNano())
+	} else {
+		h.Write([]byte("exp:-\n"))
+	}
+	// Entry ORDER is an implementation detail of the log, not of the share, so
+	// sort before hashing or a compaction would look like a change.
+	files := append([]FileEntry(nil), sh.Files...)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	for _, f := range files {
+		fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%t\n",
+			f.Path, f.Size, f.Slug, f.SHA256, f.Pending)
+	}
+	return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
-// ShareFingerprints stats every share directory. Cheap: two stats per share,
-// no meta parsing.
+// ShareFingerprints fingerprints every share, for the delta planner.
 func (s *Store) ShareFingerprints() (map[string]Fingerprint, error) {
-	entries, err := os.ReadDir(filepath.Join(s.dataDir, "shares"))
+	shares, err := s.List()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return map[string]Fingerprint{}, nil
 		}
 		return nil, err
 	}
-	out := make(map[string]Fingerprint, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		id := e.Name()
-		var fp Fingerprint
-		fi, err := os.Stat(filepath.Join(s.shareDir(id), "meta.json"))
-		if err != nil {
-			continue // half-created share: nothing to migrate yet
-		}
-		fp.MetaMod, fp.MetaSize = fi.ModTime().UnixNano(), fi.Size()
-		if fi, err := os.Stat(s.entriesPath(id)); err == nil {
-			fp.EntriesMod, fp.EntriesSize = fi.ModTime().UnixNano(), fi.Size()
-		}
-		out[id] = fp
+	out := make(map[string]Fingerprint, len(shares))
+	for _, sh := range shares {
+		out[sh.ID] = shareFingerprint(sh)
 	}
 	return out, nil
 }
 
-// MissingBlobsError names the content the destination does not yet hold, so
-// the source uploads exactly those and retries rather than guessing.
+// MissingBlobsError names the content the destination does not yet hold, so the
+// source uploads exactly those and retries rather than guessing.
 type MissingBlobsError struct{ Hashes []string }
 
 func (e *MissingBlobsError) Error() string {

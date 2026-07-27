@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -8,7 +9,7 @@ import (
 )
 
 func fp(n int64) store.Fingerprint {
-	return store.Fingerprint{MetaMod: n, MetaSize: n, EntriesMod: n, EntriesSize: n}
+	return store.Fingerprint(fmt.Sprintf("fp-%d", n))
 }
 
 func TestPlanSharesCopiesNewOnes(t *testing.T) {

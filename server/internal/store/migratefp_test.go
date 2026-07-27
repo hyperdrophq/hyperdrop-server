@@ -21,10 +21,8 @@ func TestShareFingerprintsChangeWithEntries(t *testing.T) {
 		t.Fatalf("share %s missing from fingerprints", sh.ID)
 	}
 
-	// Committing a file touches entries.jsonl but NOT meta.json — the case a
-	// meta-only fingerprint would miss, silently dropping files from a share
-	// the bulk pass had already copied.
-	time.Sleep(10 * time.Millisecond)
+	// Committing a file must change the fingerprint — otherwise a delta pass
+	// silently drops files added to a share the bulk pass already copied.
 	if _, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("hi")), 2); err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +32,23 @@ func TestShareFingerprintsChangeWithEntries(t *testing.T) {
 	}
 	if after[sh.ID] == before[sh.ID] {
 		t.Fatal("fingerprint unchanged after a file was committed")
+	}
+}
+
+func TestShareFingerprintsChangeWithPassword(t *testing.T) {
+	s := newTestStore(t)
+	sh, err := s.CreateShare(CreateOptions{Name: "s", Owner: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.ShareFingerprints()
+	sh.PasswordHash, sh.PasswordGen = "$2a$10$somethingsomethingxx", 1
+	if err := s.writeMeta(sh); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := s.ShareFingerprints()
+	if after[sh.ID] == before[sh.ID] {
+		t.Fatal("fingerprint unchanged after a password was set")
 	}
 }
 
@@ -52,5 +67,54 @@ func TestShareFingerprintsDropDeletedShares(t *testing.T) {
 	}
 	if _, ok := fps[sh.ID]; ok {
 		t.Fatal("deleted share still fingerprinted")
+	}
+}
+
+// THE property the delta planner depends on: a share imported into a second
+// store must fingerprint IDENTICALLY there.
+//
+// Fingerprinting file mtimes cannot satisfy this — the destination writes its
+// own files — so every share looked changed on every pass and the delta loop
+// only ever stopped at its cap. Measured on a live 14-share migration as 140
+// share-copies. If this test fails, migration never converges.
+func TestFingerprintMatchesAcrossStores(t *testing.T) {
+	src := newTestStore(t)
+	dst := newTestStore(t)
+
+	payload := []byte("cross-store content")
+	sh, err := src.CreateShare(CreateOptions{Name: "holiday", Owner: "admin", Folder: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.AddFile(sh.ID, "a/b.txt", bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+	full, err := src.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Import it exactly as a migration would.
+	if err := dst.WriteBlobAt(hashOf(payload), bytes.NewReader(payload), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// A visible delay, so anything timestamp-derived would differ.
+	time.Sleep(20 * time.Millisecond)
+	if err := dst.ImportShare(full); err != nil {
+		t.Fatal(err)
+	}
+
+	srcFPs, err := src.ShareFingerprints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstFPs, err := dst.ShareFingerprints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcFPs[sh.ID] != dstFPs[sh.ID] {
+		t.Fatalf("fingerprints differ across stores (%q vs %q) — the delta pass "+
+			"would re-copy every share forever and never converge",
+			srcFPs[sh.ID], dstFPs[sh.ID])
 	}
 }

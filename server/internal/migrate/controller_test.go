@@ -232,3 +232,31 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 		t.Fatalf("resume failed — it fell back to the dead admin token: %v", err)
 	}
 }
+
+// Convergence is not decoration: onePass must actually report "nothing left to
+// do", or Run burns every pass in its cap and Cutover freezes the source for
+// far longer than it needs to. A live 14-share migration did 140 share-copies
+// before fingerprints compared content instead of file timestamps.
+func TestSecondRunCopiesNothing(t *testing.T) {
+	src, um := sourceServer(t)
+	for i := 0; i < 3; i++ {
+		addShare(t, src, "s", []byte{byte(i), 0x42})
+	}
+	url, adminToken := destination(t)
+	statePath := filepath.Join(t.TempDir(), "migration.json")
+
+	first := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+	if err := first.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	copiedFirst := first.Snapshot().FilesDone
+
+	second := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+	if err := second.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := second.Snapshot().FilesDone; got != 0 {
+		t.Fatalf("an unchanged source re-copied %d share(s) on the second run "+
+			"(first run copied %d) — the delta never converges", got, copiedFirst)
+	}
+}
