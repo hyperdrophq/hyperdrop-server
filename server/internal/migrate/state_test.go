@@ -99,3 +99,12 @@ func TestSaveStateIsNotWorldReadable(t *testing.T) {
 		t.Fatalf("mode = %v, want 0600 — this file holds a bearer token", fi.Mode().Perm())
 	}
 }
+
+// A converged copy is finished work, not work in flight. Reporting it as Active
+// wedges the migration: POST /api/migrate refuses with 409 "already running", so
+// neither a further delta pass nor the cutover can ever be started.
+func TestCopiedIsNotActive(t *testing.T) {
+	if (State{Phase: PhaseCopied}).Active() {
+		t.Fatal("PhaseCopied reports as Active")
+	}
+}

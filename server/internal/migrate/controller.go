@@ -157,7 +157,7 @@ func (ct *Controller) Run(ctx context.Context) error {
 		}
 		ct.set(func(s *State) { s.Phase = PhaseDelta })
 	}
-	ct.set(func(s *State) { s.Phase = PhaseDelta; s.CurrentShare = "" })
+	ct.set(func(s *State) { s.Phase = PhaseCopied; s.CurrentShare = "" })
 	return nil
 }
 

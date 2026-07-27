@@ -70,8 +70,14 @@ func TestControllerCopiesEverything(t *testing.T) {
 		t.Fatalf("destination has %d shares, source has %d", len(got), len(want))
 	}
 	st := ct.Snapshot()
-	if st.Phase != migrate.PhaseDelta {
-		t.Fatalf("phase after Run = %q, want %q", st.Phase, migrate.PhaseDelta)
+	if st.Phase != migrate.PhaseCopied {
+		t.Fatalf("phase after Run = %q, want %q", st.Phase, migrate.PhaseCopied)
+	}
+	// A converged copy must NOT read as still-running, or a second delta pass
+	// and the cutover are both refused as "already migrating" — which is
+	// exactly what a live two-server run hit.
+	if st.Active() {
+		t.Fatal("a converged copy still reports as Active")
 	}
 	if st.BytesDone == 0 || st.BytesTotal == 0 {
 		t.Fatalf("progress never advanced: %+v", st)
