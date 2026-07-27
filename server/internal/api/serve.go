@@ -44,12 +44,52 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, re
 	if mimeType == "" {
 		mimeType = mimetype.Detect(f, name)
 	}
+	negotiable := canNegotiateFile(r, mimeType, inline)
+	enc := ""
+	if negotiable {
+		enc = negotiateEncoding(r.Header.Get("Accept-Encoding"))
+	}
 	if sha256 != "" {
-		w.Header().Set("ETag", `"`+sha256+`"`)
+		tag := sha256
+		if enc != "" {
+			// A content-coded response is a DIFFERENT representation and owes a
+			// different entity tag. Sharing one would let a cache holding the
+			// compressed body validate a Range request against it — and a Range
+			// request is always answered with identity bytes, so the two would
+			// splice.
+			tag += "-" + enc
+		}
+		w.Header().Set("ETag", `"`+tag+`"`)
 	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Content-Disposition", dispositionHeader(inline, name))
-	http.ServeContent(w, r, "", fi.ModTime(), f)
+	if enc == "" {
+		if negotiable {
+			// This client took identity, but the response still varies: a
+			// shared cache must not hand these bytes to a client that would
+			// have been sent zstd.
+			w.Header().Set("Vary", "Accept-Encoding")
+		}
+		http.ServeContent(w, r, "", fi.ModTime(), f)
+		return
+	}
+	cw := &compressingWriter{ResponseWriter: w, encoding: enc}
+	defer cw.finish()
+	http.ServeContent(cw, r, "", fi.ModTime(), f)
+}
+
+// canNegotiateFile reports whether this file response may carry a content
+// encoding. Three conditions, each load-bearing:
+//
+//   - inline: the VIEW route only. /d and /z stay byte-exact by design — a
+//     download's progress bar needs the real Content-Length, and a zip is
+//     already compressed. (inline is also false for a /v URL on a type the
+//     browser can't render, which degrades to a download.)
+//   - no Range: resume semantics count ORIGINAL bytes, so a ranged response is
+//     always identity.
+//   - a compressible type: see mimetype.Compressible.
+func canNegotiateFile(r *http.Request, mimeType string, inline bool) bool {
+	return inline && r.Header.Get("Range") == "" && mimetype.Compressible(mimeType)
 }
 
 func dispositionHeader(inline bool, name string) string {

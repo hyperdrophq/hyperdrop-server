@@ -73,6 +73,10 @@ func (c *compressingWriter) WriteHeader(code int) {
 		// The length no longer describes what's on the wire, and the body is
 		// now encoding-dependent.
 		c.Header().Del("Content-Length")
+		// Nor can the client ask for a byte range of a stream whose framing it
+		// hasn't got: ServeContent advertises ranges on the file routes, and
+		// offering them here would invite a request we answer with identity.
+		c.Header().Del("Accept-Ranges")
 		c.Header().Add("Vary", "Accept-Encoding")
 	}
 	c.ResponseWriter.WriteHeader(code)

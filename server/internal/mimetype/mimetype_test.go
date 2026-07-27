@@ -81,3 +81,38 @@ func TestDetectPath(t *testing.T) {
 		t.Fatalf("DetectPath(missing) = %q, want empty", got)
 	}
 }
+
+func TestCompressible(t *testing.T) {
+	cases := []struct {
+		mime string
+		want bool
+	}{
+		{"text/plain; charset=utf-8", true},
+		{"text/html; charset=utf-8", true},
+		{"text/csv", true},
+		{"text/markdown", true},
+		{"application/json", true},
+		{"application/xml", true},
+		{"application/javascript", true},
+		{"image/svg+xml", true},        // the one image type that is really text
+		{"application/geo+json", true}, // +json suffix
+		{"application/rss+xml", true},  // +xml suffix
+		{"application/x-ndjson", true},
+		// Already-compressed or opaque payloads: spending CPU on these buys
+		// nothing and costs the exact Content-Length.
+		{"image/png", false},
+		{"image/jpeg", false},
+		{"video/mp4", false},
+		{"audio/mpeg", false},
+		{"application/pdf", false}, // viewable, but internally deflated already
+		{"application/zip", false},
+		{"application/octet-stream", false},
+		{"", false},
+		{"garbage", false},
+	}
+	for _, tc := range cases {
+		if got := Compressible(tc.mime); got != tc.want {
+			t.Errorf("Compressible(%q) = %v, want %v", tc.mime, got, tc.want)
+		}
+	}
+}

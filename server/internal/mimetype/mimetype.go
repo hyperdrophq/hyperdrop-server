@@ -68,3 +68,40 @@ func Viewable(mimeType string) bool {
 	}
 	return strings.HasSuffix(mt, "+xml") || strings.HasSuffix(mt, "+json")
 }
+
+// textish are the non-text/* types whose bytes are still markup, source or
+// data — an allowlist, deliberately: a denylist would compress every new
+// binary type someone invents, and being wrong that way costs CPU on both
+// ends for nothing.
+var textish = map[string]bool{
+	"application/json":                  true,
+	"application/xml":                   true,
+	"application/javascript":            true,
+	"application/x-javascript":          true,
+	"application/ecmascript":            true,
+	"application/x-ndjson":              true,
+	"application/ld+json":               true,
+	"application/manifest+json":         true,
+	"application/x-sh":                  true,
+	"application/x-www-form-urlencoded": true,
+	"image/svg+xml":                     true,
+}
+
+// Compressible reports whether serving this MIME type through a response
+// encoding is worth it. True only for content that is genuinely text
+// underneath: media and archives carry their own compression, so re-encoding
+// them spends CPU on both ends to make the payload very slightly larger, and
+// it costs the exact Content-Length that download progress depends on.
+//
+// PDF is deliberately absent even though it is Viewable — its streams are
+// already deflated.
+func Compressible(mimeType string) bool {
+	mt, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		return false
+	}
+	if strings.HasPrefix(mt, "text/") || textish[mt] {
+		return true
+	}
+	return strings.HasSuffix(mt, "+json") || strings.HasSuffix(mt, "+xml")
+}

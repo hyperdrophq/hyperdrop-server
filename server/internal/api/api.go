@@ -780,6 +780,11 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 // zstdDecoders pools stream decoders across compressed PUTs — building one
 // per request is expensive; klauspost's documented reuse is Reset per stream.
 // Pooled decoders are never Closed.
+//
+// Deliberately UNCAPPED, unlike bcryptSem and zipSem: decode measures ~12–15
+// GB/s per core and scales linearly across them, i.e. ~100× what a 1 Gbit/s
+// link can deliver, so it cannot be the resource that runs out. See
+// BenchmarkUploadDecode for the numbers and the reasoning.
 var zstdDecoders = sync.Pool{New: func() any {
 	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
 	return zr
