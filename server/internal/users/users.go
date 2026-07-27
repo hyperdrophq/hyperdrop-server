@@ -159,6 +159,50 @@ func Load(dir string) (*Manager, error) {
 	return m, nil
 }
 
+// ReplaceAll swaps the entire account set for another server's — the users half
+// of a migration import.
+//
+// Every existing file is removed first, so the destination ends up with exactly
+// the source's accounts and no leftovers: in particular not the throwaway admin
+// it was provisioned with, whose password nobody will ever use again. The token
+// index is rebuilt from the incoming set, which is why this cannot be done by
+// looping over Create.
+func (m *Manager) ReplaceAll(list []User) error {
+	if len(list) == 0 {
+		return errors.New("refusing to replace the account set with an empty one")
+	}
+	for _, u := range list {
+		if !ValidUsername(u.Username) {
+			return fmt.Errorf("%w: %q", ErrBadName, u.Username)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entries, err := os.ReadDir(m.dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			if err := os.Remove(filepath.Join(m.dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	index := make(map[string]string)
+	for _, u := range list {
+		if err := m.write(u); err != nil {
+			return err
+		}
+		for _, tok := range u.Tokens {
+			index[tok.SHA256] = u.Username
+		}
+	}
+	m.byTokenHash = index
+	return nil
+}
+
 // EnsureAdmin creates the built-in admin account from the boot password when
 // no admin exists yet. An existing admin always wins — the env value is only
 // a first-boot seed, later password changes live in the user file.

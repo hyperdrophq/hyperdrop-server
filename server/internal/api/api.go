@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
@@ -34,12 +36,38 @@ type handler struct {
 	loginLimit *pwLimiter
 	// createLimit throttles share creation per account (non-admins).
 	createLimit *createLimiter
+	// sessions holds the destination-side migration import session; nil when
+	// the server was built without the migration surface.
+	sessions *migrate.SessionStore
+	// dataDir is where the migration state and session files live, and the
+	// root of the CertMagic storage a cutover copies.
+	dataDir string
+	// mctl guards the single in-flight source-side migration controller.
+	mctl migrateCtl
 }
 
 // New returns the HTTP handler. um authenticates /api/* (except /api/health
 // and /api/auth/login) and is also wired in as the store's per-owner limits
 // source — here, so no caller can construct an API that skips quotas.
 func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager) http.Handler {
+	return newHandler(st, um, version, dom).routes()
+}
+
+// NewWithMigration is New plus the server-to-server migration surface, which
+// needs the data dir for its session and state files.
+func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir string) http.Handler {
+	h := newHandler(st, um, version, dom)
+	h.dataDir = dataDir
+	h.sessions = migrate.NewSessionStore(filepath.Join(dataDir, "migrate-session.json"))
+	// A destination that restarted mid-import must not let its sweepers resume
+	// before the migration finishes — they would eat the half-imported shares.
+	if _, open := h.sessions.Current(); open {
+		st.SetImporting(true)
+	}
+	return h.routes()
+}
+
+func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.Manager) *handler {
 	st.Limits = func(owner string) (quota, maxShare int64) {
 		u, err := um.Get(owner)
 		if err != nil {
@@ -47,10 +75,9 @@ func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager
 		}
 		return u.QuotaBytes, u.MaxShareBytes
 	}
-	h := &handler{st: st, um: um, version: version, dom: dom,
+	return &handler{st: st, um: um, version: version, dom: dom,
 		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
 		createLimit: newCreateLimiter()}
-	return h.routes()
 }
 
 func (h *handler) routes() http.Handler {
@@ -78,6 +105,17 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.admin(h.putDomain))
 	mux.Handle("DELETE /api/domain", h.admin(h.deleteDomain))
+	// Server-to-server migration. The import routes take the session token
+	// minted by the handshake, not a device token — see migrate.Session.
+	mux.Handle("POST /api/migrate/session", h.admin(h.migrateOpenSession))
+	mux.Handle("POST /api/migrate/blobs/missing", h.migrateAuth(h.migrateBlobsMissing))
+	mux.Handle("PUT /api/migrate/blobs/{hash}", h.migrateAuth(h.migratePutBlob))
+	mux.Handle("PUT /api/migrate/shares/{id}", h.migrateAuth(h.migratePutShare))
+	mux.Handle("DELETE /api/migrate/shares/{id}", h.migrateAuth(h.migrateDeleteShare))
+	mux.Handle("PUT /api/migrate/users", h.migrateAuth(h.migratePutUsers))
+	mux.Handle("PUT /api/migrate/identity", h.migrateAuth(h.migratePutIdentity))
+	mux.Handle("POST /api/migrate/finalize", h.migrateAuth(h.migrateFinalize))
+	mux.Handle("GET /api/migrate/state", h.migrateAuth(h.migrateState))
 	mux.HandleFunc("GET /og.png", h.ogImage)
 	mux.HandleFunc("GET /s/{id}", compressText(h.sharePage))
 	mux.HandleFunc("GET /s/{id}/status", compressText(h.shareStatus))
