@@ -33,11 +33,12 @@ import (
 
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.0.1"
+const version = "1.1.0"
 
 // tlsSubject returns the certificate subject to manage — a public IPv4 from
 // HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
@@ -124,6 +125,13 @@ func main() {
 	if err := um.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
+	// A source that crashed mid-cutover must come back REFUSING writes: DNS may
+	// already point at its replacement, and a write accepted here would be
+	// silently lost. Reads are unaffected, so links keep working.
+	if ms, _ := migrate.LoadState(filepath.Join(dataDir, "migration.json")); ms.ReadOnly {
+		st.SetReadOnly(true)
+		log.Printf("migration state: read-only restored (phase %s)", ms.Phase)
+	}
 	st.ReservePercent = 10
 	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
 		pct, err := strconv.Atoi(v)
@@ -174,7 +182,7 @@ func main() {
 		log.Fatalf("reading domain state: %v", err)
 	}
 
-	mux := api.New(st, um, version, dom)
+	mux := api.NewWithMigration(st, um, version, dom, dataDir)
 
 	if subject == "" {
 		if publicIP != "" {
