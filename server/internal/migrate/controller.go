@@ -223,6 +223,21 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 			break
 		}
 	}
+
+	// Re-push the accounts. They are seeded once at the start, and the delta
+	// pass only ever compares SHARES — so every credential change made while the
+	// copy ran (a login on another device, a password change, a new user, a
+	// re-run of setup minting a fresh token) would be silently left behind, and
+	// the owner would find their own token rejected the moment the domain moved.
+	// Cheap enough to do unconditionally: one PUT of a small JSON.
+	list, err := ct.um.List()
+	if err != nil {
+		return ct.fail(err)
+	}
+	if err := ct.retrying(ctx, func() error { return ct.c.PutUsers(ctx, list) }); err != nil {
+		return ct.fail(err)
+	}
+
 	if err := ct.retrying(ctx, func() error { return ct.c.Finalize(ctx, domain, certs) }); err != nil {
 		return ct.fail(err)
 	}

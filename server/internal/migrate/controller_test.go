@@ -460,3 +460,48 @@ func TestBlobResumesFromTheDestinationsOffset(t *testing.T) {
 		t.Fatalf("phase = %q, want %q", st.Phase, migrate.PhaseCopied)
 	}
 }
+
+// Accounts must be re-pushed at cutover, not only seeded at the start.
+//
+// The delta pass compares SHARES; users are copied once. So a token minted, a
+// password changed or a user added while the copy ran never reached the
+// destination — and the owner found their own token rejected the moment the
+// domain moved. 
+func TestCutoverResyncsAccounts(t *testing.T) {
+	src, um := sourceServer(t)
+	addShare(t, src, "one", []byte("data"))
+
+	url, adminToken := destination(t)
+	statePath := filepath.Join(t.TempDir(), "migration.json")
+	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+	if err := ct.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// A credential minted AFTER the seed — exactly what a login or a setup
+	// re-run does mid-migration.
+	late, err := um.MintToken(users.AdminName, "minted-after-the-seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ct.Cutover(context.Background(), "", nil); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+
+	// The late token must authenticate against the destination.
+	req, err := http.NewRequest("GET", url+"/api/shares", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+late)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("a token minted after the seed got %d from the destination — every "+
+			"credential change made during the copy is lost", resp.StatusCode)
+	}
+}
