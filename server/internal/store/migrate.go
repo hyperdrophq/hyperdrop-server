@@ -3,6 +3,149 @@
 // the delta pass, verbatim share import, and secret replacement.
 package store
 
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+var (
+	// ErrBlobOffset: the caller's resume offset does not match the bytes
+	// already staged. Chains to ErrBadRequest so the API's 400 mapping covers it.
+	ErrBlobOffset = fmt.Errorf("%w: blob offset mismatch", ErrBadRequest)
+	// ErrBlobCorrupt: the assembled bytes do not hash to the declared name.
+	// Deliberately NOT retried forever by the controller — this is corruption,
+	// not congestion, and retrying would hide it.
+	ErrBlobCorrupt = fmt.Errorf("%w: blob content does not match its hash", ErrBadRequest)
+	// ErrBadHash: not 64 lowercase hex characters. Rejected before it can
+	// reach the filesystem as a path component.
+	ErrBadHash = fmt.Errorf("%w: malformed blob hash", ErrBadRequest)
+)
+
+// validHash guards every filesystem path built from a caller-supplied hash.
+// Only 64 lowercase hex characters — which cannot contain a separator or a dot
+// segment, so path traversal is impossible by construction.
+func validHash(hash string) bool {
+	if len(hash) != 64 {
+		return false
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// HasBlob reports whether the content with this hash is already stored.
+func (s *Store) HasBlob(hash string) bool {
+	if !validHash(hash) {
+		return false
+	}
+	fi, err := os.Stat(s.blobPath(hash))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// migratePartPath is where a partially-received blob is staged.
+//
+// Deliberately NOT under blobs/: GCBlobs walks that tree for nlink == 1 and
+// would reclaim every in-flight partial mid-migration.
+func (s *Store) migratePartPath(hash string) string {
+	return filepath.Join(s.dataDir, "migrate-parts", hash[:2], hash+".part")
+}
+
+// BlobOffset reports how many bytes of this blob are already staged — the
+// resume point. 0 when nothing is staged or the blob is already complete.
+func (s *Store) BlobOffset(hash string) int64 {
+	if !validHash(hash) {
+		return 0
+	}
+	fi, err := os.Stat(s.migratePartPath(hash))
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+// WriteBlobAt appends r to the staged partial for hash, starting at offset.
+//
+// total is the blob's full length, and it is what tells a partial chunk apart
+// from a finished one: the content is hashed and committed only once the
+// staged file reaches total. Without it, every intermediate chunk would fail
+// its hash check and be discarded as corrupt — resume would be impossible.
+// total <= 0 means single-shot (this call carries the whole blob), which is
+// how a caller that already has the bytes in hand writes them.
+//
+// Idempotent: writing a blob the store already has is a no-op, so a retry
+// after a lost response costs nothing.
+func (s *Store) WriteBlobAt(hash string, r io.Reader, offset, total int64) error {
+	if !validHash(hash) {
+		return ErrBadHash
+	}
+	if s.HasBlob(hash) {
+		return nil
+	}
+	part := s.migratePartPath(hash)
+	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
+		return err
+	}
+	have := s.BlobOffset(hash)
+	if offset != have {
+		return fmt.Errorf("%w: have %d, got %d", ErrBlobOffset, have, offset)
+	}
+
+	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	n, copyErr := CopyBuffer(f, r)
+	if copyErr == nil {
+		copyErr = f.Sync()
+	}
+	if closeErr := f.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		// Leave the partial in place: the next attempt resumes from whatever
+		// landed, which is the entire point of staging.
+		return copyErr
+	}
+	if total > 0 && offset+n < total {
+		return nil // more chunks to come; nothing to verify yet
+	}
+
+	got, err := hashFile(part)
+	if err != nil {
+		return err
+	}
+	if got != hash {
+		// Corruption, not congestion. Discard, so a retry starts clean rather
+		// than appending onto bad bytes forever.
+		os.Remove(part)
+		return ErrBlobCorrupt
+	}
+	return s.adoptBlob(part, hash)
+}
+
+// adoptBlob moves a verified partial into the content-addressed store.
+func (s *Store) adoptBlob(part, hash string) error {
+	s.blobMu.Lock()
+	defer s.blobMu.Unlock()
+	blob := s.blobPath(hash)
+	if err := os.MkdirAll(filepath.Dir(blob), 0o755); err != nil {
+		return err
+	}
+	// EEXIST = a concurrent write of identical content won; its blob is just
+	// as good, so drop ours.
+	if err := os.Link(part, blob); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return os.Remove(part)
+}
+
 // SetReadOnly switches the store between accepting and refusing mutations.
 // Reads are never affected — during a migration cutover the source must go on
 // serving downloads while it stops accepting new shares.
