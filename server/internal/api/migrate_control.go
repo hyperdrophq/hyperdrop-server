@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
@@ -169,6 +172,47 @@ func (h *handler) migrateCancel(w http.ResponseWriter, r *http.Request) {
 		h.st.SetReadOnly(false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "cancelled"})
+}
+
+// migrateProbe answers "can THIS server reach that one?".
+//
+// The question the client cannot answer: it is often on the same LAN as the
+// destination, where reaching it proves nothing about whether the source can.
+// Returns only a verdict and a short reason — never the response body, so an
+// admin cannot turn their own server into a general-purpose fetcher.
+func (h *handler) migrateProbe(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if in.URL == "" {
+		writeError(w, http.StatusBadRequest, "url is required")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET",
+		strings.TrimSuffix(in.URL, "/")+"/api/health", nil)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"reachable": false, "error": err.Error()})
+		return
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"reachable": false, "error": err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK {
+		writeJSON(w, http.StatusOK, map[string]any{"reachable": false,
+			"error": fmt.Sprintf("health returned %d", resp.StatusCode)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reachable": true})
 }
 
 // migrateFinish retires this server: it stays read-only and stops being the one

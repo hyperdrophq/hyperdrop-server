@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,5 +164,57 @@ func TestCutoverWithNoMigrationAtAllIsRefused(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	if rec := doReq(t, h, "POST", "/api/migrate/cutover", testToken, `{}`); rec.Code != http.StatusConflict {
 		t.Fatalf("cutover with no migration = %d, want 409", rec.Code)
+	}
+}
+
+func TestMigrateProbeReportsReachability(t *testing.T) {
+	h, _, _ := newMigrateAPI(t)
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"ok","serverID":"abc","version":"9.9.9"}`))
+	}))
+	defer up.Close()
+
+	rec := doReq(t, h, "POST", "/api/migrate/probe", testToken, `{"url":"`+up.URL+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe = %d, want 200 (%s)", rec.Code, rec.Body)
+	}
+	var out struct {
+		Reachable bool   `json:"reachable"`
+		Error     string `json:"error"`
+	}
+	unmarshal(t, rec, &out)
+	if !out.Reachable {
+		t.Fatalf("reachable = false for a live server: %+v", out)
+	}
+	// It must never echo the body — otherwise an admin has turned their server
+	// into a general-purpose fetcher.
+	if strings.Contains(rec.Body.String(), "serverID") {
+		t.Fatalf("the probe echoed the response body: %s", rec.Body)
+	}
+}
+
+func TestMigrateProbeReportsUnreachable(t *testing.T) {
+	h, _, _ := newMigrateAPI(t)
+	// Port 9 (discard) is reserved and refuses fast, so this never hits a real
+	// service on a developer's machine.
+	rec := doReq(t, h, "POST", "/api/migrate/probe", testToken, `{"url":"http://127.0.0.1:9"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe = %d, want 200 even when unreachable", rec.Code)
+	}
+	var out struct {
+		Reachable bool   `json:"reachable"`
+		Error     string `json:"error"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Reachable || out.Error == "" {
+		t.Fatalf("want unreachable with a reason, got %+v", out)
+	}
+}
+
+func TestMigrateProbeIsAdminOnly(t *testing.T) {
+	h, _, _ := newMigrateAPI(t)
+	if rec := doReq(t, h, "POST", "/api/migrate/probe", "", `{"url":"http://x"}`); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated probe = %d, want 401", rec.Code)
 	}
 }

@@ -113,6 +113,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/migrate/cutover", h.admin(h.migrateCutover))
 	mux.Handle("POST /api/migrate/rollback", h.admin(h.migrateRollback))
 	mux.Handle("POST /api/migrate/finish", h.admin(h.migrateFinish))
+	mux.Handle("POST /api/migrate/probe", h.admin(h.migrateProbe))
 	// Server-to-server migration. The import routes take the session token
 	// minted by the handshake, not a device token — see migrate.Session.
 	mux.Handle("POST /api/migrate/session", h.admin(h.migrateOpenSession))
