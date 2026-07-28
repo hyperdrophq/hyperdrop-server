@@ -119,3 +119,37 @@ func TestDomainPutNotPointing(t *testing.T) {
 		t.Fatalf("409 error should name the expected IP, got %q", out.Error)
 	}
 }
+
+// A NAS behind a router resolves its domain to the WAN IP while HYPERDROP_IP is
+// the LAN address, so the points-here check refuses a correct setup. adopt:true
+// skips that check and lets ACME be the arbiter.
+func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Resolves somewhere other than this server — the NAT case.
+	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("198.51.100.1")}, nil
+	}
+	dom.Manage = func(string) error { return nil }
+	h := New(st, testUsers(t), "2.0.0", dom)
+
+	if rec := doReq(t, h, "PUT", "/api/domain", testToken,
+		`{"domain":"drop.example.com"}`); rec.Code == http.StatusOK {
+		t.Fatal("the normal path accepted a domain pointing elsewhere — " +
+			"there is nothing for adopt to fix")
+	}
+	rec := doReq(t, h, "PUT", "/api/domain", testToken,
+		`{"domain":"drop.example.com","adopt":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("adopt = %d, want 200 (%s)", rec.Code, rec.Body)
+	}
+	if dom.Current() != "drop.example.com" {
+		t.Fatalf("Current() = %q after adopt", dom.Current())
+	}
+}
