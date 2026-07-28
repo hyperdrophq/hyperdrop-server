@@ -38,7 +38,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 // tlsSubject returns the certificate subject to manage — a public IPv4 from
 // HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
