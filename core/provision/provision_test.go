@@ -223,7 +223,8 @@ func TestProvisionSuccessAcrossPolls(t *testing.T) {
 		log: []string{"HYPERDROP-STEP:1:preflight", "installing…", "HYPERDROP-STEP:5:health", "HYPERDROP-DONE"}}
 	p := newProv(v)
 	var events []Event
-	err := p.Provision(Request{Host: "203.0.113.9", Port: 22, User: "root", Auth: Auth{Password: "pw"}, AdminPassword: "tok"},
+	err := p.Provision(Request{Host: "203.0.113.9", Port: 22, User: "root", Auth: Auth{Password: "pw"},
+		AdminPassword: "tok", PublicAddress: "203.0.113.9"},
 		func(e Event) { events = append(events, e) })
 	if err != nil {
 		t.Fatal(err)
@@ -694,5 +695,29 @@ func TestScriptInstallsBinaryWhereSELinuxLabelsItExecutable(t *testing.T) {
 	}
 	if !strings.Contains(Script, `rm -f "$BIN" "$BIN.old"`) {
 		t.Error("uninstall must remove the binary and its rollback copy by name")
+	}
+}
+
+// The server must ask ACME for a certificate for the address people USE, not
+// the one we installed over. A NAT'd NAS is installed at 192.168.1.50 and
+// serves links at drop.example.com; asking for a cert for the LAN address
+// would never succeed.
+func TestEnvUsesThePublicAddressNotTheSSHHost(t *testing.T) {
+	run := Command(Request{Host: "192.168.1.50", AdminPassword: "t",
+		PublicAddress: "drop.example.com"})
+	if !strings.Contains(run, "HYPERDROP_IP='drop.example.com'") {
+		t.Fatalf("HYPERDROP_IP should be the public address:\n%s", run)
+	}
+	if strings.Contains(run, "192.168.1.50") {
+		t.Fatalf("the SSH host leaked into the server env:\n%s", run)
+	}
+}
+
+// No public address (the escape hatch) means no public identity, so nothing is
+// set and the server serves plain HTTP.
+func TestEnvOmitsIPWithoutAPublicAddress(t *testing.T) {
+	run := Command(Request{Host: "192.168.1.50", AdminPassword: "t"})
+	if strings.Contains(run, "HYPERDROP_IP") {
+		t.Fatalf("HYPERDROP_IP set without a public address:\n%s", run)
 	}
 }

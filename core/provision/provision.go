@@ -74,6 +74,14 @@ type Request struct {
 	// provisioning to mint its bearer token; the password itself is never
 	// stored client-side beyond the pending-install keychain entry.
 	AdminPassword string
+	// PublicAddress is what the outside world uses to reach this server: what
+	// goes in share links and what ACME is asked to certify.
+	//
+	// Deliberately separate from Host, which is only how this Mac reached the
+	// box to install it. A NAT'd NAS is installed over 192.168.1.50 and serves
+	// at drop.example.com; deriving one from the other asks for a certificate
+	// that can never be issued. Empty = no public identity (plain HTTP).
+	PublicAddress string
 	AcmeCA        string
 	// binarySHA256 is filled in by Provision once the payload is known; the
 	// script re-hashes the uploaded file and refuses a mismatch.
@@ -516,8 +524,10 @@ func envAssigns(req Request) []string {
 	if req.binarySHA256 != "" {
 		env = append(env, "HYPERDROP_BIN_SHA256="+shellQuote(req.binarySHA256))
 	}
-	if IsPublicIPv4(req.Host) {
-		env = append(env, "HYPERDROP_IP="+shellQuote(req.Host))
+	// The decision lives in ClassifyAddress; a second copy of the rule here
+	// would be a place for the two to disagree.
+	if req.PublicAddress != "" {
+		env = append(env, "HYPERDROP_IP="+shellQuote(req.PublicAddress))
 	}
 	if req.AcmeCA != "" {
 		env = append(env, "HYPERDROP_ACME_CA="+shellQuote(req.AcmeCA))
