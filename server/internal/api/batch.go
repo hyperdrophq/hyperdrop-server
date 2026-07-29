@@ -6,10 +6,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-
-	"github.com/klauspost/compress/zstd"
-
-	"hyperdrop/server/internal/store"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -43,25 +39,11 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body := io.Reader(r.Body)
-	switch enc := r.Header.Get("Content-Encoding"); enc {
-	case "", "identity":
-	case "zstd":
-		zr := zstdDecoders.Get().(*zstd.Decoder)
-		if err := zr.Reset(r.Body); err != nil {
-			zstdDecoders.Put(zr)
-			writeError(w, http.StatusBadRequest, "invalid zstd stream")
-			return
-		}
-		defer func() {
-			zr.Reset(nil) // drop the request-body reference before pooling
-			zstdDecoders.Put(zr)
-		}()
-		body = zstdBody{zr}
-	default:
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported Content-Encoding "+enc)
-		return
+	body, cleanup, _, err := decodeBody(w, r)
+	if err != nil {
+		return // decodeBody has already answered
 	}
+	defer cleanup()
 
 	tr := tar.NewReader(body)
 	committed := make([]fileOut, 0, 16)
@@ -74,7 +56,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// A truncated stream (client died mid-batch) — report what landed
 			// so the caller knows what not to resend.
-			h.writeBatchResult(w, http.StatusBadRequest, committed,
+			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
 				"batch stream ended early: "+err.Error())
 			return
 		}
@@ -82,17 +64,17 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			continue // directories are implied by the file paths
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			h.writeBatchResult(w, http.StatusBadRequest, committed,
+			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
 				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")")
 			return
 		}
 		if len(committed) >= batchMaxFiles {
-			h.writeBatchResult(w, http.StatusRequestEntityTooLarge, committed,
+			h.writeBatchResult(w, http.StatusRequestEntityTooLarge, committed, "",
 				"batch holds more than the limit of files")
 			return
 		}
 		if total+hdr.Size > batchMaxBytes {
-			h.writeBatchResult(w, http.StatusRequestEntityTooLarge, committed,
+			h.writeBatchResult(w, http.StatusRequestEntityTooLarge, committed, "",
 				"batch exceeds the per-request byte limit")
 			return
 		}
@@ -101,8 +83,8 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// a batched file is indistinguishable from an individually uploaded one.
 		entry, err := h.st.AddFile(sh.ID, hdr.Name, tr, hdr.Size)
 		if err != nil {
-			code, msg := batchErrorStatus(err)
-			h.writeBatchResult(w, code, committed, hdr.Name+": "+msg)
+			status, code, msg := storeErrStatus(err)
+			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
 			return
 		}
 		total += entry.Size
@@ -111,34 +93,21 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.
 	log.Printf("batch: share %s committed %d files, %d bytes", sh.ID, len(committed), total)
-	h.writeBatchResult(w, http.StatusOK, committed, "")
+	h.writeBatchResult(w, http.StatusOK, committed, "", "")
 }
 
 // writeBatchResult always reports the files that DID commit — a partial batch
 // must not look like nothing happened, or a retry would re-send everything.
-func (h *handler) writeBatchResult(w http.ResponseWriter, code int, files []fileOut, errMsg string) {
+// code is the same machine-readable code the single-file route sends ("" when
+// the failure has none): without it a quota stop on the batch path arrived as
+// prose and api.IsUserQuota could never match it.
+func (h *handler) writeBatchResult(w http.ResponseWriter, status int, files []fileOut, code, errMsg string) {
 	out := map[string]any{"files": files, "committed": len(files)}
 	if errMsg != "" {
 		out["error"] = errMsg
 	}
-	writeJSON(w, code, out)
-}
-
-// batchErrorStatus maps a store error to the status a batch reports, matching
-// what the single-file upload path would answer.
-func batchErrorStatus(err error) (int, string) {
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return http.StatusNotFound, "share not found"
-	case errors.Is(err, store.ErrBadRequest):
-		return http.StatusBadRequest, err.Error()
-	case errors.Is(err, store.ErrQuota):
-		return http.StatusInsufficientStorage, err.Error()
-	case errors.Is(err, store.ErrShareTooBig):
-		return http.StatusRequestEntityTooLarge, err.Error()
-	case errors.Is(err, store.ErrDiskFull):
-		return http.StatusRequestEntityTooLarge, err.Error()
-	default:
-		return http.StatusInternalServerError, err.Error()
+	if code != "" {
+		out["code"] = code
 	}
+	writeJSON(w, status, out)
 }

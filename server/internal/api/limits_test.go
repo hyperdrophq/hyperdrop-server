@@ -166,7 +166,12 @@ func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 	}
 	unmarshal(t, rec, &up)
 
-	paths := []string{"/s/" + id, "/v/" + id + "/" + up.Slug, "/d/" + id + "/" + up.Slug, "/z/" + id}
+	// /s/{id}/status is in this list because it used to be the one public
+	// route that checked existence and expiry but not the OWNER, so a
+	// suspended account's file names and upload progress stayed readable
+	// while every other link for the same share correctly 404'd.
+	paths := []string{"/s/" + id, "/s/" + id + "/status",
+		"/v/" + id + "/" + up.Slug, "/d/" + id + "/" + up.Slug, "/z/" + id}
 	for _, p := range paths {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code == 404 {
 			t.Fatalf("%s dead before suspension: %d", p, rec.Code)

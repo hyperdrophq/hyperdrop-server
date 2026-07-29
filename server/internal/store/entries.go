@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // A share's file entries live in an append-only log, `entries.jsonl`, instead
@@ -107,12 +108,25 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 	}
 	defer f.Close()
 
-	var out []FileEntry
+	// Every listing, zip, status poll and upload commit replays this file, so
+	// the log's size is the one good estimate of how many entries to expect —
+	// growing the slice from nil re-copied it log₂(n) times per read.
+	est := 0
+	if fi, err := f.Stat(); err == nil {
+		est = min(int(fi.Size()/entrySizeEstimate), maxPreallocEntries)
+	}
+	out := make([]FileEntry, 0, est)
+	live := make([]bool, 0, est)
 	at := map[string]int{} // path → index in out
+
 	sc := bufio.NewScanner(f)
 	// A single entry is small, but a long path plus a hash can exceed the
-	// default 64 KiB token limit on pathological input.
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	// default 64 KiB token limit on pathological input. The buffer is pooled:
+	// allocating 64 KiB per read is real GC pressure on a 0.5 GB VPS when a
+	// big share is read once per committed file.
+	buf := scanBufs.Get().(*[]byte)
+	defer scanBufs.Put(buf)
+	sc.Buffer(*buf, 1024*1024)
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
@@ -126,14 +140,12 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 		}
 		switch rec.Op {
 		case entryDel:
+			// Tombstone, compacted once at the end: splicing the slice AND
+			// re-indexing the whole map per delete made a replay quadratic in
+			// the number of deletes.
 			if i, ok := at[rec.Path]; ok {
-				out = append(out[:i], out[i+1:]...)
+				live[i] = false
 				delete(at, rec.Path)
-				for p, j := range at {
-					if j > i {
-						at[p] = j - 1
-					}
-				}
 			}
 		default: // put (also the zero value, for forward tolerance)
 			if i, ok := at[rec.Path]; ok {
@@ -142,13 +154,35 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 			}
 			at[rec.Path] = len(out)
 			out = append(out, rec.FileEntry)
+			live = append(live, true)
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	if out == nil {
-		out = []FileEntry{}
+	// A path deleted and re-put lands at the END, exactly as the splice left
+	// it — the re-put appends because the delete dropped it from `at`.
+	kept := out[:0]
+	for i, e := range out {
+		if live[i] {
+			kept = append(kept, e)
+		}
 	}
-	return out, nil
+	return kept, nil
 }
+
+const (
+	// entrySizeEstimate is a rough bytes-per-line figure for sizing the replay
+	// slice: a path, a hash, a size and a mime type. Over-estimating wastes a
+	// little capacity, under-estimating costs a regrow — neither is fatal.
+	entrySizeEstimate = 200
+	// maxPreallocEntries caps the guess so a corrupt or absurd log size cannot
+	// make one read allocate unboundedly.
+	maxPreallocEntries = 1 << 20
+)
+
+// scanBufs pools the entry-log scanner buffers (see readEntries).
+var scanBufs = sync.Pool{New: func() any {
+	b := make([]byte, 0, 64*1024)
+	return &b
+}}

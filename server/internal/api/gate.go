@@ -36,19 +36,35 @@ func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) 
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil, false
 }
 
-// loadPublicShare fetches the share for a public route and enforces access:
-// 404 if missing or expired; for a password-protected share, access requires
-// a valid access cookie or a correct ?pw= query. Otherwise it renders the
-// HTML password form (browser path) so the file bytes are never served.
-func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store.Share, bool) {
+// visibleShare answers the question every public route asks first: does this
+// share exist for the outside world at all? Missing, expired, or owned by a
+// suspended/expired/deleted account are all the same answer — the caller
+// renders it (404 page, JSON 404), which is the only part that differs.
+//
+// One function because the three routes used to spell it out themselves and
+// they did not agree: /s/{id}/status checked existence and expiry but NOT the
+// owner, so a suspended account's file names and upload progress stayed
+// readable while /s/{id} for the same share correctly 404'd.
+func (h *handler) visibleShare(r *http.Request) (store.Share, bool) {
 	sh, err := h.st.Get(r.PathValue("id"))
 	if err != nil || sh.Expired() {
-		http.NotFound(w, r)
 		return store.Share{}, false
 	}
 	// A suspended, expired, or deleted owner takes their public links with
 	// them — same 404 as an expired share; re-enabling restores everything.
 	if u, err := h.um.Get(sh.Owner); err != nil || !u.Active(time.Now()) {
+		return store.Share{}, false
+	}
+	return sh, true
+}
+
+// loadPublicShare fetches the share for a public route and enforces access:
+// 404 if missing or expired; for a password-protected share, access requires
+// a valid access cookie or a correct ?pw= query. Otherwise it renders the
+// HTML password form (browser path) so the file bytes are never served.
+func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store.Share, bool) {
+	sh, ok := h.visibleShare(r)
+	if !ok {
 		http.NotFound(w, r)
 		return store.Share{}, false
 	}
@@ -91,8 +107,8 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 // form with a 401 and an error message.
 func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sh, err := h.st.Get(id)
-	if err != nil || sh.Expired() || sh.PasswordHash == "" {
+	sh, ok := h.visibleShare(r)
+	if !ok || sh.PasswordHash == "" {
 		http.NotFound(w, r)
 		return
 	}

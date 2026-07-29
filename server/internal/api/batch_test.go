@@ -175,11 +175,18 @@ func TestBatchStopsAtQuotaAndReportsCommitted(t *testing.T) {
 	var out struct {
 		Committed int    `json:"committed"`
 		Error     string `json:"error"`
+		Code      string `json:"code"`
 		Files     []struct {
 			Path string `json:"path"`
 		} `json:"files"`
 	}
 	unmarshal(t, rec, &out)
+	// The CODE is what clients branch on (api.IsUserQuota). The batch route
+	// used to answer with prose only, so a quota stop here was indistinguishable
+	// from any other failure while the single-file route reported it properly.
+	if out.Code != "quota" {
+		t.Errorf("code = %q, want \"quota\" — same as the single-file route", out.Code)
+	}
 	if out.Committed != 2 || len(out.Files) != 2 {
 		t.Fatalf("want the 2 files that fit reported as committed, got %d: %s", out.Committed, rec.Body)
 	}

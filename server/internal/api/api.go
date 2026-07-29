@@ -605,26 +605,14 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	// Optional transport compression: the body is decompressed while being
 	// received, so everything downstream (offsets, sizes, hashes) stays in
 	// original bytes.
-	body := io.Reader(r.Body)
+	body, cleanup, decoded, err := decodeBody(w, r)
+	if err != nil {
+		return // decodeBody has already answered
+	}
+	defer cleanup()
 	expected := r.ContentLength
-	switch enc := r.Header.Get("Content-Encoding"); enc {
-	case "", "identity":
-	case "zstd":
-		zr := zstdDecoders.Get().(*zstd.Decoder)
-		if err := zr.Reset(r.Body); err != nil {
-			zstdDecoders.Put(zr)
-			writeError(w, http.StatusBadRequest, "invalid zstd stream")
-			return
-		}
-		defer func() {
-			zr.Reset(nil) // drop the request-body reference before pooling
-			zstdDecoders.Put(zr)
-		}()
-		body = zstdBody{zr}
+	if decoded {
 		expected = -1 // wire length says nothing about the stored (original) size
-	default:
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported Content-Encoding "+enc)
-		return
 	}
 
 	// Offset mode (resumable): Upload-Offset + Upload-Total headers append to
@@ -749,22 +737,36 @@ func spaceMessage(err error, isAdmin bool) string {
 	return "not enough space on the server right now — ask whoever runs it"
 }
 
-// writeUploadError maps store errors to upload HTTP statuses.
-func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
+// storeErrStatus maps a store error onto the HTTP status, the machine-readable
+// code and the message an upload reports. ONE table: the single-file route and
+// the batch route answer the same store calls and must answer them alike, and
+// the code half of that contract is what clients branch on (api.IsUserQuota).
+// The batch route used to carry its own copy without the codes at all.
+func storeErrStatus(err error) (status int, code, msg string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "share not found")
+		return http.StatusNotFound, "", "share not found"
 	case errors.Is(err, store.ErrBadRequest):
-		writeError(w, http.StatusBadRequest, err.Error())
+		return http.StatusBadRequest, "", err.Error()
 	case errors.Is(err, store.ErrQuota):
-		writeErrorCode(w, http.StatusInsufficientStorage, "quota", err.Error())
+		return http.StatusInsufficientStorage, "quota", err.Error()
 	case errors.Is(err, store.ErrShareTooBig):
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "share-too-big", err.Error())
+		return http.StatusRequestEntityTooLarge, "share-too-big", err.Error()
 	case errors.Is(err, store.ErrDiskFull):
-		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+		return http.StatusRequestEntityTooLarge, "", err.Error()
 	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		return http.StatusInternalServerError, "", err.Error()
 	}
+}
+
+// writeUploadError maps store errors to upload HTTP statuses.
+func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
+	status, code, msg := storeErrStatus(err)
+	if code != "" {
+		writeErrorCode(w, status, code, msg)
+		return
+	}
+	writeError(w, status, msg)
 }
 
 // writeUploadDone sends the 201 upload response, echoing the stored size (the

@@ -205,6 +205,12 @@ type treeNode struct {
 	// page data) because the recursive "node" template rebinds $ to the node
 	// it was handed.
 	Open bool
+	// byName indexes Dirs while the tree is being built. A linear scan per
+	// path segment made buildTree O(files × sibling dirs) — a node_modules-
+	// shaped share (50k files over 5k sibling directories) is ~10^8 string
+	// compares per uncached /s request on a 1-vCPU box. Dropped after the
+	// build so it never reaches the template.
+	byName map[string]*treeNode
 }
 
 // setTreeOpen marks every directory in the tree expanded (or not).
@@ -239,26 +245,50 @@ func buildTree(files []listingFile) *treeNode {
 }
 
 func (n *treeNode) child(name string) *treeNode {
-	for _, d := range n.Dirs {
-		if d.Name == name {
-			return d
-		}
+	if d, ok := n.byName[name]; ok {
+		return d
 	}
 	d := &treeNode{Name: name}
+	if n.byName == nil {
+		n.byName = map[string]*treeNode{}
+	}
+	n.byName[name] = d
 	n.Dirs = append(n.Dirs, d)
 	return d
 }
 
+// sortRec orders each level case-insensitively and releases the build index.
+// The sort keys are computed once per node rather than inside the comparator,
+// which used to lowercase both operands on every one of the O(n log n)
+// comparisons.
 func (n *treeNode) sortRec() {
-	sort.Slice(n.Dirs, func(i, j int) bool {
-		return strings.ToLower(n.Dirs[i].Name) < strings.ToLower(n.Dirs[j].Name)
-	})
-	sort.Slice(n.Files, func(i, j int) bool {
-		return strings.ToLower(n.Files[i].Name) < strings.ToLower(n.Files[j].Name)
-	})
+	n.byName = nil
+	sortByLowerName(n.Dirs, func(d *treeNode) string { return d.Name })
+	sortByLowerName(n.Files, func(f listingFile) string { return f.Name })
 	for _, d := range n.Dirs {
 		d.sortRec()
 	}
+}
+
+func sortByLowerName[T any](items []T, name func(T) string) {
+	keys := make([]string, len(items))
+	for i, it := range items {
+		keys[i] = strings.ToLower(name(it))
+	}
+	sort.Sort(&byKey[T]{items: items, keys: keys})
+}
+
+// byKey sorts items alongside their precomputed keys.
+type byKey[T any] struct {
+	items []T
+	keys  []string
+}
+
+func (b *byKey[T]) Len() int           { return len(b.items) }
+func (b *byKey[T]) Less(i, j int) bool { return b.keys[i] < b.keys[j] }
+func (b *byKey[T]) Swap(i, j int) {
+	b.items[i], b.items[j] = b.items[j], b.items[i]
+	b.keys[i], b.keys[j] = b.keys[j], b.keys[i]
 }
 
 type listingData struct {

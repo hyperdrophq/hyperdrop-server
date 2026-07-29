@@ -7,8 +7,8 @@ import "net/http"
 // stale access cookie is a 401 the page script reacts to by reloading
 // (which then shows the form).
 func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
-	sh, err := h.st.Get(r.PathValue("id"))
-	if err != nil || sh.Expired() {
+	sh, ok := h.visibleShare(r)
+	if !ok {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
