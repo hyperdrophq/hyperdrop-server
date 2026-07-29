@@ -292,13 +292,17 @@ func (s *Store) ImportShare(sh Share) error {
 		if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 			return err
 		}
-		if err := linkInto(s.blobPath(f.SHA256), final); err != nil {
+		tmp, err := s.partPath(sh.ID, f.Path)
+		if err != nil {
+			return err
+		}
+		if err := linkInto(s.blobPath(f.SHA256), final, tmp+".lnk"); err != nil {
 			return err
 		}
 	}
 	// writeMeta writes the entries log first, then meta.json, and keeps the
 	// per-owner usage index current — exactly the invariants an import needs.
-	return s.writeMeta(sh)
+	return s.writeMeta(sh.ID, sh)
 }
 
 // secretLen is the size loadOrCreateSecret mints; an import must match it.

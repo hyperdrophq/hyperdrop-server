@@ -114,9 +114,15 @@ func TestPendingSizeValidatesShareAndPath(t *testing.T) {
 	}
 }
 
-// partPath returns the .part path AddFileAt uses for relPath.
+// partPath returns the .part path AddFileAt uses for relPath. It asks the
+// store rather than rebuilding the path, so a test can never assert against
+// a staging layout the code no longer uses.
 func partPath(s *Store, id, relPath string) string {
-	return filepath.Join(s.shareDir(id), "files", relPath+".part")
+	p, err := s.partPath(id, relPath)
+	if err != nil {
+		panic(err)
+	}
+	return p
 }
 
 func TestResumableCommitHashAcrossPUTs(t *testing.T) {
@@ -221,7 +227,10 @@ func TestNewCleansOrphanSidecars(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
 	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
-	filesDir := filepath.Join(dir, "shares", sh.ID, "files")
+	filesDir := filepath.Join(dir, "shares", sh.ID, partsDirName)
+	if err := os.MkdirAll(filesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	old := time.Now().Add(-25 * time.Hour)
 
 	// A sidecar with no .part at all, and a stale pair — all three must go.
@@ -262,7 +271,7 @@ func TestNewKeepsFreshPartFiles(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
 	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
-	part := filepath.Join(dir, "shares", sh.ID, "files", "fresh.bin.part")
+	part := filepath.Join(dir, "shares", sh.ID, partsDirName, "fresh.bin.part")
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +290,7 @@ func TestNewRemovesStalePartFiles(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
 	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
-	part := filepath.Join(dir, "shares", sh.ID, "files", "stale.bin.part")
+	part := filepath.Join(dir, "shares", sh.ID, partsDirName, "stale.bin.part")
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		t.Fatal(err)
 	}

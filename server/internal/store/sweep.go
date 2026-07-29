@@ -41,7 +41,7 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 // within window — the resume state of a live upload.
 func (s *Store) hasRecentPart(id string, window time.Duration) bool {
 	recent := false
-	filepath.WalkDir(filepath.Join(s.shareDir(id), "files"),
+	filepath.WalkDir(filepath.Join(s.shareDir(id), partsDirName),
 		func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".part") {
 				return nil

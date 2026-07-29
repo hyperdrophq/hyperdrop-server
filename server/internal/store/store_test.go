@@ -87,7 +87,7 @@ func TestListNewestFirst(t *testing.T) {
 	// Force distinct timestamps: rewrite a's meta with an older CreatedAt.
 	older := a
 	older.CreatedAt = a.CreatedAt.Add(-time.Hour)
-	if err := s.writeMeta(older); err != nil {
+	if err := s.writeMeta(older.ID, older); err != nil {
 		t.Fatalf("writeMeta: %v", err)
 	}
 	b, _ := s.CreateShare(CreateOptions{Name: "b"})

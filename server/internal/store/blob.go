@@ -33,9 +33,13 @@ func (s *Store) blobPath(hash string) string {
 }
 
 // linkInto hardlinks src at dst, atomically replacing whatever was there
-// (plain link would EEXIST on re-upload).
-func linkInto(src, dst string) error {
-	tmp := dst + ".lnk"
+// (plain link would EEXIST on re-upload). tmp is the staging name for the
+// rename and MUST live outside the share's files/ tree — deriving it from dst
+// meant committing "a" unlinked a user's committed file called "a.lnk".
+func linkInto(src, dst, tmp string) error {
+	if err := os.MkdirAll(filepath.Dir(tmp), 0o755); err != nil {
+		return err
+	}
 	os.Remove(tmp)
 	if err := os.Link(src, tmp); err != nil {
 		return err
@@ -66,10 +70,24 @@ func (s *Store) commitPart(part, final, hash string) (string, error) {
 		return "", err
 	}
 	// EEXIST = a concurrent or earlier upload of identical content won; use its blob.
-	if err := os.Link(part, blob); err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", err
+	if err := os.Link(part, blob); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+		// Adopting an existing blob means serving ITS bytes for this upload,
+		// so it has to be the same content. A size mismatch proves it is not,
+		// and is the cheap check that catches a blob whose bytes were altered
+		// after it was written.
+		fi, statErr := os.Stat(blob)
+		pfi, pErr := os.Stat(part)
+		if statErr != nil || pErr != nil {
+			return "", fmt.Errorf("verifying existing blob %s: %v/%v", hash, statErr, pErr)
+		}
+		if fi.Size() != pfi.Size() {
+			return "", fmt.Errorf("blob %s is %d bytes, upload is %d", hash, fi.Size(), pfi.Size())
+		}
 	}
-	if err := linkInto(blob, final); err != nil {
+	if err := linkInto(blob, final, part+".lnk"); err != nil {
 		return "", err
 	}
 	removePart(part)
@@ -123,7 +141,11 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64) (FileEntry, e
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return FileEntry{}, err
 	}
-	if err := linkInto(blob, final); err != nil {
+	tmp, err := s.partPath(id, relPath)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	if err := linkInto(blob, final, tmp+".lnk"); err != nil {
 		return FileEntry{}, err
 	}
 	return s.recordFile(id, relPath, size, hash)

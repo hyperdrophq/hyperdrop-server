@@ -138,6 +138,12 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 			// rather than guessing — everything before it is intact.
 			break
 		}
+		// The log is bytes on disk, and every consumer joins rec.Path onto a
+		// directory. Rejecting here covers listing, zip and delete at once,
+		// rather than trusting each to re-validate.
+		if !ValidRelPath(rec.Path) {
+			continue
+		}
 		switch rec.Op {
 		case entryDel:
 			// Tombstone, compacted once at the end: splicing the slice AND

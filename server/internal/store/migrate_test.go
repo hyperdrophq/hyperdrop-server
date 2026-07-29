@@ -30,7 +30,7 @@ func TestImportingSuspendsEmptySweep(t *testing.T) {
 	}
 	// Age it past the grace period so the sweeper would otherwise take it.
 	sh.CreatedAt = time.Now().Add(-2 * time.Hour)
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(sh.ID, sh); err != nil {
 		t.Fatal(err)
 	}
 

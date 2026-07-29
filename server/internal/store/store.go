@@ -269,6 +269,12 @@ func New(dataDir string) (*Store, error) {
 		if d.IsDir() {
 			return nil
 		}
+		// Only inside a share's parts/ directory. A committed file is free to
+		// be called "foo.part" — it is the user's file, and sweeping it by
+		// name used to delete it on the next restart.
+		if filepath.Base(filepath.Dir(path)) != partsDirName {
+			return nil
+		}
 		switch {
 		case strings.HasSuffix(d.Name(), ".part"):
 			if fi, err := d.Info(); err == nil && time.Since(fi.ModTime()) > partMaxAge {
@@ -417,7 +423,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
 		return Share{}, err
 	}
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(sh.ID, sh); err != nil {
 		return Share{}, err
 	}
 	return sh, nil
@@ -440,6 +446,14 @@ func (s *Store) Get(id string) (Share, error) {
 // getRaw reads meta.json without touching pending actions. Internal callers
 // that already hold s.mu MUST use this, not Get.
 func (s *Store) getRaw(id string) (Share, error) {
+	// Every read of a share funnels through here, which makes it the one
+	// place that can guarantee the ID is a plain directory name. It must be:
+	// ServeMux hands a `{id}` wildcard its percent-DECODED value, so a route
+	// can be reached with a slash or a dot segment inside what it believes
+	// is a single path element.
+	if !ValidID(id) {
+		return Share{}, ErrNotFound
+	}
 	data, err := os.ReadFile(filepath.Join(s.shareDir(id), "meta.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return Share{}, ErrNotFound
@@ -450,6 +464,13 @@ func (s *Store) getRaw(id string) (Share, error) {
 	var sh Share
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return Share{}, fmt.Errorf("corrupt meta for %s: %w", id, err)
+	}
+	// A meta.json may only ever name the directory holding it. Without this,
+	// a meta planted anywhere reachable renames itself: writeMeta would
+	// persist to the ID the FILE claims, the access cookie would be minted
+	// for it, and serveStoredFile would read from it.
+	if sh.ID != id {
+		return Share{}, fmt.Errorf("meta for %s claims id %q", id, sh.ID)
 	}
 	// Entries always come from the log. A share dir with a meta but
 	// no log is one whose creation didn't finish — empty, not broken.
@@ -555,7 +576,10 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (Fi
 	if err != nil {
 		return FileEntry{}, err
 	}
-	part := final + ".part"
+	part, err := s.preparePart(id, relPath)
+	if err != nil {
+		return FileEntry{}, err
+	}
 	f, err := os.Create(part)
 	if err != nil {
 		return FileEntry{}, err
@@ -710,14 +734,14 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 // PendingSize reports how many bytes of relPath's interrupted upload are
 // already on disk (the .part file), 0 if none is pending.
 func (s *Store) PendingSize(id, relPath string) (int64, error) {
-	final, err := s.FilePath(id, relPath)
+	part, err := s.partPath(id, relPath)
 	if err != nil {
 		return 0, err
 	}
 	if _, err := s.Get(id); err != nil {
 		return 0, err
 	}
-	fi, err := os.Stat(final + ".part")
+	fi, err := os.Stat(part)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
@@ -743,7 +767,10 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 	if err != nil {
 		return FileEntry{}, false, err
 	}
-	part := final + ".part"
+	part, err := s.preparePart(id, relPath)
+	if err != nil {
+		return FileEntry{}, false, err
+	}
 	var cur int64
 	if fi, err := os.Stat(part); err == nil {
 		cur = fi.Size()
@@ -872,6 +899,9 @@ func (s *Store) diskFullErr() error {
 // FilePath returns the absolute on-disk path for a stored file after
 // re-validating the relative path.
 func (s *Store) FilePath(id, relPath string) (string, error) {
+	if !ValidID(id) {
+		return "", ErrNotFound
+	}
 	if !ValidRelPath(relPath) {
 		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
@@ -909,16 +939,63 @@ func (s *Store) shareDir(id string) string {
 	return filepath.Join(s.dataDir, "shares", id)
 }
 
+// partsDirName holds in-flight uploads, as a sibling of files/ rather than
+// inside it.
+//
+// Staging used to be <file>.part alongside the committed file, which meant a
+// client could NAME the staging path: upload a file called "x.part" and the
+// next upload of "x" opened it with O_TRUNC. Committed files are hardlinks
+// into the content-addressed blob store, so that wrote straight through to
+// the blob — corrupting the content of every share, of every user, holding
+// the same bytes. Keeping staging in its own tree makes the collision
+// impossible by construction rather than by a list of banned filenames.
+const partsDirName = "parts"
+
+// partPath is where relPath's bytes are staged while they upload. The name is
+// the hash of the relative path, not the path itself: a flat directory can't
+// collide a file against a directory ("a" vs "a/b"), and nothing a client
+// sends is ever interpreted as a path component here.
+func (s *Store) partPath(id, relPath string) (string, error) {
+	if !ValidID(id) {
+		return "", ErrNotFound
+	}
+	if !ValidRelPath(relPath) {
+		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
+	}
+	sum := sha256.Sum256([]byte(relPath))
+	return filepath.Join(s.shareDir(id), partsDirName, hex.EncodeToString(sum[:])+".part"), nil
+}
+
+// preparePart returns partPath with its directory created, for the write
+// paths.
+func (s *Store) preparePart(id, relPath string) (string, error) {
+	part, err := s.partPath(id, relPath)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
+		return "", err
+	}
+	return part, nil
+}
+
 // writeMeta atomically replaces meta.json (tmp + fsync + rename). Every meta
 // mutation funnels through here, so it is also the single point that keeps
 // the per-owner usage index current.
-func (s *Store) writeMeta(sh Share) error {
+func (s *Store) writeMeta(id string, sh Share) error {
+	// The destination comes from the caller's validated id, never from sh.ID.
+	// Deriving it from the struct let a share rename itself: a meta.json is
+	// data read off the disk, so whatever could bend that field also chose
+	// which directory got overwritten.
+	if !ValidID(id) || sh.ID != id {
+		return fmt.Errorf("%w: meta for %q claims id %q", ErrBadRequest, id, sh.ID)
+	}
 	// The file entries live in their own append-only log (see entries.go), so
 	// meta.json holds share-level fields only — that's what makes a commit
 	// O(1) instead of a full rewrite. Writing the log FIRST means a crash in
 	// between leaves entries that meta.json doesn't yet mention (harmless and
 	// self-correcting) rather than a share whose files vanished.
-	if err := s.writeEntries(sh.ID, sh.Files); err != nil {
+	if err := s.writeEntries(id, sh.Files); err != nil {
 		return err
 	}
 	meta := sh

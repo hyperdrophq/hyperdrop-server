@@ -43,7 +43,7 @@ func TestShareFingerprintsChangeWithPassword(t *testing.T) {
 	}
 	before, _ := s.ShareFingerprints()
 	sh.PasswordHash, sh.PasswordGen = "$2a$10$somethingsomethingxx", 1
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(sh.ID, sh); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := s.ShareFingerprints()

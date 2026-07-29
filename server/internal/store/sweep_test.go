@@ -8,6 +8,23 @@ import (
 	"time"
 )
 
+// writePart drops a staging file at path, creating the parts directory the
+// store would have created itself. A zero mtime means "leave it fresh".
+func writePart(t *testing.T, path string, mtime time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !mtime.IsZero() {
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func backdate(t *testing.T, s *Store, id string, age time.Duration) {
 	t.Helper()
 	sh, err := s.Get(id)
@@ -15,7 +32,7 @@ func backdate(t *testing.T, s *Store, id string, age time.Duration) {
 		t.Fatal(err)
 	}
 	sh.CreatedAt = time.Now().Add(-age).UTC().Truncate(time.Second)
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(sh.ID, sh); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -35,15 +52,13 @@ func TestSweepEmptyMatrix(t *testing.T) {
 
 	activePart, _ := s.CreateShare(CreateOptions{Name: "uploading"})
 	backdate(t, s, activePart.ID, 2*time.Hour)
-	part := filepath.Join(s.shareDir(activePart.ID), "files", "big.bin.part")
-	os.WriteFile(part, []byte("partial"), 0o644) // fresh mtime = in-flight
+	part := filepath.Join(s.shareDir(activePart.ID), partsDirName, "big.bin.part")
+	writePart(t, part, time.Time{}) // fresh mtime = in-flight
 
 	stalePart, _ := s.CreateShare(CreateOptions{Name: "stale-upload"})
 	backdate(t, s, stalePart.ID, 3*time.Hour)
-	part2 := filepath.Join(s.shareDir(stalePart.ID), "files", "dead.bin.part")
-	os.WriteFile(part2, []byte("partial"), 0o644)
-	old := time.Now().Add(-2 * time.Hour)
-	os.Chtimes(part2, old, old)
+	part2 := filepath.Join(s.shareDir(stalePart.ID), partsDirName, "dead.bin.part")
+	writePart(t, part2, time.Now().Add(-2*time.Hour))
 
 	n, err := s.SweepEmpty(grace)
 	if err != nil {
@@ -72,7 +87,7 @@ func TestSweepEmptyIgnoresPendingOnlyManifest(t *testing.T) {
 	// Backdate creation past the grace window (same technique as the
 	// existing sweep tests — rewrite meta.json's CreatedAt).
 	sh.CreatedAt = sh.CreatedAt.Add(-2 * time.Hour)
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(sh.ID, sh); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.SweepEmpty(time.Hour)

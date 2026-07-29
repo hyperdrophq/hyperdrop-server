@@ -40,7 +40,7 @@ func TestMetaRewriteCostScales(t *testing.T) {
 			start := time.Now()
 			const rewrites = 20
 			for i := 0; i < rewrites; i++ {
-				if err := s.writeMeta(sh); err != nil {
+				if err := s.writeMeta(sh.ID, sh); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -111,7 +111,7 @@ func (s *Store) applyDueAndPersist(id string) (Share, error) {
 		return Share{}, err
 	}
 	if applyDue(&sh, time.Now()) {
-		if err := s.writeMeta(sh); err != nil {
+		if err := s.writeMeta(id, sh); err != nil {
 			return Share{}, err
 		}
 	}
@@ -138,7 +138,7 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 		sh.ExpiresAt = opts.ExpiresAt
 		dropPending(&sh, PendingExpiry)
 	}
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
 	return sh, nil
@@ -171,7 +171,7 @@ func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Sha
 		dropPending(&sh, a.Kind)
 		sh.Pending = append(sh.Pending, a)
 	}
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
 	return sh, nil
@@ -209,7 +209,7 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	}
 	sh.Files[newIdx].Slug = sh.Files[oldIdx].Slug
 	sh.Files = append(sh.Files[:oldIdx], sh.Files[oldIdx+1:]...)
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
 	if p, err := s.FilePath(id, oldPath); err == nil {
@@ -272,7 +272,7 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 		sh.Name = newBase // auto-derived name follows the content
 	}
 	sh.Files = []FileEntry{keep}
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
 	for _, f := range removed {
@@ -300,7 +300,7 @@ func (s *Store) CancelPending(id, kind string) (Share, error) {
 	} else {
 		dropPending(&sh, kind)
 	}
-	if err := s.writeMeta(sh); err != nil {
+	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
 	return sh, nil
