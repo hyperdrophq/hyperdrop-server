@@ -1,0 +1,149 @@
+package api
+
+import (
+	"net"
+	"net/http"
+	"strings"
+)
+
+// A file somebody uploaded is untrusted content. `/v` serves it INLINE with
+// the type its extension implies, so an .html or an .svg is a live web page —
+// and on the app's own origin its script would be first-party: able to ride
+// the hd_ access cookies of any share the viewer had unlocked, and to draw a
+// pixel-perfect copy of the password form under the real domain and the real
+// certificate.
+//
+// No response header fixes that; the browser's trust boundary IS the origin.
+// So payload bytes get their own hostname, `shares.<domain>`, exactly as every
+// comparable file host does (raw.githubusercontent.com, *.googleusercontent.com).
+// Script that runs there is on a throwaway origin with no reach into the app.
+//
+// This is why a custom domain is required: an IP address cannot be split this
+// way, and a second PORT would not do it either, since cookies ignore ports.
+
+// sharesLabel is the subdomain payloads are served from.
+const sharesLabel = "shares."
+
+// ShareHost is the hostname uploaded bytes are served from. Exported because
+// the certificate order, the DNS records and the client's link building all
+// have to agree on it.
+func ShareHost(domain string) string {
+	if domain == "" {
+		return ""
+	}
+	return sharesLabel + domain
+}
+
+// Origins is the pair of hostnames this server answers on.
+type Origins struct {
+	// App serves listings, the password form, the note page and the API.
+	App string
+	// File serves uploaded bytes: /v, /d, /z.
+	File string
+}
+
+// OriginsFor derives both hostnames from the configured domain. An empty
+// domain is the development escape hatch: one host, no split.
+func OriginsFor(domain string) Origins {
+	if domain == "" {
+		return Origins{}
+	}
+	return Origins{App: domain, File: ShareHost(domain)}
+}
+
+// Split reports whether payloads are served from a separate hostname.
+func (o Origins) Split() bool { return o.App != "" && o.File != "" }
+
+// CookieDomain is the Domain attribute for the share access cookie. It has to
+// cover BOTH hosts — a viewer unlocks a protected share on the app origin and
+// then downloads its files from the file origin — so the cookie is scoped to
+// the registrable domain rather than being host-only. Empty means host-only,
+// which is right when there is no split.
+func (o Origins) CookieDomain() string {
+	if !o.Split() {
+		return ""
+	}
+	return o.App
+}
+
+// isPayloadPath reports whether a path serves uploaded bytes.
+func isPayloadPath(path string) bool {
+	for _, p := range []string{"/v/", "/d/", "/z/"} {
+		if strings.HasPrefix(path, p) {
+			return true
+		}
+	}
+	return path == "/z"
+}
+
+// isPagePath reports whether a path serves one of OUR OWN HTML pages — the
+// listing, the note decrypt page, the password form. These are what an
+// uploaded page would want to impersonate or read, so they are pinned to the
+// app origin.
+func isPagePath(path string) bool {
+	return strings.HasPrefix(path, "/s/") || path == "/s" ||
+		strings.HasPrefix(path, "/p/")
+}
+
+// Misrouted reports whether a request for path arriving with this Host
+// belongs on the OTHER origin, and which one. Callers redirect a GET there
+// and refuse anything else.
+//
+// An unrecognised Host is treated as misrouted to the canonical origin for
+// that path: someone else's DNS pointed at this IP, or a bare-IP probe, and
+// answering it would serve payload bytes from whatever name the client chose.
+func (o Origins) Misrouted(path, host string) (string, bool) {
+	if !o.Split() {
+		return "", false
+	}
+	// Only the two categories that matter are pinned. Everything else — the
+	// whole /api surface, /og.png — answers on any host, deliberately: the API
+	// is Bearer-authenticated and reads no cookie, so an uploaded page calling
+	// it has no more power than curl, while pinning it WOULD break the client
+	// dialling the bare IP before DNS resolves (post-install login, migration
+	// import, the LAN shortcut).
+	var want string
+	switch {
+	case isPayloadPath(path):
+		want = o.File
+	case isPagePath(path):
+		want = o.App
+	default:
+		return "", false
+	}
+	if hostOnly(host) == want {
+		return "", false
+	}
+	return want, true
+}
+
+// hostOnly strips a port from a Host header. A bare IPv6 literal without a
+// port is left alone.
+func hostOnly(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return strings.Trim(host, "[]")
+}
+
+// originRouter enforces the split in front of the mux. Origins are resolved
+// per request, not captured: the domain can be set, changed or removed at
+// runtime through PUT /api/domain, and a router holding a stale pair would
+// keep serving payloads on the app origin after the change.
+func originRouter(origins func() Origins, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		o := origins()
+		want, misrouted := o.Misrouted(r.URL.Path, r.Host)
+		if !misrouted {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			// Only GETs are links someone might hold; anything else arriving
+			// on the wrong origin is a mistake or a probe.
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "https://"+want+r.URL.RequestURI(), http.StatusPermanentRedirect)
+	})
+}

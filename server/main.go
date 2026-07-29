@@ -38,20 +38,12 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
-// tlsSubject returns the certificate subject to manage — a public IPv4 from
-// HYPERDROP_IP — or empty for plain HTTP. The ACME profile is always the
-// short-lived one; IP certificates require it.
-func tlsSubject(ip string) string {
-	if isPublicIPv4(ip) {
-		return ip
-	}
-	return ""
-}
-
-// isPublicIPv4 reports whether s is an IPv4 literal eligible for a public
-// ACME certificate. IPv6 is deliberately not accepted yet.
+// isPublicIPv4 reports whether s is an IPv4 literal the domain can be
+// expected to resolve to. Certificates are issued for the DOMAIN now, never
+// for the address, so this is only the "does your DNS point here" reference
+// point. IPv6 is deliberately not accepted yet.
 func isPublicIPv4(s string) bool {
 	ip := net.ParseIP(s)
 	if ip == nil || ip.To4() == nil {
@@ -109,7 +101,35 @@ func main() {
 	dataDir := envOr("HYPERDROP_DATA", "/data")
 	publicIP := os.Getenv("HYPERDROP_IP")
 	httpAddr := envOr("HYPERDROP_HTTP_ADDR", ":80")
-	subject := tlsSubject(publicIP)
+	// A custom domain is REQUIRED. Two reasons, both structural:
+	//
+	//   1. Uploaded bytes are served from shares.<domain>, a separate origin,
+	//      so an uploaded .html cannot run as first-party script on the page
+	//      origin. An IP address cannot be split that way, and a second PORT
+	//      cannot either — cookies ignore ports.
+	//   2. A domain is what makes links survive. Every link embeds the host;
+	//      with a domain the server can move and the links keep working.
+	//
+	// HYPERDROP_ALLOW_PRIVATE=1 is the development escape hatch (matching the
+	// client-side flag of the same name): plain HTTP, one origin, no domain.
+	// An env var rather than a flag, so it stays out of --help and cannot be
+	// reached by accident.
+	domainName := os.Getenv("HYPERDROP_DOMAIN")
+	allowPrivate := os.Getenv("HYPERDROP_ALLOW_PRIVATE") == "1"
+	if domainName == "" && !allowPrivate {
+		log.Fatal("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
+			"uploaded files on shares.<domain>, which is what keeps an uploaded page off " +
+			"the origin that holds your listings and password form. " +
+			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
+	}
+	if domainName != "" && !domain.Valid(domainName) {
+		log.Fatalf("HYPERDROP_DOMAIN=%q is not a valid domain name", domainName)
+	}
+	if domainName != "" && !isPublicIPv4(publicIP) {
+		log.Fatalf("HYPERDROP_DOMAIN=%s needs HYPERDROP_IP set to this server's public IPv4 "+
+			"(got %q): the certificate is only issued once %s resolves here",
+			domainName, publicIP, domainName)
+	}
 
 	st, err := store.New(dataDir)
 	if err != nil {
@@ -174,25 +194,32 @@ func main() {
 		}
 	}()
 
-	// Custom domain: persisted in the data volume, configurable at runtime
-	// via PUT /api/domain. In TLS mode its certificate is managed alongside
-	// the IP certificate; in plain-HTTP mode setting one is refused.
-	dom, err := domain.Load(filepath.Join(dataDir, "domain"), subject)
+	// The domain is persisted in the data volume and can be CHANGED at
+	// runtime via PUT /api/domain, but it can no longer be absent: see the
+	// HYPERDROP_DOMAIN check above.
+	dom, err := domain.Load(filepath.Join(dataDir, "domain"), publicIP)
 	if err != nil {
 		log.Fatalf("reading domain state: %v", err)
+	}
+	// HYPERDROP_DOMAIN is the boot-time source of truth. Adopt rather than
+	// Set: Set verifies the domain already resolves HERE, which cannot be
+	// true yet on a server that has not started serving.
+	if domainName != "" && dom.Current() != domainName {
+		if err := dom.Adopt(domainName); err != nil {
+			log.Fatalf("configuring domain %s: %v", domainName, err)
+		}
 	}
 
 	mux := api.NewWithMigration(st, um, version, dom, dataDir)
 
-	if subject == "" {
-		if publicIP != "" {
-			log.Printf("HYPERDROP_IP=%q is not a public IPv4 — serving plain HTTP", publicIP)
-		}
-		log.Printf("hyperdrop-server %s serving HTTP on %s", version, httpAddr)
+	if domainName == "" {
+		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain — development mode)",
+			version, httpAddr)
 		srv := newServer(httpAddr, mux)
 		serveUntilShutdown(ctx, serverRun{srv, srv.ListenAndServe})
 		return
 	}
+	subject := domainName
 
 	certmagic.Default.Storage = &certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}
 	certmagic.DefaultACME.Agreed = true
@@ -210,40 +237,51 @@ func main() {
 		certmagic.DefaultACME.TrustedRoots = pool
 	}
 	magic := certmagic.NewDefault()
-	// IP-address URLs send no SNI (SNI forbids IP literals), and behind
-	// Docker NAT the connection's local address is the container IP, so
-	// certificate selection by local addr can never match. Serve the managed
-	// subject's certificate whenever the ClientHello carries no server name.
+	// A client that sends no SNI (a bare-IP probe, and anything behind NAT
+	// where certificate selection by local address can never match) gets the
+	// page origin's certificate.
 	magic.DefaultServerName = subject
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
 	magic.Issuers = []certmagic.Issuer{acme}
 
+	// BOTH names. shares.<domain> is a real origin serving real bytes, so it
+	// needs a real certificate — and it needs its own DNS A record, which is
+	// why `domain set` creates two.
+	//
+	// The bare IP is kept as an ADDITIONAL subject, never as the identity: a
+	// server has to be reachable before its DNS points here at all — the
+	// client logs in right after installing, and a migration destination
+	// serves the source's domain only after cutover. It does not reopen the
+	// origin split, which is enforced by the Host header (origins.go): a
+	// payload request arriving on the IP is redirected to the file origin.
+	//
 	// Async so a transient ACME/network outage doesn't crash-loop the
-	// container; issuance retries in the background while :80 stays up.
-	subjects := []string{subject}
-	if d := dom.Current(); d != "" {
-		subjects = append(subjects, d)
+	// service; issuance retries while :80 stays up.
+	subjects := []string{subject, api.ShareHost(subject)}
+	if isPublicIPv4(publicIP) {
+		subjects = append(subjects, publicIP)
 	}
 	if err := magic.ManageAsync(context.Background(), subjects); err != nil {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
 	dom.Manage = func(d string) error {
-		return magic.ManageAsync(context.Background(), []string{d})
+		return magic.ManageAsync(context.Background(), []string{d, api.ShareHost(d)})
 	}
 
 	// :80 — ACME challenge + health + redirect to https.
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
 	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Host-aware: requests for the managed custom domain redirect to
-		// it; everything else (IP, stale domains) goes to the IP subject.
-		target := subject
+		// Host-aware: a request already addressed to one of our two names
+		// keeps it (so an http:// link to a file lands on the file origin);
+		// anything else — a bare IP, a stale domain — goes to the page origin.
 		host := r.Host
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			host = h
 		}
-		if dom.IsCurrent(host) {
-			target = dom.Current()
+		target := subject
+		if cur := dom.Current(); cur != "" && (host == cur || host == api.ShareHost(cur)) {
+			target = host
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})

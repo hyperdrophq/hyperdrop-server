@@ -32,6 +32,15 @@ func (h *handler) signAccess(id string, gen int, exp time.Time) string {
 // validAccess reports whether the request carries a valid, unexpired access
 // cookie for the share at its current password generation.
 func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
+	if isScriptedFetch(r) {
+		// A person reaches a share by NAVIGATING to it, or by the page
+		// loading it as an image/video/download. Nothing legitimate reads a
+		// share through fetch()/XHR — but script on the file origin (an
+		// uploaded .html) would, riding the cookie of a share the viewer had
+		// unlocked. Refusing the cookie for that one request shape costs
+		// nothing and removes the read.
+		return false
+	}
 	c, err := r.Cookie(h.cookieName(id))
 	if err != nil {
 		return false
@@ -48,12 +57,24 @@ func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 	return hmac.Equal([]byte(c.Value), []byte(want))
 }
 
+// isScriptedFetch reports whether this request is a fetch()/XHR rather than a
+// navigation or a subresource load. `Sec-Fetch-Dest: empty` is exactly that
+// shape; browsers have sent these headers since ~2020 and a client that sends
+// none is not running the attacker's script in a browser context.
+func isScriptedFetch(r *http.Request) bool {
+	return r.Header.Get("Sec-Fetch-Dest") == "empty"
+}
+
 func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {
 	exp := time.Now().Add(accessTTL)
 	http.SetCookie(w, &http.Cookie{
 		Name: h.cookieName(id), Value: h.signAccess(id, gen, exp),
 		Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil,
+		// The password is entered on the app origin but the files download
+		// from shares.<domain>, so the cookie is scoped to the registrable
+		// domain and reaches both. Empty (host-only) when there is no split.
+		Domain: h.origins().CookieDomain(),
 	})
 }
 

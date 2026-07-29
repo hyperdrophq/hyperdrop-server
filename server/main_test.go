@@ -25,20 +25,6 @@ func TestRunCheckSchema(t *testing.T) {
 	}
 }
 
-func TestTLSSubject(t *testing.T) {
-	for ip, want := range map[string]string{
-		"203.0.113.10": "203.0.113.10",
-		"":              "",
-		"192.168.1.53": "", // private → plain HTTP
-		"not-an-ip":     "",
-		"2001:db8::1":  "", // IPv6 deferred
-	} {
-		if got := tlsSubject(ip); got != want {
-			t.Errorf("tlsSubject(%q) = %q, want %q", ip, got, want)
-		}
-	}
-}
-
 func TestIsPublicIPv4Boundaries(t *testing.T) {
 	for ip, want := range map[string]bool{
 		"203.0.113.10":   true, // real VPS

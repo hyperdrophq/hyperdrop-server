@@ -132,7 +132,28 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
 	mux.HandleFunc("GET /z/{id}", h.zipShare)
 	mux.HandleFunc("POST /p/{id}", h.passwordSubmit)
-	return mux
+	// Payload bytes answer only on shares.<domain>; pages and the API only on
+	// <domain>. See origins.go for why that boundary is the fix and no
+	// response header is.
+	return originRouter(h.origins, noSniff(mux))
+}
+
+// origins is the hostname pair for the CURRENTLY configured domain.
+func (h *handler) origins() Origins {
+	if h.dom == nil {
+		return Origins{}
+	}
+	return OriginsFor(h.dom.Current())
+}
+
+// noSniff stops a browser second-guessing a Content-Type. Without it a
+// file uploaded as .txt (or a mislabelled .png) can be sniffed into HTML and
+// executed, which routes around every decision made from the declared type.
+func noSniff(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // userKey carries the authenticated user through the request context.
