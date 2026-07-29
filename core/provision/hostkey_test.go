@@ -1,0 +1,190 @@
+package provision
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"net"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
+
+func testHostKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func testAddr(t *testing.T, host string, port int) net.Addr {
+	t.Helper()
+	ip := net.ParseIP(host)
+	if ip == nil {
+		ip = net.ParseIP("203.0.113.9")
+	}
+	return &net.TCPAddr{IP: ip, Port: port}
+}
+
+func newHostKeys(t *testing.T) *HostKeys {
+	t.Helper()
+	return &HostKeys{Path: filepath.Join(t.TempDir(), "known_hosts")}
+}
+
+// First contact with a brand-new VPS has nothing to compare against, so it is
+// recorded rather than refused — and the fingerprint is reported so the
+// operator can check it against their provider's console.
+func TestFirstContactRecordsTheHostKey(t *testing.T) {
+	hk := newHostKeys(t)
+	var learned string
+	hk.OnLearn = func(fp string) { learned = fp }
+	key := testHostKey(t)
+
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key); err != nil {
+		t.Fatalf("first contact refused: %v", err)
+	}
+	if want := ssh.FingerprintSHA256(key); learned != want {
+		t.Errorf("OnLearn fingerprint = %q, want %q", learned, want)
+	}
+	if !hk.Known("203.0.113.9", 22) {
+		t.Error("host not recorded after first contact")
+	}
+}
+
+func TestSameHostKeyIsAcceptedAgain(t *testing.T) {
+	hk := newHostKeys(t)
+	key := testHostKey(t)
+	cb := hk.Callback("203.0.113.9", 22)
+	if err := cb("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key); err != nil {
+		t.Fatal(err)
+	}
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key); err != nil {
+		t.Errorf("second contact with the same key refused: %v", err)
+	}
+}
+
+// The whole point: once a host is known, a different key means something is
+// answering that is not the machine we installed onto — so the credentials
+// must not be sent.
+func TestChangedHostKeyIsRefused(t *testing.T) {
+	hk := newHostKeys(t)
+	first, second := testHostKey(t), testHostKey(t)
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), first); err != nil {
+		t.Fatal(err)
+	}
+
+	err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), second)
+	if err == nil {
+		t.Fatal("a changed host key was accepted")
+	}
+	var changed *HostKeyChangedError
+	if !asHostKeyChanged(err, &changed) {
+		t.Fatalf("err = %v (%T), want *HostKeyChangedError", err, err)
+	}
+	if changed.Expected != ssh.FingerprintSHA256(first) || changed.Got != ssh.FingerprintSHA256(second) {
+		t.Errorf("error names %q/%q, want %q/%q",
+			changed.Expected, changed.Got,
+			ssh.FingerprintSHA256(first), ssh.FingerprintSHA256(second))
+	}
+}
+
+// Two servers must not share a record.
+func TestDifferentHostsAreRecordedSeparately(t *testing.T) {
+	hk := newHostKeys(t)
+	a, b := testHostKey(t), testHostKey(t)
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := hk.Callback("198.51.100.4", 22)("198.51.100.4:22", testAddr(t, "198.51.100.4", 22), b); err != nil {
+		t.Errorf("second host refused: %v", err)
+	}
+	if err := hk.Callback("198.51.100.4", 22)("198.51.100.4:22", testAddr(t, "198.51.100.4", 22), a); err == nil {
+		t.Error("host b accepted host a's key")
+	}
+}
+
+// A non-default port is part of the identity, so the same IP on two ports is
+// two records.
+func TestPortIsPartOfTheHostIdentity(t *testing.T) {
+	hk := newHostKeys(t)
+	a, b := testHostKey(t), testHostKey(t)
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := hk.Callback("203.0.113.9", 2222)("[203.0.113.9]:2222", testAddr(t, "203.0.113.9", 2222), b); err != nil {
+		t.Errorf("same IP on another port refused: %v", err)
+	}
+}
+
+// --host-key lets an operator who read the fingerprint off their provider's
+// console close the first-contact window entirely.
+func TestPinnedFingerprintMustMatchOnFirstContact(t *testing.T) {
+	key := testHostKey(t)
+	other := testHostKey(t)
+
+	hk := newHostKeys(t)
+	hk.Pin = ssh.FingerprintSHA256(other)
+	err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key)
+	if err == nil {
+		t.Fatal("a key that does not match the pin was accepted")
+	}
+	if !strings.Contains(err.Error(), ssh.FingerprintSHA256(key)) {
+		t.Errorf("error %q does not name the key actually presented", err)
+	}
+	if hk.Known("203.0.113.9", 22) {
+		t.Error("a refused key was recorded")
+	}
+
+	hk2 := newHostKeys(t)
+	hk2.Pin = ssh.FingerprintSHA256(key)
+	if err := hk2.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key); err != nil {
+		t.Errorf("matching pin refused: %v", err)
+	}
+}
+
+// Not verifying at all is what the finding was about, so the escape hatch has
+// to be explicit and must not be reachable by accident.
+func TestVerificationCannotBeSkippedByDefault(t *testing.T) {
+	hk := newHostKeys(t)
+	if hk.Insecure {
+		t.Error("host key verification is off by default")
+	}
+}
+
+// A rebuilt server is a legitimate, ordinary event: same address, new host
+// key. Without a way through, the only remedy is hand-editing known_hosts,
+// which is a poor answer for something an operator does on purpose. An
+// EXPLICIT --host-key naming the new fingerprint is that operator asserting
+// trust, so it replaces the stored record rather than colliding with it.
+func TestExplicitPinAdoptsARebuiltServersKey(t *testing.T) {
+	hk := newHostKeys(t)
+	old, rebuilt := testHostKey(t), testHostKey(t)
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), old); err != nil {
+		t.Fatal(err)
+	}
+	// Without the pin: refused, as it must be.
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); err == nil {
+		t.Fatal("a changed key was accepted with no pin")
+	}
+	// With the pin naming the new key: accepted, and the record is updated so
+	// the NEXT connection needs no pin.
+	hk.Pin = ssh.FingerprintSHA256(rebuilt)
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); err != nil {
+		t.Fatalf("explicit pin did not adopt the rebuilt key: %v", err)
+	}
+	hk.Pin = ""
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); err != nil {
+		t.Errorf("record not updated — next connection still refused: %v", err)
+	}
+	// And the OLD key is now the one refused.
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), old); err == nil {
+		t.Error("the superseded key is still accepted")
+	}
+}

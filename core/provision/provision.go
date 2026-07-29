@@ -23,20 +23,54 @@ import (
 var Script string
 
 const (
+	// RemoteDir is the staging directory on the target. Everything the
+	// installer puts there lands inside it, and PrepareRemoteDirCommand makes
+	// it 0700 and owned by the connecting user before a single byte arrives.
+	//
+	// These used to be loose files in /tmp under fixed names. Any local
+	// unprivileged user could pre-create them: sftp's Create sends no O_EXCL
+	// and no mode, so the upload wrote INTO the attacker's file, `mv` (a
+	// rename) preserved the inode and its ownership, and the launcher then
+	// ran that file as root. The same run wrapper carries
+	// HYPERDROP_ADMIN_PASSWORD in cleartext, so squatting it also handed over
+	// the server's admin credential without needing to win any race.
+	RemoteDir = "/tmp/hyperdrop-install"
+
 	// RemoteBinaryPath is the gzipped prebuilt server binary — the whole
 	// payload. Nothing is compiled on the target.
-	RemoteBinaryPath = "/tmp/hyperdrop-server.gz"
-	RemoteScriptPath = "/tmp/hyperdrop-provision.sh"
+	RemoteBinaryPath = RemoteDir + "/hyperdrop-server.gz"
+	RemoteScriptPath = RemoteDir + "/hyperdrop-provision.sh"
 	// RemoteRunPath wraps the script with env + log/exit bookkeeping; it holds
-	// the token, so it is uploaded mode 0600 (and the launcher re-chmods).
-	RemoteRunPath = "/tmp/hyperdrop-run.sh"
+	// the admin password, so it is uploaded 0600 into a 0700 directory.
+	RemoteRunPath = RemoteDir + "/hyperdrop-run.sh"
 	// RemoteEnvPath is written by the run wrapper on sudo targets (umask 077)
 	// and sourced by the root shell — the token never appears on an argv.
-	RemoteEnvPath  = "/tmp/hyperdrop-run.env"
-	RemoteLogPath  = "/tmp/hyperdrop-provision.log"
-	RemoteExitPath = "/tmp/hyperdrop-provision.exit"
-	RemotePIDPath  = "/tmp/hyperdrop-provision.pid"
+	RemoteEnvPath  = RemoteDir + "/hyperdrop-run.env"
+	RemoteLogPath  = RemoteDir + "/hyperdrop-provision.log"
+	RemoteExitPath = RemoteDir + "/hyperdrop-provision.exit"
+	RemotePIDPath  = RemoteDir + "/hyperdrop-provision.pid"
 )
+
+// PrepareRemoteDirCommand makes the staging directory private, or refuses.
+//
+// It deliberately does NOT adopt an existing path it does not own: adopting is
+// precisely how a squatter keeps ownership of a file the launcher later
+// executes as root. A symlink there is refused rather than followed, for the
+// same reason. Once the directory is 0700 and ours, no other unprivileged user
+// can create, read or replace anything inside it.
+func PrepareRemoteDirCommand() string {
+	return fmt.Sprintf(
+		`sh -c 'D=%s; `+
+			`if [ -L "$D" ]; then echo UNSAFE; exit 1; fi; `+
+			`if [ -e "$D" ] && { [ ! -d "$D" ] || [ ! -O "$D" ]; }; then echo UNSAFE; exit 1; fi; `+
+			`mkdir -p "$D" && chmod 700 "$D" && echo READY'`, RemoteDir)
+}
+
+// ErrRemoteDirUnsafe: the staging directory on the target exists and is not
+// ours. Someone else put it there; refusing is the only safe answer.
+var ErrRemoteDirUnsafe = errors.New(
+	RemoteDir + " on the target exists and is not owned by the connecting user — " +
+		"refusing to stage an install there. Remove it and try again.")
 
 // offlineBudget is how long the client keeps trying to reconnect to a run
 // that is still going server-side before giving up on WATCHING it (the run
@@ -82,7 +116,16 @@ type Request struct {
 	// at drop.example.com; deriving one from the other asks for a certificate
 	// that can never be issued. Empty = no public identity (plain HTTP).
 	PublicAddress string
-	AcmeCA        string
+	// Domain is the custom domain the server serves on. REQUIRED unless
+	// AllowPrivate: share pages are served on it and uploaded files on
+	// shares.<domain>, which is what keeps an uploaded page off the origin
+	// holding the listings and the password form. It also needs its own DNS
+	// A record alongside the apex one.
+	Domain string
+	// AllowPrivate is the development escape hatch (HYPERDROP_ALLOW_PRIVATE):
+	// no domain, plain HTTP, one origin. Never set by the shipped flows.
+	AllowPrivate bool
+	AcmeCA       string
 	// binarySHA256 is filled in by Provision once the payload is known; the
 	// script re-hashes the uploaded file and refuses a mismatch.
 	binarySHA256 string
@@ -151,6 +194,26 @@ type Provisioner struct {
 	Sleep        func(time.Duration)
 	// Now replaces the real clock in tests (offline-budget accounting).
 	Now func() time.Time
+}
+
+// prepareRemoteDir runs the staging-directory preflight and turns its refusal
+// into a typed error, so a squatted path reads as what it is rather than as a
+// mysterious upload failure.
+func prepareRemoteDir(session Session) error {
+	var out string
+	exit, err := session.Execute(PrepareRemoteDirCommand(), func(line string) {
+		out += strings.TrimSpace(line)
+	})
+	if err != nil {
+		return err
+	}
+	if exit != 0 || strings.Contains(out, "UNSAFE") {
+		return ErrRemoteDirUnsafe
+	}
+	if !strings.Contains(out, "READY") {
+		return fmt.Errorf("could not prepare %s on the target", RemoteDir)
+	}
+	return nil
 }
 
 // ArchProbeCommand asks the target what it is. Kept as a constant so the
@@ -253,6 +316,12 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 		return err
 	}
 	req.binarySHA256 = SHA256Hex(binary)
+
+	// Make the staging directory private BEFORE any payload lands — most of
+	// all before the run wrapper, which carries the admin password.
+	if err := prepareRemoteDir(session); err != nil {
+		return err
+	}
 
 	// Stage everything under .new names so a still-running earlier run never
 	// has its files truncated underneath it; the launcher mv's them into
@@ -376,8 +445,22 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 			return &ScriptError{Label: label, Tail: tail}
 		}
 		onEvent(Event{Kind: "done"})
+		// The run is over and its outcome has been read, so the staging
+		// directory can go — including the run wrapper, which carries
+		// HYPERDROP_ADMIN_PASSWORD in cleartext. Deliberately here and not in
+		// the script: the client polls the log and exit files INSIDE that
+		// directory, so a script that removed it was deleting the channel it
+		// reports through, and a completed install was reported as a failure.
+		cleanupRemoteDir(session)
 		return nil
 	}
+}
+
+// cleanupRemoteDir removes the staging directory. Best effort: the install has
+// already succeeded, and a leftover directory is tidiness, not correctness —
+// the next run's preflight would refuse it only if someone else owned it.
+func cleanupRemoteDir(session Session) {
+	_, _ = session.Execute("rm -rf "+RemoteDir, func(string) {})
 }
 
 // pollExecute runs a short poll command under a watchdog: if the connection
@@ -528,6 +611,12 @@ func envAssigns(req Request) []string {
 	// would be a place for the two to disagree.
 	if req.PublicAddress != "" {
 		env = append(env, "HYPERDROP_IP="+shellQuote(req.PublicAddress))
+	}
+	if req.Domain != "" {
+		env = append(env, "HYPERDROP_DOMAIN="+shellQuote(req.Domain))
+	}
+	if req.AllowPrivate {
+		env = append(env, "HYPERDROP_ALLOW_PRIVATE=1")
 	}
 	if req.AcmeCA != "" {
 		env = append(env, "HYPERDROP_ACME_CA="+shellQuote(req.AcmeCA))

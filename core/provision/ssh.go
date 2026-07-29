@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -34,11 +35,13 @@ func classifyConnectError(err error) error {
 	return err
 }
 
-// SSHDialer is the real transport. Host keys are not verified — provisioning
-// targets are fresh VPSes contacted for the first time.
-type SSHDialer struct{}
+// SSHDialer is the real transport. Host keys are verified trust-on-first-use
+// (see hostkey.go): recorded on first contact with a new machine, checked on
+// every dial after that. A nil HostKeys uses the default known_hosts file, so
+// a caller cannot get an unverified dial by forgetting to set it.
+type SSHDialer struct{ HostKeys *HostKeys }
 
-func (SSHDialer) Connect(host string, port int, user string, auth Auth) (Session, error) {
+func (d SSHDialer) Connect(host string, port int, user string, auth Auth) (Session, error) {
 	var methods []ssh.AuthMethod
 	if auth.KeyPEM != "" {
 		var signer ssh.Signer
@@ -55,8 +58,12 @@ func (SSHDialer) Connect(host string, port int, user string, auth Auth) (Session
 	} else {
 		methods = append(methods, ssh.Password(auth.Password))
 	}
+	hk := d.HostKeys
+	if hk == nil {
+		hk = &HostKeys{}
+	}
 	client, err := ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), &ssh.ClientConfig{
-		User: user, Auth: methods, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 30 * time.Second,
+		User: user, Auth: methods, HostKeyCallback: hk.Callback(host, port), Timeout: 30 * time.Second,
 	})
 	if err != nil {
 		return nil, classifyConnectError(err)
@@ -108,9 +115,19 @@ func (s *sshSession) UploadProgress(data []byte, remotePath string, onProgress f
 		return err
 	}
 	defer c.Close()
-	f, err := c.Create(remotePath)
+	// Create() sends neither O_EXCL nor a mode: it adopts an existing file,
+	// keeping ITS owner and permissions, and otherwise lands 0666&~umask —
+	// 0644 typically, which is world-readable for a file that carries
+	// HYPERDROP_ADMIN_PASSWORD. Remove-then-O_EXCL guarantees we created what
+	// we are about to write to, and the chmod happens before the first byte.
+	_ = c.Remove(remotePath)
+	f, err := c.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return fmt.Errorf("securing %s: %w", remotePath, err)
 	}
 	var done int64
 	for off := 0; off < len(data); off += uploadChunk {

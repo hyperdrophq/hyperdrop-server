@@ -5,8 +5,16 @@ import (
 	"testing"
 )
 
-func TestPublicHostNeedsNothingExtra(t *testing.T) {
-	v := ClassifyAddress("203.0.113.9", "", false)
+// --public-address is the server's public IPv4 — the reference point for
+// "does your DNS point here". The NAME people use is --domain, and the two
+// are different things: a NAS is installed over 192.168.1.50, serves links at
+// drop.example.com, and that name resolves to the router's public IP.
+// See domainrequired_test.go for the domain half.
+
+const testDomain = "drop.example.com"
+
+func TestPublicSSHHostNeedsNoPublicAddress(t *testing.T) {
+	v := ClassifyAddress("203.0.113.9", "", testDomain, false)
 	if !v.OK {
 		t.Fatalf("ClassifyAddress = %+v, want OK", v)
 	}
@@ -15,20 +23,8 @@ func TestPublicHostNeedsNothingExtra(t *testing.T) {
 	}
 }
 
-// The NAS case: installed over the LAN, reachable at a public name. Refusing
-// this would reject the exact setup the feature exists for.
-func TestPrivateHostIsFineWithAPublicAddress(t *testing.T) {
-	v := ClassifyAddress("192.168.1.50", "drop.example.com", false)
-	if !v.OK {
-		t.Fatalf("ClassifyAddress = %+v, want OK", v)
-	}
-	if v.PublicAddress != "drop.example.com" {
-		t.Fatalf("PublicAddress = %q", v.PublicAddress)
-	}
-}
-
 func TestPrivateHostAloneIsRefused(t *testing.T) {
-	v := ClassifyAddress("192.168.1.50", "", false)
+	v := ClassifyAddress("192.168.1.50", "", testDomain, false)
 	if v.OK || v.Code != "no-public-address" {
 		t.Fatalf("ClassifyAddress = %+v, want a no-public-address refusal", v)
 	}
@@ -40,35 +36,11 @@ func TestPrivateHostAloneIsRefused(t *testing.T) {
 	}
 }
 
-func TestAllowPrivateEscapeHatch(t *testing.T) {
-	v := ClassifyAddress("127.0.0.1", "", true)
-	if !v.OK {
-		t.Fatalf("ClassifyAddress with allowPrivate = %+v, want OK", v)
-	}
-	if v.PublicAddress != "" {
-		t.Fatalf("PublicAddress = %q, want empty — a private host has no public "+
-			"identity, and pretending otherwise would ask ACME for an impossible cert",
-			v.PublicAddress)
-	}
-}
-
-// A hostname is not an IPv4 literal, so IsPublicIPv4 says false — but it is a
-// perfectly good public address and must not be refused.
-func TestHostnameCountsAsPublic(t *testing.T) {
-	v := ClassifyAddress("drop.example.com", "", false)
-	if !v.OK {
-		t.Fatalf("ClassifyAddress = %+v, want OK for a hostname", v)
-	}
-	if v.PublicAddress != "drop.example.com" {
-		t.Fatalf("PublicAddress = %q", v.PublicAddress)
-	}
-}
-
 // An explicit public address wins even when the host is already public: the
 // operator may be installing over one interface and serving on another.
 func TestExplicitPublicAddressWins(t *testing.T) {
-	v := ClassifyAddress("203.0.113.9", "drop.example.com", false)
-	if !v.OK || v.PublicAddress != "drop.example.com" {
+	v := ClassifyAddress("203.0.113.9", "198.51.100.4", testDomain, false)
+	if !v.OK || v.PublicAddress != "198.51.100.4" {
 		t.Fatalf("ClassifyAddress = %+v", v)
 	}
 }
@@ -76,8 +48,17 @@ func TestExplicitPublicAddressWins(t *testing.T) {
 func TestPrivatePublicAddressIsRefused(t *testing.T) {
 	// "10.0.0.5" as a PUBLIC address is a contradiction — catch it here rather
 	// than after an ACME failure nobody can read.
-	v := ClassifyAddress("192.168.1.50", "10.0.0.5", false)
+	v := ClassifyAddress("192.168.1.50", "10.0.0.5", testDomain, false)
 	if v.OK || v.Code != "public-address-private" {
 		t.Fatalf("ClassifyAddress = %+v, want public-address-private", v)
+	}
+}
+
+// A hostname as the SSH host is not an IPv4 literal, but it is still not a
+// private address, so it is accepted as the public reference.
+func TestHostnameSSHHostIsAccepted(t *testing.T) {
+	v := ClassifyAddress("box.example.net", "", testDomain, false)
+	if !v.OK {
+		t.Fatalf("ClassifyAddress = %+v, want OK for a hostname", v)
 	}
 }

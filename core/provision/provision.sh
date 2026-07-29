@@ -14,14 +14,19 @@
 #                             creates the admin account from it once; an
 #                             existing admin always wins)
 #   HYPERDROP_BIN_SHA256  optional — sha256 of the uploaded .gz; verified
-#   HYPERDROP_IP          optional — public IPv4; enables HTTPS via LE IP cert
+#   HYPERDROP_DOMAIN      required — the custom domain; share pages serve on it
+#                             and uploaded files on shares.<domain>. Both need
+#                             an A record. (HYPERDROP_ALLOW_PRIVATE=1 waives it
+#                             for a development server: plain HTTP, one origin.)
+#   HYPERDROP_IP          required with a domain — this server's public IPv4,
+#                             the reference point for "does your DNS point here" 
 #   HYPERDROP_ACME_EMAIL  optional — ACME account email
 #   HYPERDROP_ACME_CA     optional — ACME directory override (staging/tests)
 #   HYPERDROP_UNINSTALL   optional — 1 = remove the service and binary
 #   HYPERDROP_PURGE       optional — 1 = with UNINSTALL, also delete the data
 #
-# Expects the gzipped server binary at /tmp/hyperdrop-server.gz (uploaded by
-# the client before running this script).
+# Expects the gzipped server binary at /tmp/hyperdrop-install/hyperdrop-server.gz
+# (uploaded by the client, into a directory it created 0700 and owns).
 #
 # Progress protocol (parsed by the HyperDrop apps):
 #   HYPERDROP-STEP:<n>:<label>   step <n> starting
@@ -30,7 +35,12 @@
 
 set -eu
 
-BIN_GZ=/tmp/hyperdrop-server.gz
+# The staging directory the client created 0700 and owns; everything it
+# uploaded lives here. STAGE_DIR is removed on the way out, because the run
+# wrapper inside it holds HYPERDROP_ADMIN_PASSWORD in cleartext and used to be
+# left on the box indefinitely.
+STAGE_DIR=/tmp/hyperdrop-install
+BIN_GZ="$STAGE_DIR/hyperdrop-server.gz"
 # /usr/local/bin, NOT a lib dir: on SELinux systems a binary under
 # /usr/local/lib is labelled lib_t, the service stays in the init_t domain,
 # and its OUTBOUND connections are denied — silently, because the denials are
@@ -67,7 +77,10 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
         rm -rf "$DATA_DIR"
         userdel "$SVC_USER" >/dev/null 2>&1 || true
     fi
-    rm -f "$BIN_GZ"
+    # Only the secrets and the payload. The log/exit/pid markers stay: the
+    # client is still polling them to learn how this run ended, and the
+    # client removes the whole directory once it has.
+    rm -f "$STAGE_DIR/hyperdrop-server.gz" "$STAGE_DIR/hyperdrop-run.env"
     echo "HYPERDROP-DONE"
     exit 0
 fi
@@ -174,6 +187,8 @@ cat > "$ENV_FILE" <<EOF
 HYPERDROP_DATA=$DATA_DIR
 HYPERDROP_ADMIN_PASSWORD=$HYPERDROP_ADMIN_PASSWORD
 HYPERDROP_IP=${HYPERDROP_IP:-}
+HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
+HYPERDROP_ALLOW_PRIVATE=${HYPERDROP_ALLOW_PRIVATE:-}
 HYPERDROP_ACME_EMAIL=${HYPERDROP_ACME_EMAIL:-}
 HYPERDROP_ACME_CA=${HYPERDROP_ACME_CA:-}
 EOF
@@ -261,7 +276,11 @@ while [ $i -lt 30 ]; do
     i=$((i + 1))
     sleep 1
     if probe_health; then
-        rm -f "$BIN.old" "$BIN_GZ"
+        rm -f "$BIN.old"
+        # Only the secrets and the payload. The log/exit/pid markers stay: the
+        # client is still polling them to learn how this run ended, and the
+        # client removes the whole directory once it has.
+        rm -f "$STAGE_DIR/hyperdrop-server.gz" "$STAGE_DIR/hyperdrop-run.env"
         echo "HYPERDROP-DONE"
         exit 0
     fi

@@ -29,9 +29,17 @@ type fakeVPS struct {
 
 	// failPolls[n] = true → poll number n returns a transport error.
 	failPolls map[int]bool
+	// dirSquatted → the staging directory on the target already exists and is
+	// owned by somebody else.
+	dirSquatted bool
 
-	execs    []string // every Execute command, in order
-	polls    int
+	execs []string // every Execute command, in order
+	// uploadOrder records upload paths in order, and execsBeforeFirstUpload
+	// how many commands had run when the first one landed — the staging
+	// directory has to be made private before any payload arrives.
+	uploadOrder            []string
+	execsBeforeFirstUpload int
+	polls                  int
 	revealed int
 	dials    int
 	okDials  int // this many initial Connects succeed before dialErrs kicks in
@@ -40,12 +48,48 @@ type fakeVPS struct {
 
 type vpsSession struct{ v *fakeVPS }
 
-func (s *vpsSession) Upload(data []byte, p string) error { s.v.uploads[p] = data; return nil }
+func (s *vpsSession) Upload(data []byte, p string) error { s.v.noteUpload(p, data); return nil }
+
+// execAt returns the nth command containing substr. Tests match on content
+// rather than a fixed index: the command sequence gains steps over time (the
+// staging-directory preflight, most recently) and an index assertion then
+// fails for a reason that has nothing to do with what it is testing.
+func (v *fakeVPS) execAt(t *testing.T, substr string, n int) string {
+	t.Helper()
+	seen := 0
+	for _, cmd := range v.execs {
+		if !strings.Contains(cmd, substr) {
+			continue
+		}
+		if seen == n {
+			return cmd
+		}
+		seen++
+	}
+	t.Fatalf("no command #%d containing %q; ran: %v", n, substr, v.execs)
+	return ""
+}
+
+func (v *fakeVPS) noteUpload(p string, data []byte) {
+	if len(v.uploadOrder) == 0 {
+		v.execsBeforeFirstUpload = len(v.execs)
+	}
+	v.uploadOrder = append(v.uploadOrder, p)
+	v.uploads[p] = data
+}
 func (s *vpsSession) Close()                             {}
 
 func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
 	v := s.v
 	v.execs = append(v.execs, cmd)
+	if strings.Contains(cmd, "UNSAFE") { // the staging-directory preflight
+		if v.dirSquatted {
+			onLine("UNSAFE")
+			return 1, nil
+		}
+		onLine("READY")
+		return 0, nil
+	}
 	if cmd == ArchProbeCommand { // "which build do you need?"
 		arch := v.arch
 		if arch == "" {
@@ -251,15 +295,15 @@ func TestProvisionSuccessAcrossPolls(t *testing.T) {
 	if v.servedArch != "amd64" {
 		t.Fatalf("served arch %q for a x86_64 host", v.servedArch)
 	}
-	launcher := v.execs[1]
+	launcher := v.execAt(t, "nohup", 0)
 	for _, want := range []string{"nohup", RemotePIDPath, RemoteLogPath, "chmod 600"} {
 		if !strings.Contains(launcher, want) {
 			t.Fatalf("launcher missing %q: %s", want, launcher)
 		}
 	}
 	// Second poll must resume after the 2 lines the first one consumed.
-	if !strings.Contains(v.execs[3], "-v a=2") {
-		t.Fatalf("second poll offset wrong: %s", v.execs[2])
+	if second := v.execAt(t, "-v a=", 1); !strings.Contains(second, "-v a=2") {
+		t.Fatalf("second poll offset wrong: %s", second)
 	}
 }
 
@@ -367,8 +411,8 @@ func TestAttachedRunIsWatchedNotRestarted(t *testing.T) {
 		t.Fatalf("events %q", kinds(events))
 	}
 	// First poll starts from 0 → the whole log replays (checklist repopulates).
-	if !strings.Contains(v.execs[2], "-v a=0") {
-		t.Fatalf("attach did not replay from 0: %s", v.execs[2])
+	if first := v.execAt(t, "-v a=", 0); !strings.Contains(first, "-v a=0") {
+		t.Fatalf("attach did not replay from 0: %s", first)
 	}
 }
 
