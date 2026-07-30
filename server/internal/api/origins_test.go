@@ -49,15 +49,22 @@ func TestPayloadRoutesBelongToTheFileOrigin(t *testing.T) {
 
 // Our OWN HTML — the listing, the note decrypt page, the password form — is
 // what an uploaded page would want to impersonate or read, so it is pinned to
-// the app origin.
+// the app origin. The status POLL is not a page and is deliberately not
+// pinned: the file-origin waiting page fetches it relatively, and a 308 is a
+// wall to a fetch() (see isStatusPath).
 func TestOurOwnPagesBelongToTheAppOrigin(t *testing.T) {
 	o := OriginsFor("drop.example.com")
-	for _, p := range []string{"/s/abc", "/s/abc/status", "/p/abc"} {
+	for _, p := range []string{"/s/abc", "/p/abc"} {
 		if host, ok := o.Misrouted(p, o.File); !ok || host != o.App {
 			t.Errorf("%s on the file origin: misrouted=%v host=%q, want true/%s", p, ok, host, o.App)
 		}
 		if _, ok := o.Misrouted(p, o.App); ok {
 			t.Errorf("%s on the app origin was rejected", p)
+		}
+	}
+	for _, host := range []string{o.App, o.File} {
+		if _, ok := o.Misrouted("/s/abc/status", host); ok {
+			t.Errorf("/s/abc/status on %s was rejected — the poll answers on both origins", host)
 		}
 	}
 }

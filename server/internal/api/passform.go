@@ -89,7 +89,17 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 		// mode=navigate). A fetch()/XHR is never mode=navigate, so the pair
 		// separates a download from a script read — `empty` alone refused
 		// both.
-		return r.Header.Get("Sec-Fetch-Mode") == "navigate"
+		if r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+			return true
+		}
+		// The one scripted fetch the FILE origin honours: its own waiting
+		// page polling /s/{id}/status. That page is OURS (a pending payload
+		// link renders it right there), the response is progress metadata,
+		// never payload bytes — and an uploaded page cannot forge the shape:
+		// the sandbox (serve.go) puts it in an opaque origin, whose fetches
+		// arrive Sec-Fetch-Site: cross-site, not same-origin.
+		return isStatusPath(r.URL.Path) &&
+			r.Header.Get("Sec-Fetch-Site") == "same-origin"
 	}
 	return openDests[dest]
 }

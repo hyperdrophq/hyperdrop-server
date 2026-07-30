@@ -76,11 +76,31 @@ func isPayloadPath(path string) bool {
 	return path == "/z"
 }
 
+// isStatusPath matches exactly GET /s/{id}/status — the one /s sub-route the
+// FILE origin must also answer. The waiting page for a pending /v|/d|/z link
+// renders on the file origin and polls this route with a relative fetch();
+// pinned to the app origin it answered 308, which a fetch() cannot follow
+// cross-origin without CORS, so the page said "waiting for the first bytes…"
+// forever — through the whole upload and past the commit (found live
+// 2026-07-30; same class as the /s/{id}/note pin that broke secure notes).
+func isStatusPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/s/")
+	if !ok {
+		return false
+	}
+	id, tail, found := strings.Cut(rest, "/")
+	return found && id != "" && tail == "status"
+}
+
 // isPagePath reports whether a path serves one of OUR OWN HTML pages — the
 // listing, the note decrypt page, the password form. These are what an
 // uploaded page would want to impersonate or read, so they are pinned to the
-// app origin.
+// app origin. The status poll is carved out: it is progress JSON, not a page,
+// and the file-origin waiting page needs it (see isStatusPath).
 func isPagePath(path string) bool {
+	if isStatusPath(path) {
+		return false
+	}
 	return strings.HasPrefix(path, "/s/") || path == "/s" ||
 		strings.HasPrefix(path, "/p/")
 }
