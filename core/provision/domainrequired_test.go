@@ -3,7 +3,7 @@ package provision
 import "testing"
 
 // A custom domain is required. Uploaded bytes are served from
-// shares.<domain>, a separate origin, which is what keeps an uploaded .html
+// file.<domain>, a separate origin, which is what keeps an uploaded .html
 // off the origin holding the listings and the password form — an IP address
 // cannot be split that way. It is also what makes links survive a move.
 

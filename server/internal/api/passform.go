@@ -111,7 +111,7 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 		Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil,
 		// The password is entered on the app origin but the files download
-		// from shares.<domain>, so the cookie is scoped to the registrable
+		// from file.<domain>, so the cookie is scoped to the registrable
 		// domain and reaches both. Empty (host-only) when there is no split.
 		Domain: h.origins().CookieDomain(),
 	})

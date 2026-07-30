@@ -132,7 +132,7 @@ func (h *handler) notePage(w http.ResponseWriter, r *http.Request, sh store.Shar
 	data := map[string]any{
 		"Title": title,
 		// The page's OWN origin, not the file origin: /v is pinned to
-		// shares.<domain>, so a relative /v URL here is answered with a 308 to
+		// file.<domain>, so a relative /v URL here is answered with a 308 to
 		// another origin, and a fetch() that follows one needs CORS headers no
 		// payload response carries. Every note failed to decrypt.
 		"EnvelopeURL": "/s/" + sh.ID + "/note",

@@ -133,7 +133,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
 	mux.HandleFunc("GET /z/{id}", h.zipShare)
 	mux.HandleFunc("POST /p/{id}", h.passwordSubmit)
-	// Payload bytes answer only on shares.<domain>; pages and the API only on
+	// Payload bytes answer only on file.<domain>; pages and the API only on
 	// <domain>. See origins.go for why that boundary is the fix and no
 	// response header is.
 	return originRouter(h.origins, noSniff(mux))

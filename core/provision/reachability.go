@@ -87,7 +87,7 @@ func classifyDomain(domain string, allowPrivate bool) AddressVerdict {
 		return AddressVerdict{Code: "no-domain",
 			Message: "HyperDrop needs a domain name — pass --domain drop.example.com.\n\n" +
 				"Two things depend on it. Uploaded files are served from " +
-				"shares.<domain>, a separate origin, so a file someone uploads " +
+				"file.<domain>, a separate origin, so a file someone uploads " +
 				"cannot run as a script on the page that holds your share " +
 				"listings and password form; an IP address cannot be split that " +
 				"way. And every link embeds the host, so with a domain your " +

@@ -103,7 +103,7 @@ func main() {
 	httpAddr := envOr("HYPERDROP_HTTP_ADDR", ":80")
 	// A custom domain is REQUIRED. Two reasons, both structural:
 	//
-	//   1. Uploaded bytes are served from shares.<domain>, a separate origin,
+	//   1. Uploaded bytes are served from file.<domain>, a separate origin,
 	//      so an uploaded .html cannot run as first-party script on the page
 	//      origin. An IP address cannot be split that way, and a second PORT
 	//      cannot either — cookies ignore ports.
@@ -118,7 +118,7 @@ func main() {
 	allowPrivate := os.Getenv("HYPERDROP_ALLOW_PRIVATE") == "1"
 	if domainName == "" && !allowPrivate {
 		log.Fatal("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
-			"uploaded files on shares.<domain>, which is what keeps an uploaded page off " +
+			"uploaded files on file.<domain>, which is what keeps an uploaded page off " +
 			"the origin that holds your listings and password form. " +
 			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
 	}
@@ -244,7 +244,7 @@ func main() {
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
 	magic.Issuers = []certmagic.Issuer{acme}
 
-	// BOTH names. shares.<domain> is a real origin serving real bytes, so it
+	// BOTH names. file.<domain> is a real origin serving real bytes, so it
 	// needs a real certificate — and it needs its own DNS A record, which is
 	// why `domain set` creates two.
 	//
