@@ -659,6 +659,25 @@ func TestScriptUninstallPurgesOnlyOnRequest(t *testing.T) {
 	}
 }
 
+// A data dir that is its own MOUNT — a block-storage volume at
+// /var/lib/hyperdrop, or a ZFS dataset — can only be emptied, never removed:
+// `rm -rf` deletes everything inside and then exits 1 on the mountpoint
+// itself, which under set -e aborted the uninstall between the purge and
+// userdel and reported a succeeded purge as failed (found live on the ZFS
+// e2e target). The purge must fall back to emptying the directory.
+func TestScriptPurgeToleratesAMountedDataDir(t *testing.T) {
+	rm := strings.Index(Script, `rm -rf "$DATA_DIR"`)
+	if rm < 0 {
+		t.Fatal("no purge rm")
+	}
+	rest := Script[rm:]
+	fallback := strings.Index(rest, `find "$DATA_DIR" -mindepth 1`)
+	userdel := strings.Index(rest, "userdel")
+	if fallback < 0 || userdel < 0 || userdel < fallback {
+		t.Error("purging a data dir that is a mountpoint aborts the uninstall instead of emptying it")
+	}
+}
+
 // An unsupported CPU must be refused BEFORE anything is uploaded — a 5 MB
 // transfer and a half-install are the alternative.
 func TestUnsupportedArchFailsBeforeUpload(t *testing.T) {

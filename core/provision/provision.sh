@@ -74,7 +74,13 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
     rm -rf "$CONF_DIR"
     if [ "${HYPERDROP_PURGE:-}" = "1" ]; then
         # Only ever the directory this installer created — never a wildcard.
-        rm -rf "$DATA_DIR"
+        # A data dir that is its own MOUNT (a block-storage volume, a ZFS
+        # dataset) cannot be removed, only emptied: rm deletes everything
+        # inside and then fails EBUSY on the mountpoint itself, which under
+        # set -e aborted the uninstall right here. The fallback empties it;
+        # a purge that genuinely cannot delete data still fails.
+        rm -rf "$DATA_DIR" 2>/dev/null || \
+            find "$DATA_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
         userdel "$SVC_USER" >/dev/null 2>&1 || true
     fi
     # Only the secrets and the payload. The log/exit/pid markers stay: the
