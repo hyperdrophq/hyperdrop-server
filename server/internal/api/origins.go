@@ -14,15 +14,17 @@ import (
 // certificate.
 //
 // No response header fixes that; the browser's trust boundary IS the origin.
-// So payload bytes get their own hostname, `shares.<domain>`, exactly as every
+// So payload bytes get their own hostname, `file.<domain>`, exactly as every
 // comparable file host does (raw.githubusercontent.com, *.googleusercontent.com).
 // Script that runs there is on a throwaway origin with no reach into the app.
 //
 // This is why a custom domain is required: an IP address cannot be split this
 // way, and a second PORT would not do it either, since cookies ignore ports.
 
-// sharesLabel is the subdomain payloads are served from.
-const sharesLabel = "shares."
+// fileLabel is the subdomain payloads are served from. The client's copy is
+// core/api.fileOriginLabel; a sync test in core/api/fileorigin_test.go pins
+// the two together.
+const fileLabel = "file."
 
 // ShareHost is the hostname uploaded bytes are served from. Exported because
 // the certificate order, the DNS records and the client's link building all
@@ -31,7 +33,7 @@ func ShareHost(domain string) string {
 	if domain == "" {
 		return ""
 	}
-	return sharesLabel + domain
+	return fileLabel + domain
 }
 
 // Origins is the pair of hostnames this server answers on.

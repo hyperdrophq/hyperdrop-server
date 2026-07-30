@@ -39,7 +39,7 @@ func createProtectedFile(t *testing.T, h http.Handler, pw, name, content string)
 // fetch metadata and access cookies.
 func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 	r := httptest.NewRequest("GET", path, nil)
-	r.Host = "shares.drop.example.com"
+	r.Host = "file.drop.example.com"
 	if dest != "" {
 		r.Header.Set("Sec-Fetch-Dest", dest)
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -53,7 +53,7 @@ func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 	return r
 }
 
-// Every user's uploads are served from ONE origin, shares.<domain>. So an
+// Every user's uploads are served from ONE origin, file.<domain>. So an
 // uploaded .html is same-origin with every other share's payload, and the
 // viewer's access cookie rides along on the subresource loads that page can
 // make. An <iframe> (or a <script>) is a document context the embedding page
@@ -95,7 +95,7 @@ func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
 // An uploaded page runs on the file origin, so its script is same-origin with
 // every other share's bytes. The sandbox puts it in an OPAQUE origin instead:
 // it can still render and run its own script, but it cannot read a response
-// from shares.<domain> through any channel — not an iframe's document, not a
+// from file.<domain> through any channel — not an iframe's document, not a
 // canvas, not a credentialed fetch. allow-same-origin would hand that
 // privilege straight back and must never appear.
 func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {
@@ -230,7 +230,7 @@ func TestStatusPollWithoutACookieIsStillRefused(t *testing.T) {
 }
 
 // A secure note decrypts in the browser, so the note page has to READ its own
-// envelope with fetch(). Once payloads moved to shares.<domain> that fetch
+// envelope with fetch(). Once payloads moved to file.<domain> that fetch
 // became cross-origin — a 308 to another origin with no CORS headers, i.e. a
 // network error — so no note could decrypt at all. The envelope is served
 // from the app origin instead, beside the page that reads it.

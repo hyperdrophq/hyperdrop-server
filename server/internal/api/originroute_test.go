@@ -64,7 +64,7 @@ func TestPayloadOnTheAppOriginRedirectsToTheFileOrigin(t *testing.T) {
 	if rec.Code != http.StatusPermanentRedirect {
 		t.Fatalf("code = %d, want 308", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "https://shares.drop.example.com/v/") {
+	if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "https://file.drop.example.com/v/") {
 		t.Errorf("Location = %q, want the file origin", loc)
 	}
 }
@@ -73,7 +73,7 @@ func TestListingOnTheFileOriginRedirectsBack(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := createShare(t, h, "mine")
 
-	rec := req(t, h, "GET", "shares.drop.example.com", "/s/"+id)
+	rec := req(t, h, "GET", "file.drop.example.com", "/s/"+id)
 	if rec.Code != http.StatusPermanentRedirect {
 		t.Fatalf("code = %d, want 308", rec.Code)
 	}
@@ -87,7 +87,7 @@ func TestListingOnTheFileOriginRedirectsBack(t *testing.T) {
 func TestNonGetOnTheWrongOriginIs404(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := createShare(t, h, "mine")
-	rec := req(t, h, "POST", "shares.drop.example.com", "/p/"+id)
+	rec := req(t, h, "POST", "file.drop.example.com", "/p/"+id)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("code = %d, want 404", rec.Code)
 	}
@@ -100,7 +100,7 @@ func TestEveryResponseCarriesNoSniff(t *testing.T) {
 	for _, c := range []struct{ host, path string }{
 		{"drop.example.com", "/s/" + id},
 		{"drop.example.com", "/api/health"},
-		{"shares.drop.example.com", "/z/" + id},
+		{"file.drop.example.com", "/z/" + id},
 	} {
 		rec := req(t, h, "GET", c.host, c.path)
 		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
@@ -130,7 +130,7 @@ func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
 		t.Fatalf("no access cookie set (code %d)", rec.Code)
 	}
 	if found.Domain != "drop.example.com" {
-		t.Errorf("cookie Domain = %q, want drop.example.com so shares.* receives it", found.Domain)
+		t.Errorf("cookie Domain = %q, want drop.example.com so file.* receives it", found.Domain)
 	}
 }
 
@@ -176,7 +176,7 @@ func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 	// password form comes back instead of the file.
 	slug := strings.TrimPrefix(navRec.Header().Get("Location"), "/v/"+id+"/")
 	x := httptest.NewRequest("GET", "/v/"+id+"/"+slug, nil)
-	x.Host = "shares.drop.example.com"
+	x.Host = "file.drop.example.com"
 	x.Header.Set("Sec-Fetch-Dest", "empty")
 	x.Header.Set("Sec-Fetch-Mode", "cors")
 	for _, c := range cookies {
@@ -199,13 +199,13 @@ func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 func TestStatusAnswersOnTheFileOrigin(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := createShare(t, h, "mine")
-	rec := req(t, h, "GET", "shares.drop.example.com", "/s/"+id+"/status")
+	rec := req(t, h, "GET", "file.drop.example.com", "/s/"+id+"/status")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status on the file origin = %d, want 200 (Location %q)",
 			rec.Code, rec.Header().Get("Location"))
 	}
 	// The listing itself stays pinned — only the status sub-route travels.
-	if rec := req(t, h, "GET", "shares.drop.example.com", "/s/"+id); rec.Code != http.StatusPermanentRedirect {
+	if rec := req(t, h, "GET", "file.drop.example.com", "/s/"+id); rec.Code != http.StatusPermanentRedirect {
 		t.Fatalf("listing on the file origin = %d, want 308", rec.Code)
 	}
 }
@@ -231,7 +231,7 @@ func TestProtectedStatusPollOnTheFileOriginHonoursTheCookie(t *testing.T) {
 
 	poll := func(site string) int {
 		r := httptest.NewRequest("GET", "/s/"+id+"/status", nil)
-		r.Host = "shares.drop.example.com"
+		r.Host = "file.drop.example.com"
 		r.Header.Set("Sec-Fetch-Dest", "empty")
 		r.Header.Set("Sec-Fetch-Mode", "cors")
 		r.Header.Set("Sec-Fetch-Site", site)

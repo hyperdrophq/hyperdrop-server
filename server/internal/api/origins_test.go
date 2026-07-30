@@ -13,8 +13,8 @@ func TestFileOriginIsASubdomainOfTheAppOrigin(t *testing.T) {
 	if o.App != "drop.example.com" {
 		t.Errorf("App = %q", o.App)
 	}
-	if o.File != "shares.drop.example.com" {
-		t.Errorf("File = %q, want shares.drop.example.com", o.File)
+	if o.File != "file.drop.example.com" {
+		t.Errorf("File = %q, want file.drop.example.com", o.File)
 	}
 	if !o.Split() {
 		t.Error("Split() = false for a configured domain")
