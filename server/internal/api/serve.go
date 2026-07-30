@@ -44,6 +44,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, re
 	if mimeType == "" {
 		mimeType = mimetype.Detect(f, name)
 	}
+	sandboxDocument(w, mimeType)
 	negotiable := canNegotiateFile(r, mimeType, inline)
 	enc := ""
 	if negotiable {
@@ -76,6 +77,36 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, re
 	cw := &compressingWriter{ResponseWriter: w, encoding: enc}
 	defer cw.finish()
 	http.ServeContent(cw, r, "", fi.ModTime(), f)
+}
+
+// sandboxCSP puts an uploaded page in an opaque origin. It keeps the things
+// a shared page legitimately does — running its own script, submitting a
+// form, opening a link — and drops the one thing that makes uploads dangerous
+// to each other: being same-origin with shares.<domain>. allow-same-origin
+// hands that straight back, and allow-popups-to-escape-sandbox launders it
+// through a new window, so neither may ever appear here.
+const sandboxCSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+
+// documentTypes are the uploaded MIME types a browser will turn into a
+// scriptable document. Anything else — an image, a video, a PDF, a download —
+// has no way to read another response, so sandboxing it would cost it its own
+// origin for nothing.
+var documentTypes = map[string]bool{
+	"text/html": true, "application/xhtml+xml": true, "image/svg+xml": true,
+	"text/xml": true, "application/xml": true, "text/xsl": true,
+}
+
+// sandboxDocument applies the sandbox to uploaded content that could run as a
+// page. The origin split (origins.go) already keeps that page off the app's
+// hostname; this keeps it away from every OTHER upload, which the split alone
+// does not, since all uploads share the one file origin. It is set on /d as
+// well as /v: a disposition is a request, not a guarantee.
+func sandboxDocument(w http.ResponseWriter, mimeType string) {
+	mt, _, err := mime.ParseMediaType(mimeType)
+	if err != nil || !documentTypes[mt] {
+		return
+	}
+	w.Header().Set("Content-Security-Policy", sandboxCSP)
 }
 
 // canNegotiateFile reports whether this file response may carry a content

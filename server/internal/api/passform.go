@@ -32,13 +32,7 @@ func (h *handler) signAccess(id string, gen int, exp time.Time) string {
 // validAccess reports whether the request carries a valid, unexpired access
 // cookie for the share at its current password generation.
 func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
-	if isScriptedFetch(r) {
-		// A person reaches a share by NAVIGATING to it, or by the page
-		// loading it as an image/video/download. Nothing legitimate reads a
-		// share through fetch()/XHR — but script on the file origin (an
-		// uploaded .html) would, riding the cookie of a share the viewer had
-		// unlocked. Refusing the cookie for that one request shape costs
-		// nothing and removes the read.
+	if !h.cookieHonoured(r) {
 		return false
 	}
 	c, err := r.Cookie(h.cookieName(id))
@@ -57,12 +51,47 @@ func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 	return hmac.Equal([]byte(c.Value), []byte(want))
 }
 
-// isScriptedFetch reports whether this request is a fetch()/XHR rather than a
-// navigation or a subresource load. `Sec-Fetch-Dest: empty` is exactly that
-// shape; browsers have sent these headers since ~2020 and a client that sends
-// none is not running the attacker's script in a browser context.
-func isScriptedFetch(r *http.Request) bool {
-	return r.Header.Get("Sec-Fetch-Dest") == "empty"
+// openDests are the Sec-Fetch-Dest values a browser sends when a PERSON is
+// opening the file — a plugin or a media element re-requesting what the tab
+// already navigated to. They are honoured on the file origin; the ones left
+// out (iframe, frame, fencedframe, script, style, font, the worker family,
+// manifest, xslt) only ever come from a page pulling the response INTO itself
+// somewhere it can read it.
+var openDests = map[string]bool{
+	"image": true, "video": true, "audio": true, "track": true,
+	"embed": true, "object": true,
+}
+
+// cookieHonoured reports whether an access cookie may be honoured for this
+// request's shape. Uploaded bytes all share one origin, so script in an
+// uploaded .html is same-origin with every other share's payload, and the
+// viewer's cookie rides along on anything that page fetches. The sandbox in
+// serve.go takes that origin away; this is the second lock on the same door.
+//
+// The headers are a hint, not an authorisation: a client sending none (curl,
+// the app itself, an old browser) is not the attacker's script in a browser.
+func (h *handler) cookieHonoured(r *http.Request) bool {
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	if dest == "" || dest == "document" {
+		return true
+	}
+	// The app origin serves our own pages and nothing else — no upload ever
+	// lands there — so script asking from it IS ours: the listing and waiting
+	// pages poll /s/{id}/status with fetch(), and the note page reads its own
+	// envelope. Without the split (a development server with no domain) an
+	// uploaded page WOULD be same-origin with these, so the rule stays tight.
+	if o := h.origins(); o.Split() && hostOnly(r.Host) == o.App {
+		return true
+	}
+	if dest == "empty" {
+		// "Save Link As…" and any <a download> is a navigation that carries an
+		// empty destination (measured in Chrome 141: dest=empty,
+		// mode=navigate). A fetch()/XHR is never mode=navigate, so the pair
+		// separates a download from a script read — `empty` alone refused
+		// both.
+		return r.Header.Get("Sec-Fetch-Mode") == "navigate"
+	}
+	return openDests[dest]
 }
 
 func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {

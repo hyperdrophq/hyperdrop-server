@@ -135,8 +135,12 @@ func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
 }
 
 // Script on the file origin would read a share the viewer had unlocked by
-// fetching it with the cookie attached. A person never reaches a share that
-// way — they navigate, or the page loads it as an image or a download.
+// fetching it with the cookie attached. A person never reaches a share's
+// BYTES that way — they navigate, or save the link.
+//
+// The rule is per-origin: our own pages live on the app origin and do fetch
+// their own JSON (the status poll, a note's envelope), and no upload is ever
+// served from there, so the refusal belongs on the file origin.
 func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := createShareWithPassword(t, h, "secret", "pw123")
@@ -168,19 +172,18 @@ func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 		t.Fatalf("navigation redirected to %q, want the file", loc)
 	}
 
-	// The same cookie on a fetch()/XHR is not honoured: the password form
-	// comes back instead of the listing.
-	x := httptest.NewRequest("GET", "/s/"+id, nil)
-	x.Host = "drop.example.com"
+	// The same cookie on a fetch()/XHR for the BYTES is not honoured: the
+	// password form comes back instead of the file.
+	slug := strings.TrimPrefix(navRec.Header().Get("Location"), "/v/"+id+"/")
+	x := httptest.NewRequest("GET", "/v/"+id+"/"+slug, nil)
+	x.Host = "shares.drop.example.com"
 	x.Header.Set("Sec-Fetch-Dest", "empty")
+	x.Header.Set("Sec-Fetch-Mode", "cors")
 	for _, c := range cookies {
 		x.AddCookie(c)
 	}
 	xRec := httptest.NewRecorder()
 	h.ServeHTTP(xRec, x)
-	if loc := xRec.Header().Get("Location"); strings.Contains(loc, "/v/") {
-		t.Errorf("scripted fetch with a stolen cookie was handed the file: %q", loc)
-	}
 	if !strings.Contains(xRec.Body.String(), "password") {
 		t.Errorf("scripted fetch got %d, want the password form: %.200s", xRec.Code, xRec.Body)
 	}

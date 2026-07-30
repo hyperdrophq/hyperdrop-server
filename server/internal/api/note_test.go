@@ -55,7 +55,7 @@ func TestNotePage(t *testing.T) {
 		t.Fatalf("note page: status = %d", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "Encrypted note") || !strings.Contains(body, up.Slug) {
+	if !strings.Contains(body, "Encrypted note") || !strings.Contains(body, "/s/"+id+"/note") {
 		t.Fatalf("note page missing decrypt UI or envelope URL:\n%s", body)
 	}
 	if !strings.Contains(body, "my note") {

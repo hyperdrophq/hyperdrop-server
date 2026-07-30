@@ -128,6 +128,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /og.png", h.ogImage)
 	mux.HandleFunc("GET /s/{id}", compressText(h.sharePage))
 	mux.HandleFunc("GET /s/{id}/status", compressText(h.shareStatus))
+	mux.HandleFunc("GET /s/{id}/note", h.noteEnvelope)
 	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
 	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
 	mux.HandleFunc("GET /z/{id}", h.zipShare)

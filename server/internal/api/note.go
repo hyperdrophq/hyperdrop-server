@@ -130,8 +130,12 @@ func (h *handler) notePage(w http.ResponseWriter, r *http.Request, sh store.Shar
 	// The card says only "Secure note": the contents are zero-knowledge, but
 	// the NAME is plaintext here — and a note is private by nature.
 	data := map[string]any{
-		"Title":       title,
-		"EnvelopeURL": "/v/" + sh.ID + "/" + sh.Files[0].Slug,
+		"Title": title,
+		// The page's OWN origin, not the file origin: /v is pinned to
+		// shares.<domain>, so a relative /v URL here is answered with a 308 to
+		// another origin, and a fetch() that follows one needs CORS headers no
+		// payload response carries. Every note failed to decrypt.
+		"EnvelopeURL": "/s/" + sh.ID + "/note",
 		"OG":          h.noteCard(r, sh.ID).tags(),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -139,4 +143,31 @@ func (h *handler) notePage(w http.ResponseWriter, r *http.Request, sh store.Shar
 	if err := noteTmpl.Execute(w, data); err != nil {
 		log.Printf("note page: %v", err)
 	}
+}
+
+// noteEnvelope serves a note's ciphertext to the page that decrypts it. It is
+// the one place uploaded bytes are served from the APP origin, so it is
+// pinned shut: note shares only, a forced JSON type over the global nosniff,
+// and an attachment disposition — a navigation to it downloads a .json rather
+// than rendering anything. fetch() ignores the disposition and reads it.
+//
+// The password gate is the same one /v answers to: a protected note keeps its
+// password.
+func (h *handler) noteEnvelope(w http.ResponseWriter, r *http.Request) {
+	sh, ok := h.visibleShare(r)
+	if !ok || sh.Kind != "note" || len(sh.Files) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if sh.PasswordHash != "" && !h.validAccess(r, sh.ID, sh.PasswordGen) {
+		writeError(w, http.StatusUnauthorized, "password required")
+		return
+	}
+	f := sh.Files[0]
+	if f.Pending {
+		writeError(w, http.StatusNotFound, "note not uploaded yet")
+		return
+	}
+	noIndex(w)
+	h.serveStoredFile(w, r, sh.ID, f.Path, "application/json; charset=utf-8", f.SHA256, false)
 }
