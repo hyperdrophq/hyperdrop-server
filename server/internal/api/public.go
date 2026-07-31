@@ -27,11 +27,21 @@ func resolveSlug(sh store.Share, slug string) (store.FileEntry, bool) {
 // render what it can; types a browser can't render are served as attachment
 // outright — clients don't offer View links for them, but stale or
 // hand-built /v URLs still degrade into a clean download.
-func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline bool) {
+func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline, allowBearer bool) {
 	noIndex(w)
-	sh, ok := h.loadPublicShare(w, r)
+	sh, ok := h.visibleShare(r)
 	if !ok {
+		http.NotFound(w, r)
 		return
+	}
+	// The owner's own client may fetch through the password gate on the
+	// DOWNLOAD route only (`hyperdrop fetch`, the Finder mount): no cookie is
+	// minted, /v stays exactly as public as it was, and an uploaded sandboxed
+	// page cannot ride this — it never holds a token.
+	if !(allowBearer && sh.PasswordHash != "" && h.bearerOwns(r, sh)) {
+		if sh, ok = h.loadPublicShare(w, r); !ok {
+			return
+		}
 	}
 	f, ok := resolveSlug(sh, r.PathValue("path"))
 	if !ok {
@@ -97,10 +107,23 @@ func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, shareID s
 	return true
 }
 
+// bearerOwns reports whether the request carries a bearer token for the
+// share's owner or an admin — the authenticated client fetching its own
+// bytes (the Finder mount, `hyperdrop fetch`). A missing or invalid token
+// is simply "no": the request then walks the ordinary anonymous path.
+func (h *handler) bearerOwns(r *http.Request, sh store.Share) bool {
+	tok := bearerToken(r)
+	if tok == "" {
+		return false
+	}
+	u, err := h.um.UserByToken(tok)
+	return err == nil && (u.Username == sh.Owner || u.IsAdmin())
+}
+
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, true)
+	h.serveFile(w, r, true, false)
 }
 
 func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, false)
+	h.serveFile(w, r, false, true)
 }
