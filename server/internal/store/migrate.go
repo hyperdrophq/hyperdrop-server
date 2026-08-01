@@ -181,8 +181,17 @@ func shareFingerprint(sh Share) Fingerprint {
 	files := append([]FileEntry(nil), sh.Files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	for _, f := range files {
-		fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%t\n",
+		fmt.Fprintf(h, "%s\x00%d\x00%s\x00%s\x00%t",
 			f.Path, f.Size, f.Slug, f.SHA256, f.Pending)
+		// Explicit, so a dateless entry cannot hash the same as a dated one.
+		// Safe to include where file MTIMES were not: the destination copies
+		// this value verbatim from the source's entry record, exactly as it
+		// copies the slug, so it round-trips instead of being reinvented.
+		if f.CommittedAt != nil {
+			fmt.Fprintf(h, "\x00%d\n", f.CommittedAt.UnixNano())
+		} else {
+			h.Write([]byte("\x00-\n"))
+		}
 	}
 	return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
 }

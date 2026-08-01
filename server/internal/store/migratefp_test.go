@@ -118,3 +118,22 @@ func TestFingerprintMatchesAcrossStores(t *testing.T) {
 			srcFPs[sh.ID], dstFPs[sh.ID])
 	}
 }
+
+// Re-uploading byte-identical content changes nothing but the date. Without
+// it in the fingerprint a migration would carry the stale one across.
+func TestFingerprintChangesWithCommittedAt(t *testing.T) {
+	sh := Share{ID: "abcdefghij", Name: "s", Owner: "admin", CreatedAt: time.Now()}
+	early := time.Now().Add(-time.Hour)
+	late := time.Now()
+	sh.Files = []FileEntry{{Path: "a.txt", Size: 2, Slug: "sl", SHA256: "ab", CommittedAt: &early}}
+	before := shareFingerprint(sh)
+	sh.Files[0].CommittedAt = &late
+	if shareFingerprint(sh) == before {
+		t.Fatal("fingerprint unchanged when CommittedAt moved")
+	}
+	// A nil date must not collide with a real one either.
+	sh.Files[0].CommittedAt = nil
+	if shareFingerprint(sh) == before {
+		t.Fatal("fingerprint of a dateless entry collides with a dated one")
+	}
+}
