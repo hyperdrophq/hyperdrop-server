@@ -94,22 +94,31 @@ func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 	since string, timeout time.Duration) (string, bool) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	// settle is non-nil while a burst is being absorbed: something woke us,
-	// and we hold the answer back until the window closes so one multi-file
-	// upload is one wake rather than one per file.
-	var settle <-chan time.Time
+	// One reusable timer for the debounce window rather than a time.After per
+	// turn: a waiter woken repeatedly by OTHER owners' changes would otherwise
+	// leave a 500 ms timer behind on every turn, and a busy server has a lot
+	// of turns.
+	settleTimer := time.NewTimer(0)
+	if !settleTimer.Stop() {
+		<-settleTimer.C
+	}
+	defer settleTimer.Stop()
+	// settling is true while a burst is being absorbed: something woke us, and
+	// we hold the answer back until the window closes so one multi-file upload
+	// is one wake rather than one per file.
+	settling := false
 	for {
 		t.mu.Lock()
 		cur := t.cursorLocked(owner, admin)
 		wake := t.wake
 		t.mu.Unlock()
 
-		if settle == nil && cur != since {
+		if !settling && cur != since {
 			return cur, true
 		}
-		if settle != nil {
+		if settling {
 			select {
-			case <-settle:
+			case <-settleTimer.C:
 				t.mu.Lock()
 				cur = t.cursorLocked(owner, admin)
 				t.mu.Unlock()
@@ -117,7 +126,7 @@ func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 					return cur, true
 				}
 				// Someone else's change woke us; go back to waiting for ours.
-				settle = nil
+				settling = false
 			case <-ctx.Done():
 				return cur, false
 			case <-deadline.C:
@@ -127,7 +136,8 @@ func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 		}
 		select {
 		case <-wake:
-			settle = time.After(watchDebounce)
+			settleTimer.Reset(watchDebounce)
+			settling = true
 		case <-ctx.Done():
 			return cur, false
 		case <-deadline.C:
