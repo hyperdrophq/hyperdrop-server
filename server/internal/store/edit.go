@@ -141,6 +141,7 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
+	s.changed(sh.Owner)
 	return sh, nil
 }
 
@@ -174,6 +175,8 @@ func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Sha
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
+	// A scheduled change shows as a pending badge right away.
+	s.changed(sh.Owner)
 	return sh, nil
 }
 
@@ -216,6 +219,8 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 		_ = os.Remove(p) // blob GC reclaims the content if orphaned
 		s.blobsDirty.Store(true)
 	}
+	// A replace swaps one row for another under the same link.
+	s.changed(sh.Owner)
 	return sh, nil
 }
 

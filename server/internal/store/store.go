@@ -217,6 +217,36 @@ type Store struct {
 	importing atomic.Bool
 	// owners is the per-owner usage index (see ownerusage.go).
 	owners ownerIndex
+	// changeMu guards onChange, which is set once at construction but read
+	// from every mutating call.
+	changeMu sync.RWMutex
+	// onChange is called with a share's owner whenever something a LISTING
+	// shows has changed — created, edited, deleted, swept, or a file
+	// committed. The API turns it into a wake for the long-poll watchers
+	// behind the Finder mount; a callback, so store never learns about HTTP.
+	// nil = nobody is listening, which is every caller outside the API.
+	onChange func(owner string)
+}
+
+// SetChangeHook registers the listing-changed callback. Call it once, before
+// the store is serving.
+func (s *Store) SetChangeHook(fn func(owner string)) {
+	s.changeMu.Lock()
+	s.onChange = fn
+	s.changeMu.Unlock()
+}
+
+// changed reports a listing change for owner. Deliberately not called from
+// writeMeta: several of the callers below go through it, so hooking both
+// levels would fire twice for one change — harmless (the watcher debounces)
+// but a thing the next reader would have to untangle.
+func (s *Store) changed(owner string) {
+	s.changeMu.RLock()
+	fn := s.onChange
+	s.changeMu.RUnlock()
+	if fn != nil {
+		fn(owner)
+	}
 }
 
 // pathLock is one {share, relpath} upload lock; refs counts waiters so the
@@ -426,6 +456,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	if err := s.writeMeta(sh.ID, sh); err != nil {
 		return Share{}, err
 	}
+	s.changed(sh.Owner)
 	return sh, nil
 }
 
@@ -534,6 +565,12 @@ func (s *Store) Delete(id string) error {
 	s.ReleaseReservation(id)
 	s.blobsDirty.Store(true)
 	s.dropShare(id)
+	// Both sweepers (expiry, empty) delete through here, so this one call
+	// covers them too — a share vanishing under the user is exactly what a
+	// mounted listing has to learn about. The corrupt-meta path above
+	// deliberately says nothing: a share getRaw cannot read is not in any
+	// listing either, so nothing on screen changed.
+	s.changed(sh.Owner)
 	// Only this share's blobs can have just become orphans, so GC exactly
 	// those; the periodic sweep's full GCBlobs still catches any stray.
 	hashes := make(map[string]bool, len(sh.Files))
@@ -728,6 +765,11 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	}
 	// The bytes are on disk now — stop counting them against the hold too.
 	s.ConsumeReservation(id, size)
+	// A committed file changes what a listing shows (a new row, the size, the
+	// uploading badge), and this path deliberately bypasses writeMeta — so a
+	// hook on writeMeta alone would miss every upload. Fires once per file,
+	// which is why the watcher side debounces.
+	s.changed(sh.Owner)
 	return entry, nil
 }
 
