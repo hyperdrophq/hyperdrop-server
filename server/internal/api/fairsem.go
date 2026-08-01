@@ -61,6 +61,28 @@ func (s *fairSem) acquire(ctx context.Context, owner string) bool {
 	}
 }
 
+// tryAcquire takes an owner slot and a global slot, or nothing at all. Unlike
+// acquire it never queues, because its caller (the long-poll watch route)
+// holds its slots for as long as the client stays connected: a queued caller
+// would be waiting for a disconnect that may never come. Refusing lets the
+// client fall back to polling instead, which is a working mount rather than a
+// hung request.
+func (s *fairSem) tryAcquire(owner string) bool {
+	oc := s.ownerSlots(owner)
+	select {
+	case oc <- struct{}{}:
+	default:
+		return false
+	}
+	select {
+	case s.global <- struct{}{}:
+		return true
+	default:
+		<-oc
+		return false
+	}
+}
+
 func (s *fairSem) release(owner string) {
 	<-s.global
 	<-s.ownerSlots(owner)

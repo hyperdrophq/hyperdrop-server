@@ -44,6 +44,13 @@ type handler struct {
 	dataDir string
 	// mctl guards the single in-flight source-side migration controller.
 	mctl migrateCtl
+	// changes wakes the long-poll watchers behind the Finder mount's live
+	// refresh; watchSem bounds how many connections each account may hold.
+	changes  *changeTracker
+	watchSem *fairSem
+	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
+	// the real 50 s park would take minutes. Zero = the default.
+	watchTimeout time.Duration
 }
 
 // New returns the HTTP handler. um authenticates /api/* (except /api/health
@@ -75,9 +82,15 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 		}
 		return u.QuotaBytes, u.MaxShareBytes
 	}
-	return &handler{st: st, um: um, version: version, dom: dom,
+	h := &handler{st: st, um: um, version: version, dom: dom,
 		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
-		createLimit: newCreateLimiter()}
+		createLimit: newCreateLimiter(),
+		changes:     newChangeTracker(),
+		watchSem:    newFairSem(watchMaxTotal, watchMaxPerOwner)}
+	// Every listing change becomes a wake for the long-poll watchers. The
+	// store calls this and knows nothing about HTTP.
+	st.SetChangeHook(h.changes.Bump)
+	return h
 }
 
 func (h *handler) routes() http.Handler {
@@ -89,6 +102,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/me/password", h.auth(refuseReadOnly(h.st, h.changeOwnPassword)))
 	mux.Handle("POST /api/shares", h.auth(refuseReadOnly(h.st, h.createShare)))
 	mux.Handle("GET /api/shares", h.auth(compressText(h.listShares)))
+	// A literal segment, so ServeMux prefers it over the {id} wildcard below
+	// regardless of registration order (pinned by a test).
+	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
 	mux.Handle("GET /api/shares/{id}", h.auth(compressText(h.getShare)))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, h.uploadFile)))
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, h.uploadBatch)))
