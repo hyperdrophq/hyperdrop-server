@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/store"
 )
@@ -177,5 +178,51 @@ func TestDeleteShare(t *testing.T) {
 	}
 	if rec := doReq(t, h, "DELETE", "/api/shares/"+id, testToken, ""); rec.Code != 404 {
 		t.Errorf("second delete status = %d, want 404", rec.Code)
+	}
+}
+
+// The Finder mount's Date Modified rides the listing, so the API must carry
+// the store's commit time out to clients.
+func TestShareListingCarriesCommittedAt(t *testing.T) {
+	h, _ := newTestAPIStore(t)
+	id := createShare(t, h, "docs")
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", testToken, "hi"); rec.Code != 201 {
+		t.Fatalf("upload status = %d body %s", rec.Code, rec.Body)
+	}
+
+	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	var out struct {
+		Shares []struct {
+			Files []struct {
+				Path        string     `json:"path"`
+				CommittedAt *time.Time `json:"committedAt"`
+			} `json:"files"`
+		} `json:"shares"`
+	}
+	unmarshal(t, rec, &out)
+	if len(out.Shares) != 1 || len(out.Shares[0].Files) != 1 {
+		t.Fatalf("listing = %+v", out)
+	}
+	got := out.Shares[0].Files[0].CommittedAt
+	if got == nil {
+		t.Fatal("committedAt missing from the listing")
+	}
+	if time.Since(*got) > time.Minute {
+		t.Errorf("committedAt = %v, want ~now", got)
+	}
+}
+
+// A pending manifest entry has committed nothing, so the field must be
+// absent rather than a zero date.
+func TestPendingFileHasNoCommittedAtInListing(t *testing.T) {
+	h, _ := newTestAPIStore(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"docs","files":[{"path":"later.txt","size":3}]}`)
+	if rec.Code != 201 {
+		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
+	}
+	rec = doReq(t, h, "GET", "/api/shares", testToken, "")
+	if strings.Contains(rec.Body.String(), "committedAt") {
+		t.Errorf("pending entry reported a committedAt: %s", rec.Body)
 	}
 }

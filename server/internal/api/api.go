@@ -285,11 +285,16 @@ type fileOut struct {
 	// Pending: declared in the creation manifest, bytes not yet uploaded.
 	// (Distinct from the share-level pending scheduled-actions array.)
 	Pending bool `json:"pending,omitempty"`
+	// CommittedAt is when the bytes landed — the Finder mount's Date
+	// Modified. Absent on a pending entry and on anything committed before
+	// the field existed.
+	CommittedAt *time.Time `json:"committedAt,omitempty"`
 }
 
 func toFileOut(f store.FileEntry) fileOut {
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
-		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending}
+		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending,
+		CommittedAt: f.CommittedAt}
 }
 
 func toShareOut(sh store.Share, withOwner bool) shareOut {
