@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"testing"
 )
 
@@ -156,3 +157,69 @@ func TestConcurrentSamePathUploadsDontPoisonBlobs(t *testing.T) {
 
 // guard the io import for future edits
 var _ io.Reader = (*failingReader)(nil)
+
+func TestAddFileStampsCommittedAt(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "docs"})
+	before := time.Now().Add(-time.Second)
+
+	entry, err := s.AddFile(sh.ID, "hello.txt", strings.NewReader("hello"), -1)
+	if err != nil {
+		t.Fatalf("AddFile: %v", err)
+	}
+	if entry.CommittedAt == nil {
+		t.Fatal("CommittedAt is nil on a committed entry")
+	}
+	if entry.CommittedAt.Before(before) || entry.CommittedAt.After(time.Now().Add(time.Second)) {
+		t.Errorf("CommittedAt = %v, want ~now", entry.CommittedAt)
+	}
+	got, _ := s.Get(sh.ID)
+	if got.Files[0].CommittedAt == nil || !got.Files[0].CommittedAt.Equal(*entry.CommittedAt) {
+		t.Errorf("stored CommittedAt = %v, want %v", got.Files[0].CommittedAt, entry.CommittedAt)
+	}
+}
+
+// A replace keeps the slug and moves the date: the mount's Date Modified is
+// the only thing that tells a viewer the bytes changed.
+func TestReUploadMovesCommittedAtAndKeepsSlug(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateShare(CreateOptions{Name: "docs"})
+	first, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("one"), -1)
+	if err != nil {
+		t.Fatalf("AddFile: %v", err)
+	}
+	// The stamp is truncated to the second, so a same-second re-upload would
+	// legitimately compare equal — wait past the boundary.
+	time.Sleep(1100 * time.Millisecond)
+	second, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("two"), -1)
+	if err != nil {
+		t.Fatalf("AddFile again: %v", err)
+	}
+	if second.Slug != first.Slug {
+		t.Errorf("slug changed on re-upload: %q -> %q", first.Slug, second.Slug)
+	}
+	if !second.CommittedAt.After(*first.CommittedAt) {
+		t.Errorf("CommittedAt did not move: %v -> %v", first.CommittedAt, second.CommittedAt)
+	}
+}
+
+// A manifest entry is declared, not committed — it must carry no date until
+// its bytes land.
+func TestPendingEntryHasNoCommittedAt(t *testing.T) {
+	s := newTestStore(t)
+	sh, err := s.CreateShare(CreateOptions{Name: "docs",
+		Files: []PendingFile{{Path: "later.txt", Size: 3}}})
+	if err != nil {
+		t.Fatalf("CreateShare: %v", err)
+	}
+	if sh.Files[0].CommittedAt != nil {
+		t.Errorf("pending entry has CommittedAt = %v, want nil", sh.Files[0].CommittedAt)
+	}
+	if _, err := s.AddFile(sh.ID, "later.txt", strings.NewReader("abc"), 3); err != nil {
+		t.Fatalf("AddFile: %v", err)
+	}
+	got, _ := s.Get(sh.ID)
+	if got.Files[0].Pending || got.Files[0].CommittedAt == nil {
+		t.Errorf("after commit: pending=%v CommittedAt=%v", got.Files[0].Pending, got.Files[0].CommittedAt)
+	}
+}

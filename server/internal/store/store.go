@@ -99,6 +99,13 @@ type FileEntry struct {
 	// exist before the bytes arrive; Size is the client-declared expected
 	// size and Mime an extension guess until commit overwrites both.
 	Pending bool `json:"pending,omitempty"`
+	// CommittedAt is when the bytes landed. It is what the Finder mount
+	// shows as Date Modified, so a replace — which keeps the slug — moves
+	// it. nil on a pending manifest entry (nothing has been committed) and
+	// on entries written before the field existed; a pointer because
+	// omitempty has no effect on a struct, and a zero time.Time would
+	// otherwise be written into every one of them.
+	CommittedAt *time.Time `json:"committedAt,omitempty"`
 }
 
 type Share struct {
@@ -728,7 +735,9 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 			oldTotal += f.Size
 		}
 	}
-	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash, Mime: mimeType}
+	now := time.Now().UTC().Truncate(time.Second)
+	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash,
+		Mime: mimeType, CommittedAt: &now}
 	replaced := false
 	for i := range sh.Files {
 		if sh.Files[i].Path == relPath {
