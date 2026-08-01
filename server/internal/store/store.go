@@ -217,23 +217,24 @@ type Store struct {
 	importing atomic.Bool
 	// owners is the per-owner usage index (see ownerusage.go).
 	owners ownerIndex
-	// changeMu guards onChange, which is set once at construction but read
-	// from every mutating call.
-	changeMu sync.RWMutex
 	// onChange is called with a share's owner whenever something a LISTING
 	// shows has changed — created, edited, deleted, swept, or a file
 	// committed. The API turns it into a wake for the long-poll watchers
 	// behind the Finder mount; a callback, so store never learns about HTTP.
-	// nil = nobody is listening, which is every caller outside the API.
-	onChange func(owner string)
+	// Unset = nobody is listening, which is every caller outside the API.
+	//
+	// Atomic rather than mutex-guarded: it is written once at construction
+	// but READ on every mutation, and main starts the housekeeping goroutine
+	// before the API installs it — so the write genuinely races the sweeper's
+	// reads, while paying two atomic RMWs per commit to re-learn a pointer
+	// that never changes would not.
+	onChange atomic.Pointer[func(owner string)]
 }
 
 // SetChangeHook registers the listing-changed callback. Call it once, before
 // the store is serving.
 func (s *Store) SetChangeHook(fn func(owner string)) {
-	s.changeMu.Lock()
-	s.onChange = fn
-	s.changeMu.Unlock()
+	s.onChange.Store(&fn)
 }
 
 // changed reports a listing change for owner. Deliberately not called from
@@ -241,11 +242,8 @@ func (s *Store) SetChangeHook(fn func(owner string)) {
 // levels would fire twice for one change — harmless (the watcher debounces)
 // but a thing the next reader would have to untangle.
 func (s *Store) changed(owner string) {
-	s.changeMu.RLock()
-	fn := s.onChange
-	s.changeMu.RUnlock()
-	if fn != nil {
-		fn(owner)
+	if fn := s.onChange.Load(); fn != nil {
+		(*fn)(owner)
 	}
 }
 
@@ -456,7 +454,6 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	if err := s.writeMeta(sh.ID, sh); err != nil {
 		return Share{}, err
 	}
-	s.changed(sh.Owner)
 	return sh, nil
 }
 
@@ -765,11 +762,6 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	}
 	// The bytes are on disk now — stop counting them against the hold too.
 	s.ConsumeReservation(id, size)
-	// A committed file changes what a listing shows (a new row, the size, the
-	// uploading badge), and this path deliberately bypasses writeMeta — so a
-	// hook on writeMeta alone would miss every upload. Fires once per file,
-	// which is why the watcher side debounces.
-	s.changed(sh.Owner)
 	return entry, nil
 }
 
@@ -1050,6 +1042,7 @@ func (s *Store) writeMeta(id string, sh Share) error {
 		return err
 	}
 	s.noteShareMeta(sh)
+	s.changed(sh.Owner)
 	return nil
 }
 
@@ -1060,6 +1053,7 @@ func (s *Store) appendFileEntry(sh Share, entry FileEntry) error {
 		return err
 	}
 	s.noteShareMeta(sh)
+	s.changed(sh.Owner)
 	return nil
 }
 
