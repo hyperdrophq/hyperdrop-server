@@ -138,7 +138,7 @@ type Share struct {
 	Files   []FileEntry     `json:"files,omitempty"`
 
 	// Truncated marks a Share whose Files slice is a WINDOW onto the record
-	// rather than all of it — what GetCapped returns so a listing page over
+	// rather than all of it: what GetCapped returns so a listing page over
 	// 20,000-file shares does not build ten million file entries. FileCount
 	// and TotalBytes describe the WHOLE share either way, so a caller can
 	// always report the real figures.
@@ -611,8 +611,8 @@ func (s *Store) getRaw(id string) (Share, error) {
 }
 
 // getRawCapped is getRaw with the file list windowed to maxFiles. The log is
-// still replayed whole — a later record supersedes an earlier one by path,
-// so there is no prefix of the file that yields the final set — but only the
+// still replayed whole (a later record supersedes an earlier one by path,
+// so there is no prefix of the file that yields the final set), but only the
 // window is RETAINED, which is what a listing page multiplies.
 func (s *Store) getRawCapped(id string, maxFiles int) (Share, error) {
 	sh, err := s.getRaw(id)
