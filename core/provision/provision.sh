@@ -225,6 +225,23 @@ fi
 # service runs as root too.)
 chown -R "$svc_user" "$DATA_DIR" 2>/dev/null || true
 
+# Soft Go memory ceiling, sized to the box: 60% of MemTotal with a 128 MiB
+# floor. On the 0.5 GB hosts this app actually runs on, default GC headroom
+# (heap grows to ~2x the live set) is the difference between fitting and the
+# kernel OOM-killing the server mid-upload; measured at 300k shares the
+# server sits at ~270 MB RSS without a limit and the index itself needs
+# ~100-150 MB. A soft limit trades headroom for GC cycles, so the floor
+# keeps it comfortably above any real live set on a small volume. Missing
+# /proc/meminfo (never on systemd Linux, but belt and braces) falls back to
+# 256 MiB.
+mem_total_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+if [ -n "$mem_total_kb" ]; then
+    gomemlimit_mib=$((mem_total_kb * 60 / 100 / 1024))
+    [ "$gomemlimit_mib" -lt 128 ] && gomemlimit_mib=128
+else
+    gomemlimit_mib=256
+fi
+
 cat > "$UNIT" <<EOF
 [Unit]
 Description=HyperDrop file share server
@@ -243,6 +260,7 @@ Type=simple
 User=$svc_user
 ExecStart=$BIN
 EnvironmentFile=$ENV_FILE
+Environment=GOMEMLIMIT=${gomemlimit_mib}MiB
 WorkingDirectory=$DATA_DIR
 Restart=always
 RestartSec=2

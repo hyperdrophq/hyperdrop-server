@@ -627,6 +627,28 @@ func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
 	}
 }
 
+// The unit carries a computed soft Go memory ceiling: 60% of the box's
+// MemTotal with a 128 MiB floor. Without it, default GC headroom (~2x the
+// live set - measured ~270 MB RSS at 300k shares) is what stands between a
+// 0.5 GB host and the kernel OOM-killing the server mid-upload.
+func TestScriptSizesGOMEMLIMITToTheBox(t *testing.T) {
+	if !strings.Contains(Script, "Environment=GOMEMLIMIT=${gomemlimit_mib}MiB") {
+		t.Error("unit missing the GOMEMLIMIT line")
+	}
+	if !strings.Contains(Script, "/^MemTotal:/{print $2}") {
+		t.Error("GOMEMLIMIT is not computed from /proc/meminfo")
+	}
+	if !strings.Contains(Script, `-lt 128 ] && gomemlimit_mib=128`) {
+		t.Error("no floor: a tiny box would get a limit below any real live set and GC-thrash")
+	}
+	// The computation must happen before the heredoc that interpolates it.
+	compute := strings.Index(Script, "gomemlimit_mib=$((")
+	unit := strings.Index(Script, "Environment=GOMEMLIMIT=")
+	if compute < 0 || unit < 0 || compute > unit {
+		t.Error("gomemlimit_mib must be computed before the unit heredoc expands it")
+	}
+}
+
 // Having systemd is not the same as being allowed to add a unit to it. On
 // NixOS /etc/systemd/system is a read-only symlink into the Nix store; the
 // install used to get all the way to step 4 — user created, binary written,
