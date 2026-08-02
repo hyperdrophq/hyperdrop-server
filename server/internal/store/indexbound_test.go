@@ -303,3 +303,38 @@ func TestOwnerTableInterns(t *testing.T) {
 		t.Errorf("IDsOwnedBy(bob) = %v, want [other]", ids)
 	}
 }
+
+func TestMaxSharesOverride(t *testing.T) {
+	t.Setenv("HYPERDROP_MAX_SHARES", "")
+	if got := MaxSharesOverride(); got != -1 {
+		t.Errorf("unset = %d, want -1 (use the computed budget)", got)
+	}
+	t.Setenv("HYPERDROP_MAX_SHARES", "500")
+	if got := MaxSharesOverride(); got != 500 {
+		t.Errorf("500 = %d", got)
+	}
+	// A deliberate "no ceiling" is 0, and must be distinguishable from unset.
+	t.Setenv("HYPERDROP_MAX_SHARES", "0")
+	if got := MaxSharesOverride(); got != 0 {
+		t.Errorf("0 = %d, want 0 (no ceiling)", got)
+	}
+	// Nonsense falls back to the computed budget rather than to no ceiling:
+	// a typo must not silently disable the guard.
+	for _, bad := range []string{"lots", "-5", "3.5"} {
+		t.Setenv("HYPERDROP_MAX_SHARES", bad)
+		if got := MaxSharesOverride(); got != -1 {
+			t.Errorf("%q = %d, want -1", bad, got)
+		}
+	}
+}
+
+func TestStoreHonorsTheOverride(t *testing.T) {
+	t.Setenv("HYPERDROP_MAX_SHARES", "7")
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.MaxShares(); got != 7 {
+		t.Errorf("MaxShares = %d, want the override's 7", got)
+	}
+}

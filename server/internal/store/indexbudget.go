@@ -65,6 +65,28 @@ func parseMemInfo(data []byte) (totalBytes, availableBytes int64) {
 	return totalBytes, availableBytes
 }
 
+// MaxSharesOverride reads HYPERDROP_MAX_SHARES: an explicit share ceiling,
+// bypassing the memory-budget computation. Returns -1 when unset or
+// unparseable, 0 for a deliberate "no ceiling".
+//
+// Two reasons it exists. An operator sharing the box with other services may
+// want to hold HyperDrop's index to a number they chose rather than a
+// fraction of the whole machine. And the degraded path - the one that keeps a
+// too-large volume from OOM-looping - is otherwise unreachable in a live
+// test: at 160 bytes a share, any GOMEMLIMIT a Go program can actually run
+// under implies a ceiling in the tens of thousands.
+func MaxSharesOverride() int {
+	v := os.Getenv("HYPERDROP_MAX_SHARES")
+	if v == "" {
+		return -1
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return -1
+	}
+	return n
+}
+
 // MemoryLimit reports the process's soft memory ceiling in bytes, or 0 when
 // nothing can be determined. Prefers the real GOMEMLIMIT - provisioning
 // writes one sized to the box - over a guess from MemTotal.

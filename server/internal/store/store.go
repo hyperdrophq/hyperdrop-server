@@ -344,7 +344,11 @@ func New(dataDir string) (*Store, error) {
 	}
 	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
-	s.SetMaxShares(maxSharesFor(MemoryLimit()))
+	if n := MaxSharesOverride(); n >= 0 {
+		s.SetMaxShares(n)
+	} else {
+		s.SetMaxShares(maxSharesFor(MemoryLimit()))
+	}
 	return s, nil
 }
 

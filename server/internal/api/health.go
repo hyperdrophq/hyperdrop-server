@@ -42,7 +42,6 @@ const (
 	memWarnFraction         = 0.15
 	memCriticalFraction     = 0.08
 	sharesWarnFraction      = 0.75
-	sharesCriticalFraction  = 0.90
 )
 
 type healthReason struct {
@@ -64,6 +63,13 @@ type healthInputs struct {
 	MemAvailable int64
 	Shares       int
 	MaxShares    int
+	// AdmissionLimit is the count at which the server actually starts
+	// refusing new shares. Critical is defined as "reached it", rather than
+	// as a fraction of MaxShares that merely happens to be near it: the two
+	// were separate constants and disagreed, so a server refusing creation
+	// could report itself healthy (measured live at a small ceiling: 2 of 3
+	// shares, creation answering 507, health "ok").
+	AdmissionLimit int
 	// OverCapacity > 0 means the index is a window onto the volume.
 	OverCapacity int
 }
@@ -121,13 +127,12 @@ func evaluateHealth(in healthInputs) healthVerdict {
 				"and accepting deletions, but not new shares or changes",
 			plural(in.OverCapacity, "share", "shares")))
 	} else if in.MaxShares > 0 {
-		frac := float64(in.Shares) / float64(in.MaxShares)
 		switch {
-		case frac >= sharesCriticalFraction:
+		case in.AdmissionLimit > 0 && in.Shares >= in.AdmissionLimit:
 			add(healthCritical, reasonSharesHigh, fmt.Sprintf(
 				"%d of %d shares: this server is no longer accepting new ones",
 				in.Shares, in.MaxShares))
-		case frac >= sharesWarnFraction:
+		case float64(in.Shares) >= float64(in.MaxShares)*sharesWarnFraction:
 			add(healthWarn, reasonSharesHigh, fmt.Sprintf(
 				"%d of the %d shares this server has memory for", in.Shares, in.MaxShares))
 		}
@@ -157,7 +162,8 @@ func (h *handler) healthVerdict(du store.DiskUsage, memTotal, memAvail int64) he
 		FreeBytes: du.FreeBytes, ReserveBytes: du.ReserveBytes,
 		MemTotal: memTotal, MemAvailable: memAvail,
 		Shares: h.st.CountShares(), MaxShares: h.st.MaxShares(),
-		OverCapacity: h.st.OverCapacity(),
+		AdmissionLimit: h.st.AdmissionLimit(),
+		OverCapacity:   h.st.OverCapacity(),
 	})
 }
 

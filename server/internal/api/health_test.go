@@ -54,13 +54,27 @@ func TestHealthVerdict(t *testing.T) {
 		},
 		{
 			name:  "three quarters of the share ceiling",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 760, MaxShares: 1000},
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 760, MaxShares: 1000, AdmissionLimit: 900},
 			level: healthWarn, code: reasonSharesHigh,
 		},
 		{
 			name:  "at the ceiling, where creation is already refused",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 950, MaxShares: 1000},
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 950, MaxShares: 1000, AdmissionLimit: 900},
 			level: healthCritical, code: reasonSharesHigh,
+		},
+		{
+			// Found live at a small ceiling: the server answered 507 to a
+			// create while health said "ok", because critical was a fraction
+			// of MaxShares rather than the refusal point itself. 2 of 3 is
+			// 67%, under the 75% warn line, and creation is already refused.
+			name:  "refusing creation is critical whatever the fraction says",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 2, MaxShares: 3, AdmissionLimit: 2},
+			level: healthCritical, code: reasonSharesHigh,
+		},
+		{
+			name:  "a server with no admission limit never reports the ceiling as critical",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 999, MaxShares: 1000, AdmissionLimit: 0},
+			level: healthWarn, code: reasonSharesHigh,
 		},
 		{
 			name:  "degraded: more shares than the index can hold",
@@ -100,7 +114,7 @@ func TestHealthVerdictTakesTheWorstAndKeepsEveryReason(t *testing.T) {
 	got := evaluateHealth(healthInputs{
 		FreeBytes: 3 * gb / 2, ReserveBytes: gb, // warn
 		MemTotal: 1000, MemAvailable: 50, // critical
-		Shares: 800, MaxShares: 1000, // warn
+		Shares: 800, MaxShares: 1000, AdmissionLimit: 900, // warn
 	})
 	if got.Level != healthCritical {
 		t.Errorf("level = %q, want critical", got.Level)
