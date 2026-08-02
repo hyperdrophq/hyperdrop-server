@@ -38,7 +38,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.5.0"
+const version = "1.6.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -165,6 +165,12 @@ func main() {
 		if n := st.SweepReservations(); n > 0 {
 			log.Printf("reservation sweep: dropped %d idle hold(s)", n)
 		}
+		// Scheduled password/expiry changes used to be applied as a side
+		// effect of the sweeps reading every share; the sweeps read the
+		// index now, so the due work is its own indexed pass.
+		if n := st.ApplyDuePending(); n > 0 {
+			log.Printf("scheduled changes: applied %d due action(s)", n)
+		}
 		if n, err := st.DeleteExpired(); err != nil {
 			log.Printf("expiry sweep: %v", err)
 		} else if n > 0 {
@@ -184,11 +190,16 @@ func main() {
 	if err := st.Migrate(); err != nil {
 		log.Fatalf("data migration: %v", err)
 	}
-	if err := st.BuildOwnerIndex(); err != nil {
-		log.Fatalf("building owner usage index: %v", err)
+	if err := st.BuildIndexes(); err != nil {
+		log.Fatalf("building share indexes: %v", err)
 	}
-	housekeep()
+	// The startup pass runs in the background: its heavyweight member is the
+	// first blob-GC walk, which is advisory cleanup and already safe to run
+	// concurrently with serving (it takes the same locks as the 5-minute
+	// pass). Blocking the listener on it cost a minute of downtime per
+	// restart on a big volume.
 	go func() {
+		housekeep()
 		for range time.Tick(5 * time.Minute) {
 			housekeep()
 		}

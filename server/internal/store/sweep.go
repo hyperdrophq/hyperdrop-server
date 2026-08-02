@@ -18,19 +18,18 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 	if s.Importing() {
 		return 0, nil
 	}
-	shares, err := s.List()
-	if err != nil {
-		return 0, err
-	}
 	n := 0
-	for _, sh := range shares {
-		if sh.HasCommitted() || time.Since(sh.CreatedAt) < grace {
+	// Candidates come from the index; each is re-read before deletion so a
+	// file committed between the scan and the delete keeps its share.
+	for _, id := range s.emptyCandidateIDs(time.Now().Add(-grace)) {
+		sh, err := s.getRaw(id)
+		if err != nil || sh.HasCommitted() || time.Since(sh.CreatedAt) < grace {
 			continue
 		}
-		if s.hasRecentPart(sh.ID, grace) {
+		if s.hasRecentPart(id, grace) {
 			continue
 		}
-		if s.Delete(sh.ID) == nil {
+		if s.Delete(id) == nil {
 			n++
 		}
 	}

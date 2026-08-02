@@ -170,17 +170,10 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	shares, err := h.st.List()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	for _, sh := range shares {
-		if sh.Owner == name {
-			if err := h.st.Delete(sh.ID); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
+	for _, id := range h.st.IDsOwnedBy(name) {
+		if err := h.st.Delete(id); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 	}
 	if err := h.um.Delete(name); err != nil {

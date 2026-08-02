@@ -78,12 +78,7 @@ func (h *handler) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 	// The destination must be empty, or a mis-aimed migration would bury a
 	// live server under someone else's shares.
 	if _, open := h.sessions.Current(); !open {
-		shares, err := h.st.List()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if len(shares) > 0 {
+		if h.st.CountShares() > 0 {
 			writeErrorCode(w, http.StatusConflict, "not-empty",
 				"this server already holds shares; migration targets must be empty")
 			return

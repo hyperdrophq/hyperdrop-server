@@ -224,6 +224,9 @@ type Store struct {
 	importing atomic.Bool
 	// owners is the per-owner usage index (see ownerusage.go).
 	owners ownerIndex
+	// index is the share listing index (see shareindex.go). Maintained at the
+	// same choke points as owners; built by the same startup pass.
+	index shareIndex
 	// onChange is called with a share's owner whenever something a LISTING
 	// shows has changed — created, edited, deleted, swept, or a file
 	// committed. The API turns it into a wake for the long-poll watchers
@@ -297,36 +300,10 @@ func New(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(sharesDir, 0o755); err != nil {
 		return nil, err
 	}
-	err := filepath.WalkDir(sharesDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		// Only inside a share's parts/ directory. A committed file is free to
-		// be called "foo.part" — it is the user's file, and sweeping it by
-		// name used to delete it on the next restart.
-		if filepath.Base(filepath.Dir(path)) != partsDirName {
-			return nil
-		}
-		switch {
-		case strings.HasSuffix(d.Name(), ".part"):
-			if fi, err := d.Info(); err == nil && time.Since(fi.ModTime()) > partMaxAge {
-				return os.Remove(path)
-			}
-		case strings.HasSuffix(d.Name(), ".part.hash"):
-			// Orphaned digest sidecar: its .part is gone (the walk is
-			// lexical, so a stale foo.part was removed just above).
-			if _, err := os.Stat(strings.TrimSuffix(path, ".hash")); err != nil {
-				return os.Remove(path)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("cleaning .part files: %w", err)
-	}
+	// The stale-.part cleanup rides BuildIndexes - the one full pass over the
+	// shares tree a server lifetime needs (it used to be its own recursive
+	// walk of every committed file here, which dominated startup on a big
+	// volume).
 	secret, err := loadOrCreateSecret(dataDir)
 	if err != nil {
 		return nil, err
@@ -334,6 +311,36 @@ func New(dataDir string) (*Store, error) {
 	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
 	return s, nil
+}
+
+// cleanParts removes abandoned upload state from one share's parts/ dir:
+// .part files older than partMaxAge and .part.hash sidecars whose .part is
+// gone. Fresh .part files are the resume state of interrupted uploads and
+// survive. Best-effort - a missing parts/ dir is simply a share that never
+// staged an upload.
+func cleanParts(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		switch {
+		case strings.HasSuffix(e.Name(), ".part"):
+			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > partMaxAge {
+				os.Remove(path)
+			}
+		case strings.HasSuffix(e.Name(), ".part.hash"):
+			// Orphaned digest sidecar: its .part is gone (ReadDir is
+			// lexical, so a stale foo.part was removed just above).
+			if _, err := os.Stat(strings.TrimSuffix(path, ".hash")); err != nil {
+				os.Remove(path)
+			}
+		}
+	}
 }
 
 // Secret returns the per-server HMAC key used to sign public-access cookies.
@@ -405,24 +412,15 @@ func statfsSpace(dir string) (free, total int64, err error) {
 	return int64(st.Bavail) * bsize, int64(st.Blocks) * bsize, nil
 }
 
-// Usage reports whole-disk stats plus the total bytes held in shares.
+// Usage reports whole-disk stats plus the total bytes held in shares. The
+// share total comes from the usage index - this used to re-read every share
+// from disk, which made /api/usage as expensive as the full listing.
 func (s *Store) Usage() (DiskUsage, error) {
 	free, total, err := s.DiskSpace(s.dataDir)
 	if err != nil {
 		return DiskUsage{}, err
 	}
-	shares, err := s.List()
-	if err != nil {
-		return DiskUsage{}, err
-	}
-	var hd int64
-	for _, sh := range shares {
-		for _, f := range sh.Files {
-			if !f.Pending {
-				hd += f.Size
-			}
-		}
-	}
+	hd, _ := s.TotalUsage()
 	return DiskUsage{TotalBytes: total, UsedBytes: total - free, FreeBytes: free,
 		HyperdropBytes: hd, ReservePercent: s.ReservePercent,
 		ReserveBytes: s.systemReserve(total)}, nil
@@ -589,17 +587,18 @@ func (s *Store) Delete(id string) error {
 
 // DeleteExpired removes every share whose expiry has passed. Returns the
 // number deleted. Errors on individual shares are skipped, not fatal.
+// Candidates come from the index; each is re-read before deletion so a
+// just-rescued share (expiry edited between the scan and the delete) is
+// never lost to a stale row.
 func (s *Store) DeleteExpired() (int, error) {
-	shares, err := s.List()
-	if err != nil {
-		return 0, err
-	}
 	n := 0
-	for _, sh := range shares {
-		if sh.Expired() {
-			if err := s.Delete(sh.ID); err == nil {
-				n++
-			}
+	for _, id := range s.expiredIDs(time.Now()) {
+		sh, err := s.getRaw(id)
+		if err != nil || !sh.Expired() {
+			continue
+		}
+		if s.Delete(id) == nil {
+			n++
 		}
 	}
 	return n, nil

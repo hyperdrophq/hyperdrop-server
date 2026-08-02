@@ -252,8 +252,12 @@ func TestNewCleansOrphanSidecars(t *testing.T) {
 		}
 	}
 
-	if _, err := New(dir); err != nil {
+	s2, err := New(dir)
+	if err != nil {
 		t.Fatalf("New over existing data: %v", err)
+	}
+	if err := s2.BuildIndexes(); err != nil {
+		t.Fatal(err)
 	}
 	for _, p := range []string{orphan, stalePart, stalePart + ".hash"} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -278,8 +282,12 @@ func TestNewKeepsFreshPartFiles(t *testing.T) {
 	if err := os.WriteFile(part, []byte("partial"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(dir); err != nil {
+	s2, err := New(dir)
+	if err != nil {
 		t.Fatalf("New over existing data: %v", err)
+	}
+	if err := s2.BuildIndexes(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(part); err != nil {
 		t.Errorf("fresh .part was removed at startup; resume state must survive restarts: %v", err)
@@ -301,8 +309,12 @@ func TestNewRemovesStalePartFiles(t *testing.T) {
 	if err := os.Chtimes(part, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(dir); err != nil {
+	s2, err := New(dir)
+	if err != nil {
 		t.Fatalf("New over existing data: %v", err)
+	}
+	if err := s2.BuildIndexes(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(part); !os.IsNotExist(err) {
 		t.Errorf("stale .part (>24h) survived startup cleanup")

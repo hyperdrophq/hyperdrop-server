@@ -609,23 +609,49 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toShareOut(sh, u.IsAdmin()))
 }
 
-// listShares returns the caller's shares; admin sees everyone's, with the
-// owner on each entry.
+// Listing page bounds: an absent/invalid limit gets the default; nothing can
+// ask for more than listMaxLimit rows in one response. Clients page with
+// offset until they have total.
+const (
+	listDefaultLimit = 500
+	listMaxLimit     = 2000
+)
+
+// listShares returns one page of the caller's shares, newest first; admin
+// sees everyone's, with the owner on each entry. Response: {shares, total,
+// offset, totalBytes} - total counts everything the query matches (so
+// clients know how far the pages go), totalBytes is the account-scope
+// committed byte total, independent of any name filter.
 func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	shares, err := h.st.List()
+	q := store.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit}
+	if !u.IsAdmin() {
+		q.Owner = u.Username
+	}
+	if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
+		q.Offset = v
+	}
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
+		q.Limit = min(v, listMaxLimit)
+	}
+	shares, total, err := h.st.ListPage(q)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	var totalBytes int64
+	if u.IsAdmin() {
+		totalBytes, _ = h.st.TotalUsage()
+	} else {
+		totalBytes, _ = h.st.OwnerUsage(u.Username)
+	}
 	out := make([]shareOut, 0, len(shares))
 	for _, sh := range shares {
-		if sh.Owner != u.Username && !u.IsAdmin() {
-			continue
-		}
 		out = append(out, toShareOut(sh, u.IsAdmin()))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"shares": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"shares": out, "total": total, "offset": q.Offset, "totalBytes": totalBytes,
+	})
 }
 
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
