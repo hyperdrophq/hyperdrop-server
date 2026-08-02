@@ -146,9 +146,26 @@ type Share struct {
 	// None of the three is persisted, and writeMeta REFUSES a truncated
 	// share: folding a windowed file list back into a share would delete
 	// every entry past the cap.
+	//
+	// Read them through Totals(), never directly: plenty of paths build a
+	// Share in memory rather than reading one back (CreateShare, the edit
+	// paths), and those have no reason to fill in fields that only a
+	// windowed read can know better than the file list itself.
 	Truncated  bool  `json:"-"`
 	FileCount  int   `json:"-"`
 	TotalBytes int64 `json:"-"`
+}
+
+// Totals reports the share's whole file count and byte size, whether or not
+// Files is a window onto it.
+func (sh Share) Totals() (count int, bytes int64) {
+	if sh.Truncated {
+		return sh.FileCount, sh.TotalBytes
+	}
+	for _, f := range sh.Files {
+		bytes += f.Size
+	}
+	return len(sh.Files), bytes
 }
 
 // Expired reports whether the share's expiry has passed.
@@ -678,8 +695,12 @@ func (s *Store) Delete(id string) error {
 // just-rescued share (expiry edited between the scan and the delete) is
 // never lost to a stale row.
 func (s *Store) DeleteExpired() (int, error) {
+	ids, err := s.expiryCandidates()
+	if err != nil {
+		return 0, err
+	}
 	n := 0
-	for _, id := range s.expiredIDs(time.Now()) {
+	for _, id := range ids {
 		sh, err := s.getRaw(id)
 		if err != nil || !sh.Expired() {
 			continue
@@ -689,6 +710,34 @@ func (s *Store) DeleteExpired() (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// expiryCandidates lists the shares worth re-reading for expiry. Normally
+// that is the index's expiry side map, which holds only the shares that HAVE
+// an expiry.
+//
+// In degraded mode it is a directory scan instead, and that is not a
+// fallback for tidiness: the evicted rows are the OLDEST shares, which are
+// exactly the ones most likely to have expired. An index-only sweep on a
+// degraded server would leave expired shares on disk forever, so a box that
+// ran out of memory would then quietly run out of disk - the second dead end
+// behind the first. The scan is O(shares) in READS and O(1) in memory, and
+// the sweep runs hourly, so a degraded server pays for it in time, not RAM.
+func (s *Store) expiryCandidates() ([]string, error) {
+	if !s.Degraded() {
+		return s.expiredIDs(time.Now()), nil
+	}
+	entries, err := os.ReadDir(filepath.Join(s.dataDir, "shares"))
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids, nil
 }
 
 // AddFile streams r into the share as relPath. expectedSize is the client's

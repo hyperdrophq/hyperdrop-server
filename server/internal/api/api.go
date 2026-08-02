@@ -100,23 +100,23 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
 	mux.Handle("GET /api/me", h.auth(compressText(h.me)))
 	mux.Handle("PATCH /api/me/password", h.auth(refuseReadOnly(h.st, h.changeOwnPassword)))
-	mux.Handle("POST /api/shares", h.auth(refuseReadOnly(h.st, h.createShare)))
+	mux.Handle("POST /api/shares", h.auth(refuseReadOnly(h.st, refuseAtCapacity(h.st, h.createShare))))
 	mux.Handle("GET /api/shares", h.auth(compressText(h.listShares)))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
 	// regardless of registration order (pinned by a test).
 	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
 	mux.Handle("GET /api/shares/{id}", h.auth(compressText(h.getShare)))
-	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, h.uploadFile)))
-	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, h.uploadBatch)))
-	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, h.linkFile)))
+	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadFile))))
+	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
+	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
-	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, h.updateShare)))
+	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateShare))))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(refuseReadOnly(h.st, h.deleteShare)))
 	mux.Handle("GET /api/users", h.admin(compressText(h.listUsers)))
-	mux.Handle("POST /api/users", h.admin(refuseReadOnly(h.st, h.createUser)))
+	mux.Handle("POST /api/users", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.createUser))))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
-	mux.Handle("PATCH /api/users/{name}", h.admin(refuseReadOnly(h.st, h.updateUser)))
-	mux.Handle("DELETE /api/users/{name}", h.admin(refuseReadOnly(h.st, h.deleteUser)))
+	mux.Handle("PATCH /api/users/{name}", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateUser))))
+	mux.Handle("DELETE /api/users/{name}", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.deleteUser))))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.admin(refuseReadOnly(h.st, h.putDomain)))
@@ -240,11 +240,23 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Server health beyond disk: clients turn these into "your server
 	// needs attention" warnings instead of looking broken.
-	if memTotal, memAvail, load1 := readSysinfo(); memTotal > 0 {
+	memTotal, memAvail, load1 := readSysinfo()
+	if memTotal > 0 {
 		out["memTotalBytes"] = memTotal
 		out["memAvailableBytes"] = memAvail
 		out["load1"] = load1
 	}
+	// The verdict is computed HERE, not in each client: the thresholds are a
+	// property of the server's own limits (its disk reserve, its index
+	// budget), and three clients deriving them separately would drift.
+	// Admin-only, like the rest of /api/usage - a guest reading how close the
+	// box is to failing is a disclosure, not a feature.
+	out["health"] = h.healthVerdict(du, memTotal, memAvail)
+	out["shares"] = map[string]any{
+		"count": h.st.CountShares(), "max": h.st.MaxShares(),
+		"overCapacity": h.st.OverCapacity(),
+	}
+	out["index"] = indexReport(h.st)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -263,9 +275,15 @@ type shareOut struct {
 	HasPassword bool       `json:"hasPassword,omitempty"`
 	// Pending mirrors scheduled password/expiry changes — hashes stay
 	// server-only, clients see only kind/when/set-vs-clear.
-	Pending   []pendingOut `json:"pending,omitempty"`
-	Files     []fileOut    `json:"files"`
-	TotalSize int64        `json:"totalSize"`
+	Pending []pendingOut `json:"pending,omitempty"`
+	Files   []fileOut    `json:"files"`
+	// FileCount and TotalSize describe the WHOLE share, always. Files may be
+	// a window onto it in a listing, and then FilesTruncated says so: a
+	// client showing "20,000 files" reads it from here, and one that needs
+	// the paths fetches GET /api/shares/{id}, which is never capped.
+	FileCount      int   `json:"fileCount"`
+	FilesTruncated bool  `json:"filesTruncated,omitempty"`
+	TotalSize      int64 `json:"totalSize"`
 }
 
 type pendingOut struct {
@@ -298,20 +316,22 @@ func toFileOut(f store.FileEntry) fileOut {
 }
 
 func toShareOut(sh store.Share, withOwner bool) shareOut {
-	var total int64
 	files := make([]fileOut, 0, len(sh.Files))
 	for _, f := range sh.Files {
-		total += f.Size
 		files = append(files, toFileOut(f))
 	}
 	var pending []pendingOut
 	for _, p := range sh.Pending {
 		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
 	}
+	// Totals describes the whole share whether or not Files is a window, so
+	// a truncated listing row still reports real figures.
+	count, total := sh.Totals()
 	out := shareOut{
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Kind: sh.Kind, CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
-		Pending: pending, Files: files, TotalSize: total,
+		Pending: pending, Files: files,
+		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
 	if withOwner {
 		out.Owner = sh.Owner
@@ -617,6 +637,29 @@ const (
 	listMaxLimit     = 2000
 )
 
+// File bounds on a listing. Rows bound the page in SHARES; these bound it in
+// FILES, which nothing did: 500 rows over 20,000-file shares builds ten
+// million file entries for one response, about 4 GB, and it is reachable from
+// the app's ordinary Shared Files screen.
+//
+// Two ceilings, because neither covers the other. The per-share cap stops one
+// fat share; the page budget stops many medium ones (listMaxLimit rows at the
+// per-share cap is still 200,000 entries). A row past the cap reports its true
+// fileCount and totalSize with filesTruncated set, and clients fetch the whole
+// record with GET /api/shares/{id}, which is never capped.
+//
+// Vars, not consts, only so tests can shrink them; nothing on the request path
+// writes them.
+var (
+	listMaxFilesPerShare = defaultMaxFilesPerShare
+	listMaxFilesPerPage  = defaultMaxFilesPerPage
+)
+
+const (
+	defaultMaxFilesPerShare = 100
+	defaultMaxFilesPerPage  = 50_000
+)
+
 // listShares returns one page of the caller's shares, newest first; admin
 // sees everyone's, with the owner on each entry. Response: {shares, total,
 // offset, totalBytes} - total counts everything the query matches (so
@@ -624,7 +667,8 @@ const (
 // committed byte total, independent of any name filter.
 func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	q := store.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit}
+	q := store.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit,
+		MaxFiles: listMaxFilesPerShare, MaxPageFiles: listMaxFilesPerPage}
 	if !u.IsAdmin() {
 		q.Owner = u.Username
 	}

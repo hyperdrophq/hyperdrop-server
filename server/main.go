@@ -186,12 +186,32 @@ func main() {
 		} else if n > 0 {
 			log.Printf("blob gc: removed %d orphaned blob(s)", n)
 		}
+		// A degraded server (more shares than it has memory to index) comes
+		// back on its own once enough have been deleted: no restart, no
+		// command. Cheap to ask - it does nothing unless the state changed.
+		if st.RestoreIndexIfRoom() {
+			log.Printf("share index: volume fits again, full listing restored (%d shares)",
+				st.CountShares())
+		}
 	}
 	if err := st.Migrate(); err != nil {
 		log.Fatalf("data migration: %v", err)
 	}
 	if err := st.BuildIndexes(); err != nil {
 		log.Fatalf("building share indexes: %v", err)
+	}
+	// The share ceiling and, when it has been passed, the fact that this
+	// server is serving a WINDOW. Both go to the log because journald is the
+	// one diagnostic an owner has when the app cannot reach the box, and a
+	// degraded server that says nothing looks exactly like a healthy one
+	// whose shares have gone missing.
+	if max := st.MaxShares(); max > 0 {
+		log.Printf("share index: %d shares, ceiling %d", st.CountShares(), max)
+	}
+	if over := st.OverCapacity(); over > 0 {
+		log.Printf("share index: DEGRADED - %d share(s) beyond what this server has memory to "+
+			"index. Downloads and deletions work; new shares and changes are refused. "+
+			"Delete shares, or move to a server with more memory.", over)
 	}
 	// The startup pass runs in the background: its heavyweight member is the
 	// first blob-GC walk, which is advisory cleanup and already safe to run

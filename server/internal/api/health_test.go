@@ -1,0 +1,208 @@
+package api
+
+// The health verdict is a pure function of numbers, so it is table-tested.
+// Each case is a state a real self-hosted box reaches; the assertions are on
+// the LEVEL and the CODE, not the wording, since only those two are contract.
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func hasReason(v healthVerdict, code string) bool {
+	for _, r := range v.Reasons {
+		if r.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHealthVerdict(t *testing.T) {
+	const gb = int64(1) << 30
+	cases := []struct {
+		name  string
+		in    healthInputs
+		level string
+		code  string // "" = expect no reasons
+	}{
+		{
+			name:  "a healthy server",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 10, MaxShares: 1000},
+			level: healthOK,
+		},
+		{
+			name:  "disk approaching the reserve",
+			in:    healthInputs{FreeBytes: 3 * gb / 2, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			level: healthWarn, code: reasonDiskLow,
+		},
+		{
+			name:  "disk below the reserve, where uploads already fail",
+			in:    healthInputs{FreeBytes: gb / 2, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			level: healthCritical, code: reasonDiskLow,
+		},
+		{
+			name:  "memory tight",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: 1000, MemAvailable: 120},
+			level: healthWarn, code: reasonMemoryLow,
+		},
+		{
+			name:  "memory nearly gone",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: 1000, MemAvailable: 50},
+			level: healthCritical, code: reasonMemoryLow,
+		},
+		{
+			name:  "three quarters of the share ceiling",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 760, MaxShares: 1000},
+			level: healthWarn, code: reasonSharesHigh,
+		},
+		{
+			name:  "at the ceiling, where creation is already refused",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 950, MaxShares: 1000},
+			level: healthCritical, code: reasonSharesHigh,
+		},
+		{
+			name:  "degraded: more shares than the index can hold",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 1000, MaxShares: 1000, OverCapacity: 250},
+			level: healthCritical, code: reasonIndexEvicted,
+		},
+		{
+			name:  "no limits known: nothing to warn about",
+			in:    healthInputs{FreeBytes: 50 * gb, MemTotal: 0, Shares: 10_000_000, MaxShares: 0},
+			level: healthOK,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := evaluateHealth(tc.in)
+			if got.Level != tc.level {
+				t.Errorf("level = %q, want %q (reasons %+v)", got.Level, tc.level, got.Reasons)
+			}
+			if tc.code == "" {
+				if len(got.Reasons) != 0 {
+					t.Errorf("expected no reasons, got %+v", got.Reasons)
+				}
+				return
+			}
+			if !hasReason(got, tc.code) {
+				t.Errorf("missing reason %q, got %+v", tc.code, got.Reasons)
+			}
+		})
+	}
+}
+
+// The verdict takes the WORST of its signals, and reports each one: an owner
+// with two problems has to see both, or fixing the disk leaves them
+// surprised by the memory.
+func TestHealthVerdictTakesTheWorstAndKeepsEveryReason(t *testing.T) {
+	const gb = int64(1) << 30
+	got := evaluateHealth(healthInputs{
+		FreeBytes: 3 * gb / 2, ReserveBytes: gb, // warn
+		MemTotal: 1000, MemAvailable: 50, // critical
+		Shares: 800, MaxShares: 1000, // warn
+	})
+	if got.Level != healthCritical {
+		t.Errorf("level = %q, want critical", got.Level)
+	}
+	for _, code := range []string{reasonDiskLow, reasonMemoryLow, reasonSharesHigh} {
+		if !hasReason(got, code) {
+			t.Errorf("missing reason %q from %+v", code, got.Reasons)
+		}
+	}
+}
+
+// A degraded server reports the eviction, not the share count: "1000 of 1000"
+// is true and useless next to "250 shares more than it can list".
+func TestDegradedReplacesTheShareCountReason(t *testing.T) {
+	got := evaluateHealth(healthInputs{Shares: 1000, MaxShares: 1000, OverCapacity: 250})
+	if hasReason(got, reasonSharesHigh) {
+		t.Errorf("degraded verdict also reports the share count: %+v", got.Reasons)
+	}
+	if !hasReason(got, reasonIndexEvicted) {
+		t.Errorf("degraded verdict missing its own reason: %+v", got.Reasons)
+	}
+}
+
+func TestByteText(t *testing.T) {
+	for _, tc := range []struct {
+		n    int64
+		want string
+	}{
+		{999, "999 B"},
+		{1000, "1.0 kB"},
+		{1_500_000, "1.5 MB"},
+		{2_000_000_000, "2.0 GB"},
+	} {
+		if got := byteText(tc.n); got != tc.want {
+			t.Errorf("byteText(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}
+
+// The verdict rides /api/usage, which is admin-only: how close the box is to
+// failing is not something a guest account gets to read.
+func TestUsageCarriesTheHealthVerdict(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	st.ReservePercent = 10
+	st.DiskSpace = func(string) (int64, int64, error) { return 400, 1000, nil }
+	st.SetMaxShares(1000)
+
+	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("usage = %d: %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Health healthVerdict `json:"health"`
+		Shares struct {
+			Count, Max, OverCapacity int
+		} `json:"shares"`
+		Index struct {
+			Degraded  bool  `json:"degraded"`
+			HeapBytes int64 `json:"heapBytes"`
+		} `json:"index"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Health.Level == "" {
+		t.Error("usage carries no health verdict")
+	}
+	if out.Shares.Max != 1000 {
+		t.Errorf("shares.max = %d, want 1000", out.Shares.Max)
+	}
+	if out.Index.HeapBytes <= 0 {
+		t.Error("index.heapBytes is not measured")
+	}
+	if out.Index.Degraded {
+		t.Error("a healthy server reports itself degraded")
+	}
+}
+
+// /api/health is the public compat probe and stays minimal: an
+// unauthenticated caller learns the version, not how the box is doing.
+func TestPublicHealthLeaksNoState(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	for i := 0; i < 3; i++ {
+		createShare(t, h, "s")
+	}
+	// Lower the ceiling under an existing volume, which is how a real server
+	// reaches degraded: migrated onto a smaller box, or a shrunk GOMEMLIMIT.
+	st.SetMaxShares(1)
+	if err := st.BuildIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Degraded() {
+		t.Fatal("setup: expected a degraded store")
+	}
+	rec := doReq(t, h, "GET", "/api/health", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("health = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, leak := range []string{"degraded", "health", "shares", "heapBytes", "freeBytes"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("public health exposes %q: %s", leak, body)
+		}
+	}
+}
