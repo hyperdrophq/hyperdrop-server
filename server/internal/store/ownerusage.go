@@ -2,8 +2,12 @@ package store
 
 // Per-owner usage index: committed bytes and share counts per owner, kept in
 // memory so quota admission is a map lookup instead of a meta.json scan. Built
-// once at startup (BuildOwnerIndex) and maintained incrementally at the two
-// choke points every mutation funnels through — writeMeta and Delete.
+// once at startup (BuildIndexes) and maintained incrementally at the two
+// choke points every mutation funnels through - writeMeta and Delete.
+//
+// The PER-SHARE half of this used to be two more maps keyed by share id
+// (shareBytes, shareOwner). It now rides the listing row, which already had
+// to exist: those two maps cost more per share than the row itself did.
 
 import (
 	"os"
@@ -12,22 +16,16 @@ import (
 	"sync"
 )
 
-// ownerIndex holds the aggregates. A separate struct so Store's zero value
-// stays usable before BuildOwnerIndex (all lookups just return 0).
+// ownerIndex holds the per-owner aggregates - a handful of entries, not one
+// per share. A separate struct so Store's zero value stays usable before
+// BuildIndexes (all lookups just return 0).
 type ownerIndex struct {
-	mu sync.Mutex
-	// shareBytes: committed (non-pending) bytes per share ID.
-	shareBytes map[string]int64
-	// shareOwner: share ID → owner, so Delete can attribute the subtraction.
-	shareOwner map[string]string
-	// ownerBytes / ownerShares: the per-owner aggregates.
+	mu          sync.Mutex
 	ownerBytes  map[string]int64
 	ownerShares map[string]int
 }
 
 func (ix *ownerIndex) init() {
-	ix.shareBytes = map[string]int64{}
-	ix.shareOwner = map[string]string{}
 	ix.ownerBytes = map[string]int64{}
 	ix.ownerShares = map[string]int{}
 }
@@ -57,6 +55,11 @@ func (s *Store) TotalUsage() (usedBytes int64, shareCount int) {
 // usage aggregates and the share listing index, sweeping each share's stale
 // .part files along the way. Call at startup after Migrate; afterwards
 // writeMeta/Delete keep both indexes current.
+//
+// Past the index budget the listing index keeps the NEWEST rows and counts
+// the rest as evicted (Store.Degraded), rather than growing until the kernel
+// kills the process. The owner aggregates stay complete either way: they are
+// per owner, so their size does not scale with the share count.
 func (s *Store) BuildIndexes() error {
 	sharesDir := filepath.Join(s.dataDir, "shares")
 	entries, err := os.ReadDir(sharesDir)
@@ -67,8 +70,8 @@ func (s *Store) BuildIndexes() error {
 	s.owners.init()
 	s.owners.mu.Unlock()
 	s.index.mu.Lock()
-	s.index.rows = map[string]*listRow{}
-	s.index.sorted, s.index.dirty = nil, true
+	s.index.initLocked()
+	s.index.max = s.maxShares
 	s.index.mu.Unlock()
 	// A fixed pool pulling from a channel, never a goroutine per share: a
 	// spawn-them-all loop was measured holding ~1 GB of RSS at 300k shares
@@ -112,51 +115,69 @@ func (s *Store) BuildOwnerIndex() error { return s.BuildIndexes() }
 
 // noteShareMeta folds a share's just-written meta into both indexes
 // (diff-based, so calling it twice with the same data is a no-op).
+//
+// The one case it cannot make exact is a repeated write to a share the
+// listing index EVICTED: with no row there is nothing to diff against and
+// the owner total would grow. That state is degraded mode, where every write
+// is refused before reaching here, so the inexactness is unreachable rather
+// than tolerated.
 func (s *Store) noteShareMeta(sh Share) {
-	var total int64
-	for _, f := range sh.Files {
-		if !f.Pending {
-			total += f.Size
-		}
-	}
-	owner := sh.Owner
-	if owner == "" {
-		owner = "admin"
-	}
-	ix := &s.owners
-	ix.mu.Lock()
-	if ix.shareBytes == nil {
-		ix.init()
-	}
-	if prevOwner, known := ix.shareOwner[sh.ID]; known {
-		ix.ownerBytes[prevOwner] -= ix.shareBytes[sh.ID]
-		ix.ownerShares[prevOwner]--
-	}
-	ix.shareBytes[sh.ID] = total
-	ix.shareOwner[sh.ID] = owner
-	ix.ownerBytes[owner] += total
-	ix.ownerShares[owner]++
-	ix.mu.Unlock()
-	s.index.upsert(sh)
-}
-
-// dropShare removes a deleted share from both indexes.
-func (s *Store) dropShare(id string) {
-	defer s.index.drop(id)
+	r := rowFor(sh)
+	prevBytes, prevOwner, known := s.index.upsert(r)
 	ix := &s.owners
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	owner, known := ix.shareOwner[id]
-	if !known {
-		return
+	if ix.ownerBytes == nil {
+		ix.init()
 	}
-	ix.ownerBytes[owner] -= ix.shareBytes[id]
+	if known {
+		ix.ownerBytes[prevOwner] -= prevBytes
+		ix.ownerShares[prevOwner]--
+	}
+	ix.ownerBytes[r.owner] += r.bytes
+	ix.ownerShares[r.owner]++
+}
+
+// dropShare removes a deleted share from both indexes. sh is the share as it
+// was read off disk (the zero Share when its meta was unreadable): it is
+// consulted only when the listing index has no row, which happens for a
+// share evicted in degraded mode.
+func (s *Store) dropShare(id string, sh Share) {
+	bytes, owner, known := s.index.drop(id)
+	if !known {
+		if sh.ID == "" {
+			return // corrupt meta and never indexed: nothing to correct
+		}
+		r := rowFor(sh)
+		bytes, owner = r.bytes, r.owner
+	}
+	ix := &s.owners
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	ix.ownerBytes[owner] -= bytes
 	if ix.ownerShares[owner]--; ix.ownerShares[owner] <= 0 {
 		delete(ix.ownerShares, owner)
 	}
 	if ix.ownerBytes[owner] <= 0 {
 		delete(ix.ownerBytes, owner)
 	}
-	delete(ix.shareBytes, id)
-	delete(ix.shareOwner, id)
+}
+
+// RestoreIndexIfRoom rebuilds the listing index when a degraded server has
+// been pruned back under its ceiling, so deleting shares is all it takes to
+// get a complete listing again - no restart, no command. Reports whether it
+// rebuilt. Cheap to call: it does nothing unless the state has changed.
+func (s *Store) RestoreIndexIfRoom() bool {
+	if !s.Degraded() || s.maxShares <= 0 {
+		return false
+	}
+	// CountShares is the WINDOW while degraded, so the volume's real size is
+	// the window plus what is missing from it. The test is against the
+	// ceiling, not the admission limit: admission gates CREATING shares,
+	// while this asks the narrower question of whether the whole volume now
+	// fits in the index.
+	if s.CountShares()+s.OverCapacity() > s.maxShares {
+		return false
+	}
+	return s.BuildIndexes() == nil
 }

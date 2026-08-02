@@ -136,6 +136,19 @@ type Share struct {
 	// kind), applied when their time comes. See edit.go.
 	Pending []PendingAction `json:"pending,omitempty"`
 	Files   []FileEntry     `json:"files,omitempty"`
+
+	// Truncated marks a Share whose Files slice is a WINDOW onto the record
+	// rather than all of it — what GetCapped returns so a listing page over
+	// 20,000-file shares does not build ten million file entries. FileCount
+	// and TotalBytes describe the WHOLE share either way, so a caller can
+	// always report the real figures.
+	//
+	// None of the three is persisted, and writeMeta REFUSES a truncated
+	// share: folding a windowed file list back into a share would delete
+	// every entry past the cap.
+	Truncated  bool  `json:"-"`
+	FileCount  int   `json:"-"`
+	TotalBytes int64 `json:"-"`
 }
 
 // Expired reports whether the share's expiry has passed.
@@ -227,6 +240,10 @@ type Store struct {
 	// index is the share listing index (see shareindex.go). Maintained at the
 	// same choke points as owners; built by the same startup pass.
 	index shareIndex
+	// maxShares bounds the listing index (0 = unbounded). Computed from the
+	// process memory limit at New; see indexbudget.go for why the index's
+	// size is the server's share ceiling.
+	maxShares int
 	// onChange is called with a share's owner whenever something a LISTING
 	// shows has changed — created, edited, deleted, swept, or a file
 	// committed. The API turns it into a wake for the long-poll watchers
@@ -310,6 +327,7 @@ func New(dataDir string) (*Store, error) {
 	}
 	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
+	s.SetMaxShares(maxSharesFor(MemoryLimit()))
 	return s, nil
 }
 
@@ -476,6 +494,54 @@ func (s *Store) Get(id string) (Share, error) {
 	return sh, nil
 }
 
+// GetCapped is Get with the share's file list bounded to maxFiles entries
+// (<= 0 = uncapped, i.e. plain Get). FileCount and TotalBytes always
+// describe the whole share, so a caller reports real figures whether or not
+// it received every entry.
+//
+// This exists for the listing page. A listing is bounded in SHARES, and
+// before this nothing bounded it in FILES: 500 rows over 20,000-file shares
+// built ten million file entries for one response, about 4 GB, on a box
+// whose whole memory limit is a fraction of that.
+func (s *Store) GetCapped(id string, maxFiles int) (Share, error) {
+	if maxFiles <= 0 {
+		return s.Get(id)
+	}
+	sh, err := s.getRawCapped(id, maxFiles)
+	if err != nil {
+		return Share{}, err
+	}
+	if sh.hasDue(time.Now()) {
+		// Persisting needs the WHOLE record, so take the uncapped path and
+		// window the result: a scheduled change must land identically
+		// whichever read noticed it was due.
+		full, err := s.applyDueAndPersist(id)
+		if err != nil {
+			return Share{}, err
+		}
+		return capShare(full, maxFiles), nil
+	}
+	return sh, nil
+}
+
+// capShare windows an already-loaded share's file list. Used where the whole
+// record had to be read anyway; the cheap path is getRawCapped.
+func capShare(sh Share, maxFiles int) Share {
+	sh.FileCount = len(sh.Files)
+	sh.TotalBytes = 0
+	for _, f := range sh.Files {
+		sh.TotalBytes += f.Size
+	}
+	if maxFiles > 0 && len(sh.Files) > maxFiles {
+		// Copy rather than reslice: a window into the full slice keeps the
+		// whole replay's backing array alive, which is the cost being avoided.
+		files := make([]FileEntry, maxFiles)
+		copy(files, sh.Files[:maxFiles])
+		sh.Files, sh.Truncated = files, true
+	}
+	return sh
+}
+
 // getRaw reads meta.json without touching pending actions. Internal callers
 // that already hold s.mu MUST use this, not Get.
 func (s *Store) getRaw(id string) (Share, error) {
@@ -516,7 +582,23 @@ func (s *Store) getRaw(id string) (Share, error) {
 	default:
 		return Share{}, fmt.Errorf("corrupt entries for %s: %w", id, ferr)
 	}
+	sh.FileCount = len(sh.Files)
+	for _, f := range sh.Files {
+		sh.TotalBytes += f.Size
+	}
 	return sh, nil
+}
+
+// getRawCapped is getRaw with the file list windowed to maxFiles. The log is
+// still replayed whole — a later record supersedes an earlier one by path,
+// so there is no prefix of the file that yields the final set — but only the
+// window is RETAINED, which is what a listing page multiplies.
+func (s *Store) getRawCapped(id string, maxFiles int) (Share, error) {
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return Share{}, err
+	}
+	return capShare(sh, maxFiles), nil
 }
 
 func (s *Store) List() ([]Share, error) {
@@ -553,7 +635,9 @@ func (s *Store) Delete(id string) error {
 		if err == nil {
 			s.ReleaseReservation(id)
 			s.blobsDirty.Store(true)
-			s.dropShare(id)
+			// Zero Share: the meta could not be read, so there is nothing to
+			// correct the aggregates WITH if the index has no row either.
+			s.dropShare(id, Share{})
 		}
 		return err
 	}
@@ -566,7 +650,10 @@ func (s *Store) Delete(id string) error {
 	}
 	s.ReleaseReservation(id)
 	s.blobsDirty.Store(true)
-	s.dropShare(id)
+	// sh is the record as it was on disk: in degraded mode the index may
+	// have evicted this share's row, and then it is the only way to know
+	// what to subtract from the owner's totals.
+	s.dropShare(id, sh)
 	// Both sweepers (expiry, empty) delete through here, so this one call
 	// covers them too — a share vanishing under the user is exactly what a
 	// mounted listing has to learn about. The corrupt-meta path above
@@ -1031,6 +1118,13 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	// which directory got overwritten.
 	if !ValidID(id) || sh.ID != id {
 		return fmt.Errorf("%w: meta for %q claims id %q", ErrBadRequest, id, sh.ID)
+	}
+	// A windowed share (GetCapped, what a listing page reads) carries only
+	// the first N of its entries. Rewriting the log from one would delete
+	// every file past the cap, so this is refused rather than trusted to
+	// never happen: the listing path and the write path share these types.
+	if sh.Truncated {
+		return fmt.Errorf("%w: refusing to write a truncated share record for %q", ErrBadRequest, id)
 	}
 	// The file entries live in their own append-only log (see entries.go), so
 	// meta.json holds share-level fields only — that's what makes a commit

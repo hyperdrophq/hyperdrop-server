@@ -120,11 +120,9 @@ func TestDeleteExpiredSparesTheRescued(t *testing.T) {
 
 	// Simulate a rescue racing the sweep: the row still says expired, but the
 	// share on disk no longer is. The re-read must spare it.
-	sh, _ := s.getRaw(kept.ID)
 	s.index.mu.Lock()
-	s.index.rows[kept.ID].expiresAt = past
+	s.index.expiring[kept.ID] = past.Unix()
 	s.index.mu.Unlock()
-	_ = sh
 
 	n, err := s.DeleteExpired()
 	if err != nil || n != 1 {
