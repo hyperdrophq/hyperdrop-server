@@ -241,6 +241,12 @@ type Store struct {
 	Limits func(owner string) (quota, maxShare int64)
 	// secret is the per-server HMAC key (see Secret).
 	secret []byte
+	// replayGate bounds CONCURRENT full replays of big non-compact logs (the
+	// capped-read fallback): a listing page reads 16 shares at once, and 16
+	// simultaneous O(files) replays of fat dirty shares is the transient
+	// spike the streaming read exists to avoid. nil (zero-value Store) means
+	// no gate.
+	replayGate chan struct{}
 	// resMu guards reservations (see reserve.go).
 	resMu        sync.Mutex
 	reservations map[string]reservation
@@ -351,7 +357,8 @@ func New(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret}
+	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret,
+		replayGate: make(chan struct{}, bigReplaySlots)}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
 	if n := MaxSharesOverride(); n >= 0 {
 		s.SetMaxShares(n)
@@ -635,16 +642,64 @@ func (s *Store) getRaw(id string) (Share, error) {
 	return s.loadEntries(sh)
 }
 
-// getRawCapped is getRaw with the file list windowed to maxFiles. The log is
-// still replayed whole (a later record supersedes an earlier one by path,
-// so there is no prefix of the file that yields the final set), but only the
-// window is RETAINED, which is what a listing page multiplies.
+const (
+	// bigReplayBytes is the log size past which a NON-compact share's full
+	// replay takes a replayGate slot: about 5k entries, where the replay's
+	// transient cost starts to matter multiplied by listReadParallelism.
+	bigReplayBytes = 1 << 20
+	// bigReplaySlots is how many such replays may run at once.
+	bigReplaySlots = 2
+)
+
+// gateBigReplay takes a replay slot when the share's log is big, returning
+// the release. Small logs (and a nil gate: zero-value Store) pay nothing.
+// Only the capped-read fallback calls it, never a path holding s.mu, so it
+// cannot deadlock against the commit path.
+func (s *Store) gateBigReplay(id string) func() {
+	if s.replayGate == nil {
+		return func() {}
+	}
+	fi, err := os.Stat(s.entriesPath(id))
+	if err != nil || fi.Size() <= bigReplayBytes {
+		return func() {}
+	}
+	s.replayGate <- struct{}{}
+	return func() { <-s.replayGate }
+}
+
+// getRawCapped is getRaw with the file list windowed to maxFiles. On a
+// compact log (see Share.EntriesCompact) it streams: O(maxFiles) live
+// memory whatever the share holds. Anything else - the flag unset (an older
+// build's meta), or the stream refusing to trust the invariant - falls back
+// to the full replay plus capShare, gated so a page of fat dirty shares
+// queues instead of replaying 16 logs at once.
 func (s *Store) getRawCapped(id string, maxFiles int) (Share, error) {
-	sh, err := s.getRaw(id)
+	sh, err := s.readMeta(id)
 	if err != nil {
 		return Share{}, err
 	}
-	return capShare(sh, maxFiles), nil
+	if sh.EntriesCompact {
+		ce, ok, cerr := s.readEntriesCapped(id, maxFiles)
+		switch {
+		case errors.Is(cerr, fs.ErrNotExist):
+			// A meta with no log: creation didn't finish. Empty, not broken.
+			sh.Files = []FileEntry{}
+			return sh, nil
+		case cerr != nil:
+			return Share{}, fmt.Errorf("corrupt entries for %s: %w", id, cerr)
+		case ok:
+			sh.Files, sh.FileCount, sh.TotalBytes, sh.Truncated =
+				ce.files, ce.count, ce.bytes, ce.truncated
+			return sh, nil
+		}
+	}
+	release := s.gateBigReplay(id)
+	defer release()
+	full, err := s.loadEntries(sh)
+	if err != nil {
+		return Share{}, err
+	}
+	return capShare(full, maxFiles), nil
 }
 
 func (s *Store) List() ([]Share, error) {

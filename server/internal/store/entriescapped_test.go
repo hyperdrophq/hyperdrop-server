@@ -2,12 +2,220 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// entriesMatch compares the fields a listing serves. CommittedAt via Equal:
+// two decodes of the same record are equal times, not the same pointer.
+func entriesMatch(a, b FileEntry) bool {
+	if a.Path != b.Path || a.Size != b.Size || a.Slug != b.Slug ||
+		a.SHA256 != b.SHA256 || a.Mime != b.Mime || a.Pending != b.Pending {
+		return false
+	}
+	switch {
+	case a.CommittedAt == nil && b.CommittedAt == nil:
+		return true
+	case a.CommittedAt == nil || b.CommittedAt == nil:
+		return false
+	}
+	return a.CommittedAt.Equal(*b.CommittedAt)
+}
+
+// assertCappedMatchesFull is the contract: for every cap, GetCapped returns
+// exactly the full read's first N files and the full read's totals.
+func assertCappedMatchesFull(t *testing.T, s *Store, id string) {
+	t.Helper()
+	full, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullCount, fullBytes := full.Totals()
+	for _, c := range []int{1, len(full.Files) - 1, len(full.Files), len(full.Files) + 1} {
+		if c < 1 {
+			continue
+		}
+		got, err := s.GetCapped(id, c)
+		if err != nil {
+			t.Fatalf("GetCapped(%d): %v", c, err)
+		}
+		want := full.Files
+		if len(want) > c {
+			want = want[:c]
+		}
+		if len(got.Files) != len(want) {
+			t.Fatalf("cap %d: %d files, want %d", c, len(got.Files), len(want))
+		}
+		for i := range want {
+			if !entriesMatch(got.Files[i], want[i]) {
+				t.Fatalf("cap %d entry %d: %+v != %+v", c, i, got.Files[i], want[i])
+			}
+		}
+		gc, gb := got.Totals()
+		if gc != fullCount || gb != fullBytes {
+			t.Fatalf("cap %d: totals %d/%d, want %d/%d", c, gc, gb, fullCount, fullBytes)
+		}
+		if wantTrunc := len(full.Files) > c; got.Truncated != wantTrunc {
+			t.Fatalf("cap %d: Truncated=%v, want %v", c, got.Truncated, wantTrunc)
+		}
+	}
+}
+
+func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("appends only", func(t *testing.T) {
+		sh, _ := s.CreateShare(CreateOptions{Name: "plain", Owner: "alice"})
+		for i := 0; i < 5; i++ {
+			if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%d.bin", i), strings.NewReader("data"), 4); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertCappedMatchesFull(t, s, sh.ID)
+	})
+
+	t.Run("replace", func(t *testing.T) {
+		sh, _ := s.CreateShare(CreateOptions{Name: "repl", Owner: "alice"})
+		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.AddFile(sh.ID, "b.txt", strings.NewReader("v2!"), 3); err != nil {
+			t.Fatal(err)
+		}
+		assertCappedMatchesFull(t, s, sh.ID)
+	})
+
+	t.Run("manifest partially committed", func(t *testing.T) {
+		sh, err := s.CreateShare(CreateOptions{Name: "mani", Owner: "alice",
+			Files: []PendingFile{{Path: "a.txt", Size: 3}, {Path: "b.txt", Size: 3}, {Path: "c.txt", Size: 3}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddFile(sh.ID, "b.txt", strings.NewReader("abc"), 3); err != nil {
+			t.Fatal(err)
+		}
+		assertCappedMatchesFull(t, s, sh.ID)
+	})
+
+	t.Run("delete then re-add via hand-written log", func(t *testing.T) {
+		sh, _ := s.CreateShare(CreateOptions{Name: "del", Owner: "alice"})
+		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Dirty the flag the way live code does, then append replay-only ops.
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), 2); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(s.entriesPath(sh.ID), os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"op":"del","path":"b.txt"}` + "\n" +
+			`{"op":"put","path":"b.txt","size":9,"slug":"s-b2"}` + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		assertCappedMatchesFull(t, s, sh.ID)
+	})
+
+	t.Run("torn trailing line", func(t *testing.T) {
+		sh, _ := s.CreateShare(CreateOptions{Name: "torn", Owner: "alice"})
+		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f, err := os.OpenFile(s.entriesPath(sh.ID), os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"op":"put","path":"d.txt","siz`); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		assertCappedMatchesFull(t, s, sh.ID)
+	})
+
+	t.Run("lying compact flag", func(t *testing.T) {
+		sh, _ := s.CreateShare(CreateOptions{Name: "liar", Owner: "alice"})
+		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Append a superseding record by hand: the meta still says compact.
+		f, err := os.OpenFile(s.entriesPath(sh.ID), os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"op":"put","path":"a.txt","size":7,"slug":"s-a2"}` + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		if !strings.Contains(metaOnDisk(t, s, sh.ID), `"entriesCompact": true`) {
+			t.Fatal("fixture broken: flag should still claim compact")
+		}
+		assertCappedMatchesFull(t, s, sh.ID)
+	})
+}
+
+func TestGetCappedZeroIsUncapped(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetCapped(sh.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Truncated || len(got.Files) != 1 {
+		t.Fatalf("GetCapped(0) = %d files truncated=%v, want the full share", len(got.Files), got.Truncated)
+	}
+}
+
+// The gate only charges big logs, and always releases.
+func TestGateBigReplayOnlyGatesBigLogs(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	release := s.gateBigReplay(sh.ID)
+	if len(s.replayGate) != 0 {
+		t.Fatal("a small log took a replay slot")
+	}
+	release()
+	var lines []string
+	for i, total := 0, 0; total <= bigReplayBytes; i++ {
+		line := fmt.Sprintf(`{"op":"put","path":"f%07d.bin","size":1,"slug":"s%07d"}`, i, i)
+		lines = append(lines, line)
+		total += len(line) + 1
+	}
+	writeLog(t, s, sh.ID, lines...)
+	release = s.gateBigReplay(sh.ID)
+	if len(s.replayGate) != 1 {
+		t.Fatal("a big log did not take a replay slot")
+	}
+	release()
+	if len(s.replayGate) != 0 {
+		t.Fatal("the replay slot was not released")
+	}
+}
 
 // writeLog replaces a share's entries.jsonl with exactly these lines.
 func writeLog(t *testing.T, s *Store, id string, lines ...string) {
