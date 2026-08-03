@@ -177,6 +177,97 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 	return kept, nil
 }
 
+// cappedEntries is what a streaming capped read yields: a fully-decoded
+// window plus whole-share aggregates gathered per line.
+type cappedEntries struct {
+	files     []FileEntry
+	count     int
+	bytes     int64
+	truncated bool
+}
+
+// readEntriesCapped streams a COMPACT log (see Share.EntriesCompact): the
+// first maxFiles valid records are decoded whole, every valid record is
+// counted and summed, and peak live memory is O(maxFiles) however long the
+// log is. Skipped lines, torn-line handling and ValidRelPath filtering match
+// readEntries exactly, so on a genuinely compact log the window equals the
+// full replay's first maxFiles entries.
+//
+// ok=false means the invariant could not be trusted: a del record, or a
+// record whose path collides with one already returned in the window (the
+// collisions an O(maxFiles) set can see; the flag's writers are what rule
+// out the rest). The caller falls back to the full replay, so a lying flag
+// costs performance, never correctness of the window.
+func (s *Store) readEntriesCapped(id string, maxFiles int) (cappedEntries, bool, error) {
+	f, err := os.Open(s.entriesPath(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return cappedEntries{}, false, fs.ErrNotExist
+	}
+	if err != nil {
+		return cappedEntries{}, false, err
+	}
+	defer f.Close()
+
+	var ce cappedEntries
+	seen := make(map[string]struct{}, maxFiles)
+	sc := bufio.NewScanner(f)
+	buf := scanBufs.Get().(*[]byte)
+	defer scanBufs.Put(buf)
+	sc.Buffer(*buf, 1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		if len(ce.files) < maxFiles {
+			var rec entryRecord
+			if err := json.Unmarshal(line, &rec); err != nil {
+				break // torn trailing write: the replay stops here too
+			}
+			if !ValidRelPath(rec.Path) {
+				continue
+			}
+			if rec.Op == entryDel {
+				return cappedEntries{}, false, nil
+			}
+			if _, dup := seen[rec.Path]; dup {
+				return cappedEntries{}, false, nil
+			}
+			seen[rec.Path] = struct{}{}
+			ce.files = append(ce.files, rec.FileEntry)
+			ce.count++
+			ce.bytes += rec.Size
+			continue
+		}
+		// Past the window only the aggregates are needed; decoding three
+		// fields instead of a FileEntry is what keeps the tail cheap.
+		var probe struct {
+			Op   entryOp `json:"op"`
+			Path string  `json:"path"`
+			Size int64   `json:"size"`
+		}
+		if err := json.Unmarshal(line, &probe); err != nil {
+			break
+		}
+		if !ValidRelPath(probe.Path) {
+			continue
+		}
+		if probe.Op == entryDel {
+			return cappedEntries{}, false, nil
+		}
+		if _, hit := seen[probe.Path]; hit {
+			return cappedEntries{}, false, nil
+		}
+		ce.count++
+		ce.bytes += probe.Size
+	}
+	if err := sc.Err(); err != nil {
+		return cappedEntries{}, false, err
+	}
+	ce.truncated = ce.count > len(ce.files)
+	return ce, true, nil
+}
+
 const (
 	// entrySizeEstimate is a rough bytes-per-line figure for sizing the replay
 	// slice: a path, a hash, a size and a mime type. Over-estimating wastes a
