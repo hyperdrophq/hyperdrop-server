@@ -927,6 +927,15 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 		}
 		return FileEntry{}, err
 	}
+	// A superseding record breaks the compact-prefix property. Persist that
+	// BEFORE the append: a crash between the two leaves a false flag over a
+	// still-compact log (safe, just slower), never the reverse.
+	if replaced && sh.EntriesCompact {
+		if err := s.markEntriesDirty(id, sh); err != nil {
+			return FileEntry{}, err
+		}
+		sh.EntriesCompact = false
+	}
 	// One appended record — NOT a whole-share rewrite. This is the path that
 	// runs once per file, and rewriting every entry here is what made a big
 	// folder share quadratic.
@@ -1228,6 +1237,28 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	s.noteShareMeta(sh)
 	s.changed(sh.Owner)
 	return nil
+}
+
+// markEntriesDirty persists EntriesCompact=false in meta.json WITHOUT
+// rewriting the entries log. recordFile calls it, under s.mu, before
+// appending a record that supersedes an existing path: rewriting the log
+// there instead would resurrect the O(files squared) commit cost the log
+// exists to avoid.
+func (s *Store) markEntriesDirty(id string, sh Share) error {
+	if !ValidID(id) || sh.ID != id {
+		return fmt.Errorf("%w: meta for %q claims id %q", ErrBadRequest, id, sh.ID)
+	}
+	if sh.Truncated {
+		return fmt.Errorf("%w: refusing to write a truncated share record for %q", ErrBadRequest, id)
+	}
+	meta := sh
+	meta.Files = nil
+	meta.EntriesCompact = false
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileSync(filepath.Join(s.shareDir(id), "meta.json"), data)
 }
 
 // appendFileEntry persists ONE committed entry (the hot path) and refreshes the
