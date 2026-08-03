@@ -165,6 +165,9 @@ func main() {
 		if n := st.SweepReservations(); n > 0 {
 			log.Printf("reservation sweep: dropped %d idle hold(s)", n)
 		}
+		if n := st.SweepCommitCaches(); n > 0 {
+			log.Printf("commit cache sweep: dropped %d idle cache(s)", n)
+		}
 		// Scheduled password/expiry changes used to be applied as a side
 		// effect of the sweeps reading every share; the sweeps read the
 		// index now, so the due work is its own indexed pass.

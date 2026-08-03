@@ -276,6 +276,13 @@ type Store struct {
 	// process memory limit at New; see indexbudget.go for why the index's
 	// size is the server's share ceiling.
 	maxShares int
+	// commitCaches holds per-share commit state for actively-uploading
+	// shares (see commitcache.go). Guarded by s.mu together with
+	// cacheEntryCount (total entries across caches) and cacheBudget
+	// (0 = caching disabled; New computes it, the zero value never caches).
+	commitCaches    map[string]*commitCache
+	cacheEntryCount int
+	cacheBudget     int
 	// onChange is called with a share's owner whenever something a LISTING
 	// shows has changed — created, edited, deleted, swept, or a file
 	// committed. The API turns it into a wake for the long-poll watchers
@@ -358,7 +365,8 @@ func New(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret,
-		replayGate: make(chan struct{}, bigReplaySlots)}
+		replayGate: make(chan struct{}, bigReplaySlots),
+		cacheBudget: commitCacheBudget()}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
 	if n := MaxSharesOverride(); n >= 0 {
 		s.SetMaxShares(n)

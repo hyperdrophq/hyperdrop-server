@@ -12,7 +12,42 @@ package store
 // dropped on any doubt: the log stays the only truth. Serves the WRITE path
 // only - nothing user-visible is ever answered from it.
 
-import "time"
+import (
+	"errors"
+	"io/fs"
+	"time"
+)
+
+const (
+	// cacheBytesPerEntry is the budgeted live-heap cost of one cached entry
+	// (map slot + path key + slug). Measured ~150 B typical; the budget
+	// arithmetic uses this conservative ceiling, and
+	// TestCommitCacheCostStaysUnderBudget pins the measurement under it.
+	cacheBytesPerEntry = 256
+	// commitCacheBudgetFraction is the share of the process memory limit all
+	// commit caches together may hold: ~61 MB (~240k entries) on the
+	// smallest real box (614 MiB GOMEMLIMIT).
+	commitCacheBudgetFraction = 0.10
+	// commitCacheDefaultEntries is the budget when no memory limit is
+	// knowable (dev machines).
+	commitCacheDefaultEntries = 1 << 20
+	// commitCacheIdle matches the reservation idle window: an upload that
+	// has gone this long without touching its cache is over or dead.
+	commitCacheIdle = 15 * time.Minute
+)
+
+// commitCacheBudget computes the max total cached entries for this process.
+func commitCacheBudget() int {
+	lim := MemoryLimit()
+	if lim <= 0 {
+		return commitCacheDefaultEntries
+	}
+	n := int(float64(lim) * commitCacheBudgetFraction / cacheBytesPerEntry)
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
 
 // cacheEntry is the commit-relevant view of one live file entry.
 type cacheEntry struct {
@@ -75,4 +110,117 @@ func (t commitTotals) after(size int64) (bytes int64, committed, files int32) {
 		committed--
 	}
 	return bytes, committed, files
+}
+
+// cacheFor returns the share's commit cache, building it with ONE replay of
+// the entries log on first touch. nil means the share is not cached (budget
+// 0 - including the zero-value Store - or the share alone exceeds it):
+// callers fall back to the replay they always paid. Caller must hold s.mu.
+func (s *Store) cacheFor(id string) *commitCache {
+	if s.cacheBudget <= 0 {
+		return nil
+	}
+	if c, ok := s.commitCaches[id]; ok {
+		c.lastUsed = time.Now()
+		return c
+	}
+	files, err := s.readEntries(id)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil // unreadable log: the fallback replay will say why
+	}
+	c := &commitCache{paths: make(map[string]cacheEntry, len(files)), lastUsed: time.Now()}
+	for _, f := range files {
+		c.paths[f.Path] = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending}
+		if !f.Pending {
+			c.committedBytes += f.Size
+			c.committedCount++
+		}
+	}
+	if !s.makeRoomLocked(len(c.paths)) {
+		return nil
+	}
+	if s.commitCaches == nil {
+		s.commitCaches = map[string]*commitCache{}
+	}
+	s.commitCaches[id] = c
+	s.cacheEntryCount += len(c.paths)
+	return c
+}
+
+// makeRoomLocked evicts the idlest caches until n more entries fit the
+// budget; false when n alone can never fit. Caller must hold s.mu.
+func (s *Store) makeRoomLocked(n int) bool {
+	if n > s.cacheBudget {
+		return false
+	}
+	for s.cacheEntryCount+n > s.cacheBudget && len(s.commitCaches) > 0 {
+		oldest, at := "", time.Time{}
+		for id, c := range s.commitCaches {
+			if oldest == "" || c.lastUsed.Before(at) {
+				oldest, at = id, c.lastUsed
+			}
+		}
+		s.dropCacheLocked(oldest)
+	}
+	return s.cacheEntryCount+n <= s.cacheBudget
+}
+
+// dropCacheLocked removes one share's cache. Caller must hold s.mu.
+func (s *Store) dropCacheLocked(id string) {
+	if c, ok := s.commitCaches[id]; ok {
+		s.cacheEntryCount -= len(c.paths)
+		delete(s.commitCaches, id)
+	}
+}
+
+// refreshCacheLocked replaces an EXISTING cache's content from the full
+// live set writeMeta just rewrote the log from. Never creates a cache.
+// Caller must hold s.mu.
+func (s *Store) refreshCacheLocked(id string, files []FileEntry) {
+	c, ok := s.commitCaches[id]
+	if !ok {
+		return
+	}
+	s.cacheEntryCount -= len(c.paths)
+	c.paths = make(map[string]cacheEntry, len(files))
+	c.committedBytes, c.committedCount = 0, 0
+	for _, f := range files {
+		c.paths[f.Path] = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending}
+		if !f.Pending {
+			c.committedBytes += f.Size
+			c.committedCount++
+		}
+	}
+	s.cacheEntryCount += len(c.paths)
+	c.lastUsed = time.Now()
+	// The refresh may have grown the share past the budget; the just-touched
+	// cache is the newest, so the eviction loop takes others first.
+	s.makeRoomLocked(0)
+}
+
+// SweepCommitCaches drops caches idle past commitCacheIdle, returning how
+// many went. Housekeeping calls it so a finished upload's cache does not
+// pin memory until the next upload.
+func (s *Store) SweepCommitCaches() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for id, c := range s.commitCaches {
+		if time.Since(c.lastUsed) > commitCacheIdle {
+			s.dropCacheLocked(id)
+			n++
+		}
+	}
+	return n
+}
+
+// SetCommitCacheBudget overrides the computed budget: total cached entries
+// across all shares, 0 = caching disabled (NOT unbounded - refusing to
+// cache is always safe, which is also why the zero-value Store never
+// caches). Tests use it; nothing on the request path does.
+func (s *Store) SetCommitCacheBudget(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cacheBudget = n
+	s.makeRoomLocked(0)
 }
