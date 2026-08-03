@@ -362,6 +362,82 @@ func TestUncachedCommitsMatchCachedOnes(t *testing.T) {
 	}
 }
 
+func TestGetMetaAppliesDueChanges(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := s.CreateShare(CreateOptions{Name: "due", Owner: "alice", PasswordHash: "h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if _, err := s.SchedulePending(sh.ID, PendingAction{Kind: PendingPassword, ApplyAt: past, Clear: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetMeta(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PasswordHash != "" || len(got.Pending) != 0 {
+		t.Fatalf("due removal not applied: hash %q, pending %d", got.PasswordHash, len(got.Pending))
+	}
+	if got.Files != nil {
+		t.Fatalf("GetMeta must not carry files, got %d", len(got.Files))
+	}
+	// And it persisted: a plain read agrees.
+	full, err := s.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.PasswordHash != "" {
+		t.Fatal("due removal not persisted")
+	}
+}
+
+func TestAdmissionTotalsAgreeCachedAndUncached(t *testing.T) {
+	build := func(budget int) (*Store, Share) {
+		s, err := New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.SetCommitCacheBudget(budget)
+		sh, err := s.CreateShare(CreateOptions{Name: "adm", Owner: "alice",
+			Files: []PendingFile{{Path: "pend.txt", Size: 9}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("aaa")), 3); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddFile(sh.ID, "b.txt", bytes.NewReader([]byte("bbbb")), 4); err != nil {
+			t.Fatal(err)
+		}
+		return s, sh
+	}
+	for _, budget := range []int{1 << 20, 0} {
+		s, sh := build(budget)
+		cases := []struct {
+			rel               string
+			committed, credit int64
+		}{
+			{"a.txt", 4, 3},    // replacing a: b stays, a credited
+			{"new.txt", 7, 0},  // new path: both stay
+			{"pend.txt", 7, 0}, // pending: no credit, not in committed
+		}
+		for _, tc := range cases {
+			committed, credit, err := s.admissionTotals(sh.ID, tc.rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if committed != tc.committed || credit != tc.credit {
+				t.Errorf("budget %d, %s: got (%d, %d), want (%d, %d)",
+					budget, tc.rel, committed, credit, tc.committed, tc.credit)
+			}
+		}
+	}
+}
+
 func TestCommitCacheCostStaysUnderBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a 50k-file share")

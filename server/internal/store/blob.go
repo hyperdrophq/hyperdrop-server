@@ -121,7 +121,7 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64) (FileEntry, e
 	if !isHexHash(hash) {
 		return FileEntry{}, fmt.Errorf("%w: sha256 must be 64 lowercase hex chars", ErrBadRequest)
 	}
-	if _, err := s.Get(id); err != nil {
+	if _, err := s.GetMeta(id); err != nil {
 		return FileEntry{}, err
 	}
 	s.blobMu.Lock()

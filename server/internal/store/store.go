@@ -546,6 +546,27 @@ func (s *Store) Get(id string) (Share, error) {
 	return sh, nil
 }
 
+// GetMeta returns the share's meta-level record - Files always nil -
+// applying any due scheduled change exactly like Get (Pending lives in
+// meta.json, so the check is O(1); only a DUE change pays the full
+// read-and-persist). The upload hot path's existence and ownership gates
+// use it so admitting the Nth file never replays the entries log.
+func (s *Store) GetMeta(id string) (Share, error) {
+	sh, err := s.readMeta(id)
+	if err != nil {
+		return Share{}, err
+	}
+	if sh.hasDue(time.Now()) {
+		full, err := s.applyDueAndPersist(id)
+		if err != nil {
+			return Share{}, err
+		}
+		full.Files = nil
+		return full, nil
+	}
+	return sh, nil
+}
+
 // GetCapped is Get with the share's file list bounded to maxFiles entries
 // (<= 0 = uncapped, i.e. plain Get). FileCount and TotalBytes always
 // describe the whole share, so a caller reports real figures whether or not
@@ -870,14 +891,16 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (Fi
 	return s.commitAndRecord(id, relPath, part, final, n, hex.EncodeToString(h.Sum(nil)))
 }
 
-// prepareWrite runs the shared upload preamble — path validation, share
-// existence, reservation touch + free-disk check, parent directories — and
-// returns the file's final on-disk path.
+// prepareWrite runs the shared upload preamble - path validation, share
+// existence, reservation touch + free-disk check, parent directories - and
+// returns the file's final on-disk path. Meta-only: the admission figures
+// come from the commit cache (or one replay when the share is not cached),
+// never from a full share read per PUT.
 func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, error) {
 	if !ValidRelPath(relPath) {
 		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
-	sh, err := s.Get(id)
+	meta, err := s.GetMeta(id)
 	if err != nil {
 		return "", err
 	}
@@ -886,17 +909,11 @@ func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, er
 		// Owner-limit admission. A re-upload replaces relPath's bytes, so
 		// its current size is credited against both the share total and the
 		// owner's usage.
-		var committed, credit int64
-		for _, f := range sh.Files {
-			switch {
-			case f.Pending:
-			case f.Path == relPath:
-				credit = f.Size
-			default:
-				committed += f.Size
-			}
+		committed, credit, err := s.admissionTotals(id, relPath)
+		if err != nil {
+			return "", err
 		}
-		if err := s.checkOwnerLimits(id, sh.Owner, expectedSize, committed, credit); err != nil {
+		if err := s.checkOwnerLimits(id, meta.Owner, expectedSize, committed, credit); err != nil {
 			return "", err
 		}
 	}
@@ -908,6 +925,35 @@ func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, er
 		return "", err
 	}
 	return final, nil
+}
+
+// admissionTotals reports the share's committed bytes excluding relPath,
+// and relPath's own committed size (the credit) - what the owner-limit
+// admission check consumes. One map lookup when the share is cached; the
+// first touch of an upload session builds the cache here.
+func (s *Store) admissionTotals(id, relPath string) (committed, credit int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.cacheFor(id); c != nil {
+		if old, ok := c.paths[relPath]; ok && !old.pending {
+			credit = old.size
+		}
+		return c.committedBytes - credit, credit, nil
+	}
+	files, ferr := s.readEntries(id)
+	if ferr != nil && !errors.Is(ferr, fs.ErrNotExist) {
+		return 0, 0, fmt.Errorf("corrupt entries for %s: %w", id, ferr)
+	}
+	for _, f := range files {
+		switch {
+		case f.Pending:
+		case f.Path == relPath:
+			credit = f.Size
+		default:
+			committed += f.Size
+		}
+	}
+	return committed, credit, nil
 }
 
 // copyToFile copies r into f, then syncs and closes it, mapping ENOSPC to
@@ -1034,7 +1080,7 @@ func (s *Store) PendingSize(id, relPath string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err := s.Get(id); err != nil {
+	if _, err := s.GetMeta(id); err != nil {
 		return 0, err
 	}
 	fi, err := os.Stat(part)
