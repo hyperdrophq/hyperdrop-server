@@ -64,7 +64,6 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 }
 
 func TestCommitCostStaysFlat(t *testing.T) {
-	t.Skip("pending the commit cache - un-parked by the final store task")
 	if testing.Short() {
 		t.Skip("builds 1k/10k/50k-file shares")
 	}
