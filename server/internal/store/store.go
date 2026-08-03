@@ -137,6 +137,15 @@ type Share struct {
 	Pending []PendingAction `json:"pending,omitempty"`
 	Files   []FileEntry     `json:"files,omitempty"`
 
+	// EntriesCompact records that every record in this share's entries.jsonl
+	// is a valid put on a distinct path, so a PREFIX of the log is the first
+	// N entries of a full replay and the whole log's count/bytes are per-line
+	// sums. writeMeta forces it true (it just rewrote the log from the live
+	// set); recordFile flips it false, BEFORE appending, when a commit
+	// supersedes an existing path. False (or absent, for logs an older build
+	// wrote) means nothing: reads just take the full replay.
+	EntriesCompact bool `json:"entriesCompact,omitempty"`
+
 	// Truncated marks a Share whose Files slice is a WINDOW onto the record
 	// rather than all of it: what GetCapped returns so a listing page over
 	// 20,000-file shares does not build ten million file entries. FileCount
@@ -563,9 +572,9 @@ func capShare(sh Share, maxFiles int) Share {
 	return sh
 }
 
-// getRaw reads meta.json without touching pending actions. Internal callers
-// that already hold s.mu MUST use this, not Get.
-func (s *Store) getRaw(id string) (Share, error) {
+// readMeta reads a share's meta.json only: share-level fields, no entries.
+// The capped read path uses it directly; everything else goes through getRaw.
+func (s *Store) readMeta(id string) (Share, error) {
 	// Every read of a share funnels through here, which makes it the one
 	// place that can guarantee the ID is a plain directory name. It must be:
 	// ServeMux hands a `{id}` wildcard its percent-DECODED value, so a route
@@ -592,22 +601,38 @@ func (s *Store) getRaw(id string) (Share, error) {
 	if sh.ID != id {
 		return Share{}, fmt.Errorf("meta for %s claims id %q", id, sh.ID)
 	}
+	return sh, nil
+}
+
+// loadEntries fills sh.Files and the whole-share totals from the entries
+// log. sh must come from readMeta.
+func (s *Store) loadEntries(sh Share) (Share, error) {
 	// Entries always come from the log. A share dir with a meta but
 	// no log is one whose creation didn't finish — empty, not broken.
-	files, ferr := s.readEntries(id)
+	files, ferr := s.readEntries(sh.ID)
 	switch {
 	case ferr == nil:
 		sh.Files = files
 	case errors.Is(ferr, fs.ErrNotExist):
 		sh.Files = []FileEntry{}
 	default:
-		return Share{}, fmt.Errorf("corrupt entries for %s: %w", id, ferr)
+		return Share{}, fmt.Errorf("corrupt entries for %s: %w", sh.ID, ferr)
 	}
 	sh.FileCount = len(sh.Files)
 	for _, f := range sh.Files {
 		sh.TotalBytes += f.Size
 	}
 	return sh, nil
+}
+
+// getRaw reads meta.json without touching pending actions. Internal callers
+// that already hold s.mu MUST use this, not Get.
+func (s *Store) getRaw(id string) (Share, error) {
+	sh, err := s.readMeta(id)
+	if err != nil {
+		return Share{}, err
+	}
+	return s.loadEntries(sh)
 }
 
 // getRawCapped is getRaw with the file list windowed to maxFiles. The log is
@@ -1189,6 +1214,10 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	}
 	meta := sh
 	meta.Files = nil
+	// The log was just rewritten from the live set: unique paths, all puts,
+	// in order. Record that, whatever the caller's copy claimed. This is
+	// also what re-compacts a share dirtied by replaces.
+	meta.EntriesCompact = true
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
