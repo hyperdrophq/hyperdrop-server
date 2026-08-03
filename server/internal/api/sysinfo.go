@@ -4,32 +4,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"hyperdrop/server/internal/store"
 )
 
-// Server health beyond disk: memory + load, read from /proc (host-wide —
-// the container runs without cgroup limits, so /proc shows the VPS
-// itself). Everything is best-effort: on platforms without /proc the
+// Server health beyond disk: memory + load. Memory comes from
+// store.MemInfo (host-wide by design; the parser lives there so the
+// /api/usage numbers and the index budget can never read one box two
+// ways). Everything is best-effort: on platforms without /proc the
 // fields simply stay zero and the client treats them as unknown.
-
-func parseMeminfo(data []byte) (totalBytes, availableBytes int64) {
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		kb, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		switch fields[0] {
-		case "MemTotal:":
-			totalBytes = kb * 1024
-		case "MemAvailable:":
-			availableBytes = kb * 1024
-		}
-	}
-	return totalBytes, availableBytes
-}
 
 func parseLoad1(data []byte) float64 {
 	fields := strings.Fields(string(data))
@@ -44,9 +27,7 @@ func parseLoad1(data []byte) float64 {
 }
 
 func readSysinfo() (memTotal, memAvailable int64, load1 float64) {
-	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
-		memTotal, memAvailable = parseMeminfo(data)
-	}
+	memTotal, memAvailable = store.MemInfo()
 	if data, err := os.ReadFile("/proc/loadavg"); err == nil {
 		load1 = parseLoad1(data)
 	}

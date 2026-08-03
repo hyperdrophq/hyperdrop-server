@@ -1328,39 +1328,24 @@ func (s *Store) preparePart(id, relPath string) (string, error) {
 // meta.json. Caller must hold s.mu - every meta read-modify-write path
 // does, and the commit-cache refresh below relies on it.
 func (s *Store) writeMeta(id string, sh Share) error {
-	// The destination comes from the caller's validated id, never from sh.ID.
-	// Deriving it from the struct let a share rename itself: a meta.json is
-	// data read off the disk, so whatever could bend that field also chose
-	// which directory got overwritten.
-	if !ValidID(id) || sh.ID != id {
-		return fmt.Errorf("%w: meta for %q claims id %q", ErrBadRequest, id, sh.ID)
-	}
-	// A windowed share (GetCapped, what a listing page reads) carries only
-	// the first N of its entries. Rewriting the log from one would delete
-	// every file past the cap, so this is refused rather than trusted to
-	// never happen: the listing path and the write path share these types.
-	if sh.Truncated {
-		return fmt.Errorf("%w: refusing to write a truncated share record for %q", ErrBadRequest, id)
+	// Validated before anything touches disk: the entries log is written
+	// first, and its destination must never come from a forged record.
+	// writeMetaFile re-checks, harmlessly.
+	if err := checkShareRecord(id, sh); err != nil {
+		return err
 	}
 	// The file entries live in their own append-only log (see entries.go), so
-	// meta.json holds share-level fields only — that's what makes a commit
+	// meta.json holds share-level fields only - that's what makes a commit
 	// O(1) instead of a full rewrite. Writing the log FIRST means a crash in
 	// between leaves entries that meta.json doesn't yet mention (harmless and
 	// self-correcting) rather than a share whose files vanished.
 	if err := s.writeEntries(id, sh.Files); err != nil {
 		return err
 	}
-	meta := sh
-	meta.Files = nil
 	// The log was just rewritten from the live set: unique paths, all puts,
 	// in order. Record that, whatever the caller's copy claimed. This is
 	// also what re-compacts a share dirtied by replaces.
-	meta.EntriesCompact = true
-	data, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := writeFileSync(filepath.Join(s.shareDir(sh.ID), "meta.json"), data); err != nil {
+	if err := s.writeMetaFile(id, sh, true); err != nil {
 		return err
 	}
 	s.noteShareMeta(sh)
@@ -1369,26 +1354,47 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	return nil
 }
 
-// markEntriesDirty persists EntriesCompact=false in meta.json WITHOUT
-// rewriting the entries log. recordFile calls it, under s.mu, before
-// appending a record that supersedes an existing path: rewriting the log
-// there instead would resurrect the O(files squared) commit cost the log
-// exists to avoid.
-func (s *Store) markEntriesDirty(id string, sh Share) error {
+// checkShareRecord refuses the two records no meta write may accept. The
+// destination comes from the caller's validated id, never from sh.ID:
+// a meta.json is data read off the disk, so whatever could bend that field
+// also chose which directory got overwritten. And a windowed share
+// (GetCapped, what a listing page reads) carries only the first N of its
+// entries - persisting one would delete every file past the cap, so it is
+// refused rather than trusted to never reach a write path.
+func checkShareRecord(id string, sh Share) error {
 	if !ValidID(id) || sh.ID != id {
 		return fmt.Errorf("%w: meta for %q claims id %q", ErrBadRequest, id, sh.ID)
 	}
 	if sh.Truncated {
 		return fmt.Errorf("%w: refusing to write a truncated share record for %q", ErrBadRequest, id)
 	}
+	return nil
+}
+
+// writeMetaFile persists a share's share-level fields to meta.json (never
+// the file entries, which live in their own log) with EntriesCompact set
+// to compact.
+func (s *Store) writeMetaFile(id string, sh Share, compact bool) error {
+	if err := checkShareRecord(id, sh); err != nil {
+		return err
+	}
 	meta := sh
 	meta.Files = nil
-	meta.EntriesCompact = false
+	meta.EntriesCompact = compact
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeFileSync(filepath.Join(s.shareDir(id), "meta.json"), data)
+}
+
+// markEntriesDirty persists EntriesCompact=false in meta.json WITHOUT
+// rewriting the entries log. recordFile calls it, under s.mu, before
+// appending a record that supersedes an existing path: rewriting the log
+// there instead would resurrect the O(files squared) commit cost the log
+// exists to avoid.
+func (s *Store) markEntriesDirty(id string, sh Share) error {
+	return s.writeMetaFile(id, sh, false)
 }
 
 // writeFileSync atomically replaces path via tmp + fsync + rename — without

@@ -109,10 +109,6 @@ func (s *Store) BuildIndexes() error {
 	return nil
 }
 
-// BuildOwnerIndex is the historical name for the startup index build; it now
-// builds the share listing index too.
-func (s *Store) BuildOwnerIndex() error { return s.BuildIndexes() }
-
 // noteShareMeta folds a share's just-written meta into both indexes
 // (diff-based, so calling it twice with the same data is a no-op).
 //

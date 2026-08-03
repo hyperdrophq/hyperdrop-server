@@ -44,13 +44,6 @@ func (s *Store) entriesPath(id string) string {
 	return filepath.Join(s.shareDir(id), entriesFileName)
 }
 
-// hasEntriesLog reports whether this share's entries have been moved out of
-// meta.json yet (false only for a share whose creation did not finish).
-func (s *Store) hasEntriesLog(id string) bool {
-	_, err := os.Stat(s.entriesPath(id))
-	return err == nil
-}
-
 // appendEntry adds ONE record to the log and fsyncs it — the O(1) commit path.
 func (s *Store) appendEntry(id string, rec entryRecord) error {
 	line, err := json.Marshal(rec)

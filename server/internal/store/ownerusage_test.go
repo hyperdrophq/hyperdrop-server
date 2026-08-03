@@ -93,7 +93,7 @@ func TestPendingManifestNotCounted(t *testing.T) {
 	}
 }
 
-func TestBuildOwnerIndex(t *testing.T) {
+func TestBuildIndexesPopulatesOwnerUsage(t *testing.T) {
 	dir := t.TempDir()
 	s, err := New(dir)
 	if err != nil {
@@ -112,7 +112,7 @@ func TestBuildOwnerIndex(t *testing.T) {
 	if used, _ := s2.OwnerUsage("alice"); used != 0 {
 		t.Fatalf("index pre-populated? %d", used)
 	}
-	if err := s2.BuildOwnerIndex(); err != nil {
+	if err := s2.BuildIndexes(); err != nil {
 		t.Fatal(err)
 	}
 	if used, n := s2.OwnerUsage("alice"); used != 5 || n != 1 {

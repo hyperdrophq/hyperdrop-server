@@ -64,6 +64,20 @@ type commitCache struct {
 	lastUsed       time.Time
 }
 
+// fill replaces the cache's content from a full live entry set, rebuilding
+// the paths map and the committed aggregates together so they cannot drift.
+func (c *commitCache) fill(files []FileEntry) {
+	c.paths = make(map[string]cacheEntry, len(files))
+	c.committedBytes, c.committedCount = 0, 0
+	for _, f := range files {
+		c.paths[f.Path] = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending}
+		if !f.Pending {
+			c.committedBytes += f.Size
+			c.committedCount++
+		}
+	}
+}
+
 // commitTotals is what recordFile needs to know before committing one path:
 // the entry it supersedes and the pre-commit aggregates.
 type commitTotals struct {
@@ -128,14 +142,8 @@ func (s *Store) cacheFor(id string) *commitCache {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil // unreadable log: the fallback replay will say why
 	}
-	c := &commitCache{paths: make(map[string]cacheEntry, len(files)), lastUsed: time.Now()}
-	for _, f := range files {
-		c.paths[f.Path] = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending}
-		if !f.Pending {
-			c.committedBytes += f.Size
-			c.committedCount++
-		}
-	}
+	c := &commitCache{lastUsed: time.Now()}
+	c.fill(files)
 	if !s.makeRoomLocked(len(c.paths)) {
 		return nil
 	}

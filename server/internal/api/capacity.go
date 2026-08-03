@@ -55,14 +55,22 @@ func refuseDegraded(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// DegradedMessage is the one wording of the degraded promise. The 507 body,
+// the health verdict and the boot log all speak it: those are the three
+// surfaces an owner cross-reads while diagnosing a full box, and separate
+// copies had already drifted apart.
+func DegradedMessage(over int) string {
+	return "this server holds " + plural(over, "share", "shares") +
+		" more than it has memory to index. It is serving downloads and " +
+		"accepting deletions, but not new shares or changes"
+}
+
 // capacityMessage says what is full and what to do about it. Deliberately
 // concrete: the owner of a self-hosted box has no other diagnostic, and
 // "delete some shares" is genuinely the fix in both states.
 func capacityMessage(st *store.Store) string {
 	if over := st.OverCapacity(); over > 0 {
-		return plural(over, "share", "shares") +
-			" more than this server has memory to index. It is serving downloads and " +
-			"accepting deletions, but not new shares or changes: delete shares to bring it back."
+		return DegradedMessage(over) + ": delete shares to bring it back."
 	}
 	return "this server has reached the number of shares it has memory to index (" +
 		plural(st.MaxShares(), "share", "shares") +

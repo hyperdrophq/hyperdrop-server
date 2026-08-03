@@ -212,9 +212,8 @@ func main() {
 		log.Printf("share index: %d shares, ceiling %d", st.CountShares(), max)
 	}
 	if over := st.OverCapacity(); over > 0 {
-		log.Printf("share index: DEGRADED - %d share(s) beyond what this server has memory to "+
-			"index. Downloads and deletions work; new shares and changes are refused. "+
-			"Delete shares, or move to a server with more memory.", over)
+		log.Printf("share index: DEGRADED - %s. Delete shares, or move to a server with more memory.",
+			api.DegradedMessage(over))
 	}
 	// The startup pass runs in the background: its heavyweight member is the
 	// first blob-GC walk, which is advisory cleanup and already safe to run

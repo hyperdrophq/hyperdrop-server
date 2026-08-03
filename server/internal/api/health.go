@@ -122,10 +122,7 @@ func evaluateHealth(in healthInputs) healthVerdict {
 	// Index headroom. Reported before the refusals start, so "you are nearly
 	// full" arrives while there is still room to act.
 	if in.OverCapacity > 0 {
-		add(healthCritical, reasonIndexEvicted, fmt.Sprintf(
-			"this server holds %s more than it has memory to list. It is serving downloads "+
-				"and accepting deletions, but not new shares or changes",
-			plural(in.OverCapacity, "share", "shares")))
+		add(healthCritical, reasonIndexEvicted, DegradedMessage(in.OverCapacity))
 	} else if in.MaxShares > 0 {
 		switch {
 		case in.AdmissionLimit > 0 && in.Shares >= in.AdmissionLimit:
@@ -140,21 +137,11 @@ func evaluateHealth(in healthInputs) healthVerdict {
 	return v
 }
 
-// byteText renders a size the way a person reads one. Kept here rather than
-// borrowed from the client so a server message never depends on which client
-// is asking.
-func byteText(n int64) string {
-	const unit = 1000
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit && exp < 4; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "kMGTP"[exp])
-}
+// byteText renders a size the way a person reads one: decimal units (1000).
+// Kept here rather than borrowed from the client so a server message never
+// depends on which client is asking. humanSize (listing.go) is the binary
+// twin; both share formatBytes.
+func byteText(n int64) string { return formatBytes(n, 1000, "kMGTP") }
 
 // health gathers the live numbers and evaluates them.
 func (h *handler) healthVerdict(du store.DiskUsage, memTotal, memAvail int64) healthVerdict {
