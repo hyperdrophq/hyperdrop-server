@@ -195,24 +195,19 @@ func (s *Store) SweepReservations() int {
 
 // recheckLimits verifies a share's post-commit totals against its owner's
 // limits. oldTotal is the share's committed size before this commit (still
-// what the usage index holds — meta not yet written).
-func (s *Store) recheckLimits(sh Share, oldTotal int64) error {
+// what the usage index holds - meta not yet written); newTotal is what it
+// will be after.
+func (s *Store) recheckLimits(owner string, newTotal, oldTotal int64) error {
 	if s.Limits == nil {
 		return nil
 	}
-	quota, maxShare := s.Limits(sh.Owner)
-	var newTotal int64
-	for _, f := range sh.Files {
-		if !f.Pending {
-			newTotal += f.Size
-		}
-	}
+	quota, maxShare := s.Limits(owner)
 	if maxShare > 0 && newTotal > maxShare {
 		return fmt.Errorf("%w: this share would be %s and the limit for your account is %s per share",
 			ErrShareTooBig, fmtBytes(newTotal), fmtBytes(maxShare))
 	}
 	if quota > 0 {
-		used, _ := s.OwnerUsage(sh.Owner)
+		used, _ := s.OwnerUsage(owner)
 		if used-oldTotal+newTotal > quota {
 			return fmt.Errorf("%w: your account's quota is %s", ErrQuota, fmtBytes(quota))
 		}

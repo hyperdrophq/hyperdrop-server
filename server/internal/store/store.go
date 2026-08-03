@@ -519,7 +519,14 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
 		return Share{}, err
 	}
-	if err := s.writeMeta(sh.ID, sh); err != nil {
+	// Under s.mu like every other writeMeta caller. A fresh unguessable id
+	// cannot race a concurrent writer, but writeMeta's commit-cache refresh
+	// reads shared state, and one uniform lock rule beats a documented
+	// exemption.
+	s.mu.Lock()
+	err := s.writeMeta(sh.ID, sh)
+	s.mu.Unlock()
+	if err != nil {
 		return Share{}, err
 	}
 	return sh, nil
@@ -734,6 +741,7 @@ func (s *Store) Delete(id string) error {
 	// Hold the meta lock across read + RemoveAll so a concurrent writer's
 	// meta.json tmp+rename can't land under a half-removed directory.
 	s.mu.Lock()
+	s.dropCacheLocked(id)
 	sh, err := s.getRaw(id)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		// Corrupt meta must not make the share undeletable/unsweepable:
@@ -942,9 +950,12 @@ func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, has
 	return s.recordFile(id, relPath, size, hash)
 }
 
-// recordFile upserts relPath into the share's meta.json after the file has
+// recordFile upserts relPath into the share's entry log after the file has
 // been renamed into place, keeping the slug stable across re-uploads.
-// Returns the entry as written.
+// Returns the entry as written. O(1) at steady state: share-level meta plus
+// the commit cache replace the full replay a commit used to pay
+// (see commitcache.go); a share the cache cannot hold falls back to the
+// replay, which is exactly the old cost.
 func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEntry, error) {
 	var mimeType string
 	if final, err := s.FilePath(id, relPath); err == nil {
@@ -952,38 +963,33 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sh, err := s.getRaw(id)
+	meta, err := s.readMeta(id)
 	if err != nil {
 		return FileEntry{}, err
 	}
-	var oldTotal int64
-	for _, f := range sh.Files {
-		if !f.Pending {
-			oldTotal += f.Size
+	var t commitTotals
+	c := s.cacheFor(id)
+	if c != nil {
+		t = c.totals(relPath)
+	} else {
+		files, ferr := s.readEntries(id)
+		if ferr != nil && !errors.Is(ferr, fs.ErrNotExist) {
+			return FileEntry{}, fmt.Errorf("corrupt entries for %s: %w", id, ferr)
 		}
+		t = totalsFromFiles(files, relPath)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash,
 		Mime: mimeType, CommittedAt: &now}
-	replaced := false
-	for i := range sh.Files {
-		if sh.Files[i].Path == relPath {
-			if sh.Files[i].Slug != "" {
-				entry.Slug = sh.Files[i].Slug // keep links stable on re-upload
-			}
-			sh.Files[i] = entry
-			replaced = true
-			break
-		}
+	if t.existed && t.old.slug != "" {
+		entry.Slug = t.old.slug // keep links stable on re-upload
 	}
-	if !replaced {
-		sh.Files = append(sh.Files, entry)
-	}
+	newBytes, newCommitted, newFiles := t.after(size)
 	// Commit re-check: admission trusted the client-declared size; the bytes
 	// that actually landed are authoritative. An over-limit commit is rolled
-	// back (file removed, meta untouched) — quota is not opt-in for clients
+	// back (file removed, meta untouched) - quota is not opt-in for clients
 	// that lie about (or omit) upload sizes.
-	if err := s.recheckLimits(sh, oldTotal); err != nil {
+	if err := s.recheckLimits(meta.Owner, newBytes, t.bytes); err != nil {
 		if final, ferr := s.FilePath(id, relPath); ferr == nil {
 			os.Remove(final)
 			s.blobsDirty.Store(true)
@@ -993,19 +999,30 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	// A superseding record breaks the compact-prefix property. Persist that
 	// BEFORE the append: a crash between the two leaves a false flag over a
 	// still-compact log (safe, just slower), never the reverse.
-	if replaced && sh.EntriesCompact {
-		if err := s.markEntriesDirty(id, sh); err != nil {
+	if t.existed && meta.EntriesCompact {
+		if err := s.markEntriesDirty(id, meta); err != nil {
+			s.dropCacheLocked(id) // on any doubt the log is the only truth
 			return FileEntry{}, err
 		}
-		sh.EntriesCompact = false
+		meta.EntriesCompact = false
 	}
-	// One appended record — NOT a whole-share rewrite. This is the path that
+	// One appended record - NOT a whole-share rewrite. This is the path that
 	// runs once per file, and rewriting every entry here is what made a big
 	// folder share quadratic.
-	if err := s.appendFileEntry(sh, entry); err != nil {
+	if err := s.appendEntry(id, entryRecord{Op: entryPut, FileEntry: entry}); err != nil {
+		s.dropCacheLocked(id)
 		return FileEntry{}, err
 	}
-	// The bytes are on disk now — stop counting them against the hold too.
+	if c != nil {
+		if !t.existed {
+			s.cacheEntryCount++
+		}
+		c.paths[relPath] = cacheEntry{slug: entry.Slug, size: size}
+		c.committedBytes, c.committedCount = newBytes, newCommitted
+	}
+	s.noteShareCommit(meta, newBytes, newCommitted, newFiles)
+	s.changed(meta.Owner)
+	// The bytes are on disk now - stop counting them against the hold too.
 	s.ConsumeReservation(id, size)
 	return entry, nil
 }
@@ -1261,6 +1278,9 @@ func (s *Store) preparePart(id, relPath string) (string, error) {
 // writeMeta atomically replaces meta.json (tmp + fsync + rename). Every meta
 // mutation funnels through here, so it is also the single point that keeps
 // the per-owner usage index current.
+// writeMeta persists a share's full record: entries log first, then
+// meta.json. Caller must hold s.mu - every meta read-modify-write path
+// does, and the commit-cache refresh below relies on it.
 func (s *Store) writeMeta(id string, sh Share) error {
 	// The destination comes from the caller's validated id, never from sh.ID.
 	// Deriving it from the struct let a share rename itself: a meta.json is
@@ -1298,6 +1318,7 @@ func (s *Store) writeMeta(id string, sh Share) error {
 		return err
 	}
 	s.noteShareMeta(sh)
+	s.refreshCacheLocked(id, sh.Files)
 	s.changed(sh.Owner)
 	return nil
 }
@@ -1322,17 +1343,6 @@ func (s *Store) markEntriesDirty(id string, sh Share) error {
 		return err
 	}
 	return writeFileSync(filepath.Join(s.shareDir(id), "meta.json"), data)
-}
-
-// appendFileEntry persists ONE committed entry (the hot path) and refreshes the
-// usage index from the caller's already-updated share. sh must carry the entry.
-func (s *Store) appendFileEntry(sh Share, entry FileEntry) error {
-	if err := s.appendEntry(sh.ID, entryRecord{Op: entryPut, FileEntry: entry}); err != nil {
-		return err
-	}
-	s.noteShareMeta(sh)
-	s.changed(sh.Owner)
-	return nil
 }
 
 // writeFileSync atomically replaces path via tmp + fsync + rename — without

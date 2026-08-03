@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -209,6 +211,154 @@ func TestRefreshReplacesAnExistingCacheOnly(t *testing.T) {
 	s.mu.Unlock()
 	if len(c.paths) != 1 || c.committedBytes != 42 || c.committedCount != 1 || count != 1 {
 		t.Fatalf("refresh wrong: %+v, account %d", c, count)
+	}
+}
+
+func TestSlugStableAcrossCacheDropAndRebuild(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := s.CreateShare(CreateOptions{Name: "slugs", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("v1")), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drop every cache, then re-upload: the slug must survive the rebuild.
+	s.SetCommitCacheBudget(0)
+	s.SetCommitCacheBudget(1 << 20)
+	second, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("v2!!")), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Slug != first.Slug {
+		t.Fatalf("slug changed across cache rebuild: %s -> %s", first.Slug, second.Slug)
+	}
+	got, err := s.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Files) != 1 || got.Files[0].Size != 4 || got.Files[0].Slug != first.Slug {
+		t.Fatalf("share state wrong after rebuild: %+v", got.Files)
+	}
+}
+
+func TestEditMidUploadKeepsTheCacheExact(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Limits = func(owner string) (quota, maxShare int64) { return 250, 0 }
+	sh, err := s.CreateShare(CreateOptions{Name: "edit", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddFile(sh.ID, "x.bin", bytes.NewReader(make([]byte, 100)), 100); err != nil {
+		t.Fatal(err)
+	}
+	// An edit rewrites the log via writeMeta; the warm cache must follow.
+	if _, err := s.UpdateShare(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "h"}); err != nil {
+		t.Fatal(err)
+	}
+	// Replace x.bin at 200 B: allowed (200 <= 250) only if the replace
+	// credits the old 100 B correctly.
+	if _, err := s.AddFile(sh.ID, "x.bin", bytes.NewReader(make([]byte, 200)), 200); err != nil {
+		t.Fatalf("replace within quota refused: %v", err)
+	}
+	// 200 + 100 > 250: must refuse.
+	if _, err := s.AddFile(sh.ID, "y.bin", bytes.NewReader(make([]byte, 100)), 100); !errors.Is(err, ErrQuota) {
+		t.Fatalf("over-quota commit not refused: %v", err)
+	}
+	used, _ := s.OwnerUsage("alice")
+	if used != 200 {
+		t.Fatalf("owner usage %d, want 200", used)
+	}
+	got, err := s.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, size := got.Totals(); count != 1 || size != 200 {
+		t.Fatalf("share totals (%d, %d), want (1, 200)", count, size)
+	}
+}
+
+func TestManifestEntryCommitsThroughTheCache(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := s.CreateShare(CreateOptions{Name: "manifest", Owner: "alice",
+		Files: []PendingFile{{Path: "one.txt", Size: 3}, {Path: "two.txt", Size: 3}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preminted := sh.Files[0].Slug
+	entry, err := s.AddFile(sh.ID, "one.txt", bytes.NewReader([]byte("abc")), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Slug != preminted {
+		t.Fatalf("pre-minted slug lost: %s -> %s", preminted, entry.Slug)
+	}
+	got, err := s.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Totals() sums declared sizes, pending included: 3 committed + 3 declared.
+	if count, size := got.Totals(); count != 2 || size != 6 {
+		t.Fatalf("totals (%d, %d), want (2 files, 6 declared bytes)", count, size)
+	}
+	if !got.AnyPending() {
+		t.Fatal("two.txt should still be pending")
+	}
+	// Owner usage counts COMMITTED bytes only.
+	if used, _ := s.OwnerUsage("alice"); used != 3 {
+		t.Fatalf("owner usage %d, want 3", used)
+	}
+}
+
+func TestUncachedCommitsMatchCachedOnes(t *testing.T) {
+	run := func(budget int) []FileEntry {
+		s, err := New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.SetCommitCacheBudget(budget)
+		sh, err := s.CreateShare(CreateOptions{Name: "seq", Owner: "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustAdd := func(rel, content string) FileEntry {
+			e, err := s.AddFile(sh.ID, rel, bytes.NewReader([]byte(content)), int64(len(content)))
+			if err != nil {
+				t.Fatalf("%s: %v", rel, err)
+			}
+			return e
+		}
+		a1 := mustAdd("a.txt", "one")
+		mustAdd("b.txt", "two2")
+		a2 := mustAdd("a.txt", "three")
+		if a2.Slug != a1.Slug {
+			t.Fatalf("budget %d: slug not stable (%s -> %s)", budget, a1.Slug, a2.Slug)
+		}
+		got, err := s.Get(sh.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Files
+	}
+	cached, uncached := run(1<<20), run(0)
+	if len(cached) != len(uncached) {
+		t.Fatalf("entry counts differ: %d cached vs %d uncached", len(cached), len(uncached))
+	}
+	for i := range cached {
+		c, u := cached[i], uncached[i]
+		if c.Path != u.Path || c.Size != u.Size || c.Pending != u.Pending {
+			t.Errorf("entry %d differs: cached %+v vs uncached %+v", i, c, u)
+		}
 	}
 }
 
