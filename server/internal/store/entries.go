@@ -214,6 +214,14 @@ func (s *Store) readEntriesCapped(id string, maxFiles int) (cappedEntries, bool,
 	buf := scanBufs.Get().(*[]byte)
 	defer scanBufs.Put(buf)
 	sc.Buffer(*buf, 1024*1024)
+	// Hoisted out of the loop: its address escapes into Unmarshal, so a
+	// per-iteration declaration is a per-line heap allocation. Reset each
+	// use - Unmarshal leaves fields absent from the line untouched.
+	var probe struct {
+		Op   entryOp `json:"op"`
+		Path string  `json:"path"`
+		Size int64   `json:"size"`
+	}
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
@@ -241,11 +249,7 @@ func (s *Store) readEntriesCapped(id string, maxFiles int) (cappedEntries, bool,
 		}
 		// Past the window only the aggregates are needed; decoding three
 		// fields instead of a FileEntry is what keeps the tail cheap.
-		var probe struct {
-			Op   entryOp `json:"op"`
-			Path string  `json:"path"`
-			Size int64   `json:"size"`
-		}
+		probe.Op, probe.Path, probe.Size = "", "", 0
 		if err := json.Unmarshal(line, &probe); err != nil {
 			break
 		}
