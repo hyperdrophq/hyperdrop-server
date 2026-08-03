@@ -34,7 +34,7 @@ const (
 // exactly as a single-file PUT would (same store path → same hashing, dedup,
 // slug minting, quota re-check).
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShare(w, r)
+	sh, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}

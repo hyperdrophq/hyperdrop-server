@@ -344,8 +344,19 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 // else is a plain 404, indistinguishable from a share that doesn't exist.
 // ok=false means the response has been written.
 func (h *handler) ownedShare(w http.ResponseWriter, r *http.Request) (store.Share, users.User, bool) {
+	return h.ownedShareVia(w, r, h.st.Get)
+}
+
+// ownedShareMeta is ownedShare for the routes that never touch the file
+// list (upload, /link, batch): a meta-only read, so the ownership gate on
+// the per-file hot path costs O(1) instead of a full entries replay.
+func (h *handler) ownedShareMeta(w http.ResponseWriter, r *http.Request) (store.Share, users.User, bool) {
+	return h.ownedShareVia(w, r, h.st.GetMeta)
+}
+
+func (h *handler) ownedShareVia(w http.ResponseWriter, r *http.Request, read func(string) (store.Share, error)) (store.Share, users.User, bool) {
 	u := reqUser(r)
-	sh, err := h.st.Get(r.PathValue("id"))
+	sh, err := read(r.PathValue("id"))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "share not found")
@@ -701,7 +712,7 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	if _, _, ok := h.ownedShare(w, r); !ok {
+	if _, _, ok := h.ownedShareMeta(w, r); !ok {
 		return
 	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
@@ -815,7 +826,7 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 		SHA256 string `json:"sha256"`
 		Size   int64  `json:"size"`
 	}
-	if _, _, ok := h.ownedShare(w, r); !ok {
+	if _, _, ok := h.ownedShareMeta(w, r); !ok {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
