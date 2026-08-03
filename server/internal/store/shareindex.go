@@ -121,17 +121,26 @@ type shareRow struct {
 }
 
 func rowFor(sh Share) shareRow {
-	r := shareRow{id: sh.ID, owner: sh.Owner, name: sh.Name,
-		createdAt: sh.CreatedAt.Unix(), expiresAt: unixOrZero(sh.ExpiresAt),
-		files: int32(len(sh.Files))}
-	if r.owner == "" {
-		r.owner = "admin"
-	}
+	var bytes int64
+	var committed int32
 	for _, f := range sh.Files {
 		if !f.Pending {
-			r.committed++
-			r.bytes += f.Size
+			committed++
+			bytes += f.Size
 		}
+	}
+	return metaRow(sh, bytes, committed, int32(len(sh.Files)))
+}
+
+// metaRow builds the index row from share-level fields plus caller-known
+// file aggregates; sh.Files is never consulted. The commit path uses it
+// directly - the rowFor walk is exactly what a commit must not pay.
+func metaRow(sh Share, bytes int64, committed, files int32) shareRow {
+	r := shareRow{id: sh.ID, owner: sh.Owner, name: sh.Name,
+		createdAt: sh.CreatedAt.Unix(), expiresAt: unixOrZero(sh.ExpiresAt),
+		bytes: bytes, committed: committed, files: files}
+	if r.owner == "" {
+		r.owner = "admin"
 	}
 	for _, p := range sh.Pending {
 		if at := p.ApplyAt.Unix(); r.due == 0 || at < r.due {

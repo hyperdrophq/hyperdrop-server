@@ -121,8 +121,16 @@ func (s *Store) BuildOwnerIndex() error { return s.BuildIndexes() }
 // the owner total would grow. That state is degraded mode, where every write
 // is refused before reaching here, so the inexactness is unreachable rather
 // than tolerated.
-func (s *Store) noteShareMeta(sh Share) {
-	r := rowFor(sh)
+func (s *Store) noteShareMeta(sh Share) { s.noteShareRow(rowFor(sh)) }
+
+// noteShareCommit refreshes the share's row after ONE file commit, from
+// meta-level fields plus aggregates the commit already knows - no walk.
+func (s *Store) noteShareCommit(meta Share, bytes int64, committed, files int32) {
+	s.noteShareRow(metaRow(meta, bytes, committed, files))
+}
+
+// noteShareRow is the shared tail: fold a computed row into both indexes.
+func (s *Store) noteShareRow(r shareRow) {
 	prevBytes, prevOwner, known := s.index.upsert(r)
 	ix := &s.owners
 	ix.mu.Lock()
