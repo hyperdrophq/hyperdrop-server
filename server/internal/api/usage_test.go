@@ -112,3 +112,21 @@ func TestUsageReportsReserveBytes(t *testing.T) {
 		t.Fatalf("reserveBytes = %d", out.ReserveBytes)
 	}
 }
+
+func TestNoSpaceCarriesACode(t *testing.T) {
+	// Without a code the app can only show raw wire text, so the one upload
+	// failure a server owner can actually act on offered no action.
+	// 400 free of 1000, 10% reserve (100) -> 300 usable.
+	h := New(newTestAPIWithDisk(t, 400), testUsers(t), "1.0.0", testDomain(t))
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"big","reserveBytes":900}`)
+	if rec.Code != 507 {
+		t.Fatalf("status = %d body %s, want 507", rec.Code, rec.Body)
+	}
+	var out struct{ Error, Code string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Code != "no-space" {
+		t.Errorf("code = %q, want %q (body %s)", out.Code, "no-space", rec.Body)
+	}
+}

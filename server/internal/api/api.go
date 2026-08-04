@@ -622,7 +622,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, store.ErrShareTooBig):
 				writeErrorCode(w, http.StatusRequestEntityTooLarge, "share-too-big", err.Error())
 			default:
-				writeError(w, http.StatusInsufficientStorage, spaceMessage(err, u.IsAdmin()))
+				// The one upload failure a server OWNER can act on, so it
+				// carries a code: the app turns it into a migration action.
+				writeErrorCode(w, http.StatusInsufficientStorage, "no-space",
+					spaceMessage(err, u.IsAdmin()))
 			}
 			return
 		}

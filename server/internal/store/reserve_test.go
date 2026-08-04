@@ -147,3 +147,24 @@ func contains(s, sub string) bool {
 			return false
 		}())
 }
+
+func TestFmtBytesIsDecimal(t *testing.T) {
+	// The app formats with ByteCountFormatter (decimal) and the api package
+	// with byteText (decimal). A binary divisor labelled "GB" made one
+	// /Applications upload read as 85.4 GB here and 91.4 GB everywhere else,
+	// which looked like two different numbers for one file.
+	cases := []struct {
+		n    int64
+		want string
+	}{
+		{91_700_000_000, "91.7 GB"},
+		{5_000_000_000, "5.0 GB"},
+		{1_000_000, "1 MB"},
+		{999, "999 bytes"},
+	}
+	for _, c := range cases {
+		if got := fmtBytes(c.n); got != c.want {
+			t.Errorf("fmtBytes(%d) = %q, want %q", c.n, got, c.want)
+		}
+	}
+}

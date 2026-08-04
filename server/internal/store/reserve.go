@@ -82,7 +82,7 @@ func (s *Store) Reserve(shareID, owner string, bytes int64) error {
 			return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
 				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
 		}
-		return fmt.Errorf("%w: it has %s usable and this upload needs %s — free up space or use a bigger server",
+		return fmt.Errorf("%w: it has %s usable and this upload needs %s. Free up space, or move to a bigger server",
 			ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
 	}
 	return s.recordReservation(shareID, owner, bytes)
@@ -215,12 +215,16 @@ func (s *Store) recheckLimits(owner string, newTotal, oldTotal int64) error {
 	return nil
 }
 
+// fmtBytes renders a size the way a person reads one: decimal units (1000),
+// matching byteText in the api package and ByteCountFormatter in the app.
+// A binary divisor labelled "GB" made one upload read 7% smaller here than
+// everywhere else, which looked like two different numbers for one file.
 func fmtBytes(b int64) string {
 	switch {
-	case b >= 1<<30:
-		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
-	case b >= 1<<20:
-		return fmt.Sprintf("%d MB", b>>20)
+	case b >= 1_000_000_000:
+		return fmt.Sprintf("%.1f GB", float64(b)/1_000_000_000)
+	case b >= 1_000_000:
+		return fmt.Sprintf("%d MB", b/1_000_000)
 	default:
 		return fmt.Sprintf("%d bytes", b)
 	}
