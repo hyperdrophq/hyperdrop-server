@@ -100,7 +100,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 // must not look like nothing happened, or a retry would re-send everything.
 // code is the same machine-readable code the single-file route sends ("" when
 // the failure has none): without it a quota stop on the batch path arrived as
-// prose and api.IsUserQuota could never match it.
+// prose, and a client matching on prose could never work.
 func (h *handler) writeBatchResult(w http.ResponseWriter, status int, files []fileOut, code, errMsg string) {
 	out := map[string]any{"files": files, "committed": len(files)}
 	if errMsg != "" {

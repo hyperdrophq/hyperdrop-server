@@ -45,7 +45,7 @@ func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
 			if measurePartials || f.Slug == wantSlug {
 				// Best-effort: a racing commit or fs error reads as 0 — the
 				// next poll corrects it.
-				if n, err := h.st.PendingSize(sh.ID, f.Path); err == nil {
+				if n, err := h.st.PartSize(sh.ID, f.Path); err == nil {
 					st.Bytes = n
 				}
 			}

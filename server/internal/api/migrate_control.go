@@ -95,8 +95,7 @@ func (h *handler) migrateStart(w http.ResponseWriter, r *http.Request) {
 		DestToken    string `json:"destToken"`
 		DestServerID string `json:"destServerID"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
 	if in.DestBaseURL == "" || in.DestToken == "" {
@@ -137,7 +136,10 @@ func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Domain string `json:"domain"`
 	}
-	json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in)
+	// The body is optional here (a cutover with no domain to hand over sends
+	// none), so a decode failure is not an error, unlike every other migrate
+	// route. Explicitly discarded rather than left to read as an oversight.
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in)
 	ct := h.liveController()
 	if ct == nil {
 		writeErrorCode(w, http.StatusConflict, "not-migrating", "no migration is running")
@@ -184,8 +186,7 @@ func (h *handler) migrateProbe(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		URL string `json:"url"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
 	if in.URL == "" {

@@ -31,6 +31,12 @@ func Detect(f *os.File, name string) string {
 // which carries the extension). Empty when the file can't be opened — empty
 // reads as non-viewable downstream, never as an error.
 func DetectPath(fsPath, name string) string {
+	// The extension answers first, exactly as Detect does. Checking it here
+	// too skips the open/close entirely for the common case, and this runs
+	// once per committed file (2,000 times in one batch).
+	if ct := ByName(name); ct != "" {
+		return ct
+	}
 	f, err := os.Open(fsPath)
 	if err != nil {
 		return ""
@@ -47,14 +53,26 @@ func ByName(name string) string {
 	return mime.TypeByExtension(path.Ext(name))
 }
 
+// baseType strips the parameters and lowercases what is left. Deliberately not
+// mime.ParseMediaType: that allocates a params map unconditionally and neither
+// caller below reads the params, so at the listing ceiling (500 rows x 100
+// files, via toFileOut) it was 50,000 throwaway maps per GET /api/shares.
+// Anything without a "/" is not a media type and reads as empty, which every
+// caller treats as "no".
+func baseType(mimeType string) string {
+	mt, _, _ := strings.Cut(mimeType, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	if !strings.Contains(mt, "/") {
+		return ""
+	}
+	return mt
+}
+
 // Viewable reports whether browsers render this MIME type inline. Anything
 // else downloads either way, so a View link would be meaningless. Empty or
 // unparseable MIME is not viewable.
 func Viewable(mimeType string) bool {
-	mt, _, err := mime.ParseMediaType(mimeType)
-	if err != nil {
-		return false
-	}
+	mt := baseType(mimeType)
 	switch {
 	case strings.HasPrefix(mt, "image/"),
 		strings.HasPrefix(mt, "video/"),
@@ -96,10 +114,7 @@ var textish = map[string]bool{
 // PDF is deliberately absent even though it is Viewable — its streams are
 // already deflated.
 func Compressible(mimeType string) bool {
-	mt, _, err := mime.ParseMediaType(mimeType)
-	if err != nil {
-		return false
-	}
+	mt := baseType(mimeType)
 	if strings.HasPrefix(mt, "text/") || textish[mt] {
 		return true
 	}

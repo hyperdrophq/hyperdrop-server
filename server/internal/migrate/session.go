@@ -9,6 +9,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/fsatomic"
 )
 
 // ErrSessionBusy: a different source already has an import session open.
@@ -115,24 +117,7 @@ func (ss *SessionStore) Close() error {
 }
 
 // writeSync is tmp + fsync + rename at 0600 — both files it serves hold bearer
-// tokens, and without the fsync a power loss just after the rename can leave an
-// empty file behind.
+// tokens, so neither may be world-readable.
 func writeSync(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsatomic.Write(path, data, 0o600)
 }

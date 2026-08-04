@@ -80,10 +80,10 @@ func (s *Store) Reserve(shareID, owner string, bytes int64) error {
 	if bytes > usable {
 		if promised > 0 {
 			return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
-				ErrNoSpace, fmtBytes(max64(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
+				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
 		}
 		return fmt.Errorf("%w: it has %s usable and this upload needs %s — free up space or use a bigger server",
-			ErrNoSpace, fmtBytes(max64(usable, 0)), fmtBytes(bytes))
+			ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
 	}
 	return s.recordReservation(shareID, owner, bytes)
 }
@@ -128,10 +128,10 @@ func (s *Store) checkOwnerLimits(shareID, owner string, bytes, shareCommitted, u
 	}
 	if quota > 0 {
 		used, _ := s.OwnerUsage(owner)
-		used = max64(used-usedCredit, 0)
+		used = max(used-usedCredit, 0)
 		promised := s.reservedForOwner(owner, shareID)
 		if used+promised+bytes > quota {
-			left := max64(quota-used-promised, 0)
+			left := max(quota-used-promised, 0)
 			return fmt.Errorf("%w: %s of your %s quota is left and this upload needs %s",
 				ErrQuota, fmtBytes(left), fmtBytes(quota), fmtBytes(bytes))
 		}
@@ -213,13 +213,6 @@ func (s *Store) recheckLimits(owner string, newTotal, oldTotal int64) error {
 		}
 	}
 	return nil
-}
-
-func max64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func fmtBytes(b int64) string {

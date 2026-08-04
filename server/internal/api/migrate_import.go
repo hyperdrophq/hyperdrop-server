@@ -6,7 +6,6 @@ package api
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,8 +49,7 @@ func (h *handler) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 		BytesExpected  int64  `json:"bytesExpected"`
 		SharesExpected int64  `json:"sharesExpected"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
 	if in.SourceServerID == "" {
@@ -104,8 +102,7 @@ func (h *handler) migrateBlobsMissing(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Hashes []string `json:"hashes"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
 	have := make(map[string]bool, len(in.Hashes))
@@ -166,8 +163,7 @@ func headerInt(w http.ResponseWriter, r *http.Request, name string) (int64, bool
 
 func (h *handler) migratePutShare(w http.ResponseWriter, r *http.Request) {
 	var sh store.Share
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&sh); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &sh) {
 		return
 	}
 	if sh.ID != r.PathValue("id") {
@@ -205,8 +201,7 @@ func (h *handler) migratePutUsers(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Users []users.User `json:"users"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
 	if len(in.Users) == 0 {
@@ -225,8 +220,7 @@ func (h *handler) migratePutIdentity(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Secret string `json:"secret"` // base64
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
 	secret, err := base64.StdEncoding.DecodeString(in.Secret)
@@ -248,8 +242,7 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		// Certs are CertMagic storage entries: relative path → base64 bytes.
 		Certs map[string]string `json:"certs,omitempty"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
 	if err := h.writeCertAssets(in.Certs); err != nil {

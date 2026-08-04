@@ -82,6 +82,18 @@ func (ix *shareIndex) initLocked() {
 	ix.evicted = 0
 }
 
+// adoptLocked takes over src's contents wholesale - what BuildIndexes swaps
+// in once its fresh index is complete. Field by field rather than a struct
+// assignment, because the mutex must stay this index's own. Caller holds
+// ix.mu; src must be exclusively the caller's.
+func (ix *shareIndex) adoptLocked(src *shareIndex) {
+	ix.rows, ix.sorted, ix.dead = src.rows, src.sorted, src.dead
+	ix.dirty, ix.newest = src.dirty, src.newest
+	ix.owners, ix.ownerIdx = src.owners, src.ownerIdx
+	ix.expiring, ix.due = src.expiring, src.due
+	ix.max, ix.evicted = src.max, src.evicted
+}
+
 // ownerID interns a username. Caller holds ix.mu.
 func (ix *shareIndex) ownerID(name string) uint32 {
 	if ix.ownerIdx == nil {
@@ -159,9 +171,8 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 	if ix.rows == nil {
 		ix.initLocked()
 	}
-	ix.sideLocked(r)
-
 	if row, ok := ix.rows[r.id]; ok {
+		ix.sideLocked(r)
 		prevBytes, prevOwner, known = row.bytes, ix.ownerName(row.owner), true
 		if row.createdAt != r.createdAt {
 			// Nothing in the API rewrites createdAt, but writeMeta is free to
@@ -181,6 +192,17 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 		// depend on readdir order rather than on recency.
 		oldest := ix.oldestLocked()
 		if oldest == nil || r.createdAt <= oldest.createdAt {
+			// Refused: the share gets no row, so it must get no side-map entry
+			// either. A due entry would send ApplyDuePending through Get ->
+			// writeMeta -> back into this same refusal, and with no row to diff
+			// against the owner's bytes would be counted a second time and
+			// evicted incremented again - a quota that reports more used than
+			// exists, and a CountShares+OverCapacity sum that never lets
+			// RestoreIndexIfRoom recover. Degraded mode is read-and-delete-only,
+			// so the scheduled change simply waits for the index to recover;
+			// the expiry sweep already falls back to a directory scan there.
+			delete(ix.expiring, r.id)
+			delete(ix.due, r.id)
 			ix.evicted++
 			return 0, "", false
 		}
@@ -188,6 +210,7 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 		ix.evicted++
 	}
 
+	ix.sideLocked(r)
 	row := &listRow{id: r.id, name: r.name, createdAt: r.createdAt,
 		bytes: r.bytes, committed: r.committed, files: r.files,
 		owner: ix.ownerID(r.owner), pos: int32(len(ix.sorted))}

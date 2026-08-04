@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"hyperdrop/server/internal/fsatomic"
 	"hyperdrop/server/internal/mimetype"
 )
 
@@ -269,6 +270,9 @@ type Store struct {
 	importing atomic.Bool
 	// owners is the per-owner usage index (see ownerusage.go).
 	owners ownerIndex
+	// rebuild tracks deletes landing while BuildIndexes scans, so the fresh
+	// indexes it swaps in do not resurrect them (see rebuildTracker).
+	rebuild rebuildTracker
 	// index is the share listing index (see shareindex.go). Maintained at the
 	// same choke points as owners; built by the same startup pass.
 	index shareIndex
@@ -1065,6 +1069,13 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 		}
 		c.paths[relPath] = cacheEntry{slug: entry.Slug, size: size}
 		c.committedBytes, c.committedCount = newBytes, newCommitted
+		// The budget is a ceiling on the process, not a one-time admission
+		// test: a cache admitted when its share was empty grows a entry per
+		// commit, and a 765k-file share would sail past it. This share was
+		// just touched, so it is the newest and the eviction takes other
+		// shares first; if it alone no longer fits, it drops itself and the
+		// next commit pays the replay - which is the documented trade.
+		s.makeRoomLocked(0)
 	}
 	s.noteShareCommit(meta, newBytes, newCommitted, newFiles)
 	s.changed(meta.Owner)
@@ -1076,11 +1087,22 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 // PendingSize reports how many bytes of relPath's interrupted upload are
 // already on disk (the .part file), 0 if none is pending.
 func (s *Store) PendingSize(id, relPath string) (int64, error) {
+	if _, err := s.GetMeta(id); err != nil {
+		if ValidID(id) {
+			return 0, err
+		}
+		return 0, ErrNotFound
+	}
+	return s.PartSize(id, relPath)
+}
+
+// PartSize is PendingSize without the share-existence check, for callers that
+// already hold the share. The status poll asks per pending file (up to
+// statusStatLimit of them, every 1.5 s, per connected viewer), and re-proving
+// existence there cost a readMeta plus unmarshal for each one.
+func (s *Store) PartSize(id, relPath string) (int64, error) {
 	part, err := s.partPath(id, relPath)
 	if err != nil {
-		return 0, err
-	}
-	if _, err := s.GetMeta(id); err != nil {
 		return 0, err
 	}
 	fi, err := os.Stat(part)
@@ -1399,22 +1421,8 @@ func (s *Store) markEntriesDirty(id string, sh Share) error {
 
 // writeFileSync atomically replaces path via tmp + fsync + rename — without
 // the fsync a power loss right after the rename can leave an empty file.
+// Share data is world-readable, unlike the user records and migration
+// sessions that share the primitive.
 func writeFileSync(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsatomic.Write(path, data, 0o644)
 }

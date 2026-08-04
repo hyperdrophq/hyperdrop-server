@@ -88,8 +88,12 @@ func (t *changeTracker) cursorLocked(owner string, admin bool) string {
 // returns immediately, which is what reports changes the client missed while
 // it was disconnected.
 //
-// The returned cursor is always the current one, so a caller can loop with it
-// whether or not anything changed.
+// The returned cursor is the one to poll with next, so a caller can loop with
+// it whether or not anything changed. When changed is false that is the
+// caller's OWN since, never a fresher reading: the counter can move between
+// the last read and the deadline firing (and always has, once a wake started
+// the debounce window), and handing back a cursor whose change was never
+// reported is how a change gets lost for good.
 func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 	since string, timeout time.Duration) (string, bool) {
 	deadline := time.NewTimer(timeout)
@@ -128,9 +132,9 @@ func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 				// Someone else's change woke us; go back to waiting for ours.
 				settling = false
 			case <-ctx.Done():
-				return cur, false
+				return since, false
 			case <-deadline.C:
-				return cur, false
+				return since, false
 			}
 			continue
 		}
@@ -139,9 +143,9 @@ func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 			settleTimer.Reset(watchDebounce)
 			settling = true
 		case <-ctx.Done():
-			return cur, false
+			return since, false
 		case <-deadline.C:
-			return cur, false
+			return since, false
 		}
 	}
 }

@@ -39,7 +39,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline, allo
 	// minted, /v stays exactly as public as it was, and an uploaded sandboxed
 	// page cannot ride this — it never holds a token.
 	if !(allowBearer && sh.PasswordHash != "" && h.bearerOwns(r, sh)) {
-		if sh, ok = h.loadPublicShare(w, r); !ok {
+		if sh, ok = h.enforceAccess(w, r, sh); !ok {
 			return
 		}
 	}

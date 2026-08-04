@@ -181,7 +181,7 @@ func TestBatchStopsAtQuotaAndReportsCommitted(t *testing.T) {
 		} `json:"files"`
 	}
 	unmarshal(t, rec, &out)
-	// The CODE is what clients branch on (api.IsUserQuota). The batch route
+	// The CODE is what clients branch on, never the prose. The batch route
 	// used to answer with prose only, so a quota stop here was indistinguishable
 	// from any other failure while the single-file route reported it properly.
 	if out.Code != "quota" {

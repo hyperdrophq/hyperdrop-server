@@ -145,6 +145,43 @@ func TestShareBiggerThanTheBudgetIsNotCached(t *testing.T) {
 	}
 }
 
+// The budget has to hold on every COMMIT, not only when a cache is admitted.
+// A cache is built when the share is first touched - when a folder share has
+// zero entries - and then grows one entry per commit, so a 765k-file share
+// would hold 765k entries against a budget of a few hundred thousand: several
+// times the ceiling, on exactly the huge-folder upload the cache exists for.
+func TestACacheCannotGrowPastTheBudget(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetCommitCacheBudget(10)
+	sh, err := s.CreateShare(CreateOptions{Name: "grower"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40; i++ {
+		if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%02d.txt", i), strings.NewReader("x"), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	count := s.cacheEntryCount
+	s.mu.Unlock()
+	if count > 10 {
+		t.Errorf("cacheEntryCount = %d after 40 commits, want <= the budget of 10", count)
+	}
+	// The share is still complete on disk: dropping a cache costs replay time,
+	// never data.
+	got, err := s.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Files) != 40 {
+		t.Errorf("share holds %d files, want all 40", len(got.Files))
+	}
+}
+
 func TestBudgetZeroDisablesCaching(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {

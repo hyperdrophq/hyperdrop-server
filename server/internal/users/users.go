@@ -18,6 +18,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"hyperdrop/server/internal/fsatomic"
 	"sync"
 	"time"
 
@@ -484,22 +486,5 @@ func (m *Manager) write(u User) error {
 	if err != nil {
 		return err
 	}
-	path := m.path(u.Username)
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsatomic.Write(m.path(u.Username), data, 0o600)
 }

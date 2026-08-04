@@ -30,6 +30,42 @@ func (ix *ownerIndex) init() {
 	ix.ownerShares = map[string]int{}
 }
 
+// rebuildTracker records shares deleted while BuildIndexes is scanning, so
+// the indexes it swaps in can be corrected for them first. Without it a
+// delete racing the scan leaves a phantom row (and its bytes) in the new
+// index for as long as that index lives.
+type rebuildTracker struct {
+	mu      sync.Mutex
+	active  bool
+	dropped []string
+}
+
+func (t *rebuildTracker) start() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.active, t.dropped = true, nil
+}
+
+// note records a drop when a rebuild is in flight. It is called at the top of
+// dropShare, BEFORE the indexes are touched, so a delete arriving during the
+// swap blocks here and then applies to the indexes the swap installed.
+func (t *rebuildTracker) note(id string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.active {
+		t.dropped = append(t.dropped, id)
+	}
+}
+
+// finish runs swap with the recorded drops while holding the lock, so no
+// delete can slip between reading them and installing the new indexes.
+func (t *rebuildTracker) finish(swap func(dropped []string)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	swap(t.dropped)
+	t.active, t.dropped = false, nil
+}
+
 // OwnerUsage reports the owner's committed bytes and live share count.
 func (s *Store) OwnerUsage(owner string) (usedBytes int64, shareCount int) {
 	s.owners.mu.Lock()
@@ -66,13 +102,23 @@ func (s *Store) BuildIndexes() error {
 	if err != nil {
 		return err
 	}
-	s.owners.mu.Lock()
-	s.owners.init()
-	s.owners.mu.Unlock()
-	s.index.mu.Lock()
-	s.index.initLocked()
-	s.index.max = s.maxShares
-	s.index.mu.Unlock()
+	// Build into FRESH indexes and swap them in at the end, rather than
+	// clearing the live ones and refilling them. RestoreIndexIfRoom calls this
+	// on a SERVING process, and a wipe-first rebuild was observable for its
+	// whole multi-second run: Degraded() read false (so refuseDegraded stopped
+	// refusing writes) and every owner's usage read zero (so checkOwnerLimits
+	// admitted uploads against a quota it believed was empty). Nothing here
+	// touches s.index or s.owners until the swap, so a request that lands
+	// mid-rebuild sees the old, complete-as-it-ever-was answer.
+	var built shareIndex
+	built.initLocked() // exclusive until the swap: no other goroutine has it
+	built.max = s.maxShares
+	var builtOwners ownerIndex
+	builtOwners.init()
+	// Deletes are the one mutation a degraded server still accepts, so one
+	// landing while the scan walks the tree must not survive into the index
+	// being built (the scan may already have read that share off disk).
+	s.rebuild.start()
 	// A fixed pool pulling from a channel, never a goroutine per share: a
 	// spawn-them-all loop was measured holding ~1 GB of RSS at 300k shares
 	// from the stacks alone.
@@ -90,7 +136,7 @@ func (s *Store) BuildIndexes() error {
 				if err != nil {
 					continue // half-created/corrupt: not in any listing
 				}
-				s.noteShareMeta(sh)
+				noteRowInto(&built, &builtOwners, rowFor(sh))
 			}
 		}()
 	}
@@ -101,6 +147,30 @@ func (s *Store) BuildIndexes() error {
 	}
 	close(jobs)
 	wg.Wait()
+	// Apply the deletes that landed during the scan, then swap. finish holds
+	// the rebuild lock across the swap, so a delete arriving now blocks until
+	// the new indexes are live and then corrects THOSE.
+	s.rebuild.finish(func(dropped []string) {
+		for _, id := range dropped {
+			if bytes, owner, known := built.drop(id); known {
+				builtOwners.mu.Lock()
+				builtOwners.ownerBytes[owner] -= bytes
+				if builtOwners.ownerShares[owner]--; builtOwners.ownerShares[owner] <= 0 {
+					delete(builtOwners.ownerShares, owner)
+				}
+				if builtOwners.ownerBytes[owner] <= 0 {
+					delete(builtOwners.ownerBytes, owner)
+				}
+				builtOwners.mu.Unlock()
+			}
+		}
+		s.index.mu.Lock()
+		s.index.adoptLocked(&built)
+		s.index.mu.Unlock()
+		s.owners.mu.Lock()
+		s.owners.ownerBytes, s.owners.ownerShares = builtOwners.ownerBytes, builtOwners.ownerShares
+		s.owners.mu.Unlock()
+	})
 	// The pass churned transient heap proportional to the whole tree (every
 	// share's entries decoded once); hand it back so steady-state RSS is the
 	// index, not the build - measured 1 GB retained at 300k shares without
@@ -126,20 +196,24 @@ func (s *Store) noteShareCommit(meta Share, bytes int64, committed, files int32)
 }
 
 // noteShareRow is the shared tail: fold a computed row into both indexes.
-func (s *Store) noteShareRow(r shareRow) {
-	prevBytes, prevOwner, known := s.index.upsert(r)
-	ix := &s.owners
-	ix.mu.Lock()
-	defer ix.mu.Unlock()
-	if ix.ownerBytes == nil {
-		ix.init()
+func (s *Store) noteShareRow(r shareRow) { noteRowInto(&s.index, &s.owners, r) }
+
+// noteRowInto is noteShareRow against an arbitrary pair of indexes. The
+// Store's own pair is the usual target; BuildIndexes points it at fresh ones
+// so a rebuild is never visible in the pair that is still serving requests.
+func noteRowInto(idx *shareIndex, own *ownerIndex, r shareRow) {
+	prevBytes, prevOwner, known := idx.upsert(r)
+	own.mu.Lock()
+	defer own.mu.Unlock()
+	if own.ownerBytes == nil {
+		own.init()
 	}
 	if known {
-		ix.ownerBytes[prevOwner] -= prevBytes
-		ix.ownerShares[prevOwner]--
+		own.ownerBytes[prevOwner] -= prevBytes
+		own.ownerShares[prevOwner]--
 	}
-	ix.ownerBytes[r.owner] += r.bytes
-	ix.ownerShares[r.owner]++
+	own.ownerBytes[r.owner] += r.bytes
+	own.ownerShares[r.owner]++
 }
 
 // dropShare removes a deleted share from both indexes. sh is the share as it
@@ -147,6 +221,9 @@ func (s *Store) noteShareRow(r shareRow) {
 // consulted only when the listing index has no row, which happens for a
 // share evicted in degraded mode.
 func (s *Store) dropShare(id string, sh Share) {
+	// Before the indexes are touched: a rebuild in flight has to learn about
+	// this delete, or the index it swaps in brings the share back.
+	s.rebuild.note(id)
 	bytes, owner, known := s.index.drop(id)
 	if !known {
 		if sh.ID == "" {
@@ -158,6 +235,13 @@ func (s *Store) dropShare(id string, sh Share) {
 	ix := &s.owners
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	if ix.ownerBytes == nil {
+		// Indexes were never built, so there are no totals to keep in step -
+		// and writing into the nil maps here would panic. noteShareRow guards
+		// the same way; the server only ever avoids this because main.go
+		// calls BuildIndexes exactly once at boot.
+		return
+	}
 	ix.ownerBytes[owner] -= bytes
 	if ix.ownerShares[owner]--; ix.ownerShares[owner] <= 0 {
 		delete(ix.ownerShares, owner)

@@ -110,7 +110,7 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 	}
 	out := make([]FileEntry, 0, est)
 	live := make([]bool, 0, est)
-	at := map[string]int{} // path → index in out
+	at := make(map[string]int, est) // path → index in out
 
 	sc := bufio.NewScanner(f)
 	// A single entry is small, but a long path plus a hash can exceed the

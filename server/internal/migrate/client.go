@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,10 +52,15 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("destination returned %d (%s): %s", e.Status, e.Code, e.Message)
 }
 
-func (c *Client) do(ctx context.Context, method, path string, body io.Reader, hdr map[string]string) (*APIError, []byte, error) {
+// do returns the response body, or an error. A >= 400 status IS the error:
+// *APIError implements error, so it rides the ordinary channel and the one
+// caller that inspects it (PutShare, for "missing-blobs") reaches it with
+// errors.As, exactly as Controller already does. Returning it separately made
+// every one of the nine callers write the same two-if collapse by hand.
+func (c *Client) do(ctx context.Context, method, path string, body io.Reader, hdr map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	for k, v := range hdr {
@@ -62,25 +68,25 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, hd
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if resp.StatusCode >= 400 {
 		ae := &APIError{Status: resp.StatusCode}
 		json.Unmarshal(data, ae) // a non-JSON body just leaves the fields empty
-		return ae, data, nil
+		return data, ae
 	}
-	return nil, data, nil
+	return data, nil
 }
 
-func (c *Client) sendJSON(ctx context.Context, method, path string, in any) (*APIError, []byte, error) {
+func (c *Client) sendJSON(ctx context.Context, method, path string, in any) ([]byte, error) {
 	buf, err := json.Marshal(in)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return c.do(ctx, method, path, bytes.NewReader(buf),
 		map[string]string{"Content-Type": "application/json"})
@@ -88,15 +94,12 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, in any) (*AP
 
 // OpenSession performs the handshake and swaps Token for the session token.
 func (c *Client) OpenSession(ctx context.Context, sourceServerID, version string, schema int, bytesExpected, sharesExpected int64) error {
-	ae, data, err := c.sendJSON(ctx, "POST", "/api/migrate/session", map[string]any{
+	data, err := c.sendJSON(ctx, "POST", "/api/migrate/session", map[string]any{
 		"sourceServerID": sourceServerID, "version": version, "schema": schema,
 		"bytesExpected": bytesExpected, "sharesExpected": sharesExpected,
 	})
 	if err != nil {
 		return err
-	}
-	if ae != nil {
-		return ae
 	}
 	var out struct {
 		Token string `json:"token"`
@@ -112,13 +115,10 @@ func (c *Client) OpenSession(ctx context.Context, sourceServerID, version string
 }
 
 func (c *Client) MissingBlobs(ctx context.Context, hashes []string) ([]string, error) {
-	ae, data, err := c.sendJSON(ctx, "POST", "/api/migrate/blobs/missing",
+	data, err := c.sendJSON(ctx, "POST", "/api/migrate/blobs/missing",
 		map[string]any{"hashes": hashes})
 	if err != nil {
 		return nil, err
-	}
-	if ae != nil {
-		return nil, ae
 	}
 	var out struct {
 		Missing []string `json:"missing"`
@@ -133,69 +133,42 @@ func (c *Client) MissingBlobs(ctx context.Context, hashes []string) ([]string, e
 // verifies and commits only once the staged bytes reach it, which is what makes
 // a partial chunk distinguishable from a finished one.
 func (c *Client) PutBlob(ctx context.Context, hash string, r io.Reader, offset, total int64) error {
-	ae, _, err := c.do(ctx, "PUT", "/api/migrate/blobs/"+hash, r, map[string]string{
+	_, err := c.do(ctx, "PUT", "/api/migrate/blobs/"+hash, r, map[string]string{
 		"Content-Type":  "application/octet-stream",
 		"Upload-Offset": strconv.FormatInt(offset, 10),
 		"Upload-Total":  strconv.FormatInt(total, 10),
 	})
-	if err != nil {
-		return err
-	}
-	if ae != nil {
-		return ae
-	}
-	return nil
+	return err
 }
 
 // PutShare imports one share. A 409 naming absent blobs is NOT an error: it is
 // the destination telling the source exactly what to upload, so the caller
 // uploads those and calls again.
 func (c *Client) PutShare(ctx context.Context, sh store.Share) ([]string, error) {
-	ae, _, err := c.sendJSON(ctx, "PUT", "/api/migrate/shares/"+sh.ID, sh)
-	if err != nil {
-		return nil, err
-	}
-	if ae != nil {
-		if ae.Code == "missing-blobs" {
+	if _, err := c.sendJSON(ctx, "PUT", "/api/migrate/shares/"+sh.ID, sh); err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Code == "missing-blobs" {
 			return ae.Missing, nil
 		}
-		return nil, ae
+		return nil, err
 	}
 	return nil, nil
 }
 
 func (c *Client) DeleteShare(ctx context.Context, id string) error {
-	ae, _, err := c.do(ctx, "DELETE", "/api/migrate/shares/"+id, nil, nil)
-	if err != nil {
-		return err
-	}
-	if ae != nil {
-		return ae
-	}
-	return nil
+	_, err := c.do(ctx, "DELETE", "/api/migrate/shares/"+id, nil, nil)
+	return err
 }
 
 func (c *Client) PutUsers(ctx context.Context, list []users.User) error {
-	ae, _, err := c.sendJSON(ctx, "PUT", "/api/migrate/users", map[string]any{"users": list})
-	if err != nil {
-		return err
-	}
-	if ae != nil {
-		return ae
-	}
-	return nil
+	_, err := c.sendJSON(ctx, "PUT", "/api/migrate/users", map[string]any{"users": list})
+	return err
 }
 
 func (c *Client) PutIdentity(ctx context.Context, secret []byte) error {
-	ae, _, err := c.sendJSON(ctx, "PUT", "/api/migrate/identity",
+	_, err := c.sendJSON(ctx, "PUT", "/api/migrate/identity",
 		map[string]any{"secret": base64.StdEncoding.EncodeToString(secret)})
-	if err != nil {
-		return err
-	}
-	if ae != nil {
-		return ae
-	}
-	return nil
+	return err
 }
 
 func (c *Client) Finalize(ctx context.Context, domain string, certs map[string][]byte) error {
@@ -203,24 +176,15 @@ func (c *Client) Finalize(ctx context.Context, domain string, certs map[string][
 	for k, v := range certs {
 		enc[k] = base64.StdEncoding.EncodeToString(v)
 	}
-	ae, _, err := c.sendJSON(ctx, "POST", "/api/migrate/finalize",
+	_, err := c.sendJSON(ctx, "POST", "/api/migrate/finalize",
 		map[string]any{"domain": domain, "certs": enc})
-	if err != nil {
-		return err
-	}
-	if ae != nil {
-		return ae
-	}
-	return nil
+	return err
 }
 
 func (c *Client) State(ctx context.Context) (map[string]store.Fingerprint, error) {
-	ae, data, err := c.do(ctx, "GET", "/api/migrate/state", nil, nil)
+	data, err := c.do(ctx, "GET", "/api/migrate/state", nil, nil)
 	if err != nil {
 		return nil, err
-	}
-	if ae != nil {
-		return nil, ae
 	}
 	var out struct {
 		Fingerprints map[string]store.Fingerprint `json:"fingerprints"`

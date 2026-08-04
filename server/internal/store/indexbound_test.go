@@ -6,6 +6,7 @@ package store
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -235,6 +236,213 @@ func TestDeletingBackUnderTheCeilingRestoresTheIndex(t *testing.T) {
 	}
 	if n := s.CountShares(); n != 3 {
 		t.Errorf("CountShares after restore = %d, want all 3", n)
+	}
+}
+
+// The owner maps are nil until BuildIndexes, and noteShareRow guards for
+// exactly that. dropShare must too: only main.go's single BuildIndexes call
+// stands between the shipped server and an unrecovered panic, so any second
+// entry point, tool or harness that opens a Store and deletes would crash it.
+func TestDeletingWithoutBuiltIndexesDoesNotPanic(t *testing.T) {
+	dir := t.TempDir()
+	first, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := first.CreateShare(CreateOptions{Name: "s", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fresh Store over the same volume, indexes never built: the share is on
+	// disk, so dropShare falls to the record the caller read rather than to a
+	// row, which is the path that writes into the nil maps.
+	second, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Delete(sh.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+}
+
+// A share the index refuses to hold must stay out of the expiry/due side maps
+// too. With no row, ApplyDuePending would drive it back through writeMeta into
+// the same refusal - counting its bytes against the owner a SECOND time and
+// incrementing evicted again, so the owner's quota reports more used than
+// exists and RestoreIndexIfRoom's arithmetic never lets the server recover.
+func TestARefusedShareStaysOutOfTheSideIndexes(t *testing.T) {
+	var s Store
+	s.owners.init()
+	s.SetMaxShares(1)
+	now := time.Now().UTC().Truncate(time.Second)
+	soon := now.Add(time.Minute)
+	s.noteShareMeta(Share{ID: "keep", Owner: "alice", CreatedAt: now})
+	s.noteShareMeta(Share{ID: "refused", Owner: "alice",
+		CreatedAt: now.Add(-time.Hour), ExpiresAt: &soon,
+		Pending: []PendingAction{{Kind: PendingExpiry, ApplyAt: soon}}})
+
+	s.index.mu.Lock()
+	_, held := s.index.rows["refused"]
+	_, inDue := s.index.due["refused"]
+	_, inExpiring := s.index.expiring["refused"]
+	s.index.mu.Unlock()
+	if held {
+		t.Fatal("the older share was not refused - the test proves nothing")
+	}
+	if inDue {
+		t.Error("a refused share sits in the due index; ApplyDuePending will re-note it")
+	}
+	if inExpiring {
+		t.Error("a refused share sits in the expiring index")
+	}
+}
+
+// The behaviour the side-map rule protects: housekeeping's due pass must not
+// corrupt a degraded server's owner totals. Every write is refused while
+// degraded, and ApplyDuePending is the one path that reaches writeMeta anyway.
+func TestApplyDuePendingLeavesADegradedStoresTotalsAlone(t *testing.T) {
+	s, _ := New(t.TempDir())
+	var ids []string
+	for i := 0; i < 3; i++ {
+		sh, err := s.CreateShare(CreateOptions{Name: "s", Owner: "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, sh.ID)
+		backdate(t, s, sh.ID, time.Duration(3-i)*time.Minute)
+	}
+	// The oldest share carries a scheduled change that is already due.
+	oldest, err := s.Get(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldest.Pending = []PendingAction{{Kind: PendingExpiry, ApplyAt: time.Now().Add(-time.Minute),
+		Clear: true}}
+	if err := s.writeMeta(ids[0], oldest); err != nil {
+		t.Fatal(err)
+	}
+	s.SetMaxShares(1)
+	if err := s.BuildIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Degraded() {
+		t.Fatal("3 shares under a ceiling of 1 is not degraded")
+	}
+	usedBefore, countBefore := s.OwnerUsage("alice")
+	overBefore := s.OverCapacity()
+
+	s.ApplyDuePending()
+
+	if used, count := s.OwnerUsage("alice"); used != usedBefore || count != countBefore {
+		t.Errorf("the due pass moved the owner totals: %d bytes / %d shares -> %d / %d",
+			usedBefore, countBefore, used, count)
+	}
+	if over := s.OverCapacity(); over != overBefore {
+		t.Errorf("the due pass moved OverCapacity: %d -> %d", overBefore, over)
+	}
+}
+
+// RestoreIndexIfRoom rebuilds on a LIVE, serving process, so the rebuild must
+// never be OBSERVABLE. Wiping the indexes first and refilling them made
+// Degraded() report false and every owner's usage report zero for the whole
+// multi-second rescan: refuseDegraded stopped refusing writes, and
+// checkOwnerLimits admitted uploads against a quota it believed was empty.
+func TestARebuildIsNeverObservableAsAHealthyEmptyServer(t *testing.T) {
+	s, _ := New(t.TempDir())
+	for i := 0; i < 200; i++ {
+		sh, err := s.CreateShare(CreateOptions{Name: "s", Owner: "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.SetMaxShares(50)
+	if err := s.BuildIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Degraded() {
+		t.Fatal("200 shares under a ceiling of 50 is not degraded")
+	}
+
+	// Sample what a request handler would see, throughout a second rebuild.
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var sawHealthy, sawEmpty atomic.Bool
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if !s.Degraded() {
+				sawHealthy.Store(true)
+			}
+			if used, count := s.OwnerUsage("alice"); used == 0 || count == 0 {
+				sawEmpty.Store(true)
+			}
+		}
+	}()
+	if err := s.BuildIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	close(stop)
+	<-done
+
+	if sawHealthy.Load() {
+		t.Error("a still-degraded server reported healthy mid-rebuild: writes stop being refused")
+	}
+	if sawEmpty.Load() {
+		t.Error("owner usage read as zero mid-rebuild: a guest at their quota is admitted without limit")
+	}
+	// And the rebuild still produced the right answer.
+	if used, count := s.OwnerUsage("alice"); used != 1000 || count != 200 {
+		t.Errorf("after the rebuild: %d bytes / %d shares, want 1000 / 200", used, count)
+	}
+}
+
+// Deletes are the one mutation a degraded server still accepts, so one landing
+// mid-rebuild must not survive in the index the rebuild swaps in.
+func TestASharesDeletedMidRebuildDoesNotComeBack(t *testing.T) {
+	s, _ := New(t.TempDir())
+	var ids []string
+	for i := 0; i < 40; i++ {
+		sh, err := s.CreateShare(CreateOptions{Name: "s", Owner: "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, sh.ID)
+	}
+	if err := s.BuildIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	// Delete while the rescan is walking the tree.
+	victim := ids[0]
+	deleted := make(chan error, 1)
+	go func() { deleted <- s.Delete(victim) }()
+	if err := s.BuildIndexes(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	s.index.mu.Lock()
+	_, held := s.index.rows[victim]
+	s.index.mu.Unlock()
+	if held {
+		t.Error("a share deleted during the rebuild is back in the index the rebuild swapped in")
+	}
+	if used, count := s.OwnerUsage("alice"); used != 195 || count != 39 {
+		t.Errorf("owner totals = %d bytes / %d shares, want 195 / 39", used, count)
 	}
 }
 

@@ -57,7 +57,7 @@ func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Durat
 	}
 	perSecond := l.perHour / 3600
 	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens = min64f(b.tokens+elapsed*perSecond, l.burst)
+		b.tokens = min(b.tokens+elapsed*perSecond, l.burst)
 		b.last = now
 	}
 	if b.tokens < 1 {
@@ -84,11 +84,4 @@ func (l *createLimiter) pruneLocked(now time.Time) {
 			delete(l.byUser, user)
 		}
 	}
-}
-
-func min64f(a, b float64) float64 {
-	if a < b {
-		return a
-	}
-	return b
 }

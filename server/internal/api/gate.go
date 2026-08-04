@@ -68,6 +68,14 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 		http.NotFound(w, r)
 		return store.Share{}, false
 	}
+	return h.enforceAccess(w, r, sh)
+}
+
+// enforceAccess is loadPublicShare's second half, split out for callers that
+// already hold the share: serveFile loads it to check the owner-bearer bypass
+// before it knows whether the password gate applies, and re-loading here cost
+// a second readMeta plus a FULL entries.jsonl replay on every /v and /d.
+func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, sh store.Share) (store.Share, bool) {
 	if sh.PasswordHash == "" {
 		return sh, true
 	}

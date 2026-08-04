@@ -156,6 +156,40 @@ func TestABurstOfBumpsCollapsesIntoOneWake(t *testing.T) {
 	}
 }
 
+// A change the waiter was NOT told about must not advance the cursor it hands
+// back. The client loops with whatever it is given, so an advanced cursor
+// alongside changed=false swallows that change for good - the share never
+// reaches the mount or the Shared Files list until some later, unrelated
+// change moves the counter again. Reachable whenever the poll deadline lands
+// inside the 500 ms debounce window, which on a 50 s poll is one turn in a
+// hundred.
+func TestAnUnreportedChangeDoesNotAdvanceTheCursor(t *testing.T) {
+	tr := newChangeTracker()
+	cur := tr.Cursor("alice", false)
+	type result struct {
+		cursor  string
+		changed bool
+	}
+	done := make(chan result, 1)
+	go func() {
+		next, changed := tr.Wait(context.Background(), "alice", false, cur, 150*time.Millisecond)
+		done <- result{next, changed}
+	}()
+	time.Sleep(50 * time.Millisecond) // let the waiter park
+	// The bump opens the debounce window; the 150 ms deadline expires well
+	// inside its 500 ms, so the waiter times out holding an advanced cursor.
+	tr.Bump("alice")
+	select {
+	case got := <-done:
+		if !got.changed && got.cursor != cur {
+			t.Fatalf("changed=false but the cursor moved %q -> %q: the client "+
+				"adopts it and never hears about the change", cur, got.cursor)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiter never returned")
+	}
+}
+
 // The counter resets on restart; the instance id is what keeps a client from
 // mistaking a fresh server's cursor for the one it already holds.
 func TestARestartYieldsADifferentCursor(t *testing.T) {

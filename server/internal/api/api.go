@@ -864,7 +864,7 @@ func spaceMessage(err error, isAdmin bool) string {
 // storeErrStatus maps a store error onto the HTTP status, the machine-readable
 // code and the message an upload reports. ONE table: the single-file route and
 // the batch route answer the same store calls and must answer them alike, and
-// the code half of that contract is what clients branch on (api.IsUserQuota).
+// the code half of that contract is what clients branch on (ServerErrorText).
 // The batch route used to carry its own copy without the codes at all.
 func storeErrStatus(err error) (status int, code, msg string) {
 	switch {
@@ -987,6 +987,19 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// decodeJSONBody reads a size-capped JSON body into dst, writing the 400
+// itself and reporting false when it cannot: the mirror image of writeJSON
+// and writeError above, which is the side this package was already factored
+// on. The migrate handlers hand-wrote this four-line shape eight times and a
+// ninth copy silently dropped the error.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return false
+	}
+	return true
 }
 
 // writeErrorCode is writeError plus a machine-readable code clients react to
