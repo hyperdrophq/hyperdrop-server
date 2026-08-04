@@ -161,38 +161,37 @@ func main() {
 		st.ReservePercent = pct
 	}
 
+	// The pass itself lives in the store (see store.Housekeep), which decides
+	// every step from the index and so reads nothing on a quiet volume. Here
+	// it is only reported, and only when it did something: a server with
+	// nothing to do stays silent in the journal as well as off the disk.
 	housekeep := func() {
-		if n := st.SweepReservations(); n > 0 {
-			log.Printf("reservation sweep: dropped %d idle hold(s)", n)
+		res := st.Housekeep()
+		if res.Reservations > 0 {
+			log.Printf("reservation sweep: dropped %d idle hold(s)", res.Reservations)
 		}
-		if n := st.SweepCommitCaches(); n > 0 {
-			log.Printf("commit cache sweep: dropped %d idle cache(s)", n)
+		if res.CommitCaches > 0 {
+			log.Printf("commit cache sweep: dropped %d idle cache(s)", res.CommitCaches)
 		}
-		// Scheduled password/expiry changes used to be applied as a side
-		// effect of the sweeps reading every share; the sweeps read the
-		// index now, so the due work is its own indexed pass.
-		if n := st.ApplyDuePending(); n > 0 {
-			log.Printf("scheduled changes: applied %d due action(s)", n)
+		if res.DuePending > 0 {
+			log.Printf("scheduled changes: applied %d due action(s)", res.DuePending)
 		}
-		if n, err := st.DeleteExpired(); err != nil {
-			log.Printf("expiry sweep: %v", err)
-		} else if n > 0 {
-			log.Printf("expiry sweep: removed %d expired share(s)", n)
+		if res.ExpiredErr != nil {
+			log.Printf("expiry sweep: %v", res.ExpiredErr)
+		} else if res.Expired > 0 {
+			log.Printf("expiry sweep: removed %d expired share(s)", res.Expired)
 		}
-		if n, err := st.SweepEmpty(time.Hour); err != nil {
-			log.Printf("empty sweep: %v", err)
-		} else if n > 0 {
-			log.Printf("empty sweep: removed %d abandoned share(s)", n)
+		if res.EmptyErr != nil {
+			log.Printf("empty sweep: %v", res.EmptyErr)
+		} else if res.Empty > 0 {
+			log.Printf("empty sweep: removed %d abandoned share(s)", res.Empty)
 		}
-		if n, err := st.GCBlobs(); err != nil {
-			log.Printf("blob gc: %v", err)
-		} else if n > 0 {
-			log.Printf("blob gc: removed %d orphaned blob(s)", n)
+		if res.BlobsErr != nil {
+			log.Printf("blob gc: %v", res.BlobsErr)
+		} else if res.Blobs > 0 {
+			log.Printf("blob gc: removed %d orphaned blob(s)", res.Blobs)
 		}
-		// A degraded server (more shares than it has memory to index) comes
-		// back on its own once enough have been deleted: no restart, no
-		// command. Cheap to ask - it does nothing unless the state changed.
-		if st.RestoreIndexIfRoom() {
+		if res.IndexRestored {
 			log.Printf("share index: volume fits again, full listing restored (%d shares)",
 				st.CountShares())
 		}

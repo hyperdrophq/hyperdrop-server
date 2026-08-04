@@ -280,6 +280,10 @@ type Store struct {
 	// process memory limit at New; see indexbudget.go for why the index's
 	// size is the server's share ceiling.
 	maxShares int
+	// lastExpiryScan (unix nanos, 0 = never) throttles the DEGRADED-mode
+	// expiry scan, the one housekeeping step that reads the disk with nothing
+	// due; see expiryCandidates.
+	lastExpiryScan atomic.Int64
 	// commitCaches holds per-share commit state for actively-uploading
 	// shares (see commitcache.go). Guarded by s.mu together with
 	// cacheEntryCount (total entries across caches) and cacheBudget
@@ -837,21 +841,38 @@ func (s *Store) DeleteExpired() (int, error) {
 	return n, nil
 }
 
+// degradedExpiryScanInterval throttles the degraded-mode directory scan below.
+// The housekeeping pass runs every 5 minutes, and repeating an O(shares) read
+// twelve times an hour is the one thing that keeps a quiet volume's disk awake
+// for nothing. An expired share 404s the moment it is read whatever the sweep
+// has done, so the sweep's only job is reclaiming disk, and an hour of latency
+// there costs nobody anything.
+const degradedExpiryScanInterval = time.Hour
+
 // expiryCandidates lists the shares worth re-reading for expiry. Normally
 // that is the index's expiry side map, which holds only the shares that HAVE
-// an expiry.
+// an expiry, and costs no disk at all.
 //
 // In degraded mode it is a directory scan instead, and that is not a
 // fallback for tidiness: the evicted rows are the OLDEST shares, which are
 // exactly the ones most likely to have expired. An index-only sweep on a
 // degraded server would leave expired shares on disk forever, so a box that
 // ran out of memory would then quietly run out of disk - the second dead end
-// behind the first. The scan is O(shares) in READS and O(1) in memory, and
-// the sweep runs hourly, so a degraded server pays for it in time, not RAM.
+// behind the first. The scan is O(shares) in READS and O(1) in memory, and it
+// is throttled to the hour, so a degraded server pays for it in time, not RAM.
 func (s *Store) expiryCandidates() ([]string, error) {
 	if !s.Degraded() {
 		return s.expiredIDs(time.Now()), nil
 	}
+	now := time.Now()
+	if last := s.lastExpiryScan.Load(); last != 0 &&
+		now.Sub(time.Unix(0, last)) < degradedExpiryScanInterval {
+		return nil, nil
+	}
+	// Stamped before the read, not after: a scan that fails is still a scan,
+	// and retrying a broken directory every 5 minutes is the churn this exists
+	// to stop.
+	s.lastExpiryScan.Store(now.UnixNano())
 	entries, err := os.ReadDir(filepath.Join(s.dataDir, "shares"))
 	if err != nil {
 		return nil, err
