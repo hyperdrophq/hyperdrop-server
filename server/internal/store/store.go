@@ -311,10 +311,12 @@ func (s *Store) SetChangeHook(fn func(owner string)) {
 	s.onChange.Store(&fn)
 }
 
-// changed reports a listing change for owner. Deliberately not called from
-// writeMeta: several of the callers below go through it, so hooking both
-// levels would fire twice for one change — harmless (the watcher debounces)
-// but a thing the next reader would have to untangle.
+// changed reports a listing change for owner. writeMeta calls it, which is
+// what makes a share-level edit (a rename, a password, an expiry) visible to
+// the mount; recordFile calls it separately, because a commit deliberately
+// bypasses writeMeta. Delete and the sweepers call it directly. A change that
+// happens to travel both paths fires twice, which is harmless: the watcher
+// coalesces on a 500 ms window.
 func (s *Store) changed(owner string) {
 	if fn := s.onChange.Load(); fn != nil {
 		(*fn)(owner)

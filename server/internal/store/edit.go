@@ -41,6 +41,8 @@ type UpdateOptions struct {
 	PasswordHash string // "" with SetPassword = remove the password
 	SetExpiry    bool
 	ExpiresAt    *time.Time // nil with SetExpiry = never expires
+	SetName      bool
+	Name         string // valid and trimmed; the API layer has already checked it
 }
 
 // hasDue reports whether any pending action's time has come.
@@ -137,6 +139,12 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	if opts.SetExpiry {
 		sh.ExpiresAt = opts.ExpiresAt
 		dropPending(&sh, PendingExpiry)
+	}
+	// No pending counterpart: a name is never scheduled, so there is nothing
+	// to drop. writeMeta below is what puts it into the listing index (the
+	// name ?q= searches) and wakes the watchers behind the Finder mount.
+	if opts.SetName {
+		sh.Name = opts.Name
 	}
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err

@@ -413,19 +413,30 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		ApplyInSeconds int64 `json:"applyInSeconds"`
 		// CancelPending: "password" | "expiry" | "all".
 		CancelPending string `json:"cancelPending"`
+		// Name: absent = unchanged. Unlike Password, "" is NOT "remove": a
+		// share has to have a name, so an empty one is a 400.
+		Name *string `json:"name"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" {
+	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" && req.Name == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
 	if req.ApplyInSeconds < 0 || (req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0) {
 		writeError(w, http.StatusBadRequest, "negative duration")
 		return
+	}
+	var newName string
+	if req.Name != nil {
+		var err error
+		if newName, err = cleanShareName(*req.Name); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	var hash string
 	if req.Password != nil && *req.Password != "" {
@@ -463,8 +474,14 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
+	// A name ALWAYS applies immediately, even beside a scheduled password or
+	// expiry change: scheduling exists because an access decision has a "let
+	// it lapse later" story, and a name has none.
+	opts := store.UpdateOptions{}
+	if req.Name != nil {
+		opts.SetName, opts.Name = true, newName
+	}
 	if req.ApplyInSeconds == 0 {
-		opts := store.UpdateOptions{}
 		if req.Password != nil {
 			opts.SetPassword, opts.PasswordHash = true, hash
 		}
@@ -476,12 +493,13 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			}
 			opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
 		}
-		if opts.SetPassword || opts.SetExpiry {
-			if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
-				return
-			}
+	}
+	if opts.SetPassword || opts.SetExpiry || opts.SetName {
+		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
+			return
 		}
-	} else {
+	}
+	if req.ApplyInSeconds > 0 {
 		applyAt := now.Add(time.Duration(req.ApplyInSeconds) * time.Second)
 		var actions []store.PendingAction
 		if req.Password != nil {
@@ -575,6 +593,16 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	if req.Kind == "note" && len(req.Files) > 0 {
 		writeError(w, http.StatusBadRequest, "secure notes take no file manifest")
 		return
+	}
+	// A name is optional at creation (a client may simply not send one), but
+	// one that arrives must be usable: the same rule the rename path applies.
+	if req.Name != "" {
+		clean, err := cleanShareName(req.Name)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.Name = clean
 	}
 	u := reqUser(r)
 	// Rate-limited per account, admin exempt (they own the box). Quotas cap

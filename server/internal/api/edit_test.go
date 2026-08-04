@@ -255,3 +255,88 @@ func TestUploadReplaces(t *testing.T) {
 		t.Fatalf("ghost replaces: status = %d, want 400", rec.Code)
 	}
 }
+
+func TestPatchRenamesTheShare(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "3 files")
+
+	rec := patchShare(t, h, id, `{"name":"Q3 Financials"}`)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Name string `json:"name"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Name != "Q3 Financials" {
+		t.Errorf("name = %q, want %q", out.Name, "Q3 Financials")
+	}
+}
+
+func TestPatchRefusesANameThatWouldBreakAMountFolder(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "3 files")
+
+	for _, body := range []string{
+		`{"name":""}`,
+		`{"name":"   "}`,
+		`{"name":"a/b"}`,
+	} {
+		if rec := patchShare(t, h, id, body); rec.Code != 400 {
+			t.Errorf("PATCH %s = %d, want 400", body, rec.Code)
+		}
+	}
+}
+
+// A name has no "let it lapse later" story, so it is never scheduled: it
+// lands now even when the password change beside it is scheduled for later.
+func TestARenameAppliesNowEvenAlongsideAScheduledChange(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "3 files")
+
+	rec := patchShare(t, h, id, `{"name":"Q3 Financials","password":"secret","applyInSeconds":3600}`)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Name    string `json:"name"`
+		Pending []struct {
+			Kind string `json:"kind"`
+		} `json:"pending"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Name != "Q3 Financials" {
+		t.Errorf("name = %q, want it applied immediately", out.Name)
+	}
+	if len(out.Pending) != 1 {
+		t.Errorf("pending = %d actions, want the password change still scheduled", len(out.Pending))
+	}
+}
+
+// The index row carries the name that ?q= searches, and the change hook is
+// what tells the Finder mount to re-read a listing. A rename that updated
+// neither would be invisible until a restart.
+func TestARenameIsVisibleToSearchAndWakesTheWatcher(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	id := createShare(t, h, "3 files")
+
+	woken := make(chan string, 8)
+	st.SetChangeHook(func(owner string) { woken <- owner })
+
+	if rec := patchShare(t, h, id, `{"name":"Zebra Financials"}`); rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
+	}
+	select {
+	case <-woken:
+	default:
+		t.Error("a rename did not wake the change watcher")
+	}
+
+	page, total, err := st.ListPage(store.ListQuery{Name: "zebra", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(page) != 1 || page[0].ID != id {
+		t.Errorf("Name=zebra found %d rows (total %d), want the renamed share", len(page), total)
+	}
+}
