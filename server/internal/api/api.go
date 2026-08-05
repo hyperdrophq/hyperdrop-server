@@ -100,6 +100,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", h.login)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
 	mux.Handle("GET /api/me", h.auth(compressText(h.me)))
+	mux.Handle("GET /api/encodes", h.auth(h.encodeLookup))
 	mux.Handle("PATCH /api/me/password", h.auth(refuseReadOnly(h.st, h.changeOwnPassword)))
 	mux.Handle("POST /api/shares", h.auth(refuseReadOnly(h.st, refuseAtCapacity(h.st, h.createShare))))
 	mux.Handle("GET /api/shares", h.auth(compressText(h.listShares)))

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"strings"
 
 	"hyperdrop/server/internal/store"
@@ -44,4 +45,31 @@ func isHex(s string) bool {
 		}
 	}
 	return true
+}
+
+// encodeLookup answers GET /api/encodes?source=<sha>&profile=<p>: does this
+// account already hold an encode of that source under those settings?
+//
+// A separate route rather than reusing /link, because the client asks BEFORE
+// it has anything to link into: the whole point is to skip the encode, and it
+// cannot create a share to hold a file it has decided not to make yet. Answers
+// only from the caller's own index (store.EncodeFor).
+func (h *handler) encodeLookup(w http.ResponseWriter, r *http.Request) {
+	user := reqUser(r)
+	cm := store.CommitMeta{
+		SourceSHA256:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source"))),
+		EncodeProfile: strings.TrimSpace(r.URL.Query().Get("profile")),
+	}
+	if cm.SourceSHA256 == "" || cm.EncodeProfile == "" || !validSourceMeta(cm) {
+		writeError(w, http.StatusBadRequest, "source and profile are required")
+		return
+	}
+	sha, found := h.st.EncodeFor(user.Username, cm.SourceSHA256, cm.EncodeProfile)
+	if !found {
+		writeJSON(w, http.StatusOK, map[string]any{"found": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"found": true, "sha256": sha, "size": h.st.BlobSize(sha),
+	})
 }
