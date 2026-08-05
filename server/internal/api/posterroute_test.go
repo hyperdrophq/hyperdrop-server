@@ -45,7 +45,7 @@ func TestAProtectedSharesPosterIs404(t *testing.T) {
 	}
 	rec := doReq(t, h, "GET", "/og/"+id+"/poster.jpg", "", "")
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("protected poster served with %d — a frame leaked", rec.Code)
+		t.Fatalf("protected poster served with %d, a frame leaked", rec.Code)
 	}
 	if strings.Contains(rec.Body.String(), "frame") {
 		t.Fatal("protected poster bytes reached the response")
