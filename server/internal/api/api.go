@@ -146,6 +146,8 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /s/{id}/status", compressText(h.shareStatus))
 	mux.HandleFunc("GET /s/{id}/note", h.noteEnvelope)
 	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
+	mux.HandleFunc("GET /w/{id}", h.siteRoot)
+	mux.HandleFunc("GET /w/{id}/{path...}", h.siteFile)
 	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
 	mux.HandleFunc("GET /z/{id}", h.zipShare)
 	mux.HandleFunc("POST /p/{id}", h.passwordSubmit)
@@ -270,6 +272,7 @@ type shareOut struct {
 	Owner       string     `json:"owner,omitempty"`
 	Folder      bool       `json:"folder,omitempty"`
 	Kind        string     `json:"kind,omitempty"`
+	Entry       string     `json:"entry,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
@@ -328,7 +331,8 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 	// a truncated listing row still reports real figures.
 	count, total := sh.Totals()
 	out := shareOut{
-		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Kind: sh.Kind, CreatedAt: sh.CreatedAt,
+		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Kind: sh.Kind, Entry: sh.Entry,
+		CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Pending: pending, Files: files,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
@@ -416,14 +420,23 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		// Name: absent = unchanged. Unlike Password, "" is NOT "remove": a
 		// share has to have a name, so an empty one is a 400.
 		Name *string `json:"name"`
+		// Entry: absent = unchanged, "" = back to the file listing, a relpath
+		// = the page /s opens. Not checked against the file list, which may
+		// legitimately be empty when this is set: /s resolves it at serve time.
+		Entry *string `json:"entry"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" && req.Name == nil {
+	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" &&
+		req.Name == nil && req.Entry == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
+		return
+	}
+	if req.Entry != nil && *req.Entry != "" && !store.ValidRelPath(*req.Entry) {
+		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the share")
 		return
 	}
 	if req.ApplyInSeconds < 0 || (req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0) {
@@ -481,6 +494,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	if req.Name != nil {
 		opts.SetName, opts.Name = true, newName
 	}
+	if req.Entry != nil {
+		opts.SetEntry, opts.Entry = true, *req.Entry
+	}
 	if req.ApplyInSeconds == 0 {
 		if req.Password != nil {
 			opts.SetPassword, opts.PasswordHash = true, hash
@@ -494,7 +510,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
 		}
 	}
-	if opts.SetPassword || opts.SetExpiry || opts.SetName {
+	if opts.SetPassword || opts.SetExpiry || opts.SetName || opts.SetEntry {
 		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
 			return
 		}
@@ -550,9 +566,14 @@ const (
 
 func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name             string `json:"name"`
-		Folder           bool   `json:"folder"`
-		Kind             string `json:"kind"`
+		Name   string `json:"name"`
+		Folder bool   `json:"folder"`
+		Kind   string `json:"kind"`
+		// Entry: the relpath /s/{id} opens instead of the listing. Set at
+		// creation, when the manifest's files are all still pending, so it
+		// is validated as a path and resolved against the files at serve
+		// time.
+		Entry            string `json:"entry"`
 		Password         string `json:"password"`
 		ExpiresInSeconds int64  `json:"expiresInSeconds"`
 		// ReserveBytes: the client's total upload size — admission-checked
@@ -590,6 +611,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unknown share kind "+req.Kind)
 		return
 	}
+	if req.Entry != "" && !store.ValidRelPath(req.Entry) {
+		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the share")
+		return
+	}
 	if req.Kind == "note" && len(req.Files) > 0 {
 		writeError(w, http.StatusBadRequest, "secure notes take no file manifest")
 		return
@@ -615,7 +640,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder, Kind: req.Kind}
+	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
+		Kind: req.Kind, Entry: req.Entry}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
 	}

@@ -168,8 +168,8 @@ type Fingerprint string
 // any difference that matters shows up and nothing else does.
 func shareFingerprint(sh Share) Fingerprint {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\n%s\n%s\n%t\n%s\n%s\n%d\n%d\n",
-		sh.ID, sh.Name, sh.Owner, sh.Folder, sh.Kind,
+	fmt.Fprintf(h, "%s\n%s\n%s\n%t\n%s\n%s\n%s\n%d\n%d\n",
+		sh.ID, sh.Name, sh.Owner, sh.Folder, sh.Kind, sh.Entry,
 		sh.PasswordHash, sh.PasswordGen, sh.CreatedAt.UnixNano())
 	if sh.ExpiresAt != nil {
 		fmt.Fprintf(h, "exp:%d\n", sh.ExpiresAt.UnixNano())

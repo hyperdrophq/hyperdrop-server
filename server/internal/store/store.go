@@ -121,7 +121,16 @@ type Share struct {
 	// Kind distinguishes special share types. "" = regular files;
 	// "note" = a client-side-encrypted secure note (the single stored file
 	// is the ciphertext envelope; /s/{id} renders the decrypt page).
-	Kind      string    `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	// Entry is the relpath of the page /s/{id} opens instead of the listing:
+	// a shared folder of HTML renders as a site. Empty means the listing,
+	// which is every share that never asked for anything else.
+	//
+	// It is deliberately NOT checked against Files here. It is set at
+	// creation, where a manifest's files are all still pending, so there is
+	// nothing to check it against yet; /s resolves it at serve time and falls
+	// back to the listing when it names nothing.
+	Entry     string    `json:"entry,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	// ExpiresAt: when set, the share is gone after this instant (public
 	// routes 404, the sweeper deletes it). nil = never expires.
@@ -217,6 +226,7 @@ type CreateOptions struct {
 	Owner        string // "" = admin
 	Folder       bool
 	Kind         string     // "" = files, "note" = secure note
+	Entry        string     // relpath /s opens instead of the listing; "" = the listing
 	PasswordHash string     // bcrypt hash, or "" for an open share
 	ExpiresAt    *time.Time // nil = never
 	// Files declares the share's expected files up front: each becomes a
@@ -375,7 +385,7 @@ func New(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret,
-		replayGate: make(chan struct{}, bigReplaySlots),
+		replayGate:  make(chan struct{}, bigReplaySlots),
 		cacheBudget: commitCacheBudget()}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
 	if n := MaxSharesOverride(); n >= 0 {
@@ -522,6 +532,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	}
 	sh := Share{
 		ID: NewID(), Name: opts.Name, Owner: owner, Folder: opts.Folder, Kind: opts.Kind,
+		Entry:     opts.Entry,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
 		Files: files,
@@ -1412,6 +1423,11 @@ func checkShareRecord(id string, sh Share) error {
 	}
 	if sh.Truncated {
 		return fmt.Errorf("%w: refusing to write a truncated share record for %q", ErrBadRequest, id)
+	}
+	// An entry point becomes a URL path under /w/{id}/, so it owes the same
+	// validation every other stored relpath does. /w re-checks, harmlessly.
+	if sh.Entry != "" && !ValidRelPath(sh.Entry) {
+		return fmt.Errorf("%w: share %q entry %q is not a relative path", ErrBadRequest, id, sh.Entry)
 	}
 	return nil
 }

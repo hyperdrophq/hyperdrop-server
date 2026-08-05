@@ -79,6 +79,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
            color: var(--muted); font-size: .8rem; }
   footer strong { color: var(--ink); }
   .pending { color: var(--muted); font-style: italic; }
+  .note { color: var(--muted); font-size: .84rem; margin: 0 0 1.2rem; }
 </style>
 </head>
 <body>
@@ -90,7 +91,8 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 </div>
 </header>
 <hr class="rule">
-{{if .Count}}<a class="zip" href="/z/{{.ID}}">Download all (.zip)</a>{{end}}
+{{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/z/{{.ID}}">Download all (.zip)</a>{{end}}
+{{if .NoSiteReason}}<div class="note">{{.NoSiteReason}}</div>{{end}}
 {{if .Filter}}<div class="filter"><input id="q" type="search" placeholder="Filter {{.Count}} files by file or folder name…" autocomplete="off" spellcheck="false"><span id="qn" class="meta"></span></div>{{end}}
 <main>
 {{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
@@ -306,7 +308,15 @@ type listingData struct {
 	// Filter: show the name filter box (only worth its script past a size
 	// where scanning by eye stops working).
 	Filter bool
-	OG     template.HTML
+	// Site is the /w URL of this share's entry point, when it has one that
+	// resolves. Non-empty only on ?files=1, since otherwise the page would
+	// have redirected there.
+	Site string
+	// NoSiteReason explains, in one line, why a share holding HTML does not
+	// render as a site. Only the password case: an unstyled page with no
+	// explanation is the confusing outcome this prevents.
+	NoSiteReason string
+	OG           template.HTML
 }
 
 func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +348,18 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := sh.ID
+	// A share with an entry point IS a site: the link opens the page rather
+	// than the file list it is built from. ?files=1 is the listing's own
+	// address and the only way back, since the site page is the user's own
+	// HTML and injecting a way back into it would corrupt their document.
+	//
+	// Ahead of the single-file redirect so a one-page share with an entry
+	// still lands on its /w URL, where a relative reference could resolve,
+	// rather than on the /v slug URL, where none can.
+	if site := siteEntryURL(sh); site != "" && r.URL.Query().Get("files") != "1" {
+		http.Redirect(w, r, site, http.StatusFound)
+		return
+	}
 	if len(sh.Files) == 1 {
 		http.Redirect(w, r, "/v/"+id+"/"+sh.Files[0].Slug, http.StatusFound)
 		return
@@ -353,7 +375,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		total += f.Size
 		files = append(files, listingFile{
 			Name:    f.Path,
-			View:    "/v/" + id + "/" + f.Slug,
+			View:    viewURL(sh, f),
 			Down:    "/d/" + id + "/" + f.Slug,
 			Size:    humanSize(f.Size),
 			Pending: f.Pending,
@@ -366,7 +388,8 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		TotalSize: humanSize(total), Tree: tree, AnyPending: sh.AnyPending(),
 		Expand: len(sh.Files) <= listingCollapseAbove,
 		Filter: len(sh.Files) >= listingFilterAbove,
-		OG:     h.shareCard(r, sh).tags()}
+		Site:   siteEntryURL(sh), NoSiteReason: noSiteReason(sh),
+		OG: h.shareCard(r, sh).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
 	listingTmpl.Execute(w, data)

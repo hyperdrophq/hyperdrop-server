@@ -22,15 +22,51 @@ func resolveSlug(sh store.Share, slug string) (store.FileEntry, bool) {
 	return store.FileEntry{}, false
 }
 
-// serveFile resolves the slug against the share metadata, then streams the
-// file from disk (with Range support). View (inline=true) lets the browser
-// render what it can; types a browser can't render are served as attachment
-// outright — clients don't offer View links for them, but stale or
+// resolution is what a route's resolver made of the request path: a file, a
+// redirect to a different one, or nothing.
+type resolution struct {
+	file     store.FileEntry
+	ok       bool
+	redirect string
+}
+
+// fileRoute describes how one public payload route addresses a file and what
+// it may serve. Everything AFTER resolution is shared between /v, /d and /w,
+// deliberately: a file addressed by relpath has to be indistinguishable from
+// the same file addressed by slug, down to the sandbox header and the ETag.
+type fileRoute struct {
+	// inline serves the bytes for the browser to render rather than save.
+	inline bool
+	// allowBearer lets the share's owner (or an admin) past the password
+	// gate with a token. The DOWNLOAD route only.
+	allowBearer bool
+	// refuseProtected answers a password-protected share 404 instead of
+	// asking for the password. /w takes it, because it could only ever serve
+	// such a share half of itself: see site.go.
+	refuseProtected bool
+	resolve         func(*http.Request, store.Share) resolution
+}
+
+// slugResolve addresses a file by its public slug: /v and /d.
+func slugResolve(r *http.Request, sh store.Share) resolution {
+	f, ok := resolveSlug(sh, r.PathValue("path"))
+	return resolution{file: f, ok: ok}
+}
+
+// serveFile resolves the request path against the share metadata, then
+// streams the file from disk (with Range support). View (inline=true) lets the
+// browser render what it can; types a browser can't render are served as
+// attachment outright — clients don't offer View links for them, but stale or
 // hand-built /v URLs still degrade into a clean download.
-func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline, allowBearer bool) {
+func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
+	inline := rt.inline
 	sh, ok := h.visibleShare(r)
 	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if rt.refuseProtected && sh.PasswordHash != "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -38,16 +74,21 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, inline, allo
 	// DOWNLOAD route only (`hyperdrop fetch`, the Finder mount): no cookie is
 	// minted, /v stays exactly as public as it was, and an uploaded sandboxed
 	// page cannot ride this — it never holds a token.
-	if !(allowBearer && sh.PasswordHash != "" && h.bearerOwns(r, sh)) {
+	if !(rt.allowBearer && sh.PasswordHash != "" && h.bearerOwns(r, sh)) {
 		if sh, ok = h.enforceAccess(w, r, sh); !ok {
 			return
 		}
 	}
-	f, ok := resolveSlug(sh, r.PathValue("path"))
-	if !ok {
+	res := rt.resolve(r, sh)
+	if res.redirect != "" {
+		http.Redirect(w, r, res.redirect, http.StatusMovedPermanently)
+		return
+	}
+	if !res.ok {
 		http.NotFound(w, r)
 		return
 	}
+	f := res.file
 	// A link unfurler gets a metadata card instead of the bytes — it wants a
 	// preview, not the file. Ahead of the pending branch so early links
 	// preview from the moment they exist, and ahead of applyNoEmbed, which
@@ -121,9 +162,9 @@ func (h *handler) bearerOwns(r *http.Request, sh store.Share) bool {
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, true, false)
+	h.serveFile(w, r, fileRoute{inline: true, resolve: slugResolve})
 }
 
 func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, false, true)
+	h.serveFile(w, r, fileRoute{allowBearer: true, resolve: slugResolve})
 }

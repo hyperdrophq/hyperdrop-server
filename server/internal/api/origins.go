@@ -70,7 +70,7 @@ func (o Origins) CookieDomain() string {
 
 // isPayloadPath reports whether a path serves uploaded bytes.
 func isPayloadPath(path string) bool {
-	for _, p := range []string{"/v/", "/d/", "/z/"} {
+	for _, p := range []string{"/v/", "/d/", "/z/", "/w/"} {
 		if strings.HasPrefix(path, p) {
 			return true
 		}

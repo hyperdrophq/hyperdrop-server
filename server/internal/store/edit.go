@@ -43,6 +43,8 @@ type UpdateOptions struct {
 	ExpiresAt    *time.Time // nil with SetExpiry = never expires
 	SetName      bool
 	Name         string // valid and trimmed; the API layer has already checked it
+	SetEntry     bool
+	Entry        string // "" with SetEntry = back to the file listing
 }
 
 // hasDue reports whether any pending action's time has come.
@@ -145,6 +147,12 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	// name ?q= searches) and wakes the watchers behind the Finder mount.
 	if opts.SetName {
 		sh.Name = opts.Name
+	}
+	// Also never scheduled, and for the same reason: which page a link opens
+	// is not an access decision that can lapse. writeMeta refuses an entry
+	// that is not a relative path.
+	if opts.SetEntry {
+		sh.Entry = opts.Entry
 	}
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
