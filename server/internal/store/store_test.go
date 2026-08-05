@@ -121,7 +121,7 @@ func TestDeleteRemovesShare(t *testing.T) {
 func TestDeleteRemovesCorruptMetaShare(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("data"), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("data"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	// Truncated meta.json (e.g. power loss) must not strand the share: List

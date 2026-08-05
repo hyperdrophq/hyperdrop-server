@@ -165,7 +165,7 @@ func TestDeletingAnEvictedShareCorrectsTheTotals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, sh.ID)
@@ -308,7 +308,7 @@ func TestApplyDuePendingLeavesADegradedStoresTotalsAlone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, sh.ID)
@@ -357,7 +357,7 @@ func TestARebuildIsNeverObservableAsAHealthyEmptyServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -417,7 +417,7 @@ func TestASharesDeletedMidRebuildDoesNotComeBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, sh.ID)

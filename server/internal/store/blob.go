@@ -114,7 +114,7 @@ func isHexHash(s string) bool {
 // the given hash (and size, as a sanity check) already exists, it is
 // hardlinked into the share and recorded — no transfer needed. Returns the
 // committed entry.
-func (s *Store) LinkExisting(id, relPath, hash string, size int64) (FileEntry, error) {
+func (s *Store) LinkExisting(id, relPath, hash string, size int64, cm CommitMeta) (FileEntry, error) {
 	if !ValidRelPath(relPath) {
 		return FileEntry{}, fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
@@ -148,7 +148,7 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64) (FileEntry, e
 	if err := linkInto(blob, final, tmp+".lnk"); err != nil {
 		return FileEntry{}, err
 	}
-	return s.recordFile(id, relPath, size, hash)
+	return s.recordFile(id, relPath, size, hash, cm)
 }
 
 // removeIfOrphan deletes a blob file iff nothing else links it (nlink == 1:

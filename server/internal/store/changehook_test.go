@@ -53,7 +53,7 @@ func TestChangeHookFiresForEveryListingChange(t *testing.T) {
 	// uploading badge) and does NOT go through writeMeta — hooking that alone
 	// would miss every upload.
 	before := rec.count()
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if rec.count() == before {
@@ -132,7 +132,7 @@ func TestNoHookIsFine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hi"), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hi"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Delete(sh.ID); err != nil {

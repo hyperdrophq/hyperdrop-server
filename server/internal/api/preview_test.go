@@ -327,7 +327,7 @@ func TestExpiredShareHasNoCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddFile(sh.ID, "a.txt", strings.NewReader("bye"), 3); err != nil {
+	if _, err := st.AddFile(sh.ID, "a.txt", strings.NewReader("bye"), 3, store.CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.Get(sh.ID)

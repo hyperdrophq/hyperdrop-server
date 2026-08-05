@@ -200,11 +200,11 @@ func TestCancelPending(t *testing.T) {
 func TestReplaceEntry(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
-	if _, err := st.AddFile(sh.ID, "old.txt", strings.NewReader("old content"), -1); err != nil {
+	if _, err := st.AddFile(sh.ID, "old.txt", strings.NewReader("old content"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	oldSlug := fileBySuffix(t, st, sh.ID, "old.txt").Slug
-	if _, err := st.AddFile(sh.ID, "new.txt", strings.NewReader("new content"), -1); err != nil {
+	if _, err := st.AddFile(sh.ID, "new.txt", strings.NewReader("new content"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -228,7 +228,7 @@ func TestReplaceEntry(t *testing.T) {
 func TestReplaceEntrySamePathNoop(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
-	st.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), -1)
+	st.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), -1, CommitMeta{})
 	slug := fileBySuffix(t, st, sh.ID, "a.txt").Slug
 
 	got, err := st.ReplaceEntry(sh.ID, "a.txt", "a.txt")
@@ -243,7 +243,7 @@ func TestReplaceEntrySamePathNoop(t *testing.T) {
 func TestReplaceEntryMissingTarget(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
-	st.AddFile(sh.ID, "new.txt", strings.NewReader("x"), -1)
+	st.AddFile(sh.ID, "new.txt", strings.NewReader("x"), -1, CommitMeta{})
 	if _, err := st.ReplaceEntry(sh.ID, "new.txt", "ghost.txt"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}

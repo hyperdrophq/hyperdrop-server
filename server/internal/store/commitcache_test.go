@@ -161,7 +161,7 @@ func TestACacheCannotGrowPastTheBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 40; i++ {
-		if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%02d.txt", i), strings.NewReader("x"), 1); err != nil {
+		if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%02d.txt", i), strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -260,14 +260,14 @@ func TestSlugStableAcrossCacheDropAndRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("v1")), 2)
+	first, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("v1")), 2, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Drop every cache, then re-upload: the slug must survive the rebuild.
 	s.SetCommitCacheBudget(0)
 	s.SetCommitCacheBudget(1 << 20)
-	second, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("v2!!")), 4)
+	second, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("v2!!")), 4, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestEditMidUploadKeepsTheCacheExact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh.ID, "x.bin", bytes.NewReader(make([]byte, 100)), 100); err != nil {
+	if _, err := s.AddFile(sh.ID, "x.bin", bytes.NewReader(make([]byte, 100)), 100, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	// An edit rewrites the log via writeMeta; the warm cache must follow.
@@ -302,11 +302,11 @@ func TestEditMidUploadKeepsTheCacheExact(t *testing.T) {
 	}
 	// Replace x.bin at 200 B: allowed (200 <= 250) only if the replace
 	// credits the old 100 B correctly.
-	if _, err := s.AddFile(sh.ID, "x.bin", bytes.NewReader(make([]byte, 200)), 200); err != nil {
+	if _, err := s.AddFile(sh.ID, "x.bin", bytes.NewReader(make([]byte, 200)), 200, CommitMeta{}); err != nil {
 		t.Fatalf("replace within quota refused: %v", err)
 	}
 	// 200 + 100 > 250: must refuse.
-	if _, err := s.AddFile(sh.ID, "y.bin", bytes.NewReader(make([]byte, 100)), 100); !errors.Is(err, ErrQuota) {
+	if _, err := s.AddFile(sh.ID, "y.bin", bytes.NewReader(make([]byte, 100)), 100, CommitMeta{}); !errors.Is(err, ErrQuota) {
 		t.Fatalf("over-quota commit not refused: %v", err)
 	}
 	used, _ := s.OwnerUsage("alice")
@@ -333,7 +333,7 @@ func TestManifestEntryCommitsThroughTheCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	preminted := sh.Files[0].Slug
-	entry, err := s.AddFile(sh.ID, "one.txt", bytes.NewReader([]byte("abc")), 3)
+	entry, err := s.AddFile(sh.ID, "one.txt", bytes.NewReader([]byte("abc")), 3, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestUncachedCommitsMatchCachedOnes(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustAdd := func(rel, content string) FileEntry {
-			e, err := s.AddFile(sh.ID, rel, bytes.NewReader([]byte(content)), int64(len(content)))
+			e, err := s.AddFile(sh.ID, rel, bytes.NewReader([]byte(content)), int64(len(content)), CommitMeta{})
 			if err != nil {
 				t.Fatalf("%s: %v", rel, err)
 			}
@@ -444,10 +444,10 @@ func TestAdmissionTotalsAgreeCachedAndUncached(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("aaa")), 3); err != nil {
+		if _, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("aaa")), 3, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "b.txt", bytes.NewReader([]byte("bbbb")), 4); err != nil {
+		if _, err := s.AddFile(sh.ID, "b.txt", bytes.NewReader([]byte("bbbb")), 4, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		return s, sh

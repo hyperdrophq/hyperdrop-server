@@ -14,15 +14,15 @@ import (
 )
 
 // Ceilings, set at ~2x the values measured 2026-08-03 (see the t.Logf line):
-// - tailBytesPerLineCeiling: the {op,path,size} probe costs 251 B of GARBAGE
-//   per tail line (json decode state + the path string; nothing retained).
-//   The full replay allocates ~733 B/line and RETAINS ~280 B/file, so a
-//   regression back to materializing the tail lands far above this ceiling.
-// - cappedFractionOfFullCeiling: whole capped read vs whole full read,
-//   allocation-wise; measured 0.34.
-// - cappedRetainedBytesCeiling: what a capped read RETAINS while its result
-//   is referenced - the window, never the share. Measured 31 KB at a
-//   100-entry window over 50k files.
+//   - tailBytesPerLineCeiling: the {op,path,size} probe costs 251 B of GARBAGE
+//     per tail line (json decode state + the path string; nothing retained).
+//     The full replay allocates ~733 B/line and RETAINS ~280 B/file, so a
+//     regression back to materializing the tail lands far above this ceiling.
+//   - cappedFractionOfFullCeiling: whole capped read vs whole full read,
+//     allocation-wise; measured 0.34.
+//   - cappedRetainedBytesCeiling: what a capped read RETAINS while its result
+//     is referenced - the window, never the share. Measured 31 KB at a
+//     100-entry window over 50k files.
 const (
 	tailBytesPerLineCeiling     = 400
 	cappedFractionOfFullCeiling = 0.50

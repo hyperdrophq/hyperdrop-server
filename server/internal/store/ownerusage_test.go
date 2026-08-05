@@ -16,7 +16,7 @@ func newOwnerStore(t *testing.T) *Store {
 
 func addFile(t *testing.T, s *Store, id, rel, content string) {
 	t.Helper()
-	if _, err := s.AddFile(id, rel, strings.NewReader(content), int64(len(content))); err != nil {
+	if _, err := s.AddFile(id, rel, strings.NewReader(content), int64(len(content)), CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -115,14 +115,14 @@ func TestReservationShrinksOnCommit(t *testing.T) {
 	}
 	// Committing a 10-byte file must shrink the hold by 10 — the bytes are
 	// on disk now and would otherwise be double-counted against others.
-	if _, err := s.AddFile(sh.ID, "a.bin", strings.NewReader("0123456789"), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.bin", strings.NewReader("0123456789"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.reservedByOthers("someone-else"); got != 90 {
 		t.Fatalf("hold after 10-byte commit = %d, want 90", got)
 	}
 	// Committing more than remains floors at 0 and deletes the hold.
-	if _, err := s.AddFile(sh.ID, "b.bin", strings.NewReader(strings.Repeat("x", 95)), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "b.bin", strings.NewReader(strings.Repeat("x", 95)), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.reservedByOthers("someone-else"); got != 0 {

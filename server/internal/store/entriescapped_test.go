@@ -74,7 +74,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	t.Run("appends only", func(t *testing.T) {
 		sh, _ := s.CreateShare(CreateOptions{Name: "plain", Owner: "alice"})
 		for i := 0; i < 5; i++ {
-			if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%d.bin", i), strings.NewReader("data"), 4); err != nil {
+			if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%d.bin", i), strings.NewReader("data"), 4, CommitMeta{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -84,11 +84,11 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	t.Run("replace", func(t *testing.T) {
 		sh, _ := s.CreateShare(CreateOptions{Name: "repl", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
-			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := s.AddFile(sh.ID, "b.txt", strings.NewReader("v2!"), 3); err != nil {
+		if _, err := s.AddFile(sh.ID, "b.txt", strings.NewReader("v2!"), 3, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		assertCappedMatchesFull(t, s, sh.ID)
@@ -100,7 +100,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "b.txt", strings.NewReader("abc"), 3); err != nil {
+		if _, err := s.AddFile(sh.ID, "b.txt", strings.NewReader("abc"), 3, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		assertCappedMatchesFull(t, s, sh.ID)
@@ -109,12 +109,12 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	t.Run("delete then re-add via hand-written log", func(t *testing.T) {
 		sh, _ := s.CreateShare(CreateOptions{Name: "del", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
-			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		// Dirty the flag the way live code does, then append replay-only ops.
-		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), 2); err != nil {
+		if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), 2, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		f, err := os.OpenFile(s.entriesPath(sh.ID), os.O_WRONLY|os.O_APPEND, 0o644)
@@ -132,7 +132,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	t.Run("torn trailing line", func(t *testing.T) {
 		sh, _ := s.CreateShare(CreateOptions{Name: "torn", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
-			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -150,7 +150,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	t.Run("lying compact flag", func(t *testing.T) {
 		sh, _ := s.CreateShare(CreateOptions{Name: "liar", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
-			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2); err != nil {
+			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -176,7 +176,7 @@ func TestGetCappedZeroIsUncapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetCapped(sh.ID, 0)
@@ -407,7 +407,7 @@ func TestAppendOnlyCommitsKeepCompact(t *testing.T) {
 	}
 	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
 	for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
-		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("x"), 1); err != nil {
+		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -424,10 +424,10 @@ func TestSupersedingCommitMarksDirty(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), 2); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(metaOnDisk(t, s, sh.ID), `"entriesCompact": true`) {
@@ -447,7 +447,7 @@ func TestManifestCommitMarksDirty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("x"), 1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(metaOnDisk(t, s, sh.ID), `"entriesCompact": true`) {
@@ -465,7 +465,7 @@ func TestDirtyFlagWriteFailureAbortsTheCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	logBefore, err := os.ReadFile(s.entriesPath(sh.ID))
@@ -478,7 +478,7 @@ func TestDirtyFlagWriteFailureAbortsTheCommit(t *testing.T) {
 	if err := os.Mkdir(tmp, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), 2); err == nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), 2, CommitMeta{}); err == nil {
 		t.Fatal("superseding commit succeeded although the flag could not be persisted")
 	}
 	logAfter, err := os.ReadFile(s.entriesPath(sh.ID))

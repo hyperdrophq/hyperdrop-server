@@ -33,7 +33,7 @@ func TestGetRejectsForgedMetaPlantedInFilesDir(t *testing.T) {
 		t.Fatalf("CreateShare: %v", err)
 	}
 	forged := `{"id":"VICTIMSHR1","name":"pwned","owner":"attacker","passwordGen":0}`
-	if _, err := s.AddFile(sh.ID, "meta.json", strings.NewReader(forged), int64(len(forged))); err != nil {
+	if _, err := s.AddFile(sh.ID, "meta.json", strings.NewReader(forged), int64(len(forged)), CommitMeta{}); err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
 	if _, err := s.Get(sh.ID + "/files"); !errors.Is(err, ErrNotFound) {

@@ -8,10 +8,10 @@ import (
 func TestCommitRecordsMime(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sh, _ := s.CreateShare(CreateOptions{Name: "m"})
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh.ID, "blob.bin", strings.NewReader("\x00\x01\x02\xff"), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "blob.bin", strings.NewReader("\x00\x01\x02\xff"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.Get(sh.ID)
@@ -30,11 +30,11 @@ func TestCommitRecordsMime(t *testing.T) {
 func TestLinkExistingRecordsMime(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sh1, _ := s.CreateShare(CreateOptions{Name: "src"})
-	s.AddFile(sh1.ID, "doc.txt", strings.NewReader("dedup me"), -1)
+	s.AddFile(sh1.ID, "doc.txt", strings.NewReader("dedup me"), -1, CommitMeta{})
 	src, _ := s.Get(sh1.ID)
 
 	sh2, _ := s.CreateShare(CreateOptions{Name: "dst"})
-	if _, err := s.LinkExisting(sh2.ID, "copy.txt", src.Files[0].SHA256, src.Files[0].Size); err != nil {
+	if _, err := s.LinkExisting(sh2.ID, "copy.txt", src.Files[0].SHA256, src.Files[0].Size, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	dst, _ := s.Get(sh2.ID)
@@ -47,7 +47,7 @@ func TestResumableCommitRecordsMime(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sh, _ := s.CreateShare(CreateOptions{Name: "r"})
 	body := "resumable text content"
-	if _, committed, err := s.AddFileAt(sh.ID, "r.txt", strings.NewReader(body), 0, int64(len(body))); err != nil || !committed {
+	if _, committed, err := s.AddFileAt(sh.ID, "r.txt", strings.NewReader(body), 0, int64(len(body)), CommitMeta{}); err != nil || !committed {
 		t.Fatalf("AddFileAt: committed=%v err=%v", committed, err)
 	}
 	got, _ := s.Get(sh.ID)

@@ -24,7 +24,7 @@ func idleVolume(t *testing.T) *Store {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AddFile(sh.ID, "f.bin", strings.NewReader("payload"), 7); err != nil {
+		if _, err := s.AddFile(sh.ID, "f.bin", strings.NewReader("payload"), 7, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		if name == "scheduled" {

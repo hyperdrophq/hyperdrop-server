@@ -38,7 +38,7 @@ func TestExpiredShareGate404(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddFile(sh.ID, "a.txt", strings.NewReader("data"), 4); err != nil {
+	if _, err := st.AddFile(sh.ID, "a.txt", strings.NewReader("data"), 4, store.CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.Get(sh.ID)

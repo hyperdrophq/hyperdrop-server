@@ -44,7 +44,7 @@ func addShare(t *testing.T, st *store.Store, name string, body []byte) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddFile(sh.ID, "f.bin", bytes.NewReader(body), int64(len(body))); err != nil {
+	if _, err := st.AddFile(sh.ID, "f.bin", bytes.NewReader(body), int64(len(body)), store.CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	return sh.ID

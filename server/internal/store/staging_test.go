@@ -20,7 +20,7 @@ func TestUploadCannotCorruptABlobViaADotPartFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry, err := s.AddFile(victim.ID, "secret.txt",
-		strings.NewReader(victimData), int64(len(victimData)))
+		strings.NewReader(victimData), int64(len(victimData)), CommitMeta{})
 	if err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
@@ -31,12 +31,12 @@ func TestUploadCannotCorruptABlobViaADotPartFilename(t *testing.T) {
 	}
 	// Dedup hardlinks the victim's blob into the attacker's share under a
 	// name that collides with the staging file for "x".
-	if _, err := s.LinkExisting(attacker.ID, "x.part", entry.SHA256, entry.Size); err != nil {
+	if _, err := s.LinkExisting(attacker.ID, "x.part", entry.SHA256, entry.Size, CommitMeta{}); err != nil {
 		t.Fatalf("LinkExisting: %v", err)
 	}
 	const attackerData = "ATTACKER CONTENT"
 	if _, err := s.AddFile(attacker.ID, "x",
-		strings.NewReader(attackerData), int64(len(attackerData))); err != nil {
+		strings.NewReader(attackerData), int64(len(attackerData)), CommitMeta{}); err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
 
@@ -59,7 +59,7 @@ func TestResumableUploadCannotAppendIntoABlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry, err := s.AddFile(victim.ID, "secret.txt",
-		strings.NewReader(victimData), int64(len(victimData)))
+		strings.NewReader(victimData), int64(len(victimData)), CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,12 +68,12 @@ func TestResumableUploadCannotAppendIntoABlob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.LinkExisting(attacker.ID, "x.part", entry.SHA256, entry.Size); err != nil {
+	if _, err := s.LinkExisting(attacker.ID, "x.part", entry.SHA256, entry.Size, CommitMeta{}); err != nil {
 		t.Fatalf("LinkExisting: %v", err)
 	}
 	// Offset = the blob's own length, so the append is accepted rather than
 	// bouncing off the resume offset check.
-	_, _, _ = s.AddFileAt(attacker.ID, "x", strings.NewReader("APPENDED"), entry.Size, 1024)
+	_, _, _ = s.AddFileAt(attacker.ID, "x", strings.NewReader("APPENDED"), entry.Size, 1024, CommitMeta{})
 
 	got, err := os.ReadFile(mustFilePath(t, s, victim.ID, "secret.txt"))
 	if err != nil {
@@ -94,12 +94,12 @@ func TestAShareCanHoldFilesNamedLikeInternalArtifacts(t *testing.T) {
 	}
 	for _, name := range []string{"a.part", "a.part.hash", "a.lnk", "notes.txt"} {
 		body := "content of " + name
-		if _, err := s.AddFile(sh.ID, name, strings.NewReader(body), int64(len(body))); err != nil {
+		if _, err := s.AddFile(sh.ID, name, strings.NewReader(body), int64(len(body)), CommitMeta{}); err != nil {
 			t.Fatalf("AddFile(%q): %v", name, err)
 		}
 	}
 	// Committing "a" must not disturb any of the above.
-	if _, err := s.AddFile(sh.ID, "a", strings.NewReader("plain a"), 7); err != nil {
+	if _, err := s.AddFile(sh.ID, "a", strings.NewReader("plain a"), 7, CommitMeta{}); err != nil {
 		t.Fatalf("AddFile(a): %v", err)
 	}
 	for _, name := range []string{"a.part", "a.part.hash", "a.lnk", "notes.txt"} {

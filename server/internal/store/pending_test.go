@@ -68,7 +68,7 @@ func TestCommitClearsPendingKeepsSlug(t *testing.T) {
 		t.Fatal(err)
 	}
 	preSlug := sh.Files[0].Slug
-	entry, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5)
+	entry, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}

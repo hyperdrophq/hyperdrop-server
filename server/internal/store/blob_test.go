@@ -36,10 +36,10 @@ func TestAddFileDedupsIntoBlobs(t *testing.T) {
 
 	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
 	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
-	if _, err := s.AddFile(sh1.ID, "f.txt", strings.NewReader(content), -1); err != nil {
+	if _, err := s.AddFile(sh1.ID, "f.txt", strings.NewReader(content), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh2.ID, "other.txt", strings.NewReader(content), -1); err != nil {
+	if _, err := s.AddFile(sh2.ID, "other.txt", strings.NewReader(content), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -62,9 +62,9 @@ func TestAddFileDedupsIntoBlobs(t *testing.T) {
 func TestReuploadReplacesLinkKeepsSlug(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sh, _ := s.CreateShare(CreateOptions{Name: "a"})
-	s.AddFile(sh.ID, "f.txt", strings.NewReader("v1"), -1)
+	s.AddFile(sh.ID, "f.txt", strings.NewReader("v1"), -1, CommitMeta{})
 	before, _ := s.Get(sh.ID)
-	s.AddFile(sh.ID, "f.txt", strings.NewReader("v2 longer"), -1)
+	s.AddFile(sh.ID, "f.txt", strings.NewReader("v2 longer"), -1, CommitMeta{})
 	after, _ := s.Get(sh.ID)
 	if after.Files[0].Slug != before.Files[0].Slug {
 		t.Fatal("slug changed on re-upload")
@@ -83,13 +83,13 @@ func TestResumableCommitDedups(t *testing.T) {
 	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
 	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
 	content := "resumable content body"
-	s.AddFile(sh1.ID, "x", strings.NewReader(content), -1)
+	s.AddFile(sh1.ID, "x", strings.NewReader(content), -1, CommitMeta{})
 	// Upload the same content via the offset path in two chunks.
 	half := int64(len(content) / 2)
-	if _, done, err := s.AddFileAt(sh2.ID, "y", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil || done {
+	if _, done, err := s.AddFileAt(sh2.ID, "y", strings.NewReader(content[:half]), 0, int64(len(content)), CommitMeta{}); err != nil || done {
 		t.Fatalf("first chunk: done=%v err=%v", done, err)
 	}
-	_, done, err := s.AddFileAt(sh2.ID, "y", strings.NewReader(content[half:]), half, int64(len(content)))
+	_, done, err := s.AddFileAt(sh2.ID, "y", strings.NewReader(content[half:]), half, int64(len(content)), CommitMeta{})
 	if err != nil || !done {
 		t.Fatalf("second chunk: done=%v err=%v", done, err)
 	}
@@ -109,9 +109,9 @@ func TestDeleteGCsOrphanedBlobs(t *testing.T) {
 	s, _ := New(dir)
 	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
 	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
-	s.AddFile(sh1.ID, "shared.txt", strings.NewReader("both have this"), -1)
-	s.AddFile(sh2.ID, "shared.txt", strings.NewReader("both have this"), -1)
-	s.AddFile(sh1.ID, "only1.txt", strings.NewReader("only share one"), -1)
+	s.AddFile(sh1.ID, "shared.txt", strings.NewReader("both have this"), -1, CommitMeta{})
+	s.AddFile(sh2.ID, "shared.txt", strings.NewReader("both have this"), -1, CommitMeta{})
+	s.AddFile(sh1.ID, "only1.txt", strings.NewReader("only share one"), -1, CommitMeta{})
 
 	if err := s.Delete(sh1.ID); err != nil {
 		t.Fatal(err)
@@ -167,12 +167,12 @@ func TestLinkExisting(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
 	content := "content to be linked"
-	s.AddFile(sh1.ID, "orig.txt", strings.NewReader(content), -1)
+	s.AddFile(sh1.ID, "orig.txt", strings.NewReader(content), -1, CommitMeta{})
 	g1, _ := s.Get(sh1.ID)
 	hash := g1.Files[0].SHA256
 
 	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
-	entry, err := s.LinkExisting(sh2.ID, "copy.txt", hash, int64(len(content)))
+	entry, err := s.LinkExisting(sh2.ID, "copy.txt", hash, int64(len(content)), CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,13 +189,13 @@ func TestLinkExisting(t *testing.T) {
 	}
 	// Unknown hash and size mismatch both miss.
 	bogus := strings.Repeat("ab", 32)
-	if _, err := s.LinkExisting(sh2.ID, "x.txt", bogus, 5); !errors.Is(err, ErrNoBlob) {
+	if _, err := s.LinkExisting(sh2.ID, "x.txt", bogus, 5, CommitMeta{}); !errors.Is(err, ErrNoBlob) {
 		t.Fatalf("unknown hash: %v, want ErrNoBlob", err)
 	}
-	if _, err := s.LinkExisting(sh2.ID, "x.txt", hash, 999); !errors.Is(err, ErrNoBlob) {
+	if _, err := s.LinkExisting(sh2.ID, "x.txt", hash, 999, CommitMeta{}); !errors.Is(err, ErrNoBlob) {
 		t.Fatalf("size mismatch: %v, want ErrNoBlob", err)
 	}
-	if _, err := s.LinkExisting(sh2.ID, "x.txt", "nothex", 1); !errors.Is(err, ErrBadRequest) {
+	if _, err := s.LinkExisting(sh2.ID, "x.txt", "nothex", 1, CommitMeta{}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("bad hash: %v, want ErrBadRequest", err)
 	}
 }

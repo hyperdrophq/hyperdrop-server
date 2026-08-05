@@ -23,7 +23,7 @@ func TestShareFingerprintsChangeWithEntries(t *testing.T) {
 
 	// Committing a file must change the fingerprint — otherwise a delta pass
 	// silently drops files added to a share the bulk pass already copied.
-	if _, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("hi")), 2); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", bytes.NewReader([]byte("hi")), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := s.ShareFingerprints()
@@ -86,7 +86,7 @@ func TestFingerprintMatchesAcrossStores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := src.AddFile(sh.ID, "a/b.txt", bytes.NewReader(payload), int64(len(payload))); err != nil {
+	if _, err := src.AddFile(sh.ID, "a/b.txt", bytes.NewReader(payload), int64(len(payload)), CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	full, err := src.Get(sh.ID)

@@ -40,7 +40,7 @@ func TestReserveQuota(t *testing.T) {
 	}
 	// Other owners are untouched by alice's quota.
 	c, _ := s.CreateShare(CreateOptions{Name: "c", Owner: "bob"})
-	if err := s.Reserve(c.ID, "bob", 1 << 20); err != nil {
+	if err := s.Reserve(c.ID, "bob", 1<<20); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -69,7 +69,7 @@ func TestReserveMaxShare(t *testing.T) {
 func TestUploadAdmissionQuota(t *testing.T) {
 	s := limitedStore(t, 10, 0)
 	a, _ := s.CreateShare(CreateOptions{Name: "a", Owner: "alice"})
-	_, err := s.AddFile(a.ID, "f", strings.NewReader(strings.Repeat("x", 50)), 50)
+	_, err := s.AddFile(a.ID, "f", strings.NewReader(strings.Repeat("x", 50)), 50, CommitMeta{})
 	if !errors.Is(err, ErrQuota) {
 		t.Fatalf("admission: want ErrQuota, got %v", err)
 	}
@@ -79,7 +79,7 @@ func TestUploadAdmissionMaxShare(t *testing.T) {
 	s := limitedStore(t, 0, 10)
 	a, _ := s.CreateShare(CreateOptions{Name: "a", Owner: "alice"})
 	addFile(t, s, a.ID, "one", "123456")
-	_, err := s.AddFile(a.ID, "two", strings.NewReader("1234567"), 7)
+	_, err := s.AddFile(a.ID, "two", strings.NewReader("1234567"), 7, CommitMeta{})
 	if !errors.Is(err, ErrShareTooBig) {
 		t.Fatalf("6 + 7 > 10: want ErrShareTooBig, got %v", err)
 	}
@@ -90,7 +90,7 @@ func TestCommitRecheckRollsBack(t *testing.T) {
 	a, _ := s.CreateShare(CreateOptions{Name: "a", Owner: "alice"})
 	// Declared size -1 (unknown) sails past admission; the commit re-check
 	// must catch the oversize and roll the file back.
-	_, err := s.AddFile(a.ID, "f", strings.NewReader(strings.Repeat("x", 50)), -1)
+	_, err := s.AddFile(a.ID, "f", strings.NewReader(strings.Repeat("x", 50)), -1, CommitMeta{})
 	if !errors.Is(err, ErrQuota) {
 		t.Fatalf("commit re-check: want ErrQuota, got %v", err)
 	}
@@ -106,7 +106,7 @@ func TestCommitRecheckRollsBack(t *testing.T) {
 func TestZeroLimitsUnlimited(t *testing.T) {
 	s := limitedStore(t, 0, 0)
 	a, _ := s.CreateShare(CreateOptions{Name: "a", Owner: "alice"})
-	if err := s.Reserve(a.ID, "alice", 1 << 30); err != nil {
+	if err := s.Reserve(a.ID, "alice", 1<<30); err != nil {
 		t.Fatal(err)
 	}
 	addFile(t, s, a.ID, "f", strings.Repeat("x", 1000))

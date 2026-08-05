@@ -47,7 +47,7 @@ func TestSweepEmptyMatrix(t *testing.T) {
 	freshEmpty, _ := s.CreateShare(CreateOptions{Name: "fresh-empty"}) // inside grace
 
 	withFile, _ := s.CreateShare(CreateOptions{Name: "has-file"})
-	s.AddFile(withFile.ID, "f.txt", strings.NewReader("x"), -1)
+	s.AddFile(withFile.ID, "f.txt", strings.NewReader("x"), -1, CommitMeta{})
 	backdate(t, s, withFile.ID, 2*time.Hour)
 
 	activePart, _ := s.CreateShare(CreateOptions{Name: "uploading"})

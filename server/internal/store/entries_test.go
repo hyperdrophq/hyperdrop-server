@@ -35,7 +35,7 @@ func TestCommitAppendsOneRecord(t *testing.T) {
 	prev := sizeOf(logPath)
 	for i := 0; i < 20; i++ {
 		rel := fmt.Sprintf("f%03d.bin", i)
-		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("payload"), 7); err != nil {
+		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("payload"), 7, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		now := sizeOf(logPath)
@@ -78,11 +78,11 @@ func TestReUploadSupersedesRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh, _ := s.CreateShare(CreateOptions{Name: "one", Owner: "alice"})
-	first, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2)
+	first, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("version2"), 8); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("version2"), 8, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(sh.ID)
@@ -110,7 +110,7 @@ func TestTornFinalLineIsIgnored(t *testing.T) {
 	}
 	sh, _ := s.CreateShare(CreateOptions{Name: "folder", Owner: "alice"})
 	for _, rel := range []string{"a.txt", "b.txt"} {
-		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("x"), 1); err != nil {
+		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -181,7 +181,7 @@ func TestOwnerUsageTracksAppendedCommits(t *testing.T) {
 	}
 	sh, _ := s.CreateShare(CreateOptions{Name: "folder", Owner: "alice"})
 	for i := 0; i < 5; i++ {
-		if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%d.bin", i), strings.NewReader("1234567890"), 10); err != nil {
+		if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%d.bin", i), strings.NewReader("1234567890"), 10, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}

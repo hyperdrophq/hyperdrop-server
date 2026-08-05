@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -799,6 +800,19 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		expected = -1 // wire length says nothing about the stored (original) size
 	}
 
+	// What the client says this file was ENCODED FROM. Query parameters rather
+	// than headers to sit beside ?replaces= and ?replaceAll=, and both are
+	// unverifiable assertions, which is why the index over them is per owner
+	// (see store/sourceindex.go).
+	cm := store.CommitMeta{
+		SourceSHA256:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sourceSha256"))),
+		EncodeProfile: strings.TrimSpace(r.URL.Query().Get("encodeProfile")),
+	}
+	if !validSourceMeta(cm) {
+		writeError(w, http.StatusBadRequest, "invalid sourceSha256 or encodeProfile")
+		return
+	}
+
 	// Offset mode (resumable): Upload-Offset + Upload-Total headers append to
 	// the pending .part; header-less PUT keeps legacy full-replace semantics.
 	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
@@ -813,7 +827,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
 			return
 		}
-		entry, committed, err := h.st.AddFileAt(id, rel, body, offset, total)
+		entry, committed, err := h.st.AddFileAt(id, rel, body, offset, total, cm)
 		var oe *store.OffsetError
 		switch {
 		case errors.As(err, &oe):
@@ -832,7 +846,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entry, err := h.st.AddFile(id, rel, body, expected)
+	entry, err := h.st.AddFile(id, rel, body, expected, cm)
 	if err != nil {
 		h.writeUploadError(w, err)
 		return
@@ -885,8 +899,14 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 		Path   string `json:"path"`
 		SHA256 string `json:"sha256"`
 		Size   int64  `json:"size"`
+		// The alternative key: "do you already hold an encode of THIS
+		// source under THESE settings?" Answered from the caller's own
+		// index only (store.EncodeFor), never server-wide.
+		SourceSHA256  string `json:"sourceSha256"`
+		EncodeProfile string `json:"encodeProfile"`
 	}
-	if _, _, ok := h.ownedShareMeta(w, r); !ok {
+	_, user, ok := h.ownedShareMeta(w, r)
+	if !ok {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -894,7 +914,33 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	entry, err := h.st.LinkExisting(r.PathValue("id"), req.Path, req.SHA256, req.Size)
+	cm := store.CommitMeta{}
+	sha, size := req.SHA256, req.Size
+	// Source-hash mode: resolve to a content hash first. The size comes from
+	// the stored blob, because a client asking this question has NOT encoded
+	// anything and cannot know how big the answer is.
+	if req.SourceSHA256 != "" || req.EncodeProfile != "" {
+		cm = store.CommitMeta{
+			SourceSHA256:  strings.ToLower(strings.TrimSpace(req.SourceSHA256)),
+			EncodeProfile: strings.TrimSpace(req.EncodeProfile),
+		}
+		if !validSourceMeta(cm) {
+			writeError(w, http.StatusBadRequest, "invalid sourceSha256 or encodeProfile")
+			return
+		}
+		found, ok := h.st.EncodeFor(user.Username, cm.SourceSHA256, cm.EncodeProfile)
+		if !ok {
+			writeError(w, http.StatusNotFound, "no encode for that source")
+			return
+		}
+		sha = found
+		size = h.st.BlobSize(found)
+		if size <= 0 {
+			writeError(w, http.StatusNotFound, "no blob")
+			return
+		}
+	}
+	entry, err := h.st.LinkExisting(r.PathValue("id"), req.Path, sha, size, cm)
 	switch {
 	case errors.Is(err, store.ErrNoBlob):
 		writeError(w, http.StatusNotFound, "no blob")

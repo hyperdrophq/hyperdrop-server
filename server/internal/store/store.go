@@ -100,6 +100,14 @@ type FileEntry struct {
 	// exist before the bytes arrive; Size is the client-declared expected
 	// size and Mime an extension guess until commit overwrites both.
 	Pending bool `json:"pending,omitempty"`
+	// SourceSHA256 is the hash of the file this one was ENCODED FROM, and
+	// EncodeProfile identifies the settings that produced it. Both are set
+	// only by a client that re-encoded something, and both are ASSERTIONS
+	// that nothing can verify: the server has no encoder and never sees the
+	// source. That is why the index over them is per OWNER (see
+	// sourceindex.go) while the content-hash dedup stays server-wide.
+	SourceSHA256  string `json:"sourceSha256,omitempty"`
+	EncodeProfile string `json:"encodeProfile,omitempty"`
 	// CommittedAt is when the bytes landed. It is what the Finder mount
 	// shows as Date Modified, so a replace — which keeps the slug — moves
 	// it. nil on a pending manifest entry (nothing has been committed) and
@@ -286,6 +294,9 @@ type Store struct {
 	// index is the share listing index (see shareindex.go). Maintained at the
 	// same choke points as owners; built by the same startup pass.
 	index shareIndex
+	// sources maps "encoded from X under profile P" to the resulting blob,
+	// per OWNER. See sourceindex.go for why the scope is a security boundary.
+	sources *sourceIndex
 	// maxShares bounds the listing index (0 = unbounded). Computed from the
 	// process memory limit at New; see indexbudget.go for why the index's
 	// size is the server's share ceiling.
@@ -385,6 +396,7 @@ func New(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret,
+		sources:     newSourceIndex(),
 		replayGate:  make(chan struct{}, bigReplaySlots),
 		cacheBudget: commitCacheBudget()}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
@@ -904,7 +916,7 @@ func (s *Store) expiryCandidates() ([]string, error) {
 // pre-check. The write is atomic: bytes go to <path>.part first and are
 // renamed into place only after a full copy, so a dropped upload can never
 // leave a truncated file at the final path. Returns the committed entry.
-func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (FileEntry, error) {
+func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64, cm CommitMeta) (FileEntry, error) {
 	unlock := s.lockPath(id, relPath)
 	defer unlock()
 	final, err := s.prepareWrite(id, relPath, expectedSize)
@@ -926,7 +938,7 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64) (Fi
 		removePart(part)
 		return FileEntry{}, err
 	}
-	return s.commitAndRecord(id, relPath, part, final, n, hex.EncodeToString(h.Sum(nil)))
+	return s.commitAndRecord(id, relPath, part, final, n, hex.EncodeToString(h.Sum(nil)), cm)
 }
 
 // prepareWrite runs the shared upload preamble - path validation, share
@@ -1025,13 +1037,13 @@ func CopyBuffer(dst io.Writer, src io.Reader) (int64, error) {
 // commitAndRecord folds the completed .part into the blob store and records
 // the file in meta.json. hash is the streamed sha256 when the caller has one,
 // "" to hash the .part from disk (the resumable fallback).
-func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, hash string) (FileEntry, error) {
+func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, hash string, cm CommitMeta) (FileEntry, error) {
 	hash, err := s.commitPart(part, final, hash)
 	if err != nil {
 		removePart(part)
 		return FileEntry{}, err
 	}
-	return s.recordFile(id, relPath, size, hash)
+	return s.recordFile(id, relPath, size, hash, cm)
 }
 
 // recordFile upserts relPath into the share's entry log after the file has
@@ -1040,7 +1052,14 @@ func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, has
 // the commit cache replace the full replay a commit used to pay
 // (see commitcache.go); a share the cache cannot hold falls back to the
 // replay, which is exactly the old cost.
-func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEntry, error) {
+// CommitMeta is what a client can say ABOUT a commit beyond its bytes. The
+// zero value is an ordinary upload; a re-encode carries where it came from.
+type CommitMeta struct {
+	SourceSHA256  string
+	EncodeProfile string
+}
+
+func (s *Store) recordFile(id, relPath string, size int64, hash string, cm CommitMeta) (FileEntry, error) {
 	var mimeType string
 	if final, err := s.FilePath(id, relPath); err == nil {
 		mimeType = mimetype.DetectPath(final, path.Base(relPath))
@@ -1064,7 +1083,8 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash,
-		Mime: mimeType, CommittedAt: &now}
+		Mime: mimeType, CommittedAt: &now,
+		SourceSHA256: cm.SourceSHA256, EncodeProfile: cm.EncodeProfile}
 	if t.existed && t.old.slug != "" {
 		entry.Slug = t.old.slug // keep links stable on re-upload
 	}
@@ -1112,6 +1132,14 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string) (FileEnt
 		s.makeRoomLocked(0)
 	}
 	s.noteShareCommit(meta, newBytes, newCommitted, newFiles)
+	// The re-encode claim rides the COMMIT path, not writeMeta. recordFile
+	// deliberately bypasses writeMeta (see the change hook, which was caught
+	// by exactly this), so hooking noteShareMeta alone would index a claim
+	// only when some later meta write happened to rewrite the share, which
+	// for an ordinary upload is never.
+	if s.sources != nil && cm.SourceSHA256 != "" {
+		s.sources.note(meta.Owner, id, cm.SourceSHA256, cm.EncodeProfile, hash)
+	}
 	s.changed(meta.Owner)
 	// The bytes are on disk now - stop counting them against the hold too.
 	s.ConsumeReservation(id, size)
@@ -1155,7 +1183,7 @@ func (s *Store) PartSize(id, relPath string) (int64, error) {
 // AddFile, a failed write KEEPS the .part file: it is the resume state the
 // client comes back for. On commit the returned entry is the committed file;
 // on a clean partial only its Size (the pending bytes) is meaningful.
-func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) (FileEntry, bool, error) {
+func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64, cm CommitMeta) (FileEntry, bool, error) {
 	if offset < 0 || total <= 0 || offset > total {
 		return FileEntry{}, false, fmt.Errorf("%w: bad offset %d / total %d", ErrBadRequest, offset, total)
 	}
@@ -1213,7 +1241,7 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64) 
 	if h != nil {
 		hash = hex.EncodeToString(h.Sum(nil))
 	}
-	entry, err := s.commitAndRecord(id, relPath, part, final, size, hash)
+	entry, err := s.commitAndRecord(id, relPath, part, final, size, hash, cm)
 	if err != nil {
 		return FileEntry{}, false, err
 	}

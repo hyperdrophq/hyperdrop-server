@@ -16,7 +16,7 @@ func TestAddFileAtAppendAndCommit(t *testing.T) {
 	sh, _ := s.CreateShare(CreateOptions{Name: "big"})
 
 	// First half: clean EOF short of total → kept as pending, not committed.
-	entry, committed, err := s.AddFileAt(sh.ID, "big.bin", strings.NewReader("hello "), 0, 11)
+	entry, committed, err := s.AddFileAt(sh.ID, "big.bin", strings.NewReader("hello "), 0, 11, CommitMeta{})
 	if err != nil {
 		t.Fatalf("first AddFileAt: %v", err)
 	}
@@ -28,7 +28,7 @@ func TestAddFileAtAppendAndCommit(t *testing.T) {
 	}
 
 	// Remainder from offset 6 → committed.
-	entry, committed, err = s.AddFileAt(sh.ID, "big.bin", strings.NewReader("world"), 6, 11)
+	entry, committed, err = s.AddFileAt(sh.ID, "big.bin", strings.NewReader("world"), 6, 11, CommitMeta{})
 	if err != nil {
 		t.Fatalf("second AddFileAt: %v", err)
 	}
@@ -51,10 +51,10 @@ func TestAddFileAtAppendAndCommit(t *testing.T) {
 func TestAddFileAtOffsetMismatch(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
-	if _, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("1234"), 0, 10); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("1234"), 0, 10, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("56"), 2, 10)
+	_, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("56"), 2, 10, CommitMeta{})
 	var oe *OffsetError
 	if !errors.As(err, &oe) {
 		t.Fatalf("err = %v, want *OffsetError", err)
@@ -71,7 +71,7 @@ func TestAddFileAtOffsetMismatch(t *testing.T) {
 func TestAddFileAtBodyExceedsTotal(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
-	_, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("way too many bytes"), 0, 4)
+	_, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("way too many bytes"), 0, 4, CommitMeta{})
 	if !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("err = %v, want ErrBadRequest", err)
 	}
@@ -86,18 +86,18 @@ func TestAddFileAtZeroRemainingCommits(t *testing.T) {
 	// the client re-PUTs from offset==total with an empty body → commit.
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
-	if _, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("full"), 0, 4); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("full"), 0, 4, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	// First call already committed (reached total); simulate the lost-response
 	// case instead: pending part at total, then empty-body commit.
-	if _, _, err := s.AddFileAt(sh.ID, "b.bin", strings.NewReader("fu"), 0, 4); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "b.bin", strings.NewReader("fu"), 0, 4, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.AddFileAt(sh.ID, "b.bin", strings.NewReader("ll"), 2, 4); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "b.bin", strings.NewReader("ll"), 2, 4, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	entry, committed, err := s.AddFileAt(sh.ID, "c.bin", strings.NewReader(""), 0, 4)
+	entry, committed, err := s.AddFileAt(sh.ID, "c.bin", strings.NewReader(""), 0, 4, CommitMeta{})
 	if err != nil || committed || entry.Size != 0 {
 		t.Fatalf("empty first chunk = (%d, %v, %v), want (0, false, nil)", entry.Size, committed, err)
 	}
@@ -133,14 +133,14 @@ func TestResumableCommitHashAcrossPUTs(t *testing.T) {
 	sum := sha256.Sum256([]byte(content))
 	want := hex.EncodeToString(sum[:])
 
-	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content)), CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	part := partPath(s, sh.ID, "f.bin")
 	if _, err := os.Stat(part + partHashExt); err != nil {
 		t.Fatalf("digest sidecar missing after partial: %v", err)
 	}
-	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)))
+	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)), CommitMeta{})
 	if err != nil || !committed {
 		t.Fatalf("commit = (%v, %v)", committed, err)
 	}
@@ -160,7 +160,7 @@ func TestResumableCommitUsesDigestSidecar(t *testing.T) {
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
 	content := "sidecar-fast-path content!"
 	half := len(content) / 2
-	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content)), CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	// Rewrite the pending bytes on disk (same length). A commit that
@@ -170,7 +170,7 @@ func TestResumableCommitUsesDigestSidecar(t *testing.T) {
 	if err := os.WriteFile(part, []byte(strings.ToUpper(content[:half])), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)))
+	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)), CommitMeta{})
 	if err != nil || !committed {
 		t.Fatalf("commit = (%v, %v)", committed, err)
 	}
@@ -185,14 +185,14 @@ func TestResumableCommitCorruptSidecarFallsBack(t *testing.T) {
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
 	content := "corrupt sidecar fallback body"
 	half := len(content) / 2
-	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content))); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content)), CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	part := partPath(s, sh.ID, "f.bin")
 	if err := os.WriteFile(part+partHashExt, []byte("not a digest state"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)))
+	entry, committed, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[half:]), int64(half), int64(len(content)), CommitMeta{})
 	if err != nil || !committed {
 		t.Fatalf("commit = (%v, %v)", committed, err)
 	}
@@ -209,10 +209,10 @@ func TestResumableCommitCorruptSidecarFallsBack(t *testing.T) {
 func TestOversizedBodyDiscardsSidecarToo(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
-	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("1234"), 0, 8); err != nil {
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("1234"), 0, 8, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("way past the total"), 4, 8); !errors.Is(err, ErrBadRequest) {
+	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("way past the total"), 4, 8, CommitMeta{}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("err = %v, want ErrBadRequest", err)
 	}
 	part := partPath(s, sh.ID, "f.bin")

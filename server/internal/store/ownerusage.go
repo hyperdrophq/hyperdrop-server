@@ -115,6 +115,11 @@ func (s *Store) BuildIndexes() error {
 	built.max = s.maxShares
 	var builtOwners ownerIndex
 	builtOwners.init()
+	// The source index is rebuilt into a fresh one for the same reason: this
+	// runs on a SERVING process, and clearing in place would make every
+	// re-encode probe miss for the whole scan, silently re-encoding files the
+	// server already holds.
+	builtSources := newSourceIndex()
 	// Deletes are the one mutation a degraded server still accepts, so one
 	// landing while the scan walks the tree must not survive into the index
 	// being built (the scan may already have read that share off disk).
@@ -137,6 +142,7 @@ func (s *Store) BuildIndexes() error {
 					continue // half-created/corrupt: not in any listing
 				}
 				noteRowInto(&built, &builtOwners, rowFor(sh))
+				builtSources.noteShare(sh)
 			}
 		}()
 	}
@@ -152,6 +158,7 @@ func (s *Store) BuildIndexes() error {
 	// the new indexes are live and then corrects THOSE.
 	s.rebuild.finish(func(dropped []string) {
 		for _, id := range dropped {
+			builtSources.forget(id)
 			if bytes, owner, known := built.drop(id); known {
 				builtOwners.mu.Lock()
 				builtOwners.ownerBytes[owner] -= bytes
@@ -170,6 +177,7 @@ func (s *Store) BuildIndexes() error {
 		s.owners.mu.Lock()
 		s.owners.ownerBytes, s.owners.ownerShares = builtOwners.ownerBytes, builtOwners.ownerShares
 		s.owners.mu.Unlock()
+		s.sources = builtSources
 	})
 	// The pass churned transient heap proportional to the whole tree (every
 	// share's entries decoded once); hand it back so steady-state RSS is the
@@ -187,7 +195,14 @@ func (s *Store) BuildIndexes() error {
 // the owner total would grow. That state is degraded mode, where every write
 // is refused before reaching here, so the inexactness is unreachable rather
 // than tolerated.
-func (s *Store) noteShareMeta(sh Share) { s.noteShareRow(rowFor(sh)) }
+func (s *Store) noteShareMeta(sh Share) {
+	s.noteShareRow(rowFor(sh))
+	// Re-encode claims ride the same choke point as the listing row, so they
+	// cannot drift from it.
+	if s.sources != nil {
+		s.sources.noteShare(sh)
+	}
+}
 
 // noteShareCommit refreshes the share's row after ONE file commit, from
 // meta-level fields plus aggregates the commit already knows - no walk.
@@ -224,6 +239,12 @@ func (s *Store) dropShare(id string, sh Share) {
 	// Before the indexes are touched: a rebuild in flight has to learn about
 	// this delete, or the index it swaps in brings the share back.
 	s.rebuild.note(id)
+	// A deleted share stops offering its encode: the blob may go with it, and
+	// a hit that cannot be linked is worse than a miss, since the client would
+	// skip the encode and then have nothing to upload.
+	if s.sources != nil {
+		s.sources.forget(id)
+	}
 	bytes, owner, known := s.index.drop(id)
 	if !known {
 		if sh.ID == "" {

@@ -50,7 +50,7 @@ func addFiles(t *testing.T, st *store.Store, id string, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
 		body := strings.NewReader(fmt.Sprintf("content %d", i))
-		if _, err := st.AddFile(id, fmt.Sprintf("f%04d.txt", i), body, int64(body.Len())); err != nil {
+		if _, err := st.AddFile(id, fmt.Sprintf("f%04d.txt", i), body, int64(body.Len()), store.CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}

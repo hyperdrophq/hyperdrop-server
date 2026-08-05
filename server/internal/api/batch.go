@@ -6,6 +6,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+
+	"hyperdrop/server/internal/store"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -81,7 +83,10 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// Path validation, hashing, dedup, quota re-check and the entry record
 		// all live in the store — the same call the single-file PUT makes, so
 		// a batched file is indistinguishable from an individually uploaded one.
-		entry, err := h.st.AddFile(sh.ID, hdr.Name, tr, hdr.Size)
+		// A batch carries many files; a source assertion is per FILE and the
+		// tar header has nowhere to put one, so batched uploads never claim
+		// one. Re-encodes go one file at a time anyway.
+		entry, err := h.st.AddFile(sh.ID, hdr.Name, tr, hdr.Size, store.CommitMeta{})
 		if err != nil {
 			status, code, msg := storeErrStatus(err)
 			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)

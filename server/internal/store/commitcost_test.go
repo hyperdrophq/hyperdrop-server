@@ -52,12 +52,12 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 	old := debug.SetGCPercent(-1)
 	defer debug.SetGCPercent(old)
 	for i, name := range []string{"warm/first.bin", "warm/second.bin"} {
-		if _, err := s.AddFile(sh.ID, name, bytes.NewReader([]byte(fmt.Sprintf("warm-%d-%04d", i, n%1000))), 11); err != nil {
+		if _, err := s.AddFile(sh.ID, name, bytes.NewReader([]byte(fmt.Sprintf("warm-%d-%04d", i, n%1000))), 11, CommitMeta{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	a0 := totalAlloc()
-	if _, err := s.AddFile(sh.ID, "warm/third.bin", bytes.NewReader([]byte(fmt.Sprintf("meas-3-%04d", n%1000))), 11); err != nil {
+	if _, err := s.AddFile(sh.ID, "warm/third.bin", bytes.NewReader([]byte(fmt.Sprintf("meas-3-%04d", n%1000))), 11, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	return totalAlloc() - a0

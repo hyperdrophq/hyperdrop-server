@@ -75,7 +75,7 @@ func TestListPageScopesByOwnerAndFiltersByName(t *testing.T) {
 func TestListPageReturnsFullShares(t *testing.T) {
 	s, _ := New(t.TempDir())
 	sh, _ := s.CreateShare(CreateOptions{Name: "with-file"})
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	page, _, err := s.ListPage(ListQuery{})
@@ -91,7 +91,7 @@ func TestIndexSurvivesReopen(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
 	sh, _ := s1.CreateShare(CreateOptions{Name: "persisted", Owner: "alice"})
-	if _, err := s1.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5); err != nil {
+	if _, err := s1.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,7 +164,7 @@ func TestIndexTracksCommitsForEmptySweep(t *testing.T) {
 	if ids := s.emptyCandidateIDs(time.Now().Add(-time.Hour)); len(ids) != 1 {
 		t.Fatalf("empty candidates = %v, want the share", ids)
 	}
-	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("x"), 1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if ids := s.emptyCandidateIDs(time.Now().Add(-time.Hour)); len(ids) != 0 {

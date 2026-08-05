@@ -10,15 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 	"testing"
+	"time"
 )
 
 func TestAddFileHappyPath(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "docs"})
 
-	entry, err := s.AddFile(sh.ID, "hello.txt", strings.NewReader("hello"), -1)
+	entry, err := s.AddFile(sh.ID, "hello.txt", strings.NewReader("hello"), -1, CommitMeta{})
 	if err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestAddFileHappyPath(t *testing.T) {
 func TestAddFileNestedPathCreatesDirs(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "tree"})
-	if _, err := s.AddFile(sh.ID, "a/b/c.txt", strings.NewReader("x"), -1); err != nil {
+	if _, err := s.AddFile(sh.ID, "a/b/c.txt", strings.NewReader("x"), -1, CommitMeta{}); err != nil {
 		t.Fatalf("AddFile nested: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(s.shareDir(sh.ID), "files", "a", "b", "c.txt")); err != nil {
@@ -50,7 +50,7 @@ func TestAddFileRejectsBadPaths(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "bad"})
 	for _, p := range []string{"../x", "/abs", ".", "", "a/../../x", "a\x00b"} {
-		if _, err := s.AddFile(sh.ID, p, strings.NewReader("x"), -1); !errors.Is(err, ErrBadPath) {
+		if _, err := s.AddFile(sh.ID, p, strings.NewReader("x"), -1, CommitMeta{}); !errors.Is(err, ErrBadPath) {
 			t.Errorf("AddFile(%q) err = %v, want ErrBadPath", p, err)
 		}
 	}
@@ -58,7 +58,7 @@ func TestAddFileRejectsBadPaths(t *testing.T) {
 
 func TestAddFileUnknownShare(t *testing.T) {
 	s := newTestStore(t)
-	if _, err := s.AddFile("zzzzzzzzzz", "a.txt", strings.NewReader("x"), -1); !errors.Is(err, ErrNotFound) {
+	if _, err := s.AddFile("zzzzzzzzzz", "a.txt", strings.NewReader("x"), -1, CommitMeta{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -66,8 +66,8 @@ func TestAddFileUnknownShare(t *testing.T) {
 func TestAddFileOverwriteKeepsSingleMetaEntry(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "ow"})
-	s.AddFile(sh.ID, "f.bin", strings.NewReader("first"), -1)
-	if _, err := s.AddFile(sh.ID, "f.bin", strings.NewReader("second!"), -1); err != nil {
+	s.AddFile(sh.ID, "f.bin", strings.NewReader("first"), -1, CommitMeta{})
+	if _, err := s.AddFile(sh.ID, "f.bin", strings.NewReader("second!"), -1, CommitMeta{}); err != nil {
 		t.Fatalf("re-AddFile: %v", err)
 	}
 	got, _ := s.Get(sh.ID)
@@ -79,7 +79,7 @@ func TestAddFileOverwriteKeepsSingleMetaEntry(t *testing.T) {
 func TestAddFileLeavesNoPartOnSuccess(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "clean"})
-	s.AddFile(sh.ID, "ok.txt", strings.NewReader("ok"), -1)
+	s.AddFile(sh.ID, "ok.txt", strings.NewReader("ok"), -1, CommitMeta{})
 	matches, _ := filepath.Glob(filepath.Join(s.shareDir(sh.ID), "files", "*.part"))
 	if len(matches) != 0 {
 		t.Errorf("stray .part files: %v", matches)
@@ -100,7 +100,7 @@ func (f *failingReader) Read(p []byte) (int, error) {
 func TestAddFileFailedReaderLeavesNothing(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "fail"})
-	_, err := s.AddFile(sh.ID, "dead.bin", &failingReader{n: 3}, -1)
+	_, err := s.AddFile(sh.ID, "dead.bin", &failingReader{n: 3}, -1, CommitMeta{})
 	if err == nil {
 		t.Fatal("AddFile with failing reader should error")
 	}
@@ -125,7 +125,7 @@ func TestConcurrentSamePathUploadsDontPoisonBlobs(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := s.AddFile(sh.ID, "f.bin", bytes.NewReader(body), -1); err != nil {
+			if _, err := s.AddFile(sh.ID, "f.bin", bytes.NewReader(body), -1, CommitMeta{}); err != nil {
 				t.Errorf("AddFile: %v", err)
 			}
 		}()
@@ -163,7 +163,7 @@ func TestAddFileStampsCommittedAt(t *testing.T) {
 	sh, _ := s.CreateShare(CreateOptions{Name: "docs"})
 	before := time.Now().Add(-time.Second)
 
-	entry, err := s.AddFile(sh.ID, "hello.txt", strings.NewReader("hello"), -1)
+	entry, err := s.AddFile(sh.ID, "hello.txt", strings.NewReader("hello"), -1, CommitMeta{})
 	if err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
@@ -184,14 +184,14 @@ func TestAddFileStampsCommittedAt(t *testing.T) {
 func TestReUploadMovesCommittedAtAndKeepsSlug(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Name: "docs"})
-	first, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("one"), -1)
+	first, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("one"), -1, CommitMeta{})
 	if err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
 	// The stamp is truncated to the second, so a same-second re-upload would
 	// legitimately compare equal — wait past the boundary.
 	time.Sleep(1100 * time.Millisecond)
-	second, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("two"), -1)
+	second, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("two"), -1, CommitMeta{})
 	if err != nil {
 		t.Fatalf("AddFile again: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestPendingEntryHasNoCommittedAt(t *testing.T) {
 	if sh.Files[0].CommittedAt != nil {
 		t.Errorf("pending entry has CommittedAt = %v, want nil", sh.Files[0].CommittedAt)
 	}
-	if _, err := s.AddFile(sh.ID, "later.txt", strings.NewReader("abc"), 3); err != nil {
+	if _, err := s.AddFile(sh.ID, "later.txt", strings.NewReader("abc"), 3, CommitMeta{}); err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
 	got, _ := s.Get(sh.ID)

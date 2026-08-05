@@ -10,9 +10,9 @@ import (
 func TestReplaceAllSingleFileInheritsSlug(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "my stuff"})
-	st.AddFile(sh.ID, "old.txt", strings.NewReader("old"), -1)
+	st.AddFile(sh.ID, "old.txt", strings.NewReader("old"), -1, CommitMeta{})
 	oldSlug := fileBySuffix(t, st, sh.ID, "old.txt").Slug
-	st.AddFile(sh.ID, "fresh.png", strings.NewReader("img"), -1)
+	st.AddFile(sh.ID, "fresh.png", strings.NewReader("img"), -1, CommitMeta{})
 
 	got, err := st.ReplaceAll(sh.ID, "fresh.png")
 	if err != nil {
@@ -38,8 +38,8 @@ func TestReplaceAllRenamesAutoNamedShare(t *testing.T) {
 	// Name derived from the single file — replacing the content renames the
 	// share so the list doesn't keep advertising vanished content.
 	sh, _ := st.CreateShare(CreateOptions{Name: "old.txt"})
-	st.AddFile(sh.ID, "old.txt", strings.NewReader("old"), -1)
-	st.AddFile(sh.ID, "fresh.png", strings.NewReader("img"), -1)
+	st.AddFile(sh.ID, "old.txt", strings.NewReader("old"), -1, CommitMeta{})
+	st.AddFile(sh.ID, "fresh.png", strings.NewReader("img"), -1, CommitMeta{})
 
 	got, err := st.ReplaceAll(sh.ID, "fresh.png")
 	if err != nil {
@@ -53,9 +53,9 @@ func TestReplaceAllRenamesAutoNamedShare(t *testing.T) {
 func TestReplaceAllMultiFileNoMatch(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "batch"})
-	st.AddFile(sh.ID, "a.txt", strings.NewReader("a"), -1)
-	st.AddFile(sh.ID, "b.txt", strings.NewReader("b"), -1)
-	st.AddFile(sh.ID, "fresh.png", strings.NewReader("img"), -1)
+	st.AddFile(sh.ID, "a.txt", strings.NewReader("a"), -1, CommitMeta{})
+	st.AddFile(sh.ID, "b.txt", strings.NewReader("b"), -1, CommitMeta{})
+	st.AddFile(sh.ID, "fresh.png", strings.NewReader("img"), -1, CommitMeta{})
 	freshSlug := fileBySuffix(t, st, sh.ID, "fresh.png").Slug
 
 	got, err := st.ReplaceAll(sh.ID, "fresh.png")
@@ -83,10 +83,10 @@ func TestReplaceAllMultiFileNoMatch(t *testing.T) {
 func TestReplaceAllMultiFileBasenameMatch(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "batch"})
-	st.AddFile(sh.ID, "docs/report.pdf", strings.NewReader("v1"), -1)
-	st.AddFile(sh.ID, "readme.txt", strings.NewReader("r"), -1)
+	st.AddFile(sh.ID, "docs/report.pdf", strings.NewReader("v1"), -1, CommitMeta{})
+	st.AddFile(sh.ID, "readme.txt", strings.NewReader("r"), -1, CommitMeta{})
 	matchSlug := fileBySuffix(t, st, sh.ID, "docs/report.pdf").Slug
-	st.AddFile(sh.ID, "report.pdf", strings.NewReader("v2"), -1)
+	st.AddFile(sh.ID, "report.pdf", strings.NewReader("v2"), -1, CommitMeta{})
 
 	got, err := st.ReplaceAll(sh.ID, "report.pdf")
 	if err != nil {
@@ -100,9 +100,9 @@ func TestReplaceAllMultiFileBasenameMatch(t *testing.T) {
 func TestReplaceAllAmbiguousBasenameKeepsFreshSlug(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "batch"})
-	st.AddFile(sh.ID, "one/a.txt", strings.NewReader("1"), -1)
-	st.AddFile(sh.ID, "two/a.txt", strings.NewReader("2"), -1)
-	st.AddFile(sh.ID, "a.txt", strings.NewReader("3"), -1)
+	st.AddFile(sh.ID, "one/a.txt", strings.NewReader("1"), -1, CommitMeta{})
+	st.AddFile(sh.ID, "two/a.txt", strings.NewReader("2"), -1, CommitMeta{})
+	st.AddFile(sh.ID, "a.txt", strings.NewReader("3"), -1, CommitMeta{})
 	freshSlug := fileBySuffix(t, st, sh.ID, "a.txt").Slug
 
 	got, err := st.ReplaceAll(sh.ID, "a.txt")
@@ -119,9 +119,9 @@ func TestReplaceAllSamePathOverwrite(t *testing.T) {
 	// Re-uploading the same path already preserved the slug in AddFile;
 	// ReplaceAll on a now-single share must not disturb it.
 	sh, _ := st.CreateShare(CreateOptions{Name: "a.txt"})
-	st.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), -1)
+	st.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), -1, CommitMeta{})
 	slug := fileBySuffix(t, st, sh.ID, "a.txt").Slug
-	st.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), -1)
+	st.AddFile(sh.ID, "a.txt", strings.NewReader("v2"), -1, CommitMeta{})
 
 	got, err := st.ReplaceAll(sh.ID, "a.txt")
 	if err != nil {
@@ -135,7 +135,7 @@ func TestReplaceAllSamePathOverwrite(t *testing.T) {
 func TestReplaceAllRejects(t *testing.T) {
 	st := newTestStore(t)
 	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
-	st.AddFile(sh.ID, "a.txt", strings.NewReader("a"), -1)
+	st.AddFile(sh.ID, "a.txt", strings.NewReader("a"), -1, CommitMeta{})
 
 	if _, err := st.ReplaceAll(sh.ID, "ghost.txt"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing newPath: err = %v, want ErrNotFound", err)
@@ -145,7 +145,7 @@ func TestReplaceAllRejects(t *testing.T) {
 	}
 
 	note, _ := st.CreateShare(CreateOptions{Name: "n", Kind: "note"})
-	st.AddFile(note.ID, "note.json", strings.NewReader("{}"), -1)
+	st.AddFile(note.ID, "note.json", strings.NewReader("{}"), -1, CommitMeta{})
 	if _, err := st.ReplaceAll(note.ID, "note.json"); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("note replace: err = %v, want ErrBadRequest", err)
 	}
