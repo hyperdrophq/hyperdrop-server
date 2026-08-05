@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"net/http"
 	"strings"
 
 	"hyperdrop/server/internal/store"
@@ -67,7 +69,7 @@ func pickCardImage(sh store.Share, hasVideo, hasPoster bool) CardImage {
 func (c CardImage) path(shareID string) string {
 	switch c {
 	case CardPoster:
-		return "/og/" + shareID + ".jpg"
+		return "/og/" + shareID + "/poster.jpg"
 	case CardVideoGeneric:
 		return "/og-video.png"
 	default:
@@ -105,4 +107,63 @@ func isVideoExt(name string) bool {
 		return true
 	}
 	return false
+}
+
+// setPoster stores the share's link-preview image: PUT /api/shares/{id}/poster
+// with the raw JPEG as the body. Owner-scoped like every other share write.
+//
+// A separate route rather than a file upload, because the poster is not one of
+// the user's files: it takes no slug, never appears in a listing or a zip, and
+// is not counted against the quota (see store.posterFileName).
+func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := h.ownedShareMeta(w, r); !ok {
+		return
+	}
+	err := h.st.SetPoster(r.PathValue("id"), http.MaxBytesReader(w, r.Body, posterMaxBytes+1),
+		posterMaxBytes)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "share not found")
+	case errors.Is(err, store.ErrBadRequest):
+		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// posterImage serves a share's preview frame: GET /og/{id}/poster.jpg.
+//
+// The id is its own path segment because ServeMux wildcards must be whole
+// segments, and the trailing .jpg is kept because some crawlers still sniff
+// the extension before the Content-Type.
+//
+// Unauthenticated by necessity, since the unfurler bots that fetch og:image
+// carry no cookies and no token. That is exactly why the gate below is a
+// REFUSAL rather than a redirect: a protected share, a note or an expired
+// share answers 404 and shows nothing. Anything else would put a frame of
+// someone's video into chat providers' preview caches, which outlive deleting
+// the share.
+func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
+	// visibleShare is the canonical public gate: it already answers 404 for an
+	// expired share and for a suspended or expired OWNER, so a poster cannot
+	// outlive the link it previews.
+	sh, ok := h.visibleShare(r)
+	if !ok || sh.PasswordHash != "" || sh.Kind == "note" {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := h.st.Poster(sh.ID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Robots-Tag", "noindex")
+	// Short, unlike the immutable static tiles: a replaced file should not
+	// leave a stale frame on a CDN for a week.
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Write(data)
 }

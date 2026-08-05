@@ -50,7 +50,7 @@ func TestAnOpenVideoWithAPosterShowsIt(t *testing.T) {
 	if got != CardPoster {
 		t.Fatalf("pickCardImage = %v, want CardPoster", got)
 	}
-	if p := got.path("abc"); p != "/og/abc.jpg" {
+	if p := got.path("abc"); p != "/og/abc/poster.jpg" {
 		t.Errorf("path = %q", p)
 	}
 }

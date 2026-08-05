@@ -15,6 +15,7 @@ import (
 	"html/template"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"log"
 	"net/http"
@@ -198,6 +199,15 @@ func (h *handler) newCard(r *http.Request, title, desc, urlPath string) ogCard {
 	return ogCard{Title: title, Description: desc, URL: base + urlPath, Image: base + "/og.png"}
 }
 
+// withImage picks the card picture for a share: a real frame when there is one
+// and the share is open, a generic play tile when it is video, the brand mark
+// otherwise. See pickCardImage for why a protected share never gets a frame.
+func (h *handler) withImage(c ogCard, r *http.Request, sh store.Share) ogCard {
+	img := pickCardImage(sh, shareHasVideo(sh), h.st.HasPoster(sh.ID))
+	c.Image = h.canonicalBase(r) + img.path(sh.ID)
+	return c
+}
+
 // renderCard writes the standalone card page in place of a file or zip.
 func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -214,7 +224,9 @@ func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 func (h *handler) fileCard(r *http.Request, sh store.Share, f store.FileEntry) ogCard {
 	name := path.Base(f.Path)
 	view := "/v/" + sh.ID + "/" + f.Slug
-	card := h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view)
+	card := h.withImage(
+		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
+		r, sh)
 	// An MP4 gets a playable card: the clip plays inside the chat message
 	// instead of a static tile. The duration goes in the description whether
 	// or not the video qualifies for inline play — it is header metadata, the
@@ -272,14 +284,24 @@ func (h *handler) shareCard(r *http.Request, sh store.Share) ogCard {
 	if title == "" {
 		title = count
 	}
-	return h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/s/"+sh.ID)
+	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/s/"+sh.ID),
+		r, sh)
 }
 
 // protectedCard is what a password-protected share reveals: that it exists
 // and needs a password. The name stays behind the password, where the
 // sharer put it.
 func (h *handler) protectedCard(r *http.Request, id string) ogCard {
-	return h.newCard(r, "Password-protected", cardFooter, "/s/"+id)
+	card := h.newCard(r, "Password-protected", cardFooter, "/s/"+id)
+	// A locked VIDEO gets the generic play tile, so the link unfurls as
+	// something rather than a blank card. Never a real frame: pickCardImage
+	// refuses one for a protected share, and this reads the share only to
+	// learn whether it holds video at all.
+	if sh, err := h.st.Get(id); err == nil {
+		img := pickCardImage(sh, shareHasVideo(sh), h.st.HasPoster(sh.ID))
+		card.Image = h.canonicalBase(r) + img.path(sh.ID)
+	}
+	return card
 }
 
 // noteCard is deliberately as blank as the protected one. A note's contents
@@ -402,4 +424,74 @@ func inTriangle(px, py, ax, ay, bx, by, cx, cy float64) bool {
 	neg := d1 < 0 || d2 < 0 || d3 < 0
 	pos := d1 > 0 || d2 > 0 || d3 > 0
 	return !(neg && pos)
+}
+
+// ogVideoImage serves the generic video tile: the brand card with a play
+// button over it. Static and identical for every share, like /og.png, so it
+// carries no share information and is safe to serve unauthenticated.
+//
+// It exists for PROTECTED video shares, which must never expose a real frame
+// (see pickCardImage), and for open ones whose poster has not landed yet.
+func (h *handler) ogVideoImage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+	w.Write(ogVideoPNG())
+}
+
+// ogVideoPNG is ogPNG with a play triangle in a translucent disc, drawn the
+// same way and for the same reason: pure geometry beats an opaque binary blob
+// in git, and it needs no font.
+var ogVideoPNG = sync.OnceValue(func() []byte {
+	base := ogPNG()
+	img, err := png.Decode(bytes.NewReader(base))
+	if err != nil {
+		return base
+	}
+	b := img.Bounds()
+	dst := image.NewRGBA(b)
+	draw.Draw(dst, b, img, b.Min, draw.Src)
+
+	cx, cy := float64(b.Dx())/2, float64(b.Dy())/2
+	const rOuter = 132.0
+	white := color.RGBA{255, 255, 255, 255}
+	disc := color.RGBA{0, 0, 0, 110}
+	// Triangle pointing right, centred on the disc and optically balanced by
+	// nudging it off the geometric centre.
+	tri := [3][2]float64{{cx - 40, cy - 58}, {cx - 40, cy + 58}, {cx + 62, cy}}
+	inTriangle := func(x, y float64) bool {
+		sign := func(a, b, c [2]float64) float64 {
+			return (a[0]-c[0])*(b[1]-c[1]) - (b[0]-c[0])*(a[1]-c[1])
+		}
+		p := [2]float64{x, y}
+		d1, d2, d3 := sign(p, tri[0], tri[1]), sign(p, tri[1], tri[2]), sign(p, tri[2], tri[0])
+		hasNeg := d1 < 0 || d2 < 0 || d3 < 0
+		hasPos := d1 > 0 || d2 > 0 || d3 > 0
+		return !(hasNeg && hasPos)
+	}
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			fx, fy := float64(x)+0.5, float64(y)+0.5
+			dx, dy := fx-cx, fy-cy
+			if dx*dx+dy*dy > rOuter*rOuter {
+				continue
+			}
+			if inTriangle(fx, fy) {
+				dst.Set(x, y, white)
+			} else {
+				dst.Set(x, y, blend(dst.RGBAAt(x, y), disc))
+			}
+		}
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, dst); err != nil {
+		return base
+	}
+	return out.Bytes()
+})
+
+// blend puts src over dst (src alpha only; both are opaque-background here).
+func blend(dst color.RGBA, src color.RGBA) color.RGBA {
+	a := float64(src.A) / 255
+	mix := func(s, d uint8) uint8 { return uint8(float64(s)*a + float64(d)*(1-a)) }
+	return color.RGBA{mix(src.R, dst.R), mix(src.G, dst.G), mix(src.B, dst.B), 255}
 }
