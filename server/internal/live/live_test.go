@@ -1,0 +1,101 @@
+package live
+
+import (
+	"testing"
+	"time"
+)
+
+func testRegistry(now *time.Time) *Registry {
+	n := 0
+	return NewRegistry(Config{
+		NewID:   func() string { n++; return "id-" + string(rune('a'+n)) + "aaaaaaaa" },
+		NewSlug: func() string { n++; return "slug-" + string(rune('a'+n)) },
+		Now:     func() time.Time { return *now },
+	})
+}
+
+func TestCreateMintsIDAndSlugs(t *testing.T) {
+	now := time.Date(2026, 8, 6, 12, 0, 0, 0, time.UTC)
+	g := testRegistry(&now)
+	rec, err := g.Create(Record{Owner: "amy", Files: []File{{Path: "a.txt", Size: 3}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.ID == "" || rec.Files[0].Slug == "" || !rec.CreatedAt.Equal(now) {
+		t.Fatalf("not filled in: %+v", rec)
+	}
+	got, ok := g.Get(rec.ID)
+	if !ok || got.Files[0].Path != "a.txt" {
+		t.Fatalf("Get: %v %+v", ok, got)
+	}
+}
+
+func TestPerOwnerCap(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	for i := 0; i < 3; i++ {
+		if _, err := g.Create(Record{Owner: "amy"}); err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	if _, err := g.Create(Record{Owner: "amy"}); err != ErrTooMany {
+		t.Fatalf("4th create: %v, want ErrTooMany", err)
+	}
+	// Another owner is unaffected.
+	if _, err := g.Create(Record{Owner: "bob"}); err != nil {
+		t.Fatalf("other owner: %v", err)
+	}
+}
+
+func TestGraceExpiryDropsTheShare(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	now = now.Add(5*time.Minute + time.Second)
+	if _, ok := g.Get(rec.ID); ok {
+		t.Fatal("share survived past grace")
+	}
+	if n := g.CountFor("amy"); n != 0 {
+		t.Fatalf("owner count %d after expiry", n)
+	}
+}
+
+func TestMarkSeenResetsGrace(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	now = now.Add(4 * time.Minute)
+	g.MarkSeen(rec.ID)
+	now = now.Add(4 * time.Minute) // 8 min total, 4 since seen
+	if _, ok := g.Get(rec.ID); !ok {
+		t.Fatal("share dropped despite recent MarkSeen")
+	}
+}
+
+func TestOnlineFollowsOfflineAfter(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	if !g.Online(rec.ID) {
+		t.Fatal("fresh share should be online")
+	}
+	now = now.Add(11 * time.Second)
+	if g.Online(rec.ID) {
+		t.Fatal("share should be offline 11 s after last seen")
+	}
+}
+
+func TestDeleteChecksOwner(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	if g.Delete(rec.ID, "bob") {
+		t.Fatal("bob deleted amy's share")
+	}
+	if !g.Delete(rec.ID, "amy") {
+		t.Fatal("amy could not delete her own share")
+	}
+	if _, ok := g.Get(rec.ID); ok {
+		t.Fatal("share still there after delete")
+	}
+}
