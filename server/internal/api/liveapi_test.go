@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/live"
 	"hyperdrop/server/internal/store"
 )
 
@@ -46,30 +48,24 @@ func createLiveShare(t *testing.T, h http.Handler, token, body string) liveShare
 }
 
 // TestLiveCreatePollTransferRoundTrip drives the whole owner-facing surface:
-// create, poll for a job, and send its bytes. There is no route that CREATES
-// a job yet (the /v /d /z relay does that); a "visitor" is simulated by
-// calling h.liveReg.NewJob directly, exactly the way that future route will,
-// and the delivered bytes are read off the job's own Body() rather than an
-// HTTP response.
+// create, poll for a job, and send its bytes. Task 4 added the route that
+// CREATES a job (GET /d, /v, /z), so the "visitor" here is a real GET
+// request through the real route (liveserve.go's serveLiveFile) rather than
+// a direct h.liveReg.NewJob call standing in for one, and the delivered
+// bytes are read off that response instead of off the job's own Body().
 func TestLiveCreatePollTransferRoundTrip(t *testing.T) {
 	h := newTestLiveHandler(t)
 	mux := h.routes()
 
 	sh := createLiveShare(t, mux, testToken, liveCreateBodyOne)
+	slug := sh.Files[0].Slug
 
-	job, err := h.liveReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
-	if err != nil {
-		t.Fatalf("NewJob: %v", err)
-	}
-	done := make(chan string, 1)
+	visitor := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		rc, err := job.Body(context.Background(), 5*time.Second)
-		if err != nil {
-			done <- "ERR:" + err.Error()
-			return
-		}
-		b, _ := io.ReadAll(rc)
-		done <- string(b)
+		req := httptest.NewRequest("GET", "/d/"+sh.ID+"/"+slug, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		visitor <- rec
 	}()
 
 	// Sharer: poll, claim, send.
@@ -91,8 +87,14 @@ func TestLiveCreatePollTransferRoundTrip(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("send: %d %s", rec.Code, rec.Body)
 	}
-	if got := <-done; got != "hello" {
-		t.Fatalf("visitor got %q, want %q", got, "hello")
+
+	select {
+	case got := <-visitor:
+		if got.Code != http.StatusOK || got.Body.String() != "hello" {
+			t.Fatalf("visitor got %d %q, want 200 %q", got.Code, got.Body.String(), "hello")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the visitor's GET /d to complete")
 	}
 }
 
@@ -422,4 +424,22 @@ func newTestLiveHandler(t *testing.T) *handler {
 		t.Fatal(err)
 	}
 	return newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+}
+
+// newTestHandlerLive is newTestLiveHandler with the caller's own
+// live.Config, so a test can inject a movable clock (cfg.Now) to drive
+// Online() past OfflineAfter without a real sleep (liveserve_test.go's
+// offline test). ID and slug minting fall back to the store's real ones
+// when the caller leaves them nil, matching newHandler's own wiring.
+func newTestHandlerLive(t *testing.T, cfg live.Config) *handler {
+	t.Helper()
+	h := newTestLiveHandler(t)
+	if cfg.NewID == nil {
+		cfg.NewID = store.NewID
+	}
+	if cfg.NewSlug == nil {
+		cfg.NewSlug = store.NewUUID
+	}
+	h.liveReg = live.NewRegistry(cfg)
+	return h
 }

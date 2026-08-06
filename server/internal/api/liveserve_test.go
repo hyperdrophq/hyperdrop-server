@@ -1,0 +1,398 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/live"
+	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/users"
+)
+
+// serveLiveBody plays the sharer side of the job rendezvous for shareID, in
+// the background, for as long as the test runs: poll the registry for
+// offers and answer each one with the slice of content its start/end names
+// (end < 0 means "to EOF"). It talks to h.liveReg directly rather than
+// through the /api/live routes: those routes and their poll/claim/send
+// wiring are Task 3's territory and are pinned there, and everything new in
+// this file is on the VISITOR side (serveLiveFile/serveLiveZip), which every
+// test below reaches through a real GET /v, /d or /z. A wrong start/end
+// would still show up here, in the bytes the visitor actually receives.
+func serveLiveBody(t *testing.T, h *handler, shareID, owner, content string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		for {
+			offers, err := h.liveReg.Poll(ctx, shareID, owner, time.Second)
+			if err != nil {
+				return
+			}
+			for _, o := range offers {
+				c, ok := h.liveReg.Claim(owner, o.Job)
+				if !ok {
+					continue
+				}
+				chunk := content[o.Start:]
+				if o.End >= 0 {
+					chunk = content[o.Start : o.End+1]
+				}
+				io.WriteString(c, chunk)
+				c.Close()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}()
+}
+
+// doLiveGet issues a GET that may block on a live job's rendezvous, so it
+// runs the request in its own goroutine and times out rather than hanging
+// the suite when something above is broken.
+func doLiveGet(t *testing.T, h http.Handler, path string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		h.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a live response")
+	}
+	return rec
+}
+
+func TestLiveRangeRequest(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+	content := "abcdefghijklmnopqrstuvwxyz"
+
+	serveLiveBody(t, h, sh.ID, users.AdminName, content)
+
+	rec := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, map[string]string{"Range": "bytes=10-19"})
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("status = %d, want 206: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Range"); got != "bytes 10-19/26" {
+		t.Fatalf("Content-Range = %q, want %q", got, "bytes 10-19/26")
+	}
+	if got := rec.Header().Get("Content-Length"); got != "10" {
+		t.Fatalf("Content-Length = %q, want 10", got)
+	}
+	// This is what proves the job the sharer saw actually carried start=10
+	// end=19: serveLiveBody slices its content by exactly those fields, so a
+	// wrong offer would deliver the wrong substring here.
+	if got := rec.Body.String(); got != "klmnopqrst" {
+		t.Fatalf("body = %q, want %q", got, "klmnopqrst")
+	}
+}
+
+func TestLiveETagIsStrongAndStable(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+	content := "abcdefghijklmnopqrstuvwxyz"
+
+	serveLiveBody(t, h, sh.ID, users.AdminName, content)
+
+	rec1 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+	etag1 := rec1.Header().Get("ETag")
+	if etag1 == "" {
+		t.Fatal("no ETag on the first response")
+	}
+
+	rec2 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+	if etag2 := rec2.Header().Get("ETag"); etag2 != etag1 {
+		t.Fatalf("ETag changed across requests: %q then %q", etag1, etag2)
+	}
+
+	rec3 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, map[string]string{
+		"Range": "bytes=0-4", "If-Range": etag1,
+	})
+	if rec3.Code != http.StatusPartialContent {
+		t.Fatalf("If-Range matching the ETag: status = %d, want 206: %s", rec3.Code, rec3.Body)
+	}
+
+	rec4 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, map[string]string{
+		"Range": "bytes=0-4", "If-Range": `"bogus-999"`,
+	})
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("If-Range not matching the ETag: status = %d, want 200: %s", rec4.Code, rec4.Body)
+	}
+	if rec4.Body.String() != content {
+		t.Fatalf("If-Range mismatch body = %q, want the whole file %q", rec4.Body.String(), content)
+	}
+}
+
+func TestLiveNeverNegotiatesEncoding(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"f.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+
+	serveLiveBody(t, h, sh.ID, users.AdminName, "hello")
+
+	rec := doLiveGet(t, mux, "/v/"+sh.ID+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("Content-Encoding = %q, want none", got)
+	}
+	if rec.Body.String() != "hello" {
+		t.Fatalf("body = %q, want identity bytes %q", rec.Body.String(), "hello")
+	}
+}
+
+func TestOfflineIs503AndListingBanner(t *testing.T) {
+	now := time.Now()
+	h := newTestHandlerLive(t, live.Config{
+		OfflineAfter: 10 * time.Second,
+		Now:          func() time.Time { return now },
+	})
+	mux := h.routes()
+
+	sh := createLiveShare(t, mux, testToken, liveCreateBody) // two files, so /s renders instead of redirecting
+	slug := sh.Files[0].Slug
+
+	// Nothing ever polls this share, so once OfflineAfter passes it reads as
+	// offline with no sleep required.
+	now = now.Add(15 * time.Second)
+
+	rec := doReq(t, mux, "GET", "/d/"+sh.ID+"/"+slug, "", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "30" {
+		t.Fatalf("Retry-After = %q, want 30", got)
+	}
+
+	rec = doReq(t, mux, "GET", "/s/"+sh.ID, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("listing status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(strings.ToLower(rec.Body.String()), "offline") {
+		t.Fatalf("listing page has no offline note: %s", rec.Body)
+	}
+}
+
+// TestSharerFailureTruncatesTheDownload needs a real network round trip: an
+// httptest.ResponseRecorder just accumulates whatever bytes a handler wrote
+// into a buffer, so it has no way to notice "fewer bytes than the declared
+// Content-Length" the way a real client does. Only a genuine
+// httptest.Server, talked to with a real http.Client, can observe the
+// truncation this test is about.
+func TestSharerFailureTruncatesTheDownload(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+
+	srv := httptest.NewUnstartedServer(mux)
+	// The short write below is deliberate; keep the server's own log of it
+	// out of the test's output.
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.Start()
+	defer srv.Close()
+
+	// The sharer claims the job, writes 4 of the 10 declared bytes, and then
+	// fails outright (a source read error, a dropped connection): exactly
+	// what a real hyperdrop CLI does when its own upload breaks mid-file.
+	// This goes straight through h.liveReg rather than the /api/live/jobs
+	// HTTP route, so the failure is exact and not at the mercy of how Go's
+	// http.Client happens to buffer a request body that errors mid-stream.
+	go func() {
+		offers, err := h.liveReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
+		if err != nil || len(offers) != 1 {
+			return
+		}
+		c, ok := h.liveReg.Claim(users.AdminName, offers[0].Job)
+		if !ok {
+			return
+		}
+		io.WriteString(c, "abcd")
+		c.CloseWithError(errors.New("source read failed"))
+	}()
+
+	resp, err := srv.Client().Get(srv.URL + "/d/" + sh.ID + "/" + slug)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.ContentLength != 10 {
+		t.Fatalf("Content-Length = %d, want 10 (the declared size, not what actually arrived)", resp.ContentLength)
+	}
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("visitor read a clean body despite the sharer's failure; truncation must surface as an error")
+	}
+}
+
+func TestLiveZipHasExactLength(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	body := `{"name":"demo","zipSize":12,"files":[` +
+		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
+		`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
+		`]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	zipContent := "zippedbytes!"
+	if len(zipContent) != 12 {
+		t.Fatalf("fixture bug: %q is %d bytes, want 12", zipContent, len(zipContent))
+	}
+
+	serveLiveBody(t, h, sh.ID, users.AdminName, zipContent)
+
+	rec := doLiveGet(t, mux, "/z/"+sh.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "12" {
+		t.Fatalf("Content-Length = %q, want 12", got)
+	}
+	if got := rec.Header().Get("Accept-Ranges"); got != "" {
+		t.Fatalf("Accept-Ranges = %q, want none for /z", got)
+	}
+	if rec.Body.String() != zipContent {
+		t.Fatalf("body = %q, want %q", rec.Body.String(), zipContent)
+	}
+}
+
+func TestUnfurlerNeverCreatesAJob(t *testing.T) {
+	h := newTestLiveHandler(t)
+	h.livePollPark = 30 * time.Millisecond
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"f.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+
+	req := httptest.NewRequest("GET", "/v/"+sh.ID+"/"+slug, nil)
+	req.Header.Set("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)")
+	rec := httptest.NewRecorder()
+	// No goroutine and no timeout needed: an unfurler must never reach the
+	// job rendezvous at all, so this call must return immediately on its
+	// own.
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unfurler status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("unfurler content-type = %q, want an HTML card", ct)
+	}
+
+	offers, err := h.liveReg.Poll(context.Background(), sh.ID, users.AdminName, h.livePark())
+	if err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if len(offers) != 0 {
+		t.Fatalf("the unfurler request created a job: %+v (the sharer's uplink must never be touched)", offers)
+	}
+}
+
+// snapshotDir walks dir and records every regular file's path (relative to
+// dir) and size, the same shape TestAnIdlePassNeverTouchesTheVolume's
+// technique reduces a "did anything change" question to: two snapshots that
+// compare equal mean nothing on the volume was created, removed or
+// rewritten.
+func snapshotDir(t *testing.T, dir string) map[string]int64 {
+	t.Helper()
+	snap := map[string]int64{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		snap[rel] = info.Size()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", dir, err)
+	}
+	return snap
+}
+
+// TestALiveShareNeverWritesToTheVolume is the headline claim: a live share
+// is relay-only, so nothing about creating one, downloading from it over
+// /d and /z, rendering its /s page, or deleting it may leave so much as one
+// changed byte on the store's own data directory.
+func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+	h.livePollPark = 50 * time.Millisecond
+	mux := h.routes()
+
+	before := snapshotDir(t, dir)
+
+	body := `{"name":"vol-test","zipSize":8,"files":[` +
+		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
+		`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
+		`]}`
+	sh := createLiveShare(t, mux, testToken, body)
+
+	// One content string covers every job created below: the a.txt download
+	// (5 bytes) and the zip (8 bytes) each take a prefix of it. Correctness
+	// of the bytes themselves is pinned by the other tests above; this one
+	// only cares whether the volume moved.
+	serveLiveBody(t, h, sh.ID, users.AdminName, "abcdefgh")
+
+	if rec := doLiveGet(t, mux, "/d/"+sh.ID+"/"+sh.Files[0].Slug, nil); rec.Code != http.StatusOK {
+		t.Fatalf("/d = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if rec := doLiveGet(t, mux, "/z/"+sh.ID, nil); rec.Code != http.StatusOK {
+		t.Fatalf("/z = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, mux, "GET", "/s/"+sh.ID, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("/s = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, mux, "DELETE", "/api/live/"+sh.ID, testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE = %d, want 200: %s", rec.Code, rec.Body)
+	}
+
+	after := snapshotDir(t, dir)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("a live share touched the volume:\nbefore: %v\nafter:  %v", before, after)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"io"
 	"log"
-	"mime"
 	"net/http"
 	"sort"
 	"strconv"
@@ -69,6 +68,17 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 var _ io.Writer = (*countingWriter)(nil)
 
+// zipDownloadName is the archive's basename before the .zip suffix: the
+// share's name, or its ID when it has none. Shared by stored and live /z so
+// the same share never downloads under two different names depending on
+// which path happened to serve it.
+func zipDownloadName(sh store.Share) string {
+	if sh.Name != "" {
+		return sh.Name
+	}
+	return sh.ID
+}
+
 // zipShare streams the whole share as an uncompressed zip (Store method —
 // no point recompressing arbitrary user files; streaming stays CPU-cheap).
 // When the archive fits without zip64 records the response carries an exact
@@ -89,6 +99,10 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.renderCard(w, h.shareCard(r, sh))
 		return
 	}
+	if sh.Live {
+		h.serveLiveZip(w, r, sh)
+		return
+	}
 	if sh.AnyPending() {
 		// Can't zip what hasn't arrived: the waiting page reloads into the
 		// real zip once every file has committed.
@@ -100,17 +114,14 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	}
 	defer zipSem.release(sh.Owner)
 	id := sh.ID
-	name := sh.Name
-	if name == "" {
-		name = sh.ID
-	}
+	name := zipDownloadName(sh)
 
 	entries := sh.Files
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	now := time.Now()
 
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
+	w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
 	if size, ok := zipTotalSize(entries, now); ok {
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	}

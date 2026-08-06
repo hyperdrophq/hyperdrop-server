@@ -119,6 +119,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
+	if sh.Live {
+		h.serveLiveFile(w, r, sh, f, inline)
+		return
+	}
 	h.serveStoredFile(w, r, sh.ID, f.Path, f.Mime, f.SHA256, inline)
 }
 

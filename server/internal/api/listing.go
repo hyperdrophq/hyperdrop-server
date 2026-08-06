@@ -93,6 +93,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 <hr class="rule">
 {{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/z/{{.ID}}">Download all (.zip)</a>{{end}}
 {{if .NoSiteReason}}<div class="note">{{.NoSiteReason}}</div>{{end}}
+{{if .Offline}}<div class="note">The person sharing this is offline right now. The download links will work again when they reconnect.</div>{{end}}
 {{if .Filter}}<div class="filter"><input id="q" type="search" placeholder="Filter {{.Count}} files by file or folder name…" autocomplete="off" spellcheck="false"><span id="qn" class="meta"></span></div>{{end}}
 <main>
 {{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
@@ -316,7 +317,13 @@ type listingData struct {
 	// render as a site. Only the password case: an unstyled page with no
 	// explanation is the confusing outcome this prevents.
 	NoSiteReason string
-	OG           template.HTML
+	// Offline marks a live share whose owner's client is not connected right
+	// now: the listing itself still renders (its metadata never lived on
+	// disk in the first place), but every link on it would 503 until the
+	// owner reconnects, so the page says so instead of leaving that to be
+	// discovered one dead link at a time.
+	Offline bool
+	OG      template.HTML
 }
 
 func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
@@ -389,7 +396,8 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		Expand: len(sh.Files) <= listingCollapseAbove,
 		Filter: len(sh.Files) >= listingFilterAbove,
 		Site:   siteEntryURL(sh), NoSiteReason: noSiteReason(sh),
-		OG: h.shareCard(r, sh).tags()}
+		Offline: sh.Live && !h.liveReg.Online(sh.ID),
+		OG:      h.shareCard(r, sh).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
 	listingTmpl.Execute(w, data)
