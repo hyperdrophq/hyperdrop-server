@@ -44,7 +44,11 @@ type fileRoute struct {
 	// asking for the password. /w takes it, because it could only ever serve
 	// such a share half of itself: see site.go.
 	refuseProtected bool
-	resolve         func(*http.Request, store.Share) resolution
+	// refuseLive answers a live share 404 outright. /w takes it: the design
+	// spec excludes the site route from live shares, whose scope is
+	// password and name only.
+	refuseLive bool
+	resolve    func(*http.Request, store.Share) resolution
 }
 
 // slugResolve addresses a file by its public slug: /v and /d.
@@ -67,6 +71,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	if rt.refuseProtected && sh.PasswordHash != "" {
+		http.NotFound(w, r)
+		return
+	}
+	if rt.refuseLive && sh.Live {
 		http.NotFound(w, r)
 		return
 	}

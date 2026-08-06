@@ -151,8 +151,11 @@ func isHTML(mimeType string) bool {
 // openDests deliberately excludes style, script and font on the file origin.
 // That is an unstyled page with no explanation, which is worse than not
 // offering it. See the spec's "Password-protected shares".
+//
+// A live share answers 404 here too: the live share design spec excludes the
+// site route deliberately, a live share's scope being password and name only.
 func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, fileRoute{inline: true, refuseProtected: true, resolve: siteResolve})
+	h.serveFile(w, r, fileRoute{inline: true, refuseProtected: true, refuseLive: true, resolve: siteResolve})
 }
 
 // siteRoot redirects /w/{id} to /w/{id}/. Same reason as the directory

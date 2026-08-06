@@ -663,3 +663,42 @@ func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 		t.Fatalf("DELETE = %d, want 200: %s", rec.Code, rec.Body)
 	}
 }
+
+// TestSiteRouteRefusesALiveShare pins the design spec's exclusion ("no /w
+// site route and no Entry page selection") for a live share: a live share's
+// public scope is password and name only, so /w must 404 outright rather
+// than relay index.html the way it would for a stored share holding one.
+// /v and /d, the ordinary slug routes, must still serve the identical bytes.
+func TestSiteRouteRefusesALiveShare(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"index.html","size":5,"mime":"text/html","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+
+	serveLiveBody(t, h, sh.ID, users.AdminName, "hello")
+
+	for _, path := range []string{"/w/" + sh.ID + "/", "/w/" + sh.ID + "/index.html"} {
+		rec := doReq(t, mux, "GET", path, "", "")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s = %d, want 404 (a live share must never reach the site route): %s", path, rec.Code, rec.Body)
+		}
+	}
+
+	rec := doLiveGet(t, mux, "/v/"+sh.ID+"/"+slug, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/v status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if rec.Body.String() != "hello" {
+		t.Fatalf("/v body = %q, want %q", rec.Body.String(), "hello")
+	}
+
+	rec = doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/d status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if rec.Body.String() != "hello" {
+		t.Fatalf("/d body = %q, want %q", rec.Body.String(), "hello")
+	}
+}
