@@ -297,6 +297,122 @@ func TestLiveGraceFromEnvReadsOverride(t *testing.T) {
 	}
 }
 
+// TestLiveFailJobSurfacesAsVisitorError is the happy path for POST
+// /api/live/jobs/{job}/error: the sharer reports a job it cannot fulfil, and
+// the visitor parked on that job's Body() sees the failure instead of
+// hanging until the claim timeout.
+func TestLiveFailJobSurfacesAsVisitorError(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, liveCreateBodyOne)
+
+	job, err := h.liveReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
+	if err != nil {
+		t.Fatalf("NewJob: %v", err)
+	}
+	failed := make(chan error, 1)
+	go func() {
+		_, err := job.Body(context.Background(), 5*time.Second)
+		failed <- err
+	}()
+
+	rec := doReq(t, mux, "GET", "/api/live/"+sh.ID+"/jobs", testToken, "")
+	var poll struct {
+		Jobs []struct {
+			Job string `json:"job"`
+		} `json:"jobs"`
+	}
+	unmarshal(t, rec, &poll)
+	if len(poll.Jobs) != 1 {
+		t.Fatalf("poll: %+v", poll)
+	}
+
+	rec = doReq(t, mux, "POST", "/api/live/jobs/"+poll.Jobs[0].Job+"/error", testToken, `{"code":"file-vanished"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fail: %d %s", rec.Code, rec.Body)
+	}
+
+	err = <-failed
+	if err == nil || !strings.Contains(err.Error(), "file-vanished") {
+		t.Fatalf("visitor error = %v, want it to name file-vanished", err)
+	}
+}
+
+// TestLiveFailJobRefusesAnOversizedBody is FINDING 1's regression test:
+// liveFailJob used to decode the request body with no size cap at all, so
+// any authenticated account could POST an unbounded body at
+// /api/live/jobs/{anything}/error and run the server out of memory. It must
+// now refuse a body past liveFailBodyLimit rather than trying to buffer it.
+// decodeJSONBody's limit is enforced before any job lookup, so no share or
+// job needs to exist for this to matter: an arbitrary path segment exercises
+// the same code path a real job id would.
+func TestLiveFailJobRefusesAnOversizedBody(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+
+	oversized := `{"code":"` + strings.Repeat("x", liveFailBodyLimit+1) + `"}`
+	rec := doReq(t, mux, "POST", "/api/live/jobs/whatever/error", testToken, oversized)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("oversized /error body was accepted: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestLiveCreateRejectsBadManifest is FINDING 2's regression test:
+// createLiveShare must reject the same manifest shapes store.CreateShare
+// does (store.go), a duplicate path and a negative size, rather than letting
+// either through to feed the Range and ETag math with garbage.
+func TestLiveCreateRejectsBadManifest(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"duplicate path", `{"name":"dup","files":[` +
+			`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
+			`{"path":"a.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
+			`]}`},
+		{"negative size", `{"name":"neg","files":[` +
+			`{"path":"a.txt","size":-1,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
+			`]}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := doReq(t, mux, "POST", "/api/live", testToken, c.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status = %d, want 400: %s", c.name, rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+// TestNewLiveIDSkipsAStoreCollision is FINDING 3's regression test. It
+// cannot force a real store.NewID collision (crypto/rand gives no seam for
+// that), so it tests newLiveID's own loop directly: mint is a fake returning
+// a colliding id first and a fresh one second, exists reports the first as
+// already taken, and the loop must skip past it rather than handing out an
+// id the store already holds.
+func TestNewLiveIDSkipsAStoreCollision(t *testing.T) {
+	ids := []string{"AAAAAAAAAA", "BBBBBBBBBB"}
+	calls := 0
+	mint := func() string {
+		id := ids[calls]
+		calls++
+		return id
+	}
+	taken := map[string]bool{"AAAAAAAAAA": true}
+	exists := func(id string) bool { return taken[id] }
+
+	got := newLiveID(mint, exists)()
+	if got != "BBBBBBBBBB" {
+		t.Fatalf("newLiveID() = %q, want BBBBBBBBBB (the colliding id must be skipped)", got)
+	}
+	if calls != 2 {
+		t.Fatalf("mint called %d times, want 2", calls)
+	}
+}
+
 // newTestLiveHandler builds the handler directly (like newTestWatchAPI),
 // giving tests access to h.liveReg for the simulated-visitor jobs above.
 func newTestLiveHandler(t *testing.T) *handler {

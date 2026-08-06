@@ -90,13 +90,24 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 		}
 		return u.QuotaBytes, u.MaxShareBytes
 	}
+	// A live share and a stored share mint IDs from the same store.NewID
+	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
+	// but not impossible) would make the live share unreachable forever:
+	// visibleShare checks the store FIRST, so the id would always resolve to
+	// the pre-existing stored share and the live registry's own copy would
+	// never be consulted. newLiveID loops past any id the store already
+	// holds; see its doc comment (liveapi.go) for the testable shape.
+	liveIDExists := func(id string) bool {
+		_, err := st.Get(id)
+		return err == nil
+	}
 	h := &handler{st: st, um: um, version: version, dom: dom,
 		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
 		createLimit: newCreateLimiter(),
 		changes:     newChangeTracker(),
 		watchSem:    newFairSem(watchMaxTotal, watchMaxPerOwner),
 		liveReg: live.NewRegistry(live.Config{
-			Grace: liveGraceFromEnv(), NewID: store.NewID, NewSlug: store.NewUUID,
+			Grace: liveGraceFromEnv(), NewID: newLiveID(store.NewID, liveIDExists), NewSlug: store.NewUUID,
 		}),
 	}
 	// Every listing change becomes a wake for the long-poll watchers. The

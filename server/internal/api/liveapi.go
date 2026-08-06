@@ -6,6 +6,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -21,6 +22,29 @@ import (
 // Shorter than the watch route's 50 s: a live share is latency-sensitive in a
 // way the mount is not, and 180 requests/hour per share is nothing.
 const livePark = 20 * time.Second
+
+// liveFailBodyLimit bounds the /error body: a JSON object holding one short
+// code string ("network-lost", "file-vanished", ...), never anything bigger.
+// Every other JSON handler in this package caps its body one way or another;
+// this one is capped last because it was missed the first time around.
+const liveFailBodyLimit = 4 << 10
+
+// newLiveID wraps a raw id minter so it never hands out an id the on-disk
+// store already holds (see newHandler in api.go for why that collision would
+// make the live share permanently unreachable). Factored out as a function
+// of mint/exists, rather than inlined as a closure over *store.Store, purely
+// so the loop itself is unit-testable without forcing a real store.NewID
+// collision, which crypto/rand gives no hook to do.
+func newLiveID(mint func() string, exists func(string) bool) func() string {
+	return func() string {
+		for {
+			id := mint()
+			if !exists(id) {
+				return id
+			}
+		}
+	}
+}
 
 // liveGraceFor parses the HYPERDROP_LIVE_GRACE override (the e2e suite sets
 // it so death-after-grace checks do not cost five real minutes). A bad or
@@ -101,11 +125,25 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Name = clean
 	}
+	// Mirrors store.CreateShare's own manifest checks (store.go) exactly: a
+	// negative size or a duplicate path is nonsense a client should never
+	// send, and for a live share it would otherwise feed straight into Task
+	// 4's Range and ETag math with nothing upstream having caught it.
+	seen := make(map[string]bool, len(req.Files))
 	for _, f := range req.Files {
 		if !store.ValidRelPath(f.Path) {
 			writeError(w, http.StatusBadRequest, "bad file path "+f.Path)
 			return
 		}
+		if f.Size < 0 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("negative size for %q", f.Path))
+			return
+		}
+		if seen[f.Path] {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("duplicate manifest path %q", f.Path))
+			return
+		}
+		seen[f.Path] = true
 	}
 	u := reqUser(r)
 	rec := live.Record{Name: req.Name, Owner: u.Username, Folder: req.Folder, ZipSize: req.ZipSize}
@@ -189,7 +227,10 @@ func (h *handler) liveFailJob(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code string `json:"code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" {
+	if !decodeJSONBody(w, r, liveFailBodyLimit, &req) {
+		return // decodeJSONBody already answered (bad JSON or over the limit)
+	}
+	if req.Code == "" {
 		writeError(w, http.StatusBadRequest, "a failure needs a code")
 		return
 	}
