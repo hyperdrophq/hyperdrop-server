@@ -138,7 +138,13 @@ type Share struct {
 	// creation, where a manifest's files are all still pending, so there is
 	// nothing to check it against yet; /s resolves it at serve time and falls
 	// back to the listing when it names nothing.
-	Entry     string    `json:"entry,omitempty"`
+	Entry string `json:"entry,omitempty"`
+	// Live marks a share served by relay from its owner's connected client
+	// (server/internal/live). The json:"-" tag is a safety property, not
+	// tidiness: a live share must never be writable into a meta.json by ANY
+	// path, including a future one that forgets to check, and a field that
+	// cannot serialize cannot leak.
+	Live      bool      `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	// ExpiresAt: when set, the share is gone after this instant (public
 	// routes 404, the sweeper deletes it). nil = never expires.

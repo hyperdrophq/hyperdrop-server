@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/live"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
@@ -52,6 +53,12 @@ type handler struct {
 	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
 	// the real 50 s park would take minutes. Zero = the default.
 	watchTimeout time.Duration
+	// liveReg holds relay-only shares (server/internal/live): visibleShare
+	// falls back to it, so a live share answers every public route with no
+	// second implementation. livePollPark overrides the 20 s job-poll park
+	// in tests.
+	liveReg      *live.Registry
+	livePollPark time.Duration
 }
 
 // New returns the HTTP handler. um authenticates /api/* (except /api/health
@@ -87,7 +94,11 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
 		createLimit: newCreateLimiter(),
 		changes:     newChangeTracker(),
-		watchSem:    newFairSem(watchMaxTotal, watchMaxPerOwner)}
+		watchSem:    newFairSem(watchMaxTotal, watchMaxPerOwner),
+		liveReg: live.NewRegistry(live.Config{
+			Grace: liveGraceFromEnv(), NewID: store.NewID, NewSlug: store.NewUUID,
+		}),
+	}
 	// Every listing change becomes a wake for the long-poll watchers. The
 	// store calls this and knows nothing about HTTP.
 	st.SetChangeHook(h.changes.Bump)
@@ -115,6 +126,16 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateShare))))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(refuseReadOnly(h.st, h.deleteShare)))
+	// Live shares (server/internal/live): relay-only, nothing lands on disk.
+	// Creation is wrapped in refuseReadOnly like every other share mint: a
+	// migrating source must not hand out links about to move. The job routes
+	// and DELETE are NOT wrapped: an in-flight live share keeps serving (and
+	// can still be stopped) while the source is frozen for cutover.
+	mux.Handle("POST /api/live", h.auth(refuseReadOnly(h.st, h.createLiveShare)))
+	mux.Handle("GET /api/live/{id}/jobs", h.auth(h.livePollJobs))
+	mux.Handle("POST /api/live/jobs/{job}", h.auth(h.liveSendJob))
+	mux.Handle("POST /api/live/jobs/{job}/error", h.auth(h.liveFailJob))
+	mux.Handle("DELETE /api/live/{id}", h.auth(h.deleteLiveShare))
 	mux.Handle("GET /api/users", h.admin(compressText(h.listUsers)))
 	mux.Handle("POST /api/users", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.createUser))))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))

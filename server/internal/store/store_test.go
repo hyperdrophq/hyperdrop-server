@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -145,3 +146,16 @@ func TestDeleteRemovesCorruptMetaShare(t *testing.T) {
 // Startup .part handling is covered by TestNewKeepsFreshPartFiles and
 // TestNewRemovesStalePartFiles in resume_test.go: pending uploads survive a
 // restart, abandoned ones (>24 h) are swept.
+
+// TestLiveFlagNeverSerializes pins the json:"-" tag on Share.Live: a live
+// share (server/internal/live) must never be writable into a meta.json by any
+// path, and a field that cannot serialize cannot leak.
+func TestLiveFlagNeverSerializes(t *testing.T) {
+	b, err := json.Marshal(Share{ID: "aaaaaaaaaa", Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(b)), "live") {
+		t.Fatalf("Live leaked into JSON: %s", b)
+	}
+}

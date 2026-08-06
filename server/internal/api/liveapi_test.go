@@ -1,0 +1,309 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/store"
+)
+
+// liveCreateBody is the manifest for a two-file live share, used by most
+// tests here. Two files (not one) so /s renders the listing page instead of
+// 302ing to the lone file's /v URL.
+const liveCreateBody = `{"name":"demo","files":[` +
+	`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
+	`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
+	`]}`
+
+// liveCreateBodyOne is a single-file manifest, used where the test wants the
+// file's own slug (for /v and /d URLs) and does not care about /s.
+const liveCreateBodyOne = `{"name":"demo","files":[` +
+	`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
+	`]}`
+
+type liveShareOut struct {
+	ID    string `json:"id"`
+	Files []struct {
+		Path string `json:"path"`
+		Slug string `json:"slug"`
+	} `json:"files"`
+}
+
+func createLiveShare(t *testing.T, h http.Handler, token, body string) liveShareOut {
+	t.Helper()
+	rec := doReq(t, h, "POST", "/api/live", token, body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create live share: %d %s", rec.Code, rec.Body)
+	}
+	var sh liveShareOut
+	unmarshal(t, rec, &sh)
+	return sh
+}
+
+// TestLiveCreatePollTransferRoundTrip drives the whole owner-facing surface:
+// create, poll for a job, and send its bytes. There is no route that CREATES
+// a job yet (the /v /d /z relay does that); a "visitor" is simulated by
+// calling h.liveReg.NewJob directly, exactly the way that future route will,
+// and the delivered bytes are read off the job's own Body() rather than an
+// HTTP response.
+func TestLiveCreatePollTransferRoundTrip(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+
+	sh := createLiveShare(t, mux, testToken, liveCreateBodyOne)
+
+	job, err := h.liveReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
+	if err != nil {
+		t.Fatalf("NewJob: %v", err)
+	}
+	done := make(chan string, 1)
+	go func() {
+		rc, err := job.Body(context.Background(), 5*time.Second)
+		if err != nil {
+			done <- "ERR:" + err.Error()
+			return
+		}
+		b, _ := io.ReadAll(rc)
+		done <- string(b)
+	}()
+
+	// Sharer: poll, claim, send.
+	rec := doReq(t, mux, "GET", "/api/live/"+sh.ID+"/jobs", testToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body)
+	}
+	var poll struct {
+		Jobs []struct {
+			Job  string `json:"job"`
+			Path string `json:"path"`
+		} `json:"jobs"`
+	}
+	unmarshal(t, rec, &poll)
+	if len(poll.Jobs) != 1 || poll.Jobs[0].Path != "a.txt" {
+		t.Fatalf("poll: %+v", poll)
+	}
+	rec = doReq(t, mux, "POST", "/api/live/jobs/"+poll.Jobs[0].Job, testToken, "hello")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("send: %d %s", rec.Code, rec.Body)
+	}
+	if got := <-done; got != "hello" {
+		t.Fatalf("visitor got %q, want %q", got, "hello")
+	}
+}
+
+// TestLivePerOwnerCapIs429 pins the per-owner cap (default 3, live.go's
+// defaultMaxPerOwner) and the machine-readable code a client reacts to.
+func TestLivePerOwnerCapIs429(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+
+	for i := 0; i < 3; i++ {
+		body := fmt.Sprintf(`{"name":"live-%d","files":[{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, i)
+		rec := doReq(t, mux, "POST", "/api/live", testToken, body)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := doReq(t, mux, "POST", "/api/live", testToken, liveCreateBodyOne)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("4th create: %d, want 429", rec.Code)
+	}
+	var out struct {
+		Code string `json:"code"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Code != "too-many-live-shares" {
+		t.Fatalf("code = %q, want too-many-live-shares", out.Code)
+	}
+}
+
+// TestAJobBodyNeverCrossesAccounts is a security test: a second account must
+// not be able to see or claim jobs on a live share it does not own, and a
+// visitor parked on the real job must receive ZERO bytes from the attempt,
+// asserted on the delivered bytes, not just the HTTP status of the attempt.
+//
+// As in the round-trip test above, the "visitor parked on /d" is simulated by
+// creating the job directly on the registry (Task 4 builds the real /d
+// route); everything else runs over real HTTP with real bearer tokens.
+func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	bobToken := seedUser(t, h.um, "bob")
+
+	sh := createLiveShare(t, mux, testToken, liveCreateBodyOne)
+
+	job, err := h.liveReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
+	if err != nil {
+		t.Fatalf("NewJob: %v", err)
+	}
+	delivered := make(chan string, 1)
+	go func() {
+		rc, err := job.Body(context.Background(), 5*time.Second)
+		if err != nil {
+			delivered <- "ERR:" + err.Error()
+			return
+		}
+		b, _ := io.ReadAll(rc)
+		delivered <- string(b)
+	}()
+
+	// Bob cannot even poll admin's share.
+	rec := doReq(t, mux, "GET", "/api/live/"+sh.ID+"/jobs", bobToken, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob poll: %d, want 404", rec.Code)
+	}
+
+	// Admin learns the real job id honestly, from admin's own poll.
+	rec = doReq(t, mux, "GET", "/api/live/"+sh.ID+"/jobs", testToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin poll: %d %s", rec.Code, rec.Body)
+	}
+	var poll struct {
+		Jobs []struct {
+			Job string `json:"job"`
+		} `json:"jobs"`
+	}
+	unmarshal(t, rec, &poll)
+	if len(poll.Jobs) != 1 {
+		t.Fatalf("admin poll: %+v", poll)
+	}
+	jobID := poll.Jobs[0].Job
+
+	// Bob POSTs bytes to admin's job id with BOB's own valid token.
+	rec = doReq(t, mux, "POST", "/api/live/jobs/"+jobID, bobToken, "evil-bytes")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bob claim: %d, want 404", rec.Code)
+	}
+
+	// The visitor must still be waiting: nothing has been delivered yet.
+	select {
+	case got := <-delivered:
+		t.Fatalf("visitor received bytes before the real owner sent any: %q", got)
+	default:
+	}
+
+	// The real owner completes the transfer; the visitor gets exactly that,
+	// proof bob's attempt never reached the pipe.
+	rec = doReq(t, mux, "POST", "/api/live/jobs/"+jobID, testToken, "hello")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin send: %d %s", rec.Code, rec.Body)
+	}
+	if got := <-delivered; got != "hello" {
+		t.Fatalf("visitor got %q, want %q (bob's bytes must never cross accounts)", got, "hello")
+	}
+}
+
+// TestLiveDeleteEndsEveryLink: DELETE ends every public route for the share,
+// including the ones Task 4 has not wired a live relay into yet, since they
+// 404 via visibleShare finding nothing in either the store or the registry.
+func TestLiveDeleteEndsEveryLink(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBodyOne)
+	slug := sh.Files[0].Slug
+
+	rec := doReq(t, h, "DELETE", "/api/live/"+sh.ID, testToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+
+	for _, path := range []string{
+		"/s/" + sh.ID,
+		"/v/" + sh.ID + "/" + slug,
+		"/d/" + sh.ID + "/" + slug,
+		"/z/" + sh.ID,
+	} {
+		rec := doReq(t, h, "GET", path, "", "")
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s after delete = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+// TestLiveShareIsInvisibleToTheListing: a live share has no row anywhere in
+// the store, so both the paged listing and the by-id read must 404/omit it,
+// exactly as if it never existed on disk, because it never did.
+func TestLiveShareIsInvisibleToTheListing(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBodyOne)
+
+	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("listing: %d %s", rec.Code, rec.Body)
+	}
+	var listing struct {
+		Shares []struct {
+			ID string `json:"id"`
+		} `json:"shares"`
+	}
+	unmarshal(t, rec, &listing)
+	for _, s := range listing.Shares {
+		if s.ID == sh.ID {
+			t.Fatalf("live share %s leaked into GET /api/shares", sh.ID)
+		}
+	}
+
+	rec = doReq(t, h, "GET", "/api/shares/"+sh.ID, testToken, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/shares/{id} for a live share = %d, want 404", rec.Code)
+	}
+}
+
+// TestVisibleShareFallsBackToLive is the public-route half of the same
+// contract: /s/{id} renders the ordinary listing page for a live share, with
+// no password, exactly as it would for a stored one.
+func TestVisibleShareFallsBackToLive(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBody)
+
+	rec := doReq(t, h, "GET", "/s/"+sh.ID, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("content-type = %q, want text/html", ct)
+	}
+	if !strings.Contains(rec.Body.String(), "a.txt") {
+		t.Fatalf("listing page missing file name: %s", rec.Body)
+	}
+}
+
+// TestLiveGraceEnvOverride pins liveGraceFor's parsing: a valid duration
+// wins, and anything else (garbage, empty) falls back to the 5-minute
+// default rather than to no grace, the same rule HYPERDROP_MAX_SHARES
+// follows on a bad value.
+func TestLiveGraceEnvOverride(t *testing.T) {
+	if d := liveGraceFor("10s"); d != 10*time.Second {
+		t.Fatalf("parse: %v", d)
+	}
+	if d := liveGraceFor("garbage"); d != 5*time.Minute {
+		t.Fatalf("fallback: %v", d)
+	}
+	if d := liveGraceFor(""); d != 5*time.Minute {
+		t.Fatalf("empty: %v", d)
+	}
+}
+
+// TestLiveGraceFromEnvReadsOverride pins the env wiring itself, not just the
+// parser it delegates to.
+func TestLiveGraceFromEnvReadsOverride(t *testing.T) {
+	t.Setenv("HYPERDROP_LIVE_GRACE", "3s")
+	if d := liveGraceFromEnv(); d != 3*time.Second {
+		t.Fatalf("liveGraceFromEnv = %v, want 3s", d)
+	}
+}
+
+// newTestLiveHandler builds the handler directly (like newTestWatchAPI),
+// giving tests access to h.liveReg for the simulated-visitor jobs above.
+func newTestLiveHandler(t *testing.T) *handler {
+	t.Helper()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+}
