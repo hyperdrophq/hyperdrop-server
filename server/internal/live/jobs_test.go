@@ -1,0 +1,234 @@
+package live
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestJobRoundTrip(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy", Files: []File{{Path: "a.txt", Size: 5}}})
+
+	job, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The sharer's side: poll sees the job, claims it, writes the body.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		offers, err := g.Poll(context.Background(), rec.ID, "amy", time.Second)
+		if err != nil || len(offers) != 1 {
+			t.Errorf("poll: %v %v", offers, err)
+			return
+		}
+		c, ok := g.Claim("amy", offers[0].Job)
+		if !ok {
+			t.Error("claim refused")
+			return
+		}
+		io.Copy(c, strings.NewReader("hello"))
+		c.Close()
+	}()
+	body, err := job.Body(context.Background(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(body)
+	if string(got) != "hello" {
+		t.Fatalf("visitor got %q", got)
+	}
+	wg.Wait()
+}
+
+func TestClaimIsExactlyOnceAndOwnerChecked(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	job, _ := g.NewJob(rec.ID, "zip", "", 0, -1)
+	defer job.Cancel()
+	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
+	if len(offers) != 1 {
+		t.Fatalf("offers: %v", offers)
+	}
+	if _, ok := g.Claim("bob", offers[0].Job); ok {
+		t.Fatal("bob claimed amy's job")
+	}
+	if _, ok := g.Claim("amy", offers[0].Job); !ok {
+		t.Fatal("amy's claim refused")
+	}
+	if _, ok := g.Claim("amy", offers[0].Job); ok {
+		t.Fatal("second claim succeeded")
+	}
+}
+
+func TestFailSurfacesToTheVisitor(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
+	if !g.Fail("amy", offers[0].Job, "source-changed") {
+		t.Fatal("fail refused")
+	}
+	_, err := job.Body(context.Background(), time.Second)
+	if !errors.Is(err, ErrJobFailed) || !strings.Contains(err.Error(), "source-changed") {
+		t.Fatalf("visitor error: %v", err)
+	}
+}
+
+func TestPollParksUntilAJobArrives(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	started := time.Now()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		j, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+		_ = j
+	}()
+	offers, err := g.Poll(context.Background(), rec.ID, "amy", 5*time.Second)
+	if err != nil || len(offers) != 1 {
+		t.Fatalf("poll: %v %v", offers, err)
+	}
+	if time.Since(started) > time.Second {
+		t.Fatal("poll waited for the full park despite a job arriving")
+	}
+}
+
+func TestPollWhileParkedMeansOnline(t *testing.T) {
+	// Unlike every other test here, this one mutates the fake clock WHILE a
+	// goroutine is concurrently parked inside Poll, which itself calls
+	// cfg.Now() (Poll's entry-time lastSeen bump). testRegistry's `now` is a
+	// bare *time.Time with no synchronization of its own, and a sleep-based
+	// handoff gives the race detector no happens-before edge between "let
+	// the poll park" and the clock write below, so it flags a race on every
+	// run even though the timing is safe in practice. Every other test in
+	// this file only reads the clock concurrently (fine) or mutates it with
+	// no concurrent reader (fine); this is the sole case with a concurrent
+	// writer, so it alone gets its own mutex-guarded clock instead of
+	// testRegistry's, with identical semantics otherwise.
+	var mu sync.Mutex
+	now := time.Now()
+	nAt := 0
+	g := NewRegistry(Config{
+		NewID:   func() string { nAt++; return "id-parked-" + string(rune('a'+nAt)) + "aaaaaaaa" },
+		NewSlug: func() string { nAt++; return "slug-parked-" + string(rune('a'+nAt)) },
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
+	})
+	rec, _ := g.Create(Record{Owner: "amy"})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { g.Poll(ctx, rec.ID, "amy", time.Hour); close(done) }()
+	time.Sleep(20 * time.Millisecond) // let the poll park
+	mu.Lock()
+	now = now.Add(time.Minute) // well past OfflineAfter
+	mu.Unlock()
+	if !g.Online(rec.ID) {
+		t.Fatal("share offline while a poll is parked")
+	}
+	cancel()
+	<-done
+}
+
+func TestUnclaimedJobsAreReofferedOnTheNextPoll(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	defer job.Cancel()
+	first, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
+	second, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
+	if len(first) != 1 || len(second) != 1 || first[0].Job != second[0].Job {
+		t.Fatalf("re-offer: %v then %v", first, second)
+	}
+}
+
+func TestPollOnUnknownShareIsErrNoShare(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	if _, err := g.Poll(context.Background(), "nope", "amy", time.Millisecond); !errors.Is(err, ErrNoShare) {
+		t.Fatalf("err: %v", err)
+	}
+}
+
+func TestVisitorCancelDropsTheJob(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	job.Cancel()
+	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
+	if len(offers) != 0 {
+		t.Fatalf("cancelled job still offered: %v", offers)
+	}
+}
+
+// TestConcurrentPollAndClaimDoNotDeadlock is a regression guard for a
+// lock-order inversion: Poll and failAll walk a jobSet holding js.mu and
+// lock each job's j.mu in turn (js.mu then j.mu), so a Claim that ever
+// nests the same two locks in the opposite order (j.mu then js.mu) is a
+// classic AB-BA deadlock the instant a poll and a claim of the same job
+// land at once, which is the ordinary case this whole rendezvous exists
+// for: the sharer's poll loop racing the server's claim of its own
+// incoming upload. This alone cannot prove the absence of a deadlock, only
+// its presence under enough concurrent pressure, so it hammers many rounds
+// of overlapping NewJob/Poll/Claim on one share and fails fast on a hang
+// instead of waiting out the default test timeout.
+func TestConcurrentPollAndClaimDoNotDeadlock(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+
+	const rounds = 300
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for i := 0; i < rounds; i++ {
+			job, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+			if err != nil {
+				t.Errorf("NewJob: %v", err)
+				return
+			}
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				offers, err := g.Poll(context.Background(), rec.ID, "amy", time.Second)
+				if err != nil {
+					t.Errorf("poll: %v", err)
+					return
+				}
+				for _, o := range offers {
+					if c, ok := g.Claim("amy", o.Job); ok {
+						c.Close()
+					}
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				body, err := job.Body(context.Background(), time.Second)
+				if err == nil {
+					io.Copy(io.Discard, body)
+				}
+			}()
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Poll and Claim deadlocked under concurrent load")
+	}
+}

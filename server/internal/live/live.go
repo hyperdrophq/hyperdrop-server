@@ -88,9 +88,7 @@ func (g *Registry) sweepLocked() {
 	now := g.cfg.Now()
 	for id, s := range g.shares {
 		if s.parked == 0 && now.Sub(s.lastSeen) > g.cfg.Grace {
-			if s.jobs != nil {
-				s.jobs.failAll("live-share-ended")
-			}
+			s.jobs.failAll("live-share-ended")
 			delete(g.shares, id)
 		}
 	}
@@ -172,9 +170,3 @@ func (g *Registry) CountFor(owner string) int {
 	}
 	return n
 }
-
-// jobSet tracks pending jobs.
-type jobSet struct{}
-
-func newJobSet() *jobSet             { return &jobSet{} }
-func (j *jobSet) failAll(code string) {}
