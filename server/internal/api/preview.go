@@ -227,6 +227,17 @@ func (h *handler) fileCard(r *http.Request, sh store.Share, f store.FileEntry) o
 	card := h.withImage(
 		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
 		r, sh)
+	// A live share has no local blob to read a frame or duration from, and
+	// og:video would hand an anonymous bot a URL that pulls real bytes off
+	// the sharer's own uplink and caches them: the same job-creation an
+	// unfurler must never cause anywhere else. store.Store.FilePath does not
+	// check that the share exists on disk (it only validates the id and path
+	// shape), so a live share's id passes it and a nonexistent path would
+	// otherwise be handed to mp4meta for nothing. The static tile stands in,
+	// exactly as it does for an oversized or still-pending video.
+	if sh.Live {
+		return card
+	}
 	// An MP4 gets a playable card: the clip plays inside the chat message
 	// instead of a static tile. The duration goes in the description whether
 	// or not the video qualifies for inline play — it is header metadata, the

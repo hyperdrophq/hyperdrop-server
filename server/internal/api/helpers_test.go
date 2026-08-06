@@ -26,7 +26,21 @@ const testAdminPassword = "admin-test-pw"
 // EnsureAdmin's DefaultCost hash per test would slow the suite noticeably.
 func testUsers(t *testing.T) *users.Manager {
 	t.Helper()
-	dir := t.TempDir()
+	return testUsersAt(t, t.TempDir())
+}
+
+// testUsersAt is testUsers rooted at a caller-chosen directory instead of a
+// throwaway one, for a test that needs the users store CO-LOCATED with
+// something else on disk: matching a real deployment's <dataDir>/users
+// layout, rather than a separate temp dir nothing else on that box shares.
+// Unlike t.TempDir(), a caller-chosen directory is not guaranteed to exist
+// yet, so this creates it itself rather than relying on the WriteFile below
+// to fail loudly if it doesn't.
+func testUsersAt(t *testing.T, dir string) *users.Manager {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(testAdminPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)

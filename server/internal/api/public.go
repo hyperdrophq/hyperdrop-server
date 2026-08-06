@@ -99,7 +99,14 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// the same bot User-Agent, so without the escape hatch we would answer our
 	// own preview with HTML and the video would never play. The parameter
 	// grants nothing a human with the link doesn't already have.
-	if isUnfurler(r.UserAgent()) && r.URL.Query().Get(ogMediaParam) != "1" {
+	//
+	// A live share never honors it, whatever the query string says: fileCard
+	// (preview.go) never emits og:video for sh.Live, so no legitimate fetch
+	// of this parameter can exist for one, and letting it through here would
+	// be the one way a bot UA could still pull real bytes off the sharer's
+	// own uplink and cause a job, the exact thing this whole branch exists
+	// to prevent.
+	if isUnfurler(r.UserAgent()) && (sh.Live || r.URL.Query().Get(ogMediaParam) != "1") {
 		if sh.Kind == "note" {
 			h.renderCard(w, h.noteCard(r, sh.ID))
 		} else {

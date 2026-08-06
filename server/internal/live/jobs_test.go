@@ -84,6 +84,49 @@ func TestFailSurfacesToTheVisitor(t *testing.T) {
 	}
 }
 
+// TestFailSurfacesAsATypedError pins the shape the API layer reads to give
+// the visitor something more specific than "offline": a sharer-reported
+// failure (as opposed to a claim-wait timeout, which stays a plain
+// ErrJobFailed) must be extractable as a *FailedError with the exact code
+// the sharer reported.
+func TestFailSurfacesAsATypedError(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	offers, _ := g.Poll(context.Background(), rec.ID, "amy", 10*time.Millisecond)
+	if !g.Fail("amy", offers[0].Job, "source-gone") {
+		t.Fatal("fail refused")
+	}
+	_, err := job.Body(context.Background(), time.Second)
+	var fe *FailedError
+	if !errors.As(err, &fe) {
+		t.Fatalf("err = %v, want a *FailedError", err)
+	}
+	if fe.Code != "source-gone" {
+		t.Fatalf("Code = %q, want source-gone", fe.Code)
+	}
+}
+
+// TestClaimWaitTimeoutIsNotAFailedError: nobody ever answers the job, so
+// Body times out. That must stay a PLAIN ErrJobFailed, not a *FailedError,
+// since the API layer treats the two differently (a typed failure gets its
+// own status code; a timeout is the ordinary "offline" 503).
+func TestClaimWaitTimeoutIsNotAFailedError(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	job, _ := g.NewJob(rec.ID, "file", "a.txt", 0, -1)
+	_, err := job.Body(context.Background(), 10*time.Millisecond)
+	var fe *FailedError
+	if errors.As(err, &fe) {
+		t.Fatalf("a claim-wait timeout produced a *FailedError: %+v", fe)
+	}
+	if !errors.Is(err, ErrJobFailed) {
+		t.Fatalf("err = %v, want it to wrap ErrJobFailed", err)
+	}
+}
+
 func TestPollParksUntilAJobArrives(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)

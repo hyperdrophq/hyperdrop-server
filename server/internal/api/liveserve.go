@@ -5,6 +5,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/live"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
@@ -88,6 +90,33 @@ func liveOffline(w http.ResponseWriter) {
 	http.Error(w, "the person sharing this is offline right now, try again in a moment", http.StatusServiceUnavailable)
 }
 
+// writeLiveJobError answers a job.Body failure that happened BEFORE any
+// bytes were sent, so nothing has been written to w yet and the status code
+// is still ours to choose. A *live.FailedError names why the SHARER's own
+// client ended the job; anything else (most commonly a claim-wait timeout,
+// which stays a plain wrapped live.ErrJobFailed) is indistinguishable from
+// the share simply being offline right now.
+func writeLiveJobError(w http.ResponseWriter, r *http.Request, err error) {
+	var fe *live.FailedError
+	if errors.As(err, &fe) {
+		switch fe.Code {
+		case "live-share-ended":
+			// The share is gone outright (deleted, or its grace expired),
+			// not merely unreachable: a 404 says so instead of inviting a
+			// retry that can never succeed.
+			http.NotFound(w, r)
+			return
+		case "source-changed":
+			http.Error(w, "the file changed on the sharer's Mac while it was being sent - ask them to share it again", http.StatusConflict)
+			return
+		case "source-gone":
+			http.Error(w, "the file is no longer on the sharer's Mac", http.StatusConflict)
+			return
+		}
+	}
+	liveOffline(w)
+}
+
 // serveLiveFile is serveStoredFile's relay twin: same headers, same
 // disposition rule, but the bytes come from the sharer's client through a
 // job instead of from disk. Two differences follow from that: there is
@@ -110,6 +139,34 @@ func (h *handler) serveLiveFile(w http.ResponseWriter, r *http.Request, sh store
 	if !ok || (partial && ifRange != "" && ifRange != etag) {
 		start, end, partial = 0, f.Size-1, false
 	}
+	length := end - start + 1
+	mt := f.Mime
+	if mt == "" {
+		mt = "application/octet-stream"
+	}
+	// Every one of these headers is pure manifest data (size, mime, mtime),
+	// known without ever touching the sharer's uplink. writeHeaders is
+	// shared by the HEAD path below and the GET path once its job succeeds,
+	// so the two can never answer with different headers for the same
+	// request.
+	writeHeaders := func() {
+		sandboxDocument(w, mt)
+		w.Header().Set("Content-Type", mt)
+		w.Header().Set("Content-Disposition", dispositionHeader(inline, path.Base(f.Path)))
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+		if partial {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, f.Size))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+	}
+	if r.Method == http.MethodHead {
+		// A HEAD needs nothing a job could answer, so it never creates one:
+		// no wait, and no charge against the sharer's own connection.
+		writeHeaders()
+		return
+	}
 	jEnd := end
 	if end == f.Size-1 {
 		jEnd = -1 // "to EOF" keeps the wire shape the same for a whole file
@@ -121,29 +178,19 @@ func (h *handler) serveLiveFile(w http.ResponseWriter, r *http.Request, sh store
 	}
 	body, err := job.Body(r.Context(), liveClaimWait)
 	if err != nil {
-		liveOffline(w)
+		// Nothing has been written to w yet, so the status is still ours to
+		// pick: writeLiveJobError reads WHY the job failed rather than
+		// answering every case as "offline".
+		writeLiveJobError(w, r, err)
 		return
 	}
 	defer body.Close()
-	mt := f.Mime
-	if mt == "" {
-		mt = "application/octet-stream"
-	}
-	sandboxDocument(w, mt)
-	w.Header().Set("Content-Type", mt)
-	w.Header().Set("Content-Disposition", dispositionHeader(inline, path.Base(f.Path)))
-	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("ETag", etag)
-	length := end - start + 1
-	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-	if partial {
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, f.Size))
-		w.WriteHeader(http.StatusPartialContent)
-	}
+	writeHeaders()
 	// A short copy here is the sharer aborting (its own source changed mid
-	// read, or its connection dropped). The declared Content-Length is what
-	// turns that into a visible truncation on the visitor's end in every
-	// client: abort rather than let a partial file look complete.
+	// read, or its connection dropped) AFTER headers were already sent, so
+	// the declared Content-Length is what turns that into a visible
+	// truncation on the visitor's end in every client: abort rather than
+	// let a partial file look complete.
 	io.Copy(w, io.LimitReader(body, length))
 }
 
@@ -161,6 +208,17 @@ func (h *handler) serveLiveZip(w http.ResponseWriter, r *http.Request, sh store.
 		liveOffline(w)
 		return
 	}
+	writeHeaders := func() {
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", dispositionHeader(false, zipDownloadName(sh)+".zip"))
+		if rec.ZipSize > 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(rec.ZipSize, 10))
+		}
+	}
+	if r.Method == http.MethodHead {
+		writeHeaders()
+		return
+	}
 	job, err := h.liveReg.NewJob(sh.ID, "zip", "", 0, -1)
 	if err != nil {
 		http.NotFound(w, r)
@@ -168,14 +226,10 @@ func (h *handler) serveLiveZip(w http.ResponseWriter, r *http.Request, sh store.
 	}
 	body, err := job.Body(r.Context(), liveClaimWait)
 	if err != nil {
-		liveOffline(w)
+		writeLiveJobError(w, r, err)
 		return
 	}
 	defer body.Close()
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", dispositionHeader(false, zipDownloadName(sh)+".zip"))
-	if rec.ZipSize > 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(rec.ZipSize, 10))
-	}
+	writeHeaders()
 	io.Copy(w, body)
 }

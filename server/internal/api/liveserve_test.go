@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -28,6 +31,11 @@ import (
 // this file is on the VISITOR side (serveLiveFile/serveLiveZip), which every
 // test below reaches through a real GET /v, /d or /z. A wrong start/end
 // would still show up here, in the bytes the visitor actually receives.
+//
+// Talking to h.liveReg directly rather than through the authenticated
+// /api/live routes also means this helper never touches users.Manager, which
+// matters to TestALiveShareNeverWritesToTheVolume below: it is not what
+// could trip that test's assertion either way.
 func serveLiveBody(t *testing.T, h *handler, shareID, owner, content string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -57,9 +65,9 @@ func serveLiveBody(t *testing.T, h *handler, shareID, owner, content string) {
 	}()
 }
 
-// doLiveGet issues a GET that may block on a live job's rendezvous, so it
-// runs the request in its own goroutine and times out rather than hanging
-// the suite when something above is broken.
+// doLiveGet issues a request that may block on a live job's rendezvous, so
+// it runs the request in its own goroutine and times out rather than
+// hanging the suite when something above is broken.
 func doLiveGet(t *testing.T, h http.Handler, path string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -286,6 +294,14 @@ func TestLiveZipHasExactLength(t *testing.T) {
 	}
 }
 
+// TestUnfurlerNeverCreatesAJob covers the original claim (a bot GET of an
+// ordinary file never creates a job) plus FINDING 2's extension: a live
+// MP4's card must never advertise a playable video (og:video), since
+// og:video is fetched by an anonymous bot with no cookies and no way to be
+// gated, and unlike a stored file's, a live file's bytes come off the
+// sharer's own uplink. A stray or adversarial request that names the
+// ?ogmedia=1 escape hatch explicitly must still get the card, never bytes,
+// and must never create a job either.
 func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 	h := newTestLiveHandler(t)
 	h.livePollPark = 30 * time.Millisecond
@@ -316,32 +332,264 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 	if len(offers) != 0 {
 		t.Fatalf("the unfurler request created a job: %+v (the sharer's uplink must never be touched)", offers)
 	}
+
+	// FINDING 2: a live, otherwise-playable MP4.
+	videoBody := `{"name":"clip","files":[` +
+		`{"path":"clip.mp4","size":1000000,"mime":"video/mp4","mtime":"2026-08-06T10:00:00Z"}]}`
+	videoSh := createLiveShare(t, mux, testToken, videoBody)
+	videoSlug := videoSh.Files[0].Slug
+
+	req = httptest.NewRequest("GET", "/v/"+videoSh.ID+"/"+videoSlug, nil)
+	req.Header.Set("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("video card status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "og:video") {
+		t.Fatalf("a live share's card advertised og:video, which a bot can fetch with no gate: %s", rec.Body)
+	}
+
+	// The escape hatch named explicitly, with a bot UA: still the card, not
+	// bytes, and still zero jobs.
+	req = httptest.NewRequest("GET", "/v/"+videoSh.ID+"/"+videoSlug+"?ogmedia=1", nil)
+	req.Header.Set("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ogmedia=1 status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("ogmedia=1 content-type = %q, want an HTML card (bytes must never be served)", ct)
+	}
+
+	offers, err = h.liveReg.Poll(context.Background(), videoSh.ID, users.AdminName, h.livePark())
+	if err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if len(offers) != 0 {
+		t.Fatalf("a bot GET with ?ogmedia=1 created a job: %+v", offers)
+	}
 }
 
-// snapshotDir walks dir and records every regular file's path (relative to
-// dir) and size, the same shape TestAnIdlePassNeverTouchesTheVolume's
-// technique reduces a "did anything change" question to: two snapshots that
-// compare equal mean nothing on the volume was created, removed or
-// rewritten.
-func snapshotDir(t *testing.T, dir string) map[string]int64 {
+// TestHeadNeverCreatesAJob is FINDING 1's regression test. Go's ServeMux
+// answers a HEAD request from a registered GET pattern, and http.ServeContent
+// already short-circuits HEAD for a stored file, but serveLiveFile's own
+// Range/job logic did not: a HEAD used to mint a job, pull the WHOLE file
+// over the sharer's uplink, and (with nobody polling) park the visitor for
+// the full claim wait. Every header a HEAD needs (type, length, ETag,
+// Accept-Ranges, disposition) is pure manifest data, so it must be answered
+// without ever reaching NewJob.
+func TestHeadNeverCreatesAJob(t *testing.T) {
+	h := newTestLiveHandler(t)
+	h.livePollPark = 30 * time.Millisecond
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+
+	req := httptest.NewRequest(http.MethodHead, "/d/"+sh.ID+"/"+slug, nil)
+	rec := httptest.NewRecorder()
+	// No goroutine, no timeout: a HEAD must answer entirely from the
+	// manifest, with no job and no wait on the sharer at all.
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "26" {
+		t.Fatalf("Content-Length = %q, want 26", got)
+	}
+	if rec.Header().Get("ETag") == "" {
+		t.Fatal("HEAD response carries no ETag")
+	}
+	if rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("Accept-Ranges = %q, want bytes", rec.Header().Get("Accept-Ranges"))
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
+	}
+
+	offers, err := h.liveReg.Poll(context.Background(), sh.ID, users.AdminName, h.livePark())
+	if err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if len(offers) != 0 {
+		t.Fatalf("the HEAD request created a job: %+v", offers)
+	}
+}
+
+// TestRangedHeadAnswersWithContentRange checks the ranged HEAD case
+// specifically named in FINDING 1: Content-Range must be present and
+// correct on a 206 HEAD, exactly as it would be on the GET, still with no
+// job ever created.
+func TestRangedHeadAnswersWithContentRange(t *testing.T) {
+	h := newTestLiveHandler(t)
+	h.livePollPark = 30 * time.Millisecond
+	mux := h.routes()
+	body := `{"name":"demo","files":[` +
+		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+	sh := createLiveShare(t, mux, testToken, body)
+	slug := sh.Files[0].Slug
+
+	req := httptest.NewRequest(http.MethodHead, "/d/"+sh.ID+"/"+slug, nil)
+	req.Header.Set("Range", "bytes=10-19")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("HEAD status = %d, want 206: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Range"); got != "bytes 10-19/26" {
+		t.Fatalf("Content-Range = %q, want %q", got, "bytes 10-19/26")
+	}
+	if got := rec.Header().Get("Content-Length"); got != "10" {
+		t.Fatalf("Content-Length = %q, want 10", got)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
+	}
+
+	offers, err := h.liveReg.Poll(context.Background(), sh.ID, users.AdminName, h.livePark())
+	if err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if len(offers) != 0 {
+		t.Fatalf("the ranged HEAD request created a job: %+v", offers)
+	}
+}
+
+// TestHeadOnZipNeverCreatesAJob is TestHeadNeverCreatesAJob's /z sibling.
+func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
+	h := newTestLiveHandler(t)
+	h.livePollPark = 30 * time.Millisecond
+	mux := h.routes()
+	body := `{"name":"demo","zipSize":12,"files":[` +
+		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
+		`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
+		`]}`
+	sh := createLiveShare(t, mux, testToken, body)
+
+	req := httptest.NewRequest(http.MethodHead, "/z/"+sh.ID, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "12" {
+		t.Fatalf("Content-Length = %q, want 12", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/zip" {
+		t.Fatalf("Content-Type = %q, want application/zip", got)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
+	}
+
+	offers, err := h.liveReg.Poll(context.Background(), sh.ID, users.AdminName, h.livePark())
+	if err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	if len(offers) != 0 {
+		t.Fatalf("the HEAD request created a job: %+v", offers)
+	}
+}
+
+// TestLiveJobFailureCodeMapsToStatus is FINDING 4's regression test: a
+// sharer-reported failure used to always surface to the visitor as the
+// generic offline 503, even when the code named something the recipient
+// could actually be told. live.FailedError's Code now drives the status and
+// wording, exercised through the real /d route end to end.
+func TestLiveJobFailureCodeMapsToStatus(t *testing.T) {
+	cases := []struct {
+		name       string
+		code       string
+		wantStatus int
+		wantBody   string
+	}{
+		{"the share itself is gone", "live-share-ended", http.StatusNotFound, ""},
+		{"the source changed mid-send", "source-changed", http.StatusConflict, "changed on the sharer's Mac"},
+		{"the source is gone", "source-gone", http.StatusConflict, "no longer on the sharer's Mac"},
+		{"an unrecognized code reads as offline", "some-future-code", http.StatusServiceUnavailable, "offline"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newTestLiveHandler(t)
+			mux := h.routes()
+			body := `{"name":"demo","files":[` +
+				`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
+			sh := createLiveShare(t, mux, testToken, body)
+			slug := sh.Files[0].Slug
+
+			go func() {
+				offers, err := h.liveReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
+				if err != nil || len(offers) != 1 {
+					return
+				}
+				h.liveReg.Fail(users.AdminName, offers[0].Job, c.code)
+			}()
+
+			rec := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+			if rec.Code != c.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, c.wantStatus, rec.Body)
+			}
+			if c.wantBody != "" && !strings.Contains(rec.Body.String(), c.wantBody) {
+				t.Fatalf("body = %q, want it to contain %q", rec.Body, c.wantBody)
+			}
+		})
+	}
+}
+
+// dirEntrySnapshot is one path's recorded state under snapshotDir: a
+// directory records only that it exists (IsDir), and a file records its
+// size AND a SHA-256 of its content, so a same-size rewrite is caught and
+// not just a resize.
+type dirEntrySnapshot struct {
+	IsDir  bool
+	Size   int64
+	SHA256 string
+}
+
+// snapshotDir walks dir and records every entry, files AND directories,
+// under it. Two snapshots that compare equal mean nothing was created,
+// removed, or rewritten anywhere under dir: not a file's bytes, not its
+// size, and not an empty directory a file-only snapshot would miss
+// entirely. Follows TestAnIdlePassNeverTouchesTheVolume's shape (two states
+// proven equal) without its chmod-sealing mechanism, since the calls this
+// test makes legitimately need to READ the volume (an authenticated lookup,
+// an index check): only a CREATE, DELETE or REWRITE is what must be caught
+// here.
+func snapshotDir(t *testing.T, dir string) map[string]dirEntrySnapshot {
 	t.Helper()
-	snap := map[string]int64{}
+	snap := map[string]dirEntrySnapshot{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			return nil
+		if path == dir {
+			return nil // the root itself carries no state worth recording
 		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
 		}
+		if d.IsDir() {
+			snap[rel] = dirEntrySnapshot{IsDir: true}
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		snap[rel] = info.Size()
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		hasher := sha256.New()
+		if _, err := io.Copy(hasher, f); err != nil {
+			return err
+		}
+		snap[rel] = dirEntrySnapshot{Size: info.Size(), SHA256: hex.EncodeToString(hasher.Sum(nil))}
 		return nil
 	})
 	if err != nil {
@@ -350,26 +598,41 @@ func snapshotDir(t *testing.T, dir string) map[string]int64 {
 	return snap
 }
 
-// TestALiveShareNeverWritesToTheVolume is the headline claim: a live share
-// is relay-only, so nothing about creating one, downloading from it over
-// /d and /z, rendering its /s page, or deleting it may leave so much as one
-// changed byte on the store's own data directory.
+// TestALiveShareNeverWritesToTheVolume is the headline claim, proven in two
+// parts because the two halves of a share's lifecycle are not the same
+// claim.
+//
+// The relay itself (an ANONYMOUS visitor's GET /s, /d and /z, plus the
+// poll/claim that answers them) is what this test snapshots around: a live
+// share stores nothing, so nothing it serves may leave so much as one
+// changed byte, changed directory, or new empty directory on the volume.
+// users/ is co-located under the same data dir a real deployment uses
+// (<dataDir>/users), not a separate temp dir, so the snapshot actually
+// covers it and the claim is not vacuous.
+//
+// Creating and deleting the share are AUTHENTICATED calls, and
+// users.Manager.UserByToken bumps a token's LastUsedAt on disk (at most
+// once an hour) on every one of those, like any other authenticated
+// request anywhere in this server, not a property of live shares. That
+// write is real and expected, and it is NOT what this test is about, so
+// create and delete happen OUTSIDE the snapshotted window.
 func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+	um := testUsersAt(t, filepath.Join(dir, "users"))
+	h := newHandler(st, um, "2.0.0", testDomain(t))
 	h.livePollPark = 50 * time.Millisecond
 	mux := h.routes()
-
-	before := snapshotDir(t, dir)
 
 	body := `{"name":"vol-test","zipSize":8,"files":[` +
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
 		`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 		`]}`
+	// Authenticated, outside the window: this is the call expected to touch
+	// users/admin.json (LastUsedAt, first use of this token).
 	sh := createLiveShare(t, mux, testToken, body)
 
 	// One content string covers every job created below: the a.txt download
@@ -377,6 +640,8 @@ func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 	// of the bytes themselves is pinned by the other tests above; this one
 	// only cares whether the volume moved.
 	serveLiveBody(t, h, sh.ID, users.AdminName, "abcdefgh")
+
+	before := snapshotDir(t, dir)
 
 	if rec := doLiveGet(t, mux, "/d/"+sh.ID+"/"+sh.Files[0].Slug, nil); rec.Code != http.StatusOK {
 		t.Fatalf("/d = %d, want 200: %s", rec.Code, rec.Body)
@@ -387,12 +652,14 @@ func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 	if rec := doReq(t, mux, "GET", "/s/"+sh.ID, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("/s = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, mux, "DELETE", "/api/live/"+sh.ID, testToken, ""); rec.Code != http.StatusOK {
-		t.Fatalf("DELETE = %d, want 200: %s", rec.Code, rec.Body)
-	}
 
 	after := snapshotDir(t, dir)
 	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("a live share touched the volume:\nbefore: %v\nafter:  %v", before, after)
+		t.Fatalf("the anonymous relay path touched the volume:\nbefore: %+v\nafter:  %+v", before, after)
+	}
+
+	// Authenticated again, outside the window.
+	if rec := doReq(t, mux, "DELETE", "/api/live/"+sh.ID, testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE = %d, want 200: %s", rec.Code, rec.Body)
 	}
 }

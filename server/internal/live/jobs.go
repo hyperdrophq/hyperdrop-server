@@ -14,6 +14,25 @@ var (
 	ErrJobFailed = errors.New("live transfer failed")
 )
 
+// FailedError is what Job.Body returns when the SHARER reported a failure
+// (POST .../jobs/{job}/error, or the share dying underneath the job via
+// sweep or Delete) rather than nobody ever answering. Code is exactly what
+// was reported: "live-share-ended" for the built-in teardown case, or
+// whatever code the sharer's own client names ("source-changed",
+// "source-gone", and so on). The API layer reads Code to answer the
+// visitor with something more specific than "offline" (see liveserve.go's
+// writeLiveJobError); a plain claim-wait timeout is NOT a FailedError; see
+// Body below.
+//
+// It wraps ErrJobFailed, so an errors.Is(err, ErrJobFailed) check written
+// before this type existed keeps working.
+type FailedError struct {
+	Code string
+}
+
+func (e *FailedError) Error() string { return fmt.Sprintf("%s: %s", ErrJobFailed, e.Code) }
+func (e *FailedError) Unwrap() error { return ErrJobFailed }
+
 type Offer struct {
 	Job   string `json:"job"`
 	Kind  string `json:"kind"`
@@ -112,7 +131,7 @@ func (j *Job) Body(ctx context.Context, claimWait time.Duration) (io.ReadCloser,
 	code := j.failCode
 	j.mu.Unlock()
 	if code != "" {
-		return nil, fmt.Errorf("%w: %s", ErrJobFailed, code)
+		return nil, &FailedError{Code: code}
 	}
 	return j.pr, nil
 }
