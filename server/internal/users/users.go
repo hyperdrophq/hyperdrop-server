@@ -342,6 +342,22 @@ func (m *Manager) Authenticate(name, password string) (User, error) {
 // (every device must log in again — mirrors the share-cookie PasswordGen
 // revocation pattern).
 func (m *Manager) SetPassword(name, password string) error {
+	return m.setPassword(name, password, true)
+}
+
+// SetPasswordKeepingTokens replaces the password and leaves every device signed
+// in, including the caller's.
+//
+// The choice exists because mass revocation used to be a SIDE EFFECT of
+// changing a password, with no way to have one without the other. Revoking is
+// still the default everywhere a caller does not say otherwise: the usual reason
+// to change a password is that it may have leaked, and an intruder who already
+// logged in holds a token that would outlive the change.
+func (m *Manager) SetPasswordKeepingTokens(name, password string) error {
+	return m.setPassword(name, password, false)
+}
+
+func (m *Manager) setPassword(name, password string, revokeTokens bool) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
@@ -352,11 +368,13 @@ func (m *Manager) SetPassword(name, password string) error {
 	if err != nil {
 		return err
 	}
-	for _, tok := range u.Tokens {
-		delete(m.byTokenHash, tok.SHA256)
+	if revokeTokens {
+		for _, tok := range u.Tokens {
+			delete(m.byTokenHash, tok.SHA256)
+		}
+		u.Tokens = nil
 	}
 	u.PasswordHash = string(hash)
-	u.Tokens = nil
 	return m.write(u)
 }
 
@@ -479,15 +497,36 @@ const passwordAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuv
 
 // GeneratePassword returns a 16-char random password over the base58
 // alphabet (no 0/O/I/l lookalikes — these get read out loud).
-func GeneratePassword() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		panic(err) // crypto/rand failure is unrecoverable
+func GeneratePassword() string { return randomBase58(16) }
+
+// randomBase58 draws n characters UNIFORMLY from passwordAlphabet.
+//
+// Rejection sampling, not `% 58`: a random byte is 0..255 and 256 % 58 = 24, so
+// a plain modulo made 24 of the symbols 1.25x likelier than the other 34. The
+// entropy cost was small (0.0089 bits a character, 0.14 bits over a 16-char
+// password) but a non-uniform generator has no business in credential code, and
+// the correction is three lines.
+func randomBase58(n int) string {
+	// The largest multiple of the alphabet that fits in a byte: 232. Anything
+	// at or above it would favour the low symbols, so it is redrawn.
+	const limit = 256 - 256%len(passwordAlphabet)
+	out := make([]byte, 0, n)
+	buf := make([]byte, n)
+	for len(out) < n {
+		if _, err := rand.Read(buf); err != nil {
+			panic(err) // crypto/rand failure is unrecoverable
+		}
+		for _, v := range buf {
+			if int(v) >= limit {
+				continue
+			}
+			out = append(out, passwordAlphabet[int(v)%len(passwordAlphabet)])
+			if len(out) == n {
+				break
+			}
+		}
 	}
-	for i, v := range b {
-		b[i] = passwordAlphabet[int(v)%len(passwordAlphabet)]
-	}
-	return string(b)
+	return string(out)
 }
 
 func randomHex(n int) string {

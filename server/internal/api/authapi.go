@@ -195,12 +195,17 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"currentPassword"`
 		// TOTP is required when the account has a second factor.
 		TOTP string `json:"totp"`
+		// SignOutOthers revokes every other device. ABSENT MEANS TRUE, which is
+		// what keeps an unstated request on the old behaviour, so a pointer
+		// rather than a bool: a plain one cannot tell "false" from "not sent".
+		SignOutOthers *bool `json:"signOutOthers"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil || json.Unmarshal(body, &req) != nil || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "password is required")
 		return
 	}
+	signOutOthers := req.SignOutOthers == nil || *req.SignOutOthers
 	if req.CurrentPassword == "" {
 		writeError(w, http.StatusBadRequest, "the current password is required")
 		return
@@ -213,6 +218,17 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.verifySecondFactor(w, u.Username, req.TOTP); err != nil {
+		return
+	}
+	// Keeping every device signed in needs no re-mint at all: the caller's own
+	// token still authorizes it, so the response carries no token and the
+	// client keeps the one it has.
+	if !signOutOthers {
+		if err := h.um.SetPasswordKeepingTokens(u.Username, req.Password); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
 		return
 	}
 	// The replacement token keeps the calling device's label: the mint below
@@ -235,5 +251,5 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": token})
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "signedOutOthers": true})
 }
