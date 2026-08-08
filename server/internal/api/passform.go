@@ -78,8 +78,8 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 	}
 	// The app origin serves our own pages and nothing else — no upload ever
 	// lands there — so script asking from it IS ours: the listing and waiting
-	// pages poll /s/{id}/status with fetch(), and the note page reads its own
-	// envelope. Without the split (a development server with no domain) an
+	// pages poll /share/{id}/status with fetch(), and the note page reads its
+	// own envelope. Without the split (a development server with no domain) an
 	// uploaded page WOULD be same-origin with these, so the rule stays tight.
 	if o := h.origins(); o.Split() && hostOnly(r.Host) == o.App {
 		return true
@@ -94,7 +94,7 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 			return true
 		}
 		// The one scripted fetch the FILE origin honours: its own waiting
-		// page polling /s/{id}/status. That page is OURS (a pending payload
+		// page polling /share/{id}/status. That page is OURS (a pending payload
 		// link renders it right there), the response is progress metadata,
 		// never payload bytes — and an uploaded page cannot forge the shape:
 		// the sandbox (serve.go) puts it in an opaque origin, whose fetches
@@ -146,18 +146,19 @@ var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
 // the share's name stays behind the password.
 // passwordFormAction is where the password form POSTs.
 //
-// It must be ABSOLUTE whenever this form is rendered on the FILE origin, which
-// is the common case: a single-file share's links are /v and /d, both served
-// from file.<domain>, and the gate renders the form in place there. A relative
-// action resolved against that origin, where /p is pinned away, and Misrouted
-// 404s anything that is not a GET, so entering the correct password answered
+// It must be ABSOLUTE whenever this form is rendered on the FILE origin,
+// which is the common case: a single-file share's links are /view and
+// /download, both served from file.<domain>, and the gate renders the form in
+// place there. A relative action resolved against that origin, where /unlock
+// is pinned away, and Misrouted 404s anything that is not a GET, so entering
+// the correct password answered
 // 404. Regression case: POST to the file origin 404,
 // POST to the app origin 303.
 //
 // A server with no domain has no split and no absolute host to name, so the
 // relative form is both correct and the only option there.
 func (h *handler) passwordFormAction(r *http.Request, id string) string {
-	rel := "/p/" + url.PathEscape(id)
+	rel := "/unlock/" + url.PathEscape(id)
 	o := OriginsFor(h.dom.Current())
 	if o.App == "" || o.File == "" || !strings.EqualFold(hostOnly(r.Host), o.File) {
 		return rel

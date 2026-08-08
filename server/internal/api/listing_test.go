@@ -9,11 +9,11 @@ import (
 func TestSingleFileShareRedirectsToView(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "one", map[string]string{"report%20final.pdf": "%PDF"})
-	rec := doReq(t, h, "GET", "/s/"+id, "", "")
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if rec.Code != 302 {
 		t.Fatalf("status = %d, want 302", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/v/"+id+"/"+slugs["report%20final.pdf"] {
+	if loc := rec.Header().Get("Location"); loc != "/view/"+id+"/"+slugs["report%20final.pdf"] {
 		t.Errorf("Location = %q, want slug URL", loc)
 	}
 }
@@ -24,9 +24,9 @@ func TestListingFilenameLinksToView(t *testing.T) {
 		"IMG_1.jpg":      "a",
 		"notes/day1.txt": "b",
 	})
-	body := doReq(t, h, "GET", "/s/"+id, "", "").Body.String()
+	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
 	for file, base := range map[string]string{"IMG_1.jpg": "IMG_1.jpg", "notes/day1.txt": "day1.txt"} {
-		want := `<a class="name" href="/v/` + id + `/` + slugs[file] + `">` + base + `</a>`
+		want := `<a class="name" href="/view/` + id + `/` + slugs[file] + `">` + base + `</a>`
 		if !strings.Contains(body, want) {
 			t.Errorf("listing missing clickable name %q", want)
 		}
@@ -39,7 +39,7 @@ func TestListingPageMultiFile(t *testing.T) {
 		"IMG_1.jpg":      "a",
 		"notes/day1.txt": "b",
 	})
-	rec := doReq(t, h, "GET", "/s/"+id, "", "")
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -48,10 +48,10 @@ func TestListingPageMultiFile(t *testing.T) {
 		"IMG_1.jpg", // root file basename
 		"day1.txt",  // nested file shown by basename
 		">notes<",   // folder summary shows the folder name
-		`href="/v/` + id + `/` + slugs["IMG_1.jpg"] + `"`,
-		`href="/d/` + id + `/` + slugs["IMG_1.jpg"] + `"`,
-		`href="/v/` + id + `/` + slugs["notes/day1.txt"] + `"`,
-		`href="/z/` + id + `"`,
+		`href="/view/` + id + `/` + slugs["IMG_1.jpg"] + `"`,
+		`href="/download/` + id + `/` + slugs["IMG_1.jpg"] + `"`,
+		`href="/view/` + id + `/` + slugs["notes/day1.txt"] + `"`,
+		`href="/zip/` + id + `"`,
 		"<title>vacation",
 		"<details",    // collapsible tree
 		"Shared with", // footer
@@ -64,7 +64,7 @@ func TestListingPageMultiFile(t *testing.T) {
 	if strings.Contains(body, "notes/day1.txt") {
 		t.Errorf("full slash path leaked into the page")
 	}
-	if strings.Contains(body, "/v/"+id+"/IMG_1.jpg") {
+	if strings.Contains(body, "/view/"+id+"/IMG_1.jpg") {
 		t.Errorf("listing leaks filename-based href")
 	}
 	if strings.Contains(body, "<script") {
@@ -89,7 +89,7 @@ func TestListingEscapesFilenames(t *testing.T) {
 		t.Fatalf("upload status = %d body %s", rec.Code, rec.Body)
 	}
 	doReq(t, h, "PUT", "/api/shares/"+id+"/files/second.txt", testToken, "y") // 2 files → listing, not redirect
-	page := doReq(t, h, "GET", "/s/"+id, "", "")
+	page := doReq(t, h, "GET", "/share/"+id, "", "")
 	body := page.Body.String()
 	if strings.Contains(body, "<b>evil<i>") {
 		t.Errorf("filename not HTML-escaped")
@@ -110,7 +110,7 @@ func TestListingEscapesFolderNames(t *testing.T) {
 		t.Fatalf("upload status = %d body %s", rec.Code, rec.Body)
 	}
 	doReq(t, h, "PUT", "/api/shares/"+id+"/files/second.txt", testToken, "y") // 2 files → listing
-	body := doReq(t, h, "GET", "/s/"+id, "", "").Body.String()
+	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
 	if strings.Contains(body, "<img>") {
 		t.Errorf("folder name not HTML-escaped")
 	}
@@ -120,8 +120,8 @@ func TestListingEscapesFolderNames(t *testing.T) {
 }
 
 // TestListingShowsPendingRows: manifest share with 2 files, 1 committed →
-// GET /s/{id} (multi-file → no redirect) contains: the committed file's
-// /v link; the pending file's name WITHOUT an href (no /v/<pending-slug>
+// GET /share/{id} (multi-file → no redirect) contains: the committed file's
+// /view link; the pending file's name WITHOUT an href (no /view/<pending-slug>
 // anchor); data-slug="<pending-slug>"; the poller script. A share with all
 // files committed contains no data-slug and no poller script.
 func TestListingShowsPendingRows(t *testing.T) {
@@ -151,16 +151,16 @@ func TestListingShowsPendingRows(t *testing.T) {
 		t.Fatalf("upload a.txt = %d %s", up.Code, up.Body)
 	}
 
-	rec = doReq(t, h, "GET", "/s/"+cr.ID, "", "")
+	rec = doReq(t, h, "GET", "/share/"+cr.ID, "", "")
 	if rec.Code != 200 {
-		t.Fatalf("GET /s (mixed) = %d %s", rec.Code, rec.Body)
+		t.Fatalf("GET /share (mixed) = %d %s", rec.Code, rec.Body)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `href="/v/`+cr.ID+`/`+aSlug+`"`) {
-		t.Errorf("committed file missing its /v link: %s", body)
+	if !strings.Contains(body, `href="/view/`+cr.ID+`/`+aSlug+`"`) {
+		t.Errorf("committed file missing its /view link: %s", body)
 	}
-	if strings.Contains(body, `href="/v/`+cr.ID+`/`+bSlug+`"`) {
-		t.Errorf("pending file must NOT have a /v anchor: %s", body)
+	if strings.Contains(body, `href="/view/`+cr.ID+`/`+bSlug+`"`) {
+		t.Errorf("pending file must NOT have a /view anchor: %s", body)
 	}
 	if !strings.Contains(body, `data-slug="`+bSlug+`"`) {
 		t.Errorf("pending row missing data-slug=%q: %s", bSlug, body)
@@ -168,7 +168,7 @@ func TestListingShowsPendingRows(t *testing.T) {
 	if !strings.Contains(body, "b.txt") {
 		t.Errorf("pending file name missing from listing: %s", body)
 	}
-	if !strings.Contains(body, `fetch("/s/" + shareID + "/status"`) {
+	if !strings.Contains(body, `fetch("/share/" + shareID + "/status"`) {
 		t.Errorf("listing missing poller script while a file is pending: %s", body)
 	}
 
@@ -176,7 +176,7 @@ func TestListingShowsPendingRows(t *testing.T) {
 	if up2.Code != 201 {
 		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)
 	}
-	rec = doReq(t, h, "GET", "/s/"+cr.ID, "", "")
+	rec = doReq(t, h, "GET", "/share/"+cr.ID, "", "")
 	body = rec.Body.String()
 	if strings.Contains(body, "data-slug") {
 		t.Errorf("fully committed listing must not contain data-slug: %s", body)
@@ -187,7 +187,7 @@ func TestListingShowsPendingRows(t *testing.T) {
 }
 
 // TestListingSingleFilePendingRedirects: manifest share with 1 file, not
-// uploaded → GET /s/{id} → 302 to /v/{id}/{manifest slug} (the slug
+// uploaded → GET /share/{id} → 302 to /view/{id}/{manifest slug} (the slug
 // exists — the redirect lands on the waiting page).
 func TestListingSingleFilePendingRedirects(t *testing.T) {
 	h := newTestAPI(t)
@@ -202,18 +202,18 @@ func TestListingSingleFilePendingRedirects(t *testing.T) {
 		t.Fatalf("expected 1 pending file with a slug: %+v", cr.Files)
 	}
 
-	got := doReq(t, h, "GET", "/s/"+cr.ID, "", "")
+	got := doReq(t, h, "GET", "/share/"+cr.ID, "", "")
 	if got.Code != 302 {
 		t.Fatalf("status = %d, want 302", got.Code)
 	}
-	if loc := got.Header().Get("Location"); loc != "/v/"+cr.ID+"/"+cr.Files[0].Slug {
-		t.Errorf("Location = %q, want /v/%s/%s", loc, cr.ID, cr.Files[0].Slug)
+	if loc := got.Header().Get("Location"); loc != "/view/"+cr.ID+"/"+cr.Files[0].Slug {
+		t.Errorf("Location = %q, want /view/%s/%s", loc, cr.ID, cr.Files[0].Slug)
 	}
 }
 
 func TestListingUnknown404(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/s/zzzzzzzzzz", "", ""); rec.Code != 404 {
+	if rec := doReq(t, h, "GET", "/share/zzzzzzzzzz", "", ""); rec.Code != 404 {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
@@ -262,13 +262,13 @@ func TestListingHeaderIconMatchesShareKind(t *testing.T) {
 	}
 	uploadGetSlug(t, h, resp.ID, "a.txt", "a")
 	uploadGetSlug(t, h, resp.ID, "b.txt", "b")
-	body := doReq(t, h, "GET", "/s/"+resp.ID, "", "").Body.String()
+	body := doReq(t, h, "GET", "/share/"+resp.ID, "", "").Body.String()
 	if !strings.Contains(body, "gdir40") || strings.Contains(body, "gdoc40") {
 		t.Errorf("folder share listing should use the folder mark, got neither/both")
 	}
 
 	id, _ := shareWithFiles(t, h, "loose", map[string]string{"a.txt": "a", "b.txt": "b"})
-	body = doReq(t, h, "GET", "/s/"+id, "", "").Body.String()
+	body = doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
 	if !strings.Contains(body, "gdoc40") || strings.Contains(body, "gdir40") {
 		t.Errorf("loose-file share listing should use the file mark, got neither/both")
 	}

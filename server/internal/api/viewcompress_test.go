@@ -76,7 +76,7 @@ func decodeResponse(t *testing.T, rec *httptest.ResponseRecorder) string {
 func TestViewNegotiatesCompressionForTextTypes(t *testing.T) {
 	h, id, slug := serveShared(t, "notes.txt", viewBody)
 	for _, enc := range []string{"zstd", "gzip"} {
-		rec := getWith(t, h, "/v/"+id+"/"+slug, map[string]string{"Accept-Encoding": enc})
+		rec := getWith(t, h, "/view/"+id+"/"+slug, map[string]string{"Accept-Encoding": enc})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status %d", enc, rec.Code)
 		}
@@ -105,7 +105,7 @@ func TestViewNegotiatesCompressionForTextTypes(t *testing.T) {
 // browser that advertises it is recent.
 func TestViewPrefersZstdOverGzip(t *testing.T) {
 	h, id, slug := serveShared(t, "notes.txt", viewBody)
-	rec := getWith(t, h, "/v/"+id+"/"+slug, map[string]string{"Accept-Encoding": "gzip, deflate, zstd"})
+	rec := getWith(t, h, "/view/"+id+"/"+slug, map[string]string{"Accept-Encoding": "gzip, deflate, zstd"})
 	if got := rec.Header().Get("Content-Encoding"); got != "zstd" {
 		t.Fatalf("Content-Encoding = %q, want zstd", got)
 	}
@@ -115,7 +115,7 @@ func TestViewPrefersZstdOverGzip(t *testing.T) {
 // ranged request always gets identity however much the client would accept.
 func TestViewNeverCompressesRangeRequests(t *testing.T) {
 	h, id, slug := serveShared(t, "notes.txt", viewBody)
-	rec := getWith(t, h, "/v/"+id+"/"+slug, map[string]string{
+	rec := getWith(t, h, "/view/"+id+"/"+slug, map[string]string{
 		"Accept-Encoding": "zstd, gzip", "Range": "bytes=0-99"})
 	if rec.Code != http.StatusPartialContent {
 		t.Fatalf("status = %d, want 206", rec.Code)
@@ -133,10 +133,10 @@ func TestViewNeverCompressesRangeRequests(t *testing.T) {
 // is answered with identity bytes.
 func TestViewTagsEncodedRepresentationsDistinctly(t *testing.T) {
 	h, id, slug := serveShared(t, "notes.txt", viewBody)
-	plain := getWith(t, h, "/v/"+id+"/"+slug, nil).Header().Get("ETag")
-	zstdTag := getWith(t, h, "/v/"+id+"/"+slug,
+	plain := getWith(t, h, "/view/"+id+"/"+slug, nil).Header().Get("ETag")
+	zstdTag := getWith(t, h, "/view/"+id+"/"+slug,
 		map[string]string{"Accept-Encoding": "zstd"}).Header().Get("ETag")
-	gzipTag := getWith(t, h, "/v/"+id+"/"+slug,
+	gzipTag := getWith(t, h, "/view/"+id+"/"+slug,
 		map[string]string{"Accept-Encoding": "gzip"}).Header().Get("ETag")
 	if plain == "" || zstdTag == "" || gzipTag == "" {
 		t.Fatalf("missing ETag: plain=%q zstd=%q gzip=%q", plain, zstdTag, gzipTag)
@@ -150,7 +150,7 @@ func TestViewTagsEncodedRepresentationsDistinctly(t *testing.T) {
 // on both ends and the exact Content-Length for nothing.
 func TestViewLeavesIncompressibleTypesRaw(t *testing.T) {
 	h, id, slug := serveShared(t, "shot.png", viewBody)
-	rec := getWith(t, h, "/v/"+id+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
+	rec := getWith(t, h, "/view/"+id+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
 	if got := rec.Header().Get("Content-Encoding"); got != "" {
 		t.Fatalf("Content-Encoding = %q, want identity for image/png", got)
 	}
@@ -159,11 +159,11 @@ func TestViewLeavesIncompressibleTypesRaw(t *testing.T) {
 	}
 }
 
-// /d and /z stay raw BY DESIGN: a download progress bar needs the exact
+// /download and /zip stay raw BY DESIGN: a download progress bar needs the exact
 // length, and a zip is already compressed.
 func TestDownloadAndZipStayUncompressed(t *testing.T) {
 	h, id, slug := serveShared(t, "notes.txt", viewBody)
-	for _, path := range []string{"/d/" + id + "/" + slug, "/z/" + id} {
+	for _, path := range []string{"/download/" + id + "/" + slug, "/zip/" + id} {
 		rec := getWith(t, h, path, map[string]string{"Accept-Encoding": "zstd, gzip"})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status %d", path, rec.Code)
@@ -177,7 +177,7 @@ func TestDownloadAndZipStayUncompressed(t *testing.T) {
 // A client that advertises nothing gets exactly what it always got.
 func TestViewWithoutAcceptEncodingIsByteExact(t *testing.T) {
 	h, id, slug := serveShared(t, "notes.txt", viewBody)
-	rec := getWith(t, h, "/v/"+id+"/"+slug, nil)
+	rec := getWith(t, h, "/view/"+id+"/"+slug, nil)
 	if got := rec.Header().Get("Content-Encoding"); got != "" {
 		t.Fatalf("Content-Encoding = %q, want none", got)
 	}

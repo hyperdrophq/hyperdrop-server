@@ -31,9 +31,10 @@ type resolution struct {
 }
 
 // fileRoute describes how one public payload route addresses a file and what
-// it may serve. Everything AFTER resolution is shared between /v, /d and /w,
-// deliberately: a file addressed by relpath has to be indistinguishable from
-// the same file addressed by slug, down to the sandbox header and the ETag.
+// it may serve. Everything AFTER resolution is shared between /view,
+// /download and /site, deliberately: a file addressed by relpath has to be
+// indistinguishable from the same file addressed by slug, down to the sandbox
+// header and the ETag.
 type fileRoute struct {
 	// inline serves the bytes for the browser to render rather than save.
 	inline bool
@@ -41,27 +42,27 @@ type fileRoute struct {
 	// gate with a token. The DOWNLOAD route only.
 	allowBearer bool
 	// refuseProtected answers a password-protected share 404 instead of
-	// asking for the password. /w takes it, because it could only ever serve
+	// asking for the password. /site takes it, because it could only ever serve
 	// such a share half of itself: see site.go.
 	refuseProtected bool
-	// refuseLive answers a live share 404 outright. /w takes it: the design
+	// refuseLive answers a live share 404 outright. /site takes it: the design
 	// spec excludes the site route from live shares, whose scope is
 	// password and name only.
 	refuseLive bool
 	resolve    func(*http.Request, store.Share) resolution
 }
 
-// slugResolve addresses a file by its public slug: /v and /d.
+// slugResolve addresses a file by its public slug: /view and /download.
 func slugResolve(r *http.Request, sh store.Share) resolution {
 	f, ok := resolveSlug(sh, r.PathValue("path"))
 	return resolution{file: f, ok: ok}
 }
 
 // serveFile resolves the request path against the share metadata, then
-// streams the file from disk (with Range support). View (inline=true) lets the
-// browser render what it can; types a browser can't render are served as
+// streams the file from disk (with Range support). View (inline=true) lets
+// the browser render what it can; types a browser can't render are served as
 // attachment outright — clients don't offer View links for them, but stale or
-// hand-built /v URLs still degrade into a clean download.
+// hand-built /view URLs still degrade into a clean download.
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
 	inline := rt.inline
@@ -80,7 +81,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	}
 	// The owner's own client may fetch through the password gate on the
 	// DOWNLOAD route only (`hyperdrop fetch`, the Finder mount): no cookie is
-	// minted, /v stays exactly as public as it was, and an uploaded sandboxed
+	// minted, /view stays exactly as public as it was, and an uploaded sandboxed
 	// page cannot ride this — it never holds a token.
 	if !(rt.allowBearer && sh.PasswordHash != "" && h.bearerOwns(r, sh)) {
 		if sh, ok = h.enforceAccess(w, r, sh); !ok {
@@ -161,7 +162,7 @@ var embedDests = map[string]bool{"image": true, "video": true, "audio": true,
 func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, shareID string) bool {
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && embedDests[r.Header.Get("Sec-Fetch-Dest")] {
-		http.Redirect(w, r, "/s/"+shareID, http.StatusFound)
+		http.Redirect(w, r, "/share/"+shareID, http.StatusFound)
 		return false
 	}
 	return true

@@ -82,7 +82,7 @@ func TestTTLClampOnPatch(t *testing.T) {
 }
 
 // noEmbedFixture uploads a viewable file for a no-embed user and returns its
-// /v URL.
+// /view URL.
 func noEmbedFixture(t *testing.T, h http.Handler, um *users.Manager) string {
 	t.Helper()
 	alice := seedUser(t, um, "alice")
@@ -96,7 +96,7 @@ func noEmbedFixture(t *testing.T, h http.Handler, um *users.Manager) string {
 		Slug string `json:"slug"`
 	}
 	unmarshal(t, rec, &up)
-	return "/v/" + id + "/" + up.Slug
+	return "/view/" + id + "/" + up.Slug
 }
 
 func TestNoEmbedHeadersAndRedirect(t *testing.T) {
@@ -143,7 +143,7 @@ func TestEmbedAllowedByDefault(t *testing.T) {
 		Slug string `json:"slug"`
 	}
 	unmarshal(t, rec, &up)
-	req := httptest.NewRequest("GET", "/v/"+id+"/"+up.Slug, nil)
+	req := httptest.NewRequest("GET", "/view/"+id+"/"+up.Slug, nil)
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Sec-Fetch-Dest", "image")
 	rec2 := httptest.NewRecorder()
@@ -166,12 +166,12 @@ func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 	}
 	unmarshal(t, rec, &up)
 
-	// /s/{id}/status is in this list because it used to be the one public
+	// /share/{id}/status is in this list because it used to be the one public
 	// route that checked existence and expiry but not the OWNER, so a
 	// suspended account's file names and upload progress stayed readable
 	// while every other link for the same share correctly 404'd.
-	paths := []string{"/s/" + id, "/s/" + id + "/status",
-		"/v/" + id + "/" + up.Slug, "/d/" + id + "/" + up.Slug, "/z/" + id}
+	paths := []string{"/share/" + id, "/share/" + id + "/status",
+		"/view/" + id + "/" + up.Slug, "/download/" + id + "/" + up.Slug, "/zip/" + id}
 	for _, p := range paths {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code == 404 {
 			t.Fatalf("%s dead before suspension: %d", p, rec.Code)

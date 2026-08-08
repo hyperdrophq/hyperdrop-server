@@ -23,7 +23,7 @@ func shareWithFiles(t *testing.T, h http.Handler, name string, files map[string]
 func TestViewKnownExtension(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "pics", map[string]string{"a.png": "\x89PNG fake"})
-	rec := doReq(t, h, "GET", "/v/"+id+"/"+slugs["a.png"], "", "")
+	rec := doReq(t, h, "GET", "/view/"+id+"/"+slugs["a.png"], "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -38,7 +38,7 @@ func TestViewKnownExtension(t *testing.T) {
 func TestViewUnknownExtensionSniffsText(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "logs", map[string]string{"file.xyz123": "plain text content here"})
-	rec := doReq(t, h, "GET", "/v/"+id+"/"+slugs["file.xyz123"], "", "")
+	rec := doReq(t, h, "GET", "/view/"+id+"/"+slugs["file.xyz123"], "", "")
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
 		t.Errorf("Content-Type = %q, want text/plain*", ct)
 	}
@@ -48,7 +48,7 @@ func TestViewUnknownBinaryIsOctetStream(t *testing.T) {
 	h := newTestAPI(t)
 	bin := string([]byte{0x00, 0x01, 0x02, 0xff, 0xfe, 0x00, 0x10})
 	id, slugs := shareWithFiles(t, h, "bin", map[string]string{"blob.qqq": bin})
-	rec := doReq(t, h, "GET", "/v/"+id+"/"+slugs["blob.qqq"], "", "")
+	rec := doReq(t, h, "GET", "/view/"+id+"/"+slugs["blob.qqq"], "", "")
 	if ct := rec.Header().Get("Content-Type"); ct != "application/octet-stream" {
 		t.Errorf("Content-Type = %q, want application/octet-stream", ct)
 	}
@@ -57,7 +57,7 @@ func TestViewUnknownBinaryIsOctetStream(t *testing.T) {
 func TestDownloadIsAttachment(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "dl", map[string]string{"a.png": "x"})
-	rec := doReq(t, h, "GET", "/d/"+id+"/"+slugs["a.png"], "", "")
+	rec := doReq(t, h, "GET", "/download/"+id+"/"+slugs["a.png"], "", "")
 	if cd := rec.Header().Get("Content-Disposition"); cd != `attachment; filename=a.png` {
 		t.Errorf("Content-Disposition = %q", cd)
 	}
@@ -70,9 +70,9 @@ func TestNonASCIIFilenameEncoded(t *testing.T) {
 	if rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
-	sh := doReq(t, h, "GET", "/s/"+id, "", "")
-	slug := strings.TrimPrefix(sh.Header().Get("Location"), "/v/"+id+"/")
-	rec = doReq(t, h, "GET", "/d/"+id+"/"+slug, "", "")
+	sh := doReq(t, h, "GET", "/share/"+id, "", "")
+	slug := strings.TrimPrefix(sh.Header().Get("Location"), "/view/"+id+"/")
+	rec = doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -85,7 +85,7 @@ func TestNonASCIIFilenameEncoded(t *testing.T) {
 func TestRangeRequest(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "range", map[string]string{"data.bin": "0123456789"})
-	req := doReqWithHeader(t, h, "GET", "/v/"+id+"/"+slugs["data.bin"], "Range", "bytes=0-1")
+	req := doReqWithHeader(t, h, "GET", "/view/"+id+"/"+slugs["data.bin"], "Range", "bytes=0-1")
 	if req.Code != 206 {
 		t.Fatalf("status = %d, want 206", req.Code)
 	}
@@ -102,7 +102,7 @@ func TestDownloadResumeHeaders(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "resume", map[string]string{"data.bin": "0123456789"})
 
-	full := doReq(t, h, "GET", "/d/"+id+"/"+slugs["data.bin"], "", "")
+	full := doReq(t, h, "GET", "/download/"+id+"/"+slugs["data.bin"], "", "")
 	if ar := full.Header().Get("Accept-Ranges"); ar != "bytes" {
 		t.Errorf("Accept-Ranges = %q, want bytes", ar)
 	}
@@ -110,7 +110,7 @@ func TestDownloadResumeHeaders(t *testing.T) {
 		t.Error("no Last-Modified — browsers can't send If-Range to resume safely")
 	}
 
-	part := doReqWithHeader(t, h, "GET", "/d/"+id+"/"+slugs["data.bin"], "Range", "bytes=4-")
+	part := doReqWithHeader(t, h, "GET", "/download/"+id+"/"+slugs["data.bin"], "Range", "bytes=4-")
 	if part.Code != 206 {
 		t.Fatalf("status = %d, want 206", part.Code)
 	}
@@ -130,11 +130,11 @@ func TestDownloadResumeThroughPasswordGate(t *testing.T) {
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "data.bin", "0123456789")
 
-	body := url.Values{"password": {"hunter2"}, "next": {"/s/" + cr.ID}}.Encode()
-	sub := doReqForm(t, h, "POST", "/p/"+cr.ID, body)
+	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	cookie := strings.SplitN(sub.Header().Get("Set-Cookie"), ";", 2)[0]
 
-	req := httptest.NewRequest("GET", "/d/"+cr.ID+"/"+slug, nil)
+	req := httptest.NewRequest("GET", "/download/"+cr.ID+"/"+slug, nil)
 	req.Header.Set("Cookie", cookie)
 	req.Header.Set("Range", "bytes=5-")
 	out := httptest.NewRecorder()
@@ -148,10 +148,10 @@ func TestPublicRoutes404(t *testing.T) {
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "x", map[string]string{"a.txt": "x"})
 	for _, p := range []string{
-		"/v/zzzzzzzzzz/00000000-0000-4000-8000-000000000000",
-		"/v/" + id + "/00000000-0000-4000-8000-000000000000", // unknown slug
-		"/v/" + id + "/a.txt",                                // filenames are NOT routable
-		"/d/zzzzzzzzzz/whatever",
+		"/view/zzzzzzzzzz/00000000-0000-4000-8000-000000000000",
+		"/view/" + id + "/00000000-0000-4000-8000-000000000000", // unknown slug
+		"/view/" + id + "/a.txt",                                // filenames are NOT routable
+		"/download/zzzzzzzzzz/whatever",
 	} {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code != 404 {
 			t.Errorf("GET %s = %d, want 404", p, rec.Code)

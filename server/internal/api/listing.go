@@ -91,7 +91,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 </div>
 </header>
 <hr class="rule">
-{{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/z/{{.ID}}">Download all (.zip)</a>{{end}}
+{{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/zip/{{.ID}}">Download all (.zip)</a>{{end}}
 {{if .NoSiteReason}}<div class="note">{{.NoSiteReason}}</div>{{end}}
 {{if .Offline}}<div class="note">The person sharing this is offline right now. The download links will work again when they reconnect.</div>{{end}}
 {{if .Filter}}<div class="filter"><input id="q" type="search" placeholder="Filter {{.Count}} files by file or folder name…" autocomplete="off" spellcheck="false"><span id="qn" class="meta"></span></div>{{end}}
@@ -153,7 +153,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 const shareID = {{.ID}};
 async function tick() {
   try {
-    const res = await fetch("/s/" + shareID + "/status", {cache: "no-store"});
+    const res = await fetch("/share/" + shareID + "/status", {cache: "no-store"});
     if (res.status === 404 || res.status === 401) { location.reload(); return; }
     const st = await res.json();
     if (st.complete) { location.reload(); return; }
@@ -211,7 +211,7 @@ type treeNode struct {
 	// byName indexes Dirs while the tree is being built. A linear scan per
 	// path segment made buildTree O(files × sibling dirs) — a node_modules-
 	// shaped share (50k files over 5k sibling directories) is ~10^8 string
-	// compares per uncached /s request on a 1-vCPU box. Dropped after the
+	// compares per uncached /share request on a 1-vCPU box. Dropped after the
 	// build so it never reaches the template.
 	byName map[string]*treeNode
 }
@@ -309,7 +309,7 @@ type listingData struct {
 	// Filter: show the name filter box (only worth its script past a size
 	// where scanning by eye stops working).
 	Filter bool
-	// Site is the /w URL of this share's entry point, when it has one that
+	// Site is the /site URL of this share's entry point, when it has one that
 	// resolves. Non-empty only on ?files=1, since otherwise the page would
 	// have redirected there.
 	Site string
@@ -361,14 +361,14 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// HTML and injecting a way back into it would corrupt their document.
 	//
 	// Ahead of the single-file redirect so a one-page share with an entry
-	// still lands on its /w URL, where a relative reference could resolve,
-	// rather than on the /v slug URL, where none can.
+	// still lands on its /site URL, where a relative reference could resolve,
+	// rather than on the /view slug URL, where none can.
 	if site := siteEntryURL(sh); site != "" && r.URL.Query().Get("files") != "1" {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
 	if len(sh.Files) == 1 {
-		http.Redirect(w, r, "/v/"+id+"/"+sh.Files[0].Slug, http.StatusFound)
+		http.Redirect(w, r, "/view/"+id+"/"+sh.Files[0].Slug, http.StatusFound)
 		return
 	}
 
@@ -383,7 +383,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		files = append(files, listingFile{
 			Name:    f.Path,
 			View:    viewURL(sh, f),
-			Down:    "/d/" + id + "/" + f.Slug,
+			Down:    "/download/" + id + "/" + f.Slug,
 			Size:    humanSize(f.Size),
 			Pending: f.Pending,
 			Slug:    f.Slug,

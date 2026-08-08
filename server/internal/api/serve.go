@@ -99,8 +99,8 @@ var documentTypes = map[string]bool{
 // sandboxDocument applies the sandbox to uploaded content that could run as a
 // page. The origin split (origins.go) already keeps that page off the app's
 // hostname; this keeps it away from every OTHER upload, which the split alone
-// does not, since all uploads share the one file origin. It is set on /d as
-// well as /v: a disposition is a request, not a guarantee.
+// does not, since all uploads share the one file origin. It is set on
+// /download as well as /view: a disposition is a request, not a guarantee.
 func sandboxDocument(w http.ResponseWriter, mimeType string) {
 	mt, _, err := mime.ParseMediaType(mimeType)
 	if err != nil || !documentTypes[mt] {
@@ -112,10 +112,10 @@ func sandboxDocument(w http.ResponseWriter, mimeType string) {
 // canNegotiateFile reports whether this file response may carry a content
 // encoding. Three conditions, each load-bearing:
 //
-//   - inline: the VIEW route only. /d and /z stay byte-exact by design — a
-//     download's progress bar needs the real Content-Length, and a zip is
-//     already compressed. (inline is also false for a /v URL on a type the
-//     browser can't render, which degrades to a download.)
+//   - inline: the VIEW route only. /download and /zip stay byte-exact by
+//     design: a download's progress bar needs the real Content-Length, and a
+//     zip is already compressed. (inline is also false for a /view URL on a
+//     type the browser can't render, which degrades to a download.)
 //   - no Range: resume semantics count ORIGINAL bytes, so a ranged response is
 //     always identity.
 //   - a compressible type: see mimetype.Compressible.

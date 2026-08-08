@@ -55,7 +55,7 @@ func TestZstdUploadHeaderless(t *testing.T) {
 	if out.Size != int64(len(content)) { // ORIGINAL bytes, not wire bytes
 		t.Fatalf("stored size %d, want %d", out.Size, len(content))
 	}
-	get := doReq(t, h, "GET", "/v/"+id+"/"+out.Slug, "", "")
+	get := doReq(t, h, "GET", "/view/"+id+"/"+out.Slug, "", "")
 	if get.Body.String() != content {
 		t.Fatal("roundtrip mismatch")
 	}
@@ -95,7 +95,7 @@ func TestZstdUploadOffsetModeAndResume(t *testing.T) {
 	if out.Size != int64(len(content)) {
 		t.Fatalf("size = %d, want %d", out.Size, len(content))
 	}
-	get := doReq(t, h, "GET", "/v/"+id+"/"+out.Slug, "", "")
+	get := doReq(t, h, "GET", "/view/"+id+"/"+out.Slug, "", "")
 	if get.Body.String() != content {
 		t.Fatal("roundtrip mismatch")
 	}

@@ -69,11 +69,11 @@ func pickCardImage(sh store.Share, hasVideo, hasPoster bool) CardImage {
 func (c CardImage) path(shareID string) string {
 	switch c {
 	case CardPoster:
-		return "/og/" + shareID + "/poster.jpg"
+		return "/card/" + shareID + "/poster.jpg"
 	case CardVideoGeneric:
-		return "/og-video.png"
+		return "/card-video.png"
 	default:
-		return "/og.png"
+		return "/card.png"
 	}
 }
 

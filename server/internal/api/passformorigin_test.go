@@ -11,7 +11,7 @@ import (
 )
 
 // domainAPI is a handler whose server has a real domain, so the origin split
-// is live and /v is served from file.<domain>.
+// is live and /view is served from file.<domain>.
 func domainAPI(t *testing.T, name string) http.Handler {
 	t.Helper()
 	dom, err := domain.Load(t.TempDir()+"/domain", "203.0.113.7")
@@ -29,15 +29,15 @@ func domainAPI(t *testing.T, name string) http.Handler {
 }
 
 // The password form is rendered IN PLACE on whichever origin the visitor
-// reached, and a single-file share's links are /v and /d, both on the FILE
-// origin. A relative action resolved there, where /p is pinned away and
+// reached, and a single-file share's links are /view and /download, both on the FILE
+// origin. A relative action resolved there, where /unlock is pinned away and
 // Misrouted 404s anything that is not a GET, so the correct password answered
 // 404. Reported live on 2026-08-08.
 func TestThePasswordFormPostsToTheAppOrigin(t *testing.T) {
 	h := domainAPI(t, "drop.example.com")
 	id := createProtectedShare(t, h, "s3cret")
 
-	req := httptest.NewRequest("GET", "/v/"+id+"/whatever", nil)
+	req := httptest.NewRequest("GET", "/view/"+id+"/whatever", nil)
 	req.Host = "file.drop.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -46,7 +46,7 @@ func TestThePasswordFormPostsToTheAppOrigin(t *testing.T) {
 	if !strings.Contains(body, "Password required") {
 		t.Fatalf("expected the password form, got %d: %.200s", rec.Code, body)
 	}
-	want := `action="https://drop.example.com/p/` + id + `"`
+	want := `action="https://drop.example.com/unlock/` + id + `"`
 	if !strings.Contains(body, want) {
 		t.Fatalf("form does not post to the app origin.\nwant %s\ngot: %s",
 			want, formAction(body))
@@ -59,11 +59,11 @@ func TestOnTheAppOriginTheFormStaysRelative(t *testing.T) {
 	h := domainAPI(t, "drop.example.com")
 	id := createProtectedShare(t, h, "s3cret")
 
-	req := httptest.NewRequest("GET", "/s/"+id, nil)
+	req := httptest.NewRequest("GET", "/share/"+id, nil)
 	req.Host = "drop.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if got := formAction(rec.Body.String()); got != `action="/p/`+id+`"` {
+	if got := formAction(rec.Body.String()); got != `action="/unlock/`+id+`"` {
 		t.Fatalf("app-origin form action = %s, want the relative form", got)
 	}
 }
@@ -72,8 +72,8 @@ func TestOnTheAppOriginTheFormStaysRelative(t *testing.T) {
 func TestWithoutADomainTheFormStaysRelative(t *testing.T) {
 	h := newTestAPI(t)
 	id := createProtectedShare(t, h, "s3cret")
-	rec := doReq(t, h, "GET", "/s/"+id, "", "")
-	if got := formAction(rec.Body.String()); got != `action="/p/`+id+`"` {
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	if got := formAction(rec.Body.String()); got != `action="/unlock/`+id+`"` {
 		t.Fatalf("no-domain form action = %s, want the relative form", got)
 	}
 }

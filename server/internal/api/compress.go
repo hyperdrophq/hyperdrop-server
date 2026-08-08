@@ -16,10 +16,11 @@ import (
 // per-file JSON payload for the whole upload; both compress roughly 10:1, which
 // matters enormously to a recipient on a distant link.
 //
-// Deliberately route-scoped rather than global middleware: `/v`, `/d` and `/z`
-// serve file bytes with an exact Content-Length and Range support, and
-// compressing those would break both (besides re-compressing already-compressed
-// payloads). Wrapping only text handlers keeps that hazard out of reach.
+// Deliberately route-scoped rather than global middleware: `/view`,
+// `/download` and `/zip` serve file bytes with an exact Content-Length and
+// Range support, and compressing those would break both (besides
+// re-compressing already-compressed payloads). Wrapping only text handlers
+// keeps that hazard out of reach.
 //
 // zstd when the client advertises it (Chrome 123+, Firefox 126+), gzip
 // otherwise — Safari doesn't do zstd, and it's a first-class client here.
@@ -37,7 +38,7 @@ var zstdPool = sync.Pool{New: func() any {
 // it uncompressed.
 func negotiateEncoding(accept string) string {
 	// One pass, not two: this runs on every text route and every negotiated
-	// /v, and the old shape lowercased and split the whole header twice.
+	// /view, and the old shape lowercased and split the whole header twice.
 	// zstd still wins outright when both are offered.
 	var gzipOK bool
 	for rest := strings.ToLower(accept); rest != ""; {

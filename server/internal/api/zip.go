@@ -69,7 +69,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 var _ io.Writer = (*countingWriter)(nil)
 
 // zipDownloadName is the archive's basename before the .zip suffix: the
-// share's name, or its ID when it has none. Shared by stored and live /z so
+// share's name, or its ID when it has none. Shared by stored and live /zip so
 // the same share never downloads under two different names depending on
 // which path happened to serve it.
 func zipDownloadName(sh store.Share) string {

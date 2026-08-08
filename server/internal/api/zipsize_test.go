@@ -72,7 +72,7 @@ func TestZipDownloadSendsContentLength(t *testing.T) {
 		"a.txt":     "alpha",
 		"sub/b.txt": "bravo",
 	})
-	rec := doReq(t, h, "GET", "/z/"+id, "", "")
+	rec := doReq(t, h, "GET", "/zip/"+id, "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -107,7 +107,7 @@ func TestZipStreamCapRespectsCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // client already gone
-	req := httptest.NewRequest("GET", "/z/"+id, nil).WithContext(ctx)
+	req := httptest.NewRequest("GET", "/zip/"+id, nil).WithContext(ctx)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Body.Len() != 0 {

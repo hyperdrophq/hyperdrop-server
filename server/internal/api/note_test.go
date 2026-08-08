@@ -36,7 +36,7 @@ func TestNotePage(t *testing.T) {
 	id := created.ID
 
 	// No envelope yet → 404 (not the listing, not a broken page).
-	if w := doReq(t, h, "GET", "/s/"+id, "", ""); w.Code != 404 {
+	if w := doReq(t, h, "GET", "/share/"+id, "", ""); w.Code != 404 {
 		t.Fatalf("empty note: status = %d, want 404", w.Code)
 	}
 
@@ -50,12 +50,12 @@ func TestNotePage(t *testing.T) {
 	}
 	unmarshal(t, rec, &up)
 
-	w := doReq(t, h, "GET", "/s/"+id, "", "")
+	w := doReq(t, h, "GET", "/share/"+id, "", "")
 	if w.Code != 200 {
 		t.Fatalf("note page: status = %d", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "Encrypted note") || !strings.Contains(body, "/s/"+id+"/note") {
+	if !strings.Contains(body, "Encrypted note") || !strings.Contains(body, "/share/"+id+"/note") {
 		t.Fatalf("note page missing decrypt UI or envelope URL:\n%s", body)
 	}
 	if !strings.Contains(body, "my note") {
@@ -63,11 +63,11 @@ func TestNotePage(t *testing.T) {
 	}
 
 	// The zip route refuses note shares.
-	if w := doReq(t, h, "GET", "/z/"+id, "", ""); w.Code != 404 {
+	if w := doReq(t, h, "GET", "/zip/"+id, "", ""); w.Code != 404 {
 		t.Fatalf("zip of note: status = %d, want 404", w.Code)
 	}
 	// The raw envelope stays fetchable (the page's JS needs it).
-	if w := doReq(t, h, "GET", "/v/"+id+"/"+up.Slug, "", ""); w.Code != 200 || w.Body.String() != envelope {
+	if w := doReq(t, h, "GET", "/view/"+id+"/"+up.Slug, "", ""); w.Code != 200 || w.Body.String() != envelope {
 		t.Fatalf("envelope fetch: %d %q", w.Code, w.Body)
 	}
 }
@@ -83,7 +83,7 @@ func TestNotePagePasswordGate(t *testing.T) {
 	}
 	doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/note.hdnote", testToken, `{"v":1}`)
 
-	w := doReq(t, h, "GET", "/s/"+created.ID, "", "")
+	w := doReq(t, h, "GET", "/share/"+created.ID, "", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "password-protected") {
 		t.Fatalf("note page must be password-gated first: %d %s", w.Code, w.Body)
 	}

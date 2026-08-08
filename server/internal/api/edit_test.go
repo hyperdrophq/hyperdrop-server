@@ -191,7 +191,7 @@ func TestPasswordChangeRevokesCookies(t *testing.T) {
 	doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", testToken, "hello")
 
 	// Unlock with the password → cookie.
-	rec = doReqForm(t, h, "POST", "/p/"+id, "password=first&next=/s/"+id)
+	rec = doReqForm(t, h, "POST", "/unlock/"+id, "password=first&next=/share/"+id)
 	if rec.Code != 303 {
 		t.Fatalf("unlock status = %d", rec.Code)
 	}
@@ -201,7 +201,7 @@ func TestPasswordChangeRevokesCookies(t *testing.T) {
 	}
 
 	withCookie := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", "/s/"+id, nil)
+		req := httptest.NewRequest("GET", "/share/"+id, nil)
 		for _, c := range cookies {
 			req.AddCookie(c)
 		}
@@ -241,7 +241,7 @@ func TestUploadReplaces(t *testing.T) {
 	}
 
 	// The old public link now serves the new content under the new name.
-	w := doReq(t, h, "GET", "/d/"+id+"/"+oldSlug, "", "")
+	w := doReq(t, h, "GET", "/download/"+id+"/"+oldSlug, "", "")
 	if w.Code != 200 || w.Body.String() != "new bytes" {
 		t.Fatalf("old link: %d %q", w.Code, w.Body)
 	}

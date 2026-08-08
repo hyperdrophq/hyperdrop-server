@@ -212,18 +212,23 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/migrate/identity", h.migrateAuth(h.migratePutIdentity))
 	mux.Handle("POST /api/migrate/finalize", h.migrateAuth(h.migrateFinalize))
 	mux.Handle("GET /api/migrate/state", h.migrateAuth(h.migrateState))
-	mux.HandleFunc("GET /og.png", h.ogImage)
-	mux.HandleFunc("GET /og-video.png", h.ogVideoImage)
-	mux.HandleFunc("GET /og/{id}/poster.jpg", h.posterImage)
-	mux.HandleFunc("GET /s/{id}", compressText(h.sharePage))
-	mux.HandleFunc("GET /s/{id}/status", compressText(h.shareStatus))
-	mux.HandleFunc("GET /s/{id}/note", h.noteEnvelope)
-	mux.HandleFunc("GET /v/{id}/{path...}", h.viewFile)
-	mux.HandleFunc("GET /w/{id}", h.siteRoot)
-	mux.HandleFunc("GET /w/{id}/{path...}", h.siteFile)
-	mux.HandleFunc("GET /d/{id}/{path...}", h.downloadFile)
-	mux.HandleFunc("GET /z/{id}", h.zipShare)
-	mux.HandleFunc("POST /p/{id}", h.passwordSubmit)
+	// Public routes are spelled as words. The prefix is a couple of characters
+	// against a link whose UUIDv4 slug is 36, so the abbreviation bought
+	// nothing and cost every recipient a guess. Every one of these is
+	// classified in origincoverage_test.go: adding one here owes an entry
+	// there, or it serves from whichever origin the prefix happens to match.
+	mux.HandleFunc("GET /card.png", h.ogImage)
+	mux.HandleFunc("GET /card-video.png", h.ogVideoImage)
+	mux.HandleFunc("GET /card/{id}/poster.jpg", h.posterImage)
+	mux.HandleFunc("GET /share/{id}", compressText(h.sharePage))
+	mux.HandleFunc("GET /share/{id}/status", compressText(h.shareStatus))
+	mux.HandleFunc("GET /share/{id}/note", h.noteEnvelope)
+	mux.HandleFunc("GET /view/{id}/{path...}", h.viewFile)
+	mux.HandleFunc("GET /site/{id}", h.siteRoot)
+	mux.HandleFunc("GET /site/{id}/{path...}", h.siteFile)
+	mux.HandleFunc("GET /download/{id}/{path...}", h.downloadFile)
+	mux.HandleFunc("GET /zip/{id}", h.zipShare)
+	mux.HandleFunc("POST /unlock/{id}", h.passwordSubmit)
 	// Payload bytes answer only on file.<domain>; pages and the API only on
 	// <domain>. See origins.go for why that boundary is the fix and no
 	// response header is.
@@ -515,8 +520,8 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		// share has to have a name, so an empty one is a 400.
 		Name *string `json:"name"`
 		// Entry: absent = unchanged, "" = back to the file listing, a relpath
-		// = the page /s opens. Not checked against the file list, which may
-		// legitimately be empty when this is set: /s resolves it at serve time.
+		// = the page /share opens. Not checked against the file list, which may
+		// legitimately be empty when this is set: /share resolves it at serve time.
 		Entry *string `json:"entry"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -663,7 +668,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		Name   string `json:"name"`
 		Folder bool   `json:"folder"`
 		Kind   string `json:"kind"`
-		// Entry: the relpath /s/{id} opens instead of the listing. Set at
+		// Entry: the relpath /share/{id} opens instead of the listing. Set at
 		// creation, when the manifest's files are all still pending, so it
 		// is validated as a path and resolved against the files at serve
 		// time.

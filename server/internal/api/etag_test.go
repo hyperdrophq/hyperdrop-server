@@ -16,7 +16,7 @@ func TestServeFileETagFromContentHash(t *testing.T) {
 	want := `"` + hex.EncodeToString(sum[:]) + `"`
 	slug := uploadGetSlug(t, h, id, "a.txt", body)
 
-	for _, route := range []string{"/v/", "/d/"} {
+	for _, route := range []string{"/view/", "/download/"} {
 		rec := doReq(t, h, "GET", route+id+"/"+slug, "", "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s: status %d", route, rec.Code)
@@ -27,7 +27,7 @@ func TestServeFileETagFromContentHash(t *testing.T) {
 	}
 
 	// A matching If-None-Match revalidates without re-sending the bytes.
-	req := httptest.NewRequest("GET", "/d/"+id+"/"+slug, nil)
+	req := httptest.NewRequest("GET", "/download/"+id+"/"+slug, nil)
 	req.Header.Set("If-None-Match", want)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

@@ -29,7 +29,7 @@ func TestReplaceAllCollapsesShareToNewFile(t *testing.T) {
 		t.Fatalf("files = %+v, want just fresh.png", sh.Files)
 	}
 	// The collapsed share serves the new bytes publicly.
-	dl := doReq(t, h, "GET", "/d/"+id+"/"+sh.Files[0].Slug, "", "")
+	dl := doReq(t, h, "GET", "/download/"+id+"/"+sh.Files[0].Slug, "", "")
 	if dl.Code != 200 || dl.Body.String() != "img-bytes" {
 		t.Fatalf("download = %d %q", dl.Code, dl.Body)
 	}
@@ -54,7 +54,7 @@ func TestReplaceAllSingleFileKeepsLink(t *testing.T) {
 		t.Fatalf("slug = %s, want inherited %s", out.Slug, oldSlug)
 	}
 	// The link that was already sent serves the NEW content.
-	dl := doReq(t, h, "GET", "/d/"+id+"/"+oldSlug, "", "")
+	dl := doReq(t, h, "GET", "/download/"+id+"/"+oldSlug, "", "")
 	if dl.Code != 200 || dl.Body.String() != "new bytes" {
 		t.Fatalf("old link after replace = %d %q", dl.Code, dl.Body)
 	}
@@ -85,7 +85,7 @@ func TestReplaceAllResumableUpload(t *testing.T) {
 	if out.Slug != oldSlug {
 		t.Fatalf("slug = %s, want inherited %s", out.Slug, oldSlug)
 	}
-	dl := doReq(t, h, "GET", "/d/"+id+"/"+oldSlug, "", "")
+	dl := doReq(t, h, "GET", "/download/"+id+"/"+oldSlug, "", "")
 	if dl.Body.String() != "AAAABBBB" {
 		t.Fatalf("content = %q", dl.Body)
 	}

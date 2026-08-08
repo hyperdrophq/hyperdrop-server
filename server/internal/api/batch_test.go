@@ -100,13 +100,13 @@ func TestBatchCommitsAllEntries(t *testing.T) {
 		}
 	}
 	// The share reads back with all three, and the bytes serve publicly.
-	page := doReq(t, h, "GET", "/s/"+created.ID, "", "")
+	page := doReq(t, h, "GET", "/share/"+created.ID, "", "")
 	for name := range files {
 		if !strings.Contains(page.Body.String(), pathBase(name)) {
 			t.Errorf("listing is missing %s", name)
 		}
 	}
-	dl := doReq(t, h, "GET", "/d/"+created.ID+"/"+out.Files[0].Slug, "", "")
+	dl := doReq(t, h, "GET", "/download/"+created.ID+"/"+out.Files[0].Slug, "", "")
 	if dl.Code != http.StatusOK || dl.Body.String() != files["a/one.txt"] {
 		t.Fatalf("download → %d %q", dl.Code, dl.Body.String())
 	}

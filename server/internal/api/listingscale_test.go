@@ -43,7 +43,7 @@ func TestListingPageWeightScales(t *testing.T) {
 			unmarshal(t, rec, &out)
 
 			start := time.Now()
-			page := doReq(t, h, "GET", "/s/"+out.ID, "", "")
+			page := doReq(t, h, "GET", "/share/"+out.ID, "", "")
 			render := time.Since(start)
 			if page.Code != http.StatusOK {
 				t.Fatalf("listing → %d", page.Code)

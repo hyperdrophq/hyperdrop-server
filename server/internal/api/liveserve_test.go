@@ -29,7 +29,7 @@ import (
 // through the /api/live routes: those routes and their poll/claim/send
 // wiring are Task 3's territory and are pinned there, and everything new in
 // this file is on the VISITOR side (serveLiveFile/serveLiveZip), which every
-// test below reaches through a real GET /v, /d or /z. A wrong start/end
+// test below reaches through a real GET /view, /download or /zip. A wrong start/end
 // would still show up here, in the bytes the visitor actually receives.
 //
 // Talking to h.liveReg directly rather than through the authenticated
@@ -99,7 +99,7 @@ func TestLiveRangeRequest(t *testing.T) {
 
 	serveLiveBody(t, h, sh.ID, users.AdminName, content)
 
-	rec := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, map[string]string{"Range": "bytes=10-19"})
+	rec := doLiveGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{"Range": "bytes=10-19"})
 	if rec.Code != http.StatusPartialContent {
 		t.Fatalf("status = %d, want 206: %s", rec.Code, rec.Body)
 	}
@@ -128,25 +128,25 @@ func TestLiveETagIsStrongAndStable(t *testing.T) {
 
 	serveLiveBody(t, h, sh.ID, users.AdminName, content)
 
-	rec1 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+	rec1 := doLiveGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 	etag1 := rec1.Header().Get("ETag")
 	if etag1 == "" {
 		t.Fatal("no ETag on the first response")
 	}
 
-	rec2 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+	rec2 := doLiveGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 	if etag2 := rec2.Header().Get("ETag"); etag2 != etag1 {
 		t.Fatalf("ETag changed across requests: %q then %q", etag1, etag2)
 	}
 
-	rec3 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, map[string]string{
+	rec3 := doLiveGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{
 		"Range": "bytes=0-4", "If-Range": etag1,
 	})
 	if rec3.Code != http.StatusPartialContent {
 		t.Fatalf("If-Range matching the ETag: status = %d, want 206: %s", rec3.Code, rec3.Body)
 	}
 
-	rec4 := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, map[string]string{
+	rec4 := doLiveGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{
 		"Range": "bytes=0-4", "If-Range": `"bogus-999"`,
 	})
 	if rec4.Code != http.StatusOK {
@@ -167,7 +167,7 @@ func TestLiveNeverNegotiatesEncoding(t *testing.T) {
 
 	serveLiveBody(t, h, sh.ID, users.AdminName, "hello")
 
-	rec := doLiveGet(t, mux, "/v/"+sh.ID+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
+	rec := doLiveGet(t, mux, "/view/"+sh.ID+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -187,14 +187,14 @@ func TestOfflineIs503AndListingBanner(t *testing.T) {
 	})
 	mux := h.routes()
 
-	sh := createLiveShare(t, mux, testToken, liveCreateBody) // two files, so /s renders instead of redirecting
+	sh := createLiveShare(t, mux, testToken, liveCreateBody) // two files, so /share renders instead of redirecting
 	slug := sh.Files[0].Slug
 
 	// Nothing ever polls this share, so once OfflineAfter passes it reads as
 	// offline with no sleep required.
 	now = now.Add(15 * time.Second)
 
-	rec := doReq(t, mux, "GET", "/d/"+sh.ID+"/"+slug, "", "")
+	rec := doReq(t, mux, "GET", "/download/"+sh.ID+"/"+slug, "", "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503: %s", rec.Code, rec.Body)
 	}
@@ -202,7 +202,7 @@ func TestOfflineIs503AndListingBanner(t *testing.T) {
 		t.Fatalf("Retry-After = %q, want 30", got)
 	}
 
-	rec = doReq(t, mux, "GET", "/s/"+sh.ID, "", "")
+	rec = doReq(t, mux, "GET", "/share/"+sh.ID, "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("listing status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -251,7 +251,7 @@ func TestSharerFailureTruncatesTheDownload(t *testing.T) {
 		c.CloseWithError(errors.New("source read failed"))
 	}()
 
-	resp, err := srv.Client().Get(srv.URL + "/d/" + sh.ID + "/" + slug)
+	resp, err := srv.Client().Get(srv.URL + "/download/" + sh.ID + "/" + slug)
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestLiveZipHasExactLength(t *testing.T) {
 
 	serveLiveBody(t, h, sh.ID, users.AdminName, zipContent)
 
-	rec := doLiveGet(t, mux, "/z/"+sh.ID, nil)
+	rec := doLiveGet(t, mux, "/zip/"+sh.ID, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -287,7 +287,7 @@ func TestLiveZipHasExactLength(t *testing.T) {
 		t.Fatalf("Content-Length = %q, want 12", got)
 	}
 	if got := rec.Header().Get("Accept-Ranges"); got != "" {
-		t.Fatalf("Accept-Ranges = %q, want none for /z", got)
+		t.Fatalf("Accept-Ranges = %q, want none for /zip", got)
 	}
 	if rec.Body.String() != zipContent {
 		t.Fatalf("body = %q, want %q", rec.Body.String(), zipContent)
@@ -311,7 +311,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 	sh := createLiveShare(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
-	req := httptest.NewRequest("GET", "/v/"+sh.ID+"/"+slug, nil)
+	req := httptest.NewRequest("GET", "/view/"+sh.ID+"/"+slug, nil)
 	req.Header.Set("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)")
 	rec := httptest.NewRecorder()
 	// No goroutine and no timeout needed: an unfurler must never reach the
@@ -339,7 +339,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 	videoSh := createLiveShare(t, mux, testToken, videoBody)
 	videoSlug := videoSh.Files[0].Slug
 
-	req = httptest.NewRequest("GET", "/v/"+videoSh.ID+"/"+videoSlug, nil)
+	req = httptest.NewRequest("GET", "/view/"+videoSh.ID+"/"+videoSlug, nil)
 	req.Header.Set("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)")
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -352,7 +352,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 
 	// The escape hatch named explicitly, with a bot UA: still the card, not
 	// bytes, and still zero jobs.
-	req = httptest.NewRequest("GET", "/v/"+videoSh.ID+"/"+videoSlug+"?ogmedia=1", nil)
+	req = httptest.NewRequest("GET", "/view/"+videoSh.ID+"/"+videoSlug+"?ogmedia=1", nil)
 	req.Header.Set("User-Agent", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)")
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -389,7 +389,7 @@ func TestHeadNeverCreatesAJob(t *testing.T) {
 	sh := createLiveShare(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
-	req := httptest.NewRequest(http.MethodHead, "/d/"+sh.ID+"/"+slug, nil)
+	req := httptest.NewRequest(http.MethodHead, "/download/"+sh.ID+"/"+slug, nil)
 	rec := httptest.NewRecorder()
 	// No goroutine, no timeout: a HEAD must answer entirely from the
 	// manifest, with no job and no wait on the sharer at all.
@@ -432,7 +432,7 @@ func TestRangedHeadAnswersWithContentRange(t *testing.T) {
 	sh := createLiveShare(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
-	req := httptest.NewRequest(http.MethodHead, "/d/"+sh.ID+"/"+slug, nil)
+	req := httptest.NewRequest(http.MethodHead, "/download/"+sh.ID+"/"+slug, nil)
 	req.Header.Set("Range", "bytes=10-19")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -458,7 +458,7 @@ func TestRangedHeadAnswersWithContentRange(t *testing.T) {
 	}
 }
 
-// TestHeadOnZipNeverCreatesAJob is TestHeadNeverCreatesAJob's /z sibling.
+// TestHeadOnZipNeverCreatesAJob is TestHeadNeverCreatesAJob's /zip sibling.
 func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 	h := newTestLiveHandler(t)
 	h.livePollPark = 30 * time.Millisecond
@@ -469,7 +469,7 @@ func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 		`]}`
 	sh := createLiveShare(t, mux, testToken, body)
 
-	req := httptest.NewRequest(http.MethodHead, "/z/"+sh.ID, nil)
+	req := httptest.NewRequest(http.MethodHead, "/zip/"+sh.ID, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -498,7 +498,7 @@ func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 // sharer-reported failure used to always surface to the visitor as the
 // generic offline 503, even when the code named something the recipient
 // could actually be told. live.FailedError's Code now drives the status and
-// wording, exercised through the real /d route end to end.
+// wording, exercised through the real /download route end to end.
 func TestLiveJobFailureCodeMapsToStatus(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -528,7 +528,7 @@ func TestLiveJobFailureCodeMapsToStatus(t *testing.T) {
 				h.liveReg.Fail(users.AdminName, offers[0].Job, c.code)
 			}()
 
-			rec := doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+			rec := doLiveGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 			if rec.Code != c.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, c.wantStatus, rec.Body)
 			}
@@ -602,7 +602,7 @@ func snapshotDir(t *testing.T, dir string) map[string]dirEntrySnapshot {
 // parts because the two halves of a share's lifecycle are not the same
 // claim.
 //
-// The relay itself (an ANONYMOUS visitor's GET /s, /d and /z, plus the
+// The relay itself (an ANONYMOUS visitor's GET /share, /download and /zip, plus the
 // poll/claim that answers them) is what this test snapshots around: a live
 // share stores nothing, so nothing it serves may leave so much as one
 // changed byte, changed directory, or new empty directory on the volume.
@@ -643,14 +643,14 @@ func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 
 	before := snapshotDir(t, dir)
 
-	if rec := doLiveGet(t, mux, "/d/"+sh.ID+"/"+sh.Files[0].Slug, nil); rec.Code != http.StatusOK {
-		t.Fatalf("/d = %d, want 200: %s", rec.Code, rec.Body)
+	if rec := doLiveGet(t, mux, "/download/"+sh.ID+"/"+sh.Files[0].Slug, nil); rec.Code != http.StatusOK {
+		t.Fatalf("/download = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doLiveGet(t, mux, "/z/"+sh.ID, nil); rec.Code != http.StatusOK {
-		t.Fatalf("/z = %d, want 200: %s", rec.Code, rec.Body)
+	if rec := doLiveGet(t, mux, "/zip/"+sh.ID, nil); rec.Code != http.StatusOK {
+		t.Fatalf("/zip = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, mux, "GET", "/s/"+sh.ID, "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("/s = %d, want 200: %s", rec.Code, rec.Body)
+	if rec := doReq(t, mux, "GET", "/share/"+sh.ID, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("/share = %d, want 200: %s", rec.Code, rec.Body)
 	}
 
 	after := snapshotDir(t, dir)
@@ -664,11 +664,11 @@ func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 	}
 }
 
-// TestSiteRouteRefusesALiveShare pins the design spec's exclusion ("no /w
+// TestSiteRouteRefusesALiveShare pins the design spec's exclusion ("no /site
 // site route and no Entry page selection") for a live share: a live share's
-// public scope is password and name only, so /w must 404 outright rather
+// public scope is password and name only, so /site must 404 outright rather
 // than relay index.html the way it would for a stored share holding one.
-// /v and /d, the ordinary slug routes, must still serve the identical bytes.
+// /view and /download, the ordinary slug routes, must still serve the identical bytes.
 func TestSiteRouteRefusesALiveShare(t *testing.T) {
 	h := newTestLiveHandler(t)
 	mux := h.routes()
@@ -679,26 +679,26 @@ func TestSiteRouteRefusesALiveShare(t *testing.T) {
 
 	serveLiveBody(t, h, sh.ID, users.AdminName, "hello")
 
-	for _, path := range []string{"/w/" + sh.ID + "/", "/w/" + sh.ID + "/index.html"} {
+	for _, path := range []string{"/site/" + sh.ID + "/", "/site/" + sh.ID + "/index.html"} {
 		rec := doReq(t, mux, "GET", path, "", "")
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("GET %s = %d, want 404 (a live share must never reach the site route): %s", path, rec.Code, rec.Body)
 		}
 	}
 
-	rec := doLiveGet(t, mux, "/v/"+sh.ID+"/"+slug, nil)
+	rec := doLiveGet(t, mux, "/view/"+sh.ID+"/"+slug, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("/v status = %d, want 200: %s", rec.Code, rec.Body)
+		t.Fatalf("/view status = %d, want 200: %s", rec.Code, rec.Body)
 	}
 	if rec.Body.String() != "hello" {
-		t.Fatalf("/v body = %q, want %q", rec.Body.String(), "hello")
+		t.Fatalf("/view body = %q, want %q", rec.Body.String(), "hello")
 	}
 
-	rec = doLiveGet(t, mux, "/d/"+sh.ID+"/"+slug, nil)
+	rec = doLiveGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("/d status = %d, want 200: %s", rec.Code, rec.Body)
+		t.Fatalf("/download status = %d, want 200: %s", rec.Code, rec.Body)
 	}
 	if rec.Body.String() != "hello" {
-		t.Fatalf("/d body = %q, want %q", rec.Body.String(), "hello")
+		t.Fatalf("/download body = %q, want %q", rec.Body.String(), "hello")
 	}
 }

@@ -26,7 +26,7 @@ func TestUnexpiredShareServes(t *testing.T) {
 	var cr struct{ ID string }
 	json.Unmarshal(rec.Body.Bytes(), &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
-	if got := doReq(t, h, "GET", "/d/"+cr.ID+"/"+slug, "", ""); got.Code != 200 {
+	if got := doReq(t, h, "GET", "/download/"+cr.ID+"/"+slug, "", ""); got.Code != 200 {
 		t.Fatalf("unexpired share should serve: %d", got.Code)
 	}
 }
@@ -43,7 +43,7 @@ func TestExpiredShareGate404(t *testing.T) {
 	}
 	got, _ := st.Get(sh.ID)
 	slug := got.Files[0].Slug
-	for _, p := range []string{"/s/" + sh.ID, "/d/" + sh.ID + "/" + slug, "/v/" + sh.ID + "/" + slug, "/z/" + sh.ID} {
+	for _, p := range []string{"/share/" + sh.ID, "/download/" + sh.ID + "/" + slug, "/view/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code != 404 {
 			t.Errorf("GET %s on expired share = %d, want 404", p, rec.Code)
 		}

@@ -37,7 +37,7 @@ func TestListingIsCompressedOnTheWire(t *testing.T) {
 		"a/one.txt": "alpha", "a/two.txt": "beta", "b/three.txt": "gamma",
 	})
 
-	plain := doReq(t, h, "GET", "/s/"+id, "", "")
+	plain := doReq(t, h, "GET", "/share/"+id, "", "")
 	if enc := plain.Header().Get("Content-Encoding"); enc != "" {
 		t.Fatalf("no Accept-Encoding but got Content-Encoding %q", enc)
 	}
@@ -49,7 +49,7 @@ func TestListingIsCompressedOnTheWire(t *testing.T) {
 		{"gzip", "gzip", func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) }},
 		{"zstd", "zstd", func(r io.Reader) (io.Reader, error) { d, e := zstd.NewReader(r); return d.IOReadCloser(), e }},
 	} {
-		req := httptest.NewRequest("GET", "/s/"+id, nil)
+		req := httptest.NewRequest("GET", "/share/"+id, nil)
 		req.Header.Set("Accept-Encoding", tc.accept)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -79,12 +79,12 @@ func TestListingIsCompressedOnTheWire(t *testing.T) {
 	}
 }
 
-// File bytes are NOT compressed: /d carries an exact Content-Length and
+// File bytes are NOT compressed: /download carries an exact Content-Length and
 // supports Range, both of which a content encoding would break.
 func TestFileDownloadsAreNotCompressed(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	id, slugs := shareWithFiles(t, h, "one", map[string]string{"a.txt": strings.Repeat("compressible ", 500)})
-	req := httptest.NewRequest("GET", "/d/"+id+"/"+slugs["a.txt"], nil)
+	req := httptest.NewRequest("GET", "/download/"+id+"/"+slugs["a.txt"], nil)
 	req.Header.Set("Accept-Encoding", "gzip, zstd")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

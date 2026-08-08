@@ -11,7 +11,7 @@ import (
 // password for a protected share.
 func unlockCookies(t *testing.T, h http.Handler, id, pw string) []*http.Cookie {
 	t.Helper()
-	r := httptest.NewRequest("GET", "/s/"+id+"?pw="+pw, nil)
+	r := httptest.NewRequest("GET", "/share/"+id+"?pw="+pw, nil)
 	r.Host = "drop.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
@@ -68,7 +68,7 @@ func TestUploadedPageCannotReadAnUnlockedShareAsADocumentSubresource(t *testing.
 
 	for _, dest := range []string{"iframe", "frame", "fencedframe", "script", "style", "worker"} {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, fileReq("/v/"+id+"/"+slug, dest, "no-cors", cookies))
+		h.ServeHTTP(rec, fileReq("/view/"+id+"/"+slug, dest, "no-cors", cookies))
 		if strings.Contains(rec.Body.String(), "TOP-SECRET-PAYLOAD") {
 			t.Errorf("Sec-Fetch-Dest=%s: same-origin script was handed the protected bytes (code %d)",
 				dest, rec.Code)
@@ -85,7 +85,7 @@ func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
 
 	for _, mode := range []string{"cors", "no-cors", "same-origin"} {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, fileReq("/v/"+id+"/"+slug, "empty", mode, cookies))
+		h.ServeHTTP(rec, fileReq("/view/"+id+"/"+slug, "empty", mode, cookies))
 		if strings.Contains(rec.Body.String(), "TOP-SECRET-PAYLOAD") {
 			t.Errorf("mode=%s: fetch() was handed the protected bytes (code %d)", mode, rec.Code)
 		}
@@ -106,7 +106,7 @@ func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {
 
 	for _, name := range []string{"page.html", "doc.xhtml", "draw.svg", "feed.xml"} {
 		slug := uploadGetSlug(t, h, cr.ID, name, "<x>hi</x>")
-		for _, route := range []string{"/v/", "/d/"} {
+		for _, route := range []string{"/view/", "/download/"} {
 			rr := httptest.NewRecorder()
 			h.ServeHTTP(rr, fileReq(route+cr.ID+"/"+slug, "document", "navigate", nil))
 			csp := rr.Header().Get("Content-Security-Policy")
@@ -132,7 +132,7 @@ func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
 	for _, name := range []string{"notes.txt", "photo.png", "clip.mp4", "report.pdf"} {
 		slug := uploadGetSlug(t, h, cr.ID, name, "bytes")
 		rr := httptest.NewRecorder()
-		h.ServeHTTP(rr, fileReq("/v/"+cr.ID+"/"+slug, "document", "navigate", nil))
+		h.ServeHTTP(rr, fileReq("/view/"+cr.ID+"/"+slug, "document", "navigate", nil))
 		if csp := rr.Header().Get("Content-Security-Policy"); csp != "" {
 			t.Errorf("%s: unexpected CSP %q", name, csp)
 		}
@@ -147,7 +147,7 @@ func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
 	cookies := unlockCookies(t, h, id, "pw123")
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, fileReq("/v/"+id+"/"+slug, "document", "navigate", cookies))
+	h.ServeHTTP(rec, fileReq("/view/"+id+"/"+slug, "document", "navigate", cookies))
 	if !strings.Contains(rec.Body.String(), "TOP-SECRET-PAYLOAD") {
 		t.Fatalf("navigation did not get the file: code %d body %.200s", rec.Code, rec.Body)
 	}
@@ -167,7 +167,7 @@ func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
 	cookies := unlockCookies(t, h, id, "pw123")
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, fileReq("/d/"+id+"/"+slug, "empty", "navigate", cookies))
+	h.ServeHTTP(rec, fileReq("/download/"+id+"/"+slug, "empty", "navigate", cookies))
 	if !strings.Contains(rec.Body.String(), "TOP-SECRET-PAYLOAD") {
 		t.Fatalf("download did not get the file: code %d body %.200s", rec.Code, rec.Body)
 	}
@@ -181,7 +181,7 @@ func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
 	cookies := unlockCookies(t, h, id, "pw123")
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, fileReq("/v/"+id+"/"+slug, "", "", cookies))
+	h.ServeHTTP(rec, fileReq("/view/"+id+"/"+slug, "", "", cookies))
 	if !strings.Contains(rec.Body.String(), "TOP-SECRET-PAYLOAD") {
 		t.Fatalf("plain client did not get the file: code %d body %.200s", rec.Code, rec.Body)
 	}
@@ -197,7 +197,7 @@ func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
 	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
-	r := httptest.NewRequest("GET", "/s/"+id+"/status", nil)
+	r := httptest.NewRequest("GET", "/share/"+id+"/status", nil)
 	r.Host = "drop.example.com"
 	r.Header.Set("Sec-Fetch-Dest", "empty")
 	r.Header.Set("Sec-Fetch-Mode", "cors")
@@ -218,7 +218,7 @@ func TestStatusPollWithoutACookieIsStillRefused(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 
-	r := httptest.NewRequest("GET", "/s/"+id+"/status", nil)
+	r := httptest.NewRequest("GET", "/share/"+id+"/status", nil)
 	r.Host = "drop.example.com"
 	r.Header.Set("Sec-Fetch-Dest", "empty")
 	r.Header.Set("Sec-Fetch-Mode", "cors")
@@ -246,16 +246,16 @@ func TestNoteEnvelopeIsReadableFromTheNotePage(t *testing.T) {
 	uploadGetSlug(t, h, cr.ID, "note.hdnote", envelope)
 
 	// The page names an app-origin URL…
-	page := httptest.NewRequest("GET", "/s/"+cr.ID, nil)
+	page := httptest.NewRequest("GET", "/share/"+cr.ID, nil)
 	page.Host = "drop.example.com"
 	pr := httptest.NewRecorder()
 	h.ServeHTTP(pr, page)
-	if !strings.Contains(pr.Body.String(), `"/s/`+cr.ID+`/note"`) {
+	if !strings.Contains(pr.Body.String(), `"/share/`+cr.ID+`/note"`) {
 		t.Fatalf("note page does not fetch its envelope from the app origin: %.400s", pr.Body)
 	}
 
 	// …and that URL answers the page's own fetch() with the envelope.
-	r := httptest.NewRequest("GET", "/s/"+cr.ID+"/note", nil)
+	r := httptest.NewRequest("GET", "/share/"+cr.ID+"/note", nil)
 	r.Host = "drop.example.com"
 	r.Header.Set("Sec-Fetch-Dest", "empty")
 	r.Header.Set("Sec-Fetch-Mode", "cors")
@@ -277,7 +277,7 @@ func TestNoteEnvelopeIsReadableFromTheNotePage(t *testing.T) {
 }
 
 // A password-protected note keeps its password: the envelope route is the
-// bytes, so it is gated exactly like /v.
+// bytes, so it is gated exactly like /view.
 func TestProtectedNoteEnvelopeNeedsTheCookie(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"n","kind":"note","password":"pw123"}`)
@@ -288,7 +288,7 @@ func TestProtectedNoteEnvelopeNeedsTheCookie(t *testing.T) {
 	unmarshal(t, rec, &cr)
 	uploadGetSlug(t, h, cr.ID, "note.hdnote", `{"v":1,"alg":"AES-256-GCM"}`)
 
-	r := httptest.NewRequest("GET", "/s/"+cr.ID+"/note", nil)
+	r := httptest.NewRequest("GET", "/share/"+cr.ID+"/note", nil)
 	r.Host = "drop.example.com"
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, r)
@@ -297,7 +297,7 @@ func TestProtectedNoteEnvelopeNeedsTheCookie(t *testing.T) {
 	}
 
 	cookies := unlockCookies(t, h, cr.ID, "pw123")
-	r2 := httptest.NewRequest("GET", "/s/"+cr.ID+"/note", nil)
+	r2 := httptest.NewRequest("GET", "/share/"+cr.ID+"/note", nil)
 	r2.Host = "drop.example.com"
 	r2.Header.Set("Sec-Fetch-Dest", "empty")
 	r2.Header.Set("Sec-Fetch-Mode", "cors")

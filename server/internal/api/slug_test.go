@@ -51,7 +51,7 @@ func TestServeBySlugRestoresOriginalName(t *testing.T) {
 	id := createShare(t, h, "s")
 	slug := uploadGetSlug(t, h, id, "dir/secret%20report.pdf", "%PDF fake")
 
-	rec := doReq(t, h, "GET", "/v/"+id+"/"+slug, "", "")
+	rec := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
 	if rec.Code != 200 || rec.Body.String() != "%PDF fake" {
 		t.Fatalf("view by slug = %d %q", rec.Code, rec.Body)
 	}
@@ -62,7 +62,7 @@ func TestServeBySlugRestoresOriginalName(t *testing.T) {
 		t.Errorf("Content-Disposition = %q, want original filename", cd)
 	}
 
-	rec = doReq(t, h, "GET", "/d/"+id+"/"+slug, "", "")
+	rec = doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
 	if cd := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment") ||
 		!strings.Contains(cd, "secret report.pdf") {
 		t.Errorf("download disposition = %q", cd)
@@ -71,14 +71,14 @@ func TestServeBySlugRestoresOriginalName(t *testing.T) {
 
 func TestListingAndRedirectUseSlugs(t *testing.T) {
 	h := newTestAPI(t)
-	// Single file: /s/{id} redirects to the slug URL, not the name.
+	// Single file: /share/{id} redirects to the slug URL, not the name.
 	id := createShare(t, h, "one")
 	slug := uploadGetSlug(t, h, id, "private-name.txt", "x")
-	rec := doReq(t, h, "GET", "/s/"+id, "", "")
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if rec.Code != 302 {
-		t.Fatalf("single-file /s = %d, want 302", rec.Code)
+		t.Fatalf("single-file /share = %d, want 302", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/v/"+id+"/"+slug {
+	if loc := rec.Header().Get("Location"); loc != "/view/"+id+"/"+slug {
 		t.Errorf("redirect = %q, want slug URL", loc)
 	}
 
@@ -86,12 +86,12 @@ func TestListingAndRedirectUseSlugs(t *testing.T) {
 	fid := createShare(t, h, "folder")
 	s1 := uploadGetSlug(t, h, fid, "aaa.txt", "1")
 	uploadGetSlug(t, h, fid, "bbb.txt", "2")
-	rec = doReq(t, h, "GET", "/s/"+fid, "", "")
+	rec = doReq(t, h, "GET", "/share/"+fid, "", "")
 	body := rec.Body.String()
-	if !strings.Contains(body, "/v/"+fid+"/"+s1) {
+	if !strings.Contains(body, "/view/"+fid+"/"+s1) {
 		t.Errorf("listing lacks slug href: %s", body)
 	}
-	if strings.Contains(body, "/v/"+fid+"/aaa.txt") {
+	if strings.Contains(body, "/view/"+fid+"/aaa.txt") {
 		t.Errorf("listing leaks name-based href: %s", body)
 	}
 	if !strings.Contains(body, "aaa.txt") || !strings.Contains(body, "bbb.txt") {
@@ -105,7 +105,7 @@ func TestFilenameURLsAreNotRoutable(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "legacy")
 	uploadGetSlug(t, h, id, "old.txt", "legacy content")
-	rec := doReq(t, h, "GET", "/v/"+id+"/old.txt", "", "")
+	rec := doReq(t, h, "GET", "/view/"+id+"/old.txt", "", "")
 	if rec.Code != 404 {
 		t.Fatalf("filename link = %d, want 404", rec.Code)
 	}

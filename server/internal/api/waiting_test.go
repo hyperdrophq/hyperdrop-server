@@ -6,9 +6,9 @@ import (
 )
 
 // TestViewPendingShowsWaitingPage: manifest share, nothing uploaded.
-// GET /v/{id}/{slug} → 200, Content-Type text/html, body contains the
-// file name, "uploading", and "/s/<id>/status" (the poll URL).
-// GET /d/{id}/{slug} → same waiting page (a download can't start yet).
+// GET /view/{id}/{slug} → 200, Content-Type text/html, body contains the
+// file name, "uploading", and "/share/<id>/status" (the poll URL).
+// GET /download/{id}/{slug} → same waiting page (a download can't start yet).
 func TestViewPendingShowsWaitingPage(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
@@ -29,7 +29,7 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 	}
 	slug := cr.Files[0].Slug
 
-	for _, path := range []string{"/v/" + cr.ID + "/" + slug, "/d/" + cr.ID + "/" + slug} {
+	for _, path := range []string{"/view/" + cr.ID + "/" + slug, "/download/" + cr.ID + "/" + slug} {
 		got := doReq(t, h, "GET", path, "", "")
 		if got.Code != 200 {
 			t.Fatalf("GET %s = %d %s", path, got.Code, got.Body)
@@ -44,19 +44,19 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 		if !strings.Contains(strings.ToLower(body), "uploading") {
 			t.Fatalf("GET %s body missing 'uploading': %s", path, body)
 		}
-		// The poll URL is assembled client-side as "/s/" + shareID + "/status";
+		// The poll URL is assembled client-side as "/share/" + shareID + "/status";
 		// check the literal fetch pattern and that shareID is set to this
 		// share's ID (the two together are the actual poll URL contract).
-		if !strings.Contains(body, `fetch("/s/" + shareID + "/status"`) {
-			t.Fatalf("GET %s body missing the /s/{id}/status poll fetch: %s", path, body)
+		if !strings.Contains(body, `fetch("/share/" + shareID + "/status"`) {
+			t.Fatalf("GET %s body missing the /share/{id}/status poll fetch: %s", path, body)
 		}
 		if !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
 			t.Fatalf("GET %s body missing shareID = %q: %s", path, cr.ID, body)
 		}
 		// The status line tells the visitor what to expect when the upload
-		// finishes: /v of a viewable file shows it in place, /d downloads.
+		// finishes: /view of a viewable file shows it in place, /download downloads.
 		want := "the file will appear right here"
-		if strings.HasPrefix(path, "/d/") {
+		if strings.HasPrefix(path, "/download/") {
 			want = "your download will start automatically"
 		}
 		if !strings.Contains(body, want) {
@@ -70,8 +70,8 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 	}
 }
 
-// A pending file that WON'T render inline (extension guess) tells the /v
-// visitor a download will start — /v degrades to attachment for it anyway.
+// A pending file that WON'T render inline (extension guess) tells the /view
+// visitor a download will start: /view degrades to attachment for it anyway.
 func TestWaitingCopyNonViewableFile(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
@@ -83,13 +83,13 @@ func TestWaitingCopyNonViewableFile(t *testing.T) {
 		} `json:"files"`
 	}
 	unmarshal(t, rec, &cr)
-	got := doReq(t, h, "GET", "/v/"+cr.ID+"/"+cr.Files[0].Slug, "", "")
+	got := doReq(t, h, "GET", "/view/"+cr.ID+"/"+cr.Files[0].Slug, "", "")
 	if !strings.Contains(got.Body.String(), "your download will start automatically") {
-		t.Fatalf("non-viewable /v waiting copy: %s", got.Body)
+		t.Fatalf("non-viewable /view waiting copy: %s", got.Body)
 	}
 }
 
-// TestViewCommittedUnaffected: after the PUT commits, GET /v/{id}/{slug}
+// TestViewCommittedUnaffected: after the PUT commits, GET /view/{id}/{slug}
 // serves the file bytes with the real Content-Type (existing behavior).
 func TestViewCommittedUnaffected(t *testing.T) {
 	h := newTestAPI(t)
@@ -110,7 +110,7 @@ func TestViewCommittedUnaffected(t *testing.T) {
 		t.Fatalf("upload = %d %s", up.Code, up.Body)
 	}
 
-	got := doReq(t, h, "GET", "/v/"+cr.ID+"/"+slug, "", "")
+	got := doReq(t, h, "GET", "/view/"+cr.ID+"/"+slug, "", "")
 	if got.Code != 200 {
 		t.Fatalf("view committed = %d %s", got.Code, got.Body)
 	}
@@ -122,10 +122,10 @@ func TestViewCommittedUnaffected(t *testing.T) {
 	}
 }
 
-// TestZipPendingShowsWaitingPage: manifest share (2 files), 1 committed →
-// GET /z/{id} → 200 text/html containing "/s/<id>/status" (waiting page),
-// NOT a zip (Content-Type not application/zip). After both commit →
-// GET /z/{id} streams a zip (existing behavior).
+// TestZipPendingShowsWaitingPage: manifest share (2 files), 1 committed → GET
+// /zip/{id} → 200 text/html containing "/share/<id>/status" (waiting page),
+// NOT a zip (Content-Type not application/zip). After both commit → GET
+// /zip/{id} streams a zip (existing behavior).
 func TestZipPendingShowsWaitingPage(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
@@ -144,36 +144,36 @@ func TestZipPendingShowsWaitingPage(t *testing.T) {
 		t.Fatalf("upload a.txt = %d %s", up.Code, up.Body)
 	}
 
-	got := doReq(t, h, "GET", "/z/"+cr.ID, "", "")
+	got := doReq(t, h, "GET", "/zip/"+cr.ID, "", "")
 	if got.Code != 200 {
-		t.Fatalf("GET /z (pending) = %d %s", got.Code, got.Body)
+		t.Fatalf("GET /zip (pending) = %d %s", got.Code, got.Body)
 	}
 	if ct := got.Header().Get("Content-Type"); strings.HasPrefix(ct, "application/zip") {
-		t.Fatalf("GET /z (pending) Content-Type = %q, want NOT application/zip", ct)
+		t.Fatalf("GET /zip (pending) Content-Type = %q, want NOT application/zip", ct)
 	}
 	if !strings.HasPrefix(got.Header().Get("Content-Type"), "text/html") {
-		t.Fatalf("GET /z (pending) Content-Type = %q, want text/html", got.Header().Get("Content-Type"))
+		t.Fatalf("GET /zip (pending) Content-Type = %q, want text/html", got.Header().Get("Content-Type"))
 	}
 	body := got.Body.String()
-	if !strings.Contains(body, "/s/"+cr.ID+"/status") && !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
-		t.Fatalf("GET /z (pending) body missing the /s/{id}/status poll wiring: %s", body)
+	if !strings.Contains(body, "/share/"+cr.ID+"/status") && !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
+		t.Fatalf("GET /zip (pending) body missing the /share/{id}/status poll wiring: %s", body)
 	}
 
 	up2 := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/b.txt", testToken, "world")
 	if up2.Code != 201 {
 		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)
 	}
-	done := doReq(t, h, "GET", "/z/"+cr.ID, "", "")
+	done := doReq(t, h, "GET", "/zip/"+cr.ID, "", "")
 	if done.Code != 200 {
-		t.Fatalf("GET /z (complete) = %d %s", done.Code, done.Body)
+		t.Fatalf("GET /zip (complete) = %d %s", done.Code, done.Body)
 	}
 	if ct := done.Header().Get("Content-Type"); ct != "application/zip" {
-		t.Fatalf("GET /z (complete) Content-Type = %q, want application/zip", ct)
+		t.Fatalf("GET /zip (complete) Content-Type = %q, want application/zip", ct)
 	}
 }
 
 // TestWaitingPagePasswordGated: password share + pending file, no cookie →
-// GET /v/{id}/{slug} renders the password form (same as today), NOT the
+// GET /view/{id}/{slug} renders the password form (same as today), NOT the
 // waiting page or file.
 func TestWaitingPagePasswordGated(t *testing.T) {
 	h := newTestAPI(t)
@@ -192,7 +192,7 @@ func TestWaitingPagePasswordGated(t *testing.T) {
 	unmarshal(t, rec, &cr)
 	slug := cr.Files[0].Slug
 
-	got := doReq(t, h, "GET", "/v/"+cr.ID+"/"+slug, "", "")
+	got := doReq(t, h, "GET", "/view/"+cr.ID+"/"+slug, "", "")
 	if got.Code != 200 {
 		t.Fatalf("GET without cookie = %d %s", got.Code, got.Body)
 	}

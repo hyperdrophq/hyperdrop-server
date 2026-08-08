@@ -7,11 +7,11 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// The "it's coming" page: served on /v, /d and /z while the requested
-// content is still uploading. Self-contained like the listing page, plus a
-// small poller against /s/{id}/status that live-updates the progress bar
-// and reloads the page the moment the content is ready (the reload then
-// serves the real view/download/zip).
+// The "it's coming" page: served on /view, /download and /zip while the
+// requested content is still uploading. Self-contained like the listing page,
+// plus a small poller against /share/{id}/status that live-updates the
+// progress bar and reloads the page the moment the content is ready (the
+// reload then serves the real view/download/zip).
 var waitingTmpl = template.Must(template.New("waiting").Parse(`<!doctype html>
 <html>
 <head>
@@ -69,7 +69,7 @@ function human(n) {
 }
 async function tick() {
   try {
-    const res = await fetch("/s/" + shareID + "/status" + (slug ? "?slug=" + encodeURIComponent(slug) : ""), {cache: "no-store"});
+    const res = await fetch("/share/" + shareID + "/status" + (slug ? "?slug=" + encodeURIComponent(slug) : ""), {cache: "no-store"});
     if (res.status === 404) {
       // The share existed when this page was served, so vanishing mid-wait
       // means the sender canceled (or removed) it — say so, and drop the
@@ -104,7 +104,7 @@ tick();
 
 type waitingData struct {
 	ID    string
-	Slug  string // "" = whole-share mode (/z)
+	Slug  string // "" = whole-share mode (/zip)
 	Title string
 	// Waiting tells the visitor what happens when the upload finishes —
 	// the file appearing right here (view) vs a download starting.
@@ -116,8 +116,8 @@ type waitingData struct {
 
 // renderWaiting serves the still-uploading page. f selects single-file mode
 // (progress for that slug; reload serves the file) — nil means whole-share
-// (/z: progress across all files; reload starts the zip). willView says the
-// finished reload renders the content in the browser (a /v of a viewable
+// (/zip: progress across all files; reload starts the zip). willView says the
+// finished reload renders the content in the browser (a /view of a viewable
 // file), as opposed to starting a download.
 func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Share, f *store.FileEntry, willView bool) {
 	d := waitingData{ID: sh.ID}

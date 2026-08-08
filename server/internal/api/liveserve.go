@@ -1,7 +1,8 @@
-// Package api: relaying live bytes on /v, /d and /z (server/internal/live).
-// A stored share reads from a file on this box; a live share reads from a
-// pipe fed by the sharer's own connected client, so the same three routes
-// need a second body source with no disk underneath it at all.
+// Package api: relaying live bytes on /view, /download and /zip
+// (server/internal/live). A stored share reads from a file on this box; a
+// live share reads from a pipe fed by the sharer's own connected client, so
+// the same three routes need a second body source with no disk underneath it
+// at all.
 package api
 
 import (
@@ -197,7 +198,7 @@ func (h *handler) serveLiveFile(w http.ResponseWriter, r *http.Request, sh store
 // serveLiveZip relays the whole share as one archive: exact Content-Length
 // from the sharer client's own zipStreamSize prediction (the same predictor
 // the CLI already trusts to declare Upload-Total for a stored zip share),
-// and no ranges, matching stored /z.
+// and no ranges, matching stored /zip.
 func (h *handler) serveLiveZip(w http.ResponseWriter, r *http.Request, sh store.Share) {
 	rec, ok := h.liveReg.Get(sh.ID)
 	if !ok {

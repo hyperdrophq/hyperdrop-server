@@ -14,15 +14,15 @@ func TestBrowserFormFlow(t *testing.T) {
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 
 	// GET a protected route with no auth → HTML form, 200, no bytes
-	form := doReq(t, h, "GET", "/s/"+cr.ID, "", "")
+	form := doReq(t, h, "GET", "/share/"+cr.ID, "", "")
 	if form.Code != 200 || !strings.Contains(form.Body.String(), "<form") ||
 		!strings.Contains(strings.ToLower(form.Body.String()), "password") {
 		t.Fatalf("expected password form, got %d %s", form.Code, form.Body)
 	}
 
 	// POST correct password → 303 redirect + Set-Cookie
-	body := url.Values{"password": {"hunter2"}, "next": {"/s/" + cr.ID}}.Encode()
-	sub := doReqForm(t, h, "POST", "/p/"+cr.ID, body)
+	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub.Code)
 	}
@@ -32,14 +32,14 @@ func TestBrowserFormFlow(t *testing.T) {
 	}
 
 	// Re-request WITH the cookie → 200 + bytes
-	authed := doReqWithHeader(t, h, "GET", "/d/"+cr.ID+"/"+slug, "Cookie", strings.SplitN(cookie, ";", 2)[0])
+	authed := doReqWithHeader(t, h, "GET", "/download/"+cr.ID+"/"+slug, "Cookie", strings.SplitN(cookie, ";", 2)[0])
 	if authed.Code != 200 || authed.Body.String() != "data" {
 		t.Fatalf("with cookie: %d %q", authed.Code, authed.Body)
 	}
 
 	// Wrong password → form again, no cookie
 	badBody := url.Values{"password": {"nope"}}.Encode()
-	bad := doReqForm(t, h, "POST", "/p/"+cr.ID, badBody)
+	bad := doReqForm(t, h, "POST", "/unlock/"+cr.ID, badBody)
 	if bad.Header().Get("Set-Cookie") != "" {
 		t.Fatal("wrong password set a cookie")
 	}
@@ -55,29 +55,29 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 	// A protocol-relative "next" must NOT be honored — browsers treat
 	// "//evil.com" as an absolute, cross-origin redirect (CWE-601).
 	body := url.Values{"password": {"hunter2"}, "next": {"//evil.com"}}.Encode()
-	sub := doReqForm(t, h, "POST", "/p/"+cr.ID, body)
+	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub.Code)
 	}
-	if loc := sub.Header().Get("Location"); loc != "/s/"+cr.ID {
-		t.Fatalf("open redirect not closed: Location = %q, want /s/%s", loc, cr.ID)
+	if loc := sub.Header().Get("Location"); loc != "/share/"+cr.ID {
+		t.Fatalf("open redirect not closed: Location = %q, want /share/%s", loc, cr.ID)
 	}
 
 	// A backslash-prefixed "next" must also be rejected — browsers normalize
 	// "\" to "/", so "/\evil.com" would become "//evil.com" (CWE-601).
 	backslashBody := url.Values{"password": {"hunter2"}, "next": {"/\\evil.com"}}.Encode()
-	subBackslash := doReqForm(t, h, "POST", "/p/"+cr.ID, backslashBody)
+	subBackslash := doReqForm(t, h, "POST", "/unlock/"+cr.ID, backslashBody)
 	if subBackslash.Code != 303 {
 		t.Fatalf("submit = %d, want 303", subBackslash.Code)
 	}
-	if loc := subBackslash.Header().Get("Location"); loc != "/s/"+cr.ID {
-		t.Fatalf("backslash open redirect not closed: Location = %q, want /s/%s", loc, cr.ID)
+	if loc := subBackslash.Header().Get("Location"); loc != "/share/"+cr.ID {
+		t.Fatalf("backslash open redirect not closed: Location = %q, want /share/%s", loc, cr.ID)
 	}
 
 	// A normal, local "next" (e.g. a direct-download link) is still honored.
-	next := "/d/" + cr.ID + "/" + slug
+	next := "/download/" + cr.ID + "/" + slug
 	body2 := url.Values{"password": {"hunter2"}, "next": {next}}.Encode()
-	sub2 := doReqForm(t, h, "POST", "/p/"+cr.ID, body2)
+	sub2 := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body2)
 	if sub2.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub2.Code)
 	}

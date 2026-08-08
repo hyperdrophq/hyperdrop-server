@@ -41,7 +41,7 @@ func TestLinkRoute(t *testing.T) {
 	}
 
 	// The linked file serves publicly with the original content.
-	get := doReq(t, h, "GET", "/v/"+id2+"/"+out.Slug, "", "")
+	get := doReq(t, h, "GET", "/view/"+id2+"/"+out.Slug, "", "")
 	if get.Code != 200 || get.Body.String() != content {
 		t.Fatalf("serve = %d %q", get.Code, get.Body)
 	}

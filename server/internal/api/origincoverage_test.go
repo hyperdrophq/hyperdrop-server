@@ -53,18 +53,18 @@ func (c originClass) String() string {
 // waiting page for a pending payload link renders on the FILE origin and
 // polls it with a relative fetch(), which cannot follow a 308 cross-origin.
 var routeOrigins = map[string]originClass{
-	"/og.png":             anyHost,
-	"/og-video.png":       anyHost,
-	"/og/{id}/poster.jpg": anyHost,
-	"/s/{id}":             onApp,
-	"/s/{id}/status":      anyHost,
-	"/s/{id}/note":        onApp,
-	"/p/{id}":             onApp,
-	"/v/{id}/{path...}":   onFile,
-	"/w/{id}":             onFile,
-	"/w/{id}/{path...}":   onFile,
-	"/d/{id}/{path...}":   onFile,
-	"/z/{id}":             onFile,
+	"/card.png":                anyHost,
+	"/card-video.png":          anyHost,
+	"/card/{id}/poster.jpg":    anyHost,
+	"/share/{id}":              onApp,
+	"/share/{id}/status":       anyHost,
+	"/share/{id}/note":         onApp,
+	"/unlock/{id}":             onApp,
+	"/view/{id}/{path...}":     onFile,
+	"/site/{id}":               onFile,
+	"/site/{id}/{path...}":     onFile,
+	"/download/{id}/{path...}": onFile,
+	"/zip/{id}":                onFile,
 }
 
 // muxPatternRE pulls the path out of every mux registration in api.go.

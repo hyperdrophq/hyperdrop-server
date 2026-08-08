@@ -11,23 +11,24 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// A public file link is /v/{id}/{slug}, and a slug is a UUIDv4. So a browser
-// showing an uploaded index.html resolves href="style.css" to
-// /v/{id}/style.css, which names nothing: every relative reference in a shared
-// page is dead, and a folder of HTML renders unstyled with its internal links
-// broken.
+// A public file link is /view/{id}/{slug}, and a slug is a UUIDv4. So a
+// browser showing an uploaded index.html resolves href="style.css" to
+// /view/{id}/style.css, which names nothing: every relative reference in a
+// shared page is dead, and a folder of HTML renders unstyled with its
+// internal links broken.
 //
-// /w/{id}/{relpath} is the second way to address the same bytes. It changes
-// which URL resolves and nothing else: the sandbox, the origin split, the
-// access gate and the byte-serving path are all the ones /v already uses, so a
-// file reached this way is indistinguishable from the same file reached by
-// slug.
+// /site/{id}/{relpath} is the second way to address the same bytes. It
+// changes which URL resolves and nothing else: the sandbox, the origin split,
+// the access gate and the byte-serving path are all the ones /view already
+// uses, so a file reached this way is indistinguishable from the same file
+// reached by slug.
 //
-// It is NOT gated on Share.Entry. That value decides what /s opens; this route
-// has to answer for any share, because it cannot know which of a share's files
-// a visitor will click View on. The cost is that a share's filenames are
-// routable once its ID is known, which gives away nothing: /s already lists
-// every filename in plain text to anyone holding the link.
+// It is NOT gated on Share.Entry. That value decides what /share opens; this
+// route has to answer for any share, because it cannot know which of a
+// share's files a visitor will click View on. The cost is that a share's
+// filenames are routable once its ID is known, which gives away nothing:
+// /share already lists every filename in plain text to anyone holding the
+// link.
 
 // indexName is the file a directory request resolves to. The comparison is
 // exact and case-sensitive, so Index.html is not an index: the server stores
@@ -80,15 +81,16 @@ func fileByPath(sh store.Share, rel string) (store.FileEntry, bool) {
 	return store.FileEntry{}, false
 }
 
-// sitePath builds a /w URL path, escaping each segment: rel arrives decoded
-// and may hold spaces, #, ? or non-ASCII.
+// sitePath builds a /site URL path, escaping each segment: rel arrives
+// decoded and may hold spaces, #, ? or non-ASCII.
 func sitePath(id, rel string) string {
-	u := url.URL{Path: "/w/" + id + "/" + rel}
+	u := url.URL{Path: "/site/" + id + "/" + rel}
 	return u.String()
 }
 
-// siteEntryURL is the /w URL /s/{id} opens instead of its listing, or "" when
-// this share has no site to open. Three conditions, each for its own reason:
+// siteEntryURL is the /site URL /share/{id} opens instead of its listing, or
+// "" when this share has no site to open. Three conditions, each for its own
+// reason:
 //
 //   - Entry is set. Empty is every share that never asked for anything else.
 //   - It names a file the share actually holds. The value is stored without
@@ -97,8 +99,8 @@ func sitePath(id, rel string) string {
 //     resolved. Pending counts: a pending entry serves the waiting page, which
 //     is the whole point of early links, and a link that changed what it did
 //     the moment the upload finished would be worse.
-//   - No password. /w refuses a protected share outright, so redirecting to it
-//     would be a redirect to a 404.
+//   - No password. /site refuses a protected share outright, so redirecting
+//     to it would be a redirect to a 404.
 func siteEntryURL(sh store.Share) string {
 	if sh.Entry == "" || sh.PasswordHash != "" {
 		return ""
@@ -124,12 +126,12 @@ func noSiteReason(sh store.Share) string {
 // RELPATH, because that is the only address a relative href inside it can
 // resolve against; everything else keeps the slug, which is the identity a
 // content replacement donates. A protected share keeps slug links throughout,
-// /w being closed to it.
+// /site being closed to it.
 func viewURL(sh store.Share, f store.FileEntry) string {
 	if sh.PasswordHash == "" && isHTML(f.Mime) {
 		return sitePath(sh.ID, f.Path)
 	}
-	return "/v/" + sh.ID + "/" + f.Slug
+	return "/view/" + sh.ID + "/" + f.Slug
 }
 
 // isHTML reports whether this entry is a page whose relative references need
@@ -158,7 +160,7 @@ func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 	h.serveFile(w, r, fileRoute{inline: true, refuseProtected: true, refuseLive: true, resolve: siteResolve})
 }
 
-// siteRoot redirects /w/{id} to /w/{id}/. Same reason as the directory
+// siteRoot redirects /site/{id} to /site/{id}/. Same reason as the directory
 // redirect above: relative references in the index need the trailing slash to
 // resolve inside the share rather than beside it.
 func (h *handler) siteRoot(w http.ResponseWriter, r *http.Request) {

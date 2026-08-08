@@ -85,9 +85,9 @@ func TestViewRouteAttachmentForNonViewable(t *testing.T) {
 	bin := uploadEcho(t, h, id, "app.pkg", "\x00\x01\xff")
 
 	get := func(slug string) string {
-		rec := doReq(t, h, "GET", "/v/"+id+"/"+slug, "", "")
+		rec := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
 		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /v: %d", rec.Code)
+			t.Fatalf("GET /view: %d", rec.Code)
 		}
 		return rec.Header().Get("Content-Disposition")
 	}

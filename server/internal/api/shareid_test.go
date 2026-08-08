@@ -17,10 +17,10 @@ func TestPublicRoutesRejectAnEncodedSlashInTheShareID(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "mine")
 	for _, path := range []string{
-		"/s/" + id + "%2Ffiles",
-		"/z/" + id + "%2Ffiles",
-		"/s/..%2F..%2Fetc",
-		"/s/" + id + "%2Ffiles/status",
+		"/share/" + id + "%2Ffiles",
+		"/zip/" + id + "%2Ffiles",
+		"/share/..%2F..%2Fetc",
+		"/share/" + id + "%2Ffiles/status",
 	} {
 		rec := doReq(t, h, "GET", path, "", "")
 		if rec.Code != http.StatusNotFound {
@@ -56,7 +56,7 @@ func TestForgedMetaCannotMintAnotherSharesAccessCookie(t *testing.T) {
 
 	// Addressing the planted meta must 404, and must therefore hand out no
 	// cookie at all.
-	rec = doReq(t, h, "GET", "/s/"+mine+"%2Ffiles?pw=victim-secret", "", "")
+	rec = doReq(t, h, "GET", "/share/"+mine+"%2Ffiles?pw=victim-secret", "", "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET forged share = %d, want 404", rec.Code)
 	}
@@ -67,7 +67,7 @@ func TestForgedMetaCannotMintAnotherSharesAccessCookie(t *testing.T) {
 	}
 
 	// And the victim's share is still gated.
-	rec = doReq(t, h, "GET", "/s/"+victim, "", "")
+	rec = doReq(t, h, "GET", "/share/"+victim, "", "")
 	if rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), "password") {
 		t.Errorf("victim share served without its password form: %d", rec.Code)
 	}

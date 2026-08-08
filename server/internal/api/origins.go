@@ -6,12 +6,12 @@ import (
 	"strings"
 )
 
-// A file somebody uploaded is untrusted content. `/v` serves it INLINE with
-// the type its extension implies, so an .html or an .svg is a live web page —
-// and on the app's own origin its script would be first-party: able to ride
-// the hd_ access cookies of any share the viewer had unlocked, and to draw a
-// pixel-perfect copy of the password form under the real domain and the real
-// certificate.
+// A file somebody uploaded is untrusted content. `/view` serves it INLINE
+// with the type its extension implies, so an .html or an .svg is a live web
+// page — and on the app's own origin its script would be first-party: able to
+// ride the hd_ access cookies of any share the viewer had unlocked, and to
+// draw a pixel-perfect copy of the password form under the real domain and
+// the real certificate.
 //
 // No response header fixes that; the browser's trust boundary IS the origin.
 // So payload bytes get their own hostname, `file.<domain>`, exactly as every
@@ -40,7 +40,7 @@ func ShareHost(domain string) string {
 type Origins struct {
 	// App serves listings, the password form, the note page and the API.
 	App string
-	// File serves uploaded bytes: /v, /d, /z.
+	// File serves uploaded bytes: /view, /download, /zip, /site.
 	File string
 }
 
@@ -69,24 +69,30 @@ func (o Origins) CookieDomain() string {
 }
 
 // isPayloadPath reports whether a path serves uploaded bytes.
+//
+// This list is maintained separately from the mux registrations, so a route
+// added there and forgotten here still serves: from the APP origin, which is
+// the one place uploaded HTML must never run. origincoverage_test.go is what
+// forces the two to agree.
 func isPayloadPath(path string) bool {
-	for _, p := range []string{"/v/", "/d/", "/z/", "/w/"} {
+	for _, p := range []string{"/view/", "/download/", "/zip/", "/site/"} {
 		if strings.HasPrefix(path, p) {
 			return true
 		}
 	}
-	return path == "/z"
+	return path == "/zip"
 }
 
-// isStatusPath matches exactly GET /s/{id}/status — the one /s sub-route the
-// FILE origin must also answer. The waiting page for a pending /v|/d|/z link
-// renders on the file origin and polls this route with a relative fetch();
-// pinned to the app origin it answered 308, which a fetch() cannot follow
-// cross-origin without CORS, so the page said "waiting for the first bytes…"
-// forever — through the whole upload and past the commit (found live
-// 2026-07-30; same class as the /s/{id}/note pin that broke secure notes).
+// isStatusPath matches exactly GET /share/{id}/status, the one /share
+// sub-route the FILE origin must also answer. The waiting page for a pending
+// /view|/download|/zip link renders on the file origin and polls this route
+// with a relative fetch(); pinned to the app origin it answered 308, which a
+// fetch() cannot follow cross-origin without CORS, so the page said "waiting
+// for the first bytes…" forever, through the whole upload and past the commit
+// (observed during upload testing; same class as the /share/{id}/note pin that broke
+// secure notes).
 func isStatusPath(path string) bool {
-	rest, ok := strings.CutPrefix(path, "/s/")
+	rest, ok := strings.CutPrefix(path, "/share/")
 	if !ok {
 		return false
 	}
@@ -103,8 +109,8 @@ func isPagePath(path string) bool {
 	if isStatusPath(path) {
 		return false
 	}
-	return strings.HasPrefix(path, "/s/") || path == "/s" ||
-		strings.HasPrefix(path, "/p/")
+	return strings.HasPrefix(path, "/share/") || path == "/share" ||
+		strings.HasPrefix(path, "/unlock/")
 }
 
 // Misrouted reports whether a request for path arriving with this Host
@@ -118,8 +124,8 @@ func (o Origins) Misrouted(path, host string) (string, bool) {
 	if !o.Split() {
 		return "", false
 	}
-	// Only the two categories that matter are pinned. Everything else — the
-	// whole /api surface, /og.png — answers on any host, deliberately: the API
+	// Only the two categories that matter are pinned. Everything else (the
+	// whole /api surface, /card.png) answers on any host, deliberately: the API
 	// is Bearer-authenticated and reads no cookie, so an uploaded page calling
 	// it has no more power than curl, while pinning it WOULD break the client
 	// dialling the bare IP before DNS resolves (post-install login, migration

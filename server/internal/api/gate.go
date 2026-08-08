@@ -42,17 +42,18 @@ func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) 
 // renders it (404 page, JSON 404), which is the only part that differs.
 //
 // One function because the three routes used to spell it out themselves and
-// they did not agree: /s/{id}/status checked existence and expiry but NOT the
-// owner, so a suspended account's file names and upload progress stayed
-// readable while /s/{id} for the same share correctly 404'd.
+// they did not agree: /share/{id}/status checked existence and expiry but NOT
+// the owner, so a suspended account's file names and upload progress stayed
+// readable while /share/{id} for the same share correctly 404'd.
 //
 // An id the store does not hold falls back to the live registry
 // (server/internal/live): a live share has no meta.json and no expiry of its
 // own (it dies when its owner's client goes away, not on a clock), so it
 // skips straight to the owner-active check every stored share also passes
-// through. This is the ONE fallback point: every public route (/s, /v, /d,
-// /z, /p, the status poll) reaches it through visibleShare or loadPublicShare,
-// so a live share answers all of them with no second implementation.
+// through. This is the ONE fallback point: every public route (/share, /view,
+// /download, /zip, /unlock, the status poll) reaches it through visibleShare
+// or loadPublicShare, so a live share answers all of them with no second
+// implementation.
 func (h *handler) visibleShare(r *http.Request) (store.Share, bool) {
 	sh, err := h.st.Get(r.PathValue("id"))
 	if err != nil {
@@ -88,7 +89,8 @@ func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store
 // enforceAccess is loadPublicShare's second half, split out for callers that
 // already hold the share: serveFile loads it to check the owner-bearer bypass
 // before it knows whether the password gate applies, and re-loading here cost
-// a second readMeta plus a FULL entries.jsonl replay on every /v and /d.
+// a second readMeta plus a FULL entries.jsonl replay on every /view and
+// /download.
 func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, sh store.Share) (store.Share, bool) {
 	if sh.PasswordHash == "" {
 		return sh, true
@@ -150,7 +152,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	// cross-origin), and no backslash (browsers normalize "\" to "/", so
 	// "/\evil.com" would become "//evil.com" too) — otherwise fall back to
 	// the share's own listing.
-	next := "/s/" + id
+	next := "/share/" + id
 	if u, err := url.Parse(r.FormValue("next")); err == nil && u.Scheme == "" && u.Host == "" &&
 		strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") &&
 		!strings.Contains(u.Path, "\\") {

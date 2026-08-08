@@ -19,7 +19,7 @@ func TestListingCollapseAndFilterThresholds(t *testing.T) {
 			files[fmt.Sprintf("dir%02d/f%05d.txt", i%8, i)] = "x"
 		}
 		id, _ := shareWithFiles(t, h, "bundle", files)
-		return doReq(t, h, "GET", "/s/"+id, "", "").Body.String()
+		return doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
 	}
 
 	small := build(t, 10)
@@ -57,9 +57,9 @@ func TestListingCollapseAndFilterThresholds(t *testing.T) {
 func TestSingleFileShareStillRedirects(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	id, _ := shareWithFiles(t, h, "one", map[string]string{"a.txt": "alpha"})
-	rec := doReq(t, h, "GET", "/s/"+id, "", "")
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if rec.Code != http.StatusFound {
-		t.Fatalf("single-file /s → %d, want 302", rec.Code)
+		t.Fatalf("single-file /share → %d, want 302", rec.Code)
 	}
 }
 
@@ -73,7 +73,7 @@ func TestListingFilterMatchesFolderNames(t *testing.T) {
 		files[fmt.Sprintf("Archive/2024/beta/script-%04d.json", i)] = "x"
 	}
 	id, _ := shareWithFiles(t, h, "bundle", files)
-	page := doReq(t, h, "GET", "/s/"+id, "", "").Body.String()
+	page := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
 
 	if !strings.Contains(page, `id="q"`) {
 		t.Fatal("no filter box on a share this size")

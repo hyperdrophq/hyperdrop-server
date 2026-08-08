@@ -100,7 +100,7 @@ func TestIsUnfurler(t *testing.T) {
 func TestBrowserGetsBytesNotCard(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "pics", map[string]string{"a.png": "\x89PNG fake"})
-	rec := doReqUA(t, h, "/v/"+id+"/"+slugs["a.png"], chromeUA)
+	rec := doReqUA(t, h, "/view/"+id+"/"+slugs["a.png"], chromeUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -119,7 +119,7 @@ func TestSingleFileCard(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "report",
 		map[string]string{"severance-agreement.pdf": strings.Repeat("x", 2048)})
-	rec := doReqUA(t, h, "/v/"+id+"/"+slugs["severance-agreement.pdf"], telegramUA)
+	rec := doReqUA(t, h, "/view/"+id+"/"+slugs["severance-agreement.pdf"], telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -136,10 +136,10 @@ func TestSingleFileCard(t *testing.T) {
 			t.Errorf("og:description = %q, want it to contain %q", desc, want)
 		}
 	}
-	if got := metaContent(body, "og:image"); got != "https://203.0.113.7/og.png" {
+	if got := metaContent(body, "og:image"); got != "https://203.0.113.7/card.png" {
 		t.Errorf("og:image = %q", got)
 	}
-	if got := metaContent(body, "og:url"); got != "https://203.0.113.7/v/"+id+"/"+slugs["severance-agreement.pdf"] {
+	if got := metaContent(body, "og:url"); got != "https://203.0.113.7/view/"+id+"/"+slugs["severance-agreement.pdf"] {
 		t.Errorf("og:url = %q", got)
 	}
 	if got := metaContent(body, "twitter:card"); got != "summary" {
@@ -155,12 +155,12 @@ func TestDownloadLinkCardServesNoBytes(t *testing.T) {
 	h := newTestAPI(t)
 	big := strings.Repeat("A", 5000)
 	id, slugs := shareWithFiles(t, h, "dl", map[string]string{"movie.mp4": big})
-	rec := doReqUA(t, h, "/d/"+id+"/"+slugs["movie.mp4"], telegramUA)
+	rec := doReqUA(t, h, "/download/"+id+"/"+slugs["movie.mp4"], telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	if strings.Contains(rec.Body.String(), big) {
-		t.Error("/d card streamed the file to a bot")
+		t.Error("/download card streamed the file to a bot")
 	}
 	if got := metaContent(rec.Body.String(), "og:title"); got != "movie.mp4" {
 		t.Errorf("og:title = %q", got)
@@ -178,7 +178,7 @@ func TestFolderCard(t *testing.T) {
 		"c.jpg": strings.Repeat("z", 1024),
 	})
 	// The listing page carries the tags for everyone, bot or not.
-	rec := doReqUA(t, h, "/s/"+id, telegramUA)
+	rec := doReqUA(t, h, "/share/"+id, telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -192,7 +192,7 @@ func TestFolderCard(t *testing.T) {
 			t.Errorf("og:description = %q, want it to contain %q", desc, want)
 		}
 	}
-	if got := metaContent(body, "og:url"); got != "https://203.0.113.7/s/"+id {
+	if got := metaContent(body, "og:url"); got != "https://203.0.113.7/share/"+id {
 		t.Errorf("og:url = %q", got)
 	}
 }
@@ -202,7 +202,7 @@ func TestFolderCard(t *testing.T) {
 func TestFolderCardUnnamedFallsBackToCount(t *testing.T) {
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "", map[string]string{"a.txt": "1", "b.txt": "2"})
-	rec := doReqUA(t, h, "/s/"+id, telegramUA)
+	rec := doReqUA(t, h, "/share/"+id, telegramUA)
 	if got := metaContent(rec.Body.String(), "og:title"); got != "2 files" {
 		t.Errorf("og:title = %q, want %q", got, "2 files")
 	}
@@ -213,7 +213,7 @@ func TestZipCardGeneratesNoArchive(t *testing.T) {
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"a.txt": strings.Repeat("a", 4096), "b.txt": strings.Repeat("b", 4096)})
-	rec := doReqUA(t, h, "/z/"+id, telegramUA)
+	rec := doReqUA(t, h, "/zip/"+id, telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -243,7 +243,7 @@ func TestProtectedShareCardHidesName(t *testing.T) {
 	unmarshal(t, rec, &created)
 	slug := uploadGetSlug(t, h, created.ID, "acquisition-terms.pdf", "confidential")
 
-	for _, path := range []string{"/s/" + created.ID, "/v/" + created.ID + "/" + slug, "/z/" + created.ID} {
+	for _, path := range []string{"/share/" + created.ID, "/view/" + created.ID + "/" + slug, "/zip/" + created.ID} {
 		w := doReqUA(t, h, path, telegramUA)
 		body := w.Body.String()
 		if got := metaContent(body, "og:title"); got != "Password-protected" {
@@ -270,7 +270,7 @@ func TestNoteCardIsGeneric(t *testing.T) {
 	if w := doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/note.hdnote", testToken, envelope); w.Code != 201 {
 		t.Fatalf("upload status = %d body %s", w.Code, w.Body)
 	}
-	w := doReqUA(t, h, "/s/"+created.ID, telegramUA)
+	w := doReqUA(t, h, "/share/"+created.ID, telegramUA)
 	if w.Code != 200 {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -297,7 +297,7 @@ func TestPendingFileCardShowsFinalSizeNotProgress(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	w := doReqUA(t, h, "/v/"+resp.ID+"/"+resp.Files[0].Slug, telegramUA)
+	w := doReqUA(t, h, "/view/"+resp.ID+"/"+resp.Files[0].Slug, telegramUA)
 	if w.Code != 200 {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -333,7 +333,7 @@ func TestExpiredShareHasNoCard(t *testing.T) {
 	got, _ := st.Get(sh.ID)
 	slug := got.Files[0].Slug
 
-	for _, path := range []string{"/s/" + sh.ID, "/v/" + sh.ID + "/" + slug, "/z/" + sh.ID} {
+	for _, path := range []string{"/share/" + sh.ID, "/view/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
 		w := doReqUA(t, h, path, telegramUA)
 		if w.Code != 404 {
 			t.Errorf("%s: status = %d, want 404", path, w.Code)
@@ -349,7 +349,7 @@ func TestExpiredShareHasNoCard(t *testing.T) {
 func TestCardURLIgnoresSpoofedHost(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "x", map[string]string{"a.txt": "hi"})
-	req := httptest.NewRequest("GET", "/v/"+id+"/"+slugs["a.txt"], nil)
+	req := httptest.NewRequest("GET", "/view/"+id+"/"+slugs["a.txt"], nil)
 	req.Header.Set("User-Agent", telegramUA)
 	req.Host = "evil.example.com"
 	rec := httptest.NewRecorder()
@@ -365,7 +365,7 @@ func TestCardURLIgnoresSpoofedHost(t *testing.T) {
 
 func TestOGImageIsAPNG(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReqUA(t, h, "/og.png", telegramUA)
+	rec := doReqUA(t, h, "/card.png", telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -387,14 +387,14 @@ func TestOGImageIsAPNG(t *testing.T) {
 func TestPublicRoutesAreNoIndex(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.txt": "hi", "b.txt": "yo"})
-	for _, path := range []string{"/v/" + id + "/" + slugs["a.txt"], "/d/" + id + "/" + slugs["a.txt"], "/z/" + id} {
+	for _, path := range []string{"/view/" + id + "/" + slugs["a.txt"], "/download/" + id + "/" + slugs["a.txt"], "/zip/" + id} {
 		rec := doReqUA(t, h, path, chromeUA)
 		if got := rec.Header().Get("X-Robots-Tag"); got != "noindex" {
 			t.Errorf("%s: X-Robots-Tag = %q, want noindex", path, got)
 		}
 	}
 	// HTML pages carry the meta tag too.
-	rec := doReqUA(t, h, "/s/"+id, chromeUA)
+	rec := doReqUA(t, h, "/share/"+id, chromeUA)
 	if !strings.Contains(rec.Body.String(), `name="robots" content="noindex"`) {
 		t.Error("listing page has no robots noindex meta")
 	}
@@ -436,12 +436,12 @@ func TestVideoCardIsPlayable(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "demo",
 		map[string]string{"screencast.mp4": mp4Fixture(23, 1920, 1200, 4096)})
-	body := doReqUA(t, h, "/v/"+id+"/"+slugs["screencast.mp4"], telegramUA).Body.String()
+	body := doReqUA(t, h, "/view/"+id+"/"+slugs["screencast.mp4"], telegramUA).Body.String()
 
 	if got := metaContent(body, "og:type"); got != "video.other" {
 		t.Errorf("og:type = %q, want video.other (else chat apps show a still tile)", got)
 	}
-	wantVideo := "https://203.0.113.7/v/" + id + "/" + slugs["screencast.mp4"] + "?ogmedia=1"
+	wantVideo := "https://203.0.113.7/view/" + id + "/" + slugs["screencast.mp4"] + "?ogmedia=1"
 	if got := metaContent(body, "og:video"); got != wantVideo {
 		t.Errorf("og:video = %q, want %q", got, wantVideo)
 	}
@@ -474,7 +474,7 @@ func TestOGMediaFetchGetsBytesNotCard(t *testing.T) {
 	h := newTestAPI(t)
 	content := mp4Fixture(5, 640, 480, 2048)
 	id, slugs := shareWithFiles(t, h, "demo", map[string]string{"clip.mp4": content})
-	rec := doReqUA(t, h, "/v/"+id+"/"+slugs["clip.mp4"]+"?ogmedia=1", telegramUA)
+	rec := doReqUA(t, h, "/view/"+id+"/"+slugs["clip.mp4"]+"?ogmedia=1", telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -485,7 +485,7 @@ func TestOGMediaFetchGetsBytesNotCard(t *testing.T) {
 		t.Errorf("body = %d bytes, want the whole file (%d)", rec.Body.Len(), len(content))
 	}
 	// The plain bot fetch of the same URL still gets the card.
-	plain := doReqUA(t, h, "/v/"+id+"/"+slugs["clip.mp4"], telegramUA)
+	plain := doReqUA(t, h, "/view/"+id+"/"+slugs["clip.mp4"], telegramUA)
 	if ct := plain.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("without ogmedia: Content-Type = %q, want the card", ct)
 	}
@@ -497,7 +497,7 @@ func TestNonMP4GetsNoPlayableCard(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := shareWithFiles(t, h, "raw",
 		map[string]string{"recording.mov": mp4Fixture(10, 1280, 720, 1024)})
-	body := doReqUA(t, h, "/v/"+id+"/"+slugs["recording.mov"], telegramUA).Body.String()
+	body := doReqUA(t, h, "/view/"+id+"/"+slugs["recording.mov"], telegramUA).Body.String()
 	if got := metaContent(body, "og:video"); got != "" {
 		t.Errorf("og:video = %q, want none for a .mov", got)
 	}
@@ -518,7 +518,7 @@ func TestProtectedVideoRevealsNothing(t *testing.T) {
 	unmarshal(t, rec, &created)
 	id := created.ID
 	slug := uploadGetSlug(t, h, id, "screencast.mp4", mp4Fixture(23, 1920, 1200, 4096))
-	body := doReqUA(t, h, "/v/"+id+"/"+slug, telegramUA).Body.String()
+	body := doReqUA(t, h, "/view/"+id+"/"+slug, telegramUA).Body.String()
 	if got := metaContent(body, "og:video"); got != "" {
 		t.Errorf("og:video = %q — a protected share must reveal no content", got)
 	}
@@ -537,7 +537,7 @@ func TestVideoCardFieldsGates(t *testing.T) {
 	if _, info, got := videoCardFields(ok, path); !got || info.Width != 800 || info.Duration != 9 {
 		t.Errorf("committed small mp4: ok=%v info=%+v", got, info)
 	}
-	// A pending (early-link) file's /v serves a waiting page; a preview cache
+	// A pending (early-link) file's /view serves a waiting page; a preview cache
 	// would freeze "broken" forever.
 	pending := ok
 	pending.Pending = true

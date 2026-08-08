@@ -123,7 +123,7 @@ func TestDegradedServesReadsAndDeletesAndRefusesWrites(t *testing.T) {
 	if rec := doReq(t, h, "GET", "/api/shares/"+evicted, testToken, ""); rec.Code != 200 {
 		t.Errorf("reading an evicted share = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "GET", "/s/"+evicted, "", ""); rec.Code != 200 && rec.Code != 302 {
+	if rec := doReq(t, h, "GET", "/share/"+evicted, "", ""); rec.Code != 200 && rec.Code != 302 {
 		t.Errorf("public page for an evicted share = %d, want 200 or 302", rec.Code)
 	}
 	// And the way out is open.

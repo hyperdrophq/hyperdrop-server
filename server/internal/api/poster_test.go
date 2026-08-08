@@ -27,7 +27,7 @@ func TestAProtectedShareNeverShowsAFrame(t *testing.T) {
 		t.Errorf("pickCardImage = %v, want CardVideoGeneric", got)
 	}
 	// …and the URL it resolves to is static, carrying no share id at all.
-	if p := got.path("abc"); p != "/og-video.png" {
+	if p := got.path("abc"); p != "/card-video.png" {
 		t.Errorf("path = %q, want the static tile", p)
 	}
 }
@@ -50,7 +50,7 @@ func TestAnOpenVideoWithAPosterShowsIt(t *testing.T) {
 	if got != CardPoster {
 		t.Fatalf("pickCardImage = %v, want CardPoster", got)
 	}
-	if p := got.path("abc"); p != "/og/abc/poster.jpg" {
+	if p := got.path("abc"); p != "/card/abc/poster.jpg" {
 		t.Errorf("path = %q", p)
 	}
 }

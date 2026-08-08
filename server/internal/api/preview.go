@@ -3,11 +3,11 @@
 // byte of file content, so no crawler ever decodes an untrusted file and no
 // unauthenticated endpoint serves one.
 //
-// Single-file links point at /v and /d, which return the file itself, so
-// there is no HTML for a crawler to read. Requests whose User-Agent names a
-// known link unfurler get the card instead of the bytes; everyone else is
-// untouched. That also stops a bot fetch of a /d or /z link from costing a
-// full transfer or a zip build.
+// Single-file links point at /view and /download, which return the file
+// itself, so there is no HTML for a crawler to read. Requests whose
+// User-Agent names a known link unfurler get the card instead of the bytes;
+// everyone else is untouched. That also stops a bot fetch of a /download or
+// /zip link from costing a full transfer or a zip build.
 package api
 
 import (
@@ -63,7 +63,7 @@ type ogCard struct {
 	Image       string
 	// Video, when set, makes the card a PLAYABLE one: chat apps that support
 	// og:video fetch this URL and play the clip inline instead of showing a
-	// still card. It is the file's own /v link.
+	// still card. It is the file's own /view link.
 	//
 	// This is the one place a preview hands over file CONTENT rather than
 	// metadata, so it is deliberately narrow — see videoCardFields for every
@@ -100,9 +100,9 @@ const ogVideoMaxBytes = 20 << 20
 //   - MP4 only: it is the container/codec combination every unfurler and
 //     browser plays, and the only one our own encoder produces. A raw .mov
 //     shared from Finder would be fetched and then fail to play.
-//   - committed only: a pending (early-link) file's /v serves a waiting page.
-//     Preview caches freeze whatever they see first, so advertising a video
-//     that isn't there yet would cache "broken" forever.
+//   - committed only: a pending (early-link) file's /view serves a waiting
+//     page. Preview caches freeze whatever they see first, so advertising a
+//     video that isn't there yet would cache "broken" forever.
 //   - size-capped: see ogVideoMaxBytes.
 //
 // Password-protected shares never reach here — they get protectedCard, whose
@@ -196,7 +196,7 @@ func (h *handler) canonicalBase(r *http.Request) string {
 
 func (h *handler) newCard(r *http.Request, title, desc, urlPath string) ogCard {
 	base := h.canonicalBase(r)
-	return ogCard{Title: title, Description: desc, URL: base + urlPath, Image: base + "/og.png"}
+	return ogCard{Title: title, Description: desc, URL: base + urlPath, Image: base + "/card.png"}
 }
 
 // withImage picks the card picture for a share: a real frame when there is one
@@ -223,7 +223,7 @@ func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 // an early link previews correctly from the moment it is created.
 func (h *handler) fileCard(r *http.Request, sh store.Share, f store.FileEntry) ogCard {
 	name := path.Base(f.Path)
-	view := "/v/" + sh.ID + "/" + f.Slug
+	view := "/view/" + sh.ID + "/" + f.Slug
 	card := h.withImage(
 		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
 		r, sh)
@@ -295,7 +295,7 @@ func (h *handler) shareCard(r *http.Request, sh store.Share) ogCard {
 	if title == "" {
 		title = count
 	}
-	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/s/"+sh.ID),
+	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/share/"+sh.ID),
 		r, sh)
 }
 
@@ -303,7 +303,7 @@ func (h *handler) shareCard(r *http.Request, sh store.Share) ogCard {
 // and needs a password. The name stays behind the password, where the
 // sharer put it.
 func (h *handler) protectedCard(r *http.Request, id string) ogCard {
-	card := h.newCard(r, "Password-protected", cardFooter, "/s/"+id)
+	card := h.newCard(r, "Password-protected", cardFooter, "/share/"+id)
 	// A locked VIDEO gets the generic play tile, so the link unfurls as
 	// something rather than a blank card. Never a real frame: pickCardImage
 	// refuses one for a protected share, and this reads the share only to
@@ -319,7 +319,7 @@ func (h *handler) protectedCard(r *http.Request, id string) ogCard {
 // are zero-knowledge, but its NAME is plaintext on the server — and a note
 // is private by nature.
 func (h *handler) noteCard(r *http.Request, id string) ogCard {
-	return h.newCard(r, "Secure note", cardFooter, "/s/"+id)
+	return h.newCard(r, "Secure note", cardFooter, "/share/"+id)
 }
 
 // typeLabel names a file's kind for a card: its extension when it has a
@@ -438,7 +438,7 @@ func inTriangle(px, py, ax, ay, bx, by, cx, cy float64) bool {
 }
 
 // ogVideoImage serves the generic video tile: the brand card with a play
-// button over it. Static and identical for every share, like /og.png, so it
+// button over it. Static and identical for every share, like /card.png, so it
 // carries no share information and is safe to serve unauthenticated.
 //
 // It exists for PROTECTED video shares, which must never expose a real frame

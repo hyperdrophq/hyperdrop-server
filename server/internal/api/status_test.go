@@ -40,7 +40,7 @@ func TestShareStatus(t *testing.T) {
 	}
 
 	// Public poll — no Authorization header.
-	st := doReq(t, h, "GET", "/s/"+cr.ID+"/status", "", "")
+	st := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	if st.Code != 200 {
 		t.Fatalf("status = %d %s", st.Code, st.Body)
 	}
@@ -84,7 +84,7 @@ func TestShareStatus(t *testing.T) {
 	if up2.Code != 201 {
 		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)
 	}
-	st2 := doReq(t, h, "GET", "/s/"+cr.ID+"/status", "", "")
+	st2 := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	var out2 struct {
 		Complete      bool  `json:"complete"`
 		UploadedBytes int64 `json:"uploadedBytes"`
@@ -109,7 +109,7 @@ func TestShareStatusMidUpload(t *testing.T) {
 		t.Fatalf("partial upload = %d %s", req.Code, req.Body)
 	}
 
-	st := doReq(t, h, "GET", "/s/"+cr.ID+"/status", "", "")
+	st := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	if st.Code != 200 {
 		t.Fatalf("status = %d %s", st.Code, st.Body)
 	}
@@ -131,7 +131,7 @@ func TestShareStatusMidUpload(t *testing.T) {
 
 // TestShareStatusPassword checks the 401 is JSON (never the HTML password
 // form) without a valid access cookie, and that the endpoint serves normally
-// once the cookie is set via POST /p/{id} (gate_test.go's flow).
+// once the cookie is set via POST /unlock/{id} (gate_test.go's flow).
 func TestShareStatusPassword(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
@@ -139,7 +139,7 @@ func TestShareStatusPassword(t *testing.T) {
 	unmarshal(t, rec, &cr)
 
 	// No cookie → 401 JSON, not the HTML form.
-	bare := doReq(t, h, "GET", "/s/"+cr.ID+"/status", "", "")
+	bare := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	if bare.Code != 401 {
 		t.Fatalf("status without cookie = %d, want 401", bare.Code)
 	}
@@ -151,8 +151,8 @@ func TestShareStatusPassword(t *testing.T) {
 	}
 
 	// Obtain the access cookie the same way gate_test.go does.
-	body := url.Values{"password": {"hunter2"}, "next": {"/s/" + cr.ID}}.Encode()
-	sub := doReqForm(t, h, "POST", "/p/"+cr.ID, body)
+	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("password submit = %d, want 303", sub.Code)
 	}
@@ -161,7 +161,7 @@ func TestShareStatusPassword(t *testing.T) {
 		t.Fatal("no access cookie set")
 	}
 
-	authed := doReqWithHeader(t, h, "GET", "/s/"+cr.ID+"/status", "Cookie", strings.SplitN(cookie, ";", 2)[0])
+	authed := doReqWithHeader(t, h, "GET", "/share/"+cr.ID+"/status", "Cookie", strings.SplitN(cookie, ";", 2)[0])
 	if authed.Code != 200 {
 		t.Fatalf("status with cookie = %d %s", authed.Code, authed.Body)
 	}
@@ -170,7 +170,7 @@ func TestShareStatusPassword(t *testing.T) {
 // TestShareStatusGone checks an unknown share id 404s with a JSON body.
 func TestShareStatusGone(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/s/doesnotexist/status", "", "")
+	rec := doReq(t, h, "GET", "/share/doesnotexist/status", "", "")
 	if rec.Code != 404 {
 		t.Fatalf("status for unknown id = %d, want 404", rec.Code)
 	}

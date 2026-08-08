@@ -33,14 +33,14 @@ func protectedShareWithFile(t *testing.T, h http.Handler) (id, slug string) {
 	return cr.ID, uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 }
 
-// A protected share's /d serves the bytes to its owner's bearer token — the
+// A protected share's /download serves the bytes to its owner's bearer token: the
 // authenticated client (the Finder mount, `hyperdrop fetch`) reading its own
 // content without a cookie or a stored plaintext password.
 func TestDownloadHonorsOwnerBearer(t *testing.T) {
 	h := newTestAPI(t)
 	id, slug := protectedShareWithFile(t, h)
 
-	got := doReq(t, h, "GET", "/d/"+id+"/"+slug, testToken, "")
+	got := doReq(t, h, "GET", "/download/"+id+"/"+slug, testToken, "")
 	if got.Code != 200 || got.Body.String() != "data" {
 		t.Fatalf("owner bearer: code=%d body=%q", got.Code, got.Body)
 	}
@@ -49,14 +49,14 @@ func TestDownloadHonorsOwnerBearer(t *testing.T) {
 	}
 }
 
-// /v never honors Bearer — the inline route stays exactly as public as it was.
+// /view never honors Bearer: the inline route stays exactly as public as it was.
 func TestViewIgnoresBearer(t *testing.T) {
 	h := newTestAPI(t)
 	id, slug := protectedShareWithFile(t, h)
 
-	got := doReq(t, h, "GET", "/v/"+id+"/"+slug, testToken, "")
+	got := doReq(t, h, "GET", "/view/"+id+"/"+slug, testToken, "")
 	if got.Code == 200 && got.Body.String() == "data" {
-		t.Fatal("/v served protected bytes to a bearer token")
+		t.Fatal("/view served protected bytes to a bearer token")
 	}
 }
 
@@ -66,7 +66,7 @@ func TestDownloadRejectsForeignBearer(t *testing.T) {
 	guestToken := seedUser(t, um, "guest")
 	id, slug := protectedShareWithFile(t, h)
 
-	got := doReq(t, h, "GET", "/d/"+id+"/"+slug, guestToken, "")
+	got := doReq(t, h, "GET", "/download/"+id+"/"+slug, guestToken, "")
 	if got.Code == 200 && got.Body.String() == "data" {
 		t.Fatal("served protected bytes to a non-owner token")
 	}
@@ -77,7 +77,7 @@ func TestDownloadGarbageBearerFallsBack(t *testing.T) {
 	h := newTestAPI(t)
 	id, slug := protectedShareWithFile(t, h)
 
-	got := doReq(t, h, "GET", "/d/"+id+"/"+slug, "hd_u_garbage", "")
+	got := doReq(t, h, "GET", "/download/"+id+"/"+slug, "hd_u_garbage", "")
 	if got.Code == 200 && got.Body.String() == "data" {
 		t.Fatal("served protected bytes to a garbage token")
 	}

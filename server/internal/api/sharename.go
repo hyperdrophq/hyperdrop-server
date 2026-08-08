@@ -7,7 +7,7 @@ import (
 )
 
 // maxShareNameLen bounds a share name. It is a FOLDER NAME in the client's
-// Finder mount and a title on the public /s page, so it is not free text.
+// Finder mount and a title on the public /share page, so it is not free text.
 //
 // This duplicates core/sharename.Clean deliberately: core/ and server/ are
 // separate Go modules and the server must not trust a client to have

@@ -19,7 +19,7 @@ func TestPosterUploadAndServe(t *testing.T) {
 	if code := putPoster(t, h, id, "\xff\xd8\xff\xe0 jpeg"); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
-	rec := doReq(t, h, "GET", "/og/"+id+"/poster.jpg", "", "")
+	rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET poster = %d", rec.Code)
 	}
@@ -43,7 +43,7 @@ func TestAProtectedSharesPosterIs404(t *testing.T) {
 	if code := putPoster(t, h, id, "\xff\xd8 frame"); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
-	rec := doReq(t, h, "GET", "/og/"+id+"/poster.jpg", "", "")
+	rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("protected poster served with %d, a frame leaked", rec.Code)
 	}
@@ -58,12 +58,12 @@ func TestAProtectedVideoCardUsesTheStaticTile(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShareWithPassword(t, h, "secret", "hunter2")
 	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
-	rec := doReqWithHeader(t, h, "GET", "/s/"+id, "User-Agent", "Twitterbot/1.0")
+	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
 	body := rec.Body.String()
-	if !strings.Contains(body, "/og-video.png") {
+	if !strings.Contains(body, "/card-video.png") {
 		t.Errorf("protected video card image, want the static tile:\n%s", body)
 	}
-	if strings.Contains(body, "/og/"+id+"/poster.jpg") {
+	if strings.Contains(body, "/card/"+id+"/poster.jpg") {
 		t.Error("protected card pointed at a real frame")
 	}
 }
@@ -73,8 +73,8 @@ func TestAnOpenVideoCardPointsAtThePoster(t *testing.T) {
 	id := createShare(t, h, "clip")
 	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
 	putPoster(t, h, id, "\xff\xd8 frame")
-	rec := doReqWithHeader(t, h, "GET", "/s/"+id, "User-Agent", "Twitterbot/1.0")
-	if !strings.Contains(rec.Body.String(), "/og/"+id+"/poster.jpg") {
+	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
+	if !strings.Contains(rec.Body.String(), "/card/"+id+"/poster.jpg") {
 		t.Errorf("open video card did not use its poster:\n%s", rec.Body.String())
 	}
 }
@@ -84,15 +84,15 @@ func TestAnOpenVideoWithoutPosterUsesTheTile(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "clip")
 	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
-	rec := doReqWithHeader(t, h, "GET", "/s/"+id, "User-Agent", "Twitterbot/1.0")
-	if !strings.Contains(rec.Body.String(), "/og-video.png") {
+	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
+	if !strings.Contains(rec.Body.String(), "/card-video.png") {
 		t.Errorf("open video without a poster did not use the tile")
 	}
 }
 
 func TestPosterRouteRefusesUnknownAndUnauthorised(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/og/nosuchshare/poster.jpg", "", ""); rec.Code != http.StatusNotFound {
+	if rec := doReq(t, h, "GET", "/card/nosuchshare/poster.jpg", "", ""); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown share = %d", rec.Code)
 	}
 	id := createShare(t, h, "clip")
@@ -103,7 +103,7 @@ func TestPosterRouteRefusesUnknownAndUnauthorised(t *testing.T) {
 
 func TestTheStaticVideoTileIsServed(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/og-video.png", "", "")
+	rec := doReq(t, h, "GET", "/card-video.png", "", "")
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("og-video.png = %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}

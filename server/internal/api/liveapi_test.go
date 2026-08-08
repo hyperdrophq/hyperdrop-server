@@ -15,15 +15,15 @@ import (
 )
 
 // liveCreateBody is the manifest for a two-file live share, used by most
-// tests here. Two files (not one) so /s renders the listing page instead of
-// 302ing to the lone file's /v URL.
+// tests here. Two files (not one) so /share renders the listing page instead of
+// 302ing to the lone file's /view URL.
 const liveCreateBody = `{"name":"demo","files":[` +
 	`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
 	`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 	`]}`
 
 // liveCreateBodyOne is a single-file manifest, used where the test wants the
-// file's own slug (for /v and /d URLs) and does not care about /s.
+// file's own slug (for /view and /download URLs) and does not care about /share.
 const liveCreateBodyOne = `{"name":"demo","files":[` +
 	`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 	`]}`
@@ -49,7 +49,7 @@ func createLiveShare(t *testing.T, h http.Handler, token, body string) liveShare
 
 // TestLiveCreatePollTransferRoundTrip drives the whole owner-facing surface:
 // create, poll for a job, and send its bytes. Task 4 added the route that
-// CREATES a job (GET /d, /v, /z), so the "visitor" here is a real GET
+// CREATES a job (GET /download, /view, /zip), so the "visitor" here is a real GET
 // request through the real route (liveserve.go's serveLiveFile) rather than
 // a direct h.liveReg.NewJob call standing in for one, and the delivered
 // bytes are read off that response instead of off the job's own Body().
@@ -62,7 +62,7 @@ func TestLiveCreatePollTransferRoundTrip(t *testing.T) {
 
 	visitor := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		req := httptest.NewRequest("GET", "/d/"+sh.ID+"/"+slug, nil)
+		req := httptest.NewRequest("GET", "/download/"+sh.ID+"/"+slug, nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		visitor <- rec
@@ -94,7 +94,7 @@ func TestLiveCreatePollTransferRoundTrip(t *testing.T) {
 			t.Fatalf("visitor got %d %q, want 200 %q", got.Code, got.Body.String(), "hello")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the visitor's GET /d to complete")
+		t.Fatal("timed out waiting for the visitor's GET /download to complete")
 	}
 }
 
@@ -129,8 +129,8 @@ func TestLivePerOwnerCapIs429(t *testing.T) {
 // visitor parked on the real job must receive ZERO bytes from the attempt,
 // asserted on the delivered bytes, not just the HTTP status of the attempt.
 //
-// As in the round-trip test above, the "visitor parked on /d" is simulated by
-// creating the job directly on the registry (Task 4 builds the real /d
+// As in the round-trip test above, the "visitor parked on /download" is simulated by
+// creating the job directly on the registry (Task 4 builds the real /download
 // route); everything else runs over real HTTP with real bearer tokens.
 func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 	h := newTestLiveHandler(t)
@@ -214,10 +214,10 @@ func TestLiveDeleteEndsEveryLink(t *testing.T) {
 	}
 
 	for _, path := range []string{
-		"/s/" + sh.ID,
-		"/v/" + sh.ID + "/" + slug,
-		"/d/" + sh.ID + "/" + slug,
-		"/z/" + sh.ID,
+		"/share/" + sh.ID,
+		"/view/" + sh.ID + "/" + slug,
+		"/download/" + sh.ID + "/" + slug,
+		"/zip/" + sh.ID,
 	} {
 		rec := doReq(t, h, "GET", path, "", "")
 		if rec.Code != http.StatusNotFound {
@@ -256,13 +256,13 @@ func TestLiveShareIsInvisibleToTheListing(t *testing.T) {
 }
 
 // TestVisibleShareFallsBackToLive is the public-route half of the same
-// contract: /s/{id} renders the ordinary listing page for a live share, with
-// no password, exactly as it would for a stored one.
+// contract: /share/{id} renders the ordinary listing page for a live share,
+// with no password, exactly as it would for a stored one.
 func TestVisibleShareFallsBackToLive(t *testing.T) {
 	h := newTestAPI(t)
 	sh := createLiveShare(t, h, testToken, liveCreateBody)
 
-	rec := doReq(t, h, "GET", "/s/"+sh.ID, "", "")
+	rec := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
