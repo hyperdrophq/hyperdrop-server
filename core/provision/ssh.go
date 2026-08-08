@@ -13,6 +13,7 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 // ErrAuth marks an SSH handshake that failed because the server rejected the
@@ -43,6 +44,17 @@ type SSHDialer struct{ HostKeys *HostKeys }
 
 func (d SSHDialer) Connect(host string, port int, user string, auth Auth) (Session, error) {
 	var methods []ssh.AuthMethod
+	// Offered FIRST when asked for: an agent key needs no prompt, and a box
+	// that accepts it saves the user typing anything at all. Falls through to
+	// the explicit credential below when the agent holds nothing the server
+	// wants, so choosing it is never a dead end.
+	if auth.Agent {
+		if signers, err := agentSigners(); err != nil {
+			return nil, err
+		} else if len(signers) > 0 {
+			methods = append(methods, ssh.PublicKeys(signers...))
+		}
+	}
 	if auth.KeyPEM != "" {
 		var signer ssh.Signer
 		var err error
@@ -55,8 +67,11 @@ func (d SSHDialer) Connect(host string, port int, user string, auth Auth) (Sessi
 			return nil, fmt.Errorf("private key: %w", err)
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
-	} else {
+	} else if auth.Password != "" {
 		methods = append(methods, ssh.Password(auth.Password))
+	}
+	if len(methods) == 0 {
+		return nil, errors.New("no SSH credential: pick a password, a key, or your ssh-agent")
 	}
 	hk := d.HostKeys
 	if hk == nil {
@@ -71,6 +86,37 @@ func (d SSHDialer) Connect(host string, port int, user string, auth Auth) (Sessi
 	s := &sshSession{client: client, done: make(chan struct{})}
 	go s.keepalive()
 	return s, nil
+}
+
+// agentSigners reads the keys the user's ssh-agent already holds.
+//
+// The error text names the fix, because the two failures look identical from
+// the outside and neither is obvious: no agent running at all, versus an agent
+// with nothing loaded.
+func agentSigners() ([]ssh.Signer, error) {
+	sock := os.Getenv("SSH_AUTH_SOCK")
+	if sock == "" {
+		return nil, errors.New("no ssh-agent on this Mac (SSH_AUTH_SOCK is not set): " +
+			"start one, or pick a password or key file instead")
+	}
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach the ssh-agent: %w", err)
+	}
+	// Deliberately not closed here: the signers stay valid only while the
+	// connection is open, and the dial below uses them. The process is
+	// short-lived and the socket goes with it.
+	signers, err := agent.NewClient(conn).Signers()
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("cannot read keys from the ssh-agent: %w", err)
+	}
+	if len(signers) == 0 {
+		conn.Close()
+		return nil, errors.New("the ssh-agent holds no keys (ssh-add -l is empty): " +
+			"add one with ssh-add, or pick a password or key file instead")
+	}
+	return signers, nil
 }
 
 type sshSession struct {

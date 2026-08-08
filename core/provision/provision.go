@@ -96,6 +96,13 @@ type Auth struct {
 	Password      string
 	KeyPEM        string
 	KeyPassphrase string
+	// Agent signs with the keys already loaded in the user's ssh-agent
+	// (SSH_AUTH_SOCK). It is the only way to use a key that is not a file:
+	// a YubiKey, Secretive, or 1Password holds the private half in hardware
+	// or an enclave and will never hand it over, so KeyPEM cannot exist.
+	// It is also the safest option we offer, since nothing is read, copied
+	// or stored by us at all.
+	Agent bool
 }
 
 type Request struct {
