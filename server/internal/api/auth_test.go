@@ -122,7 +122,7 @@ func TestMeReportsUsage(t *testing.T) {
 func TestChangePasswordRevokesTokens(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	tok := seedUser(t, um, "alice")
-	rec := doReq(t, h, "PATCH", "/api/me/password", tok, `{"password":"brand-new"}`)
+	rec := doReq(t, h, "PATCH", "/api/me/password", tok, `{"currentPassword":"alice-pw","password":"brand-new"}`)
 	if rec.Code != 200 {
 		t.Fatalf("password change: %d %s", rec.Code, rec.Body)
 	}

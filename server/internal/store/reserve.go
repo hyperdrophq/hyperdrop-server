@@ -61,6 +61,11 @@ func (s *Store) reservedByOthers(shareID string) int64 {
 // per-share cap and quota before the disk itself. Fails with ErrShareTooBig,
 // ErrQuota, or an actionable ErrNoSpace. Re-reserving replaces the share's
 // existing hold.
+//
+// The sum of other holds and the recording of this one happen under ONE
+// resMu hold: as separate steps, two creations racing into the last usable
+// bytes each summed "nothing promised yet" and were both admitted. (The disk
+// probe stays outside the lock - a syscall's answer does not change with it.)
 func (s *Store) Reserve(shareID, owner string, bytes int64) error {
 	if bytes <= 0 {
 		return nil
@@ -68,33 +73,37 @@ func (s *Store) Reserve(shareID, owner string, bytes int64) error {
 	if err := s.checkOwnerLimits(shareID, owner, bytes, 0, 0); err != nil {
 		return err
 	}
-	if s.DiskSpace == nil {
-		return s.recordReservation(shareID, owner, bytes)
-	}
-	free, total, err := s.DiskSpace(s.dataDir)
-	if err != nil {
-		return s.recordReservation(shareID, owner, bytes) // probe trouble never blocks; the write itself will fail
-	}
-	promised := s.reservedByOthers(shareID)
-	usable := free - promised - s.systemReserve(total)
-	if bytes > usable {
-		if promised > 0 {
-			return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
-				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
+	haveProbe := false
+	var free, total int64
+	if s.DiskSpace != nil {
+		if f, tot, err := s.DiskSpace(s.dataDir); err == nil {
+			free, total, haveProbe = f, tot, true
 		}
-		return fmt.Errorf("%w: it has %s usable and this upload needs %s. Free up space, or move to a bigger server",
-			ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
+		// Probe trouble never blocks; the write itself will fail.
 	}
-	return s.recordReservation(shareID, owner, bytes)
-}
-
-func (s *Store) recordReservation(shareID, owner string, bytes int64) error {
 	s.resMu.Lock()
+	defer s.resMu.Unlock()
+	if haveProbe {
+		var promised int64
+		for id, r := range s.reservations {
+			if id != shareID && time.Since(r.lastActivity) <= reservationIdle {
+				promised += r.bytes
+			}
+		}
+		usable := free - promised - s.systemReserve(total)
+		if bytes > usable {
+			if promised > 0 {
+				return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
+					ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
+			}
+			return fmt.Errorf("%w: it has %s usable and this upload needs %s. Free up space, or move to a bigger server",
+				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
+		}
+	}
 	if s.reservations == nil {
 		s.reservations = map[string]reservation{}
 	}
 	s.reservations[shareID] = reservation{bytes: bytes, owner: owner, lastActivity: time.Now()}
-	s.resMu.Unlock()
 	return nil
 }
 

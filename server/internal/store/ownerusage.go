@@ -139,7 +139,13 @@ func (s *Store) BuildIndexes() error {
 				// housekeeper's job (ApplyDuePending), not the boot scan's.
 				sh, err := s.getRaw(id)
 				if err != nil {
-					continue // half-created/corrupt: not in any listing
+					// Half-created/corrupt: not in any listing. A dir with NO
+					// meta at all is additionally reclaimed once old enough -
+					// it is unreachable by every read path, invisible to every
+					// sweep, and its files/ hardlinks pin blobs forever (the
+					// leftover of a delete racing an in-flight commit).
+					s.reapMetaless(sharesDir, id)
+					continue
 				}
 				noteRowInto(&built, &builtOwners, rowFor(sh))
 				builtSources.noteShare(sh)

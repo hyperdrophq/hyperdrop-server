@@ -19,17 +19,15 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 		return 0, nil
 	}
 	n := 0
-	// Candidates come from the index; each is re-read before deletion so a
-	// file committed between the scan and the delete keeps its share.
+	// Candidates come from the index; deleteIf re-checks each under the same
+	// lock hold that removes it, so a file committed between the scan and
+	// the delete keeps its share (recordFile holds that lock too).
 	for _, id := range s.emptyCandidateIDs(time.Now().Add(-grace)) {
-		sh, err := s.getRaw(id)
-		if err != nil || sh.HasCommitted() || time.Since(sh.CreatedAt) < grace {
-			continue
+		cond := func(sh Share) bool {
+			return !sh.HasCommitted() && time.Since(sh.CreatedAt) >= grace &&
+				!s.hasRecentPart(id, grace)
 		}
-		if s.hasRecentPart(id, grace) {
-			continue
-		}
-		if s.Delete(id) == nil {
+		if ok, _ := s.deleteIf(id, cond); ok {
 			n++
 		}
 	}

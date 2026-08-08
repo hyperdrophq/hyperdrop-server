@@ -55,7 +55,9 @@ func linkInto(src, dst, tmp string) error {
 // folded into the blob store (or dropped in favor of an existing identical
 // blob) and hardlinked at final. hash is the content's sha256 when the caller
 // streamed it through a digest already; "" hashes the .part from disk.
-// Returns the content hash.
+// Returns the content hash. The .part itself is deliberately KEPT - the
+// caller removes it only after the entry is recorded, because until then the
+// fresh .part is the one thing telling SweepEmpty this share is alive.
 func (s *Store) commitPart(part, final, hash string) (string, error) {
 	if hash == "" {
 		var err error
@@ -90,7 +92,6 @@ func (s *Store) commitPart(part, final, hash string) (string, error) {
 	if err := linkInto(blob, final, part+".lnk"); err != nil {
 		return "", err
 	}
-	removePart(part)
 	return hash, nil
 }
 
@@ -121,6 +122,13 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64, cm CommitMeta
 	if !isHexHash(hash) {
 		return FileEntry{}, fmt.Errorf("%w: sha256 must be 64 lowercase hex chars", ErrBadRequest)
 	}
+	// This is a commit like any PUT's, so it takes the same per-path lock.
+	// Without it, /link slotting between a concurrent PUT's blob link and its
+	// entry record left the dirent pointing at one writer's blob under an
+	// entry describing the other's bytes - and both writers stage through the
+	// same ".lnk" name below.
+	unlock := s.lockPath(id, relPath)
+	defer unlock()
 	if _, err := s.GetMeta(id); err != nil {
 		return FileEntry{}, err
 	}
@@ -169,7 +177,12 @@ func (s *Store) removeIfOrphan(path string) bool {
 // anymore (nlink == 1) — the targeted form of GCBlobs a share deletion uses.
 // Best-effort; serialized against commitPart/LinkExisting like GCBlobs.
 func (s *Store) gcBlobHashes(hashes map[string]bool) {
-	if len(hashes) == 0 {
+	// A migration import parks blobs at nlink 1 until their share record
+	// lands, and deletes are the one write an importing server still
+	// accepts - so this targeted pass has to sit out an import exactly like
+	// GCBlobs does. The delete already marked blobsDirty, and GCBlobs (which
+	// re-checks Importing before consuming the flag) reclaims afterwards.
+	if len(hashes) == 0 || s.Importing() {
 		return
 	}
 	s.blobMu.Lock()

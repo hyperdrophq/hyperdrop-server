@@ -72,6 +72,10 @@ type User struct {
 	// (CORP header + cross-site fetch redirect on /v and /d).
 	NoEmbed bool    `json:"noEmbed,omitempty"`
 	Tokens  []Token `json:"tokens,omitempty"`
+	// TwoFactor is the optional TOTP second factor; nil means off. A pointer
+	// with omitempty so every user file written before it existed stays
+	// byte-valid, and so "off" needs no sentinel value.
+	TwoFactor *TwoFactor `json:"twoFactor,omitempty"`
 }
 
 func (u User) IsAdmin() bool { return u.Role == RoleAdmin }
@@ -404,6 +408,43 @@ func (m *Manager) MintToken(name, label string) (string, error) {
 	defer m.mu.Unlock()
 	u, err := m.read(name)
 	if err != nil {
+		return "", err
+	}
+	u.Tokens = append(u.Tokens, tok)
+	if err := m.write(u); err != nil {
+		return "", err
+	}
+	m.byTokenHash[tok.SHA256] = name
+	return raw, nil
+}
+
+// MintTokenIfPasswordIs is MintToken guarded against the login race: the
+// handler's Authenticate and its mint are two separate critical sections, so
+// a password change slotting between them minted a still-valid token for a
+// caller who authenticated with the OLD password - the very credential the
+// change exists to lock out. passwordHash is what Authenticate observed; the
+// mint happens only if it is still the user's password.
+//
+// The SECOND FACTOR is checked here too, and that is the same argument one
+// step further: the check and its spend (a bumped LastStep, or a consumed
+// recovery code) must land in the same critical section as the mint, or two
+// concurrent logins both pass before either writes and one recovery code is
+// spent twice. code is "" for an account without 2FA, and earns
+// ErrTOTPRequired for an account with one.
+func (m *Manager) MintTokenIfPasswordIs(name, label, passwordHash, code string, now time.Time) (string, error) {
+	raw := "hd_u_" + randomHex(32)
+	tok := Token{ID: randomHex(4), SHA256: TokenHash(raw), Label: label,
+		CreatedAt: now.UTC().Truncate(time.Second)}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, err := m.read(name)
+	if err != nil {
+		return "", err
+	}
+	if u.PasswordHash != passwordHash {
+		return "", ErrBadCredentials
+	}
+	if err := checkSecondFactorLocked(&u, code, now); err != nil {
 		return "", err
 	}
 	u.Tokens = append(u.Tokens, tok)

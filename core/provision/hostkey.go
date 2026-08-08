@@ -201,7 +201,23 @@ func (h *HostKeys) forget(addr string) error {
 	if out != "" {
 		out += "\n"
 	}
-	return os.WriteFile(h.path(), []byte(out), 0o600)
+	// Atomic (tmp + rename): a crash mid-rewrite must not truncate the whole
+	// trust store - every recorded host key would be lost and every server
+	// would be back to first-contact trust.
+	p := h.path()
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".known_hosts-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op once renamed
+	if _, err := tmp.Write([]byte(out)); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
 }
 
 // record appends addr's key in known_hosts format. Callers hold h.mu.

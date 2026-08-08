@@ -1,0 +1,127 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+// Device tokens never expire and accumulate for the account's lifetime, so
+// "sign out the lost laptop" must exist as a first-class surface: list what
+// holds a token, revoke one by id. Self-scope only — a token can only see and
+// revoke its own user's tokens.
+
+func loginWithLabel(t *testing.T, h http.Handler, label string) string {
+	t.Helper()
+	rec := doReq(t, h, "POST", "/api/auth/login", "",
+		`{"username":"admin","password":"`+testAdminPassword+`","label":"`+label+`"}`)
+	if rec.Code != 200 {
+		t.Fatalf("login status = %d body %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	return resp.Token
+}
+
+type tokenRow struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Current bool   `json:"current"`
+}
+
+func listTokens(t *testing.T, h http.Handler, token string) []tokenRow {
+	t.Helper()
+	rec := doReq(t, h, "GET", "/api/me/tokens", token, "")
+	if rec.Code != 200 {
+		t.Fatalf("list status = %d body %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		Tokens []tokenRow `json:"tokens"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	return resp.Tokens
+}
+
+func TestDeviceTokensListMarksTheCaller(t *testing.T) {
+	h := newTestAPI(t)
+	_ = loginWithLabel(t, h, "mac-a")
+	tokB := loginWithLabel(t, h, "mac-b")
+
+	rows := listTokens(t, h, tokB)
+	// testToken (the seeded one) + mac-a + mac-b.
+	var current, labels int
+	for _, r := range rows {
+		if r.Current {
+			current++
+			if r.Label != "mac-b" {
+				t.Errorf("current row is %q, want the caller's own (mac-b)", r.Label)
+			}
+		}
+		if r.Label == "mac-a" || r.Label == "mac-b" {
+			labels++
+		}
+		if r.ID == "" {
+			t.Error("a row without an id cannot be revoked")
+		}
+	}
+	if current != 1 {
+		t.Errorf("current rows = %d, want exactly 1", current)
+	}
+	if labels != 2 {
+		t.Errorf("labelled rows = %d, want both logins visible", labels)
+	}
+}
+
+func TestRevokeDeviceTokenSignsThatDeviceOut(t *testing.T) {
+	h := newTestAPI(t)
+	tokA := loginWithLabel(t, h, "mac-a")
+	tokB := loginWithLabel(t, h, "mac-b")
+
+	var idA string
+	for _, r := range listTokens(t, h, tokB) {
+		if r.Label == "mac-a" {
+			idA = r.ID
+		}
+	}
+	if idA == "" {
+		t.Fatal("mac-a's token not listed")
+	}
+	if rec := doReq(t, h, "DELETE", "/api/me/tokens/"+idA, tokB, ""); rec.Code != 204 {
+		t.Fatalf("revoke status = %d body %s", rec.Code, rec.Body)
+	}
+	// The revoked device is signed out; the revoker keeps working.
+	if rec := doReq(t, h, "GET", "/api/me", tokA, ""); rec.Code != 401 {
+		t.Errorf("revoked token still answers %d, want 401", rec.Code)
+	}
+	if rec := doReq(t, h, "GET", "/api/me", tokB, ""); rec.Code != 200 {
+		t.Errorf("revoker's own token broke: %d", rec.Code)
+	}
+}
+
+func TestRevokeUnknownDeviceTokenIs404(t *testing.T) {
+	h := newTestAPI(t)
+	if rec := doReq(t, h, "DELETE", "/api/me/tokens/ffffffff", testToken, ""); rec.Code != 404 {
+		t.Errorf("unknown id status = %d, want 404", rec.Code)
+	}
+}
+
+func TestPasswordChangeKeepsTheDeviceLabel(t *testing.T) {
+	// passwd revokes everything and mints the caller a replacement; the
+	// replacement should keep naming the device, not become an anonymous row.
+	h := newTestAPI(t)
+	tok := loginWithLabel(t, h, "mac-a")
+	rec := doReq(t, h, "PATCH", "/api/me/password", tok, `{"currentPassword":"`+testAdminPassword+`","password":"brand-new-pass"}`)
+	if rec.Code != 200 {
+		t.Fatalf("passwd status = %d body %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	rows := listTokens(t, h, resp.Token)
+	if len(rows) != 1 || rows[0].Label != "mac-a" || !rows[0].Current {
+		t.Fatalf("rows after passwd = %+v, want one current row still labelled mac-a", rows)
+	}
+}

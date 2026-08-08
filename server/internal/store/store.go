@@ -115,6 +115,14 @@ type FileEntry struct {
 	// omitempty has no effect on a struct, and a zero time.Time would
 	// otherwise be written into every one of them.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
+	// UploadSession identifies the client upload run that committed these
+	// bytes (CommitMeta.UploadSession). It exists for one question only -
+	// "was that commit MINE?" - asked by a client whose commit response was
+	// lost: without it, a same-size commit by another device of the same
+	// account reads as its own success and the client reports bytes it never
+	// delivered. Never exposed in listings; only the uploads status route
+	// echoes it back.
+	UploadSession string `json:"uploadSession,omitempty"`
 }
 
 type Share struct {
@@ -414,6 +422,28 @@ func New(dataDir string) (*Store, error) {
 	return s, nil
 }
 
+// reapMetaless removes a share directory that has NO meta.json - a zombie:
+// unreadable by every route (getRaw needs the meta), never indexed, never
+// swept, its files/ hardlinks pinning blobs at nlink 2 forever. The known
+// way one is born is a Delete racing an in-flight commit (linkInto's
+// MkdirAll resurrecting the tree after RemoveAll). The partMaxAge grace is
+// what makes this safe against a share mid-creation; corrupt-but-present
+// meta is deliberately NOT reaped - deleting data the operator might repair
+// is not the boot scan's call.
+func (s *Store) reapMetaless(sharesDir, id string) {
+	dir := filepath.Join(sharesDir, id)
+	if _, err := os.Stat(filepath.Join(dir, "meta.json")); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || time.Since(fi.ModTime()) < partMaxAge {
+		return
+	}
+	if os.RemoveAll(dir) == nil {
+		s.blobsDirty.Store(true)
+	}
+}
+
 // cleanParts removes abandoned upload state from one share's parts/ dir:
 // .part files older than partMaxAge and .part.hash sidecars whose .part is
 // gone. Fresh .part files are the resume state of interrupted uploads and
@@ -438,6 +468,11 @@ func cleanParts(dir string) {
 			// Orphaned digest sidecar: its .part is gone (ReadDir is
 			// lexical, so a stale foo.part was removed just above).
 			if _, err := os.Stat(strings.TrimSuffix(path, ".hash")); err != nil {
+				os.Remove(path)
+			}
+		case strings.HasSuffix(e.Name(), ".part"+partSessionExt):
+			// Same rule for the session sidecar.
+			if _, err := os.Stat(strings.TrimSuffix(path, partSessionExt)); err != nil {
 				os.Remove(path)
 			}
 		}
@@ -798,12 +833,30 @@ func (s *Store) List() ([]Share, error) {
 }
 
 func (s *Store) Delete(id string) error {
+	_, err := s.deleteIf(id, nil)
+	return err
+}
+
+// deleteIf removes the share only when cond (nil = unconditionally) approves
+// the record as re-read under the SAME meta-lock hold that removes the
+// directory. The sweeps' old shape - re-read, decide, then call Delete -
+// left a gap between the decision and the removal where a first commit could
+// land (empty sweep) or a rescue PATCH could save the share (expiry sweep),
+// and the removal then destroyed exactly what the re-read had approved.
+// Reports whether it deleted.
+func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
 	// Hold the meta lock across read + RemoveAll so a concurrent writer's
 	// meta.json tmp+rename can't land under a half-removed directory.
 	s.mu.Lock()
 	s.dropCacheLocked(id)
 	sh, err := s.getRaw(id)
 	if err != nil && !errors.Is(err, ErrNotFound) {
+		if cond != nil {
+			// A sweep never eats a share it cannot read; removing
+			// corrupt-meta wreckage is an explicit Delete's call only.
+			s.mu.Unlock()
+			return false, err
+		}
 		// Corrupt meta must not make the share undeletable/unsweepable:
 		// remove the directory anyway. The blob-GC hint is lost with the
 		// file list; the periodic GCBlobs pass reclaims any orphans.
@@ -816,14 +869,18 @@ func (s *Store) Delete(id string) error {
 			// correct the aggregates WITH if the index has no row either.
 			s.dropShare(id, Share{})
 		}
-		return err
+		return err == nil, err
+	}
+	if err == nil && cond != nil && !cond(sh) {
+		s.mu.Unlock()
+		return false, nil
 	}
 	if err == nil {
 		err = os.RemoveAll(s.shareDir(id))
 	}
 	s.mu.Unlock()
 	if err != nil {
-		return err
+		return false, err
 	}
 	s.ReleaseReservation(id)
 	s.blobsDirty.Store(true)
@@ -846,14 +903,15 @@ func (s *Store) Delete(id string) error {
 		}
 	}
 	s.gcBlobHashes(hashes) // best-effort
-	return nil
+	return true, nil
 }
 
 // DeleteExpired removes every share whose expiry has passed. Returns the
 // number deleted. Errors on individual shares are skipped, not fatal.
-// Candidates come from the index; each is re-read before deletion so a
-// just-rescued share (expiry edited between the scan and the delete) is
-// never lost to a stale row.
+// Candidates come from the index; the expiry is re-checked by deleteIf under
+// the same lock hold that removes the share, so a just-rescued share (expiry
+// edited between the scan and the delete) is never lost - not to a stale
+// row, and not to a rescue landing inside the old re-read-then-Delete gap.
 func (s *Store) DeleteExpired() (int, error) {
 	ids, err := s.expiryCandidates()
 	if err != nil {
@@ -861,11 +919,7 @@ func (s *Store) DeleteExpired() (int, error) {
 	}
 	n := 0
 	for _, id := range ids {
-		sh, err := s.getRaw(id)
-		if err != nil || !sh.Expired() {
-			continue
-		}
-		if s.Delete(id) == nil {
+		if ok, _ := s.deleteIf(id, func(sh Share) bool { return sh.Expired() }); ok {
 			n++
 		}
 	}
@@ -937,9 +991,11 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64, cm 
 	if err != nil {
 		return FileEntry{}, err
 	}
+	// The body copy counts as reservation activity (see reservationToucher).
+	src := &reservationToucher{r: r, s: s, id: id, last: time.Now()}
 	// Hash while streaming — commit then needs no second read of the bytes.
 	h := sha256.New()
-	n, err := s.copyToFile(f, io.TeeReader(r, h))
+	n, err := s.copyToFile(f, io.TeeReader(src, h))
 	if err != nil {
 		removePart(part)
 		return FileEntry{}, err
@@ -1012,6 +1068,30 @@ func (s *Store) admissionTotals(id, relPath string) (committed, credit int64, er
 	return committed, credit, nil
 }
 
+// reservationToucher wraps an upload body so the copy itself counts as
+// reservation activity: a single PUT can stream for longer than the
+// 15-minute idle window, and a hold that idles out mid-upload lets other
+// uploads be admitted into space this one is still filling.
+type reservationToucher struct {
+	r    io.Reader
+	s    *Store
+	id   string
+	last time.Time
+}
+
+// reservationTouchInterval bounds the touch to one map write a minute -
+// noise against a multi-minute upload, invisible against a short one.
+const reservationTouchInterval = time.Minute
+
+func (t *reservationToucher) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if now := time.Now(); now.Sub(t.last) >= reservationTouchInterval {
+		t.last = now
+		t.s.TouchReservation(t.id)
+	}
+	return n, err
+}
+
 // copyToFile copies r into f, then syncs and closes it, mapping ENOSPC to
 // ErrDiskFull. Callers decide the .part file's fate on error.
 func (s *Store) copyToFile(f *os.File, r io.Reader) (int64, error) {
@@ -1049,7 +1129,19 @@ func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, has
 		removePart(part)
 		return FileEntry{}, err
 	}
-	return s.recordFile(id, relPath, size, hash, cm)
+	entry, err := s.recordFile(id, relPath, size, hash, cm)
+	if err != nil {
+		// Keep the .part: it is legitimate resume state, and more to the
+		// point it keeps SweepEmpty away from a share whose commit is being
+		// retried. The 24 h stale-part sweep reclaims it if nothing returns.
+		return FileEntry{}, err
+	}
+	// Only now, with the entry recorded, is the .part disposable. Removing it
+	// inside commitPart left a window - blob linked, entry not yet appended -
+	// where an empty share had no committed file AND no recent .part, and the
+	// empty sweep deleted it right after the client's 201.
+	removePart(part)
+	return entry, nil
 }
 
 // recordFile upserts relPath into the share's entry log after the file has
@@ -1063,6 +1155,13 @@ func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, has
 type CommitMeta struct {
 	SourceSHA256  string
 	EncodeProfile string
+	// UploadSession is the client's per-upload-run identity (Upload-Session
+	// header). The .part staging file is keyed by relpath alone, so without
+	// it two clients of one account can interleave one file: A stages half,
+	// B resumes at A's offset, and the commit hash - restored from the digest
+	// sidecar - covers exactly those mixed bytes. A resume is honoured only
+	// for the session that staged the partial; anyone else restarts at 0.
+	UploadSession string
 }
 
 func (s *Store) recordFile(id, relPath string, size int64, hash string, cm CommitMeta) (FileEntry, error) {
@@ -1090,7 +1189,8 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 	now := time.Now().UTC().Truncate(time.Second)
 	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash,
 		Mime: mimeType, CommittedAt: &now,
-		SourceSHA256: cm.SourceSHA256, EncodeProfile: cm.EncodeProfile}
+		SourceSHA256: cm.SourceSHA256, EncodeProfile: cm.EncodeProfile,
+		UploadSession: cm.UploadSession}
 	if t.existed && t.old.slug != "" {
 		entry.Slug = t.old.slug // keep links stable on re-upload
 	}
@@ -1207,6 +1307,20 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64, 
 	if fi, err := os.Stat(part); err == nil {
 		cur = fi.Size()
 	}
+	// The session gate. A partial belongs to the session that staged it
+	// (the .part is keyed by relpath alone, so nothing else says whose bytes
+	// those are). A different session resuming at cur would splice its tail
+	// onto a head it never sent - with the digest sidecar making the commit
+	// hash cover exactly those mixed bytes - so a foreign resume is told its
+	// OWN resume point, 0, and a foreign fresh start simply takes the path
+	// over, whole-file last-writer-wins.
+	if cur > 0 && readPartSession(part) != cm.UploadSession {
+		if offset > 0 {
+			return FileEntry{}, false, &OffsetError{Offset: 0}
+		}
+		removePart(part)
+		cur = 0
+	}
 	if offset != cur {
 		return FileEntry{}, false, &OffsetError{Offset: cur}
 	}
@@ -1215,13 +1329,19 @@ func (s *Store) AddFileAt(id, relPath string, r io.Reader, offset, total int64, 
 	if err != nil {
 		return FileEntry{}, false, err
 	}
+	if offset == 0 {
+		// Stamp ownership before any byte lands, so a crash mid-copy can
+		// never leave an unowned partial a sessionless writer could adopt.
+		writePartSession(part, cm.UploadSession)
+	}
 	// Maintain the running digest across requests via the sidecar so commit
 	// needn't re-read a multi-GB .part. nil (missing/corrupt/mismatched
 	// sidecar) simply means commit falls back to hashing from disk.
 	h := loadPartDigest(part, offset)
 	// Read one byte past the declared remainder to detect an oversized body.
 	remaining := total - offset
-	src := io.LimitReader(r, remaining+1)
+	// The body copy counts as reservation activity (see reservationToucher).
+	src := io.LimitReader(&reservationToucher{r: r, s: s, id: id, last: time.Now()}, remaining+1)
 	if h != nil {
 		src = io.TeeReader(src, h)
 	}
@@ -1296,10 +1416,50 @@ func savePartDigest(part string, h hash.Hash, count int64) {
 	}
 }
 
-// removePart discards a pending upload's .part and its digest sidecar.
+// The upload-session sidecar: <path>.part.session records which client
+// upload run staged the pending bytes. Unlike the digest sidecar it is not
+// an optimization - it is the identity check that stops one session resuming
+// (and splicing into) another's partial - so a missing or unreadable sidecar
+// reads as the empty session, which matches only another sessionless writer.
+const partSessionExt = ".session"
+
+// PartSession reports which upload session staged relPath's pending bytes,
+// "" when the partial is sessionless (or there is none).
+func (s *Store) PartSession(id, relPath string) string {
+	part, err := s.partPath(id, relPath)
+	if err != nil {
+		return ""
+	}
+	return readPartSession(part)
+}
+
+// readPartSession reads the session sidecar; missing or unreadable is the
+// empty session, which matches only another sessionless writer.
+func readPartSession(part string) string {
+	data, err := os.ReadFile(part + partSessionExt)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// writePartSession stamps the partial's owner. Best-effort: a failed write
+// leaves a sessionless partial, which no sessioned client can resume - the
+// owner then restarts from 0, which is safe, just wasted transfer.
+func writePartSession(part, session string) {
+	if session == "" {
+		return
+	}
+	if os.WriteFile(part+partSessionExt, []byte(session), 0o644) != nil {
+		os.Remove(part + partSessionExt)
+	}
+}
+
+// removePart discards a pending upload's .part and its sidecars.
 func removePart(part string) {
 	os.Remove(part)
 	os.Remove(part + partHashExt)
+	os.Remove(part + partSessionExt)
 }
 
 // checkReserve rejects an upload of a known size that would push free disk

@@ -218,3 +218,20 @@ func TestMigrateProbeIsAdminOnly(t *testing.T) {
 		t.Fatalf("unauthenticated probe = %d, want 401", rec.Code)
 	}
 }
+
+// The open health endpoint is how a LAN-pinned client learns the box it can
+// still reach is the one that was migrated AWAY: the certificate and the
+// serverID both survive a migration by design, so the read-only freeze is
+// the only telltale the source has.
+func TestHealthReportsReadOnly(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	rec := doReq(t, h, "GET", "/api/health", "", "")
+	if strings.Contains(rec.Body.String(), "readOnly") {
+		t.Fatalf("a writable server advertises readOnly: %s", rec.Body)
+	}
+	st.SetReadOnly(true)
+	rec = doReq(t, h, "GET", "/api/health", "", "")
+	if !strings.Contains(rec.Body.String(), `"readOnly":true`) {
+		t.Fatalf("health while frozen = %s, want readOnly:true", rec.Body)
+	}
+}

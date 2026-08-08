@@ -122,8 +122,29 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", h.login)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
 	mux.Handle("GET /api/me", h.auth(compressText(h.me)))
+	// Device-token management, self-scope only: tokens never expire, so
+	// "sign out the lost laptop" must exist without nuking every device the
+	// way a password change does. Literal segment before the {id} wildcard,
+	// same ServeMux rule as /api/shares/watch. The revoke is wrapped in
+	// refuseReadOnly like the password change: a revocation accepted during
+	// a migration freeze would be silently undone by the cutover's account
+	// re-sync, and a revocation that comes back is worse than a 409.
+	mux.Handle("GET /api/me/tokens", h.auth(compressText(h.listMyTokens)))
+	mux.Handle("DELETE /api/me/tokens/{id}", h.auth(refuseReadOnly(h.st, h.revokeMyToken)))
 	mux.Handle("GET /api/encodes", h.auth(h.encodeLookup))
 	mux.Handle("PATCH /api/me/password", h.auth(refuseReadOnly(h.st, h.changeOwnPassword)))
+	// Optional TOTP second factor, self-scope. Every mutating one is wrapped
+	// in refuseReadOnly for the password change's reason: a factor enabled
+	// during a migration freeze would be undone by the cutover's account
+	// re-sync, and protection that silently comes back off is worse than a
+	// 409. The literal /confirm and /recovery segments sit under the same
+	// /api/me/totp path with distinct methods, so no wildcard is involved.
+	mux.Handle("GET /api/me/totp", h.auth(compressText(h.totpStatus)))
+	mux.Handle("POST /api/me/totp", h.auth(refuseReadOnly(h.st, h.totpStart)))
+	mux.Handle("POST /api/me/totp/confirm", h.auth(refuseReadOnly(h.st, h.totpConfirm)))
+	mux.Handle("DELETE /api/me/totp", h.auth(refuseReadOnly(h.st, h.totpDisable)))
+	mux.Handle("POST /api/me/totp/recovery", h.auth(refuseReadOnly(h.st, h.totpRecovery)))
+	mux.Handle("DELETE /api/users/{name}/totp", h.admin(refuseReadOnly(h.st, h.adminResetTOTP)))
 	mux.Handle("POST /api/shares", h.auth(refuseReadOnly(h.st, refuseAtCapacity(h.st, h.createShare))))
 	mux.Handle("GET /api/shares", h.auth(compressText(h.listShares)))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
@@ -261,9 +282,17 @@ func bearerToken(r *http.Request) string {
 }
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{
+	out := map[string]any{
 		"status": "ok", "version": h.version, "serverID": h.st.ServerID(),
-	})
+	}
+	// The read-only freeze is the ONE thing that unmasks a migrated-away
+	// source: the certificate and the serverID both deliberately survive a
+	// migration, so a client's LAN-shortcut probe reads this to know the box
+	// it can still reach is no longer where the server lives.
+	if h.st.ReadOnly() {
+		out["readOnly"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
@@ -400,13 +429,13 @@ func (h *handler) ownedShareVia(w http.ResponseWriter, r *http.Request, read fun
 	sh, err := read(r.PathValue("id"))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "share not found")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
 		return store.Share{}, u, false
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return store.Share{}, u, false
 	case sh.Owner != u.Username && !u.IsAdmin():
-		writeError(w, http.StatusNotFound, "share not found")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
 		return store.Share{}, u, false
 	}
 	return sh, u, true
@@ -502,7 +531,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	apply := func(f func() (store.Share, error)) bool {
 		sh, err = f()
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "share not found")
+			writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
 			return false
 		}
 		if err != nil {
@@ -840,9 +869,14 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	cm := store.CommitMeta{
 		SourceSHA256:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sourceSha256"))),
 		EncodeProfile: strings.TrimSpace(r.URL.Query().Get("encodeProfile")),
+		UploadSession: r.Header.Get("Upload-Session"),
 	}
 	if !validSourceMeta(cm) {
 		writeError(w, http.StatusBadRequest, "invalid sourceSha256 or encodeProfile")
+		return
+	}
+	if !validUploadSession(cm.UploadSession) {
+		writeError(w, http.StatusBadRequest, "invalid Upload-Session")
 		return
 	}
 
@@ -978,7 +1012,7 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNoBlob):
 		writeError(w, http.StatusNotFound, "no blob")
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "share not found")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
 	case errors.Is(err, store.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case err != nil:
@@ -1008,7 +1042,7 @@ func spaceMessage(err error, isAdmin bool) string {
 func storeErrStatus(err error) (status int, code, msg string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return http.StatusNotFound, "", "share not found"
+		return http.StatusNotFound, "not-found", "share not found"
 	case errors.Is(err, store.ErrBadRequest):
 		return http.StatusBadRequest, "", err.Error()
 	case errors.Is(err, store.ErrQuota):
@@ -1050,6 +1084,11 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	session := r.URL.Query().Get("session")
+	if !validUploadSession(session) {
+		writeError(w, http.StatusBadRequest, "invalid session")
+		return
+	}
 	pending, err := h.st.PendingSize(id, rel)
 	if errors.Is(err, store.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1060,18 +1099,44 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pending > 0 {
+		// A partial belongs to the session that staged it; anyone else's
+		// resume point is 0 (the PUT would refuse their append anyway).
+		if h.st.PartSession(id, rel) != session {
+			pending = 0
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"offset": pending, "complete": false})
 		return
 	}
 	for _, f := range sh.Files {
 		if f.Path == rel {
+			// The committing session travels back so a client whose commit
+			// response was lost can tell its own commit from another
+			// device's same-size one.
 			writeJSON(w, http.StatusOK, map[string]any{
 				"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
-				"viewable": mimetype.Viewable(f.Mime)})
+				"viewable": mimetype.Viewable(f.Mime), "session": f.UploadSession})
 			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
+}
+
+// validUploadSession bounds the client-minted upload-session identity: absent
+// is fine (a sessionless legacy client), anything present must look like the
+// opaque token it is meant to be, never free text.
+func validUploadSession(s string) bool {
+	if len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			c == '-', c == '_', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
@@ -1081,7 +1146,7 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 	err := h.st.Delete(r.PathValue("id"))
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "share not found")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:

@@ -51,6 +51,9 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		// Label names the device in the token list (optional).
 		Label string `json:"label"`
+		// TOTP is the second factor for an account that has one: a 6-digit
+		// authenticator code, or one of the recovery codes.
+		TOTP string `json:"totp"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil || json.Unmarshal(body, &req) != nil || req.Username == "" || req.Password == "" {
@@ -74,12 +77,41 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	h.loginLimit.success(ip)
-	token, err := h.um.MintToken(u.Username, req.Label)
-	if err != nil {
+	// The guarded mint: a password change landing between the Authenticate
+	// above and this mint must invalidate the login, not hand out a token
+	// authorized by the replaced password. The second factor is checked in
+	// that same critical section, so its spend cannot be raced.
+	token, err := h.um.MintTokenIfPasswordIs(u.Username, req.Label, u.PasswordHash, req.TOTP, now)
+	switch {
+	case errors.Is(err, users.ErrTOTPRequired):
+		// Not counted as a failure: the caller has not guessed anything yet.
+		// This does tell them the password was right, as every 2FA prompt
+		// anywhere does.
+		writeErrorCode(w, http.StatusUnauthorized, "totp-required",
+			"this account needs an authenticator code")
+		return
+	case errors.Is(err, users.ErrTOTPInvalid):
+		// A wrong code counts exactly like a wrong password, so the per-IP
+		// lockout bounds code guessing at no extra cost.
+		h.loginLimit.fail(ip, now)
+		if _, blocked := h.loginLimit.blockedUntil(ip, now); blocked {
+			writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
+			return
+		}
+		writeErrorCode(w, http.StatusUnauthorized, "totp-invalid",
+			"that authenticator code is wrong or already used")
+		return
+	case errors.Is(err, users.ErrBadCredentials):
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Cleared only once the WHOLE login succeeded. Clearing it on the
+	// password alone would let a caller holding a correct password reset the
+	// counter on every attempt and guess codes forever.
+	h.loginLimit.success(ip)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
 
@@ -103,6 +135,52 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.toUserOut(reqUser(r)))
 }
 
+// listMyTokens shows the calling USER's device tokens - id, label, dates,
+// and which row is the caller itself - never the hashes. This is the only
+// place tokens are visible at all: they never expire, so without a list the
+// question "what can still sign in as me?" has no answer.
+func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
+	u := reqUser(r)
+	cur := users.TokenHash(bearerToken(r))
+	rows := make([]map[string]any, 0, len(u.Tokens))
+	for _, tok := range u.Tokens {
+		row := map[string]any{"id": tok.ID, "label": tok.Label, "createdAt": tok.CreatedAt}
+		if !tok.LastUsedAt.IsZero() {
+			row["lastUsedAt"] = tok.LastUsedAt
+		}
+		if tok.SHA256 == cur {
+			row["current"] = true
+		}
+		rows = append(rows, row)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": rows})
+}
+
+// revokeMyToken signs one device out by token id - the surgical alternative
+// to a password change, which signs out everything. Self-scope: the id is
+// looked up in the CALLER's own token list, so another user's id is simply
+// unknown here. Revoking the calling token is allowed (it is a logout).
+func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
+	u := reqUser(r)
+	id := r.PathValue("id")
+	found := false
+	for _, tok := range u.Tokens {
+		if tok.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeErrorCode(w, http.StatusNotFound, "not-found", "no such device token")
+		return
+	}
+	if err := h.um.RevokeToken(u.Username, id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // changeOwnPassword sets a new password — which revokes every token the user
 // has, including the calling one — and returns a freshly minted replacement
 // so the calling device stays signed in.
@@ -110,17 +188,49 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	var req struct {
 		Password string `json:"password"`
+		// CurrentPassword is REQUIRED. Without it a stolen device token could
+		// change the password and, because SetPassword revokes every token,
+		// sign the real owner's devices out with nothing but the token it
+		// already had.
+		CurrentPassword string `json:"currentPassword"`
+		// TOTP is required when the account has a second factor.
+		TOTP string `json:"totp"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil || json.Unmarshal(body, &req) != nil || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "password is required")
 		return
 	}
+	if req.CurrentPassword == "" {
+		writeError(w, http.StatusBadRequest, "the current password is required")
+		return
+	}
+	bcryptSem <- struct{}{}
+	_, err = h.um.Authenticate(u.Username, req.CurrentPassword)
+	<-bcryptSem
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "the current password is wrong")
+		return
+	}
+	if err := h.verifySecondFactor(w, u.Username, req.TOTP); err != nil {
+		return
+	}
+	// The replacement token keeps the calling device's label: the mint below
+	// is a continuation of this device's session, not a new anonymous one,
+	// and a blank row in the token list defeats the list's purpose.
+	var label string
+	hash := users.TokenHash(bearerToken(r))
+	for _, tok := range u.Tokens {
+		if tok.SHA256 == hash {
+			label = tok.Label
+			break
+		}
+	}
 	if err := h.um.SetPassword(u.Username, req.Password); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	token, err := h.um.MintToken(u.Username, "")
+	token, err := h.um.MintToken(u.Username, label)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
