@@ -69,7 +69,7 @@ type User struct {
 	MaxShareBytes      int64 `json:"maxShareBytes,omitempty"`
 	MaxShareTTLSeconds int64 `json:"maxShareTTLSeconds,omitempty"`
 	// NoEmbed blocks third-party sites from embedding this user's files
-	// (CORP header + cross-site fetch redirect on /v and /d).
+	// (CORP header + cross-site fetch redirect on /view and /download).
 	NoEmbed bool    `json:"noEmbed,omitempty"`
 	Tokens  []Token `json:"tokens,omitempty"`
 	// TwoFactor is the optional TOTP second factor; nil means off. A pointer

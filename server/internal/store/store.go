@@ -142,10 +142,10 @@ type Share struct {
 	// a shared folder of HTML renders as a site. Empty means the listing,
 	// which is every share that never asked for anything else.
 	//
-	// It is deliberately NOT checked against Files here. It is set at
-	// creation, where a manifest's files are all still pending, so there is
-	// nothing to check it against yet; /s resolves it at serve time and falls
-	// back to the listing when it names nothing.
+	// It is deliberately NOT checked against Files here. It is set at creation,
+	// where a manifest's files are all still pending, so there is nothing to
+	// check it against yet; /share resolves it at serve time and falls back to
+	// the listing when it names nothing.
 	Entry string `json:"entry,omitempty"`
 	// Live marks a share served by relay from its owner's connected client
 	// (server/internal/live). The json:"-" tag is a safety property, not
@@ -248,7 +248,7 @@ type CreateOptions struct {
 	Owner        string // "" = admin
 	Folder       bool
 	Kind         string     // "" = files, "note" = secure note
-	Entry        string     // relpath /s opens instead of the listing; "" = the listing
+	Entry        string     // relpath /share opens instead of the listing; "" = the listing
 	PasswordHash string     // bcrypt hash, or "" for an open share
 	ExpiresAt    *time.Time // nil = never
 	// Files declares the share's expected files up front: each becomes a
@@ -1619,7 +1619,7 @@ func checkShareRecord(id string, sh Share) error {
 		return fmt.Errorf("%w: refusing to write a truncated share record for %q", ErrBadRequest, id)
 	}
 	// An entry point becomes a URL path under /w/{id}/, so it owes the same
-	// validation every other stored relpath does. /w re-checks, harmlessly.
+	// validation every other stored relpath does. /site re-checks, harmlessly.
 	if sh.Entry != "" && !ValidRelPath(sh.Entry) {
 		return fmt.Errorf("%w: share %q entry %q is not a relative path", ErrBadRequest, id, sh.Entry)
 	}
