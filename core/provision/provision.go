@@ -122,10 +122,11 @@ type Request struct {
 	// kept either way; only the password changes.
 	ResetAdmin bool
 	// OnExistingAdmin is asked when the target already holds an admin account
-	// and ResetAdmin was not set up front: true overwrites the password, false
-	// abandons the run. Nil means there is nobody to ask, and the run refuses
-	// rather than guessing.
-	OnExistingAdmin func() (reset bool, err error)
+	// and ResetAdmin was not set up front. It receives the domain the box
+	// currently serves ("" when it has none), because replacing that domain
+	// breaks every link already shared from it. Nil means there is nobody to
+	// ask, and the run refuses rather than guessing.
+	OnExistingAdmin func(currentDomain string) (ExistingAdminAnswer, error)
 	// PublicAddress is what the outside world uses to reach this server: what
 	// goes in share links and what ACME is asked to certify.
 	//
@@ -240,40 +241,64 @@ func prepareRemoteDir(session Session) error {
 // SAME command rather than a second one: on a link with the 0.5 s RTT measured
 // to a test VPS, a round trip is worth more than the tidiness of asking two
 // questions separately.
-const ArchProbeCommand = "uname -m; test -f /var/lib/hyperdrop/users/admin.json && echo " + AdminMarker + " || true"
+const ArchProbeCommand = "uname -m; test -f /var/lib/hyperdrop/users/admin.json && echo " + AdminMarker + " || true" +
+	"; test -f /var/lib/hyperdrop/domain && echo " + DomainMarker + "$(cat /var/lib/hyperdrop/domain) || true"
 
 // AdminMarker is what the probe prints when an admin account already exists.
 const AdminMarker = "HYPERDROP-ADMIN"
 
+// DomainMarker prefixes the domain the box currently serves, when it has one.
+//
+// It rides the same probe because the answer changes the same decision: every
+// share link EMBEDS the host, so replacing a domain kills every link already
+// handed out, and the owner cannot judge that without being told which domain
+// is already there.
+const DomainMarker = "HYPERDROP-DOMAIN:"
+
 // serverBinaryFor probes the target's architecture and loads the matching
 // gzipped build.
-func (p *Provisioner) serverBinaryFor(session Session) ([]byte, bool, error) {
+func (p *Provisioner) serverBinaryFor(session Session) ([]byte, existingInstall, error) {
 	if p.ServerBinary == nil {
-		return nil, false, errors.New("no server binary source configured")
+		return nil, existingInstall{}, errors.New("no server binary source configured")
 	}
 	var arch strings.Builder
-	hasAdmin := false
+	var found existingInstall
 	exit, err := session.Execute(ArchProbeCommand, func(line string) {
-		if strings.Contains(line, AdminMarker) {
-			hasAdmin = true
-			return
-		}
-		if arch.Len() == 0 {
+		switch {
+		case strings.Contains(line, AdminMarker):
+			found.hasAdmin = true
+		case strings.Contains(line, DomainMarker):
+			found.domain = strings.TrimSpace(strings.SplitN(line, DomainMarker, 2)[1])
+		case arch.Len() == 0:
 			arch.WriteString(line)
 		}
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, existingInstall{}, err
 	}
 	if exit != 0 {
-		return nil, false, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", ArchProbeCommand, exit)
+		return nil, existingInstall{}, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", ArchProbeCommand, exit)
 	}
 	goarch, err := ArchFor(arch.String())
 	if err != nil {
-		return nil, false, err
+		return nil, existingInstall{}, err
 	}
 	bin, err := p.ServerBinary(goarch)
-	return bin, hasAdmin, err
+	return bin, found, err
+}
+
+// ExistingAdminAnswer is what the owner decided about a box that already runs
+// HyperDrop: whether to take over its admin account, and whether to keep the
+// domain it already serves.
+type ExistingAdminAnswer struct {
+	Reset      bool
+	KeepDomain bool
+}
+
+// existingInstall is what the probe learned about HyperDrop already on the box.
+type existingInstall struct {
+	hasAdmin bool
+	domain   string
 }
 
 func (p *Provisioner) sleep(d time.Duration) {
@@ -342,7 +367,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// Which build to send is the target's decision: ask before uploading
 	// 5 MB, so a mismatch is a sentence about CPUs instead of an
 	// exec-format error nobody can read.
-	binary, hasAdmin, err := p.serverBinaryFor(session)
+	binary, existing, err := p.serverBinaryFor(session)
 	if err != nil {
 		return err
 	}
@@ -357,18 +382,23 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// the owner knows whether they still have the old password. OnExistingAdmin
 	// nil means nobody can be asked, and then it IS a refusal, which is what
 	// keeps a scripted run from silently overwriting a password.
-	if hasAdmin && !req.ResetAdmin {
+	if existing.hasAdmin && !req.ResetAdmin {
 		if req.OnExistingAdmin == nil {
 			return &ScriptError{Label: "admin-exists"}
 		}
-		reset, aerr := req.OnExistingAdmin()
+		answer, aerr := req.OnExistingAdmin(existing.domain)
 		if aerr != nil {
 			return aerr
 		}
-		if !reset {
+		if !answer.Reset {
 			return &ScriptError{Label: "admin-exists"}
 		}
 		req.ResetAdmin = true
+		// Keeping the domain the box already serves is what stops a re-install
+		// from killing every link already handed out: a link embeds the host.
+		if answer.KeepDomain && existing.domain != "" {
+			req.Domain = existing.domain
+		}
 	}
 	req.binarySHA256 = SHA256Hex(binary)
 
