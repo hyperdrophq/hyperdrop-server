@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -132,7 +133,7 @@ var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
 </style></head><body>
 <h1>This share is password-protected</h1>
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
-<form method="post" action="/p/{{.ID}}">
+<form method="post" action="{{.Action}}">
  <input type="password" name="password" placeholder="Password" autofocus required>
  <input type="hidden" name="next" value="{{.Next}}">
  <button type="submit">Unlock</button>
@@ -143,12 +144,34 @@ var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
 // renderPasswordForm is also what a link unfurler sees for a protected
 // share, so it carries the deliberately blank "Password-protected" card —
 // the share's name stays behind the password.
+// passwordFormAction is where the password form POSTs.
+//
+// It must be ABSOLUTE whenever this form is rendered on the FILE origin, which
+// is the common case: a single-file share's links are /v and /d, both served
+// from file.<domain>, and the gate renders the form in place there. A relative
+// action resolved against that origin, where /p is pinned away, and Misrouted
+// 404s anything that is not a GET, so entering the correct password answered
+// 404. Regression case: POST to the file origin 404,
+// POST to the app origin 303.
+//
+// A server with no domain has no split and no absolute host to name, so the
+// relative form is both correct and the only option there.
+func (h *handler) passwordFormAction(r *http.Request, id string) string {
+	rel := "/p/" + url.PathEscape(id)
+	o := OriginsFor(h.dom.Current())
+	if o.App == "" || o.File == "" || !strings.EqualFold(hostOnly(r.Host), o.File) {
+		return rel
+	}
+	return "https://" + o.App + rel
+}
+
 func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id, next, errMsg string, code int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
 	w.WriteHeader(code)
 	if err := passwordFormTmpl.Execute(w, map[string]any{
 		"ID": id, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, id).tags(),
+		"Action": h.passwordFormAction(r, id),
 	}); err != nil {
 		log.Printf("password form: %v", err)
 	}
