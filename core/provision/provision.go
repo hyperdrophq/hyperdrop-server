@@ -121,6 +121,11 @@ type Request struct {
 	// succeed and then fail at login with a password nobody holds. Shares are
 	// kept either way; only the password changes.
 	ResetAdmin bool
+	// OnExistingAdmin is asked when the target already holds an admin account
+	// and ResetAdmin was not set up front: true overwrites the password, false
+	// abandons the run. Nil means there is nobody to ask, and the run refuses
+	// rather than guessing.
+	OnExistingAdmin func() (reset bool, err error)
 	// PublicAddress is what the outside world uses to reach this server: what
 	// goes in share links and what ACME is asked to certify.
 	//
@@ -231,31 +236,44 @@ func prepareRemoteDir(session Session) error {
 
 // ArchProbeCommand asks the target what it is. Kept as a constant so the
 // e2e harness and tests use the exact command the provisioner runs.
-const ArchProbeCommand = "uname -m"
+// It also reports whether the volume already carries an admin account, in the
+// SAME command rather than a second one: on a link with the 0.5 s RTT measured
+// to a test VPS, a round trip is worth more than the tidiness of asking two
+// questions separately.
+const ArchProbeCommand = "uname -m; test -f /var/lib/hyperdrop/users/admin.json && echo " + AdminMarker + " || true"
+
+// AdminMarker is what the probe prints when an admin account already exists.
+const AdminMarker = "HYPERDROP-ADMIN"
 
 // serverBinaryFor probes the target's architecture and loads the matching
 // gzipped build.
-func (p *Provisioner) serverBinaryFor(session Session) ([]byte, error) {
+func (p *Provisioner) serverBinaryFor(session Session) ([]byte, bool, error) {
 	if p.ServerBinary == nil {
-		return nil, errors.New("no server binary source configured")
+		return nil, false, errors.New("no server binary source configured")
 	}
-	var out strings.Builder
+	var arch strings.Builder
+	hasAdmin := false
 	exit, err := session.Execute(ArchProbeCommand, func(line string) {
-		if out.Len() == 0 {
-			out.WriteString(line)
+		if strings.Contains(line, AdminMarker) {
+			hasAdmin = true
+			return
+		}
+		if arch.Len() == 0 {
+			arch.WriteString(line)
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if exit != 0 {
-		return nil, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", ArchProbeCommand, exit)
+		return nil, false, fmt.Errorf("could not read the server's CPU architecture (`%s` exited %d)", ArchProbeCommand, exit)
 	}
-	goarch, err := ArchFor(out.String())
+	goarch, err := ArchFor(arch.String())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return p.ServerBinary(goarch)
+	bin, err := p.ServerBinary(goarch)
+	return bin, hasAdmin, err
 }
 
 func (p *Provisioner) sleep(d time.Duration) {
@@ -324,9 +342,33 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// Which build to send is the target's decision: ask before uploading
 	// 5 MB, so a mismatch is a sentence about CPUs instead of an
 	// exec-format error nobody can read.
-	binary, err := p.serverBinaryFor(session)
+	binary, hasAdmin, err := p.serverBinaryFor(session)
 	if err != nil {
 		return err
+	}
+
+	// A volume that already carries an admin account cannot have its password
+	// changed by re-installing, because the server seeds one only on a FIRST
+	// boot. Settled HERE, before the upload: the answer cannot change, and
+	// learning it afterwards costs the user the whole transfer (36 s on a home
+	// uplink, measured) to be told a fixed fact.
+	//
+	// It is a QUESTION, not a refusal: both answers are reasonable, and only
+	// the owner knows whether they still have the old password. OnExistingAdmin
+	// nil means nobody can be asked, and then it IS a refusal, which is what
+	// keeps a scripted run from silently overwriting a password.
+	if hasAdmin && !req.ResetAdmin {
+		if req.OnExistingAdmin == nil {
+			return &ScriptError{Label: "admin-exists"}
+		}
+		reset, aerr := req.OnExistingAdmin()
+		if aerr != nil {
+			return aerr
+		}
+		if !reset {
+			return &ScriptError{Label: "admin-exists"}
+		}
+		req.ResetAdmin = true
 	}
 	req.binarySHA256 = SHA256Hex(binary)
 

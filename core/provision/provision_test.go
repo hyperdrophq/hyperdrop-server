@@ -40,10 +40,10 @@ type fakeVPS struct {
 	uploadOrder            []string
 	execsBeforeFirstUpload int
 	polls                  int
-	revealed int
-	dials    int
-	okDials  int // this many initial Connects succeed before dialErrs kicks in
-	dialErrs int // Connect failures injected after the first okDials dials
+	revealed               int
+	dials                  int
+	okDials                int // this many initial Connects succeed before dialErrs kicks in
+	dialErrs               int // Connect failures injected after the first okDials dials
 }
 
 type vpsSession struct{ v *fakeVPS }
@@ -77,7 +77,7 @@ func (v *fakeVPS) noteUpload(p string, data []byte) {
 	v.uploadOrder = append(v.uploadOrder, p)
 	v.uploads[p] = data
 }
-func (s *vpsSession) Close()                             {}
+func (s *vpsSession) Close() {}
 
 func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
 	v := s.v
