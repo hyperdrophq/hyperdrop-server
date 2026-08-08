@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +54,11 @@ type handler struct {
 	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
 	// the real 50 s park would take minutes. Zero = the default.
 	watchTimeout time.Duration
+	// updateStagingDir is where POST /api/server/update writes the binary a
+	// root-owned systemd path unit then installs. Empty when the server was
+	// installed before that unit existed, which is what makes updateOverAPI
+	// honest rather than a promise nothing fulfils.
+	updateStagingDir string
 	// liveReg holds relay-only shares (server/internal/live): visibleShare
 	// falls back to it, so a live share answers every public route with no
 	// second implementation. livePollPark overrides the 20 s job-poll park
@@ -70,9 +76,14 @@ func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager
 
 // NewWithMigration is New plus the server-to-server migration surface, which
 // needs the data dir for its session and state files.
-func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir string) http.Handler {
+// updateDir is where POST /api/server/update stages a replacement binary for
+// the root-owned installer unit. Empty disables the route and makes
+// /api/health report no updateOverAPI, which is what a server provisioned
+// before the installer existed must say.
+func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir string) http.Handler {
 	h := newHandler(st, um, version, dom)
 	h.dataDir = dataDir
+	h.updateStagingDir = updateDir
 	h.sessions = migrate.NewSessionStore(filepath.Join(dataDir, "migrate-session.json"))
 	// A destination that restarted mid-import must not let its sweepers resume
 	// before the migration finishes — they would eat the half-imported shares.
@@ -145,6 +156,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/me/totp", h.auth(refuseReadOnly(h.st, h.totpDisable)))
 	mux.Handle("POST /api/me/totp/recovery", h.auth(refuseReadOnly(h.st, h.totpRecovery)))
 	mux.Handle("DELETE /api/users/{name}/totp", h.admin(refuseReadOnly(h.st, h.adminResetTOTP)))
+	// Replacing the server's own binary. Admin, and step-up authenticated
+	// inside the handler (password + a second factor), because it grants root
+	// on the box and a bearer token alone must not.
+	mux.Handle("POST /api/server/update", h.admin(refuseReadOnly(h.st, h.updateServer)))
 	mux.Handle("POST /api/shares", h.auth(refuseReadOnly(h.st, refuseAtCapacity(h.st, h.createShare))))
 	mux.Handle("GET /api/shares", h.auth(compressText(h.listShares)))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
@@ -284,6 +299,19 @@ func bearerToken(r *http.Request) string {
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"status": "ok", "version": h.version, "serverID": h.st.ServerID(),
+		// The architecture this binary was built for, so a client updating the
+		// server over the API sends the matching build. It replaces the
+		// `uname -m` probe the SSH path runs, and it is on the OPEN health
+		// route because the client needs it before it has authenticated.
+		// Non-secret: it is inferable from the binary anyone could fetch.
+		"arch": runtime.GOARCH,
+	}
+	// Whether this server can be updated over its own API, which needs the
+	// root-owned installer unit that provisioning drops in. A server installed
+	// before that existed reports false, and the client keeps to SSH rather
+	// than staging a binary nothing will ever pick up.
+	if h.updateStagingDir != "" {
+		out["updateOverAPI"] = true
 	}
 	// The read-only freeze is the ONE thing that unmasks a migrated-away
 	// source: the certificate and the serverID both deliberately survive a

@@ -115,6 +115,12 @@ type Request struct {
 	// provisioning to mint its bearer token; the password itself is never
 	// stored client-side beyond the pending-install keychain entry.
 	AdminPassword string
+	// ResetAdmin overwrites the admin password on a volume that ALREADY has an
+	// admin account. Without it the script refuses such a volume in preflight,
+	// because EnsureAdmin cannot re-seed one and the install would otherwise
+	// succeed and then fail at login with a password nobody holds. Shares are
+	// kept either way; only the password changes.
+	ResetAdmin bool
 	// PublicAddress is what the outside world uses to reach this server: what
 	// goes in share links and what ACME is asked to certify.
 	//
@@ -611,6 +617,9 @@ func NeedsSudo(user string) bool { return user != "" && user != "root" }
 // needs.
 func envAssigns(req Request) []string {
 	env := []string{"HYPERDROP_ADMIN_PASSWORD=" + shellQuote(req.AdminPassword)}
+	if req.ResetAdmin {
+		env = append(env, "HYPERDROP_RESET_ADMIN=1")
+	}
 	if req.binarySHA256 != "" {
 		env = append(env, "HYPERDROP_BIN_SHA256="+shellQuote(req.binarySHA256))
 	}

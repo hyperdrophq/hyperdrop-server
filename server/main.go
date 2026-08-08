@@ -38,7 +38,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.14.0"
+const version = "1.15.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -85,12 +85,62 @@ func runCheckSchema(dataDir string) int {
 	return 0
 }
 
+// runResetAdmin replaces the admin password on an existing volume.
+func runResetAdmin(dataDir, password string) int {
+	if password == "" {
+		fmt.Fprintln(os.Stderr, "resetadmin: HYPERDROP_ADMIN_PASSWORD is not set")
+		return 2
+	}
+	um, err := users.Load(filepath.Join(dataDir, "users"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "resetadmin:", err)
+		return 1
+	}
+	if err := um.EnsureAdmin(password); err != nil {
+		fmt.Fprintln(os.Stderr, "resetadmin:", err)
+		return 1
+	}
+	// EnsureAdmin is a no-op when the account already exists, which is the
+	// whole case this handles, so set it explicitly. Every device token is
+	// revoked with it: they were minted under the password being replaced.
+	if err := um.SetPassword(users.AdminName, password); err != nil {
+		fmt.Fprintln(os.Stderr, "resetadmin:", err)
+		return 1
+	}
+	fmt.Println("admin password reset")
+	return 0
+}
+
 func main() {
 	// checkschema: a read-only pre-flight the provisioner runs against the
 	// data volume BEFORE replacing the running container, so a downgrade is
 	// refused while the old server is still serving. Exits without serving.
 	if len(os.Args) > 1 && os.Args[1] == "checkschema" {
 		os.Exit(runCheckSchema(envOr("HYPERDROP_DATA", "/data")))
+	}
+
+	// resetadmin: sets the admin account's password from
+	// HYPERDROP_ADMIN_PASSWORD and exits, serving nothing.
+	//
+	// The recovery path for a data volume that outlived the password that
+	// created it: EnsureAdmin only seeds on a FIRST boot, so re-provisioning a
+	// volume that already has an admin cannot change it, and the install then
+	// succeeds while the login that follows bounces. Whoever runs this already
+	// has root on the box over SSH, which is strictly more authority than the
+	// admin account it resets, so it grants nothing new. It deliberately keeps
+	// every share: only the password changes.
+	if len(os.Args) > 1 && os.Args[1] == "resetadmin" {
+		os.Exit(runResetAdmin(envOr("HYPERDROP_DATA", "/data"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
+	}
+
+	// version: prints and exits, serving nothing. The over-the-air update
+	// installer runs this against a STAGED binary before it replaces a working
+	// one, so "does this file actually execute on this host" is answered
+	// without side effects and without binding a port. Any argument the binary
+	// does not understand would otherwise fall through and start a server.
+	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Println(version)
+		os.Exit(0)
 	}
 
 	// SIGINT/SIGTERM (docker stop) trigger a graceful shutdown instead of
@@ -242,7 +292,12 @@ func main() {
 		}
 	}
 
-	mux := api.NewWithMigration(st, um, version, dom, dataDir)
+	// Set by the systemd unit provisioning writes. A server installed before
+	// the root-owned installer unit existed has no such directory, so the
+	// update route stays off and /api/health says so rather than accepting a
+	// binary nothing would ever install.
+	updateDir := os.Getenv("HYPERDROP_UPDATE_DIR")
+	mux := api.NewWithMigration(st, um, version, dom, dataDir, updateDir)
 
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain — development mode)",

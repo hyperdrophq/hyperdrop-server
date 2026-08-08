@@ -50,6 +50,12 @@ BIN_GZ="$STAGE_DIR/hyperdrop-server.gz"
 # Stream 8 with SELinux enforcing.)
 BIN=/usr/local/bin/hyperdrop-server
 DATA_DIR=/var/lib/hyperdrop
+# Where the SERVICE stages a replacement binary and where the root-owned
+# installer below watches. Inside the data dir because that is the only place
+# the hardened unit lets the service write.
+UPDATE_DIR="$DATA_DIR/update"
+# The root-owned installer the path unit runs.
+UPDATER=/usr/local/lib/hyperdrop/update.sh
 CONF_DIR=/etc/hyperdrop
 ENV_FILE="$CONF_DIR/server.env"
 UNIT=/etc/systemd/system/hyperdrop.service
@@ -66,7 +72,12 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
     [ "$(id -u)" = "0" ] || fail "must run as root"
     echo "HYPERDROP-STEP:1:uninstall"
     systemctl disable --now hyperdrop >/dev/null 2>&1 || true
-    rm -f "$UNIT"
+    # The over-the-air update units are root-owned and would otherwise outlive
+    # the uninstall, leaving a path unit watching a directory that is gone.
+    systemctl disable --now hyperdrop-update.path >/dev/null 2>&1 || true
+    rm -f "$UNIT" /etc/systemd/system/hyperdrop-update.path \
+          /etc/systemd/system/hyperdrop-update.service "$UPDATER"
+    rmdir "$(dirname "$UPDATER")" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed hyperdrop >/dev/null 2>&1 || true
     # Only our own files — INSTALL_DIR is /usr/local/bin, shared with the
@@ -104,6 +115,22 @@ echo "HYPERDROP-STEP:1:preflight"
 [ -d /run/systemd/system ] || fail "no-systemd"
 command -v systemctl >/dev/null 2>&1 || fail "no-systemd"
 command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
+
+# An admin account that outlived the password which created it.
+#
+# EnsureAdmin only seeds on a FIRST boot, so re-provisioning a volume that
+# already has one CANNOT change its password: the install then succeeds and the
+# login that follows bounces, several minutes and a 5 MB upload later, with the
+# owner told to use a password nobody has. Checked HERE, before any of that,
+# because the answer does not change and the cost of learning it late is the
+# whole run.
+#
+# HYPERDROP_RESET_ADMIN=1 is the fix rather than the refusal: whoever runs this
+# already has root over SSH, which is strictly more authority than the account
+# being reset, and every share on the volume is kept.
+if [ -f "$DATA_DIR/users/admin.json" ] && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
+    fail "admin-exists"
+fi
 
 # Having systemd is not the same as being allowed to add a unit to it. On
 # NixOS every /etc file is a read-only symlink into the store (units come
@@ -186,6 +213,15 @@ if [ "$rc" != "0" ]; then
     fail "schema-check"
 fi
 
+# Reset the admin password on a volume that already had one. After the schema
+# step, so the binary and the data are both known good, and before the service
+# starts, so no window exists where the old password still works.
+if [ -f "$DATA_DIR/users/admin.json" ] && [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ]; then
+    echo "resetting the existing admin password"
+    HYPERDROP_DATA="$DATA_DIR" HYPERDROP_ADMIN_PASSWORD="$HYPERDROP_ADMIN_PASSWORD" \
+        "$BIN" resetadmin || fail "admin-reset"
+fi
+
 # ------------------------------------------------------------------ service
 
 echo "HYPERDROP-STEP:4:service"
@@ -198,6 +234,7 @@ HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
 HYPERDROP_ALLOW_PRIVATE=${HYPERDROP_ALLOW_PRIVATE:-}
 HYPERDROP_ACME_EMAIL=${HYPERDROP_ACME_EMAIL:-}
 HYPERDROP_ACME_CA=${HYPERDROP_ACME_CA:-}
+HYPERDROP_UPDATE_DIR=$UPDATE_DIR
 EOF
 chmod 0600 "$ENV_FILE"
 umask 022
@@ -224,6 +261,7 @@ fi
 # permission denied", restart-looping forever. Re-own everything now that
 # the final service user is known. (Containers never hit this: there the
 # service runs as root too.)
+mkdir -p "$UPDATE_DIR"
 chown -R "$svc_user" "$DATA_DIR" 2>/dev/null || true
 
 # Soft Go memory ceiling, sized to the box: 60% of MemTotal with a 128 MiB
@@ -278,8 +316,110 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
 
+# ------------------------------------------------- over-the-air update unit
+#
+# The service CANNOT update itself and deliberately gains no privilege to: it
+# runs as $svc_user under ProtectSystem=strict with only $DATA_DIR writable, so
+# it can neither write $BIN nor call systemctl. What it CAN do is write a file.
+#
+# So: a path unit (root) watches for that file and a oneshot (root) does the
+# swap. Restart=always then brings the service back on the new binary, which is
+# why nothing here needs to signal the running process at all.
+#
+# The security consequence is written down in the design record: whoever can
+# stage a binary gets root on this box. The API route that stages it demands the
+# admin password AND a second factor for exactly that reason.
+mkdir -p "$(dirname "$UPDATER")"
+cat > "$UPDATER" <<'UPDEOF'
+#!/bin/sh
+# Installs a staged HyperDrop server binary. Run as root by hyperdrop-update.service.
+set -eu
+BIN=/usr/local/bin/hyperdrop-server
+STAGED=/var/lib/hyperdrop/update/staged.bin
+[ -f "$STAGED" ] || exit 0
+
+log() { echo "hyperdrop-update: $1"; }
+
+# Consume it FIRST, whatever happens next: a staged file that survives a failed
+# install would be retried on every path-unit trigger, forever.
+TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
+cp "$STAGED" "$TMP"
+rm -f "$STAGED"
+
+if ! head -c 4 "$TMP" | od -An -tx1 | tr -d ' \n' | grep -qi '^7f454c46'; then
+    log "staged file is not an ELF binary, ignoring"
+    rm -f "$TMP"
+    exit 0
+fi
+chmod 0755 "$TMP"
+# The new binary must at least RUN here before it replaces a working one.
+# `version` prints and exits, serving nothing and touching no volume: any
+# argument the server does not understand would instead fall through and start
+# a server, and this script would hang holding the update forever.
+if ! "$TMP" version >/dev/null 2>&1; then
+    log "staged binary does not run on this host, ignoring"
+    rm -f "$TMP"
+    exit 0
+fi
+
+cp -f "$BIN" "$BIN.old" 2>/dev/null || true
+mv -f "$TMP" "$BIN"
+# Outside /usr/local/bin a binary is labelled lib_t and SELinux denies the
+# service's outbound connections SILENTLY (no certificate, no explanation), so
+# the label is forced back exactly as the install step does.
+command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
+
+log "installed a new binary, restarting"
+systemctl restart hyperdrop || true
+
+# Roll back if the new one cannot become healthy. The old binary is known good:
+# it is the one that was serving a moment ago.
+i=0
+while [ $i -lt 30 ]; do
+    if systemctl is-active --quiet hyperdrop; then
+        sleep 2
+        if systemctl is-active --quiet hyperdrop; then
+            log "update complete"
+            exit 0
+        fi
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+
+if [ -f "$BIN.old" ]; then
+    log "new binary never became healthy, rolling back"
+    mv -f "$BIN.old" "$BIN"
+    command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
+    systemctl restart hyperdrop || true
+fi
+UPDEOF
+chmod 0755 "$UPDATER"
+
+cat > /etc/systemd/system/hyperdrop-update.service <<EOF
+[Unit]
+Description=Install a staged HyperDrop server binary
+[Service]
+Type=oneshot
+ExecStart=$UPDATER
+EOF
+
+# PathExists rather than PathChanged: the file is created by an atomic rename,
+# and PathExists re-triggers for as long as it is there, so a trigger that
+# races the rename still fires once the file is really in place.
+cat > /etc/systemd/system/hyperdrop-update.path <<EOF
+[Unit]
+Description=Watch for a staged HyperDrop server binary
+[Path]
+PathExists=$UPDATE_DIR/staged.bin
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload || fail "systemctl daemon-reload"
 systemctl enable hyperdrop >/dev/null 2>&1 || fail "systemctl enable"
+systemctl enable --now hyperdrop-update.path >/dev/null 2>&1 || \
+    echo "hyperdrop-update.path could not be enabled; updates will need SSH"
 systemctl restart hyperdrop || fail "systemctl restart"
 
 # ------------------------------------------------------------------- health
