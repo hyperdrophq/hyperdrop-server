@@ -66,8 +66,8 @@ type ogCard struct {
 	// still card. It is the file's own /view link.
 	//
 	// This is the one place a preview hands over file CONTENT rather than
-	// metadata, so it is deliberately narrow — see videoCardFields for every
-	// condition. The
+	// metadata, so it is deliberately narrow: see videoCardFields for every
+	// condition, and docs/previews.md for the trade-off. The
 	// unfurler downloads the whole clip and caches a copy that outlives
 	// deleting the share.
 	Video       string
