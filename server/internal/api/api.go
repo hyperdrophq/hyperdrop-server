@@ -318,6 +318,19 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if h.updateStagingDir != "" {
 		out["updateOverAPI"] = true
 	}
+	// The domain this server serves, so a client whose registry entry holds a
+	// bare IP can move its LINKS onto the name. Links are composed CLIENT-side
+	// from that entry, so an entry created by joining over an IP hands out IP
+	// links forever unless it can learn this.
+	//
+	// On the UNAUTHENTICATED route deliberately, unlike GET /api/domain, which
+	// is admin-only: a guest who joined over an IP is exactly the client that
+	// cannot read that route and most needs this. It discloses nothing, the TLS
+	// certificate presents the same name to anyone who connects on 443, and
+	// og:url embeds it in every unfurl.
+	if d := h.dom.Current(); d != "" {
+		out["domain"] = d
+	}
 	// The read-only freeze is the ONE thing that unmasks a migrated-away
 	// source: the certificate and the serverID both deliberately survive a
 	// migration, so a client's LAN-shortcut probe reads this to know the box

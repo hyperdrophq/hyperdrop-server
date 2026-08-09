@@ -6,8 +6,13 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/store"
 )
 
 func hasReason(v healthVerdict, code string) bool {
@@ -219,4 +224,40 @@ func TestPublicHealthLeaksNoState(t *testing.T) {
 			t.Errorf("public health exposes %q: %s", leak, body)
 		}
 	}
+}
+
+// The domain rides the UNAUTHENTICATED health route, unlike GET /api/domain
+// which is admin-only: a guest who joined over an IP is exactly the client that
+// cannot read that route and most needs it, since links are composed
+// client-side from the registry entry.
+func TestHealthReportsTheDomainWhenOneIsSet(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(st, testUsers(t), "2.0.0", dom)
+
+	if got := healthField(t, h, "domain"); got != nil {
+		t.Fatalf("a server with no domain must omit it, got %v", got)
+	}
+	if err := dom.Adopt("drop.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := healthField(t, h, "domain"); got != "drop.example.com" {
+		t.Fatalf("domain = %v, want drop.example.com", got)
+	}
+}
+
+func healthField(t *testing.T, h http.Handler, key string) any {
+	t.Helper()
+	rec := doReq(t, h, "GET", "/api/health", "", "")
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out[key]
 }

@@ -239,3 +239,16 @@ func TestAdoptStillValidates(t *testing.T) {
 		}
 	}
 }
+
+// The API can be constructed without a domain manager (the migrate
+// destination does exactly that), and health asks every server for its domain.
+// A nil Manager answers "no domain" rather than panicking mid-response.
+func TestANilManagerHasNoDomain(t *testing.T) {
+	var m *Manager
+	if got := m.Current(); got != "" {
+		t.Fatalf("Current() on a nil Manager = %q, want empty", got)
+	}
+	if m.IsCurrent("drop.example.com") {
+		t.Fatal("a nil Manager must not claim any host")
+	}
+}

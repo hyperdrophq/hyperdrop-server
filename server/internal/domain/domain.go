@@ -77,7 +77,16 @@ func (m *Manager) IsCurrent(host string) bool {
 	return d != "" && strings.EqualFold(strings.TrimSuffix(host, "."), d)
 }
 
+// Current is the domain this server serves, empty when it has none.
+//
+// A nil Manager answers "" rather than panicking: the API can be constructed
+// without one (the migrate destination does exactly that), and "no domain" is
+// the honest answer for a server that has no domain manager at all. Found by
+// health reporting the domain and panicking on that path.
 func (m *Manager) Current() string {
+	if m == nil {
+		return ""
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.current
