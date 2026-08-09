@@ -32,7 +32,9 @@ func (c codex) connected(e Env) bool {
 func (c codex) snippet(e Env) string {
 	return fmt.Sprintf("%s\ncommand = %q\nargs = [\"mcp\"]", codexHeader, e.BinPath)
 }
-func (codex) hint() string { return "Restart Codex to load the connection (servers are read at startup)." }
+func (codex) hint() string {
+	return "Restart Codex to load the connection (servers are read at startup)."
+}
 
 // connect appends our table; a table header at EOF is always valid TOML, so
 // no TOML dependency is needed.

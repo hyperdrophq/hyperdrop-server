@@ -19,7 +19,7 @@ const (
 	// writable. Deliberately NOT Active — leaving Run parked in "delta" made
 	// the migration look permanently in progress, so a second delta pass and
 	// the cutover were both refused with 409 "already running".
-	PhaseCopied Phase = "copied"
+	PhaseCopied    Phase = "copied"
 	PhaseCutover   Phase = "cutover"
 	PhaseDone      Phase = "done"
 	PhaseFailed    Phase = "failed"

@@ -156,8 +156,8 @@ func readTKHD(r io.ReaderAt, off, size int64, info *mp4Info) {
 	if len(buf) < dimOff+8 {
 		return
 	}
-	w := binary.BigEndian.Uint32(buf[dimOff : dimOff+4]) >> 16
-	h := binary.BigEndian.Uint32(buf[dimOff+4 : dimOff+8]) >> 16
+	w := binary.BigEndian.Uint32(buf[dimOff:dimOff+4]) >> 16
+	h := binary.BigEndian.Uint32(buf[dimOff+4:dimOff+8]) >> 16
 	if w == 0 || h == 0 {
 		return
 	}
