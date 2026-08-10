@@ -30,9 +30,20 @@ func newDomainAPI(t *testing.T, ip string) (http.Handler, *domain.Manager) {
 
 func TestDomainRequiresAuth(t *testing.T) {
 	h, _ := newDomainAPI(t, "203.0.113.7")
-	for _, method := range []string{"GET", "PUT", "DELETE"} {
+	for _, method := range []string{"GET", "PUT"} {
 		if rec := doReq(t, h, method, "/api/domain", "", ""); rec.Code != 401 {
 			t.Errorf("%s /api/domain without token = %d, want 401", method, rec.Code)
+		}
+	}
+}
+
+// The route is gone: a server cannot lose its domain. ServeMux answers 405
+// because GET and PUT for the path still exist.
+func TestDomainDeleteGone(t *testing.T) {
+	h, _ := newDomainAPI(t, "203.0.113.7")
+	for _, tok := range []string{"", testToken} {
+		if rec := doReq(t, h, "DELETE", "/api/domain", tok, ""); rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("DELETE /api/domain (token=%q) = %d, want 405", tok, rec.Code)
 		}
 	}
 }
@@ -50,7 +61,7 @@ func TestDomainGetEmpty(t *testing.T) {
 	}
 }
 
-func TestDomainPutThenGetThenDelete(t *testing.T) {
+func TestDomainPutThenGet(t *testing.T) {
 	h, _ := newDomainAPI(t, "203.0.113.7")
 	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"Drop.Example.com"}`)
 	if rec.Code != 200 {
@@ -66,19 +77,6 @@ func TestDomainPutThenGetThenDelete(t *testing.T) {
 	unmarshal(t, rec, &out)
 	if out.Domain != "drop.example.com" {
 		t.Fatalf("GET after PUT %+v", out)
-	}
-
-	if rec = doReq(t, h, "DELETE", "/api/domain", testToken, ""); rec.Code != 204 {
-		t.Fatalf("DELETE = %d", rec.Code)
-	}
-	rec = doReq(t, h, "GET", "/api/domain", testToken, "")
-	unmarshal(t, rec, &out)
-	if out.Domain != "" {
-		t.Fatalf("GET after DELETE %+v", out)
-	}
-	// Idempotent delete.
-	if rec = doReq(t, h, "DELETE", "/api/domain", testToken, ""); rec.Code != 204 {
-		t.Fatalf("second DELETE = %d", rec.Code)
 	}
 }
 

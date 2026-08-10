@@ -158,18 +158,6 @@ func (m *Manager) Adopt(d string) error {
 	return nil
 }
 
-// Remove clears the configured domain. Idempotent. The certificate stays
-// cached/managed until the next restart — inert and harmless.
-func (m *Manager) Remove() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := os.Remove(m.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	m.current = ""
-	return nil
-}
-
 func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
 	lookup := m.Lookup
 	if lookup == nil {

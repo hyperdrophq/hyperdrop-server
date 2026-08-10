@@ -191,7 +191,6 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.admin(refuseReadOnly(h.st, h.putDomain)))
-	mux.Handle("DELETE /api/domain", h.admin(refuseReadOnly(h.st, h.deleteDomain)))
 	// Source-side migration control. NOT wrapped in refuseReadOnly: the
 	// migration must keep working while the source is frozen.
 	mux.Handle("POST /api/migrate", h.admin(h.migrateStart))

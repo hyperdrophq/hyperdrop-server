@@ -56,11 +56,3 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, h.domainOut())
 	}
 }
-
-func (h *handler) deleteDomain(w http.ResponseWriter, r *http.Request) {
-	if err := h.dom.Remove(); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}

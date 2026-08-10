@@ -140,25 +140,6 @@ func TestSetLookupError(t *testing.T) {
 	}
 }
 
-func TestRemove(t *testing.T) {
-	m, _ := newTestManager(t, "203.0.113.7")
-	if err := m.Set(context.Background(), "drop.example.com"); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Remove(); err != nil {
-		t.Fatal(err)
-	}
-	if m.Current() != "" {
-		t.Fatalf("current = %q after Remove", m.Current())
-	}
-	if _, err := os.Stat(m.Path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("domain file should be gone, stat err=%v", err)
-	}
-	if err := m.Remove(); err != nil {
-		t.Fatalf("second Remove must be idempotent, got %v", err)
-	}
-}
-
 func TestManageErrorLeavesStateUnset(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
 	m.Manage = func(string) error { return errors.New("acme down") }
@@ -198,10 +179,6 @@ func TestIsCurrent(t *testing.T) {
 		if m.IsCurrent(host) {
 			t.Errorf("IsCurrent(%q) = true, want false", host)
 		}
-	}
-	m.Remove()
-	if m.IsCurrent("drop.example.com") {
-		t.Error("IsCurrent must be false after Remove")
 	}
 }
 
