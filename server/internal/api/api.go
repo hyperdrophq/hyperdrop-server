@@ -64,6 +64,10 @@ type handler struct {
 	// server" at the manager instead of the API self-update. Empty on a
 	// normal VPS install.
 	channel string
+	// localPort is the HTTPS listen port /api/local-addresses joins onto the
+	// server's private addresses; empty in plain-HTTP mode, which reports no
+	// candidates (the client refuses a plain-HTTP local path anyway).
+	localPort string
 	// liveReg holds relay-only shares (server/internal/live): visibleShare
 	// falls back to it, so a live share answers every public route with no
 	// second implementation. livePollPark overrides the 20 s job-poll park
@@ -87,11 +91,14 @@ func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager
 // before the installer existed must say.
 // channel names the install manager that owns the binary ("synology" =
 // Package Center); empty on a normal VPS install.
-func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir, channel string) http.Handler {
+// localPort is the HTTPS listen port for /api/local-addresses candidates;
+// empty (plain-HTTP mode) reports none.
+func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir, channel, localPort string) http.Handler {
 	h := newHandler(st, um, version, dom)
 	h.dataDir = dataDir
 	h.updateStagingDir = updateDir
 	h.channel = channel
+	h.localPort = localPort
 	h.sessions = migrate.NewSessionStore(filepath.Join(dataDir, "migrate-session.json"))
 	// A destination that restarted mid-import must not let its sweepers resume
 	// before the migration finishes — they would eat the half-imported shares.
@@ -148,6 +155,10 @@ func (h *handler) routes() http.Handler {
 	// refuseReadOnly like the password change: a revocation accepted during
 	// a migration freeze would be silently undone by the cutover's account
 	// re-sync, and a revocation that comes back is worse than a 409.
+	// The LAN-shortcut discovery source: any signed-in account (guests
+	// upload too), never the open health route (LAN topology stays off the
+	// unauthenticated surface).
+	mux.Handle("GET /api/local-addresses", h.auth(h.localAddresses))
 	mux.Handle("GET /api/me/tokens", h.auth(compressText(h.listMyTokens)))
 	mux.Handle("DELETE /api/me/tokens/{id}", h.auth(refuseReadOnly(h.st, h.revokeMyToken)))
 	mux.Handle("GET /api/encodes", h.auth(h.encodeLookup))

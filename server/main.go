@@ -359,8 +359,15 @@ func main() {
 	// update route stays off and /api/health says so rather than accepting a
 	// binary nothing would ever install.
 	updateDir := os.Getenv("HYPERDROP_UPDATE_DIR")
+	// The port /api/local-addresses joins onto the server's private
+	// addresses. bc.HTTPSAddr is always host:port shaped (":443" default),
+	// so the split cannot fail; plain-HTTP mode reports no candidates.
+	_, localPort, _ := net.SplitHostPort(bc.HTTPSAddr)
+	if domainName == "" {
+		localPort = ""
+	}
 	mux := api.NewWithMigration(st, um, version, dom, dataDir, updateDir,
-		os.Getenv("HYPERDROP_CHANNEL"))
+		os.Getenv("HYPERDROP_CHANNEL"), localPort)
 
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain — development mode)",
