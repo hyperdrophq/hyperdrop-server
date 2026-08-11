@@ -64,6 +64,74 @@ func isPublicIPv4(s string) bool {
 	return !cgnat.Contains(ip)
 }
 
+// bootConfig is what main derives from the environment before it can listen.
+// PublicIP is empty in behind-NAT mode: the router holds the public address
+// and forwards 80/443 to the addrs below, so there is no IP to certify and
+// no "does DNS point here" reference; ACME arbitrates reachability instead
+// (the boot-time twin of `domain set --behind-nat`). The Synology package is
+// what sets HYPERDROP_BEHIND_NAT and the alternate addrs: DSM's own nginx
+// owns :80/:443 on a NAS.
+type bootConfig struct {
+	HTTPAddr     string
+	HTTPSAddr    string
+	Domain       string
+	PublicIP     string
+	AllowPrivate bool
+}
+
+// resolveBoot validates the whole environment in one place. A custom domain
+// is REQUIRED (two structural reasons: the file.<domain> origin split, and
+// links that survive a move — see the comment at the call site), and with a
+// domain there must be either a public HYPERDROP_IP or HYPERDROP_BEHIND_NAT=1.
+func resolveBoot(getenv func(string) string) (bootConfig, error) {
+	bc := bootConfig{
+		HTTPAddr:     orDefault(getenv("HYPERDROP_HTTP_ADDR"), ":80"),
+		HTTPSAddr:    orDefault(getenv("HYPERDROP_HTTPS_ADDR"), ":443"),
+		Domain:       getenv("HYPERDROP_DOMAIN"),
+		PublicIP:     getenv("HYPERDROP_IP"),
+		AllowPrivate: getenv("HYPERDROP_ALLOW_PRIVATE") == "1",
+	}
+	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
+	if bc.Domain == "" && !bc.AllowPrivate {
+		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
+			"uploaded files on file.<domain>, which is what keeps an uploaded page off " +
+			"the origin that holds your listings and password form. " +
+			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
+	}
+	if bc.Domain != "" && !domain.Valid(bc.Domain) {
+		return bc, fmt.Errorf("HYPERDROP_DOMAIN=%q is not a valid domain name", bc.Domain)
+	}
+	if bc.Domain != "" && !isPublicIPv4(bc.PublicIP) {
+		if !behindNAT {
+			return bc, fmt.Errorf("HYPERDROP_DOMAIN=%s needs HYPERDROP_IP set to this server's public IPv4 "+
+				"(got %q): the certificate is only issued once %s resolves here. "+
+				"Behind a router that forwards 80/443 here, set HYPERDROP_BEHIND_NAT=1 instead",
+				bc.Domain, bc.PublicIP, bc.Domain)
+		}
+		if bc.PublicIP != "" {
+			return bc, fmt.Errorf("HYPERDROP_IP=%q is not a public IPv4; behind NAT leave it unset", bc.PublicIP)
+		}
+	}
+	return bc, nil
+}
+
+func orDefault(v, def string) string {
+	if v != "" {
+		return v
+	}
+	return def
+}
+
+// certSubjects: both origins always; the bare IP only when there is one, as
+// an ADDITIONAL subject (see the comment at the ManageAsync call).
+func certSubjects(domainName, publicIP string) []string {
+	subjects := []string{domainName, api.ShareHost(domainName)}
+	if isPublicIPv4(publicIP) {
+		subjects = append(subjects, publicIP)
+	}
+	return subjects
+}
+
 // runCheckSchema powers the `checkschema` subcommand. Exit codes:
 //
 //	0 — this binary can load the data (stamp <= currentSchema, or fresh)
@@ -149,37 +217,26 @@ func main() {
 	defer stop()
 
 	dataDir := envOr("HYPERDROP_DATA", "/data")
-	publicIP := os.Getenv("HYPERDROP_IP")
-	httpAddr := envOr("HYPERDROP_HTTP_ADDR", ":80")
 	// A custom domain is REQUIRED. Two reasons, both structural:
 	//
 	//   1. Uploaded bytes are served from file.<domain>, a separate origin,
 	//      so an uploaded .html cannot run as first-party script on the page
 	//      origin. An IP address cannot be split that way, and a second PORT
-	//      cannot either — cookies ignore ports.
+	//      cannot either (cookies ignore ports).
 	//   2. A domain is what makes links survive. Every link embeds the host;
 	//      with a domain the server can move and the links keep working.
 	//
 	// HYPERDROP_ALLOW_PRIVATE=1 is the development escape hatch (matching the
 	// client-side flag of the same name): plain HTTP, one origin, no domain.
 	// An env var rather than a flag, so it stays out of --help and cannot be
-	// reached by accident.
-	domainName := os.Getenv("HYPERDROP_DOMAIN")
-	allowPrivate := os.Getenv("HYPERDROP_ALLOW_PRIVATE") == "1"
-	if domainName == "" && !allowPrivate {
-		log.Fatal("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
-			"uploaded files on file.<domain>, which is what keeps an uploaded page off " +
-			"the origin that holds your listings and password form. " +
-			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
+	// reached by accident. The rest of the rules live in resolveBoot.
+	bc, err := resolveBoot(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
 	}
-	if domainName != "" && !domain.Valid(domainName) {
-		log.Fatalf("HYPERDROP_DOMAIN=%q is not a valid domain name", domainName)
-	}
-	if domainName != "" && !isPublicIPv4(publicIP) {
-		log.Fatalf("HYPERDROP_DOMAIN=%s needs HYPERDROP_IP set to this server's public IPv4 "+
-			"(got %q): the certificate is only issued once %s resolves here",
-			domainName, publicIP, domainName)
-	}
+	publicIP := bc.PublicIP
+	httpAddr := bc.HTTPAddr
+	domainName := bc.Domain
 
 	st, err := store.New(dataDir)
 	if err != nil {
@@ -344,10 +401,7 @@ func main() {
 	//
 	// Async so a transient ACME/network outage doesn't crash-loop the
 	// service; issuance retries while :80 stays up.
-	subjects := []string{subject, api.ShareHost(subject)}
-	if isPublicIPv4(publicIP) {
-		subjects = append(subjects, publicIP)
-	}
+	subjects := certSubjects(subject, publicIP)
 	if err := magic.ManageAsync(context.Background(), subjects); err != nil {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
@@ -372,13 +426,13 @@ func main() {
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})
-	httpSrv := newServer(":80", acme.HTTPChallengeHandler(httpMux))
+	httpSrv := newServer(bc.HTTPAddr, acme.HTTPChallengeHandler(httpMux))
 
 	tlsConfig := magic.TLSConfig()
 	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
-	ln, err := tls.Listen("tcp", ":443", tlsConfig)
+	ln, err := tls.Listen("tcp", bc.HTTPSAddr, tlsConfig)
 	if err != nil {
-		log.Fatalf("listen :443: %v", err)
+		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
 	}
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
 	tlsSrv := newServer("", mux)

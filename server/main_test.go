@@ -25,6 +25,78 @@ func TestRunCheckSchema(t *testing.T) {
 	}
 }
 
+func TestResolveBoot(t *testing.T) {
+	env := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+	t.Run("defaults", func(t *testing.T) {
+		bc, err := resolveBoot(env(map[string]string{
+			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_IP": "203.0.113.7"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bc.HTTPAddr != ":80" || bc.HTTPSAddr != ":443" {
+			t.Fatalf("default addrs = %q %q", bc.HTTPAddr, bc.HTTPSAddr)
+		}
+	})
+	t.Run("alternate ports", func(t *testing.T) {
+		bc, err := resolveBoot(env(map[string]string{
+			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_IP": "203.0.113.7",
+			"HYPERDROP_HTTP_ADDR": ":5080", "HYPERDROP_HTTPS_ADDR": ":5443"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bc.HTTPAddr != ":5080" || bc.HTTPSAddr != ":5443" {
+			t.Fatalf("addrs = %q %q", bc.HTTPAddr, bc.HTTPSAddr)
+		}
+	})
+	t.Run("behind NAT needs no IP", func(t *testing.T) {
+		bc, err := resolveBoot(env(map[string]string{
+			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_BEHIND_NAT": "1"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bc.PublicIP != "" || bc.Domain != "drop.example.com" {
+			t.Fatalf("bc = %+v", bc)
+		}
+	})
+	t.Run("domain without IP and without NAT flag is refused", func(t *testing.T) {
+		if _, err := resolveBoot(env(map[string]string{
+			"HYPERDROP_DOMAIN": "drop.example.com"})); err == nil {
+			t.Fatal("want error")
+		}
+	})
+	t.Run("no domain and no allow-private is refused", func(t *testing.T) {
+		if _, err := resolveBoot(env(map[string]string{})); err == nil {
+			t.Fatal("want error")
+		}
+	})
+	t.Run("invalid domain is refused even behind NAT", func(t *testing.T) {
+		if _, err := resolveBoot(env(map[string]string{
+			"HYPERDROP_DOMAIN": "not a domain", "HYPERDROP_BEHIND_NAT": "1"})); err == nil {
+			t.Fatal("want error")
+		}
+	})
+	t.Run("a private HYPERDROP_IP is refused with a domain", func(t *testing.T) {
+		if _, err := resolveBoot(env(map[string]string{
+			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_IP": "192.168.1.5"})); err == nil {
+			t.Fatal("want error")
+		}
+	})
+}
+
+func TestCertSubjects(t *testing.T) {
+	got := certSubjects("drop.example.com", "203.0.113.7")
+	want := []string{"drop.example.com", "file.drop.example.com", "203.0.113.7"}
+	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("got %v", got)
+	}
+	got = certSubjects("drop.example.com", "")
+	if len(got) != 2 {
+		t.Fatalf("behind NAT: got %v, want domain and file.domain only", got)
+	}
+}
+
 func TestIsPublicIPv4Boundaries(t *testing.T) {
 	for ip, want := range map[string]bool{
 		"203.0.113.10":   true, // real VPS
