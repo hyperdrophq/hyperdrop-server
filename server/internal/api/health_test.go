@@ -252,6 +252,29 @@ func TestHealthReportsTheDomainWhenOneIsSet(t *testing.T) {
 	}
 }
 
+// The channel names WHO owns the installed binary (Package Center on a
+// Synology), so a client knows the API update path cannot apply. Absent on
+// a normal VPS install: absence IS the normal case, not a missing field.
+func TestHealthReportsTheInstallChannel(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewWithMigration(st, testUsers(t), "1.19.0", dom, t.TempDir(), "", "synology")
+	if got := healthField(t, h, "channel"); got != "synology" {
+		t.Fatalf("channel = %v, want synology", got)
+	}
+
+	plain := NewWithMigration(st, testUsers(t), "1.19.0", dom, t.TempDir(), "", "")
+	if got := healthField(t, plain, "channel"); got != nil {
+		t.Fatalf("channel must be absent on a normal install, got %v", got)
+	}
+}
+
 func healthField(t *testing.T, h http.Handler, key string) any {
 	t.Helper()
 	rec := doReq(t, h, "GET", "/api/health", "", "")

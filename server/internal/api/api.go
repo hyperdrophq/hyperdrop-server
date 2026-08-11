@@ -59,6 +59,11 @@ type handler struct {
 	// installed before that unit existed, which is what makes updateOverAPI
 	// honest rather than a promise nothing fulfils.
 	updateStagingDir string
+	// channel names the install manager that owns the binary ("synology" =
+	// Package Center). Clients read it from /api/health to route "update this
+	// server" at the manager instead of the API self-update. Empty on a
+	// normal VPS install.
+	channel string
 	// liveReg holds relay-only shares (server/internal/live): visibleShare
 	// falls back to it, so a live share answers every public route with no
 	// second implementation. livePollPark overrides the 20 s job-poll park
@@ -80,10 +85,13 @@ func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager
 // the root-owned installer unit. Empty disables the route and makes
 // /api/health report no updateOverAPI, which is what a server provisioned
 // before the installer existed must say.
-func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir string) http.Handler {
+// channel names the install manager that owns the binary ("synology" =
+// Package Center); empty on a normal VPS install.
+func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir, channel string) http.Handler {
 	h := newHandler(st, um, version, dom)
 	h.dataDir = dataDir
 	h.updateStagingDir = updateDir
+	h.channel = channel
 	h.sessions = migrate.NewSessionStore(filepath.Join(dataDir, "migrate-session.json"))
 	// A destination that restarted mid-import must not let its sweepers resume
 	// before the migration finishes — they would eat the half-imported shares.
@@ -316,6 +324,12 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// than staging a binary nothing will ever pick up.
 	if h.updateStagingDir != "" {
 		out["updateOverAPI"] = true
+	}
+	// Who manages the installed binary. A Synology install is updated in
+	// Package Center, so the client must not offer the API update even
+	// though the version differs.
+	if h.channel != "" {
+		out["channel"] = h.channel
 	}
 	// The domain this server serves, so a client whose registry entry holds a
 	// bare IP can move its LINKS onto the name. Links are composed CLIENT-side

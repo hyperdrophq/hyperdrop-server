@@ -354,7 +354,8 @@ func main() {
 	// update route stays off and /api/health says so rather than accepting a
 	// binary nothing would ever install.
 	updateDir := os.Getenv("HYPERDROP_UPDATE_DIR")
-	mux := api.NewWithMigration(st, um, version, dom, dataDir, updateDir)
+	mux := api.NewWithMigration(st, um, version, dom, dataDir, updateDir,
+		os.Getenv("HYPERDROP_CHANNEL"))
 
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain — development mode)",
