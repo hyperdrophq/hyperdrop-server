@@ -42,6 +42,11 @@ func (e *ErrNotPointing) Error() string {
 type Manager struct {
 	Path string // persistence file, <dataDir>/domain
 	IP   string // server public IPv4; "" = plain-HTTP mode, domains refused
+	// BehindNAT: HTTPS mode with no LOCAL public IP — the router holds the
+	// address and forwards 80/443 here (the Synology package). Adopt works
+	// without an IP then; Set cannot (its points-here check needs a
+	// reference address), so runtime domain changes go through adopt.
+	BehindNAT bool
 	// Lookup resolves A/AAAA records; nil uses net.DefaultResolver.
 	Lookup func(ctx context.Context, host string) ([]net.IP, error)
 	// Manage puts a domain under certificate management; nil = no-op.
@@ -141,7 +146,10 @@ func (m *Manager) Adopt(d string) error {
 	if !Valid(d) {
 		return fmt.Errorf("%w: %q", ErrBadDomain, d)
 	}
-	if m.IP == "" {
+	// Behind NAT there is no LOCAL public IP to hold, but HTTPS mode is on
+	// and ACME arbitrates reachability — refusing here made the Synology
+	// boot die on its own domain (seen live on DSM 7.3).
+	if m.IP == "" && !m.BehindNAT {
 		return ErrNoTLS
 	}
 	m.mu.Lock()

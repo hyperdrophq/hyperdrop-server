@@ -28,4 +28,13 @@ if [ -n "$wizard_admin_password" ]; then
     printf '%s' "$wizard_admin_password" > "$VAR/admin-password.seed"
     chmod 600 "$VAR/admin-password.seed"
 fi
+# The service runs as the package user on DSM 7 while this script may run
+# as root: files written here must end up READABLE by the service, or its
+# dot-source of the conf aborts the start script (seen live on DSM 7.3).
+# Note the /". suffix: var is a symlink to @appdata and a bare chown -R
+# would change only the link.
+U=$(id -un "$PKG" 2>/dev/null || echo "")
+if [ -n "$U" ]; then
+    chown -R "$U" "$VAR/." 2>/dev/null || true
+fi
 exit 0

@@ -77,6 +77,9 @@ type bootConfig struct {
 	Domain       string
 	PublicIP     string
 	AllowPrivate bool
+	// BehindNAT: HTTPS mode with no local public IP; the domain manager
+	// needs to know, or boot-time adoption refuses its own domain.
+	BehindNAT bool
 }
 
 // resolveBoot validates the whole environment in one place. A custom domain
@@ -92,6 +95,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		AllowPrivate: getenv("HYPERDROP_ALLOW_PRIVATE") == "1",
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
+	bc.BehindNAT = behindNAT
 	if bc.Domain == "" && !bc.AllowPrivate {
 		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
 			"uploaded files on file.<domain>, which is what keeps an uploaded page off " +
@@ -340,6 +344,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading domain state: %v", err)
 	}
+	dom.BehindNAT = bc.BehindNAT
 	// HYPERDROP_DOMAIN is the boot-time source of truth. Adopt rather than
 	// Set: Set verifies the domain already resolves HERE, which cannot be
 	// true yet on a server that has not started serving.

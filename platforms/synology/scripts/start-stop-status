@@ -26,7 +26,10 @@ start)
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
         mv "$LOG" "$LOG.old"
     fi
-    [ -f "$CONF" ] && . "$CONF"
+    # -r, not -f: a conf this user cannot READ would abort the whole script
+    # (`.` is a special builtin; its failure exits a POSIX shell), and the
+    # server's own "domain is required" refusal in the log beats silence.
+    [ -r "$CONF" ] && . "$CONF"
     HYPERDROP_DATA="$DATA"
     HYPERDROP_BEHIND_NAT=1
     HYPERDROP_CHANNEL=synology

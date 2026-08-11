@@ -207,6 +207,28 @@ func TestAdoptSkipsThePointsHereCheck(t *testing.T) {
 	}
 }
 
+// Behind NAT there IS no local public IP — the router holds it and forwards
+// 80/443 here — yet HTTPS mode is exactly what is being configured. Adopt
+// must work with an empty IP when the manager knows it is behind NAT (the
+// Synology boot: HYPERDROP_BEHIND_NAT=1, found live on DSM 7.3 when boot
+// died on ErrNoTLS), while a plain-HTTP manager keeps refusing.
+func TestAdoptWorksBehindNATWithNoIP(t *testing.T) {
+	m, managed := newTestManager(t, "")
+	if err := m.Adopt("drop.example.com"); !errors.Is(err, ErrNoTLS) {
+		t.Fatalf("plain-HTTP adopt: err = %v, want ErrNoTLS", err)
+	}
+	m.BehindNAT = true
+	if err := m.Adopt("drop.example.com"); err != nil {
+		t.Fatalf("behind-NAT adopt refused: %v", err)
+	}
+	if m.Current() != "drop.example.com" {
+		t.Fatalf("Current() = %q after behind-NAT adopt", m.Current())
+	}
+	if len(*managed) != 1 || (*managed)[0] != "drop.example.com" {
+		t.Fatalf("certificate not managed: %v", *managed)
+	}
+}
+
 // It still refuses nonsense — skipping the DNS check is not skipping validation.
 func TestAdoptStillValidates(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
