@@ -1,0 +1,37 @@
+[
+  {
+    "step_title": "HyperDrop settings",
+    "items": [
+      {
+        "type": "password",
+        "desc": "The admin password you will sign in with from the HyperDrop app.",
+        "subitems": [
+          {
+            "key": "wizard_admin_password",
+            "desc": "Admin password",
+            "validator": {"required": {"error_text": "An admin password is required."}}
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "The domain your share links will use. Create its DNS records first (the HyperDrop app's setup wizard does this, or `hyperdrop dns setup` in its CLI).",
+        "subitems": [
+          {
+            "key": "wizard_domain",
+            "desc": "Domain, e.g. drop.example.com",
+            "validator": {"required": {"error_text": "A domain is required."}}
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "Listen ports on this NAS. On your router, forward WAN port 80 to the HTTP port and WAN port 443 to the HTTPS port.",
+        "subitems": [
+          {"key": "wizard_http_port", "desc": "HTTP port", "defaultValue": "5080"},
+          {"key": "wizard_https_port", "desc": "HTTPS port", "defaultValue": "5443"}
+        ]
+      }
+    ]
+  }
+]

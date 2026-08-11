@@ -1,0 +1,4 @@
+#!/bin/sh
+# Data lives outside the target dir on both DSM generations, so an upgrade
+# replaces only the binary. Nothing to save.
+exit 0

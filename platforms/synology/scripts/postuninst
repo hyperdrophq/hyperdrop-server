@@ -1,0 +1,15 @@
+#!/bin/sh
+PKG="hyperdrop"
+TARGET="${SYNOPKG_PKGDEST:-/var/packages/$PKG/target}"
+if [ -n "$SYNOPKG_PKGVAR" ]; then
+    VAR="$SYNOPKG_PKGVAR"
+else
+    VOL=$(echo "$TARGET" | sed -n 's#^\(/volume[0-9]*\)/.*#\1#p')
+    VAR="${VOL:-/volume1}/@hyperdrop"
+fi
+# Data survives uninstall unless the wizard said otherwise: kept certmagic
+# state means a reinstall spends no ACME budget (5 per week per name set).
+if [ "$wizard_delete_data" = "true" ]; then
+    rm -rf "$VAR"
+fi
+exit 0

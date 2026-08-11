@@ -1,0 +1,11 @@
+#!/bin/sh
+# The one real job here: a NAS upgraded from DSM 6 to 7 moves the service
+# from root to the package user, which must then own the data it inherits.
+PKG="hyperdrop"
+if [ -n "$SYNOPKG_PKGVAR" ] && [ -d "$SYNOPKG_PKGVAR" ]; then
+    U=$(id -un "$PKG" 2>/dev/null || echo "")
+    if [ -n "$U" ]; then
+        chown -R "$U" "$SYNOPKG_PKGVAR" 2>/dev/null || true
+    fi
+fi
+exit 0

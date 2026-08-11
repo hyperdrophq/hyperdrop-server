@@ -1,0 +1,67 @@
+#!/bin/sh
+# HyperDrop service control. DSM calls this with start|stop|status.
+# DSM 7 runs it as the package user (conf/privilege run-as package); DSM 6
+# runs it as root. The server binds only the high ports from the wizard, so
+# neither needs CAP_NET_BIND_SERVICE.
+PKG="hyperdrop"
+TARGET="${SYNOPKG_PKGDEST:-/var/packages/$PKG/target}"
+if [ -n "$SYNOPKG_PKGVAR" ]; then
+    VAR="$SYNOPKG_PKGVAR"
+else
+    # DSM 6 has no PKGVAR. Data must survive package upgrades, which replace
+    # the whole target dir, so it lives beside @appstore on the same volume.
+    VOL=$(echo "$TARGET" | sed -n 's#^\(/volume[0-9]*\)/.*#\1#p')
+    VAR="${VOL:-/volume1}/@hyperdrop"
+fi
+CONF="$VAR/hyperdrop.conf"
+DATA="$VAR/data"
+LOG="$VAR/hyperdrop.log"
+PID="$VAR/hyperdrop.pid"
+SEED="$VAR/admin-password.seed"
+
+case "$1" in
+start)
+    mkdir -p "$DATA"
+    # Crude rotation so a chatty year cannot fill the volume.
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
+        mv "$LOG" "$LOG.old"
+    fi
+    [ -f "$CONF" ] && . "$CONF"
+    HYPERDROP_DATA="$DATA"
+    HYPERDROP_BEHIND_NAT=1
+    HYPERDROP_CHANNEL=synology
+    export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL
+    export HYPERDROP_DOMAIN HYPERDROP_HTTP_ADDR HYPERDROP_HTTPS_ADDR
+    if [ -f "$SEED" ]; then
+        HYPERDROP_ADMIN_PASSWORD=$(cat "$SEED")
+        export HYPERDROP_ADMIN_PASSWORD
+    fi
+    "$TARGET/bin/hyperdrop-server" >> "$LOG" 2>&1 &
+    echo $! > "$PID"
+    # One-shot seed: once an admin account exists the env value is ignored
+    # by the server anyway, so the copy on disk is pure liability.
+    [ -d "$DATA/users" ] && rm -f "$SEED"
+    exit 0
+    ;;
+stop)
+    if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
+        kill "$(cat "$PID")"
+        n=0
+        while kill -0 "$(cat "$PID")" 2>/dev/null && [ "$n" -lt 30 ]; do
+            sleep 1
+            n=$((n+1))
+        done
+    fi
+    rm -f "$PID"
+    exit 0
+    ;;
+status)
+    if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
+        exit 0
+    fi
+    exit 3
+    ;;
+*)
+    exit 0
+    ;;
+esac
