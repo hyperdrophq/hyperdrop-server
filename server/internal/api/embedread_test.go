@@ -228,4 +228,3 @@ func TestStatusPollWithoutACookieIsStillRefused(t *testing.T) {
 		t.Fatalf("status poll without a cookie = %d, want 401", rec.Code)
 	}
 }
-

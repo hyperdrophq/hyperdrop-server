@@ -406,7 +406,6 @@ type shareOut struct {
 	// listing is always implicitly theirs.
 	Owner       string     `json:"owner,omitempty"`
 	Folder      bool       `json:"folder,omitempty"`
-	Kind        string     `json:"kind,omitempty"`
 	Entry       string     `json:"entry,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
@@ -466,7 +465,7 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 	// a truncated listing row still reports real figures.
 	count, total := sh.Totals()
 	out := shareOut{
-		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Kind: sh.Kind, Entry: sh.Entry,
+		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Entry: sh.Entry,
 		CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Pending: pending, Files: files,
@@ -703,7 +702,6 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name   string `json:"name"`
 		Folder bool   `json:"folder"`
-		Kind   string `json:"kind"`
 		// Entry: the relpath /share/{id} opens instead of the listing. Set at
 		// creation, when the manifest's files are all still pending, so it
 		// is validated as a path and resolved against the files at serve
@@ -742,16 +740,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 				len(req.Files), maxManifestFiles))
 		return
 	}
-	if req.Kind != "" && req.Kind != "note" {
-		writeError(w, http.StatusBadRequest, "unknown share kind "+req.Kind)
-		return
-	}
 	if req.Entry != "" && !store.ValidRelPath(req.Entry) {
 		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the share")
-		return
-	}
-	if req.Kind == "note" && len(req.Files) > 0 {
-		writeError(w, http.StatusBadRequest, "secure notes take no file manifest")
 		return
 	}
 	// A name is optional at creation (a client may simply not send one), but
@@ -776,7 +766,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
-		Kind: req.Kind, Entry: req.Entry}
+		Entry: req.Entry}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
 	}

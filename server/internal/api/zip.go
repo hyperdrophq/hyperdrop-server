@@ -89,10 +89,6 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if sh.Kind == "note" {
-		http.NotFound(w, r) // a zip of one ciphertext envelope helps nobody
-		return
-	}
 	// Building a whole archive for a link preview costs a full disk read and
 	// a stream slot, and the bot discards it. Hand over the card instead.
 	if isUnfurler(r.UserAgent()) {

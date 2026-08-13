@@ -50,10 +50,6 @@ func pickCardImage(sh store.Share, hasVideo, hasPoster bool) CardImage {
 		}
 		return CardBrand
 	}
-	// A note is zero-knowledge and never has a poster to show.
-	if sh.Kind == "note" {
-		return CardBrand
-	}
 	if hasPoster {
 		return CardPoster
 	}
@@ -150,7 +146,7 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// expired share and for a suspended or expired OWNER, so a poster cannot
 	// outlive the link it previews.
 	sh, ok := h.visibleShare(r)
-	if !ok || sh.PasswordHash != "" || sh.Kind == "note" {
+	if !ok || sh.PasswordHash != "" {
 		http.NotFound(w, r)
 		return
 	}

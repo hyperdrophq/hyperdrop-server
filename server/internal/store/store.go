@@ -134,10 +134,6 @@ type Share struct {
 	// client at creation); the listing page shows a folder icon for it
 	// instead of a file icon.
 	Folder bool `json:"folder,omitempty"`
-	// Kind distinguishes special share types. "" = regular files;
-	// "note" = a client-side-encrypted secure note (the single stored file
-	// is the ciphertext envelope; /s/{id} renders the decrypt page).
-	Kind string `json:"kind,omitempty"`
 	// Entry is the relpath of the page /s/{id} opens instead of the listing:
 	// a shared folder of HTML renders as a site. Empty means the listing,
 	// which is every share that never asked for anything else.
@@ -247,7 +243,6 @@ type CreateOptions struct {
 	Name         string
 	Owner        string // "" = admin
 	Folder       bool
-	Kind         string     // "" = files, "note" = secure note
 	Entry        string     // relpath /share opens instead of the listing; "" = the listing
 	PasswordHash string     // bcrypt hash, or "" for an open share
 	ExpiresAt    *time.Time // nil = never
@@ -584,7 +579,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		owner = "admin"
 	}
 	sh := Share{
-		ID: NewID(), Name: opts.Name, Owner: owner, Folder: opts.Folder, Kind: opts.Kind,
+		ID: NewID(), Name: opts.Name, Owner: owner, Folder: opts.Folder,
 		Entry:     opts.Entry,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,

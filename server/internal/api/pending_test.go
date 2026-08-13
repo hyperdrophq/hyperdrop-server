@@ -73,15 +73,6 @@ func TestCreateShareManifestBadPath(t *testing.T) {
 	}
 }
 
-func TestCreateShareNoteRejectsManifest(t *testing.T) {
-	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"kind":"note","files":[{"path":"note.bin","size":1}]}`)
-	if rec.Code != 400 {
-		t.Fatalf("status = %d, want 400; body %s", rec.Code, rec.Body)
-	}
-}
-
 func TestUploadCommitsPendingEntry(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,

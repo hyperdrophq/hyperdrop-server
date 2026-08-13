@@ -144,9 +144,4 @@ func TestReplaceAllRejects(t *testing.T) {
 		t.Fatalf("bad path: err = %v, want ErrBadPath", err)
 	}
 
-	note, _ := st.CreateShare(CreateOptions{Name: "n", Kind: "note"})
-	st.AddFile(note.ID, "note.json", strings.NewReader("{}"), -1, CommitMeta{})
-	if _, err := st.ReplaceAll(note.ID, "note.json"); !errors.Is(err, ErrBadRequest) {
-		t.Fatalf("note replace: err = %v, want ErrBadRequest", err)
-	}
 }

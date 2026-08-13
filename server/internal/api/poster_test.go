@@ -70,14 +70,6 @@ func TestNonVideoSharesKeepTheBrandImage(t *testing.T) {
 	}
 }
 
-// A note is zero-knowledge; there is nothing to show and nothing to hint at.
-func TestANoteNeverGetsAPoster(t *testing.T) {
-	sh := store.Share{ID: "abc", Kind: "note"}
-	if got := pickCardImage(sh, true, true); got != CardBrand {
-		t.Errorf("pickCardImage = %v, want CardBrand", got)
-	}
-}
-
 func TestShareHasVideoByMimeAndByExtension(t *testing.T) {
 	cases := []struct {
 		name string

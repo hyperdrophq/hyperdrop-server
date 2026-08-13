@@ -240,7 +240,7 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 // exactly one removed file shares newPath's basename — or the share held
 // exactly one other file — newPath inherits its slug, so already-sent links
 // serve the new content. A share named after its single old file is renamed
-// to the new file's basename. Secure notes refuse.
+// to the new file's basename.
 func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 	if !ValidRelPath(newPath) {
 		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, newPath)
@@ -250,9 +250,6 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err
-	}
-	if sh.Kind == "note" {
-		return Share{}, fmt.Errorf("%w: secure notes can't be replaced", ErrBadRequest)
 	}
 	newIdx := -1
 	var removed []FileEntry
