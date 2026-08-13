@@ -38,7 +38,7 @@ func ShareHost(domain string) string {
 
 // Origins is the pair of hostnames this server answers on.
 type Origins struct {
-	// App serves listings, the password form, the note page and the API.
+	// App serves listings, the password form and the API.
 	App string
 	// File serves uploaded bytes: /view, /download, /zip, /site.
 	File string
@@ -86,11 +86,10 @@ func isPayloadPath(path string) bool {
 // isStatusPath matches exactly GET /share/{id}/status, the one /share
 // sub-route the FILE origin must also answer. The waiting page for a pending
 // /view|/download|/zip link renders on the file origin and polls this route
-// with a relative fetch(); pinned to the app origin it answered 308, which a
-// fetch() cannot follow cross-origin without CORS, so the page said "waiting
-// for the first bytes…" forever, through the whole upload and past the commit
-// (observed during upload testing; same class as the /share/{id}/note pin that broke
-// secure notes).
+// with a relative fetch(). Pinned to the app origin it answers 308, which a
+// fetch() cannot follow cross-origin without CORS, leaving the page on
+// "waiting for the first bytes…" through the whole upload and past the
+// commit.
 func isStatusPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/share/")
 	if !ok {
@@ -100,10 +99,9 @@ func isStatusPath(path string) bool {
 	return found && id != "" && tail == "status"
 }
 
-// isPagePath reports whether a path serves one of OUR OWN HTML pages — the
-// listing, the note decrypt page, the password form. These are what an
-// uploaded page would want to impersonate or read, so they are pinned to the
-// app origin. The status poll is carved out: it is progress JSON, not a page,
+// isPagePath reports whether a path serves one of OUR OWN HTML pages: the
+// listing and the password form. These are what an uploaded page would want
+// to impersonate or read, so they are pinned to the app origin. The status poll is carved out: it is progress JSON, not a page,
 // and the file-origin waiting page needs it (see isStatusPath).
 func isPagePath(path string) bool {
 	if isStatusPath(path) {

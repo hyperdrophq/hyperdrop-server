@@ -257,32 +257,6 @@ func TestProtectedShareCardHidesName(t *testing.T) {
 	}
 }
 
-// A note's contents are zero-knowledge but its NAME is plaintext on the
-// server — the card must not carry it.
-func TestNoteCardIsGeneric(t *testing.T) {
-	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"my-passwords","kind":"note"}`)
-	var created struct {
-		ID string `json:"id"`
-	}
-	unmarshal(t, rec, &created)
-	envelope := `{"v":1,"alg":"AES-256-GCM","nonce":"AAA=","ct":"BBB="}`
-	if w := doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/note.hdnote", testToken, envelope); w.Code != 201 {
-		t.Fatalf("upload status = %d body %s", w.Code, w.Body)
-	}
-	w := doReqUA(t, h, "/share/"+created.ID, telegramUA)
-	if w.Code != 200 {
-		t.Fatalf("status = %d", w.Code)
-	}
-	body := w.Body.String()
-	if got := metaContent(body, "og:title"); got != "Secure note" {
-		t.Errorf("og:title = %q, want %q", got, "Secure note")
-	}
-	if strings.Contains(body, "my-passwords") {
-		t.Error("note card leaks the note name")
-	}
-}
-
 // Early links get pasted before the upload finishes. The card shows the
 // final size and never a progress figure — preview caches freeze whatever
 // they see first, so "uploading… 40%" would be permanent.

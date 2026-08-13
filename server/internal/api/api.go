@@ -240,7 +240,6 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /card/{id}/poster.jpg", h.posterImage)
 	mux.HandleFunc("GET /share/{id}", compressText(h.sharePage))
 	mux.HandleFunc("GET /share/{id}/status", compressText(h.shareStatus))
-	mux.HandleFunc("GET /share/{id}/note", h.noteEnvelope)
 	mux.HandleFunc("GET /view/{id}/{path...}", h.viewFile)
 	mux.HandleFunc("GET /site/{id}", h.siteRoot)
 	mux.HandleFunc("GET /site/{id}/{path...}", h.siteFile)

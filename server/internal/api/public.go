@@ -116,11 +116,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// own uplink and cause a job, the exact thing this whole branch exists
 	// to prevent.
 	if isUnfurler(r.UserAgent()) && (sh.Live || r.URL.Query().Get(ogMediaParam) != "1") {
-		if sh.Kind == "note" {
-			h.renderCard(w, h.noteCard(r, sh.ID))
-		} else {
-			h.renderCard(w, h.fileCard(r, sh, f))
-		}
+		h.renderCard(w, h.fileCard(r, sh, f))
 		return
 	}
 	if f.Pending {

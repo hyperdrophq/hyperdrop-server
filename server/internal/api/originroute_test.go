@@ -55,7 +55,7 @@ func req(t *testing.T, h http.Handler, method, host, path string) *httptest.Resp
 }
 
 // The whole point of the split: an uploaded .html must not be servable from
-// the origin that hosts the listing, the password form and the note page.
+// the origin that hosts the listing and the password form.
 func TestPayloadOnTheAppOriginRedirectsToTheFileOrigin(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := createShare(t, h, "mine")
@@ -139,8 +139,8 @@ func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
 // BYTES that way — they navigate, or save the link.
 //
 // The rule is per-origin: our own pages live on the app origin and do fetch
-// their own JSON (the status poll, a note's envelope), and no upload is ever
-// served from there, so the refusal belongs on the file origin.
+// their own JSON (the status poll), and no upload is ever served from there,
+// so the refusal belongs on the file origin.
 func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := createShareWithPassword(t, h, "secret", "pw123")
@@ -191,11 +191,10 @@ func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 
 // The waiting page for a pending /view|/download|/zip link renders on the FILE origin and
 // polls the relative /share/{id}/status with fetch(). Pinned to the app
-// origin, that poll answered 308 — which a fetch() cannot follow cross-origin
-// without CORS — so the page sat on "waiting for the first bytes…" forever,
-// during the upload AND after it committed (observed during upload testing, same class
-// as the /share/{id}/note pin that broke every secure note). The status
-// sub-route answers on BOTH origins.
+// origin, that poll answers 308, which a fetch() cannot follow cross-origin
+// without CORS, leaving the page on "waiting for the first bytes…" through
+// the upload and after it commits. The status sub-route answers on BOTH
+// origins.
 func TestStatusAnswersOnTheFileOrigin(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := createShare(t, h, "mine")

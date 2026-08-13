@@ -331,27 +331,15 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Every unfurler is answered here, before the note page and before the
-	// single-file redirect: notes must never hand a crawler their (plaintext)
-	// name, and unfurlers that don't follow redirects would otherwise see
-	// nothing at all.
+	// Every unfurler is answered here, before the single-file redirect:
+	// unfurlers that don't follow redirects would otherwise see nothing at
+	// all.
 	if isUnfurler(r.UserAgent()) {
-		switch {
-		case sh.Kind == "note":
-			if len(sh.Files) == 0 {
-				http.NotFound(w, r) // matches notePage: an empty note doesn't exist yet
-				return
-			}
-			h.renderCard(w, h.noteCard(r, sh.ID))
-		case len(sh.Files) == 1:
+		if len(sh.Files) == 1 {
 			h.renderCard(w, h.fileCard(r, sh, sh.Files[0]))
-		default:
+		} else {
 			h.renderCard(w, h.shareCard(r, sh))
 		}
-		return
-	}
-	if sh.Kind == "note" {
-		h.notePage(w, r, sh)
 		return
 	}
 	id := sh.ID

@@ -315,13 +315,6 @@ func (h *handler) protectedCard(r *http.Request, id string) ogCard {
 	return card
 }
 
-// noteCard is deliberately as blank as the protected one. A note's contents
-// are zero-knowledge, but its NAME is plaintext on the server — and a note
-// is private by nature.
-func (h *handler) noteCard(r *http.Request, id string) ogCard {
-	return h.newCard(r, "Secure note", cardFooter, "/share/"+id)
-}
-
 // typeLabel names a file's kind for a card: its extension when it has a
 // usable one ("PDF", "MP4"), else a class from the MIME type, else "File".
 func typeLabel(mimeType, name string) string {
