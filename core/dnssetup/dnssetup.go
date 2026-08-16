@@ -52,7 +52,7 @@ type Record struct {
 // without the second record its certificate never issues and every file link
 // dies.
 func Records(domain, ip string, ttl int) ([]Record, error) {
-	zone, host, err := SplitZone(domain, "")
+	zone, host, err := SplitZone(domain)
 	if err != nil {
 		return nil, err
 	}
