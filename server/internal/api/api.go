@@ -188,6 +188,12 @@ func (h *handler) routes() http.Handler {
 	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
 	// frozen for cutover is exactly a box someone still wants a backup of.
 	mux.Handle("GET /api/backup", h.auth(h.backupArchive))
+	// Restore mutates and follows the normal write gates. The missing-blobs
+	// probe is a read and stays answerable while frozen.
+	mux.Handle("POST /api/restore/preflight", h.auth(refuseReadOnly(h.st, h.restorePreflight)))
+	mux.Handle("POST /api/restore/blobs/missing", h.auth(h.restoreBlobsMissing))
+	mux.Handle("PUT /api/restore/blobs/{hash}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.restorePutBlob))))
+	mux.Handle("PUT /api/restore/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.restorePutShare))))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadFile))))
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
