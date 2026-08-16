@@ -297,6 +297,9 @@ func main() {
 		} else if res.Empty > 0 {
 			log.Printf("empty sweep: removed %d abandoned share(s)", res.Empty)
 		}
+		if res.RestoreStaging > 0 {
+			log.Printf("restore staging sweep: removed %d abandoned blob(s)", res.RestoreStaging)
+		}
 		if res.BlobsErr != nil {
 			log.Printf("blob gc: %v", res.BlobsErr)
 		} else if res.Blobs > 0 {

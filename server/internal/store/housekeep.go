@@ -24,13 +24,15 @@ type HousekeepResult struct {
 	EmptyErr      error
 	Blobs         int
 	BlobsErr      error
-	IndexRestored bool
+	// RestoreStaging: abandoned restore-staged blobs reclaimed (restore.go).
+	RestoreStaging int
+	IndexRestored  bool
 }
 
 // Worked reports whether the pass changed anything.
 func (r HousekeepResult) Worked() bool {
-	return r.Reservations+r.CommitCaches+r.DuePending+r.Expired+r.Empty+r.Blobs > 0 ||
-		r.IndexRestored
+	return r.Reservations+r.CommitCaches+r.DuePending+r.Expired+r.Empty+r.Blobs+
+		r.RestoreStaging > 0 || r.IndexRestored
 }
 
 // Err joins the pass's failures; nil when it ran clean. Each error is also
@@ -65,6 +67,7 @@ func (s *Store) Housekeep() HousekeepResult {
 	r.Expired, r.ExpiredErr = s.DeleteExpired()
 	r.Empty, r.EmptyErr = s.SweepEmpty(emptyShareGrace)
 	r.Blobs, r.BlobsErr = s.GCBlobs()
+	r.RestoreStaging = s.SweepRestoreStaging(restoreStagingMaxAge)
 	// A degraded server (more shares than it has memory to index) comes back on
 	// its own once enough have been deleted: no restart, no command. Cheap to
 	// ask - it does nothing unless the state changed.

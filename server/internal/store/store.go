@@ -285,6 +285,11 @@ type Store struct {
 	// blobsDirty: a delete/replace may have orphaned a blob since the last
 	// full GC pass; while clear, GCBlobs skips the tree walk entirely.
 	blobsDirty atomic.Bool
+	// restoreDirty: restore staging (restore-parts/) may hold files; while
+	// clear, SweepRestoreStaging skips its tree walk entirely, keeping the
+	// idle housekeeping pass at zero syscalls. Set on every staging write
+	// and at boot when the directory exists.
+	restoreDirty atomic.Bool
 	// readOnly makes every mutating store call refuse. Set during a migration
 	// cutover: the source must keep SERVING while it stops ACCEPTING, so
 	// reads go on working and writes fail.
@@ -409,6 +414,11 @@ func New(dataDir string) (*Store, error) {
 		replayGate:  make(chan struct{}, bigReplaySlots),
 		cacheBudget: commitCacheBudget()}
 	s.blobsDirty.Store(true) // the startup GC pass always runs
+	// Restore staging left by a previous run must reach the sweep; the flag
+	// is memory-only, so it is re-armed from one boot-time stat.
+	if fi, err := os.Stat(filepath.Join(dataDir, "restore-parts")); err == nil && fi.IsDir() {
+		s.restoreDirty.Store(true)
+	}
 	if n := MaxSharesOverride(); n >= 0 {
 		s.SetMaxShares(n)
 	} else {
