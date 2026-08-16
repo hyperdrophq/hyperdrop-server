@@ -135,6 +135,24 @@ func (s *Store) RestoreBlobAt(owner, hash string, r io.Reader, offset, total int
 	return os.Rename(part, s.restoreDonePath(owner, hash))
 }
 
+// OpenBlob opens the stored content with this hash for reading, reporting its
+// size: what the backup stream serves. ErrNotFound when the store lacks it.
+func (s *Store) OpenBlob(hash string) (*os.File, int64, error) {
+	if !validHash(hash) {
+		return nil, 0, ErrBadHash
+	}
+	f, err := os.Open(s.blobPath(hash))
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: no blob %s", ErrNotFound, hash)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, fi.Size(), nil
+}
+
 // RestoreStagedBytes sums the owner's staged restore bytes, partial and
 // verified alike: what the admission check counts against their quota.
 func (s *Store) RestoreStagedBytes(owner string) int64 {

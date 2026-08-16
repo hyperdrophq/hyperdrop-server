@@ -185,6 +185,9 @@ func (h *handler) routes() http.Handler {
 	// regardless of registration order (pinned by a test).
 	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
 	mux.Handle("GET /api/shares/{id}", h.auth(compressText(h.getShare)))
+	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
+	// frozen for cutover is exactly a box someone still wants a backup of.
+	mux.Handle("GET /api/backup", h.auth(h.backupArchive))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadFile))))
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
