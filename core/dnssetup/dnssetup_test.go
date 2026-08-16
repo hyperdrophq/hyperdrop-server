@@ -53,3 +53,37 @@ func TestEnsureRecordsSetsBothNames(t *testing.T) {
 }
 
 var _ dnsprov.Provider = (*recordingProvider)(nil)
+
+func TestRecordsPlansBothOrigins(t *testing.T) {
+	recs, err := Records("drop.example.com", "203.0.113.9", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("want 2 records, got %d", len(recs))
+	}
+	want := []Record{
+		{Type: "A", Host: "drop", Zone: "example.com", FQDN: "drop.example.com", Value: "203.0.113.9", TTL: 300},
+		{Type: "A", Host: "file.drop", Zone: "example.com", FQDN: "file.drop.example.com", Value: "203.0.113.9", TTL: 300},
+	}
+	for i, w := range want {
+		if recs[i] != w {
+			t.Fatalf("record %d = %+v, want %+v", i, recs[i], w)
+		}
+	}
+}
+
+func TestRecordsAtTheApex(t *testing.T) {
+	recs, err := Records("example.com", "203.0.113.9", 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The links host at the apex is "@" (what registrar UIs expect); the file
+	// origin is the bare label "file".
+	if recs[0].Host != "@" || recs[0].FQDN != "example.com" {
+		t.Fatalf("apex links record = %+v", recs[0])
+	}
+	if recs[1].Host != "file" || recs[1].FQDN != "file.example.com" || recs[1].TTL != 60 {
+		t.Fatalf("apex file record = %+v", recs[1])
+	}
+}
