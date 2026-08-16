@@ -1,4 +1,4 @@
-package dnsprov
+package dnssetup
 
 import (
 	"context"

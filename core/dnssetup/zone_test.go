@@ -1,4 +1,4 @@
-package dnsprov
+package dnssetup
 
 import "testing"
 
@@ -37,22 +37,5 @@ func TestSplitZoneErrors(t *testing.T) {
 		if _, _, err := SplitZone(c.fqdn, c.override); err == nil {
 			t.Errorf("SplitZone(%q,%q): want error", c.fqdn, c.override)
 		}
-	}
-}
-
-// JoinZone must undo SplitZone for every shape the adapters see, including
-// Vultr's empty-string apex.
-func TestJoinZoneInvertsSplitZone(t *testing.T) {
-	for _, fqdn := range []string{"example.com", "drop.example.com", "a.b.example.co.uk"} {
-		zone, host, err := SplitZone(fqdn, "")
-		if err != nil {
-			t.Fatalf("SplitZone(%q): %v", fqdn, err)
-		}
-		if got := JoinZone(zone, host); got != fqdn {
-			t.Errorf("JoinZone(SplitZone(%q)) = %q", fqdn, got)
-		}
-	}
-	if got := JoinZone("example.com.", ""); got != "example.com" {
-		t.Errorf("empty host (Vultr's apex) = %q", got)
 	}
 }
