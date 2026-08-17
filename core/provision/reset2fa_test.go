@@ -105,13 +105,67 @@ func (s *resetSession) indexOf(t *testing.T, substr string) int {
 const testUserJSON = `{"username":"admin","passwordHash":"$2a$x",` +
 	`"twoFactor":{"secret":"S"},"tokens":[]}`
 
+// The fixed vector both modules pin: secret bytes 0x01..0x20. The server
+// module's TestServerIDDerivationVector asserts the same id, so the two
+// derivations cannot drift apart silently.
+const (
+	testSecretB64 = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+	testServerID  = "9fd50944021c8ecb"
+)
+
 func happyResetSession() *resetSession {
 	s := &resetSession{}
-	s.answer("command -v systemctl", 0, "RESET-ACCOUNT", "RESET-OWNER:0:0")
+	s.answer("command -v systemctl", 0, "RESET-ACCOUNT", "RESET-OWNER:0:0",
+		"RESET-SECRET:"+testSecretB64)
 	s.answer("cat ", 0, testUserJSON)
 	s.answer("READY", 0, "READY") // staging-dir preflight
 	s.answer("is-active", 0, "RESET-ACTIVE")
 	return s
+}
+
+func TestDeriveServerIDVector(t *testing.T) {
+	secret := make([]byte, 32)
+	for i := range secret {
+		secret[i] = byte(i + 1)
+	}
+	if got := DeriveServerID(secret); got != testServerID {
+		t.Fatalf("DeriveServerID = %q, want %q", got, testServerID)
+	}
+}
+
+func TestReset2FAVerifiesServerIdentity(t *testing.T) {
+	s := happyResetSession()
+	o := resetOpts()
+	o.ExpectServerID = testServerID
+	if _, err := Reset2FA(resetDialer{s}, o); err != nil {
+		t.Fatalf("matching identity refused: %v", err)
+	}
+}
+
+func TestReset2FARefusesTheWrongServer(t *testing.T) {
+	s := happyResetSession()
+	o := resetOpts()
+	o.ExpectServerID = "1111111111111111"
+	_, err := Reset2FA(resetDialer{s}, o)
+	if !errors.Is(err, ErrWrongServer) {
+		t.Fatalf("err = %v, want ErrWrongServer", err)
+	}
+	for _, c := range s.execs {
+		if strings.Contains(c, "systemctl stop") {
+			t.Fatalf("stopped a server that failed the identity check")
+		}
+	}
+}
+
+func TestReset2FARefusesWhenIdentityUnreadable(t *testing.T) {
+	s := &resetSession{}
+	s.answer("command -v systemctl", 0, "RESET-ACCOUNT", "RESET-OWNER:0:0")
+	o := resetOpts()
+	o.ExpectServerID = testServerID
+	_, err := Reset2FA(resetDialer{s}, o)
+	if err == nil || !strings.Contains(err.Error(), "identity") {
+		t.Fatalf("err = %v, want an identity refusal", err)
+	}
 }
 
 func resetOpts() Reset2FAOptions {

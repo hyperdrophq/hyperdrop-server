@@ -13,6 +13,10 @@ package provision
 // installed binary may not have.
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +33,21 @@ const remoteUnit = "hyperdrop"
 // ErrUnitNotBack: the record was reset but the service did not report active
 // again within the wait. The data is intact; the operator checks the unit.
 var ErrUnitNotBack = errors.New("the server's service did not come back after the reset. The change is saved; check `systemctl status hyperdrop` on the box")
+
+// ErrWrongServer: the box the SSH credentials opened is not the HyperDrop
+// install the caller expected. Refused before anything is touched: resetting
+// a look-alike box would report success while the real lockout stands.
+var ErrWrongServer = errors.New("this machine holds a different HyperDrop install than the one you are locked out of")
+
+// DeriveServerID computes the server's public identity from its per-volume
+// secret: hex(HMAC-SHA256(secret, "hyperdrop-server-id-v1")[:8]). It MUST
+// match store.ServerID in the server module; both sides pin the same fixed
+// vector in their tests so a drift fails loudly on whichever side moved.
+func DeriveServerID(secret []byte) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte("hyperdrop-server-id-v1"))
+	return hex.EncodeToString(mac.Sum(nil)[:8])
+}
 
 // StripTwoFactor removes the twoFactor block from one account's JSON record,
 // leaving every other field as the server wrote it. had reports whether
@@ -55,6 +74,10 @@ type Reset2FAOptions struct {
 	Auth Auth
 	// Account is the HyperDrop account whose factor is removed.
 	Account string
+	// ExpectServerID, when set, requires the box's derived identity to match
+	// before anything is touched (ErrWrongServer otherwise). Empty skips the
+	// check: a server this Mac never met has no identity on record.
+	ExpectServerID string
 	// OnStep (optional) names each phase as it starts: connect, stop, edit,
 	// start, verify.
 	OnStep func(label string)
@@ -120,7 +143,8 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	// lesson).
 	pre, _, err := run(session, `command -v systemctl >/dev/null 2>&1 || { echo RESET-NO-SYSTEMD; exit 0; }; `+
 		`test -f `+record+` && echo RESET-ACCOUNT || echo RESET-NO-ACCOUNT; `+
-		`stat -c "RESET-OWNER:%u:%g" `+record+` 2>/dev/null || true`)
+		`stat -c "RESET-OWNER:%u:%g" `+record+` 2>/dev/null || true; `+
+		`test -f `+remoteDataDir+`/secret && echo RESET-SECRET:$(base64 `+remoteDataDir+`/secret | tr -d "\n") || true`)
 	if err != nil {
 		return Reset2FAResult{}, err
 	}
@@ -132,12 +156,29 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 		return Reset2FAResult{}, fmt.Errorf("no account %q on this server (checked %s)", o.Account, record)
 	}
 	owner := "0:0"
+	secretB64 := ""
 	for _, l := range pre {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(l), "RESET-OWNER:"); ok {
 			owner = rest
 		}
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(l), "RESET-SECRET:"); ok {
+			secretB64 = rest
+		}
 	}
 	uid, gid, _ := strings.Cut(owner, ":")
+
+	// The identity gate, BEFORE anything mutates: resetting a look-alike box
+	// would report success while the real lockout stands.
+	if o.ExpectServerID != "" {
+		secret, derr := base64.StdEncoding.DecodeString(secretB64)
+		if secretB64 == "" || derr != nil {
+			return Reset2FAResult{}, fmt.Errorf("could not read this machine's HyperDrop identity to verify it is %s: refusing to change anything", o.Host)
+		}
+		if got := DeriveServerID(secret); got != o.ExpectServerID {
+			return Reset2FAResult{}, fmt.Errorf("%w: %s reports identity %s, expected %s",
+				ErrWrongServer, o.Host, got, o.ExpectServerID)
+		}
+	}
 
 	// Everything past this point has stopped the service, so every early
 	// return owes a best-effort start: a failed reset must not leave the
