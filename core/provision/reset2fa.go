@@ -28,7 +28,7 @@ const remoteUnit = "hyperdrop"
 
 // ErrUnitNotBack: the record was reset but the service did not report active
 // again within the wait. The data is intact; the operator checks the unit.
-var ErrUnitNotBack = errors.New("the server's service did not come back after the reset — the change is saved; check `systemctl status hyperdrop` on the box")
+var ErrUnitNotBack = errors.New("the server's service did not come back after the reset. The change is saved; check `systemctl status hyperdrop` on the box")
 
 // StripTwoFactor removes the twoFactor block from one account's JSON record,
 // leaving every other field as the server wrote it. had reports whether
@@ -126,7 +126,7 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	}
 	preOut := strings.Join(pre, "\n")
 	if strings.Contains(preOut, "RESET-NO-SYSTEMD") {
-		return Reset2FAResult{}, errors.New("this server does not run under systemd, so the reset cannot manage its service — on a Synology, stop the HyperDrop package in Package Center, remove the twoFactor block from " + record + " by hand, and start it again")
+		return Reset2FAResult{}, errors.New("this server does not run under systemd, so the reset cannot manage its service. On a Synology, stop the HyperDrop package in Package Center, remove the twoFactor block from " + record + " by hand, and start it again")
 	}
 	if strings.Contains(preOut, "RESET-NO-ACCOUNT") {
 		return Reset2FAResult{}, fmt.Errorf("no account %q on this server (checked %s)", o.Account, record)
