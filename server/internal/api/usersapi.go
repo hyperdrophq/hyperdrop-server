@@ -124,10 +124,18 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		// ResetPassword: mint a new generated password (returned once) and
 		// revoke every device token the user has.
 		ResetPassword bool `json:"resetPassword"`
+		// Password non-empty: set exactly this password instead of a
+		// generated one, with the same token revocation. It is never echoed
+		// back; the caller already holds it.
+		Password string `json:"password"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil || json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.ResetPassword && req.Password != "" {
+		writeError(w, http.StatusBadRequest, "send either resetPassword or password, not both")
 		return
 	}
 	s, err := req.settings()
@@ -152,6 +160,11 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out["password"] = password
+	} else if req.Password != "" {
+		if err := h.um.SetPassword(name, req.Password); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -22,8 +22,11 @@ type userOut struct {
 	MaxShareBytes      int64      `json:"maxShareBytes,omitempty"`
 	MaxShareTTLSeconds int64      `json:"maxShareTTLSeconds,omitempty"`
 	NoEmbed            bool       `json:"noEmbed,omitempty"`
-	UsedBytes          int64      `json:"usedBytes"`
-	ShareCount         int        `json:"shareCount"`
+	// TwoFactorEnabled reports a CONFIRMED second factor; an enrollment the
+	// user never finished reads as off, like everywhere else.
+	TwoFactorEnabled bool  `json:"twoFactorEnabled,omitempty"`
+	UsedBytes        int64 `json:"usedBytes"`
+	ShareCount       int   `json:"shareCount"`
 }
 
 func (h *handler) toUserOut(u users.User) userOut {
@@ -33,7 +36,8 @@ func (h *handler) toUserOut(u users.User) userOut {
 		Disabled: u.Disabled, AccountExpiresAt: u.AccountExpiresAt,
 		QuotaBytes: u.QuotaBytes, MaxShareBytes: u.MaxShareBytes,
 		MaxShareTTLSeconds: u.MaxShareTTLSeconds, NoEmbed: u.NoEmbed,
-		UsedBytes: used, ShareCount: count,
+		TwoFactorEnabled: u.TwoFactorEnabled(),
+		UsedBytes:        used, ShareCount: count,
 	}
 }
 

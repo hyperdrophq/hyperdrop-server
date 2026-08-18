@@ -83,6 +83,54 @@ func TestListUsersIncludesUsage(t *testing.T) {
 	}
 }
 
+func TestUserListingReportsTwoFactorEnabled(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+
+	twoFactorOf := func() map[string]bool {
+		rec := doReq(t, h, "GET", "/api/users", testToken, "")
+		var out struct {
+			Users []struct {
+				Username         string `json:"username"`
+				TwoFactorEnabled bool   `json:"twoFactorEnabled"`
+			} `json:"users"`
+		}
+		unmarshal(t, rec, &out)
+		m := map[string]bool{}
+		for _, u := range out.Users {
+			m[u.Username] = u.TwoFactorEnabled
+		}
+		return m
+	}
+
+	if m := twoFactorOf(); m["alice"] {
+		t.Fatalf("alice reports 2FA before enrolling: %+v", m)
+	}
+	enableTOTP(t, h, alice, "alice-pw")
+	if m := twoFactorOf(); !m["alice"] {
+		t.Fatalf("alice's confirmed 2FA not reported: %+v", m)
+	}
+	if m := twoFactorOf(); m["admin"] {
+		t.Fatalf("admin reports 2FA without enrolling: %+v", m)
+	}
+}
+
+func TestAnUnconfirmedEnrollmentListsAsOff(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+	if rec := doReq(t, h, "POST", "/api/me/totp", alice, `{"currentPassword":"alice-pw"}`); rec.Code != 200 {
+		t.Fatalf("start enrollment: %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/users/alice", testToken, "")
+	var out struct {
+		TwoFactorEnabled bool `json:"twoFactorEnabled"`
+	}
+	unmarshal(t, rec, &out)
+	if out.TwoFactorEnabled {
+		t.Fatal("an enrollment the user never confirmed reads as ON")
+	}
+}
+
 func TestSuspendViaPatchKillsAccess(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
@@ -121,6 +169,48 @@ func TestResetPassword(t *testing.T) {
 	}
 	if _, code := login(t, h, "alice", out.Password); code != 200 {
 		t.Fatalf("login with reset password: %d", code)
+	}
+}
+
+func TestAdminSetsChosenPassword(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"password":"grape-stapler-9"}`)
+	if rec.Code != 200 {
+		t.Fatalf("set password: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "grape-stapler-9") {
+		t.Fatal("chosen password echoed back")
+	}
+	if rec := doReq(t, h, "GET", "/api/me", alice, ""); rec.Code != 401 {
+		t.Fatalf("old token after password change: %d, want 401", rec.Code)
+	}
+	if _, code := login(t, h, "alice", "grape-stapler-9"); code != 200 {
+		t.Fatalf("login with chosen password: %d", code)
+	}
+}
+
+func TestChosenPasswordAndResetAreExclusive(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	seedUser(t, um, "alice")
+	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken,
+		`{"resetPassword":true,"password":"grape-stapler-9"}`)
+	if rec.Code != 400 {
+		t.Fatalf("both resetPassword and password: %d %s, want 400", rec.Code, rec.Body)
+	}
+}
+
+func TestAnEmptyPasswordFieldChangesNothing(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+	if rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"password":""}`); rec.Code != 200 {
+		t.Fatalf("empty password field: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/api/me", alice, ""); rec.Code != 200 {
+		t.Fatalf("token revoked by a no-op patch: %d", rec.Code)
+	}
+	if _, code := login(t, h, "alice", "alice-pw"); code != 200 {
+		t.Fatalf("old password after a no-op patch: %d", code)
 	}
 }
 
