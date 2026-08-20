@@ -60,7 +60,43 @@ type manifestOut struct {
 		Files      int      `json:"files"`
 		Hashes     []string `json:"hashes"`
 	} `json:"shares"`
-	TotalBytes int64 `json:"totalBytes"`
+	TotalBytes int64  `json:"totalBytes"`
+	Domain     string `json:"domain"`
+}
+
+// The manifest names the domain the source server serves, so restore can
+// warn when the target serves a different one (every restored link changes
+// host). A server with no domain omits the field, and restore has nothing
+// to compare.
+func TestBackupManifestCarriesDomain(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom := testDomain(t)
+	if err := dom.Adopt("drop.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	h := New(st, testUsers(t), "2.0.0", dom)
+	got := doReq(t, h, "GET", "/api/backup", testToken, "")
+	if got.Code != 200 {
+		t.Fatalf("backup status = %d body %s", got.Code, got.Body)
+	}
+	_, bodies := tarEntries(t, bytes.NewReader(got.Body.Bytes()))
+	var m manifestOut
+	if err := json.Unmarshal(bodies["manifest.json"], &m); err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	if m.Domain != "drop.example.com" {
+		t.Fatalf("manifest domain = %q, want drop.example.com", m.Domain)
+	}
+
+	noDomain := newTestAPI(t)
+	got = doReq(t, noDomain, "GET", "/api/backup", testToken, "")
+	_, bodies = tarEntries(t, bytes.NewReader(got.Body.Bytes()))
+	if strings.Contains(string(bodies["manifest.json"]), `"domain"`) {
+		t.Fatalf("a server with no domain must omit the field: %s", bodies["manifest.json"])
+	}
 }
 
 func TestBackupStreamsManifestBlobsAndRecords(t *testing.T) {

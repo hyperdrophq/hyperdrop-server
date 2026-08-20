@@ -51,6 +51,11 @@ type backupManifest struct {
 	Blobs         []backupBlob      `json:"blobs"`
 	Shares        []backupShareInfo `json:"shares"`
 	TotalBytes    int64             `json:"totalBytes"`
+	// Domain is the name this server serves, empty when it has none. Links
+	// are composed from the serving host, so restore uses it to warn when the
+	// target serves a different name: every restored link changes host. It is
+	// metadata for that warning, not identity; restore never authenticates it.
+	Domain string `json:"domain,omitempty"`
 }
 
 // backupArchive streams the caller's shares as a tar. Deliberately NOT
@@ -90,6 +95,7 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 		FormatVersion: backupFormatVersion, Schema: schema,
 		ServerVersion: h.version, Account: u.Username,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
+		Domain:    h.dom.Current(),
 	}
 	// Blob sizes are captured here in one stat pass; a blob that vanishes
 	// before its body streams is zero-padded below (the tar header has
