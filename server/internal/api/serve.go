@@ -82,7 +82,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, re
 // sandboxCSP puts an uploaded page in an opaque origin. It keeps the things
 // a shared page legitimately does — running its own script, submitting a
 // form, opening a link — and drops the one thing that makes uploads dangerous
-// to each other: being same-origin with file.<domain>. allow-same-origin
+// to each other: being same-origin with files.<domain>. allow-same-origin
 // hands that straight back, and allow-popups-to-escape-sandbox launders it
 // through a new window, so neither may ever appear here.
 const sandboxCSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"

@@ -38,7 +38,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.22.0"
+const version = "1.23.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -83,7 +83,7 @@ type bootConfig struct {
 }
 
 // resolveBoot validates the whole environment in one place. A custom domain
-// is REQUIRED (two structural reasons: the file.<domain> origin split, and
+// is REQUIRED (two structural reasons: the files.<domain> origin split, and
 // links that survive a move — see the comment at the call site), and with a
 // domain there must be either a public HYPERDROP_IP or HYPERDROP_BEHIND_NAT=1.
 func resolveBoot(getenv func(string) string) (bootConfig, error) {
@@ -98,7 +98,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	bc.BehindNAT = behindNAT
 	if bc.Domain == "" && !bc.AllowPrivate {
 		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
-			"uploaded files on file.<domain>, which is what keeps an uploaded page off " +
+			"uploaded files on files.<domain>, which is what keeps an uploaded page off " +
 			"the origin that holds your listings and password form. " +
 			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
 	}
@@ -223,7 +223,7 @@ func main() {
 	dataDir := envOr("HYPERDROP_DATA", "/data")
 	// A custom domain is REQUIRED. Two reasons, both structural:
 	//
-	//   1. Uploaded bytes are served from file.<domain>, a separate origin,
+	//   1. Uploaded bytes are served from files.<domain>, a separate origin,
 	//      so an uploaded .html cannot run as first-party script on the page
 	//      origin. An IP address cannot be split that way, and a second PORT
 	//      cannot either (cookies ignore ports).
@@ -404,7 +404,7 @@ func main() {
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
 	magic.Issuers = []certmagic.Issuer{acme}
 
-	// BOTH names. file.<domain> is a real origin serving real bytes, so it
+	// BOTH names. files.<domain> is a real origin serving real bytes, so it
 	// needs a real certificate — and it needs its own DNS A record, which is
 	// why `domain set` creates two.
 	//

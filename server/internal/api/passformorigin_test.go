@@ -11,7 +11,7 @@ import (
 )
 
 // domainAPI is a handler whose server has a real domain, so the origin split
-// is live and /view is served from file.<domain>.
+// is live and /view is served from files.<domain>.
 func domainAPI(t *testing.T, name string) http.Handler {
 	t.Helper()
 	dom, err := domain.Load(t.TempDir()+"/domain", "203.0.113.7")
@@ -38,7 +38,7 @@ func TestThePasswordFormPostsToTheAppOrigin(t *testing.T) {
 	id := createProtectedShare(t, h, "s3cret")
 
 	req := httptest.NewRequest("GET", "/view/"+id+"/whatever", nil)
-	req.Host = "file.drop.example.com"
+	req.Host = "files.drop.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 

@@ -39,7 +39,7 @@ func createProtectedFile(t *testing.T, h http.Handler, pw, name, content string)
 // fetch metadata and access cookies.
 func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 	r := httptest.NewRequest("GET", path, nil)
-	r.Host = "file.drop.example.com"
+	r.Host = "files.drop.example.com"
 	if dest != "" {
 		r.Header.Set("Sec-Fetch-Dest", dest)
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -53,7 +53,7 @@ func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 	return r
 }
 
-// Every user's uploads are served from ONE origin, file.<domain>. So an
+// Every user's uploads are served from ONE origin, files.<domain>. So an
 // uploaded .html is same-origin with every other share's payload, and the
 // viewer's access cookie rides along on the subresource loads that page can
 // make. An <iframe> (or a <script>) is a document context the embedding page
@@ -95,7 +95,7 @@ func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
 // An uploaded page runs on the file origin, so its script is same-origin with
 // every other share's bytes. The sandbox puts it in an OPAQUE origin instead:
 // it can still render and run its own script, but it cannot read a response
-// from file.<domain> through any channel — not an iframe's document, not a
+// from files.<domain> through any channel: not an iframe's document, not a
 // canvas, not a credentialed fetch. allow-same-origin would hand that
 // privilege straight back and must never appear.
 func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {

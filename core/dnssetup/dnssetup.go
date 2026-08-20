@@ -13,8 +13,8 @@ import (
 	"hyperdrop/core/api"
 )
 
-// FileRelHost is the RELATIVE record host for the file origin: "file" for
-// the apex, else "file." prefixed onto the links host. api.ShareHost owns
+// FileRelHost is the RELATIVE record host for the file origin: "files" for
+// the apex, else "files." prefixed onto the links host. api.ShareHost owns
 // the label; this owns the relative-name arithmetic ("@" is not a label).
 func FileRelHost(host string) string {
 	if host == "@" || host == "" {
@@ -47,7 +47,7 @@ type Record struct {
 }
 
 // Records plans BOTH A records for domain pointing at ip: the links host and
-// its file origin. Uploaded bytes are served from file.<domain>, a separate
+// its file origin. Uploaded bytes are served from files.<domain>, a separate
 // origin, so that an uploaded page cannot run first-party on the page origin;
 // without the second record its certificate never issues and every file link
 // dies.

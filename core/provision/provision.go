@@ -137,7 +137,7 @@ type Request struct {
 	PublicAddress string
 	// Domain is the custom domain the server serves on. REQUIRED unless
 	// AllowPrivate: share pages are served on it and uploaded files on
-	// file.<domain>, which is what keeps an uploaded page off the origin
+	// files.<domain>, which is what keeps an uploaded page off the origin
 	// holding the listings and the password form. It also needs its own DNS
 	// A record alongside the apex one.
 	Domain string

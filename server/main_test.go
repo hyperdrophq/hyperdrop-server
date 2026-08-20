@@ -87,7 +87,7 @@ func TestResolveBoot(t *testing.T) {
 
 func TestCertSubjects(t *testing.T) {
 	got := certSubjects("drop.example.com", "203.0.113.7")
-	want := []string{"drop.example.com", "file.drop.example.com", "203.0.113.7"}
+	want := []string{"drop.example.com", "files.drop.example.com", "203.0.113.7"}
 	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Fatalf("got %v", got)
 	}

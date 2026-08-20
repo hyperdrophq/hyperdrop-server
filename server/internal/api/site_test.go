@@ -23,7 +23,7 @@ func siteShare(t *testing.T, h http.Handler, files ...string) string {
 // answer once a domain is configured.
 func fileGet(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
 	t.Helper()
-	return req(t, h, "GET", "file.drop.example.com", path)
+	return req(t, h, "GET", "files.drop.example.com", path)
 }
 
 // The bug this whole route exists for. A page served at /view/{id}/{slug}
@@ -167,7 +167,7 @@ func TestSiteRefusesAProtectedShare(t *testing.T) {
 	cookies := unlockCookies(t, h, cr.ID, "hunter2")
 	for _, p := range []string{"/site/" + cr.ID + "/", "/site/" + cr.ID + "/index.html"} {
 		r := httptest.NewRequest("GET", p, nil)
-		r.Host = "file.drop.example.com"
+		r.Host = "files.drop.example.com"
 		for _, c := range cookies {
 			r.AddCookie(c)
 		}
@@ -196,7 +196,7 @@ func TestSiteIsPinnedToTheFileOrigin(t *testing.T) {
 		t.Fatalf("/site on the app origin = %d, want 308", rec.Code)
 	}
 	if got, want := rec.Header().Get("Location"),
-		"https://file.drop.example.com/site/"+id+"/index.html"; got != want {
+		"https://files.drop.example.com/site/"+id+"/index.html"; got != want {
 		t.Errorf("Location = %q, want %q", got, want)
 	}
 	if rec := req(t, h, "POST", "drop.example.com", "/site/"+id+"/index.html"); rec.Code != 404 {

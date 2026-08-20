@@ -21,7 +21,7 @@ import (
 type originClass int
 
 const (
-	onFile  originClass = iota // uploaded bytes: file.<domain> only
+	onFile  originClass = iota // uploaded bytes: files.<domain> only
 	onApp                      // our own pages: <domain> only
 	anyHost                    // deliberately unpinned
 )
@@ -103,7 +103,7 @@ func samplePath(pattern string) string {
 
 const (
 	guardApp  = "drop.example.com"
-	guardFile = "file.drop.example.com"
+	guardFile = "files.drop.example.com"
 )
 
 // Every registered route is classified, and every classification is a route

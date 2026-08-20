@@ -14,7 +14,7 @@ import (
 // the real certificate.
 //
 // No response header fixes that; the browser's trust boundary IS the origin.
-// So payload bytes get their own hostname, `file.<domain>`, exactly as every
+// So payload bytes get their own hostname, `files.<domain>`, exactly as every
 // comparable file host does (raw.githubusercontent.com, *.googleusercontent.com).
 // Script that runs there is on a throwaway origin with no reach into the app.
 //
@@ -24,7 +24,7 @@ import (
 // fileLabel is the subdomain payloads are served from. The client's copy is
 // core/api.fileOriginLabel; a sync test in core/api/fileorigin_test.go pins
 // the two together.
-const fileLabel = "file."
+const fileLabel = "files."
 
 // ShareHost is the hostname uploaded bytes are served from. Exported because
 // the certificate order, the DNS records and the client's link building all
@@ -156,6 +156,12 @@ func hostOnly(host string) string {
 // per request, not captured: the domain can be set, changed or removed at
 // runtime through PUT /api/domain, and a router holding a stale pair would
 // keep serving payloads on the app origin after the change.
+//
+// The 308 below is load-bearing, not a recovery path: the client composes
+// every copied link on the APP origin so the pasted URL shows the bare
+// domain, and this redirect is the first hop of every view/download/zip
+// link anyone holds. Its Location never carries a fragment (RequestURI
+// cannot), so a fragment a link was shared with survives the hop.
 func originRouter(origins func() Origins, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o := origins()

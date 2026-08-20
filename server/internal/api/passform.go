@@ -112,7 +112,7 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 		Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil,
 		// The password is entered on the app origin but the files download
-		// from file.<domain>, so the cookie is scoped to the registrable
+		// from files.<domain>, so the cookie is scoped to the registrable
 		// domain and reaches both. Empty (host-only) when there is no split.
 		Domain: h.origins().CookieDomain(),
 	})
@@ -148,7 +148,7 @@ var passwordFormTmpl = template.Must(template.New("pw").Parse(`<!doctype html>
 //
 // It must be ABSOLUTE whenever this form is rendered on the FILE origin,
 // which is the common case: a single-file share's links are /view and
-// /download, both served from file.<domain>, and the gate renders the form in
+// /download, both served from files.<domain>, and the gate renders the form in
 // place there. A relative action resolved against that origin, where /unlock
 // is pinned away, and Misrouted 404s anything that is not a GET, so entering
 // the correct password answered
