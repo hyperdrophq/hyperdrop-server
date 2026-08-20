@@ -66,8 +66,16 @@ func slugResolve(r *http.Request, sh store.Share) resolution {
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
 	inline := rt.inline
-	sh, ok := h.visibleShare(r)
+	sh, ok := h.visibleShareAny(r)
 	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	// A receive request is invisible on every public read. The ONE exception
+	// is its owner's own bearer fetch on the download route (Quick Look,
+	// `hyperdrop fetch`): that read is authenticated, not public, and without
+	// it the owner could receive files they can never open.
+	if sh.Receive && !(rt.allowBearer && h.bearerOwns(r, sh)) {
 		http.NotFound(w, r)
 		return
 	}

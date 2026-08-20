@@ -64,6 +64,8 @@ var routeOrigins = map[string]originClass{
 	"/site/{id}/{path...}":     onFile,
 	"/download/{id}/{path...}": onFile,
 	"/zip/{id}":                onFile,
+	"/req/{id}":                onApp,
+	"/req/{id}/files/{name}":   onApp,
 }
 
 // muxPatternRE pulls the path out of every mux registration in api.go.

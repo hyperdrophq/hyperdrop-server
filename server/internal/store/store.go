@@ -143,6 +143,21 @@ type Share struct {
 	// check it against yet; /share resolves it at serve time and falls back to
 	// the listing when it names nothing.
 	Entry string `json:"entry,omitempty"`
+	// Receive marks a REQUEST: a container strangers fill through the public
+	// /req/{id} page. Its content is never served publicly (visibleShare
+	// refuses receive shares); the upload page and the anonymous PUT are its
+	// only public surface. Immutable after creation.
+	Receive bool `json:"receive,omitempty"`
+	// Note is the message the request's upload page shows. Receive only.
+	Note string `json:"note,omitempty"`
+	// Closed stops a request accepting uploads; its page says so. Receive
+	// only.
+	Closed bool `json:"closed,omitempty"`
+	// MaxBytes/MaxFiles cap what a request accepts IN TOTAL, checked by the
+	// public upload handler before any byte is read. Receive only; the API
+	// defaults them at creation, so 0 never reaches disk.
+	MaxBytes int64 `json:"maxBytes,omitempty"`
+	MaxFiles int   `json:"maxFiles,omitempty"`
 	// Live marks a share served by relay from its owner's connected client
 	// (server/internal/live). The json:"-" tag is a safety property, not
 	// tidiness: a live share must never be writable into a meta.json by ANY
@@ -246,6 +261,13 @@ type CreateOptions struct {
 	Entry        string     // relpath /share opens instead of the listing; "" = the listing
 	PasswordHash string     // bcrypt hash, or "" for an open share
 	ExpiresAt    *time.Time // nil = never
+	// Receive/Note/MaxBytes/MaxFiles create a REQUEST (see Share.Receive).
+	// The API layer owns the defaults and refuses the combinations a request
+	// cannot carry (manifest, entry, expiry).
+	Receive  bool
+	Note     string
+	MaxBytes int64
+	MaxFiles int
 	// Files declares the share's expected files up front: each becomes a
 	// pending FileEntry with a pre-minted slug, so links exist before the
 	// first byte is uploaded.
@@ -269,6 +291,12 @@ type Store struct {
 	Limits func(owner string) (quota, maxShare int64)
 	// secret is the per-server HMAC key (see Secret).
 	secret []byte
+	// receiveMu guards receiveClaims: names handed to in-flight receive
+	// uploads (mapped to the sender's declared size), per share id, so two
+	// simultaneous senders of report.pdf get report.pdf and report-2.pdf
+	// rather than one shared staging file. See ClaimReceiveName.
+	receiveMu     sync.Mutex
+	receiveClaims map[string]map[string]int64
 	// replayGate bounds CONCURRENT full replays of big non-compact logs (the
 	// capped-read fallback): a listing page reads 16 shares at once, and 16
 	// simultaneous O(files) replays of fat dirty shares is the transient
@@ -593,6 +621,8 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		Entry:     opts.Entry,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
+		Receive: opts.Receive, Note: opts.Note,
+		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
 		Files: files,
 	}
 	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {

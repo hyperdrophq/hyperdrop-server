@@ -55,6 +55,21 @@ func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) 
 // or loadPublicShare, so a live share answers all of them with no second
 // implementation.
 func (h *handler) visibleShare(r *http.Request) (store.Share, bool) {
+	sh, ok := h.visibleShareAny(r)
+	// A receive request's content is NEVER served publicly: its only public
+	// surface is /req/{id} and the upload PUT, which resolve it through
+	// visibleRequest instead. Refusing here covers every read route in one
+	// place, so a new consumer of visibleShare inherits the containment.
+	if !ok || sh.Receive {
+		return store.Share{}, false
+	}
+	return sh, true
+}
+
+// visibleShareAny is visibleShare without the kind rule: exists, not
+// expired, owner active. The /req handlers and /unlock (which must keep
+// resolving password-protected requests) build on it.
+func (h *handler) visibleShareAny(r *http.Request) (store.Share, bool) {
 	sh, err := h.st.Get(r.PathValue("id"))
 	if err != nil {
 		rec, ok := h.liveReg.Get(r.PathValue("id"))
@@ -68,6 +83,17 @@ func (h *handler) visibleShare(r *http.Request) (store.Share, bool) {
 	// A suspended, expired, or deleted owner takes their public links with
 	// them — same 404 as an expired share; re-enabling restores everything.
 	if u, err := h.um.Get(sh.Owner); err != nil || !u.Active(time.Now()) {
+		return store.Share{}, false
+	}
+	return sh, true
+}
+
+// visibleRequest resolves a receive request for the /req routes: same
+// existence rules, and anything that is NOT a request answers 404, so a
+// share id pasted into a /req URL reveals nothing.
+func (h *handler) visibleRequest(r *http.Request) (store.Share, bool) {
+	sh, ok := h.visibleShareAny(r)
+	if !ok || !sh.Receive {
 		return store.Share{}, false
 	}
 	return sh, true
@@ -131,7 +157,9 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, sh store
 // form with a 401 and an error message.
 func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sh, ok := h.visibleShare(r)
+	// Any kind: this is how a password-protected RECEIVE request's form
+	// submits too, so the kind rule cannot apply here.
+	sh, ok := h.visibleShareAny(r)
 	if !ok || sh.PasswordHash == "" {
 		http.NotFound(w, r)
 		return
@@ -153,6 +181,9 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	// "/\evil.com" would become "//evil.com" too) — otherwise fall back to
 	// the share's own listing.
 	next := "/share/" + id
+	if sh.Receive {
+		next = "/req/" + id
+	}
 	if u, err := url.Parse(r.FormValue("next")); err == nil && u.Scheme == "" && u.Host == "" &&
 		strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") &&
 		!strings.Contains(u.Path, "\\") {

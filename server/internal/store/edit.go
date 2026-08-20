@@ -45,6 +45,12 @@ type UpdateOptions struct {
 	Name         string // valid and trimmed; the API layer has already checked it
 	SetEntry     bool
 	Entry        string // "" with SetEntry = back to the file listing
+	// SetClosed/SetNote mutate a request (Share.Receive); the API layer
+	// refuses them on ordinary shares.
+	SetClosed bool
+	Closed    bool
+	SetNote   bool
+	Note      string // valid and trimmed; the API layer has already checked it
 }
 
 // hasDue reports whether any pending action's time has come.
@@ -153,6 +159,14 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	// that is not a relative path.
 	if opts.SetEntry {
 		sh.Entry = opts.Entry
+	}
+	// Never scheduled either: open/closed is a switch the owner flips and
+	// the upload page reads live, and the note is page copy, not access.
+	if opts.SetClosed {
+		sh.Closed = opts.Closed
+	}
+	if opts.SetNote {
+		sh.Note = opts.Note
 	}
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err

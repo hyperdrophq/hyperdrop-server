@@ -1,0 +1,350 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// createRequest makes a receive request and returns its id.
+func createRequest(t *testing.T, h http.Handler, body string) string {
+	t.Helper()
+	rec := doReq(t, h, "POST", "/api/shares", testToken, body)
+	if rec.Code != 201 {
+		t.Fatalf("create request = %d %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	return resp.ID
+}
+
+func TestCreateReceiveRequestFieldsAndDefaults(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"logs from alex","receive":true,"note":"the crash logs please"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Receive  bool   `json:"receive"`
+		Note     string `json:"note"`
+		Closed   bool   `json:"closed"`
+		MaxBytes int64  `json:"maxBytes"`
+		MaxFiles int    `json:"maxFiles"`
+	}
+	unmarshal(t, rec, &out)
+	if !out.Receive || out.Note != "the crash logs please" || out.Closed {
+		t.Fatalf("fields = %+v", out)
+	}
+	// The caps are OPT-IN: unset stays 0 (unlimited), the owner's quota
+	// being the standing bound.
+	if out.MaxBytes != 0 || out.MaxFiles != 0 {
+		t.Fatalf("caps should default to unlimited: %+v", out)
+	}
+}
+
+func TestCreateReceiveRequestRefusals(t *testing.T) {
+	h := newTestAPI(t)
+	for name, body := range map[string]string{
+		"manifest":          `{"name":"x","receive":true,"files":[{"path":"a.txt","size":1}]}`,
+		"entry":             `{"name":"x","receive":true,"entry":"index.html"}`,
+		"expiry":            `{"name":"x","receive":true,"expiresInSeconds":60}`,
+		"reservation":       `{"name":"x","receive":true,"reserveBytes":10}`,
+		"no name":           `{"receive":true}`,
+		"caps off receive":  `{"name":"x","maxFiles":5}`,
+		"note off receive":  `{"name":"x","note":"hi"}`,
+		"negative cap":      `{"name":"x","receive":true,"maxFiles":-1}`,
+		"note too long":     `{"name":"x","receive":true,"note":"` + strings.Repeat("n", 501) + `"}`,
+	} {
+		if rec := doReq(t, h, "POST", "/api/shares", testToken, body); rec.Code != 400 {
+			t.Errorf("%s: code = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// The default listing is ordinary shares only; ?kind=receive is the
+// requests scope; anything else is refused rather than silently everything.
+func TestListingScopesRequestsOut(t *testing.T) {
+	h := newTestAPI(t)
+	createShare(t, h, "plain")
+	reqID := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), reqID) {
+		t.Fatalf("default listing leaked the request: %d %s", rec.Code, rec.Body)
+	}
+	rec = doReq(t, h, "GET", "/api/shares?kind=receive", testToken, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), reqID) ||
+		strings.Contains(rec.Body.String(), `"name":"plain"`) {
+		t.Fatalf("receive listing = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/api/shares?kind=bogus", testToken, ""); rec.Code != 400 {
+		t.Fatalf("bogus kind = %d", rec.Code)
+	}
+}
+
+func TestPatchRequestCloseReopenAndNote(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":true}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"closed":true`) {
+		t.Fatalf("close = %d %s", rec.Code, rec.Body)
+	}
+	rec = doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":false,"note":"updated"}`)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"closed":true`) ||
+		!strings.Contains(rec.Body.String(), `"note":"updated"`) {
+		t.Fatalf("reopen = %d %s", rec.Code, rec.Body)
+	}
+	// The publish-side fields cannot apply to a request.
+	for name, body := range map[string]string{
+		"entry":     `{"entry":"index.html"}`,
+		"expiry":    `{"expiresInSeconds":60}`,
+		"scheduled": `{"password":"pw","applyInSeconds":60}`,
+	} {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 400 {
+			t.Errorf("%s on request = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	// And the receive-side fields cannot apply to an ordinary share.
+	plain := createShare(t, h, "plain")
+	for name, body := range map[string]string{
+		"closed": `{"closed":true}`,
+		"note":   `{"note":"hi"}`,
+	} {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+plain, testToken, body); rec.Code != 400 {
+			t.Errorf("%s on share = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// The heart of the feature: an anonymous PUT lands a file in the request,
+// a colliding name is renamed rather than overwritten, and the response
+// carries nothing an uploader could fetch back.
+func TestReceiveUploadAndAutoRename(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	rec := doReq(t, h, "PUT", "/req/"+id+"/files/report.pdf", "", "first sender")
+	if rec.Code != 201 {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "slug") {
+		t.Fatalf("upload response leaks a slug: %s", rec.Body)
+	}
+	rec = doReq(t, h, "PUT", "/req/"+id+"/files/report.pdf", "", "second sender!")
+	if rec.Code != 201 || !strings.Contains(rec.Body.String(), "report-2.pdf") {
+		t.Fatalf("collision = %d %s", rec.Code, rec.Body)
+	}
+	// The owner sees both, intact.
+	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if !strings.Contains(rec.Body.String(), "report.pdf") ||
+		!strings.Contains(rec.Body.String(), "report-2.pdf") {
+		t.Fatalf("owner view = %s", rec.Body)
+	}
+}
+
+func TestReceiveUploadRefusals(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	// Bad names never commit: a slash smuggled percent-encoded is a 400
+	// here; a plain dot segment is the mux's own clean-and-redirect, which
+	// is equally not an accepted upload.
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a%2Fb.txt", "", "x"); rec.Code != 400 {
+		t.Errorf("encoded slash = %d", rec.Code)
+	}
+	for _, path := range []string{
+		"/req/" + id + "/files/..",
+		"/req/" + id + "/files/%2E%2E",
+	} {
+		if rec := doReq(t, h, "PUT", path, "", "x"); rec.Code == 201 {
+			t.Errorf("%s was accepted", path)
+		}
+	}
+	// A missing Content-Length cannot be cap-checked and is refused.
+	req := httptest.NewRequest("PUT", "/req/"+id+"/files/a.txt", nil)
+	req.Body = http.NoBody
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusLengthRequired {
+		t.Fatalf("no length = %d", rec.Code)
+	}
+	// Unknown id and an ORDINARY share's id are the same 404.
+	if rec := doReq(t, h, "PUT", "/req/zzzzzzzzzz/files/a.txt", "", "x"); rec.Code != 404 {
+		t.Fatalf("unknown id = %d", rec.Code)
+	}
+	plain := createShare(t, h, "plain")
+	if rec := doReq(t, h, "PUT", "/req/"+plain+"/files/a.txt", "", "x"); rec.Code != 404 {
+		t.Fatalf("share id on /req = %d", rec.Code)
+	}
+	// Closed refuses with its own code.
+	doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":true}`)
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "x"); rec.Code != 403 {
+		t.Fatalf("closed = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestReceiveCapsRefuseBeforeBytes(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true,"maxFiles":1,"maxBytes":100}`)
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/big.bin", "", strings.Repeat("x", 101)); rec.Code != 413 {
+		t.Fatalf("over byte cap = %d", rec.Code)
+	}
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "ok"); rec.Code != 201 {
+		t.Fatalf("first = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "PUT", "/req/"+id+"/files/b.txt", "", "no")
+	if rec.Code != 413 || !strings.Contains(rec.Body.String(), "request-full") {
+		t.Fatalf("over file cap = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The containment rule: a request answers 404 on EVERY public read route.
+// Its only public surface is the upload page and the upload PUT.
+func TestReceiveShareIsInvisibleOnPublicReadRoutes(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/secret.txt", "", "private"); rec.Code != 201 {
+		t.Fatalf("upload = %d", rec.Code)
+	}
+	// The slug, via the owner API, to probe the payload routes with a REAL one.
+	var sh struct {
+		Files []struct {
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
+	slug := sh.Files[0].Slug
+	for _, path := range []string{
+		"/share/" + id,
+		"/share/" + id + "/status",
+		"/view/" + id + "/" + slug,
+		"/download/" + id + "/" + slug,
+		"/zip/" + id,
+		"/card/" + id + "/poster.jpg",
+		"/site/" + id + "/index.html",
+	} {
+		if rec := doReq(t, h, "GET", path, "", ""); rec.Code != 404 {
+			t.Errorf("%s = %d, want 404", path, rec.Code)
+		}
+	}
+	// The one exception: the OWNER's bearer fetch on the download route
+	// (Quick Look, `hyperdrop fetch`) is authenticated, not public, and
+	// without it received files could never be opened. /view stays 404
+	// even with the bearer.
+	rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, testToken, "")
+	if rec.Code != 200 || rec.Body.String() != "private" {
+		t.Fatalf("owner bearer download = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, h, "GET", "/view/"+id+"/"+slug, testToken, ""); rec.Code != 404 {
+		t.Fatalf("bearer on /view = %d, want 404", rec.Code)
+	}
+}
+
+func TestReceivePageStates(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"logs from alex","receive":true,"note":"crash logs please"}`)
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/already-there.txt", "", "x"); rec.Code != 201 {
+		t.Fatalf("seed upload = %d", rec.Code)
+	}
+	rec := doReq(t, h, "GET", "/req/"+id, "", "")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "logs from alex") ||
+		!strings.Contains(body, "crash logs please") {
+		t.Fatalf("page = %d %s", rec.Code, body)
+	}
+	// Blind drop: the page never lists what the request already holds.
+	if strings.Contains(body, "already-there.txt") {
+		t.Fatal("upload page leaks received file names")
+	}
+	doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":true}`)
+	rec = doReq(t, h, "GET", "/req/"+id, "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "no longer accepting") {
+		t.Fatalf("closed page = %d", rec.Code)
+	}
+	// An ordinary share's id renders nothing here.
+	plain := createShare(t, h, "plain")
+	if rec := doReq(t, h, "GET", "/req/"+plain, "", ""); rec.Code != 404 {
+		t.Fatalf("share id on /req page = %d", rec.Code)
+	}
+}
+
+// A protected request gates the page behind the shared password form, the
+// PUT behind the unlock cookie, and the unlock POST keeps working for it.
+func TestReceivePasswordGate(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true,"password":"pw1"}`)
+	rec := doReq(t, h, "GET", "/req/"+id, "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "password") {
+		t.Fatalf("protected page = %d", rec.Code)
+	}
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "x"); rec.Code != 401 {
+		t.Fatalf("PUT without cookie = %d", rec.Code)
+	}
+	// ?pw= on the request's OWN page mints the cookie (the /share route
+	// rightly 404s a request, so the shared unlockCookies helper cannot).
+	unlock := httptest.NewRequest("GET", "/req/"+id+"?pw=pw1", nil)
+	unlockRec := httptest.NewRecorder()
+	h.ServeHTTP(unlockRec, unlock)
+	cookies := unlockRec.Result().Cookies()
+	if unlockRec.Code != 200 || len(cookies) == 0 {
+		t.Fatalf("no cookie from /req?pw= (code %d)", unlockRec.Code)
+	}
+	req := httptest.NewRequest("PUT", "/req/"+id+"/files/a.txt", strings.NewReader("x"))
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("PUT with cookie = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The owner sees an upload HAPPENING: a live claim surfaces as `incoming`
+// on the authed reads (with the sender's declared total) and disappears
+// when the upload settles.
+func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	_, release, err := st.ClaimReceiveName(id, "big.bin", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if !strings.Contains(rec.Body.String(), `"incoming"`) ||
+		!strings.Contains(rec.Body.String(), `"big.bin"`) ||
+		!strings.Contains(rec.Body.String(), `"total":1000`) {
+		t.Fatalf("getShare incoming: %s", rec.Body)
+	}
+	rec = doReq(t, h, "GET", "/api/shares?kind=receive", testToken, "")
+	if !strings.Contains(rec.Body.String(), `"big.bin"`) {
+		t.Fatalf("listing incoming: %s", rec.Body)
+	}
+	release()
+	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if strings.Contains(rec.Body.String(), `"incoming"`) {
+		t.Fatalf("incoming should clear on release: %s", rec.Body)
+	}
+}
+
+// A pasted request link unfurls: bots get an Open Graph card carrying the
+// name and note, never the upload page and never received content.
+func TestReceivePageUnfurlerCard(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"logs from alex","receive":true,"note":"crash logs please"}`)
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/secret.txt", "", "private"); rec.Code != 201 {
+		t.Fatalf("seed upload = %d", rec.Code)
+	}
+	rec := doReqUA(t, h, "/req/"+id, "Slackbot-LinkExpanding 1.0")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `og:title`) ||
+		!strings.Contains(body, "logs from alex") || !strings.Contains(body, "crash logs please") {
+		t.Fatalf("card = %d %s", rec.Code, body)
+	}
+	if strings.Contains(body, "secret.txt") || strings.Contains(body, "Drop files here") {
+		t.Fatal("card leaks content or renders the upload page")
+	}
+}

@@ -129,7 +129,28 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// posterImage serves a share's preview frame: GET /og/{id}/poster.jpg.
+// posterForOwner serves the share's stored preview to its authenticated
+// owner: GET /api/shares/{id}/poster. Unlike the public card route below, a
+// password on the share does not withhold the image here: the caller has
+// proven they own the share, and this is the thumbnail their own app shows
+// beside it. Cache-Control is private so no shared cache ever holds it.
+func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
+	sh, _, ok := h.ownedShareMeta(w, r)
+	if !ok {
+		return
+	}
+	data, err := h.st.Poster(sh.ID)
+	if err != nil {
+		writeErrorCode(w, http.StatusNotFound, "not-found", "share has no poster")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Write(data)
+}
+
+// posterImage serves a share's preview frame: GET /card/{id}/poster.jpg.
 //
 // The id is its own path segment because ServeMux wildcards must be whole
 // segments, and the trailing .jpg is kept because some crawlers still sniff

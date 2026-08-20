@@ -40,8 +40,27 @@ type listRow struct {
 	committed int32  // committed file count
 	files     int32  // total file count including pending
 	pos       int32  // this row's slot in sorted, so a drop needs no scan
-	owner     uint32 // index into shareIndex.owners
+	// owner packs the shareIndex.owners index with the receive flag in the
+	// top bit (see packOwnerRow): the row is exactly 64 bytes without it,
+	// and a bare bool pads it to 72, which the per-share memory budget
+	// (TestIndexRowCostStaysUnderBudget) rightly refuses. Read through
+	// ownerIdx/isReceive, never directly.
+	owner uint32
 }
+
+// receiveRowBit marks a request row inside listRow.owner. Owner indexes are
+// interned usernames, so they can never approach 1<<31.
+const receiveRowBit uint32 = 1 << 31
+
+func packOwnerRow(idx uint32, receive bool) uint32 {
+	if receive {
+		return idx | receiveRowBit
+	}
+	return idx
+}
+
+func (r *listRow) ownerIdx() uint32 { return r.owner &^ receiveRowBit }
+func (r *listRow) isReceive() bool  { return r.owner&receiveRowBit != 0 }
 
 type shareIndex struct {
 	mu   sync.Mutex
@@ -130,6 +149,7 @@ type shareRow struct {
 	expiresAt, due   int64
 	bytes            int64
 	committed, files int32
+	receive          bool
 }
 
 func rowFor(sh Share) shareRow {
@@ -150,7 +170,7 @@ func rowFor(sh Share) shareRow {
 func metaRow(sh Share, bytes int64, committed, files int32) shareRow {
 	r := shareRow{id: sh.ID, owner: sh.Owner, name: sh.Name,
 		createdAt: sh.CreatedAt.Unix(), expiresAt: unixOrZero(sh.ExpiresAt),
-		bytes: bytes, committed: committed, files: files}
+		bytes: bytes, committed: committed, files: files, receive: sh.Receive}
 	if r.owner == "" {
 		r.owner = "admin"
 	}
@@ -173,7 +193,7 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 	}
 	if row, ok := ix.rows[r.id]; ok {
 		ix.sideLocked(r)
-		prevBytes, prevOwner, known = row.bytes, ix.ownerName(row.owner), true
+		prevBytes, prevOwner, known = row.bytes, ix.ownerName(row.ownerIdx()), true
 		if row.createdAt != r.createdAt {
 			// Nothing in the API rewrites createdAt, but writeMeta is free to
 			// (tests do), and a stale sort key would misplace the row forever.
@@ -181,7 +201,7 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 		}
 		row.name, row.bytes = r.name, r.bytes
 		row.committed, row.files = r.committed, r.files
-		row.owner = ix.ownerID(r.owner)
+		row.owner = packOwnerRow(ix.ownerID(r.owner), r.receive)
 		return prevBytes, prevOwner, true
 	}
 
@@ -213,7 +233,8 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 	ix.sideLocked(r)
 	row := &listRow{id: r.id, name: r.name, createdAt: r.createdAt,
 		bytes: r.bytes, committed: r.committed, files: r.files,
-		owner: ix.ownerID(r.owner), pos: int32(len(ix.sorted))}
+		owner: packOwnerRow(ix.ownerID(r.owner), r.receive),
+		pos:   int32(len(ix.sorted))}
 	ix.rows[r.id] = row
 	ix.sorted = append(ix.sorted, row)
 	if r.createdAt < ix.newest {
@@ -296,7 +317,7 @@ func (ix *shareIndex) drop(id string) (bytes int64, owner string, known bool) {
 		}
 		return 0, "", false
 	}
-	bytes, owner = row.bytes, ix.ownerName(row.owner)
+	bytes, owner = row.bytes, ix.ownerName(row.ownerIdx())
 	ix.removeLocked(row)
 	return bytes, owner, true
 }
@@ -386,10 +407,19 @@ type ListQuery struct {
 	// gathered across all its shares; 0 = no budget. Bounds a page of many
 	// medium shares, which the per-share cap alone does not.
 	MaxPageFiles int
+	// Kind scopes the listing: "" = ordinary shares only (a request is not
+	// a share to any listing consumer), KindReceive = requests only.
+	Kind string
 }
 
+// KindReceive is ListQuery.Kind for requests (Share.Receive containers).
+const KindReceive = "receive"
+
 func (ix *shareIndex) matches(row *listRow, q ListQuery, nameLower string) bool {
-	if q.Owner != "" && ix.ownerName(row.owner) != q.Owner {
+	if q.Owner != "" && ix.ownerName(row.ownerIdx()) != q.Owner {
+		return false
+	}
+	if row.isReceive() != (q.Kind == KindReceive) {
 		return false
 	}
 	if nameLower != "" && !strings.Contains(strings.ToLower(row.name), nameLower) {
@@ -483,7 +513,7 @@ func (s *Store) IDsOwnedBy(owner string) []string {
 	defer s.index.mu.Unlock()
 	var ids []string
 	for id, row := range s.index.rows {
-		if s.index.ownerName(row.owner) == owner {
+		if s.index.ownerName(row.ownerIdx()) == owner {
 			ids = append(ids, id)
 		}
 	}

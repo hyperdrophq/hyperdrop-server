@@ -195,9 +195,11 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/restore/blobs/{hash}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.restorePutBlob))))
 	mux.Handle("PUT /api/restore/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.restorePutShare))))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadFile))))
+	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, h.deleteFile)))
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
 	mux.Handle("PUT /api/shares/{id}/poster", h.auth(refuseReadOnly(h.st, h.setPoster)))
+	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateShare))))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(refuseReadOnly(h.st, h.deleteShare)))
@@ -255,6 +257,12 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /download/{id}/{path...}", h.downloadFile)
 	mux.HandleFunc("GET /zip/{id}", h.zipShare)
 	mux.HandleFunc("POST /unlock/{id}", h.passwordSubmit)
+	// The receive-request surface: the upload page and the one ANONYMOUS
+	// write path the server has. The PUT wears the same write gates as
+	// every authed write; auth itself is the request id plus the password
+	// cookie when the request is protected.
+	mux.HandleFunc("GET /req/{id}", compressText(h.receivePage))
+	mux.HandleFunc("PUT /req/{id}/files/{name}", refuseReadOnly(h.st, refuseDegraded(h.st, h.receiveUpload)))
 	// Payload bytes answer only on files.<domain>; pages and the API only on
 	// <domain>. See origins.go for why that boundary is the fix and no
 	// response header is.
@@ -419,6 +427,22 @@ type shareOut struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
+	// HasPoster reports a stored preview sidecar, so a client can fetch the
+	// thumbnail without probing and 404ing per share.
+	HasPoster bool `json:"hasPoster,omitempty"`
+	// Receive marks a REQUEST (a container strangers fill through the public
+	// /req/{id} page); Note, Closed and the caps travel with it. The default
+	// listing excludes requests: clients ask for them with ?kind=receive.
+	Receive  bool   `json:"receive,omitempty"`
+	Note     string `json:"note,omitempty"`
+	Closed   bool   `json:"closed,omitempty"`
+	MaxBytes int64  `json:"maxBytes,omitempty"`
+	MaxFiles int    `json:"maxFiles,omitempty"`
+	// Incoming lists a request's uploads IN FLIGHT (claimed name, staged
+	// bytes, sender's declared total), so the owner watches an upload
+	// happen rather than only its result. Authed reads fill it (getShare,
+	// the receive listing); it is never on any public surface.
+	Incoming []incomingOut `json:"incoming,omitempty"`
 	// Pending mirrors scheduled password/expiry changes — hashes stay
 	// server-only, clients see only kind/when/set-vs-clear.
 	Pending []pendingOut `json:"pending,omitempty"`
@@ -436,6 +460,25 @@ type pendingOut struct {
 	Kind    string    `json:"kind"`
 	ApplyAt time.Time `json:"applyAt"`
 	Clear   bool      `json:"clear,omitempty"`
+}
+
+type incomingOut struct {
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
+	Total int64  `json:"total"`
+}
+
+// incomingFor maps a request's in-flight uploads for the authed DTOs; nil
+// for an ordinary share so the field stays absent.
+func (h *handler) incomingFor(sh store.Share) []incomingOut {
+	if !sh.Receive {
+		return nil
+	}
+	var out []incomingOut
+	for _, f := range h.st.IncomingReceive(sh.ID) {
+		out = append(out, incomingOut{Name: f.Name, Bytes: f.Bytes, Total: f.Total})
+	}
+	return out
 }
 
 // fileOut is a FileEntry as API responses show it — the stored mime stays
@@ -477,6 +520,8 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Entry: sh.Entry,
 		CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
+		Receive: sh.Receive, Note: sh.Note, Closed: sh.Closed,
+		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Pending: pending, Files: files,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
@@ -567,6 +612,10 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		// = the page /share opens. Not checked against the file list, which may
 		// legitimately be empty when this is set: /share resolves it at serve time.
 		Entry *string `json:"entry"`
+		// Closed/Note mutate a receive request (refused on ordinary shares):
+		// closed stops the /req page accepting uploads, note is its message.
+		Closed *bool   `json:"closed"`
+		Note   *string `json:"note"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
@@ -574,8 +623,24 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" &&
-		req.Name == nil && req.Entry == nil {
+		req.Name == nil && req.Entry == nil && req.Closed == nil && req.Note == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
+		return
+	}
+	if owned.Receive {
+		// A request's content is never published, so the publish-side fields
+		// cannot apply: no entry page, no expiry, and nothing schedulable
+		// (open/closed takes effect the moment it is set).
+		if req.Entry != nil || req.ExpiresInSeconds != nil || req.ApplyInSeconds > 0 {
+			writeError(w, http.StatusBadRequest, "a receive request takes no entry, expiry or scheduled change")
+			return
+		}
+	} else if req.Closed != nil || req.Note != nil {
+		writeError(w, http.StatusBadRequest, "closed and note apply to receive requests only")
+		return
+	}
+	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > receiveNoteLimit {
+		writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
 		return
 	}
 	if req.Entry != nil && *req.Entry != "" && !store.ValidRelPath(*req.Entry) {
@@ -640,6 +705,12 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	if req.Entry != nil {
 		opts.SetEntry, opts.Entry = true, *req.Entry
 	}
+	if req.Closed != nil {
+		opts.SetClosed, opts.Closed = true, *req.Closed
+	}
+	if req.Note != nil {
+		opts.SetNote, opts.Note = true, strings.TrimSpace(*req.Note)
+	}
 	if req.ApplyInSeconds == 0 {
 		if req.Password != nil {
 			opts.SetPassword, opts.PasswordHash = true, hash
@@ -653,7 +724,8 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
 		}
 	}
-	if opts.SetPassword || opts.SetExpiry || opts.SetName || opts.SetEntry {
+	if opts.SetPassword || opts.SetExpiry || opts.SetName || opts.SetEntry ||
+		opts.SetClosed || opts.SetNote {
 		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
 			return
 		}
@@ -728,6 +800,13 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			Path string `json:"path"`
 			Size int64  `json:"size"`
 		} `json:"files"`
+		// Receive creates a REQUEST: a container strangers fill through the
+		// public /req/{id} page. Note is the page's message; the caps bound
+		// what the request accepts in total (defaults when 0).
+		Receive  bool   `json:"receive"`
+		Note     string `json:"note"`
+		MaxBytes int64  `json:"maxBytes"`
+		MaxFiles int    `json:"maxFiles"`
 	}
 	// A LimitReader would truncate an oversized manifest into invalid JSON and
 	// report it as a syntax error — which is exactly how a 765k-file folder
@@ -763,6 +842,36 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Name = clean
 	}
+	if req.Receive {
+		// A request carries none of a share's publish-side machinery: no
+		// manifest (nothing is known up front), no entry page (its content
+		// is never served publicly), no expiry (close is the off switch),
+		// and no reservation (the owner is not about to upload).
+		if len(req.Files) > 0 || req.Entry != "" || req.ExpiresInSeconds != 0 || req.ReserveBytes != 0 {
+			writeError(w, http.StatusBadRequest, "a receive request takes no manifest, entry, expiry or reservation")
+			return
+		}
+		// The name titles the upload page, so unlike a share there is no
+		// filename to fall back on.
+		if req.Name == "" {
+			writeError(w, http.StatusBadRequest, "a receive request needs a name")
+			return
+		}
+		req.Note = strings.TrimSpace(req.Note)
+		if len(req.Note) > receiveNoteLimit {
+			writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
+			return
+		}
+		// The caps are opt-in: 0 stays 0 (unlimited), the owner's quota
+		// being the standing bound.
+		if req.MaxBytes < 0 || req.MaxFiles < 0 {
+			writeError(w, http.StatusBadRequest, "negative cap")
+			return
+		}
+	} else if req.Note != "" || req.MaxBytes != 0 || req.MaxFiles != 0 {
+		writeError(w, http.StatusBadRequest, "note and caps apply to receive requests only")
+		return
+	}
 	u := reqUser(r)
 	// Rate-limited per account, admin exempt (they own the box). Quotas cap
 	// how much a guest can STORE; this caps how fast they can create.
@@ -775,7 +884,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
-		Entry: req.Entry}
+		Entry:   req.Entry,
+		Receive: req.Receive, Note: req.Note,
+		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
 	}
@@ -828,7 +939,10 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, toShareOut(sh, u.IsAdmin()))
+	so := toShareOut(sh, u.IsAdmin())
+	so.HasPoster = h.st.HasPoster(sh.ID)
+	so.Incoming = h.incomingFor(sh)
+	writeJSON(w, http.StatusOK, so)
 }
 
 // Listing page bounds: an absent/invalid limit gets the default; nothing can
@@ -871,6 +985,15 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	q := store.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit,
 		MaxFiles: listMaxFilesPerShare, MaxPageFiles: listMaxFilesPerPage}
+	// The default listing is ordinary shares only; requests are their own
+	// scope (?kind=receive), so no existing consumer ever sees them.
+	switch kind := r.URL.Query().Get("kind"); kind {
+	case "", store.KindReceive:
+		q.Kind = kind
+	default:
+		writeError(w, http.StatusBadRequest, "kind takes receive")
+		return
+	}
 	if !u.IsAdmin() {
 		q.Owner = u.Username
 	}
@@ -893,7 +1016,12 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]shareOut, 0, len(shares))
 	for _, sh := range shares {
-		out = append(out, toShareOut(sh, u.IsAdmin()))
+		so := toShareOut(sh, u.IsAdmin())
+		// One os.Stat per row, bounded by the page limit; toShareOut itself
+		// stays a pure mapper with no store handle.
+		so.HasPoster = h.st.HasPoster(sh.ID)
+		so.Incoming = h.incomingFor(sh)
+		out = append(out, so)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"shares": out, "total": total, "offset": q.Offset, "totalBytes": totalBytes,

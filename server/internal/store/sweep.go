@@ -24,7 +24,10 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 	// the delete keeps its share (recordFile holds that lock too).
 	for _, id := range s.emptyCandidateIDs(time.Now().Add(-grace)) {
 		cond := func(sh Share) bool {
-			return !sh.HasCommitted() && time.Since(sh.CreatedAt) >= grace &&
+			// A receive share WAITS empty for a stranger to fill it: empty is
+			// its normal state, never abandonment, so the sweep must not
+			// touch it however old it grows.
+			return !sh.Receive && !sh.HasCommitted() && time.Since(sh.CreatedAt) >= grace &&
 				!s.hasRecentPart(id, grace)
 		}
 		if ok, _ := s.deleteIf(id, cond); ok {
