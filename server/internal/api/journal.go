@@ -21,6 +21,7 @@ type changeJournal struct {
 	mu      sync.Mutex
 	entries []journalEntry // ring, oldest first
 	head    uint64         // seq of the newest entry; 0 = never recorded
+	evicted uint64         // seq of the newest entry the capacity trim has ever dropped; 0 = none dropped yet
 }
 
 type journalEntry struct {
@@ -41,21 +42,35 @@ func newChangeJournal(instance string) *changeJournal {
 	return &changeJournal{instance: instance}
 }
 
-// Record appends one change. A change whose share and verdict match the
-// newest entry is skipped: recordFile fires once per COMMITTED FILE, and a
-// 20,000-file upload must not flush the ring.
+// Record appends one change. A change whose share, owner and verdict match
+// the newest entry re-sequences that entry in place instead of appending:
+// consecutive changes to one share collapse into a single ring entry whose
+// seq keeps advancing, so a 20,000-file upload or two back-to-back edits of
+// one share never grow the ring, and a caller already caught up on that
+// share (cursor at the entry's old seq) still sees the change on its next
+// read, because the entry's seq has moved past that cursor.
+//
+// Re-sequencing an entry never evicts anything by itself: only the capacity
+// trim below does, and it only ever removes entries physically distinct from
+// the one just coalesced. Since resets a cursor solely against what the trim
+// has actually dropped (evicted), so a share that only ever coalesces with
+// itself never forces its own reader into a reset.
 func (j *changeJournal) Record(owner, id string, deleted bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if n := len(j.entries); n > 0 {
-		last := j.entries[n-1]
+		last := &j.entries[n-1]
 		if last.shareID == id && last.owner == owner && last.deleted == deleted {
+			j.head++
+			last.seq = j.head
 			return
 		}
 	}
 	j.head++
 	j.entries = append(j.entries, journalEntry{seq: j.head, owner: owner, shareID: id, deleted: deleted})
 	if len(j.entries) > journalCapacity {
+		dropped := j.entries[:len(j.entries)-journalCapacity]
+		j.evicted = dropped[len(dropped)-1].seq
 		j.entries = j.entries[len(j.entries)-journalCapacity:]
 	}
 }
@@ -73,7 +88,7 @@ func (j *changeJournal) Since(cursor, owner string, admin bool, limit int) chang
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	since, ok := j.parse(cursor)
-	if !ok || (len(j.entries) > 0 && since+1 < j.entries[0].seq) || (len(j.entries) == 0 && since < j.head) {
+	if !ok || since < j.evicted || (len(j.entries) == 0 && since < j.head) {
 		return changeBatch{reset: true, next: j.cursorLocked(j.head)}
 	}
 	// Newest verdict per share wins; a second pass keeps journal order.

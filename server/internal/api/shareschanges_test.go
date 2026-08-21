@@ -118,6 +118,35 @@ func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
 	}
 }
 
+func TestChangesPagesWithMoreThenReportsTheRemainder(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "GET", "/api/shares/changes", testToken, "")
+	var boot changesResp
+	json.Unmarshal(rec.Body.Bytes(), &boot)
+
+	createShare(t, h, "one")
+	createShare(t, h, "two")
+	createShare(t, h, "three")
+
+	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor)+"&limit=2", testToken, "")
+	var first changesResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Reset || len(first.Changes) != 2 || !first.More {
+		t.Fatalf("first page = %+v, want 2 changes and more:true", first)
+	}
+
+	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(first.Cursor), testToken, "")
+	var rest changesResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &rest); err != nil {
+		t.Fatal(err)
+	}
+	if rest.Reset || len(rest.Changes) != 1 || rest.More {
+		t.Fatalf("continuation = %+v, want the remaining 1 change and more:false", rest)
+	}
+}
+
 func TestChangesIsNotSwallowedByTheShareIDRoute(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "GET", "/api/shares/changes", testToken, "")

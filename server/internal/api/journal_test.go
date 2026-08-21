@@ -113,6 +113,35 @@ func TestJournalResetsOnInstanceMismatchAndEvictedTail(t *testing.T) {
 	}
 }
 
+func TestJournalReportsAChangeCoalescedAfterTheCursorWasConsumed(t *testing.T) {
+	// A caught-up client (cursor == head) consumes share s1's newest entry,
+	// then s1 changes again with the same verdict and nothing else records in
+	// between. The coalesce path must re-sequence that entry rather than
+	// leave it behind, or the client never learns of the second change.
+	j := newChangeJournal("i1")
+	start := j.Since("", "alice", false, 100)
+
+	j.Record("alice", "s1", false)
+	b := j.Since(start.next, "alice", false, 100)
+	if len(b.entries) != 1 {
+		t.Fatalf("setup: want 1 entry, got %+v", b.entries)
+	}
+	// Client is now fully caught up: cursor == head.
+
+	j.Record("alice", "s1", false)
+
+	after := j.Since(b.next, "alice", false, 100)
+	if after.reset {
+		t.Fatalf("unexpected reset: %+v", after)
+	}
+	if len(after.entries) != 1 || after.entries[0].shareID != "s1" {
+		t.Fatalf("the second change to s1 was never reported: entries=%+v next=%q", after.entries, after.next)
+	}
+	if after.next == b.next {
+		t.Fatal("the cursor must advance when the coalesced change was reported")
+	}
+}
+
 func TestJournalCapsABatchAndSetsMore(t *testing.T) {
 	j := newChangeJournal("i1")
 	start := j.Since("", "alice", false, 100)
