@@ -50,6 +50,7 @@ type handler struct {
 	// changes wakes the long-poll watchers behind the Finder mount's live
 	// refresh; watchSem bounds how many connections each account may hold.
 	changes  *changeTracker
+	journal  *changeJournal
 	watchSem *fairSem
 	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
 	// the real 50 s park would take minutes. Zero = the default.
@@ -136,9 +137,15 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 			Grace: liveGraceFromEnv(), NewID: newLiveID(store.NewID, liveIDExists), NewSlug: store.NewUUID,
 		}),
 	}
-	// Every listing change becomes a wake for the long-poll watchers. The
-	// store calls this and knows nothing about HTTP.
-	st.SetChangeHook(func(owner, id string, deleted bool) { h.changes.Bump(owner) })
+	// h.changes.instance is 16 hex chars, so it holds no colon and the
+	// journal's cursor parse (split on the first colon) can never misread it.
+	h.journal = newChangeJournal(h.changes.instance)
+	// The journal records first, then the tracker wakes the watchers: a woken
+	// client's follow-up /changes read must already see the entry.
+	st.SetChangeHook(func(owner, id string, deleted bool) {
+		h.journal.Record(owner, id, deleted)
+		h.changes.Bump(owner)
+	})
 	return h
 }
 
@@ -184,6 +191,7 @@ func (h *handler) routes() http.Handler {
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
 	// regardless of registration order (pinned by a test).
 	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
+	mux.Handle("GET /api/shares/changes", h.auth(compressText(h.shareChanges)))
 	mux.Handle("GET /api/shares/{id}", h.auth(compressText(h.getShare)))
 	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
 	// frozen for cutover is exactly a box someone still wants a backup of.
