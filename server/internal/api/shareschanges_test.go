@@ -88,6 +88,36 @@ func TestChangesIsOwnerScoped(t *testing.T) {
 	}
 }
 
+func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
+	// The journal can name a share the store no longer holds: it was deleted
+	// between the journal write and this read, and coalescing may have eaten
+	// the tombstone entry. The handler answers with a deletion either way.
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+	routes := h.routes()
+
+	rec := doReq(t, routes, "GET", "/api/shares/changes", testToken, "")
+	var boot changesResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
+		t.Fatal(err)
+	}
+
+	h.journal.Record("admin", "no-such-id", false)
+
+	rec = doReq(t, routes, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
+	}
+	var after changesResp
+	json.Unmarshal(rec.Body.Bytes(), &after)
+	if after.Reset || len(after.Changes) != 1 || after.Changes[0].Deleted != "no-such-id" {
+		t.Fatalf("changes = %+v, want the no-such-id tombstone", after)
+	}
+}
+
 func TestChangesIsNotSwallowedByTheShareIDRoute(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "GET", "/api/shares/changes", testToken, "")
