@@ -46,6 +46,11 @@ func registry() []client {
 	return []client{claudeCode{}, claudeDesktop{}, cursor{}, codex{}, pi{}}
 }
 
+// FindClaude reports the absolute path of the claude CLI, or "" when it is
+// not installed. Exposed for agent-chat, which spawns the same binary the
+// connect flow drives.
+func FindClaude(e Env) string { return findClaude(e) }
+
 // List reports every known client's state.
 func List(e Env) []Status {
 	out := make([]Status, 0, 5)
