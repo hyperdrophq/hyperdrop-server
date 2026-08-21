@@ -138,7 +138,7 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 	}
 	// Every listing change becomes a wake for the long-poll watchers. The
 	// store calls this and knows nothing about HTTP.
-	st.SetChangeHook(h.changes.Bump)
+	st.SetChangeHook(func(owner, id string, deleted bool) { h.changes.Bump(owner) })
 	return h
 }
 

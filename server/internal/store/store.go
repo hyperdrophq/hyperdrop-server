@@ -354,35 +354,37 @@ type Store struct {
 	commitCaches    map[string]*commitCache
 	cacheEntryCount int
 	cacheBudget     int
-	// onChange is called with a share's owner whenever something a LISTING
-	// shows has changed — created, edited, deleted, swept, or a file
-	// committed. The API turns it into a wake for the long-poll watchers
-	// behind the Finder mount; a callback, so store never learns about HTTP.
-	// Unset = nobody is listening, which is every caller outside the API.
+	// onChange is called with a share's owner, its id, and whether the
+	// change was that share's deletion, whenever something a LISTING shows
+	// has changed (created, edited, deleted, swept, or a file committed).
+	// The API turns it into a wake for the long-poll watchers behind the
+	// Finder mount; a callback, so store never learns about HTTP. Unset =
+	// nobody is listening, which is every caller outside the API.
 	//
 	// Atomic rather than mutex-guarded: it is written once at construction
 	// but READ on every mutation, and main starts the housekeeping goroutine
-	// before the API installs it — so the write genuinely races the sweeper's
+	// before the API installs it, so the write genuinely races the sweeper's
 	// reads, while paying two atomic RMWs per commit to re-learn a pointer
 	// that never changes would not.
-	onChange atomic.Pointer[func(owner string)]
+	onChange atomic.Pointer[func(owner, id string, deleted bool)]
 }
 
 // SetChangeHook registers the listing-changed callback. Call it once, before
-// the store is serving.
-func (s *Store) SetChangeHook(fn func(owner string)) {
+// the store is serving. The hook receives which share changed and whether the
+// change was its deletion, so a change feed can be built without re-listing.
+func (s *Store) SetChangeHook(fn func(owner, id string, deleted bool)) {
 	s.onChange.Store(&fn)
 }
 
-// changed reports a listing change for owner. writeMeta calls it, which is
+// changed reports a listing change for a share. writeMeta calls it, which is
 // what makes a share-level edit (a rename, a password, an expiry) visible to
 // the mount; recordFile calls it separately, because a commit deliberately
 // bypasses writeMeta. Delete and the sweepers call it directly. A change that
 // happens to travel both paths fires twice, which is harmless: the watcher
 // coalesces on a 500 ms window.
-func (s *Store) changed(owner string) {
+func (s *Store) changed(owner, id string, deleted bool) {
 	if fn := s.onChange.Load(); fn != nil {
-		(*fn)(owner)
+		(*fn)(owner, id, deleted)
 	}
 }
 
@@ -924,11 +926,11 @@ func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
 	// what to subtract from the owner's totals.
 	s.dropShare(id, sh)
 	// Both sweepers (expiry, empty) delete through here, so this one call
-	// covers them too — a share vanishing under the user is exactly what a
+	// covers them too - a share vanishing under the user is exactly what a
 	// mounted listing has to learn about. The corrupt-meta path above
 	// deliberately says nothing: a share getRaw cannot read is not in any
 	// listing either, so nothing on screen changed.
-	s.changed(sh.Owner)
+	s.changed(sh.Owner, id, true)
 	// Only this share's blobs can have just become orphans, so GC exactly
 	// those; the periodic sweep's full GCBlobs still catches any stray.
 	hashes := make(map[string]bool, len(sh.Files))
@@ -1281,7 +1283,7 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 	if s.sources != nil && cm.SourceSHA256 != "" {
 		s.sources.note(meta.Owner, id, cm.SourceSHA256, cm.EncodeProfile, hash)
 	}
-	s.changed(meta.Owner)
+	s.changed(meta.Owner, id, false)
 	// The bytes are on disk now - stop counting them against the hold too.
 	s.ConsumeReservation(id, size)
 	return entry, nil
@@ -1635,7 +1637,7 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	}
 	s.noteShareMeta(sh)
 	s.refreshCacheLocked(id, sh.Files)
-	s.changed(sh.Owner)
+	s.changed(sh.Owner, id, false)
 	return nil
 }
 

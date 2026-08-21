@@ -13,7 +13,7 @@ type hookRec struct {
 	owners []string
 }
 
-func (r *hookRec) add(owner string) {
+func (r *hookRec) add(owner, id string, deleted bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.owners = append(r.owners, owner)
@@ -89,6 +89,45 @@ func TestChangeHookReportsTheOwningAccount(t *testing.T) {
 	}
 	if rec.seen("alice") {
 		t.Fatal("no other owner may be reported")
+	}
+}
+
+// hookEvent is one hook call as this test captures it.
+type hookEvent struct {
+	owner   string
+	id      string
+	deleted bool
+}
+
+func TestChangeHookCarriesShareIDAndDeletedFlag(t *testing.T) {
+	s := newTestStore(t)
+	var events []hookEvent
+	s.SetChangeHook(func(owner, id string, deleted bool) {
+		events = append(events, hookEvent{owner, id, deleted})
+	})
+
+	sh, err := s.CreateShare(CreateOptions{Name: "n", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 {
+		t.Fatal("creating a share must fire the hook")
+	}
+	last := events[len(events)-1]
+	if last.owner != "alice" || last.id != sh.ID || last.deleted {
+		t.Fatalf("create event = %+v, want owner alice, id %s, deleted false", last, sh.ID)
+	}
+
+	events = nil
+	if err := s.Delete(sh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 {
+		t.Fatal("deleting a share must fire the hook")
+	}
+	last = events[len(events)-1]
+	if last.id != sh.ID || !last.deleted {
+		t.Fatalf("delete event = %+v, want id %s deleted true", last, sh.ID)
 	}
 }
 

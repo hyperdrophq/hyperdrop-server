@@ -321,7 +321,7 @@ func TestARenameIsVisibleToSearchAndWakesTheWatcher(t *testing.T) {
 	id := createShare(t, h, "3 files")
 
 	woken := make(chan string, 8)
-	st.SetChangeHook(func(owner string) { woken <- owner })
+	st.SetChangeHook(func(owner, id string, deleted bool) { woken <- owner })
 
 	if rec := patchShare(t, h, id, `{"name":"Zebra Financials"}`); rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
