@@ -348,3 +348,94 @@ func TestReceivePageUnfurlerCard(t *testing.T) {
 		t.Fatal("card leaks content or renders the upload page")
 	}
 }
+
+// doReqCookies is doReq with a cookie jar, which is how a browser's second
+// request to a receive link carries what the first one handed it.
+func doReqCookies(t *testing.T, h http.Handler, method, path, body string,
+	cookies []*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestUploadPageMintsAVisitorCookie(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	rec := doReq(t, h, "GET", "/req/"+id, "", "")
+	if rec.Code != 200 {
+		t.Fatalf("page = %d", rec.Code)
+	}
+	var got *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == visitorCookieName(id) {
+			got = c
+		}
+	}
+	if got == nil {
+		t.Fatal("no visitor cookie set")
+	}
+	if !got.HttpOnly || got.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("weak cookie flags: %+v", got)
+	}
+	if got.Path != "/req/"+id {
+		t.Fatalf("path %q must scope the cookie to this link alone", got.Path)
+	}
+	// Host-only: the grouping token has no business on the file origin.
+	if got.Domain != "" {
+		t.Fatalf("domain %q, want host-only", got.Domain)
+	}
+	if !validVisitor(got.Value) {
+		t.Fatalf("minted value %q does not satisfy validVisitor", got.Value)
+	}
+}
+
+// A sender that already has a token keeps it, or every page reload would
+// look like a new sender.
+func TestVisitorCookieIsReusedNotReminted(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	first := doReq(t, h, "GET", "/req/"+id, "", "")
+	jar := first.Result().Cookies()
+	second := doReqCookies(t, h, "GET", "/req/"+id, "", jar)
+	for _, c := range second.Result().Cookies() {
+		if c.Name == visitorCookieName(id) {
+			t.Fatalf("re-minted a token the sender already had: %q", c.Value)
+		}
+	}
+}
+
+// The visitor cookie carries NO authority: it must not be readable as an
+// access cookie, and holding one must not open a protected link.
+func TestVisitorCookieGrantsNoAccess(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true,"password":"hunter2"}`)
+	if visitorCookieName(id) == "hd_"+id {
+		t.Fatal("visitor and access cookie names collide")
+	}
+	// A protected link hands out no visitor cookie until the password is
+	// answered, and an upload carrying only a hand-made one is still 401.
+	forged := &http.Cookie{Name: visitorCookieName(id), Value: "AbC-_0123456789abcdefg"}
+	rec := doReqCookies(t, h, "PUT", "/req/"+id+"/files/a.txt", "hello",
+		[]*http.Cookie{forged})
+	if rec.Code != 401 {
+		t.Fatalf("upload with only a visitor cookie = %d, want 401", rec.Code)
+	}
+}
+
+// A hand-crafted cookie must not smuggle an arbitrary string into share meta.
+func TestVisitorValueIsValidated(t *testing.T) {
+	for _, bad := range []string{"", "short", strings.Repeat("a", 23),
+		"has spaces here!!!!!!!", "twenty-two-chars-but/x"} {
+		if validVisitor(bad) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if !validVisitor("AbC-_0123456789abcdefg") {
+		t.Error("rejected a well-formed value")
+	}
+}

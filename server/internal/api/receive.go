@@ -1,8 +1,11 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"net/http"
 	"strings"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -14,6 +17,56 @@ import (
 // owner's quota is the standing bound, and a per-request cap exists only
 // when the owner asks for one at creation.
 const receiveNoteLimit = 500
+
+// visitorTTL is how long one sender's grouping token lives: long enough for a
+// slow drop of many files, short enough that a shared browser does not group
+// next week's sender with this one.
+const visitorTTL = 12 * time.Hour
+
+// visitorCookieName is the per-link grouping cookie. It carries NO authority:
+// no gate consults it, and it is scoped to this link's upload path so it never
+// reaches the file origin. "hdv_" cannot be read as the access cookie's
+// "hd_" + id, share ids being 10-char base58, an alphabet with no underscore.
+func visitorCookieName(id string) string { return "hdv_" + id }
+
+// validVisitor accepts only what visitorSession mints: 22 base64url
+// characters. Anything else is ignored and replaced, so nothing an uploader
+// supplies is ever recorded on a file entry.
+func validVisitor(v string) bool {
+	if len(v) != 22 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+			c >= '0' && c <= '9' || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// visitorSession returns this sender's grouping token, minting one when the
+// browser carries none. It is what turns "these six files" into "these six
+// files from ONE person". A sender that refuses cookies gets "", and is then
+// grouped as a sender of its own.
+func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id string) string {
+	if c, err := r.Cookie(visitorCookieName(id)); err == nil && validVisitor(c.Value) {
+		return c.Value
+	}
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	v := base64.RawURLEncoding.EncodeToString(buf)
+	http.SetCookie(w, &http.Cookie{
+		Name: visitorCookieName(id), Value: v,
+		Path: "/req/" + id, MaxAge: int(visitorTTL / time.Second),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
+	})
+	return v
+}
 
 // receivePage serves GET /req/{id}: the public upload page. A protected
 // request shows the shared password form first (same cookie, same lockout);
@@ -43,6 +96,9 @@ func (h *handler) receivePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noIndex(w)
+	// The sender's grouping token rides the uploads below automatically, so
+	// the page's JS never handles an identity of its own.
+	_ = h.visitorSession(w, r, sh.ID)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = receiveTmpl.Execute(w, receiveData{ID: sh.ID, Name: sh.Name,
 		Note: sh.Note, Closed: sh.Closed})
