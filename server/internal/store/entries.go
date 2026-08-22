@@ -179,19 +179,26 @@ type cappedEntries struct {
 	truncated bool
 }
 
-// readEntriesCapped streams a COMPACT log (see Share.EntriesCompact): the
-// first maxFiles valid records are decoded whole, every valid record is
+// readEntriesCapped streams a COMPACT log (see Share.EntriesCompact): a
+// window of maxFiles valid records is decoded whole, every valid record is
 // counted and summed, and peak live memory is O(maxFiles) however long the
 // log is. Skipped lines, torn-line handling and ValidRelPath filtering match
 // readEntries exactly, so on a genuinely compact log the window equals the
-// full replay's first maxFiles entries.
+// matching end of the full replay.
+//
+// newest picks WHICH end: false keeps the first maxFiles (the listing order a
+// published share is read in), true keeps the last (a receive link, where the
+// interesting entries are the ones that just arrived). The newest window
+// decodes every record rather than probing three fields, which is the price
+// of a tail: it is paid only by receive links, and memory stays O(maxFiles)
+// because entries beyond the window are evicted as they are passed.
 //
 // ok=false means the invariant could not be trusted: a del record, or a
-// record whose path collides with one already returned in the window (the
-// collisions an O(maxFiles) set can see; the flag's writers are what rule
-// out the rest). The caller falls back to the full replay, so a lying flag
-// costs performance, never correctness of the window.
-func (s *Store) readEntriesCapped(id string, maxFiles int) (cappedEntries, bool, error) {
+// record whose path collides with one already in the window (the collisions
+// an O(maxFiles) set can see; the flag's writers are what rule out the
+// rest). The caller falls back to the full replay, so a lying flag costs
+// performance, never correctness of the window.
+func (s *Store) readEntriesCapped(id string, maxFiles int, newest bool) (cappedEntries, bool, error) {
 	f, err := os.Open(s.entriesPath(id))
 	if errors.Is(err, fs.ErrNotExist) {
 		return cappedEntries{}, false, fs.ErrNotExist
@@ -218,6 +225,33 @@ func (s *Store) readEntriesCapped(id string, maxFiles int) (cappedEntries, bool,
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
+			continue
+		}
+		if newest {
+			// Every record is decoded, and the window slides: the oldest is
+			// dropped (and leaves the collision set with it) once a newer one
+			// arrives, so the ring holds the last maxFiles and nothing more.
+			var rec entryRecord
+			if err := json.Unmarshal(line, &rec); err != nil {
+				break // torn trailing write: the replay stops here too
+			}
+			if !ValidRelPath(rec.Path) {
+				continue
+			}
+			if rec.Op == entryDel {
+				return cappedEntries{}, false, nil
+			}
+			if _, dup := seen[rec.Path]; dup {
+				return cappedEntries{}, false, nil
+			}
+			seen[rec.Path] = struct{}{}
+			ce.files = append(ce.files, rec.FileEntry)
+			if len(ce.files) > maxFiles {
+				delete(seen, ce.files[0].Path)
+				ce.files = ce.files[1:]
+			}
+			ce.count++
+			ce.bytes += rec.Size
 			continue
 		}
 		if len(ce.files) < maxFiles {

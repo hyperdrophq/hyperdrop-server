@@ -237,7 +237,7 @@ func TestCappedStreamReturnsPrefixAndWholeShareTotals(t *testing.T) {
 		`{"op":"put","path":"c.txt","size":4,"slug":"s-c"}`,
 		`{"op":"put","path":"d.txt","size":8,"slug":"s-d"}`,
 	)
-	ce, ok, err := s.readEntriesCapped(sh.ID, 2)
+	ce, ok, err := s.readEntriesCapped(sh.ID, 2, false)
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v, want a trusted stream", ok, err)
 	}
@@ -260,7 +260,7 @@ func TestCappedStreamCapAtOrPastEndIsNotTruncated(t *testing.T) {
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
 	)
 	for _, limit := range []int{2, 3} {
-		ce, ok, err := s.readEntriesCapped(sh.ID, limit)
+		ce, ok, err := s.readEntriesCapped(sh.ID, limit, false)
 		if err != nil || !ok {
 			t.Fatalf("cap %d: ok=%v err=%v", limit, ok, err)
 		}
@@ -283,7 +283,7 @@ func TestCappedStreamBailsOnDel(t *testing.T) {
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
 		`{"op":"del","path":"a.txt"}`,
 	)
-	if _, ok, err := s.readEntriesCapped(sh.ID, 1); ok || err != nil {
+	if _, ok, err := s.readEntriesCapped(sh.ID, 1, false); ok || err != nil {
 		t.Fatalf("ok=%v err=%v, want a bail on the del", ok, err)
 	}
 }
@@ -301,7 +301,7 @@ func TestCappedStreamBailsOnWindowCollision(t *testing.T) {
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"a.txt","size":9,"slug":"s-a"}`,
 	)
-	if _, ok, err := s.readEntriesCapped(sh.ID, 5); ok || err != nil {
+	if _, ok, err := s.readEntriesCapped(sh.ID, 5, false); ok || err != nil {
 		t.Fatalf("in-window dup: ok=%v err=%v, want bail", ok, err)
 	}
 	// Collision from the TAIL onto a windowed path.
@@ -310,7 +310,7 @@ func TestCappedStreamBailsOnWindowCollision(t *testing.T) {
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
 		`{"op":"put","path":"a.txt","size":9,"slug":"s-a"}`,
 	)
-	if _, ok, err := s.readEntriesCapped(sh.ID, 1); ok || err != nil {
+	if _, ok, err := s.readEntriesCapped(sh.ID, 1, false); ok || err != nil {
 		t.Fatalf("tail-on-window dup: ok=%v err=%v, want bail", ok, err)
 	}
 }
@@ -328,7 +328,7 @@ func TestCappedStreamStopsAtTornLine(t *testing.T) {
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
 		`{"op":"put","path":"c.txt","siz`,
 	)
-	ce, ok, err := s.readEntriesCapped(sh.ID, 1)
+	ce, ok, err := s.readEntriesCapped(sh.ID, 1, false)
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
@@ -348,7 +348,7 @@ func TestCappedStreamSkipsInvalidPaths(t *testing.T) {
 		`{"op":"put","path":"../evil","size":1,"slug":"s-e"}`,
 		`{"op":"put","path":"a.txt","size":2,"slug":"s-a"}`,
 	)
-	ce, ok, err := s.readEntriesCapped(sh.ID, 5)
+	ce, ok, err := s.readEntriesCapped(sh.ID, 5, false)
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
@@ -366,7 +366,7 @@ func TestCappedStreamMissingLogIsErrNotExist(t *testing.T) {
 	if err := os.Remove(s.entriesPath(sh.ID)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.readEntriesCapped(sh.ID, 5); !errors.Is(err, fs.ErrNotExist) {
+	if _, _, err := s.readEntriesCapped(sh.ID, 5, false); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("err = %v, want fs.ErrNotExist", err)
 	}
 }
@@ -510,5 +510,77 @@ func TestWriteMetaForcesCompactTrue(t *testing.T) {
 	}
 	if !strings.Contains(metaOnDisk(t, s, sh.ID), `"entriesCompact": true`) {
 		t.Fatal("writeMeta did not force entriesCompact back to true")
+	}
+}
+
+// The newest window is the tail of the log, and its aggregates still cover
+// the whole share. This is what a receive link reads with: its owner is
+// watching for what just arrived.
+func TestReadEntriesCappedNewestKeepsTheTail(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	writeLog(t, s, sh.ID,
+		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
+		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
+		`{"op":"put","path":"c.txt","size":4,"slug":"s-c"}`,
+		`{"op":"put","path":"d.txt","size":8,"slug":"s-d"}`,
+	)
+	ce, ok, err := s.readEntriesCapped(sh.ID, 2, true)
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v, want a trusted stream", ok, err)
+	}
+	if len(ce.files) != 2 || ce.files[0].Path != "c.txt" || ce.files[1].Path != "d.txt" {
+		t.Fatalf("window = %+v, want the last two records", ce.files)
+	}
+	if ce.count != 4 || ce.bytes != 15 || !ce.truncated {
+		t.Fatalf("count/bytes/truncated = %d/%d/%v, want 4/15/true", ce.count, ce.bytes, ce.truncated)
+	}
+}
+
+// A log shorter than the window is not truncated, and keeps its order.
+func TestReadEntriesCappedNewestUnderTheWindow(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	writeLog(t, s, sh.ID,
+		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
+		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
+	)
+	ce, ok, err := s.readEntriesCapped(sh.ID, 10, true)
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if len(ce.files) != 2 || ce.files[0].Path != "a.txt" || ce.truncated {
+		t.Fatalf("window = %+v truncated=%v", ce.files, ce.truncated)
+	}
+}
+
+// The trust checks hold on the tail window too: a del record or a duplicate
+// path inside the window sends the caller back to the full replay.
+func TestReadEntriesCappedNewestRefusesDelAndDup(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	del, _ := s.CreateShare(CreateOptions{Name: "d", Owner: "alice"})
+	writeLog(t, s, del.ID,
+		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
+		`{"op":"del","path":"a.txt"}`,
+	)
+	if _, ok, err := s.readEntriesCapped(del.ID, 5, true); ok || err != nil {
+		t.Fatalf("a del record was trusted: ok=%v err=%v", ok, err)
+	}
+	dup, _ := s.CreateShare(CreateOptions{Name: "u", Owner: "alice"})
+	writeLog(t, s, dup.ID,
+		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
+		`{"op":"put","path":"a.txt","size":2,"slug":"s-a2"}`,
+	)
+	if _, ok, err := s.readEntriesCapped(dup.ID, 5, true); ok || err != nil {
+		t.Fatalf("a duplicate path was trusted: ok=%v err=%v", ok, err)
 	}
 }

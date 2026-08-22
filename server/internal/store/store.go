@@ -719,6 +719,13 @@ func (s *Store) GetCapped(id string, maxFiles int) (Share, error) {
 
 // capShare windows an already-loaded share's file list. Used where the whole
 // record had to be read anyway; the cheap path is getRawCapped.
+//
+// A RECEIVE LINK keeps the NEWEST entries, every other share the first. A
+// share is a thing published once and listed from the top; a receive link is
+// a stream someone keeps dropping into, where the interesting end is what
+// just arrived. Windowing it from the front hides every new arrival behind
+// the first hundred, which reads to its owner as a link that has silently
+// stopped working.
 func capShare(sh Share, maxFiles int) Share {
 	sh.FileCount = len(sh.Files)
 	sh.TotalBytes = 0
@@ -729,7 +736,11 @@ func capShare(sh Share, maxFiles int) Share {
 		// Copy rather than reslice: a window into the full slice keeps the
 		// whole replay's backing array alive, which is the cost being avoided.
 		files := make([]FileEntry, maxFiles)
-		copy(files, sh.Files[:maxFiles])
+		if sh.Receive {
+			copy(files, sh.Files[len(sh.Files)-maxFiles:])
+		} else {
+			copy(files, sh.Files[:maxFiles])
+		}
 		sh.Files, sh.Truncated = files, true
 	}
 	return sh
@@ -835,7 +846,7 @@ func (s *Store) getRawCapped(id string, maxFiles int) (Share, error) {
 		return Share{}, err
 	}
 	if sh.EntriesCompact {
-		ce, ok, cerr := s.readEntriesCapped(id, maxFiles)
+		ce, ok, cerr := s.readEntriesCapped(id, maxFiles, sh.Receive)
 		switch {
 		case errors.Is(cerr, fs.ErrNotExist):
 			// A meta with no log: creation didn't finish. Empty, not broken.

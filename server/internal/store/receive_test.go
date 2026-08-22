@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -168,5 +169,62 @@ func TestClaimCarriesTheSenderIntoIncoming(t *testing.T) {
 	got := s.IncomingReceive(sh.ID)
 	if len(got) != 1 || got[0].By != "SENDER0123456789012345" {
 		t.Fatalf("incoming = %+v", got)
+	}
+}
+
+// A receive link's row window keeps the NEWEST files. Its owner is watching
+// for what just arrived; a front window hides every new arrival behind the
+// first hundred, which is indistinguishable from a link that stopped working.
+func TestReceiveRowWindowKeepsTheNewestFiles(t *testing.T) {
+	s := newTestStore(t)
+	sh, err := s.CreateShare(CreateOptions{Name: "inbox", Receive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 12 {
+		name := fmt.Sprintf("f%02d.txt", i)
+		if _, err := s.AddFile(sh.ID, name, strings.NewReader("x"), -1, CommitMeta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.GetCapped(sh.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || len(got.Files) != 5 {
+		t.Fatalf("window = %d files, truncated=%v", len(got.Files), got.Truncated)
+	}
+	if got.Files[0].Path != "f07.txt" || got.Files[4].Path != "f11.txt" {
+		var names []string
+		for _, f := range got.Files {
+			names = append(names, f.Path)
+		}
+		t.Fatalf("window = %v, want the newest five", names)
+	}
+	// The whole-share figures still describe the whole share.
+	if count, _ := got.Totals(); count != 12 {
+		t.Fatalf("fileCount = %d, want 12", count)
+	}
+}
+
+// An ordinary share is unchanged: it is published once and read from the top.
+func TestOrdinaryShareWindowKeepsTheFirstFiles(t *testing.T) {
+	s := newTestStore(t)
+	sh, err := s.CreateShare(CreateOptions{Name: "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		name := fmt.Sprintf("f%02d.txt", i)
+		if _, err := s.AddFile(sh.ID, name, strings.NewReader("x"), -1, CommitMeta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.GetCapped(sh.ID, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Files) != 3 || got.Files[0].Path != "f00.txt" || got.Files[2].Path != "f02.txt" {
+		t.Fatalf("window = %+v, want the first three", got.Files)
 	}
 }
