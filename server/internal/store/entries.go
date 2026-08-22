@@ -227,10 +227,9 @@ func (s *Store) readEntriesCapped(id string, maxFiles int, newest bool) (cappedE
 		if len(line) == 0 {
 			continue
 		}
-		if newest {
-			// Every record is decoded, and the window slides: the oldest is
-			// dropped (and leaves the collision set with it) once a newer one
-			// arrives, so the ring holds the last maxFiles and nothing more.
+		// A newest window takes every record and slides; a front window takes
+		// records until it is full and probes the rest.
+		if newest || len(ce.files) < maxFiles {
 			var rec entryRecord
 			if err := json.Unmarshal(line, &rec); err != nil {
 				break // torn trailing write: the replay stops here too
@@ -246,30 +245,13 @@ func (s *Store) readEntriesCapped(id string, maxFiles int, newest bool) (cappedE
 			}
 			seen[rec.Path] = struct{}{}
 			ce.files = append(ce.files, rec.FileEntry)
+			// The newest window slides: the oldest entry is dropped, and
+			// leaves the collision set with it, so the ring holds the last
+			// maxFiles and memory stays bounded however long the log is.
 			if len(ce.files) > maxFiles {
 				delete(seen, ce.files[0].Path)
 				ce.files = ce.files[1:]
 			}
-			ce.count++
-			ce.bytes += rec.Size
-			continue
-		}
-		if len(ce.files) < maxFiles {
-			var rec entryRecord
-			if err := json.Unmarshal(line, &rec); err != nil {
-				break // torn trailing write: the replay stops here too
-			}
-			if !ValidRelPath(rec.Path) {
-				continue
-			}
-			if rec.Op == entryDel {
-				return cappedEntries{}, false, nil
-			}
-			if _, dup := seen[rec.Path]; dup {
-				return cappedEntries{}, false, nil
-			}
-			seen[rec.Path] = struct{}{}
-			ce.files = append(ce.files, rec.FileEntry)
 			ce.count++
 			ce.bytes += rec.Size
 			continue
