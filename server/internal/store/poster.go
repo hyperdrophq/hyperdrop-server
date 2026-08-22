@@ -38,7 +38,8 @@ func (s *Store) posterPath(id string) (string, error) {
 // The share must exist. Writing is atomic, so a card fetched mid-replace sees
 // the old image rather than a truncated one.
 func (s *Store) SetPoster(id string, r io.Reader, limit int64) error {
-	if _, err := s.getRaw(id); err != nil {
+	sh, err := s.getRaw(id)
+	if err != nil {
 		return err
 	}
 	path, err := s.posterPath(id)
@@ -55,7 +56,15 @@ func (s *Store) SetPoster(id string, r io.Reader, limit int64) error {
 	if len(data) == 0 {
 		return ErrBadRequest
 	}
-	return fsatomic.Write(path, data, 0o644)
+	if err := fsatomic.Write(path, data, 0o644); err != nil {
+		return err
+	}
+	// A poster is listing-visible state (hasPoster rides every row), so its
+	// arrival must reach the watchers and the change journal like any other
+	// share-level write; without this, a replica that recorded the share
+	// before its poster landed never learns the thumbnail exists.
+	s.changed(sh.Owner, id, false)
+	return nil
 }
 
 // Poster returns the stored preview image, or ErrNoPoster.

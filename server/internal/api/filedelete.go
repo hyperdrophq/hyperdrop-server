@@ -26,8 +26,6 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		so := toShareOut(out, u.IsAdmin())
-		so.HasPoster = h.st.HasPoster(out.ID)
-		writeJSON(w, http.StatusOK, so)
+		writeJSON(w, http.StatusOK, h.resolvedRow(out, u.IsAdmin()))
 	}
 }

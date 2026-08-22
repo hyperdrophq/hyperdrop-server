@@ -785,7 +785,10 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, toShareOut(sh, caller.IsAdmin()))
+	// The full resolved row, not the bare DTO: clients persist this response
+	// into their replicas as a whole-row overwrite, so a missing hasPoster or
+	// incoming here would erase state the listing had already delivered.
+	writeJSON(w, http.StatusOK, h.resolvedRow(sh, caller.IsAdmin()))
 }
 
 // Manifest bounds for share creation. maxManifestFiles is what the per-share
@@ -948,7 +951,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, toShareOut(sh, u.IsAdmin()))
+	writeJSON(w, http.StatusCreated, h.resolvedRow(sh, u.IsAdmin()))
 }
 
 // getShare returns one share by ID — the single-share read the client uses
