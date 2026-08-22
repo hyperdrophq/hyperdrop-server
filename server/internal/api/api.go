@@ -450,6 +450,13 @@ type shareOut struct {
 	Closed   bool   `json:"closed,omitempty"`
 	MaxBytes int64  `json:"maxBytes,omitempty"`
 	MaxFiles int    `json:"maxFiles,omitempty"`
+	// Notify says whether arrivals announce themselves on the owner's
+	// clients. A POINTER because it is present on receive links only and
+	// ALWAYS present there: a client must read a definite value rather than
+	// infer one from an absent omitempty field.
+	Notify *bool `json:"notify,omitempty"`
+	// SeenAt is the owner's read watermark; absent until first set.
+	SeenAt *time.Time `json:"seenAt,omitempty"`
 	// Incoming lists a request's uploads IN FLIGHT (claimed name, staged
 	// bytes, sender's declared total), so the owner watches an upload
 	// happen rather than only its result. Authed reads fill it (getShare,
@@ -560,6 +567,11 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 		Pending: pending, Files: files,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
+	if sh.Receive {
+		notify := !sh.NotifyOff
+		out.Notify = &notify
+		out.SeenAt = sh.SeenAt
+	}
 	if withOwner {
 		out.Owner = sh.Owner
 	}
@@ -651,6 +663,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		// closed stops the /req page accepting uploads, note is its message.
 		Closed *bool   `json:"closed"`
 		Note   *string `json:"note"`
+		// Notify/SeenAt are receive-link fields like Closed and Note.
+		Notify *bool      `json:"notify"`
+		SeenAt *time.Time `json:"seenAt"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
@@ -658,7 +673,8 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" &&
-		req.Name == nil && req.Entry == nil && req.Closed == nil && req.Note == nil {
+		req.Name == nil && req.Entry == nil && req.Closed == nil && req.Note == nil &&
+		req.Notify == nil && req.SeenAt == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
@@ -670,8 +686,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "a receive request takes no entry, expiry or scheduled change")
 			return
 		}
-	} else if req.Closed != nil || req.Note != nil {
-		writeError(w, http.StatusBadRequest, "closed and note apply to receive requests only")
+	} else if req.Closed != nil || req.Note != nil || req.Notify != nil || req.SeenAt != nil {
+		writeError(w, http.StatusBadRequest,
+			"closed, note, notify and seenAt apply to receive links only")
 		return
 	}
 	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > receiveNoteLimit {
@@ -746,6 +763,12 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	if req.Note != nil {
 		opts.SetNote, opts.Note = true, strings.TrimSpace(*req.Note)
 	}
+	if req.Notify != nil {
+		opts.SetNotify, opts.Notify = true, *req.Notify
+	}
+	if req.SeenAt != nil {
+		opts.SeenAt = req.SeenAt
+	}
 	if req.ApplyInSeconds == 0 {
 		if req.Password != nil {
 			opts.SetPassword, opts.PasswordHash = true, hash
@@ -760,7 +783,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if opts.SetPassword || opts.SetExpiry || opts.SetName || opts.SetEntry ||
-		opts.SetClosed || opts.SetNote {
+		opts.SetClosed || opts.SetNote || opts.SetNotify || opts.SeenAt != nil {
 		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
 			return
 		}

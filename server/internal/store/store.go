@@ -158,6 +158,15 @@ type Share struct {
 	// defaults them at creation, so 0 never reaches disk.
 	MaxBytes int64 `json:"maxBytes,omitempty"`
 	MaxFiles int   `json:"maxFiles,omitempty"`
+	// NotifyOff mutes arrival notifications for this receive link. Stored
+	// INVERTED so the zero value means notifications on: a link exists to
+	// receive files, so silence is never what one starts with, and a link
+	// written before this field reads the same way. Receive only.
+	NotifyOff bool `json:"notifyOff,omitempty"`
+	// SeenAt is the owner's read watermark: files committed at or before it
+	// are not new. Clients set it and the store keeps the later of the two,
+	// so a client running behind cannot rewind another's badge. Receive only.
+	SeenAt *time.Time `json:"seenAt,omitempty"`
 	// Live marks a share served by relay from its owner's connected client
 	// (server/internal/live). The json:"-" tag is a safety property, not
 	// tidiness: a live share must never be writable into a meta.json by ANY

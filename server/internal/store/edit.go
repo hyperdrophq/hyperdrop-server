@@ -45,12 +45,17 @@ type UpdateOptions struct {
 	Name         string // valid and trimmed; the API layer has already checked it
 	SetEntry     bool
 	Entry        string // "" with SetEntry = back to the file listing
-	// SetClosed/SetNote mutate a request (Share.Receive); the API layer
-	// refuses them on ordinary shares.
+	// SetClosed/SetNote/SetNotify/SeenAt mutate a receive link
+	// (Share.Receive); the API layer refuses them on ordinary shares.
 	SetClosed bool
 	Closed    bool
 	SetNote   bool
 	Note      string // valid and trimmed; the API layer has already checked it
+	SetNotify bool
+	Notify    bool // true = announce arrivals (stored inverted as NotifyOff)
+	// SeenAt advances the owner's read watermark. Monotonic: an earlier
+	// instant than the one stored is ignored rather than applied.
+	SeenAt *time.Time
 }
 
 // hasDue reports whether any pending action's time has come.
@@ -167,6 +172,15 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	}
 	if opts.SetNote {
 		sh.Note = opts.Note
+	}
+	if opts.SetNotify {
+		sh.NotifyOff = !opts.Notify
+	}
+	// Monotonic: two clients read at their own pace, and the one running
+	// behind must not rewind what the other has already seen.
+	if opts.SeenAt != nil && (sh.SeenAt == nil || opts.SeenAt.After(*sh.SeenAt)) {
+		seen := opts.SeenAt.UTC()
+		sh.SeenAt = &seen
 	}
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err

@@ -512,3 +512,71 @@ func TestIncomingCarriesTheSender(t *testing.T) {
 		t.Fatalf("incoming = %+v", out.Incoming)
 	}
 }
+
+// A link exists to receive files, so notifications start ON, and a link
+// created before the field reads the same way (the meta field is inverted).
+func TestNotifyDefaultsOn(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	var out struct {
+		Notify *bool `json:"notify"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Notify == nil || !*out.Notify {
+		t.Fatalf("notify = %v, want true", out.Notify)
+	}
+}
+
+func TestNotifyIsSettable(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"notify":false}`); rec.Code != 200 {
+		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	var out struct {
+		Notify *bool `json:"notify"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Notify == nil || *out.Notify {
+		t.Fatalf("notify = %v, want false", out.Notify)
+	}
+}
+
+// notify and seenAt are receive-link fields, exactly as closed and note are.
+func TestNotifyAndSeenAtRefusedOnAnOrdinaryShare(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "docs")
+	for _, body := range []string{`{"notify":false}`, `{"seenAt":"2026-08-23T10:00:00Z"}`} {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 400 {
+			t.Errorf("patch %s = %d, want 400", body, rec.Code)
+		}
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if strings.Contains(rec.Body.String(), "notify") || strings.Contains(rec.Body.String(), "seenAt") {
+		t.Fatalf("ordinary share reports receive-only fields: %s", rec.Body)
+	}
+}
+
+func TestSeenAtRoundTripsAndNeverGoesBackwards(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	late := "2026-08-23T10:00:00Z"
+	early := "2026-08-23T09:00:00Z"
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"seenAt":"`+late+`"}`); rec.Code != 200 {
+		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
+	}
+	// A client running behind must not rewind the badge for one running ahead.
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"seenAt":"`+early+`"}`); rec.Code != 200 {
+		t.Fatalf("second patch = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	var out struct {
+		SeenAt string `json:"seenAt"`
+	}
+	unmarshal(t, rec, &out)
+	if out.SeenAt != late {
+		t.Fatalf("seenAt = %q, want the later %q", out.SeenAt, late)
+	}
+}
