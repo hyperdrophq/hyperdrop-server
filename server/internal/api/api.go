@@ -313,7 +313,11 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 		u, err := h.um.UserByToken(bearerToken(r))
 		switch {
 		case errors.Is(err, users.ErrInactive):
-			writeError(w, http.StatusForbidden, "account is disabled or expired")
+			// Coded, because clients must tell THIS 403 apart from the admin
+			// gate's and the TOTP flows': a long-poll host treats a disabled
+			// account as permanent and stops respawning, and it must never do
+			// that for a mere permission refusal.
+			writeErrorCode(w, http.StatusForbidden, "account-disabled", "account is disabled or expired")
 			return
 		case err != nil:
 			writeError(w, http.StatusUnauthorized, "invalid or missing token")
