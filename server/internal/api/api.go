@@ -512,6 +512,17 @@ func toFileOut(f store.FileEntry) fileOut {
 		CommittedAt: f.CommittedAt}
 }
 
+// resolvedRow is a share as the authed read routes answer it: the sanitized
+// DTO plus the two per-row store lookups toShareOut deliberately leaves out
+// so it stays a pure mapper. HasPoster costs one os.Stat per row, bounded by
+// the caller's page limit.
+func (h *handler) resolvedRow(sh store.Share, withOwner bool) shareOut {
+	so := toShareOut(sh, withOwner)
+	so.HasPoster = h.st.HasPoster(sh.ID)
+	so.Incoming = h.incomingFor(sh)
+	return so
+}
+
 func toShareOut(sh store.Share, withOwner bool) shareOut {
 	files := make([]fileOut, 0, len(sh.Files))
 	for _, f := range sh.Files {
@@ -947,10 +958,7 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	so := toShareOut(sh, u.IsAdmin())
-	so.HasPoster = h.st.HasPoster(sh.ID)
-	so.Incoming = h.incomingFor(sh)
-	writeJSON(w, http.StatusOK, so)
+	writeJSON(w, http.StatusOK, h.resolvedRow(sh, u.IsAdmin()))
 }
 
 // Listing page bounds: an absent/invalid limit gets the default; nothing can
@@ -1024,12 +1032,7 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]shareOut, 0, len(shares))
 	for _, sh := range shares {
-		so := toShareOut(sh, u.IsAdmin())
-		// One os.Stat per row, bounded by the page limit; toShareOut itself
-		// stays a pure mapper with no store handle.
-		so.HasPoster = h.st.HasPoster(sh.ID)
-		so.Incoming = h.incomingFor(sh)
-		out = append(out, so)
+		out = append(out, h.resolvedRow(sh, u.IsAdmin()))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"shares": out, "total": total, "offset": q.Offset, "totalBytes": totalBytes,

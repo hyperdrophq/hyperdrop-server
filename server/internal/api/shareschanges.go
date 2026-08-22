@@ -54,9 +54,7 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 		if !u.IsAdmin() && sh.Owner != u.Username {
 			continue
 		}
-		so := toShareOut(sh, u.IsAdmin())
-		so.HasPoster = h.st.HasPoster(sh.ID)
-		so.Incoming = h.incomingFor(sh)
+		so := h.resolvedRow(sh, u.IsAdmin())
 		out = append(out, changeOut{Share: &so})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
