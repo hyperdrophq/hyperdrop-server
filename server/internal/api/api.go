@@ -478,6 +478,10 @@ type incomingOut struct {
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
 	Total int64  `json:"total"`
+	// By groups this upload with the rest of one sender's drop, so a client
+	// can say "2 senders" and announce each one's drop once. Empty for a
+	// sender that carried no visitor cookie.
+	By string `json:"by,omitempty"`
 }
 
 // incomingFor maps a request's in-flight uploads for the authed DTOs; nil
@@ -488,7 +492,7 @@ func (h *handler) incomingFor(sh store.Share) []incomingOut {
 	}
 	var out []incomingOut
 	for _, f := range h.st.IncomingReceive(sh.ID) {
-		out = append(out, incomingOut{Name: f.Name, Bytes: f.Bytes, Total: f.Total})
+		out = append(out, incomingOut{Name: f.Name, Bytes: f.Bytes, Total: f.Total, By: f.By})
 	}
 	return out
 }
@@ -508,6 +512,10 @@ type fileOut struct {
 	// Modified. Absent on a pending entry and on anything committed before
 	// the field existed.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
+	// UploadedBy groups a received file with the rest of one sender's drop.
+	// Filled on RECEIVE LINKS only, by toShareOut: an owner's own upload
+	// session is theirs and has no business on the wire.
+	UploadedBy string `json:"uploadedBy,omitempty"`
 }
 
 func toFileOut(f store.FileEntry) fileOut {
@@ -530,7 +538,11 @@ func (h *handler) resolvedRow(sh store.Share, withOwner bool) shareOut {
 func toShareOut(sh store.Share, withOwner bool) shareOut {
 	files := make([]fileOut, 0, len(sh.Files))
 	for _, f := range sh.Files {
-		files = append(files, toFileOut(f))
+		out := toFileOut(f)
+		if sh.Receive {
+			out.UploadedBy = f.UploadSession
+		}
+		files = append(files, out)
 	}
 	var pending []pendingOut
 	for _, p := range sh.Pending {

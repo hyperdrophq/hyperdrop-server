@@ -309,7 +309,7 @@ func TestReceivePasswordGate(t *testing.T) {
 func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	_, release, err := st.ClaimReceiveName(id, "big.bin", 1000)
+	_, release, err := st.ClaimReceiveName(id, "big.bin", 1000, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,5 +437,78 @@ func TestVisitorValueIsValidated(t *testing.T) {
 	}
 	if !validVisitor("AbC-_0123456789abcdefg") {
 		t.Error("rejected a well-formed value")
+	}
+}
+
+func TestReceiveUploadRecordsTheSender(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	jar := doReq(t, h, "GET", "/req/"+id, "", "").Result().Cookies()
+	if rec := doReqCookies(t, h, "PUT", "/req/"+id+"/files/a.txt", "hello", jar); rec.Code != 201 {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	var out struct {
+		Files []struct {
+			Path       string `json:"path"`
+			UploadedBy string `json:"uploadedBy"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &out)
+	if len(out.Files) != 1 {
+		t.Fatalf("files = %+v", out.Files)
+	}
+	if !validVisitor(out.Files[0].UploadedBy) {
+		t.Fatalf("sender %q is not a minted token", out.Files[0].UploadedBy)
+	}
+}
+
+// A sender with no cookie still uploads; it is simply its own group.
+func TestReceiveUploadWithoutACookieStillCommits(t *testing.T) {
+	h := newTestAPI(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "hello"); rec.Code != 201 {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if strings.Contains(rec.Body.String(), "uploadedBy") {
+		t.Fatalf("invented a sender for a cookieless upload: %s", rec.Body)
+	}
+}
+
+// uploadedBy is a receive-link field: an owner's own upload session must not
+// ride an ordinary share's rows.
+func TestUploadedByIsReceiveOnly(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "docs")
+	if rec := doReqWithHeader(t, h, "PUT", "/api/shares/"+id+"/files/doc.txt",
+		"Upload-Session", "OWNERSESSION1234567890"); rec.Code == 500 {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if strings.Contains(rec.Body.String(), "uploadedBy") {
+		t.Fatalf("ordinary share leaks uploadedBy: %s", rec.Body)
+	}
+}
+
+// The owner watching an upload happen sees WHICH sender it belongs to.
+func TestIncomingCarriesTheSender(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	_, release, err := st.ClaimReceiveName(id, "big.bin", 1000, "SENDER0123456789012345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	var out struct {
+		Incoming []struct {
+			Name string `json:"name"`
+			By   string `json:"by"`
+		} `json:"incoming"`
+	}
+	unmarshal(t, rec, &out)
+	if len(out.Incoming) != 1 || out.Incoming[0].By != "SENDER0123456789012345" {
+		t.Fatalf("incoming = %+v", out.Incoming)
 	}
 }

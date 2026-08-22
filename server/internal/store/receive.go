@@ -24,7 +24,15 @@ import (
 //
 // The caller must call release exactly once, when the upload settles
 // (commit or error); after a commit the entry itself keeps the name taken.
-func (s *Store) ClaimReceiveName(id, name string, size int64) (chosen string, release func(), err error) {
+// receiveClaim is one in-flight anonymous upload: the size its sender
+// declared and the visitor token grouping it with that sender's other files.
+// By is empty when the sender carries no cookie.
+type receiveClaim struct {
+	Total int64
+	By    string
+}
+
+func (s *Store) ClaimReceiveName(id, name string, size int64, by string) (chosen string, release func(), err error) {
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return "", nil, err
@@ -49,12 +57,12 @@ func (s *Store) ClaimReceiveName(id, name string, size int64) (chosen string, re
 		}
 	}
 	if s.receiveClaims == nil {
-		s.receiveClaims = map[string]map[string]int64{}
+		s.receiveClaims = map[string]map[string]receiveClaim{}
 	}
 	if s.receiveClaims[id] == nil {
-		s.receiveClaims[id] = map[string]int64{}
+		s.receiveClaims[id] = map[string]receiveClaim{}
 	}
-	s.receiveClaims[id][chosen] = size
+	s.receiveClaims[id][chosen] = receiveClaim{Total: size, By: by}
 	s.receiveMu.Unlock()
 	s.changed(sh.Owner, id, false)
 	release = func() {
@@ -72,11 +80,14 @@ func (s *Store) ClaimReceiveName(id, name string, size int64) (chosen string, re
 }
 
 // IncomingFile is one receive upload in flight: its claimed name, the bytes
-// staged so far, and the sender's declared total.
+// staged so far, the sender's declared total, and the sender itself.
 type IncomingFile struct {
 	Name  string
 	Bytes int64
 	Total int64
+	// By groups this upload with the rest of one sender's drop. Empty for a
+	// sender that carried no visitor cookie.
+	By string
 }
 
 // IncomingReceive lists the receive uploads currently in flight for id:
@@ -85,14 +96,14 @@ type IncomingFile struct {
 // authority on what actually landed.
 func (s *Store) IncomingReceive(id string) []IncomingFile {
 	s.receiveMu.Lock()
-	claims := make(map[string]int64, len(s.receiveClaims[id]))
-	for n, total := range s.receiveClaims[id] {
-		claims[n] = total
+	claims := make(map[string]receiveClaim, len(s.receiveClaims[id]))
+	for n, cl := range s.receiveClaims[id] {
+		claims[n] = cl
 	}
 	s.receiveMu.Unlock()
 	out := make([]IncomingFile, 0, len(claims))
-	for name, total := range claims {
-		f := IncomingFile{Name: name, Total: total}
+	for name, cl := range claims {
+		f := IncomingFile{Name: name, Total: cl.Total, By: cl.By}
 		if p, err := s.partPath(id, name); err == nil {
 			if fi, err := os.Stat(p); err == nil {
 				f.Bytes = fi.Size()

@@ -292,11 +292,11 @@ type Store struct {
 	// secret is the per-server HMAC key (see Secret).
 	secret []byte
 	// receiveMu guards receiveClaims: names handed to in-flight receive
-	// uploads (mapped to the sender's declared size), per share id, so two
-	// simultaneous senders of report.pdf get report.pdf and report-2.pdf
-	// rather than one shared staging file. See ClaimReceiveName.
+	// uploads (mapped to the sender's declared size and grouping token), per
+	// share id, so two simultaneous senders of report.pdf get report.pdf and
+	// report-2.pdf rather than one shared staging file. See ClaimReceiveName.
 	receiveMu     sync.Mutex
-	receiveClaims map[string]map[string]int64
+	receiveClaims map[string]map[string]receiveClaim
 	// replayGate bounds CONCURRENT full replays of big non-compact logs (the
 	// capped-read fallback): a listing page reads 16 shares at once, and 16
 	// simultaneous O(files) replays of fat dirty shares is the transient

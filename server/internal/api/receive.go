@@ -47,13 +47,25 @@ func validVisitor(v string) bool {
 	return true
 }
 
-// visitorSession returns this sender's grouping token, minting one when the
-// browser carries none. It is what turns "these six files" into "these six
-// files from ONE person". A sender that refuses cookies gets "", and is then
-// grouped as a sender of its own.
-func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id string) string {
+// readVisitor returns the grouping token this sender already carries, or ""
+// when it carries none. The UPLOAD reads and never mints: minting there would
+// hand a cookieless client (curl, a browser refusing cookies) a fresh token
+// per file, turning one person's drop into one group per file, which is the
+// opposite of what the token is for.
+func readVisitor(r *http.Request, id string) string {
 	if c, err := r.Cookie(visitorCookieName(id)); err == nil && validVisitor(c.Value) {
 		return c.Value
+	}
+	return ""
+}
+
+// visitorSession returns this sender's grouping token, minting one when the
+// browser carries none. It is what turns "these six files" into "these six
+// files from ONE person". Only the upload PAGE mints, because that is the one
+// request a browser makes before any file moves.
+func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id string) string {
+	if v := readVisitor(r, id); v != "" {
+		return v
 	}
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
@@ -155,13 +167,15 @@ func (h *handler) receiveUpload(w http.ResponseWriter, r *http.Request) {
 	// The claim renames a colliding basename (blind drop: a second sender
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
-	chosen, release, err := h.st.ClaimReceiveName(sh.ID, name, r.ContentLength)
+	by := readVisitor(r, sh.ID)
+	chosen, release, err := h.st.ClaimReceiveName(sh.ID, name, r.ContentLength, by)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer release()
-	entry, err := h.st.AddFile(sh.ID, chosen, r.Body, r.ContentLength, store.CommitMeta{})
+	entry, err := h.st.AddFile(sh.ID, chosen, r.Body, r.ContentLength,
+		store.CommitMeta{UploadSession: by})
 	if err != nil {
 		h.writeUploadError(w, err)
 		return
