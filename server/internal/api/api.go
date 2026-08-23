@@ -47,6 +47,9 @@ type handler struct {
 	dataDir string
 	// mctl guards the single in-flight source-side migration controller.
 	mctl migrateCtl
+	// dl counts the byte-serving requests in flight per share, so an owner
+	// about to change a share can be told someone is pulling it right now.
+	dl *downloads
 	// changes wakes the long-poll watchers behind the Finder mount's live
 	// refresh; watchSem bounds how many connections each account may hold.
 	changes  *changeTracker
@@ -131,6 +134,7 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 	h := &handler{st: st, um: um, version: version, dom: dom,
 		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
 		createLimit: newCreateLimiter(),
+		dl:          newDownloads(),
 		changes:     newChangeTracker(),
 		watchSem:    newFairSem(watchMaxTotal, watchMaxPerOwner),
 		liveReg: live.NewRegistry(live.Config{
@@ -207,6 +211,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
 	mux.Handle("PUT /api/shares/{id}/poster", h.auth(refuseReadOnly(h.st, h.setPoster)))
+	mux.Handle("GET /api/shares/{id}/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateShare))))

@@ -95,6 +95,9 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.renderCard(w, h.shareCard(r, sh))
 		return
 	}
+	// The whole share is about to stream: count it for the same reason
+	// serveFile does (see downloads).
+	defer h.dl.begin(sh.ID)()
 	if sh.Live {
 		h.serveLiveZip(w, r, sh)
 		return
