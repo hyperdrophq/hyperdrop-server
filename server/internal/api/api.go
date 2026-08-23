@@ -225,6 +225,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/live/{id}/jobs", h.auth(h.livePollJobs))
 	mux.Handle("POST /api/live/jobs/{job}", h.auth(h.liveSendJob))
 	mux.Handle("POST /api/live/jobs/{job}/error", h.auth(h.liveFailJob))
+	mux.Handle("PATCH /api/live/{id}", h.auth(refuseReadOnly(h.st, h.addLiveFiles)))
 	mux.Handle("DELETE /api/live/{id}", h.auth(h.deleteLiveShare))
 	mux.Handle("GET /api/users", h.admin(compressText(h.listUsers)))
 	mux.Handle("POST /api/users", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.createUser))))

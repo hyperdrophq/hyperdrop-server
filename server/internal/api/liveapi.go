@@ -251,3 +251,71 @@ func (h *handler) deleteLiveShare(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+// addLiveFiles hands more files to a relay that is already running. PATCH
+// rather than a nested POST because `POST /api/live/jobs/{job}` already owns a
+// path of the same shape, and the two would be ambiguous for "/api/live/jobs". The share
+// keeps its id, so every link already sent stays valid, and each new file gets
+// a slug of its own; a path the relay already serves is replaced in place and
+// keeps its slug, exactly as `add` does for a stored share.
+//
+// The manifest checks are the ones createLiveShare applies, for the same
+// reason: a bad relpath or a negative size would otherwise reach the Range and
+// ETag math with nothing upstream having caught it.
+func (h *handler) addLiveFiles(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AddFiles []struct {
+			Path  string    `json:"path"`
+			Size  int64     `json:"size"`
+			Mime  string    `json:"mime"`
+			MTime time.Time `json:"mtime"`
+		} `json:"addFiles"`
+		ZipSize int64 `json:"zipSize"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit))
+	if err != nil {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large", "live share request too large")
+		return
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if len(req.AddFiles) == 0 {
+		writeError(w, http.StatusBadRequest, "no files to add")
+		return
+	}
+	if len(req.AddFiles) > maxManifestFiles {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big", "too many files for one live share")
+		return
+	}
+	seen := make(map[string]bool, len(req.AddFiles))
+	for _, f := range req.AddFiles {
+		if !store.ValidRelPath(f.Path) {
+			writeError(w, http.StatusBadRequest, "bad file path "+f.Path)
+			return
+		}
+		if f.Size < 0 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("negative size for %q", f.Path))
+			return
+		}
+		if seen[f.Path] {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("duplicate manifest path %q", f.Path))
+			return
+		}
+		seen[f.Path] = true
+	}
+	u := reqUser(r)
+	files := make([]live.File, 0, len(req.AddFiles))
+	for _, f := range req.AddFiles {
+		files = append(files, live.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
+	}
+	rec, err := h.liveReg.AddFiles(r.PathValue("id"), u.Username, files, req.ZipSize)
+	if err != nil {
+		// One answer for a wrong id and someone else's share, so neither is
+		// probeable, matching DELETE /api/live/{id}.
+		writeError(w, http.StatusNotFound, "no such live share")
+		return
+	}
+	writeJSON(w, http.StatusOK, toShareOut(liveShareOf(rec), u.IsAdmin()))
+}
