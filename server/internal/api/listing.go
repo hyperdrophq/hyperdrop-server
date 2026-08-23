@@ -343,6 +343,17 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := sh.ID
+	// A media share IS a gallery: the link opens the pictures rather than the
+	// file list they are built from. ?files=1 is the listing's own address and
+	// the way back, the same escape hatch a site entry uses.
+	//
+	// Ahead of the single-file redirect, so a gallery of one photo still opens
+	// as a gallery: the owner chose the kind deliberately, and handing over
+	// the raw image instead would answer a different question.
+	if sh.Media && r.URL.Query().Get("files") != "1" {
+		h.galleryPage(w, r, sh)
+		return
+	}
 	// A share with an entry point IS a site: the link opens the page rather
 	// than the file list it is built from. ?files=1 is the listing's own
 	// address and the only way back, since the site page is the user's own
