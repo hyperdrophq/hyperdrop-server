@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -291,5 +292,50 @@ func TestThumbBatchRefusesTooManyEntries(t *testing.T) {
 	rec := doReq(t, h, "POST", "/api/shares/"+id+"/thumbs", testToken, thumbTar(t, entries))
 	if rec.Code != 413 {
 		t.Fatalf("batch = %d, want 413", rec.Code)
+	}
+}
+
+// The gallery page runs on the APP origin and loads every tile from the FILE
+// origin, so a protected gallery's thumbnails reach the browser only if an
+// image-shaped request honours the access cookie. That is `openDests`' whole
+// purpose, and this pins it for the thumbnail route the way embedread_test
+// pins it for /view.
+func TestAProtectedThumbLoadsAsAnImageAndNotAsAScriptRead(t *testing.T) {
+	h, _ := withDomain(t, "drop.example.com")
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"Trip","media":true,"password":"pw123"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	slug := uploadGetSlug(t, h, cr.ID, "a.jpg", "photo bytes")
+	jpg := aJPEG(t, 40, 30)
+	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/thumbs/"+slug, testToken, string(jpg)); rec.Code != 204 {
+		t.Fatalf("put thumb = %d %s", rec.Code, rec.Body)
+	}
+	cookies := unlockCookies(t, h, cr.ID, "pw123")
+	path := "/thumb/" + cr.ID + "/" + slug
+
+	// The grid's own request: a person looking at the page.
+	got := httptest.NewRecorder()
+	h.ServeHTTP(got, fileReq(path, "image", "no-cors", cookies))
+	if got.Code != 200 || !bytes.Equal(got.Body.Bytes(), jpg) {
+		t.Fatalf("image request = %d, %d bytes", got.Code, got.Body.Len())
+	}
+
+	// An uploaded page reading the same URL through script gets nothing, for
+	// the reason /view refuses it: uploads share one origin.
+	for _, dest := range []string{"iframe", "script", "style", "worker"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, fileReq(path, dest, "no-cors", cookies))
+		if bytes.Equal(rec.Body.Bytes(), jpg) {
+			t.Errorf("Sec-Fetch-Dest=%s was handed the protected tile", dest)
+		}
+	}
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, fileReq(path, "empty", "cors", cookies))
+	if bytes.Equal(rec2.Body.Bytes(), jpg) {
+		t.Error("a scripted fetch() was handed the protected tile")
 	}
 }
