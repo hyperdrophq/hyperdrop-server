@@ -74,7 +74,10 @@ func TestDownloadsForgetsIdleShares(t *testing.T) {
 	d := newDownloads()
 	end := d.begin("a")
 	end()
-	if n := d.tracked(); n != 0 {
+	d.mu.Lock()
+	n := len(d.n)
+	d.mu.Unlock()
+	if n != 0 {
 		t.Fatalf("tracked shares after everyone left = %d, want 0", n)
 	}
 }

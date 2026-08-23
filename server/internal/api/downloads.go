@@ -49,13 +49,6 @@ func (d *downloads) active(shareID string) int {
 	return d.n[shareID]
 }
 
-// tracked is how many shares hold an entry, which only the test that pins the
-// map's boundedness asks about.
-func (d *downloads) tracked() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.n)
-}
 
 // shareDownloads answers how many reads of this share are in flight, which is
 // what lets an owner's client warn before deleting files someone is pulling,
