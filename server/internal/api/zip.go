@@ -96,8 +96,11 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The whole share is about to stream: count it for the same reason
-	// serveFile does (see downloads).
-	defer h.dl.begin(sh.ID)()
+	// serveFile does, and skip the owner's own pull for the same reason
+	// (see downloads).
+	if !h.ownersOwnRead(r, sh) {
+		defer h.dl.begin(sh.ID, sh.Owner)()
+	}
 	if sh.Live {
 		h.serveLiveZip(w, r, sh)
 		return

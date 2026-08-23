@@ -211,7 +211,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
 	mux.Handle("PUT /api/shares/{id}/poster", h.auth(refuseReadOnly(h.st, h.setPoster)))
-	mux.Handle("GET /api/shares/{id}/downloads", h.auth(h.shareDownloads))
+	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateShare))))

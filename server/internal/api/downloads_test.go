@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/users"
 )
 
 // The count answers "is anyone pulling this share right now", which an owner
@@ -17,7 +18,7 @@ func TestDownloadsCountsWhatIsInFlight(t *testing.T) {
 	if got := d.active("a"); got != 0 {
 		t.Fatalf("idle share = %d", got)
 	}
-	end := d.begin("a")
+	end := d.begin("a", "u")
 	if got := d.active("a"); got != 1 {
 		t.Errorf("during = %d, want 1", got)
 	}
@@ -29,7 +30,7 @@ func TestDownloadsCountsWhatIsInFlight(t *testing.T) {
 
 func TestDownloadsAreCountedPerShare(t *testing.T) {
 	d := newDownloads()
-	endA := d.begin("a")
+	endA := d.begin("a", "u")
 	defer endA()
 	if got := d.active("b"); got != 0 {
 		t.Errorf("other share = %d, want 0", got)
@@ -38,7 +39,7 @@ func TestDownloadsAreCountedPerShare(t *testing.T) {
 
 func TestDownloadsCountConcurrentReadersOfOneShare(t *testing.T) {
 	d := newDownloads()
-	first, second := d.begin("a"), d.begin("a")
+	first, second := d.begin("a", "u"), d.begin("a", "u")
 	if got := d.active("a"); got != 2 {
 		t.Fatalf("two readers = %d", got)
 	}
@@ -56,13 +57,13 @@ func TestDownloadsCountConcurrentReadersOfOneShare(t *testing.T) {
 // push the count below zero and hide a real download.
 func TestDownloadsEndIsIdempotent(t *testing.T) {
 	d := newDownloads()
-	end := d.begin("a")
+	end := d.begin("a", "u")
 	end()
 	end()
 	if got := d.active("a"); got != 0 {
 		t.Fatalf("after a double end = %d, want 0", got)
 	}
-	end2 := d.begin("a")
+	end2 := d.begin("a", "u")
 	defer end2()
 	if got := d.active("a"); got != 1 {
 		t.Errorf("a later reader = %d, want 1", got)
@@ -72,7 +73,7 @@ func TestDownloadsEndIsIdempotent(t *testing.T) {
 // The map must not grow forever: a share nobody is reading holds no entry.
 func TestDownloadsForgetsIdleShares(t *testing.T) {
 	d := newDownloads()
-	end := d.begin("a")
+	end := d.begin("a", "u")
 	end()
 	d.mu.Lock()
 	n := len(d.n)
@@ -89,7 +90,7 @@ func TestDownloadsIsSafeUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			end := d.begin("a")
+			end := d.begin("a", "u")
 			_ = d.active("a")
 			end()
 		}()
@@ -106,7 +107,7 @@ func TestDownloadsIsSafeUnderConcurrency(t *testing.T) {
 func TestShareDownloadsRouteReportsIdle(t *testing.T) {
 	h := newTestAPI(t)
 	id, _ := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
-	rec := doReq(t, h, "GET", "/api/shares/"+id+"/downloads", testToken, "")
+	rec := doReq(t, h, "GET", "/api/downloads?id="+id, testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("code = %d %s", rec.Code, rec.Body)
 	}
@@ -119,13 +120,58 @@ func TestShareDownloadsRouteReportsIdle(t *testing.T) {
 	}
 }
 
+// Another account's reads are none of your business: an id you do not own
+// answers exactly like an id nobody is reading, so the total says nothing
+// about somebody else's share.
 func TestShareDownloadsRouteIsOwnerScoped(t *testing.T) {
-	h, um := newTestAPIWithUsers(t)
-	id, _ := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	um := testUsers(t)
+	h := newHandler(st, um, "2.0.0", testDomain(t))
+	routes := h.routes()
+	id, _ := shareWithFiles(t, routes, "s", map[string]string{"a.txt": "data"})
+	defer h.dl.begin(id, users.AdminName)()
+
+	if n := activeDownloadsVia(t, routes, testToken, id); n != 1 {
+		t.Fatalf("the owner's answer = %d, want 1", n)
+	}
 	other := seedUser(t, um, "someone")
-	rec := doReq(t, h, "GET", "/api/shares/"+id+"/downloads", other, "")
-	if rec.Code != 404 {
-		t.Fatalf("another account's read = %d, want 404", rec.Code)
+	if n := activeDownloadsVia(t, routes, other, id); n != 0 {
+		t.Errorf("another account's answer = %d, want 0", n)
+	}
+}
+
+// One question covers a whole bulk delete: the ids are summed, and the ones
+// nobody is reading cost nothing to ask about.
+func TestShareDownloadsRouteTotalsTheIDsAsked(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+	routes := h.routes()
+	first, _ := shareWithFiles(t, routes, "a", map[string]string{"a.txt": "data"})
+	second, _ := shareWithFiles(t, routes, "b", map[string]string{"b.txt": "data"})
+	third, _ := shareWithFiles(t, routes, "c", map[string]string{"c.txt": "data"})
+	defer h.dl.begin(first, users.AdminName)()
+	defer h.dl.begin(second, users.AdminName)()
+	defer h.dl.begin(second, users.AdminName)()
+
+	if n := activeDownloadsVia(t, routes, testToken, first, second, third); n != 3 {
+		t.Errorf("total across three shares = %d, want 3", n)
+	}
+	if n := activeDownloadsVia(t, routes, testToken, third); n != 0 {
+		t.Errorf("the idle share alone = %d, want 0", n)
+	}
+}
+
+func TestShareDownloadsRouteNeedsAnID(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "GET", "/api/downloads", testToken, "")
+	if rec.Code != 400 {
+		t.Fatalf("no id = %d, want 400", rec.Code)
 	}
 }
 
@@ -150,7 +196,7 @@ func TestADownloadInFlightIsCounted(t *testing.T) {
 		defer close(done)
 		h.ServeHTTP(&countingRecorder{ResponseRecorder: rec, onWrite: func() {
 			select {
-			case seen <- activeDownloadsVia(t, h, id):
+			case seen <- activeDownloadsVia(t, h, testToken, id):
 			default:
 			}
 		}}, req)
@@ -164,16 +210,55 @@ func TestADownloadInFlightIsCounted(t *testing.T) {
 	default:
 		t.Fatal("the response wrote no body, so nothing was measured")
 	}
-	if n := activeDownloadsVia(t, h, id); n != 0 {
+	if n := activeDownloadsVia(t, h, testToken, id); n != 0 {
 		t.Fatalf("count after serving = %d, want 0", n)
+	}
+}
+
+// The owner pulling their own bytes is not "someone is downloading this":
+// Quick Look, a drag out of the app's list and `hyperdrop fetch` all read
+// with the owner's own token, and counting them makes the app warn the owner
+// about themselves the moment they go to delete what they just previewed.
+func TestTheOwnersOwnFetchIsNotCounted(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(st, testUsers(t), "2.0.0", testDomain(t))
+	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
+
+	seen := make(chan int, 1)
+	req := httptest.NewRequest("GET", "/download/"+id+"/"+slugs["a.txt"], nil)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(&countingRecorder{ResponseRecorder: rec, onWrite: func() {
+		select {
+		case seen <- activeDownloadsVia(t, h, testToken, id):
+		default:
+		}
+	}}, req)
+	if rec.Code != 200 {
+		t.Fatalf("the owner's own fetch = %d %s", rec.Code, rec.Body)
+	}
+	select {
+	case n := <-seen:
+		if n != 0 {
+			t.Fatalf("count while the owner reads their own share = %d, want 0", n)
+		}
+	default:
+		t.Fatal("the response wrote no body, so nothing was measured")
 	}
 }
 
 // activeDownloadsVia reads the count the way a client does, through the route,
 // so the test covers the wiring and not just the counter.
-func activeDownloadsVia(t *testing.T, h http.Handler, id string) int {
+func activeDownloadsVia(t *testing.T, h http.Handler, token string, ids ...string) int {
 	t.Helper()
-	rec := doReq(t, h, "GET", "/api/shares/"+id+"/downloads", testToken, "")
+	query := ""
+	for _, id := range ids {
+		query += "&id=" + id
+	}
+	rec := doReq(t, h, "GET", "/api/downloads?"+query[1:], token, "")
 	if rec.Code != 200 {
 		t.Fatalf("downloads route = %d %s", rec.Code, rec.Body)
 	}

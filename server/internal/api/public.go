@@ -142,8 +142,11 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// Bytes are about to move for this share: count the request while it runs,
 	// so its owner can be told someone is pulling it right now. Counted here
 	// rather than at the top of the route, because a refusal, a redirect and
-	// the waiting page are not downloads.
-	defer h.dl.begin(sh.ID)()
+	// the waiting page are not downloads, and the owner's own fetch is not a
+	// stranger pulling their share.
+	if !h.ownersOwnRead(r, sh) {
+		defer h.dl.begin(sh.ID, sh.Owner)()
+	}
 	if sh.Live {
 		h.serveLiveFile(w, r, sh, f, inline)
 		return
