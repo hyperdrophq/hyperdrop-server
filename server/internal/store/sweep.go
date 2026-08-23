@@ -1,7 +1,10 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,8 +30,12 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 			// A receive share WAITS empty for a stranger to fill it: empty is
 			// its normal state, never abandonment, so the sweep must not
 			// touch it however old it grows.
+			// The part window is the ABANDONED-UPLOAD one, not the grace: a
+			// share whose bytes stopped an hour ago is a transfer that may
+			// still resume, and deleting it would take the resume state with
+			// it (see AbandonedUploadWindow).
 			return !sh.Receive && !sh.HasCommitted() && time.Since(sh.CreatedAt) >= grace &&
-				!s.hasRecentPart(id, grace)
+				!s.hasRecentPart(id, AbandonedUploadWindow())
 		}
 		if ok, _ := s.deleteIf(id, cond); ok {
 			n++
@@ -52,4 +59,94 @@ func (s *Store) hasRecentPart(id string, window time.Duration) bool {
 			return nil
 		})
 	return recent
+}
+
+// SweepStalledUploads clears the staging of uploads that stopped: every .part
+// nothing has written to for window is deleted, and the PENDING entry it was
+// staging for goes with it, so the share stops telling visitors a file is
+// "still uploading" when nothing is. A share left with no files at all is
+// then an empty share, which SweepEmpty removes in the same pass.
+//
+// Candidates come from the staged set in memory (see markStaged), never from
+// a walk of the shares tree: a server with no upload in flight reads nothing.
+// Returns how many partials and how many entries went.
+func (s *Store) SweepStalledUploads(window time.Duration) (parts, entries int) {
+	for _, id := range s.stagedIDs() {
+		dir := filepath.Join(s.shareDir(id), partsDirName)
+		found, alive, stale := readParts(dir, window)
+		if !found {
+			s.unmarkStaged(id)
+			continue
+		}
+		for _, name := range stale {
+			removePart(filepath.Join(dir, name))
+			parts++
+		}
+		if alive == 0 {
+			s.unmarkStaged(id)
+		}
+		if len(stale) > 0 {
+			entries += s.dropPendingFor(id, stale)
+		}
+	}
+	return parts, entries
+}
+
+// readParts splits a share's parts/ dir into what is still being written and
+// what has gone quiet for window. `found` is false when the directory holds
+// no staging at all, which is what retires the share from the staged set.
+func readParts(dir string, window time.Duration) (found bool, alive int, stale []string) {
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		return false, 0, nil
+	}
+	for _, e := range list {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".part") {
+			continue
+		}
+		found = true
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if time.Since(fi.ModTime()) < window {
+			alive++
+			continue
+		}
+		stale = append(stale, e.Name())
+	}
+	return found, alive, stale
+}
+
+// dropPendingFor removes the pending entries whose staging was just deleted.
+// A .part is named by the hash of its relpath (see partPath), so the entries
+// are matched by hashing each one rather than by storing the reverse map.
+// COMMITTED entries are never touched: their bytes are in the blob store and
+// a leftover .part beside them says nothing about them.
+func (s *Store) dropPendingFor(id string, staleParts []string) int {
+	sh, err := s.getRaw(id)
+	if err != nil {
+		return 0
+	}
+	gone := make(map[string]bool, len(staleParts))
+	for _, name := range staleParts {
+		gone[strings.TrimSuffix(name, ".part")] = true
+	}
+	var drop []string
+	for _, f := range sh.Files {
+		if !f.Pending {
+			continue
+		}
+		sum := sha256.Sum256([]byte(f.Path))
+		if gone[hex.EncodeToString(sum[:])] {
+			drop = append(drop, f.Path)
+		}
+	}
+	if len(drop) == 0 {
+		return 0
+	}
+	if _, err := s.RemoveFiles(id, drop); err != nil {
+		return 0
+	}
+	return len(drop)
 }

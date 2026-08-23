@@ -18,6 +18,10 @@ type HousekeepResult struct {
 	Reservations  int
 	CommitCaches  int
 	DuePending    int
+	// StalledParts / StalledEntries: staging deleted and pending entries
+	// dropped for uploads that stopped (see SweepStalledUploads).
+	StalledParts   int
+	StalledEntries int
 	Expired       int
 	ExpiredErr    error
 	Empty         int
@@ -32,7 +36,7 @@ type HousekeepResult struct {
 // Worked reports whether the pass changed anything.
 func (r HousekeepResult) Worked() bool {
 	return r.Reservations+r.CommitCaches+r.DuePending+r.Expired+r.Empty+r.Blobs+
-		r.RestoreStaging > 0 || r.IndexRestored
+		r.RestoreStaging+r.StalledParts+r.StalledEntries > 0 || r.IndexRestored
 }
 
 // Err joins the pass's failures; nil when it ran clean. Each error is also
@@ -43,8 +47,9 @@ func (r HousekeepResult) Err() error {
 }
 
 // Housekeep runs one maintenance pass: idle reservations and commit caches,
-// scheduled changes whose time has come, expired and abandoned shares, orphaned
-// blobs, and a degraded index that now fits again.
+// scheduled changes whose time has come, the staging of uploads that stopped,
+// expired and abandoned shares, orphaned blobs, and a degraded index that now
+// fits again.
 //
 // Every step decides whether it has work from MEMORY (the expiry and
 // scheduled-change side maps, the per-share committed count, the blobs-dirty
@@ -65,6 +70,10 @@ func (s *Store) Housekeep() HousekeepResult {
 	// work is its own indexed pass.
 	r.DuePending = s.ApplyDuePending()
 	r.Expired, r.ExpiredErr = s.DeleteExpired()
+	// Before the empty sweep, deliberately: dropping a dead pending entry is
+	// what leaves a stalled upload's share with nothing, and the sweep below
+	// then removes it in the SAME pass rather than an hour later.
+	r.StalledParts, r.StalledEntries = s.SweepStalledUploads(AbandonedUploadWindow())
 	r.Empty, r.EmptyErr = s.SweepEmpty(emptyShareGrace)
 	r.Blobs, r.BlobsErr = s.GCBlobs()
 	r.RestoreStaging = s.SweepRestoreStaging(restoreStagingMaxAge)

@@ -134,7 +134,13 @@ func (s *Store) BuildIndexes() error {
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
-				cleanParts(filepath.Join(sharesDir, id, partsDirName))
+				// Whatever survives the clean is a partial young enough to
+				// resume, so the sweep has to keep watching it (see
+				// SweepStalledUploads): this is where the staged set is
+				// seeded across a restart.
+				if cleanParts(filepath.Join(sharesDir, id, partsDirName)) {
+					s.markStaged(id)
+				}
 				// getRaw, not Get: applying due scheduled changes is the
 				// housekeeper's job (ApplyDuePending), not the boot scan's.
 				sh, err := s.getRaw(id)

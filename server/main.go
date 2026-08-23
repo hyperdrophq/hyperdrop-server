@@ -38,7 +38,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.33.0"
+const version = "1.33.1"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -291,6 +291,10 @@ func main() {
 			log.Printf("expiry sweep: %v", res.ExpiredErr)
 		} else if res.Expired > 0 {
 			log.Printf("expiry sweep: removed %d expired share(s)", res.Expired)
+		}
+		if res.StalledParts > 0 || res.StalledEntries > 0 {
+			log.Printf("stalled uploads: dropped %d partial(s) and %d pending file(s)",
+				res.StalledParts, res.StalledEntries)
 		}
 		if res.EmptyErr != nil {
 			log.Printf("empty sweep: %v", res.EmptyErr)

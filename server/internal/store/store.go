@@ -65,9 +65,26 @@ func (e *OffsetError) Error() string {
 	return fmt.Sprintf("offset mismatch: server has %d bytes", e.Offset)
 }
 
-// partMaxAge is how long an interrupted upload's .part file survives server
-// restarts before the startup sweep discards it.
-const partMaxAge = 24 * time.Hour
+// defaultAbandonedUpload is how long after its last byte an interrupted
+// upload is taken as abandoned: its staged .part is deleted, the pending
+// entry it belonged to is dropped, and a share left with nothing goes with
+// it (see SweepStalledUploads and SweepEmpty). Long enough that a closed
+// laptop or a dropped connection still resumes mid-file, short enough that a
+// transfer nobody will finish stops holding disk.
+const defaultAbandonedUpload = 3 * time.Hour
+
+// AbandonedUploadWindow is that window, with HYPERDROP_ABANDONED_UPLOAD_TTL
+// overriding it (a Go duration, e.g. "45m", "12h"). An unparseable or
+// non-positive value is ignored rather than obeyed: a typo must not disable
+// the sweep that keeps the disk from filling.
+func AbandonedUploadWindow() time.Duration {
+	if v := os.Getenv("HYPERDROP_ABANDONED_UPLOAD_TTL"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultAbandonedUpload
+}
 
 // DiskUsage is what GET /api/usage reports.
 type DiskUsage struct {
@@ -319,6 +336,13 @@ type Store struct {
 	// lockPath).
 	pathMu    sync.Mutex
 	pathLocks map[string]*pathLock
+
+	// staged names the shares holding upload .part files. It is what lets
+	// the sweep find an abandoned partial without walking every share, so
+	// an idle pass costs no syscalls at all (see Housekeep). Seeded by the
+	// boot scan, added to by preparePart, emptied as the parts go.
+	stagedMu sync.Mutex
+	staged   map[string]struct{}
 	// blobsDirty: a delete/replace may have orphaned a blob since the last
 	// full GC pass; while clear, GCBlobs skips the tree walk entirely.
 	blobsDirty atomic.Bool
@@ -433,8 +457,8 @@ func (s *Store) lockPath(id, relPath string) func() {
 }
 
 // New opens (creating if needed) the data directory and removes abandoned
-// .part files (older than partMaxAge). Fresh .part files are kept — they are
-// the resume state of uploads interrupted by a restart.
+// .part files (see AbandonedUploadWindow). Fresh .part files are kept: they
+// are the resume state of uploads interrupted by a restart.
 func New(dataDir string) (*Store, error) {
 	sharesDir := filepath.Join(dataDir, "shares")
 	if err := os.MkdirAll(sharesDir, 0o755); err != nil {
@@ -449,6 +473,7 @@ func New(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dataDir: dataDir, DiskSpace: statfsSpace, secret: secret,
+		staged:      map[string]struct{}{},
 		sources:     newSourceIndex(),
 		replayGate:  make(chan struct{}, bigReplaySlots),
 		cacheBudget: commitCacheBudget()}
@@ -470,8 +495,8 @@ func New(dataDir string) (*Store, error) {
 // unreadable by every route (getRaw needs the meta), never indexed, never
 // swept, its files/ hardlinks pinning blobs at nlink 2 forever. The known
 // way one is born is a Delete racing an in-flight commit (linkInto's
-// MkdirAll resurrecting the tree after RemoveAll). The partMaxAge grace is
-// what makes this safe against a share mid-creation; corrupt-but-present
+// MkdirAll resurrecting the tree after RemoveAll). The abandoned-upload
+// grace is what makes this safe against a share mid-creation; corrupt-but-present
 // meta is deliberately NOT reaped - deleting data the operator might repair
 // is not the boot scan's call.
 func (s *Store) reapMetaless(sharesDir, id string) {
@@ -480,7 +505,7 @@ func (s *Store) reapMetaless(sharesDir, id string) {
 		return
 	}
 	fi, err := os.Stat(dir)
-	if err != nil || time.Since(fi.ModTime()) < partMaxAge {
+	if err != nil || time.Since(fi.ModTime()) < AbandonedUploadWindow() {
 		return
 	}
 	if os.RemoveAll(dir) == nil {
@@ -489,14 +514,17 @@ func (s *Store) reapMetaless(sharesDir, id string) {
 }
 
 // cleanParts removes abandoned upload state from one share's parts/ dir:
-// .part files older than partMaxAge and .part.hash sidecars whose .part is
-// gone. Fresh .part files are the resume state of interrupted uploads and
+// .part files past AbandonedUploadWindow and .part.hash sidecars whose .part
+// is gone. Fresh .part files are the resume state of interrupted uploads and
 // survive. Best-effort - a missing parts/ dir is simply a share that never
 // staged an upload.
-func cleanParts(dir string) {
+//
+// It answers whether any staging survives, which is what tells the boot scan
+// this share still holds resume state worth sweeping later.
+func cleanParts(dir string) (staged bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return false
 	}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -505,8 +533,10 @@ func cleanParts(dir string) {
 		path := filepath.Join(dir, e.Name())
 		switch {
 		case strings.HasSuffix(e.Name(), ".part"):
-			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > partMaxAge {
+			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > AbandonedUploadWindow() {
 				os.Remove(path)
+			} else {
+				staged = true
 			}
 		case strings.HasSuffix(e.Name(), ".part.hash"):
 			// Orphaned digest sidecar: its .part is gone (ReadDir is
@@ -521,6 +551,7 @@ func cleanParts(dir string) {
 			}
 		}
 	}
+	return staged
 }
 
 // Secret returns the per-server HMAC key used to sign public-access cookies.
@@ -1513,6 +1544,34 @@ func writePartSession(part, session string) {
 }
 
 // removePart discards a pending upload's .part and its sidecars.
+// markStaged records that this share holds staging bytes, so the sweep has a
+// candidate without reading the disk. Idempotent and cheap: the write path
+// calls it for every PUT.
+func (s *Store) markStaged(id string) {
+	s.stagedMu.Lock()
+	s.staged[id] = struct{}{}
+	s.stagedMu.Unlock()
+}
+
+// unmarkStaged forgets a share whose parts/ dir holds nothing any more.
+func (s *Store) unmarkStaged(id string) {
+	s.stagedMu.Lock()
+	delete(s.staged, id)
+	s.stagedMu.Unlock()
+}
+
+// stagedIDs is a snapshot of the shares to look at, so the sweep never holds
+// the lock across a disk read.
+func (s *Store) stagedIDs() []string {
+	s.stagedMu.Lock()
+	defer s.stagedMu.Unlock()
+	ids := make([]string, 0, len(s.staged))
+	for id := range s.staged {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func removePart(part string) {
 	os.Remove(part)
 	os.Remove(part + partHashExt)
@@ -1622,6 +1681,7 @@ func (s *Store) preparePart(id, relPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.markStaged(id)
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		return "", err
 	}
