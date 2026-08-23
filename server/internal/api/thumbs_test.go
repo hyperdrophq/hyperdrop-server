@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"image"
@@ -200,5 +201,95 @@ func TestGalleryMetadataRefusesAnOversizeBody(t *testing.T) {
 	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/gallery", testToken, body+`{}]}`)
 	if rec.Code != 413 {
 		t.Fatalf("put = %d, want 413", rec.Code)
+	}
+}
+
+// thumbTar builds a tar of name to bytes for the batched thumbnail route.
+// Its own builder rather than batch_test's tarOf: the entries here are raw
+// bytes and may repeat a name, which a map cannot express.
+func thumbTar(t *testing.T, entries [][2]any) string {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		name, data := e[0].(string), e[1].([]byte)
+		if err := tw.WriteHeader(&tar.Header{
+			Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tw.Write(data)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+func TestThumbBatchStoresEveryTileInOneRequest(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true}`)
+	var created struct {
+		ID string `json:"id"`
+	}
+	unmarshal(t, rec, &created)
+	slugs := make([]string, 3)
+	for i, name := range []string{"a.jpg", "b.jpg", "c.jpg"} {
+		slugs[i] = uploadGetSlug(t, h, created.ID, name, "photo "+name)
+	}
+	tiles := aJPEG(t, 24, 18)
+	body := thumbTar(t, [][2]any{
+		{slugs[0] + ".jpg", tiles},
+		{slugs[1] + ".jpg", tiles},
+		// A slug this share does not hold, an unparseable name, and something
+		// that is not a JPEG are all SKIPPED, never fatal: losing every good
+		// tile because of one bad entry would be the wrong trade.
+		{"0192b3c4-5678-4abc-8def-0123456789ab.jpg", tiles},
+		{"not-a-slug.jpg", tiles},
+		{slugs[2] + ".jpg", []byte("<html>nope</html>")},
+	})
+	rec = doReq(t, h, "POST", "/api/shares/"+created.ID+"/thumbs", testToken, body)
+	if rec.Code != 200 {
+		t.Fatalf("batch = %d %s", rec.Code, rec.Body)
+	}
+	var res struct {
+		Stored  int      `json:"stored"`
+		Skipped []string `json:"skipped"`
+	}
+	unmarshal(t, rec, &res)
+	if res.Stored != 2 || len(res.Skipped) != 3 {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, slug := range slugs[:2] {
+		got := doReq(t, h, "GET", "/thumb/"+created.ID+"/"+slug, "", "")
+		if got.Code != 200 || !bytes.Equal(got.Body.Bytes(), tiles) {
+			t.Errorf("thumb %s = %d, %d bytes", slug, got.Code, got.Body.Len())
+		}
+	}
+	// The one whose body was not a JPEG stored nothing.
+	if got := doReq(t, h, "GET", "/thumb/"+created.ID+"/"+slugs[2], "", ""); got.Code != 404 {
+		t.Errorf("the refused tile is served: %d", got.Code)
+	}
+}
+
+func TestThumbBatchNeedsTheOwner(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := mediaShareWithFile(t, h, "a.jpg", "photo")
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/thumbs", "", ""); rec.Code != 401 {
+		t.Fatalf("anonymous = %d, want 401", rec.Code)
+	}
+}
+
+func TestThumbBatchRefusesTooManyEntries(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := mediaShareWithFile(t, h, "a.jpg", "photo")
+	tile := aJPEG(t, 8, 8)
+	entries := make([][2]any, 0, thumbBatchMaxFiles+1)
+	for i := 0; i <= thumbBatchMaxFiles; i++ {
+		entries = append(entries, [2]any{slug + ".jpg", tile})
+	}
+	rec := doReq(t, h, "POST", "/api/shares/"+id+"/thumbs", testToken, thumbTar(t, entries))
+	if rec.Code != 413 {
+		t.Fatalf("batch = %d, want 413", rec.Code)
 	}
 }

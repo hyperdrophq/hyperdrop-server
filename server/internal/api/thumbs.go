@@ -1,12 +1,15 @@
 package api
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"image/jpeg"
 	"io"
 	"net/http"
+	"path"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/store"
@@ -200,4 +203,131 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
 	w.Write(data)
+}
+
+// Batched thumbnails: a whole gallery's tiles in ONE request, as a tar of
+// <slug>.jpg entries.
+//
+// The single-slug PUT above validates its slug against the share's file list,
+// which is a full entries replay, so one request per tile makes a gallery cost
+// O(files squared): measured at 7.2 ms per tile on a 1,500-file share, 11
+// seconds for that share and half an hour for a 20,000-file one, all of it
+// after the share has already committed. Reading the list ONCE and writing N
+// tiles takes that back to O(files).
+//
+// It is the same trade `/batch` makes for small files, and deliberately not a
+// replacement for the per-slug PUT: adding one file to an existing gallery
+// wants one request, not a tar of one.
+const (
+	// thumbBatchMaxFiles bounds entries per request so one caller cannot hold
+	// a connection indefinitely, matching batchMaxFiles.
+	thumbBatchMaxFiles = 2000
+	// thumbBatchMaxBytes bounds the whole stream. thumbMaxBytes still bounds
+	// each entry.
+	thumbBatchMaxBytes = 256 << 20
+)
+
+// thumbBatchResult reports what landed. Entries naming a slug the share does
+// not hold, or bytes that are not a JPEG, are SKIPPED rather than failing the
+// request: a gallery's tiles are decoration, and losing every good one because
+// of a single bad entry would be the wrong trade.
+type thumbBatchResult struct {
+	Stored  int      `json:"stored"`
+	Skipped []string `json:"skipped,omitempty"`
+	Error   string   `json:"error,omitempty"`
+}
+
+func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
+	sh, _, ok := h.ownedShare(w, r)
+	if !ok {
+		return
+	}
+	held := make(map[string]bool, len(sh.Files))
+	for _, f := range sh.Files {
+		held[f.Slug] = true
+	}
+
+	body, cleanup, _, err := decodeBody(w, r)
+	if err != nil {
+		return // decodeBody has already answered
+	}
+	defer cleanup()
+
+	// One meta read and one change notification for the whole gallery, rather
+	// than one of each per tile: see store.ThumbBatch.
+	batch, err := h.st.OpenThumbs(sh.ID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "share not found")
+		return
+	}
+	defer batch.Close()
+
+	var res thumbBatchResult
+	tr := tar.NewReader(io.LimitReader(body, thumbBatchMaxBytes+1))
+	seen, buf := 0, make([]byte, 0, 64<<10)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			res.Error = "thumbnail stream ended early: " + err.Error()
+			writeJSON(w, http.StatusBadRequest, res)
+			return
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		seen++
+		if seen > thumbBatchMaxFiles {
+			res.Error = "more thumbnails than the per-request limit"
+			writeJSON(w, http.StatusRequestEntityTooLarge, res)
+			return
+		}
+		slug := strings.TrimSuffix(path.Base(hdr.Name), ".jpg")
+		if !store.ValidSlug(slug) || !held[slug] || hdr.Size > thumbMaxBytes {
+			res.Skipped = append(res.Skipped, hdr.Name)
+			continue
+		}
+		buf = buf[:0]
+		data, rerr := readInto(buf, io.LimitReader(tr, thumbMaxBytes+1))
+		if rerr != nil {
+			res.Error = "thumbnail stream ended early: " + rerr.Error()
+			writeJSON(w, http.StatusBadRequest, res)
+			return
+		}
+		if len(data) == 0 || len(data) > thumbMaxBytes {
+			res.Skipped = append(res.Skipped, hdr.Name)
+			continue
+		}
+		if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
+			res.Skipped = append(res.Skipped, hdr.Name)
+			continue
+		}
+		if err := batch.Put(slug, data); err != nil {
+			res.Skipped = append(res.Skipped, hdr.Name)
+			continue
+		}
+		res.Stored++
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// readInto reads r fully into buf's storage, growing it as needed. One buffer
+// serves the whole stream, so a 2,000-tile batch does not allocate 2,000
+// times.
+func readInto(buf []byte, r io.Reader) ([]byte, error) {
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if errors.Is(err, io.EOF) {
+			return buf, nil
+		}
+		if err != nil {
+			return buf, err
+		}
+	}
 }

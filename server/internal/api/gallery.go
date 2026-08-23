@@ -70,7 +70,10 @@ func (h *handler) galleryItems(sh store.Share) []galleryItem {
 		it := galleryItem{
 			Slug: f.Slug, Name: name, Kind: mediaKind(f.Mime, f.Path),
 			Size: f.Size, Pending: f.Pending,
-			View: h.payloadURL("/view/" + sh.ID + "/" + f.Slug),
+			// viewURL, not a hand-built /view: an HTML file in a gallery's
+			// file list opens by PATH like it does in the listing, so its
+			// relative references resolve. Every other kind gets /view.
+			View: h.payloadURL(viewURL(sh, f)),
 			Down: h.payloadURL("/download/" + sh.ID + "/" + f.Slug),
 		}
 		if f.Path != name {

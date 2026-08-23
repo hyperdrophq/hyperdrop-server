@@ -213,6 +213,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/poster", h.auth(refuseReadOnly(h.st, h.setPoster)))
 	// A media share's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
+	mux.Handle("POST /api/shares/{id}/thumbs", h.auth(refuseReadOnly(h.st, h.setThumbBatch)))
 	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.auth(refuseReadOnly(h.st, h.setThumb)))
 	mux.Handle("PUT /api/shares/{id}/gallery", h.auth(refuseReadOnly(h.st, h.setGallery)))
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))

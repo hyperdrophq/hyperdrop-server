@@ -251,3 +251,29 @@ func TestAGalleryWithPendingFilesPolls(t *testing.T) {
 		}
 	}
 }
+
+// An HTML file that rides along in a gallery opens by PATH, exactly as it
+// does in the ordinary listing, so its relative references resolve.
+func TestAnHTMLFileInAGalleryOpensBySitePath(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaShare(t, h, map[string]string{
+		"a.jpg": "photo", "page.html": "<html>hello</html>",
+	})
+	items := galleryItemsOf(t, doReq(t, h, "GET", "/share/"+id, "", "").Body.String())
+	for _, it := range items {
+		v := it["v"].(string)
+		switch it["n"].(string) {
+		case "page.html":
+			if !strings.HasPrefix(v, "/site/"+id+"/") {
+				t.Errorf("page.html view = %q, want a /site path", v)
+			}
+			if it["k"] != "file" {
+				t.Errorf("page.html kind = %v, want file", it["k"])
+			}
+		case "a.jpg":
+			if !strings.HasPrefix(v, "/view/"+id+"/") {
+				t.Errorf("a.jpg view = %q, want a /view slug", v)
+			}
+		}
+	}
+}
