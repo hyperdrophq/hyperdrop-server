@@ -40,7 +40,7 @@ func ShareHost(domain string) string {
 type Origins struct {
 	// App serves listings, the password form and the API.
 	App string
-	// File serves uploaded bytes: /view, /download, /zip, /site.
+	// File serves uploaded bytes: /view, /download, /zip, /site, /thumb.
 	File string
 }
 
@@ -75,7 +75,7 @@ func (o Origins) CookieDomain() string {
 // the one place uploaded HTML must never run. origincoverage_test.go is what
 // forces the two to agree.
 func isPayloadPath(path string) bool {
-	for _, p := range []string{"/view/", "/download/", "/zip/", "/site/"} {
+	for _, p := range []string{"/view/", "/download/", "/zip/", "/site/", "/thumb/"} {
 		if strings.HasPrefix(path, p) {
 			return true
 		}

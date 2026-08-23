@@ -225,6 +225,7 @@ func TestReceiveShareIsInvisibleOnPublicReadRoutes(t *testing.T) {
 		"/zip/" + id,
 		"/card/" + id + "/poster.jpg",
 		"/site/" + id + "/index.html",
+		"/thumb/" + id + "/" + slug,
 	} {
 		if rec := doReq(t, h, "GET", path, "", ""); rec.Code != 404 {
 			t.Errorf("%s = %d, want 404", path, rec.Code)

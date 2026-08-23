@@ -211,6 +211,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
 	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
 	mux.Handle("PUT /api/shares/{id}/poster", h.auth(refuseReadOnly(h.st, h.setPoster)))
+	// A media share's gallery sidecars. Neither is a file entry, so both
+	// carry their own size cap and neither touches the quota.
+	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.auth(refuseReadOnly(h.st, h.setThumb)))
+	mux.Handle("PUT /api/shares/{id}/gallery", h.auth(refuseReadOnly(h.st, h.setGallery)))
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
@@ -265,6 +269,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /card/{id}/poster.jpg", h.posterImage)
 	mux.HandleFunc("GET /share/{id}", compressText(h.sharePage))
 	mux.HandleFunc("GET /share/{id}/status", compressText(h.shareStatus))
+	mux.HandleFunc("GET /thumb/{id}/{slug}", h.thumbImage)
 	mux.HandleFunc("GET /view/{id}/{path...}", h.viewFile)
 	mux.HandleFunc("GET /site/{id}", h.siteRoot)
 	mux.HandleFunc("GET /site/{id}/{path...}", h.siteFile)
