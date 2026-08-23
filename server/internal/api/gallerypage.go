@@ -20,10 +20,11 @@ import "html/template"
 //
 // The grid is justified by FLEXBOX rather than by measurement: each tile
 // carries a flex-grow proportional to its aspect ratio, and flex-wrap fills
-// each line, so a resize costs no JavaScript at all and a 2,000-item gallery
-// lays out as fast as a 20-item one. Tiles crop (object-fit: cover) rather
-// than distorting, and the grid's ::after with an enormous flex-grow stops
-// the last line stretching its two survivors across the whole width.
+// each line, so a 2,000-item gallery lays out as fast as a 20-item one and a
+// resize costs no JavaScript except at the one breakpoint where the tile
+// height itself changes. Tiles crop (object-fit: cover) rather than
+// distorting, and the grid's ::after with an enormous flex-grow stops the
+// last line stretching its two survivors across the whole width.
 var galleryTmpl = template.Must(template.New("gallery").Parse(`<!doctype html>
 <html lang="en">
 <head>
@@ -112,6 +113,10 @@ footer strong{color:var(--ink)}
 footer .sp{flex:1 1 auto}
 footer a{color:var(--muted);text-decoration:underline}
 .hide{display:none !important}
+/* The lightbox covers the page, so the page must stop scrolling under it.
+   overflow-x:hidden above makes HTML the scroll container, which is why this
+   cannot be set on body. */
+html.lbopen,html.lbopen body{overflow:hidden}
 
 /* The lightbox is always dark: that is what a picture wants behind it. */
 .lb{position:fixed;inset:0;z-index:50;background:#000;color:#fff;
@@ -148,9 +153,15 @@ footer a{color:var(--muted);text-decoration:underline}
            font-size:12.5px;opacity:0;transition:opacity .18s ease;pointer-events:none;z-index:4}
 .lb .flash.on{opacity:1}
 @media (max-width:700px){
-  :root{--rh:118px;--gap:3px}
+  :root{--gap:3px}
   .wrap{padding:0 8px 40px}
-  input[type=search]{width:112px}
+  /* The kind chips get their own line on a phone. Sharing one with the
+     search box and the sort menu squeezed them to "Vi..." and hid the rest,
+     which is worse than a second row. */
+  .tools{flex-wrap:wrap}
+  .tools .grow{display:none}
+  .chips{order:3;flex:1 0 100%;padding-top:5px}
+  input[type=search]{flex:1 1 auto;width:auto;min-width:0}
   .lb .nav{width:38px;height:60px;background:rgba(255,255,255,.06)}
 }
 @media (prefers-reduced-motion: reduce){
@@ -255,8 +266,18 @@ var subEl = document.getElementById("sub");
 var KINDS = ["photo", "video", "audio", "file"];
 var LABELS = {photo: "Photos", video: "Videos", audio: "Audio", file: "Files"};
 var ONE = {photo: "photo", video: "video", audio: "audio file", file: "file"};
-var DENSITIES = [130, 180, 250];
+// Tile heights, smallest first, indexed by state.dens. Two sets, because a
+// 180 px row that fits eight photos on a laptop fits ONE on a phone: the tile
+// width is this times the aspect ratio, so the number has to know how wide
+// the viewport is. The script sets --rh from it as an inline style, which is
+// why there is no media query for the height.
+var WIDE = [130, 180, 250], NARROW = [90, 120, 170];
+var NARROW_AT = 700;
 var SLIDE_MS = 4000;
+
+function densities(){
+  return window.innerWidth < NARROW_AT ? NARROW : WIDE;
+}
 
 var state = {kind: "all", q: "", sort: "", dens: 1, shown: []};
 
@@ -378,7 +399,7 @@ var DOC_SVG = '<svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true
 
 function tileHTML(it, index){
   var a = aspect(it);
-  var w = Math.round(DENSITIES[state.dens] * a);
+  var w = Math.round(densities()[state.dens] * a);
   var style = "flex-grow:" + a.toFixed(4) + ";flex-basis:" + w + "px;width:" + w + "px";
   var inner;
   if (it.pd) {
@@ -417,7 +438,7 @@ function render(){
   for (var i = 0; i < list.length; i++) {
     if (list[i].k === "file") files.push(list[i]); else media.push(list[i]);
   }
-  document.documentElement.style.setProperty("--rh", DENSITIES[state.dens] + "px");
+  document.documentElement.style.setProperty("--rh", densities()[state.dens] + "px");
 
   var byDate = state.sort.indexOf("date") === 0;
   var html = "", open = false, last = null;
@@ -454,15 +475,25 @@ function render(){
   renderChips();
 }
 
+// Which chips EXIST is a property of the whole gallery, computed once. Only
+// the counts follow the search: recomputing the set as well made the row
+// vanish the moment a search narrowed to one kind, taking the way back to
+// All with it.
+var presentKinds = (function(){
+  var seen = {}, out = [];
+  for (var i = 0; i < ITEMS.length; i++) seen[ITEMS[i].k] = true;
+  for (var j = 0; j < KINDS.length; j++) if (seen[KINDS[j]]) out.push(KINDS[j]);
+  return out;
+})();
+
 function renderChips(){
-  var c = counts(), kinds = [];
-  for (var i = 0; i < KINDS.length; i++) if (c[KINDS[i]] > 0) kinds.push(KINDS[i]);
   // With one kind the chips would say nothing the header does not.
-  if (kinds.length < 2) { chipsEl.innerHTML = ""; return; }
+  if (presentKinds.length < 2) { chipsEl.innerHTML = ""; return; }
+  var c = counts();
   var html = '<button class="chip" data-k="all" aria-pressed="' + (state.kind === "all") +
              '">All <span class="n">' + c.all + '</span></button>';
-  for (var j = 0; j < kinds.length; j++) {
-    var k = kinds[j];
+  for (var j = 0; j < presentKinds.length; j++) {
+    var k = presentKinds[j];
     html += '<button class="chip" data-k="' + k + '" aria-pressed="' + (state.kind === k) +
             '">' + LABELS[k] + ' <span class="n">' + c[k] + '</span></button>';
   }
@@ -505,6 +536,19 @@ var slideOn = false;
 var slideTimer = null;
 var lastFocus = null;
 
+// A clip advances the slideshow when it ENDS. Browsers refuse to autoplay
+// audible media until the viewer has interacted with the page, so a refused
+// play would leave the slideshow parked on a clip that will never end: fall
+// back to the ordinary timer when that happens.
+function playOrFallBack(el){
+  var p = el.play();
+  if (!p || !p.catch) return;
+  p.catch(function(){
+    if (!slideOn || slideTimer !== null) return;
+    slideTimer = setTimeout(function(){ step(1); }, SLIDE_MS);
+  });
+}
+
 function stageMedia(it){
   var el;
   if (it.k === "video") {
@@ -515,6 +559,7 @@ function stageMedia(it){
     el.setAttribute("playsinline", "");
     if (it.t) el.poster = it.t;
     el.addEventListener("ended", function(){ if (slideOn) step(1); });
+    playOrFallBack(el);
   } else if (it.k === "audio") {
     el = document.createElement("div");
     el.className = "pane";
@@ -522,7 +567,10 @@ function stageMedia(it){
                    '<div>' + esc(it.n) + '</div>' +
                    '<audio controls autoplay src="' + esc(it.v) + '"></audio>';
     var au = el.querySelector("audio");
-    if (au) au.addEventListener("ended", function(){ if (slideOn) step(1); });
+    if (au) {
+      au.addEventListener("ended", function(){ if (slideOn) step(1); });
+      playOrFallBack(au);
+    }
   } else {
     el = document.createElement("img");
     el.src = it.v;
@@ -576,9 +624,10 @@ function preload(i){
 
 function openAt(i, hashMode){
   if (i < 0 || i >= state.shown.length || state.shown[i].pd) return;
+  if (!lb.classList.contains("hide") && hashMode === "push") hashMode = "replace";
   lastFocus = document.activeElement;
   lb.classList.remove("hide");
-  document.body.style.overflow = "hidden";
+  document.documentElement.classList.add("lbopen");
   show(i, hashMode);
   lb.focus();
 }
@@ -588,7 +637,7 @@ function close(fromPop){
   stopSlide();
   stage.innerHTML = "";
   lb.classList.add("hide");
-  document.body.style.overflow = "";
+  document.documentElement.classList.remove("lbopen");
   current = -1;
   if (lastFocus && lastFocus.focus) lastFocus.focus();
   if (!fromPop && history.state && history.state.lb) history.back();
@@ -671,8 +720,22 @@ sortEl.addEventListener("change", function(){
   render();
 });
 
+var wasNarrow = window.innerWidth < NARROW_AT;
+var resizeTimer = null;
+window.addEventListener("resize", function(){
+  // Flexbox justifies every other resize by itself. Only crossing the
+  // breakpoint changes a number the script computed.
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(function(){
+    var narrow = window.innerWidth < NARROW_AT;
+    if (narrow === wasNarrow) return;
+    wasNarrow = narrow;
+    render();
+  }, 150);
+});
+
 densEl.addEventListener("click", function(){
-  state.dens = (state.dens + 1) % DENSITIES.length;
+  state.dens = (state.dens + 1) % densities().length;
   render();
 });
 

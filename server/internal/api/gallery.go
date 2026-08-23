@@ -114,7 +114,7 @@ type galleryData struct {
 }
 
 // galleryFilterAbove is where the search box appears.
-const galleryFilterAbove = 30
+const galleryFilterAbove = 12
 
 // galleryPage renders a media share's pictures. The caller has already put
 // the share through loadPublicShare, so expiry, a suspended owner, a receive
