@@ -160,6 +160,16 @@ type Share struct {
 	// check it against yet; /share resolves it at serve time and falls back to
 	// the listing when it names nothing.
 	Entry string `json:"entry,omitempty"`
+	// Media marks a GALLERY: /share/{id} renders the pictures instead of the
+	// file listing. Immutable after creation, and mutually exclusive with
+	// both Receive (whose content is never served publicly, so it has no page
+	// to render) and Entry (which answers the same question and would
+	// disagree).
+	//
+	// It is declared at creation because the CLIENT acts on it: a media share
+	// converts what browsers cannot open BEFORE it uploads, so flagging an
+	// existing share would produce a gallery of files nothing can play.
+	Media bool `json:"media,omitempty"`
 	// Receive marks a REQUEST: a container strangers fill through the public
 	// /req/{id} page. Its content is never served publicly (visibleShare
 	// refuses receive shares); the upload page and the anonymous PUT are its
@@ -287,6 +297,9 @@ type CreateOptions struct {
 	Entry        string     // relpath /share opens instead of the listing; "" = the listing
 	PasswordHash string     // bcrypt hash, or "" for an open share
 	ExpiresAt    *time.Time // nil = never
+	// Media creates a GALLERY (see Share.Media). The API layer refuses it
+	// alongside Receive or Entry.
+	Media bool
 	// Receive/Note/MaxBytes/MaxFiles create a REQUEST (see Share.Receive).
 	// The API layer owns the defaults and refuses the combinations a request
 	// cannot carry (manifest, entry, expiry).
@@ -663,6 +676,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		Entry:     opts.Entry,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
+		Media:   opts.Media,
 		Receive: opts.Receive, Note: opts.Note,
 		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
 		Files: files,

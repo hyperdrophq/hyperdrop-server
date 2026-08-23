@@ -448,6 +448,10 @@ type shareOut struct {
 	// HasPoster reports a stored preview sidecar, so a client can fetch the
 	// thumbnail without probing and 404ing per share.
 	HasPoster bool `json:"hasPoster,omitempty"`
+	// Media marks a GALLERY: its public link opens the pictures instead of
+	// the file listing. Unlike a receive link it is NOT excluded from the
+	// default listing, being an ordinary share you hand out.
+	Media bool `json:"media,omitempty"`
 	// Receive marks a REQUEST (a container strangers fill through the public
 	// /req/{id} page); Note, Closed and the caps travel with it. The default
 	// listing excludes requests: clients ask for them with ?kind=receive.
@@ -568,6 +572,7 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Entry: sh.Entry,
 		CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
+		Media:   sh.Media,
 		Receive: sh.Receive, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Pending: pending, Files: files,
@@ -672,6 +677,11 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		// Notify/SeenAt are receive-link fields like Closed and Note.
 		Notify *bool      `json:"notify"`
 		SeenAt *time.Time `json:"seenAt"`
+		// Media is here only to be REFUSED. The kind is what the client
+		// converted for before it uploaded, so flagging a share afterwards
+		// would publish a gallery of files nothing can play; accepting the
+		// field silently would hide that from whoever sent it.
+		Media *bool `json:"media"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
@@ -682,6 +692,14 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		req.Name == nil && req.Entry == nil && req.Closed == nil && req.Note == nil &&
 		req.Notify == nil && req.SeenAt == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
+		return
+	}
+	if req.Media != nil {
+		writeError(w, http.StatusBadRequest, "a share is created as a gallery or not at all")
+		return
+	}
+	if owned.Media && req.Entry != nil {
+		writeError(w, http.StatusBadRequest, "a gallery has no entry page: the gallery is the page")
 		return
 	}
 	if owned.Receive {
@@ -867,6 +885,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			Path string `json:"path"`
 			Size int64  `json:"size"`
 		} `json:"files"`
+		// Media creates a GALLERY: /share/{id} renders the pictures instead
+		// of the file listing. Declared here and nowhere else, because the
+		// client acts on it before the first byte is uploaded.
+		Media bool `json:"media"`
 		// Receive creates a REQUEST: a container strangers fill through the
 		// public /req/{id} page. Note is the page's message; the caps bound
 		// what the request accepts in total (defaults when 0).
@@ -908,6 +930,17 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Name = clean
+	}
+	// A gallery is a published page, and both of these answer the same
+	// question it does: a receive link is never served publicly at all, and
+	// an entry names some other page as the landing one.
+	if req.Media && req.Receive {
+		writeError(w, http.StatusBadRequest, "a share is a gallery or a receive link, never both")
+		return
+	}
+	if req.Media && req.Entry != "" {
+		writeError(w, http.StatusBadRequest, "a gallery has no entry page: the gallery is the page")
+		return
 	}
 	if req.Receive {
 		// A request carries none of a share's publish-side machinery: no
@@ -952,6 +985,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
 		Entry:   req.Entry,
+		Media:   req.Media,
 		Receive: req.Receive, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles}
 	for _, f := range req.Files {
