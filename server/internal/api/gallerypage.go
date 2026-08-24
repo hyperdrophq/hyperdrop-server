@@ -638,11 +638,21 @@ function openAt(i, hashMode){
 function close(fromPop){
   if (lb.classList.contains("hide")) return;
   stopSlide();
+  // Where the reader actually IS, which is not where they came in: after
+  // arrowing through a gallery full screen, the cursor belongs on the picture
+  // that was on screen, not on the tile that opened the lightbox.
+  var landed = current;
   stage.innerHTML = "";
   lb.classList.add("hide");
   document.documentElement.classList.remove("lbopen");
   current = -1;
-  if (lastFocus && lastFocus.focus) lastFocus.focus();
+  var tile = landed >= 0 ? tiles()[landed] : null;
+  if (tile) {
+    tile.focus();
+    if (tile.scrollIntoView) tile.scrollIntoView({block: "nearest"});
+  } else if (lastFocus && lastFocus.focus) {
+    lastFocus.focus();
+  }
   if (!fromPop && history.state && history.state.lb) history.back();
 }
 
