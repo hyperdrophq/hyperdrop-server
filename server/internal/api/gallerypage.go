@@ -84,7 +84,7 @@ input[type=search]:focus,select:focus{outline:2px solid var(--sky);outline-offse
 .tile img{width:100%;height:100%;object-fit:cover;display:block;
           transition:transform .18s ease}
 .tile:hover img{transform:scale(1.035)}
-.tile:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+.tile:focus{outline:3px solid var(--sky);outline-offset:2px}
 .tile .glyph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
              color:var(--muted)}
 .tile .cap{position:absolute;left:0;right:0;bottom:0;padding:16px 8px 6px;font-size:11.5px;
@@ -416,8 +416,11 @@ function tileHTML(it, index){
   if (it.k === "video" && !it.pd) {
     inner += '<span class="badge">' + PLAY_SVG + (fmtDur(it.ms) || "") + '</span>';
   }
+  // A pending tile is a div rather than a link (there is nothing to open
+  // yet), so it is given a tab stop of its own: without one the arrows would
+  // dead-end on it and its place in the grid would not match its index.
   var tag = it.pd ? "div" : "a";
-  var href = it.pd ? "" : ' href="' + esc(it.v) + '"';
+  var href = it.pd ? ' tabindex="0"' : ' href="' + esc(it.v) + '"';
   return "<" + tag + ' class="tile" style="' + style + '"' + href +
          ' data-i="' + index + '">' + inner + "</" + tag + ">";
 }
@@ -684,6 +687,85 @@ function stopSlide(){
   lbPlay.setAttribute("aria-pressed", "false");
 }
 
+/* ---------- the grid cursor ---------- */
+
+/* The grid is walked with the arrows and opened with Space, so a gallery
+   works without a mouse. FOCUS is the cursor rather than a class of our own:
+   the tiles are already links, so the browser gives them the ring, the tab
+   order and the accessible name, and the lightbox's close (which restores
+   focus) puts the cursor back on the picture that was being looked at. */
+
+function tiles(){ return groupsEl.querySelectorAll(".tile"); }
+
+function focusedTile(){
+  var el = document.activeElement;
+  return el && el.classList && el.classList.contains("tile") ? el : null;
+}
+
+function focusTileAt(i){
+  var all = tiles();
+  if (i < 0 || i >= all.length) return;
+  all[i].focus();
+  // "nearest" is what keeps the row being read where it is: a tile already on
+  // screen does not scroll at all.
+  if (all[i].scrollIntoView) all[i].scrollIntoView({block: "nearest"});
+}
+
+/* The tile one visual row up or down. The rows are ragged (each tile keeps
+   its own aspect, and a date heading can sit between two of them), so the
+   neighbour is found by geometry rather than by counting columns: the nearest
+   row in that direction, then the tile in it whose centre is closest. */
+function rowNeighbour(from, dir){
+  var all = tiles(), r = from.getBoundingClientRect();
+  var mid = (r.left + r.right) / 2, row = null, i, q;
+  for (i = 0; i < all.length; i++) {
+    q = all[i].getBoundingClientRect();
+    if (dir > 0 ? q.top <= r.top + 1 : q.top >= r.top - 1) continue;
+    if (row === null || (dir > 0 ? q.top < row : q.top > row)) row = q.top;
+  }
+  if (row === null) return -1;
+  var best = -1, bestDx = 0;
+  for (i = 0; i < all.length; i++) {
+    q = all[i].getBoundingClientRect();
+    if (Math.abs(q.top - row) > 1) continue;
+    var dx = Math.abs((q.left + q.right) / 2 - mid);
+    if (best < 0 || dx < bestDx) { best = i; bestDx = dx; }
+  }
+  return best;
+}
+
+function isSpace(key){ return key === " " || key === "Spacebar"; }
+
+/* A key meant for the search box or the sort menu is theirs. */
+function typing(el){
+  if (!el || !el.tagName) return false;
+  return el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA";
+}
+
+/* Along the grid in reading order. It CLAMPS rather than wrapping: the
+   lightbox is a carousel and wraps, but a cursor that jumps from the last
+   tile back to the first loses the reader's place. */
+function gridKey(ev){
+  var n = tiles().length;
+  if (n === 0) return;
+  var cur = focusedTile();
+  if (!cur) {
+    // The first arrow enters the grid, so the keyboard is reachable without
+    // tabbing to a tile first.
+    if (ev.key.indexOf("Arrow") === 0) { ev.preventDefault(); focusTileAt(0); }
+    return;
+  }
+  var i = parseInt(cur.getAttribute("data-i"), 10);
+  if (isNaN(i)) return;
+  if (ev.key === "ArrowRight") { ev.preventDefault(); focusTileAt(Math.min(i + 1, n - 1)); }
+  else if (ev.key === "ArrowLeft") { ev.preventDefault(); focusTileAt(Math.max(i - 1, 0)); }
+  else if (ev.key === "ArrowDown") { ev.preventDefault(); focusTileAt(rowNeighbour(cur, 1)); }
+  else if (ev.key === "ArrowUp") { ev.preventDefault(); focusTileAt(rowNeighbour(cur, -1)); }
+  else if (ev.key === "Home") { ev.preventDefault(); focusTileAt(0); }
+  else if (ev.key === "End") { ev.preventDefault(); focusTileAt(n - 1); }
+  else if (isSpace(ev.key) || ev.key === "Enter") { ev.preventDefault(); openAt(i, "push"); }
+}
+
 /* ---------- wiring ---------- */
 
 groupsEl.addEventListener("click", function(ev){
@@ -763,13 +845,19 @@ stage.addEventListener("click", function(ev){
 
 document.addEventListener("keydown", function(ev){
   if (lb.classList.contains("hide")) {
-    if (ev.key === "/" && document.activeElement !== qEl && !qEl.classList.contains("hide")) {
+    if (typing(document.activeElement)) return;
+    if (ev.key === "/" && !qEl.classList.contains("hide")) {
       ev.preventDefault();
       qEl.focus();
+      return;
     }
+    gridKey(ev);
     return;
   }
-  if (ev.key === "Escape") { ev.preventDefault(); close(false); }
+  // Space opened it, so Space closes it. That costs the video element its
+  // native play/pause on the same key, which is the trade the one-key
+  // open-and-close is worth: the controls and click-to-play still toggle it.
+  if (ev.key === "Escape" || isSpace(ev.key)) { ev.preventDefault(); close(false); }
   else if (ev.key === "ArrowRight") { ev.preventDefault(); stopSlide(); step(1); }
   else if (ev.key === "ArrowLeft") { ev.preventDefault(); stopSlide(); step(-1); }
   else if (ev.key === "Home") { ev.preventDefault(); stopSlide(); show(0, "replace"); }
