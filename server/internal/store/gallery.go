@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	"hyperdrop/server/internal/fsatomic"
 )
 
 // galleryFileName holds the four facts about a media share's files that no
@@ -60,7 +58,10 @@ func (s *Store) SetGallery(id string, items map[string]GalleryItem) error {
 	if err != nil {
 		return err
 	}
-	if err := fsatomic.Write(path, data, 0o644); err != nil {
+	// The sidecar writer, not fsatomic: gallery.json is a sidecar, and the
+	// restore and migration paths write the same file. One durability rule
+	// for the file, not one per route that happens to write it.
+	if err := writeSidecarFile(path, data); err != nil {
 		return err
 	}
 	s.changed(sh.Owner, id, false)

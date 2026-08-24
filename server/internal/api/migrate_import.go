@@ -5,6 +5,7 @@
 package api
 
 import (
+	"archive/tar"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -352,5 +353,5 @@ func (h *handler) migratePutSidecars(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
-	h.writeSidecarTar(w, r, id)
+	h.readSidecarTar(w, r, id, func(hdr *tar.Header) string { return hdr.Name })
 }

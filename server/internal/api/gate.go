@@ -55,7 +55,19 @@ func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) 
 // or loadPublicShare, so a live share answers all of them with no second
 // implementation.
 func (h *handler) visibleShare(r *http.Request) (store.Share, bool) {
-	sh, ok := h.visibleShareAny(r)
+	return h.visibleShareVia(r, h.st.Get)
+}
+
+// visibleShareVia is visibleShare over a caller-chosen read, so a public
+// route that needs no file list can gate on META alone.
+//
+// It exists for the same reason ownedShareMeta does, and the cost is the same
+// one: h.st.Get replays the whole entries log, and a gallery fires one /thumb
+// per file, so gating tiles through it made a 2,000-photo page 2,000 full
+// replays (about 2.6 s of CPU on a laptop, four to six times that on a 1-vCPU
+// box) for every fresh viewer.
+func (h *handler) visibleShareVia(r *http.Request, read func(string) (store.Share, error)) (store.Share, bool) {
+	sh, ok := h.visibleShareAnyVia(r, read)
 	// A receive request's content is NEVER served publicly: its only public
 	// surface is /req/{id} and the upload PUT, which resolve it through
 	// visibleRequest instead. Refusing here covers every read route in one
@@ -70,7 +82,11 @@ func (h *handler) visibleShare(r *http.Request) (store.Share, bool) {
 // expired, owner active. The /req handlers and /unlock (which must keep
 // resolving password-protected requests) build on it.
 func (h *handler) visibleShareAny(r *http.Request) (store.Share, bool) {
-	sh, err := h.st.Get(r.PathValue("id"))
+	return h.visibleShareAnyVia(r, h.st.Get)
+}
+
+func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (store.Share, error)) (store.Share, bool) {
+	sh, err := read(r.PathValue("id"))
 	if err != nil {
 		rec, ok := h.liveReg.Get(r.PathValue("id"))
 		if !ok {
@@ -104,7 +120,14 @@ func (h *handler) visibleRequest(r *http.Request) (store.Share, bool) {
 // a valid access cookie or a correct ?pw= query. Otherwise it renders the
 // HTML password form (browser path) so the file bytes are never served.
 func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (store.Share, bool) {
-	sh, ok := h.visibleShare(r)
+	return h.loadPublicShareVia(w, r, h.st.Get)
+}
+
+// loadPublicShareVia is loadPublicShare over a caller-chosen read; see
+// visibleShareVia for why a route would want the meta-only one.
+func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
+	read func(string) (store.Share, error)) (store.Share, bool) {
+	sh, ok := h.visibleShareVia(r, read)
 	if !ok {
 		http.NotFound(w, r)
 		return store.Share{}, false

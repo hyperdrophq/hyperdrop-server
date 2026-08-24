@@ -59,8 +59,9 @@ func (s *Store) thumbPath(id, slug string) (string, error) {
 // what is read, so a client cannot fill a share directory with something no
 // quota accounts for.
 //
-// The share must exist. Writing is atomic, so a grid rendering mid-replace
-// sees the old picture rather than a truncated one.
+// One tile through the batch below, which is where the slug, the JPEG and the
+// share's ownership of that slug are all checked. There is deliberately no
+// second validated write path.
 func (s *Store) SetThumb(id, slug string, r io.Reader, limit int64) error {
 	b, err := s.OpenThumbs(id)
 	if err != nil {
@@ -77,86 +78,23 @@ func (s *Store) SetThumb(id, slug string, r io.Reader, limit int64) error {
 	return b.Put(slug, data)
 }
 
-// ThumbBatch writes many of one share's thumbnails with ONE meta read and ONE
-// change notification.
-//
-// Both matter at a gallery's scale. `getRaw` parses a meta.json holding every
-// pending entry, so a read per tile is O(files squared) on the share this
-// feature exists for; and 1,500 separate change notifications wake every
-// watcher 1,500 times to say the same thing.
-type ThumbBatch struct {
-	s     *Store
-	id    string
-	owner string
-	dir   string
-	wrote int
-}
+// ThumbBatch names a SidecarBatch's tiles by SLUG, which is what the gallery
+// routes hold; everything it does is the sidecar batch's.
+type ThumbBatch struct{ *SidecarBatch }
 
-// OpenThumbs starts a batch against an existing share.
+// OpenThumbs starts a tile batch against an existing share.
 func (s *Store) OpenThumbs(id string) (*ThumbBatch, error) {
-	if !ValidID(id) {
-		return nil, ErrNotFound
-	}
-	sh, err := s.getRaw(id)
+	b, err := s.OpenSidecars(id)
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(s.shareDir(id), thumbsDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	return &ThumbBatch{s: s, id: id, owner: sh.Owner, dir: dir}, nil
+	return &ThumbBatch{SidecarBatch: b}, nil
 }
 
-// Put stores one tile. An invalid slug or an empty body is ErrBadRequest;
-// bounding the SIZE is the caller's, since only it knows the route's cap.
+// Put stores one tile. An invalid slug, a slug this share does not hold, an
+// empty body or bytes that are not a decodable JPEG are all refused.
 func (b *ThumbBatch) Put(slug string, data []byte) error {
-	if !ValidSlug(slug) {
-		return ErrNotFound
-	}
-	if len(data) == 0 {
-		return ErrBadRequest
-	}
-	if err := writeThumbFile(filepath.Join(b.dir, slug+".jpg"), data); err != nil {
-		return err
-	}
-	b.wrote++
-	return nil
-}
-
-// Close wakes the watchers once, if anything was written.
-func (b *ThumbBatch) Close() {
-	if b.wrote > 0 {
-		// A thumbnail is share-level state a replica needs to learn about, the
-		// same way a poster is.
-		b.s.changed(b.owner, b.id, false)
-	}
-	b.wrote = 0
-}
-
-// writeThumbFile is tmp + rename with NO fsync, unlike fsatomic.Write.
-//
-// The rename is what makes a replace atomic, so a grid rendering mid-write
-// still sees a whole picture; the fsync only adds durability across a power
-// loss, and a tile lost that way is re-derived from the file it came from. It
-// is measurable at this scale: a gallery writes one tile per photo, and an
-// fsync each is about 6 ms on APFS, which is nine seconds of a 1,500-photo
-// gallery spent guaranteeing bytes nobody would miss.
-func writeThumbFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return b.SidecarBatch.Put(thumbsDirName+"/"+slug+".jpg", data)
 }
 
 // Thumb returns one file's stored thumbnail, or ErrNoThumb.

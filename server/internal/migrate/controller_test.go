@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -507,6 +510,19 @@ func TestCutoverResyncsAccounts(t *testing.T) {
 	}
 }
 
+// aTile is a real, decodable JPEG: the store refuses anything else under
+// thumbs/.
+func aTile(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	img.Set(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 // A migrated gallery must arrive with its pictures. The sidecars are not file
 // entries, so they ride their own request after the record, and this asserts
 // the source actually sends them.
@@ -516,13 +532,20 @@ func TestMigrationCopiesAShareSidecars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := st.CreateShare(store.CreateOptions{Name: "Trip", Owner: "admin", Media: true})
+	sh, err := st.CreateShare(store.CreateOptions{
+		Name: "Trip", Owner: "admin", Media: true,
+		Files: []store.PendingFile{{Path: "a.jpg", Size: 1}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	slug := store.NewUUID()
+	// A tile has to name a file the share holds and be a decodable JPEG, so
+	// the share is created with one and the tile is a real picture.
+	tile := aTile(t)
 	st.SetPoster(sh.ID, strings.NewReader("poster-bytes"), 1<<20)
-	st.SetThumb(sh.ID, slug, strings.NewReader("tile-bytes"), 1<<20)
+	if err := st.SetThumb(sh.ID, sh.Files[0].Slug, bytes.NewReader(tile), 1<<20); err != nil {
+		t.Fatal(err)
+	}
 
 	names, err := st.SidecarNames(sh.ID)
 	if err != nil {
@@ -547,8 +570,10 @@ func TestMigrationCopiesAShareSidecars(t *testing.T) {
 		got = append(got, string(data))
 	}
 	sort.Strings(got)
-	if len(got) != 2 || got[0] != "poster-bytes" || got[1] != "tile-bytes" {
-		t.Fatalf("sidecar bodies = %v", got)
+	want := []string{"poster-bytes", string(tile)}
+	sort.Strings(want)
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("sidecar bodies = %d and %d bytes", len(got[0]), len(got[1]))
 	}
 	// And a *store.Store satisfies the controller's Source, which is what
 	// keeps the two from drifting.

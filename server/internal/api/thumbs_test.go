@@ -285,8 +285,8 @@ func TestThumbBatchRefusesTooManyEntries(t *testing.T) {
 	h := newTestAPI(t)
 	id, slug := mediaShareWithFile(t, h, "a.jpg", "photo")
 	tile := aJPEG(t, 8, 8)
-	entries := make([][2]any, 0, thumbBatchMaxFiles+1)
-	for i := 0; i <= thumbBatchMaxFiles; i++ {
+	entries := make([][2]any, 0, sidecarBatchMaxFiles+1)
+	for i := 0; i <= sidecarBatchMaxFiles; i++ {
 		entries = append(entries, [2]any{slug + ".jpg", tile})
 	}
 	rec := doReq(t, h, "POST", "/api/shares/"+id+"/thumbs", testToken, thumbTar(t, entries))

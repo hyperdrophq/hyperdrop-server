@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"errors"
+	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,12 +39,22 @@ func validSidecarName(name string) bool {
 	case posterFileName, galleryFileName:
 		return true
 	}
+	_, ok := thumbSlug(name)
+	return ok
+}
+
+// thumbSlug pulls the file slug out of a `thumbs/<slug>.jpg` name, or reports
+// that the name is not a tile.
+func thumbSlug(name string) (string, bool) {
 	slug, ok := strings.CutPrefix(name, thumbsDirName+"/")
 	if !ok {
-		return false
+		return "", false
 	}
 	slug, ok = strings.CutSuffix(slug, ".jpg")
-	return ok && ValidSlug(slug)
+	if !ok || !ValidSlug(slug) {
+		return "", false
+	}
+	return slug, true
 }
 
 // sidecarPath resolves a validated id and name to a path inside the share.
@@ -99,32 +111,110 @@ func (s *Store) OpenSidecar(id, name string) (io.ReadCloser, int64, error) {
 	return f, st.Size(), nil
 }
 
-// WriteSidecar puts one back. The share must exist; `limit` bounds what is
-// read, since a sidecar is invisible to the usage index by design.
+// SidecarBatch writes many of one share's sidecars with ONE meta read, one
+// mkdir and one change notification.
 //
-// It does NOT wake the watchers: a restore or a migration writes a whole
-// share's sidecars in a burst, and the caller announces the share once when
-// it is done (RestoreShare and the migration import both already do).
-func (s *Store) WriteSidecar(id, name string, r io.Reader, limit int64) error {
-	if _, err := s.getRaw(id); err != nil {
-		return err
+// All three matter at a gallery's scale, and the reason is measured: getRaw
+// parses a meta.json holding every entry, so a read per sidecar is O(files
+// squared) on exactly the shares this feature exists for (1,500 tiles took
+// 10.8 s that way). A restore and a migration each move a WHOLE gallery in
+// one request, so they are the paths that must not pay it.
+//
+// It is also where a tile is VALIDATED, rather than in the routes: three
+// different writers reach this file (the per-slug PUT, the batched POST, and
+// the sidecar restore/migration), and a check that lives in a route body is a
+// check the other two do not make.
+type SidecarBatch struct {
+	s     *Store
+	id    string
+	owner string
+	dir   string
+	// held is the share's slug set, built once from the same read that
+	// proved the share exists. A tile naming no file is what would otherwise
+	// let a client fill the directory with bytes no quota counts.
+	held  map[string]bool
+	wrote int
+}
+
+// OpenSidecars starts a batch against an existing share.
+func (s *Store) OpenSidecars(id string) (*SidecarBatch, error) {
+	if !ValidID(id) {
+		return nil, ErrNotFound
 	}
-	path, err := s.sidecarPath(id, name)
+	sh, err := s.getRaw(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return err
+	held := make(map[string]bool, len(sh.Files))
+	for _, f := range sh.Files {
+		held[f.Slug] = true
 	}
-	if int64(len(data)) > limit || len(data) == 0 {
+	dir := s.shareDir(id)
+	if err := os.MkdirAll(filepath.Join(dir, thumbsDirName), 0o755); err != nil {
+		return nil, err
+	}
+	return &SidecarBatch{s: s, id: id, owner: sh.Owner, dir: dir, held: held}, nil
+}
+
+// Put stores one sidecar under its archive name. An unknown name, an empty
+// body, a tile naming no file in this share, or a tile that is not a decodable
+// JPEG are all refused: this is the last place that can tell, and what lands
+// here is later served to strangers as image/jpeg.
+func (b *SidecarBatch) Put(name string, data []byte) error {
+	if !validSidecarName(name) {
+		return ErrNotFound
+	}
+	if len(data) == 0 {
 		return ErrBadRequest
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if slug, ok := thumbSlug(name); ok {
+		if !b.held[slug] {
+			return ErrNotFound
+		}
+		if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
+			return ErrBadRequest
+		}
+	}
+	if err := writeSidecarFile(filepath.Join(b.dir, filepath.FromSlash(name)), data); err != nil {
 		return err
 	}
-	// The same trade the tiles themselves make: the rename is what keeps a
-	// reader from seeing a half-written picture, while an fsync would only
-	// buy durability for a file that can be derived again.
-	return writeThumbFile(path, data)
+	b.wrote++
+	return nil
+}
+
+// Close wakes the watchers once, if anything was written.
+func (b *SidecarBatch) Close() {
+	if b.wrote > 0 {
+		// A sidecar is share-level state a replica needs to learn about, the
+		// same way a poster is.
+		b.s.changed(b.owner, b.id, false)
+	}
+	b.wrote = 0
+}
+
+// writeSidecarFile is tmp + rename with NO fsync, unlike fsatomic.Write, and
+// it is the ONE writer for all three sidecar kinds so they cannot end up with
+// different durability depending on which route wrote them.
+//
+// The rename is what makes a replace atomic, so a reader mid-write still sees
+// a whole file; the fsync only buys durability across a power loss, and every
+// sidecar is derived from a file the share still holds. It is measurable at
+// this scale: a gallery writes one tile per photo, and an fsync each is about
+// 6 ms on APFS, which is nine seconds of a 1,500-photo gallery spent
+// guaranteeing bytes nobody would miss.
+func writeSidecarFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }

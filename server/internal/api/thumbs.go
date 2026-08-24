@@ -5,11 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"image/jpeg"
 	"io"
 	"net/http"
 	"path"
-	"strings"
 	"time"
 
 	"hyperdrop/server/internal/store"
@@ -36,13 +34,8 @@ const galleryMetaMaxBytes = 4 << 20
 // it will later serve to strangers, and "it is a JPEG because the route says
 // so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShare(w, r)
+	sh, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
-		return
-	}
-	slug := r.PathValue("slug")
-	if !shareHoldsSlug(sh, slug) {
-		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
 		return
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, thumbMaxBytes+1))
@@ -51,36 +44,19 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 			"thumbnail too large (limit 512 KB)")
 		return
 	}
-	if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
-		writeError(w, http.StatusBadRequest, "a thumbnail must be a JPEG")
-		return
-	}
-	switch err := h.st.SetThumb(sh.ID, slug, bytes.NewReader(data), thumbMaxBytes); {
+	// The store makes every check, because three writers reach the same file
+	// and a check in a route body is a check the other two skip: the slug's
+	// shape, that this share holds it, and that the bytes decode as a JPEG.
+	switch err := h.st.SetThumb(sh.ID, r.PathValue("slug"), bytes.NewReader(data), thumbMaxBytes); {
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "share not found")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
 	case errors.Is(err, store.ErrBadRequest):
-		writeError(w, http.StatusBadRequest, "thumbnail too large or empty")
+		writeError(w, http.StatusBadRequest, "a thumbnail must be a non-empty JPEG")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
-}
-
-// shareHoldsSlug reports whether one of the share's files carries this slug.
-// A pending entry counts: its slug is minted at creation precisely so the
-// share's links exist before its bytes do, and a thumbnail is one of the
-// things that can arrive early.
-func shareHoldsSlug(sh store.Share, slug string) bool {
-	if !store.ValidSlug(slug) {
-		return false
-	}
-	for _, f := range sh.Files {
-		if f.Slug == slug {
-			return true
-		}
-	}
-	return false
 }
 
 // galleryMetaIn is one item as a client sends it. Field names are spelled out
@@ -178,16 +154,17 @@ func clampDuration(v int) int {
 // visibleShare keeps an expired share, a suspended owner and a receive link
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.loadPublicShare(w, r)
+	// META only, not the whole share: a gallery fires one of these per file,
+	// and the full read replays the entries log, which made the page cost
+	// O(files squared). Nothing here needs the file list. store.ValidSlug
+	// (inside Thumb) is what bounds the path, and a tile whose file was
+	// deleted is deleted with it (store.RemoveFiles), so the slug does not
+	// have to be re-checked against the share on every read.
+	sh, ok := h.loadPublicShareVia(w, r, h.st.GetMeta)
 	if !ok {
 		return
 	}
-	slug := r.PathValue("slug")
-	if !shareHoldsSlug(sh, slug) {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := h.st.Thumb(sh.ID, slug)
+	data, err := h.st.Thumb(sh.ID, r.PathValue("slug"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -205,73 +182,74 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// Batched thumbnails: a whole gallery's tiles in ONE request, as a tar of
-// <slug>.jpg entries.
+// Batched sidecars: a whole gallery's tiles, or a whole share's derived
+// files, in ONE request as a tar.
 //
-// The single-slug PUT above validates its slug against the share's file list,
-// which is a full entries replay, so one request per tile makes a gallery cost
-// O(files squared): measured at 7.2 ms per tile on a 1,500-file share, 11
-// seconds for that share and half an hour for a 20,000-file one, all of it
-// after the share has already committed. Reading the list ONCE and writing N
-// tiles takes that back to O(files).
+// The per-slug PUT above validates its slug against the share's file list,
+// which is a full entries replay, so one request per tile makes a gallery
+// cost O(files squared): measured at 7.2 ms per tile on a 1,500-file share,
+// 11 seconds for that share and half an hour for a 20,000-file one, all of it
+// after the share has already committed. Reading that list ONCE and writing N
+// tiles takes it back to O(files), and 1,500 tiles to 0.19 s.
 //
 // It is the same trade `/batch` makes for small files, and deliberately not a
 // replacement for the per-slug PUT: adding one file to an existing gallery
 // wants one request, not a tar of one.
 const (
-	// thumbBatchMaxFiles bounds entries per request so one caller cannot hold
-	// a connection indefinitely, matching batchMaxFiles.
-	thumbBatchMaxFiles = 2000
-	// thumbBatchMaxBytes bounds the whole stream. thumbMaxBytes still bounds
-	// each entry.
-	thumbBatchMaxBytes = 256 << 20
+	// sidecarBatchMaxFiles bounds entries per request so one caller cannot
+	// hold a connection indefinitely, matching batchMaxFiles.
+	sidecarBatchMaxFiles = 2000
+	// sidecarBatchMaxBytes bounds the whole stream. store.SidecarMaxBytes
+	// still bounds each entry.
+	sidecarBatchMaxBytes = 256 << 20
 )
 
-// thumbBatchResult reports what landed. Entries naming a slug the share does
-// not hold, or bytes that are not a JPEG, are SKIPPED rather than failing the
-// request: a gallery's tiles are decoration, and losing every good one because
-// of a single bad entry would be the wrong trade.
-type thumbBatchResult struct {
+// sidecarBatchResult reports what landed. Entries the store refused (a name
+// that is not a sidecar, a tile naming no file in this share, bytes that are
+// not a JPEG) are SKIPPED and named rather than failing the request: a
+// gallery's tiles are decoration, and losing every good one because of a
+// single bad entry would be the wrong trade.
+type sidecarBatchResult struct {
 	Stored  int      `json:"stored"`
 	Skipped []string `json:"skipped,omitempty"`
 	Error   string   `json:"error,omitempty"`
 }
 
-func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShare(w, r)
-	if !ok {
-		return
-	}
-	held := make(map[string]bool, len(sh.Files))
-	for _, f := range sh.Files {
-		held[f.Slug] = true
-	}
-
+// readSidecarTar unpacks a tar of sidecars into one share, naming each entry
+// with `name`, which is what lets the thumbnail route speak slugs while the
+// restore and migration routes speak archive names.
+//
+// Every writer goes through store.SidecarBatch, so the slug check, the JPEG
+// check and the one-notification-per-batch rule are made once, in the store,
+// rather than in whichever route happened to be written first.
+func (h *handler) readSidecarTar(w http.ResponseWriter, r *http.Request, shareID string,
+	name func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
 		return // decodeBody has already answered
 	}
 	defer cleanup()
 
-	// One meta read and one change notification for the whole gallery, rather
-	// than one of each per tile: see store.ThumbBatch.
-	batch, err := h.st.OpenThumbs(sh.ID)
+	batch, err := h.st.OpenSidecars(shareID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
 	defer batch.Close()
 
-	var res thumbBatchResult
-	tr := tar.NewReader(io.LimitReader(body, thumbBatchMaxBytes+1))
-	seen, buf := 0, make([]byte, 0, 64<<10)
+	var res sidecarBatchResult
+	tr := tar.NewReader(io.LimitReader(body, sidecarBatchMaxBytes+1))
+	seen := 0
+	// One buffer for the whole stream, reassigned so the growth is kept:
+	// a 2,000-tile batch must not allocate 2,000 times.
+	var entry bytes.Buffer
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			res.Error = "thumbnail stream ended early: " + err.Error()
+			res.Error = "sidecar stream ended early: " + err.Error()
 			writeJSON(w, http.StatusBadRequest, res)
 			return
 		}
@@ -279,32 +257,18 @@ func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen++
-		if seen > thumbBatchMaxFiles {
-			res.Error = "more thumbnails than the per-request limit"
+		if seen > sidecarBatchMaxFiles {
+			res.Error = "more entries than the per-request limit"
 			writeJSON(w, http.StatusRequestEntityTooLarge, res)
 			return
 		}
-		slug := strings.TrimSuffix(path.Base(hdr.Name), ".jpg")
-		if !store.ValidSlug(slug) || !held[slug] || hdr.Size > thumbMaxBytes {
-			res.Skipped = append(res.Skipped, hdr.Name)
-			continue
-		}
-		buf = buf[:0]
-		data, rerr := readInto(buf, io.LimitReader(tr, thumbMaxBytes+1))
-		if rerr != nil {
-			res.Error = "thumbnail stream ended early: " + rerr.Error()
+		entry.Reset()
+		if _, rerr := entry.ReadFrom(io.LimitReader(tr, store.SidecarMaxBytes+1)); rerr != nil {
+			res.Error = "sidecar stream ended early: " + rerr.Error()
 			writeJSON(w, http.StatusBadRequest, res)
 			return
 		}
-		if len(data) == 0 || len(data) > thumbMaxBytes {
-			res.Skipped = append(res.Skipped, hdr.Name)
-			continue
-		}
-		if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
-			res.Skipped = append(res.Skipped, hdr.Name)
-			continue
-		}
-		if err := batch.Put(slug, data); err != nil {
+		if entry.Len() > store.SidecarMaxBytes || batch.Put(name(hdr), entry.Bytes()) != nil {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}
@@ -313,21 +277,17 @@ func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// readInto reads r fully into buf's storage, growing it as needed. One buffer
-// serves the whole stream, so a 2,000-tile batch does not allocate 2,000
-// times.
-func readInto(buf []byte, r io.Reader) ([]byte, error) {
-	for {
-		if len(buf) == cap(buf) {
-			buf = append(buf, 0)[:len(buf)]
-		}
-		n, err := r.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
-		if errors.Is(err, io.EOF) {
-			return buf, nil
-		}
-		if err != nil {
-			return buf, err
-		}
+// setThumbBatch takes a tar of <slug>.jpg entries.
+func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
+	sh, _, ok := h.ownedShareMeta(w, r)
+	if !ok {
+		return
 	}
+	h.readSidecarTar(w, r, sh.ID, func(hdr *tar.Header) string {
+		return thumbsPrefix + path.Base(hdr.Name)
+	})
 }
+
+// thumbsPrefix is the sidecar name a tile lives under. The store owns the
+// layout; this is the one place the tile route has to spell it.
+const thumbsPrefix = "thumbs/"

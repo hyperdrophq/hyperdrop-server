@@ -42,6 +42,15 @@ func (s *Store) RemoveFiles(id string, paths []string) (Share, error) {
 	if len(removed) == 0 {
 		return sh, nil
 	}
+	// A gallery tile belongs to its file, so it goes with it. Best effort and
+	// deliberately here rather than at the read: /thumb serves one request per
+	// picture, and re-deriving the whole file list per tile to notice a
+	// deleted one is what made that page quadratic.
+	for _, f := range removed {
+		if path, err := s.thumbPath(id, f.Slug); err == nil {
+			_ = os.Remove(path)
+		}
+	}
 	sh.Files = kept
 	if sh.Entry != "" {
 		entryKept := false
