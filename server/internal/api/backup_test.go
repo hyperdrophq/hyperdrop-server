@@ -133,7 +133,7 @@ func TestBackupStreamsManifestBlobsAndRecords(t *testing.T) {
 	if err := json.Unmarshal(bodies["manifest.json"], &m); err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
-	if m.FormatVersion != 1 || m.Account != "admin" || len(m.Shares) != 2 {
+	if m.FormatVersion != backupFormatVersion || m.Account != "admin" || len(m.Shares) != 2 {
 		t.Fatalf("manifest = %+v", m)
 	}
 	if len(m.Blobs) != 2 {
@@ -245,5 +245,81 @@ func TestBackupRequiresAuth(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 401 {
 		t.Fatalf("unauthenticated backup = %d, want 401", rec.Code)
+	}
+}
+
+// A share's derived files ride the archive too. Without them a restored
+// gallery comes back with no pictures in its grid, and a restored share with
+// no thumbnail in its owner's own list.
+func TestBackupCarriesAShareSidecars(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true}`)
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	slug := uploadGetSlug(t, h, cr.ID, "a.jpg", "photo bytes")
+	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/poster", testToken, "poster-bytes"); rec.Code != 204 {
+		t.Fatalf("poster = %d", rec.Code)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/thumbs/"+slug, testToken, string(aJPEG(t, 16, 12))); rec.Code != 204 {
+		t.Fatalf("thumb = %d", rec.Code)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/gallery", testToken,
+		`{"items":[{"slug":"`+slug+`","w":40,"h":30}]}`); rec.Code != 200 {
+		t.Fatalf("gallery = %d", rec.Code)
+	}
+
+	got := doReq(t, h, "GET", "/api/backup", testToken, "")
+	if got.Code != 200 {
+		t.Fatalf("backup = %d", got.Code)
+	}
+	names, bodies := tarEntries(t, bytes.NewReader(got.Body.Bytes()))
+	_ = names
+	want := []string{
+		"sidecars/" + cr.ID + "/poster.jpg",
+		"sidecars/" + cr.ID + "/gallery.json",
+		"sidecars/" + cr.ID + "/thumbs/" + slug + ".jpg",
+	}
+	for _, n := range want {
+		if _, ok := bodies[n]; !ok {
+			t.Errorf("archive is missing %s", n)
+		}
+	}
+	if string(bodies["sidecars/"+cr.ID+"/poster.jpg"]) != "poster-bytes" {
+		t.Errorf("poster body = %q", bodies["sidecars/"+cr.ID+"/poster.jpg"])
+	}
+
+	// And they go back in through the restore route, which is what makes the
+	// round trip real rather than a well-formed archive nothing reads.
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Copy","media":true}`)
+	var copyID struct{ ID string }
+	unmarshal(t, rec, &copyID)
+	copySlug := uploadGetSlug(t, h, copyID.ID, "a.jpg", "photo bytes")
+	entries := [][2]any{
+		{"poster.jpg", bodies["sidecars/"+cr.ID+"/poster.jpg"]},
+		{"thumbs/" + copySlug + ".jpg", bodies["sidecars/"+cr.ID+"/thumbs/"+slug+".jpg"]},
+		{"meta.json", []byte("{}")}, // refused, and named, never fatal
+	}
+	rec = doReq(t, h, "PUT", "/api/restore/shares/"+copyID.ID+"/sidecars", testToken,
+		thumbTar(t, entries))
+	if rec.Code != 200 {
+		t.Fatalf("restore sidecars = %d %s", rec.Code, rec.Body)
+	}
+	var res struct {
+		Stored  int      `json:"stored"`
+		Skipped []string `json:"skipped"`
+	}
+	unmarshal(t, rec, &res)
+	if res.Stored != 2 || len(res.Skipped) != 1 || res.Skipped[0] != "meta.json" {
+		t.Fatalf("restore result = %+v", res)
+	}
+	if got, err := st.Poster(copyID.ID); err != nil || string(got) != "poster-bytes" {
+		t.Errorf("restored poster = %q %v", got, err)
+	}
+	if got, err := st.Thumb(copyID.ID, copySlug); err != nil || len(got) == 0 {
+		t.Errorf("restored thumb = %d bytes %v", len(got), err)
+	}
+	// meta.json was NOT overwritten by the refused entry.
+	if sh, err := st.Get(copyID.ID); err != nil || sh.Name != "Copy" {
+		t.Fatalf("meta was damaged: %+v %v", sh, err)
 	}
 }

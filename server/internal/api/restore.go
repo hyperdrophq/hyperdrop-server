@@ -7,7 +7,9 @@
 package api
 
 import (
+	"archive/tar"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -162,3 +164,79 @@ func (h *handler) restorePutShare(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, status, code, msg)
 	}
 }
+
+// restorePutSidecars puts back one share's derived files: its poster, and a
+// gallery's tiles and dates. Body is a tar of sidecar names
+// (`poster.jpg`, `gallery.json`, `thumbs/<slug>.jpg`).
+//
+// A separate route from the share record rather than a field on it, for the
+// reason the sidecars are separate in the first place: they are bytes, not
+// metadata, and a 2,000-photo gallery's tiles are 80 MB that has no business
+// inside a JSON record. One tar per share keeps it to one request and one
+// pass, exactly as the thumbnail batch does.
+//
+// The share must already exist: this runs after PUT /api/restore/shares/{id}.
+// An entry whose name is not one of the three shapes is SKIPPED and named,
+// never fatal: everything here can be derived again from files the archive
+// already carried, so losing the restore over one bad entry would be the
+// wrong trade.
+func (h *handler) restorePutSidecars(w http.ResponseWriter, r *http.Request) {
+	sh, _, ok := h.ownedShareMeta(w, r)
+	if !ok {
+		return
+	}
+	h.writeSidecarTar(w, r, sh.ID)
+}
+
+// writeSidecarTar unpacks a sidecar tar into one share. Shared by the restore
+// route above and the migration import, which differ only in how the caller
+// proved it may write here: an owner's bearer token, or the migration
+// session's.
+func (h *handler) writeSidecarTar(w http.ResponseWriter, r *http.Request, shareID string) {
+	body, cleanup, _, err := decodeBody(w, r)
+	if err != nil {
+		return // decodeBody has already answered
+	}
+	defer cleanup()
+
+	var res struct {
+		Stored  int      `json:"stored"`
+		Skipped []string `json:"skipped,omitempty"`
+		Error   string   `json:"error,omitempty"`
+	}
+	tr := tar.NewReader(io.LimitReader(body, sidecarBatchMaxBytes+1))
+	seen := 0
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			res.Error = "sidecar stream ended early: " + err.Error()
+			writeJSON(w, http.StatusBadRequest, res)
+			return
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		seen++
+		if seen > sidecarBatchMaxFiles {
+			res.Error = "more sidecars than the per-request limit"
+			writeJSON(w, http.StatusRequestEntityTooLarge, res)
+			return
+		}
+		if err := h.st.WriteSidecar(shareID, hdr.Name,
+			io.LimitReader(tr, store.SidecarMaxBytes+1), store.SidecarMaxBytes); err != nil {
+			res.Skipped = append(res.Skipped, hdr.Name)
+			continue
+		}
+		res.Stored++
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// Bounds on one sidecar request, matching the thumbnail batch's.
+const (
+	sidecarBatchMaxFiles = 2000
+	sidecarBatchMaxBytes = 256 << 20
+)

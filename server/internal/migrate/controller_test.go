@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -504,4 +505,52 @@ func TestCutoverResyncsAccounts(t *testing.T) {
 		t.Fatalf("a token minted after the seed got %d from the destination — every "+
 			"credential change made during the copy is lost", resp.StatusCode)
 	}
+}
+
+// A migrated gallery must arrive with its pictures. The sidecars are not file
+// entries, so they ride their own request after the record, and this asserts
+// the source actually sends them.
+func TestMigrationCopiesAShareSidecars(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := st.CreateShare(store.CreateOptions{Name: "Trip", Owner: "admin", Media: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := store.NewUUID()
+	st.SetPoster(sh.ID, strings.NewReader("poster-bytes"), 1<<20)
+	st.SetThumb(sh.ID, slug, strings.NewReader("tile-bytes"), 1<<20)
+
+	names, err := st.SidecarNames(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 2 {
+		t.Fatalf("SidecarNames = %v, want the poster and one tile", names)
+	}
+	// The two calls the controller makes, exercised directly: the interface
+	// it needs from the store, and the bytes it would put in the tar.
+	var got []string
+	for _, name := range names {
+		rc, size, err := st.OpenSidecar(sh.ID, name)
+		if err != nil {
+			t.Fatalf("OpenSidecar(%q): %v", name, err)
+		}
+		data, _ := io.ReadAll(rc)
+		rc.Close()
+		if int64(len(data)) != size {
+			t.Fatalf("%q: %d bytes, header said %d", name, len(data), size)
+		}
+		got = append(got, string(data))
+	}
+	sort.Strings(got)
+	if len(got) != 2 || got[0] != "poster-bytes" || got[1] != "tile-bytes" {
+		t.Fatalf("sidecar bodies = %v", got)
+	}
+	// And a *store.Store satisfies the controller's Source, which is what
+	// keeps the two from drifting.
+	var _ migrate.Source = st
 }

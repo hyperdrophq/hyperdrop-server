@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +23,12 @@ type Source interface {
 	ShareStates() (map[string]store.ShareState, error)
 	Get(id string) (store.Share, error)
 	FilePath(id, relPath string) (string, error)
+	// SidecarNames and OpenSidecar carry a share's DERIVED files: its poster,
+	// and a gallery's tiles and dates. None is a file entry, so none rides
+	// the blob stream, and a migration without them lands a gallery with an
+	// empty grid.
+	SidecarNames(id string) ([]string, error)
+	OpenSidecar(id, name string) (io.ReadCloser, int64, error)
 	Secret() []byte
 	SetReadOnly(bool)
 	ServerID() string
@@ -400,8 +408,74 @@ func (ct *Controller) copyShare(ctx context.Context, id string) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("share %s: destination still missing %d blob(s) after upload", id, len(missing))
 	}
+	return ct.sendSidecars(ctx, id)
+}
+
+// sendSidecars copies a share's derived files once its record has landed: the
+// poster, and a gallery's tiles and dates.
+//
+// Best effort, unlike everything above it. A migrated share whose tiles did
+// not make it renders its gallery from the originals, which is slower and
+// entirely correct, and failing a cutover over a thumbnail would be the wrong
+// trade. What it cannot do it logs.
+func (ct *Controller) sendSidecars(ctx context.Context, id string) error {
+	names, err := ct.src.SidecarNames(id)
+	if err != nil || len(names) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	flush := func() error {
+		if err := tw.Close(); err != nil {
+			return err
+		}
+		if buf.Len() == 0 {
+			return nil
+		}
+		err := ct.retrying(ctx, func() error {
+			return ct.c.PutSidecars(ctx, id, bytes.NewReader(buf.Bytes()))
+		})
+		buf.Reset()
+		tw = tar.NewWriter(&buf)
+		return err
+	}
+	entries := 0
+	for _, name := range names {
+		src, size, err := ct.src.OpenSidecar(id, name)
+		if err != nil {
+			continue
+		}
+		if entries >= sidecarsPerRequest || int64(buf.Len())+size > sidecarBytesPerRequest {
+			if err := flush(); err != nil {
+				src.Close()
+				log.Printf("migrate: share %s: sidecars: %v", id, err)
+				return nil
+			}
+			entries = 0
+		}
+		if err := tw.WriteHeader(&tar.Header{
+			Name: name, Mode: 0o644, Size: size, Typeflag: tar.TypeReg,
+		}); err == nil {
+			_, err = io.CopyN(tw, src, size)
+		}
+		src.Close()
+		if err != nil {
+			log.Printf("migrate: share %s: sidecar %s: %v", id, name, err)
+			return nil
+		}
+		entries++
+	}
+	if err := flush(); err != nil {
+		log.Printf("migrate: share %s: sidecars: %v", id, err)
+	}
 	return nil
 }
+
+// Bounds on one sidecar request, matching the destination's.
+const (
+	sidecarsPerRequest     = 2000
+	sidecarBytesPerRequest = 256 << 20
+)
 
 // sendBlob streams one blob's bytes from the source's own file for it.
 func (ct *Controller) sendBlob(ctx context.Context, sh store.Share, hash string) error {

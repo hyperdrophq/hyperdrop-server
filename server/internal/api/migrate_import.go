@@ -339,3 +339,18 @@ func decodeBody(w http.ResponseWriter, r *http.Request) (body io.Reader, cleanup
 		return nil, nil, false, errors.New("unsupported encoding")
 	}
 }
+
+// migratePutSidecars puts back one share's derived files during a migration:
+// its poster, and a gallery's tiles and dates. Same tar and same rules as the
+// restore route; they differ only in how the caller proved it may write here,
+// a migration session token rather than an owner's bearer.
+//
+// The share must already exist, so the controller sends this after the record.
+func (h *handler) migratePutSidecars(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := h.st.GetMeta(id); err != nil {
+		writeError(w, http.StatusNotFound, "share not found")
+		return
+	}
+	h.writeSidecarTar(w, r, id)
+}

@@ -27,7 +27,12 @@ var backupSem = newFairSem(2, 1)
 
 // backupFormatVersion versions the tar LAYOUT (entry names, manifest shape).
 // The record format inside it is versioned separately by the data schema.
-const backupFormatVersion = 1
+//
+// 2 added `sidecars/<id>/<name>` entries. A version-1 reader refuses an
+// unknown entry name outright rather than skipping it, which is the right
+// behaviour for an archive it cannot fully restore, and is why the number
+// moved rather than the shape being added quietly.
+const backupFormatVersion = 2
 
 type backupBlob struct {
 	SHA256 string `json:"sha256"`
@@ -175,6 +180,33 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := writeEntry("shares/"+sh.ID+".json", record); err != nil {
 			return
+		}
+	}
+	// The share's derived files: its poster, and a gallery's tiles and dates.
+	// None is a file entry, so none rides the blob stream above, and without
+	// this a restored gallery would come back with no pictures in its grid.
+	//
+	// Best effort per sidecar: one that vanished mid-backup is skipped rather
+	// than ending the stream, because everything here can be derived again
+	// from files the archive already carries.
+	for _, sh := range shares {
+		names, err := h.st.SidecarNames(sh.ID)
+		if err != nil {
+			continue
+		}
+		for _, name := range names {
+			src, size, err := h.st.OpenSidecar(sh.ID, name)
+			if err != nil {
+				continue
+			}
+			data, err := io.ReadAll(io.LimitReader(src, size))
+			src.Close()
+			if err != nil || int64(len(data)) != size {
+				continue
+			}
+			if err := writeEntry("sidecars/"+sh.ID+"/"+name, data); err != nil {
+				return
+			}
 		}
 	}
 	tw.Close()

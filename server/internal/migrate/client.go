@@ -155,6 +155,19 @@ func (c *Client) PutShare(ctx context.Context, sh store.Share) ([]string, error)
 	return nil, nil
 }
 
+// PutSidecars sends one share's derived files as a tar: its poster, and a
+// gallery's tiles and dates. None of them is a file entry, so none rides the
+// blob stream, and without this a migrated gallery arrives with an empty grid.
+//
+// Called after PutShare: the destination writes into a share that must
+// already exist.
+func (c *Client) PutSidecars(ctx context.Context, id string, tarBody io.Reader) error {
+	_, err := c.do(ctx, "PUT", "/api/migrate/shares/"+id+"/sidecars", tarBody, map[string]string{
+		"Content-Type": "application/x-tar",
+	})
+	return err
+}
+
 func (c *Client) DeleteShare(ctx context.Context, id string) error {
 	_, err := c.do(ctx, "DELETE", "/api/migrate/shares/"+id, nil, nil)
 	return err
