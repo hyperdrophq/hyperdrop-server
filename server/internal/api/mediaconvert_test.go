@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -151,12 +152,21 @@ func TestAGalleryStillRefusesAnEntryPage(t *testing.T) {
 
 // A receive link's content is never served publicly, so it has no page to
 // render and nothing to choose between.
+//
+// The link HOLDS a playable picture on purpose. Probing an empty one proves
+// nothing: it is refused for having no pictures, whatever the receive rule
+// says, which is how the gap this pins stayed invisible.
 func TestAReceiveLinkIsRefusedAGallery(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShareBody(t, h, `{"name":"Send me","receive":true}`)
+	uploadFile(t, h, testToken, id, "a.png", "\x89PNG\r\n\x1a\n pretend")
 	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
+	}
+	sh := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if strings.Contains(sh.Body.String(), `"media":true`) {
+		t.Fatalf("the receive link became a gallery: %s", sh.Body)
 	}
 }
 

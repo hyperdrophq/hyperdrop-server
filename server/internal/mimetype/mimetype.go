@@ -98,20 +98,28 @@ func Viewable(mimeType string) bool {
 // the one that gates turning an existing share into a gallery: being wrong
 // the permissive way publishes a grid of broken tiles.
 var galleryPlayable = map[string]bool{
-	"image/jpeg":  true,
-	"image/png":   true,
-	"image/gif":   true,
-	"image/webp":  true,
-	"image/avif":  true,
-	"video/mp4":   true,
-	"video/webm":  true,
-	"audio/mpeg":  true,
-	"audio/mp4":   true,
-	"audio/aac":   true,
-	"audio/wav":   true,
-	"audio/x-wav": true,
-	"audio/ogg":   true,
-	"audio/flac":  true,
+	"image/jpeg": true,
+	"image/png":  true,
+	"image/gif":  true,
+	"image/webp": true,
+	"image/avif": true,
+	"video/mp4":  true,
+	"video/webm": true,
+	"audio/mpeg": true,
+	"audio/mp4":  true,
+	"audio/aac":  true,
+	"audio/wav":  true,
+	"audio/ogg":  true,
+	"audio/flac": true,
+	// Aliases for those same containers. A distribution's mime table and a
+	// content sniffer each answer with their own spelling, and refusing one
+	// of them would refuse a file every browser plays: .m4v is an MP4, and
+	// audio/wave is the same RIFF bytes as audio/wav.
+	"video/x-m4v":  true,
+	"audio/x-wav":  true,
+	"audio/wave":   true,
+	"audio/x-m4a":  true,
+	"audio/x-flac": true,
 }
 
 // GalleryPlayable reports whether a browser plays this type unaided.

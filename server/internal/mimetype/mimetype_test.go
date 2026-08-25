@@ -142,6 +142,12 @@ func TestGalleryPlayableIsStricterThanViewable(t *testing.T) {
 		{"audio/mp4", true},
 		{"audio/wav", true},
 		{"image/jpeg; charset=binary", true},
+		// Aliases for containers browsers do play, which a sniffer or a
+		// distribution's mime table answers instead of the canonical name.
+		{"video/x-m4v", true},
+		{"audio/wave", true},
+		{"audio/x-m4a", true},
+		{"audio/x-flac", true},
 		{"IMAGE/JPEG", true},
 		// The traps. Every one of these is Viewable.
 		{"image/heic", false},

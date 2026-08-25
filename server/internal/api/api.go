@@ -716,24 +716,28 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "a gallery has no entry page: the gallery is the page")
 		return
 	}
-	if req.Media != nil && *req.Media && !owned.Media {
-		if code, msg := galleryRefusal(owned); code != "" {
-			writeErrorCode(w, http.StatusBadRequest, code, msg)
-			return
-		}
-	}
 	if owned.Receive {
 		// A request's content is never published, so the publish-side fields
 		// cannot apply: no entry page, no expiry, and nothing schedulable
 		// (open/closed takes effect the moment it is set).
-		if req.Entry != nil || req.ExpiresInSeconds != nil || req.ApplyInSeconds > 0 {
-			writeError(w, http.StatusBadRequest, "a receive request takes no entry, expiry or scheduled change")
+		if req.Entry != nil || req.Media != nil || req.ExpiresInSeconds != nil ||
+			req.ApplyInSeconds > 0 {
+			writeError(w, http.StatusBadRequest,
+				"a receive request takes no entry, gallery, expiry or scheduled change")
 			return
 		}
 	} else if req.Closed != nil || req.Note != nil || req.Notify != nil || req.SeenAt != nil {
 		writeError(w, http.StatusBadRequest,
 			"closed, note, notify and seenAt apply to receive links only")
 		return
+	}
+	// After the receive refusal above, so a receive link is turned away for
+	// being one rather than for having no pictures to show.
+	if req.Media != nil && *req.Media && !owned.Media {
+		if code, msg := galleryRefusal(owned); code != "" {
+			writeErrorCode(w, http.StatusBadRequest, code, msg)
+			return
+		}
 	}
 	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > receiveNoteLimit {
 		writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
