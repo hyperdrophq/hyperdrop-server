@@ -45,6 +45,8 @@ type UpdateOptions struct {
 	Name         string // valid and trimmed; the API layer has already checked it
 	SetEntry     bool
 	Entry        string // "" with SetEntry = back to the file listing
+	SetMedia     bool
+	Media        bool // with SetMedia: the link opens the gallery, or the listing
 	// SetClosed/SetNote/SetNotify/SeenAt mutate a receive link
 	// (Share.Receive); the API layer refuses them on ordinary shares.
 	SetClosed bool
@@ -164,6 +166,13 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	// that is not a relative path.
 	if opts.SetEntry {
 		sh.Entry = opts.Entry
+	}
+	// Never scheduled, for the reason the entry point is not: which page a
+	// link opens is not an access decision that can lapse. The API refuses
+	// the pairing that cannot render (see galleryRefusal); by here it is
+	// simply what the share is.
+	if opts.SetMedia {
+		sh.Media = opts.Media
 	}
 	// Never scheduled either: open/closed is a switch the owner flips and
 	// the upload page reads live, and the note is page copy, not access.

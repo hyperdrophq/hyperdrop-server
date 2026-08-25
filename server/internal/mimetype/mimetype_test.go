@@ -116,3 +116,62 @@ func TestCompressible(t *testing.T) {
 		}
 	}
 }
+
+// GalleryPlayable is the gate on turning an existing share into a gallery,
+// and it exists because neither of the two rules that already classify a file
+// can answer the question.
+//
+// Viewable passes any image/*, so it calls a HEIC viewable when no browser
+// shows one; mediaKind buckets a HEIC as a photo on purpose, so a phone's
+// camera roll lays out correctly. Tiling a file is not the same claim as
+// being able to play it, and this is the one that has to be strict: being
+// wrong the permissive way publishes a gallery of broken tiles.
+func TestGalleryPlayableIsStricterThanViewable(t *testing.T) {
+	for _, tc := range []struct {
+		mime string
+		want bool
+	}{
+		{"image/jpeg", true},
+		{"image/png", true},
+		{"image/gif", true},
+		{"image/webp", true},
+		{"image/avif", true},
+		{"video/mp4", true},
+		{"video/webm", true},
+		{"audio/mpeg", true},
+		{"audio/mp4", true},
+		{"audio/wav", true},
+		{"image/jpeg; charset=binary", true},
+		{"IMAGE/JPEG", true},
+		// The traps. Every one of these is Viewable.
+		{"image/heic", false},
+		{"image/heif", false},
+		{"image/tiff", false},
+		{"image/x-canon-cr2", false},
+		{"video/quicktime", false},
+		{"video/x-matroska", false},
+		{"image/svg+xml", false},
+		{"text/plain", false},
+		{"application/pdf", false},
+		// Nothing sniffed yet: a pending entry refuses rather than guesses.
+		{"", false},
+		{"nonsense", false},
+	} {
+		if got := GalleryPlayable(tc.mime); got != tc.want {
+			t.Errorf("GalleryPlayable(%q) = %v, want %v", tc.mime, got, tc.want)
+		}
+	}
+}
+
+// The traps are worth stating as a relationship, not just as rows: if these
+// two ever agree, the strict list has been widened into the loose one.
+func TestGalleryPlayableRefusesTypesViewableAccepts(t *testing.T) {
+	for _, mt := range []string{"image/heic", "video/quicktime", "application/pdf"} {
+		if !Viewable(mt) {
+			t.Fatalf("premise broken: Viewable(%q) is false, so this proves nothing", mt)
+		}
+		if GalleryPlayable(mt) {
+			t.Errorf("GalleryPlayable(%q) must refuse what only Viewable accepts", mt)
+		}
+	}
+}

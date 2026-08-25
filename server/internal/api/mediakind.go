@@ -3,6 +3,9 @@ package api
 import (
 	"path"
 	"strings"
+
+	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/store"
 )
 
 // The four buckets a gallery sorts its files into. Three of them are things a
@@ -95,4 +98,53 @@ func set(items ...string) map[string]bool {
 		m[it] = true
 	}
 	return m
+}
+
+// galleryRefusal answers whether this share can BECOME a gallery, returning
+// an error code and message when it cannot and "" when it can.
+//
+// Only the entering direction is gated. A file listing renders anything, so
+// leaving a gallery can never produce a broken page; entering one publishes a
+// grid, and a tile a browser cannot decode is a broken picture in public.
+//
+// The rule is per file and follows what the page would DO with it: a file the
+// gallery would tile (photo, video, audio) has to be playable, while one that
+// lands in the gallery's own file list (a PDF, a README) is welcome and
+// unconstrained, exactly as it is when a gallery is created.
+func galleryRefusal(sh store.Share) (code, msg string) {
+	if len(sh.Files) == 0 {
+		return "share-empty", "an empty share has no pictures to show"
+	}
+	for _, f := range sh.Files {
+		// A pending entry's bytes have not landed, so nothing has been
+		// sniffed and nothing can be said about it. Refusing beats guessing
+		// from the extension, which would turn a share into a gallery on a
+		// promise the upload might not keep.
+		if f.Pending {
+			return "share-incomplete", "this share is still uploading"
+		}
+	}
+	for _, f := range sh.Files {
+		if !wouldBeTiled(f) {
+			continue
+		}
+		if !mimetype.GalleryPlayable(f.Mime) {
+			return "not-gallery-playable",
+				"no browser can show " + path.Base(f.Path) + " without converting it first"
+		}
+	}
+	return "", ""
+}
+
+// wouldBeTiled reports whether the gallery would treat this file as a
+// picture rather than list it, asked of BOTH readings of the file.
+//
+// The name has to be consulted even when a MIME type was sniffed, because a
+// bare Linux box's mime table does not know heic, mov or mkv: a real HEIC
+// sniffs as octet-stream there, which mediaKind reads as an ordinary file. On
+// such a box a camera roll would convert "successfully" into a gallery with
+// no pictures in it and thirteen rows in its file list. Refusing names the
+// actual problem instead.
+func wouldBeTiled(f store.FileEntry) bool {
+	return mediaKind(f.Mime, f.Path) != kindFile || mediaKind("", f.Path) != kindFile
 }

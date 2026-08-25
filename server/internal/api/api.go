@@ -685,10 +685,10 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		// Notify/SeenAt are receive-link fields like Closed and Note.
 		Notify *bool      `json:"notify"`
 		SeenAt *time.Time `json:"seenAt"`
-		// Media is here only to be REFUSED. The kind is what the client
-		// converted for before it uploaded, so flagging a share afterwards
-		// would publish a gallery of files nothing can play; accepting the
-		// field silently would hide that from whoever sent it.
+		// Media turns the share into a GALLERY, or back into a file listing.
+		// Asymmetric on purpose: false is always allowed, because a listing
+		// renders anything, while true is gated on every file that would be
+		// TILED being one a browser plays (see galleryRefusal).
 		Media *bool `json:"media"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -698,17 +698,29 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" &&
 		req.Name == nil && req.Entry == nil && req.Closed == nil && req.Note == nil &&
-		req.Notify == nil && req.SeenAt == nil {
+		req.Notify == nil && req.SeenAt == nil && req.Media == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
+	// The gallery IS the landing page, so the two settings answer the same
+	// question. Asked of the RESULTING state rather than of what is stored,
+	// so one request can move a website straight to a gallery.
+	willBeMedia, willHaveEntry := owned.Media, owned.Entry != ""
 	if req.Media != nil {
-		writeError(w, http.StatusBadRequest, "a share is created as a gallery or not at all")
-		return
+		willBeMedia = *req.Media
 	}
-	if owned.Media && req.Entry != nil {
+	if req.Entry != nil {
+		willHaveEntry = *req.Entry != ""
+	}
+	if willBeMedia && willHaveEntry {
 		writeError(w, http.StatusBadRequest, "a gallery has no entry page: the gallery is the page")
 		return
+	}
+	if req.Media != nil && *req.Media && !owned.Media {
+		if code, msg := galleryRefusal(owned); code != "" {
+			writeErrorCode(w, http.StatusBadRequest, code, msg)
+			return
+		}
 	}
 	if owned.Receive {
 		// A request's content is never published, so the publish-side fields
@@ -789,6 +801,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	if req.Entry != nil {
 		opts.SetEntry, opts.Entry = true, *req.Entry
 	}
+	if req.Media != nil {
+		opts.SetMedia, opts.Media = true, *req.Media
+	}
 	if req.Closed != nil {
 		opts.SetClosed, opts.Closed = true, *req.Closed
 	}
@@ -814,7 +829,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
 		}
 	}
-	if opts.SetPassword || opts.SetExpiry || opts.SetName || opts.SetEntry ||
+	if opts.SetMedia || opts.SetPassword || opts.SetExpiry || opts.SetName || opts.SetEntry ||
 		opts.SetClosed || opts.SetNote || opts.SetNotify || opts.SeenAt != nil {
 		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
 			return

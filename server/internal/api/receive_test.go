@@ -50,15 +50,15 @@ func TestCreateReceiveRequestFieldsAndDefaults(t *testing.T) {
 func TestCreateReceiveRequestRefusals(t *testing.T) {
 	h := newTestAPI(t)
 	for name, body := range map[string]string{
-		"manifest":          `{"name":"x","receive":true,"files":[{"path":"a.txt","size":1}]}`,
-		"entry":             `{"name":"x","receive":true,"entry":"index.html"}`,
-		"expiry":            `{"name":"x","receive":true,"expiresInSeconds":60}`,
-		"reservation":       `{"name":"x","receive":true,"reserveBytes":10}`,
-		"no name":           `{"receive":true}`,
-		"caps off receive":  `{"name":"x","maxFiles":5}`,
-		"note off receive":  `{"name":"x","note":"hi"}`,
-		"negative cap":      `{"name":"x","receive":true,"maxFiles":-1}`,
-		"note too long":     `{"name":"x","receive":true,"note":"` + strings.Repeat("n", 501) + `"}`,
+		"manifest":         `{"name":"x","receive":true,"files":[{"path":"a.txt","size":1}]}`,
+		"entry":            `{"name":"x","receive":true,"entry":"index.html"}`,
+		"expiry":           `{"name":"x","receive":true,"expiresInSeconds":60}`,
+		"reservation":      `{"name":"x","receive":true,"reserveBytes":10}`,
+		"no name":          `{"receive":true}`,
+		"caps off receive": `{"name":"x","maxFiles":5}`,
+		"note off receive": `{"name":"x","note":"hi"}`,
+		"negative cap":     `{"name":"x","receive":true,"maxFiles":-1}`,
+		"note too long":    `{"name":"x","receive":true,"note":"` + strings.Repeat("n", 501) + `"}`,
 	} {
 		if rec := doReq(t, h, "POST", "/api/shares", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: code = %d %s", name, rec.Code, rec.Body)
