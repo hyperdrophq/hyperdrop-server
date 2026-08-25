@@ -84,7 +84,7 @@ func (s *Store) SidecarNames(id string) ([]string, error) {
 		return out, err
 	}
 	for slug := range slugs {
-		out = append(out, thumbsDirName+"/"+slug+".jpg")
+		out = append(out, ThumbSidecarName(slug))
 	}
 	return out, nil
 }

@@ -353,5 +353,6 @@ func (h *handler) migratePutSidecars(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
-	h.readSidecarTar(w, r, id, func(hdr *tar.Header) string { return hdr.Name })
+	h.readSidecarTar(w, r, id, store.SidecarMaxBytes,
+		func(hdr *tar.Header) string { return hdr.Name })
 }

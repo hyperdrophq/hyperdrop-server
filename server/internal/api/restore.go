@@ -180,5 +180,6 @@ func (h *handler) restorePutSidecars(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.readSidecarTar(w, r, sh.ID, func(hdr *tar.Header) string { return hdr.Name })
+	h.readSidecarTar(w, r, sh.ID, store.SidecarMaxBytes,
+		func(hdr *tar.Header) string { return hdr.Name })
 }

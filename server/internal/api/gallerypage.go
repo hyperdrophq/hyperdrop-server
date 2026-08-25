@@ -397,9 +397,9 @@ var PLAY_SVG = '<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="tru
 var NOTE_SVG = '<svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="17" cy="16" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
 var DOC_SVG = '<svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
 
-function tileHTML(it, index){
+function tileHTML(it, index, rowHeight){
   var a = aspect(it);
-  var w = Math.round(densities()[state.dens] * a);
+  var w = Math.round(rowHeight * a);
   var style = "flex-grow:" + a.toFixed(4) + ";flex-basis:" + w + "px;width:" + w + "px";
   var inner;
   if (it.pd) {
@@ -441,7 +441,8 @@ function render(){
   for (var i = 0; i < list.length; i++) {
     if (list[i].k === "file") files.push(list[i]); else media.push(list[i]);
   }
-  document.documentElement.style.setProperty("--rh", densities()[state.dens] + "px");
+  var rowHeight = densities()[state.dens];
+  document.documentElement.style.setProperty("--rh", rowHeight + "px");
 
   var byDate = state.sort.indexOf("date") === 0;
   var html = "", open = false, last = null;
@@ -460,10 +461,11 @@ function render(){
       html += '<div class="grid">';
       open = true;
     }
-    html += tileHTML(it, state.shown.length - 1);
+    html += tileHTML(it, state.shown.length - 1, rowHeight);
   }
   if (open) html += "</div>";
   groupsEl.innerHTML = html;
+  tileList = Array.prototype.slice.call(groupsEl.querySelectorAll(".tile"));
 
   if (files.length) {
     var fh = "";
@@ -646,13 +648,8 @@ function close(fromPop){
   lb.classList.add("hide");
   document.documentElement.classList.remove("lbopen");
   current = -1;
-  var tile = landed >= 0 ? tiles()[landed] : null;
-  if (tile) {
-    tile.focus();
-    if (tile.scrollIntoView) tile.scrollIntoView({block: "nearest"});
-  } else if (lastFocus && lastFocus.focus) {
-    lastFocus.focus();
-  }
+  if (landed >= 0) focusTileAt(landed);
+  else if (lastFocus && lastFocus.focus) lastFocus.focus();
   if (!fromPop && history.state && history.state.lb) history.back();
 }
 
@@ -705,7 +702,12 @@ function stopSlide(){
    order and the accessible name, and the lightbox's close (which restores
    focus) puts the cursor back on the picture that was being looked at. */
 
-function tiles(){ return groupsEl.querySelectorAll(".tile"); }
+/* The tiles in render order. Cached because the cursor asks for them several
+   times per keypress and a gallery holds thousands: the set only changes when
+   render() rebuilds the grid, which is where it is refreshed. */
+var tileList = [];
+
+function tiles(){ return tileList; }
 
 function focusedTile(){
   var el = document.activeElement;
@@ -715,9 +717,11 @@ function focusedTile(){
 function focusTileAt(i){
   var all = tiles();
   if (i < 0 || i >= all.length) return;
-  all[i].focus();
-  // "nearest" is what keeps the row being read where it is: a tile already on
-  // screen does not scroll at all.
+  // preventScroll, then scrollIntoView: focus() scrolls on its own terms, and
+  // "nearest" is what keeps the row being read where it is (a tile already on
+  // screen does not move at all). Letting both scroll costs two layouts and
+  // the wrong one wins.
+  all[i].focus({preventScroll: true});
   if (all[i].scrollIntoView) all[i].scrollIntoView({block: "nearest"});
 }
 
@@ -727,17 +731,17 @@ function focusTileAt(i){
    row in that direction, then the tile in it whose centre is closest. */
 function rowNeighbour(from, dir){
   var all = tiles(), r = from.getBoundingClientRect();
-  var mid = (r.left + r.right) / 2, row = null, i, q;
-  for (i = 0; i < all.length; i++) {
-    q = all[i].getBoundingClientRect();
+  var mid = (r.left + r.right) / 2, row = null, best = -1, bestDx = 0;
+  // Tiles are in reading order and rows stack downward, so only the tiles on
+  // the far side of this one can be in the next row: the walk starts at the
+  // neighbour and stops once it is past that row. One rect per tile examined,
+  // and on a large gallery that is a row's worth rather than the whole set.
+  var start = parseInt(from.getAttribute("data-i"), 10) + dir;
+  for (var i = start; i >= 0 && i < all.length; i += dir) {
+    var q = all[i].getBoundingClientRect();
     if (dir > 0 ? q.top <= r.top + 1 : q.top >= r.top - 1) continue;
-    if (row === null || (dir > 0 ? q.top < row : q.top > row)) row = q.top;
-  }
-  if (row === null) return -1;
-  var best = -1, bestDx = 0;
-  for (i = 0; i < all.length; i++) {
-    q = all[i].getBoundingClientRect();
-    if (Math.abs(q.top - row) > 1) continue;
+    if (row === null) row = q.top;
+    else if (Math.abs(q.top - row) > 1) break;
     var dx = Math.abs((q.left + q.right) / 2 - mid);
     if (best < 0 || dx < bestDx) { best = i; bestDx = dx; }
   }
@@ -755,7 +759,12 @@ function typing(el){
 /* Along the grid in reading order. It CLAMPS rather than wrapping: the
    lightbox is a carousel and wraps, but a cursor that jumps from the last
    tile back to the first loses the reader's place. */
+/* The keys the grid answers. Tested before anything is collected: every other
+   keystroke that reaches the document while a tile has focus would otherwise
+   pay for the lookup and get nothing for it. */
 function gridKey(ev){
+  if (ev.key.indexOf("Arrow") !== 0 && ev.key !== "Home" && ev.key !== "End"
+      && !isSpace(ev.key) && ev.key !== "Enter") return;
   var n = tiles().length;
   if (n === 0) return;
   var cur = focusedTile();

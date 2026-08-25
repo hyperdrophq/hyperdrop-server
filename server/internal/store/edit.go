@@ -251,11 +251,18 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	if oldIdx < 0 || newIdx < 0 {
 		return Share{}, fmt.Errorf("%w: replace target %q", ErrNotFound, oldPath)
 	}
-	sh.Files[newIdx].Slug = sh.Files[oldIdx].Slug
+	// Read before the slice is rewritten: removing oldIdx shifts newIdx when
+	// the old entry came first.
+	donated, dropped := sh.Files[oldIdx].Slug, sh.Files[newIdx].Slug
+	sh.Files[newIdx].Slug = donated
 	sh.Files = append(sh.Files[:oldIdx], sh.Files[oldIdx+1:]...)
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
+	// The donated slug survives but the bytes behind it do not, so its tile is
+	// now a picture of content this share no longer serves; the replaced
+	// entry's own tile has nothing left to belong to.
+	s.dropThumbs(id, donated, dropped)
 	if p, err := s.FilePath(id, oldPath); err == nil {
 		_ = os.Remove(p) // blob GC reclaims the content if orphaned
 		s.blobsDirty.Store(true)
@@ -316,7 +323,11 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
+	// Every entry that left takes its tile, and so does the one that stayed:
+	// its slug may have been donated, and its bytes are new either way.
+	s.dropThumbs(id, keep.Slug)
 	for _, f := range removed {
+		s.dropThumbs(id, f.Slug)
 		if p, err := s.FilePath(id, f.Path); err == nil {
 			_ = os.Remove(p)
 		}

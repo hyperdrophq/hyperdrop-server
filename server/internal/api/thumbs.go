@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/store"
@@ -222,8 +223,11 @@ type sidecarBatchResult struct {
 // Every writer goes through store.SidecarBatch, so the slug check, the JPEG
 // check and the one-notification-per-batch rule are made once, in the store,
 // rather than in whichever route happened to be written first.
+// `maxEntry` bounds ONE entry. It is the caller's, not the store's ceiling:
+// the tile routes cap a thumbnail far below what a poster may be, and the
+// single-slug PUT and this batch must not disagree about what fits.
 func (h *handler) readSidecarTar(w http.ResponseWriter, r *http.Request, shareID string,
-	name func(hdr *tar.Header) string) {
+	maxEntry int64, name func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
 		return // decodeBody has already answered
@@ -262,13 +266,24 @@ func (h *handler) readSidecarTar(w http.ResponseWriter, r *http.Request, shareID
 			writeJSON(w, http.StatusRequestEntityTooLarge, res)
 			return
 		}
+		// The header's size is checked BEFORE the body is read, so an
+		// oversized entry is skipped without ever being buffered.
+		if hdr.Size > maxEntry {
+			res.Skipped = append(res.Skipped, hdr.Name)
+			if _, derr := io.Copy(io.Discard, tr); derr != nil {
+				res.Error = "sidecar stream ended early: " + derr.Error()
+				writeJSON(w, http.StatusBadRequest, res)
+				return
+			}
+			continue
+		}
 		entry.Reset()
-		if _, rerr := entry.ReadFrom(io.LimitReader(tr, store.SidecarMaxBytes+1)); rerr != nil {
+		if _, rerr := entry.ReadFrom(io.LimitReader(tr, maxEntry+1)); rerr != nil {
 			res.Error = "sidecar stream ended early: " + rerr.Error()
 			writeJSON(w, http.StatusBadRequest, res)
 			return
 		}
-		if entry.Len() > store.SidecarMaxBytes || batch.Put(name(hdr), entry.Bytes()) != nil {
+		if int64(entry.Len()) > maxEntry || batch.Put(name(hdr), entry.Bytes()) != nil {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}
@@ -283,11 +298,7 @@ func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.readSidecarTar(w, r, sh.ID, func(hdr *tar.Header) string {
-		return thumbsPrefix + path.Base(hdr.Name)
+	h.readSidecarTar(w, r, sh.ID, thumbMaxBytes, func(hdr *tar.Header) string {
+		return store.ThumbSidecarName(strings.TrimSuffix(path.Base(hdr.Name), ".jpg"))
 	})
 }
-
-// thumbsPrefix is the sidecar name a tile lives under. The store owns the
-// layout; this is the one place the tile route has to spell it.
-const thumbsPrefix = "thumbs/"

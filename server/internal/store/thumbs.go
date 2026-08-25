@@ -47,6 +47,28 @@ func ValidSlug(slug string) bool {
 	return true
 }
 
+// ThumbSidecarName is the sidecar a tile lives under, in the slash-separated
+// naming the archive and the batch use. Exported because the api package
+// composes it too, and the layout is the store's to know.
+func ThumbSidecarName(slug string) string { return thumbsDirName + "/" + slug + ".jpg" }
+
+// dropThumbs removes the tiles for slugs that no longer name live content:
+// an entry that left the share, and an entry whose slug was DONATED to
+// different bytes (a stale tile there is worse than none, because it shows the
+// picture that was replaced).
+//
+// Best effort, and deliberately here rather than at the read: `/thumb` serves
+// one request per picture, and re-deriving the whole file list per tile to
+// notice a dead slug is what made that page quadratic. Every path that drops
+// or re-points an entry owes a call.
+func (s *Store) dropThumbs(id string, slugs ...string) {
+	for _, slug := range slugs {
+		if path, err := s.thumbPath(id, slug); err == nil {
+			_ = os.Remove(path)
+		}
+	}
+}
+
 // thumbPath is where one file's thumbnail lives (validated id and slug).
 func (s *Store) thumbPath(id, slug string) (string, error) {
 	if !ValidID(id) || !ValidSlug(slug) {
@@ -59,11 +81,11 @@ func (s *Store) thumbPath(id, slug string) (string, error) {
 // what is read, so a client cannot fill a share directory with something no
 // quota accounts for.
 //
-// One tile through the batch below, which is where the slug, the JPEG and the
-// share's ownership of that slug are all checked. There is deliberately no
+// One tile through the sidecar batch, which is where the slug, the JPEG and
+// the share's ownership of that slug are all checked. There is deliberately no
 // second validated write path.
 func (s *Store) SetThumb(id, slug string, r io.Reader, limit int64) error {
-	b, err := s.OpenThumbs(id)
+	b, err := s.OpenSidecars(id)
 	if err != nil {
 		return err
 	}
@@ -75,26 +97,7 @@ func (s *Store) SetThumb(id, slug string, r io.Reader, limit int64) error {
 	if int64(len(data)) > limit {
 		return ErrBadRequest
 	}
-	return b.Put(slug, data)
-}
-
-// ThumbBatch names a SidecarBatch's tiles by SLUG, which is what the gallery
-// routes hold; everything it does is the sidecar batch's.
-type ThumbBatch struct{ *SidecarBatch }
-
-// OpenThumbs starts a tile batch against an existing share.
-func (s *Store) OpenThumbs(id string) (*ThumbBatch, error) {
-	b, err := s.OpenSidecars(id)
-	if err != nil {
-		return nil, err
-	}
-	return &ThumbBatch{SidecarBatch: b}, nil
-}
-
-// Put stores one tile. An invalid slug, a slug this share does not hold, an
-// empty body or bytes that are not a decodable JPEG are all refused.
-func (b *ThumbBatch) Put(slug string, data []byte) error {
-	return b.SidecarBatch.Put(thumbsDirName+"/"+slug+".jpg", data)
+	return b.Put(ThumbSidecarName(slug), data)
 }
 
 // Thumb returns one file's stored thumbnail, or ErrNoThumb.

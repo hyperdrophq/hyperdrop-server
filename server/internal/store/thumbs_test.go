@@ -119,3 +119,45 @@ func TestThumbSlugsListsWhatWasWritten(t *testing.T) {
 		t.Fatalf("ThumbSlugs = %v, want %s and %s", got, a, b)
 	}
 }
+
+// Every path that drops or re-points a file entry owes the tile behind it.
+// A slug DONATED to new bytes is the one that bites: it survives, so a stale
+// tile keeps serving a picture of content the share replaced.
+func TestReplacingContentDropsTheTileBehindIt(t *testing.T) {
+	for _, tc := range []struct {
+		what    string
+		replace func(s *Store, sh Share) error
+	}{
+		{"ReplaceEntry", func(s *Store, sh Share) error {
+			_, err := s.ReplaceEntry(sh.ID, "b.jpg", "a.jpg")
+			return err
+		}},
+		{"ReplaceAll", func(s *Store, sh Share) error {
+			_, err := s.ReplaceAll(sh.ID, "b.jpg")
+			return err
+		}},
+		{"RemoveFiles", func(s *Store, sh Share) error {
+			_, err := s.RemoveFiles(sh.ID, []string{"a.jpg"})
+			return err
+		}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			s := newTestStore(t)
+			sh := mediaShare(t, s, "Trip", 2)
+			tile := aTile(t)
+			for _, f := range sh.Files {
+				if err := s.SetThumb(sh.ID, f.Slug, bytes.NewReader(tile), 1<<20); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tc.replace(s, sh); err != nil {
+				t.Fatalf("%s: %v", tc.what, err)
+			}
+			// a.jpg is the entry that leaves; its slug either goes with it or
+			// is donated to b.jpg's new bytes. Either way the tile must not.
+			if _, err := s.Thumb(sh.ID, sh.Files[0].Slug); !errors.Is(err, ErrNoThumb) {
+				t.Errorf("the replaced entry's tile survived: %v", err)
+			}
+		})
+	}
+}
