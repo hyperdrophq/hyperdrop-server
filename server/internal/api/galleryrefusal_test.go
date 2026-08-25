@@ -40,7 +40,12 @@ func TestGalleryRefusalGatesOnlyWhatWouldBeTiled(t *testing.T) {
 		{"an extensionless photo", []store.FileEntry{file("IMG_1", "image/jpeg")}, ""},
 		{"an extensionless raw", []store.FileEntry{file("IMG_1", "image/x-canon-cr2")},
 			"not-gallery-playable"},
-		{"nothing to show", nil, "share-empty"},
+		{"nothing to show", nil, "no-pictures"},
+		// A gallery with nothing to lay out is not a gallery.
+		{"documents only", []store.FileEntry{file("notes.pdf", "application/pdf")},
+			"no-pictures"},
+		{"a website only", []store.FileEntry{
+			file("index.html", "text/html"), file("style.css", "text/css")}, "no-pictures"},
 	} {
 		code, msg := galleryRefusal(store.Share{Files: tc.files})
 		if code != tc.code {

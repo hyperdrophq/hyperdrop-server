@@ -112,9 +112,6 @@ func set(items ...string) map[string]bool {
 // lands in the gallery's own file list (a PDF, a README) is welcome and
 // unconstrained, exactly as it is when a gallery is created.
 func galleryRefusal(sh store.Share) (code, msg string) {
-	if len(sh.Files) == 0 {
-		return "share-empty", "an empty share has no pictures to show"
-	}
 	for _, f := range sh.Files {
 		// A pending entry's bytes have not landed, so nothing has been
 		// sniffed and nothing can be said about it. Refusing beats guessing
@@ -124,14 +121,22 @@ func galleryRefusal(sh store.Share) (code, msg string) {
 			return "share-incomplete", "this share is still uploading"
 		}
 	}
+	tiled := 0
 	for _, f := range sh.Files {
 		if !wouldBeTiled(f) {
 			continue
 		}
+		tiled++
 		if !mimetype.GalleryPlayable(f.Mime) {
 			return "not-gallery-playable",
 				"no browser can show " + path.Base(f.Path) + " without converting it first"
 		}
+	}
+	// A gallery with nothing to lay out is a page of file rows under a grid
+	// that never appears. An empty share and a share of documents are the
+	// same refusal: there are no pictures.
+	if tiled == 0 {
+		return "no-pictures", "this share has no pictures, video or audio to show"
 	}
 	return "", ""
 }
