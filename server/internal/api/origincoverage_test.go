@@ -69,13 +69,23 @@ var routeOrigins = map[string]originClass{
 	"/req/{id}/files/{name}":   onApp,
 }
 
-// muxPatternRE pulls the path out of every mux registration in api.go.
-// http.ServeMux exposes no way to enumerate what was registered, so the
-// source is read the same way TestExpectedServerVersionMatchesServerSource
+// muxPatternRE pulls the method and the path out of every mux registration in
+// api.go. http.ServeMux exposes no way to enumerate what was registered, so
+// the source is read the same way TestExpectedServerVersionMatchesServerSource
 // and TestFileOriginLabelMatchesServerSource read theirs.
-var muxPatternRE = regexp.MustCompile(`mux\.(?:Handle|HandleFunc)\("[A-Z]+ (/[^"]*)"`)
+//
+// ONE reader, because two coverage rules now hang off it (the origin split
+// here and the receive-link containment in receivecoverage_test.go), and a
+// second regex is a second thing to drift from the source.
+var muxPatternRE = regexp.MustCompile(`mux\.(?:Handle|HandleFunc)\("([A-Z]+) (/[^"]*)"`)
 
-func registeredPatterns(t *testing.T) []string {
+// registeredRoute is one mux registration.
+type registeredRoute struct {
+	Method  string
+	Pattern string
+}
+
+func registeredRoutes(t *testing.T) []registeredRoute {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("api.go"))
 	if err != nil {
@@ -85,9 +95,19 @@ func registeredPatterns(t *testing.T) []string {
 	if len(m) == 0 {
 		t.Fatal("found no mux registrations in api.go: the regex has drifted from the source")
 	}
-	out := make([]string, 0, len(m))
+	out := make([]registeredRoute, 0, len(m))
 	for _, g := range m {
-		out = append(out, string(g[1]))
+		out = append(out, registeredRoute{Method: string(g[1]), Pattern: string(g[2])})
+	}
+	return out
+}
+
+func registeredPatterns(t *testing.T) []string {
+	t.Helper()
+	routes := registeredRoutes(t)
+	out := make([]string, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, r.Pattern)
 	}
 	return out
 }
