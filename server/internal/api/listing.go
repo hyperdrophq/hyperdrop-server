@@ -366,7 +366,12 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
-	if len(sh.Files) == 1 {
+	// A share of one file hands out that file, which is what a link to a
+	// single document should do. Listing opts out: the owner asked for the
+	// page, and for a file no browser renders it is the only View link there
+	// is. After the gallery and site branches, which answer the same question
+	// and already won.
+	if len(sh.Files) == 1 && !sh.Listing {
 		http.Redirect(w, r, "/view/"+id+"/"+sh.Files[0].Slug, http.StatusFound)
 		return
 	}

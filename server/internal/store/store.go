@@ -170,6 +170,12 @@ type Share struct {
 	// converts what browsers cannot open BEFORE it uploads, so flagging an
 	// existing share would produce a gallery of files nothing can play.
 	Media bool `json:"media,omitempty"`
+	// Listing forces the file listing on a share of ONE file, which
+	// /share/{id} otherwise redirects straight to. Mutually exclusive with
+	// Entry and Media (which answer the same question differently) and with
+	// Receive (whose content is never served publicly). Redundant on a share
+	// of several files, which lists by default.
+	Listing bool `json:"listing,omitempty"`
 	// Receive marks a REQUEST: a container strangers fill through the public
 	// /req/{id} page. Its content is never served publicly (visibleShare
 	// refuses receive shares); the upload page and the anonymous PUT are its
@@ -300,6 +306,9 @@ type CreateOptions struct {
 	// Media creates a GALLERY (see Share.Media). The API layer refuses it
 	// alongside Receive or Entry.
 	Media bool
+	// Listing forces the file listing (see Share.Listing). The API layer
+	// refuses it alongside Entry, Media or Receive.
+	Listing bool
 	// Receive/Note/MaxBytes/MaxFiles create a REQUEST (see Share.Receive).
 	// The API layer owns the defaults and refuses the combinations a request
 	// cannot carry (manifest, entry, expiry).
@@ -677,6 +686,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
 		Media:   opts.Media,
+		Listing: opts.Listing,
 		Receive: opts.Receive, Note: opts.Note,
 		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
 		Files: files,

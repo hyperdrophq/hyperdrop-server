@@ -47,6 +47,8 @@ type UpdateOptions struct {
 	Entry        string // "" with SetEntry = back to the file listing
 	SetMedia     bool
 	Media        bool // with SetMedia: the link opens the gallery, or the listing
+	SetListing   bool
+	Listing      bool // with SetListing: a one-file share opens its listing, or the file
 	// SetClosed/SetNote/SetNotify/SeenAt mutate a receive link
 	// (Share.Receive); the API layer refuses them on ordinary shares.
 	SetClosed bool
@@ -173,6 +175,10 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	// simply what the share is.
 	if opts.SetMedia {
 		sh.Media = opts.Media
+	}
+	// Never scheduled either, and for the same reason.
+	if opts.SetListing {
+		sh.Listing = opts.Listing
 	}
 	// Never scheduled either: open/closed is a switch the owner flips and
 	// the upload page reads live, and the note is page copy, not access.

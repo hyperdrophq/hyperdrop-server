@@ -460,6 +460,9 @@ type shareOut struct {
 	// the file listing. Unlike a receive link it is NOT excluded from the
 	// default listing, being an ordinary share you hand out.
 	Media bool `json:"media,omitempty"`
+	// Listing forces the file listing on a share of ONE file, which
+	// /share/{id} otherwise redirects straight to.
+	Listing bool `json:"listing,omitempty"`
 	// Receive marks a REQUEST (a container strangers fill through the public
 	// /req/{id} page); Note, Closed and the caps travel with it. The default
 	// listing excludes requests: clients ask for them with ?kind=receive.
@@ -581,6 +584,7 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 		CreatedAt: sh.CreatedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Media:   sh.Media,
+		Listing: sh.Listing,
 		Receive: sh.Receive, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Pending: pending, Files: files,
@@ -690,6 +694,10 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		// renders anything, while true is gated on every file that would be
 		// TILED being one a browser plays (see galleryRefusal).
 		Media *bool `json:"media"`
+		// Listing makes a one-file share open its file listing rather than
+		// the file. Symmetric, unlike Media: a listing renders anything, so
+		// both directions are always allowed.
+		Listing *bool `json:"listing"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
@@ -698,7 +706,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" &&
 		req.Name == nil && req.Entry == nil && req.Closed == nil && req.Note == nil &&
-		req.Notify == nil && req.SeenAt == nil && req.Media == nil {
+		req.Notify == nil && req.SeenAt == nil && req.Media == nil && req.Listing == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
@@ -706,24 +714,36 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	// question. Asked of the RESULTING state rather than of what is stored,
 	// so one request can move a website straight to a gallery.
 	willBeMedia, willHaveEntry := owned.Media, owned.Entry != ""
+	willList := owned.Listing
 	if req.Media != nil {
 		willBeMedia = *req.Media
 	}
 	if req.Entry != nil {
 		willHaveEntry = *req.Entry != ""
 	}
+	if req.Listing != nil {
+		willList = *req.Listing
+	}
 	if willBeMedia && willHaveEntry {
 		writeError(w, http.StatusBadRequest, "a gallery has no entry page: the gallery is the page")
+		return
+	}
+	if willList && willBeMedia {
+		writeError(w, http.StatusBadRequest, "a gallery is not a file listing")
+		return
+	}
+	if willList && willHaveEntry {
+		writeError(w, http.StatusBadRequest, "a page is not a file listing")
 		return
 	}
 	if owned.Receive {
 		// A request's content is never published, so the publish-side fields
 		// cannot apply: no entry page, no expiry, and nothing schedulable
 		// (open/closed takes effect the moment it is set).
-		if req.Entry != nil || req.Media != nil || req.ExpiresInSeconds != nil ||
-			req.ApplyInSeconds > 0 {
+		if req.Entry != nil || req.Media != nil || req.Listing != nil ||
+			req.ExpiresInSeconds != nil || req.ApplyInSeconds > 0 {
 			writeError(w, http.StatusBadRequest,
-				"a receive request takes no entry, gallery, expiry or scheduled change")
+				"a receive request takes no entry, gallery, listing, expiry or scheduled change")
 			return
 		}
 	} else if req.Closed != nil || req.Note != nil || req.Notify != nil || req.SeenAt != nil {
@@ -808,6 +828,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	if req.Media != nil {
 		opts.SetMedia, opts.Media = true, *req.Media
 	}
+	if req.Listing != nil {
+		opts.SetListing, opts.Listing = true, *req.Listing
+	}
 	if req.Closed != nil {
 		opts.SetClosed, opts.Closed = true, *req.Closed
 	}
@@ -833,8 +856,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
 		}
 	}
-	if opts.SetMedia || opts.SetPassword || opts.SetExpiry || opts.SetName || opts.SetEntry ||
-		opts.SetClosed || opts.SetNote || opts.SetNotify || opts.SeenAt != nil {
+	if opts.SetMedia || opts.SetListing || opts.SetPassword || opts.SetExpiry ||
+		opts.SetName || opts.SetEntry || opts.SetClosed || opts.SetNote ||
+		opts.SetNotify || opts.SeenAt != nil {
 		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
 			return
 		}
@@ -916,6 +940,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		// of the file listing. Declared here and nowhere else, because the
 		// client acts on it before the first byte is uploaded.
 		Media bool `json:"media"`
+		// Listing forces the file listing on a share of ONE file, which
+		// /share/{id} otherwise redirects straight to.
+		Listing bool `json:"listing"`
 		// Receive creates a REQUEST: a container strangers fill through the
 		// public /req/{id} page. Note is the page's message; the caps bound
 		// what the request accepts in total (defaults when 0).
@@ -963,6 +990,11 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	// an entry names some other page as the landing one.
 	if req.Media && req.Receive {
 		writeError(w, http.StatusBadRequest, "a share is a gallery or a receive link, never both")
+		return
+	}
+	if req.Listing && (req.Media || req.Entry != "" || req.Receive) {
+		writeError(w, http.StatusBadRequest,
+			"listing answers the same question as entry, media and receive")
 		return
 	}
 	if req.Media && req.Entry != "" {
@@ -1013,6 +1045,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
 		Entry:   req.Entry,
 		Media:   req.Media,
+		Listing: req.Listing,
 		Receive: req.Receive, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles}
 	for _, f := range req.Files {

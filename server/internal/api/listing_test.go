@@ -273,3 +273,101 @@ func TestListingHeaderIconMatchesShareKind(t *testing.T) {
 		t.Errorf("loose-file share listing should use the file mark, got neither/both")
 	}
 }
+
+// The whole point of the listing flag: a one-file share told to open its
+// listing must be SERVED the listing, not bounced to the file. Without this
+// gate the client's /share/<id> link is a redirect back to where it started.
+func TestSingleFileShareWithListingServesTheListing(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "one", map[string]string{"report.pdf": "%PDF"})
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"listing":true}`); rec.Code != 200 {
+		t.Fatalf("PATCH listing: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want the listing page", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "report.pdf") {
+		t.Errorf("the listing must name the file: %s", rec.Body.String())
+	}
+}
+
+// And with the flag off it still redirects, so nothing about the default
+// changed.
+func TestSingleFileShareWithoutListingStillRedirects(t *testing.T) {
+	h := newTestAPI(t)
+	id, slugs := shareWithFiles(t, h, "one", map[string]string{"report.pdf": "%PDF"})
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"listing":false}`); rec.Code != 200 {
+		t.Fatalf("PATCH listing: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	if rec.Code != 302 {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/view/"+id+"/"+slugs["report.pdf"] {
+		t.Errorf("Location = %q", loc)
+	}
+}
+
+// A share of one UNVIEWABLE file is the case that gains a page it never had.
+func TestSingleUnviewableFileWithListingServesTheListing(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "pkg", map[string]string{"app.pkg": "bin"})
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"listing":true}`); rec.Code != 200 {
+		t.Fatalf("PATCH listing: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want the listing page", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "app.pkg") {
+		t.Errorf("the listing must name the file: %s", body)
+	}
+}
+
+// One question, one answer: the four are refused in pairs on the RESULTING
+// state, so a share can never claim to be a gallery and a file listing at
+// once, whichever half a request supplies.
+func TestListingIsRefusedAlongsideTheOtherAnswers(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "site", map[string]string{"index.html": "<b>hi", "a.txt": "x"})
+
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken,
+		`{"entry":"index.html","listing":true}`); rec.Code != 400 {
+		t.Errorf("entry+listing in one request: %d %s", rec.Code, rec.Body.String())
+	}
+	// Half supplied, half already stored: the refusal reads the resulting
+	// state, not the request.
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken,
+		`{"entry":"index.html"}`); rec.Code != 200 {
+		t.Fatalf("setting an entry: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken,
+		`{"listing":true}`); rec.Code != 400 {
+		t.Errorf("listing onto a stored entry: %d %s", rec.Code, rec.Body.String())
+	}
+	// Answering the question afresh is fine: one request can move a site
+	// straight to a listing by stating both halves.
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken,
+		`{"entry":"","listing":true}`); rec.Code != 200 {
+		t.Errorf("entry cleared and listing set together: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Creation refuses the same pairs, before anything exists to fix.
+func TestCreateRefusesListingWithAnotherAnswer(t *testing.T) {
+	h := newTestAPI(t)
+	for _, body := range []string{
+		`{"name":"x","listing":true,"media":true}`,
+		`{"name":"x","listing":true,"entry":"index.html"}`,
+		`{"name":"x","listing":true,"receive":true}`,
+	} {
+		if rec := doReq(t, h, "POST", "/api/shares", testToken, body); rec.Code != 400 {
+			t.Errorf("%s -> %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+}
