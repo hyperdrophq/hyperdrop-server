@@ -362,7 +362,10 @@ if ! "$TMP" version >/dev/null 2>&1; then
     exit 0
 fi
 
+NEW_VERSION=$("$TMP" version 2>/dev/null || true)
+
 cp -f "$BIN" "$BIN.old" 2>/dev/null || true
+OLD_VERSION=$("$BIN.old" version 2>/dev/null || true)
 mv -f "$TMP" "$BIN"
 # Outside /usr/local/bin a binary is labelled lib_t and SELinux denies the
 # service's outbound connections SILENTLY (no certificate, no explanation), so
@@ -372,26 +375,52 @@ command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
 log "installed a new binary, restarting"
 systemctl restart hyperdrop || true
 
-# Roll back if the new one cannot become healthy. The old binary is known good:
-# it is the one that was serving a moment ago.
-i=0
-while [ $i -lt 30 ]; do
-    if systemctl is-active --quiet hyperdrop; then
-        sleep 2
-        if systemctl is-active --quiet hyperdrop; then
-            log "update complete"
-            exit 0
-        fi
+# Healthy means SERVING, not merely active: the health route is asked over
+# HTTP (served unredirected on :80, the provisioned default) and must report
+# the expected version, so a process that binds and wedges, or an old binary
+# still flapping in and out, never passes as the new one. `is-active` alone
+# cannot tell any of those apart. The window outlasts the binary's own 60 s
+# boot self-check, so a wedged start has already exited (and flapped) before
+# this gives up.
+probe_health() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 2 http://127.0.0.1:80/api/health 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- -T 2 http://127.0.0.1:80/api/health 2>/dev/null
+    else
+        # No HTTP client on the box: degrade to process liveness.
+        systemctl is-active --quiet hyperdrop && printf '"version":"%s"' "$1"
     fi
-    i=$((i + 1))
-    sleep 1
-done
+}
 
+wait_healthy() { # $1 = version to require, $2 = seconds to wait
+    i=0
+    while [ "$i" -lt "$2" ]; do
+        if probe_health "$1" | grep -q "\"version\":\"$1\""; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+    return 1
+}
+
+if wait_healthy "$NEW_VERSION" 90; then
+    log "update complete: $NEW_VERSION is serving"
+    exit 0
+fi
+
+# The old binary is known good: it is the one that was serving a moment ago.
 if [ -f "$BIN.old" ]; then
-    log "new binary never became healthy, rolling back"
+    log "new binary never served, rolling back"
     mv -f "$BIN.old" "$BIN"
     command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
     systemctl restart hyperdrop || true
+    if wait_healthy "$OLD_VERSION" 90; then
+        log "rollback complete: $OLD_VERSION is serving again"
+    else
+        log "rollback restarted the old binary but it has not answered health yet"
+    fi
 fi
 UPDEOF
 chmod 0755 "$UPDATER"

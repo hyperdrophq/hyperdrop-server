@@ -51,6 +51,9 @@ type Registry struct {
 
 	mu     sync.Mutex
 	shares map[string]*liveShare
+	// drained is closed by Drain and never replaced: a closed channel wins
+	// every later select, so parked polls release and new ones never park.
+	drained chan struct{}
 }
 
 // liveShare is the mutable server-side state around an immutable Record.
@@ -77,7 +80,7 @@ func NewRegistry(cfg Config) *Registry {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Registry{cfg: cfg, shares: map[string]*liveShare{}}
+	return &Registry{cfg: cfg, shares: map[string]*liveShare{}, drained: make(chan struct{})}
 }
 
 // sweepLocked drops every share whose grace has expired. Called at the top of

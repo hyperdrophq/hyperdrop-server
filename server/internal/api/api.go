@@ -97,7 +97,22 @@ func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager
 // Package Center); empty on a normal VPS install.
 // localPort is the HTTPS listen port for /api/local-addresses candidates;
 // empty (plain-HTTP mode) reports none.
-func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir, channel, localPort string) http.Handler {
+// Server is the api surface plus Drain, the shutdown hook: main calls it on
+// SIGTERM so parked long-polls release before the graceful Shutdown starts,
+// instead of holding the old process open for the watch timeout.
+type Server struct {
+	http.Handler
+	h *handler
+}
+
+// Drain releases every parked long-poll (the share watch and the live job
+// polls) and makes later ones answer immediately.
+func (s *Server) Drain() {
+	s.h.changes.Drain()
+	s.h.liveReg.Drain()
+}
+
+func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir, channel, localPort string) *Server {
 	h := newHandler(st, um, version, dom)
 	h.dataDir = dataDir
 	h.updateStagingDir = updateDir
@@ -109,7 +124,7 @@ func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *d
 	if _, open := h.sessions.Current(); open {
 		st.SetImporting(true)
 	}
-	return h.routes()
+	return &Server{Handler: h.routes(), h: h}
 }
 
 func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.Manager) *handler {

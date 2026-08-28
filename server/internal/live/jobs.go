@@ -191,6 +191,8 @@ func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Du
 			return nil, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-g.drained:
+			return nil, nil
 		}
 	}
 }
@@ -256,4 +258,16 @@ func (g *Registry) Fail(owner, jobID, code string) bool {
 	j.set.mu.Unlock()
 	j.fail(code)
 	return true
+}
+
+// Drain releases every parked Poll and makes every later Poll answer
+// immediately, so a graceful shutdown never waits out a long-poll.
+func (g *Registry) Drain() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-g.drained:
+	default:
+		close(g.drained)
+	}
 }

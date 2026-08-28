@@ -38,6 +38,9 @@ type changeTracker struct {
 	// a single comparison, and nothing has to be cleaned up when a waiter for
 	// some owner goes away.
 	wake chan struct{}
+	// drained is closed by Drain and never replaced: a closed channel wins
+	// every later select, so parked waiters release and new ones never park.
+	drained chan struct{}
 }
 
 func newChangeTracker() *changeTracker {
@@ -47,6 +50,7 @@ func newChangeTracker() *changeTracker {
 		instance: hex.EncodeToString(b[:]),
 		counters: make(map[string]uint64),
 		wake:     make(chan struct{}),
+		drained:  make(chan struct{}),
 	}
 }
 
@@ -135,6 +139,8 @@ func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 				return since, false
 			case <-deadline.C:
 				return since, false
+			case <-t.drained:
+				return since, false
 			}
 			continue
 		}
@@ -146,6 +152,20 @@ func (t *changeTracker) Wait(ctx context.Context, owner string, admin bool,
 			return since, false
 		case <-deadline.C:
 			return since, false
+		case <-t.drained:
+			return since, false
 		}
+	}
+}
+
+// Drain releases every parked waiter and makes every later Wait answer
+// immediately, so a graceful shutdown never waits out a long-poll.
+func (t *changeTracker) Drain() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	select {
+	case <-t.drained:
+	default:
+		close(t.drained)
 	}
 }

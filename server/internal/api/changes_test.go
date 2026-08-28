@@ -199,3 +199,40 @@ func TestARestartYieldsADifferentCursor(t *testing.T) {
 		t.Fatal("two instances must not share a cursor namespace")
 	}
 }
+
+// Shutdown must not wait out parked long-polls: SIGTERM drains them so the
+// restart gap is startup time, not the watch timeout.
+func TestDrainReleasesParkedWaitersAndParksNothingAfter(t *testing.T) {
+	tr := newChangeTracker()
+	cur := tr.Cursor("amy", false)
+	start := time.Now()
+	done := make(chan bool, 1)
+	go func() {
+		_, changed := tr.Wait(context.Background(), "amy", false, cur, 10*time.Second)
+		done <- changed
+	}()
+	time.Sleep(50 * time.Millisecond) // let the waiter park
+	tr.Drain()
+	select {
+	case changed := <-done:
+		if changed {
+			t.Fatal("a drain is not a change")
+		}
+		if time.Since(start) > 2*time.Second {
+			t.Fatal("the waiter held past the drain")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the drain did not release the parked waiter")
+	}
+
+	// A waiter arriving after the drain must answer immediately: shutdown is
+	// in progress and a fresh park would hold the listener open again.
+	start = time.Now()
+	if _, changed := tr.Wait(context.Background(), "amy", false,
+		tr.Cursor("amy", false), 10*time.Second); changed {
+		t.Fatal("a post-drain wait reported a change")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("a post-drain wait parked")
+	}
+}

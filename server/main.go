@@ -38,7 +38,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.37.0"
+const version = "1.37.4"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -380,7 +380,8 @@ func main() {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain — development mode)",
 			version, httpAddr)
 		srv := newServer(httpAddr, mux)
-		serveUntilShutdown(ctx, serverRun{srv, srv.ListenAndServe})
+		go bootSelfCheck(httpAddr)
+		serveUntilShutdown(ctx, mux.Drain, serverRun{srv, srv.ListenAndServe})
 		return
 	}
 	subject := domainName
@@ -456,9 +457,27 @@ func main() {
 	}
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
 	tlsSrv := newServer("", mux)
-	serveUntilShutdown(ctx,
+	go bootSelfCheck(bc.HTTPAddr)
+	serveUntilShutdown(ctx, mux.Drain,
 		serverRun{httpSrv, httpSrv.ListenAndServe},
 		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
+}
+
+// bootSelfCheck probes this process's own plain-HTTP health route (served
+// unredirected on :80 in both modes) and exits nonzero when it cannot answer
+// within the window. `systemctl is-active` cannot tell serving from wedged,
+// so a process that binds and then cannot serve would otherwise sit
+// active-but-broken past the updater's rollback watch; exiting turns that
+// state into a visible unit failure instead. The window is generous because
+// a big store's startup scan is real work, not a wedge.
+func bootSelfCheck(addr string) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return
+	}
+	if !waitServing("http://127.0.0.1:"+port+"/api/health", time.Minute, time.Second) {
+		log.Fatal("boot self-check: /api/health never answered; exiting so systemd (and the updater's rollback) can see the failure")
+	}
 }
 
 // newServer applies sane header timeouts while leaving body reads unlimited —
@@ -476,9 +495,12 @@ type serverRun struct {
 }
 
 // serveUntilShutdown runs the servers and, when ctx is canceled (SIGINT/
-// SIGTERM), gives each a 30 s graceful Shutdown so in-flight transfers can
-// finish. A serve error before that is fatal, as before.
-func serveUntilShutdown(ctx context.Context, servers ...serverRun) {
+// SIGTERM), drains the parked long-polls and gives each server a short
+// graceful Shutdown. The grace is 5 s, not the watch timeout: long-polls are
+// woken by drain, resumable uploads pick up where they were cut, and holding
+// the listener longer is downtime for everyone during an update. A serve
+// error before that is fatal, as before.
+func serveUntilShutdown(ctx context.Context, drain func(), servers ...serverRun) {
 	errc := make(chan error, len(servers))
 	for _, s := range servers {
 		go func() { errc <- s.serve() }()
@@ -489,7 +511,8 @@ func serveUntilShutdown(ctx context.Context, servers ...serverRun) {
 	case <-ctx.Done():
 	}
 	log.Print("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	drain()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, s := range servers {

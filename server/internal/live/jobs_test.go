@@ -275,3 +275,39 @@ func TestConcurrentPollAndClaimDoNotDeadlock(t *testing.T) {
 		t.Fatal("Poll and Claim deadlocked under concurrent load")
 	}
 }
+
+// Shutdown must not wait out a parked poll: Drain releases it, and a poll
+// arriving after the drain answers immediately instead of holding the
+// listener open.
+func TestDrainReleasesAParkedPoll(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	rec, _ := g.Create(Record{Owner: "amy"})
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.Poll(context.Background(), rec.ID, rec.Owner, 10*time.Second)
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // let the poll park
+	g.Drain()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a drained poll is an empty answer, not an error: %v", err)
+		}
+		if time.Since(start) > 2*time.Second {
+			t.Fatal("the poll held past the drain")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the drain did not release the parked poll")
+	}
+
+	start = time.Now()
+	if _, err := g.Poll(context.Background(), rec.ID, rec.Owner, 10*time.Second); err != nil {
+		t.Fatalf("post-drain poll: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("a post-drain poll parked")
+	}
+}
