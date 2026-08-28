@@ -78,6 +78,8 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
            display: flex; align-items: center; gap: .45rem;
            color: var(--muted); font-size: .8rem; }
   footer strong { color: var(--ink); }
+  footer .sp { flex: 1 1 auto; }
+  footer a { color: var(--muted); text-decoration: underline; }
   .pending { color: var(--muted); font-style: italic; }
   .note { color: var(--muted); font-size: .84rem; margin: 0 0 1.2rem; }
 </style>
@@ -98,7 +100,7 @@ var listingTmpl = template.Must(template.New("listing").Parse(`<!doctype html>
 <main>
 {{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
 </main>
-<footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span></footer>
+<footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span>{{if .Gallery}}<span class="sp"></span><a href="{{.Gallery}}">View as a gallery</a>{{end}}</footer>
 {{if .Filter}}<script>
 // Client-side filter: a share with thousands of rows is otherwise navigable
 // only by Cmd-F over a multi-megabyte page. Matching is a case-insensitive
@@ -313,6 +315,13 @@ type listingData struct {
 	// resolves. Non-empty only on ?files=1, since otherwise the page would
 	// have redirected there.
 	Site string
+	// Gallery is /share/{id} when this share is a media share, whose plain
+	// address renders the gallery. Non-empty only on ?files=1, for the same
+	// reason as Site, and never alongside it: media with entry is refused.
+	// Rendered as the footer's "View as a gallery" link, the mirror of the
+	// gallery page's own "View as a file list", so the two ways across read
+	// as the same control.
+	Gallery string
 	// NoSiteReason explains, in one line, why a share holding HTML does not
 	// render as a site. Only the password case: an unstyled page with no
 	// explanation is the confusing outcome this prevents.
@@ -400,6 +409,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		Expand: len(sh.Files) <= listingCollapseAbove,
 		Filter: len(sh.Files) >= listingFilterAbove,
 		Site:   siteEntryURL(sh), NoSiteReason: noSiteReason(sh),
+		Gallery: galleryBackURL(sh),
 		Offline: sh.Live && !h.liveReg.Online(sh.ID),
 		OG:      h.shareCard(r, sh).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

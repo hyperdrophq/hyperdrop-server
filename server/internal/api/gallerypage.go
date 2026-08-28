@@ -147,6 +147,9 @@ html.lbopen,html.lbopen body{overflow:hidden}
          display:inline-flex;align-items:center;justify-content:center}
 .lb .ico:hover{background:rgba(255,255,255,.2)}
 .lb .ico[aria-pressed="true"]{background:#fff;color:#000}
+#lbplay .halt{display:none}
+#lbplay[aria-pressed="true"] .go{display:none}
+#lbplay[aria-pressed="true"] .halt{display:inline}
 .lb .count{font-variant-numeric:tabular-nums;color:#c9c9cf;font-size:12.5px}
 .lb .flash{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);
            padding:7px 14px;border-radius:999px;background:rgba(255,255,255,.16);
@@ -220,7 +223,8 @@ html.lbopen,html.lbopen body{overflow:hidden}
     <span class="name" id="lbname"></span>
     <span class="count" id="lbcount"></span>
     <button class="ico" id="lbplay" aria-pressed="false" title="Slideshow" aria-label="Slideshow">
-      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5 L13 8 L4 13.5 Z" fill="currentColor"/></svg>
+      <svg class="go" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5 L13 8 L4 13.5 Z" fill="currentColor"/></svg>
+      <svg class="halt" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor"/></svg>
     </button>
     <button class="ico" id="lbclose" title="Close" aria-label="Close">
       <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3 L13 13 M13 3 L3 13" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
@@ -685,6 +689,8 @@ function armSlide(){
 function startSlide(){
   slideOn = true;
   lbPlay.setAttribute("aria-pressed", "true");
+  lbPlay.setAttribute("title", "Stop slideshow");
+  lbPlay.setAttribute("aria-label", "Stop slideshow");
   armSlide();
 }
 
@@ -692,6 +698,8 @@ function stopSlide(){
   slideOn = false;
   if (slideTimer !== null) { clearTimeout(slideTimer); slideTimer = null; }
   lbPlay.setAttribute("aria-pressed", "false");
+  lbPlay.setAttribute("title", "Slideshow");
+  lbPlay.setAttribute("aria-label", "Slideshow");
 }
 
 /* ---------- the grid cursor ---------- */

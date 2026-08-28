@@ -144,3 +144,13 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.S
 		OG:         h.shareCard(r, sh).tags(),
 	})
 }
+
+// galleryBackURL is the address of this share's gallery, for the file list's
+// way back, or "" for a share that has none. The plain /share/{id} renders
+// the gallery whenever the share is a media share, so that is the whole rule.
+func galleryBackURL(sh store.Share) string {
+	if !sh.Media {
+		return ""
+	}
+	return "/share/" + sh.ID
+}

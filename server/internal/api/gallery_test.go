@@ -108,6 +108,33 @@ func TestTheGalleryHasAWayBackToTheFileList(t *testing.T) {
 	}
 }
 
+func TestTheFileListHasAWayBackToTheGallery(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	rec := doReq(t, h, "GET", "/share/"+id+"?files=1", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("?files=1 status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	// A FOOTER LINK, worded and placed as the gallery's own "View as a file
+	// list" is: the two pages point at each other, so the two affordances
+	// must read as the same control.
+	if !strings.Contains(body, "View as a gallery") || !strings.Contains(body, `href="/share/`+id+`"`) {
+		t.Fatal("the file list offers no way back to the gallery")
+	}
+	if strings.Contains(body, "Open gallery") {
+		t.Fatal("the way back is the footer link, not a button")
+	}
+
+	// An ordinary share's listing has no gallery to point at.
+	plain := createShare(t, h, "Docs")
+	doReq(t, h, "PUT", "/api/shares/"+plain+"/files/a.pdf", testToken, "x")
+	doReq(t, h, "PUT", "/api/shares/"+plain+"/files/b.pdf", testToken, "y")
+	if body := doReq(t, h, "GET", "/share/"+plain, "", "").Body.String(); strings.Contains(body, "View as a gallery") {
+		t.Fatal("an ordinary listing offers a gallery")
+	}
+}
+
 // A gallery of one photo is still a gallery: the owner chose the kind, and
 // the single-file redirect would hand over the raw image instead.
 func TestASingleFileMediaShareDoesNotRedirect(t *testing.T) {
@@ -274,6 +301,24 @@ func TestAnHTMLFileInAGalleryOpensBySitePath(t *testing.T) {
 			if !strings.HasPrefix(v, "/view/"+id+"/") {
 				t.Errorf("a.jpg view = %q, want a /view slug", v)
 			}
+		}
+	}
+}
+
+// The slideshow toggle wears a STOP square while it runs: a pressed-looking
+// play triangle does not say "this is a slideshow you can stop".
+func TestTheSlideshowButtonCarriesBothIcons(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaShare(t, h, map[string]string{"a.jpg": "x"})
+	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
+	for _, want := range []string{
+		`class="go"`,   // the play triangle, shown while stopped
+		`class="halt"`, // the stop square, shown while running
+		`#lbplay[aria-pressed="true"] .go{display:none}`,
+		`#lbplay[aria-pressed="true"] .halt{display:inline}`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("gallery page misses %q", want)
 		}
 	}
 }
