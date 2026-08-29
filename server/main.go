@@ -40,7 +40,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.39.0"
+const version = "1.40.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
