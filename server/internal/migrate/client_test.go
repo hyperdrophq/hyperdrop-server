@@ -49,7 +49,7 @@ func destination(t *testing.T) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(api.NewWithMigration(st, um, testVersion, nil, dir, "", "", ""))
+	srv := httptest.NewServer(api.NewWithMigration(st, um, testVersion, nil, nil, dir, "", "", ""))
 	t.Cleanup(srv.Close)
 	return srv.URL, token
 }

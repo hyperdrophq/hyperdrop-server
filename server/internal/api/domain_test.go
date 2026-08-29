@@ -26,7 +26,7 @@ func newDomainAPI(t *testing.T, ip string) (http.Handler, *domain.Manager) {
 	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
 		return []net.IP{net.ParseIP(ip)}, nil
 	}
-	return New(st, testUsers(t), "2.0.0", dom), dom
+	return New(st, testUsers(t), "2.0.0", dom, nil), dom
 }
 
 func TestDomainRequiresAuth(t *testing.T) {
@@ -136,7 +136,7 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 		return []net.IP{net.ParseIP("198.51.100.1")}, nil
 	}
 	dom.Manage = func(string) error { return nil }
-	h := New(st, testUsers(t), "2.0.0", dom)
+	h := New(st, testUsers(t), "2.0.0", dom, nil)
 
 	if rec := doReq(t, h, "PUT", "/api/domain", testToken,
 		`{"domain":"drop.example.com"}`); rec.Code == http.StatusOK {

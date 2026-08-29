@@ -129,7 +129,7 @@ func TestShareDownloadsRouteIsOwnerScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	um := testUsers(t)
-	h := newHandler(st, um, "2.0.0", testDomain(t))
+	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 	id, _ := shareWithFiles(t, routes, "s", map[string]string{"a.txt": "data"})
 	defer h.dl.begin(id, users.AdminName)()
@@ -150,7 +150,7 @@ func TestShareDownloadsRouteTotalsTheIDsAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 	first, _ := shareWithFiles(t, routes, "a", map[string]string{"a.txt": "data"})
 	second, _ := shareWithFiles(t, routes, "b", map[string]string{"b.txt": "data"})
@@ -182,7 +182,7 @@ func TestADownloadInFlightIsCounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(st, testUsers(t), "2.0.0", testDomain(t))
+	h := New(st, testUsers(t), "2.0.0", testDomain(t), nil)
 	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
 	slug := slugs["a.txt"]
 
@@ -224,7 +224,7 @@ func TestTheOwnersOwnFetchIsNotCounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(st, testUsers(t), "2.0.0", testDomain(t))
+	h := New(st, testUsers(t), "2.0.0", testDomain(t), nil)
 	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
 
 	seen := make(chan int, 1)

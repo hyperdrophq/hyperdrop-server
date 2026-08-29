@@ -27,7 +27,7 @@ func withDomain(t *testing.T, name string) (http.Handler, *store.Store) {
 	if err := dom.Adopt(name); err != nil {
 		t.Fatalf("Adopt(%q): %v", name, err)
 	}
-	return New(st, testUsers(t), "2.0.0", dom), st
+	return New(st, testUsers(t), "2.0.0", dom, nil), st
 }
 
 // createShareWithPassword makes a password-protected share holding one file

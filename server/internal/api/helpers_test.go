@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/users"
 )
@@ -86,6 +88,24 @@ func testDomain(t *testing.T) *domain.Manager {
 		t.Fatal(err)
 	}
 	return dom
+}
+
+// testDDNS builds a ddns.Updater over a fresh state file, wired to a stub
+// names service that answers every update the same way. Enough to exercise
+// the /api/ddns routes without reaching the real service.
+func testDDNS(t *testing.T) *ddns.Updater {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":0}`))
+	}))
+	t.Cleanup(srv.Close)
+	s, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := func(context.Context) (string, bool) { return "203.0.113.7", true }
+	return ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
 }
 
 func doReqWithHeader(t *testing.T, h http.Handler, method, path, header, value string) *httptest.ResponseRecorder {

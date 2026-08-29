@@ -77,7 +77,7 @@ func TestBackupManifestCarriesDomain(t *testing.T) {
 	if err := dom.Adopt("drop.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	h := New(st, testUsers(t), "2.0.0", dom)
+	h := New(st, testUsers(t), "2.0.0", dom, nil)
 	got := doReq(t, h, "GET", "/api/backup", testToken, "")
 	if got.Code != 200 {
 		t.Fatalf("backup status = %d body %s", got.Code, got.Body)

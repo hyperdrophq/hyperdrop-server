@@ -239,7 +239,7 @@ func TestHealthReportsTheDomainWhenOneIsSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(st, testUsers(t), "2.0.0", dom)
+	h := New(st, testUsers(t), "2.0.0", dom, nil)
 
 	if got := healthField(t, h, "domain"); got != nil {
 		t.Fatalf("a server with no domain must omit it, got %v", got)
@@ -264,12 +264,12 @@ func TestHealthReportsTheInstallChannel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(st, testUsers(t), "1.19.0", dom, t.TempDir(), "", "synology", "")
+	h := NewWithMigration(st, testUsers(t), "1.19.0", dom, nil, t.TempDir(), "", "synology", "")
 	if got := healthField(t, h, "channel"); got != "synology" {
 		t.Fatalf("channel = %v, want synology", got)
 	}
 
-	plain := NewWithMigration(st, testUsers(t), "1.19.0", dom, t.TempDir(), "", "", "")
+	plain := NewWithMigration(st, testUsers(t), "1.19.0", dom, nil, t.TempDir(), "", "", "")
 	if got := healthField(t, plain, "channel"); got != nil {
 		t.Fatalf("channel must be absent on a normal install, got %v", got)
 	}

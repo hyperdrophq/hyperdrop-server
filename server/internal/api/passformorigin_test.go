@@ -25,7 +25,7 @@ func domainAPI(t *testing.T, name string) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(st, testUsers(t), "9.9.9", dom)
+	return New(st, testUsers(t), "9.9.9", dom, nil)
 }
 
 // The password form is rendered IN PLACE on whichever origin the visitor

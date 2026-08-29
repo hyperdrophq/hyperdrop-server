@@ -68,7 +68,7 @@ func TestChangesIsOwnerScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	um := testUsers(t)
-	h := New(st, um, "2.0.0", testDomain(t))
+	h := New(st, um, "2.0.0", testDomain(t), nil)
 	bobToken := seedUser(t, um, "bob")
 
 	rec := doReq(t, h, "GET", "/api/shares/changes", bobToken, "")
@@ -96,7 +96,7 @@ func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 
 	rec := doReq(t, routes, "GET", "/api/shares/changes", testToken, "")

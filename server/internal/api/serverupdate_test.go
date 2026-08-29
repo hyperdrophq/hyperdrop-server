@@ -21,7 +21,7 @@ func updateAPI(t *testing.T) (http.Handler, string) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	h := newHandler(st, testUsers(t), "9.9.9", testDomain(t))
+	h := newHandler(st, testUsers(t), "9.9.9", testDomain(t), nil)
 	h.updateStagingDir = dir
 	return h.routes(), dir
 }
@@ -148,7 +148,7 @@ func TestANonAdminCannotUpdateTheServer(t *testing.T) {
 	}
 	um := testUsers(t)
 	tok := seedUser(t, um, "alice")
-	h2 := newHandler(st, um, "9.9.9", testDomain(t))
+	h2 := newHandler(st, um, "9.9.9", testDomain(t), nil)
 	h2.updateStagingDir = dir
 	if rec := postUpdate(t, h2.routes(), tok, "alice-pw", "123456", elfBody(64)); rec.Code != 403 {
 		t.Fatalf("non-admin = %d, want 403", rec.Code)

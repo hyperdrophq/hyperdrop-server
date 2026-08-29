@@ -374,7 +374,7 @@ func main() {
 	if domainName == "" {
 		localPort = ""
 	}
-	mux := api.NewWithMigration(st, um, version, dom, dataDir, updateDir,
+	mux := api.NewWithMigration(st, um, version, dom, nil, dataDir, updateDir,
 		os.Getenv("HYPERDROP_CHANNEL"), localPort)
 
 	if domainName == "" {

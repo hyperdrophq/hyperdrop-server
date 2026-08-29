@@ -26,7 +26,7 @@ func newMigrateAPI(t *testing.T) (http.Handler, *store.Store, string) {
 	if err := st.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), dir, "", "", "")
+	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), testDDNS(t), dir, "", "", "")
 	return h, st, dir
 }
 

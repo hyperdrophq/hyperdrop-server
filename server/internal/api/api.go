@@ -20,6 +20,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/crypto/bcrypt"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/live"
 	"hyperdrop/server/internal/migrate"
@@ -33,6 +34,8 @@ type handler struct {
 	um      *users.Manager
 	version string
 	dom     *domain.Manager
+	// ddns drives the free-name heartbeat; nil on a server built without it.
+	ddns *ddns.Updater
 	// pwLimit throttles share-password guessing; loginLimit account logins.
 	// Separate instances so a share-password attacker can't lock out logins.
 	pwLimit    *pwLimiter
@@ -83,8 +86,8 @@ type handler struct {
 // New returns the HTTP handler. um authenticates /api/* (except /api/health
 // and /api/auth/login) and is also wired in as the store's per-owner limits
 // source — here, so no caller can construct an API that skips quotas.
-func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager) http.Handler {
-	return newHandler(st, um, version, dom).routes()
+func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
+	return newHandler(st, um, version, dom, upd).routes()
 }
 
 // NewWithMigration is New plus the server-to-server migration surface, which
@@ -112,8 +115,8 @@ func (s *Server) Drain() {
 	s.h.liveReg.Drain()
 }
 
-func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, dataDir, updateDir, channel, localPort string) *Server {
-	h := newHandler(st, um, version, dom)
+func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater, dataDir, updateDir, channel, localPort string) *Server {
+	h := newHandler(st, um, version, dom, upd)
 	h.dataDir = dataDir
 	h.updateStagingDir = updateDir
 	h.channel = channel
@@ -127,7 +130,7 @@ func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *d
 	return &Server{Handler: h.routes(), h: h}
 }
 
-func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.Manager) *handler {
+func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater) *handler {
 	st.Limits = func(owner string) (quota, maxShare int64) {
 		u, err := um.Get(owner)
 		if err != nil {
@@ -146,7 +149,7 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 		_, err := st.Get(id)
 		return err == nil
 	}
-	h := &handler{st: st, um: um, version: version, dom: dom,
+	h := &handler{st: st, um: um, version: version, dom: dom, ddns: upd,
 		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
 		createLimit: newCreateLimiter(),
 		dl:          newDownloads(),
@@ -256,6 +259,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.admin(refuseReadOnly(h.st, h.putDomain)))
+	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
+	mux.Handle("PUT /api/ddns", h.admin(refuseReadOnly(h.st, h.putDDNS)))
+	mux.Handle("DELETE /api/ddns", h.admin(refuseReadOnly(h.st, h.deleteDDNS)))
 	// Source-side migration control. NOT wrapped in refuseReadOnly: the
 	// migration must keep working while the source is frozen.
 	mux.Handle("POST /api/migrate", h.admin(h.migrateStart))

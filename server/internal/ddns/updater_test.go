@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,5 +188,57 @@ func TestAReleasedNameStopsTheLoop(t *testing.T) {
 	}
 	if got := s.Snapshot(); got.LastError == "" {
 		t.Fatal("the release was not recorded where the app can show it")
+	}
+}
+
+// PUT /api/ddns's forced Tick and a concurrent migration cutover can both
+// call Stop on the same updater; only one may close the channel. The
+// goroutines line up on a shared start signal so they reach Stop as close
+// to simultaneously as the scheduler allows.
+func TestStopTwiceDoesNotPanic(t *testing.T) {
+	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{}, func(context.Context) (string, bool) { return "", false })
+
+	const callers = 50
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			u.Stop()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	u.Stop() // a later call, after every other one returned, must also be safe.
+}
+
+// PUT /api/ddns forces a Tick while Run's loop may be ticking on its own
+// schedule. Both must not read the same stale snapshot and post twice for
+// one unchanged address.
+func TestConcurrentTicksPostAtMostOnce(t *testing.T) {
+	var posts atomic.Int64
+	ip := "203.0.113.7"
+	srv := fakeService(t, &posts, &ip)
+	defer srv.Close()
+
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) { return ip, true })
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = u.Tick(context.Background())
+		}()
+	}
+	wg.Wait()
+	if posts.Load() != 1 {
+		t.Fatalf("posted %d times for one unchanged address ticked concurrently, want 1", posts.Load())
 	}
 }

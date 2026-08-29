@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"math/rand"
+	"sync"
 	"time"
 )
 
@@ -27,7 +28,13 @@ type Updater struct {
 	Now      func() time.Time
 	Interval time.Duration
 
-	stop chan struct{}
+	stop     chan struct{}
+	stopOnce sync.Once
+
+	// tickMu serializes Tick: PUT /api/ddns forces one while Run's loop may
+	// be ticking on its own schedule, and both reading the same "not due"
+	// snapshot before either writes back would post twice.
+	tickMu sync.Mutex
 }
 
 func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) *Updater {
@@ -44,6 +51,8 @@ func (u *Updater) Store() *Store { return u.store }
 // can force one the moment a name is configured, rather than leaving the
 // user's records unwritten until the next minute.
 func (u *Updater) Tick(ctx context.Context) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
 	st := u.store.Snapshot()
 	if st.Name == "" || st.Token == "" {
 		return nil
@@ -94,12 +103,11 @@ func (u *Updater) Run(ctx context.Context) {
 	}
 }
 
+// Stop is safe to call from more than one goroutine and more than once: the
+// close happens on the first call only, so a concurrent second caller (or a
+// later one) never races it.
 func (u *Updater) Stop() {
-	select {
-	case <-u.stop:
-	default:
-		close(u.stop)
-	}
+	u.stopOnce.Do(func() { close(u.stop) })
 }
 
 // jittered spreads the fleet across the interval rather than having every

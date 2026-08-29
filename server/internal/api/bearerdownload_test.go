@@ -19,7 +19,7 @@ func newTestAPIWithUsers(t *testing.T) (http.Handler, *users.Manager) {
 		t.Fatal(err)
 	}
 	um := testUsers(t)
-	return New(st, um, "2.0.0", testDomain(t)), um
+	return New(st, um, "2.0.0", testDomain(t), nil), um
 }
 
 func protectedShareWithFile(t *testing.T, h http.Handler) (id, slug string) {

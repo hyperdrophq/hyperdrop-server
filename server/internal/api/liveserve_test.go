@@ -623,7 +623,7 @@ func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	um := testUsersAt(t, filepath.Join(dir, "users"))
-	h := newHandler(st, um, "2.0.0", testDomain(t))
+	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
 	h.livePollPark = 50 * time.Millisecond
 	mux := h.routes()
 

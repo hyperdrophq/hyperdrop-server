@@ -21,7 +21,7 @@ func newTestWatchAPI(t *testing.T, timeout time.Duration) (http.Handler, *store.
 		t.Fatal(err)
 	}
 	um := testUsers(t)
-	h := newHandler(st, um, "2.0.0", testDomain(t))
+	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
 	h.watchTimeout = timeout
 	return h.routes(), st, um
 }

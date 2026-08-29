@@ -19,7 +19,7 @@ func newMultiUserAPI(t *testing.T) (http.Handler, *users.Manager, *store.Store) 
 		t.Fatal(err)
 	}
 	um := testUsers(t)
-	return New(st, um, "2.0.0", testDomain(t)), um, st
+	return New(st, um, "2.0.0", testDomain(t), nil), um, st
 }
 
 func login(t *testing.T, h http.Handler, user, pw string) (string, int) {

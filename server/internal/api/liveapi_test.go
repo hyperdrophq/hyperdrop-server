@@ -423,7 +423,7 @@ func newTestLiveHandler(t *testing.T) *handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newHandler(st, testUsers(t), "2.0.0", testDomain(t))
+	return newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
 }
 
 // newTestHandlerLive is newTestLiveHandler with the caller's own
