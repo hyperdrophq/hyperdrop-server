@@ -32,6 +32,7 @@ import (
 	"github.com/caddyserver/certmagic"
 
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/netprobe"
@@ -352,6 +353,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading domain state: %v", err)
 	}
+	// The free-name address. Absent on every server that never took one,
+	// which is the ordinary case; the updater then ticks and does nothing.
+	dstore, err := ddns.Load(filepath.Join(dataDir, "ddns"))
+	if err != nil {
+		log.Fatalf("reading ddns state: %v", err)
+	}
+	rotator := netprobe.NewRotator()
+	updater := ddns.NewUpdater(dstore, &ddns.Client{BaseURL: envOr("HYPERDROP_NAMES_URL", ddns.DefaultBaseURL)},
+		rotator.Address)
 	dom.BehindNAT = bc.BehindNAT
 	// HYPERDROP_DOMAIN is the boot-time source of truth. Adopt rather than
 	// Set: Set verifies the domain already resolves HERE, which cannot be
@@ -374,7 +384,7 @@ func main() {
 	if domainName == "" {
 		localPort = ""
 	}
-	mux := api.NewWithMigration(st, um, version, dom, nil, dataDir, updateDir,
+	mux := api.NewWithMigration(st, um, version, dom, updater, dataDir, updateDir,
 		os.Getenv("HYPERDROP_CHANNEL"), localPort)
 
 	if domainName == "" {
@@ -436,6 +446,18 @@ func main() {
 	}
 	dom.Manage = func(d string) error {
 		return magic.ManageAsync(context.Background(), []string{d, api.ShareHost(d)})
+	}
+
+	// A server that already holds a name adopts it on boot, the same way an
+	// HYPERDROP_DOMAIN server adopts its domain, so a restart does not leave
+	// the certificate unmanaged.
+	if ds := dstore.Snapshot(); ds.Name != "" {
+		if cur := dom.Current(); cur != ddns.FQDN(ds.Name) && cur == "" {
+			if err := dom.Adopt(ddns.FQDN(ds.Name)); err != nil {
+				log.Printf("ddns: adopting %s: %v", ddns.FQDN(ds.Name), err)
+			}
+		}
+		go updater.Run(context.Background())
 	}
 
 	// Behind NAT the router is the only thing that knows whether inbound
