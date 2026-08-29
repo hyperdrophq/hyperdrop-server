@@ -34,11 +34,12 @@ import (
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/migrate"
+	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.38.0"
+const version = "1.39.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -66,11 +67,11 @@ func isPublicIPv4(s string) bool {
 
 // bootConfig is what main derives from the environment before it can listen.
 // PublicIP is empty in behind-NAT mode: the router holds the public address
-// and forwards 80/443 to the addrs below, so there is no IP to certify and
-// no "does DNS point here" reference; ACME arbitrates reachability instead
-// (the boot-time twin of `domain set --behind-nat`). The Synology package is
-// what sets HYPERDROP_BEHIND_NAT and the alternate addrs: DSM's own nginx
-// owns :80/:443 on a NAS.
+// and forwards 443 (and optionally 80) to the addrs below, so there is no IP
+// to certify and no "does DNS point here" reference; ACME arbitrates
+// reachability instead (the boot-time twin of `domain set --behind-nat`).
+// The Synology package is what sets HYPERDROP_BEHIND_NAT and the alternate
+// addrs: DSM's own nginx owns :80/:443 on a NAS.
 type bootConfig struct {
 	HTTPAddr     string
 	HTTPSAddr    string
@@ -109,7 +110,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		if !behindNAT {
 			return bc, fmt.Errorf("HYPERDROP_DOMAIN=%s needs HYPERDROP_IP set to this server's public IPv4 "+
 				"(got %q): the certificate is only issued once %s resolves here. "+
-				"Behind a router that forwards 80/443 here, set HYPERDROP_BEHIND_NAT=1 instead",
+				"Behind a router that forwards 443 here, set HYPERDROP_BEHIND_NAT=1 instead",
 				bc.Domain, bc.PublicIP, bc.Domain)
 		}
 		if bc.PublicIP != "" {
@@ -402,6 +403,13 @@ func main() {
 		certmagic.DefaultACME.TrustedRoots = pool
 	}
 	magic := certmagic.NewDefault()
+	// Every certificate lifecycle event lands in the domain manager, which
+	// serves the per-subject state on GET /api/domain: an operator whose
+	// forward is wrong reads the CA's verdict there instead of a silent wait.
+	magic.OnEvent = func(_ context.Context, event string, data map[string]any) error {
+		dom.RecordCertEvent(event, data)
+		return nil
+	}
 	// A client that sends no SNI (a bare-IP probe, and anything behind NAT
 	// where certificate selection by local address can never match) gets the
 	// page origin's certificate.
@@ -428,6 +436,21 @@ func main() {
 	}
 	dom.Manage = func(d string) error {
 		return magic.ManageAsync(context.Background(), []string{d, api.ShareHost(d)})
+	}
+
+	// Behind NAT the router is the only thing that knows whether inbound
+	// traffic can ever arrive, so classify the NAT above it (the router's
+	// UPnP WAN address against the OpenDNS-reported egress IP). Async and
+	// advisory: an unreachable router or resolver reports nothing.
+	if bc.BehindNAT {
+		dom.ReprobeNAT = func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			router, _ := netprobe.RouterExternalIP(ctx)
+			public, _ := netprobe.PublicIPv4(ctx)
+			dom.SetNAT(netprobe.Verdict(router, public))
+		}
+		go dom.ReprobeNAT()
 	}
 
 	// :80 — ACME challenge + health + redirect to https.

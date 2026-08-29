@@ -10,8 +10,18 @@ import (
 	"hyperdrop/server/internal/domain"
 )
 
-func (h *handler) domainOut() map[string]string {
-	return map[string]string{"domain": h.dom.Current(), "ip": h.dom.IP}
+func (h *handler) domainOut() map[string]any {
+	out := map[string]any{"domain": h.dom.Current(), "ip": h.dom.IP}
+	// Diagnostics, both omitted when empty: per-subject certificate
+	// lifecycle from CertMagic's events, and the NAT verdict of the boot
+	// probe. Admin-only by the route, so the CA's raw error text is fine.
+	if cs := h.dom.CertStatus(); len(cs) != 0 {
+		out["certStatus"] = cs
+	}
+	if v := h.dom.NAT(); v != "" {
+		out["nat"] = v
+	}
+	return out
 }
 
 func (h *handler) getDomain(w http.ResponseWriter, r *http.Request) {

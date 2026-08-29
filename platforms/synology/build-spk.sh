@@ -29,6 +29,10 @@ build_one() { # $1 = GOARCH, $2 = synology arch name, $3 = GOARM ("" for none)
     local work
     work=$(mktemp -d)
     mkdir -p "$work/payload/bin"
+    # The port-config .sc rides the payload: its resource entry resolves the
+    # protocol-file inside the package target.
+    mkdir -p "$work/payload/port_conf"
+    cp port_conf/hyperdrop.sc "$work/payload/port_conf/"
     (cd ../../server && env CGO_ENABLED=0 GOOS=linux "GOARCH=$goarch" \
         ${goarm:+"GOARM=$goarm"} \
         go build -trimpath -ldflags='-s -w' \

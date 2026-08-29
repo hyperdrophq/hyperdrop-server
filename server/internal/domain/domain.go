@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"strings"
@@ -51,9 +52,89 @@ type Manager struct {
 	Lookup func(ctx context.Context, host string) ([]net.IP, error)
 	// Manage puts a domain under certificate management; nil = no-op.
 	Manage func(domain string) error
+	// ReprobeNAT re-runs the NAT classification; nil = no probe available.
+	// Adopt fires it on its own goroutine so a domain change re-checks the
+	// network it now serves.
+	ReprobeNAT func()
 
 	mu      sync.Mutex
 	current string
+	certs   map[string]CertState
+	nat     string
+}
+
+// CertState is one certificate subject's lifecycle as CertMagic reported it:
+// pending (an attempt is running), issued, or failed with the CA's error.
+type CertState struct {
+	State       string    `json:"state"`
+	LastError   string    `json:"lastError,omitempty"`
+	LastAttempt time.Time `json:"lastAttempt"`
+}
+
+// RecordCertEvent folds one CertMagic event into the per-subject map. Only
+// lifecycle events are recorded; a failure or a fresh attempt after issuance
+// belongs to a RENEWAL, so the state stays issued (the certificate being
+// served still works) and only the error is carried.
+func (m *Manager) RecordCertEvent(event string, data map[string]any) {
+	if m == nil {
+		return
+	}
+	now := time.Now().UTC()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.certs == nil {
+		m.certs = map[string]CertState{}
+	}
+	if event == "cached_managed_cert" {
+		sans, _ := data["sans"].([]string)
+		for _, s := range sans {
+			m.certs[s] = CertState{State: "issued", LastAttempt: now}
+		}
+		return
+	}
+	subject, _ := data["identifier"].(string)
+	if subject == "" {
+		return
+	}
+	issued := m.certs[subject].State == "issued"
+	switch event {
+	case "cert_obtaining":
+		if issued {
+			return
+		}
+		m.certs[subject] = CertState{State: "pending", LastAttempt: now}
+	case "cert_obtained":
+		m.certs[subject] = CertState{State: "issued", LastAttempt: now}
+	case "cert_failed":
+		msg := ""
+		switch e := data["error"].(type) {
+		case error:
+			msg = e.Error()
+		case string:
+			msg = e
+		}
+		st := CertState{State: "failed", LastError: msg, LastAttempt: now}
+		if issued {
+			st.State = "issued"
+		}
+		m.certs[subject] = st
+	}
+}
+
+// CertStatus is a copy of the per-subject certificate map; nil when nothing
+// was recorded (or on a nil Manager).
+func (m *Manager) CertStatus() map[string]CertState {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.certs) == 0 {
+		return nil
+	}
+	out := make(map[string]CertState, len(m.certs))
+	maps.Copy(out, m.certs)
+	return out
 }
 
 // Load reads the persisted domain (missing file = none configured). An
@@ -147,8 +228,8 @@ func (m *Manager) Adopt(d string) error {
 		return fmt.Errorf("%w: %q", ErrBadDomain, d)
 	}
 	// Behind NAT there is no LOCAL public IP to hold, but HTTPS mode is on
-	// and ACME arbitrates reachability — refusing here made the Synology
-	// boot die on its own domain (seen live on DSM 7.3).
+	// and ACME arbitrates reachability, so a missing IP is no ground for
+	// refusal: the Synology package boots exactly this way.
 	if m.IP == "" && !m.BehindNAT {
 		return ErrNoTLS
 	}
@@ -163,7 +244,29 @@ func (m *Manager) Adopt(d string) error {
 		return err
 	}
 	m.current = d
+	if m.ReprobeNAT != nil {
+		go m.ReprobeNAT()
+	}
 	return nil
+}
+
+// SetNAT records the probe's verdict; NAT reads it ("" = never probed).
+func (m *Manager) SetNAT(v string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nat = v
+}
+
+func (m *Manager) NAT() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nat
 }
 
 func (m *Manager) checkPointsHere(ctx context.Context, d string) error {

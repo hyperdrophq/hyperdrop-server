@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -149,5 +150,45 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 	}
 	if dom.Current() != "drop.example.com" {
 		t.Fatalf("Current() = %q after adopt", dom.Current())
+	}
+}
+
+func TestDomainStatusCarriesCertAndNAT(t *testing.T) {
+	h, dom := newDomainAPI(t, "")
+	dom.BehindNAT = true
+	dom.RecordCertEvent("cert_failed", map[string]any{
+		"identifier": "files.drop.example.com", "error": errors.New("dial tcp: i/o timeout")})
+	dom.SetNAT("cgnat")
+	rec := doReq(t, h, "GET", "/api/domain", testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("GET = %d body %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		NAT        string `json:"nat"`
+		CertStatus map[string]struct {
+			State     string `json:"state"`
+			LastError string `json:"lastError"`
+		} `json:"certStatus"`
+	}
+	unmarshal(t, rec, &out)
+	if out.NAT != "cgnat" {
+		t.Fatalf("nat = %q", out.NAT)
+	}
+	st := out.CertStatus["files.drop.example.com"]
+	if st.State != "failed" || !strings.Contains(st.LastError, "timeout") {
+		t.Fatalf("certStatus = %+v", out.CertStatus)
+	}
+}
+
+func TestDomainStatusOmitsEmptyDiagnostics(t *testing.T) {
+	h, _ := newDomainAPI(t, "203.0.113.7")
+	rec := doReq(t, h, "GET", "/api/domain", testToken, "")
+	var raw map[string]any
+	unmarshal(t, rec, &raw)
+	if _, ok := raw["certStatus"]; ok {
+		t.Fatal("certStatus must be omitted when nothing was recorded")
+	}
+	if _, ok := raw["nat"]; ok {
+		t.Fatal("nat must be omitted when never probed")
 	}
 }

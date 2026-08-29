@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -249,5 +250,55 @@ func TestANilManagerHasNoDomain(t *testing.T) {
 	}
 	if m.IsCurrent("drop.example.com") {
 		t.Fatal("a nil Manager must not claim any host")
+	}
+}
+
+func TestCertEventsFoldIntoStatus(t *testing.T) {
+	m, err := Load(filepath.Join(t.TempDir(), "domain"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.RecordCertEvent("cert_obtaining", map[string]any{"identifier": "drop.example.com"})
+	if got := m.CertStatus()["drop.example.com"].State; got != "pending" {
+		t.Fatalf("after obtaining: %q, want pending", got)
+	}
+	m.RecordCertEvent("cert_failed", map[string]any{
+		"identifier": "drop.example.com", "error": errors.New("acme: dial tcp: i/o timeout")})
+	st := m.CertStatus()["drop.example.com"]
+	if st.State != "failed" || !strings.Contains(st.LastError, "timeout") || st.LastAttempt.IsZero() {
+		t.Fatalf("after failure: %+v", st)
+	}
+	m.RecordCertEvent("cert_obtained", map[string]any{"identifier": "drop.example.com"})
+	if got := m.CertStatus()["drop.example.com"].State; got != "issued" {
+		t.Fatalf("after obtained: %q, want issued", got)
+	}
+	// A failure after issuance is a renewal failure: the served cert still
+	// works, so the state stays issued and only the error is carried.
+	m.RecordCertEvent("cert_failed", map[string]any{
+		"identifier": "drop.example.com", "error": errors.New("renewal refused")})
+	st = m.CertStatus()["drop.example.com"]
+	if st.State != "issued" || st.LastError != "renewal refused" {
+		t.Fatalf("renewal failure: %+v", st)
+	}
+	// A renewal starting must not un-issue the subject either.
+	m.RecordCertEvent("cert_obtaining", map[string]any{"identifier": "drop.example.com"})
+	if got := m.CertStatus()["drop.example.com"].State; got != "issued" {
+		t.Fatalf("renewal start: %q, want issued", got)
+	}
+	// Certs loaded from storage at boot arrive as one event listing all SANs.
+	m.RecordCertEvent("cached_managed_cert", map[string]any{
+		"sans": []string{"a.example.com", "files.a.example.com"}})
+	if got := m.CertStatus()["files.a.example.com"].State; got != "issued" {
+		t.Fatalf("cached cert: %q, want issued", got)
+	}
+	m.RecordCertEvent("tls_get_certificate", map[string]any{"identifier": "x"})
+	if _, ok := m.CertStatus()["x"]; ok {
+		t.Fatal("unrelated events must not create entries")
+	}
+	m.RecordCertEvent("cert_obtained", map[string]any{})
+	var nilM *Manager
+	nilM.RecordCertEvent("cert_obtained", map[string]any{"identifier": "y"})
+	if nilM.CertStatus() != nil {
+		t.Fatal("nil manager must answer nil")
 	}
 }
