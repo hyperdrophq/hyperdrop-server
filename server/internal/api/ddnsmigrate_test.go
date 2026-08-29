@@ -133,6 +133,26 @@ func TestFinalizeRefusesAFreeNameWithNoToken(t *testing.T) {
 	}
 }
 
+// A finalize that fails after the free name is validated but before the
+// certificate work completes must not leave the destination heartbeating for
+// a name the source may still hold: two servers on the same token would each
+// post their own address, and the name would flap between them.
+func TestFinalizeFailingPartwayLeavesNoFreeNameConfigured(t *testing.T) {
+	h, _, _ := newMigrateAPI(t)
+	tok := openSession(t, h)
+
+	// A cert asset path outside the data directory makes writeCertAssets
+	// fail before the ddns store is ever touched.
+	body := `{"ddns":{"name":"alice","token":"tok-123"},"certs":{"../escape":"AAAA"}}`
+	rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, body)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("finalize with an escaping cert path succeeded: %d %s", rec.Code, rec.Body)
+	}
+	if got := ddnsState(t, h); got.Configured {
+		t.Fatalf("a failed finalize left a free name configured: %+v", got)
+	}
+}
+
 // Changing the domain must not take the free name away: links already issued
 // under it outlive the change that supersedes them.
 func TestChangingTheDomainKeepsTheFreeName(t *testing.T) {

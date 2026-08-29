@@ -44,12 +44,13 @@ func (h *handler) getDDNS(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.ddnsOut())
 }
 
-// putDDNS adopts a free name: persist it, tell the service where this
-// server is, adopt the name as the server's domain, then start the
-// heartbeat that keeps the name from lapsing. The update comes before the
-// adopt deliberately, because adopting a name whose records point
-// somewhere else sends the server into an ACME attempt that cannot
-// succeed.
+// putDDNS adopts a free name: confirm the token with the service, persist
+// the name only once that succeeds, adopt the name as the server's domain,
+// then start the heartbeat that keeps the name from lapsing. The service
+// call comes before both the persist and the domain adopt deliberately: a
+// name persisted ahead of a bad token would leave the server reporting one
+// it does not hold, and adopting a name whose records point somewhere else
+// sends the server into an ACME attempt that cannot succeed.
 func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name  string `json:"name"`
@@ -73,13 +74,9 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "this server has no ddns updater")
 		return
 	}
-	if err := h.ddns.Store().Set(req.Name, req.Token); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	// Detached from the request context for the same reason PUT /api/domain
 	// is: a client disconnect must not half-apply the sequence.
-	if err := h.ddns.Tick(context.WithoutCancel(r.Context())); err != nil {
+	if _, err := h.ddns.Adopt(context.WithoutCancel(r.Context()), req.Name, req.Token); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}

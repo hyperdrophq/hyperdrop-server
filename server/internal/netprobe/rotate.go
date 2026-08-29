@@ -35,6 +35,11 @@ const maxSkip = 128
 // carries more than its share of the fleet. A provider that fails is skipped
 // to the next one immediately rather than costing the whole tick, and one
 // that keeps failing is asked exponentially less often.
+//
+// Its fields are mutated with no lock of their own: safe only because the
+// sole caller, ddns.Updater.Tick, holds that updater's tickMu for the whole
+// call, including the Address call this drives, so at most one goroutine
+// ever touches a Rotator at a time.
 type Rotator struct {
 	next   int
 	fails  map[string]int

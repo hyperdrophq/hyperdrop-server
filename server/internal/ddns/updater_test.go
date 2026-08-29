@@ -231,6 +231,149 @@ func TestAFailedPostIsRecordedAndDoesNotAdvanceTheLastUpdate(t *testing.T) {
 	}
 }
 
+// A persistently failing service must not be hammered every tick: without a
+// backoff, an IPv6-only server against a service that answers 400 would
+// spend 1,440 requests a day against the budget the whole cadence protects.
+func TestAFailingPostIsNotRetriedOnTheVeryNextTick(t *testing.T) {
+	var posts atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) { return "198.51.100.9", true })
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("the first attempt did not fail")
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("posted %d times on the first attempt, want 1", posts.Load())
+	}
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatalf("a backed-off tick returned an error: %v", err)
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("posted %d times, want the very next tick to back off and post nothing", posts.Load())
+	}
+}
+
+// Each further consecutive failure must wait longer than the last, so a
+// service that stays down for hours settles near the heartbeat rate rather
+// than the tick rate.
+func TestConsecutiveFailuresWidenTheBackoff(t *testing.T) {
+	var posts atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) { return "198.51.100.9", true })
+	now := time.Unix(1_000_000, 0)
+	u.Now = func() time.Time { return now }
+
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("the first attempt did not fail")
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("posted %d, want 1", posts.Load())
+	}
+
+	// Just short of the first backoff (one tick interval): still skipped.
+	now = now.Add(TickInterval - time.Second)
+	_ = u.Tick(context.Background())
+	if posts.Load() != 1 {
+		t.Fatalf("posted %d inside the first backoff window, want 1", posts.Load())
+	}
+
+	// The first backoff has elapsed: the second attempt fires, and fails.
+	now = now.Add(2 * time.Second)
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("the second attempt did not fail")
+	}
+	if posts.Load() != 2 {
+		t.Fatalf("posted %d once the first backoff elapsed, want 2", posts.Load())
+	}
+
+	// The backoff has doubled: one more tick interval is not enough yet.
+	now = now.Add(TickInterval)
+	_ = u.Tick(context.Background())
+	if posts.Load() != 2 {
+		t.Fatalf("posted %d inside the doubled backoff window, want 2", posts.Load())
+	}
+
+	now = now.Add(TickInterval + time.Second)
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("the third attempt did not fail")
+	}
+	if posts.Load() != 3 {
+		t.Fatalf("posted %d once the doubled backoff elapsed, want 3", posts.Load())
+	}
+}
+
+// A success must clear the backoff outright: a fresh failure right after a
+// recovery has to wait only one tick interval, not stay skipped by whatever
+// streak the failures had reached before the recovery.
+func TestASuccessClearsTheBackoff(t *testing.T) {
+	var fail atomic.Bool
+	var posts atomic.Int64
+	addr := "203.0.113.7"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"` + addr + `","changed":true,"state":"active","expiresAt":9000}`))
+	}))
+	defer srv.Close()
+
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) { return addr, true })
+	now := time.Unix(1_000_000, 0)
+	u.Now = func() time.Time { return now }
+
+	fail.Store(true)
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("the first attempt did not fail")
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("posted %d, want 1", posts.Load())
+	}
+
+	// Past the first backoff deadline, with a genuine address change so
+	// this tick has a reason to attempt, and this time it succeeds.
+	fail.Store(false)
+	now = now.Add(TickInterval + time.Second)
+	addr = "198.51.100.4"
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatalf("the recovered attempt failed: %v", err)
+	}
+	if posts.Load() != 2 {
+		t.Fatalf("posted %d on the recovered attempt, want 2", posts.Load())
+	}
+
+	// A fresh failure right after the success attempts immediately, proving
+	// the backoff was cleared rather than merely still counting down.
+	fail.Store(true)
+	addr = "198.51.100.9"
+	now = now.Add(time.Second)
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("did not attempt on the tick right after the success")
+	}
+	if posts.Load() != 3 {
+		t.Fatalf("posted %d right after the success, want 3", posts.Load())
+	}
+
+	// And the fresh failure backs off again from scratch.
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatalf("a backed-off tick returned an error: %v", err)
+	}
+	if posts.Load() != 3 {
+		t.Fatalf("posted %d immediately after the fresh failure, want 3 (still backed off)", posts.Load())
+	}
+}
+
 // A server with no name does nothing at all, which is every server that
 // never took one.
 func TestAnUnconfiguredServerNeverPosts(t *testing.T) {

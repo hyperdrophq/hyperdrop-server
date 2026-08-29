@@ -112,14 +112,15 @@ func TestDDNSRoutesAreAdminOnly(t *testing.T) {
 	}
 }
 
-// putDDNS must persist the name, THEN post the update, THEN adopt the
-// domain: adopting first would put a name that has not been confirmed with
-// the service in front of ACME, and posting before persisting would leave
-// nothing on disk if the process died mid-request. The stub names service
-// reads the domain manager and the ddns store AT THE MOMENT it is called,
-// which is the only way to observe an ordering bug rather than just an
-// end state a reordering would also reach.
-func TestPutDDNSOrdersPersistPostThenAdopt(t *testing.T) {
+// putDDNS must post the update FIRST, THEN persist the name, THEN adopt the
+// domain: persisting before the service confirms the token would leave the
+// server reporting a name it does not actually hold whenever the token
+// turns out to be wrong, and adopting before the post would put a name that
+// has not been confirmed with the service in front of ACME. The stub names
+// service reads the domain manager and the ddns store AT THE MOMENT it is
+// called, which is the only way to observe an ordering bug rather than just
+// an end state a reordering would also reach.
+func TestPutDDNSOrdersPostThenPersistThenAdopt(t *testing.T) {
 	_, dom := newDomainAPI(t, "203.0.113.7")
 	st, err := store.New(t.TempDir())
 	if err != nil {
@@ -130,9 +131,9 @@ func TestPutDDNSOrdersPersistPostThenAdopt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var sawPersisted, sawAdoptedEarly atomic.Bool
+	var sawPersistedEarly, sawAdoptedEarly atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sawPersisted.Store(s.Snapshot().Name == "alice")
+		sawPersistedEarly.Store(s.Snapshot().Name == "alice")
 		sawAdoptedEarly.Store(dom.Current() == ddns.FQDN("alice"))
 		w.Header().Set("content-type", "application/json")
 		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":9000}`))
@@ -147,14 +148,51 @@ func TestPutDDNSOrdersPersistPostThenAdopt(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d body %s", rec.Code, rec.Body)
 	}
-	if !sawPersisted.Load() {
-		t.Fatal("the names service was posted to before the name was persisted")
+	if sawPersistedEarly.Load() {
+		t.Fatal("the name was persisted before the names service confirmed the token")
 	}
 	if sawAdoptedEarly.Load() {
 		t.Fatal("the domain was adopted before the names service confirmed the update")
 	}
+	if got := s.Snapshot(); got.Name != "alice" {
+		t.Fatalf("Snapshot().Name = %q after PUT, want the persisted name", got.Name)
+	}
 	if dom.Current() != ddns.FQDN("alice") {
 		t.Fatalf("Current() = %q after PUT, want the adopted name", dom.Current())
+	}
+}
+
+// A token the service refuses must leave nothing on disk: without this, GET
+// /api/ddns would report a name the server does not actually hold until
+// someone notices and clears it by hand.
+func TestPutDDNSRefusesAndPersistsNothingWhenTheServiceRejectsTheToken(t *testing.T) {
+	_, dom := newDomainAPI(t, "203.0.113.7")
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	upd := ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL},
+		func(context.Context) (string, bool) { return "203.0.113.7", true })
+	h := New(st, testUsers(t), "2.0.0", dom, upd)
+
+	rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice","token":"bad-tok"}`)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("PUT with a rejected token succeeded: %d %s", rec.Code, rec.Body)
+	}
+	if got := s.Snapshot(); got.Name != "" {
+		t.Fatalf("a rejected token still persisted %+v", got)
+	}
+	if dom.Current() == ddns.FQDN("alice") {
+		t.Fatal("a rejected token still adopted the domain")
 	}
 }
 

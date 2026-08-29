@@ -257,23 +257,12 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
-	// Validated before anything is written, so a refused handover costs
-	// nothing: a name with no token could never be updated, and the
-	// destination would hold an address it silently loses after sixty days.
-	// Set is persisted here, ahead of the certificate and domain work below,
-	// so a failure partway through this handler still leaves the name on
-	// disk for a retried finalize to pick up rather than losing it entirely.
-	if in.DDNS != nil {
-		if in.DDNS.Name == "" || in.DDNS.Token == "" {
-			writeError(w, http.StatusBadRequest, "ddns: a name and its token are both required")
-			return
-		}
-		if h.ddns != nil {
-			if err := h.ddns.Store().Set(in.DDNS.Name, in.DDNS.Token); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
+	// A half-filled handover is refused before anything is written: a name
+	// with no token could never be updated, and the destination would hold
+	// an address it silently loses after sixty days.
+	if in.DDNS != nil && (in.DDNS.Name == "" || in.DDNS.Token == "") {
+		writeError(w, http.StatusBadRequest, "ddns: a name and its token are both required")
+		return
 	}
 	if err := h.writeCertAssets(in.Certs); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -283,14 +272,27 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		// Adopt, not Set: the record still points at the SOURCE at this instant
 		// and only moves once this server can answer for the domain. Set's
 		// points-here check would deadlock that, and it is the wrong check here
-		// anyway — the source controls the domain and is handing over a
+		// anyway - the source controls the domain and is handing over a
 		// certificate it already holds for it.
 		if err := h.dom.Adopt(in.Domain); err != nil {
 			writeErrorCode(w, http.StatusConflict, "domain", err.Error())
 			return
 		}
 	}
+	// The store's Set must not land before the certificate and domain work
+	// above succeeds: store.Importing is in-memory only, and a server
+	// restart resumes the heartbeat for whatever name is on disk regardless
+	// of how finalize ended. Setting the name any earlier risks a failure at
+	// either step, followed by a restart, leaving this server on the same
+	// token the source is still heartbeating for, and the name's A record
+	// alternating between the two of them. A retried finalize loses nothing
+	// by waiting: the source keeps its own name until this call succeeds,
+	// and a retry resends the same name and token.
 	if in.DDNS != nil && h.ddns != nil {
+		if err := h.ddns.Store().Set(in.DDNS.Name, in.DDNS.Token); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		// A free name is served under its own certificate, independent of
 		// the domain above: without this the name has no certificate here
 		// until this box happens to restart, and every link issued under it
@@ -301,10 +303,10 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 				log.Printf("ddns: getting a certificate for %s: %v", ddns.FQDN(in.DDNS.Name), err)
 			}
 		}
-		// Start's own loop ticks immediately, which is this server's first
-		// heartbeat for the name: it runs last, once the certificate and the
-		// domain ahead of it have both landed, so it never posts an address
-		// for a name it cannot yet serve.
+		// Manage is ManageAsync and its error is only logged, so Start does
+		// not wait for the certificate to land: the heartbeat loop and the
+		// ACME challenge proceed concurrently, same as the certificate this
+		// server manages for its own domain at boot.
 		h.ddns.Start(context.Background())
 	}
 	h.st.SetImporting(false)

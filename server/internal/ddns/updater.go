@@ -17,6 +17,12 @@ const (
 	// A post happens at least this often even when nothing moved, because
 	// the service releases a name after sixty days of silence.
 	Heartbeat = 24 * time.Hour
+	// MaxBackoff caps how long a persistently failing server waits between
+	// attempts. Without a cap, a server that cannot reach the service (an
+	// IPv6-only box against a service that answers 400) would retry every
+	// tick forever, spending the daily post budget in a single day; capped
+	// at an hour it settles near the heartbeat rate instead.
+	MaxBackoff = time.Hour
 )
 
 type Updater struct {
@@ -41,6 +47,15 @@ type Updater struct {
 	// may be ticking on its own schedule, and both reading the same
 	// "not due" snapshot before either writes back would post twice.
 	tickMu sync.Mutex
+
+	// failStreak and backoffUntil hold the consecutive-failure backoff.
+	// Both are touched only from inside Tick, which tickMu already
+	// serializes, so they need no lock of their own. A restart forgets
+	// them, so a server that was backed off retries once immediately after
+	// coming back up, which is fine: one extra attempt costs nothing next
+	// to the budget a stuck backoff would otherwise burn.
+	failStreak   int
+	backoffUntil time.Time
 }
 
 func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) *Updater {
@@ -52,6 +67,35 @@ func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) 
 
 func (u *Updater) Store() *Store { return u.store }
 
+// Adopt takes a name and its token: it posts against the token FIRST, and
+// only once the service accepts it does it persist the name and record the
+// result. PUT /api/ddns uses this rather than Store().Set followed by Tick,
+// because persisting an unconfirmed token would leave the server reporting
+// a name it does not actually hold until someone notices and clears it by
+// hand.
+func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, error) {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	addr, known := u.addr(ctx)
+	res, err := u.names.Update(ctx, token)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	if err := u.store.Set(name, token); err != nil {
+		return UpdateResult{}, err
+	}
+	probe := ""
+	if known {
+		probe = addr
+	}
+	if err := u.store.Record(res.IP, probe, u.Now().Unix(), res.ExpiresAt, ""); err != nil {
+		return UpdateResult{}, err
+	}
+	u.failStreak = 0
+	u.backoffUntil = time.Time{}
+	return res, nil
+}
+
 // Tick decides whether to post, and posts. It is exported so PUT /api/ddns
 // can force one the moment a name is configured, rather than leaving the
 // user's records unwritten until the next minute.
@@ -62,8 +106,16 @@ func (u *Updater) Tick(ctx context.Context) error {
 	if st.Name == "" || st.Token == "" {
 		return nil
 	}
+	nowTime := u.Now()
+	if u.failStreak > 0 && nowTime.Before(u.backoffUntil) {
+		// A consecutive failure is backing this tick off: attempting again
+		// before the deadline would only spend another request against the
+		// same daily budget the whole cadence protects, for a service that
+		// is already refusing this token or this server's requests.
+		return nil
+	}
 	addr, known := u.addr(ctx)
-	now := u.Now().Unix()
+	now := nowTime.Unix()
 
 	// Two reasons to post, and only two: the address moved, or the daily
 	// heartbeat is due. The probe is only a TRIGGER, so it is compared
@@ -85,8 +137,12 @@ func (u *Updater) Tick(ctx context.Context) error {
 	res, err := u.names.Update(ctx, st.Token)
 	if err != nil {
 		_ = u.store.Record("", "", now, 0, err.Error())
+		u.failStreak++
+		u.backoffUntil = nowTime.Add(backoffFor(u.failStreak))
 		return err
 	}
+	u.failStreak = 0
+	u.backoffUntil = time.Time{}
 	// The probe this tick becomes the value the NEXT tick compares
 	// against, unless it came back unknown, in which case there is
 	// nothing new to remember and the previous probe stands.
@@ -95,6 +151,24 @@ func (u *Updater) Tick(ctx context.Context) error {
 		probe = addr
 	}
 	return u.store.Record(res.IP, probe, now, res.ExpiresAt, "")
+}
+
+// backoffFor is the wait before the next attempt after streak consecutive
+// failures: one tick interval after the first, doubling per further
+// failure, capped at MaxBackoff so a server stuck failing settles near the
+// heartbeat rate instead of retrying forever.
+func backoffFor(streak int) time.Duration {
+	d := TickInterval
+	for i := 1; i < streak; i++ {
+		if d >= MaxBackoff {
+			return MaxBackoff
+		}
+		d *= 2
+	}
+	if d > MaxBackoff {
+		d = MaxBackoff
+	}
+	return d
 }
 
 // Start launches the update loop on its own goroutine, unless one is
