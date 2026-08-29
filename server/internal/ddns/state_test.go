@@ -1,0 +1,120 @@
+package ddns
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func tempStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ddns")
+	s, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return s, path
+}
+
+func TestAnAbsentFileIsNotConfigured(t *testing.T) {
+	s, _ := tempStore(t)
+	if s.Configured() {
+		t.Fatal("a server with no ddns file reports a name")
+	}
+	if got := s.Snapshot(); got.Name != "" || got.Token != "" {
+		t.Fatalf("snapshot %+v, want zero", got)
+	}
+}
+
+func TestSetPersistsAndReloads(t *testing.T) {
+	s, path := tempStore(t)
+	if err := s.Set("alice", "tok-123"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := again.Snapshot(); got.Name != "alice" || got.Token != "tok-123" {
+		t.Fatalf("reloaded %+v", got)
+	}
+	if !again.Configured() {
+		t.Fatal("reloaded store reports no name")
+	}
+}
+
+// The file holds a bearer token that can move the name's address, so it is
+// never group or world readable.
+func TestTheFileIsOwnerReadableOnly(t *testing.T) {
+	s, path := tempStore(t)
+	if err := s.Set("alice", "tok-123"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("mode %o, want 600", perm)
+	}
+}
+
+func TestRecordKeepsTheLastSuccessAndTheLastFailureApart(t *testing.T) {
+	s, _ := tempStore(t)
+	if err := s.Set("alice", "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Record("203.0.113.7", 1000, 5000, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Snapshot(); got.LastIP != "203.0.113.7" || got.LastUpdate != 1000 ||
+		got.ExpiresAt != 5000 || got.LastError != "" {
+		t.Fatalf("after success: %+v", got)
+	}
+	// A failure records itself without disturbing the last success, which is
+	// what the app's warning counts down from.
+	if err := s.Record("", 2000, 0, "the service is unreachable"); err != nil {
+		t.Fatal(err)
+	}
+	got := s.Snapshot()
+	if got.LastError != "the service is unreachable" {
+		t.Fatalf("lastError %q", got.LastError)
+	}
+	if got.LastUpdate != 1000 || got.LastIP != "203.0.113.7" || got.ExpiresAt != 5000 {
+		t.Fatalf("a failure moved the last success: %+v", got)
+	}
+}
+
+func TestASuccessClearsAnEarlierFailure(t *testing.T) {
+	s, _ := tempStore(t)
+	_ = s.Set("alice", "tok")
+	_ = s.Record("", 1000, 0, "boom")
+	_ = s.Record("203.0.113.7", 2000, 6000, "")
+	if got := s.Snapshot(); got.LastError != "" {
+		t.Fatalf("lastError %q, want cleared", got.LastError)
+	}
+}
+
+func TestClearRemovesTheFile(t *testing.T) {
+	s, path := tempStore(t)
+	_ = s.Set("alice", "tok")
+	if err := s.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if s.Configured() {
+		t.Fatal("still configured after Clear")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("file still present: %v", err)
+	}
+	// Clearing twice is not an error: the second call has nothing to do.
+	if err := s.Clear(); err != nil {
+		t.Fatalf("second Clear: %v", err)
+	}
+}
+
+func TestFQDNComposesTheZone(t *testing.T) {
+	if got := FQDN("alice"); got != "alice.hyperdrop.link" {
+		t.Fatalf("FQDN = %q", got)
+	}
+}

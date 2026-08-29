@@ -1,0 +1,122 @@
+// Package ddns holds the server's free-name address: the name it was given,
+// the token that lets it move that name, and what the last attempt to do so
+// did. The names service itself lives in names/ and is versioned separately.
+package ddns
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+)
+
+// Zone is where free names live. One constant, because a name and its FQDN
+// must never disagree between the route, the updater and the log.
+const Zone = "hyperdrop.link"
+
+func FQDN(name string) string { return name + "." + Zone }
+
+// State is what is persisted. ExpiresAt is what the service last told us,
+// not a value computed here: when updates start failing it stops advancing,
+// which is exactly what a warning must count down to.
+type State struct {
+	Name       string `json:"name"`
+	Token      string `json:"token"`
+	LastUpdate int64  `json:"lastUpdate,omitempty"`
+	LastIP     string `json:"lastIP,omitempty"`
+	LastError  string `json:"lastError,omitempty"`
+	ExpiresAt  int64  `json:"expiresAt,omitempty"`
+}
+
+type Store struct {
+	path string
+	mu   sync.Mutex
+	st   State
+}
+
+// Load reads the state, treating an absent file as "no name", which is the
+// state every server that never took one is in.
+func Load(path string) (*Store, error) {
+	s := &Store{path: path}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &s.st); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return s, nil
+}
+
+func (s *Store) Snapshot() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.st
+}
+
+func (s *Store) Configured() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.st.Name != "" && s.st.Token != ""
+}
+
+// Set adopts a name and its token, discarding any earlier name's history:
+// the last update of a name we no longer hold would misreport this one.
+func (s *Store) Set(name, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.st = State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token)}
+	return s.write()
+}
+
+func (s *Store) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.st = State{}
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Record stores the outcome of one attempt. A failure never disturbs the
+// last success, because the warning in the app counts from that.
+func (s *Store) Record(ip string, at, expiresAt int64, failure string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.Name == "" {
+		return nil
+	}
+	if failure != "" {
+		s.st.LastError = failure
+		return s.write()
+	}
+	s.st.LastError = ""
+	s.st.LastUpdate = at
+	s.st.LastIP = ip
+	s.st.ExpiresAt = expiresAt
+	return s.write()
+}
+
+// write replaces the file atomically, so a crash mid-write cannot leave the
+// token half on disk and the name unusable.
+func (s *Store) write() error {
+	b, err := json.Marshal(s.st)
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
