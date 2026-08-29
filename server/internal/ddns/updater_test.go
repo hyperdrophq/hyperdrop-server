@@ -365,12 +365,16 @@ func TestASuccessClearsTheBackoff(t *testing.T) {
 		t.Fatalf("posted %d right after the success, want 3", posts.Load())
 	}
 
-	// And the fresh failure backs off again from scratch.
-	if err := u.Tick(context.Background()); err != nil {
-		t.Fatalf("a backed-off tick returned an error: %v", err)
+	// Advance past the single-interval backoff but not the doubled one.
+	// With the reset, failStreak is 1 and backoffUntil is now + TickInterval,
+	// so a tick at this point should attempt. Without the reset, failStreak is 2
+	// and backoffUntil is now + 2*TickInterval, so it would remain backed off.
+	now = now.Add(TickInterval + time.Second)
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("did not attempt past the single-interval backoff (reset was not cleared)")
 	}
-	if posts.Load() != 3 {
-		t.Fatalf("posted %d immediately after the fresh failure, want 3 (still backed off)", posts.Load())
+	if posts.Load() != 4 {
+		t.Fatalf("posted %d past the single-interval backoff, want 4", posts.Load())
 	}
 }
 
