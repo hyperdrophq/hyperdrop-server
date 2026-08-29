@@ -79,6 +79,88 @@ func TestAMovedAddressPostsAtOnce(t *testing.T) {
 	}
 }
 
+// The probe and the names service are two different observers of the same
+// address and can disagree forever (a multi-homed server, an intercepting
+// resolver) with the address never having moved at all. A permanent
+// disagreement must post once, when the name is first configured, and
+// never again on that account.
+func TestAPermanentProbeServiceDisagreementPostsOnlyOnce(t *testing.T) {
+	var posts atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":9000}`))
+	}))
+	defer srv.Close()
+
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) { return "198.51.100.9", true })
+	for i := 0; i < 10; i++ {
+		if err := u.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := posts.Load(); got != 1 {
+		t.Fatalf("posted %d times for a permanent probe/service disagreement, want 1", got)
+	}
+}
+
+// The fix for the disagreement above must not disable change detection: a
+// probe that genuinely changes still has to post.
+func TestAGenuinelyMovedProbeStillPosts(t *testing.T) {
+	var posts atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":9000}`))
+	}))
+	defer srv.Close()
+
+	probe := "198.51.100.9"
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) { return probe, true })
+	_ = u.Tick(context.Background())
+	probe = "198.51.100.20"
+	_ = u.Tick(context.Background())
+	if got := posts.Load(); got != 2 {
+		t.Fatalf("posted %d times across a genuine probe move, want 2", got)
+	}
+}
+
+// A failed post must leave the last CONFIRMED probe in place: the next
+// tick's move comparison has to run against what last succeeded, not
+// against a probe from an attempt that never reached the service.
+func TestAFailedPostLeavesLastProbeUntouched(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":9000}`))
+	}))
+	defer srv.Close()
+
+	probe := "198.51.100.9"
+	u, s := updaterFor(t, srv, func(context.Context) (string, bool) { return probe, true })
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	before := s.Snapshot()
+
+	fail.Store(true)
+	probe = "198.51.100.20" // a genuine move, so the second tick attempts a post
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("a failing service was not an error")
+	}
+	got := s.Snapshot()
+	if got.LastProbe != before.LastProbe || got.LastIP != before.LastIP || got.LastUpdate != before.LastUpdate {
+		t.Fatalf("a failed post moved the last success: before %+v, after %+v", before, got)
+	}
+	if got.LastError == "" {
+		t.Fatal("nothing recorded for the failure")
+	}
+}
+
 // The daily heartbeat is what keeps the name: sixty days of silence releases
 // it, however unchanged the address has been.
 func TestAStaleHeartbeatPostsEvenWithAnUnchangedAddress(t *testing.T) {
@@ -191,16 +273,17 @@ func TestAReleasedNameStopsTheLoop(t *testing.T) {
 	}
 }
 
-// PUT /api/ddns's forced Tick and a concurrent migration cutover can both
-// call Stop on the same updater; only one may close the channel. The
-// goroutines line up on a shared start signal so they reach Stop as close
-// to simultaneously as the scheduler allows.
+// DELETE /api/ddns racing itself, or a migration cutover racing a DELETE,
+// can both call Stop on the same running updater; only one may close the
+// channel. The goroutines line up on a shared start signal so they reach
+// Stop as close to simultaneously as the scheduler allows.
 func TestStopTwiceDoesNotPanic(t *testing.T) {
 	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	u := NewUpdater(s, &Client{}, func(context.Context) (string, bool) { return "", false })
+	u.Start(context.Background())
 
 	const callers = 50
 	start := make(chan struct{})
@@ -216,6 +299,68 @@ func TestStopTwiceDoesNotPanic(t *testing.T) {
 	close(start)
 	wg.Wait()
 	u.Stop() // a later call, after every other one returned, must also be safe.
+}
+
+// Two Start calls (PUT /api/ddns twice, or a PUT racing the boot-time
+// start) must not leave two loops running: both would tick, and double the
+// posts. The address function counts its own calls, which happen
+// synchronously on loop entry, so two loops show up immediately.
+func TestStartTwiceRunsOnlyOneLoop(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":9000}`))
+	}))
+	defer srv.Close()
+
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) {
+		calls.Add(1)
+		return "203.0.113.7", true
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	u.Start(ctx)
+	u.Start(ctx)
+	time.Sleep(50 * time.Millisecond)
+	u.Stop()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the address was probed %d times right after two Start calls, want 1", got)
+	}
+}
+
+// A name taken through PUT /api/ddns must keep heartbeating: Stop (DELETE,
+// or a migration cutover) followed by Start (a later PUT) has to run the
+// loop again, not leave it stopped forever.
+func TestStopThenStartRunsAgain(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":9000}`))
+	}))
+	defer srv.Close()
+
+	u, _ := updaterFor(t, srv, func(context.Context) (string, bool) {
+		calls.Add(1)
+		return "203.0.113.7", true
+	})
+	ctx := context.Background()
+
+	u.Start(ctx)
+	time.Sleep(50 * time.Millisecond)
+	u.Stop()
+	afterStop := calls.Load()
+	if afterStop == 0 {
+		t.Fatal("no tick happened before Stop")
+	}
+
+	u.Start(ctx)
+	time.Sleep(50 * time.Millisecond)
+	u.Stop()
+	if got := calls.Load(); got <= afterStop {
+		t.Fatalf("Start after Stop did not run again: %d ticks before, %d after", afterStop, got)
+	}
 }
 
 // PUT /api/ddns forces a Tick while Run's loop may be ticking on its own

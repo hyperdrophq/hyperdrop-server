@@ -20,12 +20,18 @@ func FQDN(name string) string { return name + "." + Zone }
 
 // State is what is persisted. ExpiresAt is what the service last told us,
 // not a value computed here: when updates start failing it stops advancing,
-// which is exactly what a warning must count down to.
+// which is exactly what a warning must count down to. LastIP and LastProbe
+// are two different observers of the same address and are kept apart on
+// purpose: LastIP is what the names service saw on its own connection,
+// LastProbe is what this server's own probe last reported, and the two can
+// legitimately disagree forever (a multi-homed server, an intercepting
+// resolver) without the server's address having moved at all.
 type State struct {
 	Name       string `json:"name"`
 	Token      string `json:"token"`
 	LastUpdate int64  `json:"lastUpdate,omitempty"`
 	LastIP     string `json:"lastIP,omitempty"`
+	LastProbe  string `json:"lastProbe,omitempty"`
 	LastError  string `json:"lastError,omitempty"`
 	ExpiresAt  int64  `json:"expiresAt,omitempty"`
 }
@@ -84,9 +90,12 @@ func (s *Store) Clear() error {
 	return nil
 }
 
-// Record stores the outcome of one attempt. A failure never disturbs the
-// last success, because the warning in the app counts from that.
-func (s *Store) Record(ip string, at, expiresAt int64, failure string) error {
+// Record stores the outcome of one attempt: ip is what the names service
+// reported, probe is what this server's own address probe reported at the
+// same tick. A failure never disturbs the last success, including
+// LastProbe, because the warning in the app counts from that and the next
+// tick's move comparison must still be against the last CONFIRMED probe.
+func (s *Store) Record(ip, probe string, at, expiresAt int64, failure string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.st.Name == "" {
@@ -99,6 +108,7 @@ func (s *Store) Record(ip string, at, expiresAt int64, failure string) error {
 	s.st.LastError = ""
 	s.st.LastUpdate = at
 	s.st.LastIP = ip
+	s.st.LastProbe = probe
 	s.st.ExpiresAt = expiresAt
 	return s.write()
 }

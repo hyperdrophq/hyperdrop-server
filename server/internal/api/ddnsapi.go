@@ -6,14 +6,20 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"hyperdrop/server/internal/ddns"
 )
 
 // The shape the names service issues: 5 to 32 characters of lowercase
-// letters, digits and hyphens, never starting or ending with one. Checked
-// here as well as there so a typo is refused before it costs a claim.
+// letters, digits and hyphens, never starting or ending with one, and never
+// with two hyphens in a row. Checked here as well as there so a typo is
+// refused before it costs a claim.
 var ddnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{3,30})[a-z0-9]$`)
+
+func validDDNSName(name string) bool {
+	return ddnsName.MatchString(name) && !strings.Contains(name, "--")
+}
 
 func (h *handler) ddnsOut() map[string]any {
 	out := map[string]any{"configured": false, "name": "", "fqdn": ""}
@@ -39,8 +45,9 @@ func (h *handler) getDDNS(w http.ResponseWriter, r *http.Request) {
 }
 
 // putDDNS adopts a free name: persist it, tell the service where this
-// server is, then adopt the name as the server's domain. The update comes
-// first deliberately, because adopting a name whose records point
+// server is, adopt the name as the server's domain, then start the
+// heartbeat that keeps the name from lapsing. The update comes before the
+// adopt deliberately, because adopting a name whose records point
 // somewhere else sends the server into an ACME attempt that cannot
 // succeed.
 func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +60,9 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if !ddnsName.MatchString(req.Name) {
+	if !validDDNSName(req.Name) {
 		writeError(w, http.StatusBadRequest,
-			"name: use 5 to 32 characters of lowercase letters, digits and hyphens")
+			"name: use 5 to 32 characters of lowercase letters, digits and hyphens, no doubled hyphens")
 		return
 	}
 	if req.Token == "" {
@@ -82,6 +89,10 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The heartbeat keeps the name from lapsing after 60 days of silence;
+	// a restart is not the only moment it must be running. A no-op if the
+	// loop is already running (a PUT that only changes the token, say).
+	h.ddns.Start(context.Background())
 	writeJSON(w, http.StatusOK, h.ddnsOut())
 }
 

@@ -28,12 +28,18 @@ type Updater struct {
 	Now      func() time.Time
 	Interval time.Duration
 
-	stop     chan struct{}
-	stopOnce sync.Once
+	// runMu guards stop: Start and Stop are called from HTTP handlers (PUT
+	// and DELETE /api/ddns) that can race each other and the boot-time
+	// call, and both must agree on whether a loop is currently running.
+	// stop is nil exactly when no loop is running; a fresh channel is
+	// allocated on every Start, so a Stop from an earlier run can never
+	// reach a later one.
+	runMu sync.Mutex
+	stop  chan struct{}
 
-	// tickMu serializes Tick: PUT /api/ddns forces one while Run's loop may
-	// be ticking on its own schedule, and both reading the same "not due"
-	// snapshot before either writes back would post twice.
+	// tickMu serializes Tick: PUT /api/ddns forces one while the run loop
+	// may be ticking on its own schedule, and both reading the same
+	// "not due" snapshot before either writes back would post twice.
 	tickMu sync.Mutex
 }
 
@@ -41,7 +47,6 @@ func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) 
 	return &Updater{
 		store: s, names: c, addr: addr,
 		Now: time.Now, Interval: TickInterval,
-		stop: make(chan struct{}),
 	}
 }
 
@@ -61,11 +66,17 @@ func (u *Updater) Tick(ctx context.Context) error {
 	now := u.Now().Unix()
 
 	// Two reasons to post, and only two: the address moved, or the daily
-	// heartbeat is due. An unknown address is no news, so it triggers
-	// nothing; the heartbeat still fires and the service writes whatever
-	// source address it sees. A row that has never posted has LastUpdate
-	// zero, which is always overdue, so the very first tick always posts.
-	moved := known && addr != st.LastIP
+	// heartbeat is due. The probe is only a TRIGGER, so it is compared
+	// against the PREVIOUS PROBE, never against LastIP: what the names
+	// service writes is the source address of ITS OWN connection, a
+	// different observer that can disagree with this server's probe
+	// forever (a multi-homed server, an intercepting resolver) without the
+	// address ever having moved. An unknown probe is no news, so it
+	// triggers nothing; the heartbeat still fires and the service writes
+	// whatever source address it sees. A row that has never posted has
+	// LastUpdate zero, which is always overdue, so the very first tick
+	// always posts.
+	moved := known && addr != st.LastProbe
 	due := now-st.LastUpdate >= int64(Heartbeat/time.Second)
 	if !moved && !due {
 		return nil
@@ -73,15 +84,67 @@ func (u *Updater) Tick(ctx context.Context) error {
 
 	res, err := u.names.Update(ctx, st.Token)
 	if err != nil {
-		_ = u.store.Record("", now, 0, err.Error())
+		_ = u.store.Record("", "", now, 0, err.Error())
 		return err
 	}
-	return u.store.Record(res.IP, now, res.ExpiresAt, "")
+	// The probe this tick becomes the value the NEXT tick compares
+	// against, unless it came back unknown, in which case there is
+	// nothing new to remember and the previous probe stands.
+	probe := st.LastProbe
+	if known {
+		probe = addr
+	}
+	return u.store.Record(res.IP, probe, now, res.ExpiresAt, "")
 }
 
-// Run ticks until the context ends or Stop is called. The jitter matters at
-// scale: without it every server in the fleet queries on the same second.
-func (u *Updater) Run(ctx context.Context) {
+// Start launches the update loop on its own goroutine, unless one is
+// already running, in which case it does nothing. Safe to call from more
+// than one goroutine, and safe to call again after Stop: each launch opens
+// a fresh stop channel, so a loop stopped and restarted keeps running
+// until its own Stop call, never an earlier one's.
+func (u *Updater) Start(ctx context.Context) {
+	u.runMu.Lock()
+	if u.stop != nil {
+		u.runMu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	u.stop = stop
+	u.runMu.Unlock()
+	go u.run(ctx, stop)
+}
+
+// Stop ends the running loop, if one is running, and is safe to call from
+// more than one goroutine and more than once: a call with no loop running
+// does nothing.
+func (u *Updater) Stop() {
+	u.runMu.Lock()
+	defer u.runMu.Unlock()
+	if u.stop == nil {
+		return
+	}
+	close(u.stop)
+	u.stop = nil
+}
+
+// run is the loop Start launches: it ticks until the context ends or Stop
+// closes stop. The jitter matters at scale: without it every server in the
+// fleet queries on the same second.
+//
+// On the way out it clears the stop channel, so a loop that ends on its
+// own (a terminal error, or ctx.Done) leaves the updater restartable
+// exactly like an explicit Stop would. Comparing against the channel this
+// call was given, rather than unconditionally clearing u.stop, means a
+// goroutine finishing late (after Stop already opened a fresh one for a
+// new Start) never clobbers the run it does not own.
+func (u *Updater) run(ctx context.Context, stop chan struct{}) {
+	defer func() {
+		u.runMu.Lock()
+		if u.stop == stop {
+			u.stop = nil
+		}
+		u.runMu.Unlock()
+	}()
 	for {
 		if err := u.Tick(ctx); err != nil {
 			if errors.Is(err, ErrReleased) || errors.Is(err, ErrUnknownToken) {
@@ -96,18 +159,11 @@ func (u *Updater) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-u.stop:
+		case <-stop:
 			return
 		case <-time.After(u.jittered()):
 		}
 	}
-}
-
-// Stop is safe to call from more than one goroutine and more than once: the
-// close happens on the first call only, so a concurrent second caller (or a
-// later one) never races it.
-func (u *Updater) Stop() {
-	u.stopOnce.Do(func() { close(u.stop) })
 }
 
 // jittered spreads the fleet across the interval rather than having every

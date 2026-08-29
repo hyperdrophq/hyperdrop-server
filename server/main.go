@@ -448,16 +448,11 @@ func main() {
 		return magic.ManageAsync(context.Background(), []string{d, api.ShareHost(d)})
 	}
 
-	// A server that already holds a name adopts it on boot, the same way an
-	// HYPERDROP_DOMAIN server adopts its domain, so a restart does not leave
-	// the certificate unmanaged.
-	if ds := dstore.Snapshot(); ds.Name != "" {
-		if cur := dom.Current(); cur != ddns.FQDN(ds.Name) && cur == "" {
-			if err := dom.Adopt(ddns.FQDN(ds.Name)); err != nil {
-				log.Printf("ddns: adopting %s: %v", ddns.FQDN(ds.Name), err)
-			}
-		}
-		go updater.Run(context.Background())
+	// A server that already holds a name resumes its heartbeat on boot,
+	// the same way it resumes after any PUT /api/ddns: a restart must not
+	// leave the address unpublished until the next config change.
+	if dstore.Snapshot().Name != "" {
+		updater.Start(context.Background())
 	}
 
 	// Behind NAT the router is the only thing that knows whether inbound
