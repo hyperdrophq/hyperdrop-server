@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,11 +92,16 @@ func testDomain(t *testing.T) *domain.Manager {
 }
 
 // testDDNS builds a ddns.Updater over a fresh state file, wired to a stub
-// names service that answers every update the same way. Enough to exercise
-// the /api/ddns routes without reaching the real service.
-func testDDNS(t *testing.T) *ddns.Updater {
+// names service that answers every update the same way and counts how many
+// times it was hit, which is what makes a heartbeat OBSERVABLE from a test
+// that has no server-side log to read. The updater is stopped in cleanup: a
+// run loop still ticking after the test function returns races the store's
+// own writes against the harness removing the TempDir underneath it.
+func testDDNS(t *testing.T) (*ddns.Updater, *atomic.Int32) {
 	t.Helper()
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		w.Header().Set("content-type", "application/json")
 		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":0}`))
 	}))
@@ -105,7 +111,9 @@ func testDDNS(t *testing.T) *ddns.Updater {
 		t.Fatal(err)
 	}
 	addr := func(context.Context) (string, bool) { return "203.0.113.7", true }
-	return ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
+	upd := ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
+	t.Cleanup(upd.Stop)
+	return upd, &hits
 }
 
 func doReqWithHeader(t *testing.T, h http.Handler, method, path, header, value string) *httptest.ResponseRecorder {

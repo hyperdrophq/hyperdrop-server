@@ -85,21 +85,32 @@ func (h *handler) setController(ct *migrate.Controller) {
 	h.mctl.ct = ct
 }
 
-// newController builds a Controller wired to stop this server's own
-// heartbeat and forget its free name the moment a cutover hands the name to
-// the destination. Exactly one server may ever heartbeat for a name, and the
-// source stopping in the same step the destination starts is what buys that;
-// a source left holding the name would also resume heartbeating for it on
-// its own next restart, since main.go starts the loop for any name still on
-// disk.
+// newController builds a Controller wired so exactly one server ever
+// heartbeats for a free name across a cutover: this server stops BEFORE the
+// finalize attempt, not after it succeeds, and only resumes if the attempt
+// fails. Stopping only on success would leave a window where the destination
+// has already started its own heartbeat while this server is still posting
+// too; stopping first instead risks a window where neither side posts,
+// which is tolerable, since a name survives sixty days of silence.
 func (h *handler) newController(c *migrate.Client) *migrate.Controller {
 	ct := migrate.NewController(h.st, h.um, c, h.migrateStatePath(), h.version)
-	ct.OnHandedOver = func() {
+	ct.BeforeHandover = func() {
 		if h.ddns != nil {
 			h.ddns.Stop()
-			if err := h.ddns.Store().Clear(); err != nil {
-				log.Printf("migrate: clearing this server's ddns state after handover: %v", err)
-			}
+		}
+	}
+	ct.AfterHandover = func(err error) {
+		if h.ddns == nil {
+			return
+		}
+		if err != nil {
+			// The destination never took the name, so this server must go
+			// on holding it.
+			h.ddns.Start(context.Background())
+			return
+		}
+		if cerr := h.ddns.Store().Clear(); cerr != nil {
+			log.Printf("migrate: clearing this server's ddns state after handover: %v", cerr)
 		}
 	}
 	return ct

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,30 +196,121 @@ func TestCutoverFreezesAndPersists(t *testing.T) {
 	}
 }
 
-// OnHandedOver runs once Finalize has succeeded, and not before: it is where
-// the source stops heartbeating for a free name, and doing that any earlier
-// would leave two servers posting for the same name while the copy is still
-// running.
-func TestCutoverFiresOnHandedOverAfterFinalize(t *testing.T) {
+// recordingTransport calls hit whenever a request's path contains on, then
+// passes every request through to base unchanged.
+type recordingTransport struct {
+	base http.RoundTripper
+	on   string
+	hit  func()
+}
+
+func (r recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.Path, r.on) {
+		r.hit()
+	}
+	return r.base.RoundTrip(req)
+}
+
+// refusingTransport answers every request whose path contains on with a
+// fixed 4xx response and passes everything else through: the shape a
+// destination that refuses the handover on the merits takes, which the
+// client's retry wrapper does not retry.
+type refusingTransport struct {
+	base   http.RoundTripper
+	on     string
+	status int
+}
+
+func (r refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.Path, r.on) {
+		return &http.Response{
+			StatusCode: r.status,
+			Body:       io.NopCloser(strings.NewReader(`{"error":"refused","code":"domain"}`)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	}
+	return r.base.RoundTrip(req)
+}
+
+// BeforeHandover must run before Finalize is even attempted, and
+// AfterHandover only once Finalize has answered: stopping this server's own
+// heartbeat any later than BeforeHandover would leave a window where both
+// this server and the destination post for the same name, and resuming it
+// any earlier than AfterHandover would leave a window where neither does.
+func TestCutoverCallsBeforeAndAfterHandoverInOrder(t *testing.T) {
 	src, um := sourceServer(t)
 	addShare(t, src, "one", []byte("data"))
 
 	url, adminToken := destination(t)
-	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken),
-		filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	c := migrate.NewClient(url, adminToken)
+	var seq atomic.Int32
+	var beforeAt, finalizeAt, afterAt int32
+	c.HTTP = &http.Client{Transport: recordingTransport{
+		base: http.DefaultTransport, on: "/api/migrate/finalize",
+		hit: func() { finalizeAt = seq.Add(1) },
+	}}
+
+	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
-	handedOver := false
-	ct.OnHandedOver = func() { handedOver = true }
+	ct.BeforeHandover = func() { beforeAt = seq.Add(1) }
+	var gotErr error
+	sawErrSet := false
+	ct.AfterHandover = func(err error) { afterAt = seq.Add(1); gotErr = err; sawErrSet = true }
 
 	free := ddns.State{Name: "alice", Token: "tok-123"}
 	if err := ct.Cutover(context.Background(), "", nil, free); err != nil {
 		t.Fatalf("Cutover: %v", err)
 	}
-	if !handedOver {
-		t.Fatal("OnHandedOver did not fire after a successful finalize")
+	if !sawErrSet {
+		t.Fatal("AfterHandover never ran")
+	}
+	if gotErr != nil {
+		t.Fatalf("AfterHandover got a non-nil error for a successful finalize: %v", gotErr)
+	}
+	if !(beforeAt < finalizeAt && finalizeAt < afterAt) {
+		t.Fatalf("hooks fired out of order: before=%d finalize=%d after=%d",
+			beforeAt, finalizeAt, afterAt)
+	}
+}
+
+// A destination that refuses the handover must still leave AfterHandover a
+// non-nil error, which is what the caller uses to decide the name stays with
+// this server rather than being silently dropped.
+func TestFailedFinalizeStillCallsAfterHandoverWithTheError(t *testing.T) {
+	src, um := sourceServer(t)
+	addShare(t, src, "one", []byte("data"))
+
+	url, adminToken := destination(t)
+	c := migrate.NewClient(url, adminToken)
+	c.HTTP = &http.Client{Transport: refusingTransport{
+		base: http.DefaultTransport, on: "/api/migrate/finalize", status: http.StatusConflict}}
+
+	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	if err := ct.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	before, after := false, false
+	var gotErr error
+	ct.BeforeHandover = func() { before = true }
+	ct.AfterHandover = func(err error) { after = true; gotErr = err }
+
+	free := ddns.State{Name: "alice", Token: "tok-123"}
+	if err := ct.Cutover(context.Background(), "", nil, free); err == nil {
+		t.Fatal("Cutover succeeded despite the destination refusing finalize")
+	}
+	if !before {
+		t.Fatal("BeforeHandover did not fire")
+	}
+	if !after {
+		t.Fatal("AfterHandover did not fire on a failed finalize")
+	}
+	if gotErr == nil {
+		t.Fatal("AfterHandover got a nil error for a failed finalize")
 	}
 }
 

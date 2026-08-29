@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/store"
 )
 
@@ -26,8 +28,28 @@ func newMigrateAPI(t *testing.T) (http.Handler, *store.Store, string) {
 	if err := st.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), testDDNS(t), dir, "", "", "")
+	upd, _ := testDDNS(t)
+	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), upd, dir, "", "", "")
 	return h, st, dir
+}
+
+// migrateAPIWithDDNS is newMigrateAPI plus the ddns.Updater it wired in and
+// that updater's stub hit counter, for a test that needs to observe whether
+// THIS side actually heartbeats, not just what its store reports, which a
+// dropped Start call would leave looking identical.
+func migrateAPIWithDDNS(t *testing.T) (http.Handler, *ddns.Updater, *atomic.Int32) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	upd, hits := testDDNS(t)
+	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), upd, dir, "", "", "")
+	return h, upd, hits
 }
 
 func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }

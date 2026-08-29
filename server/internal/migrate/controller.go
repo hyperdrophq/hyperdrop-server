@@ -72,13 +72,21 @@ type Controller struct {
 	baseDone int64
 	inFlight int64
 
-	// OnHandedOver runs once Finalize has returned nil: the destination now
-	// holds the domain, the certificates and, if the source held one, the
-	// free name. Nil-safe. The source stops heartbeating for the name in
-	// this same step, because exactly one server may ever post for it: two
-	// servers holding the same token would each post their own address and
-	// the name would flap between a live box and a dead one.
-	OnHandedOver func()
+	// BeforeHandover and AfterHandover bracket the Finalize attempt. Both
+	// nil-safe. BeforeHandover runs immediately before Finalize is sent, and
+	// stops this server's own heartbeat for a free name; AfterHandover runs
+	// with whatever Finalize returned, and resumes that heartbeat when it is
+	// non-nil.
+	//
+	// The order (stop before attempting, resume only on failure) is what
+	// keeps exactly one server ever heartbeating for a name: stopping only
+	// once Finalize has SUCCEEDED would leave a window, between the
+	// destination's own first heartbeat and this call returning, in which
+	// both sides post for the same name. A window where NEITHER side posts
+	// is tolerable, since a name survives sixty days of silence, so the
+	// source yields the name before it is confirmed the destination has it.
+	BeforeHandover func()
+	AfterHandover  func(err error)
 }
 
 func NewController(src Source, um *users.Manager, c *Client, statePath, version string) *Controller {
@@ -255,13 +263,17 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 		return ct.fail(err)
 	}
 
-	if err := ct.retrying(ctx, func() error { return ct.c.Finalize(ctx, domain, certs, free) }); err != nil {
-		return ct.fail(err)
+	if ct.BeforeHandover != nil {
+		ct.BeforeHandover()
+	}
+	finalizeErr := ct.retrying(ctx, func() error { return ct.c.Finalize(ctx, domain, certs, free) })
+	if ct.AfterHandover != nil {
+		ct.AfterHandover(finalizeErr)
+	}
+	if finalizeErr != nil {
+		return ct.fail(finalizeErr)
 	}
 	ct.set(func(s *State) { s.Phase = PhaseDone; s.CurrentShare = "" })
-	if ct.OnHandedOver != nil {
-		ct.OnHandedOver()
-	}
 	return nil
 }
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
@@ -259,6 +260,9 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 	// Validated before anything is written, so a refused handover costs
 	// nothing: a name with no token could never be updated, and the
 	// destination would hold an address it silently loses after sixty days.
+	// Set is persisted here, ahead of the certificate and domain work below,
+	// so a failure partway through this handler still leaves the name on
+	// disk for a retried finalize to pick up rather than losing it entirely.
 	if in.DDNS != nil {
 		if in.DDNS.Name == "" || in.DDNS.Token == "" {
 			writeError(w, http.StatusBadRequest, "ddns: a name and its token are both required")
@@ -269,10 +273,6 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			// Start's own loop ticks immediately, so the destination begins
-			// posting its own address for the name without blocking this
-			// request on the network round trip.
-			h.ddns.Start(context.Background())
 		}
 	}
 	if err := h.writeCertAssets(in.Certs); err != nil {
@@ -289,6 +289,23 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "domain", err.Error())
 			return
 		}
+	}
+	if in.DDNS != nil && h.ddns != nil {
+		// A free name is served under its own certificate, independent of
+		// the domain above: without this the name has no certificate here
+		// until this box happens to restart, and every link issued under it
+		// fails the TLS handshake from the moment the first heartbeat moves
+		// the A record to this server.
+		if h.dom != nil && h.dom.Manage != nil {
+			if err := h.dom.Manage(ddns.FQDN(in.DDNS.Name)); err != nil {
+				log.Printf("ddns: getting a certificate for %s: %v", ddns.FQDN(in.DDNS.Name), err)
+			}
+		}
+		// Start's own loop ticks immediately, which is this server's first
+		// heartbeat for the name: it runs last, once the certificate and the
+		// domain ahead of it have both landed, so it never posts an address
+		// for a name it cannot yet serve.
+		h.ddns.Start(context.Background())
 	}
 	h.st.SetImporting(false)
 	if err := h.sessions.Close(); err != nil {

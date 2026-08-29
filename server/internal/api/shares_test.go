@@ -19,7 +19,8 @@ func newTestAPI(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(st, testUsers(t), "2.0.0", testDomain(t), testDDNS(t))
+	upd, _ := testDDNS(t)
+	return New(st, testUsers(t), "2.0.0", testDomain(t), upd)
 }
 
 func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {

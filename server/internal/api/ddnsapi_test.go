@@ -166,7 +166,8 @@ func TestDeleteDDNSDoesNotChangeTheDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(st, testUsers(t), "2.0.0", dom, testDDNS(t))
+	upd, _ := testDDNS(t)
+	h := New(st, testUsers(t), "2.0.0", dom, upd)
 
 	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice","token":"tok"}`); rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d body %s", rec.Code, rec.Body)

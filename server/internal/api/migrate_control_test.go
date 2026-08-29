@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -233,5 +234,97 @@ func TestHealthReportsReadOnly(t *testing.T) {
 	rec = doReq(t, h, "GET", "/api/health", "", "")
 	if !strings.Contains(rec.Body.String(), `"readOnly":true`) {
 		t.Fatalf("health while frozen = %s, want readOnly:true", rec.Body)
+	}
+}
+
+// waitForMigratePhase polls GET /api/migrate on h until its phase equals
+// want or the deadline passes.
+func waitForMigratePhase(t *testing.T, h http.Handler, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rec := doReq(t, h, "GET", "/api/migrate", testToken, "")
+		var out struct {
+			Phase string `json:"phase"`
+			Err   string `json:"error"`
+		}
+		unmarshal(t, rec, &out)
+		if out.Phase == want {
+			return
+		}
+		if out.Phase == "failed" && want != "failed" {
+			t.Fatalf("migration failed while waiting for phase %q: %s", want, out.Err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for phase %q, last phase %q", want, out.Phase)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A successful cutover hands the free name to the destination, which must
+// begin heartbeating for it, and the source must give it up in the same
+// step: exactly one server may ever post for a name at a time.
+func TestCutoverHandsTheFreeNameToTheDestination(t *testing.T) {
+	destH, destUpd, destHits := migrateAPIWithDDNS(t)
+	destSrv := httptest.NewServer(destH)
+	defer destSrv.Close()
+
+	srcH, srcUpd, _ := migrateAPIWithDDNS(t)
+	if err := srcUpd.Store().Set("alice", "tok-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	startBody := fmt.Sprintf(`{"destBaseURL":%q,"destToken":%q}`, destSrv.URL, testToken)
+	if rec := doReq(t, srcH, "POST", "/api/migrate", testToken, startBody); rec.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	waitForMigratePhase(t, srcH, "copied")
+
+	if rec := doReq(t, srcH, "POST", "/api/migrate/cutover", testToken, `{}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("cutover: %d %s", rec.Code, rec.Body)
+	}
+	waitForMigratePhase(t, srcH, "done")
+
+	if got := srcUpd.Store().Snapshot(); got.Name != "" {
+		t.Fatalf("the source still holds the name after a successful handover: %+v", got)
+	}
+	if got := destUpd.Store().Snapshot(); got.Name != "alice" || got.Token != "tok-123" {
+		t.Fatalf("the destination did not take over the name: %+v", got)
+	}
+	waitForHit(t, destHits)
+}
+
+// A handover that fails must leave the name exactly where it was: the
+// destination never took it, so the source must go on holding AND
+// heartbeating for it, not silently drop it and leave it unpublished for
+// sixty days.
+func TestFailedCutoverLeavesTheFreeNameWithTheSource(t *testing.T) {
+	destH, _, _ := migrateAPIWithDDNS(t)
+	destSrv := httptest.NewServer(destH)
+	defer destSrv.Close()
+
+	srcH, srcUpd, _ := migrateAPIWithDDNS(t)
+	if err := srcUpd.Store().Set("alice", "tok-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	startBody := fmt.Sprintf(`{"destBaseURL":%q,"destToken":%q}`, destSrv.URL, testToken)
+	if rec := doReq(t, srcH, "POST", "/api/migrate", testToken, startBody); rec.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	waitForMigratePhase(t, srcH, "copied")
+
+	// An invalid domain makes the destination refuse Adopt with a 409, which
+	// the client does not retry: a permanent failure, the same shape a real
+	// cutover hits when the destination rejects the handover outright.
+	if rec := doReq(t, srcH, "POST", "/api/migrate/cutover", testToken,
+		`{"domain":"not_a_domain"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("cutover: %d %s", rec.Code, rec.Body)
+	}
+	waitForMigratePhase(t, srcH, "failed")
+
+	if got := srcUpd.Store().Snapshot(); got.Name != "alice" || got.Token != "tok-123" {
+		t.Fatalf("a failed handover lost the source's free name: %+v", got)
 	}
 }

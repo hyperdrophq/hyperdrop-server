@@ -461,7 +461,7 @@ func main() {
 	// Without this a server that changed domain would lose the free name's
 	// certificate at its next restart, and every link issued under that name
 	// would start failing a TLS handshake instead of just going unused.
-	if st := dstore.Snapshot(); st.Name != "" && ddns.FQDN(st.Name) != dom.Current() && dom.Manage != nil {
+	if st := dstore.Snapshot(); st.Name != "" && ddns.FQDN(st.Name) != dom.Current() {
 		if err := dom.Manage(ddns.FQDN(st.Name)); err != nil {
 			log.Printf("ddns: keeping a certificate for %s: %v", ddns.FQDN(st.Name), err)
 		}

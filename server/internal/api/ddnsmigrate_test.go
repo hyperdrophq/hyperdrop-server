@@ -3,8 +3,30 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/store"
 )
+
+// waitForHit polls until the stub names service has been hit at least once.
+// GET /api/ddns reports the STORE, which a dropped Start call would leave
+// looking identical to a working one; only an actual request to the stub
+// proves the heartbeat ran.
+func waitForHit(t *testing.T, hits *atomic.Int32) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for hits.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no heartbeat was posted for the name this server just took over")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 func ddnsState(t *testing.T, h http.Handler) struct {
 	Configured bool   `json:"configured"`
@@ -26,9 +48,11 @@ func ddnsState(t *testing.T, h http.Handler) struct {
 }
 
 // The name is the user's address, so it follows the data. It rides finalize,
-// which is already where the domain and certificates change hands.
+// which is already where the domain and certificates change hands, and the
+// destination begins heartbeating for it immediately, not only once it
+// happens to restart.
 func TestFinalizeTakesOverTheFreeName(t *testing.T) {
-	h, _, _ := newMigrateAPI(t)
+	h, upd, hits := migrateAPIWithDDNS(t)
 	tok := openSession(t, h)
 
 	body := `{"ddns":{"name":"alice","token":"tok-123"}}`
@@ -38,6 +62,45 @@ func TestFinalizeTakesOverTheFreeName(t *testing.T) {
 	if got := ddnsState(t, h); !got.Configured || got.Name != "alice" {
 		t.Fatalf("destination reports %+v after the handover", got)
 	}
+	if got := upd.Store().Snapshot(); got.Name != "alice" || got.Token != "tok-123" {
+		t.Fatalf("the updater's own store disagrees with GET /api/ddns: %+v", got)
+	}
+	waitForHit(t, hits)
+}
+
+// A free name is served under its own certificate, independent of the
+// domain: without one, the first heartbeat this test just observed moves the
+// A record here while nothing here can complete the TLS handshake for it.
+func TestFinalizeGetsACertificateForTheFreeName(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var managed []string
+	dom.Manage = func(d string) error { managed = append(managed, d); return nil }
+	upd, _ := testDDNS(t)
+	h := NewWithMigration(st, testUsers(t), migrateTestVersion, dom, upd, dir, "", "", "")
+	tok := openSession(t, h)
+
+	body := `{"ddns":{"name":"alice","token":"tok-123"}}`
+	if rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, body); rec.Code != http.StatusOK {
+		t.Fatalf("finalize: %d %s", rec.Code, rec.Body)
+	}
+	want := ddns.FQDN("alice")
+	for _, d := range managed {
+		if d == want {
+			return
+		}
+	}
+	t.Fatalf("finalize never asked for a certificate for %s; managed = %v", want, managed)
 }
 
 // A migration from a server with no free name must not invent one.
