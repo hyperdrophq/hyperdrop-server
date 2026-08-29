@@ -6,6 +6,7 @@ package api
 
 import (
 	"archive/tar"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -242,9 +243,37 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		Domain string `json:"domain,omitempty"`
 		// Certs are CertMagic storage entries: relative path → base64 bytes.
 		Certs map[string]string `json:"certs,omitempty"`
+		// DDNS is the source's free name, handed over here because this is
+		// already where the domain and its certificates change hands. Exactly
+		// one server may heartbeat for a name: two holding the same token
+		// would each post their own address and the name would flap between a
+		// live box and a dead one.
+		DDNS *struct {
+			Name  string `json:"name"`
+			Token string `json:"token"`
+		} `json:"ddns,omitempty"`
 	}
 	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
+	}
+	// Validated before anything is written, so a refused handover costs
+	// nothing: a name with no token could never be updated, and the
+	// destination would hold an address it silently loses after sixty days.
+	if in.DDNS != nil {
+		if in.DDNS.Name == "" || in.DDNS.Token == "" {
+			writeError(w, http.StatusBadRequest, "ddns: a name and its token are both required")
+			return
+		}
+		if h.ddns != nil {
+			if err := h.ddns.Store().Set(in.DDNS.Name, in.DDNS.Token); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			// Start's own loop ticks immediately, so the destination begins
+			// posting its own address for the name without blocking this
+			// request on the network round trip.
+			h.ddns.Start(context.Background())
+		}
 	}
 	if err := h.writeCertAssets(in.Certs); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

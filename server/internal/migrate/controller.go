@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
@@ -70,6 +71,14 @@ type Controller struct {
 	// share still moves the bar while the final figure stays exact.
 	baseDone int64
 	inFlight int64
+
+	// OnHandedOver runs once Finalize has returned nil: the destination now
+	// holds the domain, the certificates and, if the source held one, the
+	// free name. Nil-safe. The source stops heartbeating for the name in
+	// this same step, because exactly one server may ever post for it: two
+	// servers holding the same token would each post their own address and
+	// the name would flap between a live box and a dead one.
+	OnHandedOver func()
 }
 
 func NewController(src Source, um *users.Manager, c *Client, statePath, version string) *Controller {
@@ -212,7 +221,7 @@ func (ct *Controller) ensureSession(ctx context.Context, bytesExpected, sharesEx
 // Read-only comes FIRST and is persisted before anything else: from here on the
 // source must not accept a write it cannot forward, and a crash in the middle
 // must not bring it back writable while DNS points elsewhere.
-func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[string][]byte) error {
+func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[string][]byte, free ddns.State) error {
 	ct.src.SetReadOnly(true)
 	ct.set(func(s *State) { s.Phase = PhaseCutover; s.ReadOnly = true })
 
@@ -246,10 +255,13 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 		return ct.fail(err)
 	}
 
-	if err := ct.retrying(ctx, func() error { return ct.c.Finalize(ctx, domain, certs) }); err != nil {
+	if err := ct.retrying(ctx, func() error { return ct.c.Finalize(ctx, domain, certs, free) }); err != nil {
 		return ct.fail(err)
 	}
 	ct.set(func(s *State) { s.Phase = PhaseDone; s.CurrentShare = "" })
+	if ct.OnHandedOver != nil {
+		ct.OnHandedOver()
+	}
 	return nil
 }
 

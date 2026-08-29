@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
 )
@@ -73,8 +74,7 @@ func (h *handler) liveController() *migrate.Controller {
 	if st.DestBaseURL == "" || st.DestToken == "" {
 		return nil // nothing was ever started here
 	}
-	ct := migrate.NewController(h.st, h.um,
-		migrate.NewClient(st.DestBaseURL, st.DestToken), h.migrateStatePath(), h.version)
+	ct := h.newController(migrate.NewClient(st.DestBaseURL, st.DestToken))
 	h.setController(ct)
 	return ct
 }
@@ -83,6 +83,26 @@ func (h *handler) setController(ct *migrate.Controller) {
 	h.mctl.mu.Lock()
 	defer h.mctl.mu.Unlock()
 	h.mctl.ct = ct
+}
+
+// newController builds a Controller wired to stop this server's own
+// heartbeat and forget its free name the moment a cutover hands the name to
+// the destination. Exactly one server may ever heartbeat for a name, and the
+// source stopping in the same step the destination starts is what buys that;
+// a source left holding the name would also resume heartbeating for it on
+// its own next restart, since main.go starts the loop for any name still on
+// disk.
+func (h *handler) newController(c *migrate.Client) *migrate.Controller {
+	ct := migrate.NewController(h.st, h.um, c, h.migrateStatePath(), h.version)
+	ct.OnHandedOver = func() {
+		if h.ddns != nil {
+			h.ddns.Stop()
+			if err := h.ddns.Store().Clear(); err != nil {
+				log.Printf("migrate: clearing this server's ddns state after handover: %v", err)
+			}
+		}
+	}
+	return ct
 }
 
 func (h *handler) migrateStart(w http.ResponseWriter, r *http.Request) {
@@ -107,9 +127,7 @@ func (h *handler) migrateStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ct := migrate.NewController(h.st, h.um,
-		migrate.NewClient(strings.TrimSuffix(in.DestBaseURL, "/"), in.DestToken),
-		h.migrateStatePath(), h.version)
+	ct := h.newController(migrate.NewClient(strings.TrimSuffix(in.DestBaseURL, "/"), in.DestToken))
 	h.setController(ct)
 
 	// Detached: context.Background(), NOT the request context. The request is
@@ -150,8 +168,15 @@ func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// The zero value when this server holds no free name: Client.Finalize
+	// omits the "ddns" key rather than sending an empty one, so a migration
+	// from a server with no name never invents one on the destination.
+	var free ddns.State
+	if h.ddns != nil {
+		free = h.ddns.Store().Snapshot()
+	}
 	go func() {
-		if err := ct.Cutover(context.Background(), in.Domain, certs); err != nil {
+		if err := ct.Cutover(context.Background(), in.Domain, certs, free); err != nil {
 			log.Printf("migrate: cutover ended: %v", err)
 		}
 	}()

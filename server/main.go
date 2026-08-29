@@ -455,6 +455,18 @@ func main() {
 		updater.Start(context.Background())
 	}
 
+	// A free name outlives a domain change made before this boot: links
+	// already issued under it must keep answering, so a certificate for it
+	// stays managed even once it is no longer the server's current domain.
+	// Without this a server that changed domain would lose the free name's
+	// certificate at its next restart, and every link issued under that name
+	// would start failing a TLS handshake instead of just going unused.
+	if st := dstore.Snapshot(); st.Name != "" && ddns.FQDN(st.Name) != dom.Current() && dom.Manage != nil {
+		if err := dom.Manage(ddns.FQDN(st.Name)); err != nil {
+			log.Printf("ddns: keeping a certificate for %s: %v", ddns.FQDN(st.Name), err)
+		}
+	}
+
 	// Behind NAT the router is the only thing that knows whether inbound
 	// traffic can ever arrive, so classify the NAT above it (the router's
 	// UPnP WAN address against the OpenDNS-reported egress IP). Async and

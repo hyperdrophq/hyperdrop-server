@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
@@ -176,7 +177,7 @@ func TestCutoverFreezesAndPersists(t *testing.T) {
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := ct.Cutover(context.Background(), "", nil); err != nil {
+	if err := ct.Cutover(context.Background(), "", nil, ddns.State{}); err != nil {
 		t.Fatalf("Cutover: %v", err)
 	}
 	if !src.ReadOnly() {
@@ -191,6 +192,33 @@ func TestCutoverFreezesAndPersists(t *testing.T) {
 	}
 	if !reloaded.ReadOnly {
 		t.Fatal("read-only was not persisted — a crashed source would accept writes")
+	}
+}
+
+// OnHandedOver runs once Finalize has succeeded, and not before: it is where
+// the source stops heartbeating for a free name, and doing that any earlier
+// would leave two servers posting for the same name while the copy is still
+// running.
+func TestCutoverFiresOnHandedOverAfterFinalize(t *testing.T) {
+	src, um := sourceServer(t)
+	addShare(t, src, "one", []byte("data"))
+
+	url, adminToken := destination(t)
+	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken),
+		filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	if err := ct.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	handedOver := false
+	ct.OnHandedOver = func() { handedOver = true }
+
+	free := ddns.State{Name: "alice", Token: "tok-123"}
+	if err := ct.Cutover(context.Background(), "", nil, free); err != nil {
+		t.Fatalf("Cutover: %v", err)
+	}
+	if !handedOver {
+		t.Fatal("OnHandedOver did not fire after a successful finalize")
 	}
 }
 
@@ -489,7 +517,7 @@ func TestCutoverResyncsAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ct.Cutover(context.Background(), "", nil); err != nil {
+	if err := ct.Cutover(context.Background(), "", nil, ddns.State{}); err != nil {
 		t.Fatalf("Cutover: %v", err)
 	}
 

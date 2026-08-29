@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
@@ -184,13 +185,21 @@ func (c *Client) PutIdentity(ctx context.Context, secret []byte) error {
 	return err
 }
 
-func (c *Client) Finalize(ctx context.Context, domain string, certs map[string][]byte) error {
+// Finalize hands the destination the domain, its certificates and, when the
+// source holds one, its free name. free is the zero value when the source
+// holds no name, in which case the "ddns" key is omitted rather than sent
+// empty: a half-filled handover would leave the destination holding a name
+// with no token to keep it alive.
+func (c *Client) Finalize(ctx context.Context, domain string, certs map[string][]byte, free ddns.State) error {
 	enc := make(map[string]string, len(certs))
 	for k, v := range certs {
 		enc[k] = base64.StdEncoding.EncodeToString(v)
 	}
-	_, err := c.sendJSON(ctx, "POST", "/api/migrate/finalize",
-		map[string]any{"domain": domain, "certs": enc})
+	body := map[string]any{"domain": domain, "certs": enc}
+	if free.Name != "" && free.Token != "" {
+		body["ddns"] = map[string]string{"name": free.Name, "token": free.Token}
+	}
+	_, err := c.sendJSON(ctx, "POST", "/api/migrate/finalize", body)
 	return err
 }
 
