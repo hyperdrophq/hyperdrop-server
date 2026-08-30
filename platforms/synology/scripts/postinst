@@ -17,8 +17,15 @@ chmod 700 "$VAR"
 # a value in both would otherwise reach the conf and leave the service
 # refusing to start, with the reason buried in a log file on the NAS. Both
 # are empty on an upgrade, so this never fires then.
+#
+# The reason goes to SYNOPKG_TEMP_LOGFILE, which is the ONLY channel Package
+# Center reads back: anything this script writes to stderr is discarded, and
+# the installer then shows its own bare "Failed to install the package", which
+# tells the one person who can fix it nothing about what to change.
 if [ -n "$wizard_domain" ] && [ -n "$wizard_ddns_name" ]; then
-    echo "Fill in only one address field: 'Free HyperDrop address' or 'your own domain', not both." >&2
+    msg="Fill in only one address field: 'Free HyperDrop address' or 'your own domain', not both."
+    echo "$msg" >&2
+    [ -n "$SYNOPKG_TEMP_LOGFILE" ] && echo "$msg" > "$SYNOPKG_TEMP_LOGFILE"
     exit 1
 fi
 # A fresh install carries wizard answers; an upgrade carries none and must
