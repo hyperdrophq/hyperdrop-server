@@ -3,23 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
-	"regexp"
-	"strings"
 
 	"hyperdrop/server/internal/ddns"
 )
-
-// The shape the names service issues: 5 to 32 characters of lowercase
-// letters, digits and hyphens, never starting or ending with one, and never
-// with two hyphens in a row. Checked here as well as there so a typo is
-// refused before it costs a claim.
-var ddnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{3,30})[a-z0-9]$`)
-
-func validDDNSName(name string) bool {
-	return ddnsName.MatchString(name) && !strings.Contains(name, "--")
-}
 
 func (h *handler) ddnsOut() map[string]any {
 	out := map[string]any{"configured": false, "name": "", "fqdn": ""}
@@ -28,6 +17,12 @@ func (h *handler) ddnsOut() map[string]any {
 	}
 	st := h.ddns.Store().Snapshot()
 	if st.Name == "" {
+		// A refused claim leaves nothing on the store to attach a reason to,
+		// so this is the only channel it has: on the Synology path the user
+		// reads this from Package Center, never from the app.
+		if reason := h.ddns.LastClaimError(); reason != "" {
+			out["lastClaimError"] = reason
+		}
 		return out
 	}
 	out["configured"] = true
@@ -44,13 +39,18 @@ func (h *handler) getDDNS(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.ddnsOut())
 }
 
-// putDDNS adopts a free name: confirm the token with the service, persist
-// the name only once that succeeds, adopt the name as the server's domain,
-// then start the heartbeat that keeps the name from lapsing. The service
-// call comes before both the persist and the domain adopt deliberately: a
-// name persisted ahead of a bad token would leave the server reporting one
-// it does not hold, and adopting a name whose records point somewhere else
-// sends the server into an ACME attempt that cannot succeed.
+// putDDNS gives the server a free name. A token adopts a name claimed
+// elsewhere: confirm it with the service, persist the name only once that
+// succeeds, adopt it as the server's domain, then start the heartbeat that
+// keeps the name from lapsing. The service call comes before both the
+// persist and the domain adopt deliberately: a name persisted ahead of a
+// bad token would leave the server reporting one it does not hold, and
+// adopting a name whose records point somewhere else sends the server into
+// an ACME attempt that cannot succeed.
+//
+// No token means claim the name for this install instead: the Synology
+// path has no app to hold a token, only DSM's own install wizard, so the
+// server must be able to ask the names service for itself.
 func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name  string `json:"name"`
@@ -61,13 +61,9 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if !validDDNSName(req.Name) {
+	if !ddns.ValidName(req.Name) {
 		writeError(w, http.StatusBadRequest,
 			"name: use 5 to 32 characters of lowercase letters, digits and hyphens, no doubled hyphens")
-		return
-	}
-	if req.Token == "" {
-		writeError(w, http.StatusBadRequest, "token: required")
 		return
 	}
 	if h.ddns == nil {
@@ -76,7 +72,22 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	// Detached from the request context for the same reason PUT /api/domain
 	// is: a client disconnect must not half-apply the sequence.
-	if _, err := h.ddns.Adopt(context.WithoutCancel(r.Context()), req.Name, req.Token); err != nil {
+	ctx := context.WithoutCancel(r.Context())
+	if req.Token == "" {
+		if err := h.ddns.Take(ctx, req.Name, h.st.ServerID()); err != nil {
+			writeError(w, claimErrorStatus(err), err.Error())
+			return
+		}
+		// Take no-ops whenever a name is already held, whatever name it was
+		// asked for: the held name and the requested one can disagree, and
+		// adopting the requested one below would repoint the domain to a
+		// name this server never actually claimed.
+		if held := h.ddns.Store().Snapshot().Name; held != req.Name {
+			writeError(w, http.StatusConflict, "this server already holds "+ddns.FQDN(held)+
+				": release it with DELETE /api/ddns before claiming a different name")
+			return
+		}
+	} else if _, err := h.ddns.Adopt(ctx, req.Name, req.Token); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -91,6 +102,24 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	// loop is already running (a PUT that only changes the token, say).
 	h.ddns.Start(context.Background())
 	writeJSON(w, http.StatusOK, h.ddnsOut())
+}
+
+// claimErrorStatus maps a refusal from Updater.Take to the status code that
+// carries its reason: 409 for a name somebody else holds, 422 for a shape
+// or policy refusal, 429 for the per-address rate limit. Anything else
+// (a network failure, an unreadable answer) is 502: the service itself did
+// not refuse, it could not be reached or understood.
+func claimErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, ddns.ErrNameTaken):
+		return http.StatusConflict
+	case errors.Is(err, ddns.ErrNameRefused):
+		return http.StatusUnprocessableEntity
+	case errors.Is(err, ddns.ErrClaimRateLimited):
+		return http.StatusTooManyRequests
+	default:
+		return http.StatusBadGateway
+	}
 }
 
 // deleteDDNS gives the name up. It does not change the server's domain:

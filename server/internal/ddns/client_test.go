@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -90,4 +91,70 @@ func readAllForTest(r *http.Request) ([]byte, error) {
 	buf := make([]byte, 4096)
 	n, _ := r.Body.Read(buf)
 	return buf[:n], nil
+}
+
+func TestClaimSendsTheNameAndServerIDAndReadsTheToken(t *testing.T) {
+	var body, path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		b := make([]byte, 512)
+		n, _ := r.Body.Read(b)
+		body = string(b[:n])
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"name":"alice","fqdn":"alice.hyperdrop.link","token":"tok-1","expiresAt":9}`))
+	}))
+	defer srv.Close()
+
+	got, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "alice", "srv-abc")
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if path != "/v1/claim" {
+		t.Errorf("path %q", path)
+	}
+	if !strings.Contains(body, `"name":"alice"`) || !strings.Contains(body, `"serverId":"srv-abc"`) {
+		t.Errorf("body %q", body)
+	}
+	if got.Token != "tok-1" || got.FQDN != "alice.hyperdrop.link" {
+		t.Errorf("result %+v", got)
+	}
+}
+
+// Each refusal means something different to the user, so each is its own
+// error rather than one opaque failure the app cannot explain.
+func TestClaimNamesEachRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   error
+	}{
+		{http.StatusConflict, `{"error":"taken"}`, ErrNameTaken},
+		{http.StatusConflict, `{"error":"this server already holds a name"}`, ErrNameTaken},
+		{http.StatusUnprocessableEntity, `{"error":"reserved: admin is not available"}`, ErrNameRefused},
+		{http.StatusTooManyRequests, `{"error":"one address may claim one name a day"}`, ErrClaimRateLimited},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		_, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "alice", "srv")
+		if !errors.Is(err, tc.want) {
+			t.Errorf("status %d gave %v, want %v", tc.status, err, tc.want)
+		}
+		srv.Close()
+	}
+}
+
+// The reason the service gave has to survive, or the app can only say that
+// something went wrong.
+func TestClaimCarriesTheServicesReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"error":"reserved: admin is not available"}`))
+	}))
+	defer srv.Close()
+	_, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "admin", "srv")
+	if err == nil || !strings.Contains(err.Error(), "admin is not available") {
+		t.Fatalf("error %v does not carry the reason", err)
+	}
 }

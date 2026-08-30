@@ -56,6 +56,13 @@ type Updater struct {
 	// to the budget a stuck backoff would otherwise burn.
 	failStreak   int
 	backoffUntil time.Time
+
+	// lastClaimError holds why the most recent claim was refused, guarded
+	// by tickMu. A refused claim leaves the store holding no name, and
+	// Store.Record is a no-op with no name to attach a reason to, so this
+	// is where GET /api/ddns finds it instead. Cleared the moment a claim
+	// succeeds.
+	lastClaimError string
 }
 
 func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) *Updater {
@@ -96,12 +103,64 @@ func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, 
 	return res, nil
 }
 
+// Take claims a name for this install and starts holding it: claim,
+// persist, then post the first update so the address is published.
+// Adoption is the caller's, because boot and PUT /api/ddns adopt at
+// different moments.
+//
+// A name already held is left exactly as it is. Without that a restart
+// would claim again on every boot, burning the per-address limit against a
+// name this server already owns.
+func (u *Updater) Take(ctx context.Context, name, serverID string) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	if st := u.store.Snapshot(); st.Name != "" && st.Token != "" {
+		return nil
+	}
+	res, err := u.names.Claim(ctx, name, serverID)
+	if err != nil {
+		// Store.Record is a no-op with no name held, and a refused claim
+		// leaves no name held, so the reason is kept here instead of on
+		// the store: ddnsOut reports it when the store holds no name.
+		u.lastClaimError = err.Error()
+		return err
+	}
+	u.lastClaimError = ""
+	if err := u.store.Set(res.Name, res.Token); err != nil {
+		return err
+	}
+	// A name just claimed has never posted, so any backoff this updater was
+	// carrying belongs to whatever name it held before: without clearing it
+	// here, a claim that follows a failing streak (DELETE /api/ddns does not
+	// touch these fields) would skip the first publish and leave the fresh
+	// address resolving nowhere until the backoff lapses.
+	u.failStreak = 0
+	u.backoffUntil = time.Time{}
+	return u.postLocked(ctx)
+}
+
+// LastClaimError is why the most recent Take was refused, or empty if none
+// has been refused or the most recent one succeeded.
+func (u *Updater) LastClaimError() string {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	return u.lastClaimError
+}
+
 // Tick decides whether to post, and posts. It is exported so PUT /api/ddns
 // can force one the moment a name is configured, rather than leaving the
 // user's records unwritten until the next minute.
 func (u *Updater) Tick(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
+	return u.postLocked(ctx)
+}
+
+// postLocked is Tick's body, called with tickMu already held. Take needs
+// the same posting logic under the same lock it takes for the claim and
+// persist that precede it, so the lock and the body are two separate
+// functions rather than Tick calling itself.
+func (u *Updater) postLocked(ctx context.Context) error {
 	st := u.store.Snapshot()
 	if st.Name == "" || st.Token == "" {
 		return nil

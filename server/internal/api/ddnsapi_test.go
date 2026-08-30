@@ -58,11 +58,139 @@ func TestPutDDNSAcceptsBoundaryLengthNames(t *testing.T) {
 	}
 }
 
-func TestPutDDNSRefusesAMissingToken(t *testing.T) {
+// A name with no token means claim it for this install: the Synology path
+// has no app in front of the server to hold a token, only DSM's own
+// install wizard, so the server has to be able to ask for itself.
+func TestPutDDNSWithNoTokenClaimsTheName(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status %d, want 400", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Configured bool   `json:"configured"`
+		Name       string `json:"name"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Configured || out.Name != "alice" {
+		t.Fatalf("got %+v", out)
+	}
+}
+
+// A malformed name must never reach the claim service at all: name
+// validation is the front gate, so the hit count pins that the service was
+// never asked rather than only that the response happened to be 400.
+func TestPutDDNSStillRefusesAMalformedNameWithNoToken(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	upd, hits := testDDNS(t)
+	h := New(st, testUsers(t), "2.0.0", testDomain(t), upd)
+	for _, name := range []string{"bob", "Alice", "al--ice", ""} {
+		rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"`+name+`"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("name %q gave %d, want 400", name, rec.Code)
+		}
+	}
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("the names service was hit %d times for names that never should have reached it", got)
+	}
+}
+
+// A refusal from the service is the user's to read, so it reaches them
+// rather than becoming an opaque 502. The reason is one the wrapping error
+// text ("ddns: that name is taken") does not itself contain, so this fails
+// if the service's own words were ever dropped in favor of the generic one.
+func TestARefusedClaimIsReportedWithItsReason(t *testing.T) {
+	h := newTestAPIRefusingClaims(t, http.StatusConflict, "already assigned to another install")
+	rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`)
+	if rec.Code == http.StatusOK {
+		t.Fatal("a refused claim reported success")
+	}
+	if !strings.Contains(rec.Body.String(), "already assigned to another install") {
+		t.Fatalf("body %q does not carry the reason", rec.Body)
+	}
+}
+
+// Each of the three refusals the names service can give a claim carries its
+// own status code, which is what a client uses to decide whether asking
+// again could ever work; the reason alone does not say that.
+func TestPutDDNSMapsClaimRefusalsToStatusCodes(t *testing.T) {
+	cases := []struct {
+		status int
+		reason string
+	}{
+		{http.StatusConflict, "already assigned to another install"},
+		{http.StatusUnprocessableEntity, "reserved and not issued to installs"},
+		{http.StatusTooManyRequests, "too many claims from this address today"},
+	}
+	for _, c := range cases {
+		h := newTestAPIRefusingClaims(t, c.status, c.reason)
+		rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`)
+		if rec.Code != c.status {
+			t.Errorf("service %d %q gave %d, want %d", c.status, c.reason, rec.Code, c.status)
+		}
+		if !strings.Contains(rec.Body.String(), c.reason) {
+			t.Errorf("service %d %q: body %q does not carry the reason", c.status, c.reason, rec.Body)
+		}
+	}
+}
+
+// A no-token PUT naming a name different from the one already held must
+// refuse rather than silently repoint the domain: Take no-ops whenever a
+// name is already held, whatever name was asked for, so without a check on
+// the held name dom.Adopt would run on a name this server never claimed.
+func TestPutDDNSWithNoTokenRefusesADifferentNameWhileOneIsHeld(t *testing.T) {
+	h := newTestAPI(t)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`); rec.Code != http.StatusOK {
+		t.Fatalf("claiming alice = %d: %s", rec.Code, rec.Body)
+	}
+	domBefore := doReq(t, h, "GET", "/api/domain", testToken, "")
+	if domBefore.Code != http.StatusOK {
+		t.Fatalf("GET /api/domain = %d", domBefore.Code)
+	}
+
+	rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"bobbie"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("claiming bobbie while alice is held = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "alice") {
+		t.Fatalf("body %q does not name the name actually held", rec.Body)
+	}
+
+	domAfter := doReq(t, h, "GET", "/api/domain", testToken, "")
+	if domAfter.Body.String() != domBefore.Body.String() {
+		t.Fatalf("GET /api/domain changed from %s to %s on a refused claim", domBefore.Body, domAfter.Body)
+	}
+}
+
+// The reason a claim was refused is otherwise invisible: Store.Record never
+// runs with no name held, so GET /api/ddns is the only place a Synology
+// user, who has no app to read a PUT's response, can ever see it.
+func TestGetDDNSReportsWhyTheLastClaimWasRefused(t *testing.T) {
+	h := newTestAPIRefusingClaims(t, http.StatusConflict, "that name is reserved")
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`); rec.Code == http.StatusOK {
+		t.Fatalf("a refused claim reported success: %s", rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/ddns", testToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status %d", rec.Code)
+	}
+	var out struct {
+		Configured     bool   `json:"configured"`
+		LastClaimError string `json:"lastClaimError"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Configured {
+		t.Fatal("a refused claim reports configured")
+	}
+	if !strings.Contains(out.LastClaimError, "that name is reserved") {
+		t.Fatalf("lastClaimError = %q, want it to carry the service's reason", out.LastClaimError)
 	}
 }
 

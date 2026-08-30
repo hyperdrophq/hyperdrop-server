@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -532,5 +533,178 @@ func TestConcurrentTicksPostAtMostOnce(t *testing.T) {
 	wg.Wait()
 	if posts.Load() != 1 {
 		t.Fatalf("posted %d times for one unchanged address ticked concurrently, want 1", posts.Load())
+	}
+}
+
+func TestTakeClaimsPersistsAndPosts(t *testing.T) {
+	var claimed, posted int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
+			claimed++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"alice","fqdn":"alice.hyperdrop.link","token":"tok-1"}`))
+			return
+		}
+		posted++
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"tentative","expiresAt":9000}`))
+	}))
+	defer srv.Close()
+
+	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) {
+		return "203.0.113.7", true
+	})
+	if err := u.Take(context.Background(), "alice", "srv-abc"); err != nil {
+		t.Fatalf("Take: %v", err)
+	}
+	if claimed != 1 || posted != 1 {
+		t.Fatalf("claimed %d, posted %d, want 1 and 1", claimed, posted)
+	}
+	got := s.Snapshot()
+	if got.Name != "alice" || got.Token != "tok-1" || got.LastIP != "203.0.113.7" {
+		t.Fatalf("state %+v", got)
+	}
+}
+
+// A server that already holds a name must not claim another on every boot:
+// that burns a claim per restart and would trip the per-address limit.
+func TestTakeIsANoOpWhenANameIsAlreadyHeld(t *testing.T) {
+	var claimed int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
+			claimed++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"x","token":"y"}`))
+			return
+		}
+		// The update path answers 200, matching what Update actually expects,
+		// so if the no-op guard is ever removed the test fails on the claim
+		// count rather than on an unrelated "answered 201" decode error.
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7"}`))
+	}))
+	defer srv.Close()
+
+	s, _ := Load(filepath.Join(t.TempDir(), "ddns"))
+	_ = s.Set("held", "existing-token")
+	u := NewUpdater(s, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) {
+		return "203.0.113.7", true
+	})
+	if err := u.Take(context.Background(), "held", "srv-abc"); err != nil {
+		t.Fatalf("Take: %v", err)
+	}
+	if claimed != 0 {
+		t.Fatalf("claimed %d times for a name already held", claimed)
+	}
+	if got := s.Snapshot(); got.Token != "existing-token" {
+		t.Fatalf("the held token was replaced: %+v", got)
+	}
+}
+
+// A refused claim records why and stores nothing, so a retry is clean and
+// GET /api/ddns can say what happened.
+func TestARefusedClaimStoresNothingAndRecordsWhy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"taken"}`))
+	}))
+	defer srv.Close()
+
+	s, _ := Load(filepath.Join(t.TempDir(), "ddns"))
+	u := NewUpdater(s, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) {
+		return "203.0.113.7", true
+	})
+	err := u.Take(context.Background(), "alice", "srv-abc")
+	if !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("Take error %v, want ErrNameTaken", err)
+	}
+	if s.Configured() {
+		t.Fatal("a refused claim was persisted")
+	}
+	// The Synology path has no app to show a refusal in: Package Center is
+	// the only place the operator is looking, so LastClaimError is the sole
+	// channel that carries the service's own words there.
+	if got := u.LastClaimError(); !strings.Contains(got, "taken") {
+		t.Fatalf("LastClaimError() = %q, want it to carry the service's reason", got)
+	}
+}
+
+// A successful Take clears whatever reason an earlier refusal recorded, or
+// a stale reason would keep being reported for a name that is now held.
+func TestASuccessfulTakeClearsLastClaimError(t *testing.T) {
+	refuse := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
+			if refuse {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"taken"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"alice","token":"tok-1"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7"}`))
+	}))
+	defer srv.Close()
+
+	s, _ := Load(filepath.Join(t.TempDir(), "ddns"))
+	u := NewUpdater(s, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) {
+		return "203.0.113.7", true
+	})
+	if err := u.Take(context.Background(), "alice", "srv-abc"); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("first Take error %v, want ErrNameTaken", err)
+	}
+	if u.LastClaimError() == "" {
+		t.Fatal("the first refusal recorded no reason")
+	}
+
+	refuse = false
+	if err := u.Take(context.Background(), "alice", "srv-abc"); err != nil {
+		t.Fatalf("second Take: %v", err)
+	}
+	if got := u.LastClaimError(); got != "" {
+		t.Fatalf("LastClaimError() = %q after a successful Take, want empty", got)
+	}
+}
+
+// A fresh claim must publish immediately even when this updater is mid
+// backoff for a name it no longer holds: DELETE /api/ddns clears the store
+// but not failStreak or backoffUntil, so without resetting them here the
+// address just claimed would resolve nowhere until the backoff lapses.
+func TestTakeAfterAFailingStreakPublishesImmediately(t *testing.T) {
+	var claimed, posted int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
+			claimed++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"alice","token":"tok-1"}`))
+			return
+		}
+		posted++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7"}`))
+	}))
+	defer srv.Close()
+
+	s, _ := Load(filepath.Join(t.TempDir(), "ddns"))
+	u := NewUpdater(s, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) {
+		return "203.0.113.7", true
+	})
+	u.failStreak = 3
+	u.backoffUntil = u.Now().Add(30 * time.Minute)
+
+	if err := u.Take(context.Background(), "alice", "srv-abc"); err != nil {
+		t.Fatalf("Take: %v", err)
+	}
+	if claimed != 1 || posted != 1 {
+		t.Fatalf("claimed %d, posted %d, want 1 and 1: a leftover backoff skipped the first publish", claimed, posted)
+	}
+	if got := s.Snapshot(); got.LastUpdate == 0 {
+		t.Fatal("the first publish never happened: the claimed address resolves nowhere")
 	}
 }

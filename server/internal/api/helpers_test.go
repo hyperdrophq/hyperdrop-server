@@ -16,6 +16,7 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
@@ -94,15 +95,28 @@ func testDomain(t *testing.T) *domain.Manager {
 // testDDNS builds a ddns.Updater over a fresh state file, wired to a stub
 // names service that answers every update the same way and counts how many
 // times it was hit, which is what makes a heartbeat OBSERVABLE from a test
-// that has no server-side log to read. The updater is stopped in cleanup: a
-// run loop still ticking after the test function returns races the store's
-// own writes against the harness removing the TempDir underneath it.
+// that has no server-side log to read. It also answers /v1/claim, issuing
+// whatever name it was asked for, so a caller that goes through Take (a PUT
+// with no token) succeeds the same way a real, uncontested claim would. The
+// updater is stopped in cleanup: a run loop still ticking after the test
+// function returns races the store's own writes against the harness
+// removing the TempDir underneath it.
 func testDDNS(t *testing.T) (*ddns.Updater, *atomic.Int32) {
 	t.Helper()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("content-type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
+			var in struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"` + in.Name + `","fqdn":"` + ddns.FQDN(in.Name) +
+				`","token":"claimed-tok","expiresAt":9000}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","changed":true,"state":"active","expiresAt":0}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -114,6 +128,41 @@ func testDDNS(t *testing.T) (*ddns.Updater, *atomic.Int32) {
 	upd := ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
 	t.Cleanup(upd.Stop)
 	return upd, &hits
+}
+
+// newTestAPIWithService builds a handler over a fresh store and domain
+// manager, with its ddns updater talking to service instead of the real
+// names service. The common base every test that needs to dictate exactly
+// what a claim or update answers builds on, rather than each wiring its own
+// store, ddns state file and updater.
+func newTestAPIWithService(t *testing.T, service http.Handler) http.Handler {
+	t.Helper()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(service)
+	t.Cleanup(srv.Close)
+	s, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := func(context.Context) (string, bool) { return "203.0.113.7", true }
+	upd := ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
+	t.Cleanup(upd.Stop)
+	return New(st, testUsers(t), "2.0.0", testDomain(t), upd)
+}
+
+// newTestAPIRefusingClaims builds a handler whose names service refuses
+// every claim with status and reason, the shape a real refusal has: the
+// service's own status code and the reason in an "error" field.
+func newTestAPIRefusingClaims(t *testing.T, status int, reason string) http.Handler {
+	t.Helper()
+	return newTestAPIWithService(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"error":"` + reason + `"}`))
+	}))
 }
 
 func doReqWithHeader(t *testing.T, h http.Handler, method, path, header, value string) *httptest.ResponseRecorder {

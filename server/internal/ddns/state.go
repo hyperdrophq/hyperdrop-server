@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -17,6 +18,18 @@ import (
 const Zone = "hyperdrop.link"
 
 func FQDN(name string) string { return name + "." + Zone }
+
+// nameShape is what the names service issues: 5 to 32 characters of
+// lowercase letters, digits and hyphens, never starting or ending with one.
+var nameShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{3,30})[a-z0-9]$`)
+
+// ValidName reports whether name is a shape the names service issues.
+// Checked here once so a name accepted at one call site and refused at
+// another can never happen: PUT /api/ddns and the boot-time HYPERDROP_DDNS_NAME
+// both call this single definition.
+func ValidName(name string) bool {
+	return nameShape.MatchString(name) && !strings.Contains(name, "--")
+}
 
 // State is what is persisted. ExpiresAt is what the service last told us,
 // not a value computed here: when updates start failing it stops advancing,

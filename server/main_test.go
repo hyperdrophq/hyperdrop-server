@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -118,5 +119,79 @@ func TestIsPublicIPv4Boundaries(t *testing.T) {
 		if got := isPublicIPv4(ip); got != want {
 			t.Errorf("isPublicIPv4(%q) = %v, want %v", ip, got, want)
 		}
+	}
+}
+
+func TestAFreeNameSuppliesTheDomain(t *testing.T) {
+	env := map[string]string{
+		"HYPERDROP_DDNS_NAME":  "alice",
+		"HYPERDROP_BEHIND_NAT": "1",
+	}
+	bc, err := resolveBoot(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("resolveBoot: %v", err)
+	}
+	if bc.DDNSName != "alice" {
+		t.Errorf("DDNSName = %q, want alice", bc.DDNSName)
+	}
+	// Everything downstream reads Domain, so the free name has to supply it
+	// rather than being a second source of truth beside it.
+	if bc.Domain != "alice.hyperdrop.link" {
+		t.Errorf("Domain = %q, want alice.hyperdrop.link", bc.Domain)
+	}
+}
+
+// Two sources of truth for one domain is a configuration that cannot be
+// obeyed, so it is refused rather than silently preferring one.
+func TestAFreeNameAndADomainTogetherAreRefused(t *testing.T) {
+	env := map[string]string{
+		"HYPERDROP_DDNS_NAME":  "alice",
+		"HYPERDROP_DOMAIN":     "drop.example.com",
+		"HYPERDROP_BEHIND_NAT": "1",
+	}
+	_, err := resolveBoot(func(k string) string { return env[k] })
+	if err == nil {
+		t.Fatal("a name and a domain together were accepted")
+	}
+	if !strings.Contains(err.Error(), "HYPERDROP_DDNS_NAME") {
+		t.Errorf("error does not name the conflicting variable: %v", err)
+	}
+}
+
+func TestAMalformedFreeNameIsRefusedAtBoot(t *testing.T) {
+	for _, name := range []string{"bob", "Alice", "al_ice", "-alice", "alice-", "al--ice",
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
+		env := map[string]string{"HYPERDROP_DDNS_NAME": name, "HYPERDROP_BEHIND_NAT": "1"}
+		if _, err := resolveBoot(func(k string) string { return env[k] }); err == nil {
+			t.Errorf("name %q was accepted", name)
+		}
+	}
+}
+
+func TestNoFreeNameLeavesTheDomainAlone(t *testing.T) {
+	env := map[string]string{"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_BEHIND_NAT": "1"}
+	bc, err := resolveBoot(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("resolveBoot: %v", err)
+	}
+	if bc.DDNSName != "" || bc.Domain != "drop.example.com" {
+		t.Fatalf("got DDNSName=%q Domain=%q", bc.DDNSName, bc.Domain)
+	}
+}
+
+// A free name with no IP and no HYPERDROP_BEHIND_NAT is refused for needing
+// HYPERDROP_IP, and the error must name the variable the operator actually
+// set rather than the HYPERDROP_DOMAIN they never touched.
+func TestAFreeNameNeedingIPNamesItselfNotDomain(t *testing.T) {
+	env := map[string]string{"HYPERDROP_DDNS_NAME": "alice"}
+	_, err := resolveBoot(func(k string) string { return env[k] })
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if !strings.Contains(err.Error(), "HYPERDROP_DDNS_NAME=alice") {
+		t.Errorf("error does not name HYPERDROP_DDNS_NAME: %v", err)
+	}
+	if strings.Contains(err.Error(), "HYPERDROP_DOMAIN=") {
+		t.Errorf("error names HYPERDROP_DOMAIN, which this operator never set: %v", err)
 	}
 }

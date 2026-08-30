@@ -82,6 +82,9 @@ type bootConfig struct {
 	// BehindNAT: HTTPS mode with no local public IP; the domain manager
 	// needs to know, or boot-time adoption refuses its own domain.
 	BehindNAT bool
+	// DDNSName is the free name this server should hold. When set it is the
+	// source of Domain, so nothing downstream needs to know the difference.
+	DDNSName string
 }
 
 // resolveBoot validates the whole environment in one place. A custom domain
@@ -98,6 +101,20 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
 	bc.BehindNAT = behindNAT
+	// A free name IS the domain: <name>.hyperdrop.link. Deriving it here
+	// means origins, certificate subjects and adoption all read one field.
+	if name := getenv("HYPERDROP_DDNS_NAME"); name != "" {
+		if bc.Domain != "" {
+			return bc, errors.New("HYPERDROP_DDNS_NAME and HYPERDROP_DOMAIN are both set: " +
+				"a free name supplies the domain, so set one or the other")
+		}
+		if !ddns.ValidName(name) {
+			return bc, fmt.Errorf("HYPERDROP_DDNS_NAME=%q is not a name this service issues: "+
+				"use 5 to 32 characters of lowercase letters, digits and hyphens", name)
+		}
+		bc.DDNSName = name
+		bc.Domain = ddns.FQDN(name)
+	}
 	if bc.Domain == "" && !bc.AllowPrivate {
 		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
 			"uploaded files on files.<domain>, which is what keeps an uploaded page off " +
@@ -109,10 +126,18 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	}
 	if bc.Domain != "" && !isPublicIPv4(bc.PublicIP) {
 		if !behindNAT {
-			return bc, fmt.Errorf("HYPERDROP_DOMAIN=%s needs HYPERDROP_IP set to this server's public IPv4 "+
+			// A free name is the variable the operator actually set, so it
+			// is named here instead of the derived HYPERDROP_DOMAIN: naming
+			// the wrong one sends them looking for a variable they never
+			// touched.
+			domainVar, domainVal := "HYPERDROP_DOMAIN", bc.Domain
+			if bc.DDNSName != "" {
+				domainVar, domainVal = "HYPERDROP_DDNS_NAME", bc.DDNSName
+			}
+			return bc, fmt.Errorf("%s=%s needs HYPERDROP_IP set to this server's public IPv4 "+
 				"(got %q): the certificate is only issued once %s resolves here. "+
 				"Behind a router that forwards 443 here, set HYPERDROP_BEHIND_NAT=1 instead",
-				bc.Domain, bc.PublicIP, bc.Domain)
+				domainVar, domainVal, bc.PublicIP, bc.Domain)
 		}
 		if bc.PublicIP != "" {
 			return bc, fmt.Errorf("HYPERDROP_IP=%q is not a public IPv4; behind NAT leave it unset", bc.PublicIP)
@@ -363,12 +388,29 @@ func main() {
 	updater := ddns.NewUpdater(dstore, &ddns.Client{BaseURL: envOr("HYPERDROP_NAMES_URL", ddns.DefaultBaseURL)},
 		rotator.Address)
 	dom.BehindNAT = bc.BehindNAT
+	// A desired free name is claimed before the domain is adopted, so the A
+	// pair exists by the time ACME goes looking for it. A refusal is logged
+	// and carried in GET /api/ddns: the server still boots and serves over
+	// its IP, it simply does not hold the name it was asked to.
+	if bc.DDNSName != "" {
+		if err := updater.Take(context.Background(), bc.DDNSName, st.ServerID()); err != nil {
+			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
+		}
+	}
 	// HYPERDROP_DOMAIN is the boot-time source of truth. Adopt rather than
 	// Set: Set verifies the domain already resolves HERE, which cannot be
 	// true yet on a server that has not started serving.
 	if domainName != "" && dom.Current() != domainName {
 		if err := dom.Adopt(domainName); err != nil {
-			log.Fatalf("configuring domain %s: %v", domainName, err)
+			// A free name that could not be claimed must not stop the
+			// server from booting: it serves over its IP and GET
+			// /api/ddns explains why. An explicitly configured
+			// HYPERDROP_DOMAIN is an operator error and stays fatal.
+			if bc.DDNSName != "" {
+				log.Printf("ddns: configuring domain %s: %v", domainName, err)
+			} else {
+				log.Fatalf("configuring domain %s: %v", domainName, err)
+			}
 		}
 	}
 
