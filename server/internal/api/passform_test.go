@@ -45,6 +45,44 @@ func TestBrowserFormFlow(t *testing.T) {
 	}
 }
 
+// Free names put every user on a sibling of the same parent, and a browser
+// sends a cookie set with Domain=<parent> to all of them. A stranger's server
+// cannot read this cookie, which is scoped to its own name, and cannot forge
+// one, which is signed with this server's own secret. What it CAN do is send
+// a same-named cookie of its own, and a reader that looked at only the first
+// match would take the decoy and ask a visitor for the password again.
+func TestAShadowingCookieDoesNotUnauthenticateAVisitor(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
+
+	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
+	real := strings.SplitN(sub.Header().Get("Set-Cookie"), ";", 2)[0]
+	if !strings.HasPrefix(real, "hd_"+cr.ID+"=") {
+		t.Fatalf("no access cookie: %q", real)
+	}
+	decoy := "hd_" + cr.ID + "=0.deadbeef"
+
+	// Either order: nothing decides which one a browser sends first.
+	for _, header := range []string{decoy + "; " + real, real + "; " + decoy} {
+		got := doReqWithHeader(t, h, "GET", "/download/"+cr.ID+"/"+slug, "Cookie", header)
+		if got.Code != 200 || got.Body.String() != "data" {
+			t.Fatalf("cookies %q: got %d %q, want the real one to be honoured",
+				header, got.Code, got.Body)
+		}
+	}
+
+	// A decoy on its own still proves nothing: it must not serve the bytes.
+	// The status alone cannot say so, the password form being a 200 too.
+	only := doReqWithHeader(t, h, "GET", "/download/"+cr.ID+"/"+slug, "Cookie", decoy)
+	if only.Body.String() == "data" {
+		t.Fatal("an unsigned cookie served the file")
+	}
+}
+
 func TestPasswordSubmitOpenRedirect(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)

@@ -36,20 +36,34 @@ func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 	if !h.cookieHonoured(r) {
 		return false
 	}
-	c, err := r.Cookie(h.cookieName(id))
-	if err != nil {
-		return false
+	// EVERY cookie of this name is tried, not the first. A share's own name
+	// sits beside other people's servers under one parent, and a browser
+	// sends a cookie set with Domain=<parent> to all of them, so a request
+	// can carry a same-named cookie this server never issued. Such a cookie
+	// grants nothing, being signed with a secret only this volume holds, but
+	// reading only the first match would let it hide the real one and put a
+	// visitor back at the password form.
+	for _, c := range r.CookiesNamed(h.cookieName(id)) {
+		if h.accessValueValid(c.Value, id, gen) {
+			return true
+		}
 	}
-	dot := strings.IndexByte(c.Value, '.')
+	return false
+}
+
+// accessValueValid reports whether one cookie value is a signature this
+// server issued for this share at this password generation, and is unexpired.
+func (h *handler) accessValueValid(value, id string, gen int) bool {
+	dot := strings.IndexByte(value, '.')
 	if dot < 0 {
 		return false
 	}
-	expUnix, err := strconv.ParseInt(c.Value[:dot], 10, 64)
+	expUnix, err := strconv.ParseInt(value[:dot], 10, 64)
 	if err != nil || time.Now().Unix() > expUnix {
 		return false
 	}
 	want := h.signAccess(id, gen, time.Unix(expUnix, 0))
-	return hmac.Equal([]byte(c.Value), []byte(want))
+	return hmac.Equal([]byte(value), []byte(want))
 }
 
 // openDests are the Sec-Fetch-Dest values a browser sends when a PERSON is
