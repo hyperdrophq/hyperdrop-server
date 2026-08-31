@@ -70,7 +70,8 @@ func liveShareOf(rec live.Record) store.Share {
 	sh := store.Share{
 		ID: rec.ID, Name: rec.Name, Owner: rec.Owner, Folder: rec.Folder,
 		CreatedAt: rec.CreatedAt, PasswordHash: rec.PasswordHash,
-		PasswordGen: 1, Live: true,
+		PasswordGen: 1, Live: true, Listing: rec.Listing, Media: rec.Media,
+		ExpiresAt: rec.ExpiresAt,
 	}
 	for _, f := range rec.Files {
 		mt := f.MTime
@@ -91,6 +92,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		Folder   bool   `json:"folder"`
 		Password string `json:"password"`
 		ZipSize  int64  `json:"zipSize"`
+		Listing  bool   `json:"listing"`
 		Files    []struct {
 			Path  string    `json:"path"`
 			Size  int64     `json:"size"`
@@ -146,7 +148,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		seen[f.Path] = true
 	}
 	u := reqUser(r)
-	rec := live.Record{Name: req.Name, Owner: u.Username, Folder: req.Folder, ZipSize: req.ZipSize}
+	rec := live.Record{Name: req.Name, Owner: u.Username, Folder: req.Folder, ZipSize: req.ZipSize, Listing: req.Listing}
 	if req.Password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 		if err != nil {
@@ -252,17 +254,18 @@ func (h *handler) deleteLiveShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// addLiveFiles hands more files to a relay that is already running. PATCH
-// rather than a nested POST because `POST /api/live/jobs/{job}` already owns a
-// path of the same shape, and the two would be ambiguous for "/api/live/jobs". The share
-// keeps its id, so every link already sent stays valid, and each new file gets
-// a slug of its own; a path the relay already serves is replaced in place and
-// keeps its slug, exactly as `add` does for a stored share.
+// patchLiveShare updates a relay that is already running: more files, and/or
+// whether /share/{id} opens the file listing. PATCH rather than a nested POST
+// because `POST /api/live/jobs/{job}` already owns a path of the same shape,
+// and the two would be ambiguous for "/api/live/jobs". The share keeps its id,
+// so every link already sent stays valid, and each new file gets a slug of its
+// own; a path the relay already serves is replaced in place and keeps its
+// slug, exactly as `add` does for a stored share.
 //
 // The manifest checks are the ones createLiveShare applies, for the same
 // reason: a bad relpath or a negative size would otherwise reach the Range and
 // ETag math with nothing upstream having caught it.
-func (h *handler) addLiveFiles(w http.ResponseWriter, r *http.Request) {
+func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AddFiles []struct {
 			Path  string    `json:"path"`
@@ -270,7 +273,18 @@ func (h *handler) addLiveFiles(w http.ResponseWriter, r *http.Request) {
 			Mime  string    `json:"mime"`
 			MTime time.Time `json:"mtime"`
 		} `json:"addFiles"`
-		ZipSize int64 `json:"zipSize"`
+		ReplaceFiles []struct {
+			Path  string    `json:"path"`
+			Size  int64     `json:"size"`
+			Mime  string    `json:"mime"`
+			MTime time.Time `json:"mtime"`
+		} `json:"replaceFiles"`
+		ZipSize          int64   `json:"zipSize"`
+		Listing          *bool   `json:"listing"`
+		Media            *bool   `json:"media"`
+		Name             *string `json:"name"`
+		Password         *string `json:"password"`
+		ExpiresInSeconds *int64  `json:"expiresInSeconds"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit))
 	if err != nil {
@@ -281,16 +295,25 @@ func (h *handler) addLiveFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if len(req.AddFiles) == 0 {
-		writeError(w, http.StatusBadRequest, "no files to add")
+	if len(req.AddFiles) == 0 && len(req.ReplaceFiles) == 0 && req.Listing == nil &&
+		req.Media == nil && req.Name == nil && req.Password == nil && req.ExpiresInSeconds == nil {
+		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
-	if len(req.AddFiles) > maxManifestFiles {
+	if len(req.AddFiles) > 0 && len(req.ReplaceFiles) > 0 {
+		writeError(w, http.StatusBadRequest, "add and replace are one question: pass one")
+		return
+	}
+	fileSrc := req.AddFiles
+	if len(req.ReplaceFiles) > 0 {
+		fileSrc = req.ReplaceFiles
+	}
+	if len(fileSrc) > maxManifestFiles {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big", "too many files for one live share")
 		return
 	}
-	seen := make(map[string]bool, len(req.AddFiles))
-	for _, f := range req.AddFiles {
+	seen := make(map[string]bool, len(fileSrc))
+	for _, f := range fileSrc {
 		if !store.ValidRelPath(f.Path) {
 			writeError(w, http.StatusBadRequest, "bad file path "+f.Path)
 			return
@@ -305,17 +328,82 @@ func (h *handler) addLiveFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[f.Path] = true
 	}
+	if req.Name != nil {
+		clean, err := cleanShareName(*req.Name)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		*req.Name = clean
+	}
+	if req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0 {
+		writeError(w, http.StatusBadRequest, "negative duration")
+		return
+	}
+	if req.Listing != nil && req.Media != nil && *req.Listing && *req.Media {
+		writeError(w, http.StatusBadRequest, "a gallery is not a file listing")
+		return
+	}
 	u := reqUser(r)
-	files := make([]live.File, 0, len(req.AddFiles))
-	for _, f := range req.AddFiles {
+	id := r.PathValue("id")
+	var rec live.Record
+	files := make([]live.File, 0, len(fileSrc))
+	for _, f := range fileSrc {
 		files = append(files, live.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
 	}
-	rec, err := h.liveReg.AddFiles(r.PathValue("id"), u.Username, files, req.ZipSize)
+	switch {
+	case len(req.ReplaceFiles) > 0:
+		rec, err = h.liveReg.ReplaceFiles(id, u.Username, files, req.ZipSize)
+	case len(req.AddFiles) > 0:
+		rec, err = h.liveReg.AddFiles(id, u.Username, files, req.ZipSize)
+	default:
+		got, ok := h.liveReg.Get(id)
+		if !ok || got.Owner != u.Username {
+			writeError(w, http.StatusNotFound, "no such live share")
+			return
+		}
+		rec = got
+	}
 	if err != nil {
-		// One answer for a wrong id and someone else's share, so neither is
-		// probeable, matching DELETE /api/live/{id}.
 		writeError(w, http.StatusNotFound, "no such live share")
 		return
+	}
+	if req.Media != nil && *req.Media {
+		if code, msg := galleryRefusal(liveShareOf(rec)); code != "" {
+			writeErrorCode(w, http.StatusBadRequest, code, msg)
+			return
+		}
+	}
+	var hash *string
+	if req.Password != nil {
+		if *req.Password == "" {
+			empty := ""
+			hash = &empty
+		} else {
+			b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "hashing password")
+				return
+			}
+			s := string(b)
+			hash = &s
+		}
+	}
+	meta := live.Meta{Listing: req.Listing, Media: req.Media, Name: req.Name, PasswordHash: hash}
+	if req.ExpiresInSeconds != nil {
+		meta.SetExpiry = true
+		if *req.ExpiresInSeconds > 0 {
+			now := time.Now()
+			exp := now.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
+			meta.ExpiresAt = clampExpiry(u.MaxShareTTLSeconds, &exp, now)
+		}
+	}
+	if req.Listing != nil || req.Media != nil || req.Name != nil || req.Password != nil || req.ExpiresInSeconds != nil {
+		rec, err = h.liveReg.PatchMeta(id, u.Username, meta)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "no such live share")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, toShareOut(liveShareOf(rec), u.IsAdmin()))
 }

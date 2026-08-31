@@ -255,6 +255,112 @@ func TestLiveShareIsInvisibleToTheListing(t *testing.T) {
 	}
 }
 
+// A one-file live share redirects /share/{id} to the file, unless listing
+// is set: that flag is the only way a live share of one file gets a listing
+// page, matching a stored share.
+func TestLiveShareListingOpensThePage(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, `{"listing":true,"files":[`+
+		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}`+
+		`]}`)
+
+	rec := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("listed live share: %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "a.txt") {
+		t.Fatalf("listing page missing file name: %s", rec.Body)
+	}
+}
+
+func TestLiveShareOneFileRedirectsWithoutListing(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBodyOne)
+
+	rec := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302: %s", rec.Code, rec.Body)
+	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "/view/"+sh.ID+"/") {
+		t.Fatalf("Location = %q, want /view/{id}/{slug}", loc)
+	}
+}
+
+func TestPatchLiveListingOpensThePage(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBodyOne)
+
+	rec := doReq(t, h, "PATCH", "/api/live/"+sh.ID, testToken, `{"listing":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH listing: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Listing bool `json:"listing"`
+	}
+	unmarshal(t, rec, &out)
+	if !out.Listing {
+		t.Fatal("PATCH did not echo listing")
+	}
+
+	rec = doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("after PATCH: %d, want 200: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPatchLiveNothingToChangeIs400(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBodyOne)
+	rec := doReq(t, h, "PATCH", "/api/live/"+sh.ID, testToken, `{}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty PATCH: %d, want 400", rec.Code)
+	}
+}
+
+func TestPatchLivePasswordAndExpiry(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBodyOne)
+	rec := doReq(t, h, "PATCH", "/api/live/"+sh.ID, testToken,
+		`{"password":"secret","expiresInSeconds":3600}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		HasPassword bool   `json:"hasPassword"`
+		ExpiresAt   string `json:"expiresAt"`
+	}
+	unmarshal(t, rec, &out)
+	if !out.HasPassword {
+		t.Fatal("password not set")
+	}
+	if out.ExpiresAt == "" {
+		t.Fatal("expiry not set")
+	}
+}
+
+func TestPatchLiveAddFilesWidensTheShare(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, liveCreateBodyOne)
+	rec := doReq(t, h, "PATCH", "/api/live/"+sh.ID, testToken,
+		`{"addFiles":[{"path":"b.txt","size":2,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH addFiles: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &out)
+	if len(out.Files) != 2 {
+		t.Fatalf("files = %+v, want two", out.Files)
+	}
+	rec = doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("listing after add: %d, want 200: %s", rec.Code, rec.Body)
+	}
+}
+
 // TestVisibleShareFallsBackToLive is the public-route half of the same
 // contract: /share/{id} renders the ordinary listing page for a live share,
 // with no password, exactly as it would for a stored one.

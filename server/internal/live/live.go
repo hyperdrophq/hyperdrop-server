@@ -35,6 +35,16 @@ type Record struct {
 	ZipSize      int64
 	CreatedAt    time.Time
 	Files        []File
+	// Listing forces the file listing on a share of ONE file, which
+	// /share/{id} otherwise redirects straight to the file. Redundant on a
+	// share of several files, which lists by default.
+	Listing bool
+	// Media marks a gallery: /share/{id} opens the pictures. Mutually
+	// exclusive with Listing.
+	Media bool
+	// ExpiresAt is when public links 404, the same clock a stored share
+	// uses. Nil means the share lasts until the relay stops.
+	ExpiresAt *time.Time
 }
 
 type Config struct {
@@ -90,7 +100,8 @@ func NewRegistry(cfg Config) *Registry {
 func (g *Registry) sweepLocked() {
 	now := g.cfg.Now()
 	for id, s := range g.shares {
-		if s.parked == 0 && now.Sub(s.lastSeen) > g.cfg.Grace {
+		expired := s.rec.ExpiresAt != nil && now.After(*s.rec.ExpiresAt)
+		if expired || (s.parked == 0 && now.Sub(s.lastSeen) > g.cfg.Grace) {
 			s.jobs.failAll("live-share-ended")
 			delete(g.shares, id)
 		}

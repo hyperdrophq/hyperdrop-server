@@ -214,6 +214,10 @@ func (h *handler) routes() http.Handler {
 	// regardless of registration order (pinned by a test).
 	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
 	mux.Handle("GET /api/shares/changes", h.auth(compressText(h.shareChanges)))
+	// Literal segments, same ServeMux rule as /watch: POST /api/shares/{id}
+	// does not exist, but a future one must not swallow these.
+	mux.Handle("POST /api/shares/delete", h.auth(refuseReadOnly(h.st, h.deleteShares)))
+	mux.Handle("POST /api/shares/edit", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.editShares))))
 	mux.Handle("GET /api/shares/{id}", h.auth(compressText(h.getShare)))
 	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
 	// frozen for cutover is exactly a box someone still wants a backup of.
@@ -249,7 +253,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/live/{id}/jobs", h.auth(h.livePollJobs))
 	mux.Handle("POST /api/live/jobs/{job}", h.auth(h.liveSendJob))
 	mux.Handle("POST /api/live/jobs/{job}/error", h.auth(h.liveFailJob))
-	mux.Handle("PATCH /api/live/{id}", h.auth(refuseReadOnly(h.st, h.addLiveFiles)))
+	mux.Handle("PATCH /api/live/{id}", h.auth(refuseReadOnly(h.st, h.patchLiveShare)))
 	mux.Handle("DELETE /api/live/{id}", h.auth(h.deleteLiveShare))
 	mux.Handle("GET /api/users", h.admin(compressText(h.listUsers)))
 	mux.Handle("POST /api/users", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.createUser))))

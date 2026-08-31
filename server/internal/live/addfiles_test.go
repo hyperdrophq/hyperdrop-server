@@ -134,3 +134,72 @@ func TestAddFilesUpdatesTheZipLength(t *testing.T) {
 		t.Errorf("ZipSize = %d, want it left alone", again.ZipSize)
 	}
 }
+
+func TestSetListingOnAOneFileShare(t *testing.T) {
+	g := addTestRegistry(t)
+	rec := addLiveShare(t, g)
+	if rec.Listing {
+		t.Fatal("a new live share lists only when asked")
+	}
+	got, err := g.SetListing(rec.ID, "alice", true)
+	if err != nil {
+		t.Fatalf("SetListing: %v", err)
+	}
+	if !got.Listing {
+		t.Fatal("Listing stayed false")
+	}
+	again, err := g.SetListing(rec.ID, "alice", false)
+	if err != nil {
+		t.Fatalf("SetListing off: %v", err)
+	}
+	if again.Listing {
+		t.Fatal("Listing stayed true")
+	}
+}
+
+func TestSetListingRefusesAnotherOwner(t *testing.T) {
+	g := addTestRegistry(t)
+	rec := addLiveShare(t, g)
+	if _, err := g.SetListing(rec.ID, "mallory", true); err == nil {
+		t.Fatal("wanted an error")
+	}
+}
+
+func TestPatchMetaSetsPasswordAndExpiry(t *testing.T) {
+	g := addTestRegistry(t)
+	rec := addLiveShare(t, g)
+	hash := "hashed"
+	exp := time.Unix(1800000000, 0)
+	got, err := g.PatchMeta(rec.ID, "alice", Meta{PasswordHash: &hash, SetExpiry: true, ExpiresAt: &exp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PasswordHash != hash {
+		t.Fatalf("PasswordHash = %q", got.PasswordHash)
+	}
+	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) {
+		t.Fatalf("ExpiresAt = %v", got.ExpiresAt)
+	}
+}
+
+func TestReplaceFilesKeepsMatchingSlugs(t *testing.T) {
+	g := addTestRegistry(t)
+	rec := addLiveShare(t, g)
+	old := rec.Files[0].Slug
+	got, err := g.ReplaceFiles(rec.ID, "alice", []File{
+		{Path: "a.txt", Size: 9, Mime: "text/plain"},
+		{Path: "b.txt", Size: 2, Mime: "text/plain"},
+	}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Files) != 2 {
+		t.Fatalf("files = %d", len(got.Files))
+	}
+	if got.Files[0].Slug != old {
+		t.Fatalf("slug = %q, want kept %q", got.Files[0].Slug, old)
+	}
+	if got.Files[1].Slug == "" {
+		t.Fatal("new file has no slug")
+	}
+}

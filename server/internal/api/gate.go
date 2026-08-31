@@ -93,7 +93,8 @@ func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (store.S
 			return store.Share{}, false
 		}
 		sh = liveShareOf(rec)
-	} else if sh.Expired() {
+	}
+	if sh.Expired() {
 		return store.Share{}, false
 	}
 	// A suspended, expired, or deleted owner takes their public links with
