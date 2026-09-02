@@ -56,6 +56,7 @@ func (e receiveExposure) String() string {
 // receive link owes it. Every entry is a decision: `receiveOwn` is as
 // deliberate as `hidden`, and adding a route means making one.
 var routeExposure = map[string]receiveExposure{
+	"GET /":                        notShareScoped,
 	"GET /card-video.png":          notShareScoped,
 	"GET /card.png":                notShareScoped,
 	"GET /card/{id}/poster.jpg":    hidden,

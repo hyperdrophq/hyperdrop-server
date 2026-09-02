@@ -33,7 +33,19 @@ start)
     HYPERDROP_DATA="$DATA"
     HYPERDROP_BEHIND_NAT=1
     HYPERDROP_CHANNEL=synology
-    export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL
+    # The app needs both this value and /api/health's CPU architecture to
+    # link straight to the one SPK this NAS accepts. DSM exports its version
+    # to package scripts on current releases; /etc.defaults/VERSION is the
+    # stable fallback on older DSM 6 boxes.
+    DSM_MAJOR="${SYNOPKG_DSM_VERSION_MAJOR:-}"
+    if [ -z "$DSM_MAJOR" ] && [ -r /etc.defaults/VERSION ]; then
+        DSM_MAJOR=$(sed -n 's/^majorversion="\([0-9][0-9]*\)".*/\1/p' /etc.defaults/VERSION | head -1)
+    fi
+    case "$DSM_MAJOR" in
+        6|7) HYPERDROP_PLATFORM="dsm$DSM_MAJOR" ;;
+        *) HYPERDROP_PLATFORM="" ;;
+    esac
+    export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL HYPERDROP_PLATFORM
     export HYPERDROP_DOMAIN HYPERDROP_DDNS_NAME HYPERDROP_HTTP_ADDR HYPERDROP_HTTPS_ADDR
     if [ -f "$SEED" ]; then
         HYPERDROP_ADMIN_PASSWORD=$(cat "$SEED")

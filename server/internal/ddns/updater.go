@@ -16,7 +16,7 @@ const (
 	TickInterval = 60 * time.Second
 	// A post happens at least this often even when nothing moved, because
 	// the service releases a name after sixty days of silence.
-	Heartbeat = 24 * time.Hour
+	Heartbeat = 12 * time.Hour
 	// MaxBackoff caps how long a persistently failing server waits between
 	// attempts. Without a cap, a server that cannot reach the service (an
 	// IPv6-only box against a service that answers 400) would retry every
@@ -176,7 +176,7 @@ func (u *Updater) postLocked(ctx context.Context) error {
 	addr, known := u.addr(ctx)
 	now := nowTime.Unix()
 
-	// Two reasons to post, and only two: the address moved, or the daily
+	// Two reasons to post, and only two: the address moved, or the scheduled
 	// heartbeat is due. The probe is only a TRIGGER, so it is compared
 	// against the PREVIOUS PROBE, never against LastIP: what the names
 	// service writes is the source address of ITS OWN connection, a

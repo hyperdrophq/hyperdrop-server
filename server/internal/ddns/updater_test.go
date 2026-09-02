@@ -162,8 +162,8 @@ func TestAFailedPostLeavesLastProbeUntouched(t *testing.T) {
 	}
 }
 
-// The daily heartbeat is what keeps the name: sixty days of silence releases
-// it, however unchanged the address has been.
+// The twice-daily heartbeat is what keeps the name: sixty days of silence
+// releases it, however unchanged the address has been.
 func TestAStaleHeartbeatPostsEvenWithAnUnchangedAddress(t *testing.T) {
 	var posts atomic.Int64
 	ip := "203.0.113.7"
@@ -176,12 +176,23 @@ func TestAStaleHeartbeatPostsEvenWithAnUnchangedAddress(t *testing.T) {
 	_ = u.Tick(context.Background())
 	_ = u.Tick(context.Background())
 	if posts.Load() != 1 {
-		t.Fatalf("posted %d, want 1 before the day is up", posts.Load())
+		t.Fatalf("posted %d, want 1 immediately after the first heartbeat", posts.Load())
 	}
-	now = now.Add(Heartbeat + time.Minute)
+	now = now.Add(12*time.Hour - time.Minute)
+	_ = u.Tick(context.Background())
+	if posts.Load() != 1 {
+		t.Fatalf("posted %d before 12 hours elapsed, want 1", posts.Load())
+	}
+	now = now.Add(time.Minute)
 	_ = u.Tick(context.Background())
 	if posts.Load() != 2 {
-		t.Fatalf("posted %d, want the daily heartbeat", posts.Load())
+		t.Fatalf("posted %d, want the 12-hour heartbeat", posts.Load())
+	}
+}
+
+func TestHeartbeatIntervalIsTwelveHours(t *testing.T) {
+	if Heartbeat != 12*time.Hour {
+		t.Fatalf("heartbeat interval = %s, want 12h", Heartbeat)
 	}
 }
 

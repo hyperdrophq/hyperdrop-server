@@ -39,6 +39,42 @@ func (h *handler) getDDNS(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.ddnsOut())
 }
 
+// exportDDNSRecoveryToken is the deliberately narrow escape hatch for a
+// server (notably a Synology package) that claimed its free name itself. GET
+// /api/ddns stays sanitized forever; this separate POST requires step-up
+// authentication so a stolen device bearer cannot also steal the credential
+// that moves the server's public address.
+func (h *handler) exportDDNSRecoveryToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+		TOTP            string `json:"totp"`
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	u := reqUser(r)
+	if !h.requireCurrentPassword(w, u.Username, req.CurrentPassword) {
+		return
+	}
+	if err := h.verifySecondFactor(w, u.Username, req.TOTP); err != nil {
+		return
+	}
+	if h.ddns == nil {
+		writeError(w, http.StatusNotFound, "this server has no free domain")
+		return
+	}
+	st := h.ddns.Store().Snapshot()
+	if st.Name == "" || st.Token == "" {
+		writeError(w, http.StatusNotFound, "this server has no free domain")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name": st.Name, "fqdn": ddns.FQDN(st.Name), "token": st.Token,
+	})
+}
+
 // putDDNS gives the server a free name. A token adopts a name claimed
 // elsewhere: confirm it with the service, persist the name only once that
 // succeeds, adopt it as the server's domain, then start the heartbeat that

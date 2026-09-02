@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -71,6 +72,10 @@ type handler struct {
 	// server" at the manager instead of the API self-update. Empty on a
 	// normal VPS install.
 	channel string
+	// platform names the package family that must receive an update. The DSM
+	// package exports dsm6 or dsm7; ordinary VPS installs leave it empty.
+	// Non-secret and public beside arch: together they select the exact SPK.
+	platform string
 	// localPort is the HTTPS listen port /api/local-addresses joins onto the
 	// server's private addresses; empty in plain-HTTP mode, which reports no
 	// candidates (the client refuses a plain-HTTP local path anyway).
@@ -120,6 +125,7 @@ func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *d
 	h.dataDir = dataDir
 	h.updateStagingDir = updateDir
 	h.channel = channel
+	h.platform = os.Getenv("HYPERDROP_PLATFORM")
 	h.localPort = localPort
 	h.sessions = migrate.NewSessionStore(filepath.Join(dataDir, "migrate-session.json"))
 	// A destination that restarted mid-import must not let its sweepers resume
@@ -264,6 +270,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.admin(refuseReadOnly(h.st, h.putDomain)))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
+	// The claim token can move the server's public address, so a device token
+	// alone is not enough to read it. The handler step-up authenticates with
+	// the caller's current password and second factor before returning it.
+	mux.Handle("POST /api/ddns/recovery-token", h.admin(h.exportDDNSRecoveryToken))
 	mux.Handle("PUT /api/ddns", h.admin(refuseReadOnly(h.st, h.putDDNS)))
 	mux.Handle("DELETE /api/ddns", h.admin(refuseReadOnly(h.st, h.deleteDDNS)))
 	// Source-side migration control. NOT wrapped in refuseReadOnly: the
@@ -295,21 +305,25 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /card.png", h.ogImage)
 	mux.HandleFunc("GET /card-video.png", h.ogVideoImage)
 	mux.HandleFunc("GET /card/{id}/poster.jpg", h.posterImage)
-	mux.HandleFunc("GET /share/{id}", compressText(h.sharePage))
+	mux.HandleFunc("GET /share/{id}", compressText(h.brandedNotFound(h.sharePage)))
 	mux.HandleFunc("GET /share/{id}/status", compressText(h.shareStatus))
 	mux.HandleFunc("GET /thumb/{id}/{slug}", h.thumbImage)
-	mux.HandleFunc("GET /view/{id}/{path...}", h.viewFile)
-	mux.HandleFunc("GET /site/{id}", h.siteRoot)
-	mux.HandleFunc("GET /site/{id}/{path...}", h.siteFile)
-	mux.HandleFunc("GET /download/{id}/{path...}", h.downloadFile)
-	mux.HandleFunc("GET /zip/{id}", h.zipShare)
-	mux.HandleFunc("POST /unlock/{id}", h.passwordSubmit)
+	mux.HandleFunc("GET /view/{id}/{path...}", h.brandedNotFound(h.viewFile))
+	mux.HandleFunc("GET /site/{id}", h.brandedNotFound(h.siteRoot))
+	mux.HandleFunc("GET /site/{id}/{path...}", h.brandedNotFound(h.siteFile))
+	mux.HandleFunc("GET /download/{id}/{path...}", h.brandedNotFound(h.downloadFile))
+	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipShare))
+	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
 	// The receive-request surface: the upload page and the one ANONYMOUS
 	// write path the server has. The PUT wears the same write gates as
 	// every authed write; auth itself is the request id plus the password
 	// cookie when the request is protected.
-	mux.HandleFunc("GET /req/{id}", compressText(h.receivePage))
+	mux.HandleFunc("GET /req/{id}", compressText(h.brandedNotFound(h.receivePage)))
 	mux.HandleFunc("PUT /req/{id}/files/{name}", refuseReadOnly(h.st, refuseDegraded(h.st, h.receiveUpload)))
+	// The browser-facing fallback. The root pattern is least specific, so every
+	// route above keeps precedence while an unknown GET on either the free or
+	// custom domain gets a real page instead of net/http's plain-text default.
+	mux.HandleFunc("GET /", compressText(h.notFoundPage))
 	// Payload bytes answer only on files.<domain>; pages and the API only on
 	// <domain>. See origins.go for why that boundary is the fix and no
 	// response header is.
@@ -408,6 +422,9 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// though the version differs.
 	if h.channel != "" {
 		out["channel"] = h.channel
+	}
+	if h.platform == "dsm6" || h.platform == "dsm7" {
+		out["platform"] = h.platform
 	}
 	// The domain this server serves, so a client whose registry entry holds a
 	// bare IP can move its LINKS onto the name. Links are composed CLIENT-side

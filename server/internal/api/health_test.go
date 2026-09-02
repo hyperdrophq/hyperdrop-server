@@ -275,6 +275,40 @@ func TestHealthReportsTheInstallChannel(t *testing.T) {
 	}
 }
 
+// The platform and architecture are the two public, non-secret coordinates
+// a client needs to link to the exact DSM package rather than a release picker.
+func TestHealthReportsTheDSMPlatform(t *testing.T) {
+	t.Setenv("HYPERDROP_PLATFORM", "dsm7")
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewWithMigration(st, testUsers(t), "1.46.0", dom, nil, t.TempDir(), "", "synology", "")
+	if got := healthField(t, h, "platform"); got != "dsm7" {
+		t.Fatalf("platform = %v, want dsm7", got)
+	}
+}
+
+func TestHealthOmitsUnknownPlatform(t *testing.T) {
+	t.Setenv("HYPERDROP_PLATFORM", "something-else")
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewWithMigration(st, testUsers(t), "1.46.0", dom, nil, t.TempDir(), "", "synology", "")
+	if got := healthField(t, h, "platform"); got != nil {
+		t.Fatalf("unknown platform must be absent, got %v", got)
+	}
+}
+
 func healthField(t *testing.T, h http.Handler, key string) any {
 	t.Helper()
 	rec := doReq(t, h, "GET", "/api/health", "", "")

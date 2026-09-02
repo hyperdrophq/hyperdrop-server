@@ -53,6 +53,7 @@ func (c originClass) String() string {
 // waiting page for a pending payload link renders on the FILE origin and
 // polls it with a relative fetch(), which cannot follow a 308 cross-origin.
 var routeOrigins = map[string]originClass{
+	"/":                        anyHost,
 	"/card.png":                anyHost,
 	"/card-video.png":          anyHost,
 	"/card/{id}/poster.jpg":    anyHost,

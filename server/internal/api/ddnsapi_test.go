@@ -240,6 +240,93 @@ func TestDDNSRoutesAreAdminOnly(t *testing.T) {
 	}
 }
 
+func TestExportDDNSRecoveryTokenRequiresFreshPasswordAndReturnsHeldToken(t *testing.T) {
+	h := newTestAPI(t)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken,
+		`{"name":"alice","token":"tok-recovery"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body)
+	}
+
+	wrong := doReq(t, h, "POST", "/api/ddns/recovery-token", testToken,
+		`{"currentPassword":"wrong"}`)
+	if wrong.Code != http.StatusUnauthorized || strings.Contains(wrong.Body.String(), "tok-recovery") {
+		t.Fatalf("wrong password = %d %s", wrong.Code, wrong.Body)
+	}
+
+	rec := doReq(t, h, "POST", "/api/ddns/recovery-token", testToken,
+		`{"currentPassword":"`+testAdminPassword+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export = %d: %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Name, FQDN, Token string
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Name != "alice" || out.FQDN != "alice.hyperdrop.link" || out.Token != "tok-recovery" {
+		t.Fatalf("export = %+v", out)
+	}
+	// Export is a repeatable admin recovery action, not a one-time reveal.
+	again := doReq(t, h, "POST", "/api/ddns/recovery-token", testToken,
+		`{"currentPassword":"`+testAdminPassword+`"}`)
+	if again.Code != http.StatusOK || !strings.Contains(again.Body.String(), "tok-recovery") {
+		t.Fatalf("second export = %d: %s", again.Code, again.Body)
+	}
+}
+
+func TestExportDDNSRecoveryTokenRequiresSecondFactorWhenEnabled(t *testing.T) {
+	h := newTestAPI(t)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken,
+		`{"name":"alice","token":"tok-recovery"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body)
+	}
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+
+	missing := doReq(t, h, "POST", "/api/ddns/recovery-token", testToken,
+		`{"currentPassword":"`+testAdminPassword+`"}`)
+	if missing.Code != http.StatusUnauthorized || !strings.Contains(missing.Body.String(), "totp-required") {
+		t.Fatalf("missing code = %d %s", missing.Code, missing.Body)
+	}
+	rec := doReq(t, h, "POST", "/api/ddns/recovery-token", testToken,
+		`{"currentPassword":"`+testAdminPassword+`","totp":"`+nextCode(t, secret)+`"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "tok-recovery") {
+		t.Fatalf("valid step-up = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestExportDDNSRecoveryTokenIsAdminOnlyAndNeedsAConfiguredName(t *testing.T) {
+	h, um := newTestAPIWithUsers(t)
+	if rec := doReq(t, h, "POST", "/api/ddns/recovery-token", "",
+		`{"currentPassword":"anything"}`); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d, want 401", rec.Code)
+	}
+	nonAdmin := seedUser(t, um, "bob")
+	if rec := doReq(t, h, "POST", "/api/ddns/recovery-token", nonAdmin,
+		`{"currentPassword":"bob-pw"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin = %d, want 403", rec.Code)
+	}
+	rec := doReq(t, h, "POST", "/api/ddns/recovery-token", testToken,
+		`{"currentPassword":"`+testAdminPassword+`"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("no free domain = %d %s, want 404", rec.Code, rec.Body)
+	}
+}
+
+// Ordinary status must remain safe to poll and log. The recovery token only
+// ever appears on the separately authenticated export route.
+func TestGetDDNSNeverLeaksTheRecoveryToken(t *testing.T) {
+	h := newTestAPI(t)
+	if rec := doReq(t, h, "PUT", "/api/ddns", testToken,
+		`{"name":"alice","token":"tok-recovery"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/ddns", testToken, "")
+	if strings.Contains(rec.Body.String(), "tok-recovery") || strings.Contains(rec.Body.String(), `"token"`) {
+		t.Fatalf("GET leaked token: %s", rec.Body)
+	}
+}
+
 // putDDNS must post the update FIRST, THEN persist the name, THEN adopt the
 // domain: persisting before the service confirms the token would leave the
 // server reporting a name it does not actually hold whenever the token
