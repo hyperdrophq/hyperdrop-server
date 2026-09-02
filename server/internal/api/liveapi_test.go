@@ -124,6 +124,42 @@ func TestLivePerOwnerCapIs429(t *testing.T) {
 	}
 }
 
+func TestLiveResumePreservesIDAndSlug(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, liveCreateBodyOne)
+	body := fmt.Sprintf(`{"resume":%q,"name":"ignored","files":[`+
+		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, sh.ID)
+	rec := doReq(t, mux, "POST", "/api/live", testToken, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resume: %d %s", rec.Code, rec.Body)
+	}
+	var resumed liveShareOut
+	unmarshal(t, rec, &resumed)
+	if resumed.ID != sh.ID || resumed.Files[0].Slug != sh.Files[0].Slug {
+		t.Fatalf("resume changed links: before=%+v after=%+v", sh, resumed)
+	}
+}
+
+func TestLiveResumeRejectsChangedManifestAndAnotherOwner(t *testing.T) {
+	h := newTestLiveHandler(t)
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, liveCreateBodyOne)
+	changed := fmt.Sprintf(`{"resume":%q,"files":[`+
+		`{"path":"a.txt","size":6,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, sh.ID)
+	rec := doReq(t, mux, "POST", "/api/live", testToken, changed)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "live-resume-mismatch") {
+		t.Fatalf("changed resume: %d %s", rec.Code, rec.Body)
+	}
+
+	bobToken := seedUser(t, h.um, "bob")
+	unchanged := fmt.Sprintf(`{"resume":%q,"files":[`+
+		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, sh.ID)
+	if rec := doReq(t, mux, "POST", "/api/live", bobToken, unchanged); rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-owner resume: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // TestAJobBodyNeverCrossesAccounts is a security test: a second account must
 // not be able to see or claim jobs on a live share it does not own, and a
 // visitor parked on the real job must receive ZERO bytes from the attempt,

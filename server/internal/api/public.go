@@ -28,6 +28,10 @@ type resolution struct {
 	file     store.FileEntry
 	ok       bool
 	redirect string
+	// waitForAll gates a website file on the complete share. An index.html
+	// that landed first must not open a broken site while its assets are still
+	// uploading.
+	waitForAll bool
 }
 
 // fileRoute describes how one public payload route addresses a file and what
@@ -97,6 +101,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		}
 	}
 	res := rt.resolve(r, sh)
+	if res.waitForAll {
+		h.renderWaiting(w, sh, nil, true)
+		return
+	}
 	if res.redirect != "" {
 		http.Redirect(w, r, res.redirect, http.StatusMovedPermanently)
 		return

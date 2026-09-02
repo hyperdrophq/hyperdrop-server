@@ -19,10 +19,33 @@ func TestCodexConnectCreatesConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(data)
-	for _, want := range []string{"[mcp_servers.hyperdrop]", `command = "/apps/hyperdrop"`, `args = ["mcp"]`} {
+	for _, want := range []string{"[mcp_servers.hyperdrop]", `command = "/apps/hyperdrop"`, `args = ["mcp"]`,
+		`tool_timeout_sec = 86400`, `default_tools_approval_mode = "writes"`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("config missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestCodexConnectUpgradesLegacyEntry(t *testing.T) {
+	e, _ := testEnv(t)
+	legacy := "model = \"o4\"\n\n[mcp_servers.hyperdrop]\ncommand = \"/old/hyperdrop\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
+	os.MkdirAll(filepath.Dir(codexPath(e)), 0o755)
+	os.WriteFile(codexPath(e), []byte(legacy), 0o600)
+
+	if _, err := Connect(e, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(codexPath(e))
+	got := string(data)
+	for _, want := range []string{`command = "/apps/hyperdrop"`, `tool_timeout_sec = 86400`,
+		`default_tools_approval_mode = "writes"`, "[mcp_servers.other]", `command = "/bin/other"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("upgraded config missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "/old/hyperdrop") || strings.Count(got, codexHeader) != 1 {
+		t.Fatalf("legacy table was not replaced exactly once:\n%s", got)
 	}
 }
 

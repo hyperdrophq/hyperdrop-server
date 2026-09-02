@@ -50,7 +50,7 @@ func isHex(s string) bool {
 // encodeLookup answers GET /api/encodes?source=<sha>&profile=<p>: does this
 // account already hold an encode of that source under those settings?
 //
-// A separate route rather than reusing /link, because the client asks BEFORE
+// A separate route from the encoded-content commit, because the client asks BEFORE
 // it has anything to link into: the whole point is to skip the encode, and it
 // cannot create a share to hold a file it has decided not to make yet. Answers
 // only from the caller's own index (store.EncodeFor).

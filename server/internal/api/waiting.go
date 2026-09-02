@@ -126,6 +126,8 @@ func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Share, f *store.
 		d.Waiting = "Still uploading — the file will appear right here the moment it's ready."
 	case f != nil:
 		d.Waiting = "Still uploading — your download will start automatically the moment it's ready."
+	case willView:
+		d.Waiting = "Still uploading — this website will open automatically when all files are ready."
 	default:
 		d.Waiting = "Still uploading — your download will start automatically when all files are ready."
 	}

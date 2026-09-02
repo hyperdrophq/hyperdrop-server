@@ -24,8 +24,8 @@ osmin_for() { # $1 = dsm6|dsm7
     esac
 }
 
-build_one() { # $1 = GOARCH, $2 = synology arch name, $3 = GOARM ("" for none)
-    local goarch="$1" syno="$2" goarm="$3"
+build_one() { # $1 = GOARCH, $2 = filename/feed family, $3 = GOARM, $4 = INFO arch list
+    local goarch="$1" syno="$2" goarm="$3" info_arch="$4"
     local work
     work=$(mktemp -d)
     mkdir -p "$work/payload/bin"
@@ -44,7 +44,7 @@ build_one() { # $1 = GOARCH, $2 = synology arch name, $3 = GOARM ("" for none)
         PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG "$work/"
     local dsm
     for dsm in dsm7 dsm6; do
-        sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$syno/" \
+        sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
             -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/$(osmin_for $dsm)/" \
             INFO.in > "$work/INFO"
         local spk="$OUT/hyperdrop-$VERSION-$dsm-$syno.spk"
@@ -55,9 +55,13 @@ build_one() { # $1 = GOARCH, $2 = synology arch name, $3 = GOARM ("" for none)
     rm -rf "$work"
 }
 
-build_one amd64 x86_64 ""
-build_one arm64 aarch64 ""
-build_one arm armv7 7
+build_one amd64 x86_64 "" "x86_64"
+# Synology calls the 64-bit ARM package family armv8; aarch64 is the Linux
+# machine/Go architecture and remains the human-facing filename label.
+build_one arm64 aarch64 "" "armv8"
+# Several older 32-bit ARM platforms have their own Package Arch rather than
+# belonging to Synology's small armv7 family, but run the same GOARM=7 binary.
+build_one arm armv7 7 "armv7 alpine alpine4k armada370 armada375 armada38x armadaxp comcerto2k cypress dakota hawkeye hi3535 ipq806x monaco northstarplus"
 
 # Verify: members present, binaries static, checksum honest.
 for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do

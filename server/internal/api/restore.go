@@ -59,7 +59,7 @@ func (h *handler) restorePreflight(w http.ResponseWriter, r *http.Request) {
 
 // restoreBlobsMissing reports which of the archive's blobs this server still
 // needs: the set difference that makes a re-run a cheap delta. Discloses
-// nothing POST /api/shares/{id}/link does not already.
+// nothing the encoded-result commit does not already.
 func (h *handler) restoreBlobsMissing(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	var in struct {

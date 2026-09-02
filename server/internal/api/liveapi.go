@@ -88,6 +88,7 @@ func liveShareOf(rec live.Record) store.Share {
 // stored share's manifest does.
 func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Resume   string `json:"resume"`
 		Name     string `json:"name"`
 		Folder   bool   `json:"folder"`
 		Password string `json:"password"`
@@ -149,6 +150,27 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 	}
 	u := reqUser(r)
 	rec := live.Record{Name: req.Name, Owner: u.Username, Folder: req.Folder, ZipSize: req.ZipSize, Listing: req.Listing}
+	for _, f := range req.Files {
+		rec.Files = append(rec.Files, live.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
+	}
+	if req.Resume != "" {
+		if !store.ValidID(req.Resume) {
+			writeError(w, http.StatusBadRequest, "invalid live share id")
+			return
+		}
+		resumed, err := h.liveReg.Resume(req.Resume, rec)
+		switch err {
+		case nil:
+			writeJSON(w, http.StatusOK, toShareOut(liveShareOf(resumed), u.IsAdmin()))
+		case live.ErrResumeMismatch:
+			writeErrorCode(w, http.StatusConflict, "live-resume-mismatch",
+				"the local files changed since this live share stopped")
+		default:
+			writeErrorCode(w, http.StatusNotFound, "live-share-ended",
+				"this live share can no longer be resumed")
+		}
+		return
+	}
 	if req.Password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 		if err != nil {
@@ -156,9 +178,6 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rec.PasswordHash = string(hash)
-	}
-	for _, f := range req.Files {
-		rec.Files = append(rec.Files, live.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
 	}
 	rec, err = h.liveReg.Create(rec)
 	if err == live.ErrTooMany {

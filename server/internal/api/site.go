@@ -38,6 +38,7 @@ const indexName = "index.html"
 // siteResolve addresses a file by its relative path, with directory requests
 // resolving to their index.
 func siteResolve(r *http.Request, sh store.Share) resolution {
+	waitForAll := sh.Entry != "" && sh.AnyPending()
 	// The client mints every relpath as NFC (core/relpath), but a browser
 	// sends whatever the page's author typed, and a Mac very often stores an
 	// accented name decomposed. Two spellings of café.css would otherwise be
@@ -47,19 +48,19 @@ func siteResolve(r *http.Request, sh store.Share) resolution {
 	// A directory request — the share root, or any path ending in a slash.
 	if rel == "" || strings.HasSuffix(rel, "/") {
 		if f, ok := fileByPath(sh, rel+indexName); ok {
-			return resolution{file: f, ok: true}
+			return resolution{file: f, ok: true, waitForAll: waitForAll}
 		}
 		return resolution{}
 	}
 	if f, ok := fileByPath(sh, rel); ok {
-		return resolution{file: f, ok: true}
+		return resolution{file: f, ok: true, waitForAll: waitForAll}
 	}
 	// Not a file, but a directory that holds an index. Send the browser to
 	// the trailing-slash form rather than serving it here: without the slash,
 	// a relative href inside that page resolves against its PARENT, so every
 	// asset would be looked up one directory too high.
 	if _, ok := fileByPath(sh, rel+"/"+indexName); ok {
-		return resolution{redirect: sitePath(sh.ID, rel+"/")}
+		return resolution{redirect: sitePath(sh.ID, rel+"/"), waitForAll: waitForAll}
 	}
 	return resolution{}
 }
@@ -96,9 +97,8 @@ func sitePath(id, rel string) string {
 //   - It names a file the share actually holds. The value is stored without
 //     being checked against the file list (it is set at creation, when a
 //     manifest's files are all still pending), so this is where it is
-//     resolved. Pending counts: a pending entry serves the waiting page, which
-//     is the whole point of early links, and a link that changed what it did
-//     the moment the upload finished would be worse.
+//     resolved. Pending counts, but the site stays on the whole-share waiting
+//     page until every asset is committed.
 //   - No password. /site refuses a protected share outright, so redirecting
 //     to it would be a redirect to a 404.
 func siteEntryURL(sh store.Share) string {

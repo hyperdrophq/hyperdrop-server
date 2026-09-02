@@ -372,6 +372,10 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
 	if site := siteEntryURL(sh); site != "" && r.URL.Query().Get("files") != "1" {
+		if sh.AnyPending() {
+			h.renderWaiting(w, sh, nil, true)
+			return
+		}
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}

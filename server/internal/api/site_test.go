@@ -249,6 +249,44 @@ func TestAnEntryPointRedirectsTheShareLink(t *testing.T) {
 	}
 }
 
+// A website is one unit from the visitor's point of view. Landing on an early
+// index.html while CSS, scripts or images are still pending renders a broken
+// site, so both the share link and direct site paths wait for the full
+// manifest rather than only for the requested file.
+func TestWebsiteWaitsUntilEveryFileIsUploaded(t *testing.T) {
+	h, _ := withDomain(t, "drop.example.com")
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"name":"site","folder":true,"entry":"index.html","files":[{"path":"index.html","size":5},{"path":"style.css","size":6}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	uploadGetSlug(t, h, cr.ID, "index.html", "index")
+
+	for _, got := range []*httptest.ResponseRecorder{
+		pageGet(t, h, "/share/"+cr.ID),
+		fileGet(t, h, "/site/"+cr.ID+"/index.html"),
+	} {
+		if got.Code != http.StatusOK {
+			t.Fatalf("pending website = %d, want waiting page", got.Code)
+		}
+		body := got.Body.String()
+		if !strings.Contains(body, "website will open automatically") ||
+			!strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
+			t.Fatalf("pending website did not show whole-share progress: %s", body)
+		}
+	}
+
+	uploadGetSlug(t, h, cr.ID, "style.css", "styles")
+	if got := pageGet(t, h, "/share/"+cr.ID); got.Code != http.StatusFound {
+		t.Fatalf("completed /share = %d, want redirect", got.Code)
+	}
+	if got := fileGet(t, h, "/site/"+cr.ID+"/index.html"); got.Code != http.StatusOK || got.Body.String() != "index" {
+		t.Fatalf("completed site = %d %q", got.Code, got.Body)
+	}
+}
+
 // The entry is stored without being checked against the file list, because it
 // is set at creation when a manifest's files are all still pending. So it is
 // resolved here, and a value naming nothing falls back to the listing rather

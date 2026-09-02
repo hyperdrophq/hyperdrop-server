@@ -50,27 +50,11 @@ func TestListSharesViewable(t *testing.T) {
 	}
 }
 
-func TestLinkEchoAndUploadStatusViewable(t *testing.T) {
+func TestUploadStatusCarriesViewable(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "v")
-	body := "dedup text"
-	echo := uploadEcho(t, h, id, "a.txt", body)
-	sha, _ := echo["sha256"].(string)
-
-	// Dedup link echo carries viewable.
-	link, _ := json.Marshal(map[string]any{"path": "b.txt", "sha256": sha, "size": len(body)})
-	rec := doReq(t, h, "POST", "/api/shares/"+id+"/link", testToken, string(link))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("link: status %d: %s", rec.Code, rec.Body)
-	}
-	var out map[string]any
-	unmarshal(t, rec, &out)
-	if out["viewable"] != true {
-		t.Errorf("link echo viewable = %v, want true", out["viewable"])
-	}
-
-	// Complete upload-status carries viewable.
-	rec = doReq(t, h, "GET", "/api/shares/"+id+"/uploads/a.txt", testToken, "")
+	uploadEcho(t, h, id, "a.txt", "text")
+	rec := doReq(t, h, "GET", "/api/shares/"+id+"/uploads/a.txt", testToken, "")
 	var st map[string]any
 	unmarshal(t, rec, &st)
 	if st["complete"] != true || st["viewable"] != true {

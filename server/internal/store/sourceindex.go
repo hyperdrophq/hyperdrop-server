@@ -11,8 +11,8 @@ import (
 //
 // **Keyed per OWNER, and that is a security boundary rather than tidiness.**
 //
-// Content-addressed dedup is safe because a content hash IS the content:
-// `/link` by sha256 cannot lie, and knowing the hash is proof of possession.
+// A content hash identifies the stored encoded result, but source metadata is
+// only a client assertion and therefore remains owner-scoped.
 // `SourceSHA256` is different. It is an ASSERTION by the uploading client and
 // nothing can verify it: the server has no encoder, never sees the source, and
 // so cannot check that blob B really is an encode of source X.

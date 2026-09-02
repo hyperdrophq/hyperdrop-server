@@ -1,6 +1,6 @@
-// Package live holds shares that exist only while their owner's client is
-// connected. Nothing here touches the disk, deliberately: the whole feature
-// is that the server relays and stores nothing. See
+// Package live holds shares relayed by their owner's client. A disconnected
+// relay stays in memory for a short resume grace; nothing here touches disk,
+// deliberately: the server relays and stores no file bytes. See
 // the design notes
 package live
 
@@ -16,7 +16,10 @@ const (
 	defaultMaxPerOwner  = 3
 )
 
-var ErrTooMany = errors.New("too many live shares for this account")
+var (
+	ErrTooMany        = errors.New("too many live shares for this account")
+	ErrResumeMismatch = errors.New("live share sources no longer match")
+)
 
 type File struct {
 	Path  string
@@ -128,6 +131,39 @@ func (g *Registry) Create(rec Record) (Record, error) {
 	}
 	g.shares[rec.ID] = &liveShare{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet()}
 	return rec, nil
+}
+
+// Resume reattaches a relay after its app/CLI process disappeared. The
+// public ID, slugs and edited metadata stay exactly as they were. The newly
+// expanded local manifest must describe the same bytes; otherwise serving a
+// different tree behind an already-shared link would be a silent replacement.
+func (g *Registry) Resume(id string, candidate Record) (Record, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.sweepLocked()
+	s, ok := g.shares[id]
+	if !ok || s.rec.Owner != candidate.Owner {
+		return Record{}, ErrNoShare
+	}
+	if s.rec.Folder != candidate.Folder || s.rec.ZipSize != candidate.ZipSize ||
+		!sameFiles(s.rec.Files, candidate.Files) {
+		return Record{}, ErrResumeMismatch
+	}
+	s.lastSeen = g.cfg.Now()
+	return s.rec, nil
+}
+
+func sameFiles(a, b []File) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Path != b[i].Path || a[i].Size != b[i].Size ||
+			a[i].Mime != b[i].Mime || !a[i].MTime.Equal(b[i].MTime) {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *Registry) Get(id string) (Record, bool) {

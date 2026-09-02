@@ -19,7 +19,7 @@ func uploadEncoded(t *testing.T, h http.Handler, token, id, name, body, srcSHA, 
 func linkBySource(t *testing.T, h http.Handler, token, id, name, srcSHA, profile string) int {
 	t.Helper()
 	body := fmt.Sprintf(`{"path":%q,"sourceSha256":%q,"encodeProfile":%q}`, name, srcSHA, profile)
-	return doReq(t, h, "POST", "/api/shares/"+id+"/link", token, body).Code
+	return doReq(t, h, "POST", "/api/shares/"+id+"/encoded", token, body).Code
 }
 
 const srcHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -75,7 +75,7 @@ func TestSourceMetaIsValidated(t *testing.T) {
 	id := createShare(t, h, "s")
 	// A hash with no profile cannot be matched safely.
 	body := fmt.Sprintf(`{"path":"a.mp4","sourceSha256":%q}`, srcHash)
-	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/link", testToken, body); rec.Code != http.StatusBadRequest {
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/encoded", testToken, body); rec.Code != http.StatusBadRequest {
 		t.Errorf("hash without profile = %d, want 400", rec.Code)
 	}
 	// Not hex, wrong length, non-printable profile.
@@ -83,7 +83,7 @@ func TestSourceMetaIsValidated(t *testing.T) {
 		`{"path":"a.mp4","sourceSha256":"zzzz","encodeProfile":"p"}`,
 		fmt.Sprintf(`{"path":"a.mp4","sourceSha256":%q,"encodeProfile":"a b"}`, srcHash),
 	} {
-		if rec := doReq(t, h, "POST", "/api/shares/"+id+"/link", testToken, b); rec.Code != http.StatusBadRequest {
+		if rec := doReq(t, h, "POST", "/api/shares/"+id+"/encoded", testToken, b); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s = %d, want 400", b, rec.Code)
 		}
 	}

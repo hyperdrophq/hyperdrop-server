@@ -30,14 +30,15 @@ func (c codex) connected(e Env) bool {
 	return err == nil && strings.Contains(string(data), codexHeader)
 }
 func (c codex) snippet(e Env) string {
-	return fmt.Sprintf("%s\ncommand = %q\nargs = [\"mcp\"]", codexHeader, e.BinPath)
+	return fmt.Sprintf("%s\ncommand = %q\nargs = [\"mcp\"]\ntool_timeout_sec = 86400\ndefault_tools_approval_mode = \"writes\"", codexHeader, e.BinPath)
 }
 func (codex) hint() string {
-	return "Restart Codex to load the connection (servers are read at startup)."
+	return "Restart Codex or start a new Codex session to load this connection."
 }
 
-// connect appends our table; a table header at EOF is always valid TOML, so
-// no TOML dependency is needed.
+// connect appends or upgrades our table. Replacing the whole table also moves
+// legacy two-line entries onto the current timeout and approval policy while
+// preserving every neighboring Codex setting.
 func (c codex) connect(e Env) error {
 	path := c.configPath(e)
 	data, err := os.ReadFile(path)
@@ -46,15 +47,16 @@ func (c codex) connect(e Env) error {
 	}
 	content := string(data)
 	if strings.Contains(content, codexHeader) {
-		return nil // already connected
+		content = stripTOMLTable(content, codexHeader)
 	}
-	if content != "" && !strings.HasSuffix(content, "\n") {
-		content += "\n"
-	}
+	content = strings.TrimRight(content, "\n")
 	if content != "" {
-		content += "\n"
+		content += "\n\n"
 	}
 	content += c.snippet(e) + "\n"
+	if content == string(data) {
+		return nil
+	}
 	return writeConfig(path, []byte(content))
 }
 

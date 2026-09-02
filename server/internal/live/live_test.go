@@ -72,6 +72,34 @@ func TestMarkSeenResetsGrace(t *testing.T) {
 	}
 }
 
+func TestResumeKeepsIdentityAndRejectsChangedSources(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	mtime := now.Add(-time.Hour)
+	original, err := g.Create(Record{Owner: "amy", Folder: true, ZipSize: 99,
+		Files: []File{{Path: "a.txt", Size: 3, Mime: "text/plain", MTime: mtime}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(4 * time.Minute)
+	resumed, err := g.Resume(original.ID, Record{Owner: "amy", Folder: true, ZipSize: 99,
+		Files: []File{{Path: "a.txt", Size: 3, Mime: "text/plain", MTime: mtime}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.ID != original.ID || resumed.Files[0].Slug != original.Files[0].Slug {
+		t.Fatalf("resume changed public identity: before=%+v after=%+v", original, resumed)
+	}
+	if _, err := g.Resume(original.ID, Record{Owner: "amy", Folder: true, ZipSize: 99,
+		Files: []File{{Path: "a.txt", Size: 4, Mime: "text/plain", MTime: mtime}}}); err != ErrResumeMismatch {
+		t.Fatalf("changed source = %v, want ErrResumeMismatch", err)
+	}
+	if _, err := g.Resume(original.ID, Record{Owner: "bob", Folder: true, ZipSize: 99,
+		Files: []File{{Path: "a.txt", Size: 3, Mime: "text/plain", MTime: mtime}}}); err != ErrNoShare {
+		t.Fatalf("other owner = %v, want ErrNoShare", err)
+	}
+}
+
 func TestOnlineFollowsOfflineAfter(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)

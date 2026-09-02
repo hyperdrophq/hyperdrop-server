@@ -232,7 +232,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadFile))))
 	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, h.deleteFile)))
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
-	mux.Handle("POST /api/shares/{id}/link", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkFile))))
+	mux.Handle("POST /api/shares/{id}/encoded", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkEncodedFile))))
 	mux.Handle("PUT /api/shares/{id}/poster", h.auth(refuseReadOnly(h.st, h.setPoster)))
 	// A media share's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
@@ -635,7 +635,7 @@ func (h *handler) ownedShare(w http.ResponseWriter, r *http.Request) (store.Shar
 }
 
 // ownedShareMeta is ownedShare for the routes that never touch the file
-// list (upload, /link, batch): a meta-only read, so the ownership gate on
+// list (upload, encoded reuse, batch): a meta-only read, so the ownership gate on
 // the per-file hot path costs O(1) instead of a full entries replay.
 func (h *handler) ownedShareMeta(w http.ResponseWriter, r *http.Request) (store.Share, users.User, bool) {
 	return h.ownedShareVia(w, r, h.st.GetMeta)
@@ -1332,17 +1332,12 @@ func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string,
 	return entry, true
 }
 
-// linkFile is the dedup skip-upload: if the server already holds content
-// with the client's hash, it links it into the share — 201 like a completed
-// upload. 404 "no blob" tells the client to PUT the bytes normally.
-func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
+// linkEncodedFile commits an earlier encode owned by this account into a new
+// share. This is narrowly scoped encode reuse, not a general content-hash
+// upload shortcut.
+func (h *handler) linkEncodedFile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Path   string `json:"path"`
-		SHA256 string `json:"sha256"`
-		Size   int64  `json:"size"`
-		// The alternative key: "do you already hold an encode of THIS
-		// source under THESE settings?" Answered from the caller's own
-		// index only (store.EncodeFor), never server-wide.
+		Path          string `json:"path"`
 		SourceSHA256  string `json:"sourceSha256"`
 		EncodeProfile string `json:"encodeProfile"`
 	}
@@ -1355,31 +1350,23 @@ func (h *handler) linkFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	cm := store.CommitMeta{}
-	sha, size := req.SHA256, req.Size
-	// Source-hash mode: resolve to a content hash first. The size comes from
-	// the stored blob, because a client asking this question has NOT encoded
-	// anything and cannot know how big the answer is.
-	if req.SourceSHA256 != "" || req.EncodeProfile != "" {
-		cm = store.CommitMeta{
-			SourceSHA256:  strings.ToLower(strings.TrimSpace(req.SourceSHA256)),
-			EncodeProfile: strings.TrimSpace(req.EncodeProfile),
-		}
-		if !validSourceMeta(cm) {
-			writeError(w, http.StatusBadRequest, "invalid sourceSha256 or encodeProfile")
-			return
-		}
-		found, ok := h.st.EncodeFor(user.Username, cm.SourceSHA256, cm.EncodeProfile)
-		if !ok {
-			writeError(w, http.StatusNotFound, "no encode for that source")
-			return
-		}
-		sha = found
-		size = h.st.BlobSize(found)
-		if size <= 0 {
-			writeError(w, http.StatusNotFound, "no blob")
-			return
-		}
+	cm := store.CommitMeta{
+		SourceSHA256:  strings.ToLower(strings.TrimSpace(req.SourceSHA256)),
+		EncodeProfile: strings.TrimSpace(req.EncodeProfile),
+	}
+	if !validSourceMeta(cm) || cm.SourceSHA256 == "" {
+		writeError(w, http.StatusBadRequest, "invalid sourceSha256 or encodeProfile")
+		return
+	}
+	sha, ok := h.st.EncodeFor(user.Username, cm.SourceSHA256, cm.EncodeProfile)
+	if !ok {
+		writeError(w, http.StatusNotFound, "no encode for that source")
+		return
+	}
+	size := h.st.BlobSize(sha)
+	if size <= 0 {
+		writeError(w, http.StatusNotFound, "no blob")
+		return
 	}
 	entry, err := h.st.LinkExisting(r.PathValue("id"), req.Path, sha, size, cm)
 	switch {
