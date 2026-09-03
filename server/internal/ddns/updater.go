@@ -2,6 +2,8 @@ package ddns
 
 import (
 	"context"
+	crand "crypto/rand"
+	"encoding/base64"
 	"errors"
 	"log"
 	"math/rand"
@@ -10,18 +12,17 @@ import (
 )
 
 const (
-	// The address is checked this often and posted far less. One DNS query a
-	// minute costs us nothing; a post per minute per server would exhaust
-	// the names service's daily budget at about seventy servers.
-	TickInterval = 60 * time.Second
+	// Public address observation is a credential-free request to HyperDrop's
+	// names service. Five minutes detects a changed home address promptly while
+	// jittering the fleet far below a request per server per minute.
+	TickInterval = 5 * time.Minute
 	// A post happens at least this often even when nothing moved, because
 	// the service releases a name after sixty days of silence.
 	Heartbeat = 12 * time.Hour
 	// MaxBackoff caps how long a persistently failing server waits between
-	// attempts. Without a cap, a server that cannot reach the service (an
-	// IPv6-only box against a service that answers 400) would retry every
-	// tick forever, spending the daily post budget in a single day; capped
-	// at an hour it settles near the heartbeat rate instead.
+	// attempts. It prevents a disconnected fleet from hammering the service
+	// on every tick while still recovering within an hour once connectivity
+	// returns.
 	MaxBackoff = time.Hour
 )
 
@@ -40,8 +41,10 @@ type Updater struct {
 	// stop is nil exactly when no loop is running; a fresh channel is
 	// allocated on every Start, so a Stop from an earlier run can never
 	// reach a later one.
-	runMu sync.Mutex
-	stop  chan struct{}
+	runMu    sync.Mutex
+	stop     chan struct{}
+	done     chan struct{}
+	stopping bool
 
 	// tickMu serializes Tick: PUT /api/ddns forces one while the run loop
 	// may be ticking on its own schedule, and both reading the same
@@ -103,8 +106,9 @@ func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, 
 	return res, nil
 }
 
-// Take claims a name for this install and starts holding it: claim,
-// persist, then post the first update so the address is published.
+// Take claims a name for this install and starts holding it: durably stage a
+// generated token, claim idempotently, confirm locally, then post the first
+// update so the address is published.
 // Adoption is the caller's, because boot and PUT /api/ddns adopt at
 // different moments.
 //
@@ -114,19 +118,41 @@ func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, 
 func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
-	if st := u.store.Snapshot(); st.Name != "" && st.Token != "" {
+	st := u.store.Snapshot()
+	if st.Pending && st.Name == name {
+		return u.finishClaimLocked(ctx, st)
+	}
+	if st.Name != "" && st.Token != "" {
 		return nil
 	}
-	res, err := u.names.Claim(ctx, name, serverID)
+	return u.beginClaimLocked(ctx, name, serverID)
+}
+
+func (u *Updater) beginClaimLocked(ctx context.Context, name, serverID string) error {
+	raw := make([]byte, 32)
+	if _, err := crand.Read(raw); err != nil {
+		return err
+	}
+	if err := u.store.BeginClaim(name, base64.RawURLEncoding.EncodeToString(raw), serverID); err != nil {
+		return err
+	}
+	return u.finishClaimLocked(ctx, u.store.Snapshot())
+}
+
+func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
+	_, err := u.names.Claim(ctx, st.Name, st.ServerID, st.Token)
 	if err != nil {
 		// Store.Record is a no-op with no name held, and a refused claim
 		// leaves no name held, so the reason is kept here instead of on
 		// the store: ddnsOut reports it when the store holds no name.
 		u.lastClaimError = err.Error()
+		if errors.Is(err, ErrNameTaken) || errors.Is(err, ErrNameRefused) || errors.Is(err, ErrClaimRateLimited) {
+			_ = u.store.Clear()
+		}
 		return err
 	}
 	u.lastClaimError = ""
-	if err := u.store.Set(res.Name, res.Token); err != nil {
+	if err := u.store.ConfirmClaim(); err != nil {
 		return err
 	}
 	// A name just claimed has never posted, so any backoff this updater was
@@ -139,7 +165,67 @@ func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 	return u.postLocked(ctx)
 }
 
-// LastClaimError is why the most recent Take was refused, or empty if none
+// Choose is the single product operation for a managed name. A fresh server
+// claims it itself; a server already holding a different active name moves
+// the same recovery token atomically. Keeping this orchestration on the
+// server means the operative token never has to cross the app just to change
+// an address, and every setup surface follows one path.
+func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	st := u.store.Snapshot()
+	if st.Pending {
+		if st.Name == name {
+			return u.finishClaimLocked(ctx, st)
+		}
+		if err := u.names.Release(ctx, st.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
+			return err
+		}
+		if err := u.store.Clear(); err != nil {
+			return err
+		}
+		st = State{}
+	}
+	if st.Name == "" || st.Token == "" {
+		return u.beginClaimLocked(ctx, name, serverID)
+	}
+	if st.Name != name {
+		if _, err := u.names.Replace(ctx, st.Token, name); err != nil {
+			return err
+		}
+		// If persistence fails, a retry is recoverable: Replace is idempotent
+		// for the token's already-selected tentative target.
+		if err := u.store.Set(name, st.Token); err != nil {
+			return err
+		}
+		u.failStreak = 0
+		u.backoffUntil = time.Time{}
+	}
+	return u.postLocked(ctx)
+}
+
+// Release removes DNS and returns the managed name to the pool before the
+// local token is forgotten. A failed central release therefore remains
+// retryable instead of silently leaking a name for sixty days.
+func (u *Updater) Release(ctx context.Context) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	st := u.store.Snapshot()
+	if st.Name == "" || st.Token == "" {
+		return nil
+	}
+	if err := u.names.Release(ctx, st.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
+		return err
+	}
+	if err := u.store.Clear(); err != nil {
+		return err
+	}
+	u.failStreak = 0
+	u.backoffUntil = time.Time{}
+	return nil
+}
+
+// LastClaimError is why the most recent claim was refused, or empty if none
 // has been refused or the most recent one succeeded.
 func (u *Updater) LastClaimError() string {
 	u.tickMu.Lock()
@@ -149,7 +235,7 @@ func (u *Updater) LastClaimError() string {
 
 // Tick decides whether to post, and posts. It is exported so PUT /api/ddns
 // can force one the moment a name is configured, rather than leaving the
-// user's records unwritten until the next minute.
+// user's records unwritten until the next scheduled tick.
 func (u *Updater) Tick(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -162,6 +248,9 @@ func (u *Updater) Tick(ctx context.Context) error {
 // functions rather than Tick calling itself.
 func (u *Updater) postLocked(ctx context.Context) error {
 	st := u.store.Snapshot()
+	if st.Pending {
+		return u.finishClaimLocked(ctx, st)
+	}
 	if st.Name == "" || st.Token == "" {
 		return nil
 	}
@@ -177,12 +266,10 @@ func (u *Updater) postLocked(ctx context.Context) error {
 	now := nowTime.Unix()
 
 	// Two reasons to post, and only two: the address moved, or the scheduled
-	// heartbeat is due. The probe is only a TRIGGER, so it is compared
-	// against the PREVIOUS PROBE, never against LastIP: what the names
-	// service writes is the source address of ITS OWN connection, a
-	// different observer that can disagree with this server's probe
-	// forever (a multi-homed server, an intercepting resolver) without the
-	// address ever having moved. An unknown probe is no news, so it
+	// heartbeat is due. The unauthenticated observation is only a TRIGGER,
+	// so it is compared against the PREVIOUS PROBE, never against LastIP:
+	// it and the authenticated update use separate connections and can take
+	// different egress paths on a multi-homed server. An unknown probe is no news, so it
 	// triggers nothing; the heartbeat still fires and the service writes
 	// whatever source address it sees. A row that has never posted has
 	// LastUpdate zero, which is always overdue, so the very first tick
@@ -242,9 +329,12 @@ func (u *Updater) Start(ctx context.Context) {
 		return
 	}
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	u.stop = stop
+	u.done = done
+	u.stopping = false
 	u.runMu.Unlock()
-	go u.run(ctx, stop)
+	go u.run(ctx, stop, done)
 }
 
 // Stop ends the running loop, if one is running, and is safe to call from
@@ -252,12 +342,17 @@ func (u *Updater) Start(ctx context.Context) {
 // does nothing.
 func (u *Updater) Stop() {
 	u.runMu.Lock()
-	defer u.runMu.Unlock()
 	if u.stop == nil {
+		u.runMu.Unlock()
 		return
 	}
-	close(u.stop)
-	u.stop = nil
+	stop, done := u.stop, u.done
+	if !u.stopping {
+		close(stop)
+		u.stopping = true
+	}
+	u.runMu.Unlock()
+	<-done
 }
 
 // run is the loop Start launches: it ticks until the context ends or Stop
@@ -270,18 +365,21 @@ func (u *Updater) Stop() {
 // call was given, rather than unconditionally clearing u.stop, means a
 // goroutine finishing late (after Stop already opened a fresh one for a
 // new Start) never clobbers the run it does not own.
-func (u *Updater) run(ctx context.Context, stop chan struct{}) {
+func (u *Updater) run(ctx context.Context, stop, done chan struct{}) {
 	defer func() {
 		u.runMu.Lock()
 		if u.stop == stop {
 			u.stop = nil
+			u.done = nil
+			u.stopping = false
 		}
+		close(done)
 		u.runMu.Unlock()
 	}()
 	for {
 		if err := u.Tick(ctx); err != nil {
 			if errors.Is(err, ErrReleased) || errors.Is(err, ErrUnknownToken) {
-				// Terminal: the name is not ours. Retrying every minute
+				// Terminal: the name is not ours. Retrying every tick
 				// would achieve nothing, and GET /api/ddns carries the
 				// reason for the app to show.
 				log.Printf("ddns: %v; the updater is stopping", err)

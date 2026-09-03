@@ -2,9 +2,11 @@ package ddns
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,6 +14,208 @@ import (
 	"testing"
 	"time"
 )
+
+func emptyUpdaterFor(t *testing.T, srv *httptest.Server) (*Updater, *Store) {
+	t.Helper()
+	store, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewUpdater(store, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) {
+		return "203.0.113.7", true
+	}), store
+}
+
+func TestChooseClaimsPersistsAndPublishesAFreshName(t *testing.T) {
+	var calls []string
+	var claimToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.URL.Path)
+		switch r.URL.Path {
+		case "/v1/claim":
+			var body struct {
+				Token string `json:"token"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			claimToken = body.Token
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"alice","expiresAt":9}`))
+		case "/v1/update":
+			if r.Header.Get("Authorization") != "Bearer "+claimToken {
+				t.Errorf("update authorization = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = w.Write([]byte(`{"ip":"203.0.113.7","state":"tentative","expiresAt":99}`))
+		}
+	}))
+	defer srv.Close()
+	u, store := emptyUpdaterFor(t, srv)
+	if err := u.Choose(context.Background(), "alice", "server-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Snapshot(); got.Name != "alice" || got.Token == "" || got.Token != claimToken || got.LastIP != "203.0.113.7" || got.Pending {
+		t.Fatalf("state = %+v", got)
+	}
+	if strings.Join(calls, ",") != "/v1/claim,/v1/update" {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestPendingClaimResumesWithTheSameTokenAfterARestart(t *testing.T) {
+	var attempts atomic.Int64
+	var firstToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/claim" {
+			var body struct {
+				Token string `json:"token"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if firstToken == "" {
+				firstToken = body.Token
+			} else if body.Token != firstToken {
+				t.Errorf("retry token %q, want %q", body.Token, firstToken)
+			}
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"alice","expiresAt":9}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","state":"tentative","expiresAt":99}`))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "ddns")
+	store, _ := Load(path)
+	u := NewUpdater(store, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	if err := u.Choose(context.Background(), "alice", "server-1"); err == nil {
+		t.Fatal("first uncertain claim did not fail")
+	}
+	if got := store.Snapshot(); !got.Pending || got.Token == "" {
+		t.Fatalf("uncertain claim was not staged: %+v", got)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u = NewUpdater(reloaded, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(); got.Pending || !reloaded.Configured() || got.Token != firstToken {
+		t.Fatalf("resumed state = %+v", got)
+	}
+}
+
+func TestChooseReplacesWithTheExistingTokenAndPublishes(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		if r.URL.Path == "/v1/replace" {
+			_, _ = w.Write([]byte(`{"name":"bravo","expiresAt":9}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7","state":"tentative","expiresAt":99}`))
+	}))
+	defer srv.Close()
+	u, store := updaterFor(t, srv, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	if err := u.Choose(context.Background(), "bravo", "server-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Snapshot(); got.Name != "bravo" || got.Token != "tok" {
+		t.Fatalf("state = %+v", got)
+	}
+	if strings.Join(calls, ",") != "/v1/replace,/v1/update" {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestChooseCanRetryAfterCentralReplaceOutrunsLocalPersistence(t *testing.T) {
+	var replacements atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/replace":
+			replacements.Add(1)
+			_, _ = w.Write([]byte(`{"name":"bravo","expiresAt":9}`))
+		case "/v1/update":
+			_, _ = w.Write([]byte(`{"ip":"203.0.113.7","state":"tentative","expiresAt":99}`))
+		}
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Load(filepath.Join(stateDir, "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set("alice", "tok"); err != nil {
+		t.Fatal(err)
+	}
+	away := filepath.Join(root, "state-away")
+	if err := os.Rename(stateDir, away); err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(store, &Client{BaseURL: srv.URL}, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	if err := u.Choose(context.Background(), "bravo", "server-1"); err == nil {
+		t.Fatal("missing state directory did not fail persistence")
+	}
+	if err := os.Rename(away, stateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Choose(context.Background(), "bravo", "server-1"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if replacements.Load() != 2 || store.Snapshot().Name != "bravo" {
+		t.Fatalf("replacements %d state %+v", replacements.Load(), store.Snapshot())
+	}
+}
+
+func TestReleaseForgetsNothingUntilTheRegistryAcceptsIt(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"released":true}`))
+	}))
+	defer srv.Close()
+	u, store := updaterFor(t, srv, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	if err := u.Release(context.Background()); err == nil {
+		t.Fatal("failed release returned success")
+	}
+	if got := store.Snapshot(); got.Name != "alice" || got.Token != "tok" {
+		t.Fatalf("failed release forgot state: %+v", got)
+	}
+	fail.Store(false)
+	if err := u.Release(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Snapshot(); got.Name != "" || got.Token != "" {
+		t.Fatalf("successful release kept state: %+v", got)
+	}
+}
+
+func TestReleaseClearsStateWhenTheRegistryAlreadyForgotTheToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	u, store := updaterFor(t, srv, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	if err := u.Release(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if store.Configured() || store.Snapshot().Token != "" {
+		t.Fatalf("unknown central token was kept: %+v", store.Snapshot())
+	}
+}
 
 // A service that counts posts and answers with whatever address it is told
 // the caller came from.
@@ -414,7 +618,7 @@ func TestAnUnconfiguredServerNeverPosts(t *testing.T) {
 }
 
 // A released name is terminal: the loop must stop trying rather than post
-// every minute forever against a name somebody else now holds.
+// forever against a name somebody else now holds.
 func TestAReleasedNameStopsTheLoop(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusGone)
@@ -549,11 +753,17 @@ func TestConcurrentTicksPostAtMostOnce(t *testing.T) {
 
 func TestTakeClaimsPersistsAndPosts(t *testing.T) {
 	var claimed, posted int
+	var claimToken string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/v1/claim") {
 			claimed++
+			var body struct {
+				Token string `json:"token"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			claimToken = body.Token
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"name":"alice","fqdn":"alice.hyperdrop.link","token":"tok-1"}`))
+			_, _ = w.Write([]byte(`{"name":"alice","fqdn":"alice.hyperdrop.link"}`))
 			return
 		}
 		posted++
@@ -575,7 +785,7 @@ func TestTakeClaimsPersistsAndPosts(t *testing.T) {
 		t.Fatalf("claimed %d, posted %d, want 1 and 1", claimed, posted)
 	}
 	got := s.Snapshot()
-	if got.Name != "alice" || got.Token != "tok-1" || got.LastIP != "203.0.113.7" {
+	if got.Name != "alice" || got.Token == "" || got.Token != claimToken || got.LastIP != "203.0.113.7" || got.Pending {
 		t.Fatalf("state %+v", got)
 	}
 }

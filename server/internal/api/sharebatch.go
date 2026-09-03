@@ -172,7 +172,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 
 	var hash string
 	if req.Password != nil && *req.Password != "" {
-		b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
+		b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcryptHashCost)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "hashing password")
 			return

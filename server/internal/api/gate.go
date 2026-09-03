@@ -17,6 +17,11 @@ import (
 // password attempts pegs a 1-vCPU box.
 var bcryptSem = make(chan struct{}, 2)
 
+// bcryptHashCost is DefaultCost in every shipped server. Tests lower it for
+// hashes they create only to exercise request behavior; compare semantics and
+// production work factors stay unchanged.
+var bcryptHashCost = bcrypt.DefaultCost
+
 // shareBcryptSem adds per-owner fairness to the share-password compares: one
 // account's protected shares can hold at most one of the two slots, so a guest
 // (or a stranger hammering that guest's links) can't stall everyone else's

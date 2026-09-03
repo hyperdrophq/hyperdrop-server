@@ -34,14 +34,15 @@ func ValidName(name string) bool {
 // State is what is persisted. ExpiresAt is what the service last told us,
 // not a value computed here: when updates start failing it stops advancing,
 // which is exactly what a warning must count down to. LastIP and LastProbe
-// are two different observers of the same address and are kept apart on
-// purpose: LastIP is what the names service saw on its own connection,
-// LastProbe is what this server's own probe last reported, and the two can
-// legitimately disagree forever (a multi-homed server, an intercepting
-// resolver) without the server's address having moved at all.
+// are observations made over separate connections and are kept apart on
+// purpose: LastIP is what the authenticated update saw, while LastProbe is
+// what the preceding credential-free /v1/ip request saw. A multi-homed
+// server can route those connections differently without its address moving.
 type State struct {
 	Name       string `json:"name"`
 	Token      string `json:"token"`
+	Pending    bool   `json:"pending,omitempty"`
+	ServerID   string `json:"serverID,omitempty"`
 	LastUpdate int64  `json:"lastUpdate,omitempty"`
 	LastIP     string `json:"lastIP,omitempty"`
 	LastProbe  string `json:"lastProbe,omitempty"`
@@ -81,7 +82,38 @@ func (s *Store) Snapshot() State {
 func (s *Store) Configured() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.st.Name != "" && s.st.Token != ""
+	return s.st.Name != "" && s.st.Token != "" && !s.st.Pending
+}
+
+// BeginClaim durably stages the locally generated token before the central
+// registry sees it. A lost response or process restart can therefore repeat
+// the exact claim without stranding a reservation whose token was never saved.
+func (s *Store) BeginClaim(name, token, serverID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token),
+		Pending: true, ServerID: strings.TrimSpace(serverID)}
+	if err := s.write(next); err != nil {
+		return err
+	}
+	s.st = next
+	return nil
+}
+
+func (s *Store) ConfirmClaim() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.st.Pending {
+		return nil
+	}
+	next := s.st
+	next.Pending = false
+	next.ServerID = ""
+	if err := s.write(next); err != nil {
+		return err
+	}
+	s.st = next
+	return nil
 }
 
 // Set adopts a name and its token, discarding any earlier name's history:
@@ -89,17 +121,21 @@ func (s *Store) Configured() bool {
 func (s *Store) Set(name, token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.st = State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token)}
-	return s.write()
+	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token)}
+	if err := s.write(next); err != nil {
+		return err
+	}
+	s.st = next
+	return nil
 }
 
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.st = State{}
 	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	s.st = State{}
 	return nil
 }
 
@@ -114,22 +150,27 @@ func (s *Store) Record(ip, probe string, at, expiresAt int64, failure string) er
 	if s.st.Name == "" {
 		return nil
 	}
+	next := s.st
 	if failure != "" {
-		s.st.LastError = failure
-		return s.write()
+		next.LastError = failure
+	} else {
+		next.LastError = ""
+		next.LastUpdate = at
+		next.LastIP = ip
+		next.LastProbe = probe
+		next.ExpiresAt = expiresAt
 	}
-	s.st.LastError = ""
-	s.st.LastUpdate = at
-	s.st.LastIP = ip
-	s.st.LastProbe = probe
-	s.st.ExpiresAt = expiresAt
-	return s.write()
+	if err := s.write(next); err != nil {
+		return err
+	}
+	s.st = next
+	return nil
 }
 
 // write replaces the file atomically, so a crash mid-write cannot leave the
 // token half on disk and the name unusable.
-func (s *Store) write() error {
-	b, err := json.Marshal(s.st)
+func (s *Store) write(next State) error {
+	b, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}

@@ -40,7 +40,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.46.2"
+const version = "1.47.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -384,9 +384,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading ddns state: %v", err)
 	}
-	rotator := netprobe.NewRotator()
-	updater := ddns.NewUpdater(dstore, &ddns.Client{BaseURL: envOr("HYPERDROP_NAMES_URL", ddns.DefaultBaseURL)},
-		rotator.Address)
+	namesClient := &ddns.Client{BaseURL: envOr("HYPERDROP_NAMES_URL", ddns.DefaultBaseURL)}
+	updater := ddns.NewUpdater(dstore, namesClient, func(ctx context.Context) (string, bool) {
+		ip, err := namesClient.PublicIPv4(ctx)
+		return ip, err == nil
+	})
 	dom.BehindNAT = bc.BehindNAT
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
@@ -511,14 +513,14 @@ func main() {
 
 	// Behind NAT the router is the only thing that knows whether inbound
 	// traffic can ever arrive, so classify the NAT above it (the router's
-	// UPnP WAN address against the OpenDNS-reported egress IP). Async and
+	// UPnP WAN address against the names service's observed egress IP). Async and
 	// advisory: an unreachable router or resolver reports nothing.
 	if bc.BehindNAT {
 		dom.ReprobeNAT = func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			router, _ := netprobe.RouterExternalIP(ctx)
-			public, _ := netprobe.PublicIPv4(ctx)
+			public, _ := namesClient.PublicIPv4(ctx)
 			dom.SetNAT(netprobe.Verdict(router, public))
 		}
 		go dom.ReprobeNAT()

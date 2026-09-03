@@ -139,31 +139,23 @@ func TestPutDDNSMapsClaimRefusalsToStatusCodes(t *testing.T) {
 	}
 }
 
-// A no-token PUT naming a name different from the one already held must
-// refuse rather than silently repoint the domain: Take no-ops whenever a
-// name is already held, whatever name was asked for, so without a check on
-// the held name dom.Adopt would run on a name this server never claimed.
-func TestPutDDNSWithNoTokenRefusesADifferentNameWhileOneIsHeld(t *testing.T) {
+// The same no-token operation changes an existing managed name atomically;
+// the customer server owns the recovery token and the app never needs it.
+func TestPutDDNSWithNoTokenReplacesTheNameAlreadyHeld(t *testing.T) {
 	h := newTestAPI(t)
 	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`); rec.Code != http.StatusOK {
 		t.Fatalf("claiming alice = %d: %s", rec.Code, rec.Body)
 	}
-	domBefore := doReq(t, h, "GET", "/api/domain", testToken, "")
-	if domBefore.Code != http.StatusOK {
-		t.Fatalf("GET /api/domain = %d", domBefore.Code)
-	}
-
 	rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"bobbie"}`)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("claiming bobbie while alice is held = %d, want 409: %s", rec.Code, rec.Body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replacing alice with bobbie = %d: %s", rec.Code, rec.Body)
 	}
-	if !strings.Contains(rec.Body.String(), "alice") {
-		t.Fatalf("body %q does not name the name actually held", rec.Body)
+	if !strings.Contains(rec.Body.String(), "bobbie.hyperdrop.link") {
+		t.Fatalf("body %q does not carry the replacement", rec.Body)
 	}
-
 	domAfter := doReq(t, h, "GET", "/api/domain", testToken, "")
-	if domAfter.Body.String() != domBefore.Body.String() {
-		t.Fatalf("GET /api/domain changed from %s to %s on a refused claim", domBefore.Body, domAfter.Body)
+	if !strings.Contains(domAfter.Body.String(), "bobbie.hyperdrop.link") {
+		t.Fatalf("domain was not adopted: %s", domAfter.Body)
 	}
 }
 

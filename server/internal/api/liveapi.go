@@ -172,7 +172,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Password != "" {
-		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptHashCost)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "hashing password")
 			return
@@ -399,7 +399,7 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 			empty := ""
 			hash = &empty
 		} else {
-			b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcrypt.DefaultCost)
+			b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcryptHashCost)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "hashing password")
 				return

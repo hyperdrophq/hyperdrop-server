@@ -20,6 +20,8 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
+func init() { bcryptHashCost = bcrypt.MinCost }
+
 // testAdminPassword is the seeded admin password (bcrypt.MinCost — this is a
 // fixture, not a security boundary).
 const testAdminPassword = "admin-test-pw"

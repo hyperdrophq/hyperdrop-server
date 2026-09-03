@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"time"
 )
 
@@ -42,6 +43,45 @@ type UpdateResult struct {
 	Changed   bool   `json:"changed"`
 	State     string `json:"state"`
 	ExpiresAt int64  `json:"expiresAt"`
+}
+
+// PublicIPv4 asks the HyperDrop-operated names service what address reached
+// it. The value is observation only: update still sends no address and the
+// service independently observes the authenticated heartbeat's connection.
+func (c *Client) PublicIPv4(ctx context.Context) (string, error) {
+	base := c.BaseURL
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/ip", nil)
+	if err != nil {
+		return "", err
+	}
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, string(body))
+	}
+	var out struct {
+		IP string `json:"ip"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", fmt.Errorf("ddns: unreadable public address: %w", err)
+	}
+	ip, err := netip.ParseAddr(out.IP)
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
+	if err != nil || !ip.Is4() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() || cgnat.Contains(ip) || ip.As4()[0] == 0 || ip.As4()[0] >= 240 {
+		return "", fmt.Errorf("ddns: names service returned an invalid public IPv4")
+	}
+	return ip.String(), nil
 }
 
 // Update tells the service where this server is. It sends no address: what
@@ -89,13 +129,19 @@ func (c *Client) Update(ctx context.Context, token string) (UpdateResult, error)
 type ClaimResult struct {
 	Name      string `json:"name"`
 	FQDN      string `json:"fqdn"`
-	Token     string `json:"token"`
+	Token     string `json:"-"`
+	ExpiresAt int64  `json:"expiresAt"`
+}
+
+type ReplaceResult struct {
+	Name      string `json:"name"`
+	FQDN      string `json:"fqdn"`
 	ExpiresAt int64  `json:"expiresAt"`
 }
 
 // Claim asks the service for a name on this install's behalf. serverID is
 // what caps one active name per install, so it is always sent.
-func (c *Client) Claim(ctx context.Context, name, serverID string) (ClaimResult, error) {
+func (c *Client) Claim(ctx context.Context, name, serverID, token string) (ClaimResult, error) {
 	base := c.BaseURL
 	if base == "" {
 		base = DefaultBaseURL
@@ -103,7 +149,8 @@ func (c *Client) Claim(ctx context.Context, name, serverID string) (ClaimResult,
 	reqBody, err := json.Marshal(struct {
 		Name     string `json:"name"`
 		ServerID string `json:"serverId"`
-	}{Name: name, ServerID: serverID})
+		Token    string `json:"token"`
+	}{Name: name, ServerID: serverID, Token: token})
 	if err != nil {
 		return ClaimResult{}, err
 	}
@@ -140,7 +187,92 @@ func (c *Client) Claim(ctx context.Context, name, serverID string) (ClaimResult,
 	if err := json.Unmarshal(body, &out); err != nil {
 		return ClaimResult{}, fmt.Errorf("ddns: unreadable answer: %w", err)
 	}
+	out.Token = token
 	return out, nil
+}
+
+// Replace atomically moves token from its active name to name. The token is
+// deliberately kept, so every recovery copy continues to work.
+func (c *Client) Replace(ctx context.Context, token, name string) (ReplaceResult, error) {
+	base := c.BaseURL
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	body, err := json.Marshal(map[string]string{"name": name})
+	if err != nil {
+		return ReplaceResult{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/replace", bytes.NewReader(body))
+	if err != nil {
+		return ReplaceResult{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ReplaceResult{}, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return ReplaceResult{}, ErrUnknownToken
+	case http.StatusGone:
+		return ReplaceResult{}, ErrReleased
+	case http.StatusConflict:
+		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrNameTaken, serviceReason(data))
+	case http.StatusUnprocessableEntity:
+		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrNameRefused, serviceReason(data))
+	case http.StatusTooManyRequests:
+		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrClaimRateLimited, serviceReason(data))
+	default:
+		return ReplaceResult{}, fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, data)
+	}
+	var out ReplaceResult
+	if err := json.Unmarshal(data, &out); err != nil {
+		return ReplaceResult{}, fmt.Errorf("ddns: unreadable answer: %w", err)
+	}
+	return out, nil
+}
+
+// Release permanently returns the token's name to the public pool. DNS is
+// removed before the registry row disappears, so a server never clears its
+// local token until this succeeds.
+func (c *Client) Release(ctx context.Context, token string) error {
+	base := c.BaseURL
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+"/v1/name", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusUnauthorized:
+		return ErrUnknownToken
+	case http.StatusGone:
+		return ErrReleased
+	default:
+		return fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, data)
+	}
 }
 
 // serviceReason pulls the service's own words out of an error body, falling

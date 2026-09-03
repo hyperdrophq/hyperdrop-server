@@ -1,15 +1,14 @@
 // Package netprobe answers one question for a server behind NAT: can a
 // router forward ever deliver inbound traffic here? It compares the
-// router's WAN address (asked over UPnP) with the address the internet sees
-// (a DNS query to OpenDNS) and classifies the difference. Everything here
-// is advisory: an unreachable router or resolver yields "unknown", which
+// router's WAN address (asked over UPnP) with the address the HyperDrop names
+// service sees and classifies the difference. Everything here
+// is advisory: an unreachable router or names service yields "unknown", which
 // callers must treat as no information, never as a fault.
 package netprobe
 
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 
 	"github.com/huin/goupnp/dcps/internetgateway1"
@@ -65,25 +64,4 @@ func RouterExternalIP(ctx context.Context) (string, error) {
 		return "", errNoGateway
 	}
 	return c[0].GetExternalIPAddress()
-}
-
-// PublicIPv4 learns this network's egress IPv4 with a plain DNS query to
-// resolver1.opendns.com (myip.opendns.com); no HTTP request leaves the box.
-func PublicIPv4(ctx context.Context) (string, error) {
-	r := &net.Resolver{PreferGo: true,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, "resolver1.opendns.com:53")
-		}}
-	addrs, err := r.LookupHost(ctx, "myip.opendns.com")
-	if err != nil {
-		return "", err
-	}
-	for _, a := range addrs {
-		ip, err := netip.ParseAddr(a)
-		if err == nil && ip.Is4() && !ip.IsPrivate() && !cgnat.Contains(ip) {
-			return a, nil
-		}
-	}
-	return "", nil
 }

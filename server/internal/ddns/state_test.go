@@ -43,6 +43,29 @@ func TestSetPersistsAndReloads(t *testing.T) {
 	}
 }
 
+func TestPendingClaimTokenIsDurableButNotConfigured(t *testing.T) {
+	s, path := tempStore(t)
+	if err := s.BeginClaim("alice", "durable-token", "server-1"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Configured() {
+		t.Fatal("pending claim reported configured")
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Snapshot(); !got.Pending || got.Token != "durable-token" || got.ServerID != "server-1" {
+		t.Fatalf("pending state = %+v", got)
+	}
+	if err := again.ConfirmClaim(); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Snapshot(); got.Pending || got.ServerID != "" || !again.Configured() {
+		t.Fatalf("confirmed state = %+v", got)
+	}
+}
+
 // The file holds a bearer token that can move the name's address, so it is
 // never group or world readable.
 func TestTheFileIsOwnerReadableOnly(t *testing.T) {

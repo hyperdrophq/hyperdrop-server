@@ -3,6 +3,7 @@ package ddns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +33,35 @@ func TestUpdateSendsTheTokenAsABearerAndReadsTheAnswer(t *testing.T) {
 	}
 	if got.IP != "203.0.113.7" || !got.Changed || got.State != "active" || got.ExpiresAt != 99 {
 		t.Fatalf("result %+v", got)
+	}
+}
+
+func TestPublicIPv4UsesTheNamesObservation(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = w.Write([]byte(`{"ip":"203.0.113.7"}`))
+	}))
+	defer srv.Close()
+	got, err := (&Client{BaseURL: srv.URL}).PublicIPv4(context.Background())
+	if err != nil || got != "203.0.113.7" {
+		t.Fatalf("PublicIPv4 = %q, %v", got, err)
+	}
+	if path != "/v1/ip" {
+		t.Fatalf("path = %q", path)
+	}
+}
+
+func TestPublicIPv4RejectsAnInvalidServiceAnswer(t *testing.T) {
+	for _, answer := range []string{"10.0.0.1", "100.64.0.1", "::1", "not-an-ip"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"ip":%q}`, answer)
+		}))
+		_, err := (&Client{BaseURL: srv.URL}).PublicIPv4(context.Background())
+		srv.Close()
+		if err == nil {
+			t.Errorf("accepted %q", answer)
+		}
 	}
 }
 
@@ -93,7 +123,7 @@ func readAllForTest(r *http.Request) ([]byte, error) {
 	return buf[:n], nil
 }
 
-func TestClaimSendsTheNameAndServerIDAndReadsTheToken(t *testing.T) {
+func TestClaimSendsTheNameServerIDAndDurableToken(t *testing.T) {
 	var body, path string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
@@ -101,21 +131,21 @@ func TestClaimSendsTheNameAndServerIDAndReadsTheToken(t *testing.T) {
 		n, _ := r.Body.Read(b)
 		body = string(b[:n])
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"name":"alice","fqdn":"alice.hyperdrop.link","token":"tok-1","expiresAt":9}`))
+		_, _ = w.Write([]byte(`{"name":"alice","fqdn":"alice.hyperdrop.link","expiresAt":9}`))
 	}))
 	defer srv.Close()
 
-	got, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "alice", "srv-abc")
+	got, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "alice", "srv-abc", "durable-token")
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
 	if path != "/v1/claim" {
 		t.Errorf("path %q", path)
 	}
-	if !strings.Contains(body, `"name":"alice"`) || !strings.Contains(body, `"serverId":"srv-abc"`) {
+	if !strings.Contains(body, `"name":"alice"`) || !strings.Contains(body, `"serverId":"srv-abc"`) || !strings.Contains(body, `"token":"durable-token"`) {
 		t.Errorf("body %q", body)
 	}
-	if got.Token != "tok-1" || got.FQDN != "alice.hyperdrop.link" {
+	if got.Token != "durable-token" || got.FQDN != "alice.hyperdrop.link" {
 		t.Errorf("result %+v", got)
 	}
 }
@@ -137,7 +167,7 @@ func TestClaimNamesEachRefusal(t *testing.T) {
 			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte(tc.body))
 		}))
-		_, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "alice", "srv")
+		_, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "alice", "srv", "durable-token")
 		if !errors.Is(err, tc.want) {
 			t.Errorf("status %d gave %v, want %v", tc.status, err, tc.want)
 		}
@@ -153,8 +183,39 @@ func TestClaimCarriesTheServicesReason(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"reserved: admin is not available"}`))
 	}))
 	defer srv.Close()
-	_, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "admin", "srv")
+	_, err := (&Client{BaseURL: srv.URL}).Claim(context.Background(), "admin", "srv", "durable-token")
 	if err == nil || !strings.Contains(err.Error(), "admin is not available") {
 		t.Fatalf("error %v does not carry the reason", err)
+	}
+}
+
+func TestReplaceKeepsTheBearerAndReadsTheNewName(t *testing.T) {
+	var gotAuth, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		body, _ := readAllForTest(r)
+		gotBody = string(body)
+		_, _ = w.Write([]byte(`{"name":"bravo","fqdn":"bravo.hyperdrop.link","expiresAt":99}`))
+	}))
+	defer srv.Close()
+	got, err := (&Client{BaseURL: srv.URL}).Replace(context.Background(), "tok", "bravo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer tok" || !strings.Contains(gotBody, `"name":"bravo"`) || got.Name != "bravo" {
+		t.Fatalf("auth %q body %q result %+v", gotAuth, gotBody, got)
+	}
+}
+
+func TestReleaseUsesTheBearerAndClassifiesACompletedRelease(t *testing.T) {
+	var gotMethod, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotAuth = r.Method, r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer srv.Close()
+	err := (&Client{BaseURL: srv.URL}).Release(context.Background(), "tok")
+	if !errors.Is(err, ErrReleased) || gotMethod != http.MethodDelete || gotAuth != "Bearer tok" {
+		t.Fatalf("method %q auth %q error %v", gotMethod, gotAuth, err)
 	}
 }

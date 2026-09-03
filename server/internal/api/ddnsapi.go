@@ -16,7 +16,7 @@ func (h *handler) ddnsOut() map[string]any {
 		return out
 	}
 	st := h.ddns.Store().Snapshot()
-	if st.Name == "" {
+	if st.Name == "" || st.Pending {
 		// A refused claim leaves nothing on the store to attach a reason to,
 		// so this is the only channel it has: on the Synology path the user
 		// reads this from Package Center, never from the app.
@@ -110,17 +110,8 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	// is: a client disconnect must not half-apply the sequence.
 	ctx := context.WithoutCancel(r.Context())
 	if req.Token == "" {
-		if err := h.ddns.Take(ctx, req.Name, h.st.ServerID()); err != nil {
+		if err := h.ddns.Choose(ctx, req.Name, h.st.ServerID()); err != nil {
 			writeError(w, claimErrorStatus(err), err.Error())
-			return
-		}
-		// Take no-ops whenever a name is already held, whatever name it was
-		// asked for: the held name and the requested one can disagree, and
-		// adopting the requested one below would repoint the domain to a
-		// name this server never actually claimed.
-		if held := h.ddns.Store().Snapshot().Name; held != req.Name {
-			writeError(w, http.StatusConflict, "this server already holds "+ddns.FQDN(held)+
-				": release it with DELETE /api/ddns before claiming a different name")
 			return
 		}
 	} else if _, err := h.ddns.Adopt(ctx, req.Name, req.Token); err != nil {
@@ -140,7 +131,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.ddnsOut())
 }
 
-// claimErrorStatus maps a refusal from Updater.Take to the status code that
+// claimErrorStatus maps a refusal from Updater.Choose to the status code that
 // carries its reason: 409 for a name somebody else holds, 422 for a shape
 // or policy refusal, 429 for the per-address rate limit. Anything else
 // (a network failure, an unreadable answer) is 502: the service itself did
@@ -158,12 +149,13 @@ func claimErrorStatus(err error) int {
 	}
 }
 
-// deleteDDNS gives the name up. It does not change the server's domain:
-// links already issued keep working until the name lapses.
+// deleteDDNS returns the name to the public pool before forgetting its local
+// token. It does not change the server's current domain; the product-level
+// domain switch has already installed a replacement before calling this.
 func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
 	if h.ddns != nil {
-		if err := h.ddns.Store().Clear(); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+		if err := h.ddns.Release(context.WithoutCancel(r.Context())); err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 		h.ddns.Stop()
