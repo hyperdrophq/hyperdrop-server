@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"hyperdrop/core/retry"
 )
 
 //go:embed provision.sh
@@ -489,7 +491,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 					return ErrWatchLost
 				}
 				attempt++
-				wait := backoffFor(attempt)
+				wait := retry.Backoff(attempt)
 				onEvent(Event{Kind: "reconnect"})
 				p.sleep(wait)
 				s2, cerr := p.Dialer.Connect(req.Host, port, user, req.Auth)
@@ -578,15 +580,6 @@ func (p *Provisioner) pollExecute(session Session, cmd string, onLine func(strin
 		session.Close() // unblock the Execute; it drains into ch and exits
 		return -1, errors.New("poll timed out — connection stalled")
 	}
-}
-
-// backoffFor mirrors the upload retry ladder: 1, 2, 4, 8, then 15 s.
-func backoffFor(n int) time.Duration {
-	steps := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
-	if n >= 1 && n <= len(steps) {
-		return steps[n-1]
-	}
-	return 15 * time.Second
 }
 
 // runScript is the detached wrapper uploaded beside provision.sh: env +
