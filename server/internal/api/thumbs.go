@@ -226,7 +226,10 @@ type sidecarBatchResult struct {
 // `maxEntry` bounds ONE entry. It is the caller's, not the store's ceiling:
 // the tile routes cap a thumbnail far below what a poster may be, and the
 // single-slug PUT and this batch must not disagree about what fits.
-func (h *handler) readSidecarTar(w http.ResponseWriter, r *http.Request, shareID string,
+// A free function taking the store rather than a handler method: the three
+// callers (thumbs, restore, migration import) live on different types now, and
+// the store is all it ever needed.
+func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, shareID string,
 	maxEntry int64, name func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
@@ -234,7 +237,7 @@ func (h *handler) readSidecarTar(w http.ResponseWriter, r *http.Request, shareID
 	}
 	defer cleanup()
 
-	batch, err := h.st.OpenSidecars(shareID)
+	batch, err := st.OpenSidecars(shareID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
@@ -298,7 +301,7 @@ func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.readSidecarTar(w, r, sh.ID, thumbMaxBytes, func(hdr *tar.Header) string {
+	readSidecarTar(h.st, w, r, sh.ID, thumbMaxBytes, func(hdr *tar.Header) string {
 		return store.ThumbSidecarName(strings.TrimSuffix(path.Base(hdr.Name), ".jpg"))
 	})
 }

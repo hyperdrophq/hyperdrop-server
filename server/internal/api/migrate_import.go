@@ -30,9 +30,9 @@ import (
 const migrateBodyLimit = 32 << 20
 
 // migrateAuth guards every import route with the session token.
-func (h *handler) migrateAuth(next http.HandlerFunc) http.Handler {
+func (m *migration) migrateAuth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if h.sessions == nil || !h.sessions.Valid(bearerToken(r)) {
+		if m.sessions == nil || !m.sessions.Valid(bearerToken(r)) {
 			writeError(w, http.StatusUnauthorized, "invalid or missing migration session token")
 			return
 		}
@@ -40,8 +40,8 @@ func (h *handler) migrateAuth(next http.HandlerFunc) http.Handler {
 	})
 }
 
-func (h *handler) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
-	if h.sessions == nil {
+func (m *migration) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
+	if m.sessions == nil {
 		writeError(w, http.StatusNotFound, "migration is not enabled on this server")
 		return
 	}
@@ -61,12 +61,12 @@ func (h *handler) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// Version and schema must match exactly. There is no migration protocol
 	// across versions, and pretending otherwise would corrupt a data volume.
-	if in.Version != h.version {
+	if in.Version != m.version {
 		writeErrorCode(w, http.StatusConflict, "version-mismatch",
-			"destination runs "+h.version+", source runs "+in.Version)
+			"destination runs "+m.version+", source runs "+in.Version)
 		return
 	}
-	cur, err := h.st.SchemaVersion()
+	cur, err := m.st.SchemaVersion()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -78,15 +78,15 @@ func (h *handler) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// The destination must be empty, or a mis-aimed migration would bury a
 	// live server under someone else's shares.
-	if _, open := h.sessions.Current(); !open {
-		if h.st.CountShares() > 0 {
+	if _, open := m.sessions.Current(); !open {
+		if m.st.CountShares() > 0 {
 			writeErrorCode(w, http.StatusConflict, "not-empty",
 				"this server already holds shares; migration targets must be empty")
 			return
 		}
 	}
 
-	s, err := h.sessions.Open(in.SourceServerID, in.BytesExpected, in.SharesExpected)
+	s, err := m.sessions.Open(in.SourceServerID, in.BytesExpected, in.SharesExpected)
 	if errors.Is(err, migrate.ErrSessionBusy) {
 		writeErrorCode(w, http.StatusConflict, "session-busy", err.Error())
 		return
@@ -96,12 +96,12 @@ func (h *handler) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Sweepers stay off until finalize: see store.Store.importing.
-	h.st.SetImporting(true)
+	m.st.SetImporting(true)
 	log.Printf("migrate: import session open for source %s", in.SourceServerID)
 	writeJSON(w, http.StatusOK, map[string]any{"token": s.Token, "openedAt": s.OpenedAt})
 }
 
-func (h *handler) migrateBlobsMissing(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migrateBlobsMissing(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Hashes []string `json:"hashes"`
 	}
@@ -110,14 +110,14 @@ func (h *handler) migrateBlobsMissing(w http.ResponseWriter, r *http.Request) {
 	}
 	have := make(map[string]bool, len(in.Hashes))
 	for _, hash := range in.Hashes {
-		if h.st.HasBlob(hash) {
+		if m.st.HasBlob(hash) {
 			have[hash] = true
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"missing": migrate.MissingHashes(in.Hashes, have)})
 }
 
-func (h *handler) migratePutBlob(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migratePutBlob(w http.ResponseWriter, r *http.Request) {
 	hash := r.PathValue("hash")
 	offset, ok := headerInt(w, r, "Upload-Offset")
 	if !ok {
@@ -133,14 +133,14 @@ func (h *handler) migratePutBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	switch err := h.st.WriteBlobAt(hash, body, offset, total); {
+	switch err := m.st.WriteBlobAt(hash, body, offset, total); {
 	case err == nil:
-		writeJSON(w, http.StatusOK, map[string]any{"hash": hash, "complete": h.st.HasBlob(hash)})
+		writeJSON(w, http.StatusOK, map[string]any{"hash": hash, "complete": m.st.HasBlob(hash)})
 	case errors.Is(err, store.ErrBlobOffset):
 		// Report the offset the destination actually has, so the source
 		// re-syncs in one round trip instead of guessing.
 		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": err.Error(), "code": "offset", "offset": h.st.BlobOffset(hash)})
+			"error": err.Error(), "code": "offset", "offset": m.st.BlobOffset(hash)})
 	case errors.Is(err, store.ErrBlobCorrupt):
 		writeErrorCode(w, http.StatusBadRequest, "corrupt", err.Error())
 	case errors.Is(err, store.ErrBadRequest):
@@ -164,7 +164,7 @@ func headerInt(w http.ResponseWriter, r *http.Request, name string) (int64, bool
 	return n, true
 }
 
-func (h *handler) migratePutShare(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migratePutShare(w http.ResponseWriter, r *http.Request) {
 	var sh store.Share
 	if !decodeJSONBody(w, r, migrateBodyLimit, &sh) {
 		return
@@ -173,7 +173,7 @@ func (h *handler) migratePutShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "share id in the body does not match the path")
 		return
 	}
-	err := h.st.ImportShare(sh)
+	err := m.st.ImportShare(sh)
 	var mb *store.MissingBlobsError
 	switch {
 	case err == nil:
@@ -190,17 +190,17 @@ func (h *handler) migratePutShare(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *handler) migrateDeleteShare(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migrateDeleteShare(w http.ResponseWriter, r *http.Request) {
 	// Idempotent: a share already absent is a success, so a retried delete does
 	// not fail the delta pass.
-	if err := h.st.Delete(r.PathValue("id")); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := m.st.Delete(r.PathValue("id")); err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *handler) migratePutUsers(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migratePutUsers(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Users []users.User `json:"users"`
 	}
@@ -211,7 +211,7 @@ func (h *handler) migratePutUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "refusing to import an empty account set")
 		return
 	}
-	if err := h.um.ReplaceAll(in.Users); err != nil {
+	if err := m.um.ReplaceAll(in.Users); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -219,7 +219,7 @@ func (h *handler) migratePutUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": len(in.Users)})
 }
 
-func (h *handler) migratePutIdentity(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migratePutIdentity(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Secret string `json:"secret"` // base64
 	}
@@ -231,15 +231,15 @@ func (h *handler) migratePutIdentity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "secret is not valid base64")
 		return
 	}
-	if err := h.st.SetSecret(secret); err != nil {
+	if err := m.st.SetSecret(secret); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	log.Printf("migrate: server identity adopted, serverID now %s", h.st.ServerID())
-	writeJSON(w, http.StatusOK, map[string]any{"serverID": h.st.ServerID()})
+	log.Printf("migrate: server identity adopted, serverID now %s", m.st.ServerID())
+	writeJSON(w, http.StatusOK, map[string]any{"serverID": m.st.ServerID()})
 }
 
-func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Domain string `json:"domain,omitempty"`
 		// Certs are CertMagic storage entries: relative path → base64 bytes.
@@ -264,17 +264,17 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "ddns: a name and its token are both required")
 		return
 	}
-	if err := h.writeCertAssets(in.Certs); err != nil {
+	if err := m.writeCertAssets(in.Certs); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if in.Domain != "" && h.dom != nil {
+	if in.Domain != "" && m.dom != nil {
 		// Adopt, not Set: the record still points at the SOURCE at this instant
 		// and only moves once this server can answer for the domain. Set's
 		// points-here check would deadlock that, and it is the wrong check here
 		// anyway - the source controls the domain and is handing over a
 		// certificate it already holds for it.
-		if err := h.dom.Adopt(in.Domain); err != nil {
+		if err := m.dom.Adopt(in.Domain); err != nil {
 			writeErrorCode(w, http.StatusConflict, "domain", err.Error())
 			return
 		}
@@ -288,8 +288,8 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 	// alternating between the two of them. A retried finalize loses nothing
 	// by waiting: the source keeps its own name until this call succeeds,
 	// and a retry resends the same name and token.
-	if in.DDNS != nil && h.ddns != nil {
-		if err := h.ddns.Store().Set(in.DDNS.Name, in.DDNS.Token); err != nil {
+	if in.DDNS != nil && m.ddns != nil {
+		if err := m.ddns.Store().Set(in.DDNS.Name, in.DDNS.Token); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -298,8 +298,8 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		// until this box happens to restart, and every link issued under it
 		// fails the TLS handshake from the moment the first heartbeat moves
 		// the A record to this server.
-		if h.dom != nil && h.dom.Manage != nil {
-			if err := h.dom.Manage(ddns.FQDN(in.DDNS.Name)); err != nil {
+		if m.dom != nil && m.dom.Manage != nil {
+			if err := m.dom.Manage(ddns.FQDN(in.DDNS.Name)); err != nil {
 				log.Printf("ddns: getting a certificate for %s: %v", ddns.FQDN(in.DDNS.Name), err)
 			}
 		}
@@ -307,37 +307,37 @@ func (h *handler) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		// not wait for the certificate to land: the heartbeat loop and the
 		// ACME challenge proceed concurrently, same as the certificate this
 		// server manages for its own domain at boot.
-		h.ddns.Start(context.Background())
+		m.ddns.Start(context.Background())
 	}
-	h.st.SetImporting(false)
-	if err := h.sessions.Close(); err != nil {
+	m.st.SetImporting(false)
+	if err := m.sessions.Close(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	log.Printf("migrate: import finalized (domain %q)", in.Domain)
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "serverID": h.st.ServerID()})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "serverID": m.st.ServerID()})
 }
 
-func (h *handler) migrateState(w http.ResponseWriter, r *http.Request) {
-	shares, err := h.st.List()
+func (m *migration) migrateState(w http.ResponseWriter, r *http.Request) {
+	shares, err := m.st.List()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	fps, err := h.st.ShareFingerprints()
+	fps, err := m.st.ShareFingerprints()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"shares": len(shares), "fingerprints": fps, "serverID": h.st.ServerID(),
+		"shares": len(shares), "fingerprints": fps, "serverID": m.st.ServerID(),
 	})
 }
 
 // writeCertAssets lands the source's certificate for the domain, so the
 // destination can serve it the instant DNS moves instead of racing ACME (whose
 // challenge needs the DNS that needs a working box).
-func (h *handler) writeCertAssets(certs map[string]string) error {
+func (m *migration) writeCertAssets(certs map[string]string) error {
 	for rel, b64 := range certs {
 		// filepath.IsLocal(".") is true — reject the dot segment explicitly.
 		if rel == "." || !filepath.IsLocal(rel) {
@@ -347,7 +347,7 @@ func (h *handler) writeCertAssets(certs map[string]string) error {
 		if err != nil {
 			return fmt.Errorf("cert asset %s: %w", rel, err)
 		}
-		dst := filepath.Join(h.dep.DataDir, "certmagic", filepath.FromSlash(rel))
+		dst := filepath.Join(m.dep.DataDir, "certmagic", filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return err
 		}
@@ -395,12 +395,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request) (body io.Reader, cleanup
 // a migration session token rather than an owner's bearer.
 //
 // The share must already exist, so the controller sends this after the record.
-func (h *handler) migratePutSidecars(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migratePutSidecars(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := h.st.GetMeta(id); err != nil {
+	if _, err := m.st.GetMeta(id); err != nil {
 		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
-	h.readSidecarTar(w, r, id, store.SidecarMaxBytes,
+	readSidecarTar(m.st, w, r, id, store.SidecarMaxBytes,
 		func(hdr *tar.Header) string { return hdr.Name })
 }

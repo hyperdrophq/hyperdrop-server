@@ -41,15 +41,13 @@ type handler struct {
 	// three different files, and because keeping them adjacent is what makes
 	// the separate-instances rule visible.
 	limits rateLimits
-	// sessions holds the destination-side migration import session; nil when
-	// the server was built without the migration surface.
-	sessions *migrate.SessionStore
+	// mig is the server-to-server migration surface and the state only it
+	// touches (see migration.go).
+	mig migration
 	// dep is where this server is installed: the paths and names that come
 	// from the box. Held as the struct it arrived in, so the fields cannot
 	// drift apart from Deployment's.
 	dep Deployment
-	// mctl guards the single in-flight source-side migration controller.
-	mctl migrateCtl
 	// dl counts the byte-serving requests in flight per share, so an owner
 	// about to change a share can be told someone is pulling it right now.
 	dl *downloads
@@ -143,10 +141,13 @@ func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *d
 		dep.Platform = os.Getenv("HYPERDROP_PLATFORM")
 	}
 	h.dep = dep
-	h.sessions = migrate.NewSessionStore(filepath.Join(dep.DataDir, "migrate-session.json"))
+	h.mig = migration{
+		st: st, um: um, dom: dom, ddns: upd, version: version, dep: dep,
+		sessions: migrate.NewSessionStore(filepath.Join(dep.DataDir, "migrate-session.json")),
+	}
 	// A destination that restarted mid-import must not let its sweepers resume
-	// before the migration finishes — they would eat the half-imported shares.
-	if _, open := h.sessions.Current(); open {
+	// before the migration finishes: they would eat the half-imported shares.
+	if _, open := h.mig.sessions.Current(); open {
 		st.SetImporting(true)
 	}
 	return &Server{Handler: h.routes(), h: h}
@@ -300,25 +301,25 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/ddns", h.adminWrite(h.deleteDDNS))
 	// Source-side migration control. NOT wrapped in refuseReadOnly: the
 	// migration must keep working while the source is frozen.
-	mux.Handle("POST /api/migrate", h.admin(h.migrateStart))
-	mux.Handle("GET /api/migrate", h.admin(h.migrateStatus))
-	mux.Handle("DELETE /api/migrate", h.admin(h.migrateCancel))
-	mux.Handle("POST /api/migrate/cutover", h.admin(h.migrateCutover))
-	mux.Handle("POST /api/migrate/rollback", h.admin(h.migrateRollback))
-	mux.Handle("POST /api/migrate/finish", h.admin(h.migrateFinish))
-	mux.Handle("POST /api/migrate/probe", h.admin(h.migrateProbe))
+	mux.Handle("POST /api/migrate", h.admin(h.mig.migrateStart))
+	mux.Handle("GET /api/migrate", h.admin(h.mig.migrateStatus))
+	mux.Handle("DELETE /api/migrate", h.admin(h.mig.migrateCancel))
+	mux.Handle("POST /api/migrate/cutover", h.admin(h.mig.migrateCutover))
+	mux.Handle("POST /api/migrate/rollback", h.admin(h.mig.migrateRollback))
+	mux.Handle("POST /api/migrate/finish", h.admin(h.mig.migrateFinish))
+	mux.Handle("POST /api/migrate/probe", h.admin(h.mig.migrateProbe))
 	// Server-to-server migration. The import routes take the session token
 	// minted by the handshake, not a device token — see migrate.Session.
-	mux.Handle("POST /api/migrate/session", h.admin(h.migrateOpenSession))
-	mux.Handle("POST /api/migrate/blobs/missing", h.migrateAuth(h.migrateBlobsMissing))
-	mux.Handle("PUT /api/migrate/blobs/{hash}", h.migrateAuth(h.migratePutBlob))
-	mux.Handle("PUT /api/migrate/shares/{id}", h.migrateAuth(h.migratePutShare))
-	mux.Handle("PUT /api/migrate/shares/{id}/sidecars", h.migrateAuth(h.migratePutSidecars))
-	mux.Handle("DELETE /api/migrate/shares/{id}", h.migrateAuth(h.migrateDeleteShare))
-	mux.Handle("PUT /api/migrate/users", h.migrateAuth(h.migratePutUsers))
-	mux.Handle("PUT /api/migrate/identity", h.migrateAuth(h.migratePutIdentity))
-	mux.Handle("POST /api/migrate/finalize", h.migrateAuth(h.migrateFinalize))
-	mux.Handle("GET /api/migrate/state", h.migrateAuth(h.migrateState))
+	mux.Handle("POST /api/migrate/session", h.admin(h.mig.migrateOpenSession))
+	mux.Handle("POST /api/migrate/blobs/missing", h.mig.migrateAuth(h.mig.migrateBlobsMissing))
+	mux.Handle("PUT /api/migrate/blobs/{hash}", h.mig.migrateAuth(h.mig.migratePutBlob))
+	mux.Handle("PUT /api/migrate/shares/{id}", h.mig.migrateAuth(h.mig.migratePutShare))
+	mux.Handle("PUT /api/migrate/shares/{id}/sidecars", h.mig.migrateAuth(h.mig.migratePutSidecars))
+	mux.Handle("DELETE /api/migrate/shares/{id}", h.mig.migrateAuth(h.mig.migrateDeleteShare))
+	mux.Handle("PUT /api/migrate/users", h.mig.migrateAuth(h.mig.migratePutUsers))
+	mux.Handle("PUT /api/migrate/identity", h.mig.migrateAuth(h.mig.migratePutIdentity))
+	mux.Handle("POST /api/migrate/finalize", h.mig.migrateAuth(h.mig.migrateFinalize))
+	mux.Handle("GET /api/migrate/state", h.mig.migrateAuth(h.mig.migrateState))
 	// Public routes are spelled as words. The prefix is a couple of characters
 	// against a link whose UUIDv4 slug is 36, so the abbreviation bought
 	// nothing and cost every recipient a guess. Every one of these is

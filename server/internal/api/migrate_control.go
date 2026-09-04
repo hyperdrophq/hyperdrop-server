@@ -47,14 +47,14 @@ func refuseReadOnly(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (h *handler) migrateStatePath() string {
-	return filepath.Join(h.dep.DataDir, "migration.json")
+func (m *migration) migrateStatePath() string {
+	return filepath.Join(m.dep.DataDir, "migration.json")
 }
 
-func (h *handler) controller() *migrate.Controller {
-	h.mctl.mu.Lock()
-	defer h.mctl.mu.Unlock()
-	return h.mctl.ct
+func (m *migration) controller() *migrate.Controller {
+	m.ctl.mu.Lock()
+	defer m.ctl.mu.Unlock()
+	return m.ctl.ct
 }
 
 // liveController returns the running controller, rebuilding one from the
@@ -66,23 +66,23 @@ func (h *handler) controller() *migrate.Controller {
 // even though migration.json still held everything needed to finish: the
 // destination's URL and its session token. The state is persisted precisely so
 // this survives; only this path failed to read it.
-func (h *handler) liveController() *migrate.Controller {
-	if ct := h.controller(); ct != nil {
+func (m *migration) liveController() *migrate.Controller {
+	if ct := m.controller(); ct != nil {
 		return ct
 	}
-	st, _ := migrate.LoadState(h.migrateStatePath())
+	st, _ := migrate.LoadState(m.migrateStatePath())
 	if st.DestBaseURL == "" || st.DestToken == "" {
 		return nil // nothing was ever started here
 	}
-	ct := h.newController(migrate.NewClient(st.DestBaseURL, st.DestToken))
-	h.setController(ct)
+	ct := m.newController(migrate.NewClient(st.DestBaseURL, st.DestToken))
+	m.setController(ct)
 	return ct
 }
 
-func (h *handler) setController(ct *migrate.Controller) {
-	h.mctl.mu.Lock()
-	defer h.mctl.mu.Unlock()
-	h.mctl.ct = ct
+func (m *migration) setController(ct *migrate.Controller) {
+	m.ctl.mu.Lock()
+	defer m.ctl.mu.Unlock()
+	m.ctl.ct = ct
 }
 
 // newController builds a Controller wired so exactly one server ever
@@ -92,32 +92,32 @@ func (h *handler) setController(ct *migrate.Controller) {
 // has already started its own heartbeat while this server is still posting
 // too; stopping first instead risks a window where neither side posts,
 // which is tolerable, since a name survives sixty days of silence.
-func (h *handler) newController(c *migrate.Client) *migrate.Controller {
-	ct := migrate.NewController(h.st, h.um, c, h.migrateStatePath(), h.version)
+func (m *migration) newController(c *migrate.Client) *migrate.Controller {
+	ct := migrate.NewController(m.st, m.um, c, m.migrateStatePath(), m.version)
 	ct.BeforeHandover = func() {
-		if h.ddns != nil {
-			h.ddns.Stop()
+		if m.ddns != nil {
+			m.ddns.Stop()
 		}
 	}
 	ct.AfterHandover = func(err error) {
-		if h.ddns == nil {
+		if m.ddns == nil {
 			return
 		}
 		if err != nil {
 			// The destination never took the name, so this server must go
 			// on holding it.
-			h.ddns.Start(context.Background())
+			m.ddns.Start(context.Background())
 			return
 		}
-		if cerr := h.ddns.Store().Clear(); cerr != nil {
+		if cerr := m.ddns.Store().Clear(); cerr != nil {
 			log.Printf("migrate: clearing this server's ddns state after handover: %v", cerr)
 		}
 	}
 	return ct
 }
 
-func (h *handler) migrateStart(w http.ResponseWriter, r *http.Request) {
-	if h.dep.DataDir == "" {
+func (m *migration) migrateStart(w http.ResponseWriter, r *http.Request) {
+	if m.dep.DataDir == "" {
 		writeError(w, http.StatusNotFound, "migration is not enabled on this server")
 		return
 	}
@@ -133,13 +133,13 @@ func (h *handler) migrateStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "destBaseURL and destToken are required")
 		return
 	}
-	if st, _ := migrate.LoadState(h.migrateStatePath()); st.Active() {
+	if st, _ := migrate.LoadState(m.migrateStatePath()); st.Active() {
 		writeErrorCode(w, http.StatusConflict, "migrating", "a migration is already running")
 		return
 	}
 
-	ct := h.newController(migrate.NewClient(strings.TrimSuffix(in.DestBaseURL, "/"), in.DestToken))
-	h.setController(ct)
+	ct := m.newController(migrate.NewClient(strings.TrimSuffix(in.DestBaseURL, "/"), in.DestToken))
+	m.setController(ct)
 
 	// Detached: context.Background(), NOT the request context. The request is
 	// about to end; the migration must not.
@@ -151,17 +151,17 @@ func (h *handler) migrateStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "started"})
 }
 
-func (h *handler) migrateStatus(w http.ResponseWriter, r *http.Request) {
-	if ct := h.controller(); ct != nil {
+func (m *migration) migrateStatus(w http.ResponseWriter, r *http.Request) {
+	if ct := m.controller(); ct != nil {
 		writeJSON(w, http.StatusOK, ct.Snapshot())
 		return
 	}
 	// No live controller (fresh boot): the state file is the truth.
-	st, _ := migrate.LoadState(h.migrateStatePath())
+	st, _ := migrate.LoadState(m.migrateStatePath())
 	writeJSON(w, http.StatusOK, st)
 }
 
-func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migrateCutover(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Domain string `json:"domain"`
 	}
@@ -169,12 +169,12 @@ func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
 	// none), so a decode failure is not an error, unlike every other migrate
 	// route. Explicitly discarded rather than left to read as an oversight.
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, migrateBodyLimit)).Decode(&in)
-	ct := h.liveController()
+	ct := m.liveController()
 	if ct == nil {
 		writeErrorCode(w, http.StatusConflict, "not-migrating", "no migration is running")
 		return
 	}
-	certs, err := h.readCertAssets(in.Domain)
+	certs, err := m.readCertAssets(in.Domain)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -183,8 +183,8 @@ func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
 	// omits the "ddns" key rather than sending an empty one, so a migration
 	// from a server with no name never invents one on the destination.
 	var free ddns.State
-	if h.ddns != nil {
-		free = h.ddns.Store().Snapshot()
+	if m.ddns != nil {
+		free = m.ddns.Store().Snapshot()
 	}
 	go func() {
 		if err := ct.Cutover(context.Background(), in.Domain, certs, free); err != nil {
@@ -194,20 +194,20 @@ func (h *handler) migrateCutover(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "cutting over"})
 }
 
-func (h *handler) migrateRollback(w http.ResponseWriter, r *http.Request) {
-	if ct := h.liveController(); ct != nil {
+func (m *migration) migrateRollback(w http.ResponseWriter, r *http.Request) {
+	if ct := m.liveController(); ct != nil {
 		ct.Rollback()
 	} else {
-		h.st.SetReadOnly(false)
+		m.st.SetReadOnly(false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "rolled back"})
 }
 
-func (h *handler) migrateCancel(w http.ResponseWriter, r *http.Request) {
-	if ct := h.liveController(); ct != nil {
+func (m *migration) migrateCancel(w http.ResponseWriter, r *http.Request) {
+	if ct := m.liveController(); ct != nil {
 		ct.Cancel()
 	} else {
-		h.st.SetReadOnly(false)
+		m.st.SetReadOnly(false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "cancelled"})
 }
@@ -218,7 +218,7 @@ func (h *handler) migrateCancel(w http.ResponseWriter, r *http.Request) {
 // destination, where reaching it proves nothing about whether the source can.
 // Returns only a verdict and a short reason — never the response body, so an
 // admin cannot turn their own server into a general-purpose fetcher.
-func (h *handler) migrateProbe(w http.ResponseWriter, r *http.Request) {
+func (m *migration) migrateProbe(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		URL string `json:"url"`
 	}
@@ -255,8 +255,8 @@ func (h *handler) migrateProbe(w http.ResponseWriter, r *http.Request) {
 // migrateFinish retires this server: it stays read-only and stops being the one
 // people reach. Its data is untouched — the box is destroyed separately and
 // deliberately, by the operator.
-func (h *handler) migrateFinish(w http.ResponseWriter, r *http.Request) {
-	h.st.SetReadOnly(true)
+func (m *migration) migrateFinish(w http.ResponseWriter, r *http.Request) {
+	m.st.SetReadOnly(true)
 	log.Printf("migrate: finished; this server is retired and stays read-only")
 	writeJSON(w, http.StatusOK, map[string]any{"status": "retired"})
 }
@@ -264,11 +264,11 @@ func (h *handler) migrateFinish(w http.ResponseWriter, r *http.Request) {
 // readCertAssets collects the CertMagic files for domain, so the destination can
 // serve it the instant DNS moves instead of racing ACME — whose challenge needs
 // the DNS record that needs a working box.
-func (h *handler) readCertAssets(domain string) (map[string][]byte, error) {
-	if domain == "" || h.dep.DataDir == "" {
+func (m *migration) readCertAssets(domain string) (map[string][]byte, error) {
+	if domain == "" || m.dep.DataDir == "" {
 		return nil, nil
 	}
-	root := filepath.Join(h.dep.DataDir, "certmagic")
+	root := filepath.Join(m.dep.DataDir, "certmagic")
 	out := map[string][]byte{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
