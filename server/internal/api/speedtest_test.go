@@ -1,0 +1,129 @@
+package api
+
+import (
+	"bytes"
+	"crypto/rand"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func speedTestReq(t *testing.T, h http.Handler, token string, body io.Reader) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/speedtest", body)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// zeros is an endless body, for a probe that has to be bigger than the cap
+// without allocating it.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 0
+	}
+	return len(p), nil
+}
+
+// The probe measures the wire and nothing else: the body is counted and
+// discarded, no share appears, and the answer says how much arrived.
+func TestSpeedTestCountsAndDiscardsTheBody(t *testing.T) {
+	h := newTestAPI(t)
+	before := doReq(t, h, "GET", "/api/shares", testToken, "").Body.String()
+	payload := make([]byte, 3<<20)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	rec := speedTestReq(t, h, testToken, bytes.NewReader(payload))
+	if rec.Code != 200 {
+		t.Fatalf("speedtest = %d: %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Bytes   int64   `json:"bytes"`
+		Seconds float64 `json:"seconds"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Bytes != int64(len(payload)) {
+		t.Fatalf("bytes = %d, want %d", out.Bytes, len(payload))
+	}
+	if out.Seconds < 0 {
+		t.Fatalf("seconds = %v", out.Seconds)
+	}
+	if after := doReq(t, h, "GET", "/api/shares", testToken, "").Body.String(); after != before {
+		t.Fatalf("the probe changed the share list:\n%s\n%s", before, after)
+	}
+}
+
+// Guests upload too, so the probe is for any signed-in account, and for
+// nobody else.
+func TestSpeedTestIsForAnySignedInAccount(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	if rec := speedTestReq(t, h, "", strings.NewReader("x")); rec.Code != 401 {
+		t.Fatalf("anonymous speedtest = %d, want 401", rec.Code)
+	}
+	tok := seedUser(t, um, "alice")
+	if rec := speedTestReq(t, h, tok, strings.NewReader("xxxx")); rec.Code != 200 {
+		t.Fatalf("user speedtest = %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSpeedTestRefusesABodyOverTheCap(t *testing.T) {
+	h := newTestAPI(t)
+	rec := speedTestReq(t, h, testToken, io.LimitReader(zeros{}, speedTestMaxBytes+1))
+	if rec.Code != 413 {
+		t.Fatalf("over-cap speedtest = %d: %s", rec.Code, rec.Body)
+	}
+	var e struct {
+		Code string `json:"code"`
+	}
+	unmarshal(t, rec, &e)
+	if e.Code != "body-too-large" {
+		t.Fatalf("code = %q, want body-too-large", e.Code)
+	}
+}
+
+// Nothing is written, so a store frozen for a migration still answers.
+func TestSpeedTestAnswersWhileTheStoreIsReadOnly(t *testing.T) {
+	h, st := newTestAPIStore(t)
+	st.SetReadOnly(true)
+	if rec := speedTestReq(t, h, testToken, strings.NewReader("abc")); rec.Code != 200 {
+		t.Fatalf("read-only speedtest = %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// Two probes at once would measure each other, so the second is refused
+// with a code the client can word, and the first finishes undisturbed.
+func TestSpeedTestRunsOneAtATime(t *testing.T) {
+	h := newTestAPI(t)
+	pr, pw := io.Pipe()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- speedTestReq(t, h, testToken, pr) }()
+	// A pipe write returns only once the handler has consumed it, so after
+	// this the first probe is inside the handler and holds the slot.
+	if _, err := pw.Write([]byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	rec := speedTestReq(t, h, testToken, strings.NewReader("second"))
+	if rec.Code != 429 {
+		t.Fatalf("concurrent speedtest = %d: %s", rec.Code, rec.Body)
+	}
+	var e struct {
+		Code string `json:"code"`
+	}
+	unmarshal(t, rec, &e)
+	if e.Code != "speedtest-busy" {
+		t.Fatalf("code = %q, want speedtest-busy", e.Code)
+	}
+	pw.Close()
+	if first := <-done; first.Code != 200 {
+		t.Fatalf("first speedtest = %d: %s", first.Code, first.Body)
+	}
+}

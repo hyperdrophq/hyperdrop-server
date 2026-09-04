@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -54,6 +55,9 @@ type handler struct {
 	// dl counts the byte-serving requests in flight per share, so an owner
 	// about to change a share can be told someone is pulling it right now.
 	dl *downloads
+	// speedTestBusy holds the one upload-probe slot (speedtest.go): two
+	// probes at once would measure each other.
+	speedTestBusy atomic.Bool
 	// changes wakes the long-poll watchers behind the Finder mount's live
 	// refresh; watchSem bounds how many connections each account may hold.
 	changes  *changeTracker
@@ -267,6 +271,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/users/{name}", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateUser))))
 	mux.Handle("DELETE /api/users/{name}", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.deleteUser))))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
+	// The upload speed probe counts and discards its body, so it is neither
+	// admin-only (guests upload too) nor refused in read-only mode.
+	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.admin(refuseReadOnly(h.st, h.putDomain)))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
