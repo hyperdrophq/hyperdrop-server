@@ -86,6 +86,12 @@ func (g *Registry) PatchMeta(id, owner string, meta Meta) (Record, error) {
 		if meta.Media != nil {
 			rec.Media = *meta.Media
 		}
+		// A last-resort clamp, not the validation. What a link opens is one
+		// question, and the API refuses a PATCH whose RESULTING state answers
+		// it twice (see refuseOpens in the api package), so this is
+		// unreachable from a request. It stays so the registry cannot hold a
+		// record claiming to be both, and it clears Listing rather than Media
+		// because a gallery IS the landing page.
 		if rec.Listing && rec.Media {
 			rec.Listing = false
 		}

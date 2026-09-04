@@ -428,8 +428,12 @@ func main() {
 	if domainName == "" {
 		localPort = ""
 	}
-	mux := api.NewWithMigration(st, um, version, dom, updater, dataDir, updateDir,
-		os.Getenv("HYPERDROP_CHANNEL"), localPort)
+	mux := api.NewWithMigration(st, um, version, dom, updater, api.Deployment{
+		DataDir:   dataDir,
+		UpdateDir: updateDir,
+		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
+		LocalPort: localPort,
+	})
 
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain — development mode)",

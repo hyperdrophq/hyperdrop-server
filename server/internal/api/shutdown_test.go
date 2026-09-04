@@ -16,7 +16,7 @@ func TestServerDrainReleasesAParkedWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := NewWithMigration(st, testUsers(t), "2.0.0", testDomain(t), nil,
-		t.TempDir(), "", "", "")
+		Deployment{DataDir: t.TempDir()})
 
 	_, first := getWatch(t, srv, testToken, "") // resolves the current cursor
 	start := time.Now()

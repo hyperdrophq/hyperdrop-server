@@ -46,7 +46,7 @@ func (h *handler) toUserOut(u users.User) userOut {
 // password form (10 wrong guesses / 1 h → 12 h block).
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	ip, now := clientIP(r), time.Now()
-	if _, blocked := h.loginLimit.blockedUntil(ip, now); blocked {
+	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
 		writeError(w, http.StatusTooManyRequests, "too many failed logins from your address — try again later")
 		return
 	}
@@ -73,8 +73,8 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "account is disabled or expired")
 		return
 	case err != nil:
-		h.loginLimit.fail(ip, now)
-		if _, blocked := h.loginLimit.blockedUntil(ip, now); blocked {
+		h.limits.login.fail(ip, now)
+		if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
 			writeError(w, http.StatusTooManyRequests, "too many failed logins from your address — try again later")
 			return
 		}
@@ -97,8 +97,8 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, users.ErrTOTPInvalid):
 		// A wrong code counts exactly like a wrong password, so the per-IP
 		// lockout bounds code guessing at no extra cost.
-		h.loginLimit.fail(ip, now)
-		if _, blocked := h.loginLimit.blockedUntil(ip, now); blocked {
+		h.limits.login.fail(ip, now)
+		if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
 			writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
 			return
 		}
@@ -115,7 +115,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	// Cleared only once the WHOLE login succeeded. Clearing it on the
 	// password alone would let a caller holding a correct password reset the
 	// counter on every attempt and guess codes forever.
-	h.loginLimit.success(ip)
+	h.limits.login.success(ip)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
 

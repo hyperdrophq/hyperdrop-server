@@ -105,7 +105,7 @@ func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.journal.Record("admin", "no-such-id", false)
+	h.watch.journal.Record("admin", "no-such-id", false)
 
 	rec = doReq(t, routes, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
 	if rec.Code != 200 {

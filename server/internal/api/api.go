@@ -37,18 +37,17 @@ type handler struct {
 	dom     *domain.Manager
 	// ddns drives the free-name heartbeat; nil on a server built without it.
 	ddns *ddns.Updater
-	// pwLimit throttles share-password guessing; loginLimit account logins.
-	// Separate instances so a share-password attacker can't lock out logins.
-	pwLimit    *pwLimiter
-	loginLimit *pwLimiter
-	// createLimit throttles share creation per account (non-admins).
-	createLimit *createLimiter
+	// limits are the throttles. Grouped because they are one concern read from
+	// three different files, and because keeping them adjacent is what makes
+	// the separate-instances rule visible.
+	limits rateLimits
 	// sessions holds the destination-side migration import session; nil when
 	// the server was built without the migration surface.
 	sessions *migrate.SessionStore
-	// dataDir is where the migration state and session files live, and the
-	// root of the CertMagic storage a cutover copies.
-	dataDir string
+	// dep is where this server is installed: the paths and names that come
+	// from the box. Held as the struct it arrived in, so the fields cannot
+	// drift apart from Deployment's.
+	dep Deployment
 	// mctl guards the single in-flight source-side migration controller.
 	mctl migrateCtl
 	// dl counts the byte-serving requests in flight per share, so an owner
@@ -57,32 +56,11 @@ type handler struct {
 	// speedTestBusy holds the one upload-probe slot (speedtest.go): two
 	// probes at once would measure each other.
 	speedTestBusy atomic.Bool
-	// changes wakes the long-poll watchers behind the Finder mount's live
-	// refresh; watchSem bounds how many connections each account may hold.
-	changes  *changeTracker
-	journal  *changeJournal
-	watchSem *fairSem
-	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
-	// the real 50 s park would take minutes. Zero = the default.
-	watchTimeout time.Duration
-	// updateStagingDir is where POST /api/server/update writes the binary a
-	// root-owned systemd path unit then installs. Empty when the server was
-	// installed before that unit existed, which is what makes updateOverAPI
-	// honest rather than a promise nothing fulfils.
-	updateStagingDir string
-	// channel names the install manager that owns the binary ("synology" =
-	// Package Center). Clients read it from /api/health to route "update this
-	// server" at the manager instead of the API self-update. Empty on a
-	// normal VPS install.
-	channel string
-	// platform names the package family that must receive an update. The DSM
-	// package exports dsm6 or dsm7; ordinary VPS installs leave it empty.
-	// Non-secret and public beside arch: together they select the exact SPK.
-	platform string
-	// localPort is the HTTPS listen port /api/local-addresses joins onto the
-	// server's private addresses; empty in plain-HTTP mode, which reports no
-	// candidates (the client refuses a plain-HTTP local path anyway).
-	localPort string
+	// watch is the long-poll surface behind the app's live share list: what
+	// woke, what changed, and how many connections one account may park. Four
+	// fields that only ever move together, and only watch.go and
+	// shareschanges.go read them.
+	watch watchState
 	// streamReg holds relay-only shares (server/internal/stream): visibleShare
 	// falls back to it, so a stream share answers every public route with no
 	// second implementation. streamPollPark overrides the 20 s job-poll park
@@ -119,18 +97,53 @@ type Server struct {
 // Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately.
 func (s *Server) Drain() {
-	s.h.changes.Drain()
+	s.h.watch.changes.Drain()
 	s.h.streamReg.Drain()
 }
 
-func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater, dataDir, updateDir, channel, localPort string) *Server {
+// Deployment is where this server is INSTALLED, as distinct from what it
+// serves: the paths and names that come from the box rather than from a
+// request.
+//
+// A struct rather than four adjacent string parameters, which is what these
+// were. `NewWithMigration(st, um, version, dom, upd, dataDir, updateDir,
+// channel, localPort)` accepts any permutation of the last four, and a
+// transposed pair is a server that stages its update in the wrong place and
+// reports the wrong install manager, with nothing anywhere to say so. Named
+// fields cannot be swapped silently.
+type Deployment struct {
+	// DataDir is where the migration state and session files live, and the
+	// root of the CertMagic storage a cutover copies.
+	DataDir string
+	// UpdateDir is where POST /api/server/update writes the binary a
+	// root-owned systemd path unit then installs. Empty disables the route and
+	// makes /api/health report no updateOverAPI, which is what a server
+	// installed before that unit existed must say.
+	UpdateDir string
+	// Channel names the install manager that owns the binary ("synology" =
+	// Package Center). Clients read it from /api/health to route "update this
+	// server" at the manager instead of the API self-update. Empty on a normal
+	// VPS install.
+	Channel string
+	// LocalPort is the HTTPS listen port /api/local-addresses joins onto the
+	// server's private addresses; empty in plain-HTTP mode, which reports no
+	// candidates.
+	LocalPort string
+	// Platform names the package family that must receive an update. The DSM
+	// package exports dsm6 or dsm7; ordinary VPS installs leave it empty.
+	// Non-secret and public beside arch: together they select the exact SPK.
+	// Defaults from HYPERDROP_PLATFORM when the caller leaves it blank, which
+	// is how the DSM package sets it.
+	Platform string
+}
+
+func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(st, um, version, dom, upd)
-	h.dataDir = dataDir
-	h.updateStagingDir = updateDir
-	h.channel = channel
-	h.platform = os.Getenv("HYPERDROP_PLATFORM")
-	h.localPort = localPort
-	h.sessions = migrate.NewSessionStore(filepath.Join(dataDir, "migrate-session.json"))
+	if dep.Platform == "" {
+		dep.Platform = os.Getenv("HYPERDROP_PLATFORM")
+	}
+	h.dep = dep
+	h.sessions = migrate.NewSessionStore(filepath.Join(dep.DataDir, "migrate-session.json"))
 	// A destination that restarted mid-import must not let its sweepers resume
 	// before the migration finishes — they would eat the half-imported shares.
 	if _, open := h.sessions.Current(); open {
@@ -159,23 +172,26 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 		return err == nil
 	}
 	h := &handler{st: st, um: um, version: version, dom: dom, ddns: upd,
-		pwLimit: newPWLimiter(), loginLimit: newPWLimiter(),
-		createLimit: newCreateLimiter(),
-		dl:          newDownloads(),
-		changes:     newChangeTracker(),
-		watchSem:    newFairSem(watchMaxTotal, watchMaxPerOwner),
+		limits: rateLimits{
+			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
+		},
+		dl: newDownloads(),
+		watch: watchState{
+			changes:  newChangeTracker(),
+			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
+		},
 		streamReg: stream.NewRegistry(stream.Config{
 			Grace: streamGraceFromEnv(), NewID: newStreamID(store.NewID, streamIDExists), NewSlug: store.NewUUID,
 		}),
 	}
-	// h.changes.instance is 16 hex chars, so it holds no colon and the
+	// h.watch.changes.instance is 16 hex chars, so it holds no colon and the
 	// journal's cursor parse (split on the first colon) can never misread it.
-	h.journal = newChangeJournal(h.changes.instance)
+	h.watch.journal = newChangeJournal(h.watch.changes.instance)
 	// The journal records first, then the tracker wakes the watchers: a woken
 	// client's follow-up /changes read must already see the entry.
 	st.SetChangeHook(func(owner, id string, deleted bool) {
-		h.journal.Record(owner, id, deleted)
-		h.changes.Bump(owner)
+		h.watch.journal.Record(owner, id, deleted)
+		h.watch.changes.Bump(owner)
 	})
 	return h
 }
@@ -420,17 +436,17 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// root-owned installer unit that provisioning drops in. A server installed
 	// before that existed reports false, and the client keeps to SSH rather
 	// than staging a binary nothing will ever pick up.
-	if h.updateStagingDir != "" {
+	if h.dep.UpdateDir != "" {
 		out["updateOverAPI"] = true
 	}
 	// Who manages the installed binary. A Synology install is updated in
 	// Package Center, so the client must not offer the API update even
 	// though the version differs.
-	if h.channel != "" {
-		out["channel"] = h.channel
+	if h.dep.Channel != "" {
+		out["channel"] = h.dep.Channel
 	}
-	if h.platform == "dsm6" || h.platform == "dsm7" {
-		out["platform"] = h.platform
+	if h.dep.Platform == "dsm6" || h.dep.Platform == "dsm7" {
+		out["platform"] = h.dep.Platform
 	}
 	// The domain this server serves, so a client whose registry entry holds a
 	// bare IP can move its LINKS onto the name. Links are composed CLIENT-side
@@ -1099,8 +1115,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	// Rate-limited per account, admin exempt (they own the box). Quotas cap
 	// how much a guest can STORE; this caps how fast they can create.
-	if !u.IsAdmin() && h.createLimit != nil {
-		if retry, ok := h.createLimit.allow(u.Username, time.Now()); !ok {
+	if !u.IsAdmin() && h.limits.create != nil {
+		if retry, ok := h.limits.create.allow(u.Username, time.Now()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
 			writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
 				"too many shares created just now — wait a moment and try again")

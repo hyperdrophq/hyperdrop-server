@@ -29,7 +29,7 @@ func newMigrateAPI(t *testing.T) (http.Handler, *store.Store, string) {
 		t.Fatal(err)
 	}
 	upd, _ := testDDNS(t)
-	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), upd, dir, "", "", "")
+	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), upd, Deployment{DataDir: dir})
 	return h, st, dir
 }
 
@@ -48,7 +48,7 @@ func migrateAPIWithDDNS(t *testing.T) (http.Handler, *ddns.Updater, *atomic.Int3
 		t.Fatal(err)
 	}
 	upd, hits := testDDNS(t)
-	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), upd, dir, "", "", "")
+	h := NewWithMigration(st, testUsers(t), migrateTestVersion, testDomain(t), upd, Deployment{DataDir: dir})
 	return h, upd, hits
 }
 

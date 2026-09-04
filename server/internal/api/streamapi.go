@@ -354,9 +354,19 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "negative duration")
 		return
 	}
-	// A stream share has no entry page, so those two answers cannot collide
-	// here; the shared rule still owns the wording of the one that can.
-	opens := linkOpens{}
+	u := reqUser(r)
+	id := r.PathValue("id")
+	// The share as it stands. Read BEFORE anything is changed, because the
+	// opens rule is asked of the RESULTING state and because a refusal has to
+	// come before the files are added, not after.
+	current, ok := h.streamReg.Get(id)
+	if !ok || current.Owner != u.Username {
+		writeError(w, http.StatusNotFound, "no such stream share")
+		return
+	}
+	// A stream share has no entry page, so that answer cannot collide here;
+	// the shared rule still owns the wording of the one that can.
+	opens := linkOpens{Listing: current.Listing, Gallery: current.Media}
 	if req.Listing != nil {
 		opens.Listing = *req.Listing
 	}
@@ -366,9 +376,7 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 	if refuseOpens(w, opens) {
 		return
 	}
-	u := reqUser(r)
-	id := r.PathValue("id")
-	var rec stream.Record
+	rec := current
 	files := make([]stream.File, 0, len(fileSrc))
 	for _, f := range fileSrc {
 		files = append(files, stream.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
@@ -378,13 +386,6 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 		rec, err = h.streamReg.ReplaceFiles(id, u.Username, files, req.ZipSize)
 	case len(req.AddFiles) > 0:
 		rec, err = h.streamReg.AddFiles(id, u.Username, files, req.ZipSize)
-	default:
-		got, ok := h.streamReg.Get(id)
-		if !ok || got.Owner != u.Username {
-			writeError(w, http.StatusNotFound, "no such stream share")
-			return
-		}
-		rec = got
 	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "no such stream share")

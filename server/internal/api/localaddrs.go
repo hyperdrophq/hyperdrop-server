@@ -56,6 +56,6 @@ func localAddressCandidates(addrs []net.Addr, port string) []string {
 
 func (h *handler) localAddresses(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"addresses": localAddressCandidates(serverInterfaceAddrs(), h.localPort),
+		"addresses": localAddressCandidates(serverInterfaceAddrs(), h.dep.LocalPort),
 	})
 }

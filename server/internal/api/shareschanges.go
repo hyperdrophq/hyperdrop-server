@@ -25,7 +25,7 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
 		limit = min(v, changesMaxLimit)
 	}
-	batch := h.journal.Since(r.URL.Query().Get("since"), u.Username, u.IsAdmin(), limit)
+	batch := h.watch.journal.Since(r.URL.Query().Get("since"), u.Username, u.IsAdmin(), limit)
 	if batch.reset {
 		writeJSON(w, http.StatusOK, map[string]any{"reset": true, "cursor": batch.next})
 		return

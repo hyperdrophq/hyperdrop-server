@@ -42,19 +42,34 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	// The key is the authenticated account, never request input — it keys a
 	// map, and a caller-controlled key grows it without bound (see fairSem).
 	owner := u.Username
-	if !h.watchSem.tryAcquire(owner) {
+	if !h.watch.watchSem.tryAcquire(owner) {
 		w.Header().Set("Retry-After", "5")
 		writeErrorCode(w, http.StatusTooManyRequests, "too-many-watchers",
 			"too many open watchers for this account")
 		return
 	}
-	defer h.watchSem.release(owner)
+	defer h.watch.watchSem.release(owner)
 
-	timeout := h.watchTimeout
+	timeout := h.watch.watchTimeout
 	if timeout <= 0 {
 		timeout = defaultWatchTimeout
 	}
-	cursor, changed := h.changes.Wait(r.Context(), owner, u.IsAdmin(),
+	cursor, changed := h.watch.changes.Wait(r.Context(), owner, u.IsAdmin(),
 		r.URL.Query().Get("since"), timeout)
 	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "changed": changed})
+}
+
+// watchState is the long-poll surface's own state. Grouped so watch.go and
+// shareschanges.go carry it together rather than as four loose fields on a
+// handler that has nothing else to do with them.
+type watchState struct {
+	// changes wakes the long-poll watchers behind the app's live share list;
+	// journal records what actually changed so a waking client can be told.
+	changes *changeTracker
+	journal *changeJournal
+	// watchSem bounds how many connections each account may park at once.
+	watchSem *fairSem
+	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
+	// the real 50 s park would take minutes. Zero = the default.
+	watchTimeout time.Duration
 }

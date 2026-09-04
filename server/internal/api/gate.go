@@ -157,7 +157,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, sh store
 	// lockout is trivially sidestepped by brute-forcing the query parameter.
 	if pw := r.URL.Query().Get("pw"); pw != "" {
 		ip, now := clientIP(r), time.Now()
-		if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+		if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
 			h.renderLockedOut(w, until, now)
 			return store.Share{}, false
 		}
@@ -166,12 +166,12 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, sh store
 			return store.Share{}, false // client gave up waiting for a compare slot
 		}
 		if matched {
-			h.pwLimit.success(ip)
+			h.limits.pw.success(ip)
 			h.setAccessCookie(w, r, sh.ID, sh.PasswordGen)
 			return sh, true
 		}
-		h.pwLimit.fail(ip, now)
-		if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+		h.limits.pw.fail(ip, now)
+		if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
 			h.renderLockedOut(w, until, now)
 			return store.Share{}, false
 		}
@@ -194,7 +194,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, now := clientIP(r), time.Now()
-	if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+	if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
 		h.renderLockedOut(w, until, now)
 		return
 	}
@@ -223,15 +223,29 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return // client gave up waiting for a compare slot
 	}
 	if !matched {
-		h.pwLimit.fail(ip, now)
-		if until, blocked := h.pwLimit.blockedUntil(ip, now); blocked {
+		h.limits.pw.fail(ip, now)
+		if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
 			h.renderLockedOut(w, until, now)
 			return
 		}
 		h.renderPasswordForm(w, r, id, next, "Incorrect password — try again.", http.StatusUnauthorized)
 		return
 	}
-	h.pwLimit.success(ip)
+	h.limits.pw.success(ip)
 	h.setAccessCookie(w, r, id, sh.PasswordGen)
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// rateLimits are the server's throttles, in one place.
+//
+// pw and login are SEPARATE instances on purpose: sharing one would let an
+// attacker guessing a share password lock the owner out of signing in.
+type rateLimits struct {
+	// pw throttles share-password guessing.
+	pw *pwLimiter
+	// login throttles account logins.
+	login *pwLimiter
+	// create throttles share creation per account (non-admins; an admin owns
+	// the box).
+	create *createLimiter
 }

@@ -43,7 +43,7 @@ var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
 // a Mac's Keychain must not be enough.
 func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	if h.updateStagingDir == "" {
+	if h.dep.UpdateDir == "" {
 		writeErrorCode(w, http.StatusNotImplemented, "update-unsupported",
 			"this server was installed before over-the-air updates existed; update it over SSH once to add them")
 		return
@@ -76,11 +76,11 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := os.MkdirAll(h.updateStagingDir, 0o700); err != nil {
+	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	part := filepath.Join(h.updateStagingDir, stagedPartName)
+	part := filepath.Join(h.dep.UpdateDir, stagedPartName)
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -112,7 +112,7 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	}
 	// The rename is what arms the installer, and it is atomic, so the unit can
 	// never observe a partial file.
-	if err := os.Rename(part, filepath.Join(h.updateStagingDir, stagedName)); err != nil {
+	if err := os.Rename(part, filepath.Join(h.dep.UpdateDir, stagedName)); err != nil {
 		os.Remove(part)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

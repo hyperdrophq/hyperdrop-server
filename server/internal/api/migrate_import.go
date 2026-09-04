@@ -347,7 +347,7 @@ func (h *handler) writeCertAssets(certs map[string]string) error {
 		if err != nil {
 			return fmt.Errorf("cert asset %s: %w", rel, err)
 		}
-		dst := filepath.Join(h.dataDir, "certmagic", filepath.FromSlash(rel))
+		dst := filepath.Join(h.dep.DataDir, "certmagic", filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return err
 		}

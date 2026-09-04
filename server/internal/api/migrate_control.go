@@ -48,7 +48,7 @@ func refuseReadOnly(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (h *handler) migrateStatePath() string {
-	return filepath.Join(h.dataDir, "migration.json")
+	return filepath.Join(h.dep.DataDir, "migration.json")
 }
 
 func (h *handler) controller() *migrate.Controller {
@@ -117,7 +117,7 @@ func (h *handler) newController(c *migrate.Client) *migrate.Controller {
 }
 
 func (h *handler) migrateStart(w http.ResponseWriter, r *http.Request) {
-	if h.dataDir == "" {
+	if h.dep.DataDir == "" {
 		writeError(w, http.StatusNotFound, "migration is not enabled on this server")
 		return
 	}
@@ -265,10 +265,10 @@ func (h *handler) migrateFinish(w http.ResponseWriter, r *http.Request) {
 // serve it the instant DNS moves instead of racing ACME — whose challenge needs
 // the DNS record that needs a working box.
 func (h *handler) readCertAssets(domain string) (map[string][]byte, error) {
-	if domain == "" || h.dataDir == "" {
+	if domain == "" || h.dep.DataDir == "" {
 		return nil, nil
 	}
-	root := filepath.Join(h.dataDir, "certmagic")
+	root := filepath.Join(h.dep.DataDir, "certmagic")
 	out := map[string][]byte{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
