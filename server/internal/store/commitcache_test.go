@@ -499,12 +499,12 @@ func TestCommitCacheCostStaysUnderBudget(t *testing.T) {
 	// otherwise swamp the cache's own footprint and read as negative.
 	id := sh.ID
 	files, sh = nil, Share{}
-	before := liveHeap()
+	before := streamHeap()
 	c := touchCache(s, id)
 	if c == nil {
 		t.Fatal("not cached")
 	}
-	perEntry := float64(int64(liveHeap())-int64(before)) / n
+	perEntry := float64(int64(streamHeap())-int64(before)) / n
 	t.Logf("%d entries: %.0f B live per cached entry", n, perEntry)
 	if perEntry > cacheBytesPerEntry {
 		t.Errorf("cached entry costs %.0f B live, budgeted %d", perEntry, cacheBytesPerEntry)

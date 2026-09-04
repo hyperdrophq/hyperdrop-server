@@ -49,10 +49,10 @@ type fileRoute struct {
 	// asking for the password. /site takes it, because it could only ever serve
 	// such a share half of itself: see site.go.
 	refuseProtected bool
-	// refuseLive answers a live share 404 outright. /site takes it: the design
-	// spec excludes the site route from live shares, whose scope is
+	// refuseStream answers a stream share 404 outright. /site takes it: the design
+	// spec excludes the site route from stream shares, whose scope is
 	// password and name only.
-	refuseLive bool
+	refuseStream bool
 	resolve    func(*http.Request, store.Share) resolution
 }
 
@@ -87,7 +87,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
-	if rt.refuseLive && sh.Live {
+	if rt.refuseStream && sh.Stream {
 		http.NotFound(w, r)
 		return
 	}
@@ -125,13 +125,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// own preview with HTML and the video would never play. The parameter
 	// grants nothing a human with the link doesn't already have.
 	//
-	// A live share never honors it, whatever the query string says: fileCard
-	// (preview.go) never emits og:video for sh.Live, so no legitimate fetch
+	// A stream share never honors it, whatever the query string says: fileCard
+	// (preview.go) never emits og:video for sh.Stream, so no legitimate fetch
 	// of this parameter can exist for one, and letting it through here would
 	// be the one way a bot UA could still pull real bytes off the sharer's
 	// own uplink and cause a job, the exact thing this whole branch exists
 	// to prevent.
-	if isUnfurler(r.UserAgent()) && (sh.Live || r.URL.Query().Get(ogMediaParam) != "1") {
+	if isUnfurler(r.UserAgent()) && (sh.Stream || r.URL.Query().Get(ogMediaParam) != "1") {
 		h.renderCard(w, h.fileCard(r, sh, f))
 		return
 	}
@@ -155,8 +155,8 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if !h.ownersOwnRead(r, sh) {
 		defer h.dl.begin(sh.ID, sh.Owner)()
 	}
-	if sh.Live {
-		h.serveLiveFile(w, r, sh, f, inline)
+	if sh.Stream {
+		h.serveStreamFile(w, r, sh, f, inline)
 		return
 	}
 	h.serveStoredFile(w, r, sh.ID, f.Path, f.Mime, f.SHA256, inline)

@@ -101,8 +101,8 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	if !h.ownersOwnRead(r, sh) {
 		defer h.dl.begin(sh.ID, sh.Owner)()
 	}
-	if sh.Live {
-		h.serveLiveZip(w, r, sh)
+	if sh.Stream {
+		h.serveStreamZip(w, r, sh)
 		return
 	}
 	if sh.AnyPending() {

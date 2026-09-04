@@ -24,7 +24,7 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/live"
+	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
@@ -84,12 +84,12 @@ type handler struct {
 	// server's private addresses; empty in plain-HTTP mode, which reports no
 	// candidates (the client refuses a plain-HTTP local path anyway).
 	localPort string
-	// liveReg holds relay-only shares (server/internal/live): visibleShare
-	// falls back to it, so a live share answers every public route with no
-	// second implementation. livePollPark overrides the 20 s job-poll park
+	// streamReg holds relay-only shares (server/internal/stream): visibleShare
+	// falls back to it, so a stream share answers every public route with no
+	// second implementation. streamPollPark overrides the 20 s job-poll park
 	// in tests.
-	liveReg      *live.Registry
-	livePollPark time.Duration
+	streamReg      *stream.Registry
+	streamPollPark time.Duration
 }
 
 // New returns the HTTP handler. um authenticates /api/* (except /api/health
@@ -117,11 +117,11 @@ type Server struct {
 	h *handler
 }
 
-// Drain releases every parked long-poll (the share watch and the live job
+// Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately.
 func (s *Server) Drain() {
 	s.h.changes.Drain()
-	s.h.liveReg.Drain()
+	s.h.streamReg.Drain()
 }
 
 func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater, dataDir, updateDir, channel, localPort string) *Server {
@@ -148,14 +148,14 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 		}
 		return u.QuotaBytes, u.MaxShareBytes
 	}
-	// A live share and a stored share mint IDs from the same store.NewID
+	// A stream share and a stored share mint IDs from the same store.NewID
 	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
-	// but not impossible) would make the live share unreachable forever:
+	// but not impossible) would make the stream share unreachable forever:
 	// visibleShare checks the store FIRST, so the id would always resolve to
-	// the pre-existing stored share and the live registry's own copy would
-	// never be consulted. newLiveID loops past any id the store already
-	// holds; see its doc comment (liveapi.go) for the testable shape.
-	liveIDExists := func(id string) bool {
+	// the pre-existing stored share and the stream registry's own copy would
+	// never be consulted. newStreamID loops past any id the store already
+	// holds; see its doc comment (streamapi.go) for the testable shape.
+	streamIDExists := func(id string) bool {
 		_, err := st.Get(id)
 		return err == nil
 	}
@@ -165,8 +165,8 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 		dl:          newDownloads(),
 		changes:     newChangeTracker(),
 		watchSem:    newFairSem(watchMaxTotal, watchMaxPerOwner),
-		liveReg: live.NewRegistry(live.Config{
-			Grace: liveGraceFromEnv(), NewID: newLiveID(store.NewID, liveIDExists), NewSlug: store.NewUUID,
+		streamReg: stream.NewRegistry(stream.Config{
+			Grace: streamGraceFromEnv(), NewID: newStreamID(store.NewID, streamIDExists), NewSlug: store.NewUUID,
 		}),
 	}
 	// h.changes.instance is 16 hex chars, so it holds no colon and the
@@ -254,17 +254,17 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateShare))))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(refuseReadOnly(h.st, h.deleteShare)))
-	// Live shares (server/internal/live): relay-only, nothing lands on disk.
+	// Stream shares (server/internal/stream): relay-only, nothing lands on disk.
 	// Creation is wrapped in refuseReadOnly like every other share mint: a
 	// migrating source must not hand out links about to move. The job routes
-	// and DELETE are NOT wrapped: an in-flight live share keeps serving (and
+	// and DELETE are NOT wrapped: an in-flight stream share keeps serving (and
 	// can still be stopped) while the source is frozen for cutover.
-	mux.Handle("POST /api/live", h.auth(refuseReadOnly(h.st, h.createLiveShare)))
-	mux.Handle("GET /api/live/{id}/jobs", h.auth(h.livePollJobs))
-	mux.Handle("POST /api/live/jobs/{job}", h.auth(h.liveSendJob))
-	mux.Handle("POST /api/live/jobs/{job}/error", h.auth(h.liveFailJob))
-	mux.Handle("PATCH /api/live/{id}", h.auth(refuseReadOnly(h.st, h.patchLiveShare)))
-	mux.Handle("DELETE /api/live/{id}", h.auth(h.deleteLiveShare))
+	mux.Handle("POST /api/stream", h.auth(refuseReadOnly(h.st, h.createStreamShare)))
+	mux.Handle("GET /api/stream/{id}/jobs", h.auth(h.streamPollJobs))
+	mux.Handle("POST /api/stream/jobs/{job}", h.auth(h.streamSendJob))
+	mux.Handle("POST /api/stream/jobs/{job}/error", h.auth(h.streamFailJob))
+	mux.Handle("PATCH /api/stream/{id}", h.auth(refuseReadOnly(h.st, h.patchStreamShare)))
+	mux.Handle("DELETE /api/stream/{id}", h.auth(h.deleteStreamShare))
 	mux.Handle("GET /api/users", h.admin(compressText(h.listUsers)))
 	mux.Handle("POST /api/users", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.createUser))))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))

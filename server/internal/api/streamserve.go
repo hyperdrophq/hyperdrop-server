@@ -1,6 +1,6 @@
 // Package api: relaying live bytes on /view, /download and /zip
-// (server/internal/live). A stored share reads from a file on this box; a
-// live share reads from a pipe fed by the sharer's own connected client, so
+// (server/internal/stream). A stored share reads from a file on this box; a
+// stream share reads from a pipe fed by the sharer's own connected client, so
 // the same three routes need a second body source with no disk underneath it
 // at all.
 package api
@@ -15,24 +15,24 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/server/internal/live"
+	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
 
-// liveClaimWait bounds how long a visitor's request waits for the sharer's
+// streamClaimWait bounds how long a visitor's request waits for the sharer's
 // client to start sending. Past it the honest answer is "not available right
 // now", not a longer hang.
-const liveClaimWait = 30 * time.Second
+const streamClaimWait = 30 * time.Second
 
-// liveETag is strong despite being built from size and mtime, which would
+// streamETag is strong despite being built from size and mtime, which would
 // normally only justify a weak tag: the sharer's own client refuses to keep
 // sending when either value no longer matches what it started with (the same
 // source-changed rule the zip and staging paths enforce), so two different
 // bodies can never answer under one tag. That enforced rule is what makes
 // If-Range resume safe with no content hash to tag with, since a live file
 // is never hashed.
-func liveETag(f store.FileEntry) string {
+func streamETag(f store.FileEntry) string {
 	var ns int64
 	if f.CommittedAt != nil {
 		ns = f.CommittedAt.UnixNano()
@@ -40,11 +40,11 @@ func liveETag(f store.FileEntry) string {
 	return `"` + strconv.FormatInt(f.Size, 10) + "-" + strconv.FormatInt(ns, 10) + `"`
 }
 
-// parseLiveRange handles the single-range form only: "bytes=a-b", "bytes=a-",
+// parseStreamRange handles the single-range form only: "bytes=a-b", "bytes=a-",
 // "bytes=-n". Anything else (multi-range, unparseable) reports ok=false and
 // the caller serves the whole file with 200, which RFC 7233 permits: a
 // server that cannot honor a Range request is always allowed to ignore it.
-func parseLiveRange(header string, size int64) (start, end int64, partial, ok bool) {
+func parseStreamRange(header string, size int64) (start, end int64, partial, ok bool) {
 	if header == "" {
 		return 0, size - 1, false, true
 	}
@@ -83,25 +83,25 @@ func parseLiveRange(header string, size int64) (start, end int64, partial, ok bo
 	return s, e, true, true
 }
 
-// liveOffline answers for a share whose owner's client is not connected
+// streamOffline answers for a share whose owner's client is not connected
 // right now. Retry-After names a real number so a client can back off
 // sensibly instead of hammering a share that just went quiet.
-func liveOffline(w http.ResponseWriter) {
+func streamOffline(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "30")
 	http.Error(w, "the person sharing this is offline right now, try again in a moment", http.StatusServiceUnavailable)
 }
 
-// writeLiveJobError answers a job.Body failure that happened BEFORE any
+// writeStreamJobError answers a job.Body failure that happened BEFORE any
 // bytes were sent, so nothing has been written to w yet and the status code
-// is still ours to choose. A *live.FailedError names why the SHARER's own
+// is still ours to choose. A *stream.FailedError names why the SHARER's own
 // client ended the job; anything else (most commonly a claim-wait timeout,
-// which stays a plain wrapped live.ErrJobFailed) is indistinguishable from
+// which stays a plain wrapped stream.ErrJobFailed) is indistinguishable from
 // the share simply being offline right now.
-func writeLiveJobError(w http.ResponseWriter, r *http.Request, err error) {
-	var fe *live.FailedError
+func writeStreamJobError(w http.ResponseWriter, r *http.Request, err error) {
+	var fe *stream.FailedError
 	if errors.As(err, &fe) {
 		switch fe.Code {
-		case "live-share-ended":
+		case "stream-share-ended":
 			// The share is gone outright (deleted, or its grace expired),
 			// not merely unreachable: a 404 says so instead of inviting a
 			// retry that can never succeed.
@@ -115,25 +115,25 @@ func writeLiveJobError(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		}
 	}
-	liveOffline(w)
+	streamOffline(w)
 }
 
-// serveLiveFile is serveStoredFile's relay twin: same headers, same
+// serveStreamFile is serveStoredFile's relay twin: same headers, same
 // disposition rule, but the bytes come from the sharer's client through a
 // job instead of from disk. Two differences follow from that: there is
 // never a negotiated content encoding (there is no stored representation to
 // compress, and http.ServeContent's Range handling needs a ReadSeeker a
 // pipe cannot be, so Range is parsed and applied here instead).
-func (h *handler) serveLiveFile(w http.ResponseWriter, r *http.Request, sh store.Share, f store.FileEntry, inline bool) {
-	if !h.liveReg.Online(sh.ID) {
-		liveOffline(w)
+func (h *handler) serveStreamFile(w http.ResponseWriter, r *http.Request, sh store.Share, f store.FileEntry, inline bool) {
+	if !h.streamReg.Online(sh.ID) {
+		streamOffline(w)
 		return
 	}
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
-	etag := liveETag(f)
-	start, end, partial, ok := parseLiveRange(r.Header.Get("Range"), f.Size)
+	etag := streamETag(f)
+	start, end, partial, ok := parseStreamRange(r.Header.Get("Range"), f.Size)
 	// If-Range: a validator that no longer matches downgrades a resume
 	// attempt to the full file, exactly as it would for a stored file.
 	ifRange := r.Header.Get("If-Range")
@@ -172,17 +172,17 @@ func (h *handler) serveLiveFile(w http.ResponseWriter, r *http.Request, sh store
 	if end == f.Size-1 {
 		jEnd = -1 // "to EOF" keeps the wire shape the same for a whole file
 	}
-	job, err := h.liveReg.NewJob(sh.ID, "file", f.Path, start, jEnd)
+	job, err := h.streamReg.NewJob(sh.ID, "file", f.Path, start, jEnd)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	body, err := job.Body(r.Context(), liveClaimWait)
+	body, err := job.Body(r.Context(), streamClaimWait)
 	if err != nil {
 		// Nothing has been written to w yet, so the status is still ours to
-		// pick: writeLiveJobError reads WHY the job failed rather than
+		// pick: writeStreamJobError reads WHY the job failed rather than
 		// answering every case as "offline".
-		writeLiveJobError(w, r, err)
+		writeStreamJobError(w, r, err)
 		return
 	}
 	defer body.Close()
@@ -195,18 +195,18 @@ func (h *handler) serveLiveFile(w http.ResponseWriter, r *http.Request, sh store
 	io.Copy(w, io.LimitReader(body, length))
 }
 
-// serveLiveZip relays the whole share as one archive: exact Content-Length
+// serveStreamZip relays the whole share as one archive: exact Content-Length
 // from the sharer client's own zipStreamSize prediction (the same predictor
 // the CLI already trusts to declare Upload-Total for a stored zip share),
 // and no ranges, matching stored /zip.
-func (h *handler) serveLiveZip(w http.ResponseWriter, r *http.Request, sh store.Share) {
-	rec, ok := h.liveReg.Get(sh.ID)
+func (h *handler) serveStreamZip(w http.ResponseWriter, r *http.Request, sh store.Share) {
+	rec, ok := h.streamReg.Get(sh.ID)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if !h.liveReg.Online(sh.ID) {
-		liveOffline(w)
+	if !h.streamReg.Online(sh.ID) {
+		streamOffline(w)
 		return
 	}
 	writeHeaders := func() {
@@ -220,14 +220,14 @@ func (h *handler) serveLiveZip(w http.ResponseWriter, r *http.Request, sh store.
 		writeHeaders()
 		return
 	}
-	job, err := h.liveReg.NewJob(sh.ID, "zip", "", 0, -1)
+	job, err := h.streamReg.NewJob(sh.ID, "zip", "", 0, -1)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	body, err := job.Body(r.Context(), liveClaimWait)
+	body, err := job.Body(r.Context(), streamClaimWait)
 	if err != nil {
-		writeLiveJobError(w, r, err)
+		writeStreamJobError(w, r, err)
 		return
 	}
 	defer body.Close()

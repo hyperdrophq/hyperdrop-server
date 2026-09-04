@@ -1,13 +1,13 @@
-package live
+package stream
 
 import (
 	"errors"
 	"time"
 )
 
-// ErrNoSuchShare is returned when the id names no live share this account
+// ErrNoSuchShare is returned when the id names no stream share this account
 // owns. One error for "wrong id" and "not yours", so an id cannot be probed.
-var ErrNoSuchShare = errors.New("no such live share")
+var ErrNoSuchShare = errors.New("no such stream share")
 
 // AddFiles hands more files to a relay that is already running. The share's id
 // and every link already given out keep working, and each new file gets a slug

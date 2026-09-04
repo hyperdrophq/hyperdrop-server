@@ -154,10 +154,10 @@ func isHTML(mimeType string) bool {
 // That is an unstyled page with no explanation, which is worse than not
 // offering it. See the spec's "Password-protected shares".
 //
-// A live share answers 404 here too: the live share design spec excludes the
-// site route deliberately, a live share's scope being password and name only.
+// A stream share answers 404 here too: the stream share design spec excludes the
+// site route deliberately, a stream share's scope being password and name only.
 func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, fileRoute{inline: true, refuseProtected: true, refuseLive: true, resolve: siteResolve})
+	h.serveFile(w, r, fileRoute{inline: true, refuseProtected: true, refuseStream: true, resolve: siteResolve})
 }
 
 // siteRoot redirects /site/{id} to /site/{id}/. Same reason as the directory

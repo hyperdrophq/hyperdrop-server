@@ -68,14 +68,14 @@ func TestCappedReadCostStaysUnderBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before := liveHeap()
+	before := streamHeap()
 	a0 := totalAlloc()
 	capped, err := s.GetCapped(sh.ID, window)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a1 := totalAlloc()
-	after := liveHeap() // capped still referenced: this is what a read RETAINS
+	after := streamHeap() // capped still referenced: this is what a read RETAINS
 	cappedAlloc := a1 - a0
 
 	a2 := totalAlloc()

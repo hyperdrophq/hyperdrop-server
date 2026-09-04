@@ -141,7 +141,7 @@ func TestSweepStalledUploadsDropsTheStagingAndItsPendingEntry(t *testing.T) {
 
 // The other half of the rule: bytes that arrived recently are resume state,
 // and nothing may touch them.
-func TestSweepStalledUploadsLeavesALiveTransferAlone(t *testing.T) {
+func TestSweepStalledUploadsLeavesAStreamTransferAlone(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateShare(CreateOptions{Files: []PendingFile{{Path: "big.bin", Size: 9}}})
 	part, err := s.preparePart(sh.ID, "big.bin")

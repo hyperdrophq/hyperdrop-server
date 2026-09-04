@@ -1,4 +1,4 @@
-package live
+package stream
 
 import (
 	"testing"

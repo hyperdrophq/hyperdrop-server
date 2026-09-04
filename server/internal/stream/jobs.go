@@ -1,4 +1,4 @@
-package live
+package stream
 
 import (
 	"context"
@@ -10,18 +10,18 @@ import (
 )
 
 var (
-	ErrNoShare   = errors.New("no such live share")
-	ErrJobFailed = errors.New("live transfer failed")
+	ErrNoShare   = errors.New("no such stream share")
+	ErrJobFailed = errors.New("stream transfer failed")
 )
 
 // FailedError is what Job.Body returns when the SHARER reported a failure
 // (POST .../jobs/{job}/error, or the share dying underneath the job via
 // sweep or Delete) rather than nobody ever answering. Code is exactly what
-// was reported: "live-share-ended" for the built-in teardown case, or
+// was reported: "stream-share-ended" for the built-in teardown case, or
 // whatever code the sharer's own client names ("source-changed",
 // "source-gone", and so on). The API layer reads Code to answer the
-// visitor with something more specific than "offline" (see liveserve.go's
-// writeLiveJobError); a plain claim-wait timeout is NOT a FailedError; see
+// visitor with something more specific than "offline" (see streamserve.go's
+// writeStreamJobError); a plain claim-wait timeout is NOT a FailedError; see
 // Body below.
 //
 // It wraps ErrJobFailed, so an errors.Is(err, ErrJobFailed) check written

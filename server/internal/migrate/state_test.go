@@ -72,7 +72,7 @@ func TestLoadStateTornFileIsIdle(t *testing.T) {
 	}
 }
 
-func TestActiveOnlyDuringLiveWork(t *testing.T) {
+func TestActiveOnlyDuringStreamWork(t *testing.T) {
 	for _, p := range []Phase{PhasePreflight, PhaseSeed, PhaseBulk, PhaseDelta, PhaseCutover} {
 		if !(State{Phase: p}).Active() {
 			t.Errorf("phase %q should be Active", p)

@@ -1,8 +1,8 @@
-// Package live holds shares relayed by their owner's client. A disconnected
+// Package stream holds shares relayed by their owner's client. A disconnected
 // relay stays in memory for a short resume grace; nothing here touches disk,
 // deliberately: the server relays and stores no file bytes. See
 // the design notes
-package live
+package stream
 
 import (
 	"errors"
@@ -17,8 +17,8 @@ const (
 )
 
 var (
-	ErrTooMany        = errors.New("too many live shares for this account")
-	ErrResumeMismatch = errors.New("live share sources no longer match")
+	ErrTooMany        = errors.New("too many stream shares for this account")
+	ErrResumeMismatch = errors.New("stream share sources no longer match")
 )
 
 type File struct {
@@ -63,14 +63,14 @@ type Registry struct {
 	cfg Config
 
 	mu     sync.Mutex
-	shares map[string]*liveShare
+	shares map[string]*streamShare
 	// drained is closed by Drain and never replaced: a closed channel wins
 	// every later select, so parked polls release and new ones never park.
 	drained chan struct{}
 }
 
-// liveShare is the mutable server-side state around an immutable Record.
-type liveShare struct {
+// streamShare is the mutable server-side state around an immutable Record.
+type streamShare struct {
 	rec      Record
 	lastSeen time.Time
 	// parked counts polls currently held on this share. While one
@@ -93,7 +93,7 @@ func NewRegistry(cfg Config) *Registry {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Registry{cfg: cfg, shares: map[string]*liveShare{}, drained: make(chan struct{})}
+	return &Registry{cfg: cfg, shares: map[string]*streamShare{}, drained: make(chan struct{})}
 }
 
 // sweepLocked drops every share whose grace has expired. Called at the top of
@@ -105,7 +105,7 @@ func (g *Registry) sweepLocked() {
 	for id, s := range g.shares {
 		expired := s.rec.ExpiresAt != nil && now.After(*s.rec.ExpiresAt)
 		if expired || (s.parked == 0 && now.Sub(s.lastSeen) > g.cfg.Grace) {
-			s.jobs.failAll("live-share-ended")
+			s.jobs.failAll("stream-share-ended")
 			delete(g.shares, id)
 		}
 	}
@@ -129,7 +129,7 @@ func (g *Registry) Create(rec Record) (Record, error) {
 	for i := range rec.Files {
 		rec.Files[i].Slug = g.cfg.NewSlug()
 	}
-	g.shares[rec.ID] = &liveShare{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet()}
+	g.shares[rec.ID] = &streamShare{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet()}
 	return rec, nil
 }
 
@@ -203,7 +203,7 @@ func (g *Registry) Delete(id, owner string) bool {
 	if !ok || s.rec.Owner != owner {
 		return false
 	}
-	s.jobs.failAll("live-share-ended")
+	s.jobs.failAll("stream-share-ended")
 	delete(g.shares, id)
 	return true
 }

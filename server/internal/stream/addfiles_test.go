@@ -1,4 +1,4 @@
-package live
+package stream
 
 import (
 	"testing"
@@ -15,7 +15,7 @@ func addTestRegistry(t *testing.T) *Registry {
 	})
 }
 
-func addLiveShare(t *testing.T, g *Registry) Record {
+func addStreamShare(t *testing.T, g *Registry) Record {
 	t.Helper()
 	rec, err := g.Create(Record{Owner: "alice", Name: "relay", Files: []File{
 		{Path: "a.txt", Size: 1, Mime: "text/plain"},
@@ -30,7 +30,7 @@ func addLiveShare(t *testing.T, g *Registry) Record {
 // and each new one gets its own slug so its link works like the first's.
 func TestAddFilesMintsSlugsAndKeepsTheOldOnes(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	firstSlug := rec.Files[0].Slug
 
 	got, err := g.AddFiles(rec.ID, "alice", []File{{Path: "b.txt", Size: 2, Mime: "text/plain"}}, 0)
@@ -47,9 +47,9 @@ func TestAddFilesMintsSlugsAndKeepsTheOldOnes(t *testing.T) {
 		t.Errorf("new file's slug = %q", got.Files[1].Slug)
 	}
 	// The registry, not just the returned copy.
-	live, _ := g.Get(rec.ID)
-	if len(live.Files) != 2 {
-		t.Fatalf("registry files = %d, want 2", len(live.Files))
+	stored, _ := g.Get(rec.ID)
+	if len(stored.Files) != 2 {
+		t.Fatalf("registry files = %d, want 2", len(stored.Files))
 	}
 }
 
@@ -58,7 +58,7 @@ func TestAddFilesMintsSlugsAndKeepsTheOldOnes(t *testing.T) {
 // working and point at the new bytes.
 func TestAddFilesReplacesAKnownPathInPlace(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	firstSlug := rec.Files[0].Slug
 
 	got, err := g.AddFiles(rec.ID, "alice", []File{{Path: "a.txt", Size: 99, Mime: "text/plain"}}, 0)
@@ -80,12 +80,12 @@ func TestAddFilesReplacesAKnownPathInPlace(t *testing.T) {
 // push files into someone's relay.
 func TestAddFilesRefusesAnotherOwner(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	if _, err := g.AddFiles(rec.ID, "mallory", []File{{Path: "b.txt"}}, 0); err == nil {
 		t.Fatal("another owner was allowed to add files")
 	}
-	if live, _ := g.Get(rec.ID); len(live.Files) != 1 {
-		t.Fatalf("files = %d, want the relay untouched", len(live.Files))
+	if got, _ := g.Get(rec.ID); len(got.Files) != 1 {
+		t.Fatalf("files = %d, want the relay untouched", len(got.Files))
 	}
 }
 
@@ -100,7 +100,7 @@ func TestAddFilesRefusesAnUnknownShare(t *testing.T) {
 // mint a slug or touch the record either.
 func TestAddFilesWithNothingChangesNothing(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	got, err := g.AddFiles(rec.ID, "alice", nil, 0)
 	if err != nil {
 		t.Fatalf("AddFiles: %v", err)
@@ -137,9 +137,9 @@ func TestAddFilesUpdatesTheZipLength(t *testing.T) {
 
 func TestSetListingOnAOneFileShare(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	if rec.Listing {
-		t.Fatal("a new live share lists only when asked")
+		t.Fatal("a new stream share lists only when asked")
 	}
 	got, err := g.SetListing(rec.ID, "alice", true)
 	if err != nil {
@@ -159,7 +159,7 @@ func TestSetListingOnAOneFileShare(t *testing.T) {
 
 func TestSetListingRefusesAnotherOwner(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	if _, err := g.SetListing(rec.ID, "mallory", true); err == nil {
 		t.Fatal("wanted an error")
 	}
@@ -167,7 +167,7 @@ func TestSetListingRefusesAnotherOwner(t *testing.T) {
 
 func TestPatchMetaSetsPasswordAndExpiry(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	hash := "hashed"
 	exp := time.Unix(1800000000, 0)
 	got, err := g.PatchMeta(rec.ID, "alice", Meta{PasswordHash: &hash, SetExpiry: true, ExpiresAt: &exp})
@@ -184,7 +184,7 @@ func TestPatchMetaSetsPasswordAndExpiry(t *testing.T) {
 
 func TestReplaceFilesKeepsMatchingSlugs(t *testing.T) {
 	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
+	rec := addStreamShare(t, g)
 	old := rec.Files[0].Slug
 	got, err := g.ReplaceFiles(rec.ID, "alice", []File{
 		{Path: "a.txt", Size: 9, Mime: "text/plain"},

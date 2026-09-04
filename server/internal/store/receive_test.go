@@ -130,7 +130,7 @@ func TestClaimReceiveNameRenamesOnCollision(t *testing.T) {
 
 // In-flight receive uploads are visible to the owner: a claim carries the
 // sender's declared size, and releasing it clears the listing.
-func TestIncomingReceiveListsLiveClaims(t *testing.T) {
+func TestIncomingReceiveListsStreamClaims(t *testing.T) {
 	s := newTestStore(t)
 	sh, err := s.CreateShare(CreateOptions{Name: "inbox", Receive: true})
 	if err != nil {

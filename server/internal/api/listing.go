@@ -326,7 +326,7 @@ type listingData struct {
 	// render as a site. Only the password case: an unstyled page with no
 	// explanation is the confusing outcome this prevents.
 	NoSiteReason string
-	// Offline marks a live share whose owner's client is not connected right
+	// Offline marks a stream share whose owner's client is not connected right
 	// now: the listing itself still renders (its metadata never lived on
 	// disk in the first place), but every link on it would 503 until the
 	// owner reconnects, so the page says so instead of leaving that to be
@@ -414,7 +414,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		Filter: len(sh.Files) >= listingFilterAbove,
 		Site:   siteEntryURL(sh), NoSiteReason: noSiteReason(sh),
 		Gallery: galleryBackURL(sh),
-		Offline: sh.Live && !h.liveReg.Online(sh.ID),
+		Offline: sh.Stream && !h.streamReg.Online(sh.ID),
 		OG:      h.shareCard(r, sh).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)

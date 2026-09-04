@@ -21,7 +21,7 @@ func TestDeleteExpiredRemovesOnlyExpired(t *testing.T) {
 		t.Fatal("expired share not deleted")
 	}
 	if _, err := s.Get(live.ID); err != nil {
-		t.Fatal("live share wrongly deleted")
+		t.Fatal("stream share wrongly deleted")
 	}
 	if _, err := s.Get(never.ID); err != nil {
 		t.Fatal("never-expiring share wrongly deleted")

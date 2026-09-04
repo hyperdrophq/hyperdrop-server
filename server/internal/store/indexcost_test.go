@@ -17,7 +17,7 @@ import (
 // coming back - rather than GC noise. Measured before this work: 307.
 const indexBytesPerShareCeiling = 200
 
-func liveHeap() uint64 {
+func streamHeap() uint64 {
 	// Twice: the first collection can leave finalized-but-unswept spans.
 	runtime.GC()
 	runtime.GC()
@@ -34,7 +34,7 @@ func TestIndexRowCostStaysUnderBudget(t *testing.T) {
 	var s Store
 	s.owners.init()
 
-	before := liveHeap()
+	before := streamHeap()
 	now := time.Now().UTC()
 	for i := 0; i < n; i++ {
 		expires := now.Add(time.Hour)
@@ -53,7 +53,7 @@ func TestIndexRowCostStaysUnderBudget(t *testing.T) {
 	s.index.mu.Lock()
 	s.index.sortedLocked()
 	s.index.mu.Unlock()
-	after := liveHeap()
+	after := streamHeap()
 
 	perShare := float64(after-before) / n
 	t.Logf("%d shares: %.1f MB live, %.0f bytes per share (ceiling %d)",
@@ -78,7 +78,7 @@ func TestIndexCostWithoutExpiryIsLower(t *testing.T) {
 	var s Store
 	s.owners.init()
 
-	before := liveHeap()
+	before := streamHeap()
 	now := time.Now().UTC()
 	for i := 0; i < n; i++ {
 		s.noteShareMeta(Share{
@@ -92,7 +92,7 @@ func TestIndexCostWithoutExpiryIsLower(t *testing.T) {
 	s.index.mu.Lock()
 	s.index.sortedLocked()
 	s.index.mu.Unlock()
-	after := liveHeap()
+	after := streamHeap()
 
 	perShare := float64(after-before) / n
 	t.Logf("%d shares with no expiry: %.1f MB live, %.0f bytes per share",

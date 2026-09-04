@@ -200,12 +200,12 @@ type Share struct {
 	// are not new. Clients set it and the store keeps the later of the two,
 	// so a client running behind cannot rewind another's badge. Receive only.
 	SeenAt *time.Time `json:"seenAt,omitempty"`
-	// Live marks a share served by relay from its owner's connected client
-	// (server/internal/live). The json:"-" tag is a safety property, not
-	// tidiness: a live share must never be writable into a meta.json by ANY
+	// Stream marks a share served by relay from its owner's connected client
+	// (server/internal/stream). The json:"-" tag is a safety property, not
+	// tidiness: a stream share must never be writable into a meta.json by ANY
 	// path, including a future one that forgets to check, and a field that
 	// cannot serialize cannot leak.
-	Live      bool      `json:"-"`
+	Stream      bool      `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	// ExpiresAt: when set, the share is gone after this instant (public
 	// routes 404, the sweeper deletes it). nil = never expires.

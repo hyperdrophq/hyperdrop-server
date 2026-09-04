@@ -147,15 +147,15 @@ func TestDeleteRemovesCorruptMetaShare(t *testing.T) {
 // TestNewRemovesStalePartFiles in resume_test.go: pending uploads survive a
 // restart, abandoned ones (>24 h) are swept.
 
-// TestLiveFlagNeverSerializes pins the json:"-" tag on Share.Live: a live
-// share (server/internal/live) must never be writable into a meta.json by any
+// TestStreamFlagNeverSerializes pins the json:"-" tag on Share.Stream: a live
+// share (server/internal/stream) must never be writable into a meta.json by any
 // path, and a field that cannot serialize cannot leak.
-func TestLiveFlagNeverSerializes(t *testing.T) {
-	b, err := json.Marshal(Share{ID: "aaaaaaaaaa", Live: true})
+func TestStreamFlagNeverSerializes(t *testing.T) {
+	b, err := json.Marshal(Share{ID: "aaaaaaaaaa", Stream: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(strings.ToLower(string(b)), "live") {
-		t.Fatalf("Live leaked into JSON: %s", b)
+		t.Fatalf("Stream leaked into JSON: %s", b)
 	}
 }

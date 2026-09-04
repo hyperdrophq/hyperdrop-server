@@ -79,7 +79,7 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The caller's live shares only: expired ones are dead links, and pending
+	// The caller's stream shares only: expired ones are dead links, and pending
 	// entries have no bytes to carry, so records travel without them.
 	var shares []store.Share
 	for _, sh := range all {

@@ -66,7 +66,7 @@ func (t *rebuildTracker) finish(swap func(dropped []string)) {
 	t.active, t.dropped = false, nil
 }
 
-// OwnerUsage reports the owner's committed bytes and live share count.
+// OwnerUsage reports the owner's committed bytes and stream share count.
 func (s *Store) OwnerUsage(owner string) (usedBytes int64, shareCount int) {
 	s.owners.mu.Lock()
 	defer s.owners.mu.Unlock()

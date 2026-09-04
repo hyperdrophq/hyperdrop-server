@@ -51,13 +51,13 @@ func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) 
 // the owner, so a suspended account's file names and upload progress stayed
 // readable while /share/{id} for the same share correctly 404'd.
 //
-// An id the store does not hold falls back to the live registry
-// (server/internal/live): a live share has no meta.json and no expiry of its
+// An id the store does not hold falls back to the stream registry
+// (server/internal/stream): a stream share has no meta.json and no expiry of its
 // own (it dies when its owner's client goes away, not on a clock), so it
 // skips straight to the owner-active check every stored share also passes
 // through. This is the ONE fallback point: every public route (/share, /view,
 // /download, /zip, /unlock, the status poll) reaches it through visibleShare
-// or loadPublicShare, so a live share answers all of them with no second
+// or loadPublicShare, so a stream share answers all of them with no second
 // implementation.
 func (h *handler) visibleShare(r *http.Request) (store.Share, bool) {
 	return h.visibleShareVia(r, h.st.Get)
@@ -93,11 +93,11 @@ func (h *handler) visibleShareAny(r *http.Request) (store.Share, bool) {
 func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (store.Share, error)) (store.Share, bool) {
 	sh, err := read(r.PathValue("id"))
 	if err != nil {
-		rec, ok := h.liveReg.Get(r.PathValue("id"))
+		rec, ok := h.streamReg.Get(r.PathValue("id"))
 		if !ok {
 			return store.Share{}, false
 		}
-		sh = liveShareOf(rec)
+		sh = streamShareOf(rec)
 	}
 	if sh.Expired() {
 		return store.Share{}, false
