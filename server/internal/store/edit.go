@@ -62,6 +62,20 @@ type UpdateOptions struct {
 	SeenAt *time.Time
 }
 
+// Any reports whether this patch would change anything, so a request that
+// resolved to no fields skips the write instead of rewriting meta.json with
+// what it already held.
+//
+// Here rather than in the caller: it enumerates the fields above, and a Set*
+// added to the struct without a line here silently makes a PATCH that sets
+// only that field answer 200 and drop the change. TestUpdateOptionsAnySeesEveryField
+// walks the struct by reflection to keep the two in step.
+func (o UpdateOptions) Any() bool {
+	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry ||
+		o.SetMedia || o.SetListing || o.SetClosed || o.SetNote ||
+		o.SetNotify || o.SeenAt != nil
+}
+
 // hasDue reports whether any pending action's time has come.
 func (s Share) hasDue(now time.Time) bool {
 	for _, p := range s.Pending {

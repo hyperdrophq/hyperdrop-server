@@ -20,14 +20,13 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-	"golang.org/x/crypto/bcrypt"
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/users"
 )
 
@@ -186,7 +185,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.HandleFunc("POST /api/auth/login", h.login)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
-	mux.Handle("GET /api/me", h.auth(compressText(h.me)))
+	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the
 	// way a password change does. Literal segment before the {id} wildcard,
@@ -198,91 +197,91 @@ func (h *handler) routes() http.Handler {
 	// upload too), never the open health route (LAN topology stays off the
 	// unauthenticated surface).
 	mux.Handle("GET /api/local-addresses", h.auth(h.localAddresses))
-	mux.Handle("GET /api/me/tokens", h.auth(compressText(h.listMyTokens)))
-	mux.Handle("DELETE /api/me/tokens/{id}", h.auth(refuseReadOnly(h.st, h.revokeMyToken)))
+	mux.Handle("GET /api/me/tokens", h.read(h.listMyTokens))
+	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
 	mux.Handle("GET /api/encodes", h.auth(h.encodeLookup))
-	mux.Handle("PATCH /api/me/password", h.auth(refuseReadOnly(h.st, h.changeOwnPassword)))
+	mux.Handle("PATCH /api/me/password", h.write(h.changeOwnPassword))
 	// Optional TOTP second factor, self-scope. Every mutating one is wrapped
 	// in refuseReadOnly for the password change's reason: a factor enabled
 	// during a migration freeze would be undone by the cutover's account
 	// re-sync, and protection that silently comes back off is worse than a
 	// 409. The literal /confirm and /recovery segments sit under the same
 	// /api/me/totp path with distinct methods, so no wildcard is involved.
-	mux.Handle("GET /api/me/totp", h.auth(compressText(h.totpStatus)))
-	mux.Handle("POST /api/me/totp", h.auth(refuseReadOnly(h.st, h.totpStart)))
-	mux.Handle("POST /api/me/totp/confirm", h.auth(refuseReadOnly(h.st, h.totpConfirm)))
-	mux.Handle("DELETE /api/me/totp", h.auth(refuseReadOnly(h.st, h.totpDisable)))
-	mux.Handle("POST /api/me/totp/recovery", h.auth(refuseReadOnly(h.st, h.totpRecovery)))
-	mux.Handle("DELETE /api/users/{name}/totp", h.admin(refuseReadOnly(h.st, h.adminResetTOTP)))
+	mux.Handle("GET /api/me/totp", h.read(h.totpStatus))
+	mux.Handle("POST /api/me/totp", h.write(h.totpStart))
+	mux.Handle("POST /api/me/totp/confirm", h.write(h.totpConfirm))
+	mux.Handle("DELETE /api/me/totp", h.write(h.totpDisable))
+	mux.Handle("POST /api/me/totp/recovery", h.write(h.totpRecovery))
+	mux.Handle("DELETE /api/users/{name}/totp", h.adminWrite(h.adminResetTOTP))
 	// Replacing the server's own binary. Admin, and step-up authenticated
 	// inside the handler (password + a second factor), because it grants root
 	// on the box and a bearer token alone must not.
-	mux.Handle("POST /api/server/update", h.admin(refuseReadOnly(h.st, h.updateServer)))
-	mux.Handle("POST /api/shares", h.auth(refuseReadOnly(h.st, refuseAtCapacity(h.st, h.createShare))))
-	mux.Handle("GET /api/shares", h.auth(compressText(h.listShares)))
+	mux.Handle("POST /api/server/update", h.adminWrite(h.updateServer))
+	mux.Handle("POST /api/shares", h.mintWrite(h.createShare))
+	mux.Handle("GET /api/shares", h.read(h.listShares))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
 	// regardless of registration order (pinned by a test).
 	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
-	mux.Handle("GET /api/shares/changes", h.auth(compressText(h.shareChanges)))
+	mux.Handle("GET /api/shares/changes", h.read(h.shareChanges))
 	// Literal segments, same ServeMux rule as /watch: POST /api/shares/{id}
 	// does not exist, but a future one must not swallow these.
-	mux.Handle("POST /api/shares/delete", h.auth(refuseReadOnly(h.st, h.deleteShares)))
-	mux.Handle("POST /api/shares/edit", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.editShares))))
-	mux.Handle("GET /api/shares/{id}", h.auth(compressText(h.getShare)))
+	mux.Handle("POST /api/shares/delete", h.write(h.deleteShares))
+	mux.Handle("POST /api/shares/edit", h.heavyWrite(h.editShares))
+	mux.Handle("GET /api/shares/{id}", h.read(h.getShare))
 	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
 	// frozen for cutover is exactly a box someone still wants a backup of.
 	mux.Handle("GET /api/backup", h.auth(h.backupArchive))
 	// Restore mutates and follows the normal write gates. The missing-blobs
 	// probe is a read and stays answerable while frozen.
-	mux.Handle("POST /api/restore/preflight", h.auth(refuseReadOnly(h.st, h.restorePreflight)))
+	mux.Handle("POST /api/restore/preflight", h.write(h.restorePreflight))
 	mux.Handle("POST /api/restore/blobs/missing", h.auth(h.restoreBlobsMissing))
-	mux.Handle("PUT /api/restore/blobs/{hash}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.restorePutBlob))))
-	mux.Handle("PUT /api/restore/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.restorePutShare))))
-	mux.Handle("PUT /api/restore/shares/{id}/sidecars", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.restorePutSidecars))))
-	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadFile))))
-	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.auth(refuseReadOnly(h.st, h.deleteFile)))
-	mux.Handle("POST /api/shares/{id}/batch", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.uploadBatch))))
-	mux.Handle("POST /api/shares/{id}/encoded", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.linkEncodedFile))))
-	mux.Handle("PUT /api/shares/{id}/poster", h.auth(refuseReadOnly(h.st, h.setPoster)))
+	mux.Handle("PUT /api/restore/blobs/{hash}", h.heavyWrite(h.restorePutBlob))
+	mux.Handle("PUT /api/restore/shares/{id}", h.heavyWrite(h.restorePutShare))
+	mux.Handle("PUT /api/restore/shares/{id}/sidecars", h.heavyWrite(h.restorePutSidecars))
+	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.heavyWrite(h.uploadFile))
+	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.write(h.deleteFile))
+	mux.Handle("POST /api/shares/{id}/batch", h.heavyWrite(h.uploadBatch))
+	mux.Handle("POST /api/shares/{id}/encoded", h.heavyWrite(h.linkEncodedFile))
+	mux.Handle("PUT /api/shares/{id}/poster", h.write(h.setPoster))
 	// A media share's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
-	mux.Handle("POST /api/shares/{id}/thumbs", h.auth(refuseReadOnly(h.st, h.setThumbBatch)))
-	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.auth(refuseReadOnly(h.st, h.setThumb)))
-	mux.Handle("PUT /api/shares/{id}/gallery", h.auth(refuseReadOnly(h.st, h.setGallery)))
+	mux.Handle("POST /api/shares/{id}/thumbs", h.write(h.setThumbBatch))
+	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.write(h.setThumb))
+	mux.Handle("PUT /api/shares/{id}/gallery", h.write(h.setGallery))
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
-	mux.Handle("PATCH /api/shares/{id}", h.auth(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateShare))))
-	mux.Handle("DELETE /api/shares/{id}", h.auth(refuseReadOnly(h.st, h.deleteShare)))
+	mux.Handle("PATCH /api/shares/{id}", h.heavyWrite(h.updateShare))
+	mux.Handle("DELETE /api/shares/{id}", h.write(h.deleteShare))
 	// Stream shares (server/internal/stream): relay-only, nothing lands on disk.
 	// Creation is wrapped in refuseReadOnly like every other share mint: a
 	// migrating source must not hand out links about to move. The job routes
 	// and DELETE are NOT wrapped: an in-flight stream share keeps serving (and
 	// can still be stopped) while the source is frozen for cutover.
-	mux.Handle("POST /api/stream", h.auth(refuseReadOnly(h.st, h.createStreamShare)))
+	mux.Handle("POST /api/stream", h.write(h.createStreamShare))
 	mux.Handle("GET /api/stream/{id}/jobs", h.auth(h.streamPollJobs))
 	mux.Handle("POST /api/stream/jobs/{job}", h.auth(h.streamSendJob))
 	mux.Handle("POST /api/stream/jobs/{job}/error", h.auth(h.streamFailJob))
-	mux.Handle("PATCH /api/stream/{id}", h.auth(refuseReadOnly(h.st, h.patchStreamShare)))
+	mux.Handle("PATCH /api/stream/{id}", h.write(h.patchStreamShare))
 	mux.Handle("DELETE /api/stream/{id}", h.auth(h.deleteStreamShare))
-	mux.Handle("GET /api/users", h.admin(compressText(h.listUsers)))
-	mux.Handle("POST /api/users", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.createUser))))
+	mux.Handle("GET /api/users", h.adminRead(h.listUsers))
+	mux.Handle("POST /api/users", h.adminHeavyWrite(h.createUser))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
-	mux.Handle("PATCH /api/users/{name}", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.updateUser))))
-	mux.Handle("DELETE /api/users/{name}", h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, h.deleteUser))))
+	mux.Handle("PATCH /api/users/{name}", h.adminHeavyWrite(h.updateUser))
+	mux.Handle("DELETE /api/users/{name}", h.adminHeavyWrite(h.deleteUser))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	// The upload speed probe counts and discards its body, so it is neither
 	// admin-only (guests upload too) nor refused in read-only mode.
 	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
-	mux.Handle("PUT /api/domain", h.admin(refuseReadOnly(h.st, h.putDomain)))
+	mux.Handle("PUT /api/domain", h.adminWrite(h.putDomain))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
 	// The claim token can move the server's public address, so a device token
 	// alone is not enough to read it. The handler step-up authenticates with
 	// the caller's current password and second factor before returning it.
 	mux.Handle("POST /api/ddns/recovery-token", h.admin(h.exportDDNSRecoveryToken))
-	mux.Handle("PUT /api/ddns", h.admin(refuseReadOnly(h.st, h.putDDNS)))
-	mux.Handle("DELETE /api/ddns", h.admin(refuseReadOnly(h.st, h.deleteDDNS)))
+	mux.Handle("PUT /api/ddns", h.adminWrite(h.putDDNS))
+	mux.Handle("DELETE /api/ddns", h.adminWrite(h.deleteDDNS))
 	// Source-side migration control. NOT wrapped in refuseReadOnly: the
 	// migration must keep working while the source is frozen.
 	mux.Handle("POST /api/migrate", h.admin(h.migrateStart))
@@ -326,7 +325,7 @@ func (h *handler) routes() http.Handler {
 	// every authed write; auth itself is the request id plus the password
 	// cookie when the request is protected.
 	mux.HandleFunc("GET /req/{id}", compressText(h.brandedNotFound(h.receivePage)))
-	mux.HandleFunc("PUT /req/{id}/files/{name}", refuseReadOnly(h.st, refuseDegraded(h.st, h.receiveUpload)))
+	mux.HandleFunc("PUT /req/{id}/files/{name}", h.anonWrite(h.receiveUpload))
 	// The browser-facing fallback. The root pattern is least specific, so every
 	// route above keeps precedence while an unknown GET on either the free or
 	// custom domain gets a real page instead of net/http's plain-text default.
@@ -699,6 +698,118 @@ func clampExpiry(ttlSeconds int64, requested *time.Time, now time.Time) *time.Ti
 // scheduled via applyInSeconds (the server applies it later; the client can
 // be offline). Editing an already-expired-but-unswept share is allowed and
 // can rescue it by setting a new expiry.
+// shareUpdate is the PATCH /api/shares/{id} body. A named type rather than an
+// anonymous struct so the questions asked of it (is anything set? which fields
+// belong to a receive link?) can be methods beside the fields they read,
+// instead of three long conjunctions inside the handler.
+type shareUpdate struct {
+	// Pointer semantics: absent = leave unchanged. "" removes the
+	// password; expiresInSeconds 0 removes the expiry.
+	Password         *string `json:"password"`
+	ExpiresInSeconds *int64  `json:"expiresInSeconds"`
+	// ApplyInSeconds > 0 schedules the change(s) instead of applying now.
+	ApplyInSeconds int64 `json:"applyInSeconds"`
+	// CancelPending: "password" | "expiry" | "all".
+	CancelPending string `json:"cancelPending"`
+	// Name: absent = unchanged. Unlike Password, "" is NOT "remove": a
+	// share has to have a name, so an empty one is a 400.
+	Name *string `json:"name"`
+	// Entry: absent = unchanged, "" = back to the file listing, a relpath
+	// = the page /share opens. Not checked against the file list, which may
+	// legitimately be empty when this is set: /share resolves it at serve time.
+	Entry *string `json:"entry"`
+	// Closed/Note mutate a receive request (refused on ordinary shares):
+	// closed stops the /req page accepting uploads, note is its message.
+	Closed *bool   `json:"closed"`
+	Note   *string `json:"note"`
+	// Notify/SeenAt are receive-link fields like Closed and Note.
+	Notify *bool      `json:"notify"`
+	SeenAt *time.Time `json:"seenAt"`
+	// Media turns the share into a GALLERY, or back into a file listing.
+	// Asymmetric on purpose: false is always allowed, because a listing
+	// renders anything, while true is gated on every file that would be
+	// TILED being one a browser plays (see galleryRefusal).
+	Media *bool `json:"media"`
+	// Listing makes a one-file share open its file listing rather than
+	// the file. Symmetric, unlike Media: a listing renders anything, so
+	// both directions are always allowed.
+	Listing *bool `json:"listing"`
+}
+
+// any reports whether the request asks for anything at all. Every field is a
+// pointer or a zero-meaning-absent scalar, so "nothing to change" is a real
+// state a client can send by accident.
+func (u shareUpdate) any() bool {
+	return u.Password != nil || u.ExpiresInSeconds != nil || u.CancelPending != "" ||
+		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
+		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil
+}
+
+// receiveOnly reports whether the request touches a field that exists only on
+// a receive link.
+func (u shareUpdate) receiveOnly() bool {
+	return u.Closed != nil || u.Note != nil || u.Notify != nil || u.SeenAt != nil
+}
+
+// publishOnly reports whether the request touches a field that only a
+// PUBLISHED share has. A receive link's content is never served, so none of
+// these can apply to one.
+func (u shareUpdate) publishOnly() bool {
+	return u.Entry != nil || u.Media != nil || u.Listing != nil ||
+		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0
+}
+
+// options turns the request into the store patch.
+//
+// A name ALWAYS applies immediately, even beside a scheduled password or
+// expiry change: scheduling exists because an access decision has a "let it
+// lapse later" story, and a name has none. The same goes for what the link
+// opens. Only the password and the expiry are schedulable, which is why they
+// are the only two read under ApplyInSeconds == 0 here and re-read as pending
+// actions when it is not.
+func (u shareUpdate) options(name, passwordHash string, ownerTTL int64, now time.Time) store.UpdateOptions {
+	var o store.UpdateOptions
+	if u.Name != nil {
+		o.SetName, o.Name = true, name
+	}
+	if u.Entry != nil {
+		o.SetEntry, o.Entry = true, *u.Entry
+	}
+	if u.Media != nil {
+		o.SetMedia, o.Media = true, *u.Media
+	}
+	if u.Listing != nil {
+		o.SetListing, o.Listing = true, *u.Listing
+	}
+	if u.Closed != nil {
+		o.SetClosed, o.Closed = true, *u.Closed
+	}
+	if u.Note != nil {
+		o.SetNote, o.Note = true, strings.TrimSpace(*u.Note)
+	}
+	if u.Notify != nil {
+		o.SetNotify, o.Notify = true, *u.Notify
+	}
+	if u.SeenAt != nil {
+		o.SeenAt = u.SeenAt
+	}
+	if u.ApplyInSeconds != 0 {
+		return o
+	}
+	if u.Password != nil {
+		o.SetPassword, o.PasswordHash = true, passwordHash
+	}
+	if u.ExpiresInSeconds != nil {
+		o.SetExpiry = true
+		if *u.ExpiresInSeconds > 0 {
+			exp := now.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
+			o.ExpiresAt = &exp
+		}
+		o.ExpiresAt = clampExpiry(ownerTTL, o.ExpiresAt, now)
+	}
+	return o
+}
+
 func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	owned, caller, ok := h.ownedShare(w, r)
@@ -715,87 +826,42 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			ownerTTL = 0
 		}
 	}
-	var req struct {
-		// Pointer semantics: absent = leave unchanged. "" removes the
-		// password; expiresInSeconds 0 removes the expiry.
-		Password         *string `json:"password"`
-		ExpiresInSeconds *int64  `json:"expiresInSeconds"`
-		// ApplyInSeconds > 0 schedules the change(s) instead of applying now.
-		ApplyInSeconds int64 `json:"applyInSeconds"`
-		// CancelPending: "password" | "expiry" | "all".
-		CancelPending string `json:"cancelPending"`
-		// Name: absent = unchanged. Unlike Password, "" is NOT "remove": a
-		// share has to have a name, so an empty one is a 400.
-		Name *string `json:"name"`
-		// Entry: absent = unchanged, "" = back to the file listing, a relpath
-		// = the page /share opens. Not checked against the file list, which may
-		// legitimately be empty when this is set: /share resolves it at serve time.
-		Entry *string `json:"entry"`
-		// Closed/Note mutate a receive request (refused on ordinary shares):
-		// closed stops the /req page accepting uploads, note is its message.
-		Closed *bool   `json:"closed"`
-		Note   *string `json:"note"`
-		// Notify/SeenAt are receive-link fields like Closed and Note.
-		Notify *bool      `json:"notify"`
-		SeenAt *time.Time `json:"seenAt"`
-		// Media turns the share into a GALLERY, or back into a file listing.
-		// Asymmetric on purpose: false is always allowed, because a listing
-		// renders anything, while true is gated on every file that would be
-		// TILED being one a browser plays (see galleryRefusal).
-		Media *bool `json:"media"`
-		// Listing makes a one-file share open its file listing rather than
-		// the file. Symmetric, unlike Media: a listing renders anything, so
-		// both directions are always allowed.
-		Listing *bool `json:"listing"`
-	}
+	var req shareUpdate
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if req.Password == nil && req.ExpiresInSeconds == nil && req.CancelPending == "" &&
-		req.Name == nil && req.Entry == nil && req.Closed == nil && req.Note == nil &&
-		req.Notify == nil && req.SeenAt == nil && req.Media == nil && req.Listing == nil {
+	if !req.any() {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
 	// The gallery IS the landing page, so the two settings answer the same
 	// question. Asked of the RESULTING state rather than of what is stored,
 	// so one request can move a website straight to a gallery.
-	willBeMedia, willHaveEntry := owned.Media, owned.Entry != ""
-	willList := owned.Listing
+	opens := linkOpens{Listing: owned.Listing, Entry: owned.Entry != "", Gallery: owned.Media}
 	if req.Media != nil {
-		willBeMedia = *req.Media
+		opens.Gallery = *req.Media
 	}
 	if req.Entry != nil {
-		willHaveEntry = *req.Entry != ""
+		opens.Entry = *req.Entry != ""
 	}
 	if req.Listing != nil {
-		willList = *req.Listing
+		opens.Listing = *req.Listing
 	}
-	if willBeMedia && willHaveEntry {
-		writeError(w, http.StatusBadRequest, "a gallery has no entry page: the gallery is the page")
-		return
-	}
-	if willList && willBeMedia {
-		writeError(w, http.StatusBadRequest, "a gallery is not a file listing")
-		return
-	}
-	if willList && willHaveEntry {
-		writeError(w, http.StatusBadRequest, "a page is not a file listing")
+	if refuseOpens(w, opens) {
 		return
 	}
 	if owned.Receive {
 		// A request's content is never published, so the publish-side fields
 		// cannot apply: no entry page, no expiry, and nothing schedulable
 		// (open/closed takes effect the moment it is set).
-		if req.Entry != nil || req.Media != nil || req.Listing != nil ||
-			req.ExpiresInSeconds != nil || req.ApplyInSeconds > 0 {
+		if req.publishOnly() {
 			writeError(w, http.StatusBadRequest,
 				"a receive request takes no entry, gallery, listing, expiry or scheduled change")
 			return
 		}
-	} else if req.Closed != nil || req.Note != nil || req.Notify != nil || req.SeenAt != nil {
+	} else if req.receiveOnly() {
 		writeError(w, http.StatusBadRequest,
 			"closed, note, notify and seenAt apply to receive links only")
 		return
@@ -829,13 +895,11 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var hash string
-	if req.Password != nil && *req.Password != "" {
-		b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcryptHashCost)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "hashing password")
+	if req.Password != nil {
+		var ok bool
+		if hash, ok = hashPassword(w, *req.Password); !ok {
 			return
 		}
-		hash = string(b)
 	}
 
 	var sh store.Share
@@ -867,47 +931,8 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	// A name ALWAYS applies immediately, even beside a scheduled password or
 	// expiry change: scheduling exists because an access decision has a "let
 	// it lapse later" story, and a name has none.
-	opts := store.UpdateOptions{}
-	if req.Name != nil {
-		opts.SetName, opts.Name = true, newName
-	}
-	if req.Entry != nil {
-		opts.SetEntry, opts.Entry = true, *req.Entry
-	}
-	if req.Media != nil {
-		opts.SetMedia, opts.Media = true, *req.Media
-	}
-	if req.Listing != nil {
-		opts.SetListing, opts.Listing = true, *req.Listing
-	}
-	if req.Closed != nil {
-		opts.SetClosed, opts.Closed = true, *req.Closed
-	}
-	if req.Note != nil {
-		opts.SetNote, opts.Note = true, strings.TrimSpace(*req.Note)
-	}
-	if req.Notify != nil {
-		opts.SetNotify, opts.Notify = true, *req.Notify
-	}
-	if req.SeenAt != nil {
-		opts.SeenAt = req.SeenAt
-	}
-	if req.ApplyInSeconds == 0 {
-		if req.Password != nil {
-			opts.SetPassword, opts.PasswordHash = true, hash
-		}
-		if req.ExpiresInSeconds != nil {
-			opts.SetExpiry = true
-			if *req.ExpiresInSeconds > 0 {
-				exp := now.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
-				opts.ExpiresAt = &exp
-			}
-			opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
-		}
-	}
-	if opts.SetMedia || opts.SetListing || opts.SetPassword || opts.SetExpiry ||
-		opts.SetName || opts.SetEntry || opts.SetClosed || opts.SetNote ||
-		opts.SetNotify || opts.SeenAt != nil {
+	opts := req.options(newName, hash, ownerTTL, now)
+	if opts.Any() {
 		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
 			return
 		}
@@ -1037,17 +1062,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	// A gallery is a published page, and both of these answer the same
 	// question it does: a receive link is never served publicly at all, and
 	// an entry names some other page as the landing one.
-	if req.Media && req.Receive {
-		writeError(w, http.StatusBadRequest, "a share is a gallery or a receive link, never both")
-		return
-	}
-	if req.Listing && (req.Media || req.Entry != "" || req.Receive) {
-		writeError(w, http.StatusBadRequest,
-			"listing answers the same question as entry, media and receive")
-		return
-	}
-	if req.Media && req.Entry != "" {
-		writeError(w, http.StatusBadRequest, "a gallery has no entry page: the gallery is the page")
+	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != "",
+		Gallery: req.Media, Receive: req.Receive}) {
 		return
 	}
 	if req.Receive {
@@ -1100,14 +1116,11 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
 	}
-	if req.Password != "" {
-		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptHashCost)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "hashing password")
-			return
-		}
-		opts.PasswordHash = string(hash)
+	hash, ok := hashPassword(w, req.Password)
+	if !ok {
+		return
 	}
+	opts.PasswordHash = hash
 	if req.ExpiresInSeconds > 0 {
 		exp := time.Now().Add(time.Duration(req.ExpiresInSeconds) * time.Second).UTC().Truncate(time.Second)
 		opts.ExpiresAt = &exp

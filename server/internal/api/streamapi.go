@@ -12,10 +12,8 @@ import (
 	"os"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
-	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/stream"
 )
 
 // streamPark is how long a job poll holds before answering "nothing yet".
@@ -171,14 +169,11 @@ func (h *handler) createStreamShare(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if req.Password != "" {
-		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptHashCost)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "hashing password")
-			return
-		}
-		rec.PasswordHash = string(hash)
+	hash, ok := hashPassword(w, req.Password)
+	if !ok {
+		return
 	}
+	rec.PasswordHash = hash
 	rec, err = h.streamReg.Create(rec)
 	if err == stream.ErrTooMany {
 		writeErrorCode(w, http.StatusTooManyRequests, "too-many-stream-shares",
@@ -359,8 +354,16 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "negative duration")
 		return
 	}
-	if req.Listing != nil && req.Media != nil && *req.Listing && *req.Media {
-		writeError(w, http.StatusBadRequest, "a gallery is not a file listing")
+	// A stream share has no entry page, so those two answers cannot collide
+	// here; the shared rule still owns the wording of the one that can.
+	opens := linkOpens{}
+	if req.Listing != nil {
+		opens.Listing = *req.Listing
+	}
+	if req.Media != nil {
+		opens.Gallery = *req.Media
+	}
+	if refuseOpens(w, opens) {
 		return
 	}
 	u := reqUser(r)
@@ -395,18 +398,11 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 	}
 	var hash *string
 	if req.Password != nil {
-		if *req.Password == "" {
-			empty := ""
-			hash = &empty
-		} else {
-			b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcryptHashCost)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "hashing password")
-				return
-			}
-			s := string(b)
-			hash = &s
+		h, ok := hashPassword(w, *req.Password)
+		if !ok {
+			return
 		}
+		hash = &h
 	}
 	meta := stream.Meta{Listing: req.Listing, Media: req.Media, Name: req.Name, PasswordHash: hash}
 	if req.ExpiresInSeconds != nil {

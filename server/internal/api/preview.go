@@ -121,29 +121,7 @@ const cardFooter = "Shared via HyperDrop"
 // every public HTML page. noindex rides along: capability URLs are
 // unguessable, but a leaked link that gets *indexed* is permanent in a way
 // an unguessable one is not.
-var ogTagsTmpl = template.Must(template.New("ogtags").Parse(
-	`<meta name="robots" content="noindex">
-<meta property="og:type" content="{{if .HasVideo}}video.other{{else}}website{{end}}">
-<meta property="og:site_name" content="HyperDrop">
-<meta property="og:title" content="{{.Title}}">
-<meta property="og:description" content="{{.Description}}">
-<meta property="og:url" content="{{.URL}}">
-<meta property="og:image" content="{{.Image}}">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-{{- if .HasVideo}}
-<meta property="og:video" content="{{.Video}}">
-<meta property="og:video:secure_url" content="{{.Video}}">
-<meta property="og:video:type" content="{{.VideoType}}">
-{{- if .VideoWidth}}
-<meta property="og:video:width" content="{{.VideoWidth}}">
-<meta property="og:video:height" content="{{.VideoHeight}}">
-{{- end}}
-{{- end}}
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="{{.Title}}">
-<meta name="twitter:description" content="{{.Description}}">
-<meta name="twitter:image" content="{{.Image}}">`))
+var ogTagsTmpl = page("ogtags", "ogtags.html")
 
 // tags renders the card as meta tags for embedding in a page head. The
 // result is template.HTML because the values are escaped here, once.
@@ -159,20 +137,7 @@ func (c ogCard) tags() template.HTML {
 // cardTmpl is the standalone page served in place of file bytes. Crawlers
 // read only the head; the body exists for the rare human who arrives with a
 // spoofed User-Agent and would otherwise get a blank page.
-var cardTmpl = template.Must(template.New("card").Parse(`<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}} — HyperDrop</title>
-{{.Tags}}
-</head>
-<body>
-<h1>{{.Title}}</h1>
-<p>{{.Description}}</p>
-<p><a href="{{.URL}}">Open in HyperDrop</a></p>
-</body>
-</html>`))
+var cardTmpl = page("card", "card.html")
 
 // canonicalBase is the server's own public origin: the configured custom
 // domain, else the public IP, else — plain-HTTP LAN mode, where the server

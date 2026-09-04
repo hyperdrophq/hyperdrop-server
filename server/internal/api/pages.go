@@ -1,0 +1,62 @@
+package api
+
+import (
+	"embed"
+	"html/template"
+)
+
+// The public pages: HTML in .html files rather than in Go raw string literals.
+//
+// The literals were not merely awkward to read. A Go raw string cannot hold a
+// backtick, so every page's script was written without template literals, and
+// the gallery's comment had to warn the next author about it. Nothing about
+// these pages wanted that rule; the storage did.
+//
+// Everything else about them is unchanged. Each page is still one
+// self-contained document with inline CSS, inline vanilla JS and inline SVG,
+// requesting nothing from anywhere: a public page that fetched a stylesheet
+// would tell a third party who opened which link.
+//
+//go:embed pages/*.html
+var pageFS embed.FS
+
+// brandPartials are the pieces every page draws from: the light palette and
+// the wordmark SVGs.
+//
+// Invoked as templates, not spliced as text. html/template escapes ACTIONS,
+// not static text, so a define holding plain CSS renders byte-identically
+// inside a <style> block; a misspelled {{template}} is an error on the first
+// Execute, where a misspelled text marker would ship a literal comment and a
+// page whose every var(--ink) resolves to nothing.
+//
+// Only the LIGHT palette is shared. The dark blocks genuinely differ per page
+// (paper #161618 / #1C1C1E / #131315, ink #F2F2F7 / #F5F5F7); unifying them
+// changes what already-published pages look like, which is a product decision
+// rather than a refactor, so each page states its own and the difference is
+// visible where it is chosen.
+//
+// Byte-identical copies of "mark" used to sit in listing.go and waiting.go
+// while a third page could not reach either, and rendered a flat rectangle
+// where every other page has the gradient. One definition is what stops that
+// recurring.
+const brandPartials = `
+{{define "brandTokens"}}--ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
+  --indigo: #6B52F2; --sky: #1CADF8;{{end}}
+{{define "mark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#g{{.}})"/><path d="M32 14 L46 31 H38 V46 H26 V31 H18 Z" fill="#fff"/></svg>{{end}}
+{{define "foldermark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="gdir{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#gdir{{.}})"/><path d="M12 20 a3 3 0 0 1 3 -3 h11 l5 5 h18 a3 3 0 0 1 3 3 v19 a3 3 0 0 1 -3 3 H15 a3 3 0 0 1 -3 -3 Z" fill="#fff"/></svg>{{end}}
+{{define "filemark"}}<svg class="mark" width="{{.}}" height="{{.}}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="gdoc{{.}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6B52F2"/><stop offset="1" stop-color="#1CADF8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#gdoc{{.}})"/><path d="M22 14 h13 l9 9 v25 a3 3 0 0 1 -3 3 H22 a3 3 0 0 1 -3 -3 V17 a3 3 0 0 1 3 -3 Z" fill="#fff"/><path d="M35 14 l9 9 h-9 Z" fill="#6B52F2" fill-opacity=".45"/></svg>{{end}}`
+
+// page builds one public page's template: the shared partials, then the page.
+//
+// The template keeps `name` rather than the file name, so every Execute call
+// site reads as it did.
+func page(name, file string) *template.Template {
+	src, err := pageFS.ReadFile("pages/" + file)
+	if err != nil {
+		// A missing page is a build-time mistake: the file is embedded, so it
+		// either shipped in the binary or the binary is wrong.
+		panic("page " + file + ": " + err.Error())
+	}
+	t := template.Must(template.New(name).Parse(brandPartials))
+	return template.Must(t.Parse(string(src)))
+}

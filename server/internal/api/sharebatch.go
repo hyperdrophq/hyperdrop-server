@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
@@ -171,13 +169,11 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var hash string
-	if req.Password != nil && *req.Password != "" {
-		b, err := bcrypt.GenerateFromPassword([]byte(*req.Password), bcryptHashCost)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "hashing password")
+	if req.Password != nil {
+		var ok bool
+		if hash, ok = hashPassword(w, *req.Password); !ok {
 			return
 		}
-		hash = string(b)
 	}
 
 	u := reqUser(r)
