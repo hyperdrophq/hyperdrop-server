@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -138,6 +139,37 @@ type Manager struct {
 	// per-request auth lookup. Rebuilt on Load, maintained on every token
 	// mutation.
 	byTokenHash map[string]string
+	// cache holds the parsed user files.
+	//
+	// Get was an os.ReadFile plus a json.Unmarshal with m.mu held across the
+	// syscall, and it is on the public read path (visibleShare resolves the
+	// owner for every /view and /download) as well as the per-file limit
+	// checks a batch upload runs thousands of times. One mutex around a
+	// syscall was the throughput ceiling, and two clients uploading into
+	// unrelated shares serialized on each other's owner-file reads.
+	//
+	// Safe because this process owns the directory: every write goes through
+	// write/Delete/ReplaceAll below, and the only other Load is resetadmin,
+	// which is a subcommand that exits.
+	cache map[string]User
+}
+
+// clone returns a copy safe to hand out. A User's slices and pointers are
+// otherwise shared with the cached copy, and callers mutate them in place: a
+// token's LastUsedAt is stamped on use, and a revoke filters Tokens through
+// Tokens[:0].
+func (u User) clone() User {
+	u.Tokens = slices.Clone(u.Tokens)
+	if u.AccountExpiresAt != nil {
+		t := *u.AccountExpiresAt
+		u.AccountExpiresAt = &t
+	}
+	if u.TwoFactor != nil {
+		tf := *u.TwoFactor
+		tf.RecoveryCodes = slices.Clone(tf.RecoveryCodes)
+		u.TwoFactor = &tf
+	}
+	return u
 }
 
 // Load opens (creating if needed) the users directory and indexes all tokens.
@@ -145,7 +177,7 @@ func Load(dir string) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	m := &Manager{dir: dir, byTokenHash: map[string]string{}}
+	m := &Manager{dir: dir, byTokenHash: map[string]string{}, cache: map[string]User{}}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -196,6 +228,9 @@ func (m *Manager) ReplaceAll(list []User) error {
 			}
 		}
 	}
+	// The whole account set is being swapped, so every cached parse is about
+	// a user that no longer exists. write() repopulates it below.
+	clear(m.cache)
 	index := make(map[string]string)
 	for _, u := range list {
 		if err := m.write(u); err != nil {
@@ -309,6 +344,7 @@ func (m *Manager) Delete(name string) error {
 	if err := os.Remove(m.path(name)); err != nil {
 		return err
 	}
+	delete(m.cache, name)
 	for _, tok := range u.Tokens {
 		delete(m.byTokenHash, tok.SHA256)
 	}
@@ -545,6 +581,9 @@ func (m *Manager) read(name string) (User, error) {
 	if !ValidUsername(name) {
 		return User{}, ErrUserNotFound
 	}
+	if u, ok := m.cache[name]; ok {
+		return u.clone(), nil
+	}
 	data, err := os.ReadFile(m.path(name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return User{}, ErrUserNotFound
@@ -556,6 +595,9 @@ func (m *Manager) read(name string) (User, error) {
 	if err := json.Unmarshal(data, &u); err != nil {
 		return User{}, fmt.Errorf("corrupt user file for %s: %w", name, err)
 	}
+	if m.cache != nil {
+		m.cache[name] = u.clone()
+	}
 	return u, nil
 }
 
@@ -566,5 +608,14 @@ func (m *Manager) write(u User) error {
 	if err != nil {
 		return err
 	}
-	return fsatomic.Write(m.path(u.Username), data, 0o600)
+	if err := fsatomic.Write(m.path(u.Username), data, 0o600); err != nil {
+		// Leave no cached copy of a user whose file may be half-written: the
+		// next read goes to disk and finds out.
+		delete(m.cache, u.Username)
+		return err
+	}
+	if m.cache != nil {
+		m.cache[u.Username] = u.clone()
+	}
+	return nil
 }
