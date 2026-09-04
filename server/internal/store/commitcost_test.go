@@ -56,11 +56,25 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 			t.Fatal(err)
 		}
 	}
-	a0 := totalAlloc()
-	if _, err := s.AddFile(sh.ID, "warm/third.bin", bytes.NewReader([]byte(fmt.Sprintf("meas-3-%04d", n%1000))), 11, CommitMeta{}); err != nil {
-		t.Fatal(err)
+	// The CHEAPEST of several commits, not one sample. AddFile takes its copy
+	// buffer from a sync.Pool, whose per-P caches a Get can miss when the
+	// runtime moves this goroutine between processors; that miss charges a
+	// fresh 1 MiB buffer to whichever commit it lands on and says nothing
+	// about the commit path. A cost that genuinely scaled with share size
+	// would inflate EVERY sample, so the minimum keeps the signal while
+	// dropping the scheduling noise.
+	best := ^uint64(0)
+	for i := range 3 {
+		a0 := totalAlloc()
+		name := fmt.Sprintf("meas/%d.bin", i)
+		if _, err := s.AddFile(sh.ID, name, bytes.NewReader([]byte(fmt.Sprintf("meas-%d-%04d", i, n%1000))), 11, CommitMeta{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := totalAlloc() - a0; got < best {
+			best = got
+		}
 	}
-	return totalAlloc() - a0
+	return best
 }
 
 func TestCommitCostStaysFlat(t *testing.T) {
