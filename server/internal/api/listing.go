@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"html/template"
+	"hyperdrop/server/internal/bytefmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -257,16 +258,7 @@ const (
 // humanSize renders a size in binary units (1024): the listing page and the
 // preview cards. byteText (health.go) is the decimal twin; both share
 // formatBytes so the loop is maintained once.
-func humanSize(n int64) string { return formatBytes(n, 1024, "KMGTPE") }
-
-func formatBytes(n, unit int64, units string) string {
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := unit, 0
-	for v := n / unit; v >= unit && exp < len(units)-1; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), units[exp])
-}
+// humanSize renders a file's size on the public listing page. Binary, unlike
+// everything the SHARER reads: this is the page a recipient opens, and the
+// figure beside a filename is the one a file manager shows them.
+func humanSize(n int64) string { return bytefmt.Binary(n) }

@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"hyperdrop/server/internal/bytefmt"
 	"time"
 )
 
@@ -227,14 +228,7 @@ func (s *Store) recheckLimits(owner string, newTotal, oldTotal int64) error {
 // fmtBytes renders a size the way a person reads one: decimal units (1000),
 // matching byteText in the api package and ByteCountFormatter in the app.
 // A binary divisor labelled "GB" made one upload read 7% smaller here than
-// everywhere else, which looked like two different numbers for one file.
-func fmtBytes(b int64) string {
-	switch {
-	case b >= 1_000_000_000:
-		return fmt.Sprintf("%.1f GB", float64(b)/1_000_000_000)
-	case b >= 1_000_000:
-		return fmt.Sprintf("%d MB", b/1_000_000)
-	default:
-		return fmt.Sprintf("%d bytes", b)
-	}
-}
+// fmtBytes renders a size in a refusal the user reads. Decimal, matching the
+// app's own ByteCountFormatter: a binary divisor labelled "GB" made one upload
+// read as 85.4 GB in the error and 91.4 GB everywhere else.
+func fmtBytes(b int64) string { return bytefmt.Decimal(b) }

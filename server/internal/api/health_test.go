@@ -149,7 +149,7 @@ func TestByteText(t *testing.T) {
 		want string
 	}{
 		{999, "999 B"},
-		{1000, "1.0 kB"},
+		{1000, "1.0 KB"}, // KB, as the app's ByteCountFormatter writes it
 		{1_500_000, "1.5 MB"},
 		{2_000_000_000, "2.0 GB"},
 	} {

@@ -12,6 +12,7 @@ package api
 
 import (
 	"fmt"
+	"hyperdrop/server/internal/bytefmt"
 	"runtime"
 
 	"hyperdrop/server/internal/store"
@@ -141,7 +142,7 @@ func evaluateHealth(in healthInputs) healthVerdict {
 // Kept here rather than borrowed from the client so a server message never
 // depends on which client is asking. humanSize (listing.go) is the binary
 // twin; both share formatBytes.
-func byteText(n int64) string { return formatBytes(n, 1000, "kMGTP") }
+func byteText(n int64) string { return bytefmt.Decimal(n) }
 
 // health gathers the live numbers and evaluates them.
 func (h *handler) healthVerdict(du store.DiskUsage, memTotal, memAvail int64) healthVerdict {

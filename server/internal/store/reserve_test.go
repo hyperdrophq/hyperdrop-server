@@ -153,14 +153,20 @@ func TestFmtBytesIsDecimal(t *testing.T) {
 	// with byteText (decimal). A binary divisor labelled "GB" made one
 	// /Applications upload read as 85.4 GB here and 91.4 GB everywhere else,
 	// which looked like two different numbers for one file.
+	//
+	// The spelling is bytefmt's since these three formatters were folded into
+	// one: a KB tier the hand-rolled version lacked (900 KB used to print as
+	// "900000 bytes"), one decimal place at every tier, and "B" rather than
+	// "bytes", which is what the listing page already said.
 	cases := []struct {
 		n    int64
 		want string
 	}{
 		{91_700_000_000, "91.7 GB"},
 		{5_000_000_000, "5.0 GB"},
-		{1_000_000, "1 MB"},
-		{999, "999 bytes"},
+		{1_000_000, "1.0 MB"},
+		{900_000, "900.0 KB"},
+		{999, "999 B"},
 	}
 	for _, c := range cases {
 		if got := fmtBytes(c.n); got != c.want {
