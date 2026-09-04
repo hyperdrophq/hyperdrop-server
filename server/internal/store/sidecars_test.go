@@ -102,9 +102,9 @@ func TestSidecarRoundTripsThroughOpenAndPut(t *testing.T) {
 	// what a restore of the same record looks like.
 	dst := mediaShare(t, s, "Copy", 1)
 	dst.Files[0].Slug = slug
-	s.mu.Lock()
+	unlock := s.lockShare(dst.ID)
 	err := s.writeMeta(dst.ID, dst)
-	s.mu.Unlock()
+	unlock()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -137,8 +137,7 @@ func dropPending(sh *Share, kind string) {
 // pending actions, and persists. Called from Get when a stale read shows
 // due work.
 func (s *Store) applyDueAndPersist(id string) (Share, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err
@@ -155,8 +154,7 @@ func (s *Store) applyDueAndPersist(id string) (Share, error) {
 // change to a field also cancels any pending action on that same field.
 // Due pending actions on other fields are applied first.
 func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err
@@ -233,8 +231,7 @@ func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Sha
 			return Share{}, fmt.Errorf("unknown pending kind %q", a.Kind)
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err
@@ -259,8 +256,7 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	if !ValidRelPath(oldPath) {
 		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, oldPath)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err
@@ -309,8 +305,7 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 	if !ValidRelPath(newPath) {
 		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, newPath)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err
@@ -369,8 +364,7 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 
 // CancelPending removes pending actions: one kind, or all with kind "all".
 func (s *Store) CancelPending(id, kind string) (Share, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err

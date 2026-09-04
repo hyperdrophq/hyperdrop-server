@@ -17,8 +17,7 @@ func (s *Store) RemoveFiles(id string, paths []string) (Share, error) {
 			return Share{}, fmt.Errorf("%w: %q", ErrBadPath, p)
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return Share{}, err

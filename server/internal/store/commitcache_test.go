@@ -51,11 +51,7 @@ func TestCommitTotalsAgreeAcrossSources(t *testing.T) {
 
 // touchCache builds (or returns) a share's cache the way the commit path
 // does, under the lock the way the commit path holds it.
-func touchCache(s *Store, id string) *commitCache {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cacheFor(id)
-}
+func touchCache(s *Store, id string) *commitCache { return s.cacheFor(id) }
 
 func writeTestShare(t *testing.T, s *Store, name string, files []FileEntry) Share {
 	t.Helper()
@@ -64,9 +60,9 @@ func writeTestShare(t *testing.T, s *Store, name string, files []FileEntry) Shar
 		t.Fatal(err)
 	}
 	sh.Files = files
-	s.mu.Lock()
+	unlock := s.lockShare(sh.ID)
 	err = s.writeMeta(sh.ID, sh)
-	s.mu.Unlock()
+	unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,17 +107,17 @@ func TestCacheBudgetEvictsTheIdlest(t *testing.T) {
 	if touchCache(s, a.ID) == nil {
 		t.Fatal("a should fit")
 	}
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	s.commitCaches[a.ID].lastUsed = time.Now().Add(-time.Minute)
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if touchCache(s, b.ID) == nil {
 		t.Fatal("b should fit after evicting a")
 	}
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	_, aCached := s.commitCaches[a.ID]
 	_, bCached := s.commitCaches[b.ID]
 	count := s.cacheEntryCount
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if aCached || !bCached || count != 3 {
 		t.Fatalf("eviction wrong: a cached %v, b cached %v, count %d", aCached, bCached, count)
 	}
@@ -137,9 +133,9 @@ func TestShareBiggerThanTheBudgetIsNotCached(t *testing.T) {
 	if c := touchCache(s, sh.ID); c != nil {
 		t.Fatalf("3-entry share must not cache under a 2-entry budget, got %+v", c)
 	}
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	count := s.cacheEntryCount
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if count != 0 {
 		t.Fatalf("failed build leaked %d entries into the account", count)
 	}
@@ -165,9 +161,9 @@ func TestACacheCannotGrowPastTheBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	count := s.cacheEntryCount
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if count > 10 {
 		t.Errorf("cacheEntryCount = %d after 40 commits, want <= the budget of 10", count)
 	}
@@ -206,15 +202,15 @@ func TestIdleSweepDropsCaches(t *testing.T) {
 	if n := s.SweepCommitCaches(); n != 0 {
 		t.Fatalf("fresh cache swept: %d", n)
 	}
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	s.commitCaches[sh.ID].lastUsed = time.Now().Add(-commitCacheIdle - time.Minute)
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if n := s.SweepCommitCaches(); n != 1 {
 		t.Fatalf("idle cache not swept: %d", n)
 	}
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	count := s.cacheEntryCount
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if count != 0 {
 		t.Fatalf("sweep left %d entries accounted", count)
 	}
@@ -230,10 +226,10 @@ func TestRefreshReplacesAnExistingCacheOnly(t *testing.T) {
 	}
 	sh := writeTestShare(t, s, "r", sampleFiles())
 	// No cache yet: refresh must not create one.
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	s.refreshCacheLocked(sh.ID, sh.Files)
 	_, cached := s.commitCaches[sh.ID]
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if cached {
 		t.Fatal("refresh created a cache")
 	}
@@ -241,11 +237,11 @@ func TestRefreshReplacesAnExistingCacheOnly(t *testing.T) {
 		t.Fatal("not cached")
 	}
 	newSet := []FileEntry{{Path: "only.txt", Size: 42, Slug: "slug-only"}}
-	s.mu.Lock()
+	s.cacheMu.Lock()
 	s.refreshCacheLocked(sh.ID, newSet)
 	c := s.commitCaches[sh.ID]
 	count := s.cacheEntryCount
-	s.mu.Unlock()
+	s.cacheMu.Unlock()
 	if len(c.paths) != 1 || c.committedBytes != 42 || c.committedCount != 1 || count != 1 {
 		t.Fatalf("refresh wrong: %+v, account %d", c, count)
 	}

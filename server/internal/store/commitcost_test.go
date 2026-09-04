@@ -41,9 +41,9 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 		}
 	}
 	sh.Files = files
-	s.mu.Lock()
+	unlock := s.lockShare(sh.ID)
 	err = s.writeMeta(sh.ID, sh)
-	s.mu.Unlock()
+	unlock()
 	if err != nil {
 		t.Fatal(err)
 	}

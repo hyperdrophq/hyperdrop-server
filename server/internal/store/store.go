@@ -205,7 +205,7 @@ type Share struct {
 	// tidiness: a stream share must never be writable into a meta.json by ANY
 	// path, including a future one that forgets to check, and a field that
 	// cannot serialize cannot leak.
-	Stream      bool      `json:"-"`
+	Stream    bool      `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	// ExpiresAt: when set, the share is gone after this instant (public
 	// routes 404, the sweeper deletes it). nil = never expires.
@@ -325,7 +325,20 @@ type CreateOptions struct {
 // Store manages the shares directory tree.
 type Store struct {
 	dataDir string
-	mu      sync.Mutex // serializes meta.json read-modify-write
+	// shareMu guards shareLocks, the per-share meta locks (see lockShare).
+	//
+	// One global mutex used to serialize every share's meta read-modify-write,
+	// and the commit path's fsync ran inside it: measured at 5,019 us against
+	// 11 us for the meta read beside it, so two clients uploading into
+	// UNRELATED shares waited on each other once per file, about 10 s of added
+	// serialization per concurrent client on a 2,000-file batch.
+	shareMu    sync.Mutex
+	shareLocks map[string]*pathLock
+	// cacheMu guards the commit caches (commitCaches, cacheEntryCount,
+	// cacheBudget), which are the only CROSS-share state the commit path
+	// touches. Held for map work only: no I/O happens under it, which is what
+	// makes the per-share lock above the one a commit actually waits on.
+	cacheMu sync.Mutex
 	blobMu  sync.Mutex // serializes blob create/link vs GC
 	// ReservePercent is the share of total disk kept free: uploads that
 	// would dip into the reserve fail with ErrDiskFull. 0 disables the check.
@@ -337,8 +350,12 @@ type Store struct {
 	// (0 = unlimited). nil disables per-owner limit checks. Wired to the
 	// users manager by main; a callback so store never imports users.
 	Limits func(owner string) (quota, maxShare int64)
-	// secret is the per-server HMAC key (see Secret).
-	secret []byte
+	// secret is the per-server HMAC key (see Secret). secretMu guards it: a
+	// migration cutover REPLACES it (SetSecret) while requests are still
+	// being signed, and the write side alone used to hold a lock the readers
+	// never took.
+	secretMu sync.RWMutex
+	secret   []byte
 	// receiveMu guards receiveClaims: names handed to in-flight receive
 	// uploads (mapped to the sender's declared size and grouping token), per
 	// share id, so two simultaneous senders of report.pdf get report.pdf and
@@ -403,7 +420,7 @@ type Store struct {
 	// due; see expiryCandidates.
 	lastExpiryScan atomic.Int64
 	// commitCaches holds per-share commit state for actively-uploading
-	// shares (see commitcache.go). Guarded by s.mu together with
+	// shares (see commitcache.go). Guarded by cacheMu together with
 	// cacheEntryCount (total entries across caches) and cacheBudget
 	// (0 = caching disabled; New computes it, the zero value never caches).
 	commitCaches    map[string]*commitCache
@@ -454,6 +471,37 @@ type pathLock struct {
 // through commit — two concurrent PUTs interleaving into the same .part
 // would commit mixed content under one stream's hash and poison the blob
 // store. Returns the unlock func.
+// lockShare serializes one share's meta read-modify-write. Per share rather
+// than global, because a commit fsyncs while it holds this and nothing another
+// share does can be affected by it.
+//
+// Refcounted like lockPath so the map does not grow a permanent entry per
+// share ever touched. The lock ORDER is lockPath then lockShare then cacheMu:
+// AddFile takes a path lock and then commits, and nothing takes them the other
+// way round.
+func (s *Store) lockShare(id string) func() {
+	s.shareMu.Lock()
+	l := s.shareLocks[id]
+	if l == nil {
+		if s.shareLocks == nil {
+			s.shareLocks = map[string]*pathLock{}
+		}
+		l = &pathLock{}
+		s.shareLocks[id] = l
+	}
+	l.refs++
+	s.shareMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.shareMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(s.shareLocks, id)
+		}
+		s.shareMu.Unlock()
+	}
+}
+
 func (s *Store) lockPath(id, relPath string) func() {
 	key := id + "\x00" + relPath
 	s.pathMu.Lock()
@@ -577,7 +625,13 @@ func cleanParts(dir string) (staged bool) {
 }
 
 // Secret returns the per-server HMAC key used to sign public-access cookies.
-func (s *Store) Secret() []byte { return s.secret }
+func (s *Store) Secret() []byte {
+	s.secretMu.RLock()
+	defer s.secretMu.RUnlock()
+	// A copy: a cutover can swap the key while a caller still holds what it
+	// was handed.
+	return append([]byte(nil), s.secret...)
+}
 
 // ServerID is a stable, non-secret identifier for this install, derived from
 // the per-volume secret. Same data volume → same ID across restarts,
@@ -586,7 +640,7 @@ func (s *Store) Secret() []byte { return s.secret }
 // the cookie key). Clients bind a registry entry to this value to detect when
 // its connection settings have been pointed at a different server.
 func (s *Store) ServerID() string {
-	mac := hmac.New(sha256.New, s.secret)
+	mac := hmac.New(sha256.New, s.Secret())
 	mac.Write([]byte("hyperdrop-server-id-v1"))
 	return hex.EncodeToString(mac.Sum(nil)[:8])
 }
@@ -694,13 +748,12 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
 		return Share{}, err
 	}
-	// Under s.mu like every other writeMeta caller. A fresh unguessable id
-	// cannot race a concurrent writer, but writeMeta's commit-cache refresh
-	// reads shared state, and one uniform lock rule beats a documented
-	// exemption.
-	s.mu.Lock()
+	// Under the share lock like every other writeMeta caller. A fresh
+	// unguessable id cannot race a concurrent writer, but one uniform rule
+	// beats a documented exemption.
+	unlock := s.lockShare(sh.ID)
 	err := s.writeMeta(sh.ID, sh)
-	s.mu.Unlock()
+	unlock()
 	if err != nil {
 		return Share{}, err
 	}
@@ -855,7 +908,7 @@ func (s *Store) loadEntries(sh Share) (Share, error) {
 }
 
 // getRaw reads meta.json without touching pending actions. Internal callers
-// that already hold s.mu MUST use this, not Get.
+// that already hold the share lock MUST use this, not Get.
 func (s *Store) getRaw(id string) (Share, error) {
 	sh, err := s.readMeta(id)
 	if err != nil {
@@ -875,7 +928,8 @@ const (
 
 // gateBigReplay takes a replay slot when the share's log is big, returning
 // the release. Small logs (and a nil gate: zero-value Store) pay nothing.
-// Only the capped-read fallback calls it, never a path holding s.mu, so it
+// Only the capped-read fallback calls it, never a path holding the share
+// lock, so it
 // cannot deadlock against the commit path.
 func (s *Store) gateBigReplay(id string) func() {
 	if s.replayGate == nil {
@@ -957,23 +1011,25 @@ func (s *Store) Delete(id string) error {
 // and the removal then destroyed exactly what the re-read had approved.
 // Reports whether it deleted.
 func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
-	// Hold the meta lock across read + RemoveAll so a concurrent writer's
-	// meta.json tmp+rename can't land under a half-removed directory.
-	s.mu.Lock()
-	s.dropCacheLocked(id)
+	// Hold this share's meta lock across read + RemoveAll so a concurrent
+	// writer's meta.json tmp+rename can't land under a half-removed
+	// directory. The release points below are deliberate: the reservation and
+	// index work after them must not run under it.
+	unlock := s.lockShare(id)
+	s.dropCache(id)
 	sh, err := s.getRaw(id)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		if cond != nil {
 			// A sweep never eats a share it cannot read; removing
 			// corrupt-meta wreckage is an explicit Delete's call only.
-			s.mu.Unlock()
+			unlock()
 			return false, err
 		}
 		// Corrupt meta must not make the share undeletable/unsweepable:
 		// remove the directory anyway. The blob-GC hint is lost with the
 		// file list; the periodic GCBlobs pass reclaims any orphans.
 		err = os.RemoveAll(s.shareDir(id))
-		s.mu.Unlock()
+		unlock()
 		if err == nil {
 			s.ReleaseReservation(id)
 			s.blobsDirty.Store(true)
@@ -984,13 +1040,13 @@ func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
 		return err == nil, err
 	}
 	if err == nil && cond != nil && !cond(sh) {
-		s.mu.Unlock()
+		unlock()
 		return false, nil
 	}
 	if err == nil {
 		err = os.RemoveAll(s.shareDir(id))
 	}
-	s.mu.Unlock()
+	unlock()
 	if err != nil {
 		return false, err
 	}
@@ -1156,8 +1212,7 @@ func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, er
 // admission check consumes. One map lookup when the share is cached; the
 // first touch of an upload session builds the cache here.
 func (s *Store) admissionTotals(id, relPath string) (committed, credit int64, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(id)()
 	if c := s.cacheFor(id); c != nil {
 		if old, ok := c.paths[relPath]; ok && !old.pending {
 			credit = old.size
@@ -1281,16 +1336,24 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 	if final, err := s.FilePath(id, relPath); err == nil {
 		mimeType = mimetype.DetectPath(final, path.Base(relPath))
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// This share's meta lock, not a global one. The append below fsyncs, and
+	// nothing another share does can be affected by it: measured at 5,019 us
+	// against 11 us for the meta read beside it, which is what made two
+	// clients uploading into unrelated shares wait on each other per file.
+	defer s.lockShare(id)()
 	meta, err := s.readMeta(id)
 	if err != nil {
 		return FileEntry{}, err
 	}
 	var t commitTotals
-	c := s.cacheFor(id)
-	if c != nil {
-		t = c.totals(relPath)
+	// The cache POINTER is not held across the I/O below: a sweep or another
+	// share's eviction may drop it meanwhile, so the totals are taken now and
+	// the cache is looked up again to record the result. The share lock is
+	// what makes that safe: no other commit to THIS share can interleave, so
+	// the totals cannot go stale under us.
+	cached := s.cacheTotals(id, relPath)
+	if cached != nil {
+		t = *cached
 	} else {
 		files, ferr := s.readEntries(id)
 		if ferr != nil && !errors.Is(ferr, fs.ErrNotExist) {
@@ -1323,7 +1386,7 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 	// still-compact log (safe, just slower), never the reverse.
 	if t.existed && meta.EntriesCompact {
 		if err := s.markEntriesDirty(id, meta); err != nil {
-			s.dropCacheLocked(id) // on any doubt the log is the only truth
+			s.dropCache(id) // on any doubt the log is the only truth
 			return FileEntry{}, err
 		}
 		meta.EntriesCompact = false
@@ -1332,23 +1395,11 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 	// runs once per file, and rewriting every entry here is what made a big
 	// folder share quadratic.
 	if err := s.appendEntry(id, entryRecord{Op: entryPut, FileEntry: entry}); err != nil {
-		s.dropCacheLocked(id)
+		s.dropCache(id)
 		return FileEntry{}, err
 	}
-	if c != nil {
-		if !t.existed {
-			s.cacheEntryCount++
-		}
-		c.paths[relPath] = cacheEntry{slug: entry.Slug, size: size}
-		c.committedBytes, c.committedCount = newBytes, newCommitted
-		// The budget is a ceiling on the process, not a one-time admission
-		// test: a cache admitted when its share was empty grows a entry per
-		// commit, and a 765k-file share would sail past it. This share was
-		// just touched, so it is the newest and the eviction takes other
-		// shares first; if it alone no longer fits, it drops itself and the
-		// next commit pays the replay - which is the documented trade.
-		s.makeRoomLocked(0)
-	}
+	s.noteCachedCommit(id, relPath, cacheEntry{slug: entry.Slug, size: size},
+		newBytes, newCommitted, !t.existed)
 	s.noteShareCommit(meta, newBytes, newCommitted, newFiles)
 	// The re-encode claim rides the COMMIT path, not writeMeta. recordFile
 	// deliberately bypasses writeMeta (see the change hook, which was caught
@@ -1716,7 +1767,8 @@ func (s *Store) preparePart(id, relPath string) (string, error) {
 // mutation funnels through here, so it is also the single point that keeps
 // the per-owner usage index current.
 // writeMeta persists a share's full record: entries log first, then
-// meta.json. Caller must hold s.mu - every meta read-modify-write path
+// meta.json. Caller must hold the share lock (lockShare) - every meta
+// read-modify-write path
 // does, and the commit-cache refresh below relies on it.
 func (s *Store) writeMeta(id string, sh Share) error {
 	// Validated before anything touches disk: the entries log is written
@@ -1740,7 +1792,7 @@ func (s *Store) writeMeta(id string, sh Share) error {
 		return err
 	}
 	s.noteShareMeta(sh)
-	s.refreshCacheLocked(id, sh.Files)
+	s.refreshCache(id, sh.Files)
 	s.changed(sh.Owner, id, false)
 	return nil
 }
@@ -1785,7 +1837,8 @@ func (s *Store) writeMetaFile(id string, sh Share, compact bool) error {
 }
 
 // markEntriesDirty persists EntriesCompact=false in meta.json WITHOUT
-// rewriting the entries log. recordFile calls it, under s.mu, before
+// rewriting the entries log. recordFile calls it, under the share lock,
+// before
 // appending a record that supersedes an existing path: rewriting the log
 // there instead would resurrect the O(files squared) commit cost the log
 // exists to avoid.

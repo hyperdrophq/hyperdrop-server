@@ -287,8 +287,7 @@ func (s *Store) ImportShare(sh Share) error {
 		return &MissingBlobsError{Hashes: missing}
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lockShare(sh.ID)()
 	dir := s.shareDir(sh.ID)
 	if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
 		return err
@@ -331,8 +330,8 @@ func (s *Store) SetSecret(secret []byte) error {
 	if err := os.WriteFile(filepath.Join(s.dataDir, "secret"), secret, 0o600); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.secretMu.Lock()
+	defer s.secretMu.Unlock()
 	s.secret = append([]byte(nil), secret...)
 	return nil
 }

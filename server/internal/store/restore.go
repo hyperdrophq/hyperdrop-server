@@ -268,7 +268,7 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 	}
 
 	var consumedStaging []string
-	s.mu.Lock()
+	unlock := s.lockShare(sh.ID)
 	err := func() error {
 		dir := s.shareDir(sh.ID)
 		if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
@@ -302,7 +302,7 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 		}
 		return s.writeMeta(sh.ID, sh)
 	}()
-	s.mu.Unlock()
+	unlock()
 	if err != nil {
 		return Share{}, err
 	}
