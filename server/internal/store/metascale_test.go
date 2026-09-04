@@ -15,6 +15,9 @@ func TestMetaRewriteCostScales(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing test")
 	}
+	if raceDetector {
+		t.Skip("timing budget: the race detector adds its own, see raceDetector")
+	}
 	for _, n := range []int{1000, 5000, 20000} {
 		t.Run(fmt.Sprint(n, "-files"), func(t *testing.T) {
 			s, err := New(t.TempDir())

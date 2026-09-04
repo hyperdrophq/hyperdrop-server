@@ -67,6 +67,9 @@ func TestCommitCostStaysFlat(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds 1k/10k/50k-file shares")
 	}
+	if raceDetector {
+		t.Skip("allocation budget: the race detector adds its own, see raceDetector")
+	}
 	small := nthCommitAlloc(t, 1_000)
 	mid := nthCommitAlloc(t, 10_000)
 	big := nthCommitAlloc(t, 50_000)

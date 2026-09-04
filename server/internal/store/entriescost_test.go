@@ -39,6 +39,9 @@ func TestCappedReadCostStaysUnderBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a 50k-file share")
 	}
+	if raceDetector {
+		t.Skip("allocation budget: the race detector adds its own, see raceDetector")
+	}
 	const n, window = 50_000, 100
 	s, err := New(t.TempDir())
 	if err != nil {
