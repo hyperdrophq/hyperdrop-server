@@ -20,6 +20,12 @@
 #                             for a development server: plain HTTP, one origin.)
 #   HYPERDROP_IP          required with a domain — this server's public IPv4,
 #                             the reference point for "does your DNS point here" 
+#   HYPERDROP_DDNS_NAME   optional: a free <name>.hyperdrop.link address the
+#                             server claims at boot, the alternative to a
+#                             domain (set one or the other, never both)
+#   HYPERDROP_BEHIND_NAT  optional: 1 = this box has no public IPv4 of its
+#                             own; a router forwards 443 (and 80) to it and
+#                             ACME arbitrates reachability
 #   HYPERDROP_ACME_EMAIL  optional — ACME account email
 #   HYPERDROP_ACME_CA     optional — ACME directory override (staging/tests)
 #   HYPERDROP_UNINSTALL   optional — 1 = remove the service and binary
@@ -231,6 +237,8 @@ HYPERDROP_DATA=$DATA_DIR
 HYPERDROP_ADMIN_PASSWORD=$HYPERDROP_ADMIN_PASSWORD
 HYPERDROP_IP=${HYPERDROP_IP:-}
 HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
+HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}
+HYPERDROP_BEHIND_NAT=${HYPERDROP_BEHIND_NAT:-}
 HYPERDROP_ALLOW_PRIVATE=${HYPERDROP_ALLOW_PRIVATE:-}
 HYPERDROP_ACME_EMAIL=${HYPERDROP_ACME_EMAIL:-}
 HYPERDROP_ACME_CA=${HYPERDROP_ACME_CA:-}

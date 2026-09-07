@@ -806,3 +806,23 @@ func TestEnvOmitsIPWithoutAPublicAddress(t *testing.T) {
 		t.Fatalf("HYPERDROP_IP set without a public address:\n%s", run)
 	}
 }
+
+// A free name and the behind-NAT flag reach the service through its
+// environment file. The website installer sets them; a box installed that
+// way must claim its name at boot, which the server does only when the
+// variable is in the environment the unit loads.
+func TestScriptPassesTheFreeNameAndTheNATFlagToTheService(t *testing.T) {
+	for _, want := range []string{
+		"HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}",
+		"HYPERDROP_BEHIND_NAT=${HYPERDROP_BEHIND_NAT:-}",
+	} {
+		if !strings.Contains(Script, want) {
+			t.Errorf("server.env lacks %q", want)
+		}
+	}
+	env := strings.Index(Script, "HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}")
+	unit := strings.Index(Script, "cat > \"$UNIT\"")
+	if env < 0 || unit < 0 || env > unit {
+		t.Errorf("the env file must be written before the unit that loads it (env=%d unit=%d)", env, unit)
+	}
+}
