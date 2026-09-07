@@ -54,6 +54,8 @@ func (c originClass) String() string {
 // polls it with a relative fetch(), which cannot follow a 308 cross-origin.
 var routeOrigins = map[string]originClass{
 	"/":                        anyHost,
+	"/favicon.ico":             anyHost,
+	"/icon.svg":                anyHost,
 	"/card.png":                anyHost,
 	"/card-video.png":          anyHost,
 	"/card/{id}/poster.jpg":    anyHost,

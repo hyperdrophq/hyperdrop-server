@@ -325,6 +325,8 @@ func (h *handler) routes() http.Handler {
 	// nothing and cost every recipient a guess. Every one of these is
 	// classified in origincoverage_test.go: adding one here owes an entry
 	// there, or it serves from whichever origin the prefix happens to match.
+	mux.HandleFunc("GET /favicon.ico", serveIcon(iconICO, "image/x-icon"))
+	mux.HandleFunc("GET /icon.svg", serveIcon(iconSVG, "image/svg+xml"))
 	mux.HandleFunc("GET /card.png", h.ogImage)
 	mux.HandleFunc("GET /card-video.png", h.ogVideoImage)
 	mux.HandleFunc("GET /card/{id}/poster.jpg", h.posterImage)

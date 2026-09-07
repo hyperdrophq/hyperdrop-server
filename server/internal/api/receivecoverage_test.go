@@ -59,6 +59,8 @@ var routeExposure = map[string]receiveExposure{
 	"GET /":                        notShareScoped,
 	"GET /card-video.png":          notShareScoped,
 	"GET /card.png":                notShareScoped,
+	"GET /favicon.ico":             notShareScoped,
+	"GET /icon.svg":                notShareScoped,
 	"GET /card/{id}/poster.jpg":    hidden,
 	"GET /download/{id}/{path...}": hidden,
 	"GET /share/{id}":              hidden,
