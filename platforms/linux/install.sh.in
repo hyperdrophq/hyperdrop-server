@@ -64,15 +64,21 @@ fi
 
 # ---------------------------------------------------------------- helpers
 
-# ask VAR "prompt": fills VAR from the terminal when it is empty. Under
-# curl | sh stdin is the script itself, so /dev/tty is the only place a
-# question can be answered; without one the variable is the only way in.
+# have_tty: whether /dev/tty can be opened. The device node exists on every
+# box and its permissions pass; only a process with a controlling terminal
+# can open it, which is what a non-interactive ssh session lacks.
+have_tty() {
+    ( : < /dev/tty ) 2>/dev/null
+}
+
+# ask VAR "prompt" "what to set": fills VAR from the terminal when it is
+# empty. Under curl | sh stdin is the script itself, so /dev/tty is the only
+# place a question can be answered; without one the environment is the only
+# way in, and the refusal names the variables to set.
 ask() {
     eval "cur=\${$1:-}"
     [ -n "$cur" ] && return 0
-    if [ ! -r /dev/tty ] || [ ! -w /dev/tty ]; then
-        die "$1 is not set and there is no terminal to ask on: set it in the environment"
-    fi
+    have_tty || die "$3 is not set and there is no terminal to ask on: set it in the environment"
     printf '%s ' "$2" > /dev/tty
     IFS= read -r ans < /dev/tty || ans=""
     eval "$1=\$ans"
@@ -243,7 +249,7 @@ if [ -z "$HYPERDROP_DDNS_NAME" ] && [ -z "$HYPERDROP_DOMAIN" ] && [ "${HYPERDROP
     say "Your server needs an address: a free HyperDrop address (a name, yours as"
     say "<name>.hyperdrop.link) or a domain you own, such as drop.example.com."
     address=""
-    ask address "Free name or domain:"
+    ask address "Free name or domain:" "HYPERDROP_DDNS_NAME or HYPERDROP_DOMAIN"
     [ -n "$address" ] || die "an address is required: set HYPERDROP_DDNS_NAME or HYPERDROP_DOMAIN"
     case "$address" in
         *.*) HYPERDROP_DOMAIN="$address" ;;
@@ -286,7 +292,7 @@ fi
 HYPERDROP_ADMIN_PASSWORD="${HYPERDROP_ADMIN_PASSWORD:-}"
 generated=0
 if [ -z "$HYPERDROP_ADMIN_PASSWORD" ]; then
-    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    if have_tty; then
         printf '%s ' "Admin password (leave empty to generate one):" > /dev/tty
         stty -echo < /dev/tty 2>/dev/null || true
         IFS= read -r HYPERDROP_ADMIN_PASSWORD < /dev/tty || HYPERDROP_ADMIN_PASSWORD=""
