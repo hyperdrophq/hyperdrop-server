@@ -1,0 +1,221 @@
+package ddns
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRecipeCapturesRecordIDAndChecksProviderSuccess(t *testing.T) {
+	var writes int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer private-token" {
+			t.Error("missing credential")
+		}
+		if r.Method == "GET" {
+			fmt.Fprint(w, `{"success":true,"result":[{"id":"record-17"}]}`)
+			return
+		}
+		if r.URL.Path != "/records/record-17" {
+			t.Errorf("wrong record: %s", r.URL.Path)
+		}
+		var body map[string]string
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["content"] != "8.8.4.4" {
+			t.Error("wrong update body")
+		}
+		writes++
+		fmt.Fprint(w, `{"success":false,"errors":[{"message":"private-token"}]}`)
+	}))
+	defer srv.Close()
+	vars := map[string]string{"token": "private-token", "ipv4": "8.8.4.4"}
+	lookup := HTTPRequest{Method: "GET", URL: srv.URL + "/records", Headers: map[string]string{"Authorization": "Bearer {{.token}}"}, SuccessJSON: map[string]any{"success": true}, Capture: map[string]string{"record": "result.0.id"}}
+	if err := executeRequest(context.Background(), srv.Client(), lookup, vars, 1); err != nil {
+		t.Fatal(err)
+	}
+	update := HTTPRequest{Method: "PATCH", URL: srv.URL + "/records/{{.record}}", Headers: lookup.Headers, Body: `{"content":"{{.ipv4}}"}`, SuccessJSON: map[string]any{"success": true}}
+	err := executeRequest(context.Background(), srv.Client(), update, vars, 2)
+	if err == nil || !strings.Contains(err.Error(), "success-condition-failed") || strings.Contains(err.Error(), "private-token") || writes != 1 {
+		t.Fatalf("outcome leaked or accepted failure: %v", err)
+	}
+}
+
+func TestCustomUpdateSurvivesRestartHonorsRetryAndVerifiesBothHosts(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	ip := "8.8.8.8"
+	fail := true
+	calls := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if fail && r.URL.Path == "/files" {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(429)
+			fmt.Fprint(w, "secret-token")
+			return
+		}
+		fmt.Fprint(w, `{"success":true}`)
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "ddns")
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeUpdater := func(s *Store) *Updater {
+		u := NewUpdater(s, &Client{}, func(context.Context) (string, bool) { return ip, true })
+		u.Domain = func() string { return "drop.example.com" }
+		u.Now = func() time.Time { return now }
+		u.RecipeHTTP = srv.Client()
+		u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+			return HostStatus{Host: host, DNS: "current", HTTPS: "valid", ExpiresAt: now.Add(72 * time.Hour).Unix(), CheckedAt: now.Unix()}
+		}
+		return u
+	}
+	u := makeUpdater(s)
+	cfg := HTTPConfig{Mode: "custom", Domain: "drop.example.com", Secrets: map[string]string{"token": "secret-token"}, Requests: []HTTPRequest{{Method: "PUT", URL: srv.URL + "/main", SuccessJSON: map[string]any{"success": true}}, {Method: "PUT", URL: srv.URL + "/files", SuccessJSON: map[string]any{"success": true}}}}
+	if err := u.ConfigureHTTP(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("partial update was accepted")
+	}
+	if c := u.Connectivity(); c.LastSuccess != 0 || c.NextAttempt < now.Add(59*time.Minute).Unix() {
+		t.Fatalf("bad partial/retry state: %+v", c)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u = makeUpdater(reloaded)
+	if err := u.Tick(context.Background()); err != nil || calls != 2 {
+		t.Fatalf("restart ignored Retry-After: %v, calls %d", err, calls)
+	}
+	fail = false
+	now = now.Add(2 * time.Hour)
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c := u.Connectivity(); c.LastError != "" || c.LastSuccess == 0 || len(c.Hosts) != 2 {
+		t.Fatalf("no recovery: %+v", c)
+	}
+	encoded, _ := json.Marshal(u.Connectivity())
+	if strings.Contains(string(encoded), "secret-token") {
+		t.Fatal("status leaks credentials")
+	}
+	before := calls
+	now = now.Add(10 * time.Minute)
+	_ = u.Tick(context.Background())
+	if calls != before {
+		t.Fatal("unchanged IP rewrote records")
+	}
+	ip = "8.8.4.4"
+	now = now.Add(10 * time.Minute)
+	_ = u.Tick(context.Background())
+	if calls != before+2 {
+		t.Fatal("changed IP did not update both records")
+	}
+	u.Enabled = func() bool { return false }
+	ip = "1.1.1.1"
+	_ = u.Tick(context.Background())
+	if calls != before+2 {
+		t.Fatal("migration-paused server updated DNS")
+	}
+}
+
+func TestRequestRedirectsCannotForwardSecrets(t *testing.T) {
+	var stolen bool
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { stolen = true }))
+	defer target.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
+	defer srv.Close()
+	hc := srv.Client()
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	err := executeRequest(context.Background(), hc, HTTPRequest{Method: "GET", URL: srv.URL, Headers: map[string]string{"Authorization": "Bearer secret"}}, nil, 1)
+	if err == nil || stolen {
+		t.Fatal("redirect followed or accepted")
+	}
+}
+
+func TestRecipeValidationRejectsUnsafeAndUnboundedConfiguration(t *testing.T) {
+	good := HTTPConfig{Mode: "custom", Domain: "drop.example.com", Requests: []HTTPRequest{{Method: "PUT", URL: "https://api.example.com/update?ip={{.ipv4}}"}}}
+	if err := good.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{"http://api.example.com/update", "https://{{.ipv4}}/update", "https://user:password@api.example.com/update"} {
+		c := good
+		c.Requests = []HTTPRequest{{Method: "PUT", URL: url}}
+		if c.Validate() == nil {
+			t.Errorf("accepted %s", url)
+		}
+	}
+	for _, ip := range []string{"127.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "::ffff:127.0.0.1"} {
+		if publicAddress(netip.MustParseAddr(ip)) {
+			t.Errorf("accepted private destination %s", ip)
+		}
+	}
+	if !publicAddress(netip.MustParseAddr("1.1.1.1")) {
+		t.Fatal("public IP refused")
+	}
+	hc := recipeClient(false)
+	defer hc.CloseIdleConnections()
+	_, err := hc.Get("https://127.0.0.1:9/")
+	if err == nil {
+		t.Fatal("actual dial accepted loopback")
+	}
+}
+
+func TestPermanentAssignmentSurvivesReleaseAndRestart(t *testing.T) {
+	s, path := tempStore(t)
+	if err := s.Set("alice", "token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{}, nil)
+	if err := u.Choose(context.Background(), "bravo", "server"); !errors.Is(err, ErrNamePermanent) {
+		t.Fatalf("release/reclaim bypass: %v", err)
+	}
+}
+
+func TestActivityRetentionAndAlertRecovery(t *testing.T) {
+	s, _ := tempStore(t)
+	now := time.Now()
+	u := NewUpdater(s, &Client{}, nil)
+	u.Now = func() time.Time { return now }
+	_ = u.failure(context.Background(), "temporary", now.Add(time.Minute).Unix(), false)
+	if u.Connectivity().Alert {
+		t.Fatal("first transient failure alerted")
+	}
+	now = now.Add(16 * time.Minute)
+	_ = u.failure(context.Background(), "temporary", now.Add(time.Minute).Unix(), false)
+	if !u.Connectivity().Alert {
+		t.Fatal("sustained failure did not alert")
+	}
+	_ = u.healthy(context.Background())
+	if u.Connectivity().Alert || u.Connectivity().LastError != "" {
+		t.Fatal("incident did not recover")
+	}
+	for i := 0; i < 300; i++ {
+		_ = s.change(func(s *State) { addEvent(&s.Connectivity, now.Unix(), "check", "bounded") })
+	}
+	if len(u.Connectivity().Events) != activityLimit {
+		t.Fatal("activity cap not enforced")
+	}
+	now = now.Add(31 * 24 * time.Hour)
+	_ = s.change(func(s *State) { addEvent(&s.Connectivity, now.Unix(), "check", "new") })
+	if len(u.Connectivity().Events) != 1 {
+		t.Fatal("activity retention not enforced")
+	}
+}

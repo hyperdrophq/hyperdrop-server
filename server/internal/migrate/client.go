@@ -196,6 +196,12 @@ func (c *Client) Finalize(ctx context.Context, domain string, certs map[string][
 		enc[k] = base64.StdEncoding.EncodeToString(v)
 	}
 	body := map[string]any{"domain": domain, "certs": enc}
+	if free.Custom != nil {
+		body["customDNS"] = free.Custom
+	}
+	if free.AssignedName != "" {
+		body["assignedName"] = free.AssignedName
+	}
 	if free.Name != "" && free.Token != "" {
 		body["ddns"] = map[string]string{"name": free.Name, "token": free.Token}
 	}

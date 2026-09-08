@@ -39,15 +39,18 @@ func ValidName(name string) bool {
 // what the preceding credential-free /v1/ip request saw. A multi-homed
 // server can route those connections differently without its address moving.
 type State struct {
-	Name       string `json:"name"`
-	Token      string `json:"token"`
-	Pending    bool   `json:"pending,omitempty"`
-	ServerID   string `json:"serverID,omitempty"`
-	LastUpdate int64  `json:"lastUpdate,omitempty"`
-	LastIP     string `json:"lastIP,omitempty"`
-	LastProbe  string `json:"lastProbe,omitempty"`
-	LastError  string `json:"lastError,omitempty"`
-	ExpiresAt  int64  `json:"expiresAt,omitempty"`
+	AssignedName string       `json:"assignedName,omitempty"`
+	Custom       *HTTPConfig  `json:"custom,omitempty"`
+	Connectivity Connectivity `json:"connectivity,omitempty"`
+	Name         string       `json:"name"`
+	Token        string       `json:"token"`
+	Pending      bool         `json:"pending,omitempty"`
+	ServerID     string       `json:"serverID,omitempty"`
+	LastUpdate   int64        `json:"lastUpdate,omitempty"`
+	LastIP       string       `json:"lastIP,omitempty"`
+	LastProbe    string       `json:"lastProbe,omitempty"`
+	LastError    string       `json:"lastError,omitempty"`
+	ExpiresAt    int64        `json:"expiresAt,omitempty"`
 }
 
 type Store struct {
@@ -69,6 +72,9 @@ func Load(path string) (*Store, error) {
 	}
 	if err := json.Unmarshal(b, &s.st); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if s.st.AssignedName == "" && s.st.Name != "" && !s.st.Pending {
+		s.st.AssignedName = s.st.Name
 	}
 	return s, nil
 }
@@ -108,6 +114,7 @@ func (s *Store) ConfirmClaim() error {
 	}
 	next := s.st
 	next.Pending = false
+	next.AssignedName = next.Name
 	next.ServerID = ""
 	if err := s.write(next); err != nil {
 		return err
@@ -121,7 +128,7 @@ func (s *Store) ConfirmClaim() error {
 func (s *Store) Set(name, token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token)}
+	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token), AssignedName: strings.ToLower(strings.TrimSpace(name)), Connectivity: s.st.Connectivity}
 	if err := s.write(next); err != nil {
 		return err
 	}
@@ -132,10 +139,11 @@ func (s *Store) Set(name, token string) error {
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	next := State{AssignedName: s.st.AssignedName, Connectivity: s.st.Connectivity}
+	if err := s.write(next); err != nil {
 		return err
 	}
-	s.st = State{}
+	s.st = next
 	return nil
 }
 

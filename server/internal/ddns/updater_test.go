@@ -107,7 +107,7 @@ func TestPendingClaimResumesWithTheSameTokenAfterARestart(t *testing.T) {
 	}
 }
 
-func TestChooseReplacesWithTheExistingTokenAndPublishes(t *testing.T) {
+func TestChooseRefusesRenameWithoutContactingRegistry(t *testing.T) {
 	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.URL.Path)
@@ -122,18 +122,18 @@ func TestChooseReplacesWithTheExistingTokenAndPublishes(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, store := updaterFor(t, srv, func(context.Context) (string, bool) { return "203.0.113.7", true })
-	if err := u.Choose(context.Background(), "bravo", "server-1"); err != nil {
-		t.Fatal(err)
+	if err := u.Choose(context.Background(), "bravo", "server-1"); err != ErrNamePermanent {
+		t.Fatalf("rename: %v", err)
 	}
-	if got := store.Snapshot(); got.Name != "bravo" || got.Token != "tok" {
+	if got := store.Snapshot(); got.Name != "alice" || got.Token != "tok" {
 		t.Fatalf("state = %+v", got)
 	}
-	if strings.Join(calls, ",") != "/v1/replace,/v1/update" {
+	if len(calls) != 0 {
 		t.Fatalf("calls = %v", calls)
 	}
 }
 
-func TestChooseCanRetryAfterCentralReplaceOutrunsLocalPersistence(t *testing.T) {
+func TestRenameRemainsRefusedWhenStorageReturns(t *testing.T) {
 	var replacements atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -168,10 +168,10 @@ func TestChooseCanRetryAfterCentralReplaceOutrunsLocalPersistence(t *testing.T) 
 	if err := os.Rename(away, stateDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.Choose(context.Background(), "bravo", "server-1"); err != nil {
+	if err := u.Choose(context.Background(), "bravo", "server-1"); err != ErrNamePermanent {
 		t.Fatalf("retry: %v", err)
 	}
-	if replacements.Load() != 2 || store.Snapshot().Name != "bravo" {
+	if replacements.Load() != 0 || store.Snapshot().Name != "alice" {
 		t.Fatalf("replacements %d state %+v", replacements.Load(), store.Snapshot())
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"math/rand"
+	"net/http"
 	"sync"
 	"time"
 )
@@ -27,9 +28,14 @@ const (
 )
 
 type Updater struct {
-	store *Store
-	names *Client
-	addr  func(context.Context) (string, bool)
+	RecipeHTTP *http.Client // test transport; production uses the restricted HTTPS client
+	Domain     func() string
+	ServerID   func() string
+	Enabled    func() bool
+	ProbeHost  func(context.Context, string, string) HostStatus
+	store      *Store
+	names      *Client
+	addr       func(context.Context) (string, bool)
 
 	// Now and Interval are seams for tests; production leaves them alone.
 	Now      func() time.Time
@@ -86,10 +92,17 @@ func (u *Updater) Store() *Store { return u.store }
 func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, error) {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
+	st := u.store.Snapshot()
+	if (st.Name != "" && st.Name != name) || (st.AssignedName != "" && st.AssignedName != name) {
+		return UpdateResult{}, ErrNamePermanent
+	}
 	addr, known := u.addr(ctx)
 	res, err := u.names.Update(ctx, token)
 	if err != nil {
 		return UpdateResult{}, err
+	}
+	if res.Name != "" && res.Name != name {
+		return UpdateResult{}, errors.New("recovery token belongs to a different name")
 	}
 	if err := u.store.Set(name, token); err != nil {
 		return UpdateResult{}, err
@@ -129,6 +142,9 @@ func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 }
 
 func (u *Updater) beginClaimLocked(ctx context.Context, name, serverID string) error {
+	if assigned := u.store.Snapshot().AssignedName; assigned != "" {
+		return ErrNamePermanent
+	}
 	raw := make([]byte, 32)
 	if _, err := crand.Read(raw); err != nil {
 		return err
@@ -166,40 +182,20 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 }
 
 // Choose is the single product operation for a managed name. A fresh server
-// claims it itself; a server already holding a different active name moves
-// the same recovery token atomically. Keeping this orchestration on the
-// server means the operative token never has to cross the app just to change
-// an address, and every setup surface follows one path.
+// claims it itself; an existing assignment is permanent. Recovery and
+// migration transfer the same name rather than spending another reservation.
 func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
 	st := u.store.Snapshot()
+	if st.Name != "" && st.Name != name {
+		return ErrNamePermanent
+	}
 	if st.Pending {
-		if st.Name == name {
-			return u.finishClaimLocked(ctx, st)
-		}
-		if err := u.names.Release(ctx, st.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
-			return err
-		}
-		if err := u.store.Clear(); err != nil {
-			return err
-		}
-		st = State{}
+		return u.finishClaimLocked(ctx, st)
 	}
 	if st.Name == "" || st.Token == "" {
 		return u.beginClaimLocked(ctx, name, serverID)
-	}
-	if st.Name != name {
-		if _, err := u.names.Replace(ctx, st.Token, name); err != nil {
-			return err
-		}
-		// If persistence fails, a retry is recoverable: Replace is idempotent
-		// for the token's already-selected tentative target.
-		if err := u.store.Set(name, st.Token); err != nil {
-			return err
-		}
-		u.failStreak = 0
-		u.backoffUntil = time.Time{}
 	}
 	return u.postLocked(ctx)
 }
@@ -247,14 +243,26 @@ func (u *Updater) Tick(ctx context.Context) error {
 // persist that precede it, so the lock and the body are two separate
 // functions rather than Tick calling itself.
 func (u *Updater) postLocked(ctx context.Context) error {
+	if u.Enabled != nil && !u.Enabled() {
+		return nil
+	}
 	st := u.store.Snapshot()
 	if st.Pending {
 		return u.finishClaimLocked(ctx, st)
 	}
 	if st.Name == "" || st.Token == "" {
+		if u.Domain != nil && u.Domain() != "" {
+			return u.customTick(ctx)
+		}
 		return nil
 	}
 	nowTime := u.Now()
+	if st.LastError != "" && st.Connectivity.NextAttempt > nowTime.Unix() {
+		return nil
+	}
+	if u.failStreak == 0 && st.LastError != "" {
+		u.failStreak = st.Connectivity.Failures
+	}
 	if u.failStreak > 0 && nowTime.Before(u.backoffUntil) {
 		// A consecutive failure is backing this tick off: attempting again
 		// before the deadline would only spend another request against the
@@ -264,6 +272,9 @@ func (u *Updater) postLocked(ctx context.Context) error {
 	}
 	addr, known := u.addr(ctx)
 	now := nowTime.Unix()
+	if err := u.observe(addr, now); err != nil {
+		return err
+	}
 
 	// Two reasons to post, and only two: the address moved, or the scheduled
 	// heartbeat is due. The unauthenticated observation is only a TRIGGER,
@@ -277,14 +288,26 @@ func (u *Updater) postLocked(ctx context.Context) error {
 	moved := known && addr != st.LastProbe
 	due := now-st.LastUpdate >= int64(Heartbeat/time.Second)
 	if !moved && !due {
-		return nil
+		if !known {
+			return u.failure(ctx, "Public IPv4 observation failed", now+300, false)
+		}
+		return u.verify(ctx, addr)
 	}
 
+	_ = u.store.change(func(s *State) {
+		s.Connectivity.LastAttempt = now
+		addEvent(&s.Connectivity, now, "update-started", "Updating managed DNS reservation")
+	})
 	res, err := u.names.Update(ctx, st.Token)
 	if err != nil {
 		_ = u.store.Record("", "", now, 0, err.Error())
 		u.failStreak++
 		u.backoffUntil = nowTime.Add(backoffFor(u.failStreak))
+		var serviceErr *ServiceError
+		if errors.As(err, &serviceErr) && serviceErr.RetryAfter > u.backoffUntil.Unix() {
+			u.backoffUntil = time.Unix(serviceErr.RetryAfter, 0)
+		}
+		_ = u.failure(ctx, err.Error(), u.backoffUntil.Unix(), errors.Is(err, ErrReleased) || errors.Is(err, ErrUnknownToken))
 		return err
 	}
 	u.failStreak = 0
@@ -296,7 +319,14 @@ func (u *Updater) postLocked(ctx context.Context) error {
 	if known {
 		probe = addr
 	}
-	return u.store.Record(res.IP, probe, now, res.ExpiresAt, "")
+	if err := u.store.Record(res.IP, probe, now, res.ExpiresAt, ""); err != nil {
+		return err
+	}
+	_ = u.store.change(func(s *State) {
+		s.Connectivity.LastSuccess = now
+		addEvent(&s.Connectivity, now, "update-accepted", "Managed DNS update accepted")
+	})
+	return u.verify(ctx, res.IP)
 }
 
 // backoffFor is the wait before the next attempt after streak consecutive

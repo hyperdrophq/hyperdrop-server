@@ -141,20 +141,20 @@ func TestPutDDNSMapsClaimRefusalsToStatusCodes(t *testing.T) {
 
 // The same no-token operation changes an existing managed name atomically;
 // the customer server owns the recovery token and the app never needs it.
-func TestPutDDNSWithNoTokenReplacesTheNameAlreadyHeld(t *testing.T) {
+func TestPutDDNSRefusesChangingTheNameAlreadyHeld(t *testing.T) {
 	h := newTestAPI(t)
 	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`); rec.Code != http.StatusOK {
 		t.Fatalf("claiming alice = %d: %s", rec.Code, rec.Body)
 	}
 	rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"bobbie"}`)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusConflict {
 		t.Fatalf("replacing alice with bobbie = %d: %s", rec.Code, rec.Body)
 	}
-	if !strings.Contains(rec.Body.String(), "bobbie.hyperdrop.link") {
-		t.Fatalf("body %q does not carry the replacement", rec.Body)
+	if !strings.Contains(rec.Body.String(), "name-permanent") {
+		t.Fatalf("body %q does not carry the refusal", rec.Body)
 	}
 	domAfter := doReq(t, h, "GET", "/api/domain", testToken, "")
-	if !strings.Contains(domAfter.Body.String(), "bobbie.hyperdrop.link") {
+	if !strings.Contains(domAfter.Body.String(), "alice.hyperdrop.link") {
 		t.Fatalf("domain was not adopted: %s", domAfter.Body)
 	}
 }

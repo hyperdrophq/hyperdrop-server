@@ -119,7 +119,7 @@ func TestASuccessClearsAnEarlierFailure(t *testing.T) {
 	}
 }
 
-func TestClearRemovesTheFile(t *testing.T) {
+func TestClearPreservesAssignmentButRemovesCredential(t *testing.T) {
 	s, path := tempStore(t)
 	_ = s.Set("alice", "tok")
 	if err := s.Clear(); err != nil {
@@ -128,8 +128,9 @@ func TestClearRemovesTheFile(t *testing.T) {
 	if s.Configured() {
 		t.Fatal("still configured after Clear")
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("file still present: %v", err)
+	reloaded, err := Load(path)
+	if err != nil || reloaded.Snapshot().AssignedName != "alice" || reloaded.Snapshot().Token != "" {
+		t.Fatalf("assignment was lost or credential retained: %v", err)
 	}
 	// Clearing twice is not an error: the second call has nothing to do.
 	if err := s.Clear(); err != nil {

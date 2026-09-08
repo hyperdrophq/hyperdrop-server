@@ -241,7 +241,9 @@ func (m *migration) migratePutIdentity(w http.ResponseWriter, r *http.Request) {
 
 func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Domain string `json:"domain,omitempty"`
+		CustomDNS    *ddns.HTTPConfig `json:"customDNS,omitempty"`
+		AssignedName string           `json:"assignedName,omitempty"`
+		Domain       string           `json:"domain,omitempty"`
 		// Certs are CertMagic storage entries: relative path → base64 bytes.
 		Certs map[string]string `json:"certs,omitempty"`
 		// DDNS is the source's free name, handed over here because this is
@@ -256,6 +258,12 @@ func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 	}
 	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
+	}
+	if in.CustomDNS != nil {
+		if err := in.CustomDNS.Validate(); err != nil || in.CustomDNS.Domain != in.Domain || in.DDNS != nil {
+			writeError(w, 400, "invalid custom DNS handover")
+			return
+		}
 	}
 	// A half-filled handover is refused before anything is written: a name
 	// with no token could never be updated, and the destination would hold
@@ -307,12 +315,20 @@ func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		// not wait for the certificate to land: the heartbeat loop and the
 		// ACME challenge proceed concurrently, same as the certificate this
 		// server manages for its own domain at boot.
-		m.ddns.Start(context.Background())
 	}
-	m.st.SetImporting(false)
+	if m.ddns != nil {
+		if err := m.ddns.ImportHTTP(in.CustomDNS, in.AssignedName); err != nil {
+			writeError(w, 500, "could not persist DNS handover")
+			return
+		}
+	}
 	if err := m.sessions.Close(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	m.st.SetImporting(false)
+	if m.ddns != nil {
+		m.ddns.Start(context.Background())
 	}
 	log.Printf("migrate: import finalized (domain %q)", in.Domain)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "serverID": m.st.ServerID()})

@@ -111,6 +111,19 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	if req.Token == "" {
 		if err := h.ddns.Choose(ctx, req.Name, h.st.ServerID()); err != nil {
+			var serviceErr *ddns.ServiceError
+			if errors.As(err, &serviceErr) {
+				status := http.StatusServiceUnavailable
+				if errors.Is(err, ddns.ErrClaimRateLimited) {
+					status = http.StatusTooManyRequests
+				}
+				writeJSON(w, status, serviceErr)
+				return
+			}
+			if errors.Is(err, ddns.ErrNamePermanent) {
+				writeErrorCode(w, http.StatusConflict, "name-permanent", err.Error())
+				return
+			}
 			writeError(w, claimErrorStatus(err), err.Error())
 			return
 		}

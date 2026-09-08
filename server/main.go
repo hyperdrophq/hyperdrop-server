@@ -40,7 +40,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.50.0"
+const version = "1.51.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -378,6 +378,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading domain state: %v", err)
 	}
+	// Installation environment is a seed. Runtime domain changes must
+	// survive a restart, including switching a managed name to custom DDNS.
+	if persisted := dom.Current(); persisted != "" {
+		domainName = persisted
+	}
 	// The free-name address. Absent on every server that never took one,
 	// which is the ordinary case; the updater then ticks and does nothing.
 	dstore, err := ddns.Load(filepath.Join(dataDir, "ddns"))
@@ -390,6 +395,8 @@ func main() {
 		return ip, err == nil
 	})
 	dom.BehindNAT = bc.BehindNAT
+	updater.Domain = dom.Current
+	updater.ServerID = st.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
 	// and carried in GET /api/ddns: the server still boots and serves over
@@ -466,6 +473,7 @@ func main() {
 	// forward is wrong reads the CA's verdict there instead of a silent wait.
 	magic.OnEvent = func(_ context.Context, event string, data map[string]any) error {
 		dom.RecordCertEvent(event, data)
+		updater.CertificateEvent(event, data)
 		return nil
 	}
 	// A client that sends no SNI (a bare-IP probe, and anything behind NAT
@@ -499,7 +507,7 @@ func main() {
 	// A server that already holds a name resumes its heartbeat on boot,
 	// the same way it resumes after any PUT /api/ddns: a restart must not
 	// leave the address unpublished until the next config change.
-	if dstore.Snapshot().Name != "" {
+	if domainName != "" {
 		updater.Start(context.Background())
 	}
 

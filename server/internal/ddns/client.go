@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"time"
 )
 
@@ -17,6 +18,7 @@ import (
 const DefaultBaseURL = "https://api.gethyperdrop.com"
 
 var (
+	ErrNamePermanent = errors.New("this server's free name is permanent; use the same recovery token to move it or switch to a custom domain")
 	// ErrUnknownToken means this token names no row: the name was released
 	// and taken by somebody else, or the token was rotated elsewhere.
 	ErrUnknownToken = errors.New("ddns: the names service does not know this token")
@@ -38,11 +40,52 @@ type Client struct {
 	HTTP    *http.Client
 }
 
+type ServiceError struct {
+	Code       string `json:"code"`
+	Message    string `json:"error"`
+	RetryAfter int64  `json:"retryAfter,omitempty"`
+}
+
+func (e *ServiceError) Error() string { return e.Message }
+func registryError(res *http.Response, body []byte) error {
+	e := &ServiceError{Code: "names-unavailable", Message: "The free-name service is temporarily unavailable"}
+	_ = json.Unmarshal(body, e)
+	if at := retryAt(res.Header.Get("Retry-After"), time.Now()); at > e.RetryAfter {
+		e.RetryAfter = at
+	}
+	return e
+}
+
 type UpdateResult struct {
+	Name      string `json:"name"`
 	IP        string `json:"ip"`
 	Changed   bool   `json:"changed"`
 	State     string `json:"state"`
 	ExpiresAt int64  `json:"expiresAt"`
+}
+
+func (u *Updater) Available(ctx context.Context, name string) ([]byte, error) {
+	base := u.names.BaseURL
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", base+"/v1/available?"+url.Values{"name": {name}}.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	hc := u.names.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	res, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, errors.New("availability unavailable")
+	}
+	return io.ReadAll(io.LimitReader(res.Body, 64<<10))
 }
 
 // PublicIPv4 asks the HyperDrop-operated names service what address reached
@@ -115,6 +158,8 @@ func (c *Client) Update(ctx context.Context, token string) (UpdateResult, error)
 		return UpdateResult{}, ErrUnknownToken
 	case http.StatusGone:
 		return UpdateResult{}, ErrReleased
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return UpdateResult{}, registryError(resp, body)
 	default:
 		return UpdateResult{}, fmt.Errorf("ddns: the names service answered %d: %s",
 			resp.StatusCode, string(body))
@@ -178,7 +223,9 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 	case http.StatusUnprocessableEntity:
 		return ClaimResult{}, fmt.Errorf("%w: %s", ErrNameRefused, serviceReason(body))
 	case http.StatusTooManyRequests:
-		return ClaimResult{}, fmt.Errorf("%w: %s", ErrClaimRateLimited, serviceReason(body))
+		return ClaimResult{}, errors.Join(ErrClaimRateLimited, registryError(resp, body))
+	case http.StatusServiceUnavailable:
+		return ClaimResult{}, registryError(resp, body)
 	default:
 		return ClaimResult{}, fmt.Errorf("ddns: the names service answered %d: %s",
 			resp.StatusCode, string(body))

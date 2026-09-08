@@ -185,6 +185,10 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 			Grace: streamGraceFromEnv(), NewID: newStreamID(store.NewID, streamIDExists), NewSlug: store.NewUUID,
 		}),
 	}
+	if upd != nil {
+		upd.ServerID = st.ServerID
+		upd.Enabled = func() bool { return !st.Importing() && !st.ReadOnly() }
+	}
 	// h.watch.changes.instance is 16 hex chars, so it holds no colon and the
 	// journal's cursor parse (split on the first colon) can never misread it.
 	h.watch.journal = newChangeJournal(h.watch.changes.instance)
@@ -293,6 +297,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.adminWrite(h.putDomain))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
+	mux.Handle("GET /api/connectivity", h.admin(h.getConnectivity))
+	mux.Handle("PUT /api/connectivity", h.adminWrite(h.putConnectivity))
+	mux.Handle("POST /api/connectivity/check", h.adminWrite(h.checkConnectivity))
+	mux.Handle("GET /api/ddns/available", h.admin(h.availableDDNS))
 	// The claim token can move the server's public address, so a device token
 	// alone is not enough to read it. The handler step-up authenticates with
 	// the caller's current password and second factor before returning it.
