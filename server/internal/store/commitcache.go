@@ -57,6 +57,7 @@ type cacheEntry struct {
 	slug    string
 	size    int64
 	pending bool
+	addedAt *time.Time
 }
 
 // commitCache is one share's live entry set plus committed aggregates.
@@ -73,7 +74,7 @@ func (c *commitCache) fill(files []FileEntry) {
 	c.paths = make(map[string]cacheEntry, len(files))
 	c.committedBytes, c.committedCount = 0, 0
 	for _, f := range files {
-		c.paths[f.Path] = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending}
+		c.paths[f.Path] = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending, addedAt: f.AddedAt}
 		if !f.Pending {
 			c.committedBytes += f.Size
 			c.committedCount++
@@ -97,7 +98,7 @@ func totalsFromFiles(files []FileEntry, relPath string) commitTotals {
 	t := commitTotals{files: int32(len(files))}
 	for _, f := range files {
 		if f.Path == relPath {
-			t.old = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending}
+			t.old = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending, addedAt: f.AddedAt}
 			t.existed = true
 		}
 		if !f.Pending {
@@ -218,15 +219,7 @@ func (s *Store) refreshCacheLocked(id string, files []FileEntry) {
 		return
 	}
 	s.cacheEntryCount -= len(c.paths)
-	c.paths = make(map[string]cacheEntry, len(files))
-	c.committedBytes, c.committedCount = 0, 0
-	for _, f := range files {
-		c.paths[f.Path] = cacheEntry{slug: f.Slug, size: f.Size, pending: f.Pending}
-		if !f.Pending {
-			c.committedBytes += f.Size
-			c.committedCount++
-		}
-	}
+	c.fill(files)
 	s.cacheEntryCount += len(c.paths)
 	c.lastUsed = time.Now()
 	// The refresh may have grown the share past the budget; the just-touched

@@ -10,8 +10,17 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"reflect"
 	"time"
 )
+
+// Keep history monotonic, including scheduled actions applied by a later read.
+func (sh *Share) markModified(at time.Time) {
+	at = at.UTC()
+	if sh.ModifiedAt == nil || at.After(*sh.ModifiedAt) {
+		sh.ModifiedAt = &at
+	}
+}
 
 // Pending-action kinds.
 const (
@@ -112,6 +121,7 @@ func applyDue(sh *Share, now time.Time) bool {
 			}
 		}
 		changed = true
+		sh.markModified(p.ApplyAt)
 	}
 	sh.Pending = remaining
 	if len(sh.Pending) == 0 {
@@ -160,6 +170,8 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 		return Share{}, err
 	}
 	applyDue(&sh, time.Now())
+	before := sh
+	before.Pending = append([]PendingAction(nil), sh.Pending...)
 	if opts.SetPassword {
 		sh.PasswordHash = opts.PasswordHash
 		sh.PasswordGen++
@@ -209,6 +221,11 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 		seen := opts.SeenAt.UTC()
 		sh.SeenAt = &seen
 	}
+	// Merely reading a receive link does not edit its content or properties.
+	before.SeenAt = sh.SeenAt
+	if !reflect.DeepEqual(before, sh) {
+		sh.markModified(time.Now())
+	}
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
@@ -240,6 +257,9 @@ func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Sha
 	for _, a := range actions {
 		dropPending(&sh, a.Kind)
 		sh.Pending = append(sh.Pending, a)
+	}
+	if len(actions) > 0 {
+		sh.markModified(time.Now())
 	}
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
@@ -280,7 +300,9 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	// the old entry came first.
 	donated, dropped := sh.Files[oldIdx].Slug, sh.Files[newIdx].Slug
 	sh.Files[newIdx].Slug = donated
+	sh.Files[newIdx].AddedAt = sh.Files[oldIdx].AddedAt
 	sh.Files = append(sh.Files[:oldIdx], sh.Files[oldIdx+1:]...)
+	sh.markModified(time.Now())
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
@@ -337,13 +359,16 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 	switch {
 	case matchIdx >= 0:
 		keep.Slug = removed[matchIdx].Slug
+		keep.AddedAt = removed[matchIdx].AddedAt
 	case matchIdx == -1 && len(removed) == 1:
 		keep.Slug = removed[0].Slug
+		keep.AddedAt = removed[0].AddedAt
 	}
 	if len(removed) == 1 && sh.Name == path.Base(removed[0].Path) {
 		sh.Name = newBase // auto-derived name follows the content
 	}
 	sh.Files = []FileEntry{keep}
+	sh.markModified(time.Now())
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}
@@ -370,10 +395,14 @@ func (s *Store) CancelPending(id, kind string) (Share, error) {
 		return Share{}, err
 	}
 	applyDue(&sh, time.Now())
+	previousCount := len(sh.Pending)
 	if kind == "all" {
 		sh.Pending = nil
 	} else {
 		dropPending(&sh, kind)
+	}
+	if len(sh.Pending) != previousCount {
+		sh.markModified(time.Now())
 	}
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err

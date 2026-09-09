@@ -526,6 +526,7 @@ type shareOut struct {
 	Folder      bool       `json:"folder,omitempty"`
 	Entry       string     `json:"entry,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
+	ModifiedAt  *time.Time `json:"modifiedAt,omitempty"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
 	// HasPoster reports a stored preview sidecar, so a client can fetch the
@@ -615,6 +616,7 @@ type fileOut struct {
 	// Modified. Absent on a pending entry and on anything committed before
 	// the field existed.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
+	AddedAt     *time.Time `json:"addedAt,omitempty"`
 	// UploadedBy groups a received file with the rest of one sender's drop.
 	// Filled on RECEIVE LINKS only, by toShareOut: an owner's own upload
 	// session is theirs and has no business on the wire.
@@ -624,7 +626,7 @@ type fileOut struct {
 func toFileOut(f store.FileEntry) fileOut {
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
 		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending,
-		CommittedAt: f.CommittedAt}
+		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
 // resolvedRow is a share as the authed read routes answer it: the sanitized
@@ -656,7 +658,7 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 	count, total := sh.Totals()
 	out := shareOut{
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Entry: sh.Entry,
-		CreatedAt: sh.CreatedAt,
+		CreatedAt: sh.CreatedAt, ModifiedAt: sh.ModifiedAt,
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Media:   sh.Media,
 		Listing: sh.Listing,

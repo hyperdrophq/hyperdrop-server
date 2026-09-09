@@ -48,8 +48,9 @@ func TestCommitAppendsOneRecord(t *testing.T) {
 	if last > first*2 {
 		t.Fatalf("per-commit log growth is not flat: first %d bytes, last %d (all: %v)", first, last, growth)
 	}
-	// And meta.json didn't grow at all — the entries aren't in it any more.
-	if got := sizeOf(metaPath); got != metaBefore {
+	// Only the fractional seconds in modifiedAt may change length (up to
+	// ten bytes); file entries must never make this metadata grow.
+	if got := sizeOf(metaPath); got < metaBefore || got > metaBefore+10 {
 		t.Errorf("meta.json changed size on commits: %d → %d", metaBefore, got)
 	}
 	if strings.Contains(readFile(t, metaPath), "f000.bin") {

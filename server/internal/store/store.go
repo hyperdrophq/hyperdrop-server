@@ -132,6 +132,9 @@ type FileEntry struct {
 	// omitempty has no effect on a struct, and a zero time.Time would
 	// otherwise be written into every one of them.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
+	// AddedAt is the first commit for this public file identity. Replacements
+	// preserve it along with the slug; nil means the date was not recorded.
+	AddedAt *time.Time `json:"addedAt,omitempty"`
 	// UploadSession identifies the client upload run that committed these
 	// bytes (CommitMeta.UploadSession). It exists for one question only -
 	// "was that commit MINE?" - asked by a client whose commit response was
@@ -207,6 +210,9 @@ type Share struct {
 	// cannot serialize cannot leak.
 	Stream    bool      `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
+	// ModifiedAt tracks committed files and owner-visible property changes.
+	// Reads, transfer progress and internal maintenance do not advance it.
+	ModifiedAt *time.Time `json:"modifiedAt,omitempty"`
 	// ExpiresAt: when set, the share is gone after this instant (public
 	// routes 404, the sweeper deletes it). nil = never expires.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
@@ -745,6 +751,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
 		Files: files,
 	}
+	sh.ModifiedAt = &sh.CreatedAt
 	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
 		return Share{}, err
 	}
@@ -1361,13 +1368,17 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 		}
 		t = totalsFromFiles(files, relPath)
 	}
-	now := time.Now().UTC().Truncate(time.Second)
+	now := time.Now().UTC()
+	committedAt := now.Truncate(time.Second)
 	entry := FileEntry{Path: relPath, Size: size, Slug: NewUUID(), SHA256: hash,
-		Mime: mimeType, CommittedAt: &now,
+		Mime: mimeType, CommittedAt: &committedAt, AddedAt: &committedAt,
 		SourceSHA256: cm.SourceSHA256, EncodeProfile: cm.EncodeProfile,
 		UploadSession: cm.UploadSession}
 	if t.existed && t.old.slug != "" {
 		entry.Slug = t.old.slug // keep links stable on re-upload
+	}
+	if t.existed && !t.old.pending {
+		entry.AddedAt = t.old.addedAt
 	}
 	newBytes, newCommitted, newFiles := t.after(size)
 	// Commit re-check: admission trusted the client-declared size; the bytes
@@ -1398,7 +1409,14 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 		s.dropCache(id)
 		return FileEntry{}, err
 	}
-	s.noteCachedCommit(id, relPath, cacheEntry{slug: entry.Slug, size: size},
+	meta.markModified(now)
+	// Persist only the small share metadata, never replay/rewrite the file
+	// log. The timestamp must survive a restart and capped listing reads.
+	if err := s.writeMetaFile(id, meta, meta.EntriesCompact); err != nil {
+		s.dropCache(id)
+		return FileEntry{}, err
+	}
+	s.noteCachedCommit(id, relPath, cacheEntry{slug: entry.Slug, size: size, addedAt: entry.AddedAt},
 		newBytes, newCommitted, !t.existed)
 	s.noteShareCommit(meta, newBytes, newCommitted, newFiles)
 	// The re-encode claim rides the COMMIT path, not writeMeta. recordFile

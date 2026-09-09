@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"os"
+	"time"
 )
 
 // RemoveFiles deletes the named entries from the share: meta first, then the
@@ -58,6 +59,7 @@ func (s *Store) RemoveFiles(id string, paths []string) (Share, error) {
 			sh.Entry = ""
 		}
 	}
+	sh.markModified(time.Now())
 	if err := s.writeMeta(id, sh); err != nil {
 		return Share{}, err
 	}

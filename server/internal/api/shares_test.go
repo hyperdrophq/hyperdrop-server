@@ -194,9 +194,11 @@ func TestShareListingCarriesCommittedAt(t *testing.T) {
 	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
 	var out struct {
 		Shares []struct {
-			Files []struct {
+			ModifiedAt *time.Time `json:"modifiedAt"`
+			Files      []struct {
 				Path        string     `json:"path"`
 				CommittedAt *time.Time `json:"committedAt"`
+				AddedAt     *time.Time `json:"addedAt"`
 			} `json:"files"`
 		} `json:"shares"`
 	}
@@ -210,6 +212,12 @@ func TestShareListingCarriesCommittedAt(t *testing.T) {
 	}
 	if time.Since(*got) > time.Minute {
 		t.Errorf("committedAt = %v, want ~now", got)
+	}
+	if added := out.Shares[0].Files[0].AddedAt; added == nil || !added.Equal(*got) {
+		t.Fatal("listing lost first upload date")
+	}
+	if modified := out.Shares[0].ModifiedAt; modified == nil || modified.Before(*got) || modified.Sub(*got) >= time.Second {
+		t.Fatal("listing lost share modification date")
 	}
 }
 
