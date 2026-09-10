@@ -17,8 +17,17 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if h.refuseLinked(w, sh) {
-		return
+	// A linked entry lives on the server's own disk: the share can drop
+	// the source, never the file. A stored file beside it deletes as ever.
+	if sh.Linked() {
+		if full, err := h.st.Get(sh.ID); err == nil {
+			for _, f := range full.Files {
+				if f.Path == r.PathValue("path") && f.Linked {
+					h.refuseLinked(w, sh)
+					return
+				}
+			}
+		}
 	}
 	out, err := h.st.RemoveFiles(sh.ID, []string{r.PathValue("path")})
 	switch {

@@ -235,14 +235,12 @@ func (s *Store) ShareStates() (map[string]ShareState, error) {
 	out := make(map[string]ShareState, len(shares))
 	for _, sh := range shares {
 		var bytes int64
-		// A LINKED share moves no bytes: its files stay on the source's own
-		// disk, so counting them would set a migration a total it never
-		// transfers and progress could not reach.
-		if !sh.Linked() {
-			for _, f := range sh.Files {
-				if !f.Pending {
-					bytes += f.Size
-				}
+		// A LINKED entry moves no bytes: it stays on the source's own disk,
+		// so counting it would set a migration a total it never transfers
+		// and progress could not reach. Stored files beside it move.
+		for _, f := range sh.Files {
+			if !f.Pending && !f.Linked {
+				bytes += f.Size
 			}
 		}
 		out[sh.ID] = ShareState{Fingerprint: shareFingerprint(sh), Bytes: bytes}

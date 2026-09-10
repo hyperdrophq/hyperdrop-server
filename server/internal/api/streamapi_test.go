@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/stream"
 )
 
 // streamCreateBody is the manifest for a two-file stream share, used by most

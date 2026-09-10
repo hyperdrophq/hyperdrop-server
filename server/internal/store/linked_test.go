@@ -40,8 +40,10 @@ func TestLinkedShareListsItsFolderLiveWithStableSlugs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(s.shareDir(sh.ID), "files")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("a linked share must not get a files directory")
+	// A linked share takes uploads beside its linked entries, so it gets a
+	// files directory like any share; it holds nothing until one lands.
+	if entries, err := os.ReadDir(filepath.Join(s.shareDir(sh.ID), "files")); err != nil || len(entries) != 0 {
+		t.Fatalf("files dir: %v, %d entries", err, len(entries))
 	}
 	got, err := s.Get(sh.ID)
 	if err != nil {
@@ -65,8 +67,10 @@ func TestLinkedShareListsItsFolderLiveWithStableSlugs(t *testing.T) {
 	if third.Files[1].Path != "b.jpg" || third.Files[1].Slug != got.Files[1].Slug {
 		t.Fatalf("a returning file must keep its slug: %+v vs %+v", third.Files[1], got.Files[1])
 	}
-	if _, err := os.Stat(filepath.Join(s.shareDir(sh.ID), "entries.jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("a linked share must never write an entries log")
+	// The log holds STORED files only: a linked entry is the walk's answer
+	// on every read and is never logged.
+	if logged, err := s.readEntries(sh.ID); err != nil && !errors.Is(err, os.ErrNotExist) || len(logged) != 0 {
+		t.Fatalf("a linked entry must never be logged: %v %+v", err, logged)
 	}
 }
 

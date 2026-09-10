@@ -175,6 +175,74 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }
 
+// checkSources applies both boundaries to every source and resolves each,
+// writing the refusal itself: a share of "what could be read" would list
+// something other than what was picked, so one failing source refuses the
+// whole list. Two sources of one base name would list on top of each other
+// once prefixed, so they are refused too. Answers whether any is a folder.
+func (h *handler) checkSources(w http.ResponseWriter, u users.User, sources []string) (anyDir bool, ok bool) {
+	names := map[string]bool{}
+	for _, source := range sources {
+		if !h.sourceAllowed(w, u, source) {
+			return false, false
+		}
+		roots := h.st.LinkedRoots()
+		if roots == nil {
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
+			return false, false
+		}
+		root, sub, err := roots.Open(source)
+		if err != nil {
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
+			return false, false
+		}
+		info, err := root.Stat(sub)
+		root.Close()
+		if err != nil {
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
+			return false, false
+		}
+		if info.IsDir() {
+			anyDir = true
+		}
+		base := path.Base(source)
+		if names[base] {
+			writeErrorCode(w, http.StatusBadRequest, "bad-source", "two sources share the name "+base)
+			return false, false
+		}
+		names[base] = true
+	}
+	return anyDir, true
+}
+
+// refuseSourceName answers 400 for an upload that would list on top of a
+// source's name: in a share holding sources and uploads the linked entries
+// sit under their source's base name, and that name is theirs.
+func (h *handler) refuseSourceName(w http.ResponseWriter, sh store.Share, rel string) bool {
+	if !sh.PathTakenBySource(rel) {
+		return false
+	}
+	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
+	return true
+}
+
+// prepareUpload is what every upload into a linked share calls first: the
+// share's entries move under the folder's name the moment it stops being
+// one bare folder, and their slugs move with them (store.PrepareUploadInto).
+func (h *handler) prepareUpload(w http.ResponseWriter, sh store.Share, rel string) bool {
+	if !sh.Linked() {
+		return true
+	}
+	if h.refuseSourceName(w, sh, rel) {
+		return false
+	}
+	if err := h.st.PrepareUploadInto(sh.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	return true
+}
+
 // refuseLinked answers 409 for a write that would put bytes into a linked
 // share: its content is the folder's, never uploaded.
 func (h *handler) refuseLinked(w http.ResponseWriter, sh store.Share) bool {

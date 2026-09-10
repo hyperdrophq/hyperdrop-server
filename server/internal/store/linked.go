@@ -89,8 +89,17 @@ func (s *Store) fillLinked(sh *Share, max int) {
 	if !sh.Linked() {
 		return
 	}
-	sh.Files = []FileEntry{}
-	sh.FileCount, sh.TotalBytes, sh.Truncated = 0, 0, false
+	// The stored entries stay; the walk lands beside them. Sizes count
+	// everything the share lists, so a reader sees the share's size; the
+	// index row counts stored bytes alone (rowFor), which is what quota is.
+	stored := sh.StoredFiles()
+	sh.Files = stored
+	sh.FileCount, sh.TotalBytes, sh.Truncated = len(stored), 0, false
+	for _, f := range stored {
+		if !f.Pending {
+			sh.TotalBytes += f.Size
+		}
+	}
 	entries, truncated, ok := s.walkSources(sh, max)
 	if !ok {
 		sh.SourceMissing = true
@@ -101,10 +110,11 @@ func (s *Store) fillLinked(sh *Share, max int) {
 		sh.SourceMissing = true
 		return
 	}
-	files := make([]FileEntry, 0, len(entries))
+	files := make([]FileEntry, 0, len(stored)+len(entries))
+	files = append(files, stored...)
 	for _, e := range entries {
 		at := e.ModTime.UTC().Truncate(time.Second)
-		files = append(files, FileEntry{Path: e.Rel, Size: e.Size, Slug: slugs[e.Rel],
+		files = append(files, FileEntry{Path: e.Rel, Size: e.Size, Slug: slugs[e.Rel], Linked: true,
 			Mime: mimetype.ByName(path.Base(e.Rel)), CommittedAt: &at})
 		sh.TotalBytes += e.Size
 	}
@@ -113,10 +123,86 @@ func (s *Store) fillLinked(sh *Share, max int) {
 	sh.Truncated = truncated
 }
 
-// walkSources walks every source of a linked share within one budget. With
-// several sources each folder's entries sit under the folder's base name and
-// a file source lists as itself; with one source the entries are bare, as
-// they always were. A source that cannot be read is skipped the way an
+// AlignLinkedSlugs moves a one-folder share's slug map between its bare and
+// its prefixed form to match what the share is ABOUT to be, so a link
+// copied before the share gained an upload or a second source still serves
+// the same file after. Called under the share lock by the writes that
+// change the answer to LinkedPrefixed: an upload's commit, and a change of
+// sources. `prefixed` is the state the share will be in after the write.
+func (s *Store) alignLinkedSlugs(id string, sh Share, prefixed bool) error {
+	sources := sh.SourceList()
+	if len(sources) != 1 {
+		return nil // several sources are always prefixed, and were from the start
+	}
+	roots := s.LinkedRoots()
+	if roots == nil {
+		return nil
+	}
+	root, sub, err := roots.Open(sources[0])
+	if err != nil {
+		return nil
+	}
+	st, err := root.Stat(sub)
+	root.Close()
+	if err != nil || !st.IsDir() {
+		return nil // a file source lists as its own name either way
+	}
+	base := path.Base(sources[0]) + "/"
+	m, err := s.readSlugMap(id)
+	if err != nil {
+		return err
+	}
+	moved := map[string]string{}
+	changed := false
+	for rel, slug := range m.Slugs {
+		key := rel
+		if prefixed && !strings.HasPrefix(rel, base) {
+			key = base + rel
+		} else if !prefixed && strings.HasPrefix(rel, base) {
+			key = strings.TrimPrefix(rel, base)
+		}
+		if key != rel {
+			changed = true
+		}
+		moved[key] = slug
+	}
+	if !changed {
+		return nil
+	}
+	b, err := json.Marshal(slugMap{Slugs: moved})
+	if err != nil {
+		return err
+	}
+	return writeFileSync(filepath.Join(s.shareDir(id), linkedSlugsFileName), b)
+}
+
+// PrepareUploadInto is what an upload calls before its first byte lands in
+// a linked share: the entries move under the folder's name the moment the
+// share stops being one bare folder, and their slugs move with them.
+func (s *Store) PrepareUploadInto(id string) error {
+	unlock := s.lockShare(id)
+	defer unlock()
+	sh, err := s.readMeta(id)
+	if err != nil {
+		return err
+	}
+	if !sh.Linked() || sh.MultiSource() {
+		return nil
+	}
+	entries, err := s.readEntries(id)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return nil // already prefixed
+	}
+	return s.alignLinkedSlugs(id, sh, true)
+}
+
+// walkSources walks every source of a linked share within one budget. In a
+// prefixed share (LinkedPrefixed) each folder's entries sit under the
+// folder's base name and a file source lists as itself; a share that is one
+// bare folder lists its entries bare, as it always did. A source that cannot be read is skipped the way an
 // unreadable subfolder is; only NO source readable answers false, which is
 // what marks the share SourceMissing.
 func (s *Store) walkSources(sh *Share, max int) ([]linked.Entry, bool, bool) {
@@ -126,6 +212,7 @@ func (s *Store) walkSources(sh *Share, max int) ([]linked.Entry, bool, bool) {
 	}
 	var out []linked.Entry
 	truncated, readable := false, false
+	prefixed := sh.LinkedPrefixed()
 	for _, source := range sh.SourceList() {
 		if len(out) >= max {
 			truncated = true
@@ -147,7 +234,7 @@ func (s *Store) walkSources(sh *Share, max int) ([]linked.Entry, bool, bool) {
 		}
 		readable = true
 		truncated = truncated || more
-		if sh.MultiSource() && st.IsDir() {
+		if prefixed && st.IsDir() {
 			base := path.Base(source)
 			for i := range entries {
 				entries[i].Rel = base + "/" + entries[i].Rel
@@ -218,12 +305,19 @@ func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error
 		return nil, nil, os.ErrNotExist
 	}
 	var f *os.File
-	if sh.Linked() {
-		// With several sources the relpath's first segment names the source
-		// (its base name) and the rest is the path inside it; with one the
-		// whole relpath is inside the one source.
+	stored := false
+	for _, e := range sh.Files {
+		if !e.Linked && e.Path == relPath {
+			stored = true
+			break
+		}
+	}
+	if sh.Linked() && !stored {
+		// In a prefixed share the relpath's first segment names the source
+		// (its base name) and the rest is the path inside it; in a bare
+		// one-folder share the whole relpath is inside the one source.
 		source, rel := sh.Source, relPath
-		if sh.MultiSource() {
+		if sh.LinkedPrefixed() {
 			head, rest, _ := strings.Cut(relPath, "/")
 			source = ""
 			for _, src := range sh.Sources {
@@ -254,7 +348,7 @@ func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error
 		// only relpath it can serve, hidden or not: naming it is what the
 		// share is for.
 		if !st.IsDir() {
-			if sh.MultiSource() {
+			if sh.LinkedPrefixed() {
 				if rel != "" {
 					return nil, nil, os.ErrNotExist
 				}

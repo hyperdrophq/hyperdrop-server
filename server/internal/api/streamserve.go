@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/stream"
 )
 
 // streamClaimWait bounds how long a visitor's request waits for the sharer's

@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -629,6 +628,9 @@ type fileOut struct {
 	// Pending: declared in the creation manifest, bytes not yet uploaded.
 	// (Distinct from the share-level pending scheduled-actions array.)
 	Pending bool `json:"pending,omitempty"`
+	// Linked: comes from the live walk of one of the share's sources; no
+	// upload, no quota, no delete.
+	Linked bool `json:"linked,omitempty"`
 	// CommittedAt is when the bytes landed — the Finder mount's Date
 	// Modified. Absent on a pending entry and on anything committed before
 	// the field existed.
@@ -642,7 +644,7 @@ type fileOut struct {
 
 func toFileOut(f store.FileEntry) fileOut {
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
-		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending,
+		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending, Linked: f.Linked,
 		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
@@ -772,6 +774,9 @@ type shareUpdate struct {
 	// Notify/SeenAt are receive-link fields like Closed and Note.
 	Notify *bool      `json:"notify"`
 	SeenAt *time.Time `json:"seenAt"`
+	// Sources replaces the share's sources, validated exactly like create.
+	// Refused on a receive link. An empty list is a share with no sources.
+	Sources *[]string `json:"sources"`
 	// Media turns the share into a GALLERY, or back into a file listing.
 	// Asymmetric on purpose: false is always allowed, because a listing
 	// renders anything, while true is gated on every file that would be
@@ -789,7 +794,8 @@ type shareUpdate struct {
 func (u shareUpdate) any() bool {
 	return u.Password != nil || u.ExpiresInSeconds != nil || u.CancelPending != "" ||
 		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
-		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil
+		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil ||
+		u.Sources != nil
 }
 
 // receiveOnly reports whether the request touches a field that exists only on
@@ -899,6 +905,18 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	if refuseOpens(w, opens) {
 		return
 	}
+	sourcesFolder := false
+	if req.Sources != nil {
+		if owned.Receive {
+			writeErrorCode(w, http.StatusBadRequest, "source-exclusive", "a receive link takes no sources")
+			return
+		}
+		anyDir, ok := h.checkSources(w, caller, *req.Sources)
+		if !ok {
+			return
+		}
+		sourcesFolder = anyDir
+	}
 	if owned.Receive {
 		// A request's content is never published, so the publish-side fields
 		// cannot apply: no entry page, no expiry, and nothing schedulable
@@ -979,6 +997,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	// expiry change: scheduling exists because an access decision has a "let
 	// it lapse later" story, and a name has none.
 	opts := req.options(newName, hash, ownerTTL, now)
+	if req.Sources != nil {
+		opts.SetSources, opts.Sources, opts.SourcesFolder = true, *req.Sources, sourcesFolder
+	}
 	if opts.Any() {
 		if !apply(func() (store.Share, error) { return h.st.UpdateShare(id, opts) }) {
 			return
@@ -1129,42 +1150,23 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		sources = []string{req.Source}
 	}
 	if len(sources) > 0 {
-		if len(req.Files) > 0 || req.Receive || req.ReserveBytes != 0 {
+		if req.Receive {
 			writeErrorCode(w, http.StatusBadRequest, "source-exclusive",
-				"a linked share takes no manifest, receive flag or reservation")
+				"a receive link takes no sources")
 			return
 		}
-		u := reqUser(r)
-		// Every source passes both boundaries and resolves, or the whole
-		// share is refused: a share of "what could be read" would list
-		// something other than what was picked.
-		names := map[string]bool{}
-		req.Folder = len(sources) > 1
-		for _, source := range sources {
-			if !h.sourceAllowed(w, u, source) {
+		anyDir, ok := h.checkSources(w, reqUser(r), sources)
+		if !ok {
+			return
+		}
+		// A share of several sources, or of a source beside uploads, is a
+		// folder: it lists more than one thing.
+		req.Folder = req.Folder || anyDir || len(sources) > 1 || len(req.Files) > 0
+		for _, f := range req.Files {
+			if (store.Share{Sources: sources}).PathTakenBySource(f.Path) {
+				writeErrorCode(w, http.StatusBadRequest, "path-taken",
+					"a source already lists under the name "+f.Path)
 				return
-			}
-			root, sub, err := h.st.LinkedRoots().Open(source)
-			if err != nil {
-				writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
-				return
-			}
-			info, err := root.Stat(sub)
-			root.Close()
-			if err != nil {
-				writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
-				return
-			}
-			if info.IsDir() {
-				req.Folder = true
-			}
-			// With several sources each lists under its base name, so two
-			// of one name would list on top of each other.
-			if base := path.Base(source); names[base] {
-				writeErrorCode(w, http.StatusBadRequest, "bad-source", "two sources share the name "+base)
-				return
-			} else {
-				names[base] = true
 			}
 		}
 	}
@@ -1378,7 +1380,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if h.refuseLinked(w, sh) {
+	if !h.prepareUpload(w, sh, rel) {
 		return
 	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
@@ -1514,12 +1516,12 @@ func (h *handler) linkEncodedFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if h.refuseLinked(w, sh) {
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if !h.prepareUpload(w, sh, req.Path) {
 		return
 	}
 	cm := store.CommitMeta{

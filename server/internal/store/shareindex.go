@@ -153,15 +153,16 @@ type shareRow struct {
 }
 
 func rowFor(sh Share) shareRow {
-	// A linked share stores nothing: its files live on the server's disk
-	// outside the store, so it contributes no bytes and no file count to its
-	// owner's usage.
-	if sh.Linked() {
-		return metaRow(sh, 0, 0, 0)
-	}
+	// Linked entries live on the server's disk outside the store, so they
+	// contribute no bytes and no file count to their owner's usage; only
+	// stored (uploaded) files do. The log holds those alone, and a filled
+	// list marks the rest.
 	var bytes int64
 	var committed int32
 	for _, f := range sh.Files {
+		if f.Linked {
+			continue
+		}
 		if !f.Pending {
 			committed++
 			bytes += f.Size

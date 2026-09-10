@@ -40,8 +40,11 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if h.refuseLinked(w, sh) {
-		return
+	if sh.Linked() {
+		if err := h.st.PrepareUploadInto(sh.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 
 	body, cleanup, _, err := decodeBody(w, r)

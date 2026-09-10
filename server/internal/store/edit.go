@@ -71,6 +71,12 @@ type UpdateOptions struct {
 	// SeenAt advances the owner's read watermark. Monotonic: an earlier
 	// instant than the one stored is ignored rather than applied.
 	SeenAt *time.Time
+	// SetSources replaces the share's sources (validated by the API layer:
+	// each passes both boundaries and resolves, the names differ).
+	// SourcesFolder says at least one of them is a folder.
+	SetSources    bool
+	Sources       []string
+	SourcesFolder bool
 }
 
 // Any reports whether this patch would change anything, so a request that
@@ -84,7 +90,7 @@ type UpdateOptions struct {
 func (o UpdateOptions) Any() bool {
 	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry ||
 		o.SetMedia || o.SetListing || o.SetClosed || o.SetNote ||
-		o.SetNotify || o.SeenAt != nil
+		o.SetNotify || o.SeenAt != nil || o.SetSources
 }
 
 // hasDue reports whether any pending action's time has come.
@@ -220,6 +226,27 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	// Never scheduled either, and for the same reason.
 	if opts.SetListing {
 		sh.Listing = opts.Listing
+	}
+	if opts.SetSources {
+		// The slug map follows the share between its bare and its prefixed
+		// form BEFORE the sources change, so every link copied so far keeps
+		// serving its file.
+		next := sh
+		next.Sources = opts.Sources
+		next.Source = ""
+		if len(opts.Sources) > 0 {
+			next.Source = opts.Sources[0]
+		}
+		stored, err := s.readEntries(id)
+		if err != nil {
+			return Share{}, err
+		}
+		next.Files = stored
+		if err := s.alignLinkedSlugs(id, sh, next.LinkedPrefixed()); err != nil {
+			return Share{}, err
+		}
+		sh.Sources, sh.Source = next.Sources, next.Source
+		sh.Folder = sh.Folder || sh.MultiSource() || opts.SourcesFolder || len(stored) > 0
 	}
 	// Never scheduled either: open/closed is a switch the owner flips and
 	// the upload page reads live, and the note is page copy, not access.

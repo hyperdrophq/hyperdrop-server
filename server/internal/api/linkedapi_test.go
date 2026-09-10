@@ -161,12 +161,13 @@ func TestBrowseListsOneLevelInsideAllowedRootsOnly(t *testing.T) {
 	}
 }
 
-func TestCreateLinkedShareValidatesAndRefusesUploads(t *testing.T) {
+func TestCreateLinkedShareValidatesAndTakesUploadsBesideItsSource(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
 	for body, code := range map[string]int{
-		`{"source":"photo/2024","files":[{"path":"x","size":1}]}`: 400,
-		`{"source":"photo/2024","receive":true,"name":"n"}`:       400,
-		`{"source":"photo/2024","reserveBytes":5}`:                400,
+		// A receive link's content is never published; a source is.
+		`{"source":"photo/2024","receive":true,"name":"n"}`: 400,
+		// An upload cannot take a source's own name.
+		`{"source":"photo/2024","files":[{"path":"2024/x","size":1}]}`: 400,
 		`{"source":"../x"}`:        400,
 		`{"source":"homes/alice"}`: 403,
 		`{"source":"photo/2099"}`:  404,
@@ -193,16 +194,20 @@ func TestCreateLinkedShareValidatesAndRefusesUploads(t *testing.T) {
 	if out.Source != "photo/2024" || !out.Folder || len(out.Files) != 2 {
 		t.Fatalf("%+v", out)
 	}
-	for _, p := range []struct{ method, path string }{
-		{"PUT", "/api/shares/" + out.ID + "/files/new.txt"},
-		{"POST", "/api/shares/" + out.ID + "/batch"},
-		{"POST", "/api/shares/" + out.ID + "/encoded"},
-		{"DELETE", "/api/shares/" + out.ID + "/files/a.jpg"},
-	} {
-		rec := doReq(t, h, p.method, p.path, testToken, "x")
-		if rec.Code != 409 || !strings.Contains(rec.Body.String(), "share-linked") {
-			t.Errorf("%s %s: %d %s", p.method, p.path, rec.Code, rec.Body)
-		}
+	// A linked entry cannot be deleted (its file is the server's own), and
+	// an upload cannot land under the source's name; an upload beside the
+	// source is welcome and moves the entries under that name.
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+out.ID+"/files/a.jpg", testToken, ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "share-linked") {
+		t.Errorf("delete linked: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+out.ID+"/files/2024/new.txt", testToken, "x"); rec.Code != 400 {
+		t.Errorf("upload under the source's name: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+out.ID+"/files/new.txt", testToken, "x"); rec.Code != 201 {
+		t.Errorf("upload beside the source: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+out.ID+"/files/2024/a.jpg", testToken, ""); rec.Code != 409 {
+		t.Errorf("delete linked after the move: %d %s", rec.Code, rec.Body)
 	}
 	rec = doReq(t, h, "PATCH", "/api/shares/"+out.ID, testToken, `{"name":"renamed","listing":true}`)
 	if rec.Code != 200 {
@@ -385,5 +390,133 @@ func TestMultiSourceLinkedShareListsEachUnderItsName(t *testing.T) {
 	unmarshal(t, rec, &out)
 	if len(out.Files) != 2 || out.Files[0].Path != "a.jpg" || out.Source != "photo/2024" || len(out.Sources) != 1 {
 		t.Fatalf("single: %+v", out)
+	}
+}
+
+// A share holds uploads AND server sources at once. Stored files keep their
+// log, blobs and quota; linked entries come from the walk and cost nothing;
+// each file says which it is. Linked entries list under their source's name
+// whenever the share holds anything else, and a share that started as one
+// bare folder re-keys its slugs when it first gains an upload, so no link
+// ever dies.
+func TestMixedShareHoldsUploadsAndSources(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"sources":["photo/2024"],"files":[{"path":"notes.txt","size":5}],"name":"mix"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	type file struct {
+		Path    string `json:"path"`
+		Slug    string `json:"slug"`
+		Linked  bool   `json:"linked"`
+		Pending bool   `json:"pending"`
+	}
+	var out struct {
+		ID    string `json:"id"`
+		Files []file `json:"files"`
+	}
+	unmarshal(t, rec, &out)
+	byPath := func(fs []file) map[string]file {
+		m := map[string]file{}
+		for _, f := range fs {
+			m[f.Path] = f
+		}
+		return m
+	}
+	m := byPath(out.Files)
+	if len(m) != 3 || !m["2024/a.jpg"].Linked || m["notes.txt"].Linked || !m["notes.txt"].Pending {
+		t.Fatalf("files %+v", out.Files)
+	}
+	// The upload lands beside the linked entries.
+	if rec := doReq(t, h, "PUT", "/api/shares/"+out.ID+"/files/notes.txt", testToken, "hello"); rec.Code/100 != 2 {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body)
+	}
+	out.Files = nil // a decode into a slice with capacity keeps stale fields
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+out.ID, testToken, ""), &out)
+	m = byPath(out.Files)
+	if m["notes.txt"].Pending || m["notes.txt"].Linked || !m["2024/b.jpg"].Linked {
+		t.Fatalf("after put: %+v", out.Files)
+	}
+	for rel, want := range map[string]string{"notes.txt": "hello", "2024/a.jpg": "AAAA"} {
+		rec := doReq(t, h, "GET", "/download/"+out.ID+"/"+m[rel].Slug, "", "")
+		if rec.Code != 200 || rec.Body.String() != want {
+			t.Fatalf("%s: %d %q", rel, rec.Code, rec.Body.String())
+		}
+	}
+	rec = doReq(t, h, "GET", "/zip/"+out.ID, "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "2024/a.jpg") || !strings.Contains(rec.Body.String(), "notes.txt") {
+		t.Fatalf("zip: %d", rec.Code)
+	}
+	// An upload under a source's name would list on top of it.
+	if rec := doReq(t, h, "PUT", "/api/shares/"+out.ID+"/files/2024/x.txt", testToken, "x"); rec.Code != 400 {
+		t.Fatalf("upload under a source name: %d %s", rec.Code, rec.Body)
+	}
+	// Only stored bytes count against the owner: the walk's bytes live on
+	// the server's own disk. (The share's own totalSize still says what it
+	// lists, stored and linked alike.)
+	var usage struct {
+		HyperdropBytes int64 `json:"hyperdropBytes"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/usage", testToken, ""), &usage)
+	if usage.HyperdropBytes != 5 {
+		t.Fatalf("stored bytes %d, want the 5 uploaded", usage.HyperdropBytes)
+	}
+	// A linked file cannot be deleted; a stored one can.
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+out.ID+"/files/2024/a.jpg", testToken, ""); rec.Code != 409 {
+		t.Fatalf("delete linked: %d", rec.Code)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+out.ID+"/files/notes.txt", testToken, ""); rec.Code != 200 {
+		t.Fatalf("delete stored: %d %s", rec.Code, rec.Body)
+	}
+	// Sources change like any other field, validated exactly like create.
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+out.ID, testToken, `{"sources":["photo/2024","public-share/index.html"]}`); rec.Code != 200 {
+		t.Fatalf("patch sources: %d %s", rec.Code, rec.Body)
+	}
+	out.Files = nil
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+out.ID, testToken, ""), &out)
+	m = byPath(out.Files)
+	if !m["index.html"].Linked || !m["2024/a.jpg"].Linked || len(m) != 3 {
+		t.Fatalf("after patch: %+v", out.Files)
+	}
+	for body, code := range map[string]int{
+		`{"sources":["photo/2024","photo/2024"]}`: 400,
+		`{"sources":["homes/alice"]}`:             403,
+	} {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+out.ID, testToken, body); rec.Code != code {
+			t.Errorf("patch %s: %d, want %d (%s)", body, rec.Code, code, rec.Body)
+		}
+	}
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"receive":true,"name":"r"}`)
+	var recv struct {
+		ID string `json:"id"`
+	}
+	unmarshal(t, rec, &recv)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+recv.ID, testToken, `{"sources":["photo/2024"]}`); rec.Code != 400 {
+		t.Fatalf("sources on a receive link: %d", rec.Code)
+	}
+
+	// A bare single-folder share keeps its links when it first gains an
+	// upload: the entries move under the folder's name and their slugs
+	// move with them.
+	out.Files = nil
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024"}`)
+	unmarshal(t, rec, &out)
+	m = byPath(out.Files)
+	bare := m["a.jpg"].Slug
+	if bare == "" {
+		t.Fatalf("bare listing: %+v", out.Files)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+out.ID+"/files/readme.txt", testToken, "hi"); rec.Code/100 != 2 {
+		t.Fatalf("put into a bare linked share: %d %s", rec.Code, rec.Body)
+	}
+	out.Files = nil
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+out.ID, testToken, ""), &out)
+	m = byPath(out.Files)
+	if m["2024/a.jpg"].Slug != bare || m["a.jpg"].Slug != "" {
+		t.Fatalf("slugs after the first upload: %+v", out.Files)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+out.ID+"/"+bare, "", ""); rec.Code != 200 || rec.Body.String() != "AAAA" {
+		t.Fatalf("old link after re-key: %d %q", rec.Code, rec.Body.String())
 	}
 }

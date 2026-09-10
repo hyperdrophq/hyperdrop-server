@@ -15,19 +15,19 @@ const emptyShareGrace = time.Hour
 // quiet volume, which is the normal case: the caller logs only what happened,
 // so an idle server says nothing.
 type HousekeepResult struct {
-	Reservations  int
-	CommitCaches  int
-	DuePending    int
+	Reservations int
+	CommitCaches int
+	DuePending   int
 	// StalledParts / StalledEntries: staging deleted and pending entries
 	// dropped for uploads that stopped (see SweepStalledUploads).
 	StalledParts   int
 	StalledEntries int
-	Expired       int
-	ExpiredErr    error
-	Empty         int
-	EmptyErr      error
-	Blobs         int
-	BlobsErr      error
+	Expired        int
+	ExpiredErr     error
+	Empty          int
+	EmptyErr       error
+	Blobs          int
+	BlobsErr       error
 	// RestoreStaging: abandoned restore-staged blobs reclaimed (restore.go).
 	RestoreStaging int
 	IndexRestored  bool

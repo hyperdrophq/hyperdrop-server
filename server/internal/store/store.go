@@ -106,6 +106,11 @@ type FileEntry struct {
 	// /v/{share}/{slug}, so URLs never leak the original filename. The
 	// original name is restored via Content-Disposition when serving.
 	Slug string `json:"slug"`
+	// Linked marks an entry that comes from the live walk of one of the
+	// share's sources rather than from an upload: no blob, no quota, no
+	// delete. Never written to the entries log, which holds stored files
+	// only; set on the way out of a read.
+	Linked bool `json:"linked,omitempty"`
 	// SHA256 is the hex content hash — the file's identity in the blob
 	// store (dedup).
 	SHA256 string `json:"sha256,omitempty"`
@@ -321,9 +326,44 @@ func (sh Share) SourceList() []string {
 	return nil
 }
 
-// MultiSource reports whether the share's files list under their source's
-// base name (several sources) rather than bare (one source).
+// MultiSource reports whether the share holds several sources.
 func (sh Share) MultiSource() bool { return len(sh.Sources) > 1 }
+
+// StoredFiles answers the entries that are uploads: the log's entries, or
+// the non-linked part of a filled list.
+func (sh Share) StoredFiles() []FileEntry {
+	out := make([]FileEntry, 0, len(sh.Files))
+	for _, f := range sh.Files {
+		if !f.Linked {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// LinkedPrefixed reports whether the share's linked entries list under
+// their source's base name (a folder's files below the folder's name, a
+// file as itself): whenever the share holds anything besides ONE source,
+// so two sources' files, or a source's and an upload's, never collide. A
+// share that is one bare folder keeps its entries bare, as it always did.
+// The caller passes a share whose Files hold the stored entries (a filled
+// read, or the log).
+func (sh Share) LinkedPrefixed() bool {
+	return sh.MultiSource() || len(sh.StoredFiles()) > 0
+}
+
+// PathTakenBySource reports whether an upload at rel would list on top of a
+// source's own name once the share is prefixed: rel is the source's base
+// name or sits below it.
+func (sh Share) PathTakenBySource(rel string) bool {
+	for _, src := range sh.SourceList() {
+		base := path.Base(src)
+		if rel == base || strings.HasPrefix(rel, base+"/") {
+			return true
+		}
+	}
+	return false
+}
 
 // AnyPending reports whether any declared file is still awaiting upload.
 func (s Share) AnyPending() bool {
@@ -810,13 +850,9 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		sh.Source = sh.Sources[0]
 	}
 	sh.ModifiedAt = &sh.CreatedAt
-	// A linked share holds no uploaded bytes, so it gets no files directory:
-	// its content lives under a linked root and is walked on every read.
-	if !sh.Linked() {
-		if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
-			return Share{}, err
-		}
-	} else if err := os.MkdirAll(s.shareDir(sh.ID), 0o755); err != nil {
+	// Every share gets a files directory: a linked share holds no uploaded
+	// bytes yet, but takes uploads beside its linked entries.
+	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
 		return Share{}, err
 	}
 	// Under the share lock like every other writeMeta caller. A fresh
@@ -1872,12 +1908,11 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	// O(1) instead of a full rewrite. Writing the log FIRST means a crash in
 	// between leaves entries that meta.json doesn't yet mention (harmless and
 	// self-correcting) rather than a share whose files vanished.
-	// A linked share has no entries log at all: its file list is the walk of
-	// its source, so a log would be a stale second answer to the same
-	// question.
-	if sh.Linked() {
-		sh.Files = nil
-	} else if err := s.writeEntries(id, sh.Files); err != nil {
+	// The log holds STORED files only: a linked entry is the walk's answer
+	// on every read, and a logged copy would be a stale second answer to
+	// the same question.
+	sh.Files = sh.StoredFiles()
+	if err := s.writeEntries(id, sh.Files); err != nil {
 		return err
 	}
 	// The log was just rewritten from the live set: unique paths, all puts,
@@ -1887,9 +1922,7 @@ func (s *Store) writeMeta(id string, sh Share) error {
 		return err
 	}
 	s.noteShareMeta(sh)
-	if !sh.Linked() {
-		s.refreshCache(id, sh.Files)
-	}
+	s.refreshCache(id, sh.Files)
 	s.changed(sh.Owner, id, false)
 	return nil
 }
