@@ -50,7 +50,7 @@ func siteResolve(r *http.Request, sh store.Share) resolution {
 		if f, ok := fileByPath(sh, rel+indexName); ok {
 			return resolution{file: f, ok: true, waitForAll: waitForAll}
 		}
-		return resolution{}
+		return siteRescue(sh, rel, waitForAll)
 	}
 	if f, ok := fileByPath(sh, rel); ok {
 		return resolution{file: f, ok: true, waitForAll: waitForAll}
@@ -62,7 +62,59 @@ func siteResolve(r *http.Request, sh store.Share) resolution {
 	if _, ok := fileByPath(sh, rel+"/"+indexName); ok {
 		return resolution{redirect: sitePath(sh.ID, rel+"/"), waitForAll: waitForAll}
 	}
+	return siteRescue(sh, rel, waitForAll)
+}
+
+// siteRescue answers an address whose percent-encoding was applied twice.
+// Chrome keeps a space and any reserved character a page pre-encoded (an href
+// built with encodeURIComponent writes $ as %24) encoded in the address bar
+// while it shows Unicode decoded; pasting that mixed address into a chat
+// client encodes the % again, so %24 arrives as %2524 and the one decoding the
+// server does leaves a name no share holds.
+//
+// It runs only after the exact lookup above has failed, so a file whose NAME
+// contains a literal %XX always wins, and it decodes exactly ONCE: a third
+// layer is not rescued. A rescued request is never served in place. It
+// redirects to the canonical address (a directory to its trailing-slash form),
+// so the visitor's address bar, and every relative href resolved against it,
+// hold the address the share's own links use.
+func siteRescue(sh store.Share, rel string, waitForAll bool) resolution {
+	if !hasPercentEscape(rel) {
+		return resolution{}
+	}
+	dec, err := url.PathUnescape(rel)
+	if err != nil || dec == rel {
+		return resolution{}
+	}
+	dec = norm.NFC.String(dec)
+	if strings.HasSuffix(dec, "/") {
+		if _, ok := fileByPath(sh, dec+indexName); ok {
+			return resolution{redirect: sitePath(sh.ID, dec), waitForAll: waitForAll}
+		}
+		return resolution{}
+	}
+	if _, ok := fileByPath(sh, dec); ok {
+		return resolution{redirect: sitePath(sh.ID, dec), waitForAll: waitForAll}
+	}
+	if _, ok := fileByPath(sh, dec+"/"+indexName); ok {
+		return resolution{redirect: sitePath(sh.ID, dec+"/"), waitForAll: waitForAll}
+	}
 	return resolution{}
+}
+
+// hasPercentEscape reports whether the path still holds a % followed by two
+// hex digits, which is the only shape a second decoding can change.
+func hasPercentEscape(rel string) bool {
+	for i := 0; i+2 < len(rel); i++ {
+		if rel[i] == '%' && isHexDigit(rel[i+1]) && isHexDigit(rel[i+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 // fileByPath finds a committed-or-pending entry by its stored relative path.
