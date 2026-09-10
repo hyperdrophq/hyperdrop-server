@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/users"
 )
 
 const testToken = "test-token-123"
@@ -30,6 +31,20 @@ func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {
 		t.Fatal(err)
 	}
 	return New(st, testUsers(t), "2.0.0", testDomain(t), nil), st
+}
+
+// newTestAPIStoreUsers is newTestAPIStore plus the users.Manager it built,
+// for a test that seeds accounts beyond the admin (POST /api/users cannot
+// hand a test the generated password back, so seedUser goes through the
+// manager directly).
+func newTestAPIStoreUsers(t *testing.T) (http.Handler, *store.Store, *users.Manager) {
+	t.Helper()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := testUsers(t)
+	return New(st, m, "2.0.0", testDomain(t), nil), st, m
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {

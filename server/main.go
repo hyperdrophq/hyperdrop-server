@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -34,13 +35,14 @@ import (
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.52.0"
+const version = "1.53.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -272,6 +274,18 @@ func main() {
 	st, err := store.New(dataDir)
 	if err != nil {
 		log.Fatalf("opening store at %s: %v", dataDir, err)
+	}
+	roots, err := linked.FromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("linked roots: %v", err)
+	}
+	st.SetLinkedRoots(roots)
+	if roots.Enabled() {
+		names := []string{}
+		for _, r := range roots.List() {
+			names = append(names, r.Name)
+		}
+		log.Printf("linked roots: %s", strings.Join(names, ", "))
 	}
 	// Users live on the data volume next to the shares they own. The admin
 	// account is bootstrapped from HYPERDROP_ADMIN_PASSWORD on first boot;

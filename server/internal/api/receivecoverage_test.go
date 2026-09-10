@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/store"
 )
 
 // What a RECEIVE link owes each public route. A receive link collects files
@@ -110,9 +113,10 @@ func TestEveryPublicRouteIsClassifiedForContainment(t *testing.T) {
 // undetected until the ordinary share was there to show the route can answer
 // at all.
 func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
-	h := newTestAPI(t)
+	h, st := newTestAPIStore(t)
 	ordinary, ordinarySlug := publicProbeShare(t, h, false)
 	link, linkSlug := publicProbeShare(t, h, true)
+	linkedID, linkedSlug := publicProbeLinkedShare(t, h, st)
 
 	// A well-formed id that names nothing, for the routes that answer before
 	// they look anything up.
@@ -150,6 +154,29 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	}
 	if tested == 0 {
 		t.Fatal("no routes were exercised: the table has drifted from the mux")
+	}
+
+	// A linked share is a third kind alongside the ordinary and the receive
+	// probe above: its content lives under a server folder rather than
+	// uploaded bytes, and every hidden route must serve it exactly like an
+	// ordinary share.
+	for key, exposure := range routeExposure {
+		if exposure != hidden {
+			continue
+		}
+		method, pattern, _ := strings.Cut(key, " ")
+		if pattern == "/thumb/{id}/{slug}" {
+			// See publicProbeLinkedShare: a linked share's thumbnail write
+			// is refused by a store gap unrelated to containment (its slug
+			// set comes from a walk-free read), so this route is proven
+			// only by the ordinary-vs-receive-link pair above.
+			continue
+		}
+		path := receivePath(pattern, linkedID, linkedSlug)
+		if rec := doReq(t, h, method, path, "", ""); rec.Code == 404 {
+			t.Errorf("%s %s = 404 for a LINKED share: this route should serve its content "+
+				"like an ordinary share", method, path)
+		}
 	}
 }
 
@@ -198,6 +225,44 @@ func publicProbeShare(t *testing.T, h http.Handler, receive bool) (string, strin
 	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken,
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("thumb = %d %s", rec.Code, rec.Body)
+	}
+	return id, slug
+}
+
+// publicProbeLinkedShare is publicProbeShare for a share whose content lives
+// under a server folder rather than uploaded bytes: it points the share at
+// public-share/index.html on a fixture volume (the same fixture
+// linkedserve_test.go seeds), which plays probeFileName's role for a linked
+// share the way the ordinary and receive probes' own upload does for theirs.
+// It returns the share id and its file's slug.
+func publicProbeLinkedShare(t *testing.T, h http.Handler, st *store.Store) (string, string) {
+	t.Helper()
+	vol := seedLinkedVolume(t)
+	roots, _ := linked.NewRoots(nil, []string{vol})
+	st.SetLinkedRoots(roots)
+	id := createRequest(t, h, `{"source":"public-share"}`)
+	var sh struct {
+		Files []struct {
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
+	if len(sh.Files) != 1 {
+		t.Fatalf("linked probe share holds %d files, want one", len(sh.Files))
+	}
+	slug := sh.Files[0].Slug
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", testToken,
+		string(aJPEG(t, 8, 6))); rec.Code != 204 {
+		t.Fatalf("poster = %d %s", rec.Code, rec.Body)
+	}
+	// A linked share's slug set for a thumbnail write comes from getRaw (a
+	// walk-free read), which never sees a linked share's files: this PUT
+	// 404s, a known gap the /thumb skip below works around rather than
+	// forcing. Asserted rather than assumed, so the skip removes itself the
+	// day the store gap closes instead of silently under-testing forever.
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken,
+		string(aJPEG(t, 8, 6))); rec.Code != 404 {
+		t.Fatalf("linked thumbnails now store: drop the /thumb skip (got %d %s)", rec.Code, rec.Body)
 	}
 	return id, slug
 }

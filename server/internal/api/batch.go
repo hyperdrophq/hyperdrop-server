@@ -40,6 +40,9 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.refuseLinked(w, sh) {
+		return
+	}
 
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {

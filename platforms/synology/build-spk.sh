@@ -13,17 +13,6 @@ md5one() {
     md5 -q "$1" 2>/dev/null || md5sum "$1" | cut -d' ' -f1
 }
 
-# DSM enforces "same major number of current os in os_min_ver" (install
-# error 261, seen live on DSM 7.3), so one spk cannot target both
-# generations: each arch ships a dsm6 and a dsm7 variant. Only the INFO
-# differs; the scripts branch on the DSM version at run time either way.
-osmin_for() { # $1 = dsm6|dsm7
-    case "$1" in
-    dsm6) echo "6.0-7321" ;;
-    dsm7) echo "7.0-40000" ;;
-    esac
-}
-
 build_one() { # $1 = GOARCH, $2 = filename/feed family, $3 = GOARM, $4 = INFO arch list
     local goarch="$1" syno="$2" goarm="$3" info_arch="$4"
     local work
@@ -42,16 +31,13 @@ build_one() { # $1 = GOARCH, $2 = filename/feed family, $3 = GOARM, $4 = INFO ar
     sum=$(md5one "$work/package.tgz")
     cp -R scripts conf WIZARD_UIFILES UNINST_UIFILES \
         PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG "$work/"
-    local dsm
-    for dsm in dsm7 dsm6; do
-        sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
-            -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/$(osmin_for $dsm)/" \
-            INFO.in > "$work/INFO"
-        local spk="$OUT/hyperdrop-$VERSION-$dsm-$syno.spk"
-        (cd "$work" && tar -cf - INFO package.tgz scripts conf WIZARD_UIFILES \
-            UNINST_UIFILES PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG) > "$spk"
-        echo "built $spk"
-    done
+    sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
+        -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/7.0-40000/" \
+        INFO.in > "$work/INFO"
+    local spk="$OUT/hyperdrop-$VERSION-dsm7-$syno.spk"
+    (cd "$work" && tar -cf - INFO package.tgz scripts conf WIZARD_UIFILES \
+        UNINST_UIFILES PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG) > "$spk"
+    echo "built $spk"
     rm -rf "$work"
 }
 

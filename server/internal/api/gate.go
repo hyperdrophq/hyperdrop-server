@@ -138,7 +138,15 @@ func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
 		http.NotFound(w, r)
 		return store.Share{}, false
 	}
-	return h.enforceAccess(w, r, sh)
+	sh, ok = h.enforceAccess(w, r, sh)
+	if !ok {
+		return store.Share{}, false
+	}
+	if sh.SourceMissing {
+		h.renderUnavailable(w, sh)
+		return store.Share{}, false
+	}
+	return sh, true
 }
 
 // enforceAccess is loadPublicShare's second half, split out for callers that

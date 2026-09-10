@@ -168,13 +168,20 @@ type Fingerprint string
 // any difference that matters shows up and nothing else does.
 func shareFingerprint(sh Share) Fingerprint {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\n%s\n%s\n%t\n%s\n%s\n%d\n%d\n",
-		sh.ID, sh.Name, sh.Owner, sh.Folder, sh.Entry,
+	fmt.Fprintf(h, "%s\n%s\n%s\n%t\n%s\n%s\n%s\n%d\n%d\n",
+		sh.ID, sh.Name, sh.Owner, sh.Folder, sh.Entry, sh.Source,
 		sh.PasswordHash, sh.PasswordGen, sh.CreatedAt.UnixNano())
 	if sh.ExpiresAt != nil {
 		fmt.Fprintf(h, "exp:%d\n", sh.ExpiresAt.UnixNano())
 	} else {
 		h.Write([]byte("exp:-\n"))
+	}
+	// A LINKED share's file list is a live walk of a folder the migration does
+	// not carry, so the record alone is its fingerprint: hashing the walk would
+	// make the copy differ from the original whenever that folder changed, and
+	// the two servers could never converge.
+	if sh.Linked() {
+		return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
 	}
 	// Entry ORDER is an implementation detail of the log, not of the share, so
 	// sort before hashing or a compaction would look like a change.
@@ -221,9 +228,14 @@ func (s *Store) ShareStates() (map[string]ShareState, error) {
 	out := make(map[string]ShareState, len(shares))
 	for _, sh := range shares {
 		var bytes int64
-		for _, f := range sh.Files {
-			if !f.Pending {
-				bytes += f.Size
+		// A LINKED share moves no bytes: its files stay on the source's own
+		// disk, so counting them would set a migration a total it never
+		// transfers and progress could not reach.
+		if !sh.Linked() {
+			for _, f := range sh.Files {
+				if !f.Pending {
+					bytes += f.Size
+				}
 			}
 		}
 		out[sh.ID] = ShareState{Fingerprint: shareFingerprint(sh), Bytes: bytes}

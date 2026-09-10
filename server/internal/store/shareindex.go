@@ -153,6 +153,12 @@ type shareRow struct {
 }
 
 func rowFor(sh Share) shareRow {
+	// A linked share stores nothing: its files live on the server's disk
+	// outside the store, so it contributes no bytes and no file count to its
+	// owner's usage.
+	if sh.Linked() {
+		return metaRow(sh, 0, 0, 0)
+	}
 	var bytes int64
 	var committed int32
 	for _, f := range sh.Files {

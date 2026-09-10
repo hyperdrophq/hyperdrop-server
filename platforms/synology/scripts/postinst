@@ -3,13 +3,8 @@
 # arriving as env vars named after their keys; the service reads the conf on
 # every start.
 PKG="hyperdrop"
-TARGET="${SYNOPKG_PKGDEST:-/var/packages/$PKG/target}"
-if [ -n "$SYNOPKG_PKGVAR" ]; then
-    VAR="$SYNOPKG_PKGVAR"
-else
-    VOL=$(echo "$TARGET" | sed -n 's#^\(/volume[0-9]*\)/.*#\1#p')
-    VAR="${VOL:-/volume1}/@hyperdrop"
-fi
+[ -n "$SYNOPKG_PKGVAR" ] || { echo "SYNOPKG_PKGVAR is not set" >&2; exit 1; }
+VAR="$SYNOPKG_PKGVAR"
 mkdir -p "$VAR"
 chmod 700 "$VAR"
 # The wizard offers wizard_domain and wizard_ddns_name as alternatives, but
@@ -47,7 +42,7 @@ if [ -n "$wizard_admin_password" ]; then
     printf '%s' "$wizard_admin_password" > "$VAR/admin-password.seed"
     chmod 600 "$VAR/admin-password.seed"
 fi
-# The service runs as the package user on DSM 7 while this script may run
+# The service runs as the package user while this script may run
 # as root: files written here must end up READABLE by the service, or its
 # dot-source of the conf aborts the start script (seen live on DSM 7.3).
 # Note the /". suffix: var is a symlink to @appdata and a bare chown -R

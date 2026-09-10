@@ -128,7 +128,7 @@ type Deployment struct {
 	// candidates.
 	LocalPort string
 	// Platform names the package family that must receive an update. The DSM
-	// package exports dsm6 or dsm7; ordinary VPS installs leave it empty.
+	// package exports dsm7; ordinary VPS installs leave it empty.
 	// Non-secret and public beside arch: together they select the exact SPK.
 	// Defaults from HYPERDROP_PLATFORM when the caller leaves it blank, which
 	// is how the DSM package sets it.
@@ -249,6 +249,8 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/shares/delete", h.write(h.deleteShares))
 	mux.Handle("POST /api/shares/edit", h.heavyWrite(h.editShares))
 	mux.Handle("GET /api/shares/{id}", h.read(h.getShare))
+	mux.Handle("GET /api/sources", h.read(h.listSources))
+	mux.Handle("GET /api/sources/browse", h.read(h.browseSource))
 	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
 	// frozen for cutover is exactly a box someone still wants a backup of.
 	mux.Handle("GET /api/backup", h.auth(h.backupArchive))
@@ -456,8 +458,13 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if h.dep.Channel != "" {
 		out["channel"] = h.dep.Channel
 	}
-	if h.dep.Platform == "dsm6" || h.dep.Platform == "dsm7" {
+	if h.dep.Platform == "dsm7" {
 		out["platform"] = h.dep.Platform
+	}
+	// Whether this server has at least one folder a linked share may point
+	// at. The app shows its server picker only when this is true.
+	if h.st.LinkedRoots().Enabled() {
+		out["sources"] = true
 	}
 	// The domain this server serves, so a client whose registry entry holds a
 	// bare IP can move its LINKS onto the name. Links are composed CLIENT-side
@@ -547,6 +554,10 @@ type shareOut struct {
 	Closed   bool   `json:"closed,omitempty"`
 	MaxBytes int64  `json:"maxBytes,omitempty"`
 	MaxFiles int    `json:"maxFiles,omitempty"`
+	// Source names the server folder a LINKED share serves live; SourceMissing
+	// says that folder cannot be read right now.
+	Source        string `json:"source,omitempty"`
+	SourceMissing bool   `json:"sourceMissing,omitempty"`
 	// Notify says whether arrivals announce themselves on the owner's
 	// clients. A POINTER because it is present on receive links only and
 	// ALWAYS present there: a client must read a definite value rather than
@@ -664,6 +675,7 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 		Listing: sh.Listing,
 		Receive: sh.Receive, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
+		Source: sh.Source, SourceMissing: sh.SourceMissing,
 		Pending: pending, Files: files,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
@@ -1053,6 +1065,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		Note     string `json:"note"`
 		MaxBytes int64  `json:"maxBytes"`
 		MaxFiles int    `json:"maxFiles"`
+		// Source creates a LINKED share of a folder or file already on the
+		// server's disk: no manifest, no receive flag and no reservation,
+		// because there is nothing to upload.
+		Source string `json:"source"`
 	}
 	// A LimitReader would truncate an oversized manifest into invalid JSON and
 	// report it as a syntax error — which is exactly how a 765k-file folder
@@ -1094,6 +1110,29 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != "",
 		Gallery: req.Media, Receive: req.Receive}) {
 		return
+	}
+	if req.Source != "" {
+		if len(req.Files) > 0 || req.Receive || req.ReserveBytes != 0 {
+			writeErrorCode(w, http.StatusBadRequest, "source-exclusive",
+				"a linked share takes no manifest, receive flag or reservation")
+			return
+		}
+		u := reqUser(r)
+		if !h.sourceAllowed(w, u, req.Source) {
+			return
+		}
+		root, sub, err := h.st.LinkedRoots().Open(req.Source)
+		if err != nil {
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
+			return
+		}
+		info, err := root.Stat(sub)
+		root.Close()
+		if err != nil {
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
+			return
+		}
+		req.Folder = info.IsDir()
 	}
 	if req.Receive {
 		// A request carries none of a share's publish-side machinery: no
@@ -1141,7 +1180,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		Media:   req.Media,
 		Listing: req.Listing,
 		Receive: req.Receive, Note: req.Note,
-		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles}
+		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
+		Source: req.Source}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
 	}
@@ -1163,6 +1203,31 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if sh.Linked() {
+		// The create response carries the first walk of the source, the
+		// same as any later read: a client that lists what it just made
+		// must see the files without a second round trip. A share the
+		// server just created but cannot read back is an error: a later
+		// GET would 500 the same way.
+		walked, err := h.st.Get(sh.ID)
+		if err != nil {
+			_ = h.st.Delete(sh.ID)
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		sh = walked
+		// refuseOpens only checks the exclusivity of Entry/Listing/Gallery/
+		// Receive; a linked share's files are only known after this walk,
+		// so gallery playability is gated here instead, exactly as PATCH
+		// gates it against an ordinary share's already-uploaded files.
+		if req.Media {
+			if code, msg := galleryRefusal(sh); code != "" {
+				_ = h.st.Delete(sh.ID)
+				writeErrorCode(w, http.StatusBadRequest, code, msg)
+				return
+			}
+		}
 	}
 	if req.ReserveBytes > 0 {
 		if err := h.st.Reserve(sh.ID, sh.Owner, req.ReserveBytes); err != nil {
@@ -1275,7 +1340,11 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	if _, _, ok := h.ownedShareMeta(w, r); !ok {
+	sh, _, ok := h.ownedShareMeta(w, r)
+	if !ok {
+		return
+	}
+	if h.refuseLinked(w, sh) {
 		return
 	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
@@ -1358,7 +1427,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		h.writeUploadError(w, err)
 		return
 	}
-	entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
+	entry, ok = h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
 	if !ok {
 		return
 	}
@@ -1407,8 +1476,11 @@ func (h *handler) linkEncodedFile(w http.ResponseWriter, r *http.Request) {
 		SourceSHA256  string `json:"sourceSha256"`
 		EncodeProfile string `json:"encodeProfile"`
 	}
-	_, user, ok := h.ownedShareMeta(w, r)
+	sh, user, ok := h.ownedShareMeta(w, r)
 	if !ok {
+		return
+	}
+	if h.refuseLinked(w, sh) {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))

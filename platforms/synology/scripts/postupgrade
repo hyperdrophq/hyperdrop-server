@@ -1,6 +1,6 @@
 #!/bin/sh
-# The one real job here: a NAS upgraded from DSM 6 to 7 moves the service
-# from root to the package user, which must then own the data it inherits.
+# The upgrade script may run as root while the service runs as the package
+# user, so the data an upgrade inherits must end up owned by that user.
 PKG="hyperdrop"
 if [ -n "$SYNOPKG_PKGVAR" ] && [ -d "$SYNOPKG_PKGVAR" ]; then
     U=$(id -un "$PKG" 2>/dev/null || echo "")

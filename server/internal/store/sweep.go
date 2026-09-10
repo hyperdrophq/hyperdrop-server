@@ -30,11 +30,14 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 			// A receive share WAITS empty for a stranger to fill it: empty is
 			// its normal state, never abandonment, so the sweep must not
 			// touch it however old it grows.
+			// A LINKED share holds no files of its own by construction: its
+			// content lives under a linked root, so empty is what it always
+			// looks like from here.
 			// The part window is the ABANDONED-UPLOAD one, not the grace: a
 			// share whose bytes stopped an hour ago is a transfer that may
 			// still resume, and deleting it would take the resume state with
 			// it (see AbandonedUploadWindow).
-			return !sh.Receive && !sh.HasCommitted() && time.Since(sh.CreatedAt) >= grace &&
+			return !sh.Receive && !sh.Linked() && !sh.HasCommitted() && time.Since(sh.CreatedAt) >= grace &&
 				!s.hasRecentPart(id, AbandonedUploadWindow())
 		}
 		if ok, _ := s.deleteIf(id, cond); ok {

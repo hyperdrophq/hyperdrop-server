@@ -53,7 +53,7 @@ type fileRoute struct {
 	// spec excludes the site route from stream shares, whose scope is
 	// password and name only.
 	refuseStream bool
-	resolve    func(*http.Request, store.Share) resolution
+	resolve      func(*http.Request, store.Share) resolution
 }
 
 // slugResolve addresses a file by its public slug: /view and /download.
@@ -99,6 +99,17 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		if sh, ok = h.enforceAccess(w, r, sh); !ok {
 			return
 		}
+	}
+	if sh.SourceMissing {
+		// The owner's own client gets an ERROR, never the page: a bearer
+		// fetch saves what it is handed, so an HTML page answered with 200
+		// would land on their disk under the file's own name.
+		if rt.allowBearer && h.bearerOwns(r, sh) {
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this share is not available")
+			return
+		}
+		h.renderUnavailable(w, sh)
+		return
 	}
 	res := rt.resolve(r, sh)
 	if res.waitForAll {
@@ -159,7 +170,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		h.serveStreamFile(w, r, sh, f, inline)
 		return
 	}
-	h.serveStoredFile(w, r, sh.ID, f.Path, f.Mime, f.SHA256, inline)
+	h.serveStoredFile(w, r, sh, f.Path, f.Mime, f.SHA256, inline)
 }
 
 // ownerNoEmbed reports whether the share owner has embedding blocked.

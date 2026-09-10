@@ -193,14 +193,16 @@ func (h *handler) fileCard(r *http.Request, sh store.Share, f store.FileEntry) o
 		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
 		r, sh)
 	// A stream share has no local blob to read a frame or duration from, and
-	// og:video would hand an anonymous bot a URL that pulls real bytes off
-	// the sharer's own uplink and caches them: the same job-creation an
-	// unfurler must never cause anywhere else. store.Store.FilePath does not
-	// check that the share exists on disk (it only validates the id and path
-	// shape), so a stream share's id passes it and a nonexistent path would
-	// otherwise be handed to mp4meta for nothing. The static tile stands in,
-	// exactly as it does for an oversized or still-pending video.
-	if sh.Stream {
+	// a linked share's bytes live under its source folder rather than the
+	// stored-blob layout FilePath assumes, so in both cases the path FilePath
+	// builds names nothing meaningful on disk (it only validates the id and
+	// path shape, not existence) and mp4meta would be handed nothing to read.
+	// Reading a stream share's frame this way would also hand an anonymous
+	// bot a URL that pulls real bytes off the sharer's own uplink and caches
+	// them: the same job-creation an unfurler must never cause anywhere else.
+	// The static tile stands in for both, exactly as it does for an
+	// oversized or still-pending video.
+	if sh.Stream || sh.Linked() {
 		return card
 	}
 	// An MP4 gets a playable card: the clip plays inside the chat message

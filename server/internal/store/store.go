@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/fsatomic"
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/mimetype"
 )
 
@@ -203,6 +204,13 @@ type Share struct {
 	// are not new. Clients set it and the store keeps the later of the two,
 	// so a client running behind cannot rewind another's badge. Receive only.
 	SeenAt *time.Time `json:"seenAt,omitempty"`
+	// Source names a file or folder on the SERVER's own disk, root-relative
+	// (linked.Roots), that this share serves live: no blobs, no entries log,
+	// the file list is a walk taken on every read. "" is an ordinary stored
+	// share. SourceMissing is runtime-only: the root is gone or the path is
+	// unreadable, and the public routes answer the unavailable page.
+	Source        string `json:"source,omitempty"`
+	SourceMissing bool   `json:"-"`
 	// Stream marks a share served by relay from its owner's connected client
 	// (server/internal/stream). The json:"-" tag is a safety property, not
 	// tidiness: a stream share must never be writable into a meta.json by ANY
@@ -242,6 +250,12 @@ type Share struct {
 	// 20,000-file shares does not build ten million file entries. FileCount
 	// and TotalBytes describe the WHOLE share either way, so a caller can
 	// always report the real figures.
+	//
+	// A LINKED share is the exception: its file list is a live walk that
+	// stops at the cap, so its FileCount and TotalBytes cover the entries
+	// the walk returned and Truncated is all that says more exist. Counting
+	// the rest would mean walking the whole folder, which is the cost the
+	// cap is there to refuse.
 	//
 	// None of the three is persisted, and writeMeta REFUSES a truncated
 	// share: folding a windowed file list back into a share would delete
@@ -284,6 +298,10 @@ func (s Share) HasCommitted() bool {
 	return false
 }
 
+// Linked reports whether the share serves a folder on the server's own disk
+// rather than uploaded bytes (see Share.Source).
+func (sh Share) Linked() bool { return sh.Source != "" }
+
 // AnyPending reports whether any declared file is still awaiting upload.
 func (s Share) AnyPending() bool {
 	for _, f := range s.Files {
@@ -322,6 +340,10 @@ type CreateOptions struct {
 	Note     string
 	MaxBytes int64
 	MaxFiles int
+	// Source creates a LINKED share of a folder or file already on the
+	// server's disk (see Share.Source), root-relative. "" is an ordinary
+	// stored share.
+	Source string
 	// Files declares the share's expected files up front: each becomes a
 	// pending FileEntry with a pre-minted slug, so links exist before the
 	// first byte is uploaded.
@@ -406,6 +428,11 @@ type Store struct {
 	// share record that links it), and a share whose blobs have not all
 	// arrived is indistinguishable from an abandoned empty one.
 	importing atomic.Bool
+	// linkedRoots holds the server-side roots a linked share may read from
+	// (see linked.Roots and linked.go). Atomic because it is replaced while
+	// requests are being served: nil means no root is configured, and every
+	// linked share reads as SourceMissing.
+	linkedRoots atomic.Pointer[linked.Roots]
 	// owners is the per-owner usage index (see ownerusage.go).
 	owners ownerIndex
 	// rebuild tracks deletes landing while BuildIndexes scans, so the fresh
@@ -749,10 +776,17 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		Listing: opts.Listing,
 		Receive: opts.Receive, Note: opts.Note,
 		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
-		Files: files,
+		Source: opts.Source,
+		Files:  files,
 	}
 	sh.ModifiedAt = &sh.CreatedAt
-	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
+	// A linked share holds no uploaded bytes, so it gets no files directory:
+	// its content lives under a linked root and is walked on every read.
+	if !sh.Linked() {
+		if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
+			return Share{}, err
+		}
+	} else if err := os.MkdirAll(s.shareDir(sh.ID), 0o755); err != nil {
 		return Share{}, err
 	}
 	// Under the share lock like every other writeMeta caller. A fresh
@@ -775,9 +809,14 @@ func (s *Store) Get(id string) (Share, error) {
 	if err != nil {
 		return Share{}, err
 	}
+	// getRaw stays walk-free: BuildIndexes reads every share through it at
+	// boot and must not walk every linked folder. The fill belongs here,
+	// where a caller is asking for the share's files, and AFTER the due
+	// check, which returns a share that fills itself.
 	if sh.hasDue(time.Now()) {
 		return s.applyDueAndPersist(id)
 	}
+	s.fillLinked(&sh, linked.MaxWalk)
 	return sh, nil
 }
 
@@ -803,9 +842,11 @@ func (s *Store) GetMeta(id string) (Share, error) {
 }
 
 // GetCapped is Get with the share's file list bounded to maxFiles entries
-// (<= 0 = uncapped, i.e. plain Get). FileCount and TotalBytes always
-// describe the whole share, so a caller reports real figures whether or not
-// it received every entry.
+// (<= 0 = uncapped, i.e. plain Get). FileCount and TotalBytes describe the
+// whole share, so a caller reports real figures whether or not it received
+// every entry; for a LINKED share they describe the returned window and
+// Truncated says whether more exist, the whole count being knowable only by
+// walking the folder the cap exists to stop walking.
 //
 // This exists for the listing page. A listing is bounded in SHARES, and
 // before this nothing bounded it in FILES: 500 rows over 20,000-file shares
@@ -829,6 +870,7 @@ func (s *Store) GetCapped(id string, maxFiles int) (Share, error) {
 		}
 		return capShare(full, maxFiles), nil
 	}
+	s.fillLinked(&sh, maxFiles)
 	return sh, nil
 }
 
@@ -1800,7 +1842,12 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	// O(1) instead of a full rewrite. Writing the log FIRST means a crash in
 	// between leaves entries that meta.json doesn't yet mention (harmless and
 	// self-correcting) rather than a share whose files vanished.
-	if err := s.writeEntries(id, sh.Files); err != nil {
+	// A linked share has no entries log at all: its file list is the walk of
+	// its source, so a log would be a stale second answer to the same
+	// question.
+	if sh.Linked() {
+		sh.Files = nil
+	} else if err := s.writeEntries(id, sh.Files); err != nil {
 		return err
 	}
 	// The log was just rewritten from the live set: unique paths, all puts,
@@ -1810,7 +1857,9 @@ func (s *Store) writeMeta(id string, sh Share) error {
 		return err
 	}
 	s.noteShareMeta(sh)
-	s.refreshCache(id, sh.Files)
+	if !sh.Linked() {
+		s.refreshCache(id, sh.Files)
+	}
 	s.changed(sh.Owner, id, false)
 	return nil
 }
@@ -1833,6 +1882,11 @@ func checkShareRecord(id string, sh Share) error {
 	// validation every other stored relpath does. /site re-checks, harmlessly.
 	if sh.Entry != "" && !ValidRelPath(sh.Entry) {
 		return fmt.Errorf("%w: share %q entry %q is not a relative path", ErrBadRequest, id, sh.Entry)
+	}
+	// A source names a root and a path inside it, and every read of a linked
+	// share resolves it, so it owes the same validation an entry does.
+	if sh.Source != "" && !linked.ValidRel(sh.Source) {
+		return fmt.Errorf("%w: share %q source %q is not a root-relative path", ErrBadRequest, id, sh.Source)
 	}
 	return nil
 }

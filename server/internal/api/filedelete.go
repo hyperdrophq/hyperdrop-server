@@ -17,6 +17,9 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.refuseLinked(w, sh) {
+		return
+	}
 	out, err := h.st.RemoveFiles(sh.ID, []string{r.PathValue("path")})
 	switch {
 	case errors.Is(err, store.ErrNotFound):

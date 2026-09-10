@@ -124,13 +124,15 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
-	if size, ok := zipTotalSize(entries, now); ok {
-		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	if !sh.Linked() {
+		if size, ok := zipTotalSize(entries, now); ok {
+			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		}
 	}
 
 	zw := zip.NewWriter(w)
 	for _, f := range entries {
-		src, _, err := h.openStoredFile(id, f.Path)
+		src, _, err := h.openShareFile(sh, f.Path)
 		if err != nil {
 			continue // half-deleted share; skip rather than corrupt the stream
 		}

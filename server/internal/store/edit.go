@@ -12,6 +12,8 @@ import (
 	"path"
 	"reflect"
 	"time"
+
+	"hyperdrop/server/internal/linked"
 )
 
 // Keep history monotonic, including scheduled actions applied by a later read.
@@ -147,6 +149,21 @@ func dropPending(sh *Share, kind string) {
 // pending actions, and persists. Called from Get when a stale read shows
 // due work.
 func (s *Store) applyDueAndPersist(id string) (Share, error) {
+	sh, err := s.applyDueLocked(id)
+	if err != nil {
+		return Share{}, err
+	}
+	// What this returns is what Get hands out, so a linked share leaves here
+	// with its live file list exactly as it would from Get. It runs with the
+	// share lock RELEASED: a walk that meets a file with no slug yet mints
+	// one under that same lock.
+	s.fillLinked(&sh, linked.MaxWalk)
+	return sh, nil
+}
+
+// applyDueLocked is applyDueAndPersist's read-modify-write, holding the share
+// lock for exactly as long as that takes.
+func (s *Store) applyDueLocked(id string) (Share, error) {
 	defer s.lockShare(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {

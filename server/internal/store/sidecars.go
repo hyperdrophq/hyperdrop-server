@@ -12,19 +12,20 @@ import (
 
 // A share's SIDECARS: the derived files that live beside meta.json rather
 // than as file entries. Today that is the link-preview poster, a media
-// share's gallery metadata, and one gallery tile per file.
+// share's gallery metadata, one gallery tile per file, and a linked share's
+// slug map.
 //
 // They exist as a group because of what they are NOT. None is one of the
 // user's files, so none takes a public slug, a listing row, a zip entry or a
-// quota byte, and none rides the blob store. That is exactly why a backup and
-// a server-to-server migration used to leave all of them behind: both carry
-// the share RECORD plus its blobs, and a sidecar is neither. This file is the
-// one place that knows how to enumerate and rewrite them, so the archive and
-// the migration each need only stream what it names.
+// quota byte, and none rides the blob store. A backup and a server-to-server
+// migration carry the share RECORD plus its blobs, and a sidecar is neither,
+// so a sidecar reaches a destination only by being NAMED. This file is the one
+// place that knows how to enumerate and rewrite them, so the archive and the
+// migration each need only stream what it names.
 //
 // A name arrives from an archive or from another server and becomes a path on
 // disk, so validSidecarName is a boundary of the same kind as ValidID: only
-// the three shapes the store itself writes are accepted, and everything else
+// the shapes the store itself writes are accepted, and everything else
 // (meta.json, entries.jsonl, anything under files/ or parts/, any traversal)
 // is refused.
 
@@ -32,11 +33,11 @@ import (
 // at 4 MiB; a tile is capped at 512 KiB and the gallery map at 4 MiB.
 const SidecarMaxBytes = 4 << 20
 
-// validSidecarName reports whether name is one of the three shapes, in the
+// validSidecarName reports whether name is one of those shapes, in the
 // slash-separated form the archive uses.
 func validSidecarName(name string) bool {
 	switch name {
-	case posterFileName, galleryFileName:
+	case posterFileName, galleryFileName, linkedSlugsFileName:
 		return true
 	}
 	_, ok := thumbSlug(name)
@@ -77,6 +78,13 @@ func (s *Store) SidecarNames(id string) ([]string, error) {
 	for _, name := range []string{posterFileName, galleryFileName} {
 		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.Size() > 0 {
 			out = append(out, name)
+		}
+	}
+	// A linked share's slug map travels with the share: a destination that
+	// re-minted slugs would break every per-file link ever copied out of it.
+	if st, err := os.Stat(filepath.Join(dir, linkedSlugsFileName)); err == nil && st.Size() > 0 {
+		if sh, err := s.readMeta(id); err == nil && sh.Linked() {
+			out = append(out, linkedSlugsFileName)
 		}
 	}
 	slugs, err := s.ThumbSlugs(id)
@@ -157,9 +165,10 @@ func (s *Store) OpenSidecars(id string) (*SidecarBatch, error) {
 }
 
 // Put stores one sidecar under its archive name. An unknown name, an empty
-// body, a tile naming no file in this share, or a tile that is not a decodable
-// JPEG are all refused: this is the last place that can tell, and what lands
-// here is later served to strangers as image/jpeg.
+// body, a tile naming no file in this share, a tile that is not a decodable
+// JPEG, and a slug map that is not one are all refused: this is the last place
+// that can tell, and what lands here is later served to strangers as
+// image/jpeg or answered as a share's links.
 func (b *SidecarBatch) Put(name string, data []byte) error {
 	if !validSidecarName(name) {
 		return ErrNotFound
@@ -174,6 +183,9 @@ func (b *SidecarBatch) Put(name string, data []byte) error {
 		if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
 			return ErrBadRequest
 		}
+	}
+	if name == linkedSlugsFileName && !validSlugMap(data) {
+		return ErrBadRequest
 	}
 	if err := writeSidecarFile(filepath.Join(b.dir, filepath.FromSlash(name)), data); err != nil {
 		return err
@@ -193,7 +205,7 @@ func (b *SidecarBatch) Close() {
 }
 
 // writeSidecarFile is tmp + rename with NO fsync, unlike fsatomic.Write, and
-// it is the ONE writer for all three sidecar kinds so they cannot end up with
+// it is the ONE writer behind SidecarBatch so its kinds cannot end up with
 // different durability depending on which route wrote them.
 //
 // The rename is what makes a replace atomic, so a reader mid-write still sees

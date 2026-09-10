@@ -71,8 +71,12 @@ type User struct {
 	MaxShareTTLSeconds int64 `json:"maxShareTTLSeconds,omitempty"`
 	// NoEmbed blocks third-party sites from embedding this user's files
 	// (CORP header + cross-site fetch redirect on /view and /download).
-	NoEmbed bool    `json:"noEmbed,omitempty"`
-	Tokens  []Token `json:"tokens,omitempty"`
+	NoEmbed bool `json:"noEmbed,omitempty"`
+	// SourceRoots is the admin-set allowlist of server folders (root-relative
+	// paths, see internal/linked) this account may create linked shares from.
+	// Empty means none. Admins carry no list: every root is theirs.
+	SourceRoots []string `json:"sourceRoots,omitempty"`
+	Tokens      []Token  `json:"tokens,omitempty"`
 	// TwoFactor is the optional TOTP second factor; nil means off. A pointer
 	// with omitempty so every user file written before it existed stays
 	// byte-valid, and so "off" needs no sentinel value.
@@ -97,6 +101,7 @@ type Settings struct {
 	Disabled           *bool
 	AccountExpiresAt   *time.Time
 	ClearAccountExpiry bool
+	SourceRoots        *[]string
 }
 
 func (s Settings) apply(u *User) {
@@ -121,6 +126,9 @@ func (s Settings) apply(u *User) {
 	}
 	if s.ClearAccountExpiry {
 		u.AccountExpiresAt = nil
+	}
+	if s.SourceRoots != nil {
+		u.SourceRoots = append([]string(nil), *s.SourceRoots...)
 	}
 }
 

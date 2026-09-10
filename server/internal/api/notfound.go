@@ -3,6 +3,7 @@ package api
 import (
 	"log"
 	"net/http"
+	"strings"
 )
 
 // brandedNotFoundWriter upgrades a route handler's ordinary 404 into the
@@ -29,7 +30,11 @@ func (w *brandedNotFoundWriter) WriteHeader(code int) {
 		return
 	}
 	w.wrote = true
-	if code == http.StatusNotFound {
+	// A 404 that already declared a JSON body is meant for a machine:
+	// writeErrorCode's error code is the answer, and burying it under the
+	// branded page would hand a CLI a web page instead. Only a bare 404
+	// becomes the page.
+	if code == http.StatusNotFound && !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
 		w.replaced = true
 		w.h.notFoundPage(w.w, w.r)
 		return

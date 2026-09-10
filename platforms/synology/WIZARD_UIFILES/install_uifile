@@ -15,7 +15,7 @@
       },
       {
         "type": "textfield",
-        "desc": "Choose ONE. A free HyperDrop address needs no DNS setup at all: the name is registered for you and its records are kept up to date. Your own domain needs its DNS records created first (the HyperDrop app's setup wizard does this, or `hyperdrop dns records` in its CLI).",
+        "desc": "Choose ONE. A free HyperDrop address needs no DNS setup at all: the name is registered for you and its records are kept up to date. Your own domain needs its DNS records created first (the HyperDrop app's setup wizard does this, or `hyperdrop dns records` in its CLI). To share files already on this NAS without copying them, give the HyperDrop package read access to a shared folder afterwards: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop.",
         "subitems": [
           {"key": "wizard_ddns_name", "desc": "Free HyperDrop address, e.g. alice (becomes alice.hyperdrop.link)"},
           {"key": "wizard_domain", "desc": "or your own domain, e.g. drop.example.com"}

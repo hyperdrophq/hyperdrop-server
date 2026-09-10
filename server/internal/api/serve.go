@@ -7,24 +7,14 @@ import (
 	"path"
 
 	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/store"
 )
 
-// openStoredFile opens a stored file for reading, rejecting directories.
-func (h *handler) openStoredFile(id, rel string) (*os.File, os.FileInfo, error) {
-	abs, err := h.st.FilePath(id, rel)
-	if err != nil {
-		return nil, nil, err
-	}
-	f, err := os.Open(abs)
-	if err != nil {
-		return nil, nil, err
-	}
-	fi, err := f.Stat()
-	if err != nil || fi.IsDir() {
-		f.Close()
-		return nil, nil, os.ErrNotExist
-	}
-	return f, fi, nil
+// openShareFile opens a share's file for reading through the store, which
+// picks the blob hardlink for a stored share and the os.Root of the source
+// folder for a linked one. Directories answer os.ErrNotExist.
+func (h *handler) openShareFile(sh store.Share, rel string) (*os.File, os.FileInfo, error) {
+	return h.st.OpenFile(sh, rel)
 }
 
 // serveStoredFile streams from disk with correct MIME + disposition and full
@@ -33,8 +23,8 @@ func (h *handler) openStoredFile(id, rel string) (*os.File, os.FileInfo, error) 
 // came from; sniffing is only the fallback for pre-mime metadata. sha256 (the
 // stored content hash) becomes a strong ETag so a Range-resumed download
 // can't splice old and new bytes across a content replacement (If-Range).
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, id, rel, mimeType, sha256 string, inline bool) {
-	f, fi, err := h.openStoredFile(id, rel)
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh store.Share, rel, mimeType, sha256 string, inline bool) {
+	f, fi, err := h.openShareFile(sh, rel)
 	if err != nil {
 		http.NotFound(w, r)
 		return

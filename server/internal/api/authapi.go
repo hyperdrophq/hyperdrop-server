@@ -22,6 +22,9 @@ type userOut struct {
 	MaxShareBytes      int64      `json:"maxShareBytes,omitempty"`
 	MaxShareTTLSeconds int64      `json:"maxShareTTLSeconds,omitempty"`
 	NoEmbed            bool       `json:"noEmbed,omitempty"`
+	// SourceRoots is this account's allowlist of server folders it may
+	// create linked shares from; absent means the account carries none.
+	SourceRoots []string `json:"sourceRoots,omitempty"`
 	// TwoFactorEnabled reports a CONFIRMED second factor; an enrollment the
 	// user never finished reads as off, like everywhere else.
 	TwoFactorEnabled bool  `json:"twoFactorEnabled,omitempty"`
@@ -36,6 +39,7 @@ func (h *handler) toUserOut(u users.User) userOut {
 		Disabled: u.Disabled, AccountExpiresAt: u.AccountExpiresAt,
 		QuotaBytes: u.QuotaBytes, MaxShareBytes: u.MaxShareBytes,
 		MaxShareTTLSeconds: u.MaxShareTTLSeconds, NoEmbed: u.NoEmbed,
+		SourceRoots:      u.SourceRoots,
 		TwoFactorEnabled: u.TwoFactorEnabled(),
 		UsedBytes:        used, ShareCount: count,
 	}

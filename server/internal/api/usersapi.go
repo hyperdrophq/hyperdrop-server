@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/users"
 )
 
@@ -37,6 +39,7 @@ type userSettingsReq struct {
 	Disabled           *bool      `json:"disabled"`
 	AccountExpiresAt   *time.Time `json:"accountExpiresAt"`
 	ClearAccountExpiry bool       `json:"clearAccountExpiry"`
+	SourceRoots        *[]string  `json:"sourceRoots"`
 }
 
 func (r userSettingsReq) settings() (users.Settings, error) {
@@ -46,9 +49,17 @@ func (r userSettingsReq) settings() (users.Settings, error) {
 			return users.Settings{}, errors.New("negative " + name)
 		}
 	}
+	if r.SourceRoots != nil {
+		for _, rel := range *r.SourceRoots {
+			if !linked.ValidRel(rel) {
+				return users.Settings{}, errors.New("sourceRoots entry " + strconv.Quote(rel) + " is not a root-relative path")
+			}
+		}
+	}
 	return users.Settings{QuotaBytes: r.QuotaBytes, MaxShareBytes: r.MaxShareBytes,
 		MaxShareTTLSeconds: r.MaxShareTTLSeconds, NoEmbed: r.NoEmbed, Disabled: r.Disabled,
-		AccountExpiresAt: r.AccountExpiresAt, ClearAccountExpiry: r.ClearAccountExpiry}, nil
+		AccountExpiresAt: r.AccountExpiresAt, ClearAccountExpiry: r.ClearAccountExpiry,
+		SourceRoots: r.SourceRoots}, nil
 }
 
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
