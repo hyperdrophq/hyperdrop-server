@@ -268,3 +268,47 @@ func TestLinkedShareCanBecomeAGalleryWhenItsFilesPlay(t *testing.T) {
 		t.Fatalf("a non-playable file in the folder must refuse the gallery: %d", rec.Code)
 	}
 }
+
+// A picked file can be looked at before it is shared: the owner's client
+// fetches its bytes through the same two boundaries browse applies, and the
+// answer is an attachment so a client never saves a page as the file.
+func TestSourceFileServesBytesInsideAllowedRootsOnly(t *testing.T) {
+	h, _, m := linkedTestAPIUsers(t)
+	rec := doReq(t, h, "GET", "/api/sources/file?path=photo/2024/a.jpg", testToken, "")
+	if rec.Code != 200 || rec.Body.String() != "AAAA" {
+		t.Fatalf("file: %d %q", rec.Code, rec.Body.String())
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment") || !strings.Contains(cd, "a.jpg") {
+		t.Fatalf("disposition %q", cd)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("type %q", ct)
+	}
+	if rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("headers %v", rec.Header())
+	}
+	for path, code := range map[string]int{
+		// A folder has no bytes to serve; the listing route is for those.
+		"photo/2024": 400, "photo": 400,
+		"photo/../homes/x": 400, "homes/alice/a": 403, "photo/2024/none.jpg": 404, "": 400,
+		"photo/.git/x": 400, "photo/2024/@eaDir/t.jpg": 400,
+	} {
+		if rec := doReq(t, h, "GET", "/api/sources/file?path="+path, testToken, ""); rec.Code != code {
+			t.Errorf("%q: %d, want %d (%s)", path, rec.Code, code, rec.Body)
+		}
+	}
+	bobRoots := []string{"photo/2024"}
+	bob := seedUser(t, m, "bob")
+	if _, err := m.Update("bob", users.Settings{SourceRoots: &bobRoots}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(t, h, "GET", "/api/sources/file?path=photo/2024/a.jpg", bob, ""); rec.Code != 200 {
+		t.Fatalf("bob in his root: %d", rec.Code)
+	}
+	if rec := doReq(t, h, "GET", "/api/sources/file?path=photo/2024/../2024/a.jpg", bob, ""); rec.Code != 400 {
+		t.Fatalf("bob with a dot segment: %d", rec.Code)
+	}
+	if rec := doReq(t, h, "GET", "/api/sources/file?path=photo/2024/a.jpg", "", ""); rec.Code != 401 {
+		t.Fatalf("anonymous: %d", rec.Code)
+	}
+}

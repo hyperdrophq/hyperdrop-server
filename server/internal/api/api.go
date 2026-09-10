@@ -251,6 +251,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/{id}", h.read(h.getShare))
 	mux.Handle("GET /api/sources", h.read(h.listSources))
 	mux.Handle("GET /api/sources/browse", h.read(h.browseSource))
+	mux.Handle("GET /api/sources/file", h.read(h.serveSource))
 	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
 	// frozen for cutover is exactly a box someone still wants a backup of.
 	mux.Handle("GET /api/backup", h.auth(h.backupArchive))

@@ -123,6 +123,58 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "dirs": dirs, "files": files, "truncated": truncated})
 }
 
+// serveSource streams ONE file's bytes to the account that may share it, so
+// a client can look at a pick before it becomes a share. The same two
+// boundaries as browse gate it, and the answer is always an attachment, so a
+// client that asked for bytes never saves a page under the file's name. A
+// folder is refused rather than zipped: browse is what a folder has.
+func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	if !h.sourceAllowed(w, reqUser(r), rel) {
+		return
+	}
+	root, sub, err := h.st.LinkedRoots().Open(rel)
+	if err != nil {
+		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
+		return
+	}
+	defer root.Close()
+	if sub == "" {
+		sub = "."
+	}
+	// The TYPE is settled before the open: opening a FIFO blocks until
+	// somebody writes to it, which would hang the request.
+	st, err := root.Stat(sub)
+	if err != nil {
+		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
+		return
+	}
+	if st.IsDir() {
+		writeErrorCode(w, http.StatusBadRequest, "bad-source", "a folder has no bytes to serve; browse it instead")
+		return
+	}
+	if !st.Mode().IsRegular() {
+		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
+		return
+	}
+	f, err := root.Open(sub)
+	if err != nil {
+		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
+		return
+	}
+	defer f.Close()
+	name := path.Base(rel)
+	mimeType := mimetype.ByName(name)
+	if mimeType == "" {
+		mimeType = mimetype.Detect(f, name)
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Disposition", dispositionHeader(false, name))
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, "", st.ModTime(), f)
+}
+
 // refuseLinked answers 409 for a write that would put bytes into a linked
 // share: its content is the folder's, never uploaded.
 func (h *handler) refuseLinked(w http.ResponseWriter, sh store.Share) bool {
