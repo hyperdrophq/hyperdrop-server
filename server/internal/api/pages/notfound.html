@@ -102,6 +102,8 @@
     font-size: 12px;
   }
   .brand strong { color: var(--ink); font-weight: 650; }
+  .brand a { color: inherit; text-decoration: none; }
+  .brand a:hover { text-decoration: underline; }
   @media (max-width: 520px) {
     body { padding: 16px; }
     main { padding: 34px 24px; border-radius: 22px; }
@@ -120,7 +122,7 @@
   <h1>This link isn’t here</h1>
   <p>It may have expired, been removed, or the address may be incomplete.</p>
   <div class="hint">Check the address, or ask the sender for a fresh link.</div>
-  <div class="brand">Powered by <strong>HyperDrop</strong></div>
+  <div class="brand">Powered by <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></div>
 </main>
 </body>
 </html>

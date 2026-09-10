@@ -34,6 +34,8 @@
            display: flex; align-items: center; justify-content: center; gap: .45rem;
            color: var(--muted); font-size: .8rem; }
   footer strong { color: var(--ink); }
+  footer strong a { color: inherit; text-decoration: none; }
+  footer strong a:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -42,7 +44,7 @@
 <div class="meta" id="status">{{.Waiting}}</div>
 <div class="bar"><div id="fill"></div></div>
 <div class="pct" id="pct">waiting for the first bytes…</div>
-<footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span></footer>
+<footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span></footer>
 <script>
 const shareID = {{.ID}};
 const slug = {{.Slug}};

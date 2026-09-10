@@ -64,6 +64,8 @@
            display: flex; align-items: center; gap: .45rem;
            color: var(--muted); font-size: .8rem; }
   footer strong { color: var(--ink); }
+  footer strong a { color: inherit; text-decoration: none; }
+  footer strong a:hover { text-decoration: underline; }
   footer .sp { flex: 1 1 auto; }
   footer a { color: var(--muted); text-decoration: underline; }
   .pending { color: var(--muted); font-style: italic; }
@@ -86,7 +88,7 @@
 <main>
 {{if .Count}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
 </main>
-<footer>{{template "mark" 14}}<span>Shared with <strong>HyperDrop</strong></span>{{if .Gallery}}<span class="sp"></span><a href="{{.Gallery}}">View as a gallery</a>{{end}}</footer>
+<footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span>{{if .Gallery}}<span class="sp"></span><a href="{{.Gallery}}">View as a gallery</a>{{end}}</footer>
 {{if .Filter}}<script>
 // Client-side filter: a share with thousands of rows is otherwise navigable
 // only by Cmd-F over a multi-megabyte page. Matching is a case-insensitive

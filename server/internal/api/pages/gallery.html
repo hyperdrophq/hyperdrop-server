@@ -84,6 +84,8 @@ footer{margin-top:36px;padding:14px 0;border-top:1px solid var(--hairline);
        display:flex;align-items:center;gap:10px;flex-wrap:wrap;
        color:var(--muted);font-size:12.5px}
 footer strong{color:var(--ink)}
+footer strong a{color:inherit;text-decoration:none}
+footer strong a:hover{text-decoration:underline}
 footer .sp{flex:1 1 auto}
 footer a{color:var(--muted);text-decoration:underline}
 .hide{display:none !important}
@@ -186,7 +188,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
 </main>
 
 <footer>
-  <span>Shared with <strong>HyperDrop</strong></span>
+  <span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span>
   <span class="sp"></span>
   <a href="{{.FilesURL}}">View as a file list</a>
 </footer>
