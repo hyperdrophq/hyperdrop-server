@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -559,6 +560,10 @@ type shareOut struct {
 	// says that folder cannot be read right now.
 	Source        string `json:"source,omitempty"`
 	SourceMissing bool   `json:"sourceMissing,omitempty"`
+	// Sources is every source of a linked share (one entry for a
+	// one-source share); with several, each file lists under its
+	// source's base name.
+	Sources []string `json:"sources,omitempty"`
 	// Notify says whether arrivals announce themselves on the owner's
 	// clients. A POINTER because it is present on receive links only and
 	// ALWAYS present there: a client must read a definite value rather than
@@ -676,7 +681,7 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 		Listing: sh.Listing,
 		Receive: sh.Receive, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
-		Source: sh.Source, SourceMissing: sh.SourceMissing,
+		Source: sh.Source, SourceMissing: sh.SourceMissing, Sources: sh.SourceList(),
 		Pending: pending, Files: files,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
@@ -1070,6 +1075,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		// server's disk: no manifest, no receive flag and no reservation,
 		// because there is nothing to upload.
 		Source string `json:"source"`
+		// Sources makes ONE linked share of several picks at once; each
+		// lists under its own name. Exclusive with Source.
+		Sources []string `json:"sources"`
 	}
 	// A LimitReader would truncate an oversized manifest into invalid JSON and
 	// report it as a syntax error — which is exactly how a 765k-file folder
@@ -1112,28 +1120,53 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		Gallery: req.Media, Receive: req.Receive}) {
 		return
 	}
+	if req.Source != "" && len(req.Sources) > 0 {
+		writeErrorCode(w, http.StatusBadRequest, "bad-source", "give source or sources, not both")
+		return
+	}
+	sources := req.Sources
 	if req.Source != "" {
+		sources = []string{req.Source}
+	}
+	if len(sources) > 0 {
 		if len(req.Files) > 0 || req.Receive || req.ReserveBytes != 0 {
 			writeErrorCode(w, http.StatusBadRequest, "source-exclusive",
 				"a linked share takes no manifest, receive flag or reservation")
 			return
 		}
 		u := reqUser(r)
-		if !h.sourceAllowed(w, u, req.Source) {
-			return
+		// Every source passes both boundaries and resolves, or the whole
+		// share is refused: a share of "what could be read" would list
+		// something other than what was picked.
+		names := map[string]bool{}
+		req.Folder = len(sources) > 1
+		for _, source := range sources {
+			if !h.sourceAllowed(w, u, source) {
+				return
+			}
+			root, sub, err := h.st.LinkedRoots().Open(source)
+			if err != nil {
+				writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
+				return
+			}
+			info, err := root.Stat(sub)
+			root.Close()
+			if err != nil {
+				writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
+				return
+			}
+			if info.IsDir() {
+				req.Folder = true
+			}
+			// With several sources each lists under its base name, so two
+			// of one name would list on top of each other.
+			if base := path.Base(source); names[base] {
+				writeErrorCode(w, http.StatusBadRequest, "bad-source", "two sources share the name "+base)
+				return
+			} else {
+				names[base] = true
+			}
 		}
-		root, sub, err := h.st.LinkedRoots().Open(req.Source)
-		if err != nil {
-			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
-			return
-		}
-		info, err := root.Stat(sub)
-		root.Close()
-		if err != nil {
-			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
-			return
-		}
-		req.Folder = info.IsDir()
 	}
 	if req.Receive {
 		// A request carries none of a share's publish-side machinery: no
@@ -1182,7 +1215,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		Listing: req.Listing,
 		Receive: req.Receive, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
-		Source: req.Source}
+		Sources: sources}
 	for _, f := range req.Files {
 		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
 	}

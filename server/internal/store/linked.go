@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/linked"
@@ -90,15 +91,8 @@ func (s *Store) fillLinked(sh *Share, max int) {
 	}
 	sh.Files = []FileEntry{}
 	sh.FileCount, sh.TotalBytes, sh.Truncated = 0, 0, false
-	roots := s.LinkedRoots()
-	root, sub, err := roots.Open(sh.Source)
-	if err != nil {
-		sh.SourceMissing = true
-		return
-	}
-	defer root.Close()
-	entries, truncated, err := linked.Walk(root, sub, max)
-	if err != nil {
+	entries, truncated, ok := s.walkSources(sh, max)
+	if !ok {
 		sh.SourceMissing = true
 		return
 	}
@@ -117,6 +111,51 @@ func (s *Store) fillLinked(sh *Share, max int) {
 	sh.Files = files
 	sh.FileCount = len(files)
 	sh.Truncated = truncated
+}
+
+// walkSources walks every source of a linked share within one budget. With
+// several sources each folder's entries sit under the folder's base name and
+// a file source lists as itself; with one source the entries are bare, as
+// they always were. A source that cannot be read is skipped the way an
+// unreadable subfolder is; only NO source readable answers false, which is
+// what marks the share SourceMissing.
+func (s *Store) walkSources(sh *Share, max int) ([]linked.Entry, bool, bool) {
+	roots := s.LinkedRoots()
+	if roots == nil {
+		return nil, false, false
+	}
+	var out []linked.Entry
+	truncated, readable := false, false
+	for _, source := range sh.SourceList() {
+		if len(out) >= max {
+			truncated = true
+			break
+		}
+		root, sub, err := roots.Open(source)
+		if err != nil {
+			continue
+		}
+		st, err := root.Stat(sub)
+		if err != nil {
+			root.Close()
+			continue
+		}
+		entries, more, err := linked.Walk(root, sub, max-len(out))
+		root.Close()
+		if err != nil {
+			continue
+		}
+		readable = true
+		truncated = truncated || more
+		if sh.MultiSource() && st.IsDir() {
+			base := path.Base(source)
+			for i := range entries {
+				entries[i].Rel = base + "/" + entries[i].Rel
+			}
+		}
+		out = append(out, entries...)
+	}
+	return out, truncated, readable
 }
 
 // slugsFor answers a slug for every walked relpath, minting and persisting
@@ -180,7 +219,28 @@ func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error
 	}
 	var f *os.File
 	if sh.Linked() {
-		root, sub, err := s.LinkedRoots().Open(sh.Source)
+		// With several sources the relpath's first segment names the source
+		// (its base name) and the rest is the path inside it; with one the
+		// whole relpath is inside the one source.
+		source, rel := sh.Source, relPath
+		if sh.MultiSource() {
+			head, rest, _ := strings.Cut(relPath, "/")
+			source = ""
+			for _, src := range sh.Sources {
+				if path.Base(src) == head {
+					source, rel = src, rest
+					break
+				}
+			}
+			if source == "" {
+				return nil, nil, os.ErrNotExist
+			}
+		}
+		roots := s.LinkedRoots()
+		if roots == nil {
+			return nil, nil, os.ErrNotExist
+		}
+		root, sub, err := roots.Open(source)
 		if err != nil {
 			return nil, nil, os.ErrNotExist
 		}
@@ -189,16 +249,20 @@ func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error
 		if err != nil {
 			return nil, nil, os.ErrNotExist
 		}
-		target := path.Join(sub, relPath)
+		target := path.Join(sub, rel)
 		// A source that is one FILE lists under its base name, which is the
 		// only relpath it can serve, hidden or not: naming it is what the
 		// share is for.
 		if !st.IsDir() {
-			if relPath != path.Base(sub) {
+			if sh.MultiSource() {
+				if rel != "" {
+					return nil, nil, os.ErrNotExist
+				}
+			} else if relPath != path.Base(sub) {
 				return nil, nil, os.ErrNotExist
 			}
 			target = sub
-		} else if linked.Hidden(relPath) {
+		} else if rel == "" || linked.Hidden(rel) {
 			return nil, nil, os.ErrNotExist
 		}
 		// The TYPE is settled before the open, not after: opening a FIFO

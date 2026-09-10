@@ -211,6 +211,12 @@ type Share struct {
 	// unreadable, and the public routes answer the unavailable page.
 	Source        string `json:"source,omitempty"`
 	SourceMissing bool   `json:"-"`
+	// Sources is the full list when a linked share was made from several
+	// picks at once; Source then holds the first. With ONE source the list
+	// holds that one and the files list as they always did; with several,
+	// each source lists under its own base name (a folder's files below it,
+	// a file as itself), which is what keeps two sources' files apart.
+	Sources []string `json:"sources,omitempty"`
 	// Stream marks a share served by relay from its owner's connected client
 	// (server/internal/stream). The json:"-" tag is a safety property, not
 	// tidiness: a stream share must never be writable into a meta.json by ANY
@@ -302,6 +308,23 @@ func (s Share) HasCommitted() bool {
 // rather than uploaded bytes (see Share.Source).
 func (sh Share) Linked() bool { return sh.Source != "" }
 
+// SourceList answers every source a linked share serves: Sources when the
+// share was made from several picks, else the one Source. nil for an
+// ordinary share.
+func (sh Share) SourceList() []string {
+	if len(sh.Sources) > 0 {
+		return sh.Sources
+	}
+	if sh.Source != "" {
+		return []string{sh.Source}
+	}
+	return nil
+}
+
+// MultiSource reports whether the share's files list under their source's
+// base name (several sources) rather than bare (one source).
+func (sh Share) MultiSource() bool { return len(sh.Sources) > 1 }
+
 // AnyPending reports whether any declared file is still awaiting upload.
 func (s Share) AnyPending() bool {
 	for _, f := range s.Files {
@@ -340,6 +363,9 @@ type CreateOptions struct {
 	Note     string
 	MaxBytes int64
 	MaxFiles int
+	// Sources creates a LINKED share of several folders or files at once
+	// (see Share.Sources); Source alone is the one-source form.
+	Sources []string
 	// Source creates a LINKED share of a folder or file already on the
 	// server's disk (see Share.Source), root-relative. "" is an ordinary
 	// stored share.
@@ -776,8 +802,12 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		Listing: opts.Listing,
 		Receive: opts.Receive, Note: opts.Note,
 		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
-		Source: opts.Source,
-		Files:  files,
+		Source:  opts.Source,
+		Sources: opts.Sources,
+		Files:   files,
+	}
+	if len(sh.Sources) > 0 && sh.Source == "" {
+		sh.Source = sh.Sources[0]
 	}
 	sh.ModifiedAt = &sh.CreatedAt
 	// A linked share holds no uploaded bytes, so it gets no files directory:

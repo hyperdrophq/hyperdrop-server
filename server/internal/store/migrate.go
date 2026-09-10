@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 var (
@@ -181,6 +182,12 @@ func shareFingerprint(sh Share) Fingerprint {
 	// make the copy differ from the original whenever that folder changed, and
 	// the two servers could never converge.
 	if sh.Linked() {
+		// Several sources are part of the record too; one source is
+		// already in the line above, so the hash of a one-source share
+		// is unchanged.
+		if sh.MultiSource() {
+			fmt.Fprintf(h, "sources:%s\n", strings.Join(sh.Sources, "\x00"))
+		}
 		return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
 	}
 	// Entry ORDER is an implementation detail of the log, not of the share, so

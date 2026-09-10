@@ -312,3 +312,78 @@ func TestSourceFileServesBytesInsideAllowedRootsOnly(t *testing.T) {
 		t.Fatalf("anonymous: %d", rec.Code)
 	}
 }
+
+// Several picks make ONE linked share. Each source lists under its own
+// name, a folder's files below it and a file as itself, so two sources can
+// hold files of the same name without colliding; the names themselves must
+// differ. Every byte still opens through the source root's os.Root.
+func TestMultiSourceLinkedShareListsEachUnderItsName(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"sources":["photo/2024","public-share/index.html"],"name":"mix"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		ID      string   `json:"id"`
+		Source  string   `json:"source"`
+		Sources []string `json:"sources"`
+		Folder  bool     `json:"folder"`
+		Files   []struct {
+			Path string `json:"path"`
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Source != "photo/2024" || len(out.Sources) != 2 || out.Sources[1] != "public-share/index.html" || !out.Folder {
+		t.Fatalf("%+v", out)
+	}
+	var paths []string
+	slugs := map[string]string{}
+	for _, f := range out.Files {
+		paths = append(paths, f.Path)
+		slugs[f.Path] = f.Slug
+	}
+	if strings.Join(paths, ",") != "2024/a.jpg,2024/b.jpg,index.html" {
+		t.Fatalf("paths %v", paths)
+	}
+	for rel, want := range map[string]string{"2024/a.jpg": "AAAA", "index.html": "<h1>hi</h1>"} {
+		rec := doReq(t, h, "GET", "/download/"+out.ID+"/"+slugs[rel], "", "")
+		if rec.Code != 200 || rec.Body.String() != want {
+			t.Fatalf("%s: %d %q", rel, rec.Code, rec.Body.String())
+		}
+	}
+	// The zip carries every source's files under the same names.
+	rec = doReq(t, h, "GET", "/zip/"+out.ID, "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "2024/a.jpg") || !strings.Contains(rec.Body.String(), "index.html") {
+		t.Fatalf("zip: %d", rec.Code)
+	}
+	// A later read walks the same way.
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+out.ID, testToken, ""), &out)
+	if len(out.Files) != 3 || len(out.Sources) != 2 {
+		t.Fatalf("re-read: %+v", out)
+	}
+	for body, code := range map[string]int{
+		// Two sources of one name would list on top of each other.
+		`{"sources":["photo/2024","photo/2024"]}`: 400,
+		// One of several failing refuses the whole share, not the rest.
+		`{"sources":["photo/2024","homes/alice"]}`:         403,
+		`{"sources":["photo/2024","photo/2099"]}`:          404,
+		`{"sources":["photo/2024","photo/.git"]}`:          400,
+		`{"sources":["photo/2024"],"source":"photo/2024"}`: 400,
+	} {
+		if rec := doReq(t, h, "POST", "/api/shares", testToken, body); rec.Code != code {
+			t.Errorf("%s: %d, want %d (%s)", body, rec.Code, code, rec.Body)
+		}
+	}
+	// ONE source in the list is the single-source share: its files list
+	// without a prefix, exactly as `source` makes them.
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"sources":["photo/2024"]}`)
+	if rec.Code != 201 {
+		t.Fatalf("single: %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &out)
+	if len(out.Files) != 2 || out.Files[0].Path != "a.jpg" || out.Source != "photo/2024" || len(out.Sources) != 1 {
+		t.Fatalf("single: %+v", out)
+	}
+}
