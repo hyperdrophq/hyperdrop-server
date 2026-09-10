@@ -35,6 +35,9 @@ type HostStatus struct {
 type Connectivity struct {
 	Mode              string       `json:"mode"`
 	Domain            string       `json:"domain"`
+	Provider          string       `json:"provider,omitempty"`
+	ProviderZone      string       `json:"providerZone,omitempty"`
+	RecipeVersion     int          `json:"recipeVersion,omitempty"`
 	PublicIP          string       `json:"publicIP,omitempty"`
 	PreviousIP        string       `json:"previousIP,omitempty"`
 	ChangedAt         int64        `json:"changedAt,omitempty"`
@@ -93,6 +96,7 @@ func (u *Updater) Connectivity() Connectivity {
 		c.Mode = "hyperdrop"
 	} else if st.Custom != nil {
 		c.Mode = st.Custom.Mode
+		c.Provider, c.ProviderZone, c.RecipeVersion = st.Custom.Provider, st.Custom.ProviderZone, st.Custom.RecipeVersion
 	}
 	return c
 }
@@ -116,7 +120,9 @@ func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 	_ = json.Unmarshal(b, &clone)
 	err := u.store.change(func(s *State) {
 		s.Custom = &clone
-		s.Connectivity = Connectivity{Mode: config.Mode, Domain: config.Domain, Events: s.Connectivity.Events}
+		s.Connectivity = Connectivity{Mode: config.Mode, Domain: config.Domain,
+			Provider: config.Provider, ProviderZone: config.ProviderZone, RecipeVersion: config.RecipeVersion,
+			Events: s.Connectivity.Events}
 		addEvent(&s.Connectivity, u.Now().Unix(), "configured", "DNS management configured: "+config.Mode)
 	})
 	if err == nil {
@@ -221,6 +227,16 @@ func (u *Updater) notify(ctx context.Context, event, message string) {
 	})
 }
 
+// stepAccepted labels one accepted request in the activity log. A generated
+// recipe names its steps, so the log reads as what happened rather than as a
+// step number; a hand-written recipe need not, and keeps the number.
+func stepAccepted(name string, index int) string {
+	if name != "" {
+		return name + ": accepted"
+	}
+	return fmt.Sprintf("DDNS request %d accepted", index+1)
+}
+
 func recipeVars(c *HTTPConfig, ip, previous string) map[string]string {
 	vars := map[string]string{"ipv4": ip, "previous_ipv4": previous, "domain": c.Domain, "files_domain": "files." + c.Domain, "event": "", "message": ""}
 	for k, v := range c.Secrets {
@@ -282,7 +298,7 @@ func (u *Updater) customTick(ctx context.Context) error {
 					return err
 				}
 				if err := u.store.change(func(s *State) {
-					addEvent(&s.Connectivity, now, "request-succeeded", fmt.Sprintf("DDNS request %d accepted", i+1))
+					addEvent(&s.Connectivity, now, "request-succeeded", stepAccepted(step.Name, i))
 				}); err != nil {
 					return err
 				}

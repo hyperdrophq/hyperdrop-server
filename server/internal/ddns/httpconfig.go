@@ -20,8 +20,16 @@ import (
 )
 
 type HTTPConfig struct {
-	Mode                string            `json:"mode"` // custom or external
-	Domain              string            `json:"domain"`
+	Mode   string `json:"mode"` // custom or external
+	Domain string `json:"domain"`
+	// Provider, ProviderZone and RecipeVersion are PROVENANCE: which client
+	// generator wrote this recipe, and against which zone. They are stored
+	// and echoed, never acted on. Nothing here may branch on Provider: the
+	// engine has no provider switch, and a recipe is a recipe whoever wrote
+	// it.
+	Provider            string            `json:"provider,omitempty"`
+	ProviderZone        string            `json:"providerZone,omitempty"`
+	RecipeVersion       int               `json:"recipeVersion,omitempty"`
 	Secrets             map[string]string `json:"secrets,omitempty"`
 	Requests            []HTTPRequest     `json:"requests,omitempty"`
 	Notify              *HTTPRequest      `json:"notify,omitempty"`
@@ -124,6 +132,15 @@ func (c HTTPConfig) Validate() error {
 	if !validHost(c.Domain) || strings.HasSuffix(c.Domain, "."+Zone) || c.Domain == Zone {
 		return errors.New("a custom domain is required")
 	}
+	if !providerLabel(c.Provider) {
+		return errors.New("provider must be a short lowercase label")
+	}
+	if c.ProviderZone != "" && !validHost(c.ProviderZone) {
+		return errors.New("providerZone must be a domain")
+	}
+	if c.RecipeVersion < 0 || c.RecipeVersion > 1000 {
+		return errors.New("recipeVersion is out of range")
+	}
 	if len(c.Requests) > 12 || (c.Mode == "custom" && len(c.Requests) == 0) {
 		return errors.New("custom DDNS needs 1 to 12 requests")
 	}
@@ -187,6 +204,24 @@ func (c HTTPConfig) Validate() error {
 		}
 	}
 	return nil
+}
+
+// providerLabel accepts the empty string (a hand-written recipe has no
+// generator) and a short lowercase identifier. It is a label the server
+// stores and echoes, so validation only has to keep it small and printable.
+func providerLabel(s string) bool {
+	if s == "" {
+		return true
+	}
+	if len(s) > 32 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func variableName(s string) bool {
