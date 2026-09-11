@@ -105,6 +105,23 @@ func (s *Store) fillLinked(sh *Share, max int) {
 		sh.SourceMissing = true
 		return
 	}
+	// A stored file shadows a linked entry of its relpath: OpenFile serves
+	// the upload for that path, so the listing names it once, as the upload.
+	// (The source gained a file of the name after the upload, or a source
+	// holding the name was added over it.)
+	if len(stored) > 0 {
+		storedPaths := make(map[string]bool, len(stored))
+		for _, f := range stored {
+			storedPaths[f.Path] = true
+		}
+		kept := entries[:0]
+		for _, e := range entries {
+			if !storedPaths[e.Rel] {
+				kept = append(kept, e)
+			}
+		}
+		entries = kept
+	}
 	slugs, err := s.slugsFor(sh.ID, entries)
 	if err != nil {
 		sh.SourceMissing = true
@@ -185,40 +202,74 @@ func (s *Store) PrepareUploadInto(id string) error {
 	return nil
 }
 
-// UploadCollidesWithSource reports whether an upload at rel would land on top
-// of an entry a single flat source already serves live: rel's first segment
-// names a top-level entry of that source. A prefixed share (several sources)
-// lists each source under its own base-name folder, where PathTakenBySource
-// covers the collision instead, so this answers false there.
+// UploadCollidesWithSource reports whether an upload at rel would list on
+// top of, or beneath, something a source serves live: rel names an entry the
+// source holds (a file or a folder) exactly, or a proper prefix of rel is a
+// file the source holds, which can have nothing below it. A folder the source
+// holds is not taken on its own: an upload inside it lists beside the folder's
+// own files, the way it does inside a stored folder. In a prefixed share
+// (several sources) rel's first segment picks the source by its base name and
+// the rest is the path inside it; a name no source has is free at the top
+// level. A single source is the whole of rel. A file source serves only its
+// base name, so that name and anything below it are taken. A hidden segment
+// is never served by the walk, so it collides with nothing here.
 func (s *Store) UploadCollidesWithSource(sh Share, rel string) bool {
-	if sh.LinkedPrefixed() {
-		return false
-	}
 	sources := sh.SourceList()
-	if len(sources) != 1 {
-		return false
-	}
-	head, _, _ := strings.Cut(rel, "/")
-	if head == "" || linked.Hidden(head) {
+	if len(sources) == 0 || rel == "" || linked.Hidden(rel) {
 		return false
 	}
 	roots := s.LinkedRoots()
 	if roots == nil {
 		return false
 	}
-	root, sub, err := roots.Open(sources[0])
+	source, inner := sources[0], rel
+	if sh.LinkedPrefixed() {
+		head, rest, _ := strings.Cut(rel, "/")
+		source = ""
+		for _, src := range sources {
+			if path.Base(src) == head {
+				source, inner = src, rest
+				break
+			}
+		}
+		if source == "" {
+			return false
+		}
+		if inner == "" {
+			return true // the source's own listing name, folder or file
+		}
+	}
+	root, sub, err := roots.Open(source)
 	if err != nil {
 		return false
 	}
 	defer root.Close()
 	st, err := root.Stat(sub)
-	if err != nil || !st.IsDir() {
-		// A file source serves only its own base name; an upload of that name
-		// is refused where the source is validated, not here.
+	if err != nil {
 		return false
 	}
-	_, err = root.Stat(path.Join(sub, head))
-	return err == nil
+	if !st.IsDir() {
+		if sh.LinkedPrefixed() {
+			return true // below a file source's name
+		}
+		base := path.Base(sub)
+		return inner == base || strings.HasPrefix(inner, base+"/")
+	}
+	// Down the path one segment at a time: a prefix the source does not have
+	// means nothing of rel's exists below it, a prefix that is a file is
+	// taken along with everything under it, and the whole path existing is
+	// taken whatever it is.
+	segs := strings.Split(inner, "/")
+	for i := range segs {
+		st, err := root.Stat(path.Join(sub, strings.Join(segs[:i+1], "/")))
+		if err != nil {
+			return false
+		}
+		if i == len(segs)-1 || !st.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // walkSources walks every source of a linked share within one budget. In a

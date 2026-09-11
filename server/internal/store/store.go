@@ -346,24 +346,12 @@ func (sh Share) StoredFiles() []FileEntry {
 // itself). It is the MULTI-source rule alone: two sources' files list apart
 // so they never collide. A single source stays flat whether or not the share
 // also holds uploads, so a folder shared on its own never gains a redundant
-// wrapper folder named after itself when a file is dropped in; an upload that
-// would collide with one of that source's own entries is refused instead
-// (UploadCollidesWithSource).
+// wrapper folder named after itself when a file is dropped in. Either way an
+// upload may land inside a folder a source serves, and only an upload that
+// would list on top of an entry the source serves is refused
+// (Store.UploadCollidesWithSource).
 func (sh Share) LinkedPrefixed() bool {
 	return sh.MultiSource()
-}
-
-// PathTakenBySource reports whether an upload at rel would list on top of a
-// source's own name once the share is prefixed: rel is the source's base
-// name or sits below it.
-func (sh Share) PathTakenBySource(rel string) bool {
-	for _, src := range sh.SourceList() {
-		base := path.Base(src)
-		if rel == base || strings.HasPrefix(rel, base+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 // AnyPending reports whether any declared file is still awaiting upload.

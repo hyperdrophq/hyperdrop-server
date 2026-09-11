@@ -364,3 +364,83 @@ func TestLinkedDueChangeUnderACappedReadDoesNotBlock(t *testing.T) {
 		t.Fatal("GetCapped never returned: the linked fill ran under the share lock")
 	}
 }
+
+// An upload into a linked share is refused only where it would list on top
+// of, or beneath, an entry the source serves. A folder the source holds is
+// open to uploads inside it, the way a stored folder is; a file the source
+// holds is taken, and so is anything below it, since a file holds nothing.
+func TestUploadCollidesWithSourceNamesOnlyWhatTheSourceServes(t *testing.T) {
+	s, _ := linkedFixture(t)
+	cases := []struct {
+		opts CreateOptions
+		want map[string]bool
+	}{
+		{CreateOptions{Source: "photo", Folder: true}, map[string]bool{
+			"one.txt": true, "2024": true, "2024/a.jpg": true, "2024/a.jpg/x.txt": true,
+			"2024/new.txt": false, "2024/sub/deep.txt": false, "new.txt": false,
+			".hidden": false, "2024/.hidden": false, "": false,
+		}},
+		{CreateOptions{Sources: []string{"photo/2024", "photo/one.txt"}}, map[string]bool{
+			"2024": true, "2024/a.jpg": true, "2024/a.jpg/x": true, "2024/new.txt": false,
+			"2024/sub/deep.txt": false, "one.txt": true, "one.txt/x": true,
+			"other.txt": false, "elsewhere/x.txt": false,
+		}},
+		{CreateOptions{Source: "photo/one.txt"}, map[string]bool{
+			"one.txt": true, "one.txt/x": true, "x.txt": false,
+		}},
+	}
+	for _, c := range cases {
+		sh, err := s.CreateShare(c.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rel, want := range c.want {
+			if got := s.UploadCollidesWithSource(sh, rel); got != want {
+				t.Errorf("%v %q: %v, want %v", sh.SourceList(), rel, got, want)
+			}
+		}
+	}
+	if s.UploadCollidesWithSource(Share{}, "a.jpg") {
+		t.Error("an unlinked share has no source to collide with")
+	}
+}
+
+// A stored file shadows a linked entry of the same relpath: the listing names
+// the path once, as the upload, and the bytes are the upload's. This is how a
+// file created on the server after the upload, or a source added over an
+// existing upload, stays one entry rather than two rows of one name.
+func TestAStoredFileShadowsALinkedEntryOfItsName(t *testing.T) {
+	s, vol := linkedFixture(t)
+	sh, err := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true,
+		Files: []PendingFile{{Path: "a.jpg", Size: 3}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddFile(sh.ID, "a.jpg", strings.NewReader("new"), 3, CommitMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(vol, "photo", "2024", "a.jpg"), []byte("nas-bytes"), 0o644)
+	got, err := s.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, f := range got.Files {
+		paths = append(paths, f.Path)
+		if f.Path == "a.jpg" && f.Linked {
+			t.Fatal("the linked a.jpg must not list beside the stored one")
+		}
+	}
+	if strings.Join(paths, ",") != "a.jpg,b.jpg" || got.FileCount != 2 {
+		t.Fatalf("paths %v, count %d", paths, got.FileCount)
+	}
+	f, _, err := s.OpenFile(got, "a.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(f)
+	if string(b) != "new" {
+		t.Fatalf("served %q, want the upload", b)
+	}
+}

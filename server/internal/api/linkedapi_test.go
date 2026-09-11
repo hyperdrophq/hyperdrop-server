@@ -524,3 +524,134 @@ func TestMixedShareHoldsUploadsAndSources(t *testing.T) {
 		t.Fatalf("old link after an upload: %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// An upload lands inside a folder the source serves, single source or
+// several, the way a drop onto that folder in the app means it to. Only an
+// entry the source already serves is taken: a file of that name, the
+// folder's own name, or anything beneath one of its files.
+func TestUploadsLandInsideALinkedFolder(t *testing.T) {
+	h, _, vol := linkedTestAPI(t)
+	os.MkdirAll(filepath.Join(vol, "photo", "2024", "sub"), 0o755)
+	os.WriteFile(filepath.Join(vol, "photo", "2024", "sub", "c.jpg"), []byte("CC"), 0o644)
+	type file struct {
+		Path   string `json:"path"`
+		Slug   string `json:"slug"`
+		Linked bool   `json:"linked"`
+	}
+	var out struct {
+		ID    string `json:"id"`
+		Files []file `json:"files"`
+	}
+	byPath := func(fs []file) map[string]file {
+		m := map[string]file{}
+		for _, f := range fs {
+			m[f.Path] = f
+		}
+		return m
+	}
+	put := func(id, rel, body string) int {
+		rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+rel, testToken, body)
+		if rec.Code/100 != 2 {
+			t.Logf("PUT %s: %d %s", rel, rec.Code, rec.Body)
+		}
+		return rec.Code
+	}
+	refused := func(id, rel string) {
+		rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+rel, testToken, "x")
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "path-taken") {
+			t.Errorf("PUT %s: %d %s, want 400 path-taken", rel, rec.Code, rec.Body)
+		}
+	}
+
+	// One flat source: an upload inside its subfolder lists beside the
+	// folder's own files and is served from the blob.
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"sources":["photo/2024"],"name":"one"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &out)
+	one := out.ID
+	if code := put(one, "sub/new.txt", "new"); code/100 != 2 {
+		t.Fatalf("put into a linked subfolder: %d", code)
+	}
+	out.Files = nil
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+one, testToken, ""), &out)
+	m := byPath(out.Files)
+	if len(m) != 4 || m["sub/new.txt"].Linked || !m["sub/c.jpg"].Linked {
+		t.Fatalf("files %+v", out.Files)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+one+"/"+m["sub/new.txt"].Slug, "", ""); rec.Code != 200 || rec.Body.String() != "new" {
+		t.Fatalf("download the upload: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, h, "GET", "/zip/"+one, "", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "sub/new.txt") || !strings.Contains(rec.Body.String(), "sub/c.jpg") {
+		t.Fatalf("zip: %d", rec.Code)
+	}
+	refused(one, "sub")             // the folder's own name
+	refused(one, "sub/c.jpg")       // a file the source serves
+	refused(one, "sub/c.jpg/x.txt") // beneath a file
+	refused(one, "a.jpg")
+	if code := put(one, "sub/deeper/also.txt", "also"); code/100 != 2 {
+		t.Fatalf("put into a folder the source does not have: %d", code)
+	}
+
+	// The source gaining a file of the upload's name later does not make two
+	// rows of it: the upload shadows the linked entry, and its bytes serve.
+	os.WriteFile(filepath.Join(vol, "photo", "2024", "sub", "new.txt"), []byte("nas"), 0o644)
+	out.Files = nil
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+one, testToken, ""), &out)
+	seen := 0
+	for _, f := range out.Files {
+		if f.Path == "sub/new.txt" {
+			seen++
+			if f.Linked {
+				t.Fatalf("linked row for a stored path: %+v", f)
+			}
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("sub/new.txt listed %d times", seen)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+one+"/"+m["sub/new.txt"].Slug, "", ""); rec.Body.String() != "new" {
+		t.Fatalf("served %q, want the upload", rec.Body.String())
+	}
+
+	// Several sources: the first segment picks the source, and an upload
+	// inside a folder source lands under its name; a file source is taken
+	// whole, and a name no source has is free at the top level.
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"sources":["photo/2024","public-share/index.html"],"name":"two"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create several: %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, rec, &out)
+	two := out.ID
+	if code := put(two, "2024/sub/two.txt", "new2"); code/100 != 2 {
+		t.Fatalf("put under a folder source: %d", code)
+	}
+	if code := put(two, "loose.txt", "loose"); code/100 != 2 {
+		t.Fatalf("put at the top level: %d", code)
+	}
+	out.Files = nil
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+two, testToken, ""), &out)
+	m = byPath(out.Files)
+	if m["2024/sub/two.txt"].Linked || !m["2024/sub/c.jpg"].Linked || m["loose.txt"].Slug == "" {
+		t.Fatalf("files %+v", out.Files)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+two+"/"+m["2024/sub/two.txt"].Slug, "", ""); rec.Code != 200 || rec.Body.String() != "new2" {
+		t.Fatalf("download under a source: %d %q", rec.Code, rec.Body.String())
+	}
+	refused(two, "2024")
+	refused(two, "2024/a.jpg")
+	refused(two, "index.html")
+	refused(two, "index.html/x.txt")
+
+	// The create-time manifest is judged by the same rule.
+	for body, code := range map[string]int{
+		`{"sources":["photo/2024"],"files":[{"path":"sub/plan.txt","size":1}]}`: 201,
+		`{"sources":["photo/2024"],"files":[{"path":"sub/c.jpg","size":1}]}`:    400,
+		`{"sources":["photo/2024"],"files":[{"path":"sub","size":1}]}`:          400,
+	} {
+		if rec := doReq(t, h, "POST", "/api/shares", testToken, body); rec.Code != code {
+			t.Errorf("%s: %d, want %d (%s)", body, rec.Code, code, rec.Body)
+		}
+	}
+}

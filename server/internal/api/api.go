@@ -1162,15 +1162,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		// A share of several sources, or of a source beside uploads, is a
 		// folder: it lists more than one thing.
 		req.Folder = req.Folder || anyDir || len(sources) > 1 || len(req.Files) > 0
-		created := store.Share{Sources: sources}
+		created := store.Share{Source: sources[0], Sources: sources}
 		for _, f := range req.Files {
-			taken := created.PathTakenBySource(f.Path)
-			if !created.LinkedPrefixed() {
-				taken = h.st.UploadCollidesWithSource(created, f.Path)
-			}
-			if taken {
-				writeErrorCode(w, http.StatusBadRequest, "path-taken",
-					"a source already lists under the name "+f.Path)
+			if h.refuseSourceName(w, created, f.Path) {
 				return
 			}
 		}
