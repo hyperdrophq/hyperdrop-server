@@ -341,15 +341,16 @@ func (sh Share) StoredFiles() []FileEntry {
 	return out
 }
 
-// LinkedPrefixed reports whether the share's linked entries list under
-// their source's base name (a folder's files below the folder's name, a
-// file as itself): whenever the share holds anything besides ONE source,
-// so two sources' files, or a source's and an upload's, never collide. A
-// share that is one bare folder keeps its entries bare, as it always did.
-// The caller passes a share whose Files hold the stored entries (a filled
-// read, or the log).
+// LinkedPrefixed reports whether the share's linked entries list under their
+// source's base name (a folder's files below the folder's name, a file as
+// itself). It is the MULTI-source rule alone: two sources' files list apart
+// so they never collide. A single source stays flat whether or not the share
+// also holds uploads, so a folder shared on its own never gains a redundant
+// wrapper folder named after itself when a file is dropped in; an upload that
+// would collide with one of that source's own entries is refused instead
+// (UploadCollidesWithSource).
 func (sh Share) LinkedPrefixed() bool {
-	return sh.MultiSource() || len(sh.StoredFiles()) > 0
+	return sh.MultiSource()
 }
 
 // PathTakenBySource reports whether an upload at rel would list on top of a

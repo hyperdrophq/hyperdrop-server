@@ -176,27 +176,49 @@ func (s *Store) alignLinkedSlugs(id string, sh Share, prefixed bool) error {
 	return writeFileSync(filepath.Join(s.shareDir(id), linkedSlugsFileName), b)
 }
 
-// PrepareUploadInto is what an upload calls before its first byte lands in
-// a linked share: the entries move under the folder's name the moment the
-// share stops being one bare folder, and their slugs move with them.
+// PrepareUploadInto is the upload's hook before its first byte lands in a
+// linked share. A single-source share stays flat when it gains uploads and
+// several sources were prefixed from the start, so there is nothing to
+// realign; the hook stays for the callers and in case a future layout needs
+// it again.
 func (s *Store) PrepareUploadInto(id string) error {
-	unlock := s.lockShare(id)
-	defer unlock()
-	sh, err := s.readMeta(id)
+	return nil
+}
+
+// UploadCollidesWithSource reports whether an upload at rel would land on top
+// of an entry a single flat source already serves live: rel's first segment
+// names a top-level entry of that source. A prefixed share (several sources)
+// lists each source under its own base-name folder, where PathTakenBySource
+// covers the collision instead, so this answers false there.
+func (s *Store) UploadCollidesWithSource(sh Share, rel string) bool {
+	if sh.LinkedPrefixed() {
+		return false
+	}
+	sources := sh.SourceList()
+	if len(sources) != 1 {
+		return false
+	}
+	head, _, _ := strings.Cut(rel, "/")
+	if head == "" || linked.Hidden(head) {
+		return false
+	}
+	roots := s.LinkedRoots()
+	if roots == nil {
+		return false
+	}
+	root, sub, err := roots.Open(sources[0])
 	if err != nil {
-		return err
+		return false
 	}
-	if !sh.Linked() || sh.MultiSource() {
-		return nil
+	defer root.Close()
+	st, err := root.Stat(sub)
+	if err != nil || !st.IsDir() {
+		// A file source serves only its own base name; an upload of that name
+		// is refused where the source is validated, not here.
+		return false
 	}
-	entries, err := s.readEntries(id)
-	if err != nil {
-		return err
-	}
-	if len(entries) > 0 {
-		return nil // already prefixed
-	}
-	return s.alignLinkedSlugs(id, sh, true)
+	_, err = root.Stat(path.Join(sub, head))
+	return err == nil
 }
 
 // walkSources walks every source of a linked share within one budget. In a

@@ -215,11 +215,19 @@ func (h *handler) checkSources(w http.ResponseWriter, u users.User, sources []st
 	return anyDir, true
 }
 
-// refuseSourceName answers 400 for an upload that would list on top of a
-// source's name: in a share holding sources and uploads the linked entries
-// sit under their source's base name, and that name is theirs.
+// refuseSourceName answers 400 for an upload that would list on top of an
+// entry a source already serves. In a prefixed share (several sources) each
+// source lists under its base-name folder, so an upload named that, or below
+// it, collides (PathTakenBySource). In a flat single-source share the source's
+// own entries sit at the top level, so an upload whose first segment names one
+// of them collides (UploadCollidesWithSource); the source's folder name itself
+// is free, since it is no longer a listing entry.
 func (h *handler) refuseSourceName(w http.ResponseWriter, sh store.Share, rel string) bool {
-	if !sh.PathTakenBySource(rel) {
+	taken := sh.PathTakenBySource(rel)
+	if !sh.LinkedPrefixed() {
+		taken = h.st.UploadCollidesWithSource(sh, rel)
+	}
+	if !taken {
 		return false
 	}
 	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
