@@ -34,6 +34,17 @@ build_one() { # $1 = GOARCH, $2 = filename/feed family, $3 = GOARM, $4 = INFO ar
     sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
         -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/7.0-40000/" \
         INFO.in > "$work/INFO"
+    # The package's own changelog: this version's notes from the server
+    # manifest as one line of plain text, quoted the way INFO wants.
+    python3 - "$VERSION" "$work/INFO" <<'PY'
+import json, sys
+version, info = sys.argv[1:3]
+releases = json.load(open("../../website/downloads/server/releases.json"))["releases"]
+notes = next((r.get("notes", []) for r in releases if r["version"] == version), [])
+text = " ".join(n.strip() for n in notes).replace("\\", "\\\\").replace('"', '\\"')
+body = open(info).read().replace("@CHANGELOG@", text)
+open(info, "w").write(body)
+PY
     local spk="$OUT/hyperdrop-$VERSION-dsm7-$syno.spk"
     (cd "$work" && tar -cf - INFO package.tgz scripts conf WIZARD_UIFILES \
         UNINST_UIFILES PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG) > "$spk"
