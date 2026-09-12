@@ -239,6 +239,9 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 			missing = append(missing, f.SHA256)
 		}
 	}
+	if err := validFolders(sh.ID, sh.Folders); err != nil {
+		return Share{}, err
+	}
 	if len(missing) > 0 {
 		return Share{}, &MissingBlobsError{Hashes: missing}
 	}

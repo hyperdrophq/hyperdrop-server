@@ -246,6 +246,13 @@ type Share struct {
 	// kind), applied when their time comes. See edit.go.
 	Pending []PendingAction `json:"pending,omitempty"`
 	Files   []FileEntry     `json:"files,omitempty"`
+	// Folders lists the folders that exist ON THEIR OWN, as relpaths, sorted
+	// and unique. A folder a file's path passes through is not here: it is
+	// a property of the file paths and comes and goes with them. A record
+	// stays until it is removed or moved, whether or not files sit in it.
+	// Capped at MaxFolders (checkShareRecord) so meta.json, which is
+	// rewritten whole on every share-level change, stays small.
+	Folders []string `json:"folders,omitempty"`
 
 	// EntriesCompact records that every record in this share's entries.jsonl
 	// is a valid put on a distinct path, so a PREFIX of the log is the first
@@ -326,9 +333,6 @@ func (sh Share) SourceList() []string {
 	return nil
 }
 
-// MultiSource reports whether the share holds several sources.
-func (sh Share) MultiSource() bool { return len(sh.Sources) > 1 }
-
 // StoredFiles answers the entries that are uploads: the log's entries, or
 // the non-linked part of a filled list.
 func (sh Share) StoredFiles() []FileEntry {
@@ -350,9 +354,7 @@ func (sh Share) StoredFiles() []FileEntry {
 // upload may land inside a folder a source serves, and only an upload that
 // would list on top of an entry the source serves is refused
 // (Store.UploadCollidesWithSource).
-func (sh Share) LinkedPrefixed() bool {
-	return sh.MultiSource()
-}
+func (sh Share) LinkedPrefixed() bool { return len(sh.Sources) > 1 }
 
 // AnyPending reports whether any declared file is still awaiting upload.
 func (s Share) AnyPending() bool {
@@ -1900,7 +1902,9 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	// The log holds STORED files only: a linked entry is the walk's answer
 	// on every read, and a logged copy would be a stale second answer to
 	// the same question.
-	sh.Files = sh.StoredFiles()
+	if sh.Linked() {
+		sh.Files = sh.StoredFiles()
+	}
 	if err := s.writeEntries(id, sh.Files); err != nil {
 		return err
 	}
@@ -1940,7 +1944,7 @@ func checkShareRecord(id string, sh Share) error {
 	if sh.Source != "" && !linked.ValidRel(sh.Source) {
 		return fmt.Errorf("%w: share %q source %q is not a root-relative path", ErrBadRequest, id, sh.Source)
 	}
-	return nil
+	return validFolders(id, sh.Folders)
 }
 
 // writeMetaFile persists a share's share-level fields to meta.json (never

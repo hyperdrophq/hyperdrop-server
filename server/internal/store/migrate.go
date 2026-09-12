@@ -185,7 +185,7 @@ func shareFingerprint(sh Share) Fingerprint {
 		// Several sources are part of the record too; one source is
 		// already in the line above, so the hash of a one-source share
 		// is unchanged.
-		if sh.MultiSource() {
+		if sh.LinkedPrefixed() {
 			fmt.Fprintf(h, "sources:%s\n", strings.Join(sh.Sources, "\x00"))
 		}
 		return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
@@ -299,6 +299,9 @@ func (s *Store) ImportShare(sh Share) error {
 			seen[f.SHA256] = true
 			missing = append(missing, f.SHA256)
 		}
+	}
+	if err := validFolders(sh.ID, sh.Folders); err != nil {
+		return err
 	}
 	if len(missing) > 0 {
 		return &MissingBlobsError{Hashes: missing}
