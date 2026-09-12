@@ -94,3 +94,28 @@ func TestListingFilterMatchesFolderNames(t *testing.T) {
 		t.Error("the filter placeholder still claims it only searches file names")
 	}
 }
+
+// An explicit folder with nothing in it is still on the page, marked empty,
+// and a share of folders alone shows the tree rather than "No files yet".
+func TestListingRendersAnEmptyFolder(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "site")
+	// Two files, so the link lists rather than opening the one file.
+	uploadGetSlug(t, h, id, "a.txt", "a")
+	uploadGetSlug(t, h, id, "b.txt", "b")
+	if code, body := mkdirReq(t, h, id, testToken, "drafts"); code != 200 {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	page := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
+	if !strings.Contains(page, "<span>drafts</span>") || !strings.Contains(page, `data-total="0">empty</span>`) {
+		t.Errorf("empty folder missing or miscounted: %s", page)
+	}
+	only := createShare(t, h, "plan")
+	if code, body := mkdirReq(t, h, only, testToken, "drafts"); code != 200 {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	page = doReq(t, h, "GET", "/share/"+only, "", "").Body.String()
+	if strings.Contains(page, "No files yet") || !strings.Contains(page, "<span>drafts</span>") {
+		t.Errorf("a folders-only share should show its tree: %s", page)
+	}
+}

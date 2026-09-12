@@ -57,8 +57,10 @@ func setTreeOpen(n *treeNode, open bool) {
 
 // buildTree turns slash-separated relative paths (in Name) into a nested
 // tree: folders first, then files, both sorted case-insensitively; file
-// Names are reduced to basenames.
-func buildTree(files []listingFile) *treeNode {
+// Names are reduced to basenames. folders are the share's explicit folder
+// records, seeded as nodes that raise no count: an empty one renders as a
+// folder with nothing in it.
+func buildTree(files []listingFile, folders []string) *treeNode {
 	root := &treeNode{}
 	for _, f := range files {
 		segs := strings.Split(f.Name, "/")
@@ -70,6 +72,12 @@ func buildTree(files []listingFile) *treeNode {
 		node.Count++
 		f.Name = segs[len(segs)-1]
 		node.Files = append(node.Files, f)
+	}
+	for _, d := range folders {
+		node := root
+		for _, dir := range strings.Split(d, "/") {
+			node = node.child(dir)
+		}
 	}
 	root.sortRec()
 	return root
@@ -232,7 +240,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 			Slug:    f.Slug,
 		})
 	}
-	tree := buildTree(files)
+	tree := buildTree(files, sh.Folders)
 	setTreeOpen(tree, len(sh.Files) <= listingCollapseAbove)
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
 		TotalSize: humanSize(total), Tree: tree, AnyPending: sh.AnyPending(),

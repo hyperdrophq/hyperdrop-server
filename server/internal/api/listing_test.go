@@ -224,7 +224,7 @@ func TestBuildTreeNestsAndSorts(t *testing.T) {
 		{Name: "b/inner/deep.txt", View: "v2", Down: "d2", Size: "1 B"},
 		{Name: "b/a.txt", View: "v3", Down: "d3", Size: "1 B"},
 		{Name: "A.txt", View: "v4", Down: "d4", Size: "1 B"},
-	})
+	}, nil)
 	if len(tree.Dirs) != 1 || tree.Dirs[0].Name != "b" {
 		t.Fatalf("root dirs = %+v, want [b]", tree.Dirs)
 	}
