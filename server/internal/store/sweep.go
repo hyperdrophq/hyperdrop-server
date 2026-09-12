@@ -37,7 +37,10 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 			// share whose bytes stopped an hour ago is a transfer that may
 			// still resume, and deleting it would take the resume state with
 			// it (see AbandonedUploadWindow).
-			return !sh.Receive && !sh.Linked() && !sh.HasCommitted() && time.Since(sh.CreatedAt) >= grace &&
+			// A share holding explicit folders is one being built: its
+			// records are its content.
+			return !sh.Receive && !sh.Linked() && !sh.HasCommitted() && len(sh.Folders) == 0 &&
+				time.Since(sh.CreatedAt) >= grace &&
 				!s.hasRecentPart(id, AbandonedUploadWindow())
 		}
 		if ok, _ := s.deleteIf(id, cond); ok {

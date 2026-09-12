@@ -152,3 +152,22 @@ func TestExplicitFoldersSurviveFileChanges(t *testing.T) {
 		t.Fatalf("delete removed the record: %v", sh.Folders)
 	}
 }
+
+// A share whose only content is explicit folders is a share being built,
+// not an abandoned one.
+func TestSweepKeepsAFoldersOnlyShare(t *testing.T) {
+	s := newTestStore(t)
+	sh, err := s.CreateShare(CreateOptions{Name: "later"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddFolder(sh.ID, "drafts"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.SweepEmpty(0); err != nil || n != 0 {
+		t.Fatalf("sweep removed %d shares (%v), want 0", n, err)
+	}
+	if _, err := s.Get(sh.ID); err != nil {
+		t.Fatalf("folders-only share was swept: %v", err)
+	}
+}
