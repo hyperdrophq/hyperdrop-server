@@ -264,6 +264,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/restore/shares/{id}/sidecars", h.heavyWrite(h.restorePutSidecars))
 	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.heavyWrite(h.uploadFile))
 	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.write(h.deleteFile))
+	mux.Handle("POST /api/shares/{id}/move", h.write(h.moveFile))
+	mux.Handle("POST /api/shares/{id}/folders", h.write(h.createFolder))
+	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.write(h.deleteFolder))
 	mux.Handle("POST /api/shares/{id}/batch", h.heavyWrite(h.uploadBatch))
 	mux.Handle("POST /api/shares/{id}/encoded", h.heavyWrite(h.linkEncodedFile))
 	mux.Handle("PUT /api/shares/{id}/poster", h.write(h.setPoster))
@@ -579,6 +582,10 @@ type shareOut struct {
 	// server-only, clients see only kind/when/set-vs-clear.
 	Pending []pendingOut `json:"pending,omitempty"`
 	Files   []fileOut    `json:"files"`
+	// Folders are the share's EXPLICIT folder records (an empty folder is
+	// one); folders a file path implies are read off Files. Never
+	// windowed: the store caps the list.
+	Folders []string `json:"folders,omitempty"`
 	// FileCount and TotalSize describe the WHOLE share, always. Files may be
 	// a window onto it in a listing, and then FilesTruncated says so: a
 	// client showing "20,000 files" reads it from here, and one that needs
@@ -684,7 +691,7 @@ func toShareOut(sh store.Share, withOwner bool) shareOut {
 		Receive: sh.Receive, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Source: sh.Source, SourceMissing: sh.SourceMissing, Sources: sh.SourceList(),
-		Pending: pending, Files: files,
+		Pending: pending, Files: files, Folders: sh.Folders,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
 	if sh.Receive {
