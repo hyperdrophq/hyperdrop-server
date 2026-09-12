@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"errors"
+	"hyperdrop/server/internal/linked"
 	"image/jpeg"
 	"io"
 	"os"
@@ -152,6 +153,13 @@ func (s *Store) OpenSidecars(id string) (*SidecarBatch, error) {
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return nil, err
+	}
+	// A linked entry's slug lives in slugs.json, not the entries log, and a
+	// gallery of a server folder tiles exactly those entries: the walk is
+	// what puts them in the held set. Outside any share lock, so the walk
+	// may mint.
+	if sh.Linked() {
+		s.fillLinked(&sh, linked.MaxWalk)
 	}
 	held := make(map[string]bool, len(sh.Files))
 	for _, f := range sh.Files {

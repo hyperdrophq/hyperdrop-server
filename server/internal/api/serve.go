@@ -3,19 +3,11 @@ package api
 import (
 	"mime"
 	"net/http"
-	"os"
 	"path"
 
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
-
-// openShareFile opens a share's file for reading through the store, which
-// picks the blob hardlink for a stored share and the os.Root of the source
-// folder for a linked one. Directories answer os.ErrNotExist.
-func (h *handler) openShareFile(sh store.Share, rel string) (*os.File, os.FileInfo, error) {
-	return h.st.OpenFile(sh, rel)
-}
 
 // serveStoredFile streams from disk with correct MIME + disposition and full
 // Range support. The caller has already verified rel exists in the share and
@@ -24,7 +16,7 @@ func (h *handler) openShareFile(sh store.Share, rel string) (*os.File, os.FileIn
 // stored content hash) becomes a strong ETag so a Range-resumed download
 // can't splice old and new bytes across a content replacement (If-Range).
 func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh store.Share, rel, mimeType, sha256 string, inline bool) {
-	f, fi, err := h.openShareFile(sh, rel)
+	f, fi, err := h.st.OpenFile(sh, rel)
 	if err != nil {
 		http.NotFound(w, r)
 		return

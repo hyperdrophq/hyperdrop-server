@@ -132,7 +132,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 
 	zw := zip.NewWriter(w)
 	for _, f := range entries {
-		src, _, err := h.openShareFile(sh, f.Path)
+		src, _, err := h.st.OpenFile(sh, f.Path)
 		if err != nil {
 			continue // half-deleted share; skip rather than corrupt the stream
 		}

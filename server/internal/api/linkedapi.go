@@ -228,20 +228,9 @@ func (h *handler) refuseSourceName(w http.ResponseWriter, sh store.Share, rel st
 }
 
 // prepareUpload is what every upload into a linked share calls first: the
-// share's entries move under the folder's name the moment it stops being
-// one bare folder, and their slugs move with them (store.PrepareUploadInto).
+// one refusal a source imposes on an upload's name (refuseSourceName).
 func (h *handler) prepareUpload(w http.ResponseWriter, sh store.Share, rel string) bool {
-	if !sh.Linked() {
-		return true
-	}
-	if h.refuseSourceName(w, sh, rel) {
-		return false
-	}
-	if err := h.st.PrepareUploadInto(sh.ID); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return false
-	}
-	return true
+	return !sh.Linked() || !h.refuseSourceName(w, sh, rel)
 }
 
 // refuseLinked answers 409 for a write that would put bytes into a linked

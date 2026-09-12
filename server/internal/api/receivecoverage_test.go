@@ -165,13 +165,6 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 			continue
 		}
 		method, pattern, _ := strings.Cut(key, " ")
-		if pattern == "/thumb/{id}/{slug}" {
-			// See publicProbeLinkedShare: a linked share's thumbnail write
-			// is refused by a store gap unrelated to containment (its slug
-			// set comes from a walk-free read), so this route is proven
-			// only by the ordinary-vs-receive-link pair above.
-			continue
-		}
 		path := receivePath(pattern, linkedID, linkedSlug)
 		if rec := doReq(t, h, method, path, "", ""); rec.Code == 404 {
 			t.Errorf("%s %s = 404 for a LINKED share: this route should serve its content "+
@@ -255,14 +248,12 @@ func publicProbeLinkedShare(t *testing.T, h http.Handler, st *store.Store) (stri
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("poster = %d %s", rec.Code, rec.Body)
 	}
-	// A linked share's slug set for a thumbnail write comes from getRaw (a
-	// walk-free read), which never sees a linked share's files: this PUT
-	// 404s, a known gap the /thumb skip below works around rather than
-	// forcing. Asserted rather than assumed, so the skip removes itself the
-	// day the store gap closes instead of silently under-testing forever.
+	// A linked entry's slug lives in slugs.json, which OpenSidecars now fills
+	// before checking a thumbnail's slug, so /thumb serves a linked share
+	// exactly like an ordinary one and the loop below proves it.
 	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken,
-		string(aJPEG(t, 8, 6))); rec.Code != 404 {
-		t.Fatalf("linked thumbnails now store: drop the /thumb skip (got %d %s)", rec.Code, rec.Body)
+		string(aJPEG(t, 8, 6))); rec.Code != 204 {
+		t.Fatalf("linked thumbnail write = %d %s", rec.Code, rec.Body)
 	}
 	return id, slug
 }

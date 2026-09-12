@@ -16,8 +16,9 @@ func rootOf(rel string) string {
 	return name
 }
 
-func under(rel, allow string) bool {
-	return rel == allow || strings.HasPrefix(rel, allow+"/")
+// Under reports whether rel is dir itself or a path beneath it.
+func Under(rel, dir string) bool {
+	return rel == dir || strings.HasPrefix(rel, dir+"/")
 }
 
 // Allowed answers whether an account may share from rel: admins may use any
@@ -31,7 +32,7 @@ func Allowed(isAdmin bool, allow []string, roots []Root, rel string) bool {
 		return true
 	}
 	for _, a := range allow {
-		if ValidRel(a) && listed(roots, rootOf(a)) && under(rel, a) {
+		if ValidRel(a) && listed(roots, rootOf(a)) && Under(rel, a) {
 			return true
 		}
 	}

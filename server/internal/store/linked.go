@@ -193,15 +193,6 @@ func (s *Store) alignLinkedSlugs(id string, sh Share, prefixed bool) error {
 	return writeFileSync(filepath.Join(s.shareDir(id), linkedSlugsFileName), b)
 }
 
-// PrepareUploadInto is the upload's hook before its first byte lands in a
-// linked share. A single-source share stays flat when it gains uploads and
-// several sources were prefixed from the start, so there is nothing to
-// realign; the hook stays for the callers and in case a future layout needs
-// it again.
-func (s *Store) PrepareUploadInto(id string) error {
-	return nil
-}
-
 // UploadCollidesWithSource reports whether an upload at rel would list on
 // top of, or beneath, something a source serves live: rel names an entry the
 // source holds (a file or a folder) exactly, or a proper prefix of rel is a

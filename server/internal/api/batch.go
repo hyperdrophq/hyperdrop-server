@@ -40,13 +40,6 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if sh.Linked() {
-		if err := h.st.PrepareUploadInto(sh.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
-
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
 		return // decodeBody has already answered
@@ -84,6 +77,14 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		if total+hdr.Size > batchMaxBytes {
 			h.writeBatchResult(w, http.StatusRequestEntityTooLarge, committed, "",
 				"batch exceeds the per-request byte limit")
+			return
+		}
+		// A batched file takes the source's name rule exactly as a single
+		// PUT does: a name the source already serves is refused, and the
+		// files before it stay committed.
+		if sh.Linked() && h.st.UploadCollidesWithSource(sh, hdr.Name) {
+			h.writeBatchResult(w, http.StatusBadRequest, committed, "path-taken",
+				hdr.Name+": a source already lists under the name "+hdr.Name)
 			return
 		}
 		// Path validation, hashing, dedup, quota re-check and the entry record

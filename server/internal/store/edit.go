@@ -246,7 +246,7 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 			return Share{}, err
 		}
 		sh.Sources, sh.Source = next.Sources, next.Source
-		sh.Folder = sh.Folder || sh.MultiSource() || opts.SourcesFolder || len(stored) > 0
+		sh.Folder = sh.Folder || sh.LinkedPrefixed() || opts.SourcesFolder || len(stored) > 0
 	}
 	// Never scheduled either: open/closed is a switch the owner flips and
 	// the upload page reads live, and the note is page copy, not access.
