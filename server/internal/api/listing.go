@@ -156,10 +156,6 @@ type listingData struct {
 	// gallery page's own "View as a file list", so the two ways across read
 	// as the same control.
 	Gallery string
-	// NoSiteReason explains, in one line, why a share holding HTML does not
-	// render as a site. Only the password case: an unstyled page with no
-	// explanation is the confusing outcome this prevents.
-	NoSiteReason string
 	// Offline marks a stream share whose owner's client is not connected right
 	// now: the listing itself still renders (its metadata never lived on
 	// disk in the first place), but every link on it would 503 until the
@@ -205,7 +201,10 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect so a one-page share with an entry
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
-	if site := siteEntryURL(sh); site != "" && r.URL.Query().Get("files") != "1" {
+	// A protected share's site addresses carry a grant, minted here because
+	// loadPublicShare has already proven this visitor's access.
+	grant := h.grantFor(sh)
+	if site := siteEntryURL(sh, grant); site != "" && r.URL.Query().Get("files") != "1" {
 		if sh.AnyPending() {
 			h.renderWaiting(w, sh, nil, true)
 			return
@@ -233,7 +232,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		total += f.Size
 		files = append(files, listingFile{
 			Name:    f.Path,
-			View:    viewURL(sh, f),
+			View:    viewURL(sh, f, grant),
 			Down:    "/download/" + id + "/" + f.Slug,
 			Size:    humanSize(f.Size),
 			Pending: f.Pending,
@@ -244,9 +243,9 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	setTreeOpen(tree, len(sh.Files) <= listingCollapseAbove)
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
 		TotalSize: humanSize(total), Tree: tree, AnyPending: sh.AnyPending(),
-		Expand: len(sh.Files) <= listingCollapseAbove,
-		Filter: len(sh.Files) >= listingFilterAbove,
-		Site:   siteEntryURL(sh), NoSiteReason: noSiteReason(sh),
+		Expand:  len(sh.Files) <= listingCollapseAbove,
+		Filter:  len(sh.Files) >= listingFilterAbove,
+		Site:    siteEntryURL(sh, grant),
 		Gallery: galleryBackURL(sh),
 		Offline: sh.Stream && !h.streamReg.Online(sh.ID),
 		OG:      h.shareCard(r, sh).tags()}

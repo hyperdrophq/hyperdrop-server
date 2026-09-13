@@ -150,40 +150,6 @@ func TestSiteCarriesTheSandbox(t *testing.T) {
 	}
 }
 
-// A protected share is refused outright rather than served half of itself.
-// The page would load (a navigation carries dest=document, which the cookie
-// rule honours) and every stylesheet and script under it would be refused,
-// because openDests excludes them on the file origin. That is an unstyled
-// page with no explanation.
-func TestSiteRefusesAProtectedShare(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"s","password":"hunter2"}`)
-	var cr struct{ ID string }
-	unmarshal(t, rec, &cr)
-	uploadGetSlug(t, h, cr.ID, "index.html", "secret")
-
-	// Even holding a valid access cookie, which is the strong case: the
-	// viewer knows the password and still gets nothing here.
-	cookies := unlockCookies(t, h, cr.ID, "hunter2")
-	for _, p := range []string{"/site/" + cr.ID + "/", "/site/" + cr.ID + "/index.html"} {
-		r := httptest.NewRequest("GET", p, nil)
-		r.Host = "files.drop.example.com"
-		for _, c := range cookies {
-			r.AddCookie(c)
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != 404 {
-			t.Errorf("GET %s (unlocked) = %d, want 404", p, w.Code)
-		}
-	}
-	// The bare form redirects without reading the share at all, which is
-	// fine: it lands on the 404 above and says nothing about the share.
-	if rec := fileGet(t, h, "/site/"+cr.ID); rec.Code != 301 {
-		t.Errorf("GET /site/{id} on a protected share = %d, want 301", rec.Code)
-	}
-}
-
 // The origin split covers /site like every other payload route: an uploaded page
 // must never be reachable on the hostname that serves the listing, the
 // password form and the note page.
@@ -299,29 +265,6 @@ func TestAnEntryThatNamesNothingFallsBackToTheListing(t *testing.T) {
 	}
 	if rec := pageGet(t, h, "/share/"+id); rec.Code != 200 {
 		t.Errorf("/share = %d, want the listing", rec.Code)
-	}
-}
-
-// A protected share never redirects, because /site refuses it: the redirect
-// would land on a 404. The listing says why instead.
-func TestAProtectedShareNeverRedirectsToItsSite(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"name":"s","password":"hunter2","entry":"index.html"}`)
-	if rec.Code != 201 {
-		t.Fatalf("create = %d %s", rec.Code, rec.Body)
-	}
-	var cr struct{ ID string }
-	unmarshal(t, rec, &cr)
-	uploadGetSlug(t, h, cr.ID, "index.html", "hi")
-	uploadGetSlug(t, h, cr.ID, "style.css", "body{}")
-
-	page := req(t, h, "GET", "drop.example.com", "/share/"+cr.ID+"?pw=hunter2")
-	if page.Code != 200 {
-		t.Fatalf("/share unlocked = %d, want the listing", page.Code)
-	}
-	if !strings.Contains(page.Body.String(), "has a password") {
-		t.Error("the listing does not explain why the pages open as files")
 	}
 }
 

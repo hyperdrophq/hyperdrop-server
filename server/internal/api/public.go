@@ -45,10 +45,12 @@ type fileRoute struct {
 	// allowBearer lets the share's owner (or an admin) past the password
 	// gate with a token. The DOWNLOAD route only.
 	allowBearer bool
-	// refuseProtected answers a password-protected share 404 instead of
-	// asking for the password. /site takes it, because it could only ever serve
-	// such a share half of itself: see site.go.
-	refuseProtected bool
+	// gate, when set, decides a protected share's access in place of the
+	// cookie gate below. /site takes it: a page's relative references cannot
+	// carry a cookie, so they carry a grant in the address (siteGate). It
+	// answers proven when the request already holds one, and done when it
+	// wrote the response itself.
+	gate func(w http.ResponseWriter, r *http.Request, sh store.Share) (proven, done bool)
 	// refuseStream answers a stream share 404 outright. /site takes it: the design
 	// spec excludes the site route from stream shares, whose scope is
 	// password and name only.
@@ -83,19 +85,22 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
-	if rt.refuseProtected && sh.PasswordHash != "" {
-		http.NotFound(w, r)
-		return
-	}
 	if rt.refuseStream && sh.Stream {
 		http.NotFound(w, r)
 		return
+	}
+	proven := false
+	if rt.gate != nil {
+		var done bool
+		if proven, done = rt.gate(w, r, sh); done {
+			return
+		}
 	}
 	// The owner's own client may fetch through the password gate on the
 	// DOWNLOAD route only (`hyperdrop fetch`, the Finder mount): no cookie is
 	// minted, /view stays exactly as public as it was, and an uploaded sandboxed
 	// page cannot ride this — it never holds a token.
-	if !(rt.allowBearer && sh.PasswordHash != "" && h.bearerOwns(r, sh)) {
+	if !proven && !(rt.allowBearer && sh.PasswordHash != "" && h.bearerOwns(r, sh)) {
 		if sh, ok = h.enforceAccess(w, r, sh); !ok {
 			return
 		}
