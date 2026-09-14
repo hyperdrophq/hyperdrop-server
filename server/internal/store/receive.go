@@ -64,7 +64,8 @@ func (s *Store) ClaimReceiveName(id, name string, size int64, by string) (chosen
 	}
 	s.receiveClaims[id][chosen] = receiveClaim{Total: size, By: by}
 	s.receiveMu.Unlock()
-	s.changed(sh.Owner, id, false)
+	owner := sh.Owner
+	s.changed(owner, id, false)
 	release = func() {
 		s.receiveMu.Lock()
 		delete(s.receiveClaims[id], chosen)
@@ -74,7 +75,7 @@ func (s *Store) ClaimReceiveName(id, name string, size int64, by string) (chosen
 		s.receiveMu.Unlock()
 		// A commit already wakes the watchers through the meta write; this
 		// covers the FAILED upload, whose ghost row must disappear too.
-		s.changed(sh.Owner, id, false)
+		s.changed(owner, id, false)
 	}
 	return chosen, release, nil
 }

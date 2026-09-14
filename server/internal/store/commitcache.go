@@ -171,6 +171,11 @@ func (s *Store) installCache(id string, files []FileEntry) *commitCache {
 		c.lastUsed = time.Now()
 		return c
 	}
+	// readEntries returns one entry per live path. A share that cannot fit
+	// needs no temporary paths map and must not evict another share's cache.
+	if len(files) > s.cacheBudget {
+		return nil
+	}
 	c := &commitCache{lastUsed: time.Now()}
 	c.fill(files)
 	if !s.makeRoomLocked(len(c.paths)) {

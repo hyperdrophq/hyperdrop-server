@@ -370,10 +370,12 @@ func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error
 	}
 	var f *os.File
 	stored := false
-	for _, e := range sh.Files {
-		if !e.Linked && e.Path == relPath {
-			stored = true
-			break
+	if sh.Linked() {
+		for _, e := range sh.Files {
+			if !e.Linked && e.Path == relPath {
+				stored = true
+				break
+			}
 		}
 	}
 	if sh.Linked() && !stored {

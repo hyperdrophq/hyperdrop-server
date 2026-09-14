@@ -29,7 +29,7 @@ func TestReserveAdmissionAndConflict(t *testing.T) {
 	if !errors.Is(err, ErrNoSpace) {
 		t.Fatalf("want ErrNoSpace, got %v", err)
 	}
-	if msg := err.Error(); !contains(msg, "promised to other uploads") {
+	if msg := err.Error(); !strings.Contains(msg, "promised to other uploads") {
 		t.Fatalf("message not actionable: %q", msg)
 	}
 	// a re-reserving replaces (not stacks) its own hold.
@@ -134,18 +134,6 @@ func TestReservationShrinksOnCommit(t *testing.T) {
 	if held {
 		t.Fatal("empty hold not deleted")
 	}
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (s == sub || len(sub) == 0 ||
-		func() bool {
-			for i := 0; i+len(sub) <= len(s); i++ {
-				if s[i:i+len(sub)] == sub {
-					return true
-				}
-			}
-			return false
-		}())
 }
 
 func TestFmtBytesIsDecimal(t *testing.T) {
