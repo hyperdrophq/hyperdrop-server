@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"testing"
 
@@ -99,9 +100,12 @@ func TestBatchCommitsAllEntries(t *testing.T) {
 			t.Errorf("%s size = %d, want %d", f.Path, f.Size, len(files[f.Path]))
 		}
 	}
-	// The share reads back with all three, and the bytes serve publicly.
-	page := doReq(t, h, "GET", "/share/"+created.ID, "", "")
+	// Each file appears in its folder, and the bytes serve publicly.
 	for name := range files {
+		page := doReq(t, h, "GET", folderHref(created.ID, path.Dir(name), false), "", "")
+		if page.Code != http.StatusOK {
+			t.Fatalf("folder listing: %d", page.Code)
+		}
 		if !strings.Contains(page.Body.String(), pathBase(name)) {
 			t.Errorf("listing is missing %s", name)
 		}
