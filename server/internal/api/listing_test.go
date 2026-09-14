@@ -124,7 +124,12 @@ func TestListingEscapesFolderNames(t *testing.T) {
 // /view link; the pending file's name WITHOUT an href (no /view/<pending-slug>
 // anchor); data-slug="<pending-slug>"; the poller script. A share with all
 // files committed contains no data-slug and no poller script.
-func TestListingShowsPendingRows(t *testing.T) {
+// The share page waits while ANY file is still uploading, whatever the share
+// would open as once complete: the waiting page carries the live progress
+// bar and reloads into the listing the moment the last file lands. The
+// listing's own address (?files=1) waits the same way, so no pending row is
+// ever rendered anywhere.
+func TestSharePageWaitsWhileAnyFileIsPending(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"docs","files":[{"path":"a.txt","size":5},{"path":"b.txt","size":5}]}`)
@@ -133,63 +138,44 @@ func TestListingShowsPendingRows(t *testing.T) {
 	}
 	var cr shareResp
 	unmarshal(t, rec, &cr)
-	var aSlug, bSlug string
-	for _, f := range cr.Files {
-		switch f.Path {
-		case "a.txt":
-			aSlug = f.Slug
-		case "b.txt":
-			bSlug = f.Slug
-		}
-	}
-	if aSlug == "" || bSlug == "" {
-		t.Fatalf("expected both slugs pre-minted: %+v", cr.Files)
-	}
-
 	up := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/a.txt", testToken, "hello")
 	if up.Code != 201 {
 		t.Fatalf("upload a.txt = %d %s", up.Code, up.Body)
 	}
 
-	rec = doReq(t, h, "GET", "/share/"+cr.ID, "", "")
-	if rec.Code != 200 {
-		t.Fatalf("GET /share (mixed) = %d %s", rec.Code, rec.Body)
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, `href="/view/`+cr.ID+`/`+aSlug+`"`) {
-		t.Errorf("committed file missing its /view link: %s", body)
-	}
-	if strings.Contains(body, `href="/view/`+cr.ID+`/`+bSlug+`"`) {
-		t.Errorf("pending file must NOT have a /view anchor: %s", body)
-	}
-	if !strings.Contains(body, `data-slug="`+bSlug+`"`) {
-		t.Errorf("pending row missing data-slug=%q: %s", bSlug, body)
-	}
-	if !strings.Contains(body, "b.txt") {
-		t.Errorf("pending file name missing from listing: %s", body)
-	}
-	if !strings.Contains(body, `fetch("/share/" + shareID + "/status"`) {
-		t.Errorf("listing missing poller script while a file is pending: %s", body)
+	for _, path := range []string{"/share/" + cr.ID, "/share/" + cr.ID + "?files=1"} {
+		got := doReq(t, h, "GET", path, "", "")
+		if got.Code != 200 {
+			t.Fatalf("GET %s (one pending) = %d %s", path, got.Code, got.Body)
+		}
+		body := got.Body.String()
+		if !strings.Contains(body, "the share will open right here") ||
+			!strings.Contains(body, `fetch("/share/" + shareID + "/status"`) ||
+			!strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
+			t.Fatalf("GET %s did not serve the whole-share waiting page: %s", path, body)
+		}
+		if strings.Contains(body, "data-slug") || strings.Contains(body, "b.txt") {
+			t.Fatalf("GET %s rendered listing rows while a file is pending: %s", path, body)
+		}
 	}
 
 	up2 := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/b.txt", testToken, "world")
 	if up2.Code != 201 {
 		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)
 	}
-	rec = doReq(t, h, "GET", "/share/"+cr.ID, "", "")
-	body = rec.Body.String()
-	if strings.Contains(body, "data-slug") {
-		t.Errorf("fully committed listing must not contain data-slug: %s", body)
+	body := doReq(t, h, "GET", "/share/"+cr.ID, "", "").Body.String()
+	if !strings.Contains(body, "a.txt") || !strings.Contains(body, "b.txt") {
+		t.Fatalf("completed share did not list its files: %s", body)
 	}
-	if strings.Contains(body, "<script") {
-		t.Errorf("fully committed listing must not contain the poller script: %s", body)
+	if strings.Contains(body, "/status") {
+		t.Fatalf("completed listing still polls: %s", body)
 	}
 }
 
-// TestListingSingleFilePendingRedirects: manifest share with 1 file, not
-// uploaded → GET /share/{id} → 302 to /view/{id}/{manifest slug} (the slug
-// exists — the redirect lands on the waiting page).
-func TestListingSingleFilePendingRedirects(t *testing.T) {
+// A share of one pending file waits on its share page too, ahead of the
+// single-file redirect: the visitor sees the same progress page every other
+// kind shows, and the reload lands on the file.
+func TestListingSingleFilePendingWaits(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"solo","files":[{"path":"only.txt","size":5}]}`)
@@ -203,8 +189,13 @@ func TestListingSingleFilePendingRedirects(t *testing.T) {
 	}
 
 	got := doReq(t, h, "GET", "/share/"+cr.ID, "", "")
+	if got.Code != 200 || !strings.Contains(got.Body.String(), "the share will open right here") {
+		t.Fatalf("pending single-file share = %d, want the waiting page: %s", got.Code, got.Body)
+	}
+	doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/only.txt", testToken, "hello")
+	got = doReq(t, h, "GET", "/share/"+cr.ID, "", "")
 	if got.Code != 302 {
-		t.Fatalf("status = %d, want 302", got.Code)
+		t.Fatalf("completed status = %d, want 302", got.Code)
 	}
 	if loc := got.Header().Get("Location"); loc != "/view/"+cr.ID+"/"+cr.Files[0].Slug {
 		t.Errorf("Location = %q, want /view/%s/%s", loc, cr.ID, cr.Files[0].Slug)

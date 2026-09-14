@@ -18,12 +18,10 @@ var listingTmpl = page("listing", "listing.html")
 // listingFile is one file row. Name is display-only (basename after tree
 // building); View/Down are prebuilt slug hrefs so URLs never carry names.
 type listingFile struct {
-	Name    string
-	View    string
-	Down    string
-	Size    string
-	Pending bool
-	Slug    string // set only for pending rows (the poller's row key)
+	Name string
+	View string
+	Down string
+	Size string
 }
 
 // treeNode is one folder level of a share's file tree.
@@ -131,13 +129,12 @@ func (b *byKey[T]) Swap(i, j int) {
 }
 
 type listingData struct {
-	ID         string
-	Title      string
-	Folder     bool
-	Count      int
-	TotalSize  string
-	Tree       *treeNode
-	AnyPending bool
+	ID        string
+	Title     string
+	Folder    bool
+	Count     int
+	TotalSize string
+	Tree      *treeNode
 	// Expand: open every directory on load. Cheap and friendly for a normal
 	// share; past listingCollapseAbove files it makes the browser lay out
 	// thousands of rows at once, so big shares open collapsed instead.
@@ -182,6 +179,15 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := sh.ID
+	// A share still uploading is the waiting page, whatever it will open as:
+	// the visitor watches the whole share's progress and is reloaded into
+	// the gallery, the site, the file or the listing the moment the last
+	// file lands. Ahead of every other branch, and of ?files=1, so no page
+	// ever renders a half-uploaded share.
+	if sh.AnyPending() {
+		h.renderWaiting(w, sh, nil, true)
+		return
+	}
 	// A media share IS a gallery: the link opens the pictures rather than the
 	// file list they are built from. ?files=1 is the listing's own address and
 	// the way back, the same escape hatch a site entry uses.
@@ -205,10 +211,6 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// loadPublicShare has already proven this visitor's access.
 	grant := h.grantFor(sh)
 	if site := siteEntryURL(sh, grant); site != "" && r.URL.Query().Get("files") != "1" {
-		if sh.AnyPending() {
-			h.renderWaiting(w, sh, nil, true)
-			return
-		}
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
@@ -231,18 +233,16 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	for _, f := range sh.Files {
 		total += f.Size
 		files = append(files, listingFile{
-			Name:    f.Path,
-			View:    viewURL(sh, f, grant),
-			Down:    "/download/" + id + "/" + f.Slug,
-			Size:    humanSize(f.Size),
-			Pending: f.Pending,
-			Slug:    f.Slug,
+			Name: f.Path,
+			View: viewURL(sh, f, grant),
+			Down: "/download/" + id + "/" + f.Slug,
+			Size: humanSize(f.Size),
 		})
 	}
 	tree := buildTree(files, sh.Folders)
 	setTreeOpen(tree, len(sh.Files) <= listingCollapseAbove)
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
-		TotalSize: humanSize(total), Tree: tree, AnyPending: sh.AnyPending(),
+		TotalSize: humanSize(total), Tree: tree,
 		Expand:  len(sh.Files) <= listingCollapseAbove,
 		Filter:  len(sh.Files) >= listingFilterAbove,
 		Site:    siteEntryURL(sh, grant),

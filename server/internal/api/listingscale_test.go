@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"hyperdrop/server/internal/store"
 	"net/http"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func TestListingPageWeightScales(t *testing.T) {
 	// uploading, which this measurement doesn't need.
 	for _, n := range []int{100, 1000, 5000, maxManifestFiles} {
 		t.Run(fmt.Sprint(n, "-files"), func(t *testing.T) {
-			h, _, _ := newMultiUserAPI(t)
+			h, _, st := newMultiUserAPI(t)
 			type spec struct {
 				Path string `json:"path"`
 				Size int64  `json:"size"`
@@ -41,6 +42,15 @@ func TestListingPageWeightScales(t *testing.T) {
 			}
 			var out struct{ ID string }
 			unmarshal(t, rec, &out)
+			// The listing renders only once every file has landed (a share
+			// still uploading is the waiting page), so commit each entry
+			// straight into the store: the measurement is of the rows, and
+			// the bytes behind them are not what it weighs.
+			for _, f := range specs {
+				if _, err := st.AddFile(out.ID, f.Path, strings.NewReader(""), 0, store.CommitMeta{}); err != nil {
+					t.Fatalf("commit %s: %v", f.Path, err)
+				}
+			}
 
 			start := time.Now()
 			page := doReq(t, h, "GET", "/share/"+out.ID, "", "")

@@ -25,18 +25,17 @@ type galleryItem struct {
 	// Path is the relpath, sent only when it differs from Name, so a flat
 	// share does not carry every filename twice. The search box matches it,
 	// so a folder name finds what is inside it.
-	Path    string `json:"p,omitempty"`
-	Kind    string `json:"k"`
-	Size    int64  `json:"z"`
-	View    string `json:"v"`
-	Down    string `json:"d"`
-	Thumb   string `json:"t,omitempty"`
-	W       int    `json:"w,omitempty"`
-	H       int    `json:"h,omitempty"`
-	MS      int    `json:"ms,omitempty"`
-	Taken   string `json:"ta,omitempty"`
-	At      string `json:"ca,omitempty"`
-	Pending bool   `json:"pd,omitempty"`
+	Path  string `json:"p,omitempty"`
+	Kind  string `json:"k"`
+	Size  int64  `json:"z"`
+	View  string `json:"v"`
+	Down  string `json:"d"`
+	Thumb string `json:"t,omitempty"`
+	W     int    `json:"w,omitempty"`
+	H     int    `json:"h,omitempty"`
+	MS    int    `json:"ms,omitempty"`
+	Taken string `json:"ta,omitempty"`
+	At    string `json:"ca,omitempty"`
 }
 
 // payloadURL is where the gallery points at bytes. Absolute on the file
@@ -70,7 +69,7 @@ func (h *handler) galleryItems(sh store.Share) []galleryItem {
 		name := path.Base(f.Path)
 		it := galleryItem{
 			Slug: f.Slug, Name: name, Kind: mediaKind(f.Mime, f.Path),
-			Size: f.Size, Pending: f.Pending,
+			Size: f.Size,
 			// viewURL, not a hand-built /view: an HTML file in a gallery's
 			// file list opens by PATH like it does in the listing, so its
 			// relative references resolve. Every other kind gets /view.
@@ -110,11 +109,10 @@ type galleryData struct {
 	Items template.JS
 	// Search shows the filter box. Below this many items the eye is faster
 	// than typing, exactly as on the listing page.
-	Search     bool
-	AnyPending bool
-	ZipURL     string
-	FilesURL   string
-	OG         template.HTML
+	Search   bool
+	ZipURL   string
+	FilesURL string
+	OG       template.HTML
 }
 
 // galleryFilterAbove is where the search box appears.
@@ -139,10 +137,9 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.S
 	galleryTmpl.Execute(w, galleryData{
 		ID: sh.ID, Title: title, Count: count, TotalSize: humanSize(total),
 		Items: template.JS(data), Search: len(items) >= galleryFilterAbove,
-		AnyPending: sh.AnyPending(),
-		ZipURL:     h.payloadURL("/zip/" + sh.ID),
-		FilesURL:   "/share/" + sh.ID + "?files=1",
-		OG:         h.shareCard(r, sh).tags(),
+		ZipURL:   h.payloadURL("/zip/" + sh.ID),
+		FilesURL: "/share/" + sh.ID + "?files=1",
+		OG:       h.shareCard(r, sh).tags(),
 	})
 }
 

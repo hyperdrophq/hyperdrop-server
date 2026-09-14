@@ -238,7 +238,7 @@ func TestWebsiteWaitsUntilEveryFileIsUploaded(t *testing.T) {
 			t.Fatalf("pending website = %d, want waiting page", got.Code)
 		}
 		body := got.Body.String()
-		if !strings.Contains(body, "website will open automatically") ||
+		if !strings.Contains(body, "the share will open right here") ||
 			!strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
 			t.Fatalf("pending website did not show whole-share progress: %s", body)
 		}

@@ -67,9 +67,6 @@ input[type=search]:focus,select:focus{outline:2px solid var(--sky);outline-offse
 .badge{position:absolute;right:6px;bottom:6px;padding:1px 6px;border-radius:5px;
        background:rgba(0,0,0,.62);color:#fff;font-size:11px;font-variant-numeric:tabular-nums;
        display:flex;align-items:center;gap:4px}
-.pend{display:flex;align-items:center;justify-content:center;color:var(--muted);
-      font-size:12px;padding:8px;text-align:center;height:100%;
-      background:repeating-linear-gradient(115deg,var(--tile),var(--tile) 12px,transparent 12px,transparent 24px)}
 .rows{border-top:1px solid var(--hairline)}
 .row{display:flex;align-items:center;gap:12px;padding:9px 4px;
      border-bottom:1px solid var(--hairline)}
@@ -382,9 +379,7 @@ function tileHTML(it, index, rowHeight){
   var w = Math.round(rowHeight * a);
   var style = "flex-grow:" + a.toFixed(4) + ";flex-basis:" + w + "px;width:" + w + "px";
   var inner;
-  if (it.pd) {
-    inner = '<div class="pend">' + esc(it.n) + '<br>uploading&hellip;</div>';
-  } else if (it.k === "audio") {
+  if (it.k === "audio") {
     inner = it.t
       ? '<img loading="lazy" decoding="async" src="' + esc(it.t) + '" alt="">'
       : '<div class="glyph">' + NOTE_SVG + '</div>';
@@ -393,22 +388,15 @@ function tileHTML(it, index, rowHeight){
     inner = '<img loading="lazy" decoding="async" src="' + esc(it.t || it.v) +
             '" alt="' + esc(it.n) + '">';
   }
-  if (it.k === "video" && !it.pd) {
+  if (it.k === "video") {
     inner += '<span class="badge">' + PLAY_SVG + (fmtDur(it.ms) || "") + '</span>';
   }
-  // A pending tile is a div rather than a link (there is nothing to open
-  // yet), so it is given a tab stop of its own: without one the arrows would
-  // dead-end on it and its place in the grid would not match its index.
-  var tag = it.pd ? "div" : "a";
-  var href = it.pd ? ' tabindex="0"' : ' href="' + esc(it.v) + '"';
-  return "<" + tag + ' class="tile" style="' + style + '"' + href +
-         ' data-i="' + index + '">' + inner + "</" + tag + ">";
+  return '<a class="tile" style="' + style + '" href="' + esc(it.v) + '"' +
+         ' data-i="' + index + '">' + inner + "</a>";
 }
 
 function rowHTML(it){
-  var right = it.pd
-    ? '<span class="sz">uploading&hellip;</span>'
-    : '<span class="sz">' + fmtSize(it.z) + '</span>' +
+  var right = '<span class="sz">' + fmtSize(it.z) + '</span>' +
       '<span class="lk"><a href="' + esc(it.v) + '">View</a> &middot; ' +
       '<a href="' + esc(it.d) + '">Download</a></span>';
   return '<div class="row"><span class="nm">' + esc(it.p || it.n) + '</span>' + right + '</div>';
@@ -602,13 +590,13 @@ function show(i, hashMode){
 function preload(i){
   if (i < 0 || i >= state.shown.length) return;
   var it = state.shown[i];
-  if (it.k !== "photo" || it.pd) return;
+  if (it.k !== "photo") return;
   var img = new Image();
   img.src = it.v;
 }
 
 function openAt(i, hashMode){
-  if (i < 0 || i >= state.shown.length || state.shown[i].pd) return;
+  if (i < 0 || i >= state.shown.length) return;
   if (!lb.classList.contains("hide") && hashMode === "push") hashMode = "replace";
   lastFocus = document.activeElement;
   lb.classList.remove("hide");
@@ -927,20 +915,5 @@ if (startSlug) {
 }
 })();
 </script>
-{{if .AnyPending}}<script>
-(function(){
-var id = document.getElementById("data").getAttribute("data-share");
-function tick(){
-  fetch("/share/" + id + "/status", {cache: "no-store"}).then(function(res){
-    if (res.status === 404 || res.status === 401) { location.reload(); return null; }
-    return res.json();
-  }).then(function(st){
-    if (st && st.complete) { location.reload(); return; }
-    setTimeout(tick, 2000);
-  }).catch(function(){ setTimeout(tick, 2000); });
-}
-tick();
-})();
-</script>{{end}}
 </body>
 </html>

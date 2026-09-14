@@ -27,9 +27,10 @@ type waitingData struct {
 
 // renderWaiting serves the still-uploading page. f selects single-file mode
 // (progress for that slug; reload serves the file) — nil means whole-share
-// (/zip: progress across all files; reload starts the zip). willView says the
-// finished reload renders the content in the browser (a /view of a viewable
-// file), as opposed to starting a download.
+// (progress across all files; the reload of /share opens whatever the
+// share opens as, the reload of /zip starts the zip). willView says the
+// finished reload renders content in the browser (a /view of a viewable
+// file, the share page), as opposed to starting a download.
 func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Share, f *store.FileEntry, willView bool) {
 	d := waitingData{ID: sh.ID}
 	switch {
@@ -38,7 +39,7 @@ func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Share, f *store.
 	case f != nil:
 		d.Waiting = "Still uploading — your download will start automatically the moment it's ready."
 	case willView:
-		d.Waiting = "Still uploading — this website will open automatically when all files are ready."
+		d.Waiting = "Still uploading: the share will open right here the moment all files are ready."
 	default:
 		d.Waiting = "Still uploading — your download will start automatically when all files are ready."
 	}

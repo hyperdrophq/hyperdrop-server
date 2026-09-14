@@ -256,7 +256,9 @@ func TestAGalleryStillUnfurls(t *testing.T) {
 
 // A pending file has no bytes yet, so the page must poll rather than tile a
 // broken picture.
-func TestAGalleryWithPendingFilesPolls(t *testing.T) {
+// A gallery whose pictures are still uploading is the waiting page, not a
+// grid of placeholders: the gallery renders only once every tile has bytes.
+func TestAGalleryWithPendingFilesWaits(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"Trip","media":true,"files":[{"path":"a.jpg","size":10},{"path":"b.jpg","size":10}]}`)
@@ -268,14 +270,12 @@ func TestAGalleryWithPendingFilesPolls(t *testing.T) {
 	}
 	json.Unmarshal(rec.Body.Bytes(), &created)
 	body := doReq(t, h, "GET", "/share/"+created.ID, "", "").Body.String()
-	if !strings.Contains(body, "/status") {
-		t.Fatal("a gallery with pending files does not poll")
+	if !strings.Contains(body, "the share will open right here") ||
+		!strings.Contains(body, `fetch("/share/" + shareID + "/status"`) {
+		t.Fatalf("a gallery with pending files did not wait: %s", body)
 	}
-	items := galleryItemsOf(t, body)
-	for _, it := range items {
-		if it["pd"] != true {
-			t.Fatalf("item %v is not marked pending", it)
-		}
+	if strings.Contains(body, `id="data"`) {
+		t.Fatalf("a gallery with pending files rendered its grid: %s", body)
 	}
 }
 

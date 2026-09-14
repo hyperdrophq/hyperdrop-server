@@ -68,7 +68,6 @@
   footer strong a:hover { text-decoration: underline; }
   footer .sp { flex: 1 1 auto; }
   footer a { color: var(--muted); text-decoration: underline; }
-  .pending { color: var(--muted); font-style: italic; }
   .note { color: var(--muted); font-size: .84rem; margin: 0 0 1.2rem; }
 </style>
 </head>
@@ -139,37 +138,13 @@
   q.addEventListener("search", apply);
 })();
 </script>{{end}}
-{{if .AnyPending}}<script>
-const shareID = {{.ID}};
-async function tick() {
-  try {
-    const res = await fetch("/share/" + shareID + "/status", {cache: "no-store"});
-    if (res.status === 404 || res.status === 401) { location.reload(); return; }
-    const st = await res.json();
-    if (st.complete) { location.reload(); return; }
-    for (const f of st.files) {
-      const row = document.querySelector('[data-slug="' + f.slug + '"]');
-      if (!row) continue;
-      const pct = Math.min(100, Math.floor(f.bytes * 100 / Math.max(f.size, 1)));
-      row.querySelector(".pendpct").textContent =
-        f.complete ? "ready — refresh" : "uploading… " + pct + "%";
-    }
-  } catch (e) { /* keep polling */ }
-  setTimeout(tick, 1500);
-}
-tick();
-</script>{{end}}
 </body>
 </html>
 {{define "node"}}{{range .Dirs}}<details class="dir"{{if .Open}} open{{end}}>
 <summary><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1 L7 5 L3 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.Name}}</span><span class="count" data-total="{{.Count}}">{{if .Count}}{{.Count}} file{{if ne .Count 1}}s{{end}}{{else}}empty{{end}}</span></summary>
 <div class="children">{{template "node" .}}</div>
-</details>{{end}}{{range .Files}}{{if .Pending}}<div class="row" data-slug="{{.Slug}}">
-<span class="name pending">{{.Name}}</span>
-<span class="size">{{.Size}}</span>
-<span class="actions pending pendpct">uploading…</span>
-</div>{{else}}<div class="row">
+</details>{{end}}{{range .Files}}<div class="row">
 <a class="name" href="{{.View}}">{{.Name}}</a>
 <span class="size">{{.Size}}</span>
 <span class="actions"><a href="{{.View}}">View</a> · <a href="{{.Down}}">Download</a></span>
-</div>{{end}}{{end}}{{end}}
+</div>{{end}}{{end}}
