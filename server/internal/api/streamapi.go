@@ -95,13 +95,8 @@ func (h *handler) createStreamShare(w http.ResponseWriter, r *http.Request) {
 		// Entry: the relpath /share/{id} opens as a website, one of the
 		// manifest's files. The manifest is complete at creation, so an
 		// entry naming no file is refused here rather than resolved later.
-		Entry string `json:"entry"`
-		Files []struct {
-			Path  string    `json:"path"`
-			Size  int64     `json:"size"`
-			Mime  string    `json:"mime"`
-			MTime time.Time `json:"mtime"`
-		} `json:"files"`
+		Entry string            `json:"entry"`
+		Files []streamFileInput `json:"files"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, streamBodyLimit))
 	if err != nil {
@@ -137,21 +132,10 @@ func (h *handler) createStreamShare(w http.ResponseWriter, r *http.Request) {
 	// negative size or a duplicate path is nonsense a client should never
 	// send, and for a stream share it would otherwise feed straight into Task
 	// 4's Range and ETag math with nothing upstream having caught it.
-	seen := make(map[string]bool, len(req.Files))
-	for _, f := range req.Files {
-		if !store.ValidRelPath(f.Path) {
-			writeError(w, http.StatusBadRequest, "bad file path "+f.Path)
-			return
-		}
-		if f.Size < 0 {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("negative size for %q", f.Path))
-			return
-		}
-		if seen[f.Path] {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("duplicate manifest path %q", f.Path))
-			return
-		}
-		seen[f.Path] = true
+	seen, err := validateStreamFiles(req.Files)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if req.Entry != "" && (!store.ValidRelPath(req.Entry) || !seen[req.Entry]) {
 		writeError(w, http.StatusBadRequest, "entry must name a file of the share")
@@ -283,6 +267,31 @@ func (h *handler) deleteStreamShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// streamFileInput is the client-supplied manifest, without server-minted slugs.
+type streamFileInput struct {
+	Path  string    `json:"path"`
+	Size  int64     `json:"size"`
+	Mime  string    `json:"mime"`
+	MTime time.Time `json:"mtime"`
+}
+
+func validateStreamFiles(files []streamFileInput) (map[string]bool, error) {
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		if !store.ValidRelPath(f.Path) {
+			return nil, fmt.Errorf("bad file path %s", f.Path)
+		}
+		if f.Size < 0 {
+			return nil, fmt.Errorf("negative size for %q", f.Path)
+		}
+		if seen[f.Path] {
+			return nil, fmt.Errorf("duplicate manifest path %q", f.Path)
+		}
+		seen[f.Path] = true
+	}
+	return seen, nil
+}
+
 // patchStreamShare updates a relay that is already running: more files, and/or
 // whether /share/{id} opens the file listing. PATCH rather than a nested POST
 // because `POST /api/stream/jobs/{job}` already owns a path of the same shape,
@@ -296,21 +305,11 @@ func (h *handler) deleteStreamShare(w http.ResponseWriter, r *http.Request) {
 // ETag math with nothing upstream having caught it.
 func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		AddFiles []struct {
-			Path  string    `json:"path"`
-			Size  int64     `json:"size"`
-			Mime  string    `json:"mime"`
-			MTime time.Time `json:"mtime"`
-		} `json:"addFiles"`
-		ReplaceFiles []struct {
-			Path  string    `json:"path"`
-			Size  int64     `json:"size"`
-			Mime  string    `json:"mime"`
-			MTime time.Time `json:"mtime"`
-		} `json:"replaceFiles"`
-		ZipSize int64 `json:"zipSize"`
-		Listing *bool `json:"listing"`
-		Media   *bool `json:"media"`
+		AddFiles     []streamFileInput `json:"addFiles"`
+		ReplaceFiles []streamFileInput `json:"replaceFiles"`
+		ZipSize      int64             `json:"zipSize"`
+		Listing      *bool             `json:"listing"`
+		Media        *bool             `json:"media"`
 		// Entry: absent = unchanged, "" = no website, a relpath = the page
 		// the link opens, which must be a file the relay serves once the
 		// files of this same request are in.
@@ -349,21 +348,10 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%d files; a stream share takes at most %d at once", len(fileSrc), streamManifestMaxFiles))
 		return
 	}
-	seen := make(map[string]bool, len(fileSrc))
-	for _, f := range fileSrc {
-		if !store.ValidRelPath(f.Path) {
-			writeError(w, http.StatusBadRequest, "bad file path "+f.Path)
-			return
-		}
-		if f.Size < 0 {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("negative size for %q", f.Path))
-			return
-		}
-		if seen[f.Path] {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("duplicate manifest path %q", f.Path))
-			return
-		}
-		seen[f.Path] = true
+	seen, err := validateStreamFiles(fileSrc)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if req.Name != nil {
 		clean, err := cleanShareName(*req.Name)

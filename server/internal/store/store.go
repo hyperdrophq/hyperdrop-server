@@ -1172,7 +1172,7 @@ func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
 	// those; the periodic sweep's full GCBlobs still catches any stray.
 	hashes := make(map[string]bool, len(sh.Files))
 	for _, f := range sh.Files {
-		if isHexHash(f.SHA256) {
+		if validHash(f.SHA256) {
 			hashes[f.SHA256] = true
 		}
 	}

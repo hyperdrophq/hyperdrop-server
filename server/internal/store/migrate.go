@@ -28,22 +28,6 @@ var (
 	ErrBadHash = fmt.Errorf("%w: malformed blob hash", ErrBadRequest)
 )
 
-// validHash guards every filesystem path built from a caller-supplied hash.
-// Only 64 lowercase hex characters — which cannot contain a separator or a dot
-// segment, so path traversal is impossible by construction.
-func validHash(hash string) bool {
-	if len(hash) != 64 {
-		return false
-	}
-	for i := 0; i < len(hash); i++ {
-		c := hash[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // HasBlob reports whether the content with this hash is already stored.
 func (s *Store) HasBlob(hash string) bool {
 	if !validHash(hash) {
@@ -101,35 +85,9 @@ func (s *Store) WriteBlobAt(hash string, r io.Reader, offset, total int64) error
 		return fmt.Errorf("%w: have %d, got %d", ErrBlobOffset, have, offset)
 	}
 
-	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
-	if err != nil {
+	complete, err := appendBlobPart(part, hash, r, offset, total)
+	if err != nil || !complete {
 		return err
-	}
-	n, copyErr := CopyBuffer(f, r)
-	if copyErr == nil {
-		copyErr = f.Sync()
-	}
-	if closeErr := f.Close(); copyErr == nil {
-		copyErr = closeErr
-	}
-	if copyErr != nil {
-		// Leave the partial in place: the next attempt resumes from whatever
-		// landed, which is the entire point of staging.
-		return copyErr
-	}
-	if total > 0 && offset+n < total {
-		return nil // more chunks to come; nothing to verify yet
-	}
-
-	got, err := hashFile(part)
-	if err != nil {
-		return err
-	}
-	if got != hash {
-		// Corruption, not congestion. Discard, so a retry starts clean rather
-		// than appending onto bad bytes forever.
-		os.Remove(part)
-		return ErrBlobCorrupt
 	}
 	return s.adoptBlob(part, hash)
 }

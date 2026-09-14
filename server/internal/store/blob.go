@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -99,16 +100,56 @@ func (s *Store) commitPart(part, final, hash string) (string, error) {
 // client must upload the bytes.
 var ErrNoBlob = errors.New("no such blob")
 
-func isHexHash(s string) bool {
-	if len(s) != 64 {
+// validHash guards every filesystem path built from a caller-supplied hash.
+// Only 64 lowercase hex characters — which cannot contain a separator or a dot
+// segment, so path traversal is impossible by construction.
+func validHash(hash string) bool {
+	if len(hash) != 64 {
 		return false
 	}
-	for _, c := range s {
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
 	return true
+}
+
+// appendBlobPart durably appends a chunk and verifies completed content.
+// Callers validate the path and offset and choose how to commit a verified part.
+func appendBlobPart(part, hash string, r io.Reader, offset, total int64) (bool, error) {
+	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return false, err
+	}
+	n, copyErr := CopyBuffer(f, r)
+	if copyErr == nil {
+		copyErr = f.Sync()
+	}
+	if closeErr := f.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		// Leave the partial in place: the next attempt resumes from whatever
+		// landed, which is the entire point of staging.
+		return false, copyErr
+	}
+	if total > 0 && offset+n < total {
+		return false, nil // more chunks to come; nothing to verify yet
+	}
+
+	got, err := hashFile(part)
+	if err != nil {
+		return false, err
+	}
+	if got != hash {
+		// Corruption, not congestion. Discard, so a retry starts clean rather
+		// than appending onto bad bytes forever.
+		os.Remove(part)
+		return false, ErrBlobCorrupt
+	}
+	return true, nil
 }
 
 // LinkExisting satisfies an upload from the blob store: when content with
@@ -119,7 +160,7 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64, cm CommitMeta
 	if !ValidRelPath(relPath) {
 		return FileEntry{}, fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
-	if !isHexHash(hash) {
+	if !validHash(hash) {
 		return FileEntry{}, fmt.Errorf("%w: sha256 must be 64 lowercase hex chars", ErrBadRequest)
 	}
 	// This is a commit like any PUT's, so it takes the same per-path lock.
