@@ -103,9 +103,11 @@ func (h *handler) createStreamShare(w http.ResponseWriter, r *http.Request) {
 			MTime time.Time `json:"mtime"`
 		} `json:"files"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, streamBodyLimit))
 	if err != nil {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large", "stream share request too large")
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
+			fmt.Sprintf("stream share request over %d bytes; a stream share describes at most %d files",
+				streamBodyLimit, streamManifestMaxFiles))
 		return
 	}
 	if len(body) > 0 {
@@ -118,8 +120,9 @@ func (h *handler) createStreamShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "a stream share needs at least one file")
 		return
 	}
-	if len(req.Files) > maxManifestFiles {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big", "too many files for one stream share")
+	if len(req.Files) > streamManifestMaxFiles {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
+			fmt.Sprintf("%d files; a stream share describes at most %d", len(req.Files), streamManifestMaxFiles))
 		return
 	}
 	if req.Name != "" {
@@ -316,9 +319,11 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 		Password         *string `json:"password"`
 		ExpiresInSeconds *int64  `json:"expiresInSeconds"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, streamBodyLimit))
 	if err != nil {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large", "stream share request too large")
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
+			fmt.Sprintf("stream share request over %d bytes; a stream share describes at most %d files",
+				streamBodyLimit, streamManifestMaxFiles))
 		return
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -339,8 +344,9 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 	if len(req.ReplaceFiles) > 0 {
 		fileSrc = req.ReplaceFiles
 	}
-	if len(fileSrc) > maxManifestFiles {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big", "too many files for one stream share")
+	if len(fileSrc) > streamManifestMaxFiles {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
+			fmt.Sprintf("%d files; a stream share takes at most %d at once", len(fileSrc), streamManifestMaxFiles))
 		return
 	}
 	seen := make(map[string]bool, len(fileSrc))

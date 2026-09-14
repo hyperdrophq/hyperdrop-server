@@ -1064,6 +1064,21 @@ const (
 	createBodyLimit  = 4 << 20
 )
 
+// Bounds for a STREAM share's manifest, which is the whole share: every file
+// the relay will ever serve is described in the create (or addFiles) request,
+// with mime and mtime beside path and size, and nothing arrives later. The
+// stored caps above size an OPTIONAL early-links manifest a client skips for
+// a big folder; a stream client cannot skip it, and an ordinary project
+// folder (node_modules, .git) runs to tens of thousands of files. What bounds
+// a stream manifest is the registry's memory (about 250 B an entry for the
+// life of the relay, so ~25 MB at the cap, times the per-owner share cap) and
+// the listing page rendered from it (about 330 B a row); the byte bound
+// leaves room for the long paths a dependency tree has.
+const (
+	streamManifestMaxFiles = 100000
+	streamBodyLimit        = 64 << 20
+)
+
 func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name   string `json:"name"`
