@@ -30,6 +30,7 @@ const streamCreateBodyOne = `{"name":"demo","files":[` +
 
 type streamShareOut struct {
 	ID    string `json:"id"`
+	Entry string `json:"entry"`
 	Files []struct {
 		Path string `json:"path"`
 		Slug string `json:"slug"`

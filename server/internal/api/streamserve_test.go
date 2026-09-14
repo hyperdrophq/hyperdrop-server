@@ -669,36 +669,3 @@ func TestAStreamShareNeverWritesToTheVolume(t *testing.T) {
 // public scope is password and name only, so /site must 404 outright rather
 // than relay index.html the way it would for a stored share holding one.
 // /view and /download, the ordinary slug routes, must still serve the identical bytes.
-func TestSiteRouteRefusesAStreamShare(t *testing.T) {
-	h := newTestStreamHandler(t)
-	mux := h.routes()
-	body := `{"name":"demo","files":[` +
-		`{"path":"index.html","size":5,"mime":"text/html","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
-	slug := sh.Files[0].Slug
-
-	serveStreamBody(t, h, sh.ID, users.AdminName, "hello")
-
-	for _, path := range []string{"/site/" + sh.ID + "/", "/site/" + sh.ID + "/index.html"} {
-		rec := doReq(t, mux, "GET", path, "", "")
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("GET %s = %d, want 404 (a stream share must never reach the site route): %s", path, rec.Code, rec.Body)
-		}
-	}
-
-	rec := doStreamGet(t, mux, "/view/"+sh.ID+"/"+slug, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/view status = %d, want 200: %s", rec.Code, rec.Body)
-	}
-	if rec.Body.String() != "hello" {
-		t.Fatalf("/view body = %q, want %q", rec.Body.String(), "hello")
-	}
-
-	rec = doStreamGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/download status = %d, want 200: %s", rec.Code, rec.Body)
-	}
-	if rec.Body.String() != "hello" {
-		t.Fatalf("/download body = %q, want %q", rec.Body.String(), "hello")
-	}
-}

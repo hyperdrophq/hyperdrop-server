@@ -69,7 +69,7 @@ func streamShareOf(rec stream.Record) store.Share {
 		ID: rec.ID, Name: rec.Name, Owner: rec.Owner, Folder: rec.Folder,
 		CreatedAt: rec.CreatedAt, PasswordHash: rec.PasswordHash,
 		PasswordGen: 1, Stream: true, Listing: rec.Listing, Media: rec.Media,
-		ExpiresAt: rec.ExpiresAt,
+		Entry: rec.Entry, ExpiresAt: rec.ExpiresAt,
 	}
 	for _, f := range rec.Files {
 		mt := f.MTime
@@ -92,7 +92,11 @@ func (h *handler) createStreamShare(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		ZipSize  int64  `json:"zipSize"`
 		Listing  bool   `json:"listing"`
-		Files    []struct {
+		// Entry: the relpath /share/{id} opens as a website, one of the
+		// manifest's files. The manifest is complete at creation, so an
+		// entry naming no file is refused here rather than resolved later.
+		Entry string `json:"entry"`
+		Files []struct {
 			Path  string    `json:"path"`
 			Size  int64     `json:"size"`
 			Mime  string    `json:"mime"`
@@ -146,8 +150,16 @@ func (h *handler) createStreamShare(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[f.Path] = true
 	}
+	if req.Entry != "" && (!store.ValidRelPath(req.Entry) || !seen[req.Entry]) {
+		writeError(w, http.StatusBadRequest, "entry must name a file of the share")
+		return
+	}
+	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != ""}) {
+		return
+	}
 	u := reqUser(r)
-	rec := stream.Record{Name: req.Name, Owner: u.Username, Folder: req.Folder, ZipSize: req.ZipSize, Listing: req.Listing}
+	rec := stream.Record{Name: req.Name, Owner: u.Username, Folder: req.Folder, ZipSize: req.ZipSize,
+		Listing: req.Listing, Entry: req.Entry}
 	for _, f := range req.Files {
 		rec.Files = append(rec.Files, stream.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
 	}
@@ -293,9 +305,13 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 			Mime  string    `json:"mime"`
 			MTime time.Time `json:"mtime"`
 		} `json:"replaceFiles"`
-		ZipSize          int64   `json:"zipSize"`
-		Listing          *bool   `json:"listing"`
-		Media            *bool   `json:"media"`
+		ZipSize int64 `json:"zipSize"`
+		Listing *bool `json:"listing"`
+		Media   *bool `json:"media"`
+		// Entry: absent = unchanged, "" = no website, a relpath = the page
+		// the link opens, which must be a file the relay serves once the
+		// files of this same request are in.
+		Entry            *string `json:"entry"`
 		Name             *string `json:"name"`
 		Password         *string `json:"password"`
 		ExpiresInSeconds *int64  `json:"expiresInSeconds"`
@@ -310,7 +326,8 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.AddFiles) == 0 && len(req.ReplaceFiles) == 0 && req.Listing == nil &&
-		req.Media == nil && req.Name == nil && req.Password == nil && req.ExpiresInSeconds == nil {
+		req.Media == nil && req.Entry == nil && req.Name == nil && req.Password == nil &&
+		req.ExpiresInSeconds == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
@@ -364,17 +381,32 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such stream share")
 		return
 	}
-	// A stream share has no entry page, so that answer cannot collide here;
-	// the shared rule still owns the wording of the one that can.
-	opens := linkOpens{Listing: current.Listing, Gallery: current.Media}
+	// The opens rule is asked of the RESULTING state, the way a stored
+	// share's edit asks it.
+	opens := linkOpens{Listing: current.Listing, Gallery: current.Media, Entry: current.Entry != ""}
 	if req.Listing != nil {
 		opens.Listing = *req.Listing
 	}
 	if req.Media != nil {
 		opens.Gallery = *req.Media
 	}
+	if req.Entry != nil {
+		opens.Entry = *req.Entry != ""
+	}
 	if refuseOpens(w, opens) {
 		return
+	}
+	if req.Entry != nil && *req.Entry != "" {
+		// The page must be a file the relay will serve: one it holds, or
+		// one this same request adds.
+		if !store.ValidRelPath(*req.Entry) {
+			writeError(w, http.StatusBadRequest, "entry must name a file of the share")
+			return
+		}
+		if _, ok := fileByPath(streamShareOf(current), *req.Entry); !ok && !seen[*req.Entry] {
+			writeError(w, http.StatusBadRequest, "entry must name a file of the share")
+			return
+		}
 	}
 	rec := current
 	files := make([]stream.File, 0, len(fileSrc))
@@ -405,7 +437,7 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 		}
 		hash = &h
 	}
-	meta := stream.Meta{Listing: req.Listing, Media: req.Media, Name: req.Name, PasswordHash: hash}
+	meta := stream.Meta{Listing: req.Listing, Media: req.Media, Entry: req.Entry, Name: req.Name, PasswordHash: hash}
 	if req.ExpiresInSeconds != nil {
 		meta.SetExpiry = true
 		if *req.ExpiresInSeconds > 0 {
@@ -414,7 +446,7 @@ func (h *handler) patchStreamShare(w http.ResponseWriter, r *http.Request) {
 			meta.ExpiresAt = clampExpiry(u.MaxShareTTLSeconds, &exp, now)
 		}
 	}
-	if req.Listing != nil || req.Media != nil || req.Name != nil || req.Password != nil || req.ExpiresInSeconds != nil {
+	if req.Listing != nil || req.Media != nil || req.Entry != nil || req.Name != nil || req.Password != nil || req.ExpiresInSeconds != nil {
 		rec, err = h.streamReg.PatchMeta(id, u.Username, meta)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "no such stream share")

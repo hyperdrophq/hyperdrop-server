@@ -71,7 +71,9 @@ func (g *Registry) SetListing(id, owner string, listing bool) (Record, error) {
 // Meta is the share-level fields a PATCH can change without touching files.
 type Meta struct {
 	Listing, Media *bool
-	Name           *string
+	// Entry: nil = unchanged, pointer to "" = no website, otherwise the page.
+	Entry *string
+	Name  *string
 	// PasswordHash: nil = unchanged, pointer to "" = remove, otherwise set.
 	PasswordHash *string
 	SetExpiry    bool
@@ -85,6 +87,9 @@ func (g *Registry) PatchMeta(id, owner string, meta Meta) (Record, error) {
 		}
 		if meta.Media != nil {
 			rec.Media = *meta.Media
+		}
+		if meta.Entry != nil {
+			rec.Entry = *meta.Entry
 		}
 		// A last-resort clamp, not the validation. What a link opens is one
 		// question, and the API refuses a PATCH whose RESULTING state answers

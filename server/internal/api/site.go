@@ -309,11 +309,12 @@ func isHTML(mimeType string) bool {
 // gated by siteGate rather than by the cookie: its pages are served under a
 // grant carried in the address, which their relative references inherit.
 //
-// A stream share answers 404 here: the stream share design spec excludes the
-// site route deliberately, a stream share's scope being password and name only.
+// A stream share's pages come the same way, relayed off the sharer's Mac
+// through serveFile's stream twin: the sandbox, the origin split and the
+// grant are the route's, whatever holds the bytes.
 func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 	var sc siteCtx
-	h.serveFile(w, r, fileRoute{inline: true, refuseStream: true,
+	h.serveFile(w, r, fileRoute{inline: true,
 		gate: func(w http.ResponseWriter, r *http.Request, sh store.Share) (proven, done bool) {
 			sc, proven, done = h.siteGate(w, r, sh)
 			return proven, done

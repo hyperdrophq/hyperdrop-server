@@ -50,12 +50,8 @@ type fileRoute struct {
 	// carry a cookie, so they carry a grant in the address (siteGate). It
 	// answers proven when the request already holds one, and done when it
 	// wrote the response itself.
-	gate func(w http.ResponseWriter, r *http.Request, sh store.Share) (proven, done bool)
-	// refuseStream answers a stream share 404 outright. /site takes it: the design
-	// spec excludes the site route from stream shares, whose scope is
-	// password and name only.
-	refuseStream bool
-	resolve      func(*http.Request, store.Share) resolution
+	gate    func(w http.ResponseWriter, r *http.Request, sh store.Share) (proven, done bool)
+	resolve func(*http.Request, store.Share) resolution
 }
 
 // slugResolve addresses a file by its public slug: /view and /download.
@@ -82,10 +78,6 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// `hyperdrop fetch`): that read is authenticated, not public, and without
 	// it the owner could receive files they can never open.
 	if sh.Receive && !(rt.allowBearer && h.bearerOwns(r, sh)) {
-		http.NotFound(w, r)
-		return
-	}
-	if rt.refuseStream && sh.Stream {
 		http.NotFound(w, r)
 		return
 	}
