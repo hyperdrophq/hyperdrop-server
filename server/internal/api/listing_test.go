@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -24,8 +26,12 @@ func TestListingFilenameLinksToView(t *testing.T) {
 		"IMG_1.jpg":      "a",
 		"notes/day1.txt": "b",
 	})
-	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
 	for file, base := range map[string]string{"IMG_1.jpg": "IMG_1.jpg", "notes/day1.txt": "day1.txt"} {
+		dir := ""
+		if file == "notes/day1.txt" {
+			dir = "?dir=notes"
+		}
+		body := doReq(t, h, "GET", "/share/"+id+dir, "", "").Body.String()
 		want := `<a class="name" href="/view/` + id + `/` + slugs[file] + `">` + base + `</a>`
 		if !strings.Contains(body, want) {
 			t.Errorf("listing missing clickable name %q", want)
@@ -45,45 +51,64 @@ func TestListingPageMultiFile(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"IMG_1.jpg", // root file basename
-		"day1.txt",  // nested file shown by basename
-		">notes<",   // folder summary shows the folder name
+		"IMG_1.jpg",                          // root file basename
+		`href="/share/` + id + `?dir=notes"`, // the folder is a link to its own page
+		">notes<",
 		`href="/view/` + id + `/` + slugs["IMG_1.jpg"] + `"`,
 		`href="/download/` + id + `/` + slugs["IMG_1.jpg"] + `"`,
-		`href="/view/` + id + `/` + slugs["notes/day1.txt"] + `"`,
 		`href="/zip/` + id + `"`,
 		"<title>vacation",
-		"<details",    // collapsible tree
 		"Shared with", // footer
 		"<svg",        // inline brand mark
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("listing missing %q", want)
+			t.Errorf("root page missing %q", want)
 		}
 	}
-	if strings.Contains(body, "notes/day1.txt") {
-		t.Errorf("full slash path leaked into the page")
+	// The root page describes the folder and holds nothing from inside it.
+	for _, leak := range []string{"day1.txt", "notes/day1.txt", slugs["notes/day1.txt"], "<details", "<script", `class="crumbs"`} {
+		if strings.Contains(body, leak) {
+			t.Errorf("root page must not contain %q", leak)
+		}
 	}
 	if strings.Contains(body, "/view/"+id+"/IMG_1.jpg") {
 		t.Errorf("listing leaks filename-based href")
 	}
-	if strings.Contains(body, "<script") {
-		t.Errorf("page must not contain JavaScript")
-	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("Content-Type = %q", ct)
+	}
+
+	// The folder page holds the file, by basename, with breadcrumbs back.
+	rec = doReq(t, h, "GET", "/share/"+id+"?dir=notes", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("folder page status = %d: %s", rec.Code, rec.Body)
+	}
+	body = rec.Body.String()
+	for _, want := range []string{
+		"day1.txt",
+		`href="/view/` + id + `/` + slugs["notes/day1.txt"] + `"`,
+		`href="/download/` + id + `/` + slugs["notes/day1.txt"] + `"`,
+		`class="crumbs"`,
+		`<a href="/share/` + id + `">vacation</a>`,
+		"<span>notes</span>",
+		`href="/zip/` + id + `"`, // the zip stays the whole share
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("folder page missing %q", want)
+		}
+	}
+	for _, leak := range []string{"IMG_1.jpg", "notes/day1.txt", "<script"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("folder page must not contain %q", leak)
+		}
 	}
 }
 
 func TestListingEscapesFilenames(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "esc")
-	// Note: no %2F here (unlike an earlier version of this test) — Go's
-	// ServeMux unescapes the whole {path...} wildcard tail in one shot, so a
-	// %2F would decode to a literal "/" and legitimately split the upload
-	// into a nested folder (buildTree correctly treats any "/" in the
-	// decoded relpath as a directory separator), which is a different thing
-	// than what this test means to exercise: HTML-escaping of a filename.
+	// ServeMux decodes the upload path; escaped angle brackets belong to
+	// the filename and must be escaped again when rendered as HTML.
 	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/%3Cb%3Eevil%3Ci%3E.txt", testToken, "x")
 	if rec.Code != 201 {
 		t.Fatalf("upload status = %d body %s", rec.Code, rec.Body)
@@ -99,8 +124,7 @@ func TestListingEscapesFilenames(t *testing.T) {
 	}
 }
 
-// Folder names render in the tree's <summary> — hostile ones must be escaped
-// exactly like filenames.
+// Folder rows and breadcrumbs escape folder names just like filenames.
 func TestListingEscapesFolderNames(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "escdir")
@@ -116,6 +140,14 @@ func TestListingEscapesFolderNames(t *testing.T) {
 	}
 	if !strings.Contains(body, "&lt;img&gt;") {
 		t.Errorf("escaped folder name not shown; body: %s", body)
+	}
+	page := doReq(t, h, "GET", "/share/"+id+"?dir="+url.QueryEscape("<img>"), "", "")
+	if page.Code != 200 {
+		t.Fatalf("folder page status = %d", page.Code)
+	}
+	folder := page.Body.String()
+	if strings.Contains(folder, "<img>") || !strings.Contains(folder, "<span>&lt;img&gt;</span>") {
+		t.Errorf("breadcrumb must show the escaped folder name; body: %s", folder)
 	}
 }
 
@@ -206,31 +238,6 @@ func TestListingUnknown404(t *testing.T) {
 	h := newTestAPI(t)
 	if rec := doReq(t, h, "GET", "/share/zzzzzzzzzz", "", ""); rec.Code != 404 {
 		t.Errorf("status = %d, want 404", rec.Code)
-	}
-}
-
-func TestBuildTreeNestsAndSorts(t *testing.T) {
-	tree := buildTree([]listingFile{
-		{Name: "z.txt", View: "v1", Down: "d1", Size: "1 B"},
-		{Name: "b/inner/deep.txt", View: "v2", Down: "d2", Size: "1 B"},
-		{Name: "b/a.txt", View: "v3", Down: "d3", Size: "1 B"},
-		{Name: "A.txt", View: "v4", Down: "d4", Size: "1 B"},
-	}, nil)
-	if len(tree.Dirs) != 1 || tree.Dirs[0].Name != "b" {
-		t.Fatalf("root dirs = %+v, want [b]", tree.Dirs)
-	}
-	if got := []string{tree.Files[0].Name, tree.Files[1].Name}; got[0] != "A.txt" || got[1] != "z.txt" {
-		t.Errorf("root files = %v, want case-insensitive sorted [A.txt z.txt]", got)
-	}
-	b := tree.Dirs[0]
-	if b.Count != 2 {
-		t.Errorf("b.Count = %d, want 2 (files anywhere beneath)", b.Count)
-	}
-	if len(b.Dirs) != 1 || b.Dirs[0].Name != "inner" || len(b.Files) != 1 || b.Files[0].Name != "a.txt" {
-		t.Errorf("b = %+v, want dir inner + file a.txt", b)
-	}
-	if b.Dirs[0].Files[0].Name != "deep.txt" {
-		t.Errorf("deep file = %+v", b.Dirs[0].Files[0])
 	}
 }
 
@@ -359,6 +366,100 @@ func TestCreateRefusesListingWithAnotherAnswer(t *testing.T) {
 	} {
 		if rec := doReq(t, h, "POST", "/api/shares", testToken, body); rec.Code != 400 {
 			t.Errorf("%s -> %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// A folder row is counted and sized by everything beneath it, so a visitor
+// knows what they are opening.
+func TestListingFolderRowCarriesCountAndSize(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
+		"root.txt":        "r",
+		"docs/a.txt":      "aaaa",
+		"docs/deep/b.txt": "bbbbbb",
+	})
+	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
+	if !strings.Contains(body, `<span class="count">2 files</span>`) {
+		t.Errorf("docs row should count the two files beneath it: %s", body)
+	}
+	if !strings.Contains(body, `<span class="size">`+humanSize(10)+`</span>`) {
+		t.Errorf("docs row should size the ten bytes beneath it: %s", body)
+	}
+}
+
+// An unknown folder is a share-scoped 404, like an unknown slug; so is a
+// folder that is not a clean relpath.
+func TestListingUnknownFolderIs404(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{"a.txt": "a", "d/b.txt": "b"})
+	for _, dir := range []string{"nope", "d/nope", "a.txt", ".", "..", "d/../d", "/d", "d/", "d//x", "d\\x", "d\x00"} {
+		rec := doReq(t, h, "GET", "/share/"+id+"?dir="+url.QueryEscape(dir), "", "")
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("dir %q: status = %d, want 404", dir, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "Powered by") {
+			t.Errorf("dir %q: missing branded 404 page", dir)
+		}
+	}
+}
+
+// A gallery share and a website share list only under ?files=1, so every
+// folder link and breadcrumb on their listing keeps that flag.
+func TestListingFolderLinksKeepFilesFlag(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := shareWithFiles(t, h, "site", map[string]string{
+		"index.html":    "<p>hi</p>",
+		"assets/a.css":  "p{}",
+		"assets/x/b.js": "1",
+	})
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"entry":"index.html"}`)
+	if rec.Code != 200 {
+		t.Fatalf("set entry: %d %s", rec.Code, rec.Body)
+	}
+	body := doReq(t, h, "GET", "/share/"+id+"?files=1", "", "").Body.String()
+	if !strings.Contains(body, `href="/share/`+id+`?dir=assets&amp;files=1"`) {
+		t.Errorf("folder link lost files=1: %s", body)
+	}
+	body = doReq(t, h, "GET", "/share/"+id+"?dir=assets&files=1", "", "").Body.String()
+	if !strings.Contains(body, `href="/share/`+id+`?files=1">site</a>`) {
+		t.Errorf("root crumb lost files=1: %s", body)
+	}
+	if !strings.Contains(body, `href="/share/`+id+`?dir=assets%2Fx&amp;files=1"`) {
+		t.Errorf("nested folder link lost files=1 or its escaping: %s", body)
+	}
+	// Without the flag the site share redirects to its entry page.
+	rec = doReq(t, h, "GET", "/share/"+id+"?dir=assets", "", "")
+	if rec.Code != http.StatusFound {
+		t.Errorf("a site share without files=1 should redirect to the site, got %d", rec.Code)
+	}
+}
+
+func TestListingGalleryFolderLinksKeepFilesFlag(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaShare(t, h, map[string]string{
+		"root.jpg": "photo", "trip/day/beach.jpg": "photo",
+	})
+	for _, tc := range []struct {
+		dir  string
+		want []string
+	}{
+		{"", []string{`href="/share/` + id + `?dir=trip&amp;files=1"`}},
+		{"trip", []string{`href="/share/` + id + `?dir=trip%2Fday&amp;files=1"`, `href="/share/` + id + `?files=1">Iceland</a>`}},
+		{"trip/day", []string{`href="/share/` + id + `?dir=trip&amp;files=1">trip</a>`, `<span>day</span>`, `beach.jpg`}},
+	} {
+		rec := doReq(t, h, "GET", folderHref(id, tc.dir, true), "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("folder %q: status %d", tc.dir, rec.Code)
+		}
+		body := rec.Body.String()
+		for _, want := range tc.want {
+			if !strings.Contains(body, want) {
+				t.Errorf("folder %q: missing %q", tc.dir, want)
+			}
+		}
+		if strings.Contains(body, "<script") {
+			t.Errorf("folder %q rendered gallery JavaScript", tc.dir)
 		}
 	}
 }

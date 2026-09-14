@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{template "favicon"}}
-<title>{{.Title}} — HyperDrop</title>
+<title>{{.Title}} - HyperDrop</title>
 {{.OG}}
 <style>
   :root {
@@ -32,34 +32,27 @@
     border-radius: 9px; box-shadow: 0 1px 4px rgba(107, 82, 242, .35);
   }
   .zip:hover { filter: brightness(1.07); text-decoration: none; }
-  .filter { display: flex; align-items: center; gap: .6rem; margin: 0 0 .9rem; }
-  .filter input { flex: 1; min-width: 0; padding: .45rem .6rem; font: inherit; font-size: .92rem;
-                  color: inherit; background: var(--card, transparent);
-                  border: 1px solid var(--hairline); border-radius: 8px; }
-  .filter input:focus { outline: 2px solid var(--sky); outline-offset: 1px; }
-  .hidden { display: none !important; }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem;
+            margin: 0 0 .7rem; font-size: .9rem; color: var(--muted); }
+  .crumbs a { color: var(--indigo); }
+  .crumbs span { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+  .crumbs .sep { color: var(--muted); font-weight: 400; }
   .empty { color: var(--muted); padding: 1.2rem 0; }
-  .row { display: flex; align-items: baseline; gap: .8rem;
-         padding: .45rem .3rem; border-top: 1px solid var(--hairline); }
-  .row .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .row, .folder { display: flex; align-items: baseline; gap: .8rem;
+                  padding: .45rem .3rem; border-top: 1px solid var(--hairline); }
+  .row .name, .folder .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   a.name { color: var(--ink); }
-  .row .size { color: var(--muted); font-size: .82rem;
+  a.folder { color: var(--ink); text-decoration: none; }
+  a.folder .name { font-weight: 600; }
+  a.folder:hover .name { text-decoration: underline; }
+  .folder .mark { flex: none; align-self: center; color: var(--muted); }
+  .row .size, .folder .size { color: var(--muted); font-size: .82rem;
                font-family: ui-monospace, Menlo, monospace; white-space: nowrap; }
   .row .actions { white-space: nowrap; font-size: .9rem; }
+  .count { color: var(--muted); font-weight: 400; font-size: .8rem; white-space: nowrap; }
   a { color: var(--indigo); text-decoration: none; }
   a:hover { text-decoration: underline; }
   @media (prefers-color-scheme: dark) { a { color: var(--sky); } }
-  details.dir { border-top: 1px solid var(--hairline); }
-  details.dir > summary {
-    cursor: pointer; list-style: none; display: flex; align-items: center;
-    gap: .5rem; padding: .45rem .3rem; font-weight: 600; user-select: none;
-  }
-  details.dir > summary > span:first-of-type { min-width: 0; overflow-wrap: anywhere; }
-  details.dir > summary::-webkit-details-marker { display: none; }
-  .chev { flex: none; transition: transform .12s ease; color: var(--muted); }
-  details[open] > summary .chev { transform: rotate(90deg); }
-  .count { color: var(--muted); font-weight: 400; font-size: .8rem; }
-  .children { margin-left: .55rem; padding-left: .8rem; border-left: 1px solid var(--hairline); }
   footer { margin-top: 2.5rem; padding: .9rem 0; border-top: 1px solid var(--hairline);
            display: flex; align-items: center; gap: .45rem;
            color: var(--muted); font-size: .8rem; }
@@ -82,69 +75,19 @@
 <hr class="rule">
 {{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/zip/{{.ID}}">Download all (.zip)</a>{{end}}
 {{if .Offline}}<div class="note">The person sharing this is offline right now. The download links will work again when they reconnect.</div>{{end}}
-{{if .Filter}}<div class="filter"><input id="q" type="search" placeholder="Filter {{.Count}} files by file or folder name…" autocomplete="off" spellcheck="false"><span id="qn" class="meta"></span></div>{{end}}
+{{if .Page.Crumbs}}<nav class="crumbs">{{range $i, $c := .Page.Crumbs}}{{if $i}}<span class="sep">›</span>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Name}}</a>{{else}}<span>{{$c.Name}}</span>{{end}}{{end}}</nav>{{end}}
 <main>
-{{if or .Count .Tree.Dirs}}{{template "node" .Tree}}{{else}}<div class="empty">No files yet.</div>{{end}}
-</main>
-<footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span>{{if .Gallery}}<span class="sp"></span><a href="{{.Gallery}}">View as a gallery</a>{{end}}</footer>
-{{if .Filter}}<script>
-// Client-side filter: a share with thousands of rows is otherwise navigable
-// only by Cmd-F over a multi-megabyte page. Matching is a case-insensitive
-// substring of the FILE name OR of any FOLDER name on its path — searching
-// "2024" should find the folder called 2024 and everything in it, not
-// nothing. A directory hides when neither it nor anything inside it matches,
-// and opens while a filter is active so matches aren't buried in a collapsed
-// <details>.
-(function () {
-  const q = document.getElementById("q"), out = document.getElementById("qn");
-  const rows = Array.from(document.querySelectorAll("main .row"));
-  const dirs = Array.from(document.querySelectorAll("main details.dir"));
-  const names = rows.map(r => (r.querySelector(".name")?.textContent || "").toLowerCase());
-  const dirNames = dirs.map(d => (d.querySelector(":scope > summary > span")?.textContent || "").toLowerCase());
-  let timer;
-  function apply() {
-    const term = q.value.trim().toLowerCase();
-    // Which directories match by their own name: everything inside one of
-    // those counts as a match, however deep.
-    const selfHit = dirNames.map(n => term !== "" && n.includes(term));
-    const inHitDir = dirs.map((d, i) => selfHit[i] || dirs.some((o, j) => selfHit[j] && o !== d && o.contains(d)));
-    let shown = 0;
-    rows.forEach((row, i) => {
-      const underHit = dirs.some((d, j) => inHitDir[j] && d.contains(row));
-      const hit = term === "" || names[i].includes(term) || underHit;
-      row.classList.toggle("hidden", !hit);
-      if (hit) shown++;
-    });
-    // A directory is relevant if its own name matched or it still contains a
-    // visible row, and its count must describe what's VISIBLE — leaving
-    // "314 files" next to one match reads as a broken filter.
-    dirs.forEach((d, i) => {
-      const visible = d.querySelectorAll(".row:not(.hidden)").length;
-      const hit = term === "" || inHitDir[i] || visible > 0;
-      d.classList.toggle("hidden", !hit);
-      if (term !== "" && hit) d.open = true;
-      const c = d.querySelector(":scope > summary .count");
-      if (c) {
-        const total = c.dataset.total;
-        const n = term === "" ? total : visible;
-        c.textContent = term === "" && total === "0" ? "empty" :
-          n + " file" + (n === "1" || n === 1 ? "" : "s") +
-          (term !== "" && visible < Number(total) ? " matching" : "");
-      }
-    });
-    out.textContent = term === "" ? "" : shown + " of " + rows.length + " match";
-  }
-  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(apply, 120); });
-  q.addEventListener("search", apply);
-})();
-</script>{{end}}
-</body>
-</html>
-{{define "node"}}{{range .Dirs}}<details class="dir"{{if .Open}} open{{end}}>
-<summary><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1 L7 5 L3 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.Name}}</span><span class="count" data-total="{{.Count}}">{{if .Count}}{{.Count}} file{{if ne .Count 1}}s{{end}}{{else}}empty{{end}}</span></summary>
-<div class="children">{{template "node" .}}</div>
-</details>{{end}}{{range .Files}}<div class="row">
+{{range .Page.Dirs}}<a class="folder" href="{{.Href}}">
+<svg class="mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4.5A1.5 1.5 0 0 1 3 3h3.3l1.5 1.5H13a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+<span class="name">{{.Name}}</span>
+<span class="size">{{.Size}}</span>
+<span class="count">{{if .Count}}{{.Count}} file{{if ne .Count 1}}s{{end}}{{else}}empty{{end}}</span>
+</a>{{end}}{{range .Page.Files}}<div class="row">
 <a class="name" href="{{.View}}">{{.Name}}</a>
 <span class="size">{{.Size}}</span>
 <span class="actions"><a href="{{.View}}">View</a> · <a href="{{.Down}}">Download</a></span>
-</div>{{end}}{{end}}
+</div>{{end}}{{if and (not .Page.Dirs) (not .Page.Files)}}<div class="empty">{{if .Page.Dir}}Nothing in this folder.{{else}}No files yet.{{end}}</div>{{end}}
+</main>
+<footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span>{{if .Gallery}}<span class="sp"></span><a href="{{.Gallery}}">View as a gallery</a>{{end}}</footer>
+</body>
+</html>

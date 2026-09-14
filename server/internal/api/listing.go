@@ -4,107 +4,26 @@ import (
 	"fmt"
 	"html/template"
 	"hyperdrop/server/internal/bytefmt"
+	"hyperdrop/server/internal/store"
 	"net/http"
 	"sort"
 	"strings"
 )
 
-// The share listing page: branded, folder-aware, fully self-contained
-// (inline CSS + SVG, no JavaScript except the pending-upload poller, which
-// appears only while a manifest file is still uploading). Folders are
-// native <details> disclosures — collapsible with zero script.
+// The share listing page: branded, fully self-contained (inline CSS + SVG,
+// no JavaScript except the pending-upload poller on the waiting page). It
+// shows ONE folder at a time with breadcrumbs, so a visitor never downloads
+// the whole file list and the server never builds a whole-share tree per
+// request (folderview.go).
 var listingTmpl = page("listing", "listing.html")
 
-// listingFile is one file row. Name is display-only (basename after tree
-// building); View/Down are prebuilt slug hrefs so URLs never carry names.
+// listingFile is one file row. Name is display-only (basename within the
+// current folder); View/Down are prebuilt slug hrefs so URLs never carry names.
 type listingFile struct {
 	Name string
 	View string
 	Down string
 	Size string
-}
-
-// treeNode is one folder level of a share's file tree.
-type treeNode struct {
-	Name  string
-	Count int // files anywhere beneath this node
-	Dirs  []*treeNode
-	Files []listingFile
-	// Open renders this directory expanded. Set per node (not read off the
-	// page data) because the recursive "node" template rebinds $ to the node
-	// it was handed.
-	Open bool
-	// byName indexes Dirs while the tree is being built. A linear scan per
-	// path segment made buildTree O(files × sibling dirs) — a node_modules-
-	// shaped share (50k files over 5k sibling directories) is ~10^8 string
-	// compares per uncached /share request on a 1-vCPU box. Dropped after the
-	// build so it never reaches the template.
-	byName map[string]*treeNode
-}
-
-// setTreeOpen marks every directory in the tree expanded (or not).
-func setTreeOpen(n *treeNode, open bool) {
-	if n == nil {
-		return
-	}
-	n.Open = open
-	for _, d := range n.Dirs {
-		setTreeOpen(d, open)
-	}
-}
-
-// buildTree turns slash-separated relative paths (in Name) into a nested
-// tree: folders first, then files, both sorted case-insensitively; file
-// Names are reduced to basenames. folders are the share's explicit folder
-// records, seeded as nodes that raise no count: an empty one renders as a
-// folder with nothing in it.
-func buildTree(files []listingFile, folders []string) *treeNode {
-	root := &treeNode{}
-	for _, f := range files {
-		segs := strings.Split(f.Name, "/")
-		node := root
-		for _, dir := range segs[:len(segs)-1] {
-			node.Count++
-			node = node.child(dir)
-		}
-		node.Count++
-		f.Name = segs[len(segs)-1]
-		node.Files = append(node.Files, f)
-	}
-	for _, d := range folders {
-		node := root
-		for _, dir := range strings.Split(d, "/") {
-			node = node.child(dir)
-		}
-	}
-	root.sortRec()
-	return root
-}
-
-func (n *treeNode) child(name string) *treeNode {
-	if d, ok := n.byName[name]; ok {
-		return d
-	}
-	d := &treeNode{Name: name}
-	if n.byName == nil {
-		n.byName = map[string]*treeNode{}
-	}
-	n.byName[name] = d
-	n.Dirs = append(n.Dirs, d)
-	return d
-}
-
-// sortRec orders each level case-insensitively and releases the build index.
-// The sort keys are computed once per node rather than inside the comparator,
-// which used to lowercase both operands on every one of the O(n log n)
-// comparisons.
-func (n *treeNode) sortRec() {
-	n.byName = nil
-	sortByLowerName(n.Dirs, func(d *treeNode) string { return d.Name })
-	sortByLowerName(n.Files, func(f listingFile) string { return f.Name })
-	for _, d := range n.Dirs {
-		d.sortRec()
-	}
 }
 
 func sortByLowerName[T any](items []T, name func(T) string) {
@@ -134,14 +53,9 @@ type listingData struct {
 	Folder    bool
 	Count     int
 	TotalSize string
-	Tree      *treeNode
-	// Expand: open every directory on load. Cheap and friendly for a normal
-	// share; past listingCollapseAbove files it makes the browser lay out
-	// thousands of rows at once, so big shares open collapsed instead.
-	Expand bool
-	// Filter: show the name filter box (only worth its script past a size
-	// where scanning by eye stops working).
-	Filter bool
+	// Page is the one folder this response shows: its breadcrumbs, its
+	// subfolder rows and the files directly in it.
+	Page folderPage
 	// Site is the /site URL of this share's entry point, when it has one that
 	// resolves. Non-empty only on ?files=1, since otherwise the page would
 	// have redirected there.
@@ -228,23 +142,46 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = fmt.Sprintf("%d files", len(sh.Files))
 	}
-	var total int64
-	files := make([]listingFile, 0, len(sh.Files))
-	for _, f := range sh.Files {
-		total += f.Size
-		files = append(files, listingFile{
-			Name: f.Path,
-			View: viewURL(sh, f, grant),
-			Down: "/download/" + id + "/" + f.Slug,
-			Size: humanSize(f.Size),
-		})
+	// The folder shown: the root, or the dir query parameter, which must be
+	// a clean relpath naming a folder of the share. Anything else is the
+	// same 404 an unknown slug gets.
+	dir := r.URL.Query().Get("dir")
+	if dir != "" && !store.ValidRelPath(dir) {
+		h.notFoundPage(w, r)
+		return
 	}
-	tree := buildTree(files, sh.Folders)
-	setTreeOpen(tree, len(sh.Files) <= listingCollapseAbove)
+	var total int64
+	// Iterate the manifest without copying it. Only direct children need
+	// file links; deeper entries contribute their count and bytes alone.
+	prefix := ""
+	if dir != "" {
+		prefix = dir + "/"
+	}
+	entries := func(yield func(folderEntry) bool) {
+		for _, f := range sh.Files {
+			total += f.Size
+			e := folderEntry{Path: f.Path, Size: f.Size}
+			if rest, ok := strings.CutPrefix(f.Path, prefix); ok && !strings.Contains(rest, "/") {
+				e.View = viewURL(sh, f, grant)
+				e.Down = "/download/" + id + "/" + f.Slug
+			}
+			if !yield(e) {
+				return
+			}
+		}
+	}
+	page, ok := folderView(entries, sh.Folders, dir)
+	if !ok {
+		h.notFoundPage(w, r)
+		return
+	}
+	filesFlag := r.URL.Query().Get("files") == "1"
+	for i := range page.Dirs {
+		page.Dirs[i].Href = folderHref(id, page.Dirs[i].Path, filesFlag)
+	}
+	page.Crumbs = crumbsFor(id, title, dir, filesFlag)
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
-		TotalSize: humanSize(total), Tree: tree,
-		Expand:  len(sh.Files) <= listingCollapseAbove,
-		Filter:  len(sh.Files) >= listingFilterAbove,
+		TotalSize: humanSize(total), Page: page,
 		Site:    siteEntryURL(sh, grant),
 		Gallery: galleryBackURL(sh),
 		Offline: sh.Stream && !h.streamReg.Online(sh.ID),
@@ -253,14 +190,6 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
 	listingTmpl.Execute(w, data)
 }
-
-// Listing behaviour thresholds. Below collapse, everything opens as before;
-// at/above filter, the page gains a name filter (a thousand rows can't be
-// scanned by eye).
-const (
-	listingCollapseAbove = 200
-	listingFilterAbove   = 50
-)
 
 // humanSize renders a size in binary units (1024): the listing page and the
 // preview cards. byteText (health.go) is the decimal twin; both share

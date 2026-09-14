@@ -29,15 +29,15 @@ func TestNegotiateEncodingPrefersZstdThenGzip(t *testing.T) {
 	}
 }
 
-// The listing is the payload this exists for: ~215 bytes of HTML per file,
-// which compresses roughly 10:1 on a link where every byte costs.
+// Folder pages negotiate compression and decode to the same complete HTML
+// as an uncompressed response.
 func TestListingIsCompressedOnTheWire(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"a/one.txt": "alpha", "a/two.txt": "beta", "b/three.txt": "gamma",
 	})
 
-	plain := doReq(t, h, "GET", "/share/"+id, "", "")
+	plain := doReq(t, h, "GET", "/share/"+id+"?dir=a", "", "")
 	if enc := plain.Header().Get("Content-Encoding"); enc != "" {
 		t.Fatalf("no Accept-Encoding but got Content-Encoding %q", enc)
 	}
@@ -49,7 +49,7 @@ func TestListingIsCompressedOnTheWire(t *testing.T) {
 		{"gzip", "gzip", func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) }},
 		{"zstd", "zstd", func(r io.Reader) (io.Reader, error) { d, e := zstd.NewReader(r); return d.IOReadCloser(), e }},
 	} {
-		req := httptest.NewRequest("GET", "/share/"+id, nil)
+		req := httptest.NewRequest("GET", "/share/"+id+"?dir=a", nil)
 		req.Header.Set("Accept-Encoding", tc.accept)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -70,7 +70,7 @@ func TestListingIsCompressedOnTheWire(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s decode: %v", tc.accept, err)
 		}
-		if !strings.Contains(string(body), "one.txt") || !strings.Contains(string(body), "</html>") {
+		if string(body) != plain.Body.String() || !strings.Contains(string(body), "one.txt") {
 			t.Fatalf("%s body is not the full listing (%d bytes)", tc.accept, len(body))
 		}
 		if rec.Body.Len() >= len(body) {
