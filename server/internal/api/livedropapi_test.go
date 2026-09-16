@@ -10,25 +10,25 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/livedrop"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/stream"
 )
 
-// streamCreateBody is the manifest for a two-file stream share, used by most
-// tests here. Two files (not one) so /share renders the listing page instead of
+// liveDropCreateBody is the manifest for a two-file live drop, used by most
+// tests here. Two files (not one) so /drop renders the listing page instead of
 // 302ing to the lone file's /view URL.
-const streamCreateBody = `{"name":"demo","files":[` +
+const liveDropCreateBody = `{"name":"demo","files":[` +
 	`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
 	`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 	`]}`
 
-// streamCreateBodyOne is a single-file manifest, used where the test wants the
-// file's own slug (for /view and /download URLs) and does not care about /share.
-const streamCreateBodyOne = `{"name":"demo","files":[` +
+// liveDropCreateBodyOne is a single-file manifest, used where the test wants the
+// file's own slug (for /view and /download URLs) and does not care about /drop.
+const liveDropCreateBodyOne = `{"name":"demo","files":[` +
 	`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 	`]}`
 
-type streamShareOut struct {
+type liveDropOut struct {
 	ID    string `json:"id"`
 	Entry string `json:"entry"`
 	Files []struct {
@@ -37,28 +37,28 @@ type streamShareOut struct {
 	} `json:"files"`
 }
 
-func createStreamShare(t *testing.T, h http.Handler, token, body string) streamShareOut {
+func createLiveDrop(t *testing.T, h http.Handler, token, body string) liveDropOut {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/stream", token, body)
+	rec := doReq(t, h, "POST", "/api/live-drop", token, body)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create stream share: %d %s", rec.Code, rec.Body)
+		t.Fatalf("create live drop: %d %s", rec.Code, rec.Body)
 	}
-	var sh streamShareOut
+	var sh liveDropOut
 	unmarshal(t, rec, &sh)
 	return sh
 }
 
-// TestStreamCreatePollTransferRoundTrip drives the whole owner-facing surface:
+// TestLiveDropCreatePollTransferRoundTrip drives the whole owner-facing surface:
 // create, poll for a job, and send its bytes. Task 4 added the route that
 // CREATES a job (GET /download, /view, /zip), so the "visitor" here is a real GET
-// request through the real route (streamserve.go's serveStreamFile) rather than
-// a direct h.streamReg.NewJob call standing in for one, and the delivered
+// request through the real route (livedropserve.go's serveLiveDropFile) rather than
+// a direct h.liveDropReg.NewJob call standing in for one, and the delivered
 // bytes are read off that response instead of off the job's own Body().
-func TestStreamCreatePollTransferRoundTrip(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropCreatePollTransferRoundTrip(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 
-	sh := createStreamShare(t, mux, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, mux, testToken, liveDropCreateBodyOne)
 	slug := sh.Files[0].Slug
 
 	visitor := make(chan *httptest.ResponseRecorder, 1)
@@ -70,7 +70,7 @@ func TestStreamCreatePollTransferRoundTrip(t *testing.T) {
 	}()
 
 	// Sharer: poll, claim, send.
-	rec := doReq(t, mux, "GET", "/api/stream/"+sh.ID+"/jobs", testToken, "")
+	rec := doReq(t, mux, "GET", "/api/live-drop/"+sh.ID+"/jobs", testToken, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("poll: %d %s", rec.Code, rec.Body)
 	}
@@ -84,7 +84,7 @@ func TestStreamCreatePollTransferRoundTrip(t *testing.T) {
 	if len(poll.Jobs) != 1 || poll.Jobs[0].Path != "a.txt" {
 		t.Fatalf("poll: %+v", poll)
 	}
-	rec = doReq(t, mux, "POST", "/api/stream/jobs/"+poll.Jobs[0].Job, testToken, "hello")
+	rec = doReq(t, mux, "POST", "/api/live-drop/jobs/"+poll.Jobs[0].Job, testToken, "hello")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("send: %d %s", rec.Code, rec.Body)
 	}
@@ -99,20 +99,20 @@ func TestStreamCreatePollTransferRoundTrip(t *testing.T) {
 	}
 }
 
-// TestStreamPerOwnerCapIs429 pins the per-owner cap (default 3, live.go's
+// TestLiveDropPerOwnerCapIs429 pins the per-owner cap (default 3, livedrop.go's
 // defaultMaxPerOwner) and the machine-readable code a client reacts to.
-func TestStreamPerOwnerCapIs429(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropPerOwnerCapIs429(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 
 	for i := 0; i < 3; i++ {
 		body := fmt.Sprintf(`{"name":"live-%d","files":[{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, i)
-		rec := doReq(t, mux, "POST", "/api/stream", testToken, body)
+		rec := doReq(t, mux, "POST", "/api/live-drop", testToken, body)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("create %d: %d %s", i, rec.Code, rec.Body)
 		}
 	}
-	rec := doReq(t, mux, "POST", "/api/stream", testToken, streamCreateBodyOne)
+	rec := doReq(t, mux, "POST", "/api/live-drop", testToken, liveDropCreateBodyOne)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("4th create: %d, want 429", rec.Code)
 	}
@@ -120,49 +120,49 @@ func TestStreamPerOwnerCapIs429(t *testing.T) {
 		Code string `json:"code"`
 	}
 	unmarshal(t, rec, &out)
-	if out.Code != "too-many-stream-shares" {
-		t.Fatalf("code = %q, want too-many-stream-shares", out.Code)
+	if out.Code != "too-many-live-drops" {
+		t.Fatalf("code = %q, want too-many-live-drops", out.Code)
 	}
 }
 
-func TestStreamResumePreservesIDAndSlug(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropResumePreservesIDAndSlug(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
-	sh := createStreamShare(t, mux, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, mux, testToken, liveDropCreateBodyOne)
 	body := fmt.Sprintf(`{"resume":%q,"name":"ignored","files":[`+
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, sh.ID)
-	rec := doReq(t, mux, "POST", "/api/stream", testToken, body)
+	rec := doReq(t, mux, "POST", "/api/live-drop", testToken, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resume: %d %s", rec.Code, rec.Body)
 	}
-	var resumed streamShareOut
+	var resumed liveDropOut
 	unmarshal(t, rec, &resumed)
 	if resumed.ID != sh.ID || resumed.Files[0].Slug != sh.Files[0].Slug {
 		t.Fatalf("resume changed links: before=%+v after=%+v", sh, resumed)
 	}
 }
 
-func TestStreamResumeRejectsChangedManifestAndAnotherOwner(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropResumeRejectsChangedManifestAndAnotherOwner(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
-	sh := createStreamShare(t, mux, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, mux, testToken, liveDropCreateBodyOne)
 	changed := fmt.Sprintf(`{"resume":%q,"files":[`+
 		`{"path":"a.txt","size":6,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, sh.ID)
-	rec := doReq(t, mux, "POST", "/api/stream", testToken, changed)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "stream-resume-mismatch") {
+	rec := doReq(t, mux, "POST", "/api/live-drop", testToken, changed)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "live-drop-resume-mismatch") {
 		t.Fatalf("changed resume: %d %s", rec.Code, rec.Body)
 	}
 
 	bobToken := seedUser(t, h.um, "bob")
 	unchanged := fmt.Sprintf(`{"resume":%q,"files":[`+
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, sh.ID)
-	if rec := doReq(t, mux, "POST", "/api/stream", bobToken, unchanged); rec.Code != http.StatusNotFound {
+	if rec := doReq(t, mux, "POST", "/api/live-drop", bobToken, unchanged); rec.Code != http.StatusNotFound {
 		t.Fatalf("cross-owner resume: %d %s", rec.Code, rec.Body)
 	}
 }
 
 // TestAJobBodyNeverCrossesAccounts is a security test: a second account must
-// not be able to see or claim jobs on a stream share it does not own, and a
+// not be able to see or claim jobs on a live drop it does not own, and a
 // visitor parked on the real job must receive ZERO bytes from the attempt,
 // asserted on the delivered bytes, not just the HTTP status of the attempt.
 //
@@ -170,13 +170,13 @@ func TestStreamResumeRejectsChangedManifestAndAnotherOwner(t *testing.T) {
 // creating the job directly on the registry (Task 4 builds the real /download
 // route); everything else runs over real HTTP with real bearer tokens.
 func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
-	h := newTestStreamHandler(t)
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 	bobToken := seedUser(t, h.um, "bob")
 
-	sh := createStreamShare(t, mux, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, mux, testToken, liveDropCreateBodyOne)
 
-	job, err := h.streamReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
+	job, err := h.liveDropReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
 	if err != nil {
 		t.Fatalf("NewJob: %v", err)
 	}
@@ -191,14 +191,14 @@ func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 		delivered <- string(b)
 	}()
 
-	// Bob cannot even poll admin's share.
-	rec := doReq(t, mux, "GET", "/api/stream/"+sh.ID+"/jobs", bobToken, "")
+	// Bob cannot even poll admin's drop.
+	rec := doReq(t, mux, "GET", "/api/live-drop/"+sh.ID+"/jobs", bobToken, "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("bob poll: %d, want 404", rec.Code)
 	}
 
 	// Admin learns the real job id honestly, from admin's own poll.
-	rec = doReq(t, mux, "GET", "/api/stream/"+sh.ID+"/jobs", testToken, "")
+	rec = doReq(t, mux, "GET", "/api/live-drop/"+sh.ID+"/jobs", testToken, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin poll: %d %s", rec.Code, rec.Body)
 	}
@@ -214,7 +214,7 @@ func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 	jobID := poll.Jobs[0].Job
 
 	// Bob POSTs bytes to admin's job id with BOB's own valid token.
-	rec = doReq(t, mux, "POST", "/api/stream/jobs/"+jobID, bobToken, "evil-bytes")
+	rec = doReq(t, mux, "POST", "/api/live-drop/jobs/"+jobID, bobToken, "evil-bytes")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("bob claim: %d, want 404", rec.Code)
 	}
@@ -228,7 +228,7 @@ func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 
 	// The real owner completes the transfer; the visitor gets exactly that,
 	// proof bob's attempt never reached the pipe.
-	rec = doReq(t, mux, "POST", "/api/stream/jobs/"+jobID, testToken, "hello")
+	rec = doReq(t, mux, "POST", "/api/live-drop/jobs/"+jobID, testToken, "hello")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin send: %d %s", rec.Code, rec.Body)
 	}
@@ -237,21 +237,21 @@ func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 	}
 }
 
-// TestStreamDeleteEndsEveryLink: DELETE ends every public route for the share,
+// TestLiveDropDeleteEndsEveryLink: DELETE ends every public route for the drop,
 // including the ones Task 4 has not wired a live relay into yet, since they
-// 404 via visibleShare finding nothing in either the store or the registry.
-func TestStreamDeleteEndsEveryLink(t *testing.T) {
+// 404 via visibleDrop finding nothing in either the store or the registry.
+func TestLiveDropDeleteEndsEveryLink(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
 	slug := sh.Files[0].Slug
 
-	rec := doReq(t, h, "DELETE", "/api/stream/"+sh.ID, testToken, "")
+	rec := doReq(t, h, "DELETE", "/api/live-drop/"+sh.ID, testToken, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 
 	for _, path := range []string{
-		"/share/" + sh.ID,
+		"/drop/" + sh.ID,
 		"/view/" + sh.ID + "/" + slug,
 		"/download/" + sh.ID + "/" + slug,
 		"/zip/" + sh.ID,
@@ -263,58 +263,58 @@ func TestStreamDeleteEndsEveryLink(t *testing.T) {
 	}
 }
 
-// TestStreamShareIsInvisibleToTheListing: a stream share has no row anywhere in
+// TestLiveDropIsInvisibleToTheListing: a live drop has no row anywhere in
 // the store, so both the paged listing and the by-id read must 404/omit it,
 // exactly as if it never existed on disk, because it never did.
-func TestStreamShareIsInvisibleToTheListing(t *testing.T) {
+func TestLiveDropIsInvisibleToTheListing(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
 
-	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops", testToken, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("listing: %d %s", rec.Code, rec.Body)
 	}
 	var listing struct {
-		Shares []struct {
+		Drops []struct {
 			ID string `json:"id"`
-		} `json:"shares"`
+		} `json:"drops"`
 	}
 	unmarshal(t, rec, &listing)
-	for _, s := range listing.Shares {
+	for _, s := range listing.Drops {
 		if s.ID == sh.ID {
-			t.Fatalf("stream share %s leaked into GET /api/shares", sh.ID)
+			t.Fatalf("live drop %s leaked into GET /api/drops", sh.ID)
 		}
 	}
 
-	rec = doReq(t, h, "GET", "/api/shares/"+sh.ID, testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+sh.ID, testToken, "")
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /api/shares/{id} for a stream share = %d, want 404", rec.Code)
+		t.Fatalf("GET /api/drops/{id} for a live drop = %d, want 404", rec.Code)
 	}
 }
 
-// A one-file stream share redirects /share/{id} to the file, unless listing
-// is set: that flag is the only way a stream share of one file gets a listing
-// page, matching a stored share.
-func TestStreamShareListingOpensThePage(t *testing.T) {
+// A one-file live drop redirects /drop/{id} to the file, unless listing
+// is set: that flag is the only way a live drop of one file gets a listing
+// page, matching a stored drop.
+func TestLiveDropListingOpensThePage(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, `{"listing":true,"files":[`+
+	sh := createLiveDrop(t, h, testToken, `{"listing":true,"files":[`+
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}`+
 		`]}`)
 
-	rec := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	rec := doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("listed stream share: %d, want 200: %s", rec.Code, rec.Body)
+		t.Fatalf("listed live drop: %d, want 200: %s", rec.Code, rec.Body)
 	}
 	if !strings.Contains(rec.Body.String(), "a.txt") {
 		t.Fatalf("listing page missing file name: %s", rec.Body)
 	}
 }
 
-func TestStreamShareOneFileRedirectsWithoutListing(t *testing.T) {
+func TestLiveDropOneFileRedirectsWithoutListing(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
 
-	rec := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	rec := doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusFound {
 		t.Fatalf("status = %d, want 302: %s", rec.Code, rec.Body)
 	}
@@ -323,11 +323,11 @@ func TestStreamShareOneFileRedirectsWithoutListing(t *testing.T) {
 	}
 }
 
-func TestPatchStreamListingOpensThePage(t *testing.T) {
+func TestPatchLiveDropListingOpensThePage(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
 
-	rec := doReq(t, h, "PATCH", "/api/stream/"+sh.ID, testToken, `{"listing":true}`)
+	rec := doReq(t, h, "PATCH", "/api/live-drop/"+sh.ID, testToken, `{"listing":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH listing: %d %s", rec.Code, rec.Body)
 	}
@@ -339,25 +339,25 @@ func TestPatchStreamListingOpensThePage(t *testing.T) {
 		t.Fatal("PATCH did not echo listing")
 	}
 
-	rec = doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	rec = doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("after PATCH: %d, want 200: %s", rec.Code, rec.Body)
 	}
 }
 
-func TestPatchStreamNothingToChangeIs400(t *testing.T) {
+func TestPatchLiveDropNothingToChangeIs400(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
-	rec := doReq(t, h, "PATCH", "/api/stream/"+sh.ID, testToken, `{}`)
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
+	rec := doReq(t, h, "PATCH", "/api/live-drop/"+sh.ID, testToken, `{}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty PATCH: %d, want 400", rec.Code)
 	}
 }
 
-func TestPatchStreamPasswordAndExpiry(t *testing.T) {
+func TestPatchLiveDropPasswordAndExpiry(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
-	rec := doReq(t, h, "PATCH", "/api/stream/"+sh.ID, testToken,
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
+	rec := doReq(t, h, "PATCH", "/api/live-drop/"+sh.ID, testToken,
 		`{"password":"secret","expiresInSeconds":3600}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH: %d %s", rec.Code, rec.Body)
@@ -375,10 +375,10 @@ func TestPatchStreamPasswordAndExpiry(t *testing.T) {
 	}
 }
 
-func TestPatchStreamAddFilesWidensTheShare(t *testing.T) {
+func TestPatchStreamAddFilesWidensTheDrop(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
-	rec := doReq(t, h, "PATCH", "/api/stream/"+sh.ID, testToken,
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
+	rec := doReq(t, h, "PATCH", "/api/live-drop/"+sh.ID, testToken,
 		`{"addFiles":[{"path":"b.txt","size":2,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH addFiles: %d %s", rec.Code, rec.Body)
@@ -392,20 +392,20 @@ func TestPatchStreamAddFilesWidensTheShare(t *testing.T) {
 	if len(out.Files) != 2 {
 		t.Fatalf("files = %+v, want two", out.Files)
 	}
-	rec = doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	rec = doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("listing after add: %d, want 200: %s", rec.Code, rec.Body)
 	}
 }
 
-// TestVisibleShareFallsBackToStream is the public-route half of the same
-// contract: /share/{id} renders the ordinary listing page for a stream share,
+// TestVisibleDropFallsBackToStream is the public-route half of the same
+// contract: /drop/{id} renders the ordinary listing page for a live drop,
 // with no password, exactly as it would for a stored one.
-func TestVisibleShareFallsBackToStream(t *testing.T) {
+func TestVisibleDropFallsBackToStream(t *testing.T) {
 	h := newTestAPI(t)
-	sh := createStreamShare(t, h, testToken, streamCreateBody)
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBody)
 
-	rec := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	rec := doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -417,41 +417,41 @@ func TestVisibleShareFallsBackToStream(t *testing.T) {
 	}
 }
 
-// TestStreamGraceEnvOverride pins streamGraceFor's parsing: a valid duration
+// TestLiveDropGraceEnvOverride pins liveDropGraceFor's parsing: a valid duration
 // wins, and anything else (garbage, empty) falls back to the 5-minute
-// default rather than to no grace, the same rule HYPERDROP_MAX_SHARES
+// default rather than to no grace, the same rule HYPERDROP_MAX_DROPS
 // follows on a bad value.
-func TestStreamGraceEnvOverride(t *testing.T) {
-	if d := streamGraceFor("10s"); d != 10*time.Second {
+func TestLiveDropGraceEnvOverride(t *testing.T) {
+	if d := liveDropGraceFor("10s"); d != 10*time.Second {
 		t.Fatalf("parse: %v", d)
 	}
-	if d := streamGraceFor("garbage"); d != 5*time.Minute {
+	if d := liveDropGraceFor("garbage"); d != 5*time.Minute {
 		t.Fatalf("fallback: %v", d)
 	}
-	if d := streamGraceFor(""); d != 5*time.Minute {
+	if d := liveDropGraceFor(""); d != 5*time.Minute {
 		t.Fatalf("empty: %v", d)
 	}
 }
 
-// TestStreamGraceFromEnvReadsOverride pins the env wiring itself, not just the
+// TestLiveDropGraceFromEnvReadsOverride pins the env wiring itself, not just the
 // parser it delegates to.
-func TestStreamGraceFromEnvReadsOverride(t *testing.T) {
-	t.Setenv("HYPERDROP_STREAM_GRACE", "3s")
-	if d := streamGraceFromEnv(); d != 3*time.Second {
-		t.Fatalf("streamGraceFromEnv = %v, want 3s", d)
+func TestLiveDropGraceFromEnvReadsOverride(t *testing.T) {
+	t.Setenv("HYPERDROP_LIVE_DROP_GRACE", "3s")
+	if d := liveDropGraceFromEnv(); d != 3*time.Second {
+		t.Fatalf("liveDropGraceFromEnv = %v, want 3s", d)
 	}
 }
 
-// TestStreamFailJobSurfacesAsVisitorError is the happy path for POST
-// /api/stream/jobs/{job}/error: the sharer reports a job it cannot fulfil, and
+// TestLiveDropFailJobSurfacesAsVisitorError is the happy path for POST
+// /api/live-drop/jobs/{job}/error: the sharer reports a job it cannot fulfil, and
 // the visitor parked on that job's Body() sees the failure instead of
 // hanging until the claim timeout.
-func TestStreamFailJobSurfacesAsVisitorError(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropFailJobSurfacesAsVisitorError(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
-	sh := createStreamShare(t, mux, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, mux, testToken, liveDropCreateBodyOne)
 
-	job, err := h.streamReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
+	job, err := h.liveDropReg.NewJob(sh.ID, "download", "a.txt", 0, 5)
 	if err != nil {
 		t.Fatalf("NewJob: %v", err)
 	}
@@ -461,7 +461,7 @@ func TestStreamFailJobSurfacesAsVisitorError(t *testing.T) {
 		failed <- err
 	}()
 
-	rec := doReq(t, mux, "GET", "/api/stream/"+sh.ID+"/jobs", testToken, "")
+	rec := doReq(t, mux, "GET", "/api/live-drop/"+sh.ID+"/jobs", testToken, "")
 	var poll struct {
 		Jobs []struct {
 			Job string `json:"job"`
@@ -472,7 +472,7 @@ func TestStreamFailJobSurfacesAsVisitorError(t *testing.T) {
 		t.Fatalf("poll: %+v", poll)
 	}
 
-	rec = doReq(t, mux, "POST", "/api/stream/jobs/"+poll.Jobs[0].Job+"/error", testToken, `{"code":"file-vanished"}`)
+	rec = doReq(t, mux, "POST", "/api/live-drop/jobs/"+poll.Jobs[0].Job+"/error", testToken, `{"code":"file-vanished"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("fail: %d %s", rec.Code, rec.Body)
 	}
@@ -483,31 +483,31 @@ func TestStreamFailJobSurfacesAsVisitorError(t *testing.T) {
 	}
 }
 
-// TestStreamFailJobRefusesAnOversizedBody is FINDING 1's regression test:
-// streamFailJob used to decode the request body with no size cap at all, so
+// TestLiveDropFailJobRefusesAnOversizedBody is FINDING 1's regression test:
+// liveDropFailJob used to decode the request body with no size cap at all, so
 // any authenticated account could POST an unbounded body at
-// /api/stream/jobs/{anything}/error and run the server out of memory. It must
-// now refuse a body past streamFailBodyLimit rather than trying to buffer it.
-// decodeJSONBody's limit is enforced before any job lookup, so no share or
+// /api/live-drop/jobs/{anything}/error and run the server out of memory. It must
+// now refuse a body past liveDropFailBodyLimit rather than trying to buffer it.
+// decodeJSONBody's limit is enforced before any job lookup, so no drop or
 // job needs to exist for this to matter: an arbitrary path segment exercises
 // the same code path a real job id would.
-func TestStreamFailJobRefusesAnOversizedBody(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropFailJobRefusesAnOversizedBody(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 
-	oversized := `{"code":"` + strings.Repeat("x", streamFailBodyLimit+1) + `"}`
-	rec := doReq(t, mux, "POST", "/api/stream/jobs/whatever/error", testToken, oversized)
+	oversized := `{"code":"` + strings.Repeat("x", liveDropFailBodyLimit+1) + `"}`
+	rec := doReq(t, mux, "POST", "/api/live-drop/jobs/whatever/error", testToken, oversized)
 	if rec.Code == http.StatusOK {
 		t.Fatalf("oversized /error body was accepted: %d %s", rec.Code, rec.Body)
 	}
 }
 
-// TestStreamCreateRejectsBadManifest is FINDING 2's regression test:
-// createStreamShare must reject the same manifest shapes store.CreateShare
+// TestLiveDropCreateRejectsBadManifest is FINDING 2's regression test:
+// createLiveDrop must reject the same manifest shapes store.CreateDrop
 // does (store.go), a duplicate path and a negative size, rather than letting
 // either through to feed the Range and ETag math with garbage.
-func TestStreamCreateRejectsBadManifest(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropCreateRejectsBadManifest(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 
 	cases := []struct {
@@ -524,7 +524,7 @@ func TestStreamCreateRejectsBadManifest(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rec := doReq(t, mux, "POST", "/api/stream", testToken, c.body)
+			rec := doReq(t, mux, "POST", "/api/live-drop", testToken, c.body)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("%s: status = %d, want 400: %s", c.name, rec.Code, rec.Body)
 			}
@@ -532,13 +532,13 @@ func TestStreamCreateRejectsBadManifest(t *testing.T) {
 	}
 }
 
-// TestNewStreamIDSkipsAStoreCollision is FINDING 3's regression test. It
+// TestNewLiveDropIDSkipsAStoreCollision is FINDING 3's regression test. It
 // cannot force a real store.NewID collision (crypto/rand gives no seam for
-// that), so it tests newStreamID's own loop directly: mint is a fake returning
+// that), so it tests newLiveDropID's own loop directly: mint is a fake returning
 // a colliding id first and a fresh one second, exists reports the first as
 // already taken, and the loop must skip past it rather than handing out an
 // id the store already holds.
-func TestNewStreamIDSkipsAStoreCollision(t *testing.T) {
+func TestNewLiveDropIDSkipsAStoreCollision(t *testing.T) {
 	ids := []string{"AAAAAAAAAA", "BBBBBBBBBB"}
 	calls := 0
 	mint := func() string {
@@ -549,18 +549,18 @@ func TestNewStreamIDSkipsAStoreCollision(t *testing.T) {
 	taken := map[string]bool{"AAAAAAAAAA": true}
 	exists := func(id string) bool { return taken[id] }
 
-	got := newStreamID(mint, exists)()
+	got := newLiveDropID(mint, exists)()
 	if got != "BBBBBBBBBB" {
-		t.Fatalf("newStreamID() = %q, want BBBBBBBBBB (the colliding id must be skipped)", got)
+		t.Fatalf("newLiveDropID() = %q, want BBBBBBBBBB (the colliding id must be skipped)", got)
 	}
 	if calls != 2 {
 		t.Fatalf("mint called %d times, want 2", calls)
 	}
 }
 
-// newTestStreamHandler builds the handler directly (like newTestWatchAPI),
-// giving tests access to h.streamReg for the simulated-visitor jobs above.
-func newTestStreamHandler(t *testing.T) *handler {
+// newTestLiveDropHandler builds the handler directly (like newTestWatchAPI),
+// giving tests access to h.liveDropReg for the simulated-visitor jobs above.
+func newTestLiveDropHandler(t *testing.T) *handler {
 	t.Helper()
 	st, err := store.New(t.TempDir())
 	if err != nil {
@@ -569,20 +569,20 @@ func newTestStreamHandler(t *testing.T) *handler {
 	return newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
 }
 
-// newTestHandlerStream is newTestStreamHandler with the caller's own
-// stream.Config, so a test can inject a movable clock (cfg.Now) to drive
+// newTestHandlerLiveDrop is newTestLiveDropHandler with the caller's own
+// livedrop.Config, so a test can inject a movable clock (cfg.Now) to drive
 // Online() past OfflineAfter without a real sleep (liveserve_test.go's
 // offline test). ID and slug minting fall back to the store's real ones
 // when the caller leaves them nil, matching newHandler's own wiring.
-func newTestHandlerStream(t *testing.T, cfg stream.Config) *handler {
+func newTestHandlerLiveDrop(t *testing.T, cfg livedrop.Config) *handler {
 	t.Helper()
-	h := newTestStreamHandler(t)
+	h := newTestLiveDropHandler(t)
 	if cfg.NewID == nil {
 		cfg.NewID = store.NewID
 	}
 	if cfg.NewSlug == nil {
 		cfg.NewSlug = store.NewUUID
 	}
-	h.streamReg = stream.NewRegistry(cfg)
+	h.liveDropReg = livedrop.NewRegistry(cfg)
 	return h
 }

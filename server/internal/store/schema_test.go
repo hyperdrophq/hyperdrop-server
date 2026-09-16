@@ -89,3 +89,23 @@ func TestCheckSchemaIsReadOnly(t *testing.T) {
 		t.Fatalf("schema = %d, want 0 (CheckSchema must not write)", v)
 	}
 }
+
+func TestOldNamingSchemaIsRefusedWithoutChangingData(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := filepath.Join(dir, "schema")
+	if err := os.WriteFile(stamp, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []func() error{s.CheckSchema, s.Migrate} {
+		if err := check(); err == nil {
+			t.Fatal("the old naming schema must be refused, not silently opened or restamped")
+		}
+	}
+	if data, err := os.ReadFile(stamp); err != nil || string(data) != "1\n" {
+		t.Fatalf("old stamp was changed: %q, %v", data, err)
+	}
+}

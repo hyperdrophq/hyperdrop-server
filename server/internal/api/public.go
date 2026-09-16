@@ -10,7 +10,7 @@ import (
 // resolveSlug maps a public URL slug to its file entry. Public links carry
 // only the slug (UUIDv4) — never the original filename; the name comes back
 // via Content-Disposition when the file is served.
-func resolveSlug(sh store.Share, slug string) (store.FileEntry, bool) {
+func resolveSlug(sh store.Drop, slug string) (store.FileEntry, bool) {
 	if slug == "" {
 		return store.FileEntry{}, false
 	}
@@ -28,7 +28,7 @@ type resolution struct {
 	file     store.FileEntry
 	ok       bool
 	redirect string
-	// waitForAll gates a website file on the complete share. An index.html
+	// waitForAll gates a website file on the complete drop. An index.html
 	// that landed first must not open a broken site while its assets are still
 	// uploading.
 	waitForAll bool
@@ -42,25 +42,25 @@ type resolution struct {
 type fileRoute struct {
 	// inline serves the bytes for the browser to render rather than save.
 	inline bool
-	// allowBearer lets the share's owner (or an admin) past the password
+	// allowBearer lets the drop's owner (or an admin) past the password
 	// gate with a token. The DOWNLOAD route only.
 	allowBearer bool
-	// gate, when set, decides a protected share's access in place of the
+	// gate, when set, decides a protected drop's access in place of the
 	// cookie gate below. /site takes it: a page's relative references cannot
 	// carry a cookie, so they carry a grant in the address (siteGate). It
 	// answers proven when the request already holds one, and done when it
 	// wrote the response itself.
-	gate    func(w http.ResponseWriter, r *http.Request, sh store.Share) (proven, done bool)
-	resolve func(*http.Request, store.Share) resolution
+	gate    func(w http.ResponseWriter, r *http.Request, sh store.Drop) (proven, done bool)
+	resolve func(*http.Request, store.Drop) resolution
 }
 
 // slugResolve addresses a file by its public slug: /view and /download.
-func slugResolve(r *http.Request, sh store.Share) resolution {
+func slugResolve(r *http.Request, sh store.Drop) resolution {
 	f, ok := resolveSlug(sh, r.PathValue("path"))
 	return resolution{file: f, ok: ok}
 }
 
-// serveFile resolves the request path against the share metadata, then
+// serveFile resolves the request path against the drop metadata, then
 // streams the file from disk (with Range support). View (inline=true) lets
 // the browser render what it can; types a browser can't render are served as
 // attachment outright — clients don't offer View links for them, but stale or
@@ -68,7 +68,7 @@ func slugResolve(r *http.Request, sh store.Share) resolution {
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
 	inline := rt.inline
-	sh, ok := h.visibleShareAny(r)
+	sh, ok := h.visibleDropAny(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -102,7 +102,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		// fetch saves what it is handed, so an HTML page answered with 200
 		// would land on their disk under the file's own name.
 		if rt.allowBearer && h.bearerOwns(r, sh) {
-			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this share is not available")
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this drop is not available")
 			return
 		}
 		h.renderUnavailable(w, sh)
@@ -133,13 +133,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// own preview with HTML and the video would never play. The parameter
 	// grants nothing a human with the link doesn't already have.
 	//
-	// A stream share never honors it, whatever the query string says: fileCard
-	// (preview.go) never emits og:video for sh.Stream, so no legitimate fetch
+	// A live drop never honors it, whatever the query string says: fileCard
+	// (preview.go) never emits og:video for sh.LiveDrop, so no legitimate fetch
 	// of this parameter can exist for one, and letting it through here would
 	// be the one way a bot UA could still pull real bytes off the sharer's
 	// own uplink and cause a job, the exact thing this whole branch exists
 	// to prevent.
-	if isUnfurler(r.UserAgent()) && (sh.Stream || r.URL.Query().Get(ogMediaParam) != "1") {
+	if isUnfurler(r.UserAgent()) && (sh.LiveDrop || r.URL.Query().Get(ogMediaParam) != "1") {
 		h.renderCard(w, h.fileCard(r, sh, f))
 		return
 	}
@@ -155,22 +155,22 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
-	// Bytes are about to move for this share: count the request while it runs,
+	// Bytes are about to move for this drop: count the request while it runs,
 	// so its owner can be told someone is pulling it right now. Counted here
 	// rather than at the top of the route, because a refusal, a redirect and
 	// the waiting page are not downloads, and the owner's own fetch is not a
-	// stranger pulling their share.
+	// stranger pulling their drop.
 	if !h.ownersOwnRead(r, sh) {
 		defer h.dl.begin(sh.ID, sh.Owner)()
 	}
-	if sh.Stream {
-		h.serveStreamFile(w, r, sh, f, inline)
+	if sh.LiveDrop {
+		h.serveLiveDropFile(w, r, sh, f, inline)
 		return
 	}
 	h.serveStoredFile(w, r, sh, f.Path, f.Mime, f.SHA256, inline)
 }
 
-// ownerNoEmbed reports whether the share owner has embedding blocked.
+// ownerNoEmbed reports whether the drop owner has embedding blocked.
 func (h *handler) ownerNoEmbed(owner string) bool {
 	u, err := h.um.Get(owner)
 	return err == nil && u.NoEmbed
@@ -184,23 +184,23 @@ var embedDests = map[string]bool{"image": true, "video": true, "audio": true,
 // applyNoEmbed enforces the owner's no-embed setting on a file response:
 // Cross-Origin-Resource-Policy makes compliant browsers refuse the bytes as
 // another origin's subresource, and an explicitly cross-site embed fetch is
-// redirected to the share page instead of served. Direct opens (navigations,
+// redirected to the drop page instead of served. Direct opens (navigations,
 // same-origin previews, curl) are untouched. Returns false when it wrote the
 // redirect.
-func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, shareID string) bool {
+func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, dropID string) bool {
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && embedDests[r.Header.Get("Sec-Fetch-Dest")] {
-		http.Redirect(w, r, "/share/"+shareID, http.StatusFound)
+		http.Redirect(w, r, "/drop/"+dropID, http.StatusFound)
 		return false
 	}
 	return true
 }
 
 // bearerOwns reports whether the request carries a bearer token for the
-// share's owner or an admin — the authenticated client fetching its own
+// drop's owner or an admin — the authenticated client fetching its own
 // bytes (the Finder mount, `hyperdrop fetch`). A missing or invalid token
 // is simply "no": the request then walks the ordinary anonymous path.
-func (h *handler) bearerOwns(r *http.Request, sh store.Share) bool {
+func (h *handler) bearerOwns(r *http.Request, sh store.Drop) bool {
 	tok := bearerToken(r)
 	if tok == "" {
 		return false

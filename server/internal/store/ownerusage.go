@@ -1,13 +1,13 @@
 package store
 
-// Per-owner usage index: committed bytes and share counts per owner, kept in
+// Per-owner usage index: committed bytes and drop counts per owner, kept in
 // memory so quota admission is a map lookup instead of a meta.json scan. Built
 // once at startup (BuildIndexes) and maintained incrementally at the two
 // choke points every mutation funnels through - writeMeta and Delete.
 //
-// The PER-SHARE half of this used to be two more maps keyed by share id
-// (shareBytes, shareOwner). It now rides the listing row, which already had
-// to exist: those two maps cost more per share than the row itself did.
+// The PER-DROP half of this used to be two more maps keyed by drop id
+// (dropBytes, dropOwner). It now rides the listing row, which already had
+// to exist: those two maps cost more per drop than the row itself did.
 
 import (
 	"os"
@@ -17,20 +17,20 @@ import (
 )
 
 // ownerIndex holds the per-owner aggregates - a handful of entries, not one
-// per share. A separate struct so Store's zero value stays usable before
+// per drop. A separate struct so Store's zero value stays usable before
 // BuildIndexes (all lookups just return 0).
 type ownerIndex struct {
-	mu          sync.Mutex
-	ownerBytes  map[string]int64
-	ownerShares map[string]int
+	mu         sync.Mutex
+	ownerBytes map[string]int64
+	ownerDrops map[string]int
 }
 
 func (ix *ownerIndex) init() {
 	ix.ownerBytes = map[string]int64{}
-	ix.ownerShares = map[string]int{}
+	ix.ownerDrops = map[string]int{}
 }
 
-// rebuildTracker records shares deleted while BuildIndexes is scanning, so
+// rebuildTracker records drops deleted while BuildIndexes is scanning, so
 // the indexes it swaps in can be corrected for them first. Without it a
 // delete racing the scan leaves a phantom row (and its bytes) in the new
 // index for as long as that index lives.
@@ -47,7 +47,7 @@ func (t *rebuildTracker) start() {
 }
 
 // note records a drop when a rebuild is in flight. It is called at the top of
-// dropShare, BEFORE the indexes are touched, so a delete arriving during the
+// dropDrop, BEFORE the indexes are touched, so a delete arriving during the
 // swap blocks here and then applies to the indexes the swap installed.
 func (t *rebuildTracker) note(id string) {
 	t.mu.Lock()
@@ -66,39 +66,39 @@ func (t *rebuildTracker) finish(swap func(dropped []string)) {
 	t.active, t.dropped = false, nil
 }
 
-// OwnerUsage reports the owner's committed bytes and stream share count.
-func (s *Store) OwnerUsage(owner string) (usedBytes int64, shareCount int) {
+// OwnerUsage reports the owner's committed bytes and live drop count.
+func (s *Store) OwnerUsage(owner string) (usedBytes int64, dropCount int) {
 	s.owners.mu.Lock()
 	defer s.owners.mu.Unlock()
-	return s.owners.ownerBytes[owner], s.owners.ownerShares[owner]
+	return s.owners.ownerBytes[owner], s.owners.ownerDrops[owner]
 }
 
-// TotalUsage reports committed bytes and share count across every owner.
-func (s *Store) TotalUsage() (usedBytes int64, shareCount int) {
+// TotalUsage reports committed bytes and drop count across every owner.
+func (s *Store) TotalUsage() (usedBytes int64, dropCount int) {
 	s.owners.mu.Lock()
 	defer s.owners.mu.Unlock()
 	for _, b := range s.owners.ownerBytes {
 		usedBytes += b
 	}
-	for _, n := range s.owners.ownerShares {
-		shareCount += n
+	for _, n := range s.owners.ownerDrops {
+		dropCount += n
 	}
-	return usedBytes, shareCount
+	return usedBytes, dropCount
 }
 
-// BuildIndexes scans all shares once - in parallel, this is the only full
+// BuildIndexes scans all drops once - in parallel, this is the only full
 // read of the tree a server lifetime needs - and (re)builds both the owner
-// usage aggregates and the share listing index, sweeping each share's stale
+// usage aggregates and the drop listing index, sweeping each drop's stale
 // .part files along the way. Call at startup after Migrate; afterwards
 // writeMeta/Delete keep both indexes current.
 //
 // Past the index budget the listing index keeps the NEWEST rows and counts
 // the rest as evicted (Store.Degraded), rather than growing until the kernel
 // kills the process. The owner aggregates stay complete either way: they are
-// per owner, so their size does not scale with the share count.
+// per owner, so their size does not scale with the drop count.
 func (s *Store) BuildIndexes() error {
-	sharesDir := filepath.Join(s.dataDir, "shares")
-	entries, err := os.ReadDir(sharesDir)
+	dropsDir := filepath.Join(s.dataDir, "drops")
+	entries, err := os.ReadDir(dropsDir)
 	if err != nil {
 		return err
 	}
@@ -110,9 +110,9 @@ func (s *Store) BuildIndexes() error {
 	// admitted uploads against a quota it believed was empty). Nothing here
 	// touches s.index or s.owners until the swap, so a request that lands
 	// mid-rebuild sees the old, complete-as-it-ever-was answer.
-	var built shareIndex
+	var built dropIndex
 	built.initLocked() // exclusive until the swap: no other goroutine has it
-	built.max = s.maxShares
+	built.max = s.maxDrops
 	var builtOwners ownerIndex
 	builtOwners.init()
 	// The source index is rebuilt into a fresh one for the same reason: this
@@ -122,10 +122,10 @@ func (s *Store) BuildIndexes() error {
 	builtSources := newSourceIndex()
 	// Deletes are the one mutation a degraded server still accepts, so one
 	// landing while the scan walks the tree must not survive into the index
-	// being built (the scan may already have read that share off disk).
+	// being built (the scan may already have read that drop off disk).
 	s.rebuild.start()
-	// A fixed pool pulling from a channel, never a goroutine per share: a
-	// spawn-them-all loop was measured holding ~1 GB of RSS at 300k shares
+	// A fixed pool pulling from a channel, never a goroutine per drop: a
+	// spawn-them-all loop was measured holding ~1 GB of RSS at 300k drops
 	// from the stacks alone.
 	jobs := make(chan string)
 	var wg sync.WaitGroup
@@ -138,7 +138,7 @@ func (s *Store) BuildIndexes() error {
 				// resume, so the sweep has to keep watching it (see
 				// SweepStalledUploads): this is where the staged set is
 				// seeded across a restart.
-				if cleanParts(filepath.Join(sharesDir, id, partsDirName)) {
+				if cleanParts(filepath.Join(dropsDir, id, partsDirName)) {
 					s.markStaged(id)
 				}
 				// getRaw, not Get: applying due scheduled changes is the
@@ -150,11 +150,11 @@ func (s *Store) BuildIndexes() error {
 					// it is unreachable by every read path, invisible to every
 					// sweep, and its files/ hardlinks pin blobs forever (the
 					// leftover of a delete racing an in-flight commit).
-					s.reapMetaless(sharesDir, id)
+					s.reapMetaless(dropsDir, id)
 					continue
 				}
 				noteRowInto(&built, &builtOwners, rowFor(sh))
-				builtSources.noteShare(sh)
+				builtSources.noteDrop(sh)
 			}
 		}()
 	}
@@ -174,8 +174,8 @@ func (s *Store) BuildIndexes() error {
 			if bytes, owner, known := built.drop(id); known {
 				builtOwners.mu.Lock()
 				builtOwners.ownerBytes[owner] -= bytes
-				if builtOwners.ownerShares[owner]--; builtOwners.ownerShares[owner] <= 0 {
-					delete(builtOwners.ownerShares, owner)
+				if builtOwners.ownerDrops[owner]--; builtOwners.ownerDrops[owner] <= 0 {
+					delete(builtOwners.ownerDrops, owner)
 				}
 				if builtOwners.ownerBytes[owner] <= 0 {
 					delete(builtOwners.ownerBytes, owner)
@@ -187,48 +187,48 @@ func (s *Store) BuildIndexes() error {
 		s.index.adoptLocked(&built)
 		s.index.mu.Unlock()
 		s.owners.mu.Lock()
-		s.owners.ownerBytes, s.owners.ownerShares = builtOwners.ownerBytes, builtOwners.ownerShares
+		s.owners.ownerBytes, s.owners.ownerDrops = builtOwners.ownerBytes, builtOwners.ownerDrops
 		s.owners.mu.Unlock()
 		s.sources = builtSources
 	})
 	// The pass churned transient heap proportional to the whole tree (every
-	// share's entries decoded once); hand it back so steady-state RSS is the
-	// index, not the build - measured 1 GB retained at 300k shares without
+	// drop's entries decoded once); hand it back so steady-state RSS is the
+	// index, not the build - measured 1 GB retained at 300k drops without
 	// this, on a server whose smallest real host has 0.5 GB.
 	debug.FreeOSMemory()
 	return nil
 }
 
-// noteShareMeta folds a share's just-written meta into both indexes
+// noteDropMeta folds a drop's just-written meta into both indexes
 // (diff-based, so calling it twice with the same data is a no-op).
 //
-// The one case it cannot make exact is a repeated write to a share the
+// The one case it cannot make exact is a repeated write to a drop the
 // listing index EVICTED: with no row there is nothing to diff against and
 // the owner total would grow. That state is degraded mode, where every write
 // is refused before reaching here, so the inexactness is unreachable rather
 // than tolerated.
-func (s *Store) noteShareMeta(sh Share) {
-	s.noteShareRow(rowFor(sh))
+func (s *Store) noteDropMeta(sh Drop) {
+	s.noteDropRow(rowFor(sh))
 	// Re-encode claims ride the same choke point as the listing row, so they
 	// cannot drift from it.
 	if s.sources != nil {
-		s.sources.noteShare(sh)
+		s.sources.noteDrop(sh)
 	}
 }
 
-// noteShareCommit refreshes the share's row after ONE file commit, from
+// noteDropCommit refreshes the drop's row after ONE file commit, from
 // meta-level fields plus aggregates the commit already knows - no walk.
-func (s *Store) noteShareCommit(meta Share, bytes int64, committed, files int32) {
-	s.noteShareRow(metaRow(meta, bytes, committed, files))
+func (s *Store) noteDropCommit(meta Drop, bytes int64, committed, files int32) {
+	s.noteDropRow(metaRow(meta, bytes, committed, files))
 }
 
-// noteShareRow is the shared tail: fold a computed row into both indexes.
-func (s *Store) noteShareRow(r shareRow) { noteRowInto(&s.index, &s.owners, r) }
+// noteDropRow is the shared tail: fold a computed row into both indexes.
+func (s *Store) noteDropRow(r dropRow) { noteRowInto(&s.index, &s.owners, r) }
 
-// noteRowInto is noteShareRow against an arbitrary pair of indexes. The
+// noteRowInto is noteDropRow against an arbitrary pair of indexes. The
 // Store's own pair is the usual target; BuildIndexes points it at fresh ones
 // so a rebuild is never visible in the pair that is still serving requests.
-func noteRowInto(idx *shareIndex, own *ownerIndex, r shareRow) {
+func noteRowInto(idx *dropIndex, own *ownerIndex, r dropRow) {
 	prevBytes, prevOwner, known := idx.upsert(r)
 	own.mu.Lock()
 	defer own.mu.Unlock()
@@ -237,21 +237,21 @@ func noteRowInto(idx *shareIndex, own *ownerIndex, r shareRow) {
 	}
 	if known {
 		own.ownerBytes[prevOwner] -= prevBytes
-		own.ownerShares[prevOwner]--
+		own.ownerDrops[prevOwner]--
 	}
 	own.ownerBytes[r.owner] += r.bytes
-	own.ownerShares[r.owner]++
+	own.ownerDrops[r.owner]++
 }
 
-// dropShare removes a deleted share from both indexes. sh is the share as it
-// was read off disk (the zero Share when its meta was unreadable): it is
+// dropDrop removes a deleted drop from both indexes. sh is the drop as it
+// was read off disk (the zero Drop when its meta was unreadable): it is
 // consulted only when the listing index has no row, which happens for a
-// share evicted in degraded mode.
-func (s *Store) dropShare(id string, sh Share) {
+// drop evicted in degraded mode.
+func (s *Store) dropDrop(id string, sh Drop) {
 	// Before the indexes are touched: a rebuild in flight has to learn about
-	// this delete, or the index it swaps in brings the share back.
+	// this delete, or the index it swaps in brings the drop back.
 	s.rebuild.note(id)
-	// A deleted share stops offering its encode: the blob may go with it, and
+	// A deleted drop stops offering its encode: the blob may go with it, and
 	// a hit that cannot be linked is worse than a miss, since the client would
 	// skip the encode and then have nothing to upload.
 	if s.sources != nil {
@@ -270,14 +270,14 @@ func (s *Store) dropShare(id string, sh Share) {
 	defer ix.mu.Unlock()
 	if ix.ownerBytes == nil {
 		// Indexes were never built, so there are no totals to keep in step -
-		// and writing into the nil maps here would panic. noteShareRow guards
+		// and writing into the nil maps here would panic. noteDropRow guards
 		// the same way; the server only ever avoids this because main.go
 		// calls BuildIndexes exactly once at boot.
 		return
 	}
 	ix.ownerBytes[owner] -= bytes
-	if ix.ownerShares[owner]--; ix.ownerShares[owner] <= 0 {
-		delete(ix.ownerShares, owner)
+	if ix.ownerDrops[owner]--; ix.ownerDrops[owner] <= 0 {
+		delete(ix.ownerDrops, owner)
 	}
 	if ix.ownerBytes[owner] <= 0 {
 		delete(ix.ownerBytes, owner)
@@ -285,19 +285,19 @@ func (s *Store) dropShare(id string, sh Share) {
 }
 
 // RestoreIndexIfRoom rebuilds the listing index when a degraded server has
-// been pruned back under its ceiling, so deleting shares is all it takes to
+// been pruned back under its ceiling, so deleting drops is all it takes to
 // get a complete listing again - no restart, no command. Reports whether it
 // rebuilt. Cheap to call: it does nothing unless the state has changed.
 func (s *Store) RestoreIndexIfRoom() bool {
-	if !s.Degraded() || s.maxShares <= 0 {
+	if !s.Degraded() || s.maxDrops <= 0 {
 		return false
 	}
-	// CountShares is the WINDOW while degraded, so the volume's real size is
+	// CountDrops is the WINDOW while degraded, so the volume's real size is
 	// the window plus what is missing from it. The test is against the
-	// ceiling, not the admission limit: admission gates CREATING shares,
+	// ceiling, not the admission limit: admission gates CREATING drops,
 	// while this asks the narrower question of whether the whole volume now
 	// fits in the index.
-	if s.CountShares()+s.OverCapacity() > s.maxShares {
+	if s.CountDrops()+s.OverCapacity() > s.maxDrops {
 		return false
 	}
 	return s.BuildIndexes() == nil

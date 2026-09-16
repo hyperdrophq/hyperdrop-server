@@ -10,34 +10,34 @@ import (
 	"time"
 )
 
-// SweepEmpty deletes shares that were created but never received a file —
-// the client crashed or lost its network for good. A share survives if it
+// SweepEmpty deletes drops that were created but never received a file —
+// the client crashed or lost its network for good. A drop survives if it
 // has any **committed** file (a pending-only manifest doesn't count), is
 // younger than grace, or has a .part touched within grace (an upload is in
 // flight). Returns the number deleted.
 func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
-	// A migration import lands share records before all their blobs, so an
-	// in-flight import looks exactly like a pile of abandoned empty shares.
+	// A migration import lands drop records before all their blobs, so an
+	// in-flight import looks exactly like a pile of abandoned empty drops.
 	if s.Importing() {
 		return 0, nil
 	}
 	n := 0
 	// Candidates come from the index; deleteIf re-checks each under the same
 	// lock hold that removes it, so a file committed between the scan and
-	// the delete keeps its share (recordFile holds that lock too).
+	// the delete keeps its drop (recordFile holds that lock too).
 	for _, id := range s.emptyCandidateIDs(time.Now().Add(-grace)) {
-		cond := func(sh Share) bool {
-			// A receive share WAITS empty for a stranger to fill it: empty is
+		cond := func(sh Drop) bool {
+			// A receive drop WAITS empty for a stranger to fill it: empty is
 			// its normal state, never abandonment, so the sweep must not
 			// touch it however old it grows.
-			// A LINKED share holds no files of its own by construction: its
+			// A LINKED drop holds no files of its own by construction: its
 			// content lives under a linked root, so empty is what it always
 			// looks like from here.
 			// The part window is the ABANDONED-UPLOAD one, not the grace: a
-			// share whose bytes stopped an hour ago is a transfer that may
+			// drop whose bytes stopped an hour ago is a transfer that may
 			// still resume, and deleting it would take the resume state with
 			// it (see AbandonedUploadWindow).
-			// A share holding explicit folders is one being built: its
+			// A drop holding explicit folders is one being built: its
 			// records are its content.
 			return !sh.Receive && !sh.Linked() && !sh.HasCommitted() && len(sh.Folders) == 0 &&
 				time.Since(sh.CreatedAt) >= grace &&
@@ -50,11 +50,11 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 	return n, nil
 }
 
-// hasRecentPart reports whether any .part under the share was modified
+// hasRecentPart reports whether any .part under the drop was modified
 // within window — the resume state of a live upload.
 func (s *Store) hasRecentPart(id string, window time.Duration) bool {
 	recent := false
-	filepath.WalkDir(filepath.Join(s.shareDir(id), partsDirName),
+	filepath.WalkDir(filepath.Join(s.dropDir(id), partsDirName),
 		func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".part") {
 				return nil
@@ -69,16 +69,16 @@ func (s *Store) hasRecentPart(id string, window time.Duration) bool {
 
 // SweepStalledUploads clears the staging of uploads that stopped: every .part
 // nothing has written to for window is deleted, and the PENDING entry it was
-// staging for goes with it, so the share stops telling visitors a file is
-// "still uploading" when nothing is. A share left with no files at all is
-// then an empty share, which SweepEmpty removes in the same pass.
+// staging for goes with it, so the drop stops telling visitors a file is
+// "still uploading" when nothing is. A drop left with no files at all is
+// then an empty drop, which SweepEmpty removes in the same pass.
 //
 // Candidates come from the staged set in memory (see markStaged), never from
-// a walk of the shares tree: a server with no upload in flight reads nothing.
+// a walk of the drops tree: a server with no upload in flight reads nothing.
 // Returns how many partials and how many entries went.
 func (s *Store) SweepStalledUploads(window time.Duration) (parts, entries int) {
 	for _, id := range s.stagedIDs() {
-		dir := filepath.Join(s.shareDir(id), partsDirName)
+		dir := filepath.Join(s.dropDir(id), partsDirName)
 		found, alive, stale := readParts(dir, window)
 		if !found {
 			s.unmarkStaged(id)
@@ -98,9 +98,9 @@ func (s *Store) SweepStalledUploads(window time.Duration) (parts, entries int) {
 	return parts, entries
 }
 
-// readParts splits a share's parts/ dir into what is still being written and
+// readParts splits a drop's parts/ dir into what is still being written and
 // what has gone quiet for window. `found` is false when the directory holds
-// no staging at all, which is what retires the share from the staged set.
+// no staging at all, which is what retires the drop from the staged set.
 func readParts(dir string, window time.Duration) (found bool, alive int, stale []string) {
 	list, err := os.ReadDir(dir)
 	if err != nil {

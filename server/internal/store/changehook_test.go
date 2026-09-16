@@ -41,12 +41,12 @@ func TestChangeHookFiresForEveryListingChange(t *testing.T) {
 	rec := &hookRec{}
 	s.SetChangeHook(rec.add)
 
-	sh, err := s.CreateShare(CreateOptions{Name: "n", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "n", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rec.seen("alice") {
-		t.Fatal("CreateShare must report a change")
+		t.Fatal("CreateDrop must report a change")
 	}
 
 	// A committed file changes the listing (a new row, its size, the
@@ -61,11 +61,11 @@ func TestChangeHookFiresForEveryListingChange(t *testing.T) {
 	}
 
 	before = rec.count()
-	if _, err := s.UpdateShare(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "x"}); err != nil {
+	if _, err := s.UpdateDrop(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	if rec.count() == before {
-		t.Fatal("UpdateShare must report a change")
+		t.Fatal("UpdateDrop must report a change")
 	}
 
 	before = rec.count()
@@ -81,11 +81,11 @@ func TestChangeHookReportsTheOwningAccount(t *testing.T) {
 	s := newTestStore(t)
 	rec := &hookRec{}
 	s.SetChangeHook(rec.add)
-	if _, err := s.CreateShare(CreateOptions{Name: "n", Owner: "bob"}); err != nil {
+	if _, err := s.CreateDrop(CreateOptions{Name: "n", Owner: "bob"}); err != nil {
 		t.Fatal(err)
 	}
 	if !rec.seen("bob") {
-		t.Fatal("the hook must name the share's owner")
+		t.Fatal("the hook must name the drop's owner")
 	}
 	if rec.seen("alice") {
 		t.Fatal("no other owner may be reported")
@@ -99,19 +99,19 @@ type hookEvent struct {
 	deleted bool
 }
 
-func TestChangeHookCarriesShareIDAndDeletedFlag(t *testing.T) {
+func TestChangeHookCarriesDropIDAndDeletedFlag(t *testing.T) {
 	s := newTestStore(t)
 	var events []hookEvent
 	s.SetChangeHook(func(owner, id string, deleted bool) {
 		events = append(events, hookEvent{owner, id, deleted})
 	})
 
-	sh, err := s.CreateShare(CreateOptions{Name: "n", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "n", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(events) == 0 {
-		t.Fatal("creating a share must fire the hook")
+		t.Fatal("creating a drop must fire the hook")
 	}
 	last := events[len(events)-1]
 	if last.owner != "alice" || last.id != sh.ID || last.deleted {
@@ -123,7 +123,7 @@ func TestChangeHookCarriesShareIDAndDeletedFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(events) == 0 {
-		t.Fatal("deleting a share must fire the hook")
+		t.Fatal("deleting a drop must fire the hook")
 	}
 	last = events[len(events)-1]
 	if last.id != sh.ID || !last.deleted {
@@ -134,7 +134,7 @@ func TestChangeHookCarriesShareIDAndDeletedFlag(t *testing.T) {
 func TestExpirySweepReportsAChange(t *testing.T) {
 	s := newTestStore(t)
 	past := time.Now().Add(-time.Hour)
-	if _, err := s.CreateShare(CreateOptions{Name: "n", Owner: "alice", ExpiresAt: &past}); err != nil {
+	if _, err := s.CreateDrop(CreateOptions{Name: "n", Owner: "alice", ExpiresAt: &past}); err != nil {
 		t.Fatal(err)
 	}
 	rec := &hookRec{}
@@ -143,23 +143,23 @@ func TestExpirySweepReportsAChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !rec.seen("alice") {
-		t.Fatal("a share vanishing under the user is exactly what the mount must learn")
+		t.Fatal("a drop vanishing under the user is exactly what the mount must learn")
 	}
 }
 
 func TestEmptySweepReportsAChange(t *testing.T) {
 	s := newTestStore(t)
-	if _, err := s.CreateShare(CreateOptions{Name: "n", Owner: "alice"}); err != nil {
+	if _, err := s.CreateDrop(CreateOptions{Name: "n", Owner: "alice"}); err != nil {
 		t.Fatal(err)
 	}
 	rec := &hookRec{}
 	s.SetChangeHook(rec.add)
-	// Grace 0: the share holds no committed files, so it sweeps now.
+	// Grace 0: the drop holds no committed files, so it sweeps now.
 	if _, err := s.SweepEmpty(0); err != nil {
 		t.Fatal(err)
 	}
 	if !rec.seen("alice") {
-		t.Fatal("the empty-share sweep removes a row the mount is showing")
+		t.Fatal("the empty-drop sweep removes a row the mount is showing")
 	}
 }
 
@@ -167,7 +167,7 @@ func TestNoHookIsFine(t *testing.T) {
 	s := newTestStore(t)
 	// Never SetChangeHook: the store must work unchanged for every caller
 	// that does not care (the migration importer, the CLI, these tests).
-	sh, err := s.CreateShare(CreateOptions{Name: "n", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "n", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}

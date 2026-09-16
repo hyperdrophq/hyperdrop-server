@@ -1,7 +1,7 @@
 package api
 
-// A listing is bounded in SHARES and, until this, in nothing else: 500 rows
-// over 20,000-file shares built ten million file entries for one response,
+// A listing is bounded in DROPS and, until this, in nothing else: 500 rows
+// over 20,000-file drops built ten million file entries for one response,
 // about 4 GB, on a box whose whole memory limit is a fraction of that. These
 // pin both ceilings and the honest reporting that makes truncation usable.
 
@@ -26,14 +26,14 @@ type listRow struct {
 }
 
 type listResp struct {
-	Shares []listRow `json:"shares"`
+	Drops  []listRow `json:"drops"`
 	Total  int       `json:"total"`
 	Offset int       `json:"offset"`
 }
 
 func getListing(t *testing.T, h http.Handler, query string) listResp {
 	t.Helper()
-	rec := doReq(t, h, "GET", "/api/shares"+query, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops"+query, testToken, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("listing %q = %d: %s", query, rec.Code, rec.Body)
 	}
@@ -56,28 +56,28 @@ func addFiles(t *testing.T, st *store.Store, id string, n int) {
 	}
 }
 
-func TestListingCapsFilesPerShare(t *testing.T) {
+func TestListingCapsFilesPerDrop(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	defer restoreListBounds(t)
-	listMaxFilesPerShare = 10
+	listMaxFilesPerDrop = 10
 
-	id := createShare(t, h, "fat")
+	id := createDrop(t, h, "fat")
 	const n = 25
 	addFiles(t, st, id, n)
 
 	out := getListing(t, h, "")
-	if len(out.Shares) != 1 {
-		t.Fatalf("listing has %d shares, want 1", len(out.Shares))
+	if len(out.Drops) != 1 {
+		t.Fatalf("listing has %d drops, want 1", len(out.Drops))
 	}
-	row := out.Shares[0]
-	if len(row.Files) != listMaxFilesPerShare {
+	row := out.Drops[0]
+	if len(row.Files) != listMaxFilesPerDrop {
 		t.Errorf("row carries %d file entries, want the cap of %d",
-			len(row.Files), listMaxFilesPerShare)
+			len(row.Files), listMaxFilesPerDrop)
 	}
 	if !row.FilesTruncated {
 		t.Error("a capped row must say so, or a client cannot know to fetch the rest")
 	}
-	// The counts describe the WHOLE share, not the window: a client showing
+	// The counts describe the WHOLE drop, not the window: a client showing
 	// "25 files" must not be able to read the wrong number off a listing.
 	if row.FileCount != n {
 		t.Errorf("fileCount = %d, want %d", row.FileCount, n)
@@ -87,41 +87,41 @@ func TestListingCapsFilesPerShare(t *testing.T) {
 	}
 }
 
-// A share inside the cap is untouched: the normal case pays nothing and
+// A drop inside the cap is untouched: the normal case pays nothing and
 // reports no truncation.
-func TestListingLeavesSmallSharesWhole(t *testing.T) {
+func TestListingLeavesSmallDropsWhole(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	id := createShare(t, h, "small")
+	id := createDrop(t, h, "small")
 	addFiles(t, st, id, 3)
 
-	row := getListing(t, h, "").Shares[0]
+	row := getListing(t, h, "").Drops[0]
 	if len(row.Files) != 3 || row.FilesTruncated || row.FileCount != 3 {
-		t.Errorf("small share: %d files, truncated=%v, fileCount=%d; want 3/false/3",
+		t.Errorf("small drop: %d files, truncated=%v, fileCount=%d; want 3/false/3",
 			len(row.Files), row.FilesTruncated, row.FileCount)
 	}
 }
 
-// The single-share read is never capped. That is what makes truncation
+// The single-drop read is never capped. That is what makes truncation
 // recoverable: a client meeting filesTruncated fetches the whole record.
-func TestSingleShareReadIsNeverCapped(t *testing.T) {
+func TestSingleDropReadIsNeverCapped(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	defer restoreListBounds(t)
-	listMaxFilesPerShare = 10
+	listMaxFilesPerDrop = 10
 
-	id := createShare(t, h, "fat")
+	id := createDrop(t, h, "fat")
 	const n = 25
 	addFiles(t, st, id, n)
 
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET share = %d: %s", rec.Code, rec.Body)
+		t.Fatalf("GET drop = %d: %s", rec.Code, rec.Body)
 	}
 	var row listRow
 	if err := json.Unmarshal(rec.Body.Bytes(), &row); err != nil {
 		t.Fatal(err)
 	}
 	if len(row.Files) != n || row.FilesTruncated {
-		t.Errorf("single-share read gave %d files (truncated=%v), want all %d",
+		t.Errorf("single-drop read gave %d files (truncated=%v), want all %d",
 			len(row.Files), row.FilesTruncated, n)
 	}
 	if row.FileCount != n {
@@ -129,18 +129,18 @@ func TestSingleShareReadIsNeverCapped(t *testing.T) {
 	}
 }
 
-// The per-share cap alone does not bound a page: the max row limit times the
+// The per-drop cap alone does not bound a page: the max row limit times the
 // cap is still hundreds of thousands of entries. The page budget stops many
-// medium shares too.
+// medium drops too.
 func TestListingBudgetsFilesAcrossThePage(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	defer restoreListBounds(t)
 	listMaxFilesPerPage = 50
 
-	// Four shares of 30 files each against a budget of 50: the page must
+	// Four drops of 30 files each against a budget of 50: the page must
 	// stop once the budget is spent, rather than returning all four.
 	for i := 0; i < 4; i++ {
-		id := createShare(t, h, fmt.Sprintf("s%d", i))
+		id := createDrop(t, h, fmt.Sprintf("s%d", i))
 		addFiles(t, st, id, 30)
 	}
 
@@ -148,35 +148,35 @@ func TestListingBudgetsFilesAcrossThePage(t *testing.T) {
 	if out.Total != 4 {
 		t.Errorf("total = %d, want 4 - the budget bounds the PAGE, not the count", out.Total)
 	}
-	if len(out.Shares) != 2 {
-		t.Fatalf("page has %d shares, want 2 (30 files, then 60 would exceed the budget of 50)",
-			len(out.Shares))
+	if len(out.Drops) != 2 {
+		t.Fatalf("page has %d drops, want 2 (30 files, then 60 would exceed the budget of 50)",
+			len(out.Drops))
 	}
 	// Paging still reaches everything: offset picks up where the page stopped.
 	next := getListing(t, h, "?offset=2")
-	if len(next.Shares) == 0 {
-		t.Error("the shares past the budget are unreachable by paging")
+	if len(next.Drops) == 0 {
+		t.Error("the drops past the budget are unreachable by paging")
 	}
 }
 
-// A single share bigger than the whole page budget must still be returned,
+// A single drop bigger than the whole page budget must still be returned,
 // or a listing that begins with one comes back empty and nothing can page
 // past it.
-func TestAShareBiggerThanTheBudgetStillAppears(t *testing.T) {
+func TestADropBiggerThanTheBudgetStillAppears(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	defer restoreListBounds(t)
 	listMaxFilesPerPage = 5
 
-	id := createShare(t, h, "enormous")
+	id := createDrop(t, h, "enormous")
 	addFiles(t, st, id, 30)
 
 	out := getListing(t, h, "")
-	if len(out.Shares) != 1 || out.Shares[0].ID != id {
-		t.Fatalf("page has %d shares, want the one share that exceeds the budget", len(out.Shares))
+	if len(out.Drops) != 1 || out.Drops[0].ID != id {
+		t.Fatalf("page has %d drops, want the one drop that exceeds the budget", len(out.Drops))
 	}
 }
 
 func restoreListBounds(t *testing.T) {
 	t.Helper()
-	listMaxFilesPerShare, listMaxFilesPerPage = defaultMaxFilesPerShare, defaultMaxFilesPerPage
+	listMaxFilesPerDrop, listMaxFilesPerPage = defaultMaxFilesPerDrop, defaultMaxFilesPerPage
 }

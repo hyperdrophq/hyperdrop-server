@@ -71,12 +71,12 @@ func assertBrandedNotFound(t *testing.T, recBody string, code int, contentType s
 	}
 }
 
-func TestMissingPublicShareRoutesGetTheBranded404(t *testing.T) {
+func TestMissingPublicDropRoutesGetTheBranded404(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	for _, tc := range []struct {
 		name, method, host, path string
 	}{
-		{"listing", http.MethodGet, "drop.example.com", "/share/zzzzzzzzzz"},
+		{"listing", http.MethodGet, "drop.example.com", "/drop/zzzzzzzzzz"},
 		{"view", http.MethodGet, "files.drop.example.com", "/view/zzzzzzzzzz/missing"},
 		{"download", http.MethodGet, "files.drop.example.com", "/download/zzzzzzzzzz/missing"},
 		{"zip", http.MethodGet, "files.drop.example.com", "/zip/zzzzzzzzzz"},
@@ -91,16 +91,16 @@ func TestMissingPublicShareRoutesGetTheBranded404(t *testing.T) {
 	}
 }
 
-func TestMissingFileInsideExistingShareGetsTheBranded404(t *testing.T) {
+func TestMissingFileInsideExistingDropGetsTheBranded404(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
-	id, _ := shareWithFiles(t, h, "report", map[string]string{"report.txt": "hello"})
+	id, _ := dropWithFiles(t, h, "report", map[string]string{"report.txt": "hello"})
 	rec := req(t, h, http.MethodGet, "files.drop.example.com", "/view/"+id+"/missing-file-slug")
 	assertBrandedNotFound(t, rec.Body.String(), rec.Code, rec.Header().Get("Content-Type"))
 }
 
-func TestShareStatus404StaysMachineReadable(t *testing.T) {
+func TestDropStatus404StaysMachineReadable(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
-	rec := req(t, h, http.MethodGet, "drop.example.com", "/share/zzzzzzzzzz/status")
+	rec := req(t, h, http.MethodGet, "drop.example.com", "/drop/zzzzzzzzzz/status")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
@@ -112,7 +112,7 @@ func TestShareStatus404StaysMachineReadable(t *testing.T) {
 
 func TestBrandedRoute404UsesNegotiatedCompression(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
-	r := httptest.NewRequest(http.MethodGet, "/share/zzzzzzzzzz", nil)
+	r := httptest.NewRequest(http.MethodGet, "/drop/zzzzzzzzzz", nil)
 	r.Host = "drop.example.com"
 	r.Header.Set("Accept-Encoding", "gzip")
 	rec := httptest.NewRecorder()

@@ -29,11 +29,11 @@ func galleryItemsOf(t *testing.T, body string) []map[string]any {
 	return items
 }
 
-// newMediaShare creates a media share holding the named files, each with the
-// given body, and returns the share id.
-func newMediaShare(t *testing.T, h http.Handler, files map[string]string) string {
+// newMediaDrop creates a media drop holding the named files, each with the
+// given body, and returns the drop id.
+func newMediaDrop(t *testing.T, h http.Handler, files map[string]string) string {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Iceland","media":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Iceland","media":true}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -42,19 +42,19 @@ func newMediaShare(t *testing.T, h http.Handler, files map[string]string) string
 	}
 	json.Unmarshal(rec.Body.Bytes(), &created)
 	for name, body := range files {
-		if rec := doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/"+name, testToken, body); rec.Code != 201 {
+		if rec := doReq(t, h, "PUT", "/api/drops/"+created.ID+"/files/"+name, testToken, body); rec.Code != 201 {
 			t.Fatalf("upload %s = %d %s", name, rec.Code, rec.Body)
 		}
 	}
 	return created.ID
 }
 
-func TestAMediaShareOpensAsAGallery(t *testing.T) {
+func TestAMediaDropOpensAsAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{
+	id := newMediaDrop(t, h, map[string]string{
 		"beach.jpg": "photo-bytes", "clip.mp4": "video-bytes", "notes.pdf": "doc-bytes",
 	})
-	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -63,7 +63,7 @@ func TestAMediaShareOpensAsAGallery(t *testing.T) {
 		t.Fatal("page is not the gallery")
 	}
 	if !strings.Contains(body, "Iceland") {
-		t.Error("gallery does not carry the share name")
+		t.Error("gallery does not carry the drop name")
 	}
 	items := galleryItemsOf(t, body)
 	if len(items) != 3 {
@@ -78,28 +78,28 @@ func TestAMediaShareOpensAsAGallery(t *testing.T) {
 	}
 }
 
-func TestAnOrdinaryShareStillOpensAsAListing(t *testing.T) {
+func TestAnOrdinaryDropStillOpensAsAListing(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "Docs")
-	doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.jpg", testToken, "x")
-	doReq(t, h, "PUT", "/api/shares/"+id+"/files/b.jpg", testToken, "y")
-	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	id := createDrop(t, h, "Docs")
+	doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.jpg", testToken, "x")
+	doReq(t, h, "PUT", "/api/drops/"+id+"/files/b.jpg", testToken, "y")
+	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	if strings.Contains(rec.Body.String(), `id="lb"`) {
-		t.Fatal("an ordinary share rendered the gallery")
+		t.Fatal("an ordinary drop rendered the gallery")
 	}
 }
 
 func TestTheGalleryHasAWayBackToTheFileList(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
-	rec := doReq(t, h, "GET", "/share/"+id, "", "")
-	if !strings.Contains(rec.Body.String(), "/share/"+id+"?files=1") {
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
+	if !strings.Contains(rec.Body.String(), "/drop/"+id+"?files=1") {
 		t.Fatal("the gallery offers no way to the file list")
 	}
-	rec = doReq(t, h, "GET", "/share/"+id+"?files=1", "", "")
+	rec = doReq(t, h, "GET", "/drop/"+id+"?files=1", "", "")
 	if rec.Code != 200 {
 		t.Fatalf("?files=1 status = %d", rec.Code)
 	}
@@ -110,8 +110,8 @@ func TestTheGalleryHasAWayBackToTheFileList(t *testing.T) {
 
 func TestTheFileListHasAWayBackToTheGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
-	rec := doReq(t, h, "GET", "/share/"+id+"?files=1", "", "")
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	rec := doReq(t, h, "GET", "/drop/"+id+"?files=1", "", "")
 	if rec.Code != 200 {
 		t.Fatalf("?files=1 status = %d", rec.Code)
 	}
@@ -119,28 +119,28 @@ func TestTheFileListHasAWayBackToTheGallery(t *testing.T) {
 	// A FOOTER LINK, worded and placed as the gallery's own "View as a file
 	// list" is: the two pages point at each other, so the two affordances
 	// must read as the same control.
-	if !strings.Contains(body, "View as a gallery") || !strings.Contains(body, `href="/share/`+id+`"`) {
+	if !strings.Contains(body, "View as a gallery") || !strings.Contains(body, `href="/drop/`+id+`"`) {
 		t.Fatal("the file list offers no way back to the gallery")
 	}
 	if strings.Contains(body, "Open gallery") {
 		t.Fatal("the way back is the footer link, not a button")
 	}
 
-	// An ordinary share's listing has no gallery to point at.
-	plain := createShare(t, h, "Docs")
-	doReq(t, h, "PUT", "/api/shares/"+plain+"/files/a.pdf", testToken, "x")
-	doReq(t, h, "PUT", "/api/shares/"+plain+"/files/b.pdf", testToken, "y")
-	if body := doReq(t, h, "GET", "/share/"+plain, "", "").Body.String(); strings.Contains(body, "View as a gallery") {
+	// An ordinary drop's listing has no gallery to point at.
+	plain := createDrop(t, h, "Docs")
+	doReq(t, h, "PUT", "/api/drops/"+plain+"/files/a.pdf", testToken, "x")
+	doReq(t, h, "PUT", "/api/drops/"+plain+"/files/b.pdf", testToken, "y")
+	if body := doReq(t, h, "GET", "/drop/"+plain, "", "").Body.String(); strings.Contains(body, "View as a gallery") {
 		t.Fatal("an ordinary listing offers a gallery")
 	}
 }
 
 // A gallery of one photo is still a gallery: the owner chose the kind, and
 // the single-file redirect would hand over the raw image instead.
-func TestASingleFileMediaShareDoesNotRedirect(t *testing.T) {
+func TestASingleFileMediaDropDoesNotRedirect(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"only.jpg": "x"})
-	rec := doReq(t, h, "GET", "/share/"+id, "", "")
+	id := newMediaDrop(t, h, map[string]string{"only.jpg": "x"})
+	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d (Location %q), want 200", rec.Code, rec.Header().Get("Location"))
 	}
@@ -151,8 +151,8 @@ func TestASingleFileMediaShareDoesNotRedirect(t *testing.T) {
 
 func TestTheGalleryCarriesThumbnailsAndMetadata(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var sh struct {
 		Files []struct {
 			Path string `json:"path"`
@@ -165,11 +165,11 @@ func TestTheGalleryCarriesThumbnailsAndMetadata(t *testing.T) {
 		slugs[f.Path] = f.Slug
 	}
 	// One file gets a thumbnail and metadata; the other gets neither.
-	doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slugs["a.jpg"], testToken, string(aJPEG(t, 32, 24)))
-	doReq(t, h, "PUT", "/api/shares/"+id+"/gallery", testToken,
+	doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slugs["a.jpg"], testToken, string(aJPEG(t, 32, 24)))
+	doReq(t, h, "PUT", "/api/drops/"+id+"/gallery", testToken,
 		`{"items":[{"slug":"`+slugs["a.jpg"]+`","w":4032,"h":3024,"takenAt":"2026-08-01T10:00:00Z"}]}`)
 
-	items := galleryItemsOf(t, doReq(t, h, "GET", "/share/"+id, "", "").Body.String())
+	items := galleryItemsOf(t, doReq(t, h, "GET", "/drop/"+id, "", "").Body.String())
 	byName := map[string]map[string]any{}
 	for _, it := range items {
 		byName[it["n"].(string)] = it
@@ -197,8 +197,8 @@ func TestTheGalleryCarriesThumbnailsAndMetadata(t *testing.T) {
 // file origin so the grid does not take a redirect per tile.
 func TestGalleryURLsFollowTheOriginSplit(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
-	items := galleryItemsOf(t, doReq(t, h, "GET", "/share/"+id, "", "").Body.String())
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	items := galleryItemsOf(t, doReq(t, h, "GET", "/drop/"+id, "", "").Body.String())
 	for _, it := range items {
 		if v := it["v"].(string); !strings.HasPrefix(v, "/view/") {
 			t.Fatalf("with no domain the view URL should stay root-relative, got %q", v)
@@ -206,8 +206,8 @@ func TestGalleryURLsFollowTheOriginSplit(t *testing.T) {
 	}
 
 	hd, _ := withDomain(t, "drop.example.com")
-	id2 := newMediaShare(t, hd, map[string]string{"a.jpg": "x", "b.jpg": "y"})
-	items = galleryItemsOf(t, req(t, hd, "GET", "drop.example.com", "/share/"+id2).Body.String())
+	id2 := newMediaDrop(t, hd, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	items = galleryItemsOf(t, req(t, hd, "GET", "drop.example.com", "/drop/"+id2).Body.String())
 	for _, it := range items {
 		if v := it["v"].(string); !strings.HasPrefix(v, "https://files.drop.example.com/view/") {
 			t.Fatalf("view URL = %q, want the file origin", v)
@@ -220,21 +220,21 @@ func TestGalleryURLsFollowTheOriginSplit(t *testing.T) {
 
 func TestAProtectedGalleryShowsThePasswordForm(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"Trip","media":true,"password":"letmein"}`)
 	var created struct {
 		ID string `json:"id"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &created)
-	doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/a.jpg", testToken, "x")
-	rec = doReq(t, h, "GET", "/share/"+created.ID, "", "")
+	doReq(t, h, "PUT", "/api/drops/"+created.ID+"/files/a.jpg", testToken, "x")
+	rec = doReq(t, h, "GET", "/drop/"+created.ID, "", "")
 	if strings.Contains(rec.Body.String(), `id="lb"`) {
 		t.Fatal("a protected gallery rendered without the password")
 	}
 	if !strings.Contains(rec.Body.String(), "password-protected") {
 		t.Fatalf("not the password form: %s", rec.Body.String()[:min(rec.Body.Len(), 200)])
 	}
-	rec = doReq(t, h, "GET", "/share/"+created.ID+"?pw=letmein", "", "")
+	rec = doReq(t, h, "GET", "/drop/"+created.ID+"?pw=letmein", "", "")
 	if !strings.Contains(rec.Body.String(), `id="lb"`) {
 		t.Fatal("the unlocked gallery did not render")
 	}
@@ -243,8 +243,8 @@ func TestAProtectedGalleryShowsThePasswordForm(t *testing.T) {
 // An unfurler is answered before anything else on this route, gallery or not.
 func TestAGalleryStillUnfurls(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
-	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	rec := doReqWithHeader(t, h, "GET", "/drop/"+id, "User-Agent", "Twitterbot/1.0")
 	body := rec.Body.String()
 	if strings.Contains(body, `id="lb"`) {
 		t.Fatal("an unfurler got the gallery instead of the card")
@@ -260,7 +260,7 @@ func TestAGalleryStillUnfurls(t *testing.T) {
 // grid of placeholders: the gallery renders only once every tile has bytes.
 func TestAGalleryWithPendingFilesWaits(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"Trip","media":true,"files":[{"path":"a.jpg","size":10},{"path":"b.jpg","size":10}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
@@ -269,9 +269,9 @@ func TestAGalleryWithPendingFilesWaits(t *testing.T) {
 		ID string `json:"id"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &created)
-	body := doReq(t, h, "GET", "/share/"+created.ID, "", "").Body.String()
-	if !strings.Contains(body, "the share will open right here") ||
-		!strings.Contains(body, `fetch("/share/" + shareID + "/status"`) {
+	body := doReq(t, h, "GET", "/drop/"+created.ID, "", "").Body.String()
+	if !strings.Contains(body, "the drop will open right here") ||
+		!strings.Contains(body, `fetch("/drop/" + dropID + "/status"`) {
 		t.Fatalf("a gallery with pending files did not wait: %s", body)
 	}
 	if strings.Contains(body, `id="data"`) {
@@ -283,10 +283,10 @@ func TestAGalleryWithPendingFilesWaits(t *testing.T) {
 // does in the ordinary listing, so its relative references resolve.
 func TestAnHTMLFileInAGalleryOpensBySitePath(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{
+	id := newMediaDrop(t, h, map[string]string{
 		"a.jpg": "photo", "page.html": "<html>hello</html>",
 	})
-	items := galleryItemsOf(t, doReq(t, h, "GET", "/share/"+id, "", "").Body.String())
+	items := galleryItemsOf(t, doReq(t, h, "GET", "/drop/"+id, "", "").Body.String())
 	for _, it := range items {
 		v := it["v"].(string)
 		switch it["n"].(string) {
@@ -309,8 +309,8 @@ func TestAnHTMLFileInAGalleryOpensBySitePath(t *testing.T) {
 // play triangle does not say "this is a slideshow you can stop".
 func TestTheSlideshowButtonCarriesBothIcons(t *testing.T) {
 	h := newTestAPI(t)
-	id := newMediaShare(t, h, map[string]string{"a.jpg": "x"})
-	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x"})
+	body := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
 	for _, want := range []string{
 		`class="go"`,   // the play triangle, shown while stopped
 		`class="halt"`, // the stop square, shown while running

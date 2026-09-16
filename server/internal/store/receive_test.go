@@ -8,7 +8,7 @@ import (
 
 func TestReceiveFieldsPersistAndRoundTrip(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "logs from alex", Owner: "bob",
+	sh, err := s.CreateDrop(CreateOptions{Name: "logs from alex", Owner: "bob",
 		Receive: true, Note: "send me the crash logs",
 		MaxBytes: 1 << 30, MaxFiles: 20})
 	if err != nil {
@@ -22,20 +22,20 @@ func TestReceiveFieldsPersistAndRoundTrip(t *testing.T) {
 		got.Closed || got.MaxBytes != 1<<30 || got.MaxFiles != 20 {
 		t.Fatalf("round trip = %+v", got)
 	}
-	// Close, reopen: the switch persists through UpdateShare.
-	if _, err := s.UpdateShare(sh.ID, UpdateOptions{SetClosed: true, Closed: true}); err != nil {
+	// Close, reopen: the switch persists through UpdateDrop.
+	if _, err := s.UpdateDrop(sh.ID, UpdateOptions{SetClosed: true, Closed: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = s.Get(sh.ID); !got.Closed {
 		t.Fatal("close did not persist")
 	}
-	if _, err := s.UpdateShare(sh.ID, UpdateOptions{SetClosed: true, Closed: false}); err != nil {
+	if _, err := s.UpdateDrop(sh.ID, UpdateOptions{SetClosed: true, Closed: false}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = s.Get(sh.ID); got.Closed {
 		t.Fatal("reopen did not persist")
 	}
-	if _, err := s.UpdateShare(sh.ID, UpdateOptions{SetNote: true, Note: "new note"}); err != nil {
+	if _, err := s.UpdateDrop(sh.ID, UpdateOptions{SetNote: true, Note: "new note"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = s.Get(sh.ID); got.Note != "new note" {
@@ -44,22 +44,22 @@ func TestReceiveFieldsPersistAndRoundTrip(t *testing.T) {
 }
 
 // The listing's kind filter: requests never appear in the default listing,
-// ordinary shares never in the receive listing, and each total is scoped.
+// ordinary drops never in the receive listing, and each total is scoped.
 func TestListPageScopesByKind(t *testing.T) {
 	s := newTestStore(t)
-	if _, err := s.CreateShare(CreateOptions{Name: "plain", Owner: "bob"}); err != nil {
+	if _, err := s.CreateDrop(CreateOptions{Name: "plain", Owner: "bob"}); err != nil {
 		t.Fatal(err)
 	}
-	req, err := s.CreateShare(CreateOptions{Name: "inbox", Owner: "bob", Receive: true})
+	req, err := s.CreateDrop(CreateOptions{Name: "inbox", Owner: "bob", Receive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, total, err := s.ListPage(ListQuery{Owner: "bob"})
+	drops, total, err := s.ListPage(ListQuery{Owner: "bob"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 1 || len(shares) != 1 || shares[0].Name != "plain" {
-		t.Fatalf("default listing = %d rows, total %d: %+v", len(shares), total, shares)
+	if total != 1 || len(drops) != 1 || drops[0].Name != "plain" {
+		t.Fatalf("default listing = %d rows, total %d: %+v", len(drops), total, drops)
 	}
 	reqs, total, err := s.ListPage(ListQuery{Owner: "bob", Kind: KindReceive})
 	if err != nil {
@@ -70,15 +70,15 @@ func TestListPageScopesByKind(t *testing.T) {
 	}
 }
 
-// An empty request is WAITING, not abandoned: the empty-share sweep must
+// An empty request is WAITING, not abandoned: the empty-drop sweep must
 // never delete it, however old it is.
-func TestSweepEmptySparesReceiveShares(t *testing.T) {
+func TestSweepEmptySparesReceiveDrops(t *testing.T) {
 	s := newTestStore(t)
-	req, err := s.CreateShare(CreateOptions{Name: "inbox", Receive: true})
+	req, err := s.CreateDrop(CreateOptions{Name: "inbox", Receive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := s.CreateShare(CreateOptions{Name: "abandoned"})
+	plain, err := s.CreateDrop(CreateOptions{Name: "abandoned"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,13 +89,13 @@ func TestSweepEmptySparesReceiveShares(t *testing.T) {
 		t.Fatal("sweep deleted a waiting request:", err)
 	}
 	if _, err := s.Get(plain.ID); err == nil {
-		t.Fatal("sweep kept the abandoned empty share")
+		t.Fatal("sweep kept the abandoned empty drop")
 	}
 }
 
 func TestClaimReceiveNameRenamesOnCollision(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "inbox", Receive: true})
+	sh, err := s.CreateDrop(CreateOptions{Name: "inbox", Receive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestClaimReceiveNameRenamesOnCollision(t *testing.T) {
 // sender's declared size, and releasing it clears the listing.
 func TestIncomingReceiveListsStreamClaims(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "inbox", Receive: true})
+	sh, err := s.CreateDrop(CreateOptions{Name: "inbox", Receive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestIncomingReceiveListsStreamClaims(t *testing.T) {
 // one person's drop instead of announcing each file on its own.
 func TestClaimCarriesTheSenderIntoIncoming(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "inbox", Receive: true})
+	sh, err := s.CreateDrop(CreateOptions{Name: "inbox", Receive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestClaimCarriesTheSenderIntoIncoming(t *testing.T) {
 // first hundred, which is indistinguishable from a link that stopped working.
 func TestReceiveRowWindowKeepsTheNewestFiles(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "inbox", Receive: true})
+	sh, err := s.CreateDrop(CreateOptions{Name: "inbox", Receive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,16 +201,16 @@ func TestReceiveRowWindowKeepsTheNewestFiles(t *testing.T) {
 		}
 		t.Fatalf("window = %v, want the newest five", names)
 	}
-	// The whole-share figures still describe the whole share.
+	// The whole-drop figures still describe the whole drop.
 	if count, _ := got.Totals(); count != 12 {
 		t.Fatalf("fileCount = %d, want 12", count)
 	}
 }
 
-// An ordinary share is unchanged: it is published once and read from the top.
-func TestOrdinaryShareWindowKeepsTheFirstFiles(t *testing.T) {
+// An ordinary drop is unchanged: it is published once and read from the top.
+func TestOrdinaryDropWindowKeepsTheFirstFiles(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "docs"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "docs"})
 	if err != nil {
 		t.Fatal(err)
 	}

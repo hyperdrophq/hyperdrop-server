@@ -11,7 +11,7 @@ import (
 // createRequest makes a receive request and returns its id.
 func createRequest(t *testing.T, h http.Handler, body string) string {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, body)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, body)
 	if rec.Code != 201 {
 		t.Fatalf("create request = %d %s", rec.Code, rec.Body)
 	}
@@ -24,7 +24,7 @@ func createRequest(t *testing.T, h http.Handler, body string) string {
 
 func TestCreateReceiveRequestFieldsAndDefaults(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"logs from alex","receive":true,"note":"the crash logs please"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
@@ -60,28 +60,28 @@ func TestCreateReceiveRequestRefusals(t *testing.T) {
 		"negative cap":     `{"name":"x","receive":true,"maxFiles":-1}`,
 		"note too long":    `{"name":"x","receive":true,"note":"` + strings.Repeat("n", 501) + `"}`,
 	} {
-		if rec := doReq(t, h, "POST", "/api/shares", testToken, body); rec.Code != 400 {
+		if rec := doReq(t, h, "POST", "/api/drops", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: code = %d %s", name, rec.Code, rec.Body)
 		}
 	}
 }
 
-// The default listing is ordinary shares only; ?kind=receive is the
+// The default listing is ordinary drops only; ?kind=receive is the
 // requests scope; anything else is refused rather than silently everything.
 func TestListingScopesRequestsOut(t *testing.T) {
 	h := newTestAPI(t)
-	createShare(t, h, "plain")
+	createDrop(t, h, "plain")
 	reqID := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops", testToken, "")
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), reqID) {
 		t.Fatalf("default listing leaked the request: %d %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "GET", "/api/shares?kind=receive", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops?kind=receive", testToken, "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), reqID) ||
 		strings.Contains(rec.Body.String(), `"name":"plain"`) {
 		t.Fatalf("receive listing = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "GET", "/api/shares?kind=bogus", testToken, ""); rec.Code != 400 {
+	if rec := doReq(t, h, "GET", "/api/drops?kind=bogus", testToken, ""); rec.Code != 400 {
 		t.Fatalf("bogus kind = %d", rec.Code)
 	}
 }
@@ -89,11 +89,11 @@ func TestListingScopesRequestsOut(t *testing.T) {
 func TestPatchRequestCloseReopenAndNote(t *testing.T) {
 	h := newTestAPI(t)
 	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":true}`)
+	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"closed":true}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"closed":true`) {
 		t.Fatalf("close = %d %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":false,"note":"updated"}`)
+	rec = doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"closed":false,"note":"updated"}`)
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"closed":true`) ||
 		!strings.Contains(rec.Body.String(), `"note":"updated"`) {
 		t.Fatalf("reopen = %d %s", rec.Code, rec.Body)
@@ -104,18 +104,18 @@ func TestPatchRequestCloseReopenAndNote(t *testing.T) {
 		"expiry":    `{"expiresInSeconds":60}`,
 		"scheduled": `{"password":"pw","applyInSeconds":60}`,
 	} {
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 400 {
+		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, body); rec.Code != 400 {
 			t.Errorf("%s on request = %d %s", name, rec.Code, rec.Body)
 		}
 	}
-	// And the receive-side fields cannot apply to an ordinary share.
-	plain := createShare(t, h, "plain")
+	// And the receive-side fields cannot apply to an ordinary drop.
+	plain := createDrop(t, h, "plain")
 	for name, body := range map[string]string{
 		"closed": `{"closed":true}`,
 		"note":   `{"note":"hi"}`,
 	} {
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+plain, testToken, body); rec.Code != 400 {
-			t.Errorf("%s on share = %d %s", name, rec.Code, rec.Body)
+		if rec := doReq(t, h, "PATCH", "/api/drops/"+plain, testToken, body); rec.Code != 400 {
+			t.Errorf("%s on drop = %d %s", name, rec.Code, rec.Body)
 		}
 	}
 }
@@ -138,7 +138,7 @@ func TestReceiveUploadAndAutoRename(t *testing.T) {
 		t.Fatalf("collision = %d %s", rec.Code, rec.Body)
 	}
 	// The owner sees both, intact.
-	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), "report.pdf") ||
 		!strings.Contains(rec.Body.String(), "report-2.pdf") {
 		t.Fatalf("owner view = %s", rec.Body)
@@ -171,16 +171,16 @@ func TestReceiveUploadRefusals(t *testing.T) {
 	if rec.Code != http.StatusLengthRequired {
 		t.Fatalf("no length = %d", rec.Code)
 	}
-	// Unknown id and an ORDINARY share's id are the same 404.
+	// Unknown id and an ORDINARY drop's id are the same 404.
 	if rec := doReq(t, h, "PUT", "/req/zzzzzzzzzz/files/a.txt", "", "x"); rec.Code != 404 {
 		t.Fatalf("unknown id = %d", rec.Code)
 	}
-	plain := createShare(t, h, "plain")
+	plain := createDrop(t, h, "plain")
 	if rec := doReq(t, h, "PUT", "/req/"+plain+"/files/a.txt", "", "x"); rec.Code != 404 {
-		t.Fatalf("share id on /req = %d", rec.Code)
+		t.Fatalf("drop id on /req = %d", rec.Code)
 	}
 	// Closed refuses with its own code.
-	doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":true}`)
+	doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"closed":true}`)
 	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "x"); rec.Code != 403 {
 		t.Fatalf("closed = %d %s", rec.Code, rec.Body)
 	}
@@ -203,7 +203,7 @@ func TestReceiveCapsRefuseBeforeBytes(t *testing.T) {
 
 // The containment rule: a request answers 404 on EVERY public read route.
 // Its only public surface is the upload page and the upload PUT.
-func TestReceiveShareIsInvisibleOnPublicReadRoutes(t *testing.T) {
+func TestReceiveDropIsInvisibleOnPublicReadRoutes(t *testing.T) {
 	h := newTestAPI(t)
 	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
 	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/secret.txt", "", "private"); rec.Code != 201 {
@@ -215,11 +215,11 @@ func TestReceiveShareIsInvisibleOnPublicReadRoutes(t *testing.T) {
 			Slug string `json:"slug"`
 		} `json:"files"`
 	}
-	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &sh)
 	slug := sh.Files[0].Slug
 	for _, path := range []string{
-		"/share/" + id,
-		"/share/" + id + "/status",
+		"/drop/" + id,
+		"/drop/" + id + "/status",
 		"/view/" + id + "/" + slug,
 		"/download/" + id + "/" + slug,
 		"/zip/" + id,
@@ -260,15 +260,15 @@ func TestReceivePageStates(t *testing.T) {
 	if strings.Contains(body, "already-there.txt") {
 		t.Fatal("upload page leaks received file names")
 	}
-	doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"closed":true}`)
+	doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"closed":true}`)
 	rec = doReq(t, h, "GET", "/req/"+id, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "no longer accepting") {
 		t.Fatalf("closed page = %d", rec.Code)
 	}
-	// An ordinary share's id renders nothing here.
-	plain := createShare(t, h, "plain")
+	// An ordinary drop's id renders nothing here.
+	plain := createDrop(t, h, "plain")
 	if rec := doReq(t, h, "GET", "/req/"+plain, "", ""); rec.Code != 404 {
-		t.Fatalf("share id on /req page = %d", rec.Code)
+		t.Fatalf("drop id on /req page = %d", rec.Code)
 	}
 }
 
@@ -284,7 +284,7 @@ func TestReceivePasswordGate(t *testing.T) {
 	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "x"); rec.Code != 401 {
 		t.Fatalf("PUT without cookie = %d", rec.Code)
 	}
-	// ?pw= on the request's OWN page mints the cookie (the /share route
+	// ?pw= on the request's OWN page mints the cookie (the /drop route
 	// rightly 404s a request, so the shared unlockCookies helper cannot).
 	unlock := httptest.NewRequest("GET", "/req/"+id+"?pw=pw1", nil)
 	unlockRec := httptest.NewRecorder()
@@ -314,18 +314,18 @@ func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), `"incoming"`) ||
 		!strings.Contains(rec.Body.String(), `"big.bin"`) ||
 		!strings.Contains(rec.Body.String(), `"total":1000`) {
-		t.Fatalf("getShare incoming: %s", rec.Body)
+		t.Fatalf("getDrop incoming: %s", rec.Body)
 	}
-	rec = doReq(t, h, "GET", "/api/shares?kind=receive", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops?kind=receive", testToken, "")
 	if !strings.Contains(rec.Body.String(), `"big.bin"`) {
 		t.Fatalf("listing incoming: %s", rec.Body)
 	}
 	release()
-	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if strings.Contains(rec.Body.String(), `"incoming"`) {
 		t.Fatalf("incoming should clear on release: %s", rec.Body)
 	}
@@ -428,7 +428,7 @@ func TestVisitorCookieGrantsNoAccess(t *testing.T) {
 	}
 }
 
-// A hand-crafted cookie must not smuggle an arbitrary string into share meta.
+// A hand-crafted cookie must not smuggle an arbitrary string into drop meta.
 func TestVisitorValueIsValidated(t *testing.T) {
 	for _, bad := range []string{"", "short", strings.Repeat("a", 23),
 		"has spaces here!!!!!!!", "twenty-two-chars-but/x"} {
@@ -448,7 +448,7 @@ func TestReceiveUploadRecordsTheSender(t *testing.T) {
 	if rec := doReqCookies(t, h, "PUT", "/req/"+id+"/files/a.txt", "hello", jar); rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var out struct {
 		Files []struct {
 			Path       string `json:"path"`
@@ -471,24 +471,24 @@ func TestReceiveUploadWithoutACookieStillCommits(t *testing.T) {
 	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "hello"); rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if strings.Contains(rec.Body.String(), "uploadedBy") {
 		t.Fatalf("invented a sender for a cookieless upload: %s", rec.Body)
 	}
 }
 
 // uploadedBy is a receive-link field: an owner's own upload session must not
-// ride an ordinary share's rows.
+// ride an ordinary drop's rows.
 func TestUploadedByIsReceiveOnly(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "docs")
-	if rec := doReqWithHeader(t, h, "PUT", "/api/shares/"+id+"/files/doc.txt",
+	id := createDrop(t, h, "docs")
+	if rec := doReqWithHeader(t, h, "PUT", "/api/drops/"+id+"/files/doc.txt",
 		"Upload-Session", "OWNERSESSION1234567890"); rec.Code == 500 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if strings.Contains(rec.Body.String(), "uploadedBy") {
-		t.Fatalf("ordinary share leaks uploadedBy: %s", rec.Body)
+		t.Fatalf("ordinary drop leaks uploadedBy: %s", rec.Body)
 	}
 }
 
@@ -501,7 +501,7 @@ func TestIncomingCarriesTheSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var out struct {
 		Incoming []struct {
 			Name string `json:"name"`
@@ -519,7 +519,7 @@ func TestIncomingCarriesTheSender(t *testing.T) {
 func TestNotifyDefaultsOn(t *testing.T) {
 	h := newTestAPI(t)
 	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var out struct {
 		Notify *bool `json:"notify"`
 	}
@@ -532,10 +532,10 @@ func TestNotifyDefaultsOn(t *testing.T) {
 func TestNotifyIsSettable(t *testing.T) {
 	h := newTestAPI(t)
 	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"notify":false}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"notify":false}`); rec.Code != 200 {
 		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var out struct {
 		Notify *bool `json:"notify"`
 	}
@@ -546,17 +546,17 @@ func TestNotifyIsSettable(t *testing.T) {
 }
 
 // notify and seenAt are receive-link fields, exactly as closed and note are.
-func TestNotifyAndSeenAtRefusedOnAnOrdinaryShare(t *testing.T) {
+func TestNotifyAndSeenAtRefusedOnAnOrdinaryDrop(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "docs")
+	id := createDrop(t, h, "docs")
 	for _, body := range []string{`{"notify":false}`, `{"seenAt":"2026-08-23T10:00:00Z"}`} {
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 400 {
+		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, body); rec.Code != 400 {
 			t.Errorf("patch %s = %d, want 400", body, rec.Code)
 		}
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if strings.Contains(rec.Body.String(), "notify") || strings.Contains(rec.Body.String(), "seenAt") {
-		t.Fatalf("ordinary share reports receive-only fields: %s", rec.Body)
+		t.Fatalf("ordinary drop reports receive-only fields: %s", rec.Body)
 	}
 }
 
@@ -565,14 +565,14 @@ func TestSeenAtRoundTripsAndNeverGoesBackwards(t *testing.T) {
 	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
 	late := "2026-08-23T10:00:00Z"
 	early := "2026-08-23T09:00:00Z"
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"seenAt":"`+late+`"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"seenAt":"`+late+`"}`); rec.Code != 200 {
 		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
 	}
 	// A client running behind must not rewind the badge for one running ahead.
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"seenAt":"`+early+`"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"seenAt":"`+early+`"}`); rec.Code != 200 {
 		t.Fatalf("second patch = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var out struct {
 		SeenAt string `json:"seenAt"`
 	}

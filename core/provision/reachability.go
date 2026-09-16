@@ -10,7 +10,7 @@ import (
 // app; Message is what a person reads.
 type AddressVerdict struct {
 	OK bool
-	// PublicAddress is what goes in share links and what the server asks ACME
+	// PublicAddress is what goes in drop links and what the server asks ACME
 	// for. Empty only under the escape hatch, where there is no public identity
 	// and the server serves plain HTTP.
 	PublicAddress string
@@ -88,7 +88,7 @@ func classifyDomain(domain string, allowPrivate bool) AddressVerdict {
 			Message: "HyperDrop needs a domain name — pass --domain drop.example.com.\n\n" +
 				"Two things depend on it. Uploaded files are served from " +
 				"files.<domain>, a separate origin, so a file someone uploads " +
-				"cannot run as a script on the page that holds your share " +
+				"cannot run as a script on the page that holds your drop " +
 				"listings and password form; an IP address cannot be split that " +
 				"way. And every link embeds the host, so with a domain your " +
 				"server can move and the links you already sent keep working."}

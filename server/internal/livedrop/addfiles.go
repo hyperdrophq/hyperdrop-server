@@ -1,35 +1,35 @@
-package stream
+package livedrop
 
 import (
 	"errors"
 	"time"
 )
 
-// ErrNoSuchShare is returned when the id names no stream share this account
+// ErrNoSuchDrop is returned when the id names no live drop this account
 // owns. One error for "wrong id" and "not yours", so an id cannot be probed.
-var ErrNoSuchShare = errors.New("no such stream share")
+var ErrNoSuchDrop = errors.New("no such live drop")
 
-// AddFiles hands more files to a relay that is already running. The share's id
+// AddFiles hands more files to a relay that is already running. The drop's id
 // and every link already given out keep working, and each new file gets a slug
 // of its own so it has a link like the first ones.
 //
 // A path the relay ALREADY serves is replaced in place and keeps its slug, the
-// same rule `add` follows for a stored share: the point of both is that a link
+// same rule `add` follows for a stored drop: the point of both is that a link
 // already sent keeps resolving, to the new bytes.
 //
 // The relay's own client is what serves the bytes, so this only widens what the
 // server will hand out job for; a client that has not learned about the new
 // files yet simply fails those jobs the way it fails any file it cannot read.
-// zipSize > 0 replaces the archive length the share was created with: /zip
+// zipSize > 0 replaces the archive length the drop was created with: /zip
 // declares it as Content-Length before a byte moves, so a wider file list owes
 // a new figure or the archive ends short of what was promised.
 func (g *Registry) AddFiles(id, owner string, files []File, zipSize int64) (Record, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked()
-	s, ok := g.shares[id]
+	s, ok := g.drops[id]
 	if !ok || s.rec.Owner != owner {
-		return Record{}, ErrNoSuchShare
+		return Record{}, ErrNoSuchDrop
 	}
 	for _, f := range files {
 		if i := indexOfPath(s.rec.Files, f.Path); i >= 0 {
@@ -56,9 +56,9 @@ func indexOfPath(files []File, path string) int {
 	return -1
 }
 
-// SetListing records whether /share/{id} opens the file listing even for a
-// share of ONE file. The share's id and every link already given out keep
-// working: listing only changes what /share/{id} itself resolves to.
+// SetListing records whether /drop/{id} opens the file listing even for a
+// drop of ONE file. The drop's id and every link already given out keep
+// working: listing only changes what /drop/{id} itself resolves to.
 func (g *Registry) SetListing(id, owner string, listing bool) (Record, error) {
 	return g.patch(id, owner, func(rec *Record) {
 		rec.Listing = listing
@@ -68,7 +68,7 @@ func (g *Registry) SetListing(id, owner string, listing bool) (Record, error) {
 	})
 }
 
-// Meta is the share-level fields a PATCH can change without touching files.
+// Meta is the drop-level fields a PATCH can change without touching files.
 type Meta struct {
 	Listing, Media *bool
 	// Entry: nil = unchanged, pointer to "" = no website, otherwise the page.
@@ -118,9 +118,9 @@ func (g *Registry) ReplaceFiles(id, owner string, files []File, zipSize int64) (
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked()
-	s, ok := g.shares[id]
+	s, ok := g.drops[id]
 	if !ok || s.rec.Owner != owner {
-		return Record{}, ErrNoSuchShare
+		return Record{}, ErrNoSuchDrop
 	}
 	out := make([]File, 0, len(files))
 	for _, f := range files {
@@ -142,9 +142,9 @@ func (g *Registry) patch(id, owner string, fn func(*Record)) (Record, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked()
-	s, ok := g.shares[id]
+	s, ok := g.drops[id]
 	if !ok || s.rec.Owner != owner {
-		return Record{}, ErrNoSuchShare
+		return Record{}, ErrNoSuchDrop
 	}
 	fn(&s.rec)
 	return s.rec, nil

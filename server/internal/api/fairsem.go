@@ -8,7 +8,7 @@ import (
 // fairSem is a global concurrency cap with a per-owner sub-cap on top, so one
 // account can never hold every slot while other accounts wait. The shared
 // caps (zip streams, bcrypt compares) exist to protect a 1-vCPU box; without
-// per-owner fairness a single guest — or a single popular guest share being
+// per-owner fairness a single guest — or a single popular guest drop being
 // downloaded — starves everyone else on the server.
 //
 // Slots are taken owner-first, then global. The order is the same for every
@@ -42,7 +42,7 @@ func (s *fairSem) ownerSlots(owner string) chan struct{} {
 // acquire waits for a slot for owner. It returns false when ctx is done first
 // (the client gave up queueing) — in which case nothing is held.
 //
-// owner MUST come from stored data (a share's owner), never from request
+// owner MUST come from stored data (a drop's owner), never from request
 // input: the map is keyed by it, so a caller-controlled key would let a
 // stranger grow it without bound.
 func (s *fairSem) acquire(ctx context.Context, owner string) bool {

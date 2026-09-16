@@ -11,10 +11,10 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-// How many share ids one batch request may name. Matches the downloads
+// How many drop ids one batch request may name. Matches the downloads
 // question's cap: one bulk pane selection is the loaded listing window,
 // which is never larger than this.
-const maxShareBatch = 1000
+const maxDropBatch = 1000
 
 type batchFail struct {
 	ID    string `json:"id"`
@@ -23,7 +23,7 @@ type batchFail struct {
 }
 
 func failNotFound(id string) batchFail {
-	return batchFail{ID: id, Error: "share not found", Code: "not-found"}
+	return batchFail{ID: id, Error: "drop not found", Code: "not-found"}
 }
 
 func failErr(id string, err error) batchFail {
@@ -33,9 +33,9 @@ func failErr(id string, err error) batchFail {
 	return batchFail{ID: id, Error: err.Error()}
 }
 
-// readShareIDs parses {"ids":[...]} from the body: non-empty, capped,
+// readDropIDs parses {"ids":[...]} from the body: non-empty, capped,
 // first-occurrence order with duplicates dropped.
-func readShareIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
+func readDropIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -52,7 +52,7 @@ func readShareIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 		writeError(w, http.StatusBadRequest, "ids is required")
 		return nil, false
 	}
-	if len(req.IDs) > maxShareBatch {
+	if len(req.IDs) > maxDropBatch {
 		writeError(w, http.StatusRequestEntityTooLarge, "too many ids (limit 1000)")
 		return nil, false
 	}
@@ -72,11 +72,11 @@ func readShareIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 	return out, true
 }
 
-// deleteShares removes many shares the caller owns in one request. Per-id
+// deleteDrops removes many drops the caller owns in one request. Per-id
 // failures stay in "failed"; the rest still delete. A missing or foreign id
-// is not-found, the same as DELETE /api/shares/{id}.
-func (h *handler) deleteShares(w http.ResponseWriter, r *http.Request) {
-	ids, ok := readShareIDs(w, r)
+// is not-found, the same as DELETE /api/drops/{id}.
+func (h *handler) deleteDrops(w http.ResponseWriter, r *http.Request) {
+	ids, ok := readDropIDs(w, r)
 	if !ok {
 		return
 	}
@@ -100,7 +100,7 @@ func (h *handler) deleteOwned(id string, u users.User) error {
 	return h.st.Delete(id)
 }
 
-// ensureOwned is ownedShare without writing a response: a batch cannot
+// ensureOwned is ownedDrop without writing a response: a batch cannot
 // abort the whole request on one missing id.
 func (h *handler) ensureOwned(id string, u users.User) error {
 	if !store.ValidID(id) {
@@ -116,24 +116,24 @@ func (h *handler) ensureOwned(id string, u users.User) error {
 	return nil
 }
 
-type editSharesReq struct {
+type editDropsReq struct {
 	IDs              []string `json:"ids"`
 	Password         *string  `json:"password"`
 	ExpiresInSeconds *int64   `json:"expiresInSeconds"`
 }
 
-// editShares applies one password and/or expiry change to many shares the
-// caller owns. The fields use PATCH /api/shares/{id} pointer semantics.
+// editDrops applies one password and/or expiry change to many drops the
+// caller owns. The fields use PATCH /api/drops/{id} pointer semantics.
 // Name, entry, gallery and receive-only fields are not accepted: a bulk
 // pane only ever sets or clears a password or an expiry. One bcrypt of the
-// password covers every share.
-func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
+// password covers every drop.
+func (h *handler) editDrops(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	var req editSharesReq
+	var req editDropsReq
 	if json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
@@ -142,7 +142,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "ids is required")
 		return
 	}
-	if len(req.IDs) > maxShareBatch {
+	if len(req.IDs) > maxDropBatch {
 		writeError(w, http.StatusRequestEntityTooLarge, "too many ids (limit 1000)")
 		return
 	}
@@ -191,7 +191,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated, "failed": failed})
 }
 
-func (h *handler) editOwned(id string, u users.User, req editSharesReq, hash string, now time.Time) (any, error) {
+func (h *handler) editOwned(id string, u users.User, req editDropsReq, hash string, now time.Time) (any, error) {
 	if !store.ValidID(id) {
 		return nil, store.ErrNotFound
 	}
@@ -205,10 +205,10 @@ func (h *handler) editOwned(id string, u users.User, req editSharesReq, hash str
 	if sh.Receive && req.ExpiresInSeconds != nil {
 		return nil, errReceiveExpiry
 	}
-	ownerTTL := u.MaxShareTTLSeconds
+	ownerTTL := u.MaxDropTTLSeconds
 	if sh.Owner != u.Username {
 		if ou, err := h.um.Get(sh.Owner); err == nil {
-			ownerTTL = ou.MaxShareTTLSeconds
+			ownerTTL = ou.MaxDropTTLSeconds
 		} else {
 			ownerTTL = 0
 		}
@@ -225,7 +225,7 @@ func (h *handler) editOwned(id string, u users.User, req editSharesReq, hash str
 		}
 		opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
 	}
-	updated, err := h.st.UpdateShare(id, opts)
+	updated, err := h.st.UpdateDrop(id, opts)
 	if err != nil {
 		return nil, err
 	}

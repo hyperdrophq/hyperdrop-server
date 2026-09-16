@@ -9,7 +9,7 @@ import (
 
 func TestThumbRoundTrips(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 1)
+	sh := mediaDrop(t, s, "Trip", 1)
 	slug := sh.Files[0].Slug
 	want := aTile(t)
 	if err := s.SetThumb(sh.ID, slug, bytes.NewReader(want), 1<<20); err != nil {
@@ -26,7 +26,7 @@ func TestThumbRoundTrips(t *testing.T) {
 
 func TestThumbReplacesInPlace(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 1)
+	sh := mediaDrop(t, s, "Trip", 1)
 	slug := sh.Files[0].Slug
 	first, second := aTile(t), aBiggerTile(t)
 	if err := s.SetThumb(sh.ID, slug, bytes.NewReader(first), 1<<20); err != nil {
@@ -43,7 +43,7 @@ func TestThumbReplacesInPlace(t *testing.T) {
 
 func TestThumbMissingIsErrNoThumb(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 1)
+	sh := mediaDrop(t, s, "Trip", 1)
 	if _, err := s.Thumb(sh.ID, sh.Files[0].Slug); !errors.Is(err, ErrNoThumb) {
 		t.Fatalf("Thumb = %v, want ErrNoThumb", err)
 	}
@@ -51,7 +51,7 @@ func TestThumbMissingIsErrNoThumb(t *testing.T) {
 
 func TestSetThumbRefusesOversizeAndEmpty(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 1)
+	sh := mediaDrop(t, s, "Trip", 1)
 	slug := sh.Files[0].Slug
 	big := bytes.Repeat([]byte("x"), 2048)
 	if err := s.SetThumb(sh.ID, slug, bytes.NewReader(big), 1024); !errors.Is(err, ErrBadRequest) {
@@ -66,7 +66,7 @@ func TestSetThumbRefusesOversizeAndEmpty(t *testing.T) {
 // refused before it can name a path.
 func TestSetThumbRefusesABadSlug(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 1)
+	sh := mediaDrop(t, s, "Trip", 1)
 	for _, slug := range []string{
 		"", "..", "../../etc/passwd", "a/b", "not-a-uuid",
 		"0192b3c4-5678-4abc-8def-0123456789ab/x",
@@ -81,24 +81,24 @@ func TestSetThumbRefusesABadSlug(t *testing.T) {
 	}
 }
 
-func TestSetThumbRefusesAnUnknownShare(t *testing.T) {
+func TestSetThumbRefusesAnUnknownDrop(t *testing.T) {
 	s := newTestStore(t)
 	if err := s.SetThumb("zzzzzzzzzz", NewUUID(), bytes.NewReader(aTile(t)), 1<<20); err == nil {
-		t.Error("SetThumb accepted an unknown share")
+		t.Error("SetThumb accepted an unknown drop")
 	}
 	if err := s.SetThumb("../../etc", NewUUID(), bytes.NewReader(aTile(t)), 1<<20); err == nil {
-		t.Error("SetThumb accepted a bad share id")
+		t.Error("SetThumb accepted a bad drop id")
 	}
 }
 
 func TestThumbSlugsListsWhatWasWritten(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 2)
-	// A share that never held one answers an empty set, not an error: the
+	sh := mediaDrop(t, s, "Trip", 2)
+	// A drop that never held one answers an empty set, not an error: the
 	// gallery asks this on every render.
 	got, err := s.ThumbSlugs(sh.ID)
 	if err != nil {
-		t.Fatalf("ThumbSlugs on a bare share: %v", err)
+		t.Fatalf("ThumbSlugs on a bare drop: %v", err)
 	}
 	if len(got) != 0 {
 		t.Fatalf("ThumbSlugs = %v, want empty", got)
@@ -122,28 +122,28 @@ func TestThumbSlugsListsWhatWasWritten(t *testing.T) {
 
 // Every path that drops or re-points a file entry owes the tile behind it.
 // A slug DONATED to new bytes is the one that bites: it survives, so a stale
-// tile keeps serving a picture of content the share replaced.
+// tile keeps serving a picture of content the drop replaced.
 func TestReplacingContentDropsTheTileBehindIt(t *testing.T) {
 	for _, tc := range []struct {
 		what    string
-		replace func(s *Store, sh Share) error
+		replace func(s *Store, sh Drop) error
 	}{
-		{"ReplaceEntry", func(s *Store, sh Share) error {
+		{"ReplaceEntry", func(s *Store, sh Drop) error {
 			_, err := s.ReplaceEntry(sh.ID, "b.jpg", "a.jpg")
 			return err
 		}},
-		{"ReplaceAll", func(s *Store, sh Share) error {
+		{"ReplaceAll", func(s *Store, sh Drop) error {
 			_, err := s.ReplaceAll(sh.ID, "b.jpg")
 			return err
 		}},
-		{"RemoveFiles", func(s *Store, sh Share) error {
+		{"RemoveFiles", func(s *Store, sh Drop) error {
 			_, err := s.RemoveFiles(sh.ID, []string{"a.jpg"})
 			return err
 		}},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			s := newTestStore(t)
-			sh := mediaShare(t, s, "Trip", 2)
+			sh := mediaDrop(t, s, "Trip", 2)
 			tile := aTile(t)
 			for _, f := range sh.Files {
 				if err := s.SetThumb(sh.ID, f.Slug, bytes.NewReader(tile), 1<<20); err != nil {

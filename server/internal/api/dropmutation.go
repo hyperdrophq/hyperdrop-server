@@ -6,13 +6,13 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// The pieces every share-mutating handler needs. createShare, updateShare and
-// patchStreamShare each used to carry their own copy, which is how the opens
+// The pieces every drop-mutating handler needs. createDrop, updateDrop and
+// patchLiveDrop each used to carry their own copy, which is how the opens
 // rule ended up spelled three times with three different levels of
 // completeness.
 
-// linkOpens is the state of the ONE question a share's View link answers: the
-// file itself, the file listing, a page in the share, or a gallery. A receive
+// linkOpens is the state of the ONE question a drop's View link answers: the
+// file itself, the file listing, a page in the drop, or a gallery. A receive
 // link settles it too, its content never being served publicly at all.
 //
 // Asked of the RESULTING state rather than of what is stored, so one request
@@ -21,7 +21,7 @@ type linkOpens struct {
 	Listing bool
 	Entry   bool
 	Gallery bool
-	// Receive applies at creation only: a share never becomes a receive link
+	// Receive applies at creation only: a drop never becomes a receive link
 	// afterwards.
 	Receive bool
 }
@@ -35,7 +35,7 @@ type linkOpens struct {
 func (o linkOpens) refuse() string {
 	switch {
 	case o.Gallery && o.Receive:
-		return "a share is a gallery or a receive link, never both"
+		return "a drop is a gallery or a receive link, never both"
 	case o.Listing && o.Receive:
 		return "a receive link has no file listing: its content is never served publicly"
 	case o.Entry && o.Receive:
@@ -59,7 +59,7 @@ func refuseOpens(w http.ResponseWriter, o linkOpens) bool {
 	return false
 }
 
-// hashPassword bcrypts a share password, writing the 500 itself. An empty
+// hashPassword bcrypts a drop password, writing the 500 itself. An empty
 // password hashes to "" rather than to a hash of nothing: "" is what every
 // caller stores to mean "no password".
 func hashPassword(w http.ResponseWriter, password string) (string, bool) {

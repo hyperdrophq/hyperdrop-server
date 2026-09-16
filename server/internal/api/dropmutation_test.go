@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// What a share's View link opens is ONE question with four answers. The rule
+// What a drop's View link opens is ONE question with four answers. The rule
 // lives in one place now; these pin it there, so a fourth handler cannot
 // implement three of the pairs and quietly skip the rest.
 
@@ -74,7 +74,7 @@ func TestRefuseOpensWritesTheBadRequest(t *testing.T) {
 }
 
 // An empty password is "no password", not a bcrypt of the empty string: every
-// caller stores "" to mean the share is open.
+// caller stores "" to mean the drop is open.
 func TestHashPasswordLeavesAnEmptyOneEmpty(t *testing.T) {
 	w := httptest.NewRecorder()
 	hash, ok := hashPassword(w, "")

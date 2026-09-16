@@ -10,7 +10,7 @@ func TestListPageWindowsNewestFirst(t *testing.T) {
 	s, _ := New(t.TempDir())
 	var ids []string
 	for i := 0; i < 5; i++ {
-		sh, err := s.CreateShare(CreateOptions{Name: "s"})
+		sh, err := s.CreateDrop(CreateOptions{Name: "s"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +44,7 @@ func TestListPageWindowsNewestFirst(t *testing.T) {
 func TestListPageScopesByOwnerAndFiltersByName(t *testing.T) {
 	s, _ := New(t.TempDir())
 	mk := func(owner, name string) {
-		if _, err := s.CreateShare(CreateOptions{Name: name, Owner: owner}); err != nil {
+		if _, err := s.CreateDrop(CreateOptions{Name: name, Owner: owner}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -62,7 +62,7 @@ func TestListPageScopesByOwnerAndFiltersByName(t *testing.T) {
 	}
 	for _, sh := range page {
 		if sh.Owner != "alice" {
-			t.Fatalf("alice's page holds %s's share", sh.Owner)
+			t.Fatalf("alice's page holds %s's drop", sh.Owner)
 		}
 	}
 	// Name filter is case-insensitive and composes with the owner scope.
@@ -72,9 +72,9 @@ func TestListPageScopesByOwnerAndFiltersByName(t *testing.T) {
 	}
 }
 
-func TestListPageReturnsFullShares(t *testing.T) {
+func TestListPageReturnsFullDrops(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sh, _ := s.CreateShare(CreateOptions{Name: "with-file"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "with-file"})
 	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestListPageReturnsFullShares(t *testing.T) {
 func TestIndexSurvivesReopen(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
-	sh, _ := s1.CreateShare(CreateOptions{Name: "persisted", Owner: "alice"})
+	sh, _ := s1.CreateDrop(CreateOptions{Name: "persisted", Owner: "alice"})
 	if _, err := s1.AddFile(sh.ID, "a.txt", strings.NewReader("hello"), 5, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,23 +103,23 @@ func TestIndexSurvivesReopen(t *testing.T) {
 	if total != 1 || len(page) != 1 || page[0].ID != sh.ID {
 		t.Fatalf("reopened index: total %d, %d rows", total, len(page))
 	}
-	if n := s2.CountShares(); n != 1 {
-		t.Fatalf("CountShares = %d, want 1", n)
+	if n := s2.CountDrops(); n != 1 {
+		t.Fatalf("CountDrops = %d, want 1", n)
 	}
 	used, count := s2.TotalUsage()
 	if used != 5 || count != 1 {
-		t.Fatalf("TotalUsage = %d bytes / %d shares, want 5 / 1", used, count)
+		t.Fatalf("TotalUsage = %d bytes / %d drops, want 5 / 1", used, count)
 	}
 }
 
 func TestDeleteExpiredSparesTheRescued(t *testing.T) {
 	s, _ := New(t.TempDir())
 	past := time.Now().Add(-time.Hour)
-	gone, _ := s.CreateShare(CreateOptions{Name: "gone", ExpiresAt: &past})
-	kept, _ := s.CreateShare(CreateOptions{Name: "kept"})
+	gone, _ := s.CreateDrop(CreateOptions{Name: "gone", ExpiresAt: &past})
+	kept, _ := s.CreateDrop(CreateOptions{Name: "kept"})
 
 	// Simulate a rescue racing the sweep: the row still says expired, but the
-	// share on disk no longer is. The re-read must spare it.
+	// drop on disk no longer is. The re-read must spare it.
 	s.index.mu.Lock()
 	s.index.expiring[kept.ID] = past.Unix()
 	s.index.mu.Unlock()
@@ -129,16 +129,16 @@ func TestDeleteExpiredSparesTheRescued(t *testing.T) {
 		t.Fatalf("DeleteExpired = %d (err %v), want 1", n, err)
 	}
 	if _, err := s.Get(gone.ID); err == nil {
-		t.Fatal("expired share survived")
+		t.Fatal("expired drop survived")
 	}
 	if _, err := s.Get(kept.ID); err != nil {
-		t.Fatalf("rescued share was deleted: %v", err)
+		t.Fatalf("rescued drop was deleted: %v", err)
 	}
 }
 
 func TestApplyDuePendingNeedsNoListing(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sh, _ := s.CreateShare(CreateOptions{Name: "scheduled"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "scheduled"})
 	if _, err := s.SchedulePending(sh.ID, PendingAction{
 		Kind: PendingPassword, ApplyAt: time.Now().Add(-time.Minute), PasswordHash: "h",
 	}); err != nil {
@@ -159,15 +159,15 @@ func TestApplyDuePendingNeedsNoListing(t *testing.T) {
 
 func TestIndexTracksCommitsForEmptySweep(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sh, _ := s.CreateShare(CreateOptions{Name: "fills-up"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "fills-up"})
 	backdate(t, s, sh.ID, 2*time.Hour)
 	if ids := s.emptyCandidateIDs(time.Now().Add(-time.Hour)); len(ids) != 1 {
-		t.Fatalf("empty candidates = %v, want the share", ids)
+		t.Fatalf("empty candidates = %v, want the drop", ids)
 	}
 	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if ids := s.emptyCandidateIDs(time.Now().Add(-time.Hour)); len(ids) != 0 {
-		t.Fatalf("committed share still an empty candidate: %v", ids)
+		t.Fatalf("committed drop still an empty candidate: %v", ids)
 	}
 }

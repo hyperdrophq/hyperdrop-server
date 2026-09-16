@@ -65,14 +65,14 @@ func assertCappedMatchesFull(t *testing.T, s *Store, id string) {
 	}
 }
 
-func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
+func TestCappedEqualsFullAcrossDropShapes(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Run("appends only", func(t *testing.T) {
-		sh, _ := s.CreateShare(CreateOptions{Name: "plain", Owner: "alice"})
+		sh, _ := s.CreateDrop(CreateOptions{Name: "plain", Owner: "alice"})
 		for i := 0; i < 5; i++ {
 			if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%d.bin", i), strings.NewReader("data"), 4, CommitMeta{}); err != nil {
 				t.Fatal(err)
@@ -82,7 +82,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	})
 
 	t.Run("replace", func(t *testing.T) {
-		sh, _ := s.CreateShare(CreateOptions{Name: "repl", Owner: "alice"})
+		sh, _ := s.CreateDrop(CreateOptions{Name: "repl", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
 			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
@@ -95,7 +95,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	})
 
 	t.Run("manifest partially committed", func(t *testing.T) {
-		sh, err := s.CreateShare(CreateOptions{Name: "mani", Owner: "alice",
+		sh, err := s.CreateDrop(CreateOptions{Name: "mani", Owner: "alice",
 			Files: []PendingFile{{Path: "a.txt", Size: 3}, {Path: "b.txt", Size: 3}, {Path: "c.txt", Size: 3}}})
 		if err != nil {
 			t.Fatal(err)
@@ -107,7 +107,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	})
 
 	t.Run("delete then re-add via hand-written log", func(t *testing.T) {
-		sh, _ := s.CreateShare(CreateOptions{Name: "del", Owner: "alice"})
+		sh, _ := s.CreateDrop(CreateOptions{Name: "del", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
 			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
@@ -130,7 +130,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	})
 
 	t.Run("torn trailing line", func(t *testing.T) {
-		sh, _ := s.CreateShare(CreateOptions{Name: "torn", Owner: "alice"})
+		sh, _ := s.CreateDrop(CreateOptions{Name: "torn", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
 			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
@@ -148,7 +148,7 @@ func TestCappedEqualsFullAcrossShareShapes(t *testing.T) {
 	})
 
 	t.Run("lying compact flag", func(t *testing.T) {
-		sh, _ := s.CreateShare(CreateOptions{Name: "liar", Owner: "alice"})
+		sh, _ := s.CreateDrop(CreateOptions{Name: "liar", Owner: "alice"})
 		for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
 			if _, err := s.AddFile(sh.ID, rel, strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 				t.Fatal(err)
@@ -175,7 +175,7 @@ func TestGetCappedZeroIsUncapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestGetCappedZeroIsUncapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Truncated || len(got.Files) != 1 {
-		t.Fatalf("GetCapped(0) = %d files truncated=%v, want the full share", len(got.Files), got.Truncated)
+		t.Fatalf("GetCapped(0) = %d files truncated=%v, want the full drop", len(got.Files), got.Truncated)
 	}
 }
 
@@ -194,7 +194,7 @@ func TestGateBigReplayOnlyGatesBigLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	release := s.gateBigReplay(sh.ID)
 	if len(s.replayGate) != 0 {
 		t.Fatal("a small log took a replay slot")
@@ -217,7 +217,7 @@ func TestGateBigReplayOnlyGatesBigLogs(t *testing.T) {
 	}
 }
 
-// writeLog replaces a share's entries.jsonl with exactly these lines.
+// writeLog replaces a drop's entries.jsonl with exactly these lines.
 func writeLog(t *testing.T, s *Store, id string, lines ...string) {
 	t.Helper()
 	if err := os.WriteFile(s.entriesPath(id), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
@@ -225,12 +225,12 @@ func writeLog(t *testing.T, s *Store, id string, lines ...string) {
 	}
 }
 
-func TestCappedStreamReturnsPrefixAndWholeShareTotals(t *testing.T) {
+func TestCappedStreamReturnsPrefixAndWholeDropTotals(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
@@ -254,7 +254,7 @@ func TestCappedStreamCapAtOrPastEndIsNotTruncated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
@@ -277,7 +277,7 @@ func TestCappedStreamBailsOnDel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
@@ -295,7 +295,7 @@ func TestCappedStreamBailsOnWindowCollision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	// Collision INSIDE the window.
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
@@ -322,7 +322,7 @@ func TestCappedStreamStopsAtTornLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
@@ -343,7 +343,7 @@ func TestCappedStreamSkipsInvalidPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"../evil","size":1,"slug":"s-e"}`,
 		`{"op":"put","path":"a.txt","size":2,"slug":"s-a"}`,
@@ -362,7 +362,7 @@ func TestCappedStreamMissingLogIsErrNotExist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	if err := os.Remove(s.entriesPath(sh.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -371,30 +371,30 @@ func TestCappedStreamMissingLogIsErrNotExist(t *testing.T) {
 	}
 }
 
-// metaOnDisk decodes a share's meta.json as raw bytes, so tests assert what
+// metaOnDisk decodes a drop's meta.json as raw bytes, so tests assert what
 // is PERSISTED rather than what a read path computed.
 func metaOnDisk(t *testing.T, s *Store, id string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(s.shareDir(id), "meta.json"))
+	b, err := os.ReadFile(filepath.Join(s.dropDir(id), "meta.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(b)
 }
 
-// A fresh share's log is written from the live set, so its meta records the
+// A fresh drop's log is written from the live set, so its meta records the
 // compact invariant from birth.
-func TestFreshShareMetaSaysCompact(t *testing.T) {
+func TestFreshDropMetaSaysCompact(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(metaOnDisk(t, s, sh.ID), `"entriesCompact": true`) {
-		t.Fatal("fresh share's meta.json does not record entriesCompact: true")
+		t.Fatal("fresh drop's meta.json does not record entriesCompact: true")
 	}
 }
 
@@ -405,7 +405,7 @@ func TestAppendOnlyCommitsKeepCompact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	for _, rel := range []string{"a.txt", "b.txt", "c.txt"} {
 		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 			t.Fatal(err)
@@ -423,7 +423,7 @@ func TestSupersedingCommitMarksDirty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestManifestCommitMarksDirty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "x", Owner: "alice",
+	sh, err := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice",
 		Files: []PendingFile{{Path: "a.txt", Size: 1}, {Path: "b.txt", Size: 1}}})
 	if err != nil {
 		t.Fatal(err)
@@ -464,7 +464,7 @@ func TestDirtyFlagWriteFailureAbortsTheCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +474,7 @@ func TestDirtyFlagWriteFailureAbortsTheCommit(t *testing.T) {
 	}
 	// Make the meta-only write fail while meta READS still work: writeFileSync
 	// stages at meta.json.tmp, and opening that path fails if it is a directory.
-	tmp := filepath.Join(s.shareDir(sh.ID), "meta.json.tmp")
+	tmp := filepath.Join(s.dropDir(sh.ID), "meta.json.tmp")
 	if err := os.Mkdir(tmp, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -493,14 +493,14 @@ func TestDirtyFlagWriteFailureAbortsTheCommit(t *testing.T) {
 	}
 }
 
-// Any share-level write compacts the log, so it also restores the flag,
+// Any drop-level write compacts the log, so it also restores the flag,
 // whatever the in-memory record claimed.
 func TestWriteMetaForcesCompactTrue(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,14 +514,14 @@ func TestWriteMetaForcesCompactTrue(t *testing.T) {
 }
 
 // The newest window is the tail of the log, and its aggregates still cover
-// the whole share. This is what a receive link reads with: its owner is
+// the whole drop. This is what a receive link reads with: its owner is
 // watching for what just arrived.
 func TestReadEntriesCappedNewestKeepsTheTail(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
@@ -546,7 +546,7 @@ func TestReadEntriesCappedNewestUnderTheWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	writeLog(t, s, sh.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"b.txt","size":2,"slug":"s-b"}`,
@@ -567,7 +567,7 @@ func TestReadEntriesCappedNewestRefusesDelAndDup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	del, _ := s.CreateShare(CreateOptions{Name: "d", Owner: "alice"})
+	del, _ := s.CreateDrop(CreateOptions{Name: "d", Owner: "alice"})
 	writeLog(t, s, del.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"del","path":"a.txt"}`,
@@ -575,7 +575,7 @@ func TestReadEntriesCappedNewestRefusesDelAndDup(t *testing.T) {
 	if _, ok, err := s.readEntriesCapped(del.ID, 5, true); ok || err != nil {
 		t.Fatalf("a del record was trusted: ok=%v err=%v", ok, err)
 	}
-	dup, _ := s.CreateShare(CreateOptions{Name: "u", Owner: "alice"})
+	dup, _ := s.CreateDrop(CreateOptions{Name: "u", Owner: "alice"})
 	writeLog(t, s, dup.ID,
 		`{"op":"put","path":"a.txt","size":1,"slug":"s-a"}`,
 		`{"op":"put","path":"a.txt","size":2,"slug":"s-a2"}`,

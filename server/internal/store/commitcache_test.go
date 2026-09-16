@@ -49,18 +49,18 @@ func TestCommitTotalsAgreeAcrossSources(t *testing.T) {
 	}
 }
 
-// touchCache builds (or returns) a share's cache the way the commit path
+// touchCache builds (or returns) a drop's cache the way the commit path
 // does, under the lock the way the commit path holds it.
 func touchCache(s *Store, id string) *commitCache { return s.cacheFor(id) }
 
-func writeTestShare(t *testing.T, s *Store, name string, files []FileEntry) Share {
+func writeTestDrop(t *testing.T, s *Store, name string, files []FileEntry) Drop {
 	t.Helper()
-	sh, err := s.CreateShare(CreateOptions{Name: name, Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: name, Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sh.Files = files
-	unlock := s.lockShare(sh.ID)
+	unlock := s.lockDrop(sh.ID)
 	err = s.writeMeta(sh.ID, sh)
 	unlock()
 	if err != nil {
@@ -74,10 +74,10 @@ func TestCacheBuildsFromTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh := writeTestShare(t, s, "cached", sampleFiles())
+	sh := writeTestDrop(t, s, "cached", sampleFiles())
 	c := touchCache(s, sh.ID)
 	if c == nil {
-		t.Fatal("share not cached")
+		t.Fatal("drop not cached")
 	}
 	if c.committedBytes != 300 || c.committedCount != 2 || len(c.paths) != 3 {
 		t.Fatalf("cache aggregates wrong: bytes %d, committed %d, paths %d",
@@ -86,13 +86,13 @@ func TestCacheBuildsFromTheLog(t *testing.T) {
 	if e := c.paths["c.txt"]; !e.pending || e.slug != "slug-c" {
 		t.Fatalf("pending entry wrong: %+v", e)
 	}
-	// A share whose creation never wrote a log is empty, not an error.
-	empty, err := s.CreateShare(CreateOptions{Name: "empty", Owner: "alice"})
+	// A drop whose creation never wrote a log is empty, not an error.
+	empty, err := s.CreateDrop(CreateOptions{Name: "empty", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c := touchCache(s, empty.ID); c == nil || len(c.paths) != 0 {
-		t.Fatalf("fresh share should cache as empty, got %+v", c)
+		t.Fatalf("fresh drop should cache as empty, got %+v", c)
 	}
 }
 
@@ -102,8 +102,8 @@ func TestCacheBudgetEvictsTheIdlest(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetCommitCacheBudget(4)
-	a := writeTestShare(t, s, "a", sampleFiles())
-	b := writeTestShare(t, s, "b", sampleFiles())
+	a := writeTestDrop(t, s, "a", sampleFiles())
+	b := writeTestDrop(t, s, "b", sampleFiles())
 	if touchCache(s, a.ID) == nil {
 		t.Fatal("a should fit")
 	}
@@ -123,15 +123,15 @@ func TestCacheBudgetEvictsTheIdlest(t *testing.T) {
 	}
 }
 
-func TestShareBiggerThanTheBudgetIsNotCached(t *testing.T) {
+func TestDropBiggerThanTheBudgetIsNotCached(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.SetCommitCacheBudget(2)
-	sh := writeTestShare(t, s, "big", sampleFiles()) // 3 entries > budget 2
+	sh := writeTestDrop(t, s, "big", sampleFiles()) // 3 entries > budget 2
 	if c := touchCache(s, sh.ID); c != nil {
-		t.Fatalf("3-entry share must not cache under a 2-entry budget, got %+v", c)
+		t.Fatalf("3-entry drop must not cache under a 2-entry budget, got %+v", c)
 	}
 	s.cacheMu.Lock()
 	count := s.cacheEntryCount
@@ -142,8 +142,8 @@ func TestShareBiggerThanTheBudgetIsNotCached(t *testing.T) {
 }
 
 // The budget has to hold on every COMMIT, not only when a cache is admitted.
-// A cache is built when the share is first touched - when a folder share has
-// zero entries - and then grows one entry per commit, so a 765k-file share
+// A cache is built when the drop is first touched - when a folder drop has
+// zero entries - and then grows one entry per commit, so a 765k-file drop
 // would hold 765k entries against a budget of a few hundred thousand: several
 // times the ceiling, on exactly the huge-folder upload the cache exists for.
 func TestACacheCannotGrowPastTheBudget(t *testing.T) {
@@ -152,7 +152,7 @@ func TestACacheCannotGrowPastTheBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetCommitCacheBudget(10)
-	sh, err := s.CreateShare(CreateOptions{Name: "grower"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "grower"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,14 +167,14 @@ func TestACacheCannotGrowPastTheBudget(t *testing.T) {
 	if count > 10 {
 		t.Errorf("cacheEntryCount = %d after 40 commits, want <= the budget of 10", count)
 	}
-	// The share is still complete on disk: dropping a cache costs replay time,
+	// The drop is still complete on disk: dropping a cache costs replay time,
 	// never data.
 	got, err := s.Get(sh.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Files) != 40 {
-		t.Errorf("share holds %d files, want all 40", len(got.Files))
+		t.Errorf("drop holds %d files, want all 40", len(got.Files))
 	}
 }
 
@@ -184,7 +184,7 @@ func TestBudgetZeroDisablesCaching(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetCommitCacheBudget(0)
-	sh := writeTestShare(t, s, "z", sampleFiles())
+	sh := writeTestDrop(t, s, "z", sampleFiles())
 	if c := touchCache(s, sh.ID); c != nil {
 		t.Fatal("budget 0 must disable caching")
 	}
@@ -195,7 +195,7 @@ func TestIdleSweepDropsCaches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh := writeTestShare(t, s, "idle", sampleFiles())
+	sh := writeTestDrop(t, s, "idle", sampleFiles())
 	if touchCache(s, sh.ID) == nil {
 		t.Fatal("not cached")
 	}
@@ -215,7 +215,7 @@ func TestIdleSweepDropsCaches(t *testing.T) {
 		t.Fatalf("sweep left %d entries accounted", count)
 	}
 	if touchCache(s, sh.ID) == nil {
-		t.Fatal("swept share must rebuild on next touch")
+		t.Fatal("swept drop must rebuild on next touch")
 	}
 }
 
@@ -224,7 +224,7 @@ func TestRefreshReplacesAnExistingCacheOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh := writeTestShare(t, s, "r", sampleFiles())
+	sh := writeTestDrop(t, s, "r", sampleFiles())
 	// No cache yet: refresh must not create one.
 	s.cacheMu.Lock()
 	s.refreshCacheLocked(sh.ID, sh.Files)
@@ -252,7 +252,7 @@ func TestSlugStableAcrossCacheDropAndRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "slugs", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "slugs", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestSlugStableAcrossCacheDropAndRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got.Files) != 1 || got.Files[0].Size != 4 || got.Files[0].Slug != first.Slug {
-		t.Fatalf("share state wrong after rebuild: %+v", got.Files)
+		t.Fatalf("drop state wrong after rebuild: %+v", got.Files)
 	}
 }
 
@@ -284,8 +284,8 @@ func TestEditMidUploadKeepsTheCacheExact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Limits = func(owner string) (quota, maxShare int64) { return 250, 0 }
-	sh, err := s.CreateShare(CreateOptions{Name: "edit", Owner: "alice"})
+	s.Limits = func(owner string) (quota, maxDrop int64) { return 250, 0 }
+	sh, err := s.CreateDrop(CreateOptions{Name: "edit", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestEditMidUploadKeepsTheCacheExact(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An edit rewrites the log via writeMeta; the warm cache must follow.
-	if _, err := s.UpdateShare(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "h"}); err != nil {
+	if _, err := s.UpdateDrop(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "h"}); err != nil {
 		t.Fatal(err)
 	}
 	// Replace x.bin at 200 B: allowed (200 <= 250) only if the replace
@@ -314,7 +314,7 @@ func TestEditMidUploadKeepsTheCacheExact(t *testing.T) {
 		t.Fatal(err)
 	}
 	if count, size := got.Totals(); count != 1 || size != 200 {
-		t.Fatalf("share totals (%d, %d), want (1, 200)", count, size)
+		t.Fatalf("drop totals (%d, %d), want (1, 200)", count, size)
 	}
 }
 
@@ -323,7 +323,7 @@ func TestManifestEntryCommitsThroughTheCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "manifest", Owner: "alice",
+	sh, err := s.CreateDrop(CreateOptions{Name: "manifest", Owner: "alice",
 		Files: []PendingFile{{Path: "one.txt", Size: 3}, {Path: "two.txt", Size: 3}}})
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +360,7 @@ func TestUncachedCommitsMatchCachedOnes(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.SetCommitCacheBudget(budget)
-		sh, err := s.CreateShare(CreateOptions{Name: "seq", Owner: "alice"})
+		sh, err := s.CreateDrop(CreateOptions{Name: "seq", Owner: "alice"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -400,7 +400,7 @@ func TestGetMetaAppliesDueChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "due", Owner: "alice", PasswordHash: "h"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "due", Owner: "alice", PasswordHash: "h"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,13 +429,13 @@ func TestGetMetaAppliesDueChanges(t *testing.T) {
 }
 
 func TestAdmissionTotalsAgreeCachedAndUncached(t *testing.T) {
-	build := func(budget int) (*Store, Share) {
+	build := func(budget int) (*Store, Drop) {
 		s, err := New(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.SetCommitCacheBudget(budget)
-		sh, err := s.CreateShare(CreateOptions{Name: "adm", Owner: "alice",
+		sh, err := s.CreateDrop(CreateOptions{Name: "adm", Owner: "alice",
 			Files: []PendingFile{{Path: "pend.txt", Size: 9}}})
 		if err != nil {
 			t.Fatal(err)
@@ -473,7 +473,7 @@ func TestAdmissionTotalsAgreeCachedAndUncached(t *testing.T) {
 
 func TestCommitCacheCostStaysUnderBudget(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds a 50k-file share")
+		t.Skip("builds a 50k-file drop")
 	}
 	const n = 50_000
 	s, err := New(t.TempDir())
@@ -489,12 +489,12 @@ func TestCommitCacheCostStaysUnderBudget(t *testing.T) {
 			Mime: "application/octet-stream", CommittedAt: &now,
 		}
 	}
-	sh := writeTestShare(t, s, "big", files)
+	sh := writeTestDrop(t, s, "big", files)
 	// Only the id may stay live across the measurement: the 50k-entry slice
 	// (12+ MB, in `files` AND sh.Files) dying between the two samples would
 	// otherwise swamp the cache's own footprint and read as negative.
 	id := sh.ID
-	files, sh = nil, Share{}
+	files, sh = nil, Drop{}
 	before := streamHeap()
 	c := touchCache(s, id)
 	if c == nil {

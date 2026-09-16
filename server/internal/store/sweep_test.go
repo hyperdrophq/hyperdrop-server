@@ -41,30 +41,30 @@ func TestSweepEmptyMatrix(t *testing.T) {
 	s, _ := New(t.TempDir())
 	grace := time.Hour
 
-	oldEmpty, _ := s.CreateShare(CreateOptions{Name: "old-empty"})
+	oldEmpty, _ := s.CreateDrop(CreateOptions{Name: "old-empty"})
 	backdate(t, s, oldEmpty.ID, 2*time.Hour)
 
-	freshEmpty, _ := s.CreateShare(CreateOptions{Name: "fresh-empty"}) // inside grace
+	freshEmpty, _ := s.CreateDrop(CreateOptions{Name: "fresh-empty"}) // inside grace
 
-	withFile, _ := s.CreateShare(CreateOptions{Name: "has-file"})
+	withFile, _ := s.CreateDrop(CreateOptions{Name: "has-file"})
 	s.AddFile(withFile.ID, "f.txt", strings.NewReader("x"), -1, CommitMeta{})
 	backdate(t, s, withFile.ID, 2*time.Hour)
 
-	activePart, _ := s.CreateShare(CreateOptions{Name: "uploading"})
+	activePart, _ := s.CreateDrop(CreateOptions{Name: "uploading"})
 	backdate(t, s, activePart.ID, 2*time.Hour)
-	part := filepath.Join(s.shareDir(activePart.ID), partsDirName, "big.bin.part")
+	part := filepath.Join(s.dropDir(activePart.ID), partsDirName, "big.bin.part")
 	writePart(t, part, time.Time{}) // fresh mtime = in-flight
 
 	// Quiet for two hours but inside the abandoned-upload window: a transfer
-	// that can still be resumed, so the share must survive its own grace.
-	pausedPart, _ := s.CreateShare(CreateOptions{Name: "paused-upload"})
+	// that can still be resumed, so the drop must survive its own grace.
+	pausedPart, _ := s.CreateDrop(CreateOptions{Name: "paused-upload"})
 	backdate(t, s, pausedPart.ID, 3*time.Hour)
-	writePart(t, filepath.Join(s.shareDir(pausedPart.ID), partsDirName, "paused.bin.part"),
+	writePart(t, filepath.Join(s.dropDir(pausedPart.ID), partsDirName, "paused.bin.part"),
 		time.Now().Add(-2*time.Hour))
 
-	stalePart, _ := s.CreateShare(CreateOptions{Name: "stale-upload"})
+	stalePart, _ := s.CreateDrop(CreateOptions{Name: "stale-upload"})
 	backdate(t, s, stalePart.ID, 5*time.Hour)
-	part2 := filepath.Join(s.shareDir(stalePart.ID), partsDirName, "dead.bin.part")
+	part2 := filepath.Join(s.dropDir(stalePart.ID), partsDirName, "dead.bin.part")
 	writePart(t, part2, time.Now().Add(-4*time.Hour))
 
 	n, err := s.SweepEmpty(grace)
@@ -80,14 +80,14 @@ func TestSweepEmptyMatrix(t *testing.T) {
 	} {
 		_, err := s.Get(id)
 		if exists := err == nil; exists != want {
-			t.Errorf("share %s exists=%v, want %v", id, exists, want)
+			t.Errorf("drop %s exists=%v, want %v", id, exists, want)
 		}
 	}
 }
 
 func TestSweepEmptyIgnoresPendingOnlyManifest(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Files: []PendingFile{{Path: "a.txt", Size: 5}}})
+	sh, err := s.CreateDrop(CreateOptions{Files: []PendingFile{{Path: "a.txt", Size: 5}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,16 +99,16 @@ func TestSweepEmptyIgnoresPendingOnlyManifest(t *testing.T) {
 	}
 	n, err := s.SweepEmpty(time.Hour)
 	if err != nil || n != 1 {
-		t.Fatalf("pending-only share must be swept: n=%d err=%v", n, err)
+		t.Fatalf("pending-only drop must be swept: n=%d err=%v", n, err)
 	}
 }
 
-// A share that DID commit something keeps its files, so the empty sweep never
+// A drop that DID commit something keeps its files, so the empty sweep never
 // touches it: the stalled-upload sweep is what clears the dead staging beside
 // them, and the pending entry that staging belonged to.
 func TestSweepStalledUploadsDropsTheStagingAndItsPendingEntry(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Files: []PendingFile{
+	sh, err := s.CreateDrop(CreateOptions{Files: []PendingFile{
 		{Path: "done.txt", Size: 1}, {Path: "stalled.bin", Size: 99},
 	}})
 	if err != nil {
@@ -132,7 +132,7 @@ func TestSweepStalledUploadsDropsTheStagingAndItsPendingEntry(t *testing.T) {
 	}
 	after, err := s.Get(sh.ID)
 	if err != nil {
-		t.Fatalf("the share was deleted, but it had a committed file: %v", err)
+		t.Fatalf("the drop was deleted, but it had a committed file: %v", err)
 	}
 	if len(after.Files) != 1 || after.Files[0].Path != "done.txt" {
 		t.Errorf("files = %+v, want only the committed one", after.Files)
@@ -143,7 +143,7 @@ func TestSweepStalledUploadsDropsTheStagingAndItsPendingEntry(t *testing.T) {
 // and nothing may touch them.
 func TestSweepStalledUploadsLeavesAStreamTransferAlone(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Files: []PendingFile{{Path: "big.bin", Size: 9}}})
+	sh, _ := s.CreateDrop(CreateOptions{Files: []PendingFile{{Path: "big.bin", Size: 9}}})
 	part, err := s.preparePart(sh.ID, "big.bin")
 	if err != nil {
 		t.Fatal(err)
@@ -158,19 +158,19 @@ func TestSweepStalledUploadsLeavesAStreamTransferAlone(t *testing.T) {
 	}
 	after, err := s.Get(sh.ID)
 	if err != nil || len(after.Files) != 1 {
-		t.Errorf("share = %+v err=%v, want its pending entry kept", after.Files, err)
+		t.Errorf("drop = %+v err=%v, want its pending entry kept", after.Files, err)
 	}
 }
 
 // The staged set is memory, so a restart has to rebuild it or a partial that
 // outlives one server run is never swept again.
-func TestStagedSharesSurviveARestart(t *testing.T) {
+func TestStagedDropsSurviveARestart(t *testing.T) {
 	dir := t.TempDir()
 	first, err := New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := first.CreateShare(CreateOptions{Files: []PendingFile{{Path: "big.bin", Size: 9}}})
+	sh, _ := first.CreateDrop(CreateOptions{Files: []PendingFile{{Path: "big.bin", Size: 9}}})
 	part, err := first.preparePart(sh.ID, "big.bin")
 	if err != nil {
 		t.Fatal(err)
@@ -196,15 +196,15 @@ func TestStagedSharesSurviveARestart(t *testing.T) {
 	}
 }
 
-// A server with nothing staged must not read the shares tree at all, which is
+// A server with nothing staged must not read the drops tree at all, which is
 // what keeps an idle NAS disk spun down (see Housekeep).
 func TestSweepStalledUploadsReadsNothingWhenNothingIsStaged(t *testing.T) {
 	s := newTestStore(t)
-	if _, err := s.CreateShare(CreateOptions{Name: "quiet"}); err != nil {
+	if _, err := s.CreateDrop(CreateOptions{Name: "quiet"}); err != nil {
 		t.Fatal(err)
 	}
 	if ids := s.stagedIDs(); len(ids) != 0 {
-		t.Fatalf("staged = %v, want none: a share that never uploaded stages nothing", ids)
+		t.Fatalf("staged = %v, want none: a drop that never uploaded stages nothing", ids)
 	}
 	if parts, entries := s.SweepStalledUploads(time.Hour); parts != 0 || entries != 0 {
 		t.Fatalf("parts=%d entries=%d on a quiet volume", parts, entries)

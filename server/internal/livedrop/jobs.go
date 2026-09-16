@@ -1,4 +1,4 @@
-package stream
+package livedrop
 
 import (
 	"context"
@@ -10,18 +10,18 @@ import (
 )
 
 var (
-	ErrNoShare   = errors.New("no such stream share")
-	ErrJobFailed = errors.New("stream transfer failed")
+	ErrNoDrop    = errors.New("no such live drop")
+	ErrJobFailed = errors.New("live drop transfer failed")
 )
 
-// FailedError is what Job.Body returns when the SHARER reported a failure
-// (POST .../jobs/{job}/error, or the share dying underneath the job via
+// FailedError is what Job.Body returns when the DROPR reported a failure
+// (POST .../jobs/{job}/error, or the drop dying underneath the job via
 // sweep or Delete) rather than nobody ever answering. Code is exactly what
-// was reported: "stream-share-ended" for the built-in teardown case, or
+// was reported: "live-drop-ended" for the built-in teardown case, or
 // whatever code the sharer's own client names ("source-changed",
 // "source-gone", and so on). The API layer reads Code to answer the
-// visitor with something more specific than "offline" (see streamserve.go's
-// writeStreamJobError); a plain claim-wait timeout is NOT a FailedError; see
+// visitor with something more specific than "offline" (see livedropserve.go's
+// writeLiveDropJobError); a plain claim-wait timeout is NOT a FailedError; see
 // Body below.
 //
 // It wraps ErrJobFailed, so an errors.Is(err, ErrJobFailed) check written
@@ -73,7 +73,7 @@ func (js *jobSet) signal() {
 	}
 }
 
-// failAll ends every job when the share goes away, so parked visitors get an
+// failAll ends every job when the drop goes away, so parked visitors get an
 // error instead of hanging until their claimWait.
 func (js *jobSet) failAll(code string) {
 	js.mu.Lock()
@@ -95,12 +95,12 @@ func (j *Job) fail(code string) {
 	j.pw.CloseWithError(fmt.Errorf("%w: %s", ErrJobFailed, code))
 }
 
-func (g *Registry) NewJob(shareID, kind, path string, start, end int64) (*Job, error) {
+func (g *Registry) NewJob(dropID, kind, path string, start, end int64) (*Job, error) {
 	g.mu.Lock()
-	s, ok := g.shares[shareID]
+	s, ok := g.drops[dropID]
 	g.mu.Unlock()
 	if !ok {
-		return nil, ErrNoShare
+		return nil, ErrNoDrop
 	}
 	pr, pw := io.Pipe()
 	j := &Job{
@@ -148,12 +148,12 @@ func (j *Job) Cancel() {
 	j.pr.CloseWithError(io.ErrClosedPipe)
 }
 
-func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Duration) ([]Offer, error) {
+func (g *Registry) Poll(ctx context.Context, dropID, owner string, park time.Duration) ([]Offer, error) {
 	g.mu.Lock()
-	s, ok := g.shares[shareID]
+	s, ok := g.drops[dropID]
 	if !ok || s.rec.Owner != owner {
 		g.mu.Unlock()
-		return nil, ErrNoShare
+		return nil, ErrNoDrop
 	}
 	s.lastSeen = g.cfg.Now()
 	s.parked++
@@ -162,7 +162,7 @@ func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Du
 
 	defer func() {
 		g.mu.Lock()
-		if s2, ok := g.shares[shareID]; ok {
+		if s2, ok := g.drops[dropID]; ok {
 			s2.parked--
 			s2.lastSeen = g.cfg.Now()
 		}
@@ -206,7 +206,7 @@ func (c *Claimed) CloseWithError(err error) error { return c.pw.CloseWithError(e
 func (g *Registry) findJob(owner, jobID string) *Job {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, s := range g.shares {
+	for _, s := range g.drops {
 		if s.rec.Owner != owner {
 			continue
 		}

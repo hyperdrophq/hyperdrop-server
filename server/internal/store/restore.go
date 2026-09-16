@@ -1,15 +1,15 @@
 // Store primitives for per-account backup restore: staged blob uploads that
-// live OUTSIDE blobs/ until their share record lands, admission checks that
-// count staged bytes against the owner's quota, the verbatim share writer,
+// live OUTSIDE blobs/ until their drop record lands, admission checks that
+// count staged bytes against the owner's quota, the verbatim drop writer,
 // and the stale-staging sweep.
 //
 // The staging discipline is the load-bearing difference from migration.
 // Migration adopts a completed blob into blobs/ immediately and suspends the
 // sweepers for the whole import, because an adopted blob waits at nlink == 1
-// (GC food) until its share record arrives. A restore targets a LIVE server
+// (GC food) until its drop record arrives. A restore targets a LIVE server
 // whose sweepers must keep running, so a verified blob stays under
-// restore-parts/ and is adopted by RestoreShare via commitPart, which links
-// it into blobs/ AND into the share under one blobMu hold. GCBlobs re-checks
+// restore-parts/ and is adopted by RestoreDrop via commitPart, which links
+// it into blobs/ AND into the drop under one blobMu hold. GCBlobs re-checks
 // its candidates under blobMu, so it can never observe the blob at nlink 1.
 package store
 
@@ -24,9 +24,9 @@ import (
 	"time"
 )
 
-// ErrOwnedElsewhere: the share ID a restore is writing already exists on this
+// ErrOwnedElsewhere: the drop ID a restore is writing already exists on this
 // server and belongs to a different account.
-var ErrOwnedElsewhere = errors.New("share id belongs to another account")
+var ErrOwnedElsewhere = errors.New("drop id belongs to another account")
 
 // restoreStagingMaxAge is how long an abandoned staged blob survives before
 // the housekeeping pass reclaims it. Long enough that a huge multi-day
@@ -47,7 +47,7 @@ func (s *Store) restorePartPath(owner, hash string) string {
 }
 
 // restoreDonePath is where a complete, hash-verified restore blob waits for
-// its share record. Deliberately NOT under blobs/ (see the package comment).
+// its drop record. Deliberately NOT under blobs/ (see the package comment).
 func (s *Store) restoreDonePath(owner, hash string) string {
 	return filepath.Join(s.dataDir, "restore-parts", owner, hash[:2], hash)
 }
@@ -107,7 +107,7 @@ func (s *Store) RestoreBlobAt(owner, hash string, r io.Reader, offset, total int
 		return err
 	}
 	// Verified and complete, but NOT adopted into blobs/: it waits here for
-	// RestoreShare, so it is never GC-visible at nlink 1.
+	// RestoreDrop, so it is never GC-visible at nlink 1.
 	return os.Rename(part, s.restoreDonePath(owner, hash))
 }
 
@@ -152,7 +152,7 @@ func (s *Store) RestoreStagedBytes(owner string) int64 {
 // CheckRestoreAdmission refuses restore bytes an account has no room for:
 // committed usage plus already-staged bytes plus addBytes must fit the quota,
 // and the disk's system reserve must hold. Staging is how a restore holds
-// bytes before any share record exists, so without this an account could fill
+// bytes before any drop record exists, so without this an account could fill
 // the disk through staging alone (the guest-containment rule).
 func (s *Store) CheckRestoreAdmission(owner string, addBytes int64) error {
 	if addBytes <= 0 {
@@ -180,34 +180,34 @@ func (s *Store) CheckRestoreAdmission(owner string, addBytes int64) error {
 	return nil
 }
 
-// RestoreShare writes a share from a backup archive verbatim: same ID, same
+// RestoreDrop writes a drop from a backup archive verbatim: same ID, same
 // slugs, same createdAt, same bcrypt hash — except Owner, which is forced to
-// the caller, because a restore creates the caller's shares whatever account
+// the caller, because a restore creates the caller's drops whatever account
 // name the archive was taken under.
 //
-// Unlike ImportShare it carries the checks a live multi-user server needs: a
-// colliding ID owned by another account is refused, quota and the per-share
+// Unlike ImportDrop it carries the checks a live multi-user server needs: a
+// colliding ID owned by another account is refused, quota and the per-drop
 // cap are enforced with overwrite credit, and an overwrite removes the
 // dirents its new record no longer names. Idempotent for the same input.
-func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
+func (s *Store) RestoreDrop(owner string, sh Drop) (Drop, error) {
 	if !ValidID(sh.ID) {
-		return Share{}, fmt.Errorf("%w: bad share id %q", ErrBadRequest, sh.ID)
+		return Drop{}, fmt.Errorf("%w: bad drop id %q", ErrBadRequest, sh.ID)
 	}
 	if !validOwnerSegment(owner) {
-		return Share{}, fmt.Errorf("%w: bad owner %q", ErrBadRequest, owner)
+		return Drop{}, fmt.Errorf("%w: bad owner %q", ErrBadRequest, owner)
 	}
 	var missing []string
 	seen := map[string]bool{}
 	var newTotal int64
 	for _, f := range sh.Files {
 		if !ValidRelPath(f.Path) {
-			return Share{}, fmt.Errorf("%w: %q", ErrBadPath, f.Path)
+			return Drop{}, fmt.Errorf("%w: %q", ErrBadPath, f.Path)
 		}
 		if f.Pending {
 			continue // declared, not uploaded: no content to link
 		}
 		if !validHash(f.SHA256) {
-			return Share{}, fmt.Errorf("%w for %q", ErrBadHash, f.Path)
+			return Drop{}, fmt.Errorf("%w for %q", ErrBadHash, f.Path)
 		}
 		newTotal += f.Size
 		if !s.RestoreHasBlob(owner, f.SHA256) && !seen[f.SHA256] {
@@ -216,19 +216,19 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 		}
 	}
 	if err := validFolders(sh.ID, sh.Folders); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	if len(missing) > 0 {
-		return Share{}, &MissingBlobsError{Hashes: missing}
+		return Drop{}, &MissingBlobsError{Hashes: missing}
 	}
 
-	var old Share
+	var old Drop
 	var oldTotal int64
 	overwrite := false
 	switch existing, err := s.Get(sh.ID); {
 	case err == nil:
 		if existing.Owner != owner {
-			return Share{}, ErrOwnedElsewhere
+			return Drop{}, ErrOwnedElsewhere
 		}
 		old, overwrite = existing, true
 		for _, f := range old.Files {
@@ -239,17 +239,17 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 	case errors.Is(err, ErrNotFound):
 		// New id: nothing to credit.
 	default:
-		return Share{}, err
+		return Drop{}, err
 	}
 	sh.Owner = owner
 	if err := s.recheckLimits(owner, newTotal, oldTotal); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 
 	var consumedStaging []string
-	unlock := s.lockShare(sh.ID)
+	unlock := s.lockDrop(sh.ID)
 	err := func() error {
-		dir := s.shareDir(sh.ID)
+		dir := s.dropDir(sh.ID)
 		if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
 			return err
 		}
@@ -272,7 +272,7 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 				continue
 			}
 			// commitPart adopts the staged blob into blobs/ and links it into
-			// the share under ONE blobMu hold: never GC-visible at nlink 1.
+			// the drop under ONE blobMu hold: never GC-visible at nlink 1.
 			staged := s.restoreDonePath(owner, f.SHA256)
 			if _, err := s.commitPart(staged, final, f.SHA256); err != nil {
 				return err
@@ -283,7 +283,7 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 	}()
 	unlock()
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 
 	for _, staged := range consumedStaging {
@@ -298,12 +298,12 @@ func (s *Store) RestoreShare(owner string, sh Share) (Share, error) {
 // removeStaleRestoredFiles unlinks the dirents an overwrite's new record no
 // longer names, prunes emptied directories, and marks the blob GC dirty so
 // anything orphaned is reclaimed on the next pass.
-func (s *Store) removeStaleRestoredFiles(sh, old Share) {
+func (s *Store) removeStaleRestoredFiles(sh, old Drop) {
 	keep := make(map[string]bool, len(sh.Files))
 	for _, f := range sh.Files {
 		keep[f.Path] = true
 	}
-	filesRoot := filepath.Join(s.shareDir(sh.ID), "files")
+	filesRoot := filepath.Join(s.dropDir(sh.ID), "files")
 	removed := false
 	for _, f := range old.Files {
 		if f.Pending || keep[f.Path] {

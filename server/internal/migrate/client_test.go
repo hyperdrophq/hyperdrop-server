@@ -54,12 +54,12 @@ func destination(t *testing.T) (string, string) {
 	return srv.URL, token
 }
 
-func TestClientRoundTripsBlobsAndShares(t *testing.T) {
+func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
 	url, adminToken := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
 
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 1, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
 
@@ -77,11 +77,11 @@ func TestClientRoundTripsBlobsAndShares(t *testing.T) {
 		t.Fatalf("after PutBlob, MissingBlobs = %v, %v", missing, err)
 	}
 
-	sh := store.Share{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
+	sh := store.Drop{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
 		Files: []store.FileEntry{{Path: "a.bin", Size: int64(len(payload)), Slug: "s1", SHA256: h}}}
-	stillMissing, err := c.PutShare(ctx, sh)
+	stillMissing, err := c.PutDrop(ctx, sh)
 	if err != nil || len(stillMissing) != 0 {
-		t.Fatalf("PutShare = %v, %v", stillMissing, err)
+		t.Fatalf("PutDrop = %v, %v", stillMissing, err)
 	}
 
 	fps, err := c.State(ctx)
@@ -89,24 +89,24 @@ func TestClientRoundTripsBlobsAndShares(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := fps["aB3kD9xQm2"]; !ok {
-		t.Fatalf("destination state missing the share: %v", fps)
+		t.Fatalf("destination state missing the drop: %v", fps)
 	}
 }
 
-func TestClientSurfacesMissingHashesFromPutShare(t *testing.T) {
+func TestClientSurfacesMissingHashesFromPutDrop(t *testing.T) {
 	url, adminToken := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 1, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	h := hashOf([]byte("never uploaded"))
-	sh := store.Share{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
+	sh := store.Drop{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
 		Files: []store.FileEntry{{Path: "a.bin", Size: 4, Slug: "s1", SHA256: h}}}
 
-	missing, err := c.PutShare(ctx, sh)
+	missing, err := c.PutDrop(ctx, sh)
 	if err != nil {
-		t.Fatalf("PutShare returned an error instead of the missing list: %v", err)
+		t.Fatalf("PutDrop returned an error instead of the missing list: %v", err)
 	}
 	if len(missing) != 1 || missing[0] != h {
 		t.Fatalf("missing = %v, want [%s]", missing, h)
@@ -117,7 +117,7 @@ func TestClientResumesAPartialBlob(t *testing.T) {
 	url, adminToken := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 1, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	payload := bytes.Repeat([]byte("r"), 5000)
@@ -142,7 +142,7 @@ func TestClientPutIdentityAndUsers(t *testing.T) {
 	url, adminToken := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 1, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	before := healthServerID(t, url)

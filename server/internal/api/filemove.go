@@ -14,16 +14,16 @@ import (
 func pathDir(p string) string { return path.Dir(p) }
 
 // moveFile relocates ONE stored file, or every stored entry beneath one
-// folder, within a share the caller owns: POST /api/shares/{id}/move
+// folder, within a drop the caller owns: POST /api/drops/{id}/move
 // {"from","to"}. Every moved entry keeps its slug, so the links already sent
 // keep working; only the listing changes. Responds with the updated
-// sanitized share.
+// sanitized drop.
 //
 // A linked entry (served live from a server folder) is the folder's, not
-// the share's, so it neither moves nor gets moved onto; a destination the
+// the drop's, so it neither moves nor gets moved onto; a destination the
 // source already lists is refused exactly as an upload there would be.
 func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
-	sh, u, ok := h.ownedShareMeta(w, r)
+	sh, u, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -62,7 +62,7 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrPathTaken):
 		writeErrorCode(w, http.StatusBadRequest, "path-taken", err.Error())
 	case errors.Is(err, store.ErrMovePending):
-		writeErrorCode(w, http.StatusConflict, "share-incomplete", "a file still uploading cannot be moved")
+		writeErrorCode(w, http.StatusConflict, "drop-incomplete", "a file still uploading cannot be moved")
 	case errors.Is(err, store.ErrNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not-found", "file not found")
 	case errors.Is(err, store.ErrBadPath):
@@ -74,13 +74,13 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// moveAllowedInLinked refuses a move that touches what the share's sources
-// serve: a linked entry at or beneath `from` (409 share-linked), a linked
+// moveAllowedInLinked refuses a move that touches what the drop's sources
+// serve: a linked entry at or beneath `from` (409 drop-linked), a linked
 // entry standing at, beneath or above a destination (400 path-taken), and a
 // destination the source lists under that name (400 path-taken, the upload
 // rule, asked of `to` itself: every destination sits beneath it, and the
 // walked entries answer for those). Writes the refusal and answers false.
-func (h *handler) moveAllowedInLinked(w http.ResponseWriter, full store.Share, from, to string) bool {
+func (h *handler) moveAllowedInLinked(w http.ResponseWriter, full store.Drop, from, to string) bool {
 	var dests []string
 	linkedPaths := make(map[string]bool)
 	for _, f := range full.Files {

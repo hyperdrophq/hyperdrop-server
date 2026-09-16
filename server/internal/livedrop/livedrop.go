@@ -1,8 +1,8 @@
-// Package stream holds shares relayed by their owner's client. A disconnected
+// Package stream holds drops relayed by their owner's client. A disconnected
 // relay stays in memory for a short resume grace; nothing here touches disk,
 // deliberately: the server relays and stores no file bytes. See
 // the design notes
-package stream
+package livedrop
 
 import (
 	"errors"
@@ -17,8 +17,8 @@ const (
 )
 
 var (
-	ErrTooMany        = errors.New("too many stream shares for this account")
-	ErrResumeMismatch = errors.New("stream share sources no longer match")
+	ErrTooMany        = errors.New("too many live drops for this account")
+	ErrResumeMismatch = errors.New("live drop sources no longer match")
 )
 
 type File struct {
@@ -38,19 +38,19 @@ type Record struct {
 	ZipSize      int64
 	CreatedAt    time.Time
 	Files        []File
-	// Listing forces the file listing on a share of ONE file, which
-	// /share/{id} otherwise redirects straight to the file. Redundant on a
-	// share of several files, which lists by default.
+	// Listing forces the file listing on a drop of ONE file, which
+	// /drop/{id} otherwise redirects straight to the file. Redundant on a
+	// drop of several files, which lists by default.
 	Listing bool
-	// Media marks a gallery: /share/{id} opens the pictures. Mutually
+	// Media marks a gallery: /drop/{id} opens the pictures. Mutually
 	// exclusive with Listing.
 	Media bool
-	// Entry is the relpath /share/{id} opens as a website, "" for none; it
+	// Entry is the relpath /drop/{id} opens as a website, "" for none; it
 	// names a file of the manifest and /site relays it and its assets off
 	// the sharer's Mac. Mutually exclusive with Listing and Media.
 	Entry string
-	// ExpiresAt is when public links 404, the same clock a stored share
-	// uses. Nil means the share lasts until the relay stops.
+	// ExpiresAt is when public links 404, the same clock a stored drop
+	// uses. Nil means the drop lasts until the relay stops.
 	ExpiresAt *time.Time
 }
 
@@ -66,19 +66,19 @@ type Config struct {
 type Registry struct {
 	cfg Config
 
-	mu     sync.Mutex
-	shares map[string]*streamShare
+	mu    sync.Mutex
+	drops map[string]*liveDrop
 	// drained is closed by Drain and never replaced: a closed channel wins
 	// every later select, so parked polls release and new ones never park.
 	drained chan struct{}
 }
 
-// streamShare is the mutable server-side state around an immutable Record.
-type streamShare struct {
+// liveDrop is the mutable server-side state around an immutable Record.
+type liveDrop struct {
 	rec      Record
 	lastSeen time.Time
-	// parked counts polls currently held on this share. While one
-	// is parked the share is online whatever lastSeen says.
+	// parked counts polls currently held on this drop. While one
+	// is parked the drop is online whatever lastSeen says.
 	parked int
 	// jobs tracks transfers awaiting a response.
 	jobs *jobSet
@@ -97,20 +97,20 @@ func NewRegistry(cfg Config) *Registry {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Registry{cfg: cfg, shares: map[string]*streamShare{}, drained: make(chan struct{})}
+	return &Registry{cfg: cfg, drops: map[string]*liveDrop{}, drained: make(chan struct{})}
 }
 
-// sweepLocked drops every share whose grace has expired. Called at the top of
+// sweepLocked drops every drop whose grace has expired. Called at the top of
 // every public method rather than from a ticker: lazy expiry needs no
 // goroutine and no Stop, and a 404 on read is exactly as good as a timely
 // delete for state nobody is paying for.
 func (g *Registry) sweepLocked() {
 	now := g.cfg.Now()
-	for id, s := range g.shares {
+	for id, s := range g.drops {
 		expired := s.rec.ExpiresAt != nil && now.After(*s.rec.ExpiresAt)
 		if expired || (s.parked == 0 && now.Sub(s.lastSeen) > g.cfg.Grace) {
-			s.jobs.failAll("stream-share-ended")
-			delete(g.shares, id)
+			s.jobs.failAll("live-drop-ended")
+			delete(g.drops, id)
 		}
 	}
 }
@@ -120,7 +120,7 @@ func (g *Registry) Create(rec Record) (Record, error) {
 	defer g.mu.Unlock()
 	g.sweepLocked()
 	n := 0
-	for _, s := range g.shares {
+	for _, s := range g.drops {
 		if s.rec.Owner == rec.Owner {
 			n++
 		}
@@ -133,7 +133,7 @@ func (g *Registry) Create(rec Record) (Record, error) {
 	for i := range rec.Files {
 		rec.Files[i].Slug = g.cfg.NewSlug()
 	}
-	g.shares[rec.ID] = &streamShare{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet()}
+	g.drops[rec.ID] = &liveDrop{rec: rec, lastSeen: rec.CreatedAt, jobs: newJobSet()}
 	return rec, nil
 }
 
@@ -145,9 +145,9 @@ func (g *Registry) Resume(id string, candidate Record) (Record, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked()
-	s, ok := g.shares[id]
+	s, ok := g.drops[id]
 	if !ok || s.rec.Owner != candidate.Owner {
-		return Record{}, ErrNoShare
+		return Record{}, ErrNoDrop
 	}
 	if s.rec.Folder != candidate.Folder || s.rec.ZipSize != candidate.ZipSize ||
 		!sameFiles(s.rec.Files, candidate.Files) {
@@ -174,7 +174,7 @@ func (g *Registry) Get(id string) (Record, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked()
-	s, ok := g.shares[id]
+	s, ok := g.drops[id]
 	if !ok {
 		return Record{}, false
 	}
@@ -185,7 +185,7 @@ func (g *Registry) Online(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked()
-	s, ok := g.shares[id]
+	s, ok := g.drops[id]
 	if !ok {
 		return false
 	}
@@ -195,7 +195,7 @@ func (g *Registry) Online(id string) bool {
 func (g *Registry) MarkSeen(id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if s, ok := g.shares[id]; ok {
+	if s, ok := g.drops[id]; ok {
 		s.lastSeen = g.cfg.Now()
 	}
 }
@@ -203,12 +203,12 @@ func (g *Registry) MarkSeen(id string) {
 func (g *Registry) Delete(id, owner string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	s, ok := g.shares[id]
+	s, ok := g.drops[id]
 	if !ok || s.rec.Owner != owner {
 		return false
 	}
-	s.jobs.failAll("stream-share-ended")
-	delete(g.shares, id)
+	s.jobs.failAll("live-drop-ended")
+	delete(g.drops, id)
 	return true
 }
 
@@ -217,7 +217,7 @@ func (g *Registry) CountFor(owner string) int {
 	defer g.mu.Unlock()
 	g.sweepLocked()
 	n := 0
-	for _, s := range g.shares {
+	for _, s := range g.drops {
 		if s.rec.Owner == owner {
 			n++
 		}

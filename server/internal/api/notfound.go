@@ -9,7 +9,7 @@ import (
 // brandedNotFoundWriter upgrades a route handler's ordinary 404 into the
 // same finished page as the public catch-all, while leaving every successful
 // response byte-for-byte alone. It lives INSIDE compressText at registration
-// time: a missing /share page may then be compressed normally, instead of a
+// time: a missing /drop page may then be compressed normally, instead of a
 // wrapper outside the mux accidentally labelling an uncompressed page gzip.
 //
 // Only human-facing public routes opt into this wrapper. The status poll,

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// Two clients of one account can address the same {share, relpath}, and the
+// Two clients of one account can address the same {drop, relpath}, and the
 // .part staging file is keyed by relpath alone. Without an upload session
 // identity, client B resuming at client A's offset splices A's head onto B's
 // tail — and the digest sidecar makes the commit hash cover exactly those
@@ -18,7 +18,7 @@ import (
 
 func TestAForeignSessionCannotResumeAnothersPartial(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	a := CommitMeta{UploadSession: "sess-a"}
 	b := CommitMeta{UploadSession: "sess-b"}
 
@@ -44,7 +44,7 @@ func TestAForeignSessionCannotResumeAnothersPartial(t *testing.T) {
 
 func TestAFreshStartDiscardsAForeignPartial(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	a := CommitMeta{UploadSession: "sess-a"}
 	b := CommitMeta{UploadSession: "sess-b"}
 
@@ -73,7 +73,7 @@ func TestAFreshStartDiscardsAForeignPartial(t *testing.T) {
 
 func TestASessionResumesItsOwnPartial(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	cm := CommitMeta{UploadSession: "sess-a"}
 	content := "session resume happy path"
 	half := len(content) / 2
@@ -96,14 +96,14 @@ func TestCommitStampsTheUploadSession(t *testing.T) {
 	// commit response was lost can tell ITS commit from another writer's
 	// same-size commit (the phantom-success hole).
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	cm := CommitMeta{UploadSession: "sess-a"}
 	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("data"), 0, 4, cm); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(sh.ID)
 	if err != nil || len(got.Files) != 1 {
-		t.Fatalf("share after commit = %+v, %v", got.Files, err)
+		t.Fatalf("drop after commit = %+v, %v", got.Files, err)
 	}
 	if got.Files[0].UploadSession != "sess-a" {
 		t.Errorf("UploadSession = %q, want %q", got.Files[0].UploadSession, "sess-a")
@@ -112,7 +112,7 @@ func TestCommitStampsTheUploadSession(t *testing.T) {
 
 func TestPartSessionReportsThePendingOwner(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("AA"), 0, 8, CommitMeta{UploadSession: "sess-a"}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestSessionlessCannotAdoptASessionedPartial(t *testing.T) {
 	// A client sending no session must not resume a sessioned partial either:
 	// "" is an identity of its own, not a wildcard.
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("AAAA"), 0, 10, CommitMeta{UploadSession: "sess-a"}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestSessionlessCannotAdoptASessionedPartial(t *testing.T) {
 
 func TestSessionSidecarIsCleanedUpWithThePart(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	cm := CommitMeta{UploadSession: "sess-a"}
 	content := "sidecar lifecycle"
 	half := len(content) / 2

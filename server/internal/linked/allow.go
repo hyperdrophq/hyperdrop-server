@@ -21,7 +21,7 @@ func Under(rel, dir string) bool {
 	return rel == dir || strings.HasPrefix(rel, dir+"/")
 }
 
-// Allowed answers whether an account may share from rel: admins may use any
+// Allowed answers whether an account may drop from rel: admins may use any
 // listed root; a user may use rel when it equals or lies below one of their
 // allow entries whose root is listed.
 func Allowed(isAdmin bool, allow []string, roots []Root, rel string) bool {

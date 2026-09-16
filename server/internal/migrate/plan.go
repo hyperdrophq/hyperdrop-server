@@ -11,34 +11,34 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// Action is one unit of share-level work: copy this share, or delete it from
+// Action is one unit of drop-level work: copy this drop, or delete it from
 // the destination because it is gone from the source.
 type Action struct {
-	ShareID string
-	Delete  bool
+	DropID string
+	Delete bool
 }
 
-// PlanShares diffs the two fingerprint maps in BOTH directions.
+// PlanDrops diffs the two fingerprint maps in BOTH directions.
 //
-// The reverse direction is not tidiness. A pass that only looks for new shares
-// resurrects a share the user deleted during a two-hour copy, and hands its
+// The reverse direction is not tidiness. A pass that only looks for new drops
+// resurrects a drop the user deleted during a two-hour copy, and hands its
 // links back out — a privacy failure, not a cosmetic one.
 //
-// Returns actions sorted by share ID so a resumed migration walks the same
+// Returns actions sorted by drop ID so a resumed migration walks the same
 // order and progress does not jump around.
-func PlanShares(source, dest map[string]store.Fingerprint) []Action {
+func PlanDrops(source, dest map[string]store.Fingerprint) []Action {
 	var out []Action
 	for id, sfp := range source {
 		if dfp, ok := dest[id]; !ok || dfp != sfp {
-			out = append(out, Action{ShareID: id})
+			out = append(out, Action{DropID: id})
 		}
 	}
 	for id := range dest {
 		if _, ok := source[id]; !ok {
-			out = append(out, Action{ShareID: id, Delete: true})
+			out = append(out, Action{DropID: id, Delete: true})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ShareID < out[j].ShareID })
+	sort.Slice(out, func(i, j int) bool { return out[i].DropID < out[j].DropID })
 	return out
 }
 

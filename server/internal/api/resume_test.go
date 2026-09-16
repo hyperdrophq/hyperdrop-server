@@ -26,8 +26,8 @@ func doReqResume(t *testing.T, h http.Handler, path, body, offset, total string)
 
 func TestResumableUploadPartialThenCommit(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "big")
-	put := "/api/shares/" + id + "/files/big.bin"
+	id := createDrop(t, h, "big")
+	put := "/api/drops/" + id + "/files/big.bin"
 
 	// First chunk short of total → 202 with the new offset.
 	rec := doReqResume(t, h, put, "hello ", "0", "11")
@@ -43,7 +43,7 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 	}
 
 	// Status while pending.
-	rec = doReq(t, h, "GET", "/api/shares/"+id+"/uploads/big.bin", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -73,7 +73,7 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 	}
 
 	// Status after commit reports complete with size + slug.
-	rec = doReq(t, h, "GET", "/api/shares/"+id+"/uploads/big.bin", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin", testToken, "")
 	json.Unmarshal(rec.Body.Bytes(), &st)
 	if !st.Complete || st.Offset != 11 || st.Slug != done.Slug {
 		t.Fatalf("complete status = %+v, want offset 11 complete true slug %s", st, done.Slug)
@@ -82,8 +82,8 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 
 func TestResumableUploadOffsetMismatch409(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "x")
-	put := "/api/shares/" + id + "/files/a.bin"
+	id := createDrop(t, h, "x")
+	put := "/api/drops/" + id + "/files/a.bin"
 	if rec := doReqResume(t, h, put, "1234", "0", "10"); rec.Code != 202 {
 		t.Fatalf("setup status = %d", rec.Code)
 	}
@@ -102,8 +102,8 @@ func TestResumableUploadOffsetMismatch409(t *testing.T) {
 
 func TestResumableUploadHeaderValidation(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "x")
-	put := "/api/shares/" + id + "/files/a.bin"
+	id := createDrop(t, h, "x")
+	put := "/api/drops/" + id + "/files/a.bin"
 	for _, tc := range []struct{ name, offset, total string }{
 		{"offset only", "0", ""},
 		{"total only", "", "10"},
@@ -118,17 +118,17 @@ func TestResumableUploadHeaderValidation(t *testing.T) {
 	}
 }
 
-func TestUploadStatusUnknownShare404(t *testing.T) {
+func TestUploadStatusUnknownDrop404(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/api/shares/zzzzzzzzzz/uploads/a.bin", testToken, ""); rec.Code != 404 {
+	if rec := doReq(t, h, "GET", "/api/drops/zzzzzzzzzz/uploads/a.bin", testToken, ""); rec.Code != 404 {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
 
 func TestUploadStatusNoPending(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "x")
-	rec := doReq(t, h, "GET", "/api/shares/"+id+"/uploads/never.bin", testToken, "")
+	id := createDrop(t, h, "x")
+	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/never.bin", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -144,7 +144,7 @@ func TestUploadStatusNoPending(t *testing.T) {
 
 func TestUploadStatusRequiresAuth(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/api/shares/x/uploads/a.bin", "", ""); rec.Code != 401 {
+	if rec := doReq(t, h, "GET", "/api/drops/x/uploads/a.bin", "", ""); rec.Code != 401 {
 		t.Errorf("status = %d, want 401", rec.Code)
 	}
 }
@@ -153,8 +153,8 @@ func TestUploadStatusRequiresAuth(t *testing.T) {
 // pending: it overwrites from scratch.
 func TestLegacyPutReplacesPending(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "x")
-	put := "/api/shares/" + id + "/files/a.bin"
+	id := createDrop(t, h, "x")
+	put := "/api/drops/" + id + "/files/a.bin"
 	if rec := doReqResume(t, h, put, "1234", "0", "10"); rec.Code != 202 {
 		t.Fatalf("setup status = %d", rec.Code)
 	}

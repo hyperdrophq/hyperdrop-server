@@ -52,7 +52,7 @@ func isHex(s string) bool {
 //
 // A separate route from the encoded-content commit, because the client asks BEFORE
 // it has anything to link into: the whole point is to skip the encode, and it
-// cannot create a share to hold a file it has decided not to make yet. Answers
+// cannot create a drop to hold a file it has decided not to make yet. Answers
 // only from the caller's own index (store.EncodeFor).
 func (h *handler) encodeLookup(w http.ResponseWriter, r *http.Request) {
 	user := reqUser(r)

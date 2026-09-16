@@ -10,7 +10,7 @@ import (
 
 // Which origin a route must answer on. The split is a security boundary, not
 // tidiness: a payload route that answers on the APP origin serves uploaded
-// HTML first-party, able to ride the hd_ access cookie of any share the
+// HTML first-party, able to ride the hd_ access cookie of any drop the
 // viewer has unlocked and to repaint the password form under the real domain
 // and the real certificate.
 //
@@ -59,8 +59,8 @@ var routeOrigins = map[string]originClass{
 	"/card.png":                anyHost,
 	"/card-video.png":          anyHost,
 	"/card/{id}/poster.jpg":    anyHost,
-	"/share/{id}":              onApp,
-	"/share/{id}/status":       anyHost,
+	"/drop/{id}":               onApp,
+	"/drop/{id}/status":        anyHost,
 	"/unlock/{id}":             onApp,
 	"/thumb/{id}/{slug}":       onFile,
 	"/view/{id}/{path...}":     onFile,

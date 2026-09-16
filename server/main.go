@@ -1,4 +1,4 @@
-// hyperdrop-server: minimal self-hosted file share server.
+// hyperdrop-server: minimal self-hosted file drop server.
 //
 // TLS modes:
 //   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
@@ -8,7 +8,7 @@
 //     LAN installs, or behind a TLS-terminating proxy.
 //
 // Storage: self-hosted server — file-based user accounts (login-minted
-// bearer tokens; admin bootstrapped from HYPERDROP_ADMIN_PASSWORD), shares
+// bearer tokens; admin bootstrapped from HYPERDROP_ADMIN_PASSWORD), drops
 // on the local filesystem (HYPERDROP_DATA).
 package main
 
@@ -42,7 +42,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.61.2"
+const version = "1.62.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -118,7 +118,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		bc.Domain = ddns.FQDN(name)
 	}
 	if bc.Domain == "" && !bc.AllowPrivate {
-		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
+		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves drop pages on it and " +
 			"uploaded files on files.<domain>, which is what keeps an uploaded page off " +
 			"the origin that holds your listings and password form. " +
 			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
@@ -158,7 +158,7 @@ func orDefault(v, def string) string {
 // certSubjects: both origins always; the bare IP only when there is one, as
 // an ADDITIONAL subject (see the comment at the ManageAsync call).
 func certSubjects(domainName, publicIP string) []string {
-	subjects := []string{domainName, api.ShareHost(domainName)}
+	subjects := []string{domainName, api.DropHost(domainName)}
 	if isPublicIPv4(publicIP) {
 		subjects = append(subjects, publicIP)
 	}
@@ -167,9 +167,9 @@ func certSubjects(domainName, publicIP string) []string {
 
 // runCheckSchema powers the `checkschema` subcommand. Exit codes:
 //
-//	0 — this binary can load the data (stamp <= currentSchema, or fresh)
+//	0 — this binary can load the data (stamp == currentSchema, or fresh)
 //	3 — data is newer than this binary knows (the client app is out of date)
-//	1 — the data dir could not be read
+//	1 — the data dir could not be read or needs a fresh pre-release volume
 func runCheckSchema(dataDir string) int {
 	st, err := store.New(dataDir)
 	if err != nil {
@@ -229,7 +229,7 @@ func main() {
 	// succeeds while the login that follows bounces. Whoever runs this already
 	// has root on the box over SSH, which is strictly more authority than the
 	// admin account it resets, so it grants nothing new. It deliberately keeps
-	// every share: only the password changes.
+	// every drop: only the password changes.
 	if len(os.Args) > 1 && os.Args[1] == "resetadmin" {
 		os.Exit(runResetAdmin(envOr("HYPERDROP_DATA", "/data"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
 	}
@@ -287,7 +287,7 @@ func main() {
 		}
 		log.Printf("linked roots: %s", strings.Join(names, ", "))
 	}
-	// Users live on the data volume next to the shares they own. The admin
+	// Users live on the data volume next to the drops they own. The admin
 	// account is bootstrapped from HYPERDROP_ADMIN_PASSWORD on first boot;
 	// once it exists the env value is ignored (password changes win).
 	um, err := users.Load(filepath.Join(dataDir, "users"))
@@ -331,7 +331,7 @@ func main() {
 		if res.ExpiredErr != nil {
 			log.Printf("expiry sweep: %v", res.ExpiredErr)
 		} else if res.Expired > 0 {
-			log.Printf("expiry sweep: removed %d expired share(s)", res.Expired)
+			log.Printf("expiry sweep: removed %d expired drop(s)", res.Expired)
 		}
 		if res.StalledParts > 0 || res.StalledEntries > 0 {
 			log.Printf("stalled uploads: dropped %d partial(s) and %d pending file(s)",
@@ -340,7 +340,7 @@ func main() {
 		if res.EmptyErr != nil {
 			log.Printf("empty sweep: %v", res.EmptyErr)
 		} else if res.Empty > 0 {
-			log.Printf("empty sweep: removed %d abandoned share(s)", res.Empty)
+			log.Printf("empty sweep: removed %d abandoned drop(s)", res.Empty)
 		}
 		if res.RestoreStaging > 0 {
 			log.Printf("restore staging sweep: removed %d abandoned blob(s)", res.RestoreStaging)
@@ -351,26 +351,26 @@ func main() {
 			log.Printf("blob gc: removed %d orphaned blob(s)", res.Blobs)
 		}
 		if res.IndexRestored {
-			log.Printf("share index: volume fits again, full listing restored (%d shares)",
-				st.CountShares())
+			log.Printf("drop index: volume fits again, full listing restored (%d drops)",
+				st.CountDrops())
 		}
 	}
 	if err := st.Migrate(); err != nil {
 		log.Fatalf("data migration: %v", err)
 	}
 	if err := st.BuildIndexes(); err != nil {
-		log.Fatalf("building share indexes: %v", err)
+		log.Fatalf("building drop indexes: %v", err)
 	}
-	// The share ceiling and, when it has been passed, the fact that this
+	// The drop ceiling and, when it has been passed, the fact that this
 	// server is serving a WINDOW. Both go to the log because journald is the
 	// one diagnostic an owner has when the app cannot reach the box, and a
 	// degraded server that says nothing looks exactly like a healthy one
-	// whose shares have gone missing.
-	if max := st.MaxShares(); max > 0 {
-		log.Printf("share index: %d shares, ceiling %d", st.CountShares(), max)
+	// whose drops have gone missing.
+	if max := st.MaxDrops(); max > 0 {
+		log.Printf("drop index: %d drops, ceiling %d", st.CountDrops(), max)
 	}
 	if over := st.OverCapacity(); over > 0 {
-		log.Printf("share index: DEGRADED - %s. Delete shares, or move to a server with more memory.",
+		log.Printf("drop index: DEGRADED - %s. Delete drops, or move to a server with more memory.",
 			api.DegradedMessage(over))
 	}
 	// The startup pass runs in the background: its heavyweight member is the
@@ -515,7 +515,7 @@ func main() {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
 	dom.Manage = func(d string) error {
-		return magic.ManageAsync(context.Background(), []string{d, api.ShareHost(d)})
+		return magic.ManageAsync(context.Background(), []string{d, api.DropHost(d)})
 	}
 
 	// A server that already holds a name resumes its heartbeat on boot,
@@ -564,7 +564,7 @@ func main() {
 			host = h
 		}
 		target := subject
-		if cur := dom.Current(); cur != "" && (host == cur || host == api.ShareHost(cur)) {
+		if cur := dom.Current(); cur != "" && (host == cur || host == api.DropHost(cur)) {
 			target = host
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)

@@ -42,23 +42,23 @@ var freezePolicies = map[string]freezePolicy{
 	"POST /api/migrate/session":  servesWhenFrozen,
 	// The DESTINATION side of a migration. The destination is not the frozen
 	// one; these are how it receives the source's data.
-	"POST /api/migrate/blobs/missing":       servesWhenFrozen,
-	"PUT /api/migrate/blobs/{hash}":         servesWhenFrozen,
-	"PUT /api/migrate/shares/{id}":          servesWhenFrozen,
-	"PUT /api/migrate/shares/{id}/sidecars": servesWhenFrozen,
-	"DELETE /api/migrate/shares/{id}":       servesWhenFrozen,
-	"PUT /api/migrate/users":                servesWhenFrozen,
-	"PUT /api/migrate/identity":             servesWhenFrozen,
-	"POST /api/migrate/finalize":            servesWhenFrozen,
-	// A stream share relays off the sharer's disk; nothing lands in the store,
+	"POST /api/migrate/blobs/missing":      servesWhenFrozen,
+	"PUT /api/migrate/blobs/{hash}":        servesWhenFrozen,
+	"PUT /api/migrate/drops/{id}":          servesWhenFrozen,
+	"PUT /api/migrate/drops/{id}/sidecars": servesWhenFrozen,
+	"DELETE /api/migrate/drops/{id}":       servesWhenFrozen,
+	"PUT /api/migrate/users":               servesWhenFrozen,
+	"PUT /api/migrate/identity":            servesWhenFrozen,
+	"POST /api/migrate/finalize":           servesWhenFrozen,
+	// A live drop relays off the sharer's disk; nothing lands in the store,
 	// so an in-flight one keeps serving (and can still be stopped) while the
 	// source is frozen for cutover.
-	"POST /api/stream/jobs/{job}":       servesWhenFrozen,
-	"POST /api/stream/jobs/{job}/error": servesWhenFrozen,
-	"DELETE /api/stream/{id}":           servesWhenFrozen,
+	"POST /api/live-drop/jobs/{job}":       servesWhenFrozen,
+	"POST /api/live-drop/jobs/{job}/error": servesWhenFrozen,
+	"DELETE /api/live-drop/{id}":           servesWhenFrozen,
 	// The upload speed probe counts and discards its body: it writes nothing.
 	"POST /api/speedtest": servesWhenFrozen,
-	// Reading a share's bytes behind a password is a READ; the POST is only
+	// Reading a drop's bytes behind a password is a READ; the POST is only
 	// how the form is submitted.
 	"POST /unlock/{id}": servesWhenFrozen,
 	// The blob probe is a read, answerable while frozen so a backup or a
@@ -130,9 +130,9 @@ func TestEveryMutatingRouteIsGatedOrWaived(t *testing.T) {
 // to close.
 func TestEveryWriteGateRefusesWhileFrozen(t *testing.T) {
 	for _, tc := range []struct{ gate, method, path, body string }{
-		{"mintWrite", "POST", "/api/shares", `{"name":"x"}`},
-		{"heavyWrite", "PATCH", "/api/shares/Qx7mK2pR9v", `{"name":"y"}`},
-		{"write", "DELETE", "/api/shares/Qx7mK2pR9v", ""},
+		{"mintWrite", "POST", "/api/drops", `{"name":"x"}`},
+		{"heavyWrite", "PATCH", "/api/drops/Qx7mK2pR9v", `{"name":"y"}`},
+		{"write", "DELETE", "/api/drops/Qx7mK2pR9v", ""},
 		{"adminWrite", "DELETE", "/api/ddns", ""},
 		{"adminHeavyWrite", "POST", "/api/users", `{"username":"bob","quotaBytes":0}`},
 		{"anonWrite", "PUT", "/req/Qx7mK2pR9v/files/a.txt", "hello"},

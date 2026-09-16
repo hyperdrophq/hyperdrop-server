@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// uploadEcho PUTs body as rel into share id and returns the decoded echo.
+// uploadEcho PUTs body as rel into drop id and returns the decoded echo.
 func uploadEcho(t *testing.T, h http.Handler, id, rel, body string) map[string]any {
 	t.Helper()
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+rel, testToken, body)
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+rel, testToken, body)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("upload %s: status %d: %s", rel, rec.Code, rec.Body)
 	}
@@ -21,7 +21,7 @@ func uploadEcho(t *testing.T, h http.Handler, id, rel, body string) map[string]a
 
 func TestUploadEchoViewable(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "v")
+	id := createDrop(t, h, "v")
 	if out := uploadEcho(t, h, id, "a.txt", "text"); out["viewable"] != true {
 		t.Errorf("a.txt viewable = %v, want true", out["viewable"])
 	}
@@ -30,21 +30,21 @@ func TestUploadEchoViewable(t *testing.T) {
 	}
 }
 
-func TestListSharesViewable(t *testing.T) {
+func TestListDropsViewable(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "v")
+	id := createDrop(t, h, "v")
 	uploadEcho(t, h, id, "a.txt", "text")
-	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops", testToken, "")
 	var out struct {
-		Shares []struct {
+		Drops []struct {
 			Files []struct {
 				Path     string `json:"path"`
 				Viewable *bool  `json:"viewable"`
 			} `json:"files"`
-		} `json:"shares"`
+		} `json:"drops"`
 	}
 	unmarshal(t, rec, &out)
-	f := out.Shares[0].Files[0]
+	f := out.Drops[0].Files[0]
 	if f.Viewable == nil || !*f.Viewable {
 		t.Fatalf("list viewable = %v, want present and true", f.Viewable)
 	}
@@ -52,9 +52,9 @@ func TestListSharesViewable(t *testing.T) {
 
 func TestUploadStatusCarriesViewable(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "v")
+	id := createDrop(t, h, "v")
 	uploadEcho(t, h, id, "a.txt", "text")
-	rec := doReq(t, h, "GET", "/api/shares/"+id+"/uploads/a.txt", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/a.txt", testToken, "")
 	var st map[string]any
 	unmarshal(t, rec, &st)
 	if st["complete"] != true || st["viewable"] != true {
@@ -64,7 +64,7 @@ func TestUploadStatusCarriesViewable(t *testing.T) {
 
 func TestViewRouteAttachmentForNonViewable(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "v")
+	id := createDrop(t, h, "v")
 	txt := uploadEcho(t, h, id, "a.txt", "text")
 	bin := uploadEcho(t, h, id, "app.pkg", "\x00\x01\xff")
 

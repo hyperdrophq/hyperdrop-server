@@ -12,54 +12,54 @@ func fp(n int64) store.Fingerprint {
 	return store.Fingerprint(fmt.Sprintf("fp-%d", n))
 }
 
-func TestPlanSharesCopiesNewOnes(t *testing.T) {
-	got := PlanShares(
+func TestPlanDropsCopiesNewOnes(t *testing.T) {
+	got := PlanDrops(
 		map[string]store.Fingerprint{"aaa": fp(1), "bbb": fp(2)},
 		map[string]store.Fingerprint{"aaa": fp(1)},
 	)
-	want := []Action{{ShareID: "bbb"}}
+	want := []Action{{DropID: "bbb"}}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("PlanShares = %+v, want %+v", got, want)
+		t.Fatalf("PlanDrops = %+v, want %+v", got, want)
 	}
 }
 
-func TestPlanSharesSkipsUnchanged(t *testing.T) {
+func TestPlanDropsSkipsUnchanged(t *testing.T) {
 	same := map[string]store.Fingerprint{"aaa": fp(1), "bbb": fp(2)}
-	if got := PlanShares(same, same); len(got) != 0 {
-		t.Fatalf("PlanShares on identical sides = %+v, want none", got)
+	if got := PlanDrops(same, same); len(got) != 0 {
+		t.Fatalf("PlanDrops on identical sides = %+v, want none", got)
 	}
 }
 
-func TestPlanSharesRecopiesChangedOnes(t *testing.T) {
-	got := PlanShares(
+func TestPlanDropsRecopiesChangedOnes(t *testing.T) {
+	got := PlanDrops(
 		map[string]store.Fingerprint{"aaa": fp(9)},
 		map[string]store.Fingerprint{"aaa": fp(1)},
 	)
-	want := []Action{{ShareID: "aaa"}}
+	want := []Action{{DropID: "aaa"}}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("PlanShares = %+v, want %+v", got, want)
+		t.Fatalf("PlanDrops = %+v, want %+v", got, want)
 	}
 }
 
-// The privacy case: a share deleted on the source during a long copy must be
+// The privacy case: a drop deleted on the source during a long copy must be
 // deleted on the destination, not left resurrected with working links.
-func TestPlanSharesPropagatesDeletes(t *testing.T) {
-	got := PlanShares(
+func TestPlanDropsPropagatesDeletes(t *testing.T) {
+	got := PlanDrops(
 		map[string]store.Fingerprint{"aaa": fp(1)},
 		map[string]store.Fingerprint{"aaa": fp(1), "gone": fp(5)},
 	)
-	want := []Action{{ShareID: "gone", Delete: true}}
+	want := []Action{{DropID: "gone", Delete: true}}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("PlanShares = %+v, want %+v", got, want)
+		t.Fatalf("PlanDrops = %+v, want %+v", got, want)
 	}
 }
 
-func TestPlanSharesIsDeterministicallyOrdered(t *testing.T) {
+func TestPlanDropsIsDeterministicallyOrdered(t *testing.T) {
 	src := map[string]store.Fingerprint{"ccc": fp(1), "aaa": fp(1), "bbb": fp(1)}
-	got := PlanShares(src, map[string]store.Fingerprint{})
-	want := []Action{{ShareID: "aaa"}, {ShareID: "bbb"}, {ShareID: "ccc"}}
+	got := PlanDrops(src, map[string]store.Fingerprint{})
+	want := []Action{{DropID: "aaa"}, {DropID: "bbb"}, {DropID: "ccc"}}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("PlanShares = %+v, want %+v", got, want)
+		t.Fatalf("PlanDrops = %+v, want %+v", got, want)
 	}
 }
 

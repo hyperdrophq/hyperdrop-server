@@ -1,9 +1,9 @@
 package store
 
 // Committing the Nth file must cost the same as the 1st: the commit path
-// reads share-level meta plus the per-share commit cache, never a full
+// reads drop-level meta plus the per-drop commit cache, never a full
 // replay of entries.jsonl. This pins the Nth commit's allocations flat
-// across share sizes, the way entriescost_test.go pins the capped read.
+// across drop sizes, the way entriescost_test.go pins the capped read.
 
 import (
 	"bytes"
@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// nthCommitAlloc reports the allocations of ONE AddFile into a share that
+// nthCommitAlloc reports the allocations of ONE AddFile into a drop that
 // already holds n committed files (log written in one shot; two warm-up
 // commits so the cache build and pool fills are paid before measuring).
 // GC is disabled during the measurement: a GC between the warm-up and the
@@ -27,7 +27,7 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: fmt.Sprintf("big%d", n), Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: fmt.Sprintf("big%d", n), Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 		}
 	}
 	sh.Files = files
-	unlock := s.lockShare(sh.ID)
+	unlock := s.lockDrop(sh.ID)
 	err = s.writeMeta(sh.ID, sh)
 	unlock()
 	if err != nil {
@@ -60,7 +60,7 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 	// buffer from a sync.Pool, whose per-P caches a Get can miss when the
 	// runtime moves this goroutine between processors; that miss charges a
 	// fresh 1 MiB buffer to whichever commit it lands on and says nothing
-	// about the commit path. A cost that genuinely scaled with share size
+	// about the commit path. A cost that genuinely scaled with drop size
 	// would inflate EVERY sample, so the minimum keeps the signal while
 	// dropping the scheduling noise.
 	best := ^uint64(0)
@@ -79,7 +79,7 @@ func nthCommitAlloc(t *testing.T, n int) uint64 {
 
 func TestCommitCostStaysFlat(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds 1k/10k/50k-file shares")
+		t.Skip("builds 1k/10k/50k-file drops")
 	}
 	if raceDetector {
 		t.Skip("allocation budget: the race detector adds its own, see raceDetector")
@@ -89,10 +89,10 @@ func TestCommitCostStaysFlat(t *testing.T) {
 	big := nthCommitAlloc(t, 50_000)
 	t.Logf("Nth-commit allocations: 1k=%d B, 10k=%d B, 50k=%d B", small, mid, big)
 	// ~constant: generous margins, because the honest signal is enormous -
-	// the replay path allocates ~733 B per share file per commit, so at 50k
+	// the replay path allocates ~733 B per drop file per commit, so at 50k
 	// it lands thousands of times over both ceilings.
 	if big > small*3 {
-		t.Errorf("Nth commit at 50k files allocates %d B vs %d B at 1k - commit cost scales with share size", big, small)
+		t.Errorf("Nth commit at 50k files allocates %d B vs %d B at 1k - commit cost scales with drop size", big, small)
 	}
 	if big > 4<<20 {
 		t.Errorf("Nth commit allocates %d B, ceiling 4 MiB", big)

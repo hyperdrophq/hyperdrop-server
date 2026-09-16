@@ -11,13 +11,13 @@ import (
 
 // A commit appends ONE record instead of rewriting every entry — the whole
 // point of the log. Measured as bytes written, which is what made big folder
-// shares quadratic.
+// drops quadratic.
 func TestCommitAppendsOneRecord(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "folder", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "folder", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestCommitAppendsOneRecord(t *testing.T) {
 		}
 		return fi.Size()
 	}
-	logPath, metaPath := s.entriesPath(sh.ID), filepath.Join(s.shareDir(sh.ID), "meta.json")
+	logPath, metaPath := s.entriesPath(sh.ID), filepath.Join(s.dropDir(sh.ID), "meta.json")
 
 	var growth []int64
 	metaBefore := sizeOf(metaPath)
@@ -78,7 +78,7 @@ func TestReUploadSupersedesRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "one", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "one", Owner: "alice"})
 	first, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), 2, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
@@ -103,13 +103,13 @@ func TestReUploadSupersedesRecord(t *testing.T) {
 }
 
 // A crash mid-append leaves a partial final line. Everything before it must
-// still load — the alternative is losing a whole share to one torn write.
+// still load — the alternative is losing a whole drop to one torn write.
 func TestTornFinalLineIsIgnored(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "folder", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "folder", Owner: "alice"})
 	for _, rel := range []string{"a.txt", "b.txt"} {
 		if _, err := s.AddFile(sh.ID, rel, strings.NewReader("x"), 1, CommitMeta{}); err != nil {
 			t.Fatal(err)
@@ -126,7 +126,7 @@ func TestTornFinalLineIsIgnored(t *testing.T) {
 
 	got, err := s.Get(sh.ID)
 	if err != nil {
-		t.Fatalf("a torn trailing line must not fail the share: %v", err)
+		t.Fatalf("a torn trailing line must not fail the drop: %v", err)
 	}
 	if len(got.Files) != 2 {
 		t.Fatalf("got %d entries, want the 2 intact ones", len(got.Files))
@@ -137,7 +137,7 @@ func TestTornFinalLineIsIgnored(t *testing.T) {
 // by a NEWER binary must refuse to load rather than misread it.
 func TestNewerSchemaIsRefused(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "shares"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "drops"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "schema"),
@@ -180,7 +180,7 @@ func TestOwnerUsageTracksAppendedCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "folder", Owner: "alice"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "folder", Owner: "alice"})
 	for i := 0; i < 5; i++ {
 		if _, err := s.AddFile(sh.ID, fmt.Sprintf("f%d.bin", i), strings.NewReader("1234567890"), 10, CommitMeta{}); err != nil {
 			t.Fatal(err)
@@ -188,7 +188,7 @@ func TestOwnerUsageTracksAppendedCommits(t *testing.T) {
 	}
 	used, count := s.OwnerUsage("alice")
 	if used != 50 || count != 1 {
-		t.Fatalf("OwnerUsage = %d bytes / %d shares, want 50 / 1", used, count)
+		t.Fatalf("OwnerUsage = %d bytes / %d drops, want 50 / 1", used, count)
 	}
 }
 

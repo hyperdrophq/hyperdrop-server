@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Commits into UNRELATED shares, parameterised by client count.
+// Commits into UNRELATED drops, parameterised by client count.
 //
 // The point of sharding the store's meta lock: with a global one, ns/op stays
 // flat as clients rise because every commit waits on every other commit's
@@ -27,7 +27,7 @@ func benchCommits(b *testing.B, clients int) {
 	}
 	ids := make([]string, clients)
 	for i := range ids {
-		sh, err := s.CreateShare(CreateOptions{Name: fmt.Sprintf("s%d", i), Owner: "alice"})
+		sh, err := s.CreateDrop(CreateOptions{Name: fmt.Sprintf("s%d", i), Owner: "alice"})
 		if err != nil {
 			b.Fatal(err)
 		}

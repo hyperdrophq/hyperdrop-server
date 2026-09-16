@@ -11,12 +11,12 @@ import (
 
 func setTTL(t *testing.T, um *users.Manager, name string, seconds int64) {
 	t.Helper()
-	if _, err := um.Update(name, users.Settings{MaxShareTTLSeconds: &seconds}); err != nil {
+	if _, err := um.Update(name, users.Settings{MaxDropTTLSeconds: &seconds}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func shareExpiry(t *testing.T, rec *httptest.ResponseRecorder) *time.Time {
+func dropExpiry(t *testing.T, rec *httptest.ResponseRecorder) *time.Time {
 	t.Helper()
 	var out struct {
 		ID        string     `json:"id"`
@@ -44,21 +44,21 @@ func TestTTLClampOnCreate(t *testing.T) {
 	setTTL(t, um, "alice", 3600)
 
 	// No expiry requested → exactly the cap.
-	rec := doReq(t, h, "POST", "/api/shares", alice, `{"name":"a"}`)
-	wantExpiryNear(t, shareExpiry(t, rec), time.Hour, "no expiry")
+	rec := doReq(t, h, "POST", "/api/drops", alice, `{"name":"a"}`)
+	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "no expiry")
 
 	// Longer than the cap → clamped.
-	rec = doReq(t, h, "POST", "/api/shares", alice, `{"name":"b","expiresInSeconds":7200}`)
-	wantExpiryNear(t, shareExpiry(t, rec), time.Hour, "over cap")
+	rec = doReq(t, h, "POST", "/api/drops", alice, `{"name":"b","expiresInSeconds":7200}`)
+	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "over cap")
 
 	// Shorter stays as requested.
-	rec = doReq(t, h, "POST", "/api/shares", alice, `{"name":"c","expiresInSeconds":600}`)
-	wantExpiryNear(t, shareExpiry(t, rec), 10*time.Minute, "under cap")
+	rec = doReq(t, h, "POST", "/api/drops", alice, `{"name":"c","expiresInSeconds":600}`)
+	wantExpiryNear(t, dropExpiry(t, rec), 10*time.Minute, "under cap")
 
 	// Unlimited users (admin) are untouched.
-	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"name":"d"}`)
-	if exp := shareExpiry(t, rec); exp != nil {
-		t.Fatalf("admin share got an expiry: %v", exp)
+	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"name":"d"}`)
+	if exp := dropExpiry(t, rec); exp != nil {
+		t.Fatalf("admin drop got an expiry: %v", exp)
 	}
 }
 
@@ -66,19 +66,19 @@ func TestTTLClampOnPatch(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
 	setTTL(t, um, "alice", 3600)
-	id := createShareAs(t, h, alice, `{"name":"a"}`)
+	id := createDropAs(t, h, alice, `{"name":"a"}`)
 
-	rec := doReq(t, h, "PATCH", "/api/shares/"+id, alice, `{"expiresInSeconds":7200}`)
-	wantExpiryNear(t, shareExpiry(t, rec), time.Hour, "patch over cap")
+	rec := doReq(t, h, "PATCH", "/api/drops/"+id, alice, `{"expiresInSeconds":7200}`)
+	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "patch over cap")
 
 	// Removing the expiry is not allowed past the cap either — it becomes
 	// the cap.
-	rec = doReq(t, h, "PATCH", "/api/shares/"+id, alice, `{"expiresInSeconds":0}`)
-	wantExpiryNear(t, shareExpiry(t, rec), time.Hour, "patch remove")
+	rec = doReq(t, h, "PATCH", "/api/drops/"+id, alice, `{"expiresInSeconds":0}`)
+	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "patch remove")
 
-	// Admin editing alice's share is bound by ALICE's limit.
-	rec = doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"expiresInSeconds":7200}`)
-	wantExpiryNear(t, shareExpiry(t, rec), time.Hour, "admin edit of limited user")
+	// Admin editing alice's drop is bound by ALICE's limit.
+	rec = doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"expiresInSeconds":7200}`)
+	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "admin edit of limited user")
 }
 
 // noEmbedFixture uploads a viewable file for a no-embed user and returns its
@@ -90,8 +90,8 @@ func noEmbedFixture(t *testing.T, h http.Handler, um *users.Manager) string {
 	if _, err := um.Update("alice", users.Settings{NoEmbed: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	id := createShareAs(t, h, alice, `{"name":"pic"}`)
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/pic.png", alice, "pngbytes")
+	id := createDropAs(t, h, alice, `{"name":"pic"}`)
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/pic.png", alice, "pngbytes")
 	var up struct {
 		Slug string `json:"slug"`
 	}
@@ -113,7 +113,7 @@ func TestNoEmbedHeadersAndRedirect(t *testing.T) {
 		t.Fatalf("CORP header: %q", got)
 	}
 
-	// Explicit cross-site embed fetch → redirected to the share page.
+	// Explicit cross-site embed fetch → redirected to the drop page.
 	req := httptest.NewRequest("GET", url, nil)
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Sec-Fetch-Dest", "image")
@@ -137,8 +137,8 @@ func TestNoEmbedHeadersAndRedirect(t *testing.T) {
 func TestEmbedAllowedByDefault(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
-	id := createShareAs(t, h, alice, `{"name":"pic"}`)
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/pic.png", alice, "png")
+	id := createDropAs(t, h, alice, `{"name":"pic"}`)
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/pic.png", alice, "png")
 	var up struct {
 		Slug string `json:"slug"`
 	}
@@ -159,18 +159,18 @@ func TestEmbedAllowedByDefault(t *testing.T) {
 func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
-	id := createShareAs(t, h, alice, `{"name":"s"}`)
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", alice, "hello")
+	id := createDropAs(t, h, alice, `{"name":"s"}`)
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", alice, "hello")
 	var up struct {
 		Slug string `json:"slug"`
 	}
 	unmarshal(t, rec, &up)
 
-	// /share/{id}/status is in this list because it used to be the one public
+	// /drop/{id}/status is in this list because it used to be the one public
 	// route that checked existence and expiry but not the OWNER, so a
 	// suspended account's file names and upload progress stayed readable
-	// while every other link for the same share correctly 404'd.
-	paths := []string{"/share/" + id, "/share/" + id + "/status",
+	// while every other link for the same drop correctly 404'd.
+	paths := []string{"/drop/" + id, "/drop/" + id + "/status",
 		"/view/" + id + "/" + up.Slug, "/download/" + id + "/" + up.Slug, "/zip/" + id}
 	for _, p := range paths {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code == 404 {

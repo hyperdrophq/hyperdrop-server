@@ -145,12 +145,12 @@ func TestUpdateSettings(t *testing.T) {
 	q, ms, ttl := int64(1<<30), int64(1<<20), int64(3600)
 	yes := true
 	exp := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	u, err := m.Update("alice", Settings{QuotaBytes: &q, MaxShareBytes: &ms,
-		MaxShareTTLSeconds: &ttl, NoEmbed: &yes, AccountExpiresAt: &exp})
+	u, err := m.Update("alice", Settings{QuotaBytes: &q, MaxDropBytes: &ms,
+		MaxDropTTLSeconds: &ttl, NoEmbed: &yes, AccountExpiresAt: &exp})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.QuotaBytes != q || u.MaxShareBytes != ms || u.MaxShareTTLSeconds != ttl ||
+	if u.QuotaBytes != q || u.MaxDropBytes != ms || u.MaxDropTTLSeconds != ttl ||
 		!u.NoEmbed || u.AccountExpiresAt == nil || !u.AccountExpiresAt.Equal(exp) {
 		t.Fatalf("update lost fields: %+v", u)
 	}

@@ -119,7 +119,7 @@ func TestWalkStopsDescendingOnceMaxIsReached(t *testing.T) {
 	}
 }
 
-// Hidden is the ONE definition of what a share never shows: Walk skips these
+// Hidden is the ONE definition of what a drop never shows: Walk skips these
 // names and every reader that resolves a relpath refuses them, so a path the
 // listing cannot produce is a path nothing serves.
 func TestHiddenNamesEveryUnservedSegment(t *testing.T) {
@@ -137,9 +137,9 @@ func TestHiddenNamesEveryUnservedSegment(t *testing.T) {
 }
 
 // A Synology shared folder keeps its deleted files in #recycle and its
-// snapshots in #snapshot, beside the @eaDir thumbnails: a linked share of
+// snapshots in #snapshot, beside the @eaDir thumbnails: a linked drop of
 // the whole folder must publish none of them.
-func TestWalkHidesTheSystemDirectoriesANASKeepsInAShare(t *testing.T) {
+func TestWalkHidesTheSystemDirectoriesANASKeepsInADrop(t *testing.T) {
 	root, _ := fixture(t)
 	got, _, err := Walk(root, "2024", MaxWalk)
 	if err != nil {
@@ -155,7 +155,7 @@ func TestWalkHidesTheSystemDirectoriesANASKeepsInAShare(t *testing.T) {
 	}
 }
 
-// One folder whose permission was withdrawn must not cost the whole share:
+// One folder whose permission was withdrawn must not cost the whole drop:
 // an unreadable subdirectory is skipped, and only the SOURCE failing is an
 // error (fillLinked turns that error into SourceMissing).
 func TestWalkSkipsAnUnreadableSubdirectory(t *testing.T) {

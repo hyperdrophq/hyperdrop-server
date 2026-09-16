@@ -27,11 +27,11 @@ func aJPEG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
-// mediaShareWithFile creates a media share holding one committed file and
-// returns the share id and the file's slug.
-func mediaShareWithFile(t *testing.T, h http.Handler, name, body string) (string, string) {
+// mediaDropWithFile creates a media drop holding one committed file and
+// returns the drop id and the file's slug.
+func mediaDropWithFile(t *testing.T, h http.Handler, name, body string) (string, string) {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Trip","media":true}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -39,7 +39,7 @@ func mediaShareWithFile(t *testing.T, h http.Handler, name, body string) (string
 		ID string `json:"id"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &created)
-	rec = doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/"+name, testToken, body)
+	rec = doReq(t, h, "PUT", "/api/drops/"+created.ID+"/files/"+name, testToken, body)
 	if rec.Code != 201 && rec.Code != 200 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
@@ -48,7 +48,7 @@ func mediaShareWithFile(t *testing.T, h http.Handler, name, body string) (string
 	}
 	json.Unmarshal(rec.Body.Bytes(), &up)
 	if up.Slug == "" {
-		rec = doReq(t, h, "GET", "/api/shares/"+created.ID, testToken, "")
+		rec = doReq(t, h, "GET", "/api/drops/"+created.ID, testToken, "")
 		var sh struct {
 			Files []struct {
 				Slug string `json:"slug"`
@@ -62,9 +62,9 @@ func mediaShareWithFile(t *testing.T, h http.Handler, name, body string) (string
 
 func TestThumbRoundTripsOverHTTP(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
+	id, slug := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
 	want := aJPEG(t, 64, 48)
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(want))
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, testToken, string(want))
 	if rec.Code != 204 {
 		t.Fatalf("put = %d %s", rec.Code, rec.Body)
 	}
@@ -85,13 +85,13 @@ func TestThumbRoundTripsOverHTTP(t *testing.T) {
 
 func TestThumbRefusesWhatIsNotAJPEG(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
+	id, slug := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
 	for _, body := range []string{
 		"<html><script>alert(1)</script>",
 		"\x89PNG\r\n\x1a\n and then some",
 		"",
 	} {
-		rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, body)
+		rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, testToken, body)
 		if rec.Code != 400 {
 			t.Errorf("put %q = %d, want 400", body[:min(len(body), 12)], rec.Code)
 		}
@@ -100,19 +100,19 @@ func TestThumbRefusesWhatIsNotAJPEG(t *testing.T) {
 
 func TestThumbRefusesAnOversizeBody(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
+	id, slug := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
 	big := string(aJPEG(t, 64, 48)) + strings.Repeat("x", thumbMaxBytes)
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, big)
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, testToken, big)
 	if rec.Code != 413 {
 		t.Fatalf("put = %d, want 413", rec.Code)
 	}
 }
 
-func TestThumbRefusesASlugTheShareDoesNotHold(t *testing.T) {
+func TestThumbRefusesASlugTheDropDoesNotHold(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
+	id, _ := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
 	other := "0192b3c4-5678-4abc-8def-0123456789ab"
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+other, testToken, string(aJPEG(t, 8, 8)))
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+other, testToken, string(aJPEG(t, 8, 8)))
 	if rec.Code != 404 {
 		t.Fatalf("put = %d, want 404", rec.Code)
 	}
@@ -123,18 +123,18 @@ func TestThumbRefusesASlugTheShareDoesNotHold(t *testing.T) {
 
 func TestThumbNeedsTheOwner(t *testing.T) {
 	h, _ := newTestAPIStore(t)
-	id, slug := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, "", string(aJPEG(t, 8, 8)))
+	id, slug := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, "", string(aJPEG(t, 8, 8)))
 	if rec.Code != 401 {
 		t.Fatalf("anonymous put = %d, want 401", rec.Code)
 	}
 }
 
-// A protected share's thumbnails are behind its password, exactly as its
+// A protected drop's thumbnails are behind its password, exactly as its
 // files are: the grid is a view of the content.
-func TestThumbOnAProtectedShareNeedsTheCookie(t *testing.T) {
+func TestThumbOnAProtectedDropNeedsTheCookie(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"Trip","media":true,"password":"letmein"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
@@ -143,12 +143,12 @@ func TestThumbOnAProtectedShareNeedsTheCookie(t *testing.T) {
 		ID string `json:"id"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &created)
-	rec = doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/a.jpg", testToken, "photo")
+	rec = doReq(t, h, "PUT", "/api/drops/"+created.ID+"/files/a.jpg", testToken, "photo")
 	var up struct {
 		Slug string `json:"slug"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &up)
-	doReq(t, h, "PUT", "/api/shares/"+created.ID+"/thumbs/"+up.Slug, testToken, string(aJPEG(t, 8, 8)))
+	doReq(t, h, "PUT", "/api/drops/"+created.ID+"/thumbs/"+up.Slug, testToken, string(aJPEG(t, 8, 8)))
 
 	// No cookie: the password form, never the bytes.
 	rec = doReq(t, h, "GET", "/thumb/"+created.ID+"/"+up.Slug, "", "")
@@ -167,15 +167,15 @@ func TestThumbOnAProtectedShareNeedsTheCookie(t *testing.T) {
 
 func TestGalleryMetadataRoute(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
+	id, slug := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
 	body := `{"items":[` +
 		`{"slug":"` + slug + `","w":4032,"h":3024,"durationMs":0,"takenAt":"2026-08-01T10:00:00Z"},` +
 		`{"slug":"0192b3c4-5678-4abc-8def-0123456789ab","w":1,"h":1}]}`
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/gallery", testToken, body)
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/gallery", testToken, body)
 	if rec.Code != 200 {
 		t.Fatalf("put = %d %s", rec.Code, rec.Body)
 	}
-	// The item naming a slug this share does not hold is dropped, and the
+	// The item naming a slug this drop does not hold is dropped, and the
 	// response says how many were kept.
 	var res struct {
 		Items   int `json:"items"`
@@ -189,17 +189,17 @@ func TestGalleryMetadataRoute(t *testing.T) {
 
 func TestGalleryMetadataNeedsTheOwner(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/gallery", "", `{"items":[]}`); rec.Code != 401 {
+	id, _ := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/gallery", "", `{"items":[]}`); rec.Code != 401 {
 		t.Fatalf("anonymous = %d, want 401", rec.Code)
 	}
 }
 
 func TestGalleryMetadataRefusesAnOversizeBody(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := mediaShareWithFile(t, h, "a.jpg", "pretend-photo")
+	id, _ := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
 	body := `{"items":[` + strings.Repeat(`{"slug":"0192b3c4-5678-4abc-8def-0123456789ab"},`, 200000)
-	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/gallery", testToken, body+`{}]}`)
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/gallery", testToken, body+`{}]}`)
 	if rec.Code != 413 {
 		t.Fatalf("put = %d, want 413", rec.Code)
 	}
@@ -229,7 +229,7 @@ func thumbTar(t *testing.T, entries [][2]any) string {
 
 func TestThumbBatchStoresEveryTileInOneRequest(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Trip","media":true}`)
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -242,14 +242,14 @@ func TestThumbBatchStoresEveryTileInOneRequest(t *testing.T) {
 	body := thumbTar(t, [][2]any{
 		{slugs[0] + ".jpg", tiles},
 		{slugs[1] + ".jpg", tiles},
-		// A slug this share does not hold, an unparseable name, and something
+		// A slug this drop does not hold, an unparseable name, and something
 		// that is not a JPEG are all SKIPPED, never fatal: losing every good
 		// tile because of one bad entry would be the wrong trade.
 		{"0192b3c4-5678-4abc-8def-0123456789ab.jpg", tiles},
 		{"not-a-slug.jpg", tiles},
 		{slugs[2] + ".jpg", []byte("<html>nope</html>")},
 	})
-	rec = doReq(t, h, "POST", "/api/shares/"+created.ID+"/thumbs", testToken, body)
+	rec = doReq(t, h, "POST", "/api/drops/"+created.ID+"/thumbs", testToken, body)
 	if rec.Code != 200 {
 		t.Fatalf("batch = %d %s", rec.Code, rec.Body)
 	}
@@ -275,21 +275,21 @@ func TestThumbBatchStoresEveryTileInOneRequest(t *testing.T) {
 
 func TestThumbBatchNeedsTheOwner(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := mediaShareWithFile(t, h, "a.jpg", "photo")
-	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/thumbs", "", ""); rec.Code != 401 {
+	id, _ := mediaDropWithFile(t, h, "a.jpg", "photo")
+	if rec := doReq(t, h, "POST", "/api/drops/"+id+"/thumbs", "", ""); rec.Code != 401 {
 		t.Fatalf("anonymous = %d, want 401", rec.Code)
 	}
 }
 
 func TestThumbBatchRefusesTooManyEntries(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := mediaShareWithFile(t, h, "a.jpg", "photo")
+	id, slug := mediaDropWithFile(t, h, "a.jpg", "photo")
 	tile := aJPEG(t, 8, 8)
 	entries := make([][2]any, 0, sidecarBatchMaxFiles+1)
 	for i := 0; i <= sidecarBatchMaxFiles; i++ {
 		entries = append(entries, [2]any{slug + ".jpg", tile})
 	}
-	rec := doReq(t, h, "POST", "/api/shares/"+id+"/thumbs", testToken, thumbTar(t, entries))
+	rec := doReq(t, h, "POST", "/api/drops/"+id+"/thumbs", testToken, thumbTar(t, entries))
 	if rec.Code != 413 {
 		t.Fatalf("batch = %d, want 413", rec.Code)
 	}
@@ -302,7 +302,7 @@ func TestThumbBatchRefusesTooManyEntries(t *testing.T) {
 // pins it for /view.
 func TestAProtectedThumbLoadsAsAnImageAndNotAsAScriptRead(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"Trip","media":true,"password":"pw123"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
@@ -311,7 +311,7 @@ func TestAProtectedThumbLoadsAsAnImageAndNotAsAScriptRead(t *testing.T) {
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.jpg", "photo bytes")
 	jpg := aJPEG(t, 40, 30)
-	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/thumbs/"+slug, testToken, string(jpg)); rec.Code != 204 {
+	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/thumbs/"+slug, testToken, string(jpg)); rec.Code != 204 {
 		t.Fatalf("put thumb = %d %s", rec.Code, rec.Body)
 	}
 	cookies := unlockCookies(t, h, cr.ID, "pw123")

@@ -25,17 +25,17 @@ const thumbMaxBytes = 512 << 10
 const galleryMetaMaxBytes = 4 << 20
 
 // setThumb stores one file's gallery thumbnail:
-// PUT /api/shares/{id}/thumbs/{slug} with the raw JPEG as the body.
+// PUT /api/drops/{id}/thumbs/{slug} with the raw JPEG as the body.
 //
-// The slug must name a file this share actually holds, which is what bounds
-// the number of thumbnails a share can accumulate: without it a client could
+// The slug must name a file this drop actually holds, which is what bounds
+// the number of thumbnails a drop can accumulate: without it a client could
 // mint slugs forever and fill the directory with bytes no quota counts.
 //
 // The body must DECODE as a JPEG. The store is handed client-supplied bytes
 // it will later serve to strangers, and "it is a JPEG because the route says
 // so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShareMeta(w, r)
+	sh, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -47,10 +47,10 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	// The store makes every check, because three writers reach the same file
 	// and a check in a route body is a check the other two skip: the slug's
-	// shape, that this share holds it, and that the bytes decode as a JPEG.
+	// shape, that this drop holds it, and that the bytes decode as a JPEG.
 	switch err := h.st.SetThumb(sh.ID, r.PathValue("slug"), bytes.NewReader(data), thumbMaxBytes); {
 	case errors.Is(err, store.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this drop")
 	case errors.Is(err, store.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, "a thumbnail must be a non-empty JPEG")
 	case err != nil:
@@ -71,15 +71,15 @@ type galleryMetaIn struct {
 	TakenAt    *time.Time `json:"takenAt"`
 }
 
-// setGallery replaces a share's gallery metadata: PUT /api/shares/{id}/gallery.
+// setGallery replaces a drop's gallery metadata: PUT /api/drops/{id}/gallery.
 //
-// Items naming a slug this share does not hold are DROPPED rather than
+// Items naming a slug this drop does not hold are DROPPED rather than
 // refused, and the response reports how many: a client that uploads metadata
 // for a file whose upload failed should not lose the metadata for every file
 // that worked. Nothing the client sent is stored verbatim; the map is rebuilt
 // from validated fields, because the gallery page renders it.
 func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShare(w, r)
+	sh, _, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
@@ -116,7 +116,7 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.st.SetGallery(sh.ID, items); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "share not found")
+			writeError(w, http.StatusNotFound, "drop not found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -150,18 +150,18 @@ func clampDuration(v int) int {
 
 // thumbImage serves one gallery thumbnail: GET /thumb/{id}/{slug}.
 //
-// The gate is /view's, not /card's: a thumbnail is a view of the share's
-// CONTENT, so a protected share's thumbnails are behind its password, and
-// visibleShare keeps an expired share, a suspended owner and a receive link
+// The gate is /view's, not /card's: a thumbnail is a view of the drop's
+// CONTENT, so a protected drop's thumbnails are behind its password, and
+// visibleDrop keeps an expired drop, a suspended owner and a receive link
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
-	// META only, not the whole share: a gallery fires one of these per file,
+	// META only, not the whole drop: a gallery fires one of these per file,
 	// and the full read replays the entries log, which made the page cost
 	// O(files squared). Nothing here needs the file list. store.ValidSlug
 	// (inside Thumb) is what bounds the path, and a tile whose file was
 	// deleted is deleted with it (store.RemoveFiles), so the slug does not
-	// have to be re-checked against the share on every read.
-	sh, ok := h.loadPublicShareVia(w, r, h.st.GetMeta)
+	// have to be re-checked against the drop on every read.
+	sh, ok := h.loadPublicDropVia(w, r, h.st.GetMeta)
 	if !ok {
 		return
 	}
@@ -173,7 +173,7 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	noIndex(w)
-	// A protected share's picture must never sit in a shared cache, where the
+	// A protected drop's picture must never sit in a shared cache, where the
 	// next request for the same URL would be answered without the cookie.
 	if sh.PasswordHash != "" {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -183,14 +183,14 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// Batched sidecars: a whole gallery's tiles, or a whole share's derived
+// Batched sidecars: a whole gallery's tiles, or a whole drop's derived
 // files, in ONE request as a tar.
 //
-// The per-slug PUT above validates its slug against the share's file list,
+// The per-slug PUT above validates its slug against the drop's file list,
 // which is a full entries replay, so one request per tile makes a gallery
-// cost O(files squared): measured at 7.2 ms per tile on a 1,500-file share,
-// 11 seconds for that share and half an hour for a 20,000-file one, all of it
-// after the share has already committed. Reading that list ONCE and writing N
+// cost O(files squared): measured at 7.2 ms per tile on a 1,500-file drop,
+// 11 seconds for that drop and half an hour for a 20,000-file one, all of it
+// after the drop has already committed. Reading that list ONCE and writing N
 // tiles takes it back to O(files), and 1,500 tiles to 0.19 s.
 //
 // It is the same trade `/batch` makes for small files, and deliberately not a
@@ -206,7 +206,7 @@ const (
 )
 
 // sidecarBatchResult reports what landed. Entries the store refused (a name
-// that is not a sidecar, a tile naming no file in this share, bytes that are
+// that is not a sidecar, a tile naming no file in this drop, bytes that are
 // not a JPEG) are SKIPPED and named rather than failing the request: a
 // gallery's tiles are decoration, and losing every good one because of a
 // single bad entry would be the wrong trade.
@@ -216,7 +216,7 @@ type sidecarBatchResult struct {
 	Error   string   `json:"error,omitempty"`
 }
 
-// readSidecarTar unpacks a tar of sidecars into one share, naming each entry
+// readSidecarTar unpacks a tar of sidecars into one drop, naming each entry
 // with `name`, which is what lets the thumbnail route speak slugs while the
 // restore and migration routes speak archive names.
 //
@@ -229,7 +229,7 @@ type sidecarBatchResult struct {
 // A free function taking the store rather than a handler method: the three
 // callers (thumbs, restore, migration import) live on different types now, and
 // the store is all it ever needed.
-func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, shareID string,
+func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, dropID string,
 	maxEntry int64, name func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
@@ -237,9 +237,9 @@ func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, sha
 	}
 	defer cleanup()
 
-	batch, err := st.OpenSidecars(shareID)
+	batch, err := st.OpenSidecars(dropID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "share not found")
+		writeError(w, http.StatusNotFound, "drop not found")
 		return
 	}
 	defer batch.Close()
@@ -297,7 +297,7 @@ func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, sha
 
 // setThumbBatch takes a tar of <slug>.jpg entries.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShareMeta(w, r)
+	sh, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}

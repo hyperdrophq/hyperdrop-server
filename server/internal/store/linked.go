@@ -14,34 +14,34 @@ import (
 	"hyperdrop/server/internal/mimetype"
 )
 
-// Linked shares: a share whose content is a folder or file already on the
-// server's own disk (see Share.Source). It stores no bytes, keeps no entries
+// Linked drops: a drop whose content is a folder or file already on the
+// server's own disk (see Drop.Source). It stores no bytes, keeps no entries
 // log and charges its owner no quota; its file list is a walk of the source
 // taken on every read, and its slugs live in one sidecar so a link outlives
 // the file vanishing and coming back.
 
 const linkedSlugsFileName = "slugs.json"
 
-// SetLinkedRoots installs the roots linked shares read from. nil disables
-// linked shares: every one of them reads as SourceMissing.
+// SetLinkedRoots installs the roots linked drops read from. nil disables
+// linked drops: every one of them reads as SourceMissing.
 func (s *Store) SetLinkedRoots(r *linked.Roots) { s.linkedRoots.Store(r) }
 
 // LinkedRoots answers the installed roots, nil when none are configured.
 func (s *Store) LinkedRoots() *linked.Roots { return s.linkedRoots.Load() }
 
 // slugMap is the on-disk shape of slugs.json: relpath to slug. A relpath
-// keeps its slug for the life of the share, so a file that vanishes and
+// keeps its slug for the life of the drop, so a file that vanishes and
 // returns serves under the same link.
 type slugMap struct {
 	Slugs map[string]string `json:"slugs"`
 }
 
-// validSlugMap reports whether data is a slug map a linked share could have
+// validSlugMap reports whether data is a slug map a linked drop could have
 // written: at least one pair, every key a relpath the walk can produce, every
 // value a slug a link can name. It is what a restore and a migration hand
-// over, and the share serves whatever it says, so it is checked like a tile
+// over, and the drop serves whatever it says, so it is checked like a tile
 // is. An empty map is refused because the store never writes one: it would
-// replace a share's links with nothing.
+// replace a drop's links with nothing.
 func validSlugMap(data []byte) bool {
 	var m slugMap
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -60,7 +60,7 @@ func validSlugMap(data []byte) bool {
 
 func (s *Store) readSlugMap(id string) (slugMap, error) {
 	var m slugMap
-	b, err := os.ReadFile(filepath.Join(s.shareDir(id), linkedSlugsFileName))
+	b, err := os.ReadFile(filepath.Join(s.dropDir(id), linkedSlugsFileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return slugMap{Slugs: map[string]string{}}, nil
 	}
@@ -76,21 +76,21 @@ func (s *Store) readSlugMap(id string) (slugMap, error) {
 	return m, nil
 }
 
-// fillLinked replaces sh.Files with the live walk of a linked share's
-// source. Ordinary shares pass through untouched. A source that cannot be
-// walked marks the share SourceMissing with an empty list rather than
-// failing the read: the share still exists and its owner needs to see it.
+// fillLinked replaces sh.Files with the live walk of a linked drop's
+// source. Ordinary drops pass through untouched. A source that cannot be
+// walked marks the drop SourceMissing with an empty list rather than
+// failing the read: the drop still exists and its owner needs to see it.
 //
 // FileCount and TotalBytes cover the entries the walk RETURNED, which for a
 // capped read is the window rather than the whole folder; Truncated is what
 // says more exist. Totalling the rest would mean the full walk the cap
 // refuses to pay for.
-func (s *Store) fillLinked(sh *Share, max int) {
+func (s *Store) fillLinked(sh *Drop, max int) {
 	if !sh.Linked() {
 		return
 	}
 	// The stored entries stay; the walk lands beside them. Sizes count
-	// everything the share lists, so a reader sees the share's size; the
+	// everything the drop lists, so a reader sees the drop's size; the
 	// index row counts stored bytes alone (rowFor), which is what quota is.
 	stored := sh.StoredFiles()
 	sh.Files = stored
@@ -140,13 +140,13 @@ func (s *Store) fillLinked(sh *Share, max int) {
 	sh.Truncated = truncated
 }
 
-// AlignLinkedSlugs moves a one-folder share's slug map between its bare and
-// its prefixed form to match what the share is ABOUT to be, so a link
-// copied before the share gained an upload or a second source still serves
-// the same file after. Called under the share lock by the writes that
+// AlignLinkedSlugs moves a one-folder drop's slug map between its bare and
+// its prefixed form to match what the drop is ABOUT to be, so a link
+// copied before the drop gained an upload or a second source still serves
+// the same file after. Called under the drop lock by the writes that
 // change the answer to LinkedPrefixed: an upload's commit, and a change of
-// sources. `prefixed` is the state the share will be in after the write.
-func (s *Store) alignLinkedSlugs(id string, sh Share, prefixed bool) error {
+// sources. `prefixed` is the state the drop will be in after the write.
+func (s *Store) alignLinkedSlugs(id string, sh Drop, prefixed bool) error {
 	sources := sh.SourceList()
 	if len(sources) != 1 {
 		return nil // several sources are always prefixed, and were from the start
@@ -190,7 +190,7 @@ func (s *Store) alignLinkedSlugs(id string, sh Share, prefixed bool) error {
 	if err != nil {
 		return err
 	}
-	return writeFileSync(filepath.Join(s.shareDir(id), linkedSlugsFileName), b)
+	return writeFileSync(filepath.Join(s.dropDir(id), linkedSlugsFileName), b)
 }
 
 // UploadCollidesWithSource reports whether an upload at rel would list on
@@ -198,13 +198,13 @@ func (s *Store) alignLinkedSlugs(id string, sh Share, prefixed bool) error {
 // source holds (a file or a folder) exactly, or a proper prefix of rel is a
 // file the source holds, which can have nothing below it. A folder the source
 // holds is not taken on its own: an upload inside it lists beside the folder's
-// own files, the way it does inside a stored folder. In a prefixed share
+// own files, the way it does inside a stored folder. In a prefixed drop
 // (several sources) rel's first segment picks the source by its base name and
 // the rest is the path inside it; a name no source has is free at the top
 // level. A single source is the whole of rel. A file source serves only its
 // base name, so that name and anything below it are taken. A hidden segment
 // is never served by the walk, so it collides with nothing here.
-func (s *Store) UploadCollidesWithSource(sh Share, rel string) bool {
+func (s *Store) UploadCollidesWithSource(sh Drop, rel string) bool {
 	sources := sh.SourceList()
 	if len(sources) == 0 || rel == "" || linked.Hidden(rel) {
 		return false
@@ -263,13 +263,13 @@ func (s *Store) UploadCollidesWithSource(sh Share, rel string) bool {
 	return false
 }
 
-// walkSources walks every source of a linked share within one budget. In a
-// prefixed share (LinkedPrefixed) each folder's entries sit under the
-// folder's base name and a file source lists as itself; a share that is one
+// walkSources walks every source of a linked drop within one budget. In a
+// prefixed drop (LinkedPrefixed) each folder's entries sit under the
+// folder's base name and a file source lists as itself; a drop that is one
 // bare folder lists its entries bare, as it always did. A source that cannot be read is skipped the way an
 // unreadable subfolder is; only NO source readable answers false, which is
-// what marks the share SourceMissing.
-func (s *Store) walkSources(sh *Share, max int) ([]linked.Entry, bool, bool) {
+// what marks the drop SourceMissing.
+func (s *Store) walkSources(sh *Drop, max int) ([]linked.Entry, bool, bool) {
 	roots := s.LinkedRoots()
 	if roots == nil {
 		return nil, false, false
@@ -310,7 +310,7 @@ func (s *Store) walkSources(sh *Share, max int) ([]linked.Entry, bool, bool) {
 }
 
 // slugsFor answers a slug for every walked relpath, minting and persisting
-// the missing ones under the share lock. The fast path reads without the
+// the missing ones under the drop lock. The fast path reads without the
 // lock; only a walk that saw a new file takes it, and re-reads first so two
 // concurrent readers cannot mint two slugs for one path.
 func (s *Store) slugsFor(id string, entries []linked.Entry) (map[string]string, error) {
@@ -339,7 +339,7 @@ func (s *Store) slugsFor(id string, entries []linked.Entry) (map[string]string, 
 		}
 		return m.Slugs, nil
 	}
-	unlock := s.lockShare(id)
+	unlock := s.lockDrop(id)
 	defer unlock()
 	if m, err = s.readSlugMap(id); err != nil {
 		return nil, err
@@ -353,18 +353,18 @@ func (s *Store) slugsFor(id string, entries []linked.Entry) (map[string]string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := writeFileSync(filepath.Join(s.shareDir(id), linkedSlugsFileName), b); err != nil {
+	if err := writeFileSync(filepath.Join(s.dropDir(id), linkedSlugsFileName), b); err != nil {
 		return nil, err
 	}
 	return m.Slugs, nil
 }
 
-// OpenFile opens one of a share's files for serving. A stored share opens
-// its blob hardlink; a linked share opens through the os.Root of its source
+// OpenFile opens one of a drop's files for serving. A stored drop opens
+// its blob hardlink; a linked drop opens through the os.Root of its source
 // root, which refuses any symlink that would leave that root. Anything that
 // is not a regular file, any path holding a segment the walk hides, and any
 // invalid path answer os.ErrNotExist.
-func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error) {
+func (s *Store) OpenFile(sh Drop, relPath string) (*os.File, os.FileInfo, error) {
 	if !ValidRelPath(relPath) {
 		return nil, nil, os.ErrNotExist
 	}
@@ -379,9 +379,9 @@ func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error
 		}
 	}
 	if sh.Linked() && !stored {
-		// In a prefixed share the relpath's first segment names the source
+		// In a prefixed drop the relpath's first segment names the source
 		// (its base name) and the rest is the path inside it; in a bare
-		// one-folder share the whole relpath is inside the one source.
+		// one-folder drop the whole relpath is inside the one source.
 		source, rel := sh.Source, relPath
 		if sh.LinkedPrefixed() {
 			head, rest, _ := strings.Cut(relPath, "/")
@@ -412,7 +412,7 @@ func (s *Store) OpenFile(sh Share, relPath string) (*os.File, os.FileInfo, error
 		target := path.Join(sub, rel)
 		// A source that is one FILE lists under its base name, which is the
 		// only relpath it can serve, hidden or not: naming it is what the
-		// share is for.
+		// drop is for.
 		if !st.IsDir() {
 			if sh.LinkedPrefixed() {
 				if rel != "" {

@@ -9,18 +9,18 @@ import (
 
 // Concurrent commits, which is what the store's locking exists for. Written
 // before s.mu was sharded so it pins the behaviour rather than the design:
-// what must hold is that every file lands, every share's totals are right,
+// what must hold is that every file lands, every drop's totals are right,
 // and the race detector stays quiet.
 
-// Two clients uploading into UNRELATED shares must not corrupt each other's
+// Two clients uploading into UNRELATED drops must not corrupt each other's
 // state. This is the case the global mutex made correct-but-serial.
-func TestConcurrentCommitsToDifferentShares(t *testing.T) {
+func TestConcurrentCommitsToDifferentDrops(t *testing.T) {
 	s := newTestStore(t)
-	const shares, perShare = 6, 8
+	const drops, perDrop = 6, 8
 
-	ids := make([]string, shares)
+	ids := make([]string, drops)
 	for i := range ids {
-		sh, err := s.CreateShare(CreateOptions{Name: fmt.Sprintf("share-%d", i), Owner: "alice"})
+		sh, err := s.CreateDrop(CreateOptions{Name: fmt.Sprintf("drop-%d", i), Owner: "alice"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,12 +28,12 @@ func TestConcurrentCommitsToDifferentShares(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	errs := make(chan error, shares*perShare)
+	errs := make(chan error, drops*perDrop)
 	for _, id := range ids {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			for f := range perShare {
+			for f := range perDrop {
 				body := strings.Repeat("x", 10+f)
 				_, err := s.AddFile(id, fmt.Sprintf("f%d.txt", f),
 					strings.NewReader(body), int64(len(body)), CommitMeta{})
@@ -56,11 +56,11 @@ func TestConcurrentCommitsToDifferentShares(t *testing.T) {
 			t.Fatalf("%s: %v", id, err)
 		}
 		count, bytes := sh.Totals()
-		if count != perShare {
-			t.Errorf("%s has %d files, want %d", id, count, perShare)
+		if count != perDrop {
+			t.Errorf("%s has %d files, want %d", id, count, perDrop)
 		}
 		var want int64
-		for f := range perShare {
+		for f := range perDrop {
 			want += int64(10 + f)
 		}
 		if bytes != want {
@@ -69,11 +69,11 @@ func TestConcurrentCommitsToDifferentShares(t *testing.T) {
 	}
 }
 
-// Several files committing into ONE share at once. Each has its own path
-// lock, so they genuinely overlap inside the share.
-func TestConcurrentCommitsToOneShare(t *testing.T) {
+// Several files committing into ONE drop at once. Each has its own path
+// lock, so they genuinely overlap inside the drop.
+func TestConcurrentCommitsToOneDrop(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "one", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "one", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,11 +113,11 @@ func TestConcurrentCommitsToOneShare(t *testing.T) {
 	if bytes != want {
 		t.Errorf("bytes = %d, want %d", bytes, want)
 	}
-	// Every slug is distinct, or two files share a public link.
+	// Every slug is distinct, or two files drop a public link.
 	slugs := map[string]string{}
 	for _, fe := range got.Files {
 		if prev, dup := slugs[fe.Slug]; dup {
-			t.Errorf("%s and %s share slug %s", prev, fe.Path, fe.Slug)
+			t.Errorf("%s and %s drop slug %s", prev, fe.Path, fe.Slug)
 		}
 		slugs[fe.Slug] = fe.Path
 	}
@@ -127,7 +127,7 @@ func TestConcurrentCommitsToOneShare(t *testing.T) {
 // existing links survive a re-upload however the commits interleave.
 func TestRepeatedCommitsToOnePathKeepOneEntry(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "re", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "re", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}

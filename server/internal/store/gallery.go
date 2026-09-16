@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// galleryFileName holds the four facts about a media share's files that no
+// galleryFileName holds the four facts about a media drop's files that no
 // browser can learn without downloading them and that this server cannot
 // learn at all: it decodes nothing. The app measures them and sends them, and
-// they arrive as ONE file per share rather than as fields on each FileEntry.
+// they arrive as ONE file per drop rather than as fields on each FileEntry.
 //
 // One file, because merging per-file metadata into meta would cost a
 // writeMeta per arrival, and writeMeta is O(files): a 2,000-photo gallery
@@ -26,7 +26,7 @@ const galleryFileName = "gallery.json"
 
 // GalleryItem is one file's gallery metadata, keyed by the file's public
 // slug. Every field is optional: with none of them the grid falls back to
-// square tiles and name ordering, which is what a share created from a
+// square tiles and name ordering, which is what a drop created from a
 // terminal gets.
 type GalleryItem struct {
 	Width      int        `json:"w,omitempty"`
@@ -35,15 +35,15 @@ type GalleryItem struct {
 	TakenAt    *time.Time `json:"taken,omitempty"`
 }
 
-// galleryPath is where a share's gallery sidecar lives (validated id).
+// galleryPath is where a drop's gallery sidecar lives (validated id).
 func (s *Store) galleryPath(id string) (string, error) {
 	if !ValidID(id) {
 		return "", ErrNotFound
 	}
-	return filepath.Join(s.shareDir(id), galleryFileName), nil
+	return filepath.Join(s.dropDir(id), galleryFileName), nil
 }
 
-// SetGallery replaces a share's gallery metadata wholesale. The share must
+// SetGallery replaces a drop's gallery metadata wholesale. The drop must
 // exist; the caller owns validating that each slug names one of its files.
 func (s *Store) SetGallery(id string, items map[string]GalleryItem) error {
 	sh, err := s.getRaw(id)
@@ -68,7 +68,7 @@ func (s *Store) SetGallery(id string, items map[string]GalleryItem) error {
 	return nil
 }
 
-// Gallery reads a share's gallery metadata.
+// Gallery reads a drop's gallery metadata.
 //
 // A missing sidecar and an unparseable one both read as an empty map with no
 // error: the metadata is decoration on a page that must render either way, so

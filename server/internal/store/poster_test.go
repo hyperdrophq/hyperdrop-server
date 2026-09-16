@@ -11,12 +11,12 @@ import (
 
 func TestPosterRoundTrip(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "clip", Owner: "admin"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "clip", Owner: "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.HasPoster(sh.ID) {
-		t.Fatal("a fresh share must have no poster")
+		t.Fatal("a fresh drop must have no poster")
 	}
 	if _, err := s.Poster(sh.ID); !errors.Is(err, ErrNoPoster) {
 		t.Fatalf("Poster = %v, want ErrNoPoster", err)
@@ -39,7 +39,7 @@ func TestPosterRoundTrip(t *testing.T) {
 // and would take a public slug. It is not one of the user's files.
 func TestPosterIsNotAFileEntry(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "clip", Owner: "admin"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "clip", Owner: "admin"})
 	if err := s.SetPoster(sh.ID, strings.NewReader("img"), 1<<20); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestPosterIsNotAFileEntry(t *testing.T) {
 		t.Errorf("poster leaked into Files: %+v", got.Files)
 	}
 	// It sits beside meta.json, not under files/.
-	if _, err := os.Stat(filepath.Join(s.shareDir(sh.ID), posterFileName)); err != nil {
+	if _, err := os.Stat(filepath.Join(s.dropDir(sh.ID), posterFileName)); err != nil {
 		t.Errorf("poster not stored as a sidecar: %v", err)
 	}
 }
@@ -59,7 +59,7 @@ func TestPosterIsNotAFileEntry(t *testing.T) {
 // A poster is invisible to the usage index, so nothing else bounds its size.
 func TestPosterRefusesOversize(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "clip", Owner: "admin"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "clip", Owner: "admin"})
 	big := bytes.Repeat([]byte("x"), 2048)
 	if err := s.SetPoster(sh.ID, bytes.NewReader(big), 1024); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("SetPoster = %v, want ErrBadRequest", err)
@@ -69,19 +69,19 @@ func TestPosterRefusesOversize(t *testing.T) {
 	}
 }
 
-func TestPosterRefusesEmptyAndUnknownShare(t *testing.T) {
+func TestPosterRefusesEmptyAndUnknownDrop(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "clip", Owner: "admin"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "clip", Owner: "admin"})
 	if err := s.SetPoster(sh.ID, strings.NewReader(""), 1<<20); !errors.Is(err, ErrBadRequest) {
 		t.Errorf("empty poster = %v, want ErrBadRequest", err)
 	}
-	if err := s.SetPoster("nosuchshare", strings.NewReader("img"), 1<<20); err == nil {
-		t.Error("SetPoster accepted an unknown share")
+	if err := s.SetPoster("nosuchdrop", strings.NewReader("img"), 1<<20); err == nil {
+		t.Error("SetPoster accepted an unknown drop")
 	}
 	_ = sh
 }
 
-// A traversing id must never reach outside the share directory: posterPath is
+// A traversing id must never reach outside the drop directory: posterPath is
 // a second place an id becomes a filesystem path.
 func TestPosterRejectsAnInvalidID(t *testing.T) {
 	s := newTestStore(t)
@@ -99,7 +99,7 @@ func TestPosterRejectsAnInvalidID(t *testing.T) {
 // rather than a truncated one.
 func TestPosterReplaceKeepsAWholeImage(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "clip", Owner: "admin"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "clip", Owner: "admin"})
 	if err := s.SetPoster(sh.ID, strings.NewReader("first"), 1<<20); err != nil {
 		t.Fatal(err)
 	}

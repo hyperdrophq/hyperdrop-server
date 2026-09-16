@@ -24,7 +24,7 @@ func TestReadOnlyFlag(t *testing.T) {
 
 func TestImportingSuspendsEmptySweep(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "empty", Owner: "admin"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "empty", Owner: "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestImportingSuspendsEmptySweep(t *testing.T) {
 		t.Fatalf("importing: SweepEmpty = %d, %v; want 0, nil", n, err)
 	}
 	if _, err := s.Get(sh.ID); err != nil {
-		t.Fatalf("share was swept while importing: %v", err)
+		t.Fatalf("drop was swept while importing: %v", err)
 	}
 
 	s.SetImporting(false)

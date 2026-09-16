@@ -1,13 +1,13 @@
 package store
 
-// The per-share commit cache: the in-memory state a file commit needs -
+// The per-drop commit cache: the in-memory state a file commit needs -
 // the existing entry for ONE path (slug stability, replace detection) and
-// the share's committed aggregates - so committing the Nth file costs the
+// the drop's committed aggregates - so committing the Nth file costs the
 // same as the 1st instead of replaying the whole entries log per commit
 // (measured collapsing to ~1.3 files/s by 13.7k files on the live box).
 //
 // Guarded by cacheMu, which is held for map work only: the commit path's
-// fsync runs under the per-share lock instead, which is what lets two shares
+// fsync runs under the per-drop lock instead, which is what lets two drops
 // commit at once. Formerly guarded by the global lock that serialized every
 // commit and every
 // meta read-modify-write. Built by ONE replay on first touch, maintained at
@@ -27,7 +27,7 @@ const (
 	// arithmetic uses this conservative ceiling, and
 	// TestCommitCacheCostStaysUnderBudget pins the measurement under it.
 	cacheBytesPerEntry = 256
-	// commitCacheBudgetFraction is the share of the process memory limit all
+	// commitCacheBudgetFraction is the drop of the process memory limit all
 	// commit caches together may hold: ~61 MB (~240k entries) on the
 	// smallest real box (614 MiB GOMEMLIMIT).
 	commitCacheBudgetFraction = 0.10
@@ -60,7 +60,7 @@ type cacheEntry struct {
 	addedAt *time.Time
 }
 
-// commitCache is one share's live entry set plus committed aggregates.
+// commitCache is one drop's live entry set plus committed aggregates.
 type commitCache struct {
 	paths          map[string]cacheEntry
 	committedBytes int64 // non-pending bytes
@@ -130,13 +130,13 @@ func (t commitTotals) after(size int64) (bytes int64, committed, files int32) {
 	return bytes, committed, files
 }
 
-// cacheFor returns the share's commit cache, building it with ONE replay of
-// the entries log on first touch. nil means the share is not cached (budget
-// 0 - including the zero-value Store - or the share alone exceeds it):
+// cacheFor returns the drop's commit cache, building it with ONE replay of
+// the entries log on first touch. nil means the drop is not cached (budget
+// 0 - including the zero-value Store - or the drop alone exceeds it):
 // callers fall back to the replay they always paid.
 //
 // Takes cacheMu itself, and the one replay it may need happens OUTSIDE it: a
-// log replay is I/O, and no I/O runs under the cross-share lock.
+// log replay is I/O, and no I/O runs under the cross-drop lock.
 func (s *Store) cacheFor(id string) *commitCache {
 	s.cacheMu.Lock()
 	if s.cacheBudget <= 0 {
@@ -171,8 +171,8 @@ func (s *Store) installCache(id string, files []FileEntry) *commitCache {
 		c.lastUsed = time.Now()
 		return c
 	}
-	// readEntries returns one entry per live path. A share that cannot fit
-	// needs no temporary paths map and must not evict another share's cache.
+	// readEntries returns one entry per live path. A drop that cannot fit
+	// needs no temporary paths map and must not evict another drop's cache.
 	if len(files) > s.cacheBudget {
 		return nil
 	}
@@ -207,7 +207,7 @@ func (s *Store) makeRoomLocked(n int) bool {
 	return s.cacheEntryCount+n <= s.cacheBudget
 }
 
-// dropCacheLocked removes one share's cache. Caller must hold cacheMu.
+// dropCacheLocked removes one drop's cache. Caller must hold cacheMu.
 func (s *Store) dropCacheLocked(id string) {
 	if c, ok := s.commitCaches[id]; ok {
 		s.cacheEntryCount -= len(c.paths)
@@ -227,7 +227,7 @@ func (s *Store) refreshCacheLocked(id string, files []FileEntry) {
 	c.fill(files)
 	s.cacheEntryCount += len(c.paths)
 	c.lastUsed = time.Now()
-	// The refresh may have grown the share past the budget; the just-touched
+	// The refresh may have grown the drop past the budget; the just-touched
 	// cache is the newest, so the eviction loop takes others first.
 	s.makeRoomLocked(0)
 }
@@ -249,7 +249,7 @@ func (s *Store) SweepCommitCaches() int {
 }
 
 // SetCommitCacheBudget overrides the computed budget: total cached entries
-// across all shares, 0 = caching disabled (NOT unbounded - refusing to
+// across all drops, 0 = caching disabled (NOT unbounded - refusing to
 // cache is always safe, which is also why the zero-value Store never
 // caches). Tests use it; nothing on the request path does.
 func (s *Store) SetCommitCacheBudget(n int) {
@@ -275,8 +275,8 @@ func (s *Store) refreshCache(id string, files []FileEntry) {
 	s.refreshCacheLocked(id, files)
 }
 
-// cacheTotals reads one path's totals from the share's cache, or nil when the
-// share is not cached and the caller must replay the log instead.
+// cacheTotals reads one path's totals from the drop's cache, or nil when the
+// drop is not cached and the caller must replay the log instead.
 //
 // Returns a VALUE rather than the cache: recordFile fsyncs between reading the
 // totals and recording the result, and a sweep may drop the cache in between,
@@ -292,7 +292,7 @@ func (s *Store) cacheTotals(id, relPath string) *commitTotals {
 	return &t
 }
 
-// noteCachedCommit records a committed file in the share's cache, if it still
+// noteCachedCommit records a committed file in the drop's cache, if it still
 // has one. A cache dropped while the commit was fsyncing is not an error: the
 // next commit replays the log, which is the documented fallback.
 func (s *Store) noteCachedCommit(id, relPath string, e cacheEntry,
@@ -310,9 +310,9 @@ func (s *Store) noteCachedCommit(id, relPath string, e cacheEntry,
 	c.committedBytes, c.committedCount = bytes, committed
 	c.lastUsed = time.Now()
 	// The budget is a ceiling on the process, not a one-time admission test:
-	// a cache admitted when its share was empty grows an entry per commit, and
-	// a 765k-file share would sail past it. This share was just touched, so it
-	// is the newest and the eviction takes other shares first; if it alone no
+	// a cache admitted when its drop was empty grows an entry per commit, and
+	// a 765k-file drop would sail past it. This drop was just touched, so it
+	// is the newest and the eviction takes other drops first; if it alone no
 	// longer fits, it drops itself and the next commit pays the replay, which
 	// is the documented trade.
 	s.makeRoomLocked(0)

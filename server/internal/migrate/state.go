@@ -36,13 +36,13 @@ type State struct {
 	// ReadOnly must be persisted. A source that crashed during cutover and
 	// came back writable while DNS pointed at the destination would be a split
 	// brain, and the writes it silently swallowed would be the owner's own new
-	// shares.
-	ReadOnly     bool   `json:"readOnly,omitempty"`
-	BytesDone    int64  `json:"bytesDone"`
-	BytesTotal   int64  `json:"bytesTotal"`
-	FilesDone    int64  `json:"filesDone"`
-	FilesTotal   int64  `json:"filesTotal"`
-	CurrentShare string `json:"currentShare,omitempty"`
+	// drops.
+	ReadOnly    bool   `json:"readOnly,omitempty"`
+	BytesDone   int64  `json:"bytesDone"`
+	BytesTotal  int64  `json:"bytesTotal"`
+	FilesDone   int64  `json:"filesDone"`
+	FilesTotal  int64  `json:"filesTotal"`
+	CurrentDrop string `json:"currentDrop,omitempty"`
 	// StalledErr is set while the destination is unreachable: the migration
 	// keeps retrying and says why, rather than failing.
 	StalledErr string    `json:"stalledErr,omitempty"`

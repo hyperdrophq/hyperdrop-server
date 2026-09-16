@@ -21,7 +21,7 @@ import (
 // Deliberately NOT a replacement for the per-file PUT: a large file still goes
 // on its own, because that path is resumable (offset mode) and a tar stream is
 // not. Resume granularity here is the batch — a client that loses one re-reads
-// the share's entries and re-sends only what's missing, which is cheap because
+// the drop's entries and re-sends only what's missing, which is cheap because
 // a batch is bounded.
 const (
 	// batchMaxFiles bounds entries per request, so one caller can't hold a
@@ -32,11 +32,11 @@ const (
 	batchMaxBytes = 512 << 20
 )
 
-// uploadBatch unpacks a tar stream into the share, committing each entry
+// uploadBatch unpacks a tar stream into the drop, committing each entry
 // exactly as a single-file PUT would (same store path → same hashing, dedup,
 // slug minting, quota re-check).
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShareMeta(w, r)
+	sh, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -104,7 +104,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.
-	log.Printf("batch: share %s committed %d files, %d bytes", sh.ID, len(committed), total)
+	log.Printf("batch: drop %s committed %d files, %d bytes", sh.ID, len(committed), total)
 	h.writeBatchResult(w, http.StatusOK, committed, "", "")
 }
 

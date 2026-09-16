@@ -1,4 +1,4 @@
-package stream
+package livedrop
 
 import (
 	"testing"
@@ -47,13 +47,13 @@ func TestPerOwnerCap(t *testing.T) {
 	}
 }
 
-func TestGraceExpiryDropsTheShare(t *testing.T) {
+func TestGraceExpiryDropsTheDrop(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
 	now = now.Add(5*time.Minute + time.Second)
 	if _, ok := g.Get(rec.ID); ok {
-		t.Fatal("share survived past grace")
+		t.Fatal("drop survived past grace")
 	}
 	if n := g.CountFor("amy"); n != 0 {
 		t.Fatalf("owner count %d after expiry", n)
@@ -68,7 +68,7 @@ func TestMarkSeenResetsGrace(t *testing.T) {
 	g.MarkSeen(rec.ID)
 	now = now.Add(4 * time.Minute) // 8 min total, 4 since seen
 	if _, ok := g.Get(rec.ID); !ok {
-		t.Fatal("share dropped despite recent MarkSeen")
+		t.Fatal("drop dropped despite recent MarkSeen")
 	}
 }
 
@@ -95,8 +95,8 @@ func TestResumeKeepsIdentityAndRejectsChangedSources(t *testing.T) {
 		t.Fatalf("changed source = %v, want ErrResumeMismatch", err)
 	}
 	if _, err := g.Resume(original.ID, Record{Owner: "bob", Folder: true, ZipSize: 99,
-		Files: []File{{Path: "a.txt", Size: 3, Mime: "text/plain", MTime: mtime}}}); err != ErrNoShare {
-		t.Fatalf("other owner = %v, want ErrNoShare", err)
+		Files: []File{{Path: "a.txt", Size: 3, Mime: "text/plain", MTime: mtime}}}); err != ErrNoDrop {
+		t.Fatalf("other owner = %v, want ErrNoDrop", err)
 	}
 }
 
@@ -105,11 +105,11 @@ func TestOnlineFollowsOfflineAfter(t *testing.T) {
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
 	if !g.Online(rec.ID) {
-		t.Fatal("fresh share should be online")
+		t.Fatal("fresh drop should be online")
 	}
 	now = now.Add(11 * time.Second)
 	if g.Online(rec.ID) {
-		t.Fatal("share should be offline 11 s after last seen")
+		t.Fatal("drop should be offline 11 s after last seen")
 	}
 }
 
@@ -118,12 +118,12 @@ func TestDeleteChecksOwner(t *testing.T) {
 	g := testRegistry(&now)
 	rec, _ := g.Create(Record{Owner: "amy"})
 	if g.Delete(rec.ID, "bob") {
-		t.Fatal("bob deleted amy's share")
+		t.Fatal("bob deleted amy's drop")
 	}
 	if !g.Delete(rec.ID, "amy") {
-		t.Fatal("amy could not delete her own share")
+		t.Fatal("amy could not delete her own drop")
 	}
 	if _, ok := g.Get(rec.ID); ok {
-		t.Fatal("share still there after delete")
+		t.Fatal("drop still there after delete")
 	}
 }

@@ -22,9 +22,9 @@ func newTestAPIWithUsers(t *testing.T) (http.Handler, *users.Manager) {
 	return New(st, um, "2.0.0", testDomain(t), nil), um
 }
 
-func protectedShareWithFile(t *testing.T, h http.Handler) (id, slug string) {
+func protectedDropWithFile(t *testing.T, h http.Handler) (id, slug string) {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"p","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"p","password":"hunter2"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -33,12 +33,12 @@ func protectedShareWithFile(t *testing.T, h http.Handler) (id, slug string) {
 	return cr.ID, uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 }
 
-// A protected share's /download serves the bytes to its owner's bearer token: the
+// A protected drop's /download serves the bytes to its owner's bearer token: the
 // authenticated client (the Finder mount, `hyperdrop fetch`) reading its own
 // content without a cookie or a stored plaintext password.
 func TestDownloadHonorsOwnerBearer(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := protectedShareWithFile(t, h)
+	id, slug := protectedDropWithFile(t, h)
 
 	got := doReq(t, h, "GET", "/download/"+id+"/"+slug, testToken, "")
 	if got.Code != 200 || got.Body.String() != "data" {
@@ -52,7 +52,7 @@ func TestDownloadHonorsOwnerBearer(t *testing.T) {
 // /view never honors Bearer: the inline route stays exactly as public as it was.
 func TestViewIgnoresBearer(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := protectedShareWithFile(t, h)
+	id, slug := protectedDropWithFile(t, h)
 
 	got := doReq(t, h, "GET", "/view/"+id+"/"+slug, testToken, "")
 	if got.Code == 200 && got.Body.String() == "data" {
@@ -64,7 +64,7 @@ func TestViewIgnoresBearer(t *testing.T) {
 func TestDownloadRejectsForeignBearer(t *testing.T) {
 	h, um := newTestAPIWithUsers(t)
 	guestToken := seedUser(t, um, "guest")
-	id, slug := protectedShareWithFile(t, h)
+	id, slug := protectedDropWithFile(t, h)
 
 	got := doReq(t, h, "GET", "/download/"+id+"/"+slug, guestToken, "")
 	if got.Code == 200 && got.Body.String() == "data" {
@@ -75,7 +75,7 @@ func TestDownloadRejectsForeignBearer(t *testing.T) {
 // An invalid token degrades to the anonymous path (password form), never a 500.
 func TestDownloadGarbageBearerFallsBack(t *testing.T) {
 	h := newTestAPI(t)
-	id, slug := protectedShareWithFile(t, h)
+	id, slug := protectedDropWithFile(t, h)
 
 	got := doReq(t, h, "GET", "/download/"+id+"/"+slug, "hd_u_garbage", "")
 	if got.Code == 200 && got.Body.String() == "data" {

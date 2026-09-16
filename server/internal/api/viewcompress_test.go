@@ -15,11 +15,11 @@ import (
 var viewBody = strings.Repeat("the listing of a thousand files is mostly the same bytes. ", 400)
 
 // serveShared uploads body as rel and returns the handler plus the public
-// path prefix for its single file (share id + slug).
+// path prefix for its single file (drop id + slug).
 func serveShared(t *testing.T, rel, body string) (http.Handler, string, string) {
 	t.Helper()
 	h := newTestAPI(t)
-	id := createShare(t, h, "s")
+	id := createDrop(t, h, "s")
 	out := uploadEcho(t, h, id, rel, body)
 	slug, _ := out["slug"].(string)
 	if slug == "" {

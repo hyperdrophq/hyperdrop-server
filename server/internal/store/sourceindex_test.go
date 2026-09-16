@@ -17,7 +17,7 @@ func TestSourceIndexRoundTrip(t *testing.T) {
 // THE security property. SourceSHA256 is an assertion nothing can verify, so a
 // claim made by one account must never answer another account's question:
 // otherwise a guest could bind arbitrary content to a source hash the owner
-// possesses and have the owner's next share serve it.
+// possesses and have the owner's next drop serve it.
 func TestAClaimNeverCrossesAccounts(t *testing.T) {
 	x := newSourceIndex()
 	x.note("guest", "evil", "aaa", "p", "attacker-blob")
@@ -46,23 +46,23 @@ func TestADifferentProfileIsADifferentAnswer(t *testing.T) {
 	}
 }
 
-// A deleted share stops offering its encode: the blob may go with it, and a
+// A deleted drop stops offering its encode: the blob may go with it, and a
 // hit the client cannot link is worse than a miss.
-func TestForgettingAShareRetractsItsClaims(t *testing.T) {
+func TestForgettingADropRetractsItsClaims(t *testing.T) {
 	x := newSourceIndex()
 	x.note("alice", "sh1", "aaa", "p", "blob1")
 	x.forget("sh1")
 	if _, ok := x.lookup("alice", "aaa", "p"); ok {
-		t.Fatal("a deleted share still offered its encode")
+		t.Fatal("a deleted drop still offered its encode")
 	}
 	if n := x.size(); n != 0 {
 		t.Errorf("size = %d after forget", n)
 	}
 }
 
-func TestNoteShareSkipsPendingAndUnclaimedFiles(t *testing.T) {
+func TestNoteDropSkipsPendingAndUnclaimedFiles(t *testing.T) {
 	x := newSourceIndex()
-	x.noteShare(Share{
+	x.noteDrop(Drop{
 		ID: "sh1", Owner: "alice",
 		Files: []FileEntry{
 			{Path: "a.mp4", SHA256: "blob1", SourceSHA256: "aaa", EncodeProfile: "p"},
@@ -81,13 +81,13 @@ func TestNoteShareSkipsPendingAndUnclaimedFiles(t *testing.T) {
 	}
 }
 
-// Re-noting a share replaces its claims wholesale, matching the entries log
+// Re-noting a drop replaces its claims wholesale, matching the entries log
 // where the newest record for a path supersedes.
-func TestRenotingAShareReplacesItsClaims(t *testing.T) {
+func TestRenotingADropReplacesItsClaims(t *testing.T) {
 	x := newSourceIndex()
-	x.noteShare(Share{ID: "sh1", Owner: "alice",
+	x.noteDrop(Drop{ID: "sh1", Owner: "alice",
 		Files: []FileEntry{{Path: "a", SHA256: "b1", SourceSHA256: "aaa", EncodeProfile: "p"}}})
-	x.noteShare(Share{ID: "sh1", Owner: "alice",
+	x.noteDrop(Drop{ID: "sh1", Owner: "alice",
 		Files: []FileEntry{{Path: "a", SHA256: "b2", SourceSHA256: "bbb", EncodeProfile: "p"}}})
 	if _, ok := x.lookup("alice", "aaa", "p"); ok {
 		t.Error("a superseded claim survived")
@@ -101,7 +101,7 @@ func TestRenotingAShareReplacesItsClaims(t *testing.T) {
 // and then has nothing to upload.
 func TestEncodeForRequiresTheBlobToStillExist(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "clip", Owner: "admin"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "clip", Owner: "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +116,11 @@ func TestEncodeForRequiresTheBlobToStillExist(t *testing.T) {
 	if n := s.BlobSize(sha); n != 11 {
 		t.Errorf("BlobSize = %d", n)
 	}
-	// Delete the share, which drops the blob and retracts the claim.
+	// Delete the drop, which drops the blob and retracts the claim.
 	if err := s.Delete(sh.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.EncodeFor("admin", "aaa", "p"); ok {
-		t.Error("a deleted share's encode was still offered")
+		t.Error("a deleted drop's encode was still offered")
 	}
 }

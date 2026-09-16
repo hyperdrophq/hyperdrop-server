@@ -11,15 +11,15 @@ import (
 	"strings"
 )
 
-// A share's SIDECARS: the derived files that live beside meta.json rather
+// A drop's SIDECARS: the derived files that live beside meta.json rather
 // than as file entries. Today that is the link-preview poster, a media
-// share's gallery metadata, one gallery tile per file, and a linked share's
+// drop's gallery metadata, one gallery tile per file, and a linked drop's
 // slug map.
 //
 // They exist as a group because of what they are NOT. None is one of the
 // user's files, so none takes a public slug, a listing row, a zip entry or a
 // quota byte, and none rides the blob store. A backup and a server-to-server
-// migration carry the share RECORD plus its blobs, and a sidecar is neither,
+// migration carry the drop RECORD plus its blobs, and a sidecar is neither,
 // so a sidecar reaches a destination only by being NAMED. This file is the one
 // place that knows how to enumerate and rewrite them, so the archive and the
 // migration each need only stream what it names.
@@ -59,29 +59,29 @@ func thumbSlug(name string) (string, bool) {
 	return slug, true
 }
 
-// sidecarPath resolves a validated id and name to a path inside the share.
+// sidecarPath resolves a validated id and name to a path inside the drop.
 func (s *Store) sidecarPath(id, name string) (string, error) {
 	if !ValidID(id) || !validSidecarName(name) {
 		return "", ErrNotFound
 	}
-	return filepath.Join(s.shareDir(id), filepath.FromSlash(name)), nil
+	return filepath.Join(s.dropDir(id), filepath.FromSlash(name)), nil
 }
 
-// SidecarNames lists the sidecars a share actually holds, in the archive's
-// naming. A share with none answers an empty slice and no error: a backup
-// asks this of every share, and holding none is the ordinary case.
+// SidecarNames lists the sidecars a drop actually holds, in the archive's
+// naming. A drop with none answers an empty slice and no error: a backup
+// asks this of every drop, and holding none is the ordinary case.
 func (s *Store) SidecarNames(id string) ([]string, error) {
 	if !ValidID(id) {
 		return nil, ErrNotFound
 	}
-	dir := s.shareDir(id)
+	dir := s.dropDir(id)
 	var out []string
 	for _, name := range []string{posterFileName, galleryFileName} {
 		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.Size() > 0 {
 			out = append(out, name)
 		}
 	}
-	// A linked share's slug map travels with the share: a destination that
+	// A linked drop's slug map travels with the drop: a destination that
 	// re-minted slugs would break every per-file link ever copied out of it.
 	if st, err := os.Stat(filepath.Join(dir, linkedSlugsFileName)); err == nil && st.Size() > 0 {
 		if sh, err := s.readMeta(id); err == nil && sh.Linked() {
@@ -120,12 +120,12 @@ func (s *Store) OpenSidecar(id, name string) (io.ReadCloser, int64, error) {
 	return f, st.Size(), nil
 }
 
-// SidecarBatch writes many of one share's sidecars with ONE meta read, one
+// SidecarBatch writes many of one drop's sidecars with ONE meta read, one
 // mkdir and one change notification.
 //
 // All three matter at a gallery's scale, and the reason is measured: getRaw
 // parses a meta.json holding every entry, so a read per sidecar is O(files
-// squared) on exactly the shares this feature exists for (1,500 tiles took
+// squared) on exactly the drops this feature exists for (1,500 tiles took
 // 10.8 s that way). A restore and a migration each move a WHOLE gallery in
 // one request, so they are the paths that must not pay it.
 //
@@ -138,14 +138,14 @@ type SidecarBatch struct {
 	id    string
 	owner string
 	dir   string
-	// held is the share's slug set, built once from the same read that
-	// proved the share exists. A tile naming no file is what would otherwise
+	// held is the drop's slug set, built once from the same read that
+	// proved the drop exists. A tile naming no file is what would otherwise
 	// let a client fill the directory with bytes no quota counts.
 	held  map[string]bool
 	wrote int
 }
 
-// OpenSidecars starts a batch against an existing share.
+// OpenSidecars starts a batch against an existing drop.
 func (s *Store) OpenSidecars(id string) (*SidecarBatch, error) {
 	if !ValidID(id) {
 		return nil, ErrNotFound
@@ -156,7 +156,7 @@ func (s *Store) OpenSidecars(id string) (*SidecarBatch, error) {
 	}
 	// A linked entry's slug lives in slugs.json, not the entries log, and a
 	// gallery of a server folder tiles exactly those entries: the walk is
-	// what puts them in the held set. Outside any share lock, so the walk
+	// what puts them in the held set. Outside any drop lock, so the walk
 	// may mint.
 	if sh.Linked() {
 		s.fillLinked(&sh, linked.MaxWalk)
@@ -165,7 +165,7 @@ func (s *Store) OpenSidecars(id string) (*SidecarBatch, error) {
 	for _, f := range sh.Files {
 		held[f.Slug] = true
 	}
-	dir := s.shareDir(id)
+	dir := s.dropDir(id)
 	if err := os.MkdirAll(filepath.Join(dir, thumbsDirName), 0o755); err != nil {
 		return nil, err
 	}
@@ -173,10 +173,10 @@ func (s *Store) OpenSidecars(id string) (*SidecarBatch, error) {
 }
 
 // Put stores one sidecar under its archive name. An unknown name, an empty
-// body, a tile naming no file in this share, a tile that is not a decodable
+// body, a tile naming no file in this drop, a tile that is not a decodable
 // JPEG, and a slug map that is not one are all refused: this is the last place
 // that can tell, and what lands here is later served to strangers as
-// image/jpeg or answered as a share's links.
+// image/jpeg or answered as a drop's links.
 func (b *SidecarBatch) Put(name string, data []byte) error {
 	if !validSidecarName(name) {
 		return ErrNotFound
@@ -205,7 +205,7 @@ func (b *SidecarBatch) Put(name string, data []byte) error {
 // Close wakes the watchers once, if anything was written.
 func (b *SidecarBatch) Close() {
 	if b.wrote > 0 {
-		// A sidecar is share-level state a replica needs to learn about, the
+		// A sidecar is drop-level state a replica needs to learn about, the
 		// same way a poster is.
 		b.s.changed(b.owner, b.id, false)
 	}
@@ -218,7 +218,7 @@ func (b *SidecarBatch) Close() {
 //
 // The rename is what makes a replace atomic, so a reader mid-write still sees
 // a whole file; the fsync only buys durability across a power loss, and every
-// sidecar is derived from a file the share still holds. It is measurable at
+// sidecar is derived from a file the drop still holds. It is measurable at
 // this scale: a gallery writes one tile per photo, and an fsync each is about
 // 6 ms on APFS, which is nine seconds of a 1,500-photo gallery spent
 // guaranteeing bytes nobody would miss.

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// UpdateOptions.Any decides whether UpdateShare runs at all. Add a field to
+// UpdateOptions.Any decides whether UpdateDrop runs at all. Add a field to
 // the struct, forget the line in Any, and a PATCH setting only that field
 // answers 200 with the change silently dropped. This walks the struct so the
 // two cannot drift.

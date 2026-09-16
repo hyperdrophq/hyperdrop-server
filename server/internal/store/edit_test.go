@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-func TestUpdateSharePassword(t *testing.T) {
+func TestUpdateDropPassword(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 
-	got, err := st.UpdateShare(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "hash1"})
+	got, err := st.UpdateDrop(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "hash1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +20,7 @@ func TestUpdateSharePassword(t *testing.T) {
 		t.Fatalf("got hash=%q gen=%d, want hash1/1", got.PasswordHash, got.PasswordGen)
 	}
 
-	got, err = st.UpdateShare(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: ""})
+	got, err = st.UpdateDrop(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,12 +35,12 @@ func TestUpdateSharePassword(t *testing.T) {
 	}
 }
 
-func TestUpdateShareExpiry(t *testing.T) {
+func TestUpdateDropExpiry(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 
 	exp := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	got, err := st.UpdateShare(sh.ID, UpdateOptions{SetExpiry: true, ExpiresAt: &exp})
+	got, err := st.UpdateDrop(sh.ID, UpdateOptions{SetExpiry: true, ExpiresAt: &exp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestUpdateShareExpiry(t *testing.T) {
 		t.Fatalf("gen = %d, want 0", got.PasswordGen)
 	}
 
-	got, err = st.UpdateShare(sh.ID, UpdateOptions{SetExpiry: true})
+	got, err = st.UpdateDrop(sh.ID, UpdateOptions{SetExpiry: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,16 +61,16 @@ func TestUpdateShareExpiry(t *testing.T) {
 	}
 }
 
-func TestUpdateShareNotFound(t *testing.T) {
+func TestUpdateDropNotFound(t *testing.T) {
 	st := newTestStore(t)
-	if _, err := st.UpdateShare("nope", UpdateOptions{SetPassword: true}); !errors.Is(err, ErrNotFound) {
+	if _, err := st.UpdateDrop("nope", UpdateOptions{SetPassword: true}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
 
 func TestSchedulePendingReplacesSameKind(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	future := time.Now().Add(time.Hour)
 
 	st.SchedulePending(sh.ID, PendingAction{Kind: PendingPassword, ApplyAt: future, PasswordHash: "h1"})
@@ -91,7 +91,7 @@ func TestSchedulePendingReplacesSameKind(t *testing.T) {
 
 func TestSchedulePendingActionsAtomic(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	future := time.Now().Add(time.Hour)
 
 	got, err := st.SchedulePendingActions(sh.ID,
@@ -118,7 +118,7 @@ func TestSchedulePendingActionsAtomic(t *testing.T) {
 
 func TestSchedulePendingBadKind(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	if _, err := st.SchedulePending(sh.ID, PendingAction{Kind: "nope", ApplyAt: time.Now()}); err == nil {
 		t.Fatal("want error for unknown kind")
 	}
@@ -126,12 +126,12 @@ func TestSchedulePendingBadKind(t *testing.T) {
 
 func TestImmediateChangeCancelsSameKindPending(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	future := time.Now().Add(time.Hour)
 	st.SchedulePending(sh.ID, PendingAction{Kind: PendingPassword, ApplyAt: future, Clear: true})
 	st.SchedulePending(sh.ID, PendingAction{Kind: PendingExpiry, ApplyAt: future, Clear: true})
 
-	got, err := st.UpdateShare(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "h"})
+	got, err := st.UpdateDrop(sh.ID, UpdateOptions{SetPassword: true, PasswordHash: "h"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestImmediateChangeCancelsSameKindPending(t *testing.T) {
 
 func TestGetAppliesDuePending(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x", PasswordHash: "orig"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x", PasswordHash: "orig"})
 	past := time.Now().Add(-time.Minute)
 	st.SchedulePending(sh.ID, PendingAction{Kind: PendingPassword, ApplyAt: past, Clear: true})
 
@@ -162,9 +162,9 @@ func TestGetAppliesDuePending(t *testing.T) {
 
 func TestGetAppliesDueExpirySet(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	past := time.Now().Add(-2 * time.Minute)
-	exp := past.Add(time.Minute) // already past too → share becomes expired
+	exp := past.Add(time.Minute) // already past too → drop becomes expired
 	st.SchedulePending(sh.ID, PendingAction{Kind: PendingExpiry, ApplyAt: past, ExpiresAt: &exp})
 
 	got, err := st.Get(sh.ID)
@@ -172,7 +172,7 @@ func TestGetAppliesDueExpirySet(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !got.Expired() {
-		t.Fatalf("share should be expired after due expiry-set, got %+v", got.ExpiresAt)
+		t.Fatalf("drop should be expired after due expiry-set, got %+v", got.ExpiresAt)
 	}
 	// And the sweeper (List → Get) now sees it as expired.
 	if n, _ := st.DeleteExpired(); n != 1 {
@@ -182,7 +182,7 @@ func TestGetAppliesDueExpirySet(t *testing.T) {
 
 func TestCancelPending(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	future := time.Now().Add(time.Hour)
 	st.SchedulePending(sh.ID, PendingAction{Kind: PendingPassword, ApplyAt: future, Clear: true})
 	st.SchedulePending(sh.ID, PendingAction{Kind: PendingExpiry, ApplyAt: future, Clear: true})
@@ -199,7 +199,7 @@ func TestCancelPending(t *testing.T) {
 
 func TestReplaceEntry(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	if _, err := st.AddFile(sh.ID, "old.txt", strings.NewReader("old content"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestReplaceEntry(t *testing.T) {
 
 func TestReplaceEntrySamePathNoop(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	st.AddFile(sh.ID, "a.txt", strings.NewReader("v1"), -1, CommitMeta{})
 	slug := fileBySuffix(t, st, sh.ID, "a.txt").Slug
 
@@ -242,7 +242,7 @@ func TestReplaceEntrySamePathNoop(t *testing.T) {
 
 func TestReplaceEntryMissingTarget(t *testing.T) {
 	st := newTestStore(t)
-	sh, _ := st.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := st.CreateDrop(CreateOptions{Name: "x"})
 	st.AddFile(sh.ID, "new.txt", strings.NewReader("x"), -1, CommitMeta{})
 	if _, err := st.ReplaceEntry(sh.ID, "new.txt", "ghost.txt"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)

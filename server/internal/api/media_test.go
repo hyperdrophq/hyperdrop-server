@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func TestMediaShareRoundTrips(t *testing.T) {
+func TestMediaDropRoundTrips(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Holiday","media":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Holiday","media":true}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
 	}
@@ -23,7 +23,7 @@ func TestMediaShareRoundTrips(t *testing.T) {
 	}
 	// And it survives a read back, so the flag is persisted rather than
 	// echoed.
-	rec = doReq(t, h, "GET", "/api/shares/"+created.ID, testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+created.ID, testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("get status = %d", rec.Code)
 	}
@@ -36,12 +36,12 @@ func TestMediaShareRoundTrips(t *testing.T) {
 	}
 }
 
-func TestOrdinaryShareIsNotMedia(t *testing.T) {
+func TestOrdinaryDropIsNotMedia(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "Docs")
-	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	id := createDrop(t, h, "Docs")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if body := rec.Body.String(); jsonHasTrue(body, "media") {
-		t.Fatalf("an ordinary share reports media: %s", body)
+		t.Fatalf("an ordinary drop reports media: %s", body)
 	}
 }
 
@@ -58,7 +58,7 @@ func jsonHasTrue(body, key string) bool {
 
 func TestMediaAndReceiveAreRefusedTogether(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"Both","media":true,"receive":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
@@ -67,7 +67,7 @@ func TestMediaAndReceiveAreRefusedTogether(t *testing.T) {
 
 func TestMediaAndEntryAreRefusedTogether(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"Both","media":true,"entry":"index.html"}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
@@ -76,21 +76,21 @@ func TestMediaAndEntryAreRefusedTogether(t *testing.T) {
 
 func TestMediaCannotBeSetByEdit(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "Docs")
-	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
+	id := createDrop(t, h, "Docs")
+	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}
 	// And not as a rider on an edit that would otherwise succeed.
-	rec = doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"name":"Renamed","media":true}`)
+	rec = doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"name":"Renamed","media":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("rider status = %d, want 400: %s", rec.Code, rec.Body)
 	}
 }
 
-func TestAMediaShareTakesNoEntryOnEdit(t *testing.T) {
+func TestAMediaDropTakesNoEntryOnEdit(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Trip","media":true}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d", rec.Code)
 	}
@@ -98,7 +98,7 @@ func TestAMediaShareTakesNoEntryOnEdit(t *testing.T) {
 		ID string `json:"id"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &created)
-	rec = doReq(t, h, "PATCH", "/api/shares/"+created.ID, testToken, `{"entry":"a.html"}`)
+	rec = doReq(t, h, "PATCH", "/api/drops/"+created.ID, testToken, `{"entry":"a.html"}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}

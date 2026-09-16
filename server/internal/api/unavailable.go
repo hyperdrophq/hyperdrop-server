@@ -14,10 +14,10 @@ type unavailableData struct {
 	Title string
 }
 
-// renderUnavailable answers every public route of a linked share whose
-// source cannot be read: the share exists, the folder behind it does not,
+// renderUnavailable answers every public route of a linked drop whose
+// source cannot be read: the drop exists, the folder behind it does not,
 // which is the owner's to fix and the visitor's to be told about.
-func (h *handler) renderUnavailable(w http.ResponseWriter, sh store.Share) {
+func (h *handler) renderUnavailable(w http.ResponseWriter, sh store.Drop) {
 	d := unavailableData{ID: sh.ID, Title: sh.Name}
 	if d.Title == "" {
 		d.Title = "Files"

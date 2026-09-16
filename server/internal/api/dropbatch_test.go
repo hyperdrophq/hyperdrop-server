@@ -10,12 +10,12 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-func TestBatchDeleteRemovesEveryOwnedShare(t *testing.T) {
+func TestBatchDeleteRemovesEveryOwnedDrop(t *testing.T) {
 	h := newTestAPI(t)
-	a := createShare(t, h, "one")
-	b := createShare(t, h, "two")
+	a := createDrop(t, h, "one")
+	b := createDrop(t, h, "two")
 	body := fmt.Sprintf(`{"ids":[%q,%q]}`, a, b)
-	rec := doReq(t, h, "POST", "/api/shares/delete", testToken, body)
+	rec := doReq(t, h, "POST", "/api/drops/delete", testToken, body)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -27,19 +27,19 @@ func TestBatchDeleteRemovesEveryOwnedShare(t *testing.T) {
 	if len(out.Deleted) != 2 || len(out.Failed) != 0 {
 		t.Fatalf("got %+v", out)
 	}
-	if doReq(t, h, "GET", "/api/shares/"+a, testToken, "").Code != 404 {
+	if doReq(t, h, "GET", "/api/drops/"+a, testToken, "").Code != 404 {
 		t.Fatal("a still exists")
 	}
-	if doReq(t, h, "GET", "/api/shares/"+b, testToken, "").Code != 404 {
+	if doReq(t, h, "GET", "/api/drops/"+b, testToken, "").Code != 404 {
 		t.Fatal("b still exists")
 	}
 }
 
 func TestBatchDeleteReportsMissingAndKeepsTheRest(t *testing.T) {
 	h := newTestAPI(t)
-	a := createShare(t, h, "keep-deleting")
+	a := createDrop(t, h, "keep-deleting")
 	body := fmt.Sprintf(`{"ids":[%q,"abcdefghij",%q]}`, a, a)
-	rec := doReq(t, h, "POST", "/api/shares/delete", testToken, body)
+	rec := doReq(t, h, "POST", "/api/drops/delete", testToken, body)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -56,16 +56,16 @@ func TestBatchDeleteReportsMissingAndKeepsTheRest(t *testing.T) {
 	}
 }
 
-func TestBatchDeleteHidesAnotherAccountsShare(t *testing.T) {
+func TestBatchDeleteHidesAnotherAccountsDrop(t *testing.T) {
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	um := testUsers(t)
 	h := New(st, um, "2.0.0", testDomain(t), nil)
-	adminID := createShare(t, h, "admin-share")
+	adminID := createDrop(t, h, "admin-drop")
 	aliceTok := seedUser(t, um, "alice")
-	aliceRec := doReq(t, h, "POST", "/api/shares", aliceTok, `{"name":"alice-share"}`)
+	aliceRec := doReq(t, h, "POST", "/api/drops", aliceTok, `{"name":"alice-drop"}`)
 	if aliceRec.Code != 201 {
 		t.Fatalf("alice create = %d %s", aliceRec.Code, aliceRec.Body)
 	}
@@ -75,7 +75,7 @@ func TestBatchDeleteHidesAnotherAccountsShare(t *testing.T) {
 	json.Unmarshal(aliceRec.Body.Bytes(), &created)
 
 	body := fmt.Sprintf(`{"ids":[%q,%q]}`, adminID, created.ID)
-	rec := doReq(t, h, "POST", "/api/shares/delete", aliceTok, body)
+	rec := doReq(t, h, "POST", "/api/drops/delete", aliceTok, body)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -90,35 +90,35 @@ func TestBatchDeleteHidesAnotherAccountsShare(t *testing.T) {
 	if len(out.Failed) != 1 || out.Failed[0].ID != adminID || out.Failed[0].Code != "not-found" {
 		t.Fatalf("failed = %+v", out.Failed)
 	}
-	if doReq(t, h, "GET", "/api/shares/"+adminID, testToken, "").Code != 200 {
-		t.Fatal("admin share was deleted by alice")
+	if doReq(t, h, "GET", "/api/drops/"+adminID, testToken, "").Code != 200 {
+		t.Fatal("admin drop was deleted by alice")
 	}
 }
 
 func TestBatchDeleteRefusesEmptyAndOversized(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "POST", "/api/shares/delete", testToken, `{"ids":[]}`); rec.Code != 400 {
+	if rec := doReq(t, h, "POST", "/api/drops/delete", testToken, `{"ids":[]}`); rec.Code != 400 {
 		t.Errorf("empty ids = %d, want 400", rec.Code)
 	}
-	if rec := doReq(t, h, "POST", "/api/shares/delete", testToken, `{}`); rec.Code != 400 {
+	if rec := doReq(t, h, "POST", "/api/drops/delete", testToken, `{}`); rec.Code != 400 {
 		t.Errorf("missing ids = %d, want 400", rec.Code)
 	}
-	ids := make([]string, maxShareBatch+1)
+	ids := make([]string, maxDropBatch+1)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("id%08d", i)
 	}
 	body, _ := json.Marshal(map[string]any{"ids": ids})
-	if rec := doReq(t, h, "POST", "/api/shares/delete", testToken, string(body)); rec.Code != 413 {
+	if rec := doReq(t, h, "POST", "/api/drops/delete", testToken, string(body)); rec.Code != 413 {
 		t.Errorf("oversized = %d, want 413", rec.Code)
 	}
 }
 
-func TestBatchEditSetsPasswordOnEveryShare(t *testing.T) {
+func TestBatchEditSetsPasswordOnEveryDrop(t *testing.T) {
 	h := newTestAPI(t)
-	a := createShare(t, h, "one")
-	b := createShare(t, h, "two")
+	a := createDrop(t, h, "one")
+	b := createDrop(t, h, "two")
 	body := fmt.Sprintf(`{"ids":[%q,%q],"password":"secret"}`, a, b)
-	rec := doReq(t, h, "POST", "/api/shares/edit", testToken, body)
+	rec := doReq(t, h, "POST", "/api/drops/edit", testToken, body)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -142,12 +142,12 @@ func TestBatchEditSetsPasswordOnEveryShare(t *testing.T) {
 
 func TestBatchEditRemovesExpiryAndReportsAMiss(t *testing.T) {
 	h := newTestAPI(t)
-	a := createShare(t, h, "expiring")
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+a, testToken, `{"expiresInSeconds":3600}`); rec.Code != 200 {
+	a := createDrop(t, h, "expiring")
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+a, testToken, `{"expiresInSeconds":3600}`); rec.Code != 200 {
 		t.Fatalf("set expiry = %d %s", rec.Code, rec.Body)
 	}
 	body := fmt.Sprintf(`{"ids":[%q,"abcdefghij"],"expiresInSeconds":0}`, a)
-	rec := doReq(t, h, "POST", "/api/shares/edit", testToken, body)
+	rec := doReq(t, h, "POST", "/api/drops/edit", testToken, body)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -169,8 +169,8 @@ func TestBatchEditRemovesExpiryAndReportsAMiss(t *testing.T) {
 
 func TestBatchEditRefusesAReceiveLinkExpiryAndEditsTheRest(t *testing.T) {
 	h := newTestAPI(t)
-	ordinary := createShare(t, h, "files")
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"drop","receive":true}`)
+	ordinary := createDrop(t, h, "files")
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"drop","receive":true}`)
 	if rec.Code != 201 {
 		t.Fatalf("receive create = %d %s", rec.Code, rec.Body)
 	}
@@ -180,7 +180,7 @@ func TestBatchEditRefusesAReceiveLinkExpiryAndEditsTheRest(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &created)
 
 	body := fmt.Sprintf(`{"ids":[%q,%q],"expiresInSeconds":60}`, ordinary, created.ID)
-	got := doReq(t, h, "POST", "/api/shares/edit", testToken, body)
+	got := doReq(t, h, "POST", "/api/drops/edit", testToken, body)
 	if got.Code != 200 {
 		t.Fatalf("status = %d body %s", got.Code, got.Body)
 	}
@@ -205,16 +205,16 @@ func TestBatchEditRefusesAReceiveLinkExpiryAndEditsTheRest(t *testing.T) {
 
 func TestBatchEditRequiresAChange(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "x")
+	id := createDrop(t, h, "x")
 	body := fmt.Sprintf(`{"ids":[%q]}`, id)
-	if rec := doReq(t, h, "POST", "/api/shares/edit", testToken, body); rec.Code != 400 {
+	if rec := doReq(t, h, "POST", "/api/drops/edit", testToken, body); rec.Code != 400 {
 		t.Errorf("no change = %d, want 400", rec.Code)
 	}
 }
 
 func TestBatchRoutesNeedAuth(t *testing.T) {
 	h := newTestAPI(t)
-	for _, path := range []string{"/api/shares/delete", "/api/shares/edit"} {
+	for _, path := range []string{"/api/drops/delete", "/api/drops/edit"} {
 		if rec := doReq(t, h, "POST", path, "", `{"ids":["abcdefghij"]}`); rec.Code != 401 {
 			t.Errorf("%s no token: %d", path, rec.Code)
 		}

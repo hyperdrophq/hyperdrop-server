@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-func TestUsageReportsDiskAndShareTotals(t *testing.T) {
+func TestUsageReportsDiskAndDropTotals(t *testing.T) {
 	s := newTestStore(t)
 	s.ReservePercent = 10
 	s.DiskSpace = func(string) (int64, int64, error) { return 400, 1000, nil }
-	sh, _ := s.CreateShare(CreateOptions{Name: "u"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "u"})
 	if _, err := s.AddFile(sh.ID, "a.bin", strings.NewReader("12345"), -1, CommitMeta{}); err != nil {
 		t.Fatalf("AddFile: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestAddFileRejectsWhenReserveWouldBeBreached(t *testing.T) {
 	s := newTestStore(t)
 	s.ReservePercent = 10 // reserve = 100 of 1000
 	s.DiskSpace = func(string) (int64, int64, error) { return 150, 1000, nil }
-	sh, _ := s.CreateShare(CreateOptions{Name: "r"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "r"})
 	// 150 free − 60 incoming = 90 < 100 reserved → rejected
 	if _, err := s.AddFile(sh.ID, "big.bin", strings.NewReader("xxx"), 60, CommitMeta{}); !errors.Is(err, ErrDiskFull) {
 		t.Errorf("err = %v, want ErrDiskFull", err)
@@ -64,7 +64,7 @@ func TestAddFileReserveZeroDisables(t *testing.T) {
 	s := newTestStore(t)
 	s.ReservePercent = 0
 	s.DiskSpace = func(string) (int64, int64, error) { return 0, 1000, nil }
-	sh, _ := s.CreateShare(CreateOptions{Name: "z"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "z"})
 	if _, err := s.AddFile(sh.ID, "a.bin", strings.NewReader("x"), 100, CommitMeta{}); err != nil {
 		t.Errorf("reserve disabled but upload rejected: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestAddFileUnknownSizeSkipsPreCheck(t *testing.T) {
 	s := newTestStore(t)
 	s.ReservePercent = 10
 	s.DiskSpace = func(string) (int64, int64, error) { return 0, 1000, nil }
-	sh, _ := s.CreateShare(CreateOptions{Name: "unk"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "unk"})
 	if _, err := s.AddFile(sh.ID, "a.bin", strings.NewReader("x"), -1, CommitMeta{}); err != nil {
 		t.Errorf("unknown size must skip the pre-check: %v", err)
 	}
@@ -86,7 +86,7 @@ func (enospcReader) Read([]byte) (int, error) { return 0, syscall.ENOSPC }
 
 func TestAddFileMapsENOSPCToErrDiskFull(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "full"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "full"})
 	if _, err := s.AddFile(sh.ID, "f.bin", enospcReader{}, -1, CommitMeta{}); !errors.Is(err, ErrDiskFull) {
 		t.Errorf("err = %v, want ErrDiskFull", err)
 	}

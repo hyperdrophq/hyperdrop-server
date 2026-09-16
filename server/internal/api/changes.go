@@ -12,11 +12,11 @@ import (
 // watchDebounce is the floor between two wakes of the same waiter. It is a
 // correctness requirement, not tuning: the store's change hook fires once per
 // COMMITTED FILE (recordFile deliberately bypasses writeMeta — that was the
-// O(files²) fix), so a 765k-file share would otherwise wake every watcher
+// O(files²) fix), so a 765k-file drop would otherwise wake every watcher
 // 765k times. Bumps inside the window collapse into the wake that follows.
 const watchDebounce = 500 * time.Millisecond
 
-// changeTracker answers "has this account's share listing changed since the
+// changeTracker answers "has this account's drop listing changed since the
 // cursor it holds?" for the long-poll watch route.
 //
 // The cursor is "<instance>:<counter>" and is opaque to clients — they only
@@ -54,9 +54,9 @@ func newChangeTracker() *changeTracker {
 	}
 }
 
-// Bump records a change to owner's shares.
+// Bump records a change to owner's drops.
 //
-// owner MUST come from stored data (a share's owner) or the authenticated
+// owner MUST come from stored data (a drop's owner) or the authenticated
 // account, never from request input: it keys a map, so a caller-controlled key
 // would let a stranger grow it without bound. Same rule as fairSem.
 func (t *changeTracker) Bump(owner string) {
@@ -80,7 +80,7 @@ func (t *changeTracker) Cursor(owner string, admin bool) string {
 func (t *changeTracker) cursorLocked(owner string, admin bool) string {
 	n := t.counters[owner]
 	if admin {
-		// Admin's listing includes every owner's shares (/api/shares returns
+		// Admin's listing includes every owner's drops (/api/drops returns
 		// all of them), so any change is admin's change.
 		n = t.global
 	}

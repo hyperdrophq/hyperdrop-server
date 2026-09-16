@@ -10,9 +10,9 @@ import (
 // log replay is the one place that can reject it once for all of them.
 func TestReadEntriesDropsRecordsWithUnsafePaths(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "mine"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "mine"})
 	if err != nil {
-		t.Fatalf("CreateShare: %v", err)
+		t.Fatalf("CreateDrop: %v", err)
 	}
 
 	log := `{"op":"put","path":"../../../etc/passwd","size":1,"slug":"a"}

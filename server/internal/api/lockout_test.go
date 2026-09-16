@@ -20,9 +20,9 @@ func doReqFormFrom(t *testing.T, h http.Handler, path, body, remoteAddr string) 
 	return rec
 }
 
-func protectedShare(t *testing.T, h http.Handler) string {
+func protectedDrop(t *testing.T, h http.Handler) string {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"secret","password":"hunter2"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	uploadGetSlug(t, h, cr.ID, "a.txt", "data")
@@ -31,7 +31,7 @@ func protectedShare(t *testing.T, h http.Handler) string {
 
 func TestPasswordLockoutBlocksTenthFailure(t *testing.T) {
 	h := newTestAPI(t)
-	id := protectedShare(t, h)
+	id := protectedDrop(t, h)
 	wrong := url.Values{"password": {"nope"}}.Encode()
 
 	for i := 0; i < pwFailLimit-1; i++ {
@@ -68,7 +68,7 @@ func TestPasswordLockoutBlocksTenthFailure(t *testing.T) {
 
 func TestPasswordSuccessResetsLockoutCounter(t *testing.T) {
 	h := newTestAPI(t)
-	id := protectedShare(t, h)
+	id := protectedDrop(t, h)
 	wrong := url.Values{"password": {"nope"}}.Encode()
 	right := url.Values{"password": {"hunter2"}}.Encode()
 
@@ -86,17 +86,17 @@ func TestPasswordSuccessResetsLockoutCounter(t *testing.T) {
 
 func TestQueryPasswordCountsTowardLockout(t *testing.T) {
 	h := newTestAPI(t)
-	id := protectedShare(t, h)
+	id := protectedDrop(t, h)
 
 	// Wrong ?pw= guesses on the public route burn the same per-IP budget.
 	for i := 0; i < pwFailLimit; i++ {
-		req := httptest.NewRequest("GET", "/share/"+id+"?pw=nope", nil)
+		req := httptest.NewRequest("GET", "/drop/"+id+"?pw=nope", nil)
 		req.RemoteAddr = "203.0.113.9:4321"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 	}
 	// Correct ?pw= from the now-blocked IP is ignored.
-	req := httptest.NewRequest("GET", "/share/"+id+"?pw=hunter2", nil)
+	req := httptest.NewRequest("GET", "/drop/"+id+"?pw=hunter2", nil)
 	req.RemoteAddr = "203.0.113.9:4321"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -111,9 +111,9 @@ func TestQueryPasswordCountsTowardLockout(t *testing.T) {
 
 func TestPasswordFormShowsLockoutNote(t *testing.T) {
 	h := newTestAPI(t)
-	id := protectedShare(t, h)
+	id := protectedDrop(t, h)
 
-	form := doReq(t, h, "GET", "/share/"+id, "", "")
+	form := doReq(t, h, "GET", "/drop/"+id, "", "")
 	if form.Code != 200 {
 		t.Fatalf("form = %d, want 200", form.Code)
 	}

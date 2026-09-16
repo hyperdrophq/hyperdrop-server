@@ -1,6 +1,5 @@
 // Data-schema versioning: <dataDir>/schema holds an integer stamp. There is one
-// schema (see currentSchema); the binary refuses data stamped NEWER than it
-// knows (downgrade protection) and stamps a fresh volume at boot.
+// schema (see currentSchema); the binary refuses any other nonzero stamp and stamps a fresh volume at boot.
 package store
 
 import (
@@ -15,15 +14,19 @@ import (
 // currentSchema is the data layout this binary writes. HyperDrop has never
 // been released, so there is exactly ONE schema and no history to carry: every
 // earlier numbering was development churn and is gone. The stamp exists purely
-// as downgrade protection — a volume written by a NEWER binary refuses to load.
+// to prevent older or newer layouts from being interpreted as this one.
 //
 // Bump it on a breaking data-format change. From the first release onward a bump
 // also owes a forward migration;
 // until then, a dev volume that can't be read is simply wiped.
-const currentSchema = 1
+const currentSchema = 2
 
 // ErrSchemaTooNew: the data dir was written by a newer server binary.
 var ErrSchemaTooNew = errors.New("data schema is newer than this server — deploy the current server version")
+
+// ErrSchemaTooOld refuses pre-release data using the previous naming contract.
+// No files are migrated or deleted automatically.
+var ErrSchemaTooOld = errors.New("data schema predates the Drop naming contract — use a fresh data directory")
 
 func (s *Store) schemaPath() string { return filepath.Join(s.dataDir, "schema") }
 
@@ -58,6 +61,9 @@ func (s *Store) schemaGuard() (int, error) {
 	if cur > currentSchema {
 		return cur, fmt.Errorf("%w (data schema %d, this server knows %d)", ErrSchemaTooNew, cur, currentSchema)
 	}
+	if cur != 0 && cur < currentSchema {
+		return cur, fmt.Errorf("%w (data schema %d, this server requires %d)", ErrSchemaTooOld, cur, currentSchema)
+	}
 	return cur, nil
 }
 
@@ -81,6 +87,6 @@ func (s *Store) Migrate() error {
 		return nil
 	}
 	// Only a fresh volume (stamp 0) reaches here — schemaGuard already refused
-	// anything newer, and with a single schema there is nothing older.
+	// any other nonzero stamp. Existing data is never migrated or deleted.
 	return s.writeSchema(currentSchema)
 }

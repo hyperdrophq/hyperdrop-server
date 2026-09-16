@@ -8,20 +8,20 @@ import (
 
 func TestBrowserFormFlow(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"secret","password":"hunter2"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 
 	// GET a protected route with no auth → HTML form, 200, no bytes
-	form := doReq(t, h, "GET", "/share/"+cr.ID, "", "")
+	form := doReq(t, h, "GET", "/drop/"+cr.ID, "", "")
 	if form.Code != 200 || !strings.Contains(form.Body.String(), "<form") ||
 		!strings.Contains(strings.ToLower(form.Body.String()), "password") {
 		t.Fatalf("expected password form, got %d %s", form.Code, form.Body)
 	}
 
 	// POST correct password → 303 redirect + Set-Cookie
-	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2"}, "next": {"/drop/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub.Code)
@@ -53,12 +53,12 @@ func TestBrowserFormFlow(t *testing.T) {
 // match would take the decoy and ask a visitor for the password again.
 func TestAShadowingCookieDoesNotUnauthenticateAVisitor(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"secret","password":"hunter2"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 
-	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2"}, "next": {"/drop/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	real := strings.SplitN(sub.Header().Get("Set-Cookie"), ";", 2)[0]
 	if !strings.HasPrefix(real, "hd_"+cr.ID+"=") {
@@ -85,7 +85,7 @@ func TestAShadowingCookieDoesNotUnauthenticateAVisitor(t *testing.T) {
 
 func TestPasswordSubmitOpenRedirect(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"secret","password":"hunter2"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
@@ -97,8 +97,8 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 	if sub.Code != 303 {
 		t.Fatalf("submit = %d, want 303", sub.Code)
 	}
-	if loc := sub.Header().Get("Location"); loc != "/share/"+cr.ID {
-		t.Fatalf("open redirect not closed: Location = %q, want /share/%s", loc, cr.ID)
+	if loc := sub.Header().Get("Location"); loc != "/drop/"+cr.ID {
+		t.Fatalf("open redirect not closed: Location = %q, want /drop/%s", loc, cr.ID)
 	}
 
 	// A backslash-prefixed "next" must also be rejected — browsers normalize
@@ -108,8 +108,8 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 	if subBackslash.Code != 303 {
 		t.Fatalf("submit = %d, want 303", subBackslash.Code)
 	}
-	if loc := subBackslash.Header().Get("Location"); loc != "/share/"+cr.ID {
-		t.Fatalf("backslash open redirect not closed: Location = %q, want /share/%s", loc, cr.ID)
+	if loc := subBackslash.Header().Get("Location"); loc != "/drop/"+cr.ID {
+		t.Fatalf("backslash open redirect not closed: Location = %q, want /drop/%s", loc, cr.ID)
 	}
 
 	// A normal, local "next" (e.g. a direct-download link) is still honored.

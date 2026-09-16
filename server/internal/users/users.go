@@ -1,7 +1,7 @@
 // Package users manages the server's accounts: one JSON file per user under
 // <dataDir>/users, bcrypt passwords, per-user limits, and login-minted API
 // tokens (raw token returned once; only its SHA-256 is stored). File-based on
-// purpose — user state lives on the same volume as the shares it governs, so
+// purpose — user state lives on the same volume as the drops it governs, so
 // any backup/replication of the volume carries both consistently.
 //
 //	<dataDir>/users/<username>.json
@@ -61,19 +61,19 @@ type User struct {
 	Role         string    `json:"role"`
 	CreatedAt    time.Time `json:"createdAt"`
 	// Disabled suspends the account: login and tokens are refused and the
-	// user's public share links 404 (reversible — content stays on disk).
+	// user's public drop links 404 (reversible — content stays on disk).
 	Disabled bool `json:"disabled,omitempty"`
 	// AccountExpiresAt: past this instant the account behaves as disabled.
 	AccountExpiresAt *time.Time `json:"accountExpiresAt,omitempty"`
 	// Limits; zero = unlimited/off.
-	QuotaBytes         int64 `json:"quotaBytes,omitempty"`
-	MaxShareBytes      int64 `json:"maxShareBytes,omitempty"`
-	MaxShareTTLSeconds int64 `json:"maxShareTTLSeconds,omitempty"`
+	QuotaBytes        int64 `json:"quotaBytes,omitempty"`
+	MaxDropBytes      int64 `json:"maxDropBytes,omitempty"`
+	MaxDropTTLSeconds int64 `json:"maxDropTTLSeconds,omitempty"`
 	// NoEmbed blocks third-party sites from embedding this user's files
 	// (CORP header + cross-site fetch redirect on /view and /download).
 	NoEmbed bool `json:"noEmbed,omitempty"`
 	// SourceRoots is the admin-set allowlist of server folders (root-relative
-	// paths, see internal/linked) this account may create linked shares from.
+	// paths, see internal/linked) this account may create linked drops from.
 	// Empty means none. Admins carry no list: every root is theirs.
 	SourceRoots []string `json:"sourceRoots,omitempty"`
 	Tokens      []Token  `json:"tokens,omitempty"`
@@ -85,7 +85,7 @@ type User struct {
 
 func (u User) IsAdmin() bool { return u.Role == RoleAdmin }
 
-// Active reports whether the account may authenticate and its shares may be
+// Active reports whether the account may authenticate and its drops may be
 // served.
 func (u User) Active(now time.Time) bool {
 	return !u.Disabled && (u.AccountExpiresAt == nil || now.Before(*u.AccountExpiresAt))
@@ -95,8 +95,8 @@ func (u User) Active(now time.Time) bool {
 // unchanged (PATCH semantics); ClearAccountExpiry removes the account expiry.
 type Settings struct {
 	QuotaBytes         *int64
-	MaxShareBytes      *int64
-	MaxShareTTLSeconds *int64
+	MaxDropBytes       *int64
+	MaxDropTTLSeconds  *int64
 	NoEmbed            *bool
 	Disabled           *bool
 	AccountExpiresAt   *time.Time
@@ -108,11 +108,11 @@ func (s Settings) apply(u *User) {
 	if s.QuotaBytes != nil {
 		u.QuotaBytes = *s.QuotaBytes
 	}
-	if s.MaxShareBytes != nil {
-		u.MaxShareBytes = *s.MaxShareBytes
+	if s.MaxDropBytes != nil {
+		u.MaxDropBytes = *s.MaxDropBytes
 	}
-	if s.MaxShareTTLSeconds != nil {
-		u.MaxShareTTLSeconds = *s.MaxShareTTLSeconds
+	if s.MaxDropTTLSeconds != nil {
+		u.MaxDropTTLSeconds = *s.MaxDropTTLSeconds
 	}
 	if s.NoEmbed != nil {
 		u.NoEmbed = *s.NoEmbed
@@ -150,11 +150,11 @@ type Manager struct {
 	// cache holds the parsed user files.
 	//
 	// Get was an os.ReadFile plus a json.Unmarshal with m.mu held across the
-	// syscall, and it is on the public read path (visibleShare resolves the
+	// syscall, and it is on the public read path (visibleDrop resolves the
 	// owner for every /view and /download) as well as the per-file limit
 	// checks a batch upload runs thousands of times. One mutex around a
 	// syscall was the throughput ceiling, and two clients uploading into
-	// unrelated shares serialized on each other's owner-file reads.
+	// unrelated drops serialized on each other's owner-file reads.
 	//
 	// Safe because this process owns the directory: every write goes through
 	// write/Delete/ReplaceAll below, and the only other Load is resetadmin,
@@ -341,7 +341,7 @@ func (m *Manager) Update(name string, s Settings) (User, error) {
 }
 
 // Delete removes the account and forgets its tokens. The caller is
-// responsible for deleting the user's shares first.
+// responsible for deleting the user's drops first.
 func (m *Manager) Delete(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -383,7 +383,7 @@ func (m *Manager) Authenticate(name, password string) (User, error) {
 }
 
 // SetPassword replaces the password and revokes ALL of the user's tokens
-// (every device must log in again — mirrors the share-cookie PasswordGen
+// (every device must log in again — mirrors the drop-cookie PasswordGen
 // revocation pattern).
 func (m *Manager) SetPassword(name, password string) error {
 	return m.setPassword(name, password, true)

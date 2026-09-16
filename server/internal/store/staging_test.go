@@ -11,11 +11,11 @@ const victimData = "VICTIM DATA — must survive"
 // Committed files are hardlinks into the content-addressed blob store, so a
 // staging path that a client can NAME lands on the blob inode itself: an
 // upload of "x" used to open "x.part" with O_TRUNC, and if "x.part" was a
-// committed file, that truncated the blob every other share shares.
+// committed file, that truncated the blob every other drop drops.
 func TestUploadCannotCorruptABlobViaADotPartFilename(t *testing.T) {
 	s := newTestStore(t)
 
-	victim, err := s.CreateShare(CreateOptions{Name: "victim", Owner: "victim"})
+	victim, err := s.CreateDrop(CreateOptions{Name: "victim", Owner: "victim"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,11 +25,11 @@ func TestUploadCannotCorruptABlobViaADotPartFilename(t *testing.T) {
 		t.Fatalf("AddFile: %v", err)
 	}
 
-	attacker, err := s.CreateShare(CreateOptions{Name: "mine", Owner: "mallory"})
+	attacker, err := s.CreateDrop(CreateOptions{Name: "mine", Owner: "mallory"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Dedup hardlinks the victim's blob into the attacker's share under a
+	// Dedup hardlinks the victim's blob into the attacker's drop under a
 	// name that collides with the staging file for "x".
 	if _, err := s.LinkExisting(attacker.ID, "x.part", entry.SHA256, entry.Size, CommitMeta{}); err != nil {
 		t.Fatalf("LinkExisting: %v", err)
@@ -54,7 +54,7 @@ func TestUploadCannotCorruptABlobViaADotPartFilename(t *testing.T) {
 func TestResumableUploadCannotAppendIntoABlob(t *testing.T) {
 	s := newTestStore(t)
 
-	victim, err := s.CreateShare(CreateOptions{Name: "victim", Owner: "victim"})
+	victim, err := s.CreateDrop(CreateOptions{Name: "victim", Owner: "victim"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestResumableUploadCannotAppendIntoABlob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	attacker, err := s.CreateShare(CreateOptions{Name: "mine", Owner: "mallory"})
+	attacker, err := s.CreateDrop(CreateOptions{Name: "mine", Owner: "mallory"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,11 +84,11 @@ func TestResumableUploadCannotAppendIntoABlob(t *testing.T) {
 	}
 }
 
-// The staging area is internal, so a share may hold a file called anything —
+// The staging area is internal, so a drop may hold a file called anything —
 // including the names the implementation happens to use for itself.
-func TestAShareCanHoldFilesNamedLikeInternalArtifacts(t *testing.T) {
+func TestADropCanHoldFilesNamedLikeInternalArtifacts(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "mine"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "mine"})
 	if err != nil {
 		t.Fatal(err)
 	}

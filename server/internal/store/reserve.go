@@ -8,7 +8,7 @@ import (
 )
 
 // Upload space reservations: a client about to send N bytes reserves them
-// at share creation, so two clients uploading into the same nearly-full
+// at drop creation, so two clients uploading into the same nearly-full
 // disk fail fast at admission instead of both dying at 75%. In-memory by
 // design — a server restart drops them and resumable uploads simply
 // re-establish theirs; this is an admission check, not a ledger.
@@ -45,33 +45,33 @@ func (s *Store) systemReserve(total int64) int64 {
 	return r
 }
 
-// reservedByOthers sums live reservations except the given share's own.
-func (s *Store) reservedByOthers(shareID string) int64 {
+// reservedByOthers sums live reservations except the given drop's own.
+func (s *Store) reservedByOthers(dropID string) int64 {
 	s.resMu.Lock()
 	defer s.resMu.Unlock()
 	var sum int64
 	for id, r := range s.reservations {
-		if id != shareID && time.Since(r.lastActivity) <= reservationIdle {
+		if id != dropID && time.Since(r.lastActivity) <= reservationIdle {
 			sum += r.bytes
 		}
 	}
 	return sum
 }
 
-// Reserve admits an upload of `bytes` for the share, checking the owner's
-// per-share cap and quota before the disk itself. Fails with ErrShareTooBig,
-// ErrQuota, or an actionable ErrNoSpace. Re-reserving replaces the share's
+// Reserve admits an upload of `bytes` for the drop, checking the owner's
+// per-drop cap and quota before the disk itself. Fails with ErrDropTooBig,
+// ErrQuota, or an actionable ErrNoSpace. Re-reserving replaces the drop's
 // existing hold.
 //
 // The sum of other holds and the recording of this one happen under ONE
 // resMu hold: as separate steps, two creations racing into the last usable
 // bytes each summed "nothing promised yet" and were both admitted. (The disk
 // probe stays outside the lock - a syscall's answer does not change with it.)
-func (s *Store) Reserve(shareID, owner string, bytes int64) error {
+func (s *Store) Reserve(dropID, owner string, bytes int64) error {
 	if bytes <= 0 {
 		return nil
 	}
-	if err := s.checkOwnerLimits(shareID, owner, bytes, 0, 0); err != nil {
+	if err := s.checkOwnerLimits(dropID, owner, bytes, 0, 0); err != nil {
 		return err
 	}
 	haveProbe := false
@@ -87,7 +87,7 @@ func (s *Store) Reserve(shareID, owner string, bytes int64) error {
 	if haveProbe {
 		var promised int64
 		for id, r := range s.reservations {
-			if id != shareID && time.Since(r.lastActivity) <= reservationIdle {
+			if id != dropID && time.Since(r.lastActivity) <= reservationIdle {
 				promised += r.bytes
 			}
 		}
@@ -104,42 +104,42 @@ func (s *Store) Reserve(shareID, owner string, bytes int64) error {
 	if s.reservations == nil {
 		s.reservations = map[string]reservation{}
 	}
-	s.reservations[shareID] = reservation{bytes: bytes, owner: owner, lastActivity: time.Now()}
+	s.reservations[dropID] = reservation{bytes: bytes, owner: owner, lastActivity: time.Now()}
 	return nil
 }
 
-// reservedForOwner sums the owner's live holds, excluding exceptShare's own
+// reservedForOwner sums the owner's live holds, excluding exceptDrop's own
 // (a re-reserve or an upload within an existing hold must not double-count
 // itself).
-func (s *Store) reservedForOwner(owner, exceptShare string) int64 {
+func (s *Store) reservedForOwner(owner, exceptDrop string) int64 {
 	s.resMu.Lock()
 	defer s.resMu.Unlock()
 	var sum int64
 	for id, r := range s.reservations {
-		if r.owner == owner && id != exceptShare && time.Since(r.lastActivity) <= reservationIdle {
+		if r.owner == owner && id != exceptDrop && time.Since(r.lastActivity) <= reservationIdle {
 			sum += r.bytes
 		}
 	}
 	return sum
 }
 
-// checkOwnerLimits enforces the owner's per-share cap and storage quota for
-// `bytes` about to enter shareID. shareCommitted is the share's committed
+// checkOwnerLimits enforces the owner's per-drop cap and storage quota for
+// `bytes` about to enter dropID. dropCommitted is the drop's committed
 // size excluding a file being replaced; usedCredit is that replaced file's
 // size (already inside OwnerUsage, about to be freed).
-func (s *Store) checkOwnerLimits(shareID, owner string, bytes, shareCommitted, usedCredit int64) error {
+func (s *Store) checkOwnerLimits(dropID, owner string, bytes, dropCommitted, usedCredit int64) error {
 	if s.Limits == nil || bytes <= 0 {
 		return nil
 	}
-	quota, maxShare := s.Limits(owner)
-	if maxShare > 0 && shareCommitted+bytes > maxShare {
-		return fmt.Errorf("%w: this share would be %s and the limit for your account is %s per share",
-			ErrShareTooBig, fmtBytes(shareCommitted+bytes), fmtBytes(maxShare))
+	quota, maxDrop := s.Limits(owner)
+	if maxDrop > 0 && dropCommitted+bytes > maxDrop {
+		return fmt.Errorf("%w: this drop would be %s and the limit for your account is %s per drop",
+			ErrDropTooBig, fmtBytes(dropCommitted+bytes), fmtBytes(maxDrop))
 	}
 	if quota > 0 {
 		used, _ := s.OwnerUsage(owner)
 		used = max(used-usedCredit, 0)
-		promised := s.reservedForOwner(owner, shareID)
+		promised := s.reservedForOwner(owner, dropID)
 		if used+promised+bytes > quota {
 			left := max(quota-used-promised, 0)
 			return fmt.Errorf("%w: %s of your %s quota is left and this upload needs %s",
@@ -151,41 +151,41 @@ func (s *Store) checkOwnerLimits(shareID, owner string, bytes, shareCommitted, u
 
 // TouchReservation marks upload activity (PUTs call it) so a live upload's
 // hold never expires under it.
-func (s *Store) TouchReservation(shareID string) {
+func (s *Store) TouchReservation(dropID string) {
 	s.resMu.Lock()
-	if r, ok := s.reservations[shareID]; ok {
+	if r, ok := s.reservations[dropID]; ok {
 		r.lastActivity = time.Now()
-		s.reservations[shareID] = r
+		s.reservations[dropID] = r
 	}
 	s.resMu.Unlock()
 }
 
-// ConsumeReservation shrinks a share's hold by bytes that have landed on
+// ConsumeReservation shrinks a drop's hold by bytes that have landed on
 // disk (recordFile calls it on every commit) — otherwise committed files
 // stay double-counted (on disk AND in the hold) against other uploads'
 // admission checks until the hold idles out. The hold is deleted at 0.
-func (s *Store) ConsumeReservation(shareID string, bytes int64) {
+func (s *Store) ConsumeReservation(dropID string, bytes int64) {
 	if bytes <= 0 {
 		return
 	}
 	s.resMu.Lock()
 	defer s.resMu.Unlock()
-	r, ok := s.reservations[shareID]
+	r, ok := s.reservations[dropID]
 	if !ok {
 		return
 	}
 	if r.bytes -= bytes; r.bytes <= 0 {
-		delete(s.reservations, shareID)
+		delete(s.reservations, dropID)
 		return
 	}
 	r.lastActivity = time.Now()
-	s.reservations[shareID] = r
+	s.reservations[dropID] = r
 }
 
-// ReleaseReservation drops a share's hold (share deleted).
-func (s *Store) ReleaseReservation(shareID string) {
+// ReleaseReservation drops a drop's hold (drop deleted).
+func (s *Store) ReleaseReservation(dropID string) {
 	s.resMu.Lock()
-	delete(s.reservations, shareID)
+	delete(s.reservations, dropID)
 	s.resMu.Unlock()
 }
 
@@ -203,18 +203,18 @@ func (s *Store) SweepReservations() int {
 	return n
 }
 
-// recheckLimits verifies a share's post-commit totals against its owner's
-// limits. oldTotal is the share's committed size before this commit (still
+// recheckLimits verifies a drop's post-commit totals against its owner's
+// limits. oldTotal is the drop's committed size before this commit (still
 // what the usage index holds - meta not yet written); newTotal is what it
 // will be after.
 func (s *Store) recheckLimits(owner string, newTotal, oldTotal int64) error {
 	if s.Limits == nil {
 		return nil
 	}
-	quota, maxShare := s.Limits(owner)
-	if maxShare > 0 && newTotal > maxShare {
-		return fmt.Errorf("%w: this share would be %s and the limit for your account is %s per share",
-			ErrShareTooBig, fmtBytes(newTotal), fmtBytes(maxShare))
+	quota, maxDrop := s.Limits(owner)
+	if maxDrop > 0 && newTotal > maxDrop {
+		return fmt.Errorf("%w: this drop would be %s and the limit for your account is %s per drop",
+			ErrDropTooBig, fmtBytes(newTotal), fmtBytes(maxDrop))
 	}
 	if quota > 0 {
 		used, _ := s.OwnerUsage(owner)

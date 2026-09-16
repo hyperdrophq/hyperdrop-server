@@ -17,13 +17,13 @@ import (
 // row costs more than the pictures' names do.
 //
 // Everything past Down is optional. A gallery with none of it renders as
-// square tiles in name order, which is what a share created from a terminal
+// square tiles in name order, which is what a drop created from a terminal
 // gets and is still a usable page.
 type galleryItem struct {
 	Slug string `json:"s"`
 	Name string `json:"n"`
 	// Path is the relpath, sent only when it differs from Name, so a flat
-	// share does not carry every filename twice. The search box matches it,
+	// drop does not carry every filename twice. The search box matches it,
 	// so a folder name finds what is inside it.
 	Path  string `json:"p,omitempty"`
 	Kind  string `json:"k"`
@@ -51,10 +51,10 @@ func (h *handler) payloadURL(p string) string {
 	return "https://" + o.File + p
 }
 
-// galleryItems joins the share's files with the two sidecars. Both sidecar
-// reads are best effort: a share whose metadata or thumbnails are missing
+// galleryItems joins the drop's files with the two sidecars. Both sidecar
+// reads are best effort: a drop whose metadata or thumbnails are missing
 // renders without them rather than not at all.
-func (h *handler) galleryItems(sh store.Share) []galleryItem {
+func (h *handler) galleryItems(sh store.Drop) []galleryItem {
 	meta, err := h.st.Gallery(sh.ID)
 	if err != nil {
 		meta = map[string]store.GalleryItem{}
@@ -118,10 +118,10 @@ type galleryData struct {
 // galleryFilterAbove is where the search box appears.
 const galleryFilterAbove = 12
 
-// galleryPage renders a media share's pictures. The caller has already put
-// the share through loadPublicShare, so expiry, a suspended owner, a receive
+// galleryPage renders a media drop's pictures. The caller has already put
+// the drop through loadPublicDrop, so expiry, a suspended owner, a receive
 // link and the password gate are all settled before anything here runs.
-func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.Share) {
+func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.Drop) {
 	items := h.galleryItems(sh)
 	data, err := json.Marshal(items)
 	if err != nil {
@@ -138,17 +138,17 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.S
 		ID: sh.ID, Title: title, Count: count, TotalSize: humanSize(total),
 		Items: template.JS(data), Search: len(items) >= galleryFilterAbove,
 		ZipURL:   h.payloadURL("/zip/" + sh.ID),
-		FilesURL: "/share/" + sh.ID + "?files=1",
-		OG:       h.shareCard(r, sh).tags(),
+		FilesURL: "/drop/" + sh.ID + "?files=1",
+		OG:       h.dropCard(r, sh).tags(),
 	})
 }
 
-// galleryBackURL is the address of this share's gallery, for the file list's
-// way back, or "" for a share that has none. The plain /share/{id} renders
-// the gallery whenever the share is a media share, so that is the whole rule.
-func galleryBackURL(sh store.Share) string {
+// galleryBackURL is the address of this drop's gallery, for the file list's
+// way back, or "" for a drop that has none. The plain /drop/{id} renders
+// the gallery whenever the drop is a media drop, so that is the whole rule.
+func galleryBackURL(sh store.Drop) string {
 	if !sh.Media {
 		return ""
 	}
-	return "/share/" + sh.ID
+	return "/drop/" + sh.ID
 }

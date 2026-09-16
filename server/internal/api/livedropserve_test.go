@@ -17,37 +17,37 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/livedrop"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/stream"
 	"hyperdrop/server/internal/users"
 )
 
-// serveStreamBody plays the sharer side of the job rendezvous for shareID, in
+// serveLiveDropBody plays the sharer side of the job rendezvous for dropID, in
 // the background, for as long as the test runs: poll the registry for
 // offers and answer each one with the slice of content its start/end names
-// (end < 0 means "to EOF"). It talks to h.streamReg directly rather than
-// through the /api/stream routes: those routes and their poll/claim/send
+// (end < 0 means "to EOF"). It talks to h.liveDropReg directly rather than
+// through the /api/live-drop routes: those routes and their poll/claim/send
 // wiring are Task 3's territory and are pinned there, and everything new in
-// this file is on the VISITOR side (serveStreamFile/serveStreamZip), which every
+// this file is on the VISITOR side (serveLiveDropFile/serveLiveDropZip), which every
 // test below reaches through a real GET /view, /download or /zip. A wrong start/end
 // would still show up here, in the bytes the visitor actually receives.
 //
-// Talking to h.streamReg directly rather than through the authenticated
-// /api/stream routes also means this helper never touches users.Manager, which
-// matters to TestAStreamShareNeverWritesToTheVolume below: it is not what
+// Talking to h.liveDropReg directly rather than through the authenticated
+// /api/live-drop routes also means this helper never touches users.Manager, which
+// matters to TestALiveDropNeverWritesToTheVolume below: it is not what
 // could trip that test's assertion either way.
-func serveStreamBody(t *testing.T, h *handler, shareID, owner, content string) {
+func serveLiveDropBody(t *testing.T, h *handler, dropID, owner, content string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() {
 		for {
-			offers, err := h.streamReg.Poll(ctx, shareID, owner, time.Second)
+			offers, err := h.liveDropReg.Poll(ctx, dropID, owner, time.Second)
 			if err != nil {
 				return
 			}
 			for _, o := range offers {
-				c, ok := h.streamReg.Claim(owner, o.Job)
+				c, ok := h.liveDropReg.Claim(owner, o.Job)
 				if !ok {
 					continue
 				}
@@ -65,10 +65,10 @@ func serveStreamBody(t *testing.T, h *handler, shareID, owner, content string) {
 	}()
 }
 
-// doStreamGet issues a request that may block on a live job's rendezvous, so
+// doLiveDropGet issues a request that may block on a live job's rendezvous, so
 // it runs the request in its own goroutine and times out rather than
 // hanging the suite when something above is broken.
-func doStreamGet(t *testing.T, h http.Handler, path string, headers map[string]string) *httptest.ResponseRecorder {
+func doLiveDropGet(t *testing.T, h http.Handler, path string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	for k, v := range headers {
@@ -88,18 +88,18 @@ func doStreamGet(t *testing.T, h http.Handler, path string, headers map[string]s
 	return rec
 }
 
-func TestStreamRangeRequest(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropRangeRequest(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 	body := `{"name":"demo","files":[` +
 		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 	content := "abcdefghijklmnopqrstuvwxyz"
 
-	serveStreamBody(t, h, sh.ID, users.AdminName, content)
+	serveLiveDropBody(t, h, sh.ID, users.AdminName, content)
 
-	rec := doStreamGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{"Range": "bytes=10-19"})
+	rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{"Range": "bytes=10-19"})
 	if rec.Code != http.StatusPartialContent {
 		t.Fatalf("status = %d, want 206: %s", rec.Code, rec.Body)
 	}
@@ -110,43 +110,43 @@ func TestStreamRangeRequest(t *testing.T) {
 		t.Fatalf("Content-Length = %q, want 10", got)
 	}
 	// This is what proves the job the sharer saw actually carried start=10
-	// end=19: serveStreamBody slices its content by exactly those fields, so a
+	// end=19: serveLiveDropBody slices its content by exactly those fields, so a
 	// wrong offer would deliver the wrong substring here.
 	if got := rec.Body.String(); got != "klmnopqrst" {
 		t.Fatalf("body = %q, want %q", got, "klmnopqrst")
 	}
 }
 
-func TestStreamETagIsStrongAndStable(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropETagIsStrongAndStable(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 	body := `{"name":"demo","files":[` +
 		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 	content := "abcdefghijklmnopqrstuvwxyz"
 
-	serveStreamBody(t, h, sh.ID, users.AdminName, content)
+	serveLiveDropBody(t, h, sh.ID, users.AdminName, content)
 
-	rec1 := doStreamGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
+	rec1 := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 	etag1 := rec1.Header().Get("ETag")
 	if etag1 == "" {
 		t.Fatal("no ETag on the first response")
 	}
 
-	rec2 := doStreamGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
+	rec2 := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 	if etag2 := rec2.Header().Get("ETag"); etag2 != etag1 {
 		t.Fatalf("ETag changed across requests: %q then %q", etag1, etag2)
 	}
 
-	rec3 := doStreamGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{
+	rec3 := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{
 		"Range": "bytes=0-4", "If-Range": etag1,
 	})
 	if rec3.Code != http.StatusPartialContent {
 		t.Fatalf("If-Range matching the ETag: status = %d, want 206: %s", rec3.Code, rec3.Body)
 	}
 
-	rec4 := doStreamGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{
+	rec4 := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{
 		"Range": "bytes=0-4", "If-Range": `"bogus-999"`,
 	})
 	if rec4.Code != http.StatusOK {
@@ -157,17 +157,17 @@ func TestStreamETagIsStrongAndStable(t *testing.T) {
 	}
 }
 
-func TestStreamNeverNegotiatesEncoding(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropNeverNegotiatesEncoding(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 	body := `{"name":"demo","files":[` +
 		`{"path":"f.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
-	serveStreamBody(t, h, sh.ID, users.AdminName, "hello")
+	serveLiveDropBody(t, h, sh.ID, users.AdminName, "hello")
 
-	rec := doStreamGet(t, mux, "/view/"+sh.ID+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
+	rec := doLiveDropGet(t, mux, "/view/"+sh.ID+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -181,16 +181,16 @@ func TestStreamNeverNegotiatesEncoding(t *testing.T) {
 
 func TestOfflineIs503AndListingBanner(t *testing.T) {
 	now := time.Now()
-	h := newTestHandlerStream(t, stream.Config{
+	h := newTestHandlerLiveDrop(t, livedrop.Config{
 		OfflineAfter: 10 * time.Second,
 		Now:          func() time.Time { return now },
 	})
 	mux := h.routes()
 
-	sh := createStreamShare(t, mux, testToken, streamCreateBody) // two files, so /share renders instead of redirecting
+	sh := createLiveDrop(t, mux, testToken, liveDropCreateBody) // two files, so /drop renders instead of redirecting
 	slug := sh.Files[0].Slug
 
-	// Nothing ever polls this share, so once OfflineAfter passes it reads as
+	// Nothing ever polls this drop, so once OfflineAfter passes it reads as
 	// offline with no sleep required.
 	now = now.Add(15 * time.Second)
 
@@ -202,7 +202,7 @@ func TestOfflineIs503AndListingBanner(t *testing.T) {
 		t.Fatalf("Retry-After = %q, want 30", got)
 	}
 
-	rec = doReq(t, mux, "GET", "/share/"+sh.ID, "", "")
+	rec = doReq(t, mux, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("listing status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -218,11 +218,11 @@ func TestOfflineIs503AndListingBanner(t *testing.T) {
 // httptest.Server, talked to with a real http.Client, can observe the
 // truncation this test is about.
 func TestSharerFailureTruncatesTheDownload(t *testing.T) {
-	h := newTestStreamHandler(t)
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 	body := `{"name":"demo","files":[` +
 		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
 	srv := httptest.NewUnstartedServer(mux)
@@ -235,15 +235,15 @@ func TestSharerFailureTruncatesTheDownload(t *testing.T) {
 	// The sharer claims the job, writes 4 of the 10 declared bytes, and then
 	// fails outright (a source read error, a dropped connection): exactly
 	// what a real hyperdrop CLI does when its own upload breaks mid-file.
-	// This goes straight through h.streamReg rather than the /api/stream/jobs
+	// This goes straight through h.liveDropReg rather than the /api/live-drop/jobs
 	// HTTP route, so the failure is exact and not at the mercy of how Go's
 	// http.Client happens to buffer a request body that errors mid-stream.
 	go func() {
-		offers, err := h.streamReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
+		offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
 		if err != nil || len(offers) != 1 {
 			return
 		}
-		c, ok := h.streamReg.Claim(users.AdminName, offers[0].Job)
+		c, ok := h.liveDropReg.Claim(users.AdminName, offers[0].Job)
 		if !ok {
 			return
 		}
@@ -264,22 +264,22 @@ func TestSharerFailureTruncatesTheDownload(t *testing.T) {
 	}
 }
 
-func TestStreamZipHasExactLength(t *testing.T) {
-	h := newTestStreamHandler(t)
+func TestLiveDropZipHasExactLength(t *testing.T) {
+	h := newTestLiveDropHandler(t)
 	mux := h.routes()
 	body := `{"name":"demo","zipSize":12,"files":[` +
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
 		`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 		`]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	zipContent := "zippedbytes!"
 	if len(zipContent) != 12 {
 		t.Fatalf("fixture bug: %q is %d bytes, want 12", zipContent, len(zipContent))
 	}
 
-	serveStreamBody(t, h, sh.ID, users.AdminName, zipContent)
+	serveLiveDropBody(t, h, sh.ID, users.AdminName, zipContent)
 
-	rec := doStreamGet(t, mux, "/zip/"+sh.ID, nil)
+	rec := doLiveDropGet(t, mux, "/zip/"+sh.ID, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -303,12 +303,12 @@ func TestStreamZipHasExactLength(t *testing.T) {
 // ?ogmedia=1 escape hatch explicitly must still get the card, never bytes,
 // and must never create a job either.
 func TestUnfurlerNeverCreatesAJob(t *testing.T) {
-	h := newTestStreamHandler(t)
-	h.streamPollPark = 30 * time.Millisecond
+	h := newTestLiveDropHandler(t)
+	h.liveDropPollPark = 30 * time.Millisecond
 	mux := h.routes()
 	body := `{"name":"demo","files":[` +
 		`{"path":"f.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
 	req := httptest.NewRequest("GET", "/view/"+sh.ID+"/"+slug, nil)
@@ -325,7 +325,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("unfurler content-type = %q, want an HTML card", ct)
 	}
 
-	offers, err := h.streamReg.Poll(context.Background(), sh.ID, users.AdminName, h.streamPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 	// FINDING 2: a live, otherwise-playable MP4.
 	videoBody := `{"name":"clip","files":[` +
 		`{"path":"clip.mp4","size":1000000,"mime":"video/mp4","mtime":"2026-08-06T10:00:00Z"}]}`
-	videoSh := createStreamShare(t, mux, testToken, videoBody)
+	videoSh := createLiveDrop(t, mux, testToken, videoBody)
 	videoSlug := videoSh.Files[0].Slug
 
 	req = httptest.NewRequest("GET", "/view/"+videoSh.ID+"/"+videoSlug, nil)
@@ -347,7 +347,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("video card status = %d, want 200: %s", rec.Code, rec.Body)
 	}
 	if strings.Contains(rec.Body.String(), "og:video") {
-		t.Fatalf("a stream share's card advertised og:video, which a bot can fetch with no gate: %s", rec.Body)
+		t.Fatalf("a live drop's card advertised og:video, which a bot can fetch with no gate: %s", rec.Body)
 	}
 
 	// The escape hatch named explicitly, with a bot UA: still the card, not
@@ -363,7 +363,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("ogmedia=1 content-type = %q, want an HTML card (bytes must never be served)", ct)
 	}
 
-	offers, err = h.streamReg.Poll(context.Background(), videoSh.ID, users.AdminName, h.streamPark())
+	offers, err = h.liveDropReg.Poll(context.Background(), videoSh.ID, users.AdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -374,19 +374,19 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 
 // TestHeadNeverCreatesAJob is FINDING 1's regression test. Go's ServeMux
 // answers a HEAD request from a registered GET pattern, and http.ServeContent
-// already short-circuits HEAD for a stored file, but serveStreamFile's own
+// already short-circuits HEAD for a stored file, but serveLiveDropFile's own
 // Range/job logic did not: a HEAD used to mint a job, pull the WHOLE file
 // over the sharer's uplink, and (with nobody polling) park the visitor for
 // the full claim wait. Every header a HEAD needs (type, length, ETag,
 // Accept-Ranges, disposition) is pure manifest data, so it must be answered
 // without ever reaching NewJob.
 func TestHeadNeverCreatesAJob(t *testing.T) {
-	h := newTestStreamHandler(t)
-	h.streamPollPark = 30 * time.Millisecond
+	h := newTestLiveDropHandler(t)
+	h.liveDropPollPark = 30 * time.Millisecond
 	mux := h.routes()
 	body := `{"name":"demo","files":[` +
 		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
 	req := httptest.NewRequest(http.MethodHead, "/download/"+sh.ID+"/"+slug, nil)
@@ -410,7 +410,7 @@ func TestHeadNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.streamReg.Poll(context.Background(), sh.ID, users.AdminName, h.streamPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -424,12 +424,12 @@ func TestHeadNeverCreatesAJob(t *testing.T) {
 // correct on a 206 HEAD, exactly as it would be on the GET, still with no
 // job ever created.
 func TestRangedHeadAnswersWithContentRange(t *testing.T) {
-	h := newTestStreamHandler(t)
-	h.streamPollPark = 30 * time.Millisecond
+	h := newTestLiveDropHandler(t)
+	h.liveDropPollPark = 30 * time.Millisecond
 	mux := h.routes()
 	body := `{"name":"demo","files":[` +
 		`{"path":"f.txt","size":26,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
 	req := httptest.NewRequest(http.MethodHead, "/download/"+sh.ID+"/"+slug, nil)
@@ -449,7 +449,7 @@ func TestRangedHeadAnswersWithContentRange(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.streamReg.Poll(context.Background(), sh.ID, users.AdminName, h.streamPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -460,14 +460,14 @@ func TestRangedHeadAnswersWithContentRange(t *testing.T) {
 
 // TestHeadOnZipNeverCreatesAJob is TestHeadNeverCreatesAJob's /zip sibling.
 func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
-	h := newTestStreamHandler(t)
-	h.streamPollPark = 30 * time.Millisecond
+	h := newTestLiveDropHandler(t)
+	h.liveDropPollPark = 30 * time.Millisecond
 	mux := h.routes()
 	body := `{"name":"demo","zipSize":12,"files":[` +
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
 		`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 		`]}`
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 
 	req := httptest.NewRequest(http.MethodHead, "/zip/"+sh.ID, nil)
 	rec := httptest.NewRecorder()
@@ -485,7 +485,7 @@ func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.streamReg.Poll(context.Background(), sh.ID, users.AdminName, h.streamPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -494,41 +494,41 @@ func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 	}
 }
 
-// TestStreamJobFailureCodeMapsToStatus is FINDING 4's regression test: a
+// TestLiveDropJobFailureCodeMapsToStatus is FINDING 4's regression test: a
 // sharer-reported failure used to always surface to the visitor as the
 // generic offline 503, even when the code named something the recipient
-// could actually be told. stream.FailedError's Code now drives the status and
+// could actually be told. livedrop.FailedError's Code now drives the status and
 // wording, exercised through the real /download route end to end.
-func TestStreamJobFailureCodeMapsToStatus(t *testing.T) {
+func TestLiveDropJobFailureCodeMapsToStatus(t *testing.T) {
 	cases := []struct {
 		name       string
 		code       string
 		wantStatus int
 		wantBody   string
 	}{
-		{"the share itself is gone", "stream-share-ended", http.StatusNotFound, ""},
+		{"the drop itself is gone", "live-drop-ended", http.StatusNotFound, ""},
 		{"the source changed mid-send", "source-changed", http.StatusConflict, "changed on the sharer's Mac"},
 		{"the source is gone", "source-gone", http.StatusConflict, "no longer on the sharer's Mac"},
 		{"an unrecognized code reads as offline", "some-future-code", http.StatusServiceUnavailable, "offline"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			h := newTestStreamHandler(t)
+			h := newTestLiveDropHandler(t)
 			mux := h.routes()
 			body := `{"name":"demo","files":[` +
 				`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`
-			sh := createStreamShare(t, mux, testToken, body)
+			sh := createLiveDrop(t, mux, testToken, body)
 			slug := sh.Files[0].Slug
 
 			go func() {
-				offers, err := h.streamReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
+				offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
 				if err != nil || len(offers) != 1 {
 					return
 				}
-				h.streamReg.Fail(users.AdminName, offers[0].Job, c.code)
+				h.liveDropReg.Fail(users.AdminName, offers[0].Job, c.code)
 			}()
 
-			rec := doStreamGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
+			rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 			if rec.Code != c.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, c.wantStatus, rec.Body)
 			}
@@ -598,25 +598,25 @@ func snapshotDir(t *testing.T, dir string) map[string]dirEntrySnapshot {
 	return snap
 }
 
-// TestAStreamShareNeverWritesToTheVolume is the headline claim, proven in two
-// parts because the two halves of a share's lifecycle are not the same
+// TestALiveDropNeverWritesToTheVolume is the headline claim, proven in two
+// parts because the two halves of a drop's lifecycle are not the same
 // claim.
 //
-// The relay itself (an ANONYMOUS visitor's GET /share, /download and /zip, plus the
+// The relay itself (an ANONYMOUS visitor's GET /drop, /download and /zip, plus the
 // poll/claim that answers them) is what this test snapshots around: a live
-// share stores nothing, so nothing it serves may leave so much as one
+// drop stores nothing, so nothing it serves may leave so much as one
 // changed byte, changed directory, or new empty directory on the volume.
 // users/ is co-located under the same data dir a real deployment uses
 // (<dataDir>/users), not a separate temp dir, so the snapshot actually
 // covers it and the claim is not vacuous.
 //
-// Creating and deleting the share are AUTHENTICATED calls, and
+// Creating and deleting the drop are AUTHENTICATED calls, and
 // users.Manager.UserByToken bumps a token's LastUsedAt on disk (at most
 // once an hour) on every one of those, like any other authenticated
-// request anywhere in this server, not a property of stream shares. That
+// request anywhere in this server, not a property of live drops. That
 // write is real and expected, and it is NOT what this test is about, so
 // create and delete happen OUTSIDE the snapshotted window.
-func TestAStreamShareNeverWritesToTheVolume(t *testing.T) {
+func TestALiveDropNeverWritesToTheVolume(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.New(dir)
 	if err != nil {
@@ -624,7 +624,7 @@ func TestAStreamShareNeverWritesToTheVolume(t *testing.T) {
 	}
 	um := testUsersAt(t, filepath.Join(dir, "users"))
 	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
-	h.streamPollPark = 50 * time.Millisecond
+	h.liveDropPollPark = 50 * time.Millisecond
 	mux := h.routes()
 
 	body := `{"name":"vol-test","zipSize":8,"files":[` +
@@ -633,24 +633,24 @@ func TestAStreamShareNeverWritesToTheVolume(t *testing.T) {
 		`]}`
 	// Authenticated, outside the window: this is the call expected to touch
 	// users/admin.json (LastUsedAt, first use of this token).
-	sh := createStreamShare(t, mux, testToken, body)
+	sh := createLiveDrop(t, mux, testToken, body)
 
 	// One content string covers every job created below: the a.txt download
 	// (5 bytes) and the zip (8 bytes) each take a prefix of it. Correctness
 	// of the bytes themselves is pinned by the other tests above; this one
 	// only cares whether the volume moved.
-	serveStreamBody(t, h, sh.ID, users.AdminName, "abcdefgh")
+	serveLiveDropBody(t, h, sh.ID, users.AdminName, "abcdefgh")
 
 	before := snapshotDir(t, dir)
 
-	if rec := doStreamGet(t, mux, "/download/"+sh.ID+"/"+sh.Files[0].Slug, nil); rec.Code != http.StatusOK {
+	if rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+sh.Files[0].Slug, nil); rec.Code != http.StatusOK {
 		t.Fatalf("/download = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doStreamGet(t, mux, "/zip/"+sh.ID, nil); rec.Code != http.StatusOK {
+	if rec := doLiveDropGet(t, mux, "/zip/"+sh.ID, nil); rec.Code != http.StatusOK {
 		t.Fatalf("/zip = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, mux, "GET", "/share/"+sh.ID, "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("/share = %d, want 200: %s", rec.Code, rec.Body)
+	if rec := doReq(t, mux, "GET", "/drop/"+sh.ID, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("/drop = %d, want 200: %s", rec.Code, rec.Body)
 	}
 
 	after := snapshotDir(t, dir)
@@ -659,13 +659,13 @@ func TestAStreamShareNeverWritesToTheVolume(t *testing.T) {
 	}
 
 	// Authenticated again, outside the window.
-	if rec := doReq(t, mux, "DELETE", "/api/stream/"+sh.ID, testToken, ""); rec.Code != http.StatusOK {
+	if rec := doReq(t, mux, "DELETE", "/api/live-drop/"+sh.ID, testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("DELETE = %d, want 200: %s", rec.Code, rec.Body)
 	}
 }
 
-// TestSiteRouteRefusesAStreamShare pins the design spec's exclusion ("no /site
-// site route and no Entry page selection") for a stream share: a stream share's
+// TestSiteRouteRefusesALiveDrop pins the design spec's exclusion ("no /site
+// site route and no Entry page selection") for a live drop: a live drop's
 // public scope is password and name only, so /site must 404 outright rather
-// than relay index.html the way it would for a stored share holding one.
+// than relay index.html the way it would for a stored drop holding one.
 // /view and /download, the ordinary slug routes, must still serve the identical bytes.

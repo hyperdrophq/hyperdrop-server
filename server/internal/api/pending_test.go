@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// shareRespFile mirrors fileOut for test assertions.
-type shareRespFile struct {
+// dropRespFile mirrors fileOut for test assertions.
+type dropRespFile struct {
 	Path     string `json:"path"`
 	Size     int64  `json:"size"`
 	Slug     string `json:"slug"`
@@ -15,21 +15,21 @@ type shareRespFile struct {
 	Pending  bool   `json:"pending"`
 }
 
-type shareResp struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	TotalSize int64           `json:"totalSize"`
-	Files     []shareRespFile `json:"files"`
+type dropResp struct {
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	TotalSize int64          `json:"totalSize"`
+	Files     []dropRespFile `json:"files"`
 }
 
-func TestCreateShareWithManifest(t *testing.T) {
+func TestCreateDropWithManifest(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"docs","files":[{"path":"report.pdf","size":1234},{"path":"img/p.jpg","size":9}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("status = %d, want 201; body %s", rec.Code, rec.Body)
 	}
-	var resp shareResp
+	var resp dropResp
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("bad JSON: %v", err)
 	}
@@ -55,39 +55,39 @@ func TestCreateShareWithManifest(t *testing.T) {
 	}
 }
 
-func TestCreateShareManifestBadPath(t *testing.T) {
+func TestCreateDropManifestBadPath(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"files":[{"path":"../x","size":1}]}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"files":[{"path":"../x","size":1}]}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400; body %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "GET", "/api/shares", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops", testToken, "")
 	var resp struct {
-		Shares []json.RawMessage `json:"shares"`
+		Drops []json.RawMessage `json:"drops"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("bad JSON: %v", err)
 	}
-	if len(resp.Shares) != 0 {
-		t.Errorf("shares = %d, want 0 (bad manifest must not create a share)", len(resp.Shares))
+	if len(resp.Drops) != 0 {
+		t.Errorf("drops = %d, want 0 (bad manifest must not create a drop)", len(resp.Drops))
 	}
 }
 
 func TestUploadCommitsPendingEntry(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"docs","files":[{"path":"a.txt","size":5}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d, want 201; body %s", rec.Code, rec.Body)
 	}
-	var created shareResp
+	var created dropResp
 	unmarshal(t, rec, &created)
 	if len(created.Files) != 1 {
 		t.Fatalf("created files = %+v, want 1 entry", created.Files)
 	}
 	manifestSlug := created.Files[0].Slug
 
-	rec = doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/a.txt", testToken, "hello")
+	rec = doReq(t, h, "PUT", "/api/drops/"+created.ID+"/files/a.txt", testToken, "hello")
 	if rec.Code != 201 {
 		t.Fatalf("upload status = %d, want 201; body %s", rec.Code, rec.Body)
 	}
@@ -99,8 +99,8 @@ func TestUploadCommitsPendingEntry(t *testing.T) {
 		t.Errorf("upload slug = %q, want manifest slug %q", uploadResp.Slug, manifestSlug)
 	}
 
-	rec = doReq(t, h, "GET", "/api/shares/"+created.ID, testToken, "")
-	var got shareResp
+	rec = doReq(t, h, "GET", "/api/drops/"+created.ID, testToken, "")
+	var got dropResp
 	unmarshal(t, rec, &got)
 	if len(got.Files) != 1 {
 		t.Fatalf("files = %+v, want 1 entry", got.Files)
@@ -119,16 +119,16 @@ func TestUploadCommitsPendingEntry(t *testing.T) {
 
 func TestUploadOutsideManifestStillWorks(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"docs","files":[{"path":"a.txt","size":5}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d, want 201; body %s", rec.Code, rec.Body)
 	}
-	var created shareResp
+	var created dropResp
 	unmarshal(t, rec, &created)
 	aSlug := created.Files[0].Slug
 
-	rec = doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/b.txt", testToken, "goodbye!")
+	rec = doReq(t, h, "PUT", "/api/drops/"+created.ID+"/files/b.txt", testToken, "goodbye!")
 	if rec.Code != 201 {
 		t.Fatalf("upload status = %d, want 201; body %s", rec.Code, rec.Body)
 	}
@@ -140,8 +140,8 @@ func TestUploadOutsideManifestStillWorks(t *testing.T) {
 		t.Errorf("upload slug = %q, want a fresh non-empty slug distinct from %q", uploadResp.Slug, aSlug)
 	}
 
-	rec = doReq(t, h, "GET", "/api/shares/"+created.ID, testToken, "")
-	var got shareResp
+	rec = doReq(t, h, "GET", "/api/drops/"+created.ID, testToken, "")
+	var got dropResp
 	unmarshal(t, rec, &got)
 	if len(got.Files) != 2 {
 		t.Fatalf("files = %+v, want 2 entries", got.Files)

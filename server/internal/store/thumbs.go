@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// thumbsDirName holds a media share's gallery thumbnails, one JPEG per file
+// thumbsDirName holds a media drop's gallery thumbnails, one JPEG per file
 // slug, as SIDECARS beside meta.json rather than as file entries.
 //
 // Deliberately not entries, for the reason posterFileName gives: an entry
@@ -27,7 +27,7 @@ var ErrNoThumb = errors.New("no thumbnail")
 //
 // A slug reaches this package from a URL path and becomes a FILENAME, so the
 // check is the same kind of boundary ValidID is: without it a caller could
-// name ".." or "a/b" and write outside the share.
+// name ".." or "a/b" and write outside the drop.
 func ValidSlug(slug string) bool {
 	if len(slug) != 36 {
 		return false
@@ -53,7 +53,7 @@ func ValidSlug(slug string) bool {
 func ThumbSidecarName(slug string) string { return thumbsDirName + "/" + slug + ".jpg" }
 
 // dropThumbs removes the tiles for slugs that no longer name live content:
-// an entry that left the share, and an entry whose slug was DONATED to
+// an entry that left the drop, and an entry whose slug was DONATED to
 // different bytes (a stale tile there is worse than none, because it shows the
 // picture that was replaced).
 //
@@ -74,15 +74,15 @@ func (s *Store) thumbPath(id, slug string) (string, error) {
 	if !ValidID(id) || !ValidSlug(slug) {
 		return "", ErrNotFound
 	}
-	return filepath.Join(s.shareDir(id), thumbsDirName, slug+".jpg"), nil
+	return filepath.Join(s.dropDir(id), thumbsDirName, slug+".jpg"), nil
 }
 
 // SetThumb stores (or replaces) one file's gallery thumbnail. `limit` bounds
-// what is read, so a client cannot fill a share directory with something no
+// what is read, so a client cannot fill a drop directory with something no
 // quota accounts for.
 //
 // One tile through the sidecar batch, which is where the slug, the JPEG and
-// the share's ownership of that slug are all checked. There is deliberately no
+// the drop's ownership of that slug are all checked. There is deliberately no
 // second validated write path.
 func (s *Store) SetThumb(id, slug string, r io.Reader, limit int64) error {
 	b, err := s.OpenSidecars(id)
@@ -113,14 +113,14 @@ func (s *Store) Thumb(id, slug string) ([]byte, error) {
 	return data, err
 }
 
-// ThumbSlugs reports which of a share's files have a thumbnail. A share that
+// ThumbSlugs reports which of a drop's files have a thumbnail. A drop that
 // never held one answers an empty set and no error: the gallery asks this on
 // every render, and "none yet" is the ordinary case, not a failure.
 func (s *Store) ThumbSlugs(id string) (map[string]bool, error) {
 	if !ValidID(id) {
 		return nil, ErrNotFound
 	}
-	entries, err := os.ReadDir(filepath.Join(s.shareDir(id), thumbsDirName))
+	entries, err := os.ReadDir(filepath.Join(s.dropDir(id), thumbsDirName))
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]bool{}, nil
 	}

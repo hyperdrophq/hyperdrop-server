@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestImportSharePreservesIdentity(t *testing.T) {
+func TestImportDropPreservesIdentity(t *testing.T) {
 	s := newTestStore(t)
 	payload := []byte("imported bytes")
 	h := hashOf(payload)
@@ -19,7 +19,7 @@ func TestImportSharePreservesIdentity(t *testing.T) {
 
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	expires := created.Add(48 * time.Hour)
-	want := Share{
+	want := Drop{
 		ID: "aB3kD9xQm2", Name: "holiday", Owner: "alice", Folder: true,
 		CreatedAt: created, ExpiresAt: &expires,
 		PasswordHash: "$2a$10$abcdefghijklmnopqrstuv", PasswordGen: 3,
@@ -29,8 +29,8 @@ func TestImportSharePreservesIdentity(t *testing.T) {
 			SHA256: h, Mime: "image/jpeg",
 		}},
 	}
-	if err := s.ImportShare(want); err != nil {
-		t.Fatalf("ImportShare: %v", err)
+	if err := s.ImportDrop(want); err != nil {
+		t.Fatalf("ImportDrop: %v", err)
 	}
 
 	got, err := s.Get("aB3kD9xQm2")
@@ -38,7 +38,7 @@ func TestImportSharePreservesIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Name != want.Name || got.Owner != want.Owner || !got.Folder {
-		t.Fatalf("share-level fields lost: %+v", got)
+		t.Fatalf("drop-level fields lost: %+v", got)
 	}
 	if !got.CreatedAt.Equal(created) {
 		t.Fatalf("CreatedAt = %v, want %v", got.CreatedAt, created)
@@ -63,9 +63,9 @@ func TestImportSharePreservesIdentity(t *testing.T) {
 	}
 }
 
-// The test that protects dedup. Two shares referencing one blob must produce
+// The test that protects dedup. Two drops referencing one blob must produce
 // hardlinks, not copies — otherwise every migration silently multiplies disk.
-func TestImportShareHardlinksIntoBlobs(t *testing.T) {
+func TestImportDropHardlinksIntoBlobs(t *testing.T) {
 	s := newTestStore(t)
 	payload := bytes.Repeat([]byte("z"), 4096)
 	h := hashOf(payload)
@@ -73,12 +73,12 @@ func TestImportShareHardlinksIntoBlobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := FileEntry{Path: "f.bin", Size: int64(len(payload)), SHA256: h}
-	for _, id := range []string{"shareone11", "shareTwo22"} {
+	for _, id := range []string{"dropone111", "dropTwo222"} {
 		e := entry
 		e.Slug = "slug-" + id
-		if err := s.ImportShare(Share{ID: id, Name: id, Owner: "admin",
+		if err := s.ImportDrop(Drop{ID: id, Name: id, Owner: "admin",
 			CreatedAt: time.Now(), Files: []FileEntry{e}}); err != nil {
-			t.Fatalf("ImportShare %s: %v", id, err)
+			t.Fatalf("ImportDrop %s: %v", id, err)
 		}
 	}
 
@@ -90,16 +90,16 @@ func TestImportShareHardlinksIntoBlobs(t *testing.T) {
 	if !ok {
 		t.Skip("no Stat_t on this platform")
 	}
-	// blobs/ entry + one link per share.
+	// blobs/ entry + one link per drop.
 	if st.Nlink != 3 {
 		t.Fatalf("nlink = %d, want 3 — files were copied, not hardlinked; dedup is dead", st.Nlink)
 	}
 }
 
-func TestImportShareReportsMissingBlobs(t *testing.T) {
+func TestImportDropReportsMissingBlobs(t *testing.T) {
 	s := newTestStore(t)
 	absent := hashOf([]byte("never uploaded"))
-	err := s.ImportShare(Share{ID: "missingbxb", Name: "m", Owner: "admin",
+	err := s.ImportDrop(Drop{ID: "missingbxb", Name: "m", Owner: "admin",
 		CreatedAt: time.Now(),
 		Files:     []FileEntry{{Path: "a", Size: 3, Slug: "s", SHA256: absent}}})
 
@@ -111,19 +111,19 @@ func TestImportShareReportsMissingBlobs(t *testing.T) {
 		t.Fatalf("Hashes = %v, want [%s]", mb.Hashes, absent)
 	}
 	if _, err := s.Get("missingbxb"); err == nil {
-		t.Fatal("a share was created despite missing blobs")
+		t.Fatal("a drop was created despite missing blobs")
 	}
 }
 
-func TestImportSharePendingEntryNeedsNoBlob(t *testing.T) {
+func TestImportDropPendingEntryNeedsNoBlob(t *testing.T) {
 	s := newTestStore(t)
 	// A pending (declared-but-not-uploaded) entry has no content yet, so it
 	// must not be treated as a missing blob.
-	err := s.ImportShare(Share{ID: "pendingSh1", Name: "p", Owner: "admin",
+	err := s.ImportDrop(Drop{ID: "pendingSh1", Name: "p", Owner: "admin",
 		CreatedAt: time.Now(),
 		Files:     []FileEntry{{Path: "later.bin", Size: 99, Slug: "s", Pending: true}}})
 	if err != nil {
-		t.Fatalf("ImportShare with a pending entry: %v", err)
+		t.Fatalf("ImportDrop with a pending entry: %v", err)
 	}
 	got, err := s.Get("pendingSh1")
 	if err != nil {
@@ -134,17 +134,17 @@ func TestImportSharePendingEntryNeedsNoBlob(t *testing.T) {
 	}
 }
 
-func TestImportShareIsIdempotent(t *testing.T) {
+func TestImportDropIsIdempotent(t *testing.T) {
 	s := newTestStore(t)
 	payload := []byte("twice")
 	h := hashOf(payload)
 	if err := s.WriteBlobAt(h, bytes.NewReader(payload), 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	sh := Share{ID: "twiceover1", Name: "t", Owner: "admin", CreatedAt: time.Now(),
+	sh := Drop{ID: "twiceover1", Name: "t", Owner: "admin", CreatedAt: time.Now(),
 		Files: []FileEntry{{Path: "a.txt", Size: 5, Slug: "s", SHA256: h}}}
 	for i := 0; i < 2; i++ {
-		if err := s.ImportShare(sh); err != nil {
+		if err := s.ImportDrop(sh); err != nil {
 			t.Fatalf("import %d: %v", i, err)
 		}
 	}
@@ -157,24 +157,24 @@ func TestImportShareIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestImportShareRejectsBadPaths(t *testing.T) {
+func TestImportDropRejectsBadPaths(t *testing.T) {
 	s := newTestStore(t)
 	for _, bad := range []string{"../escape", "/abs", ".", ""} {
-		err := s.ImportShare(Share{ID: "badPath123", Name: "b", Owner: "admin",
+		err := s.ImportDrop(Drop{ID: "badPath123", Name: "b", Owner: "admin",
 			CreatedAt: time.Now(),
 			Files:     []FileEntry{{Path: bad, Size: 1, Slug: "s", Pending: true}}})
 		if err == nil {
-			t.Fatalf("ImportShare accepted path %q", bad)
+			t.Fatalf("ImportDrop accepted path %q", bad)
 		}
 	}
 }
 
-func TestImportShareRejectsBadID(t *testing.T) {
+func TestImportDropRejectsBadID(t *testing.T) {
 	s := newTestStore(t)
 	for _, bad := range []string{"", "../../etc", "short", "waytoolongforanid"} {
-		if err := s.ImportShare(Share{ID: bad, Name: "b", Owner: "admin",
+		if err := s.ImportDrop(Drop{ID: bad, Name: "b", Owner: "admin",
 			CreatedAt: time.Now()}); err == nil {
-			t.Fatalf("ImportShare accepted id %q", bad)
+			t.Fatalf("ImportDrop accepted id %q", bad)
 		}
 	}
 }

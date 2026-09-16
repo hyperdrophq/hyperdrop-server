@@ -10,7 +10,7 @@ import (
 
 // migration is the server-to-server migration surface: the SOURCE's control
 // endpoints (start, cutover, rollback, finish) and the DESTINATION's import
-// ones (blobs, shares, users, identity, finalize).
+// ones (blobs, drops, users, identity, finalize).
 //
 // Its own type because its state is its own. A destination's open import
 // session and a source's single in-flight controller mean nothing to any other

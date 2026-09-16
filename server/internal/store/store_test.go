@@ -19,11 +19,11 @@ func newTestStore(t *testing.T) *Store {
 	return s
 }
 
-func TestCreateShareWritesMeta(t *testing.T) {
+func TestCreateDropWritesMeta(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "photos"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "photos"})
 	if err != nil {
-		t.Fatalf("CreateShare: %v", err)
+		t.Fatalf("CreateDrop: %v", err)
 	}
 	if sh.Name != "photos" {
 		t.Errorf("Name = %q, want photos", sh.Name)
@@ -34,7 +34,7 @@ func TestCreateShareWritesMeta(t *testing.T) {
 	if time.Since(sh.CreatedAt) > time.Minute {
 		t.Errorf("CreatedAt = %v, not recent", sh.CreatedAt)
 	}
-	if _, err := os.Stat(filepath.Join(s.dataDir, "shares", sh.ID, "meta.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(s.dataDir, "drops", sh.ID, "meta.json")); err != nil {
 		t.Errorf("meta.json missing: %v", err)
 	}
 }
@@ -61,7 +61,7 @@ func TestNewIDAlphabetAndUniqueness(t *testing.T) {
 
 func TestGetRoundtrip(t *testing.T) {
 	s := newTestStore(t)
-	created, _ := s.CreateShare(CreateOptions{Name: "docs"})
+	created, _ := s.CreateDrop(CreateOptions{Name: "docs"})
 	got, err := s.Get(created.ID)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -84,14 +84,14 @@ func TestGetUnknownReturnsErrNotFound(t *testing.T) {
 
 func TestListNewestFirst(t *testing.T) {
 	s := newTestStore(t)
-	a, _ := s.CreateShare(CreateOptions{Name: "a"})
+	a, _ := s.CreateDrop(CreateOptions{Name: "a"})
 	// Force distinct timestamps: rewrite a's meta with an older CreatedAt.
 	older := a
 	older.CreatedAt = a.CreatedAt.Add(-time.Hour)
 	if err := s.writeMeta(older.ID, older); err != nil {
 		t.Fatalf("writeMeta: %v", err)
 	}
-	b, _ := s.CreateShare(CreateOptions{Name: "b"})
+	b, _ := s.CreateDrop(CreateOptions{Name: "b"})
 
 	list, err := s.List()
 	if err != nil {
@@ -105,37 +105,37 @@ func TestListNewestFirst(t *testing.T) {
 	}
 }
 
-func TestDeleteRemovesShare(t *testing.T) {
+func TestDeleteRemovesDrop(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "gone"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "gone"})
 	if err := s.Delete(sh.ID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := s.Get(sh.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get after delete = %v, want ErrNotFound", err)
 	}
-	if _, err := os.Stat(filepath.Join(s.dataDir, "shares", sh.ID)); !os.IsNotExist(err) {
-		t.Errorf("share dir still exists")
+	if _, err := os.Stat(filepath.Join(s.dataDir, "drops", sh.ID)); !os.IsNotExist(err) {
+		t.Errorf("drop dir still exists")
 	}
 }
 
-func TestDeleteRemovesCorruptMetaShare(t *testing.T) {
+func TestDeleteRemovesCorruptMetaDrop(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if _, err := s.AddFile(sh.ID, "a.txt", strings.NewReader("data"), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	// Truncated meta.json (e.g. power loss) must not strand the share: List
+	// Truncated meta.json (e.g. power loss) must not strand the drop: List
 	// already skips it, so Delete is the only way it can ever go away.
-	meta := filepath.Join(s.shareDir(sh.ID), "meta.json")
+	meta := filepath.Join(s.dropDir(sh.ID), "meta.json")
 	if err := os.WriteFile(meta, []byte(`{"id":"trunc`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Delete(sh.ID); err != nil {
-		t.Fatalf("Delete of corrupt-meta share: %v", err)
+		t.Fatalf("Delete of corrupt-meta drop: %v", err)
 	}
-	if _, err := os.Stat(s.shareDir(sh.ID)); !os.IsNotExist(err) {
-		t.Fatal("share dir survived")
+	if _, err := os.Stat(s.dropDir(sh.ID)); !os.IsNotExist(err) {
+		t.Fatal("drop dir survived")
 	}
 	// The blob-GC hint was lost with the file list; the full pass reclaims it.
 	if n, err := s.GCBlobs(); err != nil || n != 1 {
@@ -147,15 +147,15 @@ func TestDeleteRemovesCorruptMetaShare(t *testing.T) {
 // TestNewRemovesStalePartFiles in resume_test.go: pending uploads survive a
 // restart, abandoned ones (>24 h) are swept.
 
-// TestStreamFlagNeverSerializes pins the json:"-" tag on Share.Stream: a live
-// share (server/internal/stream) must never be writable into a meta.json by any
+// TestLiveDropFlagNeverSerializes pins the json:"-" tag on Drop.LiveDrop: a live
+// drop (server/internal/livedrop) must never be writable into a meta.json by any
 // path, and a field that cannot serialize cannot leak.
-func TestStreamFlagNeverSerializes(t *testing.T) {
-	b, err := json.Marshal(Share{ID: "aaaaaaaaaa", Stream: true})
+func TestLiveDropFlagNeverSerializes(t *testing.T) {
+	b, err := json.Marshal(Drop{ID: "aaaaaaaaaa", LiveDrop: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(strings.ToLower(string(b)), "live") {
-		t.Fatalf("Stream leaked into JSON: %s", b)
+		t.Fatalf("LiveDrop leaked into JSON: %s", b)
 	}
 }

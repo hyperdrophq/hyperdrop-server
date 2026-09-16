@@ -12,10 +12,10 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// zipSem caps concurrent zip streams — each one is a full-share disk read,
+// zipSem caps concurrent zip streams — each one is a full-drop disk read,
 // and a burst of them saturates a small VPS's disk and starves uploads.
 // Waiters hold no resources and give up when their client disconnects.
-// The per-owner sub-cap of 1 keeps one account's shares (however popular, or
+// The per-owner sub-cap of 1 keeps one account's drops (however popular, or
 // however deliberately hammered) from holding every slot: two different owners
 // can still stream at once.
 var zipSem = newFairSem(2, 1)
@@ -26,7 +26,7 @@ var zipSem = newFairSem(2, 1)
 const zipNoZip64 = 1<<32 - 1
 
 // zipTotalSize predicts the exact byte length of the store-mode zip stream
-// for entries by dry-running the very writer zipShare uses with empty
+// for entries by dry-running the very writer zipDrop uses with empty
 // bodies (headers, descriptors and central directory have data-independent
 // lengths) and adding the raw data lengths. ok=false when the archive
 // would need zip64 records or 65k+ entries — callers fall back to a
@@ -69,40 +69,40 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 var _ io.Writer = (*countingWriter)(nil)
 
 // zipDownloadName is the archive's basename before the .zip suffix: the
-// share's name, or its ID when it has none. Shared by stored and live /zip so
-// the same share never downloads under two different names depending on
+// drop's name, or its ID when it has none. Shared by stored and live /zip so
+// the same drop never downloads under two different names depending on
 // which path happened to serve it.
-func zipDownloadName(sh store.Share) string {
+func zipDownloadName(sh store.Drop) string {
 	if sh.Name != "" {
 		return sh.Name
 	}
 	return sh.ID
 }
 
-// zipShare streams the whole share as an uncompressed zip (Store method —
+// zipDrop streams the whole drop as an uncompressed zip (Store method —
 // no point recompressing arbitrary user files; streaming stays CPU-cheap).
 // When the archive fits without zip64 records the response carries an exact
 // Content-Length, so recipients get a real progress bar.
-func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
+func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
-	sh, ok := h.loadPublicShare(w, r)
+	sh, ok := h.loadPublicDrop(w, r)
 	if !ok {
 		return
 	}
 	// Building a whole archive for a link preview costs a full disk read and
 	// a stream slot, and the bot discards it. Hand over the card instead.
 	if isUnfurler(r.UserAgent()) {
-		h.renderCard(w, h.shareCard(r, sh))
+		h.renderCard(w, h.dropCard(r, sh))
 		return
 	}
-	// The whole share is about to stream: count it for the same reason
+	// The whole drop is about to stream: count it for the same reason
 	// serveFile does, and skip the owner's own pull for the same reason
 	// (see downloads).
 	if !h.ownersOwnRead(r, sh) {
 		defer h.dl.begin(sh.ID, sh.Owner)()
 	}
-	if sh.Stream {
-		h.serveStreamZip(w, r, sh)
+	if sh.LiveDrop {
+		h.serveLiveDropZip(w, r, sh)
 		return
 	}
 	if sh.AnyPending() {
@@ -134,11 +134,11 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	for _, f := range entries {
 		src, _, err := h.st.OpenFile(sh, f.Path)
 		if err != nil {
-			continue // half-deleted share; skip rather than corrupt the stream
+			continue // half-deleted drop; skip rather than corrupt the stream
 		}
 		dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: now})
 		if err == nil {
-			_, err = store.CopyBuffer(dst, src) // pooled 1 MB buffer for multi-GB shares
+			_, err = store.CopyBuffer(dst, src) // pooled 1 MB buffer for multi-GB drops
 		}
 		src.Close()
 		if err != nil {

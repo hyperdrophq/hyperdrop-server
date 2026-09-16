@@ -8,12 +8,12 @@ import (
 	"testing"
 )
 
-// streamManifestBody is a stream create request of n files with the paths a
+// liveDropManifestBody is a stream create request of n files with the paths a
 // project folder really has: node_modules trees put most entries five
 // folders deep under names this long, and the mime and mtime every stream
-// entry carries come on top, so the body outgrows a stored share's early-links
+// entry carries come on top, so the body outgrows a stored drop's early-links
 // manifest cap long before its entry count does.
-func streamManifestBody(t *testing.T, n int) string {
+func liveDropManifestBody(t *testing.T, n int) string {
 	t.Helper()
 	type spec struct {
 		Path  string `json:"path"`
@@ -35,27 +35,27 @@ func streamManifestBody(t *testing.T, n int) string {
 	return string(body)
 }
 
-// A stream share IS its manifest: every file the relay serves is described in
-// the create request, with nothing sent later, so the bounds a stored share
+// A live drop IS its manifest: every file the relay serves is described in
+// the create request, with nothing sent later, so the bounds a stored drop
 // puts on its OPTIONAL early-links manifest would refuse any ordinary
 // project folder. The folder that found this held 42,885 files.
-func TestAStreamManifestOutgrowsTheStoredShareCaps(t *testing.T) {
+func TestAStreamManifestOutgrowsTheStoredDropCaps(t *testing.T) {
 	h := newTestAPI(t)
 	n := 4 * maxManifestFiles
-	body := streamManifestBody(t, n)
+	body := liveDropManifestBody(t, n)
 	if len(body) <= createBodyLimit {
 		t.Fatalf("fixture is only %d bytes, inside the stored cap of %d", len(body), createBodyLimit)
 	}
-	rec := doReq(t, h, "POST", "/api/stream", testToken, body)
+	rec := doReq(t, h, "POST", "/api/live-drop", testToken, body)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create of %d files → %d, want 201: %.300s", n, rec.Code, rec.Body)
 	}
-	var sh streamShareOut
+	var sh liveDropOut
 	unmarshal(t, rec, &sh)
 	if len(sh.Files) != n {
 		t.Fatalf("echoed %d entries, want %d", len(sh.Files), n)
 	}
-	page := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	page := doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
 	if page.Code != http.StatusOK {
 		t.Fatalf("listing → %d", page.Code)
 	}
@@ -76,9 +76,9 @@ func TestAStreamManifestOutgrowsTheStoredShareCaps(t *testing.T) {
 	}
 
 	// The relay can be handed a second tree of the same size.
-	add := strings.Replace(streamManifestBody(t, 2*maxManifestFiles), `"files":`, `"addFiles":`, 1)
+	add := strings.Replace(liveDropManifestBody(t, 2*maxManifestFiles), `"files":`, `"addFiles":`, 1)
 	add = strings.Replace(add, "node_modules/", "vendor/", -1)
-	rec = doReq(t, h, "PATCH", "/api/stream/"+sh.ID, testToken, add)
+	rec = doReq(t, h, "PATCH", "/api/live-drop/"+sh.ID, testToken, add)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("addFiles of %d → %d, want 200: %.300s", 2*maxManifestFiles, rec.Code, rec.Body)
 	}
@@ -86,22 +86,22 @@ func TestAStreamManifestOutgrowsTheStoredShareCaps(t *testing.T) {
 
 // The stream ceiling is its own number, refused as a manifest problem with
 // the number in the message, on create and on addFiles alike.
-func TestAStreamManifestPastItsOwnCapIsRefusedClearly(t *testing.T) {
+func TestALiveDropManifestPastItsOwnCapIsRefusedClearly(t *testing.T) {
 	h := newTestAPI(t)
-	body := streamManifestBody(t, streamManifestMaxFiles+1)
-	rec := doReq(t, h, "POST", "/api/stream", testToken, body)
+	body := liveDropManifestBody(t, liveDropManifestMaxFiles+1)
+	rec := doReq(t, h, "POST", "/api/live-drop", testToken, body)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413: %.300s", rec.Code, rec.Body)
 	}
 	var e struct{ Code, Error string }
 	unmarshal(t, rec, &e)
-	if e.Code != "manifest-too-big" || !strings.Contains(e.Error, fmt.Sprint(streamManifestMaxFiles)) {
-		t.Fatalf("got %q / %q, want manifest-too-big naming %d", e.Code, e.Error, streamManifestMaxFiles)
+	if e.Code != "manifest-too-big" || !strings.Contains(e.Error, fmt.Sprint(liveDropManifestMaxFiles)) {
+		t.Fatalf("got %q / %q, want manifest-too-big naming %d", e.Code, e.Error, liveDropManifestMaxFiles)
 	}
 
-	sh := createStreamShare(t, h, testToken, streamCreateBodyOne)
+	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
 	add := strings.Replace(body, `"files":`, `"addFiles":`, 1)
-	rec = doReq(t, h, "PATCH", "/api/stream/"+sh.ID, testToken, add)
+	rec = doReq(t, h, "PATCH", "/api/live-drop/"+sh.ID, testToken, add)
 	unmarshal(t, rec, &e)
 	if rec.Code != http.StatusRequestEntityTooLarge || e.Code != "manifest-too-big" {
 		t.Fatalf("addFiles past the cap → %d %q, want 413 manifest-too-big", rec.Code, e.Code)
@@ -109,11 +109,11 @@ func TestAStreamManifestPastItsOwnCapIsRefusedClearly(t *testing.T) {
 
 	// A body past the byte bound is refused as a size, naming the bound,
 	// rather than as a JSON syntax error.
-	huge := `{"name":"x","files":[],"pad":"` + strings.Repeat("p", streamBodyLimit) + `"}`
-	rec = doReq(t, h, "POST", "/api/stream", testToken, huge)
+	huge := `{"name":"x","files":[],"pad":"` + strings.Repeat("p", liveDropBodyLimit) + `"}`
+	rec = doReq(t, h, "POST", "/api/live-drop", testToken, huge)
 	unmarshal(t, rec, &e)
 	if rec.Code != http.StatusRequestEntityTooLarge || e.Code != "body-too-large" ||
-		!strings.Contains(e.Error, fmt.Sprint(streamManifestMaxFiles)) {
+		!strings.Contains(e.Error, fmt.Sprint(liveDropManifestMaxFiles)) {
 		t.Fatalf("oversized body → %d %q %q, want 413 body-too-large naming the cap", rec.Code, e.Code, e.Error)
 	}
 }

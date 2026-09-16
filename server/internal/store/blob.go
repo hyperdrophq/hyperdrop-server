@@ -1,5 +1,5 @@
 // Content-addressed blob storage: every committed file's bytes live once at
-// <dataDir>/blobs/<hash[:2]>/<hash> and share paths are hardlinks to it, so
+// <dataDir>/blobs/<hash[:2]>/<hash> and drop paths are hardlinks to it, so
 // duplicate uploads cost no extra disk. A blob whose nlink drops to 1 (only
 // the blobs/ entry left) is garbage-collected.
 package store
@@ -35,7 +35,7 @@ func (s *Store) blobPath(hash string) string {
 
 // linkInto hardlinks src at dst, atomically replacing whatever was there
 // (plain link would EEXIST on re-upload). tmp is the staging name for the
-// rename and MUST live outside the share's files/ tree — deriving it from dst
+// rename and MUST live outside the drop's files/ tree — deriving it from dst
 // meant committing "a" unlinked a user's committed file called "a.lnk".
 func linkInto(src, dst, tmp string) error {
 	if err := os.MkdirAll(filepath.Dir(tmp), 0o755); err != nil {
@@ -58,7 +58,7 @@ func linkInto(src, dst, tmp string) error {
 // streamed it through a digest already; "" hashes the .part from disk.
 // Returns the content hash. The .part itself is deliberately KEPT - the
 // caller removes it only after the entry is recorded, because until then the
-// fresh .part is the one thing telling SweepEmpty this share is alive.
+// fresh .part is the one thing telling SweepEmpty this drop is alive.
 func (s *Store) commitPart(part, final, hash string) (string, error) {
 	if hash == "" {
 		var err error
@@ -154,7 +154,7 @@ func appendBlobPart(part, hash string, r io.Reader, offset, total int64) (bool, 
 
 // LinkExisting satisfies an upload from the blob store: when content with
 // the given hash (and size, as a sanity check) already exists, it is
-// hardlinked into the share and recorded — no transfer needed. Returns the
+// hardlinked into the drop and recorded — no transfer needed. Returns the
 // committed entry.
 func (s *Store) LinkExisting(id, relPath, hash string, size int64, cm CommitMeta) (FileEntry, error) {
 	if !ValidRelPath(relPath) {
@@ -186,7 +186,7 @@ func (s *Store) LinkExisting(id, relPath, hash string, size int64, cm CommitMeta
 	if fi.Size() != size {
 		return FileEntry{}, ErrNoBlob
 	}
-	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
+	final := filepath.Join(s.dropDir(id), "files", filepath.FromSlash(relPath))
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return FileEntry{}, err
 	}
@@ -215,10 +215,10 @@ func (s *Store) removeIfOrphan(path string) bool {
 }
 
 // gcBlobHashes removes exactly the given blobs when nothing references them
-// anymore (nlink == 1) — the targeted form of GCBlobs a share deletion uses.
+// anymore (nlink == 1) — the targeted form of GCBlobs a drop deletion uses.
 // Best-effort; serialized against commitPart/LinkExisting like GCBlobs.
 func (s *Store) gcBlobHashes(hashes map[string]bool) {
-	// A migration import parks blobs at nlink 1 until their share record
+	// A migration import parks blobs at nlink 1 until their drop record
 	// lands, and deletes are the one write an importing server still
 	// accepts - so this targeted pass has to sit out an import exactly like
 	// GCBlobs does. The delete already marked blobsDirty, and GCBlobs (which
@@ -233,7 +233,7 @@ func (s *Store) gcBlobHashes(hashes map[string]bool) {
 	}
 }
 
-// GCBlobs removes blobs no share references anymore (nlink == 1: only the
+// GCBlobs removes blobs no drop references anymore (nlink == 1: only the
 // blobs/ entry itself). The pass is skipped entirely while blobsDirty is
 // clear — nothing can have become orphaned without a delete/replace. The
 // tree walk runs lock-free so it never stalls upload commits; candidates

@@ -55,7 +55,7 @@ func (e *APIError) Error() string {
 
 // do returns the response body, or an error. A >= 400 status IS the error:
 // *APIError implements error, so it rides the ordinary channel and the one
-// caller that inspects it (PutShare, for "missing-blobs") reaches it with
+// caller that inspects it (PutDrop, for "missing-blobs") reaches it with
 // errors.As, exactly as Controller already does. Returning it separately made
 // every one of the nine callers write the same two-if collapse by hand.
 func (c *Client) do(ctx context.Context, method, path string, body io.Reader, hdr map[string]string) ([]byte, error) {
@@ -94,10 +94,10 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, in any) ([]b
 }
 
 // OpenSession performs the handshake and swaps Token for the session token.
-func (c *Client) OpenSession(ctx context.Context, sourceServerID, version string, schema int, bytesExpected, sharesExpected int64) error {
+func (c *Client) OpenSession(ctx context.Context, sourceServerID, version string, schema int, bytesExpected, dropsExpected int64) error {
 	data, err := c.sendJSON(ctx, "POST", "/api/migrate/session", map[string]any{
 		"sourceServerID": sourceServerID, "version": version, "schema": schema,
-		"bytesExpected": bytesExpected, "sharesExpected": sharesExpected,
+		"bytesExpected": bytesExpected, "dropsExpected": dropsExpected,
 	})
 	if err != nil {
 		return err
@@ -142,11 +142,11 @@ func (c *Client) PutBlob(ctx context.Context, hash string, r io.Reader, offset, 
 	return err
 }
 
-// PutShare imports one share. A 409 naming absent blobs is NOT an error: it is
+// PutDrop imports one drop. A 409 naming absent blobs is NOT an error: it is
 // the destination telling the source exactly what to upload, so the caller
 // uploads those and calls again.
-func (c *Client) PutShare(ctx context.Context, sh store.Share) ([]string, error) {
-	if _, err := c.sendJSON(ctx, "PUT", "/api/migrate/shares/"+sh.ID, sh); err != nil {
+func (c *Client) PutDrop(ctx context.Context, sh store.Drop) ([]string, error) {
+	if _, err := c.sendJSON(ctx, "PUT", "/api/migrate/drops/"+sh.ID, sh); err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Code == "missing-blobs" {
 			return ae.Missing, nil
@@ -156,21 +156,21 @@ func (c *Client) PutShare(ctx context.Context, sh store.Share) ([]string, error)
 	return nil, nil
 }
 
-// PutSidecars sends one share's derived files as a tar: its poster, and a
+// PutSidecars sends one drop's derived files as a tar: its poster, and a
 // gallery's tiles and dates. None of them is a file entry, so none rides the
 // blob stream, and without this a migrated gallery arrives with an empty grid.
 //
-// Called after PutShare: the destination writes into a share that must
+// Called after PutDrop: the destination writes into a drop that must
 // already exist.
 func (c *Client) PutSidecars(ctx context.Context, id string, tarBody io.Reader) error {
-	_, err := c.do(ctx, "PUT", "/api/migrate/shares/"+id+"/sidecars", tarBody, map[string]string{
+	_, err := c.do(ctx, "PUT", "/api/migrate/drops/"+id+"/sidecars", tarBody, map[string]string{
 		"Content-Type": "application/x-tar",
 	})
 	return err
 }
 
-func (c *Client) DeleteShare(ctx context.Context, id string) error {
-	_, err := c.do(ctx, "DELETE", "/api/migrate/shares/"+id, nil, nil)
+func (c *Client) DeleteDrop(ctx context.Context, id string) error {
+	_, err := c.do(ctx, "DELETE", "/api/migrate/drops/"+id, nil, nil)
 	return err
 }
 

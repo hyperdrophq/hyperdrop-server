@@ -30,7 +30,7 @@ const (
 const (
 	reasonDiskLow      = "disk-low"
 	reasonMemoryLow    = "memory-low"
-	reasonSharesHigh   = "shares-high"
+	reasonDropsHigh    = "drops-high"
 	reasonIndexEvicted = "index-degraded"
 )
 
@@ -42,7 +42,7 @@ const (
 	diskWarnReserveMultiple = 2.0
 	memWarnFraction         = 0.15
 	memCriticalFraction     = 0.08
-	sharesWarnFraction      = 0.75
+	dropsWarnFraction       = 0.75
 )
 
 type healthReason struct {
@@ -62,14 +62,14 @@ type healthInputs struct {
 	ReserveBytes int64
 	MemTotal     int64
 	MemAvailable int64
-	Shares       int
-	MaxShares    int
+	Drops        int
+	MaxDrops     int
 	// AdmissionLimit is the count at which the server actually starts
-	// refusing new shares. Critical is defined as "reached it", rather than
-	// as a fraction of MaxShares that merely happens to be near it: the two
+	// refusing new drops. Critical is defined as "reached it", rather than
+	// as a fraction of MaxDrops that merely happens to be near it: the two
 	// were separate constants and disagreed, so a server refusing creation
 	// could report itself healthy (measured live at a small ceiling: 2 of 3
-	// shares, creation answering 507, health "ok").
+	// drops, creation answering 507, health "ok").
 	AdmissionLimit int
 	// OverCapacity > 0 means the index is a window onto the volume.
 	OverCapacity int
@@ -97,11 +97,11 @@ func evaluateHealth(in healthInputs) healthVerdict {
 		switch {
 		case in.FreeBytes < in.ReserveBytes:
 			add(healthCritical, reasonDiskLow, fmt.Sprintf(
-				"only %s of disk left, below the %s this server keeps free: new shares are being refused",
+				"only %s of disk left, below the %s this server keeps free: new drops are being refused",
 				byteText(in.FreeBytes), byteText(in.ReserveBytes)))
 		case float64(in.FreeBytes) < float64(in.ReserveBytes)*diskWarnReserveMultiple:
 			add(healthWarn, reasonDiskLow, fmt.Sprintf(
-				"%s of disk left. Below %s, this server stops accepting shares",
+				"%s of disk left. Below %s, this server stops accepting drops",
 				byteText(in.FreeBytes), byteText(in.ReserveBytes)))
 		}
 	}
@@ -124,15 +124,15 @@ func evaluateHealth(in healthInputs) healthVerdict {
 	// full" arrives while there is still room to act.
 	if in.OverCapacity > 0 {
 		add(healthCritical, reasonIndexEvicted, DegradedMessage(in.OverCapacity))
-	} else if in.MaxShares > 0 {
+	} else if in.MaxDrops > 0 {
 		switch {
-		case in.AdmissionLimit > 0 && in.Shares >= in.AdmissionLimit:
-			add(healthCritical, reasonSharesHigh, fmt.Sprintf(
-				"%d of %d shares: this server is no longer accepting new ones",
-				in.Shares, in.MaxShares))
-		case float64(in.Shares) >= float64(in.MaxShares)*sharesWarnFraction:
-			add(healthWarn, reasonSharesHigh, fmt.Sprintf(
-				"%d of the %d shares this server has memory for", in.Shares, in.MaxShares))
+		case in.AdmissionLimit > 0 && in.Drops >= in.AdmissionLimit:
+			add(healthCritical, reasonDropsHigh, fmt.Sprintf(
+				"%d of %d drops: this server is no longer accepting new ones",
+				in.Drops, in.MaxDrops))
+		case float64(in.Drops) >= float64(in.MaxDrops)*dropsWarnFraction:
+			add(healthWarn, reasonDropsHigh, fmt.Sprintf(
+				"%d of the %d drops this server has memory for", in.Drops, in.MaxDrops))
 		}
 	}
 	return v
@@ -141,7 +141,7 @@ func evaluateHealth(in healthInputs) healthVerdict {
 // byteText renders a size the way a person reads one: decimal units (1000).
 // Kept here rather than borrowed from the client so a server message never
 // depends on which client is asking. humanSize (listing.go) is the binary
-// twin; both share formatBytes.
+// twin; both drop formatBytes.
 func byteText(n int64) string { return bytefmt.Decimal(n) }
 
 // health gathers the live numbers and evaluates them.
@@ -149,14 +149,14 @@ func (h *handler) healthVerdict(du store.DiskUsage, memTotal, memAvail int64) he
 	return evaluateHealth(healthInputs{
 		FreeBytes: du.FreeBytes, ReserveBytes: du.ReserveBytes,
 		MemTotal: memTotal, MemAvailable: memAvail,
-		Shares: h.st.CountShares(), MaxShares: h.st.MaxShares(),
+		Drops: h.st.CountDrops(), MaxDrops: h.st.MaxDrops(),
 		AdmissionLimit: h.st.AdmissionLimit(),
 		OverCapacity:   h.st.OverCapacity(),
 	})
 }
 
 // indexReport is the measured cost of the index, not a figure derived from
-// the per-share constant: an unforeseen allocation or unusually long share
+// the per-drop constant: an unforeseen allocation or unusually long drop
 // names have to show up as real pressure rather than be hidden by the model.
 func indexReport(st *store.Store) map[string]any {
 	var m runtime.MemStats

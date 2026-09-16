@@ -1,8 +1,8 @@
 package store
 
-// How many shares this process may index. The listing index is the one
-// structure whose size scales with the share count, so its budget IS the
-// server's share ceiling - and a ceiling that announces itself (507
+// How many drops this process may index. The listing index is the one
+// structure whose size scales with the drop count, so its budget IS the
+// server's drop ceiling - and a ceiling that announces itself (507
 // "index-full", a health warning) is the difference between a server that
 // says it is full and one the kernel OOM-kills on every boot.
 
@@ -15,17 +15,17 @@ import (
 )
 
 const (
-	// indexBytesPerShare is the measured cost of one index row including its
+	// indexBytesPerDrop is the measured cost of one index row including its
 	// map entry, sorted-slice slot and string data. Measured 2026-08-03 with
 	// TestIndexRowCostStaysUnderBudget, which fails above
-	// indexBytesPerShareCeiling; keep the two in step.
-	indexBytesPerShare = 160
-	// indexBudgetFraction is the share of the process memory limit the index
+	// indexBytesPerDropCeiling; keep the two in step.
+	indexBytesPerDrop = 160
+	// indexBudgetFraction is the drop of the process memory limit the index
 	// may occupy. The rest is request handling: a listing page, an upload's
 	// buffers, a zip stream. 40% leaves roughly 290 MB free on a 1 GB box at
-	// the full 2M shares.
+	// the full 2M drops.
 	indexBudgetFraction = 0.40
-	// indexAdmissionFraction is where share CREATION starts being refused, so
+	// indexAdmissionFraction is where drop CREATION starts being refused, so
 	// the last 10% of the budget absorbs whatever is already in flight.
 	indexAdmissionFraction = 0.90
 	// provisionMemFraction mirrors the GOMEMLIMIT provision.sh computes (60%
@@ -65,7 +65,7 @@ func parseMemInfo(data []byte) (totalBytes, availableBytes int64) {
 	return totalBytes, availableBytes
 }
 
-// MaxSharesOverride reads HYPERDROP_MAX_SHARES: an explicit share ceiling,
+// MaxDropsOverride reads HYPERDROP_MAX_DROPS: an explicit drop ceiling,
 // bypassing the memory-budget computation. Returns -1 when unset or
 // unparseable, 0 for a deliberate "no ceiling".
 //
@@ -73,10 +73,10 @@ func parseMemInfo(data []byte) (totalBytes, availableBytes int64) {
 // want to hold HyperDrop's index to a number they chose rather than a
 // fraction of the whole machine. And the degraded path - the one that keeps a
 // too-large volume from OOM-looping - is otherwise unreachable in a live
-// test: at 160 bytes a share, any GOMEMLIMIT a Go program can actually run
+// test: at 160 bytes a drop, any GOMEMLIMIT a Go program can actually run
 // under implies a ceiling in the tens of thousands.
-func MaxSharesOverride() int {
-	v := os.Getenv("HYPERDROP_MAX_SHARES")
+func MaxDropsOverride() int {
+	v := os.Getenv("HYPERDROP_MAX_DROPS")
 	if v == "" {
 		return -1
 	}
@@ -101,42 +101,42 @@ func MemoryLimit() int64 {
 	return 0
 }
 
-// maxSharesFor is the share ceiling implied by a memory limit. 0 means
-// unbounded: with no limit to reason from, refusing shares on a guess would
+// maxDropsFor is the drop ceiling implied by a memory limit. 0 means
+// unbounded: with no limit to reason from, refusing drops on a guess would
 // be worse than the OOM it is meant to prevent.
-func maxSharesFor(memLimit int64) int {
+func maxDropsFor(memLimit int64) int {
 	if memLimit <= 0 {
 		return 0
 	}
-	n := int(float64(memLimit) * indexBudgetFraction / indexBytesPerShare)
+	n := int(float64(memLimit) * indexBudgetFraction / indexBytesPerDrop)
 	if n < 1 {
 		n = 1
 	}
 	return n
 }
 
-// MaxShares is how many shares this server will index; 0 = unbounded.
-func (s *Store) MaxShares() int { return s.maxShares }
+// MaxDrops is how many drops this server will index; 0 = unbounded.
+func (s *Store) MaxDrops() int { return s.maxDrops }
 
-// SetMaxShares overrides the computed ceiling. Tests use it; nothing on the
+// SetMaxDrops overrides the computed ceiling. Tests use it; nothing on the
 // request path does.
-func (s *Store) SetMaxShares(n int) {
-	s.maxShares = n
+func (s *Store) SetMaxDrops(n int) {
+	s.maxDrops = n
 	s.index.mu.Lock()
 	s.index.max = n
 	s.index.mu.Unlock()
 }
 
-// AdmissionLimit is the share count at which creation starts being refused,
+// AdmissionLimit is the drop count at which creation starts being refused,
 // leaving the top of the budget for work already in flight. 0 = no limit.
 func (s *Store) AdmissionLimit() int {
-	if s.maxShares <= 0 {
+	if s.maxDrops <= 0 {
 		return 0
 	}
-	return int(float64(s.maxShares) * indexAdmissionFraction)
+	return int(float64(s.maxDrops) * indexAdmissionFraction)
 }
 
-// AtCapacity reports whether new shares must be refused: either the
+// AtCapacity reports whether new drops must be refused: either the
 // admission limit is reached, or the index is already evicting, which means
 // the volume did not fit in the first place.
 func (s *Store) AtCapacity() bool {
@@ -144,20 +144,20 @@ func (s *Store) AtCapacity() bool {
 		return true
 	}
 	lim := s.AdmissionLimit()
-	return lim > 0 && s.CountShares() >= lim
+	return lim > 0 && s.CountDrops() >= lim
 }
 
 // Degraded reports whether the index is a WINDOW onto the volume rather than
-// all of it - the boot scan found more shares than the budget allows. In
+// all of it - the boot scan found more drops than the budget allows. In
 // this state the server serves reads and deletes and refuses every write;
-// see the shareIndex eviction rules.
+// see the dropIndex eviction rules.
 func (s *Store) Degraded() bool {
 	s.index.mu.Lock()
 	defer s.index.mu.Unlock()
 	return s.index.evicted > 0
 }
 
-// OverCapacity reports how many shares exceed the ceiling: what the owner
+// OverCapacity reports how many drops exceed the ceiling: what the owner
 // has to delete to get the server back to a complete index. 0 when healthy.
 func (s *Store) OverCapacity() int {
 	s.index.mu.Lock()

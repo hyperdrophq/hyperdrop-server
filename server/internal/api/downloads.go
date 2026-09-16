@@ -7,18 +7,18 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// downloads counts the byte-serving requests in flight per share, so an owner
-// about to delete files from a share (or add some) can be told that someone is
+// downloads counts the byte-serving requests in flight per drop, so an owner
+// about to delete files from a drop (or add some) can be told that someone is
 // pulling it right now.
 //
 // In memory and per instance on purpose: no stream survives a restart, so a
-// count that resets with one is the correct count. A share nobody is reading
+// count that resets with one is the correct count. A drop nobody is reading
 // holds no entry, which is what keeps the map bounded by concurrency rather
-// than by how many shares exist.
+// than by how many drops exist.
 //
-// Each entry carries its share's OWNER, which is what lets the route answer
-// for several shares at once without reading a single meta file: the counter
-// already knows whose share each id is, and an id nobody is reading needs no
+// Each entry carries its drop's OWNER, which is what lets the route answer
+// for several drops at once without reading a single meta file: the counter
+// already knows whose drop each id is, and an id nobody is reading needs no
 // answer beyond zero.
 type downloads struct {
 	mu sync.Mutex
@@ -34,41 +34,41 @@ func newDownloads() *downloads {
 	return &downloads{n: map[string]inFlight{}}
 }
 
-// begin records one in-flight read of shareID and returns the release. The
+// begin records one in-flight read of dropID and returns the release. The
 // release is idempotent: a handler that both defers it and calls it early must
 // not push the count below zero and hide a real download.
-func (d *downloads) begin(shareID, owner string) func() {
+func (d *downloads) begin(dropID, owner string) func() {
 	d.mu.Lock()
-	e := d.n[shareID]
+	e := d.n[dropID]
 	e.owner = owner
 	e.count++
-	d.n[shareID] = e
+	d.n[dropID] = e
 	d.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			e := d.n[shareID]
+			e := d.n[dropID]
 			if e.count <= 1 {
-				delete(d.n, shareID)
+				delete(d.n, dropID)
 				return
 			}
 			e.count--
-			d.n[shareID] = e
+			d.n[dropID] = e
 		})
 	}
 }
 
-func (d *downloads) active(shareID string) int {
+func (d *downloads) active(dropID string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.n[shareID].count
+	return d.n[dropID].count
 }
 
-// activeFor totals the reads in flight across ids, counting only the shares
+// activeFor totals the reads in flight across ids, counting only the drops
 // this account owns: an id belonging to somebody else answers the same as an
-// id nobody is reading, so the total tells a caller nothing about shares that
+// id nobody is reading, so the total tells a caller nothing about drops that
 // are not theirs.
 func (d *downloads) activeFor(owner string, ids []string) int {
 	d.mu.Lock()
@@ -87,15 +87,15 @@ func (d *downloads) activeFor(owner string, ids []string) int {
 // hand-built URL cannot make the server walk an unbounded list.
 const maxDownloadQueryIDs = 1000
 
-// ownersOwnRead reports whether this is the share's OWNER pulling their own
+// ownersOwnRead reports whether this is the drop's OWNER pulling their own
 // bytes with their own token: Quick Look, a drag out of the app's own list,
 // `hyperdrop fetch`. Those reads are not counted, or a client warns an owner
 // about themselves the moment they go to delete what they just previewed.
 //
-// An admin's fetch of somebody else's share IS counted: the question the
+// An admin's fetch of somebody else's drop IS counted: the question the
 // count answers is "is anyone pulling this right now", and an admin is
 // somebody else to the owner reading the answer.
-func (h *handler) ownersOwnRead(r *http.Request, sh store.Share) bool {
+func (h *handler) ownersOwnRead(r *http.Request, sh store.Drop) bool {
 	tok := bearerToken(r)
 	if tok == "" {
 		return false
@@ -104,16 +104,16 @@ func (h *handler) ownersOwnRead(r *http.Request, sh store.Share) bool {
 	return err == nil && u.Username == sh.Owner
 }
 
-// shareDownloads answers how many reads of the named shares are in flight,
+// dropDownloads answers how many reads of the named drops are in flight,
 // which is what lets an owner's client warn before deleting files someone is
 // pulling, and say afterwards that an add missed the downloads already
 // running. One question covers a whole bulk delete, so a client never has to
 // choose between asking N times and not asking.
 //
-// A route of its own rather than a field on the share view: the listing is
+// A route of its own rather than a field on the drop view: the listing is
 // served to clients from their offline replica, and a number that stale would
 // be worse than no number at all.
-func (h *handler) shareDownloads(w http.ResponseWriter, r *http.Request) {
+func (h *handler) dropDownloads(w http.ResponseWriter, r *http.Request) {
 	ids := r.URL.Query()["id"]
 	if len(ids) == 0 {
 		writeErrorCode(w, http.StatusBadRequest, "bad-request", "no id given")

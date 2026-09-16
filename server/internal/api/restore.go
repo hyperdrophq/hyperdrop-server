@@ -16,18 +16,18 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// restoreBodyLimit caps the JSON bodies (share records, hash lists). Blob
+// restoreBodyLimit caps the JSON bodies (drop records, hash lists). Blob
 // bodies are streamed and not subject to it.
 const restoreBodyLimit = 32 << 20
 
 // restorePreflight answers whether an archive could land at all BEFORE its
-// gigabytes upload: schema, share ceiling and quota headroom in one round
+// gigabytes upload: schema, drop ceiling and quota headroom in one round
 // trip. Advisory; the blob and record routes stay authoritative.
 func (h *handler) restorePreflight(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	var in struct {
 		Schema     int   `json:"schema"`
-		Shares     int64 `json:"shares"`
+		Drops      int64 `json:"drops"`
 		TotalBytes int64 `json:"totalBytes"`
 	}
 	if !decodeJSONBody(w, r, restoreBodyLimit, &in) {
@@ -46,7 +46,7 @@ func (h *handler) restorePreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No capacity check here: only the record route knows whether an id adds
-	// a share or overwrites one, and an idempotent re-run adds none.
+	// a drop or overwrites one, and an idempotent re-run adds none.
 	// totalBytes is the bytes the caller is ABOUT TO UPLOAD (their missing
 	// set), so a re-run whose blobs all landed asks about zero.
 	if err := h.st.CheckRestoreAdmission(u.Username, in.TotalBytes); err != nil {
@@ -88,7 +88,7 @@ func (h *handler) restorePutBlob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Admission BEFORE the bytes: staging holds data no share record owns
+	// Admission BEFORE the bytes: staging holds data no drop record owns
 	// yet, so without this an account could fill the disk through staging.
 	add := total - h.st.RestoreBlobOffset(u.Username, hash)
 	if err := h.st.CheckRestoreAdmission(u.Username, add); err != nil {
@@ -121,24 +121,24 @@ func (h *handler) restorePutBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *handler) restorePutShare(w http.ResponseWriter, r *http.Request) {
+func (h *handler) restorePutDrop(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	var sh store.Share
+	var sh store.Drop
 	if !decodeJSONBody(w, r, restoreBodyLimit, &sh) {
 		return
 	}
 	if sh.ID != r.PathValue("id") {
-		writeError(w, http.StatusBadRequest, "share id in the body does not match the path")
+		writeError(w, http.StatusBadRequest, "drop id in the body does not match the path")
 		return
 	}
 	// A record that expired since the backup was taken would be sweep food
 	// the moment it landed; refusing names the reason instead.
 	if sh.Expired() {
 		writeErrorCode(w, http.StatusConflict, "expired",
-			"this share's expiry has passed since the backup was taken")
+			"this drop's expiry has passed since the backup was taken")
 		return
 	}
-	// The ceiling counts SHARES, so only a record that would add one is
+	// The ceiling counts DROPS, so only a record that would add one is
 	// refused at capacity; overwriting an existing id adds none.
 	if h.st.AtCapacity() {
 		if _, err := h.st.GetMeta(sh.ID); errors.Is(err, store.ErrNotFound) {
@@ -146,7 +146,7 @@ func (h *handler) restorePutShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	restored, err := h.st.RestoreShare(u.Username, sh)
+	restored, err := h.st.RestoreDrop(u.Username, sh)
 	var mb *store.MissingBlobsError
 	switch {
 	case err == nil:
@@ -157,26 +157,26 @@ func (h *handler) restorePutShare(w http.ResponseWriter, r *http.Request) {
 			"error": mb.Error(), "code": "missing-blobs", "missing": mb.Hashes})
 	case errors.Is(err, store.ErrOwnedElsewhere):
 		writeErrorCode(w, http.StatusConflict, "owned-elsewhere",
-			"a different account already holds this share id on this server")
+			"a different account already holds this drop id on this server")
 	default:
 		status, code, msg := storeErrStatus(err)
 		writeErrorCode(w, status, code, msg)
 	}
 }
 
-// restorePutSidecars puts back one share's derived files: its poster, and a
+// restorePutSidecars puts back one drop's derived files: its poster, and a
 // gallery's tiles and dates. Body is a tar of sidecar names
 // (`poster.jpg`, `gallery.json`, `thumbs/<slug>.jpg`).
 //
-// A separate route from the share record rather than a field on it, for the
+// A separate route from the drop record rather than a field on it, for the
 // reason the sidecars are separate in the first place: they are bytes, not
 // metadata, and a 2,000-photo gallery's tiles are 80 MB that has no business
-// inside a JSON record. One tar per share keeps it to one request, one meta
+// inside a JSON record. One tar per drop keeps it to one request, one meta
 // read and one notification.
 //
-// The share must already exist: this runs after PUT /api/restore/shares/{id}.
+// The drop must already exist: this runs after PUT /api/restore/drops/{id}.
 func (h *handler) restorePutSidecars(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShareMeta(w, r)
+	sh, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}

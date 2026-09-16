@@ -10,7 +10,7 @@ import (
 
 func TestZipDownload(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
+	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
 		"a.txt":        "alpha",
 		"sub/b.txt":    "bravo",
 		"sub/c%20d.md": "charlie delta",
@@ -52,16 +52,16 @@ func TestZipDownload(t *testing.T) {
 	}
 }
 
-func TestZipUnknownShare404(t *testing.T) {
+func TestZipUnknownDrop404(t *testing.T) {
 	h := newTestAPI(t)
 	if rec := doReq(t, h, "GET", "/zip/zzzzzzzzzz", "", ""); rec.Code != 404 {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
 
-func TestZipUnnamedShareUsesID(t *testing.T) {
+func TestZipUnnamedDropUsesID(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := shareWithFiles(t, h, "", map[string]string{"a.txt": "x", "b.txt": "y"})
+	id, _ := dropWithFiles(t, h, "", map[string]string{"a.txt": "x", "b.txt": "y"})
 	rec := doReq(t, h, "GET", "/zip/"+id, "", "")
 	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, id+".zip") {
 		t.Errorf("Content-Disposition = %q, want %s.zip", cd, id)

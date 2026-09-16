@@ -25,7 +25,7 @@ func TestSaveLoadStateRoundTrip(t *testing.T) {
 		Phase: PhaseBulk, DestBaseURL: "https://drop.example.com",
 		DestToken: "hd_m_secret", DestServerID: "977cef5092ebdaa5",
 		ReadOnly: true, BytesDone: 5, BytesTotal: 10, FilesDone: 1, FilesTotal: 4,
-		CurrentShare: "aB3kD9xQm2",
+		CurrentDrop: "aB3kD9xQm2",
 	}
 	if err := SaveState(path, want); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestSaveLoadStateRoundTrip(t *testing.T) {
 	if got.Phase != want.Phase || got.DestBaseURL != want.DestBaseURL ||
 		got.DestToken != want.DestToken || got.DestServerID != want.DestServerID ||
 		!got.ReadOnly || got.BytesDone != 5 || got.FilesTotal != 4 ||
-		got.CurrentShare != want.CurrentShare {
+		got.CurrentDrop != want.CurrentDrop {
 		t.Fatalf("round trip lost fields: %+v", got)
 	}
 }

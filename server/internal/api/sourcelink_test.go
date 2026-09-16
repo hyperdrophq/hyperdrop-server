@@ -8,7 +8,7 @@ import (
 
 func uploadEncoded(t *testing.T, h http.Handler, token, id, name, body, srcSHA, profile string) {
 	t.Helper()
-	path := fmt.Sprintf("/api/shares/%s/files/%s?sourceSha256=%s&encodeProfile=%s",
+	path := fmt.Sprintf("/api/drops/%s/files/%s?sourceSha256=%s&encodeProfile=%s",
 		id, name, srcSHA, profile)
 	rec := doReq(t, h, "PUT", path, token, body)
 	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
@@ -19,19 +19,19 @@ func uploadEncoded(t *testing.T, h http.Handler, token, id, name, body, srcSHA, 
 func linkBySource(t *testing.T, h http.Handler, token, id, name, srcSHA, profile string) int {
 	t.Helper()
 	body := fmt.Sprintf(`{"path":%q,"sourceSha256":%q,"encodeProfile":%q}`, name, srcSHA, profile)
-	return doReq(t, h, "POST", "/api/shares/"+id+"/encoded", token, body).Code
+	return doReq(t, h, "POST", "/api/drops/"+id+"/encoded", token, body).Code
 }
 
 const srcHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-// The whole point: a second share of the same source skips the encode AND the
+// The whole point: a second drop of the same source skips the encode AND the
 // upload, because the server already holds the answer.
 func TestLinkBySourceReusesAPreviousEncode(t *testing.T) {
 	h := newTestAPI(t)
-	first := createShare(t, h, "first")
+	first := createDrop(t, h, "first")
 	uploadEncoded(t, h, testToken, first, "clip.mp4", "encoded bytes", srcHash, "h264-1920-30")
 
-	second := createShare(t, h, "second")
+	second := createDrop(t, h, "second")
 	if code := linkBySource(t, h, testToken, second, "clip.mp4", srcHash, "h264-1920-30"); code != http.StatusCreated {
 		t.Fatalf("link by source = %d, want 201", code)
 	}
@@ -39,16 +39,16 @@ func TestLinkBySourceReusesAPreviousEncode(t *testing.T) {
 
 // THE security case. The claim is unverifiable, so it must bind only to the
 // account that made it: otherwise a guest could point a source hash the owner
-// possesses at arbitrary content and have the owner's next share serve it.
+// possesses at arbitrary content and have the owner's next drop serve it.
 func TestAnEncodeClaimNeverCrossesAccounts(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
 	bob := seedUser(t, um, "bob")
 
-	evil := createShareAs(t, h, bob, `{"name":"bobs"}`)
+	evil := createDropAs(t, h, bob, `{"name":"bobs"}`)
 	uploadEncoded(t, h, bob, evil, "clip.mp4", "attacker content", srcHash, "h264-1920-30")
 
-	mine := createShareAs(t, h, alice, `{"name":"alices"}`)
+	mine := createDropAs(t, h, alice, `{"name":"alices"}`)
 	code := linkBySource(t, h, alice, mine, "clip.mp4", srcHash, "h264-1920-30")
 	if code == http.StatusCreated {
 		t.Fatal("another account's claim satisfied this one: content could be published under the wrong name")
@@ -62,9 +62,9 @@ func TestAnEncodeClaimNeverCrossesAccounts(t *testing.T) {
 // rather than silently serving an encode made under the old ones.
 func TestADifferentProfileMisses(t *testing.T) {
 	h := newTestAPI(t)
-	first := createShare(t, h, "first")
+	first := createDrop(t, h, "first")
 	uploadEncoded(t, h, testToken, first, "clip.mp4", "encoded bytes", srcHash, "old")
-	second := createShare(t, h, "second")
+	second := createDrop(t, h, "second")
 	if code := linkBySource(t, h, testToken, second, "clip.mp4", srcHash, "new"); code != http.StatusNotFound {
 		t.Fatalf("link with a different profile = %d, want 404", code)
 	}
@@ -72,10 +72,10 @@ func TestADifferentProfileMisses(t *testing.T) {
 
 func TestSourceMetaIsValidated(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "s")
+	id := createDrop(t, h, "s")
 	// A hash with no profile cannot be matched safely.
 	body := fmt.Sprintf(`{"path":"a.mp4","sourceSha256":%q}`, srcHash)
-	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/encoded", testToken, body); rec.Code != http.StatusBadRequest {
+	if rec := doReq(t, h, "POST", "/api/drops/"+id+"/encoded", testToken, body); rec.Code != http.StatusBadRequest {
 		t.Errorf("hash without profile = %d, want 400", rec.Code)
 	}
 	// Not hex, wrong length, non-printable profile.
@@ -83,12 +83,12 @@ func TestSourceMetaIsValidated(t *testing.T) {
 		`{"path":"a.mp4","sourceSha256":"zzzz","encodeProfile":"p"}`,
 		fmt.Sprintf(`{"path":"a.mp4","sourceSha256":%q,"encodeProfile":"a b"}`, srcHash),
 	} {
-		if rec := doReq(t, h, "POST", "/api/shares/"+id+"/encoded", testToken, b); rec.Code != http.StatusBadRequest {
+		if rec := doReq(t, h, "POST", "/api/drops/"+id+"/encoded", testToken, b); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s = %d, want 400", b, rec.Code)
 		}
 	}
 	// The upload route validates the same way.
-	path := "/api/shares/" + id + "/files/a.mp4?sourceSha256=nothex&encodeProfile=p"
+	path := "/api/drops/" + id + "/files/a.mp4?sourceSha256=nothex&encodeProfile=p"
 	if rec := doReq(t, h, "PUT", path, testToken, "x"); rec.Code != http.StatusBadRequest {
 		t.Errorf("upload with a bad source hash = %d, want 400", rec.Code)
 	}
@@ -97,9 +97,9 @@ func TestSourceMetaIsValidated(t *testing.T) {
 // An ordinary upload carries no claim and is unaffected.
 func TestAnOrdinaryUploadMakesNoClaim(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "s")
+	id := createDrop(t, h, "s")
 	uploadGetSlug(t, h, id, "a.txt", "plain")
-	second := createShare(t, h, "s2")
+	second := createDrop(t, h, "s2")
 	if code := linkBySource(t, h, testToken, second, "a.txt", srcHash, "p"); code != http.StatusNotFound {
 		t.Errorf("link = %d, want 404", code)
 	}

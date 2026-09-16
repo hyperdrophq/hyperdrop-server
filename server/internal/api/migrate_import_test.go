@@ -57,7 +57,7 @@ func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:
 // openSession does the admin-authenticated handshake and returns the session token.
 func openSession(t *testing.T, h http.Handler) string {
 	t.Helper()
-	body := fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":1}`, migrateTestVersion)
+	body := fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":2}`, migrateTestVersion)
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("open session: %d %s", rec.Code, rec.Body)
@@ -108,7 +108,7 @@ func TestImportRoutesRejectTheAdminToken(t *testing.T) {
 func TestSessionRefusesAVersionMismatch(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken,
-		`{"sourceServerID":"srcserverid01","version":"9.9.9","schema":1}`)
+		`{"sourceServerID":"srcserverid01","version":"9.9.9","schema":2}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("version mismatch = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
@@ -116,9 +116,9 @@ func TestSessionRefusesAVersionMismatch(t *testing.T) {
 
 func TestSessionRefusesANonEmptyDestination(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
-	createShare(t, h, "already here")
+	createDrop(t, h, "already here")
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken,
-		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":1}`, migrateTestVersion))
+		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":2}`, migrateTestVersion))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("non-empty destination = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
@@ -201,7 +201,7 @@ func TestBlobPutReportsTheOffsetOnMismatch(t *testing.T) {
 	}
 }
 
-func TestShareImportReports409WithMissingHashes(t *testing.T) {
+func TestDropImportReports409WithMissingHashes(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
@@ -209,7 +209,7 @@ func TestShareImportReports409WithMissingHashes(t *testing.T) {
 	body := fmt.Sprintf(`{"id":"aB3kD9xQm2","name":"n","owner":"admin",
 		"createdAt":"2026-01-01T00:00:00Z",
 		"files":[{"path":"a.bin","size":10,"slug":"s1","sha256":%q}]}`, absent)
-	rec := doReq(t, h, "PUT", "/api/migrate/shares/aB3kD9xQm2", tok, body)
+	rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
@@ -223,26 +223,26 @@ func TestShareImportReports409WithMissingHashes(t *testing.T) {
 	}
 }
 
-func TestShareImportLandsAndDeleteIsIdempotent(t *testing.T) {
+func TestDropImportLandsAndDeleteIsIdempotent(t *testing.T) {
 	h, st, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
-	payload := []byte("share content")
+	payload := []byte("drop content")
 	hash := sha(payload)
 	putBlob(t, h, tok, hash, payload, 0, 0)
 
 	body := fmt.Sprintf(`{"id":"aB3kD9xQm2","name":"n","owner":"admin",
 		"createdAt":"2026-01-01T00:00:00Z",
 		"files":[{"path":"a.bin","size":%d,"slug":"s1","sha256":%q}]}`, len(payload), hash)
-	if rec := doReq(t, h, "PUT", "/api/migrate/shares/aB3kD9xQm2", tok, body); rec.Code != http.StatusOK {
+	if rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body); rec.Code != http.StatusOK {
 		t.Fatalf("import: %d %s", rec.Code, rec.Body)
 	}
 	if _, err := st.Get("aB3kD9xQm2"); err != nil {
-		t.Fatalf("share not stored: %v", err)
+		t.Fatalf("drop not stored: %v", err)
 	}
 
 	for i := 0; i < 2; i++ {
-		rec := doReq(t, h, "DELETE", "/api/migrate/shares/aB3kD9xQm2", tok, "")
+		rec := doReq(t, h, "DELETE", "/api/migrate/drops/aB3kD9xQm2", tok, "")
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("delete %d = %d, want 204", i, rec.Code)
 		}
@@ -293,19 +293,19 @@ func TestMigrateStateReportsFingerprints(t *testing.T) {
 	body := fmt.Sprintf(`{"id":"aB3kD9xQm2","name":"n","owner":"admin",
 		"createdAt":"2026-01-01T00:00:00Z",
 		"files":[{"path":"a.bin","size":%d,"slug":"s1","sha256":%q}]}`, len(payload), hash)
-	doReq(t, h, "PUT", "/api/migrate/shares/aB3kD9xQm2", tok, body)
+	doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body)
 
 	rec := doReq(t, h, "GET", "/api/migrate/state", tok, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("state: %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
-		Shares       int                          `json:"shares"`
+		Drops        int                          `json:"drops"`
 		Fingerprints map[string]store.Fingerprint `json:"fingerprints"`
 	}
 	unmarshal(t, rec, &out)
-	if out.Shares != 1 {
-		t.Fatalf("shares = %d, want 1", out.Shares)
+	if out.Drops != 1 {
+		t.Fatalf("drops = %d, want 1", out.Drops)
 	}
 	if _, ok := out.Fingerprints["aB3kD9xQm2"]; !ok {
 		t.Fatalf("fingerprints = %v", out.Fingerprints)

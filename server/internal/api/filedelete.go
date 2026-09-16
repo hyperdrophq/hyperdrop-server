@@ -7,17 +7,17 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// deleteFile removes ONE file entry from a share the caller owns:
-// DELETE /api/shares/{id}/files/{path...}. The file's slug dies with it
-// (its links answer 404), the share's other links keep working, and when
-// the removed entry was the share's entry page the link falls back to the
-// file listing. Responds with the updated sanitized share.
+// deleteFile removes ONE file entry from a drop the caller owns:
+// DELETE /api/drops/{id}/files/{path...}. The file's slug dies with it
+// (its links answer 404), the drop's other links keep working, and when
+// the removed entry was the drop's entry page the link falls back to the
+// file listing. Responds with the updated sanitized drop.
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
-	sh, u, ok := h.ownedShareMeta(w, r)
+	sh, u, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
-	// A linked entry lives on the server's own disk: the share can drop
+	// A linked entry lives on the server's own disk: the drop can drop
 	// the source, never the file. A stored file beside it deletes as ever.
 	if sh.Linked() {
 		if full, err := h.st.Get(sh.ID); err == nil {

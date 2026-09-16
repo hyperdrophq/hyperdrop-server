@@ -31,7 +31,7 @@ func TestRestoreBlobStagesOutsideBlobs(t *testing.T) {
 	s := newTestStore(t)
 	hash := stageWhole(t, s, "alice", []byte("hello backup"))
 	if s.HasBlob(hash) {
-		t.Fatalf("blob adopted into blobs/ before its share record landed")
+		t.Fatalf("blob adopted into blobs/ before its drop record landed")
 	}
 	if !s.RestoreHasBlob("alice", hash) {
 		t.Fatalf("verified staged blob not visible to RestoreHasBlob")
@@ -76,9 +76,9 @@ func TestRestoreBlobCorruptDiscards(t *testing.T) {
 	}
 }
 
-// carryShare moves one share from src to dst the way a restore does: stage
-// every unique blob, then RestoreShare the record verbatim.
-func carryShare(t *testing.T, src, dst *Store, owner string, sh Share) error {
+// carryDrop moves one drop from src to dst the way a restore does: stage
+// every unique blob, then RestoreDrop the record verbatim.
+func carryDrop(t *testing.T, src, dst *Store, owner string, sh Drop) error {
 	t.Helper()
 	staged := map[string]bool{}
 	for _, f := range sh.Files {
@@ -94,19 +94,19 @@ func carryShare(t *testing.T, src, dst *Store, owner string, sh Share) error {
 		}
 		staged[f.SHA256] = true
 	}
-	_, err := dst.RestoreShare(owner, sh)
+	_, err := dst.RestoreDrop(owner, sh)
 	return err
 }
 
-func TestRestoreShareRoundTripsFingerprint(t *testing.T) {
+func TestRestoreDropRoundTripsFingerprint(t *testing.T) {
 	src := newTestStore(t)
 	exp := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
-	created, err := src.CreateShare(CreateOptions{
+	created, err := src.CreateDrop(CreateOptions{
 		Name: "holiday", Owner: "alice", Folder: true,
 		PasswordHash: "$2a$10$fakehashfakehashfakehash", ExpiresAt: &exp,
 	})
 	if err != nil {
-		t.Fatalf("CreateShare: %v", err)
+		t.Fatalf("CreateDrop: %v", err)
 	}
 	// Two paths with identical content (one blob), plus a distinct one.
 	same := []byte("duplicate bytes")
@@ -124,14 +124,14 @@ func TestRestoreShareRoundTripsFingerprint(t *testing.T) {
 	}
 
 	dst := newTestStore(t)
-	if err := carryShare(t, src, dst, "alice", full); err != nil {
-		t.Fatalf("RestoreShare: %v", err)
+	if err := carryDrop(t, src, dst, "alice", full); err != nil {
+		t.Fatalf("RestoreDrop: %v", err)
 	}
 	got, err := dst.Get(created.ID)
 	if err != nil {
 		t.Fatalf("restored Get: %v", err)
 	}
-	if shareFingerprint(got) != shareFingerprint(full) {
+	if dropFingerprint(got) != dropFingerprint(full) {
 		t.Fatalf("fingerprint mismatch:\n src %+v\n dst %+v", full, got)
 	}
 	// The fields the fingerprint omits must survive too.
@@ -142,7 +142,7 @@ func TestRestoreShareRoundTripsFingerprint(t *testing.T) {
 		}
 	}
 	// Bytes identical, and hardlinked into the blob store (nlink >= 2).
-	path := filepath.Join(dst.shareDir(created.ID), "files", "a", "one.txt")
+	path := filepath.Join(dst.dropDir(created.ID), "files", "a", "one.txt")
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != string(same) {
 		t.Fatalf("restored bytes wrong: %q err %v", data, err)
@@ -157,31 +157,31 @@ func TestRestoreShareRoundTripsFingerprint(t *testing.T) {
 	}
 }
 
-func TestRestoreShareRefusesForeignOwner(t *testing.T) {
+func TestRestoreDropRefusesForeignOwner(t *testing.T) {
 	src := newTestStore(t)
-	created, _ := src.CreateShare(CreateOptions{Name: "mine", Owner: "bob"})
+	created, _ := src.CreateDrop(CreateOptions{Name: "mine", Owner: "bob"})
 	full, _ := src.Get(created.ID)
 
 	dst := newTestStore(t)
-	if err := carryShare(t, src, dst, "bob", full); err != nil {
+	if err := carryDrop(t, src, dst, "bob", full); err != nil {
 		t.Fatalf("first restore: %v", err)
 	}
-	_, err := dst.RestoreShare("alice", full)
+	_, err := dst.RestoreDrop("alice", full)
 	if !errors.Is(err, ErrOwnedElsewhere) {
 		t.Fatalf("foreign-owner restore: %v, want ErrOwnedElsewhere", err)
 	}
 }
 
-func TestRestoreShareReportsMissingBlobs(t *testing.T) {
+func TestRestoreDropReportsMissingBlobs(t *testing.T) {
 	src := newTestStore(t)
-	created, _ := src.CreateShare(CreateOptions{Name: "x", Owner: "alice"})
+	created, _ := src.CreateDrop(CreateOptions{Name: "x", Owner: "alice"})
 	same := []byte("dup")
 	src.AddFile(created.ID, "a.txt", strings.NewReader(string(same)), 3, CommitMeta{})
 	src.AddFile(created.ID, "b.txt", strings.NewReader(string(same)), 3, CommitMeta{})
 	full, _ := src.Get(created.ID)
 
 	dst := newTestStore(t)
-	_, err := dst.RestoreShare("alice", full)
+	_, err := dst.RestoreDrop("alice", full)
 	var mb *MissingBlobsError
 	if !errors.As(err, &mb) {
 		t.Fatalf("restore without blobs: %v, want MissingBlobsError", err)
@@ -191,18 +191,18 @@ func TestRestoreShareReportsMissingBlobs(t *testing.T) {
 	}
 }
 
-func TestRestoreShareOverwriteRemovesStaleFiles(t *testing.T) {
+func TestRestoreDropOverwriteRemovesStaleFiles(t *testing.T) {
 	src := newTestStore(t)
-	created, _ := src.CreateShare(CreateOptions{Name: "v", Owner: "alice"})
+	created, _ := src.CreateDrop(CreateOptions{Name: "v", Owner: "alice"})
 	src.AddFile(created.ID, "keep.txt", strings.NewReader("keep"), 4, CommitMeta{})
 	src.AddFile(created.ID, "stale.txt", strings.NewReader("stale"), 5, CommitMeta{})
 	full, _ := src.Get(created.ID)
 
 	dst := newTestStore(t)
-	if err := carryShare(t, src, dst, "alice", full); err != nil {
+	if err := carryDrop(t, src, dst, "alice", full); err != nil {
 		t.Fatalf("first restore: %v", err)
 	}
-	// The archive's next version of the share holds only keep.txt.
+	// The archive's next version of the drop holds only keep.txt.
 	v2 := full
 	v2.Files = nil
 	for _, f := range full.Files {
@@ -210,27 +210,27 @@ func TestRestoreShareOverwriteRemovesStaleFiles(t *testing.T) {
 			v2.Files = append(v2.Files, f)
 		}
 	}
-	if err := carryShare(t, src, dst, "alice", v2); err != nil {
+	if err := carryDrop(t, src, dst, "alice", v2); err != nil {
 		t.Fatalf("overwrite restore: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dst.shareDir(created.ID), "files", "stale.txt")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dst.dropDir(created.ID), "files", "stale.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale dirent survived the overwrite: %v", err)
 	}
 	got, _ := dst.Get(created.ID)
 	if len(got.Files) != 1 || got.Files[0].Path != "keep.txt" {
-		t.Fatalf("overwritten share files = %+v", got.Files)
+		t.Fatalf("overwritten drop files = %+v", got.Files)
 	}
 }
 
-func TestRestoreShareEnforcesQuota(t *testing.T) {
+func TestRestoreDropEnforcesQuota(t *testing.T) {
 	src := newTestStore(t)
-	created, _ := src.CreateShare(CreateOptions{Name: "big", Owner: "alice"})
+	created, _ := src.CreateDrop(CreateOptions{Name: "big", Owner: "alice"})
 	src.AddFile(created.ID, "f.bin", strings.NewReader("0123456789"), 10, CommitMeta{})
 	full, _ := src.Get(created.ID)
 
 	dst := newTestStore(t)
 	dst.Limits = func(owner string) (int64, int64) { return 5, 0 }
-	err := carryShare(t, src, dst, "alice", full)
+	err := carryDrop(t, src, dst, "alice", full)
 	if !errors.Is(err, ErrQuota) {
 		t.Fatalf("over-quota restore: %v, want ErrQuota", err)
 	}

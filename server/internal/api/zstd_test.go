@@ -39,10 +39,10 @@ func putRaw(t *testing.T, h http.Handler, path string, body []byte, headers map[
 
 func TestZstdUploadHeaderless(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "z")
+	id := createDrop(t, h, "z")
 	content := strings.Repeat("compressible text ", 200)
 
-	rec := putRaw(t, h, "/api/shares/"+id+"/files/a.txt", zstdBytes(t, content),
+	rec := putRaw(t, h, "/api/drops/"+id+"/files/a.txt", zstdBytes(t, content),
 		map[string]string{"Content-Encoding": "zstd"})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
@@ -63,13 +63,13 @@ func TestZstdUploadHeaderless(t *testing.T) {
 
 func TestZstdUploadOffsetModeAndResume(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "z")
+	id := createDrop(t, h, "z")
 	content := strings.Repeat("resumable compressible ", 300)
 	half := len(content) / 2
 	total := strconv.Itoa(len(content))
 
 	// Chunk 1: its own zstd stream, offsets in ORIGINAL bytes.
-	r1 := putRaw(t, h, "/api/shares/"+id+"/files/big.txt", zstdBytes(t, content[:half]),
+	r1 := putRaw(t, h, "/api/drops/"+id+"/files/big.txt", zstdBytes(t, content[:half]),
 		map[string]string{"Content-Encoding": "zstd", "Upload-Offset": "0", "Upload-Total": total})
 	if r1.Code != http.StatusAccepted {
 		t.Fatalf("chunk1 status %d body %s", r1.Code, r1.Body)
@@ -82,7 +82,7 @@ func TestZstdUploadOffsetModeAndResume(t *testing.T) {
 		t.Fatalf("offset after chunk1 = %d, want %d (original bytes)", part.Offset, half)
 	}
 	// Chunk 2: fresh independent zstd stream from the offset.
-	r2 := putRaw(t, h, "/api/shares/"+id+"/files/big.txt", zstdBytes(t, content[half:]),
+	r2 := putRaw(t, h, "/api/drops/"+id+"/files/big.txt", zstdBytes(t, content[half:]),
 		map[string]string{"Content-Encoding": "zstd", "Upload-Offset": strconv.Itoa(half), "Upload-Total": total})
 	if r2.Code != http.StatusCreated {
 		t.Fatalf("chunk2 status %d body %s", r2.Code, r2.Body)
@@ -108,9 +108,9 @@ func TestZstdOffsetModeChecksFreeDisk(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	st.ReservePercent = 10 // reserve = 10 GB of the 100 GB disk
 	st.DiskSpace = func(string) (int64, int64, error) { return 15 << 30, 100 << 30, nil }
-	id := createShare(t, h, "z")
+	id := createDrop(t, h, "z")
 
-	rec := putRaw(t, h, "/api/shares/"+id+"/files/big.bin", zstdBytes(t, "x"),
+	rec := putRaw(t, h, "/api/drops/"+id+"/files/big.bin", zstdBytes(t, "x"),
 		map[string]string{"Content-Encoding": "zstd",
 			"Upload-Offset": "0", "Upload-Total": strconv.FormatInt(6<<30, 10)})
 	if rec.Code != http.StatusRequestEntityTooLarge {
@@ -120,8 +120,8 @@ func TestZstdOffsetModeChecksFreeDisk(t *testing.T) {
 
 func TestZstdGarbageRejected(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "z")
-	rec := putRaw(t, h, "/api/shares/"+id+"/files/x.bin", []byte("this is not zstd at all"),
+	id := createDrop(t, h, "z")
+	rec := putRaw(t, h, "/api/drops/"+id+"/files/x.bin", []byte("this is not zstd at all"),
 		map[string]string{"Content-Encoding": "zstd"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("garbage status = %d body %s, want 400", rec.Code, rec.Body)
@@ -136,8 +136,8 @@ func TestZstdGarbageRejected(t *testing.T) {
 
 func TestUnknownEncodingRejected(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "z")
-	rec := putRaw(t, h, "/api/shares/"+id+"/files/x.bin", []byte("data"),
+	id := createDrop(t, h, "z")
+	rec := putRaw(t, h, "/api/drops/"+id+"/files/x.bin", []byte("data"),
 		map[string]string{"Content-Encoding": "br"})
 	if rec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("status = %d, want 415", rec.Code)

@@ -28,7 +28,7 @@ func TestNoDomainMeansNoSplit(t *testing.T) {
 	if o.Split() {
 		t.Error("Split() = true with no domain configured")
 	}
-	for _, p := range []string{"/share/abc", "/view/abc/x", "/api/health"} {
+	for _, p := range []string{"/drop/abc", "/view/abc/x", "/api/health"} {
 		if host, ok := o.Misrouted(p, "192.0.2.1"); ok {
 			t.Errorf("%s misrouted to %q with no domain configured", p, host)
 		}
@@ -54,7 +54,7 @@ func TestPayloadRoutesBelongToTheFileOrigin(t *testing.T) {
 // wall to a fetch() (see isStatusPath).
 func TestOurOwnPagesBelongToTheAppOrigin(t *testing.T) {
 	o := OriginsFor("drop.example.com")
-	for _, p := range []string{"/share/abc", "/unlock/abc"} {
+	for _, p := range []string{"/drop/abc", "/unlock/abc"} {
 		if host, ok := o.Misrouted(p, o.File); !ok || host != o.App {
 			t.Errorf("%s on the file origin: misrouted=%v host=%q, want true/%s", p, ok, host, o.App)
 		}
@@ -63,8 +63,8 @@ func TestOurOwnPagesBelongToTheAppOrigin(t *testing.T) {
 		}
 	}
 	for _, host := range []string{o.App, o.File} {
-		if _, ok := o.Misrouted("/share/abc/status", host); ok {
-			t.Errorf("/share/abc/status on %s was rejected: the poll answers on both origins", host)
+		if _, ok := o.Misrouted("/drop/abc/status", host); ok {
+			t.Errorf("/drop/abc/status on %s was rejected: the poll answers on both origins", host)
 		}
 	}
 }
@@ -75,7 +75,7 @@ func TestOurOwnPagesBelongToTheAppOrigin(t *testing.T) {
 // migration import, the LAN shortcut).
 func TestAPIAnswersOnAnyHost(t *testing.T) {
 	o := OriginsFor("drop.example.com")
-	for _, p := range []string{"/api/health", "/api/shares", "/api/migrate/session", "/card.png"} {
+	for _, p := range []string{"/api/health", "/api/drops", "/api/migrate/session", "/card.png"} {
 		for _, host := range []string{o.App, o.File, "203.0.113.9", "anything"} {
 			if _, ok := o.Misrouted(p, host); ok {
 				t.Errorf("%s rejected on host %q", p, host)
@@ -88,7 +88,7 @@ func TestAPIAnswersOnAnyHost(t *testing.T) {
 // anything behind a non-443 forward).
 func TestHostPortIsIgnored(t *testing.T) {
 	o := OriginsFor("drop.example.com")
-	if _, ok := o.Misrouted("/share/abc", "drop.example.com:8443"); ok {
+	if _, ok := o.Misrouted("/drop/abc", "drop.example.com:8443"); ok {
 		t.Error("a port in the Host header made the app origin unreachable")
 	}
 	if host, ok := o.Misrouted("/view/abc/s", "drop.example.com:8443"); !ok || host != o.File {
@@ -100,7 +100,7 @@ func TestHostPortIsIgnored(t *testing.T) {
 // gets sent to the canonical origin rather than served.
 func TestUnknownHostIsRoutedToTheCanonicalOrigin(t *testing.T) {
 	o := OriginsFor("drop.example.com")
-	if host, ok := o.Misrouted("/share/abc", "evil.test"); !ok || host != o.App {
+	if host, ok := o.Misrouted("/drop/abc", "evil.test"); !ok || host != o.App {
 		t.Errorf("unknown host: ok=%v host=%q, want true/%s", ok, host, o.App)
 	}
 	if host, ok := o.Misrouted("/download/abc/s", "evil.test"); !ok || host != o.File {
@@ -108,7 +108,7 @@ func TestUnknownHostIsRoutedToTheCanonicalOrigin(t *testing.T) {
 	}
 }
 
-// The cookie has to reach both hosts, or unlocking a protected share on the
+// The cookie has to reach both hosts, or unlocking a protected drop on the
 // listing page would not let its files download.
 func TestAccessCookieDomainCoversBothOrigins(t *testing.T) {
 	if got := OriginsFor("drop.example.com").CookieDomain(); got != "drop.example.com" {

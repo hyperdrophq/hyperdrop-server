@@ -26,7 +26,7 @@ const visitorTTL = 12 * time.Hour
 // visitorCookieName is the per-link grouping cookie. It carries NO authority:
 // no gate consults it, and it is scoped to this link's upload path so it never
 // reaches the file origin. "hdv_" cannot be read as the access cookie's
-// "hd_" + id, share ids being 10-char base58, an alphabet with no underscore.
+// "hd_" + id, drop ids being 10-char base58, an alphabet with no underscore.
 func visitorCookieName(id string) string { return "hdv_" + id }
 
 // validVisitor accepts only what visitorSession mints: 22 base64url
@@ -119,7 +119,7 @@ func (h *handler) receivePage(w http.ResponseWriter, r *http.Request) {
 // receiveUpload serves PUT /req/{id}/files/{name}: the anonymous upload.
 // Gate order: request exists (404) -> password cookie (401 JSON, the page
 // re-establishes it) -> open (403) -> name valid -> caps -> the store's
-// owner-quota/reserve chain, which resolves the owner from the share meta,
+// owner-quota/reserve chain, which resolves the owner from the drop meta,
 // so the bytes are charged to the request's owner.
 func (h *handler) receiveUpload(w http.ResponseWriter, r *http.Request) {
 	sh, ok := h.visibleRequest(r)

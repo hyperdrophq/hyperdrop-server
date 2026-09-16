@@ -26,16 +26,16 @@ func aTile(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// mediaShare creates a media share holding n pending files and returns it.
-// A tile has to name a file the share holds, so its slugs are what the tests
+// mediaDrop creates a media drop holding n pending files and returns it.
+// A tile has to name a file the drop holds, so its slugs are what the tests
 // key off.
-func mediaShare(t *testing.T, s *Store, name string, n int) Share {
+func mediaDrop(t *testing.T, s *Store, name string, n int) Drop {
 	t.Helper()
 	opts := CreateOptions{Name: name, Media: true}
 	for i := 0; i < n; i++ {
 		opts.Files = append(opts.Files, PendingFile{Path: string(rune('a'+i)) + ".jpg", Size: 1})
 	}
-	sh, err := s.CreateShare(opts)
+	sh, err := s.CreateDrop(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,12 +44,12 @@ func mediaShare(t *testing.T, s *Store, name string, n int) Share {
 
 func TestSidecarNamesListsAllThreeKinds(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 2)
-	// A share with none answers empty and no error: every backup asks this
-	// of every share, and having none is the ordinary case.
+	sh := mediaDrop(t, s, "Trip", 2)
+	// A drop with none answers empty and no error: every backup asks this
+	// of every drop, and having none is the ordinary case.
 	names, err := s.SidecarNames(sh.ID)
 	if err != nil {
-		t.Fatalf("SidecarNames on a bare share: %v", err)
+		t.Fatalf("SidecarNames on a bare drop: %v", err)
 	}
 	if len(names) != 0 {
 		t.Fatalf("SidecarNames = %v, want none", names)
@@ -86,10 +86,10 @@ func TestSidecarNamesListsAllThreeKinds(t *testing.T) {
 }
 
 // The round trip a backup restore and a migration both make: enumerate one
-// share's sidecars, stream each out, put each into another share.
+// drop's sidecars, stream each out, put each into another drop.
 func TestSidecarRoundTripsThroughOpenAndPut(t *testing.T) {
 	s := newTestStore(t)
-	src := mediaShare(t, s, "Trip", 1)
+	src := mediaDrop(t, s, "Trip", 1)
 	slug := src.Files[0].Slug
 	tile := aTile(t)
 	s.SetPoster(src.ID, strings.NewReader("poster-bytes"), 1<<20)
@@ -98,11 +98,11 @@ func TestSidecarRoundTripsThroughOpenAndPut(t *testing.T) {
 	}
 	s.SetGallery(src.ID, map[string]GalleryItem{slug: {Width: 9, Height: 16}})
 
-	// The destination is a different share holding the SAME slugs, which is
+	// The destination is a different drop holding the SAME slugs, which is
 	// what a restore of the same record looks like.
-	dst := mediaShare(t, s, "Copy", 1)
+	dst := mediaDrop(t, s, "Copy", 1)
 	dst.Files[0].Slug = slug
-	unlock := s.lockShare(dst.ID)
+	unlock := s.lockDrop(dst.ID)
 	err := s.writeMeta(dst.ID, dst)
 	unlock()
 	if err != nil {
@@ -148,7 +148,7 @@ func TestSidecarRoundTripsThroughOpenAndPut(t *testing.T) {
 // a path on disk. Only the three shapes the store writes are accepted.
 func TestSidecarPutRefusesAnythingButTheThreeShapes(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 1)
+	sh := mediaDrop(t, s, "Trip", 1)
 	batch, err := s.OpenSidecars(sh.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -171,16 +171,16 @@ func TestSidecarPutRefusesAnythingButTheThreeShapes(t *testing.T) {
 
 // The two checks that used to live in a route body, so only one of the three
 // writers made them. They belong here, where every writer passes.
-func TestSidecarPutRefusesATileThatIsNotThisSharesOrNotAJPEG(t *testing.T) {
+func TestSidecarPutRefusesATileThatIsNotThisDropsOrNotAJPEG(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 1)
+	sh := mediaDrop(t, s, "Trip", 1)
 	batch, err := s.OpenSidecars(sh.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer batch.Close()
 
-	// A well-formed slug this share does not hold: what would otherwise let a
+	// A well-formed slug this drop does not hold: what would otherwise let a
 	// client mint slugs forever and write bytes no quota counts.
 	stranger := "thumbs/" + NewUUID() + ".jpg"
 	if err := batch.Put(stranger, aTile(t)); !errors.Is(err, ErrNotFound) {
@@ -205,22 +205,22 @@ func TestSidecarPutRefusesATileThatIsNotThisSharesOrNotAJPEG(t *testing.T) {
 	}
 }
 
-func TestOpenSidecarsRefusesAnUnknownShare(t *testing.T) {
+func TestOpenSidecarsRefusesAnUnknownDrop(t *testing.T) {
 	s := newTestStore(t)
 	if _, err := s.OpenSidecars("zzzzzzzzzz"); err == nil {
-		t.Error("OpenSidecars accepted an unknown share")
+		t.Error("OpenSidecars accepted an unknown drop")
 	}
 	if _, err := s.OpenSidecars("../../etc"); err == nil {
-		t.Error("OpenSidecars accepted a bad share id")
+		t.Error("OpenSidecars accepted a bad drop id")
 	}
 }
 
 // A whole gallery's sidecars cost ONE meta read and ONE change notification,
 // which is the reason the batch exists: a read per sidecar is O(files
-// squared) on exactly the shares this feature is for.
+// squared) on exactly the drops this feature is for.
 func TestSidecarBatchNotifiesOncePerBatch(t *testing.T) {
 	s := newTestStore(t)
-	sh := mediaShare(t, s, "Trip", 3)
+	sh := mediaDrop(t, s, "Trip", 3)
 	var mu sync.Mutex
 	wakes := 0
 	s.SetChangeHook(func(owner, id string, deleted bool) {

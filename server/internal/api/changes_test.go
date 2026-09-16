@@ -13,7 +13,7 @@ func TestCursorChangesOnlyForTheOwnerThatChanged(t *testing.T) {
 	b0 := tr.Cursor("bob", false)
 	tr.Bump("alice")
 	if tr.Cursor("alice", false) == a0 {
-		t.Fatal("alice's cursor must move when alice's shares change")
+		t.Fatal("alice's cursor must move when alice's drops change")
 	}
 	if got := tr.Cursor("bob", false); got != b0 {
 		t.Fatalf("bob's cursor moved on alice's change: %q -> %q", b0, got)
@@ -25,7 +25,7 @@ func TestAdminCursorMovesOnAnyOwnersChange(t *testing.T) {
 	before := tr.Cursor("admin", true)
 	tr.Bump("bob")
 	if tr.Cursor("admin", true) == before {
-		t.Fatal("admin sees every owner's shares, so its cursor must move")
+		t.Fatal("admin sees every owner's drops, so its cursor must move")
 	}
 }
 
@@ -118,7 +118,7 @@ func TestACancelledContextReturnsUnchanged(t *testing.T) {
 	}
 }
 
-// A 765k-file share calls the store's change hook once per committed file.
+// A 765k-file drop calls the store's change hook once per committed file.
 // Waiters must not wake once per file — they wake once per debounce window.
 func TestABurstOfBumpsCollapsesIntoOneWake(t *testing.T) {
 	tr := newChangeTracker()
@@ -158,8 +158,8 @@ func TestABurstOfBumpsCollapsesIntoOneWake(t *testing.T) {
 
 // A change the waiter was NOT told about must not advance the cursor it hands
 // back. The client loops with whatever it is given, so an advanced cursor
-// alongside changed=false swallows that change for good - the share never
-// reaches the mount or the Shared Files list until some later, unrelated
+// alongside changed=false swallows that change for good - the drop never
+// reaches the mount or the Drops list until some later, unrelated
 // change moves the counter again. Reachable whenever the poll deadline lands
 // inside the 500 ms debounce window, which on a 50 s poll is one turn in a
 // hundred.
@@ -196,7 +196,7 @@ func TestARestartYieldsADifferentCursor(t *testing.T) {
 	a := newChangeTracker()
 	b := newChangeTracker()
 	if a.Cursor("alice", false) == b.Cursor("alice", false) {
-		t.Fatal("two instances must not share a cursor namespace")
+		t.Fatal("two instances must not drop a cursor namespace")
 	}
 }
 

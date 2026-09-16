@@ -13,7 +13,7 @@ const speedTestMaxBytes = 64 << 20
 
 // speedTest is the upload speed probe: a signed-in client streams bytes at
 // this route and the server counts and discards them, so the client can
-// measure the path its uploads take without minting a share, charging a
+// measure the path its uploads take without minting a drop, charging a
 // quota, or writing a byte. The answer carries what arrived and how long the
 // server saw it take; the client's own clock is the rate that matters, since
 // it includes the bytes still in flight when the server's count ends. One

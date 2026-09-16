@@ -34,15 +34,15 @@ func linkedFixture(t *testing.T) (*Store, string) {
 	return s, vol
 }
 
-func TestLinkedShareListsItsFolderLiveWithStableSlugs(t *testing.T) {
+func TestLinkedDropListsItsFolderLiveWithStableSlugs(t *testing.T) {
 	s, vol := linkedFixture(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "trip", Source: "photo/2024", Folder: true})
+	sh, err := s.CreateDrop(CreateOptions{Name: "trip", Source: "photo/2024", Folder: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A linked share takes uploads beside its linked entries, so it gets a
-	// files directory like any share; it holds nothing until one lands.
-	if entries, err := os.ReadDir(filepath.Join(s.shareDir(sh.ID), "files")); err != nil || len(entries) != 0 {
+	// A linked drop takes uploads beside its linked entries, so it gets a
+	// files directory like any drop; it holds nothing until one lands.
+	if entries, err := os.ReadDir(filepath.Join(s.dropDir(sh.ID), "files")); err != nil || len(entries) != 0 {
 		t.Fatalf("files dir: %v, %d entries", err, len(entries))
 	}
 	got, err := s.Get(sh.ID)
@@ -74,9 +74,9 @@ func TestLinkedShareListsItsFolderLiveWithStableSlugs(t *testing.T) {
 	}
 }
 
-func TestLinkedShareOfOneFile(t *testing.T) {
+func TestLinkedDropOfOneFile(t *testing.T) {
 	s, _ := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/one.txt"})
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/one.txt"})
 	got, _ := s.Get(sh.ID)
 	if len(got.Files) != 1 || got.Files[0].Path != "one.txt" || got.Files[0].Size != 3 {
 		t.Fatalf("Files = %+v", got.Files)
@@ -93,16 +93,16 @@ func TestLinkedShareOfOneFile(t *testing.T) {
 
 func TestLinkedCappedReadTruncates(t *testing.T) {
 	s, _ := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true})
 	got, err := s.GetCapped(sh.ID, 1)
 	if err != nil || !got.Truncated || len(got.Files) != 1 || got.FileCount != 1 {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
 
-func TestLinkedShareWhoseRootVanishedIsMarkedMissing(t *testing.T) {
+func TestLinkedDropWhoseRootVanishedIsMarkedMissing(t *testing.T) {
 	s, vol := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true})
 	os.RemoveAll(filepath.Join(vol, "photo", "2024"))
 	got, err := s.Get(sh.ID)
 	if err != nil || !got.SourceMissing || len(got.Files) != 0 {
@@ -118,7 +118,7 @@ func TestLinkedShareWhoseRootVanishedIsMarkedMissing(t *testing.T) {
 func TestOpenFileRefusesEscapeAndUnknownPath(t *testing.T) {
 	s, vol := linkedFixture(t)
 	os.Symlink("/etc", filepath.Join(vol, "photo", "2024", "esc"))
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true})
 	got, _ := s.Get(sh.ID)
 	if _, _, err := s.OpenFile(got, "esc/passwd"); err == nil {
 		t.Fatal("escaped the root")
@@ -131,30 +131,30 @@ func TestOpenFileRefusesEscapeAndUnknownPath(t *testing.T) {
 	}
 }
 
-func TestLinkedShareCostsNoQuotaAndSurvivesTheEmptySweep(t *testing.T) {
+func TestLinkedDropCostsNoQuotaAndSurvivesTheEmptySweep(t *testing.T) {
 	s, _ := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Owner: "bob", Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Owner: "bob", Source: "photo/2024", Folder: true})
 	s.Get(sh.ID)
 	used, count := s.OwnerUsage("bob")
 	if used != 0 || count != 1 {
 		t.Fatalf("usage = %d, %d", used, count)
 	}
 	if n, _ := s.SweepEmpty(0); n != 0 {
-		t.Fatal("empty sweep deleted a linked share")
+		t.Fatal("empty sweep deleted a linked drop")
 	}
 	if _, err := s.Get(sh.ID); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestLinkedShareImportsWithItsSourceAndNoBlobs(t *testing.T) {
+func TestLinkedDropImportsWithItsSourceAndNoBlobs(t *testing.T) {
 	s, _ := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "trip", Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "trip", Source: "photo/2024", Folder: true})
 	meta, _ := s.readMeta(sh.ID)
 	dst := newTestStore(t)
 	dst.SetLinkedRoots(s.LinkedRoots())
-	if err := dst.ImportShare(meta); err != nil {
-		t.Fatalf("ImportShare: %v", err)
+	if err := dst.ImportDrop(meta); err != nil {
+		t.Fatalf("ImportDrop: %v", err)
 	}
 	got, err := dst.Get(sh.ID)
 	if err != nil || got.Source != "photo/2024" || len(got.Files) != 2 {
@@ -164,13 +164,13 @@ func TestLinkedShareImportsWithItsSourceAndNoBlobs(t *testing.T) {
 
 func TestLinkedSourceIsValidatedAndFingerprinted(t *testing.T) {
 	s, _ := linkedFixture(t)
-	if _, err := s.CreateShare(CreateOptions{Source: "../x"}); err == nil {
+	if _, err := s.CreateDrop(CreateOptions{Source: "../x"}); err == nil {
 		t.Fatal("bad source accepted")
 	}
-	a, _ := s.CreateShare(CreateOptions{Source: "photo/2024"})
+	a, _ := s.CreateDrop(CreateOptions{Source: "photo/2024"})
 	b := a
 	b.Source = "photo"
-	if shareFingerprint(a) == shareFingerprint(b) {
+	if dropFingerprint(a) == dropFingerprint(b) {
 		t.Fatal("source does not change the fingerprint")
 	}
 	if !validSidecarName(linkedSlugsFileName) {
@@ -192,14 +192,14 @@ func TestLinkedOpenFileRefusesHiddenSegmentsAndNonRegularFiles(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true})
 	got, err := s.Get(sh.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Every one of these files EXISTS on disk: the refusal is the hidden
 	// segment, not a missing file. A NAS keeps a shared folder's deleted
-	// files in #recycle, so a share of the whole folder that served them
+	// files in #recycle, so a drop of the whole folder that served them
 	// would publish what its owner deleted.
 	for _, rel := range []string{".env", "sub/@eaDir/x", "#recycle/deleted.txt"} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
@@ -229,13 +229,13 @@ func TestLinkedOpenFileRefusesHiddenSegmentsAndNonRegularFiles(t *testing.T) {
 	}
 }
 
-// A linked share transfers nothing and its folder is not the migration's to
+// A linked drop transfers nothing and its folder is not the migration's to
 // carry, so it weighs nothing and its fingerprint answers the same on both
 // sides however the folder changes.
-func TestLinkedShareWeighsNothingAndConvergesAcrossServers(t *testing.T) {
+func TestLinkedDropWeighsNothingAndConvergesAcrossServers(t *testing.T) {
 	s, vol := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true})
-	states, err := s.ShareStates()
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true})
+	states, err := s.DropStates()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestLinkedShareWeighsNothingAndConvergesAcrossServers(t *testing.T) {
 		t.Fatalf("state = %+v (present %v)", before, ok)
 	}
 	os.WriteFile(filepath.Join(vol, "photo", "2024", "d.jpg"), []byte("dddd"), 0o644)
-	states, err = s.ShareStates()
+	states, err = s.DropStates()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestLinkedShareWeighsNothingAndConvergesAcrossServers(t *testing.T) {
 		t.Fatalf("bytes = %d, want 0", states[sh.ID].Bytes)
 	}
 	if states[sh.ID].Fingerprint != before.Fingerprint {
-		t.Fatal("a file appearing in the folder changed the share's fingerprint")
+		t.Fatal("a file appearing in the folder changed the drop's fingerprint")
 	}
 }
 
@@ -260,7 +260,7 @@ func TestLinkedShareWeighsNothingAndConvergesAcrossServers(t *testing.T) {
 // still answers a slug per file without persisting one.
 func TestLinkedReadOnlyStoreServesWithoutWritingSlugs(t *testing.T) {
 	s, _ := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true})
 	s.SetReadOnly(true)
 	got, err := s.Get(sh.ID)
 	if err != nil || len(got.Files) != 2 {
@@ -271,7 +271,7 @@ func TestLinkedReadOnlyStoreServesWithoutWritingSlugs(t *testing.T) {
 			t.Fatalf("no slug for %q", f.Path)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(s.shareDir(sh.ID), linkedSlugsFileName)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(s.dropDir(sh.ID), linkedSlugsFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a read-only store wrote the slug map")
 	}
 }
@@ -281,7 +281,7 @@ func TestLinkedReadOnlyStoreServesWithoutWritingSlugs(t *testing.T) {
 // it carried rather than minting its own.
 func TestLinkedSlugMapTravelsAsASidecar(t *testing.T) {
 	s, _ := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "trip", Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "trip", Source: "photo/2024", Folder: true})
 	got, err := s.Get(sh.ID)
 	if err != nil || len(got.Files) != 2 {
 		t.Fatalf("%+v %v", got, err)
@@ -306,7 +306,7 @@ func TestLinkedSlugMapTravelsAsASidecar(t *testing.T) {
 	meta, _ := s.readMeta(sh.ID)
 	dst := newTestStore(t)
 	dst.SetLinkedRoots(s.LinkedRoots())
-	if err := dst.ImportShare(meta); err != nil {
+	if err := dst.ImportDrop(meta); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := dst.OpenSidecars(sh.ID)
@@ -339,18 +339,18 @@ func TestLinkedSlugMapTravelsAsASidecar(t *testing.T) {
 	}
 }
 
-// A capped read that finds a due change re-reads the share UNCAPPED under
-// the share lock, and that uncapped walk sees files the capped one never
+// A capped read that finds a due change re-reads the drop UNCAPPED under
+// the drop lock, and that uncapped walk sees files the capped one never
 // did: minting their slugs takes the same lock, so the fill must run outside
 // it.
 func TestLinkedDueChangeUnderACappedReadDoesNotBlock(t *testing.T) {
 	s, _ := linkedFixture(t)
-	sh, _ := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true})
+	sh, _ := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true})
 	if _, err := s.SchedulePending(sh.ID, PendingAction{
 		Kind: PendingPassword, ApplyAt: time.Now().Add(-time.Minute), Clear: true}); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan Share, 1)
+	done := make(chan Drop, 1)
 	go func() {
 		got, _ := s.GetCapped(sh.ID, 1)
 		done <- got
@@ -361,11 +361,11 @@ func TestLinkedDueChangeUnderACappedReadDoesNotBlock(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("GetCapped never returned: the linked fill ran under the share lock")
+		t.Fatal("GetCapped never returned: the linked fill ran under the drop lock")
 	}
 }
 
-// An upload into a linked share is refused only where it would list on top
+// An upload into a linked drop is refused only where it would list on top
 // of, or beneath, an entry the source serves. A folder the source holds is
 // open to uploads inside it, the way a stored folder is; a file the source
 // holds is taken, and so is anything below it, since a file holds nothing.
@@ -390,7 +390,7 @@ func TestUploadCollidesWithSourceNamesOnlyWhatTheSourceServes(t *testing.T) {
 		}},
 	}
 	for _, c := range cases {
-		sh, err := s.CreateShare(c.opts)
+		sh, err := s.CreateDrop(c.opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -400,8 +400,8 @@ func TestUploadCollidesWithSourceNamesOnlyWhatTheSourceServes(t *testing.T) {
 			}
 		}
 	}
-	if s.UploadCollidesWithSource(Share{}, "a.jpg") {
-		t.Error("an unlinked share has no source to collide with")
+	if s.UploadCollidesWithSource(Drop{}, "a.jpg") {
+		t.Error("an unlinked drop has no source to collide with")
 	}
 }
 
@@ -411,7 +411,7 @@ func TestUploadCollidesWithSourceNamesOnlyWhatTheSourceServes(t *testing.T) {
 // existing upload, stays one entry rather than two rows of one name.
 func TestAStoredFileShadowsALinkedEntryOfItsName(t *testing.T) {
 	s, vol := linkedFixture(t)
-	sh, err := s.CreateShare(CreateOptions{Source: "photo/2024", Folder: true,
+	sh, err := s.CreateDrop(CreateOptions{Source: "photo/2024", Folder: true,
 		Files: []PendingFile{{Path: "a.jpg", Size: 3}}})
 	if err != nil {
 		t.Fatal(err)

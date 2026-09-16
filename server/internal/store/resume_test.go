@@ -13,7 +13,7 @@ import (
 
 func TestAddFileAtAppendAndCommit(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "big"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "big"})
 
 	// First half: clean EOF short of total → kept as pending, not committed.
 	entry, committed, err := s.AddFileAt(sh.ID, "big.bin", strings.NewReader("hello "), 0, 11, CommitMeta{})
@@ -42,7 +42,7 @@ func TestAddFileAtAppendAndCommit(t *testing.T) {
 	if err != nil || len(got.Files) != 1 || got.Files[0].Size != 11 || got.Files[0].Slug == "" {
 		t.Fatalf("meta after commit = %+v, %v", got.Files, err)
 	}
-	data, err := os.ReadFile(filepath.Join(s.shareDir(sh.ID), "files", "big.bin"))
+	data, err := os.ReadFile(filepath.Join(s.dropDir(sh.ID), "files", "big.bin"))
 	if err != nil || string(data) != "hello world" {
 		t.Fatalf("stored content = %q, %v", data, err)
 	}
@@ -50,7 +50,7 @@ func TestAddFileAtAppendAndCommit(t *testing.T) {
 
 func TestAddFileAtOffsetMismatch(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if _, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("1234"), 0, 10, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestAddFileAtOffsetMismatch(t *testing.T) {
 
 func TestAddFileAtBodyExceedsTotal(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	_, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("way too many bytes"), 0, 4, CommitMeta{})
 	if !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("err = %v, want ErrBadRequest", err)
@@ -85,7 +85,7 @@ func TestAddFileAtZeroRemainingCommits(t *testing.T) {
 	// Connection died after the server had every byte but before the rename:
 	// the client re-PUTs from offset==total with an empty body → commit.
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if _, _, err := s.AddFileAt(sh.ID, "a.bin", strings.NewReader("full"), 0, 4, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +103,12 @@ func TestAddFileAtZeroRemainingCommits(t *testing.T) {
 	}
 }
 
-func TestPendingSizeValidatesShareAndPath(t *testing.T) {
+func TestPendingSizeValidatesDropAndPath(t *testing.T) {
 	s := newTestStore(t)
 	if _, err := s.PendingSize("zzzzzzzzzz", "a.bin"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("unknown share err = %v, want ErrNotFound", err)
+		t.Errorf("unknown drop err = %v, want ErrNotFound", err)
 	}
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if _, err := s.PendingSize(sh.ID, "../evil"); !errors.Is(err, ErrBadPath) {
 		t.Errorf("bad path err = %v, want ErrBadPath", err)
 	}
@@ -127,7 +127,7 @@ func partPath(s *Store, id, relPath string) string {
 
 func TestResumableCommitHashAcrossPUTs(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	content := "resume hash correctness body"
 	half := len(content) / 2
 	sum := sha256.Sum256([]byte(content))
@@ -157,7 +157,7 @@ func TestResumableCommitHashAcrossPUTs(t *testing.T) {
 
 func TestResumableCommitUsesDigestSidecar(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	content := "sidecar-fast-path content!"
 	half := len(content) / 2
 	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content)), CommitMeta{}); err != nil {
@@ -182,7 +182,7 @@ func TestResumableCommitUsesDigestSidecar(t *testing.T) {
 
 func TestResumableCommitCorruptSidecarFallsBack(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	content := "corrupt sidecar fallback body"
 	half := len(content) / 2
 	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader(content[:half]), 0, int64(len(content)), CommitMeta{}); err != nil {
@@ -208,7 +208,7 @@ func TestResumableCommitCorruptSidecarFallsBack(t *testing.T) {
 
 func TestOversizedBodyDiscardsSidecarToo(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if _, _, err := s.AddFileAt(sh.ID, "f.bin", strings.NewReader("1234"), 0, 8, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +226,8 @@ func TestOversizedBodyDiscardsSidecarToo(t *testing.T) {
 func TestNewCleansOrphanSidecars(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
-	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
-	filesDir := filepath.Join(dir, "shares", sh.ID, partsDirName)
+	sh, _ := s1.CreateDrop(CreateOptions{Name: "x"})
+	filesDir := filepath.Join(dir, "drops", sh.ID, partsDirName)
 	if err := os.MkdirAll(filesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -274,8 +274,8 @@ func TestNewCleansOrphanSidecars(t *testing.T) {
 func TestNewKeepsFreshPartFiles(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
-	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
-	part := filepath.Join(dir, "shares", sh.ID, partsDirName, "fresh.bin.part")
+	sh, _ := s1.CreateDrop(CreateOptions{Name: "x"})
+	part := filepath.Join(dir, "drops", sh.ID, partsDirName, "fresh.bin.part")
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -297,8 +297,8 @@ func TestNewKeepsFreshPartFiles(t *testing.T) {
 func TestNewRemovesStalePartFiles(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
-	sh, _ := s1.CreateShare(CreateOptions{Name: "x"})
-	part := filepath.Join(dir, "shares", sh.ID, partsDirName, "stale.bin.part")
+	sh, _ := s1.CreateDrop(CreateOptions{Name: "x"})
+	part := filepath.Join(dir, "drops", sh.ID, partsDirName, "stale.bin.part")
 	if err := os.MkdirAll(filepath.Dir(part), 0o755); err != nil {
 		t.Fatal(err)
 	}

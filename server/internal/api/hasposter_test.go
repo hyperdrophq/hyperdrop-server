@@ -6,25 +6,25 @@ import (
 	"testing"
 )
 
-// The app's list needs to know which shares have a thumbnail without probing
+// The app's list needs to know which drops have a thumbnail without probing
 // one URL per row, so every listed entry reports hasPoster.
 func TestListReportsHasPoster(t *testing.T) {
 	h := newTestAPI(t)
-	withPoster := createShare(t, h, "shot")
-	without := createShare(t, h, "plain")
+	withPoster := createDrop(t, h, "shot")
+	without := createDrop(t, h, "plain")
 	if code := putPoster(t, h, withPoster, "\xff\xd8 jpeg"); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
 	var listing struct {
-		Shares []struct {
+		Drops []struct {
 			ID        string `json:"id"`
 			HasPoster bool   `json:"hasPoster"`
-		} `json:"shares"`
+		} `json:"drops"`
 	}
-	rec := doReq(t, h, "GET", "/api/shares", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops", testToken, "")
 	unmarshal(t, rec, &listing)
 	got := map[string]bool{}
-	for _, s := range listing.Shares {
+	for _, s := range listing.Drops {
 		got[s.ID] = s.HasPoster
 	}
 	if !got[withPoster] || got[without] {
@@ -34,24 +34,24 @@ func TestListReportsHasPoster(t *testing.T) {
 	var one struct {
 		HasPoster bool `json:"hasPoster"`
 	}
-	rec = doReq(t, h, "GET", "/api/shares/"+withPoster, testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+withPoster, testToken, "")
 	unmarshal(t, rec, &one)
 	if !one.HasPoster {
-		t.Error("GET /api/shares/{id} did not report hasPoster")
+		t.Error("GET /api/drops/{id} did not report hasPoster")
 	}
 }
 
 // The owner's own app fetches thumbnails over this authenticated route. A
-// password on the share does not withhold the image here: the caller has
+// password on the drop does not withhold the image here: the caller has
 // proven ownership, unlike the anonymous unfurler bots the public card route
 // refuses.
-func TestOwnerPosterRouteServesProtectedShares(t *testing.T) {
+func TestOwnerPosterRouteServesProtectedDrops(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShareWithPassword(t, h, "secret", "hunter2")
+	id := createDropWithPassword(t, h, "secret", "hunter2")
 	if code := putPoster(t, h, id, "\xff\xd8 frame"); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id+"/poster", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id+"/poster", testToken, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("owner GET = %d", rec.Code)
 	}
@@ -73,20 +73,20 @@ func TestOwnerPosterRouteRefusals(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
 	bob := seedUser(t, um, "bob")
-	id := createShareAs(t, h, alice, `{"name":"shot"}`)
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", alice, "\xff\xd8 x"); rec.Code != http.StatusNoContent {
+	id := createDropAs(t, h, alice, `{"name":"shot"}`)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/poster", alice, "\xff\xd8 x"); rec.Code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", rec.Code)
 	}
-	// Another account gets a plain 404, indistinguishable from no share.
-	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/poster", bob, ""); rec.Code != http.StatusNotFound {
+	// Another account gets a plain 404, indistinguishable from no drop.
+	if rec := doReq(t, h, "GET", "/api/drops/"+id+"/poster", bob, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("other account's GET = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/poster", "", ""); rec.Code != http.StatusUnauthorized {
+	if rec := doReq(t, h, "GET", "/api/drops/"+id+"/poster", "", ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("anonymous GET = %d", rec.Code)
 	}
-	// The owner of a share with no sidecar: 404 too.
-	bare := createShareAs(t, h, alice, `{"name":"bare"}`)
-	if rec := doReq(t, h, "GET", "/api/shares/"+bare+"/poster", alice, ""); rec.Code != http.StatusNotFound {
+	// The owner of a drop with no sidecar: 404 too.
+	bare := createDropAs(t, h, alice, `{"name":"bare"}`)
+	if rec := doReq(t, h, "GET", "/api/drops/"+bare+"/poster", alice, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("no-sidecar GET = %d", rec.Code)
 	}
 }

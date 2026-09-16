@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-func newShareWithFiles(t *testing.T, s *Store, files map[string]string) string {
+func newDropWithFiles(t *testing.T, s *Store, files map[string]string) string {
 	t.Helper()
-	sh, err := s.CreateShare(CreateOptions{Name: "docs"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "docs"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func newShareWithFiles(t *testing.T, s *Store, files map[string]string) string {
 // its siblings, and a second create of the same name is refused.
 func TestAddFolderRecordsAnEmptyFolder(t *testing.T) {
 	s := newTestStore(t)
-	id := newShareWithFiles(t, s, map[string]string{"a.txt": "a"})
+	id := newDropWithFiles(t, s, map[string]string{"a.txt": "a"})
 	if _, err := s.AddFolder(id, "zeta"); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestAddFolderRecordsAnEmptyFolder(t *testing.T) {
 
 func TestAddFolderRefusals(t *testing.T) {
 	s := newTestStore(t)
-	id := newShareWithFiles(t, s, map[string]string{"a.txt": "a", "docs/b.txt": "b"})
+	id := newDropWithFiles(t, s, map[string]string{"a.txt": "a", "docs/b.txt": "b"})
 	for _, tc := range []struct {
 		name, rel string
 		want      error
@@ -71,13 +71,13 @@ func TestAddFolderRefusals(t *testing.T) {
 		t.Errorf("child of an explicit folder: %v", err)
 	}
 	if _, err := s.AddFolder("nope", "a"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("unknown share: %v", err)
+		t.Errorf("unknown drop: %v", err)
 	}
 }
 
 func TestAddFolderIsCapped(t *testing.T) {
 	s := newTestStore(t)
-	id := newShareWithFiles(t, s, map[string]string{"a.txt": "a"})
+	id := newDropWithFiles(t, s, map[string]string{"a.txt": "a"})
 	sh, err := s.getRaw(id)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestAddFolderIsCapped(t *testing.T) {
 // refuses while a stored file still sits inside.
 func TestRemoveFolder(t *testing.T) {
 	s := newTestStore(t)
-	id := newShareWithFiles(t, s, map[string]string{"a.txt": "a", "docs/b.txt": "b"})
+	id := newDropWithFiles(t, s, map[string]string{"a.txt": "a", "docs/b.txt": "b"})
 	for _, rel := range []string{"empty", "empty/deeper", "keep", "docs/drafts"} {
 		if _, err := s.AddFolder(id, rel); err != nil {
 			t.Fatal(err)
@@ -135,7 +135,7 @@ func TestRemoveFolder(t *testing.T) {
 // uploaded into one adds no record.
 func TestExplicitFoldersSurviveFileChanges(t *testing.T) {
 	s := newTestStore(t)
-	id := newShareWithFiles(t, s, map[string]string{"a.txt": "a"})
+	id := newDropWithFiles(t, s, map[string]string{"a.txt": "a"})
 	if _, err := s.AddFolder(id, "drafts"); err != nil {
 		t.Fatal(err)
 	}
@@ -153,11 +153,11 @@ func TestExplicitFoldersSurviveFileChanges(t *testing.T) {
 	}
 }
 
-// A share whose only content is explicit folders is a share being built,
+// A drop whose only content is explicit folders is a drop being built,
 // not an abandoned one.
-func TestSweepKeepsAFoldersOnlyShare(t *testing.T) {
+func TestSweepKeepsAFoldersOnlyDrop(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "later"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "later"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,9 +165,9 @@ func TestSweepKeepsAFoldersOnlyShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n, err := s.SweepEmpty(0); err != nil || n != 0 {
-		t.Fatalf("sweep removed %d shares (%v), want 0", n, err)
+		t.Fatalf("sweep removed %d drops (%v), want 0", n, err)
 	}
 	if _, err := s.Get(sh.ID); err != nil {
-		t.Fatalf("folders-only share was swept: %v", err)
+		t.Fatalf("folders-only drop was swept: %v", err)
 	}
 }

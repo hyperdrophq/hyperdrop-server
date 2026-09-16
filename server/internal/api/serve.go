@@ -10,12 +10,12 @@ import (
 )
 
 // serveStoredFile streams from disk with correct MIME + disposition and full
-// Range support. The caller has already verified rel exists in the share and
+// Range support. The caller has already verified rel exists in the drop and
 // passes the entry's commit-time mime — the same one the viewable verdict
 // came from; sniffing is only the fallback for pre-mime metadata. sha256 (the
 // stored content hash) becomes a strong ETag so a Range-resumed download
 // can't splice old and new bytes across a content replacement (If-Range).
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh store.Share, rel, mimeType, sha256 string, inline bool) {
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh store.Drop, rel, mimeType, sha256 string, inline bool) {
 	f, fi, err := h.st.OpenFile(sh, rel)
 	if err != nil {
 		http.NotFound(w, r)
@@ -81,7 +81,7 @@ var documentTypes = map[string]bool{
 // sandboxDocument applies the sandbox to uploaded content that could run as a
 // page. The origin split (origins.go) already keeps that page off the app's
 // hostname; this keeps it away from every OTHER upload, which the split alone
-// does not, since all uploads share the one file origin. It is set on
+// does not, since all uploads drop the one file origin. It is set on
 // /download as well as /view: a disposition is a request, not a guarantee.
 func sandboxDocument(w http.ResponseWriter, mimeType string) {
 	mt, _, err := mime.ParseMediaType(mimeType)

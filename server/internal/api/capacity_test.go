@@ -24,13 +24,13 @@ func errCode(t *testing.T, body string) string {
 	return e.Code
 }
 
-func TestShareCreationIsRefusedAtTheAdmissionLimit(t *testing.T) {
+func TestDropCreationIsRefusedAtTheAdmissionLimit(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	st.SetMaxShares(10) // admission at 9
+	st.SetMaxDrops(10) // admission at 9
 	for i := 0; i < 9; i++ {
-		createShare(t, h, "s")
+		createDrop(t, h, "s")
 	}
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"one too many"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"one too many"}`)
 	if rec.Code != 507 {
 		t.Fatalf("create at the limit = %d, want 507: %s", rec.Code, rec.Body)
 	}
@@ -44,64 +44,64 @@ func TestShareCreationIsRefusedAtTheAdmissionLimit(t *testing.T) {
 	}
 }
 
-// Everything that is not creating a share keeps working at the admission
-// limit: uploads into existing shares add no row, and the way out (delete)
+// Everything that is not creating a drop keeps working at the admission
+// limit: uploads into existing drops add no row, and the way out (delete)
 // must never be gated.
 func TestAtTheAdmissionLimitReadsUploadsAndDeletesStillWork(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	st.SetMaxShares(10)
+	st.SetMaxDrops(10)
 	var ids []string
 	for i := 0; i < 9; i++ {
-		ids = append(ids, createShare(t, h, "s"))
+		ids = append(ids, createDrop(t, h, "s"))
 	}
 	if !st.AtCapacity() {
 		t.Fatal("9 of 10 is not at capacity")
 	}
-	if rec := doReq(t, h, "GET", "/api/shares", testToken, ""); rec.Code != 200 {
+	if rec := doReq(t, h, "GET", "/api/drops", testToken, ""); rec.Code != 200 {
 		t.Errorf("listing at capacity = %d, want 200", rec.Code)
 	}
-	if rec := doReq(t, h, "PUT", "/api/shares/"+ids[0]+"/files/a.txt", testToken, "hello"); rec.Code != 201 {
+	if rec := doReq(t, h, "PUT", "/api/drops/"+ids[0]+"/files/a.txt", testToken, "hello"); rec.Code != 201 {
 		t.Errorf("upload at capacity = %d, want 201: %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+ids[0], testToken, `{"password":"x"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+ids[0], testToken, `{"password":"x"}`); rec.Code != 200 {
 		t.Errorf("edit at capacity = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+ids[0], testToken, ""); rec.Code != 204 {
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+ids[0], testToken, ""); rec.Code != 204 {
 		t.Errorf("delete at capacity = %d, want 204: %s", rec.Code, rec.Body)
 	}
 	// And that delete got back under the limit.
-	if rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"room again"}`); rec.Code != 201 {
+	if rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"room again"}`); rec.Code != 201 {
 		t.Errorf("create after freeing a slot = %d, want 201: %s", rec.Code, rec.Body)
 	}
 }
 
-// Degraded is the harder state: the index is a window, so a write to a share
+// Degraded is the harder state: the index is a window, so a write to a drop
 // outside it has no row to update. Every write is refused, and reads and
-// deletes go on working - including downloads of shares the index cannot see.
+// deletes go on working - including downloads of drops the index cannot see.
 func TestDegradedServesReadsAndDeletesAndRefusesWrites(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	var ids []string
 	for i := 0; i < 4; i++ {
-		id := createShare(t, h, "s")
-		if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", testToken, "hello"); rec.Code != 201 {
+		id := createDrop(t, h, "s")
+		if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", testToken, "hello"); rec.Code != 201 {
 			t.Fatalf("upload = %d: %s", rec.Code, rec.Body)
 		}
 		ids = append(ids, id)
 	}
 	// Rebuild under a ceiling that cannot hold them: the migrated-onto-a-
 	// smaller-box case.
-	st.SetMaxShares(2)
+	st.SetMaxDrops(2)
 	if err := st.BuildIndexes(); err != nil {
 		t.Fatal(err)
 	}
 	if !st.Degraded() {
-		t.Fatal("4 shares under a ceiling of 2 is not degraded")
+		t.Fatal("4 drops under a ceiling of 2 is not degraded")
 	}
 
 	for _, tc := range []struct{ method, path, body string }{
-		{"POST", "/api/shares", `{"name":"nope"}`},
-		{"PUT", "/api/shares/" + ids[3] + "/files/b.txt", "data"},
-		{"PATCH", "/api/shares/" + ids[3], `{"password":"x"}`},
+		{"POST", "/api/drops", `{"name":"nope"}`},
+		{"PUT", "/api/drops/" + ids[3] + "/files/b.txt", "data"},
+		{"PATCH", "/api/drops/" + ids[3], `{"password":"x"}`},
 	} {
 		rec := doReq(t, h, tc.method, tc.path, testToken, tc.body)
 		if rec.Code != 507 {
@@ -113,21 +113,21 @@ func TestDegradedServesReadsAndDeletesAndRefusesWrites(t *testing.T) {
 		}
 	}
 
-	// Reads work, including a share the index evicted: public links resolve
+	// Reads work, including a drop the index evicted: public links resolve
 	// by id from disk and never touch the index, which is what makes
 	// degrading safe instead of refusing to start.
-	if rec := doReq(t, h, "GET", "/api/shares", testToken, ""); rec.Code != 200 {
+	if rec := doReq(t, h, "GET", "/api/drops", testToken, ""); rec.Code != 200 {
 		t.Errorf("listing while degraded = %d, want 200", rec.Code)
 	}
 	evicted := ids[0] // oldest, so outside the window
-	if rec := doReq(t, h, "GET", "/api/shares/"+evicted, testToken, ""); rec.Code != 200 {
-		t.Errorf("reading an evicted share = %d, want 200: %s", rec.Code, rec.Body)
+	if rec := doReq(t, h, "GET", "/api/drops/"+evicted, testToken, ""); rec.Code != 200 {
+		t.Errorf("reading an evicted drop = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "GET", "/share/"+evicted, "", ""); rec.Code != 200 && rec.Code != 302 {
-		t.Errorf("public page for an evicted share = %d, want 200 or 302", rec.Code)
+	if rec := doReq(t, h, "GET", "/drop/"+evicted, "", ""); rec.Code != 200 && rec.Code != 302 {
+		t.Errorf("public page for an evicted drop = %d, want 200 or 302", rec.Code)
 	}
 	// And the way out is open.
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+evicted, testToken, ""); rec.Code != 204 {
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+evicted, testToken, ""); rec.Code != 204 {
 		t.Errorf("deleting while degraded = %d, want 204: %s", rec.Code, rec.Body)
 	}
 }
@@ -136,9 +136,9 @@ func TestDegradedServesReadsAndDeletesAndRefusesWrites(t *testing.T) {
 // a ceiling would be worse than the OOM it is meant to prevent.
 func TestAnUnboundedStoreNeverRefuses(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	st.SetMaxShares(0)
+	st.SetMaxDrops(0)
 	for i := 0; i < 20; i++ {
-		if rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"s"}`); rec.Code != 201 {
+		if rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"s"}`); rec.Code != 201 {
 			t.Fatalf("create %d = %d on an unbounded store: %s", i, rec.Code, rec.Body)
 		}
 	}
@@ -152,22 +152,22 @@ func TestCapacityMessageNamesTheState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.SetMaxShares(1000)
-	if msg := capacityMessage(st); !strings.Contains(msg, "1000 shares") {
+	st.SetMaxDrops(1000)
+	if msg := capacityMessage(st); !strings.Contains(msg, "1000 drops") {
 		t.Errorf("at-the-limit message does not name the ceiling: %s", msg)
 	}
-	// Degraded names how many shares are over, since that is what the owner
+	// Degraded names how many drops are over, since that is what the owner
 	// has to delete.
 	for i := 0; i < 3; i++ {
-		if _, err := st.CreateShare(store.CreateOptions{Name: "s"}); err != nil {
+		if _, err := st.CreateDrop(store.CreateOptions{Name: "s"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	st.SetMaxShares(1)
+	st.SetMaxDrops(1)
 	if err := st.BuildIndexes(); err != nil {
 		t.Fatal(err)
 	}
-	if msg := capacityMessage(st); !strings.Contains(msg, "2 shares more") {
+	if msg := capacityMessage(st); !strings.Contains(msg, "2 drops more") {
 		t.Errorf("degraded message does not name the overshoot: %s", msg)
 	}
 }

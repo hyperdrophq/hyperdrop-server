@@ -14,9 +14,9 @@ import (
 // the containment rule, and it is the one invariant here whose failure hands
 // somebody else's private uploads to anyone holding the link.
 //
-// The rule lives in `visibleShare`, which every public read is supposed to
+// The rule lives in `visibleDrop`, which every public read is supposed to
 // resolve through. Nothing but this file forces a NEW public route to resolve
-// through it: a route that reaches for `visibleShareAny` (or reads the store
+// through it: a route that reaches for `visibleDropAny` (or reads the store
 // directly) still answers, it just answers with content that was never meant
 // to be public. That is the same open-and-silent shape the origin split has,
 // and it is answered the same way — by walking the mux rather than by keeping
@@ -29,15 +29,15 @@ const (
 	// receiveOwn: the link's own public surface. The upload page, the
 	// anonymous PUT that feeds it, and the unlock that a password-protected
 	// upload page needs are exactly the three carve-outs, and
-	// they are the reason `visibleShareAny` exists at all.
+	// they are the reason `visibleDropAny` exists at all.
 	receiveOwn
-	// notShareScoped: the route takes no share id, so containment cannot
+	// notDropScoped: the route takes no drop id, so containment cannot
 	// apply to it.
-	notShareScoped
-	// beforeLookup: the route answers without resolving the share at all, so
+	notDropScoped
+	// beforeLookup: the route answers without resolving the drop at all, so
 	// it says the same thing for every well-formed id and can leak nothing by
 	// saying it. Asserted rather than waived: the answer must MATCH what an id
-	// that never existed gets, so a route that starts resolving the share
+	// that never existed gets, so a route that starts resolving the drop
 	// stops qualifying.
 	beforeLookup
 )
@@ -51,7 +51,7 @@ func (e receiveExposure) String() string {
 	case beforeLookup:
 		return "answered before any lookup"
 	default:
-		return "not share-scoped"
+		return "not drop-scoped"
 	}
 }
 
@@ -59,17 +59,17 @@ func (e receiveExposure) String() string {
 // receive link owes it. Every entry is a decision: `receiveOwn` is as
 // deliberate as `hidden`, and adding a route means making one.
 var routeExposure = map[string]receiveExposure{
-	"GET /":                        notShareScoped,
-	"GET /card-video.png":          notShareScoped,
-	"GET /card.png":                notShareScoped,
-	"GET /favicon.ico":             notShareScoped,
-	"GET /icon.svg":                notShareScoped,
+	"GET /":                        notDropScoped,
+	"GET /card-video.png":          notDropScoped,
+	"GET /card.png":                notDropScoped,
+	"GET /favicon.ico":             notDropScoped,
+	"GET /icon.svg":                notDropScoped,
 	"GET /card/{id}/poster.jpg":    hidden,
 	"GET /download/{id}/{path...}": hidden,
-	"GET /share/{id}":              hidden,
-	"GET /share/{id}/status":       hidden,
+	"GET /drop/{id}":               hidden,
+	"GET /drop/{id}/status":        hidden,
 	// Redirects to /site/{id}/ on the id's SHAPE alone (relative references in
-	// an index need the trailing slash), without resolving the share.
+	// an index need the trailing slash), without resolving the drop.
 	"GET /site/{id}":             beforeLookup,
 	"GET /site/{id}/{path...}":   hidden,
 	"GET /thumb/{id}/{slug}":     hidden,
@@ -105,18 +105,18 @@ func TestEveryPublicRouteIsClassifiedForContainment(t *testing.T) {
 
 // The rule itself, driven through every route the table calls hidden.
 //
-// TWO shares, identical in content, differing only in `receive`. Each hidden
+// TWO drops, identical in content, differing only in `receive`. Each hidden
 // route must SERVE the ordinary one and refuse the receive one, and the first
 // half is what keeps the second from passing for the wrong reason: a probe
-// that 404s because the share holds no such thing proves nothing about the
+// that 404s because the drop holds no such thing proves nothing about the
 // gate, and a mutation putting the thumbnail route on the unrefusing gate went
-// undetected until the ordinary share was there to show the route can answer
+// undetected until the ordinary drop was there to show the route can answer
 // at all.
 func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	ordinary, ordinarySlug := publicProbeShare(t, h, false)
-	link, linkSlug := publicProbeShare(t, h, true)
-	linkedID, linkedSlug := publicProbeLinkedShare(t, h, st)
+	ordinary, ordinarySlug := publicProbeDrop(t, h, false)
+	link, linkSlug := publicProbeDrop(t, h, true)
+	linkedID, linkedSlug := publicProbeLinkedDrop(t, h, st)
 
 	// A well-formed id that names nothing, for the routes that answer before
 	// they look anything up.
@@ -127,10 +127,10 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 		method, pattern, _ := strings.Cut(key, " ")
 		switch exposure {
 		case hidden:
-			// The ordinary share proves the route can answer at all.
+			// The ordinary drop proves the route can answer at all.
 			served := doReq(t, h, method, receivePath(pattern, ordinary, ordinarySlug), "", "")
 			if served.Code == 404 {
-				t.Errorf("%s %s = 404 for an ORDINARY share: this probe cannot tell a "+
+				t.Errorf("%s %s = 404 for an ORDINARY drop: this probe cannot tell a "+
 					"refused receive link from a route with nothing to serve", method, pattern)
 				continue
 			}
@@ -146,7 +146,7 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 			wantLocation := strings.Replace(none.Header().Get("Location"), stranger, link, 1)
 			if mine.Code != none.Code || mine.Header().Get("Location") != wantLocation {
 				t.Errorf("%s %s answers %d for a receive link and %d for an id that never "+
-					"existed: it is resolving the share, so it owes the containment rule",
+					"existed: it is resolving the drop, so it owes the containment rule",
 					method, pattern, mine.Code, none.Code)
 			}
 			tested++
@@ -156,10 +156,10 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 		t.Fatal("no routes were exercised: the table has drifted from the mux")
 	}
 
-	// A linked share is a third kind alongside the ordinary and the receive
+	// A linked drop is a third kind alongside the ordinary and the receive
 	// probe above: its content lives under a server folder rather than
 	// uploaded bytes, and every hidden route must serve it exactly like an
-	// ordinary share.
+	// ordinary drop.
 	for key, exposure := range routeExposure {
 		if exposure != hidden {
 			continue
@@ -167,8 +167,8 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 		method, pattern, _ := strings.Cut(key, " ")
 		path := receivePath(pattern, linkedID, linkedSlug)
 		if rec := doReq(t, h, method, path, "", ""); rec.Code == 404 {
-			t.Errorf("%s %s = 404 for a LINKED share: this route should serve its content "+
-				"like an ordinary share", method, path)
+			t.Errorf("%s %s = 404 for a LINKED drop: this route should serve its content "+
+				"like an ordinary drop", method, path)
 		}
 	}
 }
@@ -178,14 +178,14 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 // nothing to do with containment.
 const probeFileName = "index.html"
 
-// publicProbeShare builds a share that every hidden route has something to
+// publicProbeDrop builds a drop that every hidden route has something to
 // serve from: a page to render, a poster to unfurl and a tile to draw. It
-// returns the share id and its file's slug.
+// returns the drop id and its file's slug.
 //
 // The file is `index.html` because /site and /view answer for a PAGE; naming
 // it anything else makes those two routes 404 for a reason that has nothing to
 // do with containment.
-func publicProbeShare(t *testing.T, h http.Handler, receive bool) (string, string) {
+func publicProbeDrop(t *testing.T, h http.Handler, receive bool) (string, string) {
 	t.Helper()
 	body := `{"name":"probe","files":[{"path":"` + probeFileName + `","size":15}]}`
 	if receive {
@@ -197,7 +197,7 @@ func publicProbeShare(t *testing.T, h http.Handler, receive bool) (string, strin
 		if rec := doReq(t, h, "PUT", "/req/"+id+"/files/"+probeFileName, "", "<html>hi</html>"); rec.Code != 201 {
 			t.Fatalf("receive upload = %d %s", rec.Code, rec.Body)
 		}
-	} else if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+probeFileName, testToken,
+	} else if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+probeFileName, testToken,
 		"<html>hi</html>"); rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
@@ -206,59 +206,59 @@ func publicProbeShare(t *testing.T, h http.Handler, receive bool) (string, strin
 			Slug string `json:"slug"`
 		} `json:"files"`
 	}
-	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &sh)
 	if len(sh.Files) != 1 {
-		t.Fatalf("probe share holds %d files, want one", len(sh.Files))
+		t.Fatalf("probe drop holds %d files, want one", len(sh.Files))
 	}
 	slug := sh.Files[0].Slug
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", testToken,
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/poster", testToken,
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("poster = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken,
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, testToken,
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("thumb = %d %s", rec.Code, rec.Body)
 	}
 	return id, slug
 }
 
-// publicProbeLinkedShare is publicProbeShare for a share whose content lives
-// under a server folder rather than uploaded bytes: it points the share at
-// public-share/index.html on a fixture volume (the same fixture
+// publicProbeLinkedDrop is publicProbeDrop for a drop whose content lives
+// under a server folder rather than uploaded bytes: it points the drop at
+// public-drop/index.html on a fixture volume (the same fixture
 // linkedserve_test.go seeds), which plays probeFileName's role for a linked
-// share the way the ordinary and receive probes' own upload does for theirs.
-// It returns the share id and its file's slug.
-func publicProbeLinkedShare(t *testing.T, h http.Handler, st *store.Store) (string, string) {
+// drop the way the ordinary and receive probes' own upload does for theirs.
+// It returns the drop id and its file's slug.
+func publicProbeLinkedDrop(t *testing.T, h http.Handler, st *store.Store) (string, string) {
 	t.Helper()
 	vol := seedLinkedVolume(t)
 	roots, _ := linked.NewRoots(nil, []string{vol})
 	st.SetLinkedRoots(roots)
-	id := createRequest(t, h, `{"source":"public-share"}`)
+	id := createRequest(t, h, `{"source":"public-drop"}`)
 	var sh struct {
 		Files []struct {
 			Slug string `json:"slug"`
 		} `json:"files"`
 	}
-	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &sh)
 	if len(sh.Files) != 1 {
-		t.Fatalf("linked probe share holds %d files, want one", len(sh.Files))
+		t.Fatalf("linked probe drop holds %d files, want one", len(sh.Files))
 	}
 	slug := sh.Files[0].Slug
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", testToken,
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/poster", testToken,
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("poster = %d %s", rec.Code, rec.Body)
 	}
 	// A linked entry's slug lives in slugs.json, which OpenSidecars now fills
-	// before checking a thumbnail's slug, so /thumb serves a linked share
+	// before checking a thumbnail's slug, so /thumb serves a linked drop
 	// exactly like an ordinary one and the loop below proves it.
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken,
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, testToken,
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("linked thumbnail write = %d %s", rec.Code, rec.Body)
 	}
 	return id, slug
 }
 
-// receivePath fills a mux pattern with this share's own id, slug and relpath.
+// receivePath fills a mux pattern with this drop's own id, slug and relpath.
 //
 // Distinct from samplePath, which uses fixed stand-ins: containment can only
 // be tested against content that really exists, since a made-up id answers 404

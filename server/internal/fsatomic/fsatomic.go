@@ -1,9 +1,9 @@
 // Package fsatomic holds the one durable file-replace the server uses.
 //
 // It exists because the tmp + write + fsync + rename sequence was written out
-// three times (share meta, user records, the migration session), each with its
+// three times (drop meta, user records, the migration session), each with its
 // own copy of the comment explaining the fsync. That is the primitive under
-// every share's meta.json, every password and token hash, and the migration
+// every drop's meta.json, every password and token hash, and the migration
 // session token, so a hardening applied to it has to land in one place rather
 // than three, and the one that was inlined inside a method was the copy a
 // search for the helper name would never have found.
@@ -18,7 +18,7 @@ import "os"
 // disk before the bytes do. A failed write removes the tmp rather than leaving
 // it to be mistaken for a partial record.
 //
-// perm is the caller's, not a constant: share metadata is world-readable 0644
+// perm is the caller's, not a constant: drop metadata is world-readable 0644
 // while user records and migration sessions are 0600, holding password hashes
 // and bearer tokens.
 func Write(path string, data []byte, perm os.FileMode) error {

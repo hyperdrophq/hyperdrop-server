@@ -38,7 +38,7 @@ func testUsers(t *testing.T) *users.Manager {
 // testUsersAt is testUsers rooted at a caller-chosen directory instead of a
 // throwaway one, for a test that needs the users store CO-LOCATED with
 // something else on disk: matching a real deployment's <dataDir>/users
-// layout, rather than a separate temp dir nothing else on that box shares.
+// layout, rather than a separate temp dir nothing else on that box drops.
 // Unlike t.TempDir(), a caller-chosen directory is not guaranteed to exist
 // yet, so this creates it itself rather than relying on the WriteFile below
 // to fail loudly if it doesn't.

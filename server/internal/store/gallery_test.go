@@ -9,7 +9,7 @@ import (
 
 func TestGalleryRoundTrips(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "Trip", Media: true})
+	sh, err := s.CreateDrop(CreateOptions{Name: "Trip", Media: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,10 +39,10 @@ func TestGalleryRoundTrips(t *testing.T) {
 
 func TestGalleryMissingIsEmptyNotAnError(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "Trip", Media: true})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "Trip", Media: true})
 	got, err := s.Gallery(sh.ID)
 	if err != nil {
-		t.Fatalf("Gallery on a bare share: %v", err)
+		t.Fatalf("Gallery on a bare drop: %v", err)
 	}
 	if len(got) != 0 {
 		t.Fatalf("Gallery = %v, want empty", got)
@@ -53,8 +53,8 @@ func TestGalleryMissingIsEmptyNotAnError(t *testing.T) {
 // still renders, with square tiles and name ordering.
 func TestGalleryCorruptSidecarReadsAsEmpty(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "Trip", Media: true})
-	path := filepath.Join(s.shareDir(sh.ID), "gallery.json")
+	sh, _ := s.CreateDrop(CreateOptions{Name: "Trip", Media: true})
+	path := filepath.Join(s.dropDir(sh.ID), "gallery.json")
 	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -67,19 +67,19 @@ func TestGalleryCorruptSidecarReadsAsEmpty(t *testing.T) {
 	}
 }
 
-func TestSetGalleryRefusesAnUnknownShare(t *testing.T) {
+func TestSetGalleryRefusesAnUnknownDrop(t *testing.T) {
 	s := newTestStore(t)
 	if err := s.SetGallery("zzzzzzzzzz", map[string]GalleryItem{}); err == nil {
-		t.Error("SetGallery accepted an unknown share")
+		t.Error("SetGallery accepted an unknown drop")
 	}
 	if _, err := s.Gallery("../../etc"); err == nil {
-		t.Error("Gallery accepted a bad share id")
+		t.Error("Gallery accepted a bad drop id")
 	}
 }
 
 func TestSetGalleryReplacesWholesale(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "Trip", Media: true})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "Trip", Media: true})
 	a, b := NewUUID(), NewUUID()
 	s.SetGallery(sh.ID, map[string]GalleryItem{a: {Width: 1, Height: 1}})
 	s.SetGallery(sh.ID, map[string]GalleryItem{b: {Width: 2, Height: 2}})

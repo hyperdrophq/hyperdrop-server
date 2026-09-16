@@ -1,26 +1,26 @@
 package store
 
-// The share listing index: one small in-memory row per share, so listing,
-// scoping and sweeping never rescan the whole shares tree. Built once at
+// The drop listing index: one small in-memory row per drop, so listing,
+// scoping and sweeping never rescan the whole drops tree. Built once at
 // startup (BuildIndexes, one parallel pass) and maintained at the two choke
-// points every mutation funnels through - noteShareMeta and dropShare.
+// points every mutation funnels through - noteDropMeta and dropDrop.
 //
 // The index holds sort/filter fields only. A listing page still reads its
-// shares from disk, so a returned share is always the full, current record;
-// the index just decides WHICH handful of the N shares to read.
+// drops from disk, so a returned drop is always the full, current record;
+// the index just decides WHICH handful of the N drops to read.
 //
-// Its size IS the server's share ceiling (see indexbudget.go), so the row is
+// Its size IS the server's drop ceiling (see indexbudget.go), so the row is
 // packed deliberately and TestIndexRowCostStaysUnderBudget pins the result:
 //
-//   - the per-share owner-usage data lives in the row, not in two more maps
-//     keyed by the same share id (that pair cost more than the row did),
+//   - the per-drop owner-usage data lives in the row, not in two more maps
+//     keyed by the same drop id (that pair cost more than the row did),
 //   - times are int64 unix seconds, not time.Time (24 bytes each, for a
 //     *time.Location nothing here reads),
 //   - the owner is an index into a table, so a single-user server stores its
-//     one username once rather than once per share,
+//     one username once rather than once per drop,
 //   - expiry and scheduled-change times live in side maps holding only the
-//     shares that HAVE one, which is also what turns the sweeps from
-//     O(all shares) into O(shares with an expiry).
+//     drops that HAVE one, which is also what turns the sweeps from
+//     O(all drops) into O(drops with an expiry).
 
 import (
 	"sort"
@@ -40,9 +40,9 @@ type listRow struct {
 	committed int32  // committed file count
 	files     int32  // total file count including pending
 	pos       int32  // this row's slot in sorted, so a drop needs no scan
-	// owner packs the shareIndex.owners index with the receive flag in the
+	// owner packs the dropIndex.owners index with the receive flag in the
 	// top bit (see packOwnerRow): the row is exactly 64 bytes without it,
-	// and a bare bool pads it to 72, which the per-share memory budget
+	// and a bare bool pads it to 72, which the per-drop memory budget
 	// (TestIndexRowCostStaysUnderBudget) rightly refuses. Read through
 	// ownerIdx/isReceive, never directly.
 	owner uint32
@@ -62,10 +62,10 @@ func packOwnerRow(idx uint32, receive bool) uint32 {
 func (r *listRow) ownerIdx() uint32 { return r.owner &^ receiveRowBit }
 func (r *listRow) isReceive() bool  { return r.owner&receiveRowBit != 0 }
 
-type shareIndex struct {
+type dropIndex struct {
 	mu   sync.Mutex
 	rows map[string]*listRow
-	// sorted holds rows OLDEST-FIRST, so a newly created share - newest by
+	// sorted holds rows OLDEST-FIRST, so a newly created drop - newest by
 	// construction - appends in O(1). Readers walk it backwards. Dropped
 	// rows leave a nil tombstone; compaction runs when a quarter are dead.
 	sorted []*listRow
@@ -81,7 +81,7 @@ type shareIndex struct {
 	owners   []string
 	ownerIdx map[string]uint32
 
-	// expiring and due hold ONLY the shares that have an expiry or a
+	// expiring and due hold ONLY the drops that have an expiry or a
 	// scheduled change, which on a real volume is a small minority.
 	expiring map[string]int64
 	due      map[string]int64
@@ -93,7 +93,7 @@ type shareIndex struct {
 	evicted int
 }
 
-func (ix *shareIndex) initLocked() {
+func (ix *dropIndex) initLocked() {
 	ix.rows = map[string]*listRow{}
 	ix.sorted, ix.dead, ix.dirty, ix.newest = nil, 0, true, 0
 	ix.owners, ix.ownerIdx = nil, map[string]uint32{}
@@ -105,7 +105,7 @@ func (ix *shareIndex) initLocked() {
 // in once its fresh index is complete. Field by field rather than a struct
 // assignment, because the mutex must stay this index's own. Caller holds
 // ix.mu; src must be exclusively the caller's.
-func (ix *shareIndex) adoptLocked(src *shareIndex) {
+func (ix *dropIndex) adoptLocked(src *dropIndex) {
 	ix.rows, ix.sorted, ix.dead = src.rows, src.sorted, src.dead
 	ix.dirty, ix.newest = src.dirty, src.newest
 	ix.owners, ix.ownerIdx = src.owners, src.ownerIdx
@@ -114,7 +114,7 @@ func (ix *shareIndex) adoptLocked(src *shareIndex) {
 }
 
 // ownerID interns a username. Caller holds ix.mu.
-func (ix *shareIndex) ownerID(name string) uint32 {
+func (ix *dropIndex) ownerID(name string) uint32 {
 	if ix.ownerIdx == nil {
 		ix.ownerIdx = map[string]uint32{}
 	}
@@ -128,7 +128,7 @@ func (ix *shareIndex) ownerID(name string) uint32 {
 }
 
 // ownerName is ownerID's inverse. Caller holds ix.mu.
-func (ix *shareIndex) ownerName(id uint32) string {
+func (ix *dropIndex) ownerName(id uint32) string {
 	if int(id) < len(ix.owners) {
 		return ix.owners[id]
 	}
@@ -142,8 +142,8 @@ func unixOrZero(t *time.Time) int64 {
 	return t.Unix()
 }
 
-// shareRow is the index view of a share, computed outside the lock.
-type shareRow struct {
+// dropRow is the index view of a drop, computed outside the lock.
+type dropRow struct {
 	id, owner, name  string
 	createdAt        int64
 	expiresAt, due   int64
@@ -152,7 +152,7 @@ type shareRow struct {
 	receive          bool
 }
 
-func rowFor(sh Share) shareRow {
+func rowFor(sh Drop) dropRow {
 	// Linked entries live on the server's disk outside the store, so they
 	// contribute no bytes and no file count to their owner's usage; only
 	// stored (uploaded) files do. The log holds those alone, and a filled
@@ -171,11 +171,11 @@ func rowFor(sh Share) shareRow {
 	return metaRow(sh, bytes, committed, int32(len(sh.Files)))
 }
 
-// metaRow builds the index row from share-level fields plus caller-known
+// metaRow builds the index row from drop-level fields plus caller-known
 // file aggregates; sh.Files is never consulted. The commit path uses it
 // directly - the rowFor walk is exactly what a commit must not pay.
-func metaRow(sh Share, bytes int64, committed, files int32) shareRow {
-	r := shareRow{id: sh.ID, owner: sh.Owner, name: sh.Name,
+func metaRow(sh Drop, bytes int64, committed, files int32) dropRow {
+	r := dropRow{id: sh.ID, owner: sh.Owner, name: sh.Name,
 		createdAt: sh.CreatedAt.Unix(), expiresAt: unixOrZero(sh.ExpiresAt),
 		bytes: bytes, committed: committed, files: files, receive: sh.Receive}
 	if r.owner == "" {
@@ -189,10 +189,10 @@ func metaRow(sh Share, bytes int64, committed, files int32) shareRow {
 	return r
 }
 
-// upsert folds a share into the index. prevBytes/prevOwner report what the
-// row held before (known=false for a share the index did not have), so the
+// upsert folds a drop into the index. prevBytes/prevOwner report what the
+// row held before (known=false for a drop the index did not have), so the
 // caller can keep the per-owner aggregates in step without a second map.
-func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, known bool) {
+func (ix *dropIndex) upsert(r dropRow) (prevBytes int64, prevOwner string, known bool) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	if ix.rows == nil {
@@ -213,18 +213,18 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 	}
 
 	if ix.max > 0 && len(ix.rows) >= ix.max {
-		// Full. Keep the NEWEST max shares: the boot scan reads in directory
+		// Full. Keep the NEWEST max drops: the boot scan reads in directory
 		// order, so the row arriving now may well be newer than one already
 		// held. Refusing the new row without comparing would make the window
 		// depend on readdir order rather than on recency.
 		oldest := ix.oldestLocked()
 		if oldest == nil || r.createdAt <= oldest.createdAt {
-			// Refused: the share gets no row, so it must get no side-map entry
+			// Refused: the drop gets no row, so it must get no side-map entry
 			// either. A due entry would send ApplyDuePending through Get ->
 			// writeMeta -> back into this same refusal, and with no row to diff
 			// against the owner's bytes would be counted a second time and
 			// evicted incremented again - a quota that reports more used than
-			// exists, and a CountShares+OverCapacity sum that never lets
+			// exists, and a CountDrops+OverCapacity sum that never lets
 			// RestoreIndexIfRoom recover. Degraded mode is read-and-delete-only,
 			// so the scheduled change simply waits for the index to recover;
 			// the expiry sweep already falls back to a directory scan there.
@@ -255,7 +255,7 @@ func (ix *shareIndex) upsert(r shareRow) (prevBytes int64, prevOwner string, kno
 }
 
 // sideLocked keeps the expiry/due side maps in step with a row.
-func (ix *shareIndex) sideLocked(r shareRow) {
+func (ix *dropIndex) sideLocked(r dropRow) {
 	if r.expiresAt != 0 {
 		ix.expiring[r.id] = r.expiresAt
 	} else {
@@ -269,7 +269,7 @@ func (ix *shareIndex) sideLocked(r shareRow) {
 }
 
 // oldestLocked returns the oldest live row, or nil when the index is empty.
-func (ix *shareIndex) oldestLocked() *listRow {
+func (ix *dropIndex) oldestLocked() *listRow {
 	if ix.dirty {
 		ix.sortLocked()
 	}
@@ -282,7 +282,7 @@ func (ix *shareIndex) oldestLocked() *listRow {
 }
 
 // removeLocked drops a row from both the map and the sorted slice.
-func (ix *shareIndex) removeLocked(row *listRow) {
+func (ix *dropIndex) removeLocked(row *listRow) {
 	delete(ix.rows, row.id)
 	delete(ix.expiring, row.id)
 	delete(ix.due, row.id)
@@ -305,18 +305,18 @@ func (ix *shareIndex) removeLocked(row *listRow) {
 	}
 }
 
-// drop removes a share, reporting what its row held so the caller can
-// correct the per-owner aggregates. known=false for a share the index did
+// drop removes a drop, reporting what its row held so the caller can
+// correct the per-owner aggregates. known=false for a drop the index did
 // not hold, which in degraded mode is any of the evicted ones.
-func (ix *shareIndex) drop(id string) (bytes int64, owner string, known bool) {
+func (ix *dropIndex) drop(id string) (bytes int64, owner string, known bool) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	row, ok := ix.rows[id]
 	if !ok {
 		delete(ix.expiring, id)
 		delete(ix.due, id)
-		// The share had no row, so it was one of the ones the index could not
-		// hold: one fewer share is now missing. Deleting an INDEXED share
+		// The drop had no row, so it was one of the ones the index could not
+		// hold: one fewer drop is now missing. Deleting an INDEXED drop
 		// must not decrement - the same rows stay missing - or a still
 		// incomplete index would report itself healthy.
 		if ix.evicted > 0 {
@@ -330,7 +330,7 @@ func (ix *shareIndex) drop(id string) (bytes int64, owner string, known bool) {
 }
 
 // compactLocked squeezes the tombstones out of sorted and refreshes pos.
-func (ix *shareIndex) compactLocked() {
+func (ix *dropIndex) compactLocked() {
 	live := ix.sorted[:0]
 	for _, row := range ix.sorted {
 		if row != nil {
@@ -346,7 +346,7 @@ func (ix *shareIndex) compactLocked() {
 }
 
 // sortLocked restores oldest-first order and drops tombstones.
-func (ix *shareIndex) sortLocked() {
+func (ix *dropIndex) sortLocked() {
 	live := ix.sorted[:0]
 	for _, row := range ix.sorted {
 		if row != nil {
@@ -377,7 +377,7 @@ func (ix *shareIndex) sortLocked() {
 
 // eachNewest walks live rows newest-first, stopping when fn returns false.
 // Caller must hold ix.mu.
-func (ix *shareIndex) eachNewest(fn func(*listRow) bool) {
+func (ix *dropIndex) eachNewest(fn func(*listRow) bool) {
 	if ix.dirty {
 		ix.sortLocked()
 	}
@@ -392,7 +392,7 @@ func (ix *shareIndex) eachNewest(fn func(*listRow) bool) {
 
 // sortedLocked exists for the cost benchmark, which has to pay for the
 // sorted slice to measure the index honestly.
-func (ix *shareIndex) sortedLocked() []*listRow {
+func (ix *dropIndex) sortedLocked() []*listRow {
 	if ix.dirty {
 		ix.sortLocked()
 	}
@@ -402,27 +402,27 @@ func (ix *shareIndex) sortedLocked() []*listRow {
 // ListQuery scopes and windows a listing. Zero value = everything.
 type ListQuery struct {
 	Owner string // "" = all owners
-	// Name is a case-insensitive substring match on the share name; "" = all.
+	// Name is a case-insensitive substring match on the drop name; "" = all.
 	Name   string
 	Offset int
 	Limit  int // <= 0 = no limit
-	// MaxFiles caps the file entries carried by EACH returned share; 0 =
-	// uncapped. A share past the cap reports its true FileCount and TotalSize
+	// MaxFiles caps the file entries carried by EACH returned drop; 0 =
+	// uncapped. A drop past the cap reports its true FileCount and TotalSize
 	// with FilesTruncated set - see GetCapped.
 	MaxFiles int
 	// MaxPageFiles stops the page once this many file entries have been
-	// gathered across all its shares; 0 = no budget. Bounds a page of many
-	// medium shares, which the per-share cap alone does not.
+	// gathered across all its drops; 0 = no budget. Bounds a page of many
+	// medium drops, which the per-drop cap alone does not.
 	MaxPageFiles int
-	// Kind scopes the listing: "" = ordinary shares only (a request is not
-	// a share to any listing consumer), KindReceive = requests only.
+	// Kind scopes the listing: "" = ordinary drops only (a request is not
+	// a drop to any listing consumer), KindReceive = requests only.
 	Kind string
 }
 
-// KindReceive is ListQuery.Kind for requests (Share.Receive containers).
+// KindReceive is ListQuery.Kind for requests (Drop.Receive containers).
 const KindReceive = "receive"
 
-func (ix *shareIndex) matches(row *listRow, q ListQuery, nameLower string) bool {
+func (ix *dropIndex) matches(row *listRow, q ListQuery, nameLower string) bool {
 	if q.Owner != "" && ix.ownerName(row.ownerIdx()) != q.Owner {
 		return false
 	}
@@ -436,13 +436,13 @@ func (ix *shareIndex) matches(row *listRow, q ListQuery, nameLower string) bool 
 }
 
 // ListPage returns one window of the caller's listing, newest first, plus the
-// total number of shares matching the query. Only the window's shares are
-// read from disk; a share that fails to read (deleted underneath us, corrupt)
+// total number of drops matching the query. Only the window's drops are
+// read from disk; a drop that fails to read (deleted underneath us, corrupt)
 // is skipped, exactly like List always did.
 //
-// The page is bounded in FILES as well as in shares: without that, 500 rows
-// over 20,000-file shares builds ten million file entries for one response.
-func (s *Store) ListPage(q ListQuery) ([]Share, int, error) {
+// The page is bounded in FILES as well as in drops: without that, 500 rows
+// over 20,000-file drops builds ten million file entries for one response.
+func (s *Store) ListPage(q ListQuery) ([]Drop, int, error) {
 	nameLower := strings.ToLower(q.Name)
 	ix := &s.index
 	ix.mu.Lock()
@@ -465,14 +465,14 @@ func (s *Store) ListPage(q ListQuery) ([]Share, int, error) {
 		return true
 	})
 	ix.mu.Unlock()
-	return s.readShares(ids, q.MaxFiles), total, nil
+	return s.readDrops(ids, q.MaxFiles), total, nil
 }
 
-// readShares reads ids from disk in parallel, preserving order and skipping
+// readDrops reads ids from disk in parallel, preserving order and skipping
 // failures. Reads go through Get so a due scheduled change is applied exactly
-// as a direct GET of that share would.
-func (s *Store) readShares(ids []string, maxFiles int) []Share {
-	out := make([]Share, len(ids))
+// as a direct GET of that drop would.
+func (s *Store) readDrops(ids []string, maxFiles int) []Drop {
+	out := make([]Drop, len(ids))
 	ok := make([]bool, len(ids))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -492,29 +492,29 @@ func (s *Store) readShares(ids []string, maxFiles int) []Share {
 	}
 	close(jobs)
 	wg.Wait()
-	shares := make([]Share, 0, len(ids))
+	drops := make([]Drop, 0, len(ids))
 	for i := range out {
 		if ok[i] {
-			shares = append(shares, out[i])
+			drops = append(drops, out[i])
 		}
 	}
-	return shares
+	return drops
 }
 
-// listReadParallelism bounds concurrent share reads for a listing page and
-// the boot index build. I/O-bound: measured on a 100k-share volume, 8 workers
+// listReadParallelism bounds concurrent drop reads for a listing page and
+// the boot index build. I/O-bound: measured on a 100k-drop volume, 8 workers
 // give ~7x over serial and 32 give ~9x; past that it is flat.
 const listReadParallelism = 16
 
-// CountShares reports how many shares the index holds. In degraded mode this
+// CountDrops reports how many drops the index holds. In degraded mode this
 // is the WINDOW, not the volume: OverCapacity reports the difference.
-func (s *Store) CountShares() int {
+func (s *Store) CountDrops() int {
 	s.index.mu.Lock()
 	defer s.index.mu.Unlock()
 	return len(s.index.rows)
 }
 
-// IDsOwnedBy returns the ids of every share belonging to owner.
+// IDsOwnedBy returns the ids of every drop belonging to owner.
 func (s *Store) IDsOwnedBy(owner string) []string {
 	s.index.mu.Lock()
 	defer s.index.mu.Unlock()
@@ -527,8 +527,8 @@ func (s *Store) IDsOwnedBy(owner string) []string {
 	return ids
 }
 
-// expiredIDs returns shares whose expiry has passed, per the index. It walks
-// only the shares that HAVE an expiry, so a volume of never-expiring shares
+// expiredIDs returns drops whose expiry has passed, per the index. It walks
+// only the drops that HAVE an expiry, so a volume of never-expiring drops
 // costs the sweep nothing.
 func (s *Store) expiredIDs(now time.Time) []string {
 	s.index.mu.Lock()
@@ -543,7 +543,7 @@ func (s *Store) expiredIDs(now time.Time) []string {
 	return ids
 }
 
-// dueIDs returns shares with a scheduled change whose time has come.
+// dueIDs returns drops with a scheduled change whose time has come.
 func (s *Store) dueIDs(now time.Time) []string {
 	s.index.mu.Lock()
 	defer s.index.mu.Unlock()
@@ -557,8 +557,8 @@ func (s *Store) dueIDs(now time.Time) []string {
 	return ids
 }
 
-// emptyCandidateIDs returns shares with no committed file created before
-// cutoff - the empty-share sweep's candidates. Unlike expiry this cannot be
+// emptyCandidateIDs returns drops with no committed file created before
+// cutoff - the empty-drop sweep's candidates. Unlike expiry this cannot be
 // indexed off to the side (being empty is not a rare property), but the
 // sweep is hourly and the scan is over rows already in memory.
 func (s *Store) emptyCandidateIDs(cutoff time.Time) []string {
@@ -568,7 +568,7 @@ func (s *Store) emptyCandidateIDs(cutoff time.Time) []string {
 	var ids []string
 	for id, row := range s.index.rows {
 		// <=, not <: createdAt is truncated to the second at creation, so a
-		// share created 0.4 s before the cutoff compares EQUAL here and
+		// drop created 0.4 s before the cutoff compares EQUAL here and
 		// would never be a candidate. Being a second permissive costs
 		// nothing - SweepEmpty re-reads each candidate and re-checks its
 		// real age before deleting anything.
@@ -580,9 +580,9 @@ func (s *Store) emptyCandidateIDs(cutoff time.Time) []string {
 }
 
 // ApplyDuePending applies (and persists) every scheduled change whose time
-// has come. Sweeps used to do this as a side effect of reading every share
+// has come. Sweeps used to do this as a side effect of reading every drop
 // through Get; now that they read nothing, the due work is its own indexed
-// pass. Returns how many shares were touched.
+// pass. Returns how many drops were touched.
 func (s *Store) ApplyDuePending() int {
 	n := 0
 	for _, id := range s.dueIDs(time.Now()) {

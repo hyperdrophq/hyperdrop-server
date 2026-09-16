@@ -8,24 +8,24 @@ import (
 
 // writeMeta used to derive its destination from sh.ID — a value that arrives
 // from the CONTENT of a meta.json rather than from the caller's validated
-// request. Anything that could bend sh.ID therefore chose which share (or
+// request. Anything that could bend sh.ID therefore chose which drop (or
 // which directory on the disk) got overwritten.
-func TestWriteMetaRefusesAShareNamingAnotherID(t *testing.T) {
+func TestWriteMetaRefusesADropNamingAnotherID(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "mine"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "mine"})
 	if err != nil {
-		t.Fatalf("CreateShare: %v", err)
+		t.Fatalf("CreateDrop: %v", err)
 	}
-	victim, err := s.CreateShare(CreateOptions{Name: "victim"})
+	victim, err := s.CreateDrop(CreateOptions{Name: "victim"})
 	if err != nil {
-		t.Fatalf("CreateShare: %v", err)
+		t.Fatalf("CreateDrop: %v", err)
 	}
 
 	forged := sh
 	forged.ID = victim.ID
 	forged.Name = "pwned"
 	if err := s.writeMeta(sh.ID, forged); err == nil {
-		t.Fatal("writeMeta accepted a share whose ID differs from the target")
+		t.Fatal("writeMeta accepted a drop whose ID differs from the target")
 	}
 
 	got, err := s.Get(victim.ID)
@@ -33,7 +33,7 @@ func TestWriteMetaRefusesAShareNamingAnotherID(t *testing.T) {
 		t.Fatalf("Get(victim): %v", err)
 	}
 	if got.Name != "victim" {
-		t.Errorf("victim share name = %q, want victim — it was overwritten", got.Name)
+		t.Errorf("victim drop name = %q, want victim — it was overwritten", got.Name)
 	}
 }
 
@@ -46,13 +46,13 @@ func TestWriteMetaRefusesATraversingID(t *testing.T) {
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rel, err := filepath.Rel(filepath.Join(s.dataDir, "shares"), outside)
+	rel, err := filepath.Rel(filepath.Join(s.dataDir, "drops"), outside)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := s.writeMeta(rel, Share{ID: rel, Name: "pwned"}); err == nil {
-		t.Fatal("writeMeta accepted a traversing share ID")
+	if err := s.writeMeta(rel, Drop{ID: rel, Name: "pwned"}); err == nil {
+		t.Fatal("writeMeta accepted a traversing drop ID")
 	}
 	if _, err := os.Stat(filepath.Join(outside, "meta.json")); err == nil {
 		t.Error("writeMeta wrote meta.json outside the data directory")

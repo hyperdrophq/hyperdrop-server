@@ -13,7 +13,7 @@ import (
 // itself when free; otherwise the first free numbered variant (report.pdf,
 // report-2.pdf, report-3.pdf): a blind drop's second sender must never
 // overwrite the first, so a collision renames instead of upserting the way
-// an owner's own re-upload does. "Taken" is the union of the share's live
+// an owner's own re-upload does. "Taken" is the union of the drop's live
 // entries (committed or pending) and every name another in-flight receive
 // upload has claimed and not yet released, which also keeps two
 // simultaneous uploads off one staging .part (parts are keyed by relpath).

@@ -12,28 +12,28 @@ import (
 // "<expUnix>.<hex HMAC>". grantRe pulls it out of a /site address.
 var grantRe = regexp.MustCompile(`^/site/([A-Za-z0-9]+)/(\d+\.[0-9a-f]{64})/(.*)$`)
 
-// protectedSite makes a site share (an index and a stylesheet beside it)
+// protectedSite makes a site drop (an index and a stylesheet beside it)
 // and then locks it with a password through PATCH, the order in which a
 // person turns a working site into a protected one.
 func protectedSite(t *testing.T, h http.Handler, pw string) string {
 	t.Helper()
-	id := siteShare(t, h, "index.html", "assets/style.css", "docs/index.html")
+	id := siteDrop(t, h, "index.html", "assets/style.css", "docs/index.html")
 	if rec := setEntry(t, h, id, "index.html"); rec.Code != 200 {
 		t.Fatalf("set entry = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"`+pw+`"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"`+pw+`"}`); rec.Code != 200 {
 		t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 	}
 	return id
 }
 
-// grantedEntry unlocks the share link and returns the granted /site address
+// grantedEntry unlocks the drop link and returns the granted /site address
 // it redirects to, plus the grant itself.
 func grantedEntry(t *testing.T, h http.Handler, id, pw string) (location, grant string) {
 	t.Helper()
-	rec := pageGet(t, h, "/share/"+id+"?pw="+pw)
+	rec := pageGet(t, h, "/drop/"+id+"?pw="+pw)
 	if rec.Code != 302 {
-		t.Fatalf("/share unlocked = %d, want 302 to the site; body %s", rec.Code, rec.Body)
+		t.Fatalf("/drop unlocked = %d, want 302 to the site; body %s", rec.Code, rec.Body)
 	}
 	loc := rec.Header().Get("Location")
 	m := grantRe.FindStringSubmatch(loc)
@@ -60,7 +60,7 @@ func fileGetWith(t *testing.T, h http.Handler, path string, headers map[string]s
 	return rec
 }
 
-// What a share's link opens is decided by entry, listing and media alone.
+// What a drop's link opens is decided by entry, listing and media alone.
 // Adding a password changes who may open it, never what opens: a site is a
 // site behind the password form too.
 func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
@@ -69,7 +69,7 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		id := protectedSite(t, h, "hunter2")
 
 		var sh struct{ Entry string }
-		unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
+		unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &sh)
 		if sh.Entry != "index.html" {
 			t.Fatalf("entry after the password = %q, want index.html", sh.Entry)
 		}
@@ -93,24 +93,24 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 	})
 	t.Run("gallery", func(t *testing.T) {
 		h, _ := withDomain(t, "drop.example.com")
-		id := createShareBody(t, h, `{"name":"Trip","media":true}`)
+		id := createDropBody(t, h, `{"name":"Trip","media":true}`)
 		uploadGetSlug(t, h, id, "a.jpg", "x")
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
 			t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 		}
-		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2")
+		rec := pageGet(t, h, "/drop/"+id+"?pw=hunter2")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="lb"`) {
 			t.Fatalf("protected gallery = %d, want the gallery page", rec.Code)
 		}
 	})
 	t.Run("listing", func(t *testing.T) {
 		h, _ := withDomain(t, "drop.example.com")
-		id := createShareBody(t, h, `{"name":"Docs","listing":true}`)
+		id := createDropBody(t, h, `{"name":"Docs","listing":true}`)
 		uploadGetSlug(t, h, id, "only.pdf", "x")
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
 			t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 		}
-		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2")
+		rec := pageGet(t, h, "/drop/"+id+"?pw=hunter2")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "only.pdf") {
 			t.Fatalf("protected listing = %d, want the listing", rec.Code)
 		}
@@ -122,46 +122,46 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 	expire := func(t *testing.T, h http.Handler, id string) {
 		t.Helper()
-		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"expiresInSeconds":3600}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"expiresInSeconds":3600}`); rec.Code != 200 {
 			t.Fatalf("set expiry = %d %s", rec.Code, rec.Body)
 		}
 	}
 	t.Run("site", func(t *testing.T) {
 		h, _ := withDomain(t, "drop.example.com")
-		id := siteShare(t, h, "index.html", "assets/style.css")
+		id := siteDrop(t, h, "index.html", "assets/style.css")
 		setEntry(t, h, id, "index.html")
 		expire(t, h, id)
-		rec := pageGet(t, h, "/share/"+id)
+		rec := pageGet(t, h, "/drop/"+id)
 		if rec.Code != 302 || rec.Header().Get("Location") != "/site/"+id+"/index.html" {
 			t.Fatalf("expiring site = %d %q, want 302 to /site/%s/index.html", rec.Code, rec.Header().Get("Location"), id)
 		}
 	})
 	t.Run("gallery", func(t *testing.T) {
 		h, _ := withDomain(t, "drop.example.com")
-		id := createShareBody(t, h, `{"name":"Trip","media":true}`)
+		id := createDropBody(t, h, `{"name":"Trip","media":true}`)
 		uploadGetSlug(t, h, id, "a.jpg", "x")
 		expire(t, h, id)
-		rec := pageGet(t, h, "/share/"+id)
+		rec := pageGet(t, h, "/drop/"+id)
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="lb"`) {
 			t.Fatalf("expiring gallery = %d, want the gallery page", rec.Code)
 		}
 	})
 	t.Run("listing", func(t *testing.T) {
 		h, _ := withDomain(t, "drop.example.com")
-		id := createShareBody(t, h, `{"name":"Docs","listing":true}`)
+		id := createDropBody(t, h, `{"name":"Docs","listing":true}`)
 		uploadGetSlug(t, h, id, "only.pdf", "x")
 		expire(t, h, id)
-		rec := pageGet(t, h, "/share/"+id)
+		rec := pageGet(t, h, "/drop/"+id)
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "only.pdf") {
 			t.Fatalf("expiring listing = %d, want the listing", rec.Code)
 		}
 	})
 }
 
-// A /site link copied while the share was open keeps working after a
+// A /site link copied while the drop was open keeps working after a
 // password is added: it asks for the password like every other link, and
 // once unlocked lands on the granted form of the same page.
-func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
+func TestAPlainSiteLinkOnAProtectedDropAsksForThePassword(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	plain := "/site/" + id + "/docs/index.html"
@@ -202,7 +202,7 @@ func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
 	}
 }
 
-// A grant only this server could have signed opens the share; anything
+// A grant only this server could have signed opens the drop; anything
 // else is a visitor without the password.
 func TestAForgedGrantIsRefused(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
@@ -243,7 +243,7 @@ func TestChangingThePasswordRevokesAGrant(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	loc, _ := grantedEntry(t, h, id, "hunter2")
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"changed"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"changed"}`); rec.Code != 200 {
 		t.Fatalf("change password = %d %s", rec.Code, rec.Body)
 	}
 	rec := fileGet(t, h, loc)
@@ -252,16 +252,16 @@ func TestChangingThePasswordRevokesAGrant(t *testing.T) {
 	}
 }
 
-// A grant names one share. Two shares behind the same password do not
-// share it.
-func TestAGrantIsBoundToItsShare(t *testing.T) {
+// A grant names one drop. Two drops behind the same password do not
+// drop it.
+func TestAGrantIsBoundToItsDrop(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	a := protectedSite(t, h, "hunter2")
 	b := protectedSite(t, h, "hunter2")
 	_, grant := grantedEntry(t, h, a, "hunter2")
 	rec := fileGet(t, h, "/site/"+b+"/"+grant+"/index.html")
 	if rec.Code == 200 && rec.Body.String() == "body of index.html" {
-		t.Fatal("share A's grant opened share B")
+		t.Fatal("drop A's grant opened drop B")
 	}
 }
 
@@ -284,17 +284,17 @@ func TestARelativeRedirectKeepsTheGrant(t *testing.T) {
 
 // Once the password is removed the grant means nothing, so an address
 // still carrying one is sent to the plain form of the same page instead of
-// answering 404 for a file the share plainly holds.
-func TestAnOldGrantOnAnOpenShareRedirectsToThePlainPath(t *testing.T) {
+// answering 404 for a file the drop plainly holds.
+func TestAnOldGrantOnAnOpenDropRedirectsToThePlainPath(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	loc, _ := grantedEntry(t, h, id, "hunter2")
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":""}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":""}`); rec.Code != 200 {
 		t.Fatalf("remove password = %d %s", rec.Code, rec.Body)
 	}
 	rec := fileGet(t, h, loc)
 	if rec.Code != 301 || rec.Header().Get("Location") != "/site/"+id+"/index.html" {
-		t.Fatalf("old grant on an open share = %d %q, want 301 to the plain path", rec.Code, rec.Header().Get("Location"))
+		t.Fatalf("old grant on an open drop = %d %q, want 301 to the plain path", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
@@ -309,13 +309,13 @@ func TestAGrantedPageSendsNoReferer(t *testing.T) {
 	}
 }
 
-// The listing of a protected share links its pages through a grant, so a
+// The listing of a protected drop links its pages through a grant, so a
 // page opened from the file list resolves its stylesheet too, and the line
 // that used to explain why it could not is gone.
 func TestAProtectedListingLinksPagesThroughAGrant(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
-	rec := pageGet(t, h, "/share/"+id+"?files=1&pw=hunter2")
+	rec := pageGet(t, h, "/drop/"+id+"?files=1&pw=hunter2")
 	if rec.Code != 200 {
 		t.Fatalf("listing = %d", rec.Code)
 	}

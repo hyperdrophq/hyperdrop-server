@@ -33,8 +33,8 @@ func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 // fields: absent = leave unchanged (create treats absent as zero/off).
 type userSettingsReq struct {
 	QuotaBytes         *int64     `json:"quotaBytes"`
-	MaxShareBytes      *int64     `json:"maxShareBytes"`
-	MaxShareTTLSeconds *int64     `json:"maxShareTTLSeconds"`
+	MaxDropBytes       *int64     `json:"maxDropBytes"`
+	MaxDropTTLSeconds  *int64     `json:"maxDropTTLSeconds"`
 	NoEmbed            *bool      `json:"noEmbed"`
 	Disabled           *bool      `json:"disabled"`
 	AccountExpiresAt   *time.Time `json:"accountExpiresAt"`
@@ -44,7 +44,7 @@ type userSettingsReq struct {
 
 func (r userSettingsReq) settings() (users.Settings, error) {
 	for name, v := range map[string]*int64{"quotaBytes": r.QuotaBytes,
-		"maxShareBytes": r.MaxShareBytes, "maxShareTTLSeconds": r.MaxShareTTLSeconds} {
+		"maxDropBytes": r.MaxDropBytes, "maxDropTTLSeconds": r.MaxDropTTLSeconds} {
 		if v != nil && *v < 0 {
 			return users.Settings{}, errors.New("negative " + name)
 		}
@@ -56,8 +56,8 @@ func (r userSettingsReq) settings() (users.Settings, error) {
 			}
 		}
 	}
-	return users.Settings{QuotaBytes: r.QuotaBytes, MaxShareBytes: r.MaxShareBytes,
-		MaxShareTTLSeconds: r.MaxShareTTLSeconds, NoEmbed: r.NoEmbed, Disabled: r.Disabled,
+	return users.Settings{QuotaBytes: r.QuotaBytes, MaxDropBytes: r.MaxDropBytes,
+		MaxDropTTLSeconds: r.MaxDropTTLSeconds, NoEmbed: r.NoEmbed, Disabled: r.Disabled,
 		AccountExpiresAt: r.AccountExpiresAt, ClearAccountExpiry: r.ClearAccountExpiry,
 		SourceRoots: r.SourceRoots}, nil
 }
@@ -180,7 +180,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// deleteUser removes the account AND all its shares (blob GC as usual).
+// deleteUser removes the account AND all its drops (blob GC as usual).
 func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == users.AdminName {

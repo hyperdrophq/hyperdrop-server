@@ -1,8 +1,8 @@
-// Package store persists shares on the filesystem: one directory per share
+// Package store persists drops on the filesystem: one directory per drop
 // holding meta.json and the uploaded files. No database.
 //
-//	<dataDir>/shares/<id>/meta.json
-//	<dataDir>/shares/<id>/files/<relative path>
+//	<dataDir>/drops/<id>/meta.json
+//	<dataDir>/drops/<id>/files/<relative path>
 package store
 
 import (
@@ -34,7 +34,7 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("share not found")
+	ErrNotFound = errors.New("drop not found")
 	// ErrBadRequest: the client sent something malformed (bad path, bad
 	// offsets, corrupt body) — the API maps anything wrapping it to 400.
 	ErrBadRequest = errors.New("bad request")
@@ -46,8 +46,8 @@ var (
 	ErrDiskFull = errors.New("disk almost full")
 	// ErrQuota: the upload would push the owner past their storage quota.
 	ErrQuota = errors.New("storage quota exceeded")
-	// ErrShareTooBig: the share would exceed the owner's per-share size cap.
-	ErrShareTooBig = errors.New("share exceeds the per-share size limit")
+	// ErrDropTooBig: the drop would exceed the owner's per-drop size cap.
+	ErrDropTooBig = errors.New("drop exceeds the per-drop size limit")
 )
 
 // badPath is ErrBadPath's type: its own message, Unwrap-chained to
@@ -68,7 +68,7 @@ func (e *OffsetError) Error() string {
 
 // defaultAbandonedUpload is how long after its last byte an interrupted
 // upload is taken as abandoned: its staged .part is deleted, the pending
-// entry it belonged to is dropped, and a share left with nothing goes with
+// entry it belonged to is dropped, and a drop left with nothing goes with
 // it (see SweepStalledUploads and SweepEmpty). Long enough that a closed
 // laptop or a dropped connection still resumes mid-file, short enough that a
 // transfer nobody will finish stops holding disk.
@@ -103,11 +103,11 @@ type FileEntry struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
 	// Slug is the file's public URL token (UUIDv4): links are
-	// /v/{share}/{slug}, so URLs never leak the original filename. The
+	// /v/{drop}/{slug}, so URLs never leak the original filename. The
 	// original name is restored via Content-Disposition when serving.
 	Slug string `json:"slug"`
 	// Linked marks an entry that comes from the live walk of one of the
-	// share's sources rather than from an upload: no blob, no quota, no
+	// drop's sources rather than from an upload: no blob, no quota, no
 	// delete. Never written to the entries log, which holds stored files
 	// only; set on the way out of a read.
 	Linked bool `json:"linked,omitempty"`
@@ -119,7 +119,7 @@ type FileEntry struct {
 	// verdict. Empty only when the file was unreadable at commit.
 	Mime string `json:"mime,omitempty"`
 	// Pending marks a declared-but-not-yet-uploaded file (from the
-	// share-creation manifest): the slug is pre-minted so public links
+	// drop-creation manifest): the slug is pre-minted so public links
 	// exist before the bytes arrive; Size is the client-declared expected
 	// size and Mime an extension guess until commit overwrites both.
 	Pending bool `json:"pending,omitempty"`
@@ -151,43 +151,43 @@ type FileEntry struct {
 	UploadSession string `json:"uploadSession,omitempty"`
 }
 
-type Share struct {
+type Drop struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Owner is the username the share belongs to (always set).
+	// Owner is the username the drop belongs to (always set).
 	Owner string `json:"owner,omitempty"`
-	// Folder marks a share created from a single folder (declared by the
+	// Folder marks a drop created from a single folder (declared by the
 	// client at creation); the listing page shows a folder icon for it
 	// instead of a file icon.
 	Folder bool `json:"folder,omitempty"`
 	// Entry is the relpath of the page /s/{id} opens instead of the listing:
 	// a shared folder of HTML renders as a site. Empty means the listing,
-	// which is every share that never asked for anything else.
+	// which is every drop that never asked for anything else.
 	//
 	// It is deliberately NOT checked against Files here. It is set at creation,
 	// where a manifest's files are all still pending, so there is nothing to
-	// check it against yet; /share resolves it at serve time and falls back to
+	// check it against yet; /drop resolves it at serve time and falls back to
 	// the listing when it names nothing.
 	Entry string `json:"entry,omitempty"`
-	// Media marks a GALLERY: /share/{id} renders the pictures instead of the
+	// Media marks a GALLERY: /drop/{id} renders the pictures instead of the
 	// file listing. Immutable after creation, and mutually exclusive with
 	// both Receive (whose content is never served publicly, so it has no page
 	// to render) and Entry (which answers the same question and would
 	// disagree).
 	//
-	// It is declared at creation because the CLIENT acts on it: a media share
+	// It is declared at creation because the CLIENT acts on it: a media drop
 	// converts what browsers cannot open BEFORE it uploads, so flagging an
-	// existing share would produce a gallery of files nothing can play.
+	// existing drop would produce a gallery of files nothing can play.
 	Media bool `json:"media,omitempty"`
-	// Listing forces the file listing on a share of ONE file, which
-	// /share/{id} otherwise redirects straight to. Mutually exclusive with
+	// Listing forces the file listing on a drop of ONE file, which
+	// /drop/{id} otherwise redirects straight to. Mutually exclusive with
 	// Entry and Media (which answer the same question differently) and with
-	// Receive (whose content is never served publicly). Redundant on a share
+	// Receive (whose content is never served publicly). Redundant on a drop
 	// of several files, which lists by default.
 	Listing bool `json:"listing,omitempty"`
 	// Receive marks a REQUEST: a container strangers fill through the public
-	// /req/{id} page. Its content is never served publicly (visibleShare
-	// refuses receive shares); the upload page and the anonymous PUT are its
+	// /req/{id} page. Its content is never served publicly (visibleDrop
+	// refuses receive drops); the upload page and the anonymous PUT are its
 	// only public surface. Immutable after creation.
 	Receive bool `json:"receive,omitempty"`
 	// Note is the message the request's upload page shows. Receive only.
@@ -210,29 +210,29 @@ type Share struct {
 	// so a client running behind cannot rewind another's badge. Receive only.
 	SeenAt *time.Time `json:"seenAt,omitempty"`
 	// Source names a file or folder on the SERVER's own disk, root-relative
-	// (linked.Roots), that this share serves live: no blobs, no entries log,
+	// (linked.Roots), that this drop serves live: no blobs, no entries log,
 	// the file list is a walk taken on every read. "" is an ordinary stored
-	// share. SourceMissing is runtime-only: the root is gone or the path is
+	// drop. SourceMissing is runtime-only: the root is gone or the path is
 	// unreadable, and the public routes answer the unavailable page.
 	Source        string `json:"source,omitempty"`
 	SourceMissing bool   `json:"-"`
-	// Sources is the full list when a linked share was made from several
+	// Sources is the full list when a linked drop was made from several
 	// picks at once; Source then holds the first. With ONE source the list
 	// holds that one and the files list as they always did; with several,
 	// each source lists under its own base name (a folder's files below it,
 	// a file as itself), which is what keeps two sources' files apart.
 	Sources []string `json:"sources,omitempty"`
-	// Stream marks a share served by relay from its owner's connected client
-	// (server/internal/stream). The json:"-" tag is a safety property, not
-	// tidiness: a stream share must never be writable into a meta.json by ANY
+	// LiveDrop marks a drop served by relay from its owner's connected client
+	// (server/internal/livedrop). The json:"-" tag is a safety property, not
+	// tidiness: a live drop must never be writable into a meta.json by ANY
 	// path, including a future one that forgets to check, and a field that
 	// cannot serialize cannot leak.
-	Stream    bool      `json:"-"`
+	LiveDrop  bool      `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	// ModifiedAt tracks committed files and owner-visible property changes.
 	// Reads, transfer progress and internal maintenance do not advance it.
 	ModifiedAt *time.Time `json:"modifiedAt,omitempty"`
-	// ExpiresAt: when set, the share is gone after this instant (public
+	// ExpiresAt: when set, the drop is gone after this instant (public
 	// routes 404, the sweeper deletes it). nil = never expires.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// PasswordHash: bcrypt hash gating the public routes. Empty = open.
@@ -250,11 +250,11 @@ type Share struct {
 	// and unique. A folder a file's path passes through is not here: it is
 	// a property of the file paths and comes and goes with them. A record
 	// stays until it is removed or moved, whether or not files sit in it.
-	// Capped at MaxFolders (checkShareRecord) so meta.json, which is
-	// rewritten whole on every share-level change, stays small.
+	// Capped at MaxFolders (checkDropRecord) so meta.json, which is
+	// rewritten whole on every drop-level change, stays small.
 	Folders []string `json:"folders,omitempty"`
 
-	// EntriesCompact records that every record in this share's entries.jsonl
+	// EntriesCompact records that every record in this drop's entries.jsonl
 	// is a valid put on a distinct path, so a PREFIX of the log is the first
 	// N entries of a full replay and the whole log's count/bytes are per-line
 	// sums. writeMeta forces it true (it just rewrote the log from the live
@@ -263,24 +263,24 @@ type Share struct {
 	// wrote) means nothing: reads just take the full replay.
 	EntriesCompact bool `json:"entriesCompact,omitempty"`
 
-	// Truncated marks a Share whose Files slice is a WINDOW onto the record
+	// Truncated marks a Drop whose Files slice is a WINDOW onto the record
 	// rather than all of it: what GetCapped returns so a listing page over
-	// 20,000-file shares does not build ten million file entries. FileCount
-	// and TotalBytes describe the WHOLE share either way, so a caller can
+	// 20,000-file drops does not build ten million file entries. FileCount
+	// and TotalBytes describe the WHOLE drop either way, so a caller can
 	// always report the real figures.
 	//
-	// A LINKED share is the exception: its file list is a live walk that
+	// A LINKED drop is the exception: its file list is a live walk that
 	// stops at the cap, so its FileCount and TotalBytes cover the entries
 	// the walk returned and Truncated is all that says more exist. Counting
 	// the rest would mean walking the whole folder, which is the cost the
 	// cap is there to refuse.
 	//
 	// None of the three is persisted, and writeMeta REFUSES a truncated
-	// share: folding a windowed file list back into a share would delete
+	// drop: folding a windowed file list back into a drop would delete
 	// every entry past the cap.
 	//
 	// Read them through Totals(), never directly: plenty of paths build a
-	// Share in memory rather than reading one back (CreateShare, the edit
+	// Drop in memory rather than reading one back (CreateDrop, the edit
 	// paths), and those have no reason to fill in fields that only a
 	// windowed read can know better than the file list itself.
 	Truncated  bool  `json:"-"`
@@ -288,9 +288,9 @@ type Share struct {
 	TotalBytes int64 `json:"-"`
 }
 
-// Totals reports the share's whole file count and byte size, whether or not
+// Totals reports the drop's whole file count and byte size, whether or not
 // Files is a window onto it.
-func (sh Share) Totals() (count int, bytes int64) {
+func (sh Drop) Totals() (count int, bytes int64) {
 	if sh.Truncated {
 		return sh.FileCount, sh.TotalBytes
 	}
@@ -300,14 +300,14 @@ func (sh Share) Totals() (count int, bytes int64) {
 	return len(sh.Files), bytes
 }
 
-// Expired reports whether the share's expiry has passed.
-func (s Share) Expired() bool {
+// Expired reports whether the drop's expiry has passed.
+func (s Drop) Expired() bool {
 	return s.ExpiresAt != nil && time.Now().After(*s.ExpiresAt)
 }
 
 // HasCommitted reports whether any file's bytes have actually landed —
 // pending manifest entries don't count.
-func (s Share) HasCommitted() bool {
+func (s Drop) HasCommitted() bool {
 	for _, f := range s.Files {
 		if !f.Pending {
 			return true
@@ -316,14 +316,14 @@ func (s Share) HasCommitted() bool {
 	return false
 }
 
-// Linked reports whether the share serves a folder on the server's own disk
-// rather than uploaded bytes (see Share.Source).
-func (sh Share) Linked() bool { return sh.Source != "" }
+// Linked reports whether the drop serves a folder on the server's own disk
+// rather than uploaded bytes (see Drop.Source).
+func (sh Drop) Linked() bool { return sh.Source != "" }
 
-// SourceList answers every source a linked share serves: Sources when the
-// share was made from several picks, else the one Source. nil for an
-// ordinary share.
-func (sh Share) SourceList() []string {
+// SourceList answers every source a linked drop serves: Sources when the
+// drop was made from several picks, else the one Source. nil for an
+// ordinary drop.
+func (sh Drop) SourceList() []string {
 	if len(sh.Sources) > 0 {
 		return sh.Sources
 	}
@@ -335,7 +335,7 @@ func (sh Share) SourceList() []string {
 
 // StoredFiles answers the entries that are uploads: the log's entries, or
 // the non-linked part of a filled list.
-func (sh Share) StoredFiles() []FileEntry {
+func (sh Drop) StoredFiles() []FileEntry {
 	out := make([]FileEntry, 0, len(sh.Files))
 	for _, f := range sh.Files {
 		if !f.Linked {
@@ -345,19 +345,19 @@ func (sh Share) StoredFiles() []FileEntry {
 	return out
 }
 
-// LinkedPrefixed reports whether the share's linked entries list under their
+// LinkedPrefixed reports whether the drop's linked entries list under their
 // source's base name (a folder's files below the folder's name, a file as
 // itself). It is the MULTI-source rule alone: two sources' files list apart
-// so they never collide. A single source stays flat whether or not the share
+// so they never collide. A single source stays flat whether or not the drop
 // also holds uploads, so a folder shared on its own never gains a redundant
 // wrapper folder named after itself when a file is dropped in. Either way an
 // upload may land inside a folder a source serves, and only an upload that
 // would list on top of an entry the source serves is refused
 // (Store.UploadCollidesWithSource).
-func (sh Share) LinkedPrefixed() bool { return len(sh.Sources) > 1 }
+func (sh Drop) LinkedPrefixed() bool { return len(sh.Sources) > 1 }
 
 // AnyPending reports whether any declared file is still awaiting upload.
-func (s Share) AnyPending() bool {
+func (s Drop) AnyPending() bool {
 	for _, f := range s.Files {
 		if f.Pending {
 			return true
@@ -366,75 +366,75 @@ func (s Share) AnyPending() bool {
 	return false
 }
 
-// PendingFile is one manifest entry at share creation: the file's
+// PendingFile is one manifest entry at drop creation: the file's
 // relative path and its client-declared size.
 type PendingFile struct {
 	Path string
 	Size int64
 }
 
-// CreateOptions configures a new share.
+// CreateOptions configures a new drop.
 type CreateOptions struct {
 	Name         string
 	Owner        string // "" = admin
 	Folder       bool
-	Entry        string     // relpath /share opens instead of the listing; "" = the listing
-	PasswordHash string     // bcrypt hash, or "" for an open share
+	Entry        string     // relpath /drop opens instead of the listing; "" = the listing
+	PasswordHash string     // bcrypt hash, or "" for an open drop
 	ExpiresAt    *time.Time // nil = never
-	// Media creates a GALLERY (see Share.Media). The API layer refuses it
+	// Media creates a GALLERY (see Drop.Media). The API layer refuses it
 	// alongside Receive or Entry.
 	Media bool
-	// Listing forces the file listing (see Share.Listing). The API layer
+	// Listing forces the file listing (see Drop.Listing). The API layer
 	// refuses it alongside Entry, Media or Receive.
 	Listing bool
-	// Receive/Note/MaxBytes/MaxFiles create a REQUEST (see Share.Receive).
+	// Receive/Note/MaxBytes/MaxFiles create a REQUEST (see Drop.Receive).
 	// The API layer owns the defaults and refuses the combinations a request
 	// cannot carry (manifest, entry, expiry).
 	Receive  bool
 	Note     string
 	MaxBytes int64
 	MaxFiles int
-	// Sources creates a LINKED share of several folders or files at once
-	// (see Share.Sources); Source alone is the one-source form.
+	// Sources creates a LINKED drop of several folders or files at once
+	// (see Drop.Sources); Source alone is the one-source form.
 	Sources []string
-	// Source creates a LINKED share of a folder or file already on the
-	// server's disk (see Share.Source), root-relative. "" is an ordinary
-	// stored share.
+	// Source creates a LINKED drop of a folder or file already on the
+	// server's disk (see Drop.Source), root-relative. "" is an ordinary
+	// stored drop.
 	Source string
-	// Files declares the share's expected files up front: each becomes a
+	// Files declares the drop's expected files up front: each becomes a
 	// pending FileEntry with a pre-minted slug, so links exist before the
 	// first byte is uploaded.
 	Files []PendingFile
 }
 
-// Store manages the shares directory tree.
+// Store manages the drops directory tree.
 type Store struct {
 	dataDir string
-	// shareMu guards shareLocks, the per-share meta locks (see lockShare).
+	// dropMu guards dropLocks, the per-drop meta locks (see lockDrop).
 	//
-	// One global mutex used to serialize every share's meta read-modify-write,
+	// One global mutex used to serialize every drop's meta read-modify-write,
 	// and the commit path's fsync ran inside it: measured at 5,019 us against
 	// 11 us for the meta read beside it, so two clients uploading into
-	// UNRELATED shares waited on each other once per file, about 10 s of added
+	// UNRELATED drops waited on each other once per file, about 10 s of added
 	// serialization per concurrent client on a 2,000-file batch.
-	shareMu    sync.Mutex
-	shareLocks map[string]*pathLock
+	dropMu    sync.Mutex
+	dropLocks map[string]*pathLock
 	// cacheMu guards the commit caches (commitCaches, cacheEntryCount,
-	// cacheBudget), which are the only CROSS-share state the commit path
+	// cacheBudget), which are the only CROSS-drop state the commit path
 	// touches. Held for map work only: no I/O happens under it, which is what
-	// makes the per-share lock above the one a commit actually waits on.
+	// makes the per-drop lock above the one a commit actually waits on.
 	cacheMu sync.Mutex
 	blobMu  sync.Mutex // serializes blob create/link vs GC
-	// ReservePercent is the share of total disk kept free: uploads that
+	// ReservePercent is the drop of total disk kept free: uploads that
 	// would dip into the reserve fail with ErrDiskFull. 0 disables the check.
 	ReservePercent int
 	// DiskSpace probes free/total bytes of the filesystem holding dir.
 	// Replaced in tests; New sets the real Statfs probe.
 	DiskSpace func(dir string) (free, total int64, err error)
-	// Limits resolves an owner's storage quota and per-share size cap
+	// Limits resolves an owner's storage quota and per-drop size cap
 	// (0 = unlimited). nil disables per-owner limit checks. Wired to the
 	// users manager by main; a callback so store never imports users.
-	Limits func(owner string) (quota, maxShare int64)
+	Limits func(owner string) (quota, maxDrop int64)
 	// secret is the per-server HMAC key (see Secret). secretMu guards it: a
 	// migration cutover REPLACES it (SetSecret) while requests are still
 	// being signed, and the write side alone used to hold a lock the readers
@@ -443,26 +443,26 @@ type Store struct {
 	secret   []byte
 	// receiveMu guards receiveClaims: names handed to in-flight receive
 	// uploads (mapped to the sender's declared size and grouping token), per
-	// share id, so two simultaneous senders of report.pdf get report.pdf and
+	// drop id, so two simultaneous senders of report.pdf get report.pdf and
 	// report-2.pdf rather than one shared staging file. See ClaimReceiveName.
 	receiveMu     sync.Mutex
 	receiveClaims map[string]map[string]receiveClaim
 	// replayGate bounds CONCURRENT full replays of big non-compact logs (the
-	// capped-read fallback): a listing page reads 16 shares at once, and 16
-	// simultaneous O(files) replays of fat dirty shares is the transient
+	// capped-read fallback): a listing page reads 16 drops at once, and 16
+	// simultaneous O(files) replays of fat dirty drops is the transient
 	// spike the streaming read exists to avoid. nil (zero-value Store) means
 	// no gate.
 	replayGate chan struct{}
 	// resMu guards reservations (see reserve.go).
 	resMu        sync.Mutex
 	reservations map[string]reservation
-	// pathMu guards pathLocks, the per-{share,relpath} upload locks (see
+	// pathMu guards pathLocks, the per-{drop,relpath} upload locks (see
 	// lockPath).
 	pathMu    sync.Mutex
 	pathLocks map[string]*pathLock
 
-	// staged names the shares holding upload .part files. It is what lets
-	// the sweep find an abandoned partial without walking every share, so
+	// staged names the drops holding upload .part files. It is what lets
+	// the sweep find an abandoned partial without walking every drop, so
 	// an idle pass costs no syscalls at all (see Housekeep). Seeded by the
 	// boot scan, added to by preparePart, emptied as the parts go.
 	stagedMu sync.Mutex
@@ -482,42 +482,42 @@ type Store struct {
 	// importing suspends both sweepers for the duration of a migration
 	// import. Without it the migration eats itself: blob GC reclaims any blob
 	// still at nlink == 1 (which every blob is, between its upload and the
-	// share record that links it), and a share whose blobs have not all
+	// drop record that links it), and a drop whose blobs have not all
 	// arrived is indistinguishable from an abandoned empty one.
 	importing atomic.Bool
-	// linkedRoots holds the server-side roots a linked share may read from
+	// linkedRoots holds the server-side roots a linked drop may read from
 	// (see linked.Roots and linked.go). Atomic because it is replaced while
 	// requests are being served: nil means no root is configured, and every
-	// linked share reads as SourceMissing.
+	// linked drop reads as SourceMissing.
 	linkedRoots atomic.Pointer[linked.Roots]
 	// owners is the per-owner usage index (see ownerusage.go).
 	owners ownerIndex
 	// rebuild tracks deletes landing while BuildIndexes scans, so the fresh
 	// indexes it swaps in do not resurrect them (see rebuildTracker).
 	rebuild rebuildTracker
-	// index is the share listing index (see shareindex.go). Maintained at the
+	// index is the drop listing index (see dropindex.go). Maintained at the
 	// same choke points as owners; built by the same startup pass.
-	index shareIndex
+	index dropIndex
 	// sources maps "encoded from X under profile P" to the resulting blob,
 	// per OWNER. See sourceindex.go for why the scope is a security boundary.
 	sources *sourceIndex
-	// maxShares bounds the listing index (0 = unbounded). Computed from the
+	// maxDrops bounds the listing index (0 = unbounded). Computed from the
 	// process memory limit at New; see indexbudget.go for why the index's
-	// size is the server's share ceiling.
-	maxShares int
+	// size is the server's drop ceiling.
+	maxDrops int
 	// lastExpiryScan (unix nanos, 0 = never) throttles the DEGRADED-mode
 	// expiry scan, the one housekeeping step that reads the disk with nothing
 	// due; see expiryCandidates.
 	lastExpiryScan atomic.Int64
-	// commitCaches holds per-share commit state for actively-uploading
-	// shares (see commitcache.go). Guarded by cacheMu together with
+	// commitCaches holds per-drop commit state for actively-uploading
+	// drops (see commitcache.go). Guarded by cacheMu together with
 	// cacheEntryCount (total entries across caches) and cacheBudget
 	// (0 = caching disabled; New computes it, the zero value never caches).
 	commitCaches    map[string]*commitCache
 	cacheEntryCount int
 	cacheBudget     int
-	// onChange is called with a share's owner, its id, and whether the
-	// change was that share's deletion, whenever something a LISTING shows
+	// onChange is called with a drop's owner, its id, and whether the
+	// change was that drop's deletion, whenever something a LISTING shows
 	// has changed (created, edited, deleted, swept, or a file committed).
 	// The API turns it into a wake for the long-poll watchers behind the
 	// Finder mount; a callback, so store never learns about HTTP. Unset =
@@ -532,14 +532,14 @@ type Store struct {
 }
 
 // SetChangeHook registers the listing-changed callback. Call it once, before
-// the store is serving. The hook receives which share changed and whether the
+// the store is serving. The hook receives which drop changed and whether the
 // change was its deletion, so a change feed can be built without re-listing.
 func (s *Store) SetChangeHook(fn func(owner, id string, deleted bool)) {
 	s.onChange.Store(&fn)
 }
 
-// changed reports a listing change for a share. writeMeta calls it, which is
-// what makes a share-level edit (a rename, a password, an expiry) visible to
+// changed reports a listing change for a drop. writeMeta calls it, which is
+// what makes a drop-level edit (a rename, a password, an expiry) visible to
 // the mount; recordFile calls it separately, because a commit deliberately
 // bypasses writeMeta. Delete and the sweepers call it directly. A change that
 // happens to travel both paths fires twice, which is harmless: the watcher
@@ -550,45 +550,45 @@ func (s *Store) changed(owner, id string, deleted bool) {
 	}
 }
 
-// pathLock is one {share, relpath} upload lock; refs counts waiters so the
+// pathLock is one {drop, relpath} upload lock; refs counts waiters so the
 // map entry can be dropped when the last one releases.
 type pathLock struct {
 	mu   sync.Mutex
 	refs int
 }
 
-// lockPath serializes uploads to one {share, relpath} from .part open
+// lockPath serializes uploads to one {drop, relpath} from .part open
 // through commit — two concurrent PUTs interleaving into the same .part
 // would commit mixed content under one stream's hash and poison the blob
 // store. Returns the unlock func.
-// lockShare serializes one share's meta read-modify-write. Per share rather
+// lockDrop serializes one drop's meta read-modify-write. Per drop rather
 // than global, because a commit fsyncs while it holds this and nothing another
-// share does can be affected by it.
+// drop does can be affected by it.
 //
 // Refcounted like lockPath so the map does not grow a permanent entry per
-// share ever touched. The lock ORDER is lockPath then lockShare then cacheMu:
+// drop ever touched. The lock ORDER is lockPath then lockDrop then cacheMu:
 // AddFile takes a path lock and then commits, and nothing takes them the other
 // way round.
-func (s *Store) lockShare(id string) func() {
-	s.shareMu.Lock()
-	l := s.shareLocks[id]
+func (s *Store) lockDrop(id string) func() {
+	s.dropMu.Lock()
+	l := s.dropLocks[id]
 	if l == nil {
-		if s.shareLocks == nil {
-			s.shareLocks = map[string]*pathLock{}
+		if s.dropLocks == nil {
+			s.dropLocks = map[string]*pathLock{}
 		}
 		l = &pathLock{}
-		s.shareLocks[id] = l
+		s.dropLocks[id] = l
 	}
 	l.refs++
-	s.shareMu.Unlock()
+	s.dropMu.Unlock()
 	l.mu.Lock()
 	return func() {
 		l.mu.Unlock()
-		s.shareMu.Lock()
+		s.dropMu.Lock()
 		if l.refs--; l.refs == 0 {
-			delete(s.shareLocks, id)
+			delete(s.dropLocks, id)
 		}
-		s.shareMu.Unlock()
+		s.dropMu.Unlock()
 	}
 }
 
@@ -620,12 +620,12 @@ func (s *Store) lockPath(id, relPath string) func() {
 // .part files (see AbandonedUploadWindow). Fresh .part files are kept: they
 // are the resume state of uploads interrupted by a restart.
 func New(dataDir string) (*Store, error) {
-	sharesDir := filepath.Join(dataDir, "shares")
-	if err := os.MkdirAll(sharesDir, 0o755); err != nil {
+	dropsDir := filepath.Join(dataDir, "drops")
+	if err := os.MkdirAll(dropsDir, 0o755); err != nil {
 		return nil, err
 	}
 	// The stale-.part cleanup rides BuildIndexes - the one full pass over the
-	// shares tree a server lifetime needs (it used to be its own recursive
+	// drops tree a server lifetime needs (it used to be its own recursive
 	// walk of every committed file here, which dominated startup on a big
 	// volume).
 	secret, err := loadOrCreateSecret(dataDir)
@@ -643,24 +643,24 @@ func New(dataDir string) (*Store, error) {
 	if fi, err := os.Stat(filepath.Join(dataDir, "restore-parts")); err == nil && fi.IsDir() {
 		s.restoreDirty.Store(true)
 	}
-	if n := MaxSharesOverride(); n >= 0 {
-		s.SetMaxShares(n)
+	if n := MaxDropsOverride(); n >= 0 {
+		s.SetMaxDrops(n)
 	} else {
-		s.SetMaxShares(maxSharesFor(MemoryLimit()))
+		s.SetMaxDrops(maxDropsFor(MemoryLimit()))
 	}
 	return s, nil
 }
 
-// reapMetaless removes a share directory that has NO meta.json - a zombie:
+// reapMetaless removes a drop directory that has NO meta.json - a zombie:
 // unreadable by every route (getRaw needs the meta), never indexed, never
 // swept, its files/ hardlinks pinning blobs at nlink 2 forever. The known
 // way one is born is a Delete racing an in-flight commit (linkInto's
 // MkdirAll resurrecting the tree after RemoveAll). The abandoned-upload
-// grace is what makes this safe against a share mid-creation; corrupt-but-present
+// grace is what makes this safe against a drop mid-creation; corrupt-but-present
 // meta is deliberately NOT reaped - deleting data the operator might repair
 // is not the boot scan's call.
-func (s *Store) reapMetaless(sharesDir, id string) {
-	dir := filepath.Join(sharesDir, id)
+func (s *Store) reapMetaless(dropsDir, id string) {
+	dir := filepath.Join(dropsDir, id)
 	if _, err := os.Stat(filepath.Join(dir, "meta.json")); !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
@@ -673,14 +673,14 @@ func (s *Store) reapMetaless(sharesDir, id string) {
 	}
 }
 
-// cleanParts removes abandoned upload state from one share's parts/ dir:
+// cleanParts removes abandoned upload state from one drop's parts/ dir:
 // .part files past AbandonedUploadWindow and .part.hash sidecars whose .part
 // is gone. Fresh .part files are the resume state of interrupted uploads and
-// survive. Best-effort - a missing parts/ dir is simply a share that never
+// survive. Best-effort - a missing parts/ dir is simply a drop that never
 // staged an upload.
 //
 // It answers whether any staging survives, which is what tells the boot scan
-// this share still holds resume state worth sweeping later.
+// this drop still holds resume state worth sweeping later.
 func cleanParts(dir string) (staged bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -789,8 +789,8 @@ func statfsSpace(dir string) (free, total int64, err error) {
 	return int64(st.Bavail) * bsize, int64(st.Blocks) * bsize, nil
 }
 
-// Usage reports whole-disk stats plus the total bytes held in shares. The
-// share total comes from the usage index - this used to re-read every share
+// Usage reports whole-disk stats plus the total bytes held in drops. The
+// drop total comes from the usage index - this used to re-read every drop
 // from disk, which made /api/usage as expensive as the full listing.
 func (s *Store) Usage() (DiskUsage, error) {
 	free, total, err := s.DiskSpace(s.dataDir)
@@ -803,18 +803,18 @@ func (s *Store) Usage() (DiskUsage, error) {
 		ReserveBytes: s.systemReserve(total)}, nil
 }
 
-func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
+func (s *Store) CreateDrop(opts CreateOptions) (Drop, error) {
 	files := make([]FileEntry, 0, len(opts.Files))
 	seen := make(map[string]bool, len(opts.Files))
 	for _, pf := range opts.Files {
 		if !ValidRelPath(pf.Path) {
-			return Share{}, fmt.Errorf("%w: %q", ErrBadPath, pf.Path)
+			return Drop{}, fmt.Errorf("%w: %q", ErrBadPath, pf.Path)
 		}
 		if pf.Size < 0 {
-			return Share{}, fmt.Errorf("%w: negative size for %q", ErrBadRequest, pf.Path)
+			return Drop{}, fmt.Errorf("%w: negative size for %q", ErrBadRequest, pf.Path)
 		}
 		if seen[pf.Path] {
-			return Share{}, fmt.Errorf("%w: duplicate manifest path %q", ErrBadRequest, pf.Path)
+			return Drop{}, fmt.Errorf("%w: duplicate manifest path %q", ErrBadRequest, pf.Path)
 		}
 		seen[pf.Path] = true
 		files = append(files, FileEntry{Path: pf.Path, Size: pf.Size, Slug: NewUUID(),
@@ -824,7 +824,7 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 	if owner == "" {
 		owner = "admin"
 	}
-	sh := Share{
+	sh := Drop{
 		ID: NewID(), Name: opts.Name, Owner: owner, Folder: opts.Folder,
 		Entry:     opts.Entry,
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
@@ -841,35 +841,35 @@ func (s *Store) CreateShare(opts CreateOptions) (Share, error) {
 		sh.Source = sh.Sources[0]
 	}
 	sh.ModifiedAt = &sh.CreatedAt
-	// Every share gets a files directory: a linked share holds no uploaded
+	// Every drop gets a files directory: a linked drop holds no uploaded
 	// bytes yet, but takes uploads beside its linked entries.
-	if err := os.MkdirAll(filepath.Join(s.shareDir(sh.ID), "files"), 0o755); err != nil {
-		return Share{}, err
+	if err := os.MkdirAll(filepath.Join(s.dropDir(sh.ID), "files"), 0o755); err != nil {
+		return Drop{}, err
 	}
-	// Under the share lock like every other writeMeta caller. A fresh
+	// Under the drop lock like every other writeMeta caller. A fresh
 	// unguessable id cannot race a concurrent writer, but one uniform rule
 	// beats a documented exemption.
-	unlock := s.lockShare(sh.ID)
+	unlock := s.lockDrop(sh.ID)
 	err := s.writeMeta(sh.ID, sh)
 	unlock()
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	return sh, nil
 }
 
-// Get returns the share, first applying (and persisting) any scheduled
+// Get returns the drop, first applying (and persisting) any scheduled
 // change whose time has come — so a pending "remove password in 1 h" takes
 // effect at the exact scheduled second for every reader.
-func (s *Store) Get(id string) (Share, error) {
+func (s *Store) Get(id string) (Drop, error) {
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
-	// getRaw stays walk-free: BuildIndexes reads every share through it at
+	// getRaw stays walk-free: BuildIndexes reads every drop through it at
 	// boot and must not walk every linked folder. The fill belongs here,
-	// where a caller is asking for the share's files, and AFTER the due
-	// check, which returns a share that fills itself.
+	// where a caller is asking for the drop's files, and AFTER the due
+	// check, which returns a drop that fills itself.
 	if sh.hasDue(time.Now()) {
 		return s.applyDueAndPersist(id)
 	}
@@ -877,20 +877,20 @@ func (s *Store) Get(id string) (Share, error) {
 	return sh, nil
 }
 
-// GetMeta returns the share's meta-level record - Files always nil -
+// GetMeta returns the drop's meta-level record - Files always nil -
 // applying any due scheduled change exactly like Get (Pending lives in
 // meta.json, so the check is O(1); only a DUE change pays the full
 // read-and-persist). The upload hot path's existence and ownership gates
 // use it so admitting the Nth file never replays the entries log.
-func (s *Store) GetMeta(id string) (Share, error) {
+func (s *Store) GetMeta(id string) (Drop, error) {
 	sh, err := s.readMeta(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	if sh.hasDue(time.Now()) {
 		full, err := s.applyDueAndPersist(id)
 		if err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
 		full.Files = nil
 		return full, nil
@@ -898,24 +898,24 @@ func (s *Store) GetMeta(id string) (Share, error) {
 	return sh, nil
 }
 
-// GetCapped is Get with the share's file list bounded to maxFiles entries
+// GetCapped is Get with the drop's file list bounded to maxFiles entries
 // (<= 0 = uncapped, i.e. plain Get). FileCount and TotalBytes describe the
-// whole share, so a caller reports real figures whether or not it received
-// every entry; for a LINKED share they describe the returned window and
+// whole drop, so a caller reports real figures whether or not it received
+// every entry; for a LINKED drop they describe the returned window and
 // Truncated says whether more exist, the whole count being knowable only by
 // walking the folder the cap exists to stop walking.
 //
-// This exists for the listing page. A listing is bounded in SHARES, and
-// before this nothing bounded it in FILES: 500 rows over 20,000-file shares
+// This exists for the listing page. A listing is bounded in DROPS, and
+// before this nothing bounded it in FILES: 500 rows over 20,000-file drops
 // built ten million file entries for one response, about 4 GB, on a box
 // whose whole memory limit is a fraction of that.
-func (s *Store) GetCapped(id string, maxFiles int) (Share, error) {
+func (s *Store) GetCapped(id string, maxFiles int) (Drop, error) {
 	if maxFiles <= 0 {
 		return s.Get(id)
 	}
 	sh, err := s.getRawCapped(id, maxFiles)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	if sh.hasDue(time.Now()) {
 		// Persisting needs the WHOLE record, so take the uncapped path and
@@ -923,24 +923,24 @@ func (s *Store) GetCapped(id string, maxFiles int) (Share, error) {
 		// whichever read noticed it was due.
 		full, err := s.applyDueAndPersist(id)
 		if err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
-		return capShare(full, maxFiles), nil
+		return capDrop(full, maxFiles), nil
 	}
 	s.fillLinked(&sh, maxFiles)
 	return sh, nil
 }
 
-// capShare windows an already-loaded share's file list. Used where the whole
+// capDrop windows an already-loaded drop's file list. Used where the whole
 // record had to be read anyway; the cheap path is getRawCapped.
 //
-// A RECEIVE LINK keeps the NEWEST entries, every other share the first. A
-// share is a thing published once and listed from the top; a receive link is
+// A RECEIVE LINK keeps the NEWEST entries, every other drop the first. A
+// drop is a thing published once and listed from the top; a receive link is
 // a stream someone keeps dropping into, where the interesting end is what
 // just arrived. Windowing it from the front hides every new arrival behind
 // the first hundred, which reads to its owner as a link that has silently
 // stopped working.
-func capShare(sh Share, maxFiles int) Share {
+func capDrop(sh Drop, maxFiles int) Drop {
 	sh.FileCount = len(sh.Files)
 	sh.TotalBytes = 0
 	for _, f := range sh.Files {
@@ -960,42 +960,42 @@ func capShare(sh Share, maxFiles int) Share {
 	return sh
 }
 
-// readMeta reads a share's meta.json only: share-level fields, no entries.
+// readMeta reads a drop's meta.json only: drop-level fields, no entries.
 // The capped read path uses it directly; everything else goes through getRaw.
-func (s *Store) readMeta(id string) (Share, error) {
-	// Every read of a share funnels through here, which makes it the one
+func (s *Store) readMeta(id string) (Drop, error) {
+	// Every read of a drop funnels through here, which makes it the one
 	// place that can guarantee the ID is a plain directory name. It must be:
 	// ServeMux hands a `{id}` wildcard its percent-DECODED value, so a route
 	// can be reached with a slash or a dot segment inside what it believes
 	// is a single path element.
 	if !ValidID(id) {
-		return Share{}, ErrNotFound
+		return Drop{}, ErrNotFound
 	}
-	data, err := os.ReadFile(filepath.Join(s.shareDir(id), "meta.json"))
+	data, err := os.ReadFile(filepath.Join(s.dropDir(id), "meta.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return Share{}, ErrNotFound
+		return Drop{}, ErrNotFound
 	}
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
-	var sh Share
+	var sh Drop
 	if err := json.Unmarshal(data, &sh); err != nil {
-		return Share{}, fmt.Errorf("corrupt meta for %s: %w", id, err)
+		return Drop{}, fmt.Errorf("corrupt meta for %s: %w", id, err)
 	}
 	// A meta.json may only ever name the directory holding it. Without this,
 	// a meta planted anywhere reachable renames itself: writeMeta would
 	// persist to the ID the FILE claims, the access cookie would be minted
 	// for it, and serveStoredFile would read from it.
 	if sh.ID != id {
-		return Share{}, fmt.Errorf("meta for %s claims id %q", id, sh.ID)
+		return Drop{}, fmt.Errorf("meta for %s claims id %q", id, sh.ID)
 	}
 	return sh, nil
 }
 
-// loadEntries fills sh.Files and the whole-share totals from the entries
+// loadEntries fills sh.Files and the whole-drop totals from the entries
 // log. sh must come from readMeta.
-func (s *Store) loadEntries(sh Share) (Share, error) {
-	// Entries always come from the log. A share dir with a meta but
+func (s *Store) loadEntries(sh Drop) (Drop, error) {
+	// Entries always come from the log. A drop dir with a meta but
 	// no log is one whose creation didn't finish — empty, not broken.
 	files, ferr := s.readEntries(sh.ID)
 	switch {
@@ -1004,7 +1004,7 @@ func (s *Store) loadEntries(sh Share) (Share, error) {
 	case errors.Is(ferr, fs.ErrNotExist):
 		sh.Files = []FileEntry{}
 	default:
-		return Share{}, fmt.Errorf("corrupt entries for %s: %w", sh.ID, ferr)
+		return Drop{}, fmt.Errorf("corrupt entries for %s: %w", sh.ID, ferr)
 	}
 	sh.FileCount = len(sh.Files)
 	for _, f := range sh.Files {
@@ -1014,17 +1014,17 @@ func (s *Store) loadEntries(sh Share) (Share, error) {
 }
 
 // getRaw reads meta.json without touching pending actions. Internal callers
-// that already hold the share lock MUST use this, not Get.
-func (s *Store) getRaw(id string) (Share, error) {
+// that already hold the drop lock MUST use this, not Get.
+func (s *Store) getRaw(id string) (Drop, error) {
 	sh, err := s.readMeta(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	return s.loadEntries(sh)
 }
 
 const (
-	// bigReplayBytes is the log size past which a NON-compact share's full
+	// bigReplayBytes is the log size past which a NON-compact drop's full
 	// replay takes a replayGate slot: about 5k entries, where the replay's
 	// transient cost starts to matter multiplied by listReadParallelism.
 	bigReplayBytes = 1 << 20
@@ -1032,9 +1032,9 @@ const (
 	bigReplaySlots = 2
 )
 
-// gateBigReplay takes a replay slot when the share's log is big, returning
+// gateBigReplay takes a replay slot when the drop's log is big, returning
 // the release. Small logs (and a nil gate: zero-value Store) pay nothing.
-// Only the capped-read fallback calls it, never a path holding the share
+// Only the capped-read fallback calls it, never a path holding the drop
 // lock, so it
 // cannot deadlock against the commit path.
 func (s *Store) gateBigReplay(id string) func() {
@@ -1050,15 +1050,15 @@ func (s *Store) gateBigReplay(id string) func() {
 }
 
 // getRawCapped is getRaw with the file list windowed to maxFiles. On a
-// compact log (see Share.EntriesCompact) it streams: O(maxFiles) live
-// memory whatever the share holds. Anything else - the flag unset (an older
+// compact log (see Drop.EntriesCompact) it streams: O(maxFiles) live
+// memory whatever the drop holds. Anything else - the flag unset (an older
 // build's meta), or the stream refusing to trust the invariant - falls back
-// to the full replay plus capShare, gated so a page of fat dirty shares
+// to the full replay plus capDrop, gated so a page of fat dirty drops
 // queues instead of replaying 16 logs at once.
-func (s *Store) getRawCapped(id string, maxFiles int) (Share, error) {
+func (s *Store) getRawCapped(id string, maxFiles int) (Drop, error) {
 	sh, err := s.readMeta(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	if sh.EntriesCompact {
 		ce, ok, cerr := s.readEntriesCapped(id, maxFiles, sh.Receive)
@@ -1068,7 +1068,7 @@ func (s *Store) getRawCapped(id string, maxFiles int) (Share, error) {
 			sh.Files = []FileEntry{}
 			return sh, nil
 		case cerr != nil:
-			return Share{}, fmt.Errorf("corrupt entries for %s: %w", id, cerr)
+			return Drop{}, fmt.Errorf("corrupt entries for %s: %w", id, cerr)
 		case ok:
 			sh.Files, sh.FileCount, sh.TotalBytes, sh.Truncated =
 				ce.files, ce.count, ce.bytes, ce.truncated
@@ -1079,17 +1079,17 @@ func (s *Store) getRawCapped(id string, maxFiles int) (Share, error) {
 	defer release()
 	full, err := s.loadEntries(sh)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
-	return capShare(full, maxFiles), nil
+	return capDrop(full, maxFiles), nil
 }
 
-func (s *Store) List() ([]Share, error) {
-	entries, err := os.ReadDir(filepath.Join(s.dataDir, "shares"))
+func (s *Store) List() ([]Drop, error) {
+	entries, err := os.ReadDir(filepath.Join(s.dataDir, "drops"))
 	if err != nil {
 		return nil, err
 	}
-	shares := []Share{}
+	drops := []Drop{}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -1098,10 +1098,10 @@ func (s *Store) List() ([]Share, error) {
 		if err != nil {
 			continue // skip half-created/corrupt entries rather than failing the list
 		}
-		shares = append(shares, sh)
+		drops = append(drops, sh)
 	}
-	sort.Slice(shares, func(i, j int) bool { return shares[i].CreatedAt.After(shares[j].CreatedAt) })
-	return shares, nil
+	sort.Slice(drops, func(i, j int) bool { return drops[i].CreatedAt.After(drops[j].CreatedAt) })
+	return drops, nil
 }
 
 func (s *Store) Delete(id string) error {
@@ -1109,39 +1109,39 @@ func (s *Store) Delete(id string) error {
 	return err
 }
 
-// deleteIf removes the share only when cond (nil = unconditionally) approves
+// deleteIf removes the drop only when cond (nil = unconditionally) approves
 // the record as re-read under the SAME meta-lock hold that removes the
 // directory. The sweeps' old shape - re-read, decide, then call Delete -
 // left a gap between the decision and the removal where a first commit could
-// land (empty sweep) or a rescue PATCH could save the share (expiry sweep),
+// land (empty sweep) or a rescue PATCH could save the drop (expiry sweep),
 // and the removal then destroyed exactly what the re-read had approved.
 // Reports whether it deleted.
-func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
-	// Hold this share's meta lock across read + RemoveAll so a concurrent
+func (s *Store) deleteIf(id string, cond func(Drop) bool) (bool, error) {
+	// Hold this drop's meta lock across read + RemoveAll so a concurrent
 	// writer's meta.json tmp+rename can't land under a half-removed
 	// directory. The release points below are deliberate: the reservation and
 	// index work after them must not run under it.
-	unlock := s.lockShare(id)
+	unlock := s.lockDrop(id)
 	s.dropCache(id)
 	sh, err := s.getRaw(id)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		if cond != nil {
-			// A sweep never eats a share it cannot read; removing
+			// A sweep never eats a drop it cannot read; removing
 			// corrupt-meta wreckage is an explicit Delete's call only.
 			unlock()
 			return false, err
 		}
-		// Corrupt meta must not make the share undeletable/unsweepable:
+		// Corrupt meta must not make the drop undeletable/unsweepable:
 		// remove the directory anyway. The blob-GC hint is lost with the
 		// file list; the periodic GCBlobs pass reclaims any orphans.
-		err = os.RemoveAll(s.shareDir(id))
+		err = os.RemoveAll(s.dropDir(id))
 		unlock()
 		if err == nil {
 			s.ReleaseReservation(id)
 			s.blobsDirty.Store(true)
-			// Zero Share: the meta could not be read, so there is nothing to
+			// Zero Drop: the meta could not be read, so there is nothing to
 			// correct the aggregates WITH if the index has no row either.
-			s.dropShare(id, Share{})
+			s.dropDrop(id, Drop{})
 		}
 		return err == nil, err
 	}
@@ -1150,7 +1150,7 @@ func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
 		return false, nil
 	}
 	if err == nil {
-		err = os.RemoveAll(s.shareDir(id))
+		err = os.RemoveAll(s.dropDir(id))
 	}
 	unlock()
 	if err != nil {
@@ -1159,16 +1159,16 @@ func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
 	s.ReleaseReservation(id)
 	s.blobsDirty.Store(true)
 	// sh is the record as it was on disk: in degraded mode the index may
-	// have evicted this share's row, and then it is the only way to know
+	// have evicted this drop's row, and then it is the only way to know
 	// what to subtract from the owner's totals.
-	s.dropShare(id, sh)
+	s.dropDrop(id, sh)
 	// Both sweepers (expiry, empty) delete through here, so this one call
-	// covers them too - a share vanishing under the user is exactly what a
+	// covers them too - a drop vanishing under the user is exactly what a
 	// mounted listing has to learn about. The corrupt-meta path above
-	// deliberately says nothing: a share getRaw cannot read is not in any
+	// deliberately says nothing: a drop getRaw cannot read is not in any
 	// listing either, so nothing on screen changed.
 	s.changed(sh.Owner, id, true)
-	// Only this share's blobs can have just become orphans, so GC exactly
+	// Only this drop's blobs can have just become orphans, so GC exactly
 	// those; the periodic sweep's full GCBlobs still catches any stray.
 	hashes := make(map[string]bool, len(sh.Files))
 	for _, f := range sh.Files {
@@ -1180,10 +1180,10 @@ func (s *Store) deleteIf(id string, cond func(Share) bool) (bool, error) {
 	return true, nil
 }
 
-// DeleteExpired removes every share whose expiry has passed. Returns the
-// number deleted. Errors on individual shares are skipped, not fatal.
+// DeleteExpired removes every drop whose expiry has passed. Returns the
+// number deleted. Errors on individual drops are skipped, not fatal.
 // Candidates come from the index; the expiry is re-checked by deleteIf under
-// the same lock hold that removes the share, so a just-rescued share (expiry
+// the same lock hold that removes the drop, so a just-rescued drop (expiry
 // edited between the scan and the delete) is never lost - not to a stale
 // row, and not to a rescue landing inside the old re-read-then-Delete gap.
 func (s *Store) DeleteExpired() (int, error) {
@@ -1193,7 +1193,7 @@ func (s *Store) DeleteExpired() (int, error) {
 	}
 	n := 0
 	for _, id := range ids {
-		if ok, _ := s.deleteIf(id, func(sh Share) bool { return sh.Expired() }); ok {
+		if ok, _ := s.deleteIf(id, func(sh Drop) bool { return sh.Expired() }); ok {
 			n++
 		}
 	}
@@ -1201,23 +1201,23 @@ func (s *Store) DeleteExpired() (int, error) {
 }
 
 // degradedExpiryScanInterval throttles the degraded-mode directory scan below.
-// The housekeeping pass runs every 5 minutes, and repeating an O(shares) read
+// The housekeeping pass runs every 5 minutes, and repeating an O(drops) read
 // twelve times an hour is the one thing that keeps a quiet volume's disk awake
-// for nothing. An expired share 404s the moment it is read whatever the sweep
+// for nothing. An expired drop 404s the moment it is read whatever the sweep
 // has done, so the sweep's only job is reclaiming disk, and an hour of latency
 // there costs nobody anything.
 const degradedExpiryScanInterval = time.Hour
 
-// expiryCandidates lists the shares worth re-reading for expiry. Normally
-// that is the index's expiry side map, which holds only the shares that HAVE
+// expiryCandidates lists the drops worth re-reading for expiry. Normally
+// that is the index's expiry side map, which holds only the drops that HAVE
 // an expiry, and costs no disk at all.
 //
 // In degraded mode it is a directory scan instead, and that is not a
-// fallback for tidiness: the evicted rows are the OLDEST shares, which are
+// fallback for tidiness: the evicted rows are the OLDEST drops, which are
 // exactly the ones most likely to have expired. An index-only sweep on a
-// degraded server would leave expired shares on disk forever, so a box that
+// degraded server would leave expired drops on disk forever, so a box that
 // ran out of memory would then quietly run out of disk - the second dead end
-// behind the first. The scan is O(shares) in READS and O(1) in memory, and it
+// behind the first. The scan is O(drops) in READS and O(1) in memory, and it
 // is throttled to the hour, so a degraded server pays for it in time, not RAM.
 func (s *Store) expiryCandidates() ([]string, error) {
 	if !s.Degraded() {
@@ -1232,7 +1232,7 @@ func (s *Store) expiryCandidates() ([]string, error) {
 	// and retrying a broken directory every 5 minutes is the churn this exists
 	// to stop.
 	s.lastExpiryScan.Store(now.UnixNano())
-	entries, err := os.ReadDir(filepath.Join(s.dataDir, "shares"))
+	entries, err := os.ReadDir(filepath.Join(s.dataDir, "drops"))
 	if err != nil {
 		return nil, err
 	}
@@ -1245,7 +1245,7 @@ func (s *Store) expiryCandidates() ([]string, error) {
 	return ids, nil
 }
 
-// AddFile streams r into the share as relPath. expectedSize is the client's
+// AddFile streams r into the drop as relPath. expectedSize is the client's
 // declared upload size (-1 = unknown), used only for the free-disk reserve
 // pre-check. The write is atomic: bytes go to <path>.part first and are
 // renamed into place only after a full copy, so a dropped upload can never
@@ -1277,11 +1277,11 @@ func (s *Store) AddFile(id, relPath string, r io.Reader, expectedSize int64, cm 
 	return s.commitAndRecord(id, relPath, part, final, n, hex.EncodeToString(h.Sum(nil)), cm)
 }
 
-// prepareWrite runs the shared upload preamble - path validation, share
+// prepareWrite runs the shared upload preamble - path validation, drop
 // existence, reservation touch + free-disk check, parent directories - and
 // returns the file's final on-disk path. Meta-only: the admission figures
-// come from the commit cache (or one replay when the share is not cached),
-// never from a full share read per PUT.
+// come from the commit cache (or one replay when the drop is not cached),
+// never from a full drop read per PUT.
 func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, error) {
 	if !ValidRelPath(relPath) {
 		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
@@ -1293,7 +1293,7 @@ func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, er
 	s.TouchReservation(id)
 	if expectedSize > 0 {
 		// Owner-limit admission. A re-upload replaces relPath's bytes, so
-		// its current size is credited against both the share total and the
+		// its current size is credited against both the drop total and the
 		// owner's usage.
 		committed, credit, err := s.admissionTotals(id, relPath)
 		if err != nil {
@@ -1306,19 +1306,19 @@ func (s *Store) prepareWrite(id, relPath string, expectedSize int64) (string, er
 	if err := s.checkReserve(id, expectedSize); err != nil {
 		return "", err
 	}
-	final := filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath))
+	final := filepath.Join(s.dropDir(id), "files", filepath.FromSlash(relPath))
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return "", err
 	}
 	return final, nil
 }
 
-// admissionTotals reports the share's committed bytes excluding relPath,
+// admissionTotals reports the drop's committed bytes excluding relPath,
 // and relPath's own committed size (the credit) - what the owner-limit
-// admission check consumes. One map lookup when the share is cached; the
+// admission check consumes. One map lookup when the drop is cached; the
 // first touch of an upload session builds the cache here.
 func (s *Store) admissionTotals(id, relPath string) (committed, credit int64, err error) {
-	defer s.lockShare(id)()
+	defer s.lockDrop(id)()
 	if c := s.cacheFor(id); c != nil {
 		if old, ok := c.paths[relPath]; ok && !old.pending {
 			credit = old.size
@@ -1405,23 +1405,23 @@ func (s *Store) commitAndRecord(id, relPath, part, final string, size int64, has
 	entry, err := s.recordFile(id, relPath, size, hash, cm)
 	if err != nil {
 		// Keep the .part: it is legitimate resume state, and more to the
-		// point it keeps SweepEmpty away from a share whose commit is being
+		// point it keeps SweepEmpty away from a drop whose commit is being
 		// retried. The 24 h stale-part sweep reclaims it if nothing returns.
 		return FileEntry{}, err
 	}
 	// Only now, with the entry recorded, is the .part disposable. Removing it
 	// inside commitPart left a window - blob linked, entry not yet appended -
-	// where an empty share had no committed file AND no recent .part, and the
+	// where an empty drop had no committed file AND no recent .part, and the
 	// empty sweep deleted it right after the client's 201.
 	removePart(part)
 	return entry, nil
 }
 
-// recordFile upserts relPath into the share's entry log after the file has
+// recordFile upserts relPath into the drop's entry log after the file has
 // been renamed into place, keeping the slug stable across re-uploads.
-// Returns the entry as written. O(1) at steady state: share-level meta plus
+// Returns the entry as written. O(1) at steady state: drop-level meta plus
 // the commit cache replace the full replay a commit used to pay
-// (see commitcache.go); a share the cache cannot hold falls back to the
+// (see commitcache.go); a drop the cache cannot hold falls back to the
 // replay, which is exactly the old cost.
 // CommitMeta is what a client can say ABOUT a commit beyond its bytes. The
 // zero value is an ordinary upload; a re-encode carries where it came from.
@@ -1442,20 +1442,20 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 	if final, err := s.FilePath(id, relPath); err == nil {
 		mimeType = mimetype.DetectPath(final, path.Base(relPath))
 	}
-	// This share's meta lock, not a global one. The append below fsyncs, and
-	// nothing another share does can be affected by it: measured at 5,019 us
+	// This drop's meta lock, not a global one. The append below fsyncs, and
+	// nothing another drop does can be affected by it: measured at 5,019 us
 	// against 11 us for the meta read beside it, which is what made two
-	// clients uploading into unrelated shares wait on each other per file.
-	defer s.lockShare(id)()
+	// clients uploading into unrelated drops wait on each other per file.
+	defer s.lockDrop(id)()
 	meta, err := s.readMeta(id)
 	if err != nil {
 		return FileEntry{}, err
 	}
 	var t commitTotals
 	// The cache POINTER is not held across the I/O below: a sweep or another
-	// share's eviction may drop it meanwhile, so the totals are taken now and
-	// the cache is looked up again to record the result. The share lock is
-	// what makes that safe: no other commit to THIS share can interleave, so
+	// drop's eviction may drop it meanwhile, so the totals are taken now and
+	// the cache is looked up again to record the result. The drop lock is
+	// what makes that safe: no other commit to THIS drop can interleave, so
 	// the totals cannot go stale under us.
 	cached := s.cacheTotals(id, relPath)
 	if cached != nil {
@@ -1501,15 +1501,15 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 		}
 		meta.EntriesCompact = false
 	}
-	// One appended record - NOT a whole-share rewrite. This is the path that
+	// One appended record - NOT a whole-drop rewrite. This is the path that
 	// runs once per file, and rewriting every entry here is what made a big
-	// folder share quadratic.
+	// folder drop quadratic.
 	if err := s.appendEntry(id, entryRecord{Op: entryPut, FileEntry: entry}); err != nil {
 		s.dropCache(id)
 		return FileEntry{}, err
 	}
 	meta.markModified(now)
-	// Persist only the small share metadata, never replay/rewrite the file
+	// Persist only the small drop metadata, never replay/rewrite the file
 	// log. The timestamp must survive a restart and capped listing reads.
 	if err := s.writeMetaFile(id, meta, meta.EntriesCompact); err != nil {
 		s.dropCache(id)
@@ -1517,11 +1517,11 @@ func (s *Store) recordFile(id, relPath string, size int64, hash string, cm Commi
 	}
 	s.noteCachedCommit(id, relPath, cacheEntry{slug: entry.Slug, size: size, addedAt: entry.AddedAt},
 		newBytes, newCommitted, !t.existed)
-	s.noteShareCommit(meta, newBytes, newCommitted, newFiles)
+	s.noteDropCommit(meta, newBytes, newCommitted, newFiles)
 	// The re-encode claim rides the COMMIT path, not writeMeta. recordFile
 	// deliberately bypasses writeMeta (see the change hook, which was caught
-	// by exactly this), so hooking noteShareMeta alone would index a claim
-	// only when some later meta write happened to rewrite the share, which
+	// by exactly this), so hooking noteDropMeta alone would index a claim
+	// only when some later meta write happened to rewrite the drop, which
 	// for an ordinary upload is never.
 	if s.sources != nil && cm.SourceSHA256 != "" {
 		s.sources.note(meta.Owner, id, cm.SourceSHA256, cm.EncodeProfile, hash)
@@ -1544,8 +1544,8 @@ func (s *Store) PendingSize(id, relPath string) (int64, error) {
 	return s.PartSize(id, relPath)
 }
 
-// PartSize is PendingSize without the share-existence check, for callers that
-// already hold the share. The status poll asks per pending file (up to
+// PartSize is PendingSize without the drop-existence check, for callers that
+// already hold the drop. The status poll asks per pending file (up to
 // statusStatLimit of them, every 1.5 s, per connected viewer), and re-proving
 // existence there cost a readMeta plus unmarshal for each one.
 func (s *Store) PartSize(id, relPath string) (int64, error) {
@@ -1736,7 +1736,7 @@ func writePartSession(part, session string) {
 }
 
 // removePart discards a pending upload's .part and its sidecars.
-// markStaged records that this share holds staging bytes, so the sweep has a
+// markStaged records that this drop holds staging bytes, so the sweep has a
 // candidate without reading the disk. Idempotent and cheap: the write path
 // calls it for every PUT.
 func (s *Store) markStaged(id string) {
@@ -1745,14 +1745,14 @@ func (s *Store) markStaged(id string) {
 	s.stagedMu.Unlock()
 }
 
-// unmarkStaged forgets a share whose parts/ dir holds nothing any more.
+// unmarkStaged forgets a drop whose parts/ dir holds nothing any more.
 func (s *Store) unmarkStaged(id string) {
 	s.stagedMu.Lock()
 	delete(s.staged, id)
 	s.stagedMu.Unlock()
 }
 
-// stagedIDs is a snapshot of the shares to look at, so the sweep never holds
+// stagedIDs is a snapshot of the drops to look at, so the sweep never holds
 // the lock across a disk read.
 func (s *Store) stagedIDs() []string {
 	s.stagedMu.Lock()
@@ -1773,7 +1773,7 @@ func removePart(part string) {
 // checkReserve rejects an upload of a known size that would push free disk
 // below the reserve. A failing probe does not block the upload — the write
 // itself will fail if the disk is truly full.
-func (s *Store) checkReserve(shareID string, expectedSize int64) error {
+func (s *Store) checkReserve(dropID string, expectedSize int64) error {
 	if s.ReservePercent <= 0 || expectedSize < 0 || s.DiskSpace == nil {
 		return nil
 	}
@@ -1781,7 +1781,7 @@ func (s *Store) checkReserve(shareID string, expectedSize int64) error {
 	if err != nil {
 		return nil
 	}
-	if free-expectedSize-s.reservedByOthers(shareID) < s.systemReserve(total) {
+	if free-expectedSize-s.reservedByOthers(dropID) < s.systemReserve(total) {
 		return s.diskFullErr()
 	}
 	return nil
@@ -1805,11 +1805,11 @@ func (s *Store) FilePath(id, relPath string) (string, error) {
 	if !ValidRelPath(relPath) {
 		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
-	return filepath.Join(s.shareDir(id), "files", filepath.FromSlash(relPath)), nil
+	return filepath.Join(s.dropDir(id), "files", filepath.FromSlash(relPath)), nil
 }
 
 // ValidID accepts only what NewID mints: 10 characters of the base58 alphabet.
-// A caller-supplied share ID becomes a directory name, so anything looser is a
+// A caller-supplied drop ID becomes a directory name, so anything looser is a
 // path traversal waiting to happen.
 func ValidID(id string) bool {
 	if len(id) != 10 {
@@ -1835,8 +1835,8 @@ func ValidRelPath(p string) bool {
 	return path.Clean(p) == p
 }
 
-func (s *Store) shareDir(id string) string {
-	return filepath.Join(s.dataDir, "shares", id)
+func (s *Store) dropDir(id string) string {
+	return filepath.Join(s.dataDir, "drops", id)
 }
 
 // partsDirName holds in-flight uploads, as a sibling of files/ rather than
@@ -1846,7 +1846,7 @@ func (s *Store) shareDir(id string) string {
 // client could NAME the staging path: upload a file called "x.part" and the
 // next upload of "x" opened it with O_TRUNC. Committed files are hardlinks
 // into the content-addressed blob store, so that wrote straight through to
-// the blob — corrupting the content of every share, of every user, holding
+// the blob — corrupting the content of every drop, of every user, holding
 // the same bytes. Keeping staging in its own tree makes the collision
 // impossible by construction rather than by a list of banned filenames.
 const partsDirName = "parts"
@@ -1863,7 +1863,7 @@ func (s *Store) partPath(id, relPath string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrBadPath, relPath)
 	}
 	sum := sha256.Sum256([]byte(relPath))
-	return filepath.Join(s.shareDir(id), partsDirName, hex.EncodeToString(sum[:])+".part"), nil
+	return filepath.Join(s.dropDir(id), partsDirName, hex.EncodeToString(sum[:])+".part"), nil
 }
 
 // preparePart returns partPath with its directory created, for the write
@@ -1883,22 +1883,22 @@ func (s *Store) preparePart(id, relPath string) (string, error) {
 // writeMeta atomically replaces meta.json (tmp + fsync + rename). Every meta
 // mutation funnels through here, so it is also the single point that keeps
 // the per-owner usage index current.
-// writeMeta persists a share's full record: entries log first, then
-// meta.json. Caller must hold the share lock (lockShare) - every meta
+// writeMeta persists a drop's full record: entries log first, then
+// meta.json. Caller must hold the drop lock (lockDrop) - every meta
 // read-modify-write path
 // does, and the commit-cache refresh below relies on it.
-func (s *Store) writeMeta(id string, sh Share) error {
+func (s *Store) writeMeta(id string, sh Drop) error {
 	// Validated before anything touches disk: the entries log is written
 	// first, and its destination must never come from a forged record.
 	// writeMetaFile re-checks, harmlessly.
-	if err := checkShareRecord(id, sh); err != nil {
+	if err := checkDropRecord(id, sh); err != nil {
 		return err
 	}
 	// The file entries live in their own append-only log (see entries.go), so
-	// meta.json holds share-level fields only - that's what makes a commit
+	// meta.json holds drop-level fields only - that's what makes a commit
 	// O(1) instead of a full rewrite. Writing the log FIRST means a crash in
 	// between leaves entries that meta.json doesn't yet mention (harmless and
-	// self-correcting) rather than a share whose files vanished.
+	// self-correcting) rather than a drop whose files vanished.
 	// The log holds STORED files only: a linked entry is the walk's answer
 	// on every read, and a logged copy would be a stale second answer to
 	// the same question.
@@ -1910,48 +1910,48 @@ func (s *Store) writeMeta(id string, sh Share) error {
 	}
 	// The log was just rewritten from the live set: unique paths, all puts,
 	// in order. Record that, whatever the caller's copy claimed. This is
-	// also what re-compacts a share dirtied by replaces.
+	// also what re-compacts a drop dirtied by replaces.
 	if err := s.writeMetaFile(id, sh, true); err != nil {
 		return err
 	}
-	s.noteShareMeta(sh)
+	s.noteDropMeta(sh)
 	s.refreshCache(id, sh.Files)
 	s.changed(sh.Owner, id, false)
 	return nil
 }
 
-// checkShareRecord refuses the two records no meta write may accept. The
+// checkDropRecord refuses the two records no meta write may accept. The
 // destination comes from the caller's validated id, never from sh.ID:
 // a meta.json is data read off the disk, so whatever could bend that field
-// also chose which directory got overwritten. And a windowed share
+// also chose which directory got overwritten. And a windowed drop
 // (GetCapped, what a listing page reads) carries only the first N of its
 // entries - persisting one would delete every file past the cap, so it is
 // refused rather than trusted to never reach a write path.
-func checkShareRecord(id string, sh Share) error {
+func checkDropRecord(id string, sh Drop) error {
 	if !ValidID(id) || sh.ID != id {
 		return fmt.Errorf("%w: meta for %q claims id %q", ErrBadRequest, id, sh.ID)
 	}
 	if sh.Truncated {
-		return fmt.Errorf("%w: refusing to write a truncated share record for %q", ErrBadRequest, id)
+		return fmt.Errorf("%w: refusing to write a truncated drop record for %q", ErrBadRequest, id)
 	}
 	// An entry point becomes a URL path under /w/{id}/, so it owes the same
 	// validation every other stored relpath does. /site re-checks, harmlessly.
 	if sh.Entry != "" && !ValidRelPath(sh.Entry) {
-		return fmt.Errorf("%w: share %q entry %q is not a relative path", ErrBadRequest, id, sh.Entry)
+		return fmt.Errorf("%w: drop %q entry %q is not a relative path", ErrBadRequest, id, sh.Entry)
 	}
 	// A source names a root and a path inside it, and every read of a linked
-	// share resolves it, so it owes the same validation an entry does.
+	// drop resolves it, so it owes the same validation an entry does.
 	if sh.Source != "" && !linked.ValidRel(sh.Source) {
-		return fmt.Errorf("%w: share %q source %q is not a root-relative path", ErrBadRequest, id, sh.Source)
+		return fmt.Errorf("%w: drop %q source %q is not a root-relative path", ErrBadRequest, id, sh.Source)
 	}
 	return validFolders(id, sh.Folders)
 }
 
-// writeMetaFile persists a share's share-level fields to meta.json (never
+// writeMetaFile persists a drop's drop-level fields to meta.json (never
 // the file entries, which live in their own log) with EntriesCompact set
 // to compact.
-func (s *Store) writeMetaFile(id string, sh Share, compact bool) error {
-	if err := checkShareRecord(id, sh); err != nil {
+func (s *Store) writeMetaFile(id string, sh Drop, compact bool) error {
+	if err := checkDropRecord(id, sh); err != nil {
 		return err
 	}
 	meta := sh
@@ -1961,23 +1961,23 @@ func (s *Store) writeMetaFile(id string, sh Share, compact bool) error {
 	if err != nil {
 		return err
 	}
-	return writeFileSync(filepath.Join(s.shareDir(id), "meta.json"), data)
+	return writeFileSync(filepath.Join(s.dropDir(id), "meta.json"), data)
 }
 
 // markEntriesDirty persists EntriesCompact=false in meta.json WITHOUT
-// rewriting the entries log. recordFile calls it, under the share lock,
+// rewriting the entries log. recordFile calls it, under the drop lock,
 // before
 // appending a record that supersedes an existing path: rewriting the log
 // there instead would resurrect the O(files squared) commit cost the log
 // exists to avoid.
-func (s *Store) markEntriesDirty(id string, sh Share) error {
+func (s *Store) markEntriesDirty(id string, sh Drop) error {
 	return s.writeMetaFile(id, sh, false)
 }
 
 // writeFileSync atomically replaces path via tmp + fsync + rename — without
 // the fsync a power loss right after the rename can leave an empty file.
-// Share data is world-readable, unlike the user records and migration
-// sessions that share the primitive.
+// Drop data is world-readable, unlike the user records and migration
+// sessions that drop the primitive.
 func writeFileSync(path string, data []byte) error {
 	return fsatomic.Write(path, data, 0o644)
 }

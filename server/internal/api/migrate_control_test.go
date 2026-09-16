@@ -18,9 +18,9 @@ func TestReadOnlyRefusesWritesButServesReads(t *testing.T) {
 	h, st, _ := newMigrateAPI(t)
 	st.SetReadOnly(true)
 
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"blocked"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"blocked"}`)
 	if rec.Code != http.StatusConflict {
-		t.Fatalf("POST /api/shares = %d, want 409 (%s)", rec.Code, rec.Body)
+		t.Fatalf("POST /api/drops = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
 	var out struct {
 		Code string `json:"code"`
@@ -31,8 +31,8 @@ func TestReadOnlyRefusesWritesButServesReads(t *testing.T) {
 	}
 
 	// Reads keep working.
-	if rec := doReq(t, h, "GET", "/api/shares", testToken, ""); rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/shares while read-only = %d, want 200", rec.Code)
+	if rec := doReq(t, h, "GET", "/api/drops", testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/drops while read-only = %d, want 200", rec.Code)
 	}
 	if rec := doReq(t, h, "GET", "/api/health", "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("health while read-only = %d, want 200", rec.Code)

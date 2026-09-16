@@ -9,33 +9,33 @@ import (
 	"hyperdrop/server/internal/fsatomic"
 )
 
-// posterFileName is the share's link-preview image, stored as a SIDECAR beside
+// posterFileName is the drop's link-preview image, stored as a SIDECAR beside
 // meta.json rather than as a file entry.
 //
 // Deliberately not an entry: an entry would appear in the listing page, in the
 // zip, in `list --json`, in the Finder mount and in the file count, and it
 // would take a public slug. It is not one of the user's files. It is a
 // thumbnail the app generated so a pasted link unfurls with a picture, and it
-// belongs to the share the way meta.json does.
+// belongs to the drop the way meta.json does.
 const posterFileName = "poster.jpg"
 
-// ErrNoPoster reports that a share has no preview image.
+// ErrNoPoster reports that a drop has no preview image.
 var ErrNoPoster = errors.New("no poster")
 
-// posterPath is where a share's poster lives (validated id).
+// posterPath is where a drop's poster lives (validated id).
 func (s *Store) posterPath(id string) (string, error) {
 	if !ValidID(id) {
 		return "", ErrNotFound
 	}
-	return filepath.Join(s.shareDir(id), posterFileName), nil
+	return filepath.Join(s.dropDir(id), posterFileName), nil
 }
 
-// SetPoster stores (or replaces) the share's preview image. `limit` bounds what
-// is read, so a client cannot fill a share directory with something no quota
+// SetPoster stores (or replaces) the drop's preview image. `limit` bounds what
+// is read, so a client cannot fill a drop directory with something no quota
 // accounts for: a poster is not a file entry and is invisible to the usage
 // index by design.
 //
-// The share must exist. Writing is atomic, so a card fetched mid-replace sees
+// The drop must exist. Writing is atomic, so a card fetched mid-replace sees
 // the old image rather than a truncated one.
 func (s *Store) SetPoster(id string, r io.Reader, limit int64) error {
 	sh, err := s.getRaw(id)
@@ -61,7 +61,7 @@ func (s *Store) SetPoster(id string, r io.Reader, limit int64) error {
 	}
 	// A poster is listing-visible state (hasPoster rides every row), so its
 	// arrival must reach the watchers and the change journal like any other
-	// share-level write; without this, a replica that recorded the share
+	// drop-level write; without this, a replica that recorded the drop
 	// before its poster landed never learns the thumbnail exists.
 	s.changed(sh.Owner, id, false)
 	return nil

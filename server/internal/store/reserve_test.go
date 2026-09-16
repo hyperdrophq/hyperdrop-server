@@ -94,11 +94,11 @@ func TestUploadCheckCountsOthersReservations(t *testing.T) {
 	if err := s.Reserve("other", "admin", 4<<30); err != nil {
 		t.Fatal(err)
 	}
-	// A 2 GB upload into a DIFFERENT share collides with other's hold.
+	// A 2 GB upload into a DIFFERENT drop collides with other's hold.
 	if err := s.checkReserve("mine", 2<<30); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("want ErrDiskFull, got %v", err)
 	}
-	// The same upload into the reserving share itself is fine.
+	// The same upload into the reserving drop itself is fine.
 	if err := s.checkReserve("other", 2<<30); err != nil {
 		t.Fatalf("own reservation must not block: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestUploadCheckCountsOthersReservations(t *testing.T) {
 
 func TestReservationShrinksOnCommit(t *testing.T) {
 	s := reserveStore(t, 50<<30, 100<<30)
-	sh, err := s.CreateShare(CreateOptions{Name: "r"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "r"})
 	if err != nil {
 		t.Fatal(err)
 	}

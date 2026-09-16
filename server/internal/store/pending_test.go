@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func TestCreateShareWithManifest(t *testing.T) {
+func TestCreateDropWithManifest(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "docs", Files: []PendingFile{
+	sh, err := s.CreateDrop(CreateOptions{Name: "docs", Files: []PendingFile{
 		{Path: "report.pdf", Size: 1234},
 		{Path: "img/photo.jpg", Size: 99},
 	}})
@@ -42,7 +42,7 @@ func TestCreateShareWithManifest(t *testing.T) {
 	}
 }
 
-func TestCreateShareManifestValidation(t *testing.T) {
+func TestCreateDropManifestValidation(t *testing.T) {
 	s := newTestStore(t)
 	for _, bad := range []CreateOptions{
 		{Files: []PendingFile{{Path: "../evil", Size: 1}}},
@@ -50,20 +50,20 @@ func TestCreateShareManifestValidation(t *testing.T) {
 		{Files: []PendingFile{{Path: "a.txt", Size: -1}}},
 		{Files: []PendingFile{{Path: "a.txt", Size: 1}, {Path: "a.txt", Size: 2}}}, // duplicate
 	} {
-		if _, err := s.CreateShare(bad); err == nil {
-			t.Errorf("CreateShare(%+v): want error, got nil", bad)
+		if _, err := s.CreateDrop(bad); err == nil {
+			t.Errorf("CreateDrop(%+v): want error, got nil", bad)
 		}
 	}
-	// A failed create must not leave a share behind.
-	shares, _ := s.List()
-	if len(shares) != 0 {
-		t.Fatalf("failed creates left %d shares", len(shares))
+	// A failed create must not leave a drop behind.
+	drops, _ := s.List()
+	if len(drops) != 0 {
+		t.Fatalf("failed creates left %d drops", len(drops))
 	}
 }
 
 func TestCommitClearsPendingKeepsSlug(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Files: []PendingFile{{Path: "a.txt", Size: 5}}})
+	sh, err := s.CreateDrop(CreateOptions{Files: []PendingFile{{Path: "a.txt", Size: 5}}})
 	if err != nil {
 		t.Fatal(err)
 	}

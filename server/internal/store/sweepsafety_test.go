@@ -11,12 +11,12 @@ import (
 
 // The .part must outlive commitPart: it is what keeps SweepEmpty's
 // recent-part check true until recordFile has landed the entry. Removing it
-// between the two left a millisecond window where a share's ONLY sign of
+// between the two left a millisecond window where a drop's ONLY sign of
 // life was gone — no committed entry yet, no .part any more — and the empty
-// sweep deleted a share whose upload had already been acknowledged.
+// sweep deleted a drop whose upload had already been acknowledged.
 func TestCommitPartKeepsThePartForTheRecordStep(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	part, err := s.preparePart(sh.ID, "f.bin")
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func TestCommitPartKeepsThePartForTheRecordStep(t *testing.T) {
 	if err := os.WriteFile(part, []byte("bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	final := filepath.Join(s.shareDir(sh.ID), "files", "f.bin")
+	final := filepath.Join(s.dropDir(sh.ID), "files", "f.bin")
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +59,8 @@ func TestConcurrentReservesCannotOverpromise(t *testing.T) {
 		return 100, 100, nil
 	}
 	results := make(chan error, 2)
-	go func() { results <- s.Reserve("share-a", "admin", 60) }()
-	go func() { results <- s.Reserve("share-b", "admin", 60) }()
+	go func() { results <- s.Reserve("drop-a", "admin", 60) }()
+	go func() { results <- s.Reserve("drop-b", "admin", 60) }()
 	admitted := 0
 	for i := 0; i < 2; i++ {
 		if err := <-results; err == nil {
@@ -100,16 +100,16 @@ func TestALongUploadTouchesItsReservationWhileStreaming(t *testing.T) {
 	}
 }
 
-// A share directory without meta.json is unreachable by every read path and
+// A drop directory without meta.json is unreachable by every read path and
 // invisible to every sweep — but its files/ hardlinks pin blobs at nlink 2
 // forever. The boot pass is the one walk that sees every directory, so it
-// reclaims them (past a grace, so a share being created is never touched).
-func TestBootSweepRemovesAMetalessShareDir(t *testing.T) {
+// reclaims them (past a grace, so a drop being created is never touched).
+func TestBootSweepRemovesAMetalessDropDir(t *testing.T) {
 	dir := t.TempDir()
 	s1, _ := New(dir)
-	sh, _ := s1.CreateShare(CreateOptions{Name: "keep"})
+	sh, _ := s1.CreateDrop(CreateOptions{Name: "keep"})
 
-	zombie := filepath.Join(dir, "shares", "zzzzzombie1")
+	zombie := filepath.Join(dir, "drops", "zzzzzombie1")
 	if err := os.MkdirAll(filepath.Join(zombie, "files"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestBootSweepRemovesAMetalessShareDir(t *testing.T) {
 	os.Chtimes(filepath.Join(zombie, "files"), old, old)
 	os.Chtimes(zombie, old, old)
 
-	fresh := filepath.Join(dir, "shares", "freshcreate")
+	fresh := filepath.Join(dir, "drops", "freshcreate")
 	if err := os.MkdirAll(fresh, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -134,23 +134,23 @@ func TestBootSweepRemovesAMetalessShareDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(zombie); !os.IsNotExist(err) {
-		t.Error("a 25-hour-old meta-less share dir survived the boot pass")
+		t.Error("a 25-hour-old meta-less drop dir survived the boot pass")
 	}
 	if _, err := os.Stat(fresh); err != nil {
-		t.Error("a fresh meta-less dir was swept — a share mid-creation would be destroyed")
+		t.Error("a fresh meta-less dir was swept — a drop mid-creation would be destroyed")
 	}
 	if _, err := s2.getRaw(sh.ID); err != nil {
-		t.Errorf("a real share was harmed by the zombie sweep: %v", err)
+		t.Errorf("a real drop was harmed by the zombie sweep: %v", err)
 	}
 }
 
 // A delete landing during a migration import must not GC a just-imported
-// blob that is still waiting for its share record (the nlink==1 window the
+// blob that is still waiting for its drop record (the nlink==1 window the
 // Importing flag exists for). GCBlobs already checks; the targeted
 // gcBlobHashes a delete runs did not.
 func TestDeleteDuringImportDoesNotEatAFreshBlob(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	entry, err := s.AddFile(sh.ID, "f.bin", strings.NewReader("import-window"), 13, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)

@@ -629,7 +629,7 @@ func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
 
 // The unit carries a computed soft Go memory ceiling: 60% of the box's
 // MemTotal with a 128 MiB floor. Without it, default GC headroom (~2x the
-// live set - measured ~270 MB RSS at 300k shares) is what stands between a
+// live set - measured ~270 MB RSS at 300k drops) is what stands between a
 // 0.5 GB host and the kernel OOM-killing the server mid-upload.
 func TestScriptSizesGOMEMLIMITToTheBox(t *testing.T) {
 	if !strings.Contains(Script, "Environment=GOMEMLIMIT=${gomemlimit_mib}MiB") {

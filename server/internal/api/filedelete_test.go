@@ -8,16 +8,16 @@ import (
 
 func TestDeleteFileRemovesEntryAndKillsItsLink(t *testing.T) {
 	h := newTestAPI(t)
-	id := createShare(t, h, "docs")
+	id := createDrop(t, h, "docs")
 	slugA := uploadGetSlug(t, h, id, "a.txt", "aaa")
 	slugB := uploadGetSlug(t, h, id, "b.txt", "bbb")
 
-	rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/a.txt", testToken, "")
+	rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/a.txt", testToken, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete file = %d %s", rec.Code, rec.Body)
 	}
 	if strings.Contains(rec.Body.String(), "a.txt") {
-		t.Errorf("updated share still lists the removed file: %s", rec.Body)
+		t.Errorf("updated drop still lists the removed file: %s", rec.Body)
 	}
 	// The removed file's slug is dead; the survivor keeps serving.
 	if rec := doReq(t, h, "GET", "/download/"+id+"/"+slugA, "", ""); rec.Code != http.StatusNotFound {
@@ -28,37 +28,37 @@ func TestDeleteFileRemovesEntryAndKillsItsLink(t *testing.T) {
 	}
 }
 
-// Content another share hardlinks must survive one share's file delete: the
+// Content another drop hardlinks must survive one drop's file delete: the
 // store is content-addressed, and removing a hardlink is not removing the
 // blob.
-func TestDeleteFileKeepsContentSharedWithAnotherShare(t *testing.T) {
+func TestDeleteFileKeepsContentSharedWithAnotherDrop(t *testing.T) {
 	h := newTestAPI(t)
-	one := createShare(t, h, "one")
-	two := createShare(t, h, "two")
+	one := createDrop(t, h, "one")
+	two := createDrop(t, h, "two")
 	uploadGetSlug(t, h, one, "same.txt", "shared bytes")
 	slugTwo := uploadGetSlug(t, h, two, "same.txt", "shared bytes")
 
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+one+"/files/same.txt", testToken, ""); rec.Code != http.StatusOK {
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+one+"/files/same.txt", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("delete = %d", rec.Code)
 	}
 	rec := doReq(t, h, "GET", "/download/"+two+"/"+slugTwo, "", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != "shared bytes" {
-		t.Fatalf("other share's copy = %d %q", rec.Code, rec.Body.String())
+		t.Fatalf("other drop's copy = %d %q", rec.Code, rec.Body.String())
 	}
 }
 
-// Removing the entry the share's link opened drops the link back to the
+// Removing the entry the drop's link opened drops the link back to the
 // file listing rather than pointing at a page that no longer exists.
 func TestDeleteFileClearsADanglingEntry(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	id := createShare(t, h, "site")
+	id := createDrop(t, h, "site")
 	uploadGetSlug(t, h, id, "index.html", "<html></html>")
 	uploadGetSlug(t, h, id, "other.txt", "x")
-	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"entry":"index.html"}`)
+	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"entry":"index.html"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("set entry = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/index.html", testToken, ""); rec.Code != http.StatusOK {
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/index.html", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("delete = %d", rec.Code)
 	}
 	sh, err := st.Get(id)
@@ -74,23 +74,23 @@ func TestDeleteFileRefusals(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
 	bob := seedUser(t, um, "bob")
-	id := createShareAs(t, h, alice, `{"name":"docs"}`)
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", alice, "aaa"); rec.Code != 201 {
+	id := createDropAs(t, h, alice, `{"name":"docs"}`)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", alice, "aaa"); rec.Code != 201 {
 		t.Fatalf("upload = %d", rec.Code)
 	}
-	// Another account: plain 404, indistinguishable from no share.
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/a.txt", bob, ""); rec.Code != http.StatusNotFound {
+	// Another account: plain 404, indistinguishable from no drop.
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/a.txt", bob, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("other account = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/a.txt", "", ""); rec.Code != http.StatusUnauthorized {
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/a.txt", "", ""); rec.Code != http.StatusUnauthorized {
 		t.Errorf("anonymous = %d", rec.Code)
 	}
-	// An unknown path refuses without touching the share.
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/nope.txt", alice, ""); rec.Code != http.StatusNotFound {
+	// An unknown path refuses without touching the drop.
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/nope.txt", alice, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown path = %d", rec.Code)
 	}
-	rec := doReq(t, h, "GET", "/api/shares/"+id, alice, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, alice, "")
 	if !strings.Contains(rec.Body.String(), "a.txt") {
-		t.Errorf("share lost its file to a refused delete: %s", rec.Body)
+		t.Errorf("drop lost its file to a refused delete: %s", rec.Body)
 	}
 }

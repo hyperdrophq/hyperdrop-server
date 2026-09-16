@@ -10,17 +10,17 @@ import (
 	"sync"
 )
 
-// A share's file entries live in an append-only log, `entries.jsonl`, instead
+// A drop's file entries live in an append-only log, `entries.jsonl`, instead
 // of inside meta.json.
 //
 // Why: meta.json is rewritten WHOLE (marshal + fsync) on every change, so with
 // the entries inside it, committing N files cost O(N²) — measured at ~7 minutes
-// of pure churn and ~94 GiB of writes for a 20k-file share, and days for a
+// of pure churn and ~94 GiB of writes for a 20k-file drop, and days for a
 // 765k-file one. Appending one line per commit makes that O(N).
 //
 // Why a log rather than one file per entry: reads stay a single sequential file
 // (a listing, zip or status poll needs every entry, and 10k `open()` calls per
-// request is its own problem), and a share never grows a 10k-inode directory.
+// request is its own problem), and a drop never grows a 10k-inode directory.
 //
 // Format: one JSON object per line, `{"op":"put"|"del", …FileEntry}`. Later
 // records supersede earlier ones for the same path, so a re-upload or a replace
@@ -41,7 +41,7 @@ type entryRecord struct {
 }
 
 func (s *Store) entriesPath(id string) string {
-	return filepath.Join(s.shareDir(id), entriesFileName)
+	return filepath.Join(s.dropDir(id), entriesFileName)
 }
 
 // appendEntry adds ONE record to the log and fsyncs it — the O(1) commit path.
@@ -89,7 +89,7 @@ func (s *Store) writeEntries(id string, files []FileEntry) error {
 // how entries used to accumulate in meta.json).
 //
 // A crash mid-append can leave a partial final line; it's ignored rather than
-// failing the whole share — the client re-uploads that file, and the bytes are
+// failing the whole drop — the client re-uploads that file, and the bytes are
 // only ever committed after the record lands.
 func (s *Store) readEntries(id string) ([]FileEntry, error) {
 	f, err := os.Open(s.entriesPath(id))
@@ -116,7 +116,7 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 	// A single entry is small, but a long path plus a hash can exceed the
 	// default 64 KiB token limit on pathological input. The buffer is pooled:
 	// allocating 64 KiB per read is real GC pressure on a 0.5 GB VPS when a
-	// big share is read once per committed file.
+	// big drop is read once per committed file.
 	buf := scanBufs.Get().(*[]byte)
 	defer scanBufs.Put(buf)
 	sc.Buffer(*buf, 1024*1024)
@@ -171,7 +171,7 @@ func (s *Store) readEntries(id string) ([]FileEntry, error) {
 }
 
 // cappedEntries is what a streaming capped read yields: a fully-decoded
-// window plus whole-share aggregates gathered per line.
+// window plus whole-drop aggregates gathered per line.
 type cappedEntries struct {
 	files     []FileEntry
 	count     int
@@ -179,7 +179,7 @@ type cappedEntries struct {
 	truncated bool
 }
 
-// readEntriesCapped streams a COMPACT log (see Share.EntriesCompact): a
+// readEntriesCapped streams a COMPACT log (see Drop.EntriesCompact): a
 // window of maxFiles valid records is decoded whole, every valid record is
 // counted and summed, and peak live memory is O(maxFiles) however long the
 // log is. Skipped lines, torn-line handling and ValidRelPath filtering match
@@ -187,7 +187,7 @@ type cappedEntries struct {
 // matching end of the full replay.
 //
 // newest picks WHICH end: false keeps the first maxFiles (the listing order a
-// published share is read in), true keeps the last (a receive link, where the
+// published drop is read in), true keeps the last (a receive link, where the
 // interesting entries are the ones that just arrived). The newest window
 // decodes every record rather than probing three fields, which is the price
 // of a tail: it is paid only by receive links, and memory stays O(maxFiles)

@@ -2,14 +2,14 @@ package api
 
 import "net/http"
 
-// shareStatus is the JSON the waiting pages poll: per-file upload progress.
+// dropStatus is the JSON the waiting pages poll: per-file upload progress.
 // Unlike the HTML routes it never renders the password form — a missing or
 // stale access cookie is a 401 the page script reacts to by reloading
 // (which then shows the form).
-func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleShare(r)
+func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
+	sh, ok := h.visibleDrop(r)
 	if !ok {
-		writeError(w, http.StatusNotFound, "share not found")
+		writeError(w, http.StatusNotFound, "drop not found")
 		return
 	}
 	if sh.PasswordHash != "" && !h.validAccess(r, sh.ID, sh.PasswordGen) {
@@ -23,7 +23,7 @@ func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
 		Bytes    int64  `json:"bytes"`
 		Complete bool   `json:"complete"`
 	}
-	// A big share must not turn a POLL LOOP into a per-file payload plus a
+	// A big drop must not turn a POLL LOOP into a per-file payload plus a
 	// stat storm: 10k pending files meant ~1 MiB of JSON and 10k filesystem
 	// stats on every tick, for the whole upload. The waiting page only ever
 	// needs detail for the ONE file it's waiting on (it passes ?slug=), plus
@@ -68,7 +68,7 @@ func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
 		"complete": complete, "uploadedBytes": uploaded, "totalBytes": total,
 		"counts": map[string]int{"total": len(sh.Files), "completed": completed, "pending": pending},
 	}
-	// The per-file array stays for shares small enough that a client may want
+	// The per-file array stays for drops small enough that a client may want
 	// it; past the cap it's truncated and callers use `file`/counts instead.
 	out["files"] = files
 	if len(sh.Files) > statusFileLimit {

@@ -1,6 +1,6 @@
 package store
 
-// A capped read of a compact share must stay O(cap): the tail of the log is
+// A capped read of a compact drop must stay O(cap): the tail of the log is
 // counted, never materialized. This pins the per-line allocation of that
 // tail so a regression back to building the whole []FileEntry + map fails
 // loudly, the way indexcost_test.go pins the index row.
@@ -21,7 +21,7 @@ import (
 //   - cappedFractionOfFullCeiling: whole capped read vs whole full read,
 //     allocation-wise; measured 0.34.
 //   - cappedRetainedBytesCeiling: what a capped read RETAINS while its result
-//     is referenced - the window, never the share. Measured 31 KB at a
+//     is referenced - the window, never the drop. Measured 31 KB at a
 //     100-entry window over 50k files.
 const (
 	tailBytesPerLineCeiling     = 400
@@ -37,7 +37,7 @@ func totalAlloc() uint64 {
 
 func TestCappedReadCostStaysUnderBudget(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds a 50k-file share")
+		t.Skip("builds a 50k-file drop")
 	}
 	if raceDetector {
 		t.Skip("allocation budget: the race detector adds its own, see raceDetector")
@@ -47,7 +47,7 @@ func TestCappedReadCostStaysUnderBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.CreateShare(CreateOptions{Name: "big", Owner: "alice"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "big", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}

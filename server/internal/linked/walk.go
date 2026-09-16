@@ -19,7 +19,7 @@ type Entry struct {
 
 const MaxWalk = 10000
 
-// Hidden reports whether rel holds a segment a share never shows: any
+// Hidden reports whether rel holds a segment a drop never shows: any
 // segment beginning ".", "@" or "#", at any depth. It is the ONE definition
 // of that rule, and it is the same rule the root scan applies to a volume's
 // top level, so the system directories a NAS is full of stay out of a
@@ -82,7 +82,7 @@ func ReadDirCapped(root *os.Root, dir string, budget int) ([]fs.DirEntry, bool, 
 //
 // Only the source itself failing is an error: a subdirectory that cannot be
 // read is skipped, so one folder whose permission was withdrawn leaves the
-// rest of the share listed rather than making the whole share unreadable.
+// rest of the drop listed rather than making the whole drop unreadable.
 //
 // Each directory is read a budget at a time (ReadDirCapped), so a folder far
 // larger than max costs the cap rather than the folder. The sort is over

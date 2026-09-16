@@ -28,7 +28,7 @@ type Session struct {
 	SourceServerID string    `json:"sourceServerID"`
 	OpenedAt       time.Time `json:"openedAt"`
 	BytesExpected  int64     `json:"bytesExpected"`
-	SharesExpected int64     `json:"sharesExpected"`
+	DropsExpected  int64     `json:"dropsExpected"`
 }
 
 // SessionStore persists the single open session to disk so it survives a
@@ -62,7 +62,7 @@ func (ss *SessionStore) Current() (Session, bool) {
 // Open starts an import session, or resumes the existing one when the same
 // source comes back — which is what lets a source that restarted mid-migration
 // finish its own work. A DIFFERENT source is refused with ErrSessionBusy.
-func (ss *SessionStore) Open(sourceServerID string, bytesExpected, sharesExpected int64) (Session, error) {
+func (ss *SessionStore) Open(sourceServerID string, bytesExpected, dropsExpected int64) (Session, error) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	s, ok := ss.read()
@@ -79,7 +79,7 @@ func (ss *SessionStore) Open(sourceServerID string, bytesExpected, sharesExpecte
 		s = Session{Token: "hd_m_" + hex.EncodeToString(buf),
 			SourceServerID: sourceServerID, OpenedAt: time.Now()}
 	}
-	s.BytesExpected, s.SharesExpected = bytesExpected, sharesExpected
+	s.BytesExpected, s.DropsExpected = bytesExpected, dropsExpected
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return Session{}, err

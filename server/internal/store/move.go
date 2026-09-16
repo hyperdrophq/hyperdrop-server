@@ -27,10 +27,10 @@ var ErrMovePending = fmt.Errorf("%w: file still uploading", ErrBadRequest)
 // folder, to the same path with `from` replaced by `to`. An entry keeps its
 // slug, its content hash, its dates and its type, so every link that was
 // sent keeps working: a move changes where a file is listed, nothing else.
-// When the share's entry page moves, the entry follows it.
+// When the drop's entry page moves, the entry follows it.
 //
 // The bytes are hardlinked at the new path first, the meta is rewritten, and
-// the old links are removed last, so a crash at any point leaves the share
+// the old links are removed last, so a crash at any point leaves the drop
 // consistent: meta names one path and that path exists. A stray old link
 // costs nothing (the blob stays alive under its other links). No thumbnail
 // and no blob is dropped, since the slug and the content both survive.
@@ -41,24 +41,24 @@ var ErrMovePending = fmt.Errorf("%w: file still uploading", ErrBadRequest)
 // ErrPathTaken when a destination already exists, or sits beneath an existing
 // file. Linked entries are the caller's to refuse: this store method sees
 // stored entries only.
-func (s *Store) MoveEntries(id, from, to string) (Share, error) {
+func (s *Store) MoveEntries(id, from, to string) (Drop, error) {
 	if !ValidRelPath(from) {
-		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, from)
+		return Drop{}, fmt.Errorf("%w: %q", ErrBadPath, from)
 	}
 	if !ValidRelPath(to) {
-		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, to)
+		return Drop{}, fmt.Errorf("%w: %q", ErrBadPath, to)
 	}
 	if linked.Under(to, from) {
-		return Share{}, ErrIntoItself
+		return Drop{}, ErrIntoItself
 	}
-	defer s.lockShare(id)()
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	moves, folders, err := planMoves(sh.Files, sh.Folders, from, to)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	// Bytes first: the new dirent exists before any record names it.
 	for _, m := range moves {
@@ -67,14 +67,14 @@ func (s *Store) MoveEntries(id, from, to string) (Share, error) {
 		}
 		oldPath, err := s.FilePath(id, m.from)
 		if err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
 		newPath, err := s.FilePath(id, m.to)
 		if err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
 		if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
 		// A dirent no entry names is a leftover (a crash between the link
 		// and the unlink of an earlier move); the entry must not adopt it.
@@ -83,7 +83,7 @@ func (s *Store) MoveEntries(id, from, to string) (Share, error) {
 			err = os.Link(oldPath, newPath)
 		}
 		if err != nil {
-			return Share{}, fmt.Errorf("move %s: %w", m.from, err)
+			return Drop{}, fmt.Errorf("move %s: %w", m.from, err)
 		}
 	}
 	for _, m := range moves {
@@ -95,7 +95,7 @@ func (s *Store) MoveEntries(id, from, to string) (Share, error) {
 	}
 	sh.markModified(time.Now())
 	if err := s.writeMeta(id, sh); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	for _, m := range moves {
 		if p, err := s.FilePath(id, m.from); err == nil {
@@ -171,7 +171,7 @@ func planMoves(files []FileEntry, folderRecords []string, from, to string) ([]en
 }
 
 // pruneEmptyDirs removes a moved entry's now-empty parent folders, up to but
-// never including the share's files directory. A folder that still holds
+// never including the drop's files directory. A folder that still holds
 // anything stops the climb.
 func (s *Store) pruneEmptyDirs(id, rel string) {
 	for rel != "." && rel != "" && rel != "/" {

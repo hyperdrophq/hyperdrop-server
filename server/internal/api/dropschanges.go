@@ -15,11 +15,11 @@ const (
 	changesMaxLimit     = 2000
 )
 
-// shareChanges answers which shares changed since the caller's cursor: full
+// dropChanges answers which drops changed since the caller's cursor: full
 // listing rows for upserts, bare ids for deletions. A cursor the journal
 // cannot honour (another boot's instance, or older than the ring's tail)
-// answers reset:true, and the client re-walks GET /api/shares.
-func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
+// answers reset:true, and the client re-walks GET /api/drops.
+func (h *handler) dropChanges(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	limit := changesDefaultLimit
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
@@ -31,20 +31,20 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type changeOut struct {
-		Share   *shareOut `json:"share,omitempty"`
-		Deleted string    `json:"deleted,omitempty"`
+		Drop    *dropOut `json:"drop,omitempty"`
+		Deleted string   `json:"deleted,omitempty"`
 	}
 	out := make([]changeOut, 0, len(batch.entries))
 	for _, e := range batch.entries {
 		if e.deleted {
-			out = append(out, changeOut{Deleted: e.shareID})
+			out = append(out, changeOut{Deleted: e.dropID})
 			continue
 		}
-		sh, err := h.st.GetCapped(e.shareID, listMaxFilesPerShare)
+		sh, err := h.st.GetCapped(e.dropID, listMaxFilesPerDrop)
 		if errors.Is(err, store.ErrNotFound) {
 			// Deleted between the journal write and this read; its tombstone
 			// may have coalesced away. Absence is the truth either way.
-			out = append(out, changeOut{Deleted: e.shareID})
+			out = append(out, changeOut{Deleted: e.dropID})
 			continue
 		}
 		if err != nil {
@@ -55,7 +55,7 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		so := h.resolvedRow(sh, u.IsAdmin())
-		out = append(out, changeOut{Share: &so})
+		out = append(out, changeOut{Drop: &so})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"changes": out, "cursor": batch.next, "more": batch.more,

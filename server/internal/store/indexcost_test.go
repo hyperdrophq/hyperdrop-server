@@ -1,8 +1,8 @@
 package store
 
-// The index is the one structure whose size scales with the share count, so
-// its per-share cost is a product constraint, not an implementation detail:
-// it decides how many shares a given box can hold. This pins it.
+// The index is the one structure whose size scales with the drop count, so
+// its per-drop cost is a product constraint, not an implementation detail:
+// it decides how many drops a given box can hold. This pins it.
 
 import (
 	"fmt"
@@ -11,11 +11,11 @@ import (
 	"time"
 )
 
-// indexBytesPerShareCeiling is the budget this test enforces. The design
-// target is indexBytesPerShare (160); the ceiling is deliberately looser so
+// indexBytesPerDropCeiling is the budget this test enforces. The design
+// target is indexBytesPerDrop (160); the ceiling is deliberately looser so
 // the test catches a regression in kind - a resurrected map, a time.Time
 // coming back - rather than GC noise. Measured before this work: 307.
-const indexBytesPerShareCeiling = 200
+const indexBytesPerDropCeiling = 200
 
 func streamHeap() uint64 {
 	// Twice: the first collection can leave finalized-but-unswept spans.
@@ -38,7 +38,7 @@ func TestIndexRowCostStaysUnderBudget(t *testing.T) {
 	now := time.Now().UTC()
 	for i := 0; i < n; i++ {
 		expires := now.Add(time.Hour)
-		s.noteShareMeta(Share{
+		s.noteDropMeta(Drop{
 			ID:   fmt.Sprintf("%010d", i),
 			Name: fmt.Sprintf("Quarterly report %d.pdf", i),
 			// One owner, as a real single-user server has: the owner table
@@ -55,19 +55,19 @@ func TestIndexRowCostStaysUnderBudget(t *testing.T) {
 	s.index.mu.Unlock()
 	after := streamHeap()
 
-	perShare := float64(after-before) / n
-	t.Logf("%d shares: %.1f MB live, %.0f bytes per share (ceiling %d)",
-		n, float64(after-before)/1e6, perShare, indexBytesPerShareCeiling)
-	if perShare > indexBytesPerShareCeiling {
-		t.Errorf("index costs %.0f bytes per share, ceiling is %d - a 1 GB box "+
-			"holds %.0fk shares at this rate", perShare, indexBytesPerShareCeiling,
-			614*1024*1024*indexBudgetFraction/perShare/1000)
+	perDrop := float64(after-before) / n
+	t.Logf("%d drops: %.1f MB live, %.0f bytes per drop (ceiling %d)",
+		n, float64(after-before)/1e6, perDrop, indexBytesPerDropCeiling)
+	if perDrop > indexBytesPerDropCeiling {
+		t.Errorf("index costs %.0f bytes per drop, ceiling is %d - a 1 GB box "+
+			"holds %.0fk drops at this rate", perDrop, indexBytesPerDropCeiling,
+			614*1024*1024*indexBudgetFraction/perDrop/1000)
 	}
 	runtime.KeepAlive(&s)
 }
 
-// Every share carrying an expiry is the worst case for the side maps: they
-// hold an entry per share instead of the few a real volume has. The ceiling
+// Every drop carrying an expiry is the worst case for the side maps: they
+// hold an entry per drop instead of the few a real volume has. The ceiling
 // above is measured with expiry set on all 200k for exactly that reason, so
 // this test states the cheap case for contrast rather than asserting on it.
 func TestIndexCostWithoutExpiryIsLower(t *testing.T) {
@@ -81,7 +81,7 @@ func TestIndexCostWithoutExpiryIsLower(t *testing.T) {
 	before := streamHeap()
 	now := time.Now().UTC()
 	for i := 0; i < n; i++ {
-		s.noteShareMeta(Share{
+		s.noteDropMeta(Drop{
 			ID:        fmt.Sprintf("%010d", i),
 			Name:      fmt.Sprintf("Quarterly report %d.pdf", i),
 			Owner:     "admin",
@@ -94,12 +94,12 @@ func TestIndexCostWithoutExpiryIsLower(t *testing.T) {
 	s.index.mu.Unlock()
 	after := streamHeap()
 
-	perShare := float64(after-before) / n
-	t.Logf("%d shares with no expiry: %.1f MB live, %.0f bytes per share",
-		n, float64(after-before)/1e6, perShare)
-	if perShare > indexBytesPerShareCeiling {
-		t.Errorf("index costs %.0f bytes per share without expiry, ceiling %d",
-			perShare, indexBytesPerShareCeiling)
+	perDrop := float64(after-before) / n
+	t.Logf("%d drops with no expiry: %.1f MB live, %.0f bytes per drop",
+		n, float64(after-before)/1e6, perDrop)
+	if perDrop > indexBytesPerDropCeiling {
+		t.Errorf("index costs %.0f bytes per drop without expiry, ceiling %d",
+			perDrop, indexBytesPerDropCeiling)
 	}
 	runtime.KeepAlive(&s)
 }

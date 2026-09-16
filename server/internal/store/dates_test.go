@@ -8,7 +8,7 @@ import (
 
 func TestFileDatesSurviveReplacementAndCacheEviction(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "dates"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "dates"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestFileDatesSurviveReplacementAndCacheEviction(t *testing.T) {
 	past := first.AddedAt.Add(-time.Hour)
 	first.AddedAt, first.CommittedAt = &past, &past
 	sh.Files[0] = first
-	unlock := s.lockShare(sh.ID)
+	unlock := s.lockDrop(sh.ID)
 	err = s.writeMeta(sh.ID, sh)
 	unlock()
 	if err != nil {
@@ -64,7 +64,7 @@ func TestFileDatesSurviveReplacementAndCacheEviction(t *testing.T) {
 	if !sh.Files[0].AddedAt.Equal(*first.AddedAt) {
 		t.Fatal("replace all lost added date")
 	}
-	// Capped reads must carry the share date even if the newest file is
+	// Capped reads must carry the drop date even if the newest file is
 	// outside the file window, and rereading the disk must not advance it.
 	last := put("z.txt")
 	capped, err := s.GetCapped(sh.ID, 1)
@@ -72,7 +72,7 @@ func TestFileDatesSurviveReplacementAndCacheEviction(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !capped.Truncated || capped.ModifiedAt == nil || capped.ModifiedAt.Before(*last.CommittedAt) || capped.ModifiedAt.Sub(*last.CommittedAt) >= time.Second {
-		t.Fatalf("capped read lost share date: %+v", capped)
+		t.Fatalf("capped read lost drop date: %+v", capped)
 	}
 	full, err := s.Get(sh.ID)
 	if err != nil {
@@ -101,7 +101,7 @@ func TestFileDatesSurviveReplacementAndCacheEviction(t *testing.T) {
 	}
 }
 
-func TestSharePropertyDates(t *testing.T) {
+func TestDropPropertyDates(t *testing.T) {
 	expires := time.Now().Add(time.Hour)
 	for name, opts := range map[string]UpdateOptions{
 		"title":      {SetName: true, Name: "new"},
@@ -116,11 +116,11 @@ func TestSharePropertyDates(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newTestStore(t)
-			sh, err := s.CreateShare(CreateOptions{Name: "dates"})
+			sh, err := s.CreateDrop(CreateOptions{Name: "dates"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := s.UpdateShare(sh.ID, opts)
+			got, err := s.UpdateDrop(sh.ID, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,9 +137,9 @@ func TestSharePropertyDates(t *testing.T) {
 
 func TestScheduledAndNonEditingDates(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "dates", Receive: true})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "dates", Receive: true})
 	now := time.Now()
-	got, err := s.UpdateShare(sh.ID, UpdateOptions{SetName: true, Name: "dates", SeenAt: &now})
+	got, err := s.UpdateDrop(sh.ID, UpdateOptions{SetName: true, Name: "dates", SeenAt: &now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,14 +168,14 @@ func TestScheduledAndNonEditingDates(t *testing.T) {
 
 func TestUnrecordedAddedDateStaysUnknownOnReplacement(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateShare(CreateOptions{Name: "old"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "old"})
 	_, err := s.AddFile(sh.ID, "a", strings.NewReader("a"), 1, CommitMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sh, _ = s.Get(sh.ID)
 	sh.Files[0].AddedAt = nil
-	unlock := s.lockShare(sh.ID)
+	unlock := s.lockDrop(sh.ID)
 	err = s.writeMeta(sh.ID, sh)
 	unlock()
 	if err != nil {

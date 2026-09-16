@@ -14,7 +14,7 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// The predictor must agree byte-for-byte with the writer zipShare actually
+// The predictor must agree byte-for-byte with the writer zipDrop actually
 // uses — same headers, store mode, streaming data descriptors.
 func TestZipTotalSizeMatchesRealWriter(t *testing.T) {
 	cases := [][]struct {
@@ -68,7 +68,7 @@ func TestZipTotalSizeBailsOnZip64(t *testing.T) {
 
 func TestZipDownloadSendsContentLength(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
+	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
 		"a.txt":     "alpha",
 		"sub/b.txt": "bravo",
 	})
@@ -90,7 +90,7 @@ func TestZipDownloadSendsContentLength(t *testing.T) {
 // goes away streams nothing (no partial zip bytes, no held slot).
 func TestZipStreamCapRespectsCancel(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := shareWithFiles(t, h, "bundle", map[string]string{"a.txt": "alpha"})
+	id, _ := dropWithFiles(t, h, "bundle", map[string]string{"a.txt": "alpha"})
 
 	// Fill every global slot, each from a DIFFERENT owner so the per-owner
 	// sub-cap isn't what blocks this request.

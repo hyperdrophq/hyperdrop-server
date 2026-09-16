@@ -1,4 +1,4 @@
-package stream
+package livedrop
 
 import (
 	"context"
@@ -179,7 +179,7 @@ func TestPollWhileParkedMeansOnline(t *testing.T) {
 	now = now.Add(time.Minute) // well past OfflineAfter
 	mu.Unlock()
 	if !g.Online(rec.ID) {
-		t.Fatal("share offline while a poll is parked")
+		t.Fatal("drop offline while a poll is parked")
 	}
 	cancel()
 	<-done
@@ -198,10 +198,10 @@ func TestUnclaimedJobsAreReofferedOnTheNextPoll(t *testing.T) {
 	}
 }
 
-func TestPollOnUnknownShareIsErrNoShare(t *testing.T) {
+func TestPollOnUnknownDropIsErrNoDrop(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)
-	if _, err := g.Poll(context.Background(), "nope", "amy", time.Millisecond); !errors.Is(err, ErrNoShare) {
+	if _, err := g.Poll(context.Background(), "nope", "amy", time.Millisecond); !errors.Is(err, ErrNoDrop) {
 		t.Fatalf("err: %v", err)
 	}
 }
@@ -227,7 +227,7 @@ func TestVisitorCancelDropsTheJob(t *testing.T) {
 // for: the sharer's poll loop racing the server's claim of its own
 // incoming upload. This alone cannot prove the absence of a deadlock, only
 // its presence under enough concurrent pressure, so it hammers many rounds
-// of overlapping NewJob/Poll/Claim on one share and fails fast on a hang
+// of overlapping NewJob/Poll/Claim on one drop and fails fast on a hang
 // instead of waiting out the default test timeout.
 func TestConcurrentPollAndClaimDoNotDeadlock(t *testing.T) {
 	now := time.Now()

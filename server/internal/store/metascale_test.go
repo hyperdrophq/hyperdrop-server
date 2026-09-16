@@ -8,8 +8,8 @@ import (
 )
 
 // Schema 3 moved file entries into an append-only log, so a commit no longer
-// rewrites the whole share. This measures BOTH costs at each size: the old
-// whole-share rewrite (what a commit used to do) against the one-record append
+// rewrites the whole drop. This measures BOTH costs at each size: the old
+// whole-drop rewrite (what a commit used to do) against the one-record append
 // (what it does now), so the win is a number and a regression is a failure.
 func TestMetaRewriteCostScales(t *testing.T) {
 	if testing.Short() {
@@ -28,7 +28,7 @@ func TestMetaRewriteCostScales(t *testing.T) {
 			for i := range files {
 				files[i] = PendingFile{Path: fmt.Sprintf("dir%04d/file%06d.bin", i%512, i), Size: int64(i)}
 			}
-			sh, err := s.CreateShare(CreateOptions{Name: "big", Owner: "alice", Folder: true, Files: files})
+			sh, err := s.CreateDrop(CreateOptions{Name: "big", Owner: "alice", Folder: true, Files: files})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,7 +49,7 @@ func TestMetaRewriteCostScales(t *testing.T) {
 			}
 			per := time.Since(start) / rewrites
 
-			// What a commit costs NOW: one appended record, whatever the share
+			// What a commit costs NOW: one appended record, whatever the drop
 			// already holds.
 			startAppend := time.Now()
 			for i := 0; i < rewrites; i++ {
@@ -66,15 +66,15 @@ func TestMetaRewriteCostScales(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// What the whole share would cost: one rewrite per committed file.
+			// What the whole drop would cost: one rewrite per committed file.
 			projected := per * time.Duration(n)
-			t.Logf("%6d files: entries %6.2f MiB | whole-share rewrite %8s (× %d ≈ %s, %.1f GiB) | ONE append %8s (× %d ≈ %s)",
+			t.Logf("%6d files: entries %6.2f MiB | whole-drop rewrite %8s (× %d ≈ %s, %.1f GiB) | ONE append %8s (× %d ≈ %s)",
 				n, float64(fi.Size())/(1<<20), per.Round(time.Microsecond), n,
 				projected.Round(time.Second), float64(fi.Size())*float64(n)/(1<<30),
 				perAppend.Round(time.Microsecond), n,
 				(perAppend * time.Duration(n)).Round(time.Millisecond))
 
-			// The append must not scale with the share's size — that's the
+			// The append must not scale with the drop's size — that's the
 			// whole point of the layout change.
 			if perAppend > per {
 				t.Errorf("appending one record (%s) is no cheaper than rewriting all %d entries (%s)",
@@ -84,7 +84,7 @@ func TestMetaRewriteCostScales(t *testing.T) {
 			// A single rewrite staying under 100 ms is the loose guard rail;
 			// the real signal is the logged projection above.
 			if per > 100*time.Millisecond {
-				t.Fatalf("one meta rewrite at %d files takes %s — folder shares of this size are unusable", n, per)
+				t.Fatalf("one meta rewrite at %d files takes %s — folder drops of this size are unusable", n, per)
 			}
 		})
 	}

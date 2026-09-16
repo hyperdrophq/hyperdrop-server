@@ -1,8 +1,8 @@
-// Post-creation share editing: immediate or scheduled password/expiry
+// Post-creation drop editing: immediate or scheduled password/expiry
 // changes, and slug-preserving content replacement. Scheduled changes are
-// PendingActions in meta.json, applied lazily whenever the share is read
+// PendingActions in meta.json, applied lazily whenever the drop is read
 // (Get) — so they take effect at the exact scheduled second for readers —
-// and swept up by the periodic housekeeping List pass for shares nobody
+// and swept up by the periodic housekeeping List pass for drops nobody
 // reads.
 package store
 
@@ -17,7 +17,7 @@ import (
 )
 
 // Keep history monotonic, including scheduled actions applied by a later read.
-func (sh *Share) markModified(at time.Time) {
+func (sh *Drop) markModified(at time.Time) {
 	at = at.UTC()
 	if sh.ModifiedAt == nil || at.After(*sh.ModifiedAt) {
 		sh.ModifiedAt = &at
@@ -30,7 +30,7 @@ const (
 	PendingExpiry   = "expiry"
 )
 
-// PendingAction is a scheduled mutation of a share's access controls. At
+// PendingAction is a scheduled mutation of a drop's access controls. At
 // most one action per Kind is held; scheduling a new one replaces it.
 type PendingAction struct {
 	Kind    string    `json:"kind"` // PendingPassword | PendingExpiry
@@ -45,7 +45,7 @@ type PendingAction struct {
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 }
 
-// UpdateOptions is an immediate share mutation. The Set flags give tri-state
+// UpdateOptions is an immediate drop mutation. The Set flags give tri-state
 // semantics: false = leave the field alone.
 type UpdateOptions struct {
 	SetPassword  bool
@@ -59,9 +59,9 @@ type UpdateOptions struct {
 	SetMedia     bool
 	Media        bool // with SetMedia: the link opens the gallery, or the listing
 	SetListing   bool
-	Listing      bool // with SetListing: a one-file share opens its listing, or the file
+	Listing      bool // with SetListing: a one-file drop opens its listing, or the file
 	// SetClosed/SetNote/SetNotify/SeenAt mutate a receive link
-	// (Share.Receive); the API layer refuses them on ordinary shares.
+	// (Drop.Receive); the API layer refuses them on ordinary drops.
 	SetClosed bool
 	Closed    bool
 	SetNote   bool
@@ -71,7 +71,7 @@ type UpdateOptions struct {
 	// SeenAt advances the owner's read watermark. Monotonic: an earlier
 	// instant than the one stored is ignored rather than applied.
 	SeenAt *time.Time
-	// SetSources replaces the share's sources (validated by the API layer:
+	// SetSources replaces the drop's sources (validated by the API layer:
 	// each passes both boundaries and resolves, the names differ).
 	// SourcesFolder says at least one of them is a folder.
 	SetSources    bool
@@ -94,7 +94,7 @@ func (o UpdateOptions) Any() bool {
 }
 
 // hasDue reports whether any pending action's time has come.
-func (s Share) hasDue(now time.Time) bool {
+func (s Drop) hasDue(now time.Time) bool {
 	for _, p := range s.Pending {
 		if !now.Before(p.ApplyAt) {
 			return true
@@ -105,7 +105,7 @@ func (s Share) hasDue(now time.Time) bool {
 
 // applyDue mutates sh in place, applying (and removing) every due pending
 // action. Reports whether anything changed.
-func applyDue(sh *Share, now time.Time) bool {
+func applyDue(sh *Drop, now time.Time) bool {
 	remaining := sh.Pending[:0]
 	changed := false
 	for _, p := range sh.Pending {
@@ -138,7 +138,7 @@ func applyDue(sh *Share, now time.Time) bool {
 	return changed
 }
 
-func dropPending(sh *Share, kind string) {
+func dropPending(sh *Drop, kind string) {
 	remaining := sh.Pending[:0]
 	for _, p := range sh.Pending {
 		if p.Kind != kind {
@@ -151,46 +151,46 @@ func dropPending(sh *Share, kind string) {
 	}
 }
 
-// applyDueAndPersist re-reads the share under the meta lock, applies due
+// applyDueAndPersist re-reads the drop under the meta lock, applies due
 // pending actions, and persists. Called from Get when a stale read shows
 // due work.
-func (s *Store) applyDueAndPersist(id string) (Share, error) {
+func (s *Store) applyDueAndPersist(id string) (Drop, error) {
 	sh, err := s.applyDueLocked(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
-	// What this returns is what Get hands out, so a linked share leaves here
+	// What this returns is what Get hands out, so a linked drop leaves here
 	// with its live file list exactly as it would from Get. It runs with the
-	// share lock RELEASED: a walk that meets a file with no slug yet mints
+	// drop lock RELEASED: a walk that meets a file with no slug yet mints
 	// one under that same lock.
 	s.fillLinked(&sh, linked.MaxWalk)
 	return sh, nil
 }
 
-// applyDueLocked is applyDueAndPersist's read-modify-write, holding the share
+// applyDueLocked is applyDueAndPersist's read-modify-write, holding the drop
 // lock for exactly as long as that takes.
-func (s *Store) applyDueLocked(id string) (Share, error) {
-	defer s.lockShare(id)()
+func (s *Store) applyDueLocked(id string) (Drop, error) {
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	if applyDue(&sh, time.Now()) {
 		if err := s.writeMeta(id, sh); err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
 	}
 	return sh, nil
 }
 
-// UpdateShare applies an immediate password/expiry change. An immediate
+// UpdateDrop applies an immediate password/expiry change. An immediate
 // change to a field also cancels any pending action on that same field.
 // Due pending actions on other fields are applied first.
-func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
-	defer s.lockShare(id)()
+func (s *Store) UpdateDrop(id string, opts UpdateOptions) (Drop, error) {
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	applyDue(&sh, time.Now())
 	before := sh
@@ -219,7 +219,7 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 	// Never scheduled, for the reason the entry point is not: which page a
 	// link opens is not an access decision that can lapse. The API refuses
 	// the pairing that cannot render (see galleryRefusal); by here it is
-	// simply what the share is.
+	// simply what the drop is.
 	if opts.SetMedia {
 		sh.Media = opts.Media
 	}
@@ -228,7 +228,7 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 		sh.Listing = opts.Listing
 	}
 	if opts.SetSources {
-		// The slug map follows the share between its bare and its prefixed
+		// The slug map follows the drop between its bare and its prefixed
 		// form BEFORE the sources change, so every link copied so far keeps
 		// serving its file.
 		next := sh
@@ -239,11 +239,11 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 		}
 		stored, err := s.readEntries(id)
 		if err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
 		next.Files = stored
 		if err := s.alignLinkedSlugs(id, sh, next.LinkedPrefixed()); err != nil {
-			return Share{}, err
+			return Drop{}, err
 		}
 		sh.Sources, sh.Source = next.Sources, next.Source
 		sh.Folder = sh.Folder || sh.LinkedPrefixed() || opts.SourcesFolder || len(stored) > 0
@@ -271,14 +271,14 @@ func (s *Store) UpdateShare(id string, opts UpdateOptions) (Share, error) {
 		sh.markModified(time.Now())
 	}
 	if err := s.writeMeta(id, sh); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	return sh, nil
 }
 
 // SchedulePending queues a delayed change, replacing any pending action of
 // the same kind.
-func (s *Store) SchedulePending(id string, a PendingAction) (Share, error) {
+func (s *Store) SchedulePending(id string, a PendingAction) (Drop, error) {
 	return s.SchedulePendingActions(id, a)
 }
 
@@ -286,16 +286,16 @@ func (s *Store) SchedulePending(id string, a PendingAction) (Share, error) {
 // atomic meta write. A combined password+expiry edit must not half-persist:
 // if it did, the client would see the whole PATCH fail while one change was
 // silently left scheduled to fire later.
-func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Share, error) {
+func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Drop, error) {
 	for _, a := range actions {
 		if a.Kind != PendingPassword && a.Kind != PendingExpiry {
-			return Share{}, fmt.Errorf("unknown pending kind %q", a.Kind)
+			return Drop{}, fmt.Errorf("unknown pending kind %q", a.Kind)
 		}
 	}
-	defer s.lockShare(id)()
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	applyDue(&sh, time.Now())
 	for _, a := range actions {
@@ -306,24 +306,24 @@ func (s *Store) SchedulePendingActions(id string, actions ...PendingAction) (Sha
 		sh.markModified(time.Now())
 	}
 	if err := s.writeMeta(id, sh); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	return sh, nil
 }
 
 // ReplaceEntry transfers oldPath's public slug to newPath and removes
-// oldPath from the share (meta + disk), so a link that was already sent
+// oldPath from the drop (meta + disk), so a link that was already sent
 // keeps working with the new content — even under a different filename.
 // The new file must already be committed (recordFile ran). A same-path
 // "replace" is a no-op: plain re-upload already preserved the slug.
-func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
+func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Drop, error) {
 	if !ValidRelPath(oldPath) {
-		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, oldPath)
+		return Drop{}, fmt.Errorf("%w: %q", ErrBadPath, oldPath)
 	}
-	defer s.lockShare(id)()
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	if oldPath == newPath {
 		return sh, nil
@@ -338,7 +338,7 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 		}
 	}
 	if oldIdx < 0 || newIdx < 0 {
-		return Share{}, fmt.Errorf("%w: replace target %q", ErrNotFound, oldPath)
+		return Drop{}, fmt.Errorf("%w: replace target %q", ErrNotFound, oldPath)
 	}
 	// Read before the slice is rewritten: removing oldIdx shifts newIdx when
 	// the old entry came first.
@@ -348,10 +348,10 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	sh.Files = append(sh.Files[:oldIdx], sh.Files[oldIdx+1:]...)
 	sh.markModified(time.Now())
 	if err := s.writeMeta(id, sh); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	// The donated slug survives but the bytes behind it do not, so its tile is
-	// now a picture of content this share no longer serves; the replaced
+	// now a picture of content this drop no longer serves; the replaced
 	// entry's own tile has nothing left to belong to.
 	s.dropThumbs(id, donated, dropped)
 	if p, err := s.FilePath(id, oldPath); err == nil {
@@ -361,20 +361,20 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Share, error) {
 	return sh, nil
 }
 
-// ReplaceAll makes newPath the share's ONLY file: every other entry leaves
+// ReplaceAll makes newPath the drop's ONLY file: every other entry leaves
 // meta and disk (blob GC reclaims orphaned content). Link continuity: when
-// exactly one removed file shares newPath's basename — or the share held
+// exactly one removed file drops newPath's basename — or the drop held
 // exactly one other file — newPath inherits its slug, so already-sent links
-// serve the new content. A share named after its single old file is renamed
+// serve the new content. A drop named after its single old file is renamed
 // to the new file's basename.
-func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
+func (s *Store) ReplaceAll(id, newPath string) (Drop, error) {
 	if !ValidRelPath(newPath) {
-		return Share{}, fmt.Errorf("%w: %q", ErrBadPath, newPath)
+		return Drop{}, fmt.Errorf("%w: %q", ErrBadPath, newPath)
 	}
-	defer s.lockShare(id)()
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	newIdx := -1
 	var removed []FileEntry
@@ -386,7 +386,7 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 		}
 	}
 	if newIdx < 0 {
-		return Share{}, fmt.Errorf("%w: replace source %q", ErrNotFound, newPath)
+		return Drop{}, fmt.Errorf("%w: replace source %q", ErrNotFound, newPath)
 	}
 	keep := sh.Files[newIdx]
 	newBase := path.Base(newPath)
@@ -414,7 +414,7 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 	sh.Files = []FileEntry{keep}
 	sh.markModified(time.Now())
 	if err := s.writeMeta(id, sh); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	// Every entry that left takes its tile, and so does the one that stayed:
 	// its slug may have been donated, and its bytes are new either way.
@@ -432,11 +432,11 @@ func (s *Store) ReplaceAll(id, newPath string) (Share, error) {
 }
 
 // CancelPending removes pending actions: one kind, or all with kind "all".
-func (s *Store) CancelPending(id, kind string) (Share, error) {
-	defer s.lockShare(id)()
+func (s *Store) CancelPending(id, kind string) (Drop, error) {
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	applyDue(&sh, time.Now())
 	previousCount := len(sh.Pending)
@@ -449,7 +449,7 @@ func (s *Store) CancelPending(id, kind string) (Share, error) {
 		sh.markModified(time.Now())
 	}
 	if err := s.writeMeta(id, sh); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	return sh, nil
 }

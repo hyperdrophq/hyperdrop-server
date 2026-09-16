@@ -11,8 +11,8 @@ import (
 type changesResp struct {
 	Reset   bool `json:"reset"`
 	Changes []struct {
-		Share   *shareOut `json:"share"`
-		Deleted string    `json:"deleted"`
+		Drop    *dropOut `json:"drop"`
+		Deleted string   `json:"deleted"`
 	} `json:"changes"`
 	Cursor string `json:"cursor"`
 	More   bool   `json:"more"`
@@ -20,7 +20,7 @@ type changesResp struct {
 
 func TestChangesBootstrapsWithResetThenReportsCreateAndDelete(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/api/shares/changes", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/changes", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -32,22 +32,22 @@ func TestChangesBootstrapsWithResetThenReportsCreateAndDelete(t *testing.T) {
 		t.Fatalf("first call = %+v, want reset with a cursor", boot)
 	}
 
-	id := createShare(t, h, "photos")
-	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
+	id := createDrop(t, h, "photos")
+	rec = doReq(t, h, "GET", "/api/drops/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
 	var after changesResp
 	json.Unmarshal(rec.Body.Bytes(), &after)
-	if after.Reset || len(after.Changes) != 1 || after.Changes[0].Share == nil ||
-		after.Changes[0].Share.ID != id {
-		t.Fatalf("after create = %+v, want one share row for %s", after, id)
+	if after.Reset || len(after.Changes) != 1 || after.Changes[0].Drop == nil ||
+		after.Changes[0].Drop.ID != id {
+		t.Fatalf("after create = %+v, want one drop row for %s", after, id)
 	}
 	if after.Cursor == boot.Cursor {
 		t.Fatal("the cursor must advance when changes were reported")
 	}
 
-	if rec := doReq(t, h, "DELETE", "/api/shares/"+id, testToken, ""); rec.Code != 200 && rec.Code != 204 {
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+id, testToken, ""); rec.Code != 200 && rec.Code != 204 {
 		t.Fatalf("delete status = %d", rec.Code)
 	}
-	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(after.Cursor), testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/changes?since="+url.QueryEscape(after.Cursor), testToken, "")
 	var del changesResp
 	json.Unmarshal(rec.Body.Bytes(), &del)
 	if len(del.Changes) != 1 || del.Changes[0].Deleted != id {
@@ -57,7 +57,7 @@ func TestChangesBootstrapsWithResetThenReportsCreateAndDelete(t *testing.T) {
 
 func TestChangesRequiresAToken(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/api/shares/changes", "", ""); rec.Code != 401 {
+	if rec := doReq(t, h, "GET", "/api/drops/changes", "", ""); rec.Code != 401 {
 		t.Fatalf("status = %d, want 401", rec.Code)
 	}
 }
@@ -71,13 +71,13 @@ func TestChangesIsOwnerScoped(t *testing.T) {
 	h := New(st, um, "2.0.0", testDomain(t), nil)
 	bobToken := seedUser(t, um, "bob")
 
-	rec := doReq(t, h, "GET", "/api/shares/changes", bobToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/changes", bobToken, "")
 	var boot changesResp
 	json.Unmarshal(rec.Body.Bytes(), &boot)
 
-	createShare(t, h, "admins-own") // created by admin (testToken)
+	createDrop(t, h, "admins-own") // created by admin (testToken)
 
-	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor), bobToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/changes?since="+url.QueryEscape(boot.Cursor), bobToken, "")
 	var after changesResp
 	json.Unmarshal(rec.Body.Bytes(), &after)
 	if after.Reset || len(after.Changes) != 0 {
@@ -88,8 +88,8 @@ func TestChangesIsOwnerScoped(t *testing.T) {
 	}
 }
 
-func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
-	// The journal can name a share the store no longer holds: it was deleted
+func TestChangesTombstonesADropTheJournalNamesButTheStoreLacks(t *testing.T) {
+	// The journal can name a drop the store no longer holds: it was deleted
 	// between the journal write and this read, and coalescing may have eaten
 	// the tombstone entry. The handler answers with a deletion either way.
 	st, err := store.New(t.TempDir())
@@ -99,7 +99,7 @@ func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
 	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 
-	rec := doReq(t, routes, "GET", "/api/shares/changes", testToken, "")
+	rec := doReq(t, routes, "GET", "/api/drops/changes", testToken, "")
 	var boot changesResp
 	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
 
 	h.watch.journal.Record("admin", "no-such-id", false)
 
-	rec = doReq(t, routes, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
+	rec = doReq(t, routes, "GET", "/api/drops/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -120,15 +120,15 @@ func TestChangesTombstonesAShareTheJournalNamesButTheStoreLacks(t *testing.T) {
 
 func TestChangesPagesWithMoreThenReportsTheRemainder(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/api/shares/changes", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/changes", testToken, "")
 	var boot changesResp
 	json.Unmarshal(rec.Body.Bytes(), &boot)
 
-	createShare(t, h, "one")
-	createShare(t, h, "two")
-	createShare(t, h, "three")
+	createDrop(t, h, "one")
+	createDrop(t, h, "two")
+	createDrop(t, h, "three")
 
-	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor)+"&limit=2", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/changes?since="+url.QueryEscape(boot.Cursor)+"&limit=2", testToken, "")
 	var first changesResp
 	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestChangesPagesWithMoreThenReportsTheRemainder(t *testing.T) {
 		t.Fatalf("first page = %+v, want 2 changes and more:true", first)
 	}
 
-	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(first.Cursor), testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/changes?since="+url.QueryEscape(first.Cursor), testToken, "")
 	var rest changesResp
 	if err := json.Unmarshal(rec.Body.Bytes(), &rest); err != nil {
 		t.Fatal(err)
@@ -147,37 +147,37 @@ func TestChangesPagesWithMoreThenReportsTheRemainder(t *testing.T) {
 	}
 }
 
-func TestChangesIsNotSwallowedByTheShareIDRoute(t *testing.T) {
+func TestChangesIsNotSwallowedByTheDropIDRoute(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/api/shares/changes", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/changes", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d, want 200 (the literal segment must beat the {id} wildcard)", rec.Code)
 	}
 }
 
 func TestChangesResolvesRowsWithTheListingFileCap(t *testing.T) {
-	old := listMaxFilesPerShare
-	listMaxFilesPerShare = 2
-	t.Cleanup(func() { listMaxFilesPerShare = old })
+	old := listMaxFilesPerDrop
+	listMaxFilesPerDrop = 2
+	t.Cleanup(func() { listMaxFilesPerDrop = old })
 
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/api/shares/changes", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/changes", testToken, "")
 	var boot changesResp
 	json.Unmarshal(rec.Body.Bytes(), &boot)
 
-	id := createShare(t, h, "fat")
+	id := createDrop(t, h, "fat")
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
-		if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+name, testToken, "hello"); rec.Code != 200 && rec.Code != 201 {
+		if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+name, testToken, "hello"); rec.Code != 200 && rec.Code != 201 {
 			t.Fatalf("upload %s status = %d body %s", name, rec.Code, rec.Body)
 		}
 	}
-	rec = doReq(t, h, "GET", "/api/shares/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
 	var after changesResp
 	json.Unmarshal(rec.Body.Bytes(), &after)
-	if len(after.Changes) != 1 || after.Changes[0].Share == nil {
+	if len(after.Changes) != 1 || after.Changes[0].Drop == nil {
 		t.Fatalf("changes = %+v, want one coalesced row for %s", after, id)
 	}
-	row := after.Changes[0].Share
+	row := after.Changes[0].Drop
 	if len(row.Files) != 2 || !row.FilesTruncated || row.FileCount != 3 {
 		t.Fatalf("row = %d files truncated=%v count=%d, want the listing cap applied",
 			len(row.Files), row.FilesTruncated, row.FileCount)

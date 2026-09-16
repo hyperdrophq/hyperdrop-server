@@ -13,23 +13,23 @@ import (
 // userOut is the sanitized user view for API responses — the password hash
 // and token hashes never leave the server.
 type userOut struct {
-	Username           string     `json:"username"`
-	Role               string     `json:"role"`
-	CreatedAt          time.Time  `json:"createdAt"`
-	Disabled           bool       `json:"disabled,omitempty"`
-	AccountExpiresAt   *time.Time `json:"accountExpiresAt,omitempty"`
-	QuotaBytes         int64      `json:"quotaBytes,omitempty"`
-	MaxShareBytes      int64      `json:"maxShareBytes,omitempty"`
-	MaxShareTTLSeconds int64      `json:"maxShareTTLSeconds,omitempty"`
-	NoEmbed            bool       `json:"noEmbed,omitempty"`
+	Username          string     `json:"username"`
+	Role              string     `json:"role"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	Disabled          bool       `json:"disabled,omitempty"`
+	AccountExpiresAt  *time.Time `json:"accountExpiresAt,omitempty"`
+	QuotaBytes        int64      `json:"quotaBytes,omitempty"`
+	MaxDropBytes      int64      `json:"maxDropBytes,omitempty"`
+	MaxDropTTLSeconds int64      `json:"maxDropTTLSeconds,omitempty"`
+	NoEmbed           bool       `json:"noEmbed,omitempty"`
 	// SourceRoots is this account's allowlist of server folders it may
-	// create linked shares from; absent means the account carries none.
+	// create linked drops from; absent means the account carries none.
 	SourceRoots []string `json:"sourceRoots,omitempty"`
 	// TwoFactorEnabled reports a CONFIRMED second factor; an enrollment the
 	// user never finished reads as off, like everywhere else.
 	TwoFactorEnabled bool  `json:"twoFactorEnabled,omitempty"`
 	UsedBytes        int64 `json:"usedBytes"`
-	ShareCount       int   `json:"shareCount"`
+	DropCount        int   `json:"dropCount"`
 }
 
 func (h *handler) toUserOut(u users.User) userOut {
@@ -37,16 +37,16 @@ func (h *handler) toUserOut(u users.User) userOut {
 	return userOut{
 		Username: u.Username, Role: u.Role, CreatedAt: u.CreatedAt,
 		Disabled: u.Disabled, AccountExpiresAt: u.AccountExpiresAt,
-		QuotaBytes: u.QuotaBytes, MaxShareBytes: u.MaxShareBytes,
-		MaxShareTTLSeconds: u.MaxShareTTLSeconds, NoEmbed: u.NoEmbed,
+		QuotaBytes: u.QuotaBytes, MaxDropBytes: u.MaxDropBytes,
+		MaxDropTTLSeconds: u.MaxDropTTLSeconds, NoEmbed: u.NoEmbed,
 		SourceRoots:      u.SourceRoots,
 		TwoFactorEnabled: u.TwoFactorEnabled(),
-		UsedBytes:        used, ShareCount: count,
+		UsedBytes:        used, DropCount: count,
 	}
 }
 
 // login exchanges username+password for a long-lived device token — the only
-// time the raw token exists in a response. Per-IP lockout like the share
+// time the raw token exists in a response. Per-IP lockout like the drop
 // password form (10 wrong guesses / 1 h → 12 h block).
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	ip, now := clientIP(r), time.Now()

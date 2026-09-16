@@ -17,7 +17,7 @@ func TestJournalReportsChangesSinceACursor(t *testing.T) {
 	if b.reset || b.more {
 		t.Fatalf("batch = %+v, want plain entries", b)
 	}
-	if len(b.entries) != 2 || b.entries[0].shareID != "s1" || b.entries[1].shareID != "s2" {
+	if len(b.entries) != 2 || b.entries[0].dropID != "s1" || b.entries[1].dropID != "s2" {
 		t.Fatalf("entries = %+v, want s1 then s2", b.entries)
 	}
 	if b.next == start.next {
@@ -28,7 +28,7 @@ func TestJournalReportsChangesSinceACursor(t *testing.T) {
 	}
 }
 
-func TestJournalCoalescesConsecutiveEntriesForOneShare(t *testing.T) {
+func TestJournalCoalescesConsecutiveEntriesForOneDrop(t *testing.T) {
 	j := newChangeJournal("i1")
 	start := j.Since("", "alice", false, 100)
 	for i := 0; i < 1000; i++ { // a per-file commit storm
@@ -36,11 +36,11 @@ func TestJournalCoalescesConsecutiveEntriesForOneShare(t *testing.T) {
 	}
 	b := j.Since(start.next, "alice", false, 100)
 	if len(b.entries) != 1 {
-		t.Fatalf("1000 consecutive commits of one share = %d entries, want 1", len(b.entries))
+		t.Fatalf("1000 consecutive commits of one drop = %d entries, want 1", len(b.entries))
 	}
 }
 
-func TestJournalDedupesToTheNewestEntryPerShare(t *testing.T) {
+func TestJournalDedupesToTheNewestEntryPerDrop(t *testing.T) {
 	j := newChangeJournal("i1")
 	start := j.Since("", "alice", false, 100)
 	j.Record("alice", "s1", false)
@@ -52,7 +52,7 @@ func TestJournalDedupesToTheNewestEntryPerShare(t *testing.T) {
 	}
 	var s1 *journalEntry
 	for i := range b.entries {
-		if b.entries[i].shareID == "s1" {
+		if b.entries[i].dropID == "s1" {
 			s1 = &b.entries[i]
 		}
 	}
@@ -66,7 +66,7 @@ func TestJournalFiltersByOwnerAndAdminSeesAll(t *testing.T) {
 	start := j.Since("", "alice", false, 100)
 	j.Record("alice", "s1", false)
 	j.Record("bob", "s2", false)
-	if b := j.Since(start.next, "alice", false, 100); len(b.entries) != 1 || b.entries[0].shareID != "s1" {
+	if b := j.Since(start.next, "alice", false, 100); len(b.entries) != 1 || b.entries[0].dropID != "s1" {
 		t.Fatalf("alice sees %+v, want only s1", b.entries)
 	}
 	if b := j.Since(start.next, "admin", true, 100); len(b.entries) != 2 {
@@ -102,7 +102,7 @@ func TestJournalResetsOnInstanceMismatchAndEvictedTail(t *testing.T) {
 		t.Fatal("an unparseable cursor must reset")
 	}
 	start := j.Since("", "alice", false, 100)
-	// Interleave two shares so coalescing cannot collapse the flood, and
+	// Interleave two drops so coalescing cannot collapse the flood, and
 	// overflow the ring.
 	for i := 0; i <= journalCapacity; i++ {
 		j.Record("alice", fmt.Sprintf("a%d", i%2), false)
@@ -114,7 +114,7 @@ func TestJournalResetsOnInstanceMismatchAndEvictedTail(t *testing.T) {
 }
 
 func TestJournalReportsAChangeCoalescedAfterTheCursorWasConsumed(t *testing.T) {
-	// A caught-up client (cursor == head) consumes share s1's newest entry,
+	// A caught-up client (cursor == head) consumes drop s1's newest entry,
 	// then s1 changes again with the same verdict and nothing else records in
 	// between. The coalesce path must re-sequence that entry rather than
 	// leave it behind, or the client never learns of the second change.
@@ -134,7 +134,7 @@ func TestJournalReportsAChangeCoalescedAfterTheCursorWasConsumed(t *testing.T) {
 	if after.reset {
 		t.Fatalf("unexpected reset: %+v", after)
 	}
-	if len(after.entries) != 1 || after.entries[0].shareID != "s1" {
+	if len(after.entries) != 1 || after.entries[0].dropID != "s1" {
 		t.Fatalf("the second change to s1 was never reported: entries=%+v next=%q", after.entries, after.next)
 	}
 	if after.next == b.next {

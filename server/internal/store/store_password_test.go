@@ -11,7 +11,7 @@ func TestCreateWithPasswordAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	exp := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	sh, err := s.CreateShare(CreateOptions{Name: "x", PasswordHash: "hash", ExpiresAt: &exp})
+	sh, err := s.CreateDrop(CreateOptions{Name: "x", PasswordHash: "hash", ExpiresAt: &exp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,16 +23,16 @@ func TestCreateWithPasswordAndExpiry(t *testing.T) {
 		t.Fatalf("meta not persisted: %+v", got)
 	}
 	if got.Expired() {
-		t.Fatal("share should not be expired yet")
+		t.Fatal("drop should not be expired yet")
 	}
 }
 
 func TestExpired(t *testing.T) {
 	past := time.Now().Add(-time.Minute)
-	if !(Share{ExpiresAt: &past}).Expired() {
+	if !(Drop{ExpiresAt: &past}).Expired() {
 		t.Fatal("past ExpiresAt should be expired")
 	}
-	if (Share{}).Expired() {
+	if (Drop{}).Expired() {
 		t.Fatal("nil ExpiresAt is never expired")
 	}
 }

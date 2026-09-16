@@ -5,11 +5,11 @@ import (
 	"time"
 )
 
-// emptyShareGrace: how long a share with no committed file is left alone
+// emptyDropGrace: how long a drop with no committed file is left alone
 // before the sweep takes it as abandoned. Long enough that a slow first
-// upload, or a client that went offline mid-share, is never mistaken for a
+// upload, or a client that went offline mid-drop, is never mistaken for a
 // crash.
-const emptyShareGrace = time.Hour
+const emptyDropGrace = time.Hour
 
 // HousekeepResult is what one pass did. Counts are zero and errors nil on a
 // quiet volume, which is the normal case: the caller logs only what happened,
@@ -48,11 +48,11 @@ func (r HousekeepResult) Err() error {
 
 // Housekeep runs one maintenance pass: idle reservations and commit caches,
 // scheduled changes whose time has come, the staging of uploads that stopped,
-// expired and abandoned shares, orphaned blobs, and a degraded index that now
+// expired and abandoned drops, orphaned blobs, and a degraded index that now
 // fits again.
 //
 // Every step decides whether it has work from MEMORY (the expiry and
-// scheduled-change side maps, the per-share committed count, the blobs-dirty
+// scheduled-change side maps, the per-drop committed count, the blobs-dirty
 // flag, the reservation and cache maps), so a volume with nothing due costs
 // zero syscalls and a NAS disk can stay spun down between requests
 // (TestAnIdlePassNeverTouchesTheVolume, which seals the volume and runs a pass
@@ -66,18 +66,18 @@ func (s *Store) Housekeep() HousekeepResult {
 	r.Reservations = s.SweepReservations()
 	r.CommitCaches = s.SweepCommitCaches()
 	// Scheduled password/expiry changes used to be applied as a side effect of
-	// the sweeps reading every share; the sweeps read the index now, so the due
+	// the sweeps reading every drop; the sweeps read the index now, so the due
 	// work is its own indexed pass.
 	r.DuePending = s.ApplyDuePending()
 	r.Expired, r.ExpiredErr = s.DeleteExpired()
 	// Before the empty sweep, deliberately: dropping a dead pending entry is
-	// what leaves a stalled upload's share with nothing, and the sweep below
+	// what leaves a stalled upload's drop with nothing, and the sweep below
 	// then removes it in the SAME pass rather than an hour later.
 	r.StalledParts, r.StalledEntries = s.SweepStalledUploads(AbandonedUploadWindow())
-	r.Empty, r.EmptyErr = s.SweepEmpty(emptyShareGrace)
+	r.Empty, r.EmptyErr = s.SweepEmpty(emptyDropGrace)
 	r.Blobs, r.BlobsErr = s.GCBlobs()
 	r.RestoreStaging = s.SweepRestoreStaging(restoreStagingMaxAge)
-	// A degraded server (more shares than it has memory to index) comes back on
+	// A degraded server (more drops than it has memory to index) comes back on
 	// its own once enough have been deleted: no restart, no command. Cheap to
 	// ask - it does nothing unless the state changed.
 	r.IndexRestored = s.RestoreIndexIfRoom()

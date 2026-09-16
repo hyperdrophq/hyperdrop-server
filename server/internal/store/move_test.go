@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func fileByPath(t *testing.T, sh Share, rel string) FileEntry {
+func fileByPath(t *testing.T, sh Drop, rel string) FileEntry {
 	t.Helper()
 	for _, f := range sh.Files {
 		if f.Path == rel {
@@ -35,7 +35,7 @@ func readStored(t *testing.T, s *Store, id, rel string) string {
 // listed changes. The old path is gone from meta and disk.
 func TestMoveEntriesKeepsTheSlugAndMovesTheBytes(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "docs"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "docs"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestMoveEntriesKeepsTheSlugAndMovesTheBytes(t *testing.T) {
 		t.Fatal("old dirent survived the move")
 	}
 	if !moved.ModifiedAt.After(*before.ModifiedAt) && !moved.ModifiedAt.Equal(*before.ModifiedAt) {
-		t.Fatal("move did not stamp the share")
+		t.Fatal("move did not stamp the drop")
 	}
 	// Persisted, not just in memory.
 	reopened, err := New(s.dataDir)
@@ -87,7 +87,7 @@ func TestMoveEntriesKeepsTheSlugAndMovesTheBytes(t *testing.T) {
 // entry page follows, and the emptied folders leave the disk.
 func TestMoveEntriesMovesAFolderAndItsEntryPage(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "site", Entry: "site/index.html"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "site", Entry: "site/index.html"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,14 +114,14 @@ func TestMoveEntriesMovesAFolderAndItsEntryPage(t *testing.T) {
 	if fileExists(oldDir) {
 		t.Fatal("emptied folder was not pruned")
 	}
-	if !fileExists(filepath.Join(s.shareDir(sh.ID), "files")) {
+	if !fileExists(filepath.Join(s.dropDir(sh.ID), "files")) {
 		t.Fatal("the files directory itself was pruned")
 	}
 }
 
 func TestMoveEntriesRefusals(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "docs",
+	sh, err := s.CreateDrop(CreateOptions{Name: "docs",
 		Files: []PendingFile{{Path: "later.bin", Size: 9}}})
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestMoveEntriesRefusals(t *testing.T) {
 // move) is replaced, never adopted.
 func TestMoveEntriesReplacesAStaleDestinationDirent(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "docs"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "docs"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func fileExists(p string) bool {
 // record standing at the destination refuses the move.
 func TestMoveEntriesCarriesFolderRecords(t *testing.T) {
 	s := newTestStore(t)
-	sh, err := s.CreateShare(CreateOptions{Name: "docs"})
+	sh, err := s.CreateDrop(CreateOptions{Name: "docs"})
 	if err != nil {
 		t.Fatal(err)
 	}

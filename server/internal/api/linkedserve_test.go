@@ -12,8 +12,8 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-// seedLinkedVolume writes the fixture volume every linked-share test reads:
-// photo/2024/{a.jpg,b.jpg} and public-share/index.html.
+// seedLinkedVolume writes the fixture volume every linked-drop test reads:
+// photo/2024/{a.jpg,b.jpg} and public-drop/index.html.
 func seedLinkedVolume(t *testing.T) string {
 	t.Helper()
 	vol := t.TempDir()
@@ -23,7 +23,7 @@ func seedLinkedVolume(t *testing.T) string {
 	}
 	mk("photo/2024/a.jpg", "AAAA")
 	mk("photo/2024/b.jpg", "BB")
-	mk("public-share/index.html", "<h1>hi</h1>")
+	mk("public-drop/index.html", "<h1>hi</h1>")
 	return vol
 }
 
@@ -48,9 +48,9 @@ func linkedTestAPIUsers(t *testing.T) (http.Handler, *store.Store, *users.Manage
 	return h, st, m
 }
 
-func linkedShare(t *testing.T, st *store.Store, source string) store.Share {
+func linkedDrop(t *testing.T, st *store.Store, source string) store.Drop {
 	t.Helper()
-	sh, err := st.CreateShare(store.CreateOptions{Name: "trip", Source: source, Folder: true})
+	sh, err := st.CreateDrop(store.CreateOptions{Name: "trip", Source: source, Folder: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,9 +61,9 @@ func linkedShare(t *testing.T, st *store.Store, source string) store.Share {
 	return sh
 }
 
-func TestLinkedShareServesViewDownloadAndZipFromTheFolder(t *testing.T) {
+func TestLinkedDropServesViewDownloadAndZipFromTheFolder(t *testing.T) {
 	h, st, vol := linkedTestAPI(t)
-	sh := linkedShare(t, st, "photo/2024")
+	sh := linkedDrop(t, st, "photo/2024")
 	rec := doReq(t, h, "GET", "/download/"+sh.ID+"/"+sh.Files[0].Slug, "", "")
 	if rec.Code != 200 || rec.Body.String() != "AAAA" {
 		t.Fatalf("download: %d %q", rec.Code, rec.Body.String())
@@ -78,7 +78,7 @@ func TestLinkedShareServesViewDownloadAndZipFromTheFolder(t *testing.T) {
 	os.WriteFile(filepath.Join(vol, "photo", "2024", "a.jpg"), []byte("AAAAAAAA"), 0o644)
 	rec = doReq(t, h, "GET", "/download/"+sh.ID+"/"+sh.Files[0].Slug, "", "")
 	if rec.Body.String() != "AAAAAAAA" {
-		t.Fatal("served stale bytes: the share must read the file live")
+		t.Fatal("served stale bytes: the drop must read the file live")
 	}
 	rec = doReq(t, h, "GET", "/zip/"+sh.ID, "", "")
 	if rec.Code != 200 || rec.Header().Get("Content-Length") != "" {
@@ -91,20 +91,20 @@ func TestLinkedShareServesViewDownloadAndZipFromTheFolder(t *testing.T) {
 
 func TestLinkedListingIsLive(t *testing.T) {
 	h, st, vol := linkedTestAPI(t)
-	sh := linkedShare(t, st, "photo/2024")
+	sh := linkedDrop(t, st, "photo/2024")
 	os.WriteFile(filepath.Join(vol, "photo", "2024", "c.jpg"), []byte("C"), 0o644)
-	rec := doReq(t, h, "GET", "/share/"+sh.ID, "", "")
+	rec := doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "c.jpg") {
 		t.Fatalf("listing: %d, has c.jpg=%v", rec.Code, strings.Contains(rec.Body.String(), "c.jpg"))
 	}
 }
 
-func TestLinkedShareWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
+func TestLinkedDropWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
 	h, st, vol := linkedTestAPI(t)
-	sh := linkedShare(t, st, "photo/2024")
+	sh := linkedDrop(t, st, "photo/2024")
 	slug := sh.Files[0].Slug
 	os.RemoveAll(filepath.Join(vol, "photo"))
-	for _, p := range []string{"/share/" + sh.ID, "/download/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
+	for _, p := range []string{"/drop/" + sh.ID, "/download/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
 		rec := doReq(t, h, "GET", p, "", "")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "not available on this server") {
 			t.Errorf("%s: %d %q", p, rec.Code, rec.Body.String()[:min(80, rec.Body.Len())])
@@ -112,12 +112,12 @@ func TestLinkedShareWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
 	}
 }
 
-// The owner's own bearer fetch of a share whose folder is gone gets an
+// The owner's own bearer fetch of a drop whose folder is gone gets an
 // ERROR, never the unavailable page: `hyperdrop fetch` saves what it is
 // handed, so an HTML page answered with 200 would land on disk as the file.
 func TestLinkedBearerDownloadOfAGoneFolderIs404(t *testing.T) {
 	h, st, vol := linkedTestAPI(t)
-	sh := linkedShare(t, st, "photo/2024")
+	sh := linkedDrop(t, st, "photo/2024")
 	slug := sh.Files[0].Slug
 	os.RemoveAll(filepath.Join(vol, "photo"))
 	rec := doReq(t, h, "GET", "/download/"+sh.ID+"/"+slug, testToken, "")

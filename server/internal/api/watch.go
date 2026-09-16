@@ -34,10 +34,10 @@ const (
 	watchMaxTotal = 256
 )
 
-// watchShares blocks until the caller's share listing changes. The response is
-// a NOTIFICATION, not data: clients re-read GET /api/shares, so the listing
+// watchDrops blocks until the caller's drop listing changes. The response is
+// a NOTIFICATION, not data: clients re-read GET /api/drops, so the listing
 // shape has no second place to drift.
-func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
+func (h *handler) watchDrops(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	// The key is the authenticated account, never request input — it keys a
 	// map, and a caller-controlled key grows it without bound (see fairSem).
@@ -60,10 +60,10 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 }
 
 // watchState is the long-poll surface's own state. Grouped so watch.go and
-// shareschanges.go carry it together rather than as four loose fields on a
+// dropschanges.go carry it together rather than as four loose fields on a
 // handler that has nothing else to do with them.
 type watchState struct {
-	// changes wakes the long-poll watchers behind the app's live share list;
+	// changes wakes the long-poll watchers behind the app's live drop list;
 	// journal records what actually changed so a waking client can be told.
 	changes *changeTracker
 	journal *changeJournal

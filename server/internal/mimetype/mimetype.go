@@ -27,7 +27,7 @@ func Detect(f *os.File, name string) string {
 	return ct
 }
 
-// DetectPath opens fsPath and Detects with name (the share-visible filename,
+// DetectPath opens fsPath and Detects with name (the drop-visible filename,
 // which carries the extension). Empty when the file can't be opened — empty
 // reads as non-viewable downstream, never as an error.
 func DetectPath(fsPath, name string) string {
@@ -56,7 +56,7 @@ func ByName(name string) string {
 // baseType strips the parameters and lowercases what is left. Deliberately not
 // mime.ParseMediaType: that allocates a params map unconditionally and neither
 // caller below reads the params, so at the listing ceiling (500 rows x 100
-// files, via toFileOut) it was 50,000 throwaway maps per GET /api/shares.
+// files, via toFileOut) it was 50,000 throwaway maps per GET /api/drops.
 // Anything without a "/" is not a media type and reads as empty, which every
 // caller treats as "no".
 func baseType(mimeType string) string {
@@ -95,7 +95,7 @@ func Viewable(mimeType string) bool {
 // narrower than the gallery's own mediaKind, which buckets a HEIC as a photo
 // on purpose so a phone's camera roll lays out correctly. Laying a file out
 // as a picture and being able to show it are different claims, and this is
-// the one that gates turning an existing share into a gallery: being wrong
+// the one that gates turning an existing drop into a gallery: being wrong
 // the permissive way publishes a grid of broken tiles.
 var galleryPlayable = map[string]bool{
 	"image/jpeg": true,
@@ -128,7 +128,7 @@ var galleryPlayable = map[string]bool{
 // an .mp4 carrying HEVC passes here and will not play in Chrome. The app
 // avoids that at creation by converting before it uploads, which is exactly
 // what cannot be done for bytes already on the server. Empty (a pending entry
-// with nothing sniffed yet) is not playable, so a share still uploading
+// with nothing sniffed yet) is not playable, so a drop still uploading
 // refuses rather than guesses.
 func GalleryPlayable(mimeType string) bool {
 	return galleryPlayable[baseType(mimeType)]

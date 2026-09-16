@@ -34,8 +34,8 @@ func TestAddFileDedupsIntoBlobs(t *testing.T) {
 	wantHash := sha256.Sum256([]byte(content))
 	wantHex := hex.EncodeToString(wantHash[:])
 
-	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
-	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	sh1, _ := s.CreateDrop(CreateOptions{Name: "a"})
+	sh2, _ := s.CreateDrop(CreateOptions{Name: "b"})
 	if _, err := s.AddFile(sh1.ID, "f.txt", strings.NewReader(content), -1, CommitMeta{}); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestAddFileDedupsIntoBlobs(t *testing.T) {
 	}
 
 	blob := filepath.Join(dir, "blobs", wantHex[:2], wantHex)
-	if got := nlink(t, blob); got != 3 { // blob + two share links
+	if got := nlink(t, blob); got != 3 { // blob + two drop links
 		t.Fatalf("blob nlink = %d, want 3", got)
 	}
 	got1, _ := s.Get(sh1.ID)
@@ -55,13 +55,13 @@ func TestAddFileDedupsIntoBlobs(t *testing.T) {
 	p, _ := s.FilePath(sh1.ID, "f.txt")
 	data, err := os.ReadFile(p)
 	if err != nil || string(data) != content {
-		t.Fatalf("share file content = %q, %v", data, err)
+		t.Fatalf("drop file content = %q, %v", data, err)
 	}
 }
 
 func TestReuploadReplacesLinkKeepsSlug(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sh, _ := s.CreateShare(CreateOptions{Name: "a"})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "a"})
 	s.AddFile(sh.ID, "f.txt", strings.NewReader("v1"), -1, CommitMeta{})
 	before, _ := s.Get(sh.ID)
 	s.AddFile(sh.ID, "f.txt", strings.NewReader("v2 longer"), -1, CommitMeta{})
@@ -80,8 +80,8 @@ func TestReuploadReplacesLinkKeepsSlug(t *testing.T) {
 
 func TestResumableCommitDedups(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
-	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	sh1, _ := s.CreateDrop(CreateOptions{Name: "a"})
+	sh2, _ := s.CreateDrop(CreateOptions{Name: "b"})
 	content := "resumable content body"
 	s.AddFile(sh1.ID, "x", strings.NewReader(content), -1, CommitMeta{})
 	// Upload the same content via the offset path in two chunks.
@@ -100,18 +100,18 @@ func TestResumableCommitDedups(t *testing.T) {
 	}
 	p, _ := s.FilePath(sh2.ID, "y")
 	if got := nlink(t, p); got != 3 {
-		t.Fatalf("share file nlink = %d, want 3", got)
+		t.Fatalf("drop file nlink = %d, want 3", got)
 	}
 }
 
 func TestDeleteGCsOrphanedBlobs(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := New(dir)
-	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
-	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	sh1, _ := s.CreateDrop(CreateOptions{Name: "a"})
+	sh2, _ := s.CreateDrop(CreateOptions{Name: "b"})
 	s.AddFile(sh1.ID, "shared.txt", strings.NewReader("both have this"), -1, CommitMeta{})
 	s.AddFile(sh2.ID, "shared.txt", strings.NewReader("both have this"), -1, CommitMeta{})
-	s.AddFile(sh1.ID, "only1.txt", strings.NewReader("only share one"), -1, CommitMeta{})
+	s.AddFile(sh1.ID, "only1.txt", strings.NewReader("only drop one"), -1, CommitMeta{})
 
 	if err := s.Delete(sh1.ID); err != nil {
 		t.Fatal(err)
@@ -153,8 +153,8 @@ func TestGCBlobsDirtyFlagSkipsCleanRuns(t *testing.T) {
 	if _, err := os.Stat(orphan); err != nil {
 		t.Fatalf("skipped run still removed the orphan: %v", err)
 	}
-	// Any share deletion marks the store dirty → the next pass collects.
-	sh, _ := s.CreateShare(CreateOptions{Name: "x"})
+	// Any drop deletion marks the store dirty → the next pass collects.
+	sh, _ := s.CreateDrop(CreateOptions{Name: "x"})
 	if err := s.Delete(sh.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -165,13 +165,13 @@ func TestGCBlobsDirtyFlagSkipsCleanRuns(t *testing.T) {
 
 func TestLinkExisting(t *testing.T) {
 	s, _ := New(t.TempDir())
-	sh1, _ := s.CreateShare(CreateOptions{Name: "a"})
+	sh1, _ := s.CreateDrop(CreateOptions{Name: "a"})
 	content := "content to be linked"
 	s.AddFile(sh1.ID, "orig.txt", strings.NewReader(content), -1, CommitMeta{})
 	g1, _ := s.Get(sh1.ID)
 	hash := g1.Files[0].SHA256
 
-	sh2, _ := s.CreateShare(CreateOptions{Name: "b"})
+	sh2, _ := s.CreateDrop(CreateOptions{Name: "b"})
 	entry, err := s.LinkExisting(sh2.ID, "copy.txt", hash, int64(len(content)), CommitMeta{})
 	if err != nil {
 		t.Fatal(err)

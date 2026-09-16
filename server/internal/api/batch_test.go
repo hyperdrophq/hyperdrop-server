@@ -43,7 +43,7 @@ func tarOf(t *testing.T, files map[string]string, order []string) []byte {
 
 func postBatch(t *testing.T, h http.Handler, id, token string, body []byte, encoding string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest("POST", "/api/shares/"+id+"/batch", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", "/api/drops/"+id+"/batch", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/x-tar")
 	if encoding != "" {
@@ -58,7 +58,7 @@ func postBatch(t *testing.T, h http.Handler, id, token string, body []byte, enco
 // slugged, viewable-resolved, and readable on the public routes afterwards.
 func TestBatchCommitsAllEntries(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"bundle","folder":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"bundle","folder":true}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create → %d", rec.Code)
 	}
@@ -119,7 +119,7 @@ func TestBatchCommitsAllEntries(t *testing.T) {
 // zstd on the wire: the batch decodes while receiving, like the single-file PUT.
 func TestBatchAcceptsZstd(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"z"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"z"}`)
 	var created struct{ ID string }
 	unmarshal(t, rec, &created)
 
@@ -148,7 +148,7 @@ func TestBatchAcceptsZstd(t *testing.T) {
 		t.Fatalf("committed %d, want 1", out.Committed)
 	}
 	// Stored size is the ORIGINAL length, not the compressed one.
-	sh := doReq(t, h, "GET", "/api/shares/"+created.ID, testToken, "")
+	sh := doReq(t, h, "GET", "/api/drops/"+created.ID, testToken, "")
 	if !strings.Contains(sh.Body.String(), fmt.Sprint(len(strings.Repeat("compressible ", 200)))) {
 		t.Errorf("stored size is not the original: %s", sh.Body)
 	}
@@ -163,7 +163,7 @@ func TestBatchStopsAtQuotaAndReportsCommitted(t *testing.T) {
 	if _, err := um.Update("alice", users.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
-	rec := doReq(t, h, "POST", "/api/shares", aliceTok, `{"name":"tight"}`)
+	rec := doReq(t, h, "POST", "/api/drops", aliceTok, `{"name":"tight"}`)
 	var created struct{ ID string }
 	unmarshal(t, rec, &created)
 
@@ -199,12 +199,12 @@ func TestBatchStopsAtQuotaAndReportsCommitted(t *testing.T) {
 	}
 }
 
-// A batch is owner-scoped like every other share route: another user's share ID
+// A batch is owner-scoped like every other drop route: another user's drop ID
 // is a 404, not an upload.
 func TestBatchIsOwnerScoped(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	aliceTok := seedUser(t, um, "alice")
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"admins"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"admins"}`)
 	var created struct{ ID string }
 	unmarshal(t, rec, &created)
 
@@ -218,7 +218,7 @@ func TestBatchIsOwnerScoped(t *testing.T) {
 // (paths already carry the structure).
 func TestBatchRejectsNonRegularAndSkipsDirs(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"odd"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"odd"}`)
 	var created struct{ ID string }
 	unmarshal(t, rec, &created)
 
@@ -254,7 +254,7 @@ func TestBatchRejectsNonRegularAndSkipsDirs(t *testing.T) {
 // Escaping paths are refused by the store's own validation, exactly as for a PUT.
 func TestBatchRefusesEscapingPaths(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"evil"}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"evil"}`)
 	var created struct{ ID string }
 	unmarshal(t, rec, &created)
 
@@ -265,13 +265,13 @@ func TestBatchRefusesEscapingPaths(t *testing.T) {
 			t.Errorf("path %q was accepted", bad)
 		}
 	}
-	sh := doReq(t, h, "GET", "/api/shares/"+created.ID, testToken, "")
+	sh := doReq(t, h, "GET", "/api/drops/"+created.ID, testToken, "")
 	var out struct {
 		Files []json.RawMessage `json:"files"`
 	}
 	unmarshal(t, sh, &out)
 	if len(out.Files) != 0 {
-		t.Fatalf("share gained %d files from rejected paths", len(out.Files))
+		t.Fatalf("drop gained %d files from rejected paths", len(out.Files))
 	}
 }
 

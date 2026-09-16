@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// idleVolume builds the state a NAS actually sits in between requests: shares
+// idleVolume builds the state a NAS actually sits in between requests: drops
 // with content, one carrying an expiry and one a scheduled password change,
 // all of it far in the future. Nothing is due; everything the housekeeper
 // needs to know that is already in the index.
@@ -20,7 +20,7 @@ func idleVolume(t *testing.T) *Store {
 		if name == "expiring" {
 			opts.ExpiresAt = &soon
 		}
-		sh, err := s.CreateShare(opts)
+		sh, err := s.CreateDrop(opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,11 +66,11 @@ func sealVolume(t *testing.T, s *Store) {
 // only spins down when nothing touches it, and this pass is the one thing that
 // runs on its own schedule between requests. Everything it needs to answer
 // "nothing is due" (the expiry and scheduled-change side maps, the committed
-// count per share, the blobs-dirty flag) is in the share index, so a quiet
+// count per drop, the blobs-dirty flag) is in the drop index, so a quiet
 // volume costs zero syscalls.
 //
 // Measured end to end before this test existed: a containerized server holding
-// these same three shares moved read_bytes and write_bytes by ZERO across
+// these same three drops moved read_bytes and write_bytes by ZERO across
 // three 5-minute passes (/proc/<pid>/io, 950 s).
 func TestAnIdlePassNeverTouchesTheVolume(t *testing.T) {
 	s := idleVolume(t)
@@ -102,13 +102,13 @@ func TestASealedVolumeIsDetectedWhenThePassDoesReadIt(t *testing.T) {
 }
 
 // A degraded server cannot use the expiry side map (its oldest rows were
-// evicted), so it falls back to reading the shares directory, the one step
-// that touches disk with nothing due. That scan is O(shares) in reads, and the
+// evicted), so it falls back to reading the drops directory, the one step
+// that touches disk with nothing due. That scan is O(drops) in reads, and the
 // pass runs every five minutes, so it is throttled to the hour its own
 // reasoning assumes.
 func TestTheDegradedExpiryScanIsThrottledToTheHour(t *testing.T) {
 	s := idleVolume(t)
-	s.maxShares = 1 // force degraded: more shares on the volume than the index holds
+	s.maxDrops = 1 // force degraded: more drops on the volume than the index holds
 	if err := s.BuildIndexes(); err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,6 @@
 // Store primitives used only by server-to-server migration: the two global
-// mode flags, blob presence and resumable blob writes, share fingerprints for
-// the delta pass, verbatim share import, and secret replacement.
+// mode flags, blob presence and resumable blob writes, drop fingerprints for
+// the delta pass, verbatim drop import, and secret replacement.
 package store
 
 import (
@@ -108,24 +108,24 @@ func (s *Store) adoptBlob(part, hash string) error {
 	return os.Remove(part)
 }
 
-// Fingerprint identifies a share's CONTENT — deliberately NOT its files'
+// Fingerprint identifies a drop's CONTENT — deliberately NOT its files'
 // timestamps.
 //
 // An earlier version hashed the mtime and size of meta.json and entries.jsonl.
 // That can never work across two servers: the destination writes its own files
 // when it imports, so its mtimes differ from the source's by construction, every
-// share looked "changed" on every delta pass, and the loop only ever stopped at
-// its pass cap. Measured on a live 14-share migration: 140 share-copies instead
+// drop looked "changed" on every delta pass, and the loop only ever stopped at
+// its pass cap. Measured on a live 14-drop migration: 140 drop-copies instead
 // of 14, and a converged copy indistinguishable from a churning one.
 //
 // A hash over the canonical fields both sides store is identical on both sides
-// whenever the share really is identical, which is the only property the delta
+// whenever the drop really is identical, which is the only property the delta
 // planner needs.
 type Fingerprint string
 
-// shareFingerprint hashes everything a migration is supposed to reproduce, so
+// dropFingerprint hashes everything a migration is supposed to reproduce, so
 // any difference that matters shows up and nothing else does.
-func shareFingerprint(sh Share) Fingerprint {
+func dropFingerprint(sh Drop) Fingerprint {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\n%s\n%s\n%t\n%s\n%s\n%s\n%d\n%d\n",
 		sh.ID, sh.Name, sh.Owner, sh.Folder, sh.Entry, sh.Source,
@@ -135,20 +135,20 @@ func shareFingerprint(sh Share) Fingerprint {
 	} else {
 		h.Write([]byte("exp:-\n"))
 	}
-	// A LINKED share's file list is a live walk of a folder the migration does
+	// A LINKED drop's file list is a live walk of a folder the migration does
 	// not carry, so the record alone is its fingerprint: hashing the walk would
 	// make the copy differ from the original whenever that folder changed, and
 	// the two servers could never converge.
 	if sh.Linked() {
 		// Several sources are part of the record too; one source is
-		// already in the line above, so the hash of a one-source share
+		// already in the line above, so the hash of a one-source drop
 		// is unchanged.
 		if sh.LinkedPrefixed() {
 			fmt.Fprintf(h, "sources:%s\n", strings.Join(sh.Sources, "\x00"))
 		}
 		return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
 	}
-	// Entry ORDER is an implementation detail of the log, not of the share, so
+	// Entry ORDER is an implementation detail of the log, not of the drop, so
 	// sort before hashing or a compaction would look like a change.
 	files := append([]FileEntry(nil), sh.Files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
@@ -168,30 +168,30 @@ func shareFingerprint(sh Share) Fingerprint {
 	return Fingerprint(hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
-// ShareState is what the delta planner and the progress meter each need from
-// one share: whether it matches, and how much it weighs.
+// DropState is what the delta planner and the progress meter each need from
+// one drop: whether it matches, and how much it weighs.
 //
 // Bytes is the sum of COMMITTED file sizes — the same basis as
 // DiskUsage.HyperdropBytes, so progress and its total are measured the same
 // way. Counting transferred blobs instead cannot reach 100% whenever dedup
 // applies, because a blob shared by two files transfers once but counts twice
 // in the total.
-type ShareState struct {
+type DropState struct {
 	Fingerprint Fingerprint
 	Bytes       int64
 }
 
-// ShareStates describes every share in one pass over the store.
-func (s *Store) ShareStates() (map[string]ShareState, error) {
-	shares, err := s.List()
+// DropStates describes every drop in one pass over the store.
+func (s *Store) DropStates() (map[string]DropState, error) {
+	drops, err := s.List()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return map[string]ShareState{}, nil
+			return map[string]DropState{}, nil
 		}
 		return nil, err
 	}
-	out := make(map[string]ShareState, len(shares))
-	for _, sh := range shares {
+	out := make(map[string]DropState, len(drops))
+	for _, sh := range drops {
 		var bytes int64
 		// A LINKED entry moves no bytes: it stays on the source's own disk,
 		// so counting it would set a migration a total it never transfers
@@ -201,15 +201,15 @@ func (s *Store) ShareStates() (map[string]ShareState, error) {
 				bytes += f.Size
 			}
 		}
-		out[sh.ID] = ShareState{Fingerprint: shareFingerprint(sh), Bytes: bytes}
+		out[sh.ID] = DropState{Fingerprint: dropFingerprint(sh), Bytes: bytes}
 	}
 	return out, nil
 }
 
-// ShareFingerprints is the wire view: what the destination reports and the
+// DropFingerprints is the wire view: what the destination reports and the
 // planner diffs.
-func (s *Store) ShareFingerprints() (map[string]Fingerprint, error) {
-	states, err := s.ShareStates()
+func (s *Store) DropFingerprints() (map[string]Fingerprint, error) {
+	states, err := s.DropStates()
 	if err != nil {
 		return nil, err
 	}
@@ -228,18 +228,18 @@ func (e *MissingBlobsError) Error() string {
 	return fmt.Sprintf("%d blob(s) not yet uploaded", len(e.Hashes))
 }
 
-// ImportShare writes a share received from another server verbatim: same ID,
+// ImportDrop writes a drop received from another server verbatim: same ID,
 // same slugs, same createdAt, same bcrypt hash. sh.Files carries the entries.
 //
 // Committed entries are hardlinked from the blob store, never copied — a copy
-// would multiply a deduped file by the number of shares holding it and destroy
+// would multiply a deduped file by the number of drops holding it and destroy
 // dedup on every migration.
 //
 // Idempotent: re-importing rewrites meta and the entries log wholesale, so a
 // retry after a lost response converges instead of duplicating.
-func (s *Store) ImportShare(sh Share) error {
+func (s *Store) ImportDrop(sh Drop) error {
 	if !ValidID(sh.ID) {
-		return fmt.Errorf("%w: bad share id %q", ErrBadRequest, sh.ID)
+		return fmt.Errorf("%w: bad drop id %q", ErrBadRequest, sh.ID)
 	}
 	var missing []string
 	seen := map[string]bool{}
@@ -265,8 +265,8 @@ func (s *Store) ImportShare(sh Share) error {
 		return &MissingBlobsError{Hashes: missing}
 	}
 
-	defer s.lockShare(sh.ID)()
-	dir := s.shareDir(sh.ID)
+	defer s.lockDrop(sh.ID)()
+	dir := s.dropDir(sh.ID)
 	if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
 		return err
 	}
@@ -298,7 +298,7 @@ const secretLen = 32
 // what makes ServerID() survive a migration. Without it, every client
 // hard-blocks with "server-changed" the moment DNS points here.
 //
-// Safe to do in place only because a migration destination has no shares yet,
+// Safe to do in place only because a migration destination has no drops yet,
 // and therefore no access cookies HMAC-bound to the old secret.
 func (s *Store) SetSecret(secret []byte) error {
 	if len(secret) != secretLen {
@@ -316,7 +316,7 @@ func (s *Store) SetSecret(secret []byte) error {
 
 // SetReadOnly switches the store between accepting and refusing mutations.
 // Reads are never affected — during a migration cutover the source must go on
-// serving downloads while it stops accepting new shares.
+// serving downloads while it stops accepting new drops.
 func (s *Store) SetReadOnly(v bool) { s.readOnly.Store(v) }
 
 // ReadOnly reports whether mutations are currently refused.

@@ -21,14 +21,14 @@ func caseFoldingFS(t *testing.T, dir string) bool {
 	return err == nil
 }
 
-// Share ids are MIXED CASE, so two that differ only in case are two shares.
+// Drop ids are MIXED CASE, so two that differ only in case are two drops.
 //
 // That is correct on the server's own filesystem and a trap anywhere else: on
-// case-folding APFS the two share directories become one, which is exactly how
+// case-folding APFS the two drop directories become one, which is exactly how
 // it bit the Mac-side scale-test rig. The invariant is asserted where it can
 // be, and named where it cannot, so nobody concludes from a green Mac run that
 // the hazard is gone.
-func TestTwoIDsDifferingOnlyInCaseAreTwoShares(t *testing.T) {
+func TestTwoIDsDifferingOnlyInCaseAreTwoDrops(t *testing.T) {
 	dir := t.TempDir()
 	if caseFoldingFS(t, dir) {
 		t.Skip("case-folding filesystem (APFS): two ids differing only in case " +
@@ -39,18 +39,18 @@ func TestTwoIDsDifferingOnlyInCaseAreTwoShares(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := s.CreateShare(CreateOptions{Name: "lower", Owner: "alice"})
+	a, err := s.CreateDrop(CreateOptions{Name: "lower", Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The same id with its case flipped: a DIFFERENT share, and one that must
+	// The same id with its case flipped: a DIFFERENT drop, and one that must
 	// not exist yet.
 	flipped := flipCase(a.ID)
 	if flipped == a.ID {
 		t.Skipf("id %q has no letters to flip", a.ID)
 	}
 	if _, err := s.Get(flipped); err == nil {
-		t.Fatalf("%q resolved to the share created as %q: the ids folded together",
+		t.Fatalf("%q resolved to the drop created as %q: the ids folded together",
 			flipped, a.ID)
 	}
 	if _, err := s.AddFile(a.ID, "f.txt", strings.NewReader("aa"), 2, CommitMeta{}); err != nil {
@@ -61,10 +61,10 @@ func TestTwoIDsDifferingOnlyInCaseAreTwoShares(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := len(got.Files); n != 1 {
-		t.Fatalf("the original share has %d files, want 1", n)
+		t.Fatalf("the original drop has %d files, want 1", n)
 	}
 	if _, err := s.Get(flipped); err == nil {
-		t.Error("the case-flipped id started resolving once the share had content")
+		t.Error("the case-flipped id started resolving once the drop had content")
 	}
 }
 
@@ -84,7 +84,7 @@ func TestIDAlphabetIsMixedCase(t *testing.T) {
 	if !hasUpper || !hasLower {
 		t.Fatalf("idAlphabet is no longer mixed case (upper=%v lower=%v): "+
 			"if that was deliberate, the case-folding hazard is gone and "+
-			"TestTwoIDsDifferingOnlyInCaseAreTwoShares can go with it",
+			"TestTwoIDsDifferingOnlyInCaseAreTwoDrops can go with it",
 			hasUpper, hasLower)
 	}
 }

@@ -53,8 +53,8 @@ func (h *handler) adminHeavyWrite(next http.HandlerFunc) http.Handler {
 	return h.admin(refuseReadOnly(h.st, refuseDegraded(h.st, next)))
 }
 
-// mintWrite is share creation: a write that is additionally refused when the
-// volume is full, since a share minted with nowhere to put its bytes is a link
+// mintWrite is drop creation: a write that is additionally refused when the
+// volume is full, since a drop minted with nowhere to put its bytes is a link
 // that can only fail.
 func (h *handler) mintWrite(next http.HandlerFunc) http.Handler {
 	return h.auth(refuseReadOnly(h.st, refuseAtCapacity(h.st, next)))

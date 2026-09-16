@@ -34,7 +34,7 @@ func TestHealthVerdict(t *testing.T) {
 	}{
 		{
 			name:  "a healthy server",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 10, MaxShares: 1000},
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Drops: 10, MaxDrops: 1000},
 			level: healthOK,
 		},
 		{
@@ -58,37 +58,37 @@ func TestHealthVerdict(t *testing.T) {
 			level: healthCritical, code: reasonMemoryLow,
 		},
 		{
-			name:  "three quarters of the share ceiling",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 760, MaxShares: 1000, AdmissionLimit: 900},
-			level: healthWarn, code: reasonSharesHigh,
+			name:  "three quarters of the drop ceiling",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Drops: 760, MaxDrops: 1000, AdmissionLimit: 900},
+			level: healthWarn, code: reasonDropsHigh,
 		},
 		{
 			name:  "at the ceiling, where creation is already refused",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 950, MaxShares: 1000, AdmissionLimit: 900},
-			level: healthCritical, code: reasonSharesHigh,
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Drops: 950, MaxDrops: 1000, AdmissionLimit: 900},
+			level: healthCritical, code: reasonDropsHigh,
 		},
 		{
 			// Found live at a small ceiling: the server answered 507 to a
 			// create while health said "ok", because critical was a fraction
-			// of MaxShares rather than the refusal point itself. 2 of 3 is
+			// of MaxDrops rather than the refusal point itself. 2 of 3 is
 			// 67%, under the 75% warn line, and creation is already refused.
 			name:  "refusing creation is critical whatever the fraction says",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 2, MaxShares: 3, AdmissionLimit: 2},
-			level: healthCritical, code: reasonSharesHigh,
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Drops: 2, MaxDrops: 3, AdmissionLimit: 2},
+			level: healthCritical, code: reasonDropsHigh,
 		},
 		{
 			name:  "a server with no admission limit never reports the ceiling as critical",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 999, MaxShares: 1000, AdmissionLimit: 0},
-			level: healthWarn, code: reasonSharesHigh,
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Drops: 999, MaxDrops: 1000, AdmissionLimit: 0},
+			level: healthWarn, code: reasonDropsHigh,
 		},
 		{
-			name:  "degraded: more shares than the index can hold",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Shares: 1000, MaxShares: 1000, OverCapacity: 250},
+			name:  "degraded: more drops than the index can hold",
+			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2, Drops: 1000, MaxDrops: 1000, OverCapacity: 250},
 			level: healthCritical, code: reasonIndexEvicted,
 		},
 		{
 			name:  "no limits known: nothing to warn about",
-			in:    healthInputs{FreeBytes: 50 * gb, MemTotal: 0, Shares: 10_000_000, MaxShares: 0},
+			in:    healthInputs{FreeBytes: 50 * gb, MemTotal: 0, Drops: 10_000_000, MaxDrops: 0},
 			level: healthOK,
 		},
 	}
@@ -119,24 +119,24 @@ func TestHealthVerdictTakesTheWorstAndKeepsEveryReason(t *testing.T) {
 	got := evaluateHealth(healthInputs{
 		FreeBytes: 3 * gb / 2, ReserveBytes: gb, // warn
 		MemTotal: 1000, MemAvailable: 50, // critical
-		Shares: 800, MaxShares: 1000, AdmissionLimit: 900, // warn
+		Drops: 800, MaxDrops: 1000, AdmissionLimit: 900, // warn
 	})
 	if got.Level != healthCritical {
 		t.Errorf("level = %q, want critical", got.Level)
 	}
-	for _, code := range []string{reasonDiskLow, reasonMemoryLow, reasonSharesHigh} {
+	for _, code := range []string{reasonDiskLow, reasonMemoryLow, reasonDropsHigh} {
 		if !hasReason(got, code) {
 			t.Errorf("missing reason %q from %+v", code, got.Reasons)
 		}
 	}
 }
 
-// A degraded server reports the eviction, not the share count: "1000 of 1000"
-// is true and useless next to "250 shares more than it can list".
-func TestDegradedReplacesTheShareCountReason(t *testing.T) {
-	got := evaluateHealth(healthInputs{Shares: 1000, MaxShares: 1000, OverCapacity: 250})
-	if hasReason(got, reasonSharesHigh) {
-		t.Errorf("degraded verdict also reports the share count: %+v", got.Reasons)
+// A degraded server reports the eviction, not the drop count: "1000 of 1000"
+// is true and useless next to "250 drops more than it can list".
+func TestDegradedReplacesTheDropCountReason(t *testing.T) {
+	got := evaluateHealth(healthInputs{Drops: 1000, MaxDrops: 1000, OverCapacity: 250})
+	if hasReason(got, reasonDropsHigh) {
+		t.Errorf("degraded verdict also reports the drop count: %+v", got.Reasons)
 	}
 	if !hasReason(got, reasonIndexEvicted) {
 		t.Errorf("degraded verdict missing its own reason: %+v", got.Reasons)
@@ -165,7 +165,7 @@ func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	st.ReservePercent = 10
 	st.DiskSpace = func(string) (int64, int64, error) { return 400, 1000, nil }
-	st.SetMaxShares(1000)
+	st.SetMaxDrops(1000)
 
 	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
 	if rec.Code != 200 {
@@ -173,9 +173,9 @@ func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 	}
 	var out struct {
 		Health healthVerdict `json:"health"`
-		Shares struct {
+		Drops  struct {
 			Count, Max, OverCapacity int
-		} `json:"shares"`
+		} `json:"drops"`
 		Index struct {
 			Degraded  bool  `json:"degraded"`
 			HeapBytes int64 `json:"heapBytes"`
@@ -187,8 +187,8 @@ func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 	if out.Health.Level == "" {
 		t.Error("usage carries no health verdict")
 	}
-	if out.Shares.Max != 1000 {
-		t.Errorf("shares.max = %d, want 1000", out.Shares.Max)
+	if out.Drops.Max != 1000 {
+		t.Errorf("drops.max = %d, want 1000", out.Drops.Max)
 	}
 	if out.Index.HeapBytes <= 0 {
 		t.Error("index.heapBytes is not measured")
@@ -203,11 +203,11 @@ func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 func TestPublicHealthLeaksNoState(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	for i := 0; i < 3; i++ {
-		createShare(t, h, "s")
+		createDrop(t, h, "s")
 	}
 	// Lower the ceiling under an existing volume, which is how a real server
 	// reaches degraded: migrated onto a smaller box, or a shrunk GOMEMLIMIT.
-	st.SetMaxShares(1)
+	st.SetMaxDrops(1)
 	if err := st.BuildIndexes(); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestPublicHealthLeaksNoState(t *testing.T) {
 		t.Fatalf("health = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, leak := range []string{"degraded", "health", "shares", "heapBytes", "freeBytes"} {
+	for _, leak := range []string{"degraded", "health", "drops", "heapBytes", "freeBytes"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("public health exposes %q: %s", leak, body)
 		}

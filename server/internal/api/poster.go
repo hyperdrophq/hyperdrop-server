@@ -25,25 +25,25 @@ const (
 )
 
 // posterMaxBytes caps the uploaded poster. A 1280x720 JPEG is around 150 KB;
-// this leaves generous room while keeping a stray upload from filling a share
+// this leaves generous room while keeping a stray upload from filling a drop
 // directory with something no quota accounts for.
 const posterMaxBytes = 4 << 20
 
-// pickCardImage decides which image a share's card carries.
+// pickCardImage decides which image a drop's card carries.
 //
-// The rule that matters most is the first one. **A protected share NEVER shows
+// The rule that matters most is the first one. **A protected drop NEVER shows
 // a frame of its own video**: the whole point of the password is that the
 // content is not public, and og:image is fetched by anonymous bots that carry
 // no cookies and cannot be gated. Worse, chat providers CACHE what they fetch,
-// so a frame that leaked once outlives deleting the share. A protected video
+// so a frame that leaked once outlives deleting the drop. A protected video
 // gets the generic play tile instead, which tells the recipient there is a
 // video to unlock and nothing about what is in it.
 //
-// That tile does disclose one bit ("this protected share is a video"), which
+// That tile does disclose one bit ("this protected drop is a video"), which
 // `protectedCard` otherwise withholds. Accepted deliberately: a link that
 // unfurls as a blank card reads as broken, and knowing a locked thing is a
 // video is not the secret the password protects.
-func pickCardImage(sh store.Share, hasVideo, hasPoster bool) CardImage {
+func pickCardImage(sh store.Drop, hasVideo, hasPoster bool) CardImage {
 	if sh.PasswordHash != "" {
 		if hasVideo {
 			return CardVideoGeneric
@@ -60,12 +60,12 @@ func pickCardImage(sh store.Share, hasVideo, hasPoster bool) CardImage {
 }
 
 // path returns the URL path for the chosen image, relative to the canonical
-// base. The poster is per share; the other two are static and identical
-// everywhere, so they carry no share information at all.
-func (c CardImage) path(shareID string) string {
+// base. The poster is per drop; the other two are static and identical
+// everywhere, so they carry no drop information at all.
+func (c CardImage) path(dropID string) string {
 	switch c {
 	case CardPoster:
-		return "/card/" + shareID + "/poster.jpg"
+		return "/card/" + dropID + "/poster.jpg"
 	case CardVideoGeneric:
 		return "/card-video.png"
 	default:
@@ -73,11 +73,11 @@ func (c CardImage) path(shareID string) string {
 	}
 }
 
-// shareHasVideo reports whether any committed file in the share is a video,
+// dropHasVideo reports whether any committed file in the drop is a video,
 // which is what makes the generic play tile the right fallback. Pending files
 // count: an early link previews before the bytes land, and the card a chat app
 // caches first is the one it keeps.
-func shareHasVideo(sh store.Share) bool {
+func dropHasVideo(sh store.Drop) bool {
 	for _, f := range sh.Files {
 		if isVideoMime(f.Mime) || isVideoExt(f.Path) {
 			return true
@@ -105,21 +105,21 @@ func isVideoExt(name string) bool {
 	return false
 }
 
-// setPoster stores the share's link-preview image: PUT /api/shares/{id}/poster
-// with the raw JPEG as the body. Owner-scoped like every other share write.
+// setPoster stores the drop's link-preview image: PUT /api/drops/{id}/poster
+// with the raw JPEG as the body. Owner-scoped like every other drop write.
 //
 // A separate route rather than a file upload, because the poster is not one of
 // the user's files: it takes no slug, never appears in a listing or a zip, and
 // is not counted against the quota (see store.posterFileName).
 func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.ownedShareMeta(w, r); !ok {
+	if _, _, ok := h.ownedDropMeta(w, r); !ok {
 		return
 	}
 	err := h.st.SetPoster(r.PathValue("id"), http.MaxBytesReader(w, r.Body, posterMaxBytes+1),
 		posterMaxBytes)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "share not found")
+		writeError(w, http.StatusNotFound, "drop not found")
 	case errors.Is(err, store.ErrBadRequest):
 		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
 	case err != nil:
@@ -129,19 +129,19 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// posterForOwner serves the share's stored preview to its authenticated
-// owner: GET /api/shares/{id}/poster. Unlike the public card route below, a
-// password on the share does not withhold the image here: the caller has
-// proven they own the share, and this is the thumbnail their own app shows
+// posterForOwner serves the drop's stored preview to its authenticated
+// owner: GET /api/drops/{id}/poster. Unlike the public card route below, a
+// password on the drop does not withhold the image here: the caller has
+// proven they own the drop, and this is the thumbnail their own app shows
 // beside it. Cache-Control is private so no shared cache ever holds it.
 func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedShareMeta(w, r)
+	sh, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
 	data, err := h.st.Poster(sh.ID)
 	if err != nil {
-		writeErrorCode(w, http.StatusNotFound, "not-found", "share has no poster")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "drop has no poster")
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
@@ -150,7 +150,7 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// posterImage serves a share's preview frame: GET /card/{id}/poster.jpg.
+// posterImage serves a drop's preview frame: GET /card/{id}/poster.jpg.
 //
 // The id is its own path segment because ServeMux wildcards must be whole
 // segments, and the trailing .jpg is kept because some crawlers still sniff
@@ -158,15 +158,15 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 //
 // Unauthenticated by necessity, since the unfurler bots that fetch og:image
 // carry no cookies and no token. That is exactly why the gate below is a
-// REFUSAL rather than a redirect: a protected share, a note or an expired
-// share answers 404 and shows nothing. Anything else would put a frame of
+// REFUSAL rather than a redirect: a protected drop, a note or an expired
+// drop answers 404 and shows nothing. Anything else would put a frame of
 // someone's video into chat providers' preview caches, which outlive deleting
-// the share.
+// the drop.
 func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
-	// visibleShare is the canonical public gate: it already answers 404 for an
-	// expired share and for a suspended or expired OWNER, so a poster cannot
+	// visibleDrop is the canonical public gate: it already answers 404 for an
+	// expired drop and for a suspended or expired OWNER, so a poster cannot
 	// outlive the link it previews.
-	sh, ok := h.visibleShare(r)
+	sh, ok := h.visibleDrop(r)
 	if !ok || sh.PasswordHash != "" {
 		http.NotFound(w, r)
 		return

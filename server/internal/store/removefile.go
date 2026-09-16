@@ -6,22 +6,22 @@ import (
 	"time"
 )
 
-// RemoveFiles deletes the named entries from the share: meta first, then the
-// files on disk (blob GC reclaims content no other share hardlinks). Slugs
+// RemoveFiles deletes the named entries from the drop: meta first, then the
+// files on disk (blob GC reclaims content no other drop hardlinks). Slugs
 // die with their entries, so links to a removed file answer 404 while the
-// share and its other links keep working. When the removed entry was the
-// share's entry page, the link falls back to the file listing. An unknown
+// drop and its other links keep working. When the removed entry was the
+// drop's entry page, the link falls back to the file listing. An unknown
 // path refuses the WHOLE call, so a partial delete never looks complete.
-func (s *Store) RemoveFiles(id string, paths []string) (Share, error) {
+func (s *Store) RemoveFiles(id string, paths []string) (Drop, error) {
 	for _, p := range paths {
 		if !ValidRelPath(p) {
-			return Share{}, fmt.Errorf("%w: %q", ErrBadPath, p)
+			return Drop{}, fmt.Errorf("%w: %q", ErrBadPath, p)
 		}
 	}
-	defer s.lockShare(id)()
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	want := make(map[string]bool, len(paths))
 	for _, p := range paths {
@@ -37,7 +37,7 @@ func (s *Store) RemoveFiles(id string, paths []string) (Share, error) {
 		}
 	}
 	for p := range want {
-		return Share{}, fmt.Errorf("%w: file %q", ErrNotFound, p)
+		return Drop{}, fmt.Errorf("%w: file %q", ErrNotFound, p)
 	}
 	if len(removed) == 0 {
 		return sh, nil
@@ -61,7 +61,7 @@ func (s *Store) RemoveFiles(id string, paths []string) (Share, error) {
 	}
 	sh.markModified(time.Now())
 	if err := s.writeMeta(id, sh); err != nil {
-		return Share{}, err
+		return Drop{}, err
 	}
 	for _, f := range removed {
 		if p, err := s.FilePath(id, f.Path); err == nil {
