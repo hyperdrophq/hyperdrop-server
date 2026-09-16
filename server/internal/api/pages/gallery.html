@@ -578,9 +578,13 @@ function show(i, hashMode){
   lbNext.classList.toggle("hide", single);
 
   // The lightbox is ONE history entry, replaced as you move: arrowing through
-  // 200 photos must not cost 200 presses of Back to leave.
-  if (hashMode === "push") history.pushState({lb: 1}, "", "#" + it.s);
-  else if (hashMode === "replace") history.replaceState({lb: 1}, "", "#" + it.s);
+  // 200 photos must not cost 200 presses of Back to leave. `own` marks an
+  // entry the gallery PUSHED, which has the grid behind it; an entry opened
+  // by a direct link to one item does not, and closing there must not leave
+  // the page. It lives in the history state so a Forward press back onto a
+  // pushed entry still knows.
+  if (hashMode === "push") history.pushState({lb: 1, own: 1}, "", "#" + it.s);
+  else if (hashMode === "replace") history.replaceState({lb: 1, own: ownEntry()}, "", "#" + it.s);
 
   preload(i + 1);
   preload(i - 1);
@@ -618,7 +622,18 @@ function close(fromPop){
   current = -1;
   if (landed >= 0) focusTileAt(landed);
   else if (lastFocus && lastFocus.focus) lastFocus.focus();
-  if (!fromPop && history.state && history.state.lb) history.back();
+  if (fromPop || !history.state || !history.state.lb) return;
+  // Back is the way out of an entry the gallery pushed: it lands on the grid
+  // and keeps the history short. A direct link to one item IS the gallery's
+  // entry, so there is nothing behind it; the item is dropped from the
+  // address instead, which leaves the reader on the grid they were owed
+  // rather than on whatever page came before this one.
+  if (history.state.own) history.back();
+  else history.replaceState({}, "", location.pathname + location.search);
+}
+
+function ownEntry(){
+  return history.state && history.state.own ? 1 : 0;
 }
 
 function step(d){

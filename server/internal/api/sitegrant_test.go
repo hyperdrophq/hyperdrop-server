@@ -57,6 +57,30 @@ func accessCookieValue(t *testing.T, cookies []*http.Cookie, id string) string {
 	return ""
 }
 
+// grantedPage follows the gate's redirect from a copyable /site address to
+// the granted one, which is the address a page's own relative references
+// resolve against.
+func grantedPage(t *testing.T, h http.Handler, plain string, cookies []*http.Cookie) string {
+	t.Helper()
+	rec := fileGetWith(t, h, plain, map[string]string{
+		"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate",
+	}, cookies)
+	if rec.Code != 302 {
+		t.Fatalf("unlocked %s = %d, want 302 onto a granted address; body %.120s", plain, rec.Code, rec.Body)
+	}
+	loc := rec.Header().Get("Location")
+	if !grantRe.MatchString(loc) {
+		t.Fatalf("Location = %q, want a granted address", loc)
+	}
+	return loc
+}
+
+// subresource is the header set a browser really sends for a sandboxed
+// page's stylesheet: cross-site, with no cookie and no Referer to carry.
+var subresource = map[string]string{
+	"Sec-Fetch-Dest": "style", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "cross-site",
+}
+
 // fileGetWith fetches a path on the FILE origin with extra headers and
 // cookies, the way a browser loads a page's subresources.
 func fileGetWith(t *testing.T, h http.Handler, path string, headers map[string]string, cookies []*http.Cookie) *httptest.ResponseRecorder {
@@ -89,21 +113,19 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		}
 
 		loc, cookies := unlockSite(t, h, id, "hunter2")
-		page := fileGetWith(t, h, loc, map[string]string{"Sec-Fetch-Dest": "document"}, cookies)
+		granted := grantedPage(t, h, loc, cookies)
+		page := fileGetWith(t, h, granted, map[string]string{"Sec-Fetch-Dest": "document"}, cookies)
 		if page.Code != 200 || page.Body.String() != "body of index.html" {
 			t.Fatalf("unlocked index = %d %q", page.Code, page.Body)
 		}
 		if got := page.Header().Get("Content-Security-Policy"); got != sandboxCSP {
 			t.Errorf("page CSP = %q, want the sandbox", got)
 		}
-		// The page's own stylesheet, requested the way the sandboxed page
-		// requests it: a cross-site subresource. The cookie is honoured
-		// because the Referer is this drop's /site page.
-		css := fileGetWith(t, h, "/site/"+id+"/assets/style.css",
-			map[string]string{
-				"Sec-Fetch-Dest": "style", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "cross-site",
-				"Referer": "https://files.drop.example.com" + loc,
-			}, cookies)
+		// The page's own stylesheet, requested the way that sandboxed page
+		// really requests it: cross-site, no cookie, no Referer. The grant
+		// its href resolved under is the whole proof.
+		css := fileGetWith(t, h, strings.TrimSuffix(granted, "index.html")+"assets/style.css",
+			subresource, nil)
 		if css.Code != 200 || css.Body.String() != "body of assets/style.css" {
 			t.Fatalf("site stylesheet = %d %q", css.Code, css.Body)
 		}
@@ -195,7 +217,7 @@ func TestAPlainSiteLinkOnAProtectedDropAsksForThePassword(t *testing.T) {
 	}
 
 	cookies := unlockCookies(t, h, id, "hunter2")
-	rec := fileGetWith(t, h, plain, nil, cookies)
+	rec := fileGetWith(t, h, grantedPage(t, h, plain, cookies), nil, cookies)
 	if rec.Code != 200 || rec.Body.String() != "body of docs/index.html" {
 		t.Fatalf("plain link with the cookie = %d %q, want the page", rec.Code, rec.Body)
 	}
@@ -247,18 +269,21 @@ func TestAForgedGrantIsRefused(t *testing.T) {
 }
 
 // A grant that does not verify but a cookie that does is a visitor holding
-// a stale address: they are sent to the copyable page rather than to the form.
+// a stale address: they are reissued a live grant for the same page rather
+// than sent to the form.
 func TestAnInvalidGrantWithAValidCookieIsReissued(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	stale := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/docs/index.html"
 	rec := fileGetWith(t, h, stale, nil, cookies)
-	if rec.Code != 302 || rec.Header().Get("Location") != "/site/"+id+"/docs/index.html" {
-		t.Fatalf("stale grant with the cookie = %d %q, want 302 to the copyable page", rec.Code, rec.Header().Get("Location"))
+	loc := rec.Header().Get("Location")
+	m := grantRe.FindStringSubmatch(loc)
+	if rec.Code != 302 || m == nil || m[3] != "docs/index.html" {
+		t.Fatalf("stale grant with the cookie = %d %q, want 302 onto a live grant for the same page", rec.Code, loc)
 	}
-	if page := fileGetWith(t, h, rec.Header().Get("Location"), nil, cookies); page.Code != 200 {
-		t.Fatalf("copyable page = %d", page.Code)
+	if page := fileGetWith(t, h, loc, nil, cookies); page.Code != 200 {
+		t.Fatalf("reissued page = %d", page.Code)
 	}
 }
 
@@ -292,19 +317,21 @@ func TestAGrantIsBoundToItsDrop(t *testing.T) {
 	}
 }
 
-// The directory redirect stays on the copyable address: a page reached at
+// The directory redirect keeps the address it arrived on: a page reached at
 // .../docs must land on .../docs/, or its relative references resolve one
-// directory too high.
-func TestARelativeRedirectStaysOnThePlainPath(t *testing.T) {
+// directory too high, and dropping the grant on the way would refuse every
+// one of them.
+func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
-	base := "/site/" + id + "/"
-	rec := fileGetWith(t, h, base+"docs", nil, cookies)
-	if rec.Code != 301 || rec.Header().Get("Location") != base+"docs/" {
-		t.Fatalf("directory = %d %q, want 301 to %s", rec.Code, rec.Header().Get("Location"), base+"docs/")
+	granted := grantedPage(t, h, "/site/"+id+"/docs", cookies)
+	rec := fileGetWith(t, h, granted, nil, cookies)
+	if rec.Code != 301 || rec.Header().Get("Location") != granted+"/" {
+		t.Fatalf("directory = %d %q, want 301 to %s/", rec.Code, rec.Header().Get("Location"), granted)
 	}
-	if idx := fileGetWith(t, h, base, nil, cookies); idx.Code != 200 || idx.Body.String() != "body of index.html" {
+	root := grantedPage(t, h, "/site/"+id+"/", cookies)
+	if idx := fileGetWith(t, h, root, nil, cookies); idx.Code != 200 || idx.Body.String() != "body of index.html" {
 		t.Fatalf("unlocked root = %d %q, want the index", idx.Code, idx.Body)
 	}
 }
@@ -326,15 +353,17 @@ func TestAnOldGrantOnAnOpenDropRedirectsToThePlainPath(t *testing.T) {
 	}
 }
 
-// A protected site page sends a full same-site Referer so its stylesheet can
-// prove it belongs to this drop. same-origin would send nothing: the sandbox
-// makes the page a unique origin, so every asset request is cross-origin.
-func TestAProtectedSitePageSendsASameOriginReferrer(t *testing.T) {
+// A granted response sends no Referer: the address holds a live grant, and
+// a link out of the page would otherwise hand it to a third party. (The
+// sandbox strips the Referer of a page's own subresources anyway, which is
+// why they need the grant at all.)
+func TestAGrantedSiteResponseSendsNoReferrer(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	loc, cookies := unlockSite(t, h, id, "hunter2")
-	if got := fileGetWith(t, h, loc, nil, cookies).Header().Get("Referrer-Policy"); got != "no-referrer-when-downgrade" {
-		t.Fatalf("Referrer-Policy = %q, want no-referrer-when-downgrade", got)
+	granted := grantedPage(t, h, loc, cookies)
+	if got := fileGetWith(t, h, granted, nil, cookies).Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
 	}
 }
 
@@ -362,18 +391,62 @@ func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
 	}
 }
 
-// A stylesheet request from another drop's page must not ride this drop's
-// access cookie, even when both drops share a password.
-func TestASiteStylesheetCookieDoesNotCrossDrops(t *testing.T) {
+// The grant in the address is the ONLY thing that opens a protected page's
+// stylesheet. Neither the access cookie nor a Referer naming a page of this
+// drop stands in for it: a browser sends neither from a sandboxed page, so
+// honouring them would only ever admit something that is not that browser.
+func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
 	h, _ := withDomain(t, "drop.example.com")
-	a := protectedSite(t, h, "hunter2")
-	b := protectedSite(t, h, "hunter2")
-	cookies := unlockCookies(t, h, a, "hunter2")
-	css := fileGetWith(t, h, "/site/"+a+"/assets/style.css", map[string]string{
+	id := protectedSite(t, h, "hunter2")
+	cookies := unlockCookies(t, h, id, "hunter2")
+	plain := "/site/" + id + "/assets/style.css"
+
+	if bare := fileGetWith(t, h, plain, subresource, nil); bare.Body.String() == "body of assets/style.css" {
+		t.Fatal("an ungranted stylesheet served its bytes")
+	}
+	withCookie := fileGetWith(t, h, plain, subresource, cookies)
+	if withCookie.Body.String() == "body of assets/style.css" {
+		t.Fatal("the access cookie opened a stylesheet on the file origin")
+	}
+	withReferer := fileGetWith(t, h, plain, map[string]string{
 		"Sec-Fetch-Dest": "style", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "cross-site",
-		"Referer": "https://files.drop.example.com/site/" + b + "/index.html",
+		"Referer": "https://files.drop.example.com/site/" + id + "/index.html",
 	}, cookies)
-	if css.Code == 200 && css.Body.String() == "body of assets/style.css" {
-		t.Fatal("drop B's page loaded drop A's stylesheet with A's cookie")
+	if withReferer.Body.String() == "body of assets/style.css" {
+		t.Fatal("a same-drop Referer opened a stylesheet on the file origin")
+	}
+}
+
+// The regression that rendered every protected website unstyled: a page
+// sandboxed into an opaque origin asks for its stylesheet cross-site with
+// NO cookie and NO Referer (measured in Chrome under every Referrer-Policy
+// the page can set), so any gate that wants one of those refuses the whole
+// site's CSS, scripts and pictures while the page itself loads.
+func TestASandboxedPagesOwnAssetsLoadWithNothingButTheGrant(t *testing.T) {
+	h, _ := withDomain(t, "drop.example.com")
+	id := protectedSite(t, h, "hunter2")
+	loc, cookies := unlockSite(t, h, id, "hunter2")
+	granted := grantedPage(t, h, loc, cookies)
+	// What href="assets/style.css" inside that page resolves to.
+	css := fileGetWith(t, h, strings.TrimSuffix(granted, "index.html")+"assets/style.css",
+		subresource, nil)
+	if css.Code != 200 || css.Body.String() != "body of assets/style.css" {
+		t.Fatalf("stylesheet of an unlocked page = %d %q, want its bytes", css.Code, css.Body)
+	}
+	// A picture is the same request with another destination.
+	img := fileGetWith(t, h, strings.TrimSuffix(granted, "index.html")+"assets/style.css",
+		map[string]string{
+			"Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "cross-site",
+		}, nil)
+	if img.Code != 200 {
+		t.Fatalf("picture of an unlocked page = %d, want its bytes", img.Code)
+	}
+	// A DOCUMENT is not admitted by the grant, however live it is: that is
+	// what keeps a copied address asking for the password.
+	doc := fileGetWith(t, h, granted, map[string]string{
+		"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none",
+	}, nil)
+	if doc.Body.String() == "body of index.html" {
+		t.Fatal("a granted address opened the page with no cookie")
 	}
 }

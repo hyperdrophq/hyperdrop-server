@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -149,9 +150,10 @@ func sitePath(id, rel string) string {
 	return siteAddr(siteBase(id, ""), rel)
 }
 
-// siteBase is the prefix a drop's /site addresses drop. Page addresses are
-// bare so they stay copyable. A leftover grant segment is kept only while
-// resolving relative assets of an already-open tab.
+// siteBase is the prefix a drop's /site addresses drop: with a grant once
+// the visitor of a protected drop has proven access, so every relative
+// reference inside a page resolves to a granted address, and bare
+// otherwise.
 func siteBase(id, grant string) string {
 	if grant == "" {
 		return "/site/" + id + "/"
@@ -165,16 +167,40 @@ func siteAddr(base, rel string) string {
 	return u.String()
 }
 
-// A grant is the access cookie's value in the shape "<expUnix>.<hex HMAC>",
-// bound to the drop, its password generation and an expiry by signAccess.
-// Protected site PAGES do not carry it in the address: a URL copied from the
-// address bar must ask for the password, the same as /drop/{id}. Stylesheets,
-// scripts and fonts of a sandboxed page cannot send the cookie (opaque origin,
-// and cookieHonoured refuses those destinations on the file origin unless the
-// Referer is a /site page of this drop), so a grant in the path is still
-// accepted for those subresources, which lets a tab opened under an older
-// granted address keep resolving its relative assets. Changing the password
-// bumps the generation and revokes every grant with every cookie.
+// siteRedirect is a /site address with the request's own query kept: a
+// static site reads its query string, so the redirect that puts a page
+// under a grant must not drop it. `pw` is left behind, spent on the cookie
+// this redirect follows.
+func siteRedirect(id, grant, rest, rawQuery string) string {
+	addr := siteAddr(siteBase(id, grant), rest)
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return addr
+	}
+	q.Del("pw")
+	if len(q) == 0 {
+		return addr
+	}
+	return addr + "?" + q.Encode()
+}
+
+// A grant is the access cookie's value carried in the address instead of in
+// a cookie: "<expUnix>.<hex HMAC>", bound to the drop, its password
+// generation and an expiry by signAccess. A protected site needs it because
+// its pages run in the sandbox's opaque origin, and a subresource request
+// from such a page arrives with NEITHER the cookie NOR a Referer to stand
+// in for it (measured in Chrome: Sec-Fetch-Site: cross-site, no Cookie
+// header, no Referer, under every Referrer-Policy the page can set). The
+// grant rides the page's own address, which every relative reference
+// inherits, and it is the only proof a stylesheet, script, font or picture
+// of a protected site can carry. Changing the password bumps the generation
+// and revokes every grant with it, exactly as it revokes every cookie.
+//
+// What it is NOT is a way into a PAGE: siteGate opens a document through the
+// cookie gate alone, so an address copied out of the address bar asks the
+// next visitor for the password even with a live grant in it. That is the
+// difference between this and the first version of the scheme, where the
+// granted address opened everything for anyone it was pasted to.
 
 // splitGrant separates a leading grant segment from the rest of a /site
 // path. Recognition is by shape alone; whether it VERIFIES is the gate's
@@ -212,22 +238,35 @@ func isGrantShaped(seg string) bool {
 }
 
 
+// grantFor mints a fresh grant for a protected drop, or "" for an open
+// one, whose site addresses carry none.
+func (h *handler) grantFor(sh store.Drop) string {
+	if sh.PasswordHash == "" {
+		return ""
+	}
+	return h.signAccess(sh.ID, sh.PasswordGen, time.Now().Add(accessTTL))
+}
+
 // siteGate is /site's password gate, in place of the cookie gate serveFile
 // applies to the slug routes. It answers with the request's site context,
-// whether access is already proven (a verified grant on a subresource), and
-// whether it wrote the response itself.
+// whether access is already proven (a verified grant), and whether it wrote
+// the response itself.
 //
 //   - An open drop resolves the path as given. A grant-shaped segment on it
 //     is a stale address from before the password was removed, redirected to
 //     the plain form of the same page.
-//   - A protected drop's document URL is always the plain /site/{id}/{relpath}.
-//     A grant in a copied address does not skip the password form.
-//   - A verified grant is proven access only for stylesheet, script, font and
-//     other subresource destinations, so relative assets of an already-open
-//     tab keep working.
-//   - Otherwise the cookie gate decides (enforceAccess: cookie, ?pw=, or the
-//     password form). An admitted visitor is sent to the plain address when
-//     the request still carried a grant, and served in place otherwise.
+//   - A protected drop's SUBRESOURCES (stylesheet, script, font, picture,
+//     media) are proven by a verified grant in the path, which is the only
+//     proof they can carry: the page asking for them is sandboxed into an
+//     opaque origin, whose requests bring no cookie and no Referer.
+//   - A protected drop's PAGE is never opened by a grant alone: a document
+//     goes through the cookie gate (enforceAccess: cookie, ?pw=, or the
+//     password form), which is what keeps a copied /site address asking the
+//     next visitor for the password.
+//   - An admitted visitor is served in place when the address already
+//     carries a live grant, and redirected to a freshly granted address
+//     otherwise, since a page's relative references resolve against its own
+//     address and that is where their proof has to be.
 func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, sh store.Drop) (sc siteCtx, proven, done bool) {
 	grant, rest := splitGrant(r.PathValue("path"))
 	if sh.PasswordHash == "" {
@@ -237,19 +276,23 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, sh store.Drop
 		}
 		return siteCtx{rel: rest, base: siteBase(sh.ID, "")}, false, false
 	}
-	if grant != "" && h.accessValueValid(grant, sh.ID, sh.PasswordGen) && siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) {
-		w.Header().Set("Referrer-Policy", "no-referrer-when-downgrade")
+	granted := grant != "" && h.accessValueValid(grant, sh.ID, sh.PasswordGen)
+	if granted && siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) {
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		return siteCtx{rel: rest, base: siteBase(sh.ID, grant)}, true, false
 	}
 	if _, ok := h.enforceAccess(w, r, sh); !ok {
 		return sc, false, true
 	}
-	if grant != "" {
-		http.Redirect(w, r, sitePath(sh.ID, rest), http.StatusFound)
-		return sc, false, true
+	// Serving the granted address in place is also what stops a redirect
+	// loop: a fresh grant differs from a live one only by its expiry, so a
+	// gate that always redirected would never stop minting.
+	if granted {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		return siteCtx{rel: rest, base: siteBase(sh.ID, grant)}, false, false
 	}
-	w.Header().Set("Referrer-Policy", "no-referrer-when-downgrade")
-	return siteCtx{rel: rest, base: siteBase(sh.ID, "")}, false, false
+	http.Redirect(w, r, siteRedirect(sh.ID, h.grantFor(sh), rest, r.URL.RawQuery), http.StatusFound)
+	return sc, false, true
 }
 
 func siteAssetDest(dest string) bool {
@@ -258,35 +301,6 @@ func siteAssetDest(dest string) bool {
 
 func siteGrantDest(dest string) bool {
 	return siteAssetDest(dest) || openDests[dest]
-}
-
-func siteDropID(path string) (string, bool) {
-	path = strings.TrimPrefix(path, "/")
-	if !strings.HasPrefix(path, "site/") {
-		return "", false
-	}
-	id, _, _ := strings.Cut(strings.TrimPrefix(path, "site/"), "/")
-	return id, store.ValidID(id)
-}
-
-func siteRefererSameDrop(r *http.Request) bool {
-	id, ok := siteDropID(r.URL.Path)
-	if !ok {
-		return false
-	}
-	ref := r.Referer()
-	if ref == "" {
-		return false
-	}
-	u, err := url.Parse(ref)
-	if err != nil {
-		return false
-	}
-	if !strings.EqualFold(hostOnly(u.Host), hostOnly(r.Host)) {
-		return false
-	}
-	refID, ok := siteDropID(u.Path)
-	return ok && refID == id
 }
 
 // siteEntryURL is the /site URL /drop/{id} opens instead of its listing, or

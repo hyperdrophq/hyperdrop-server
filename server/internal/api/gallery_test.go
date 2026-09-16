@@ -322,3 +322,29 @@ func TestTheSlideshowButtonCarriesBothIcons(t *testing.T) {
 		}
 	}
 }
+
+// A direct link to one item (/drop/{id}#slug) is the gallery's own history
+// entry: the ✕ must land the reader on the grid, so it drops the item from
+// the address rather than pressing Back, which would leave the page. An
+// entry the gallery pushed itself keeps Back, which is one press either way.
+func TestClosingADeepLinkedItemReturnsToTheGrid(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y"})
+	body := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
+	for _, want := range []string{
+		// The pushed entry is marked as the gallery's own,
+		`history.pushState({lb: 1, own: 1}`,
+		// walking between items preserves that mark,
+		`history.replaceState({lb: 1, own: ownEntry()}`,
+		// and the close chooses by it.
+		`if (history.state.own) history.back();`,
+		`else history.replaceState({}, "", location.pathname + location.search);`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the gallery page is missing %q", want)
+		}
+	}
+	if strings.Contains(body, `if (!fromPop && history.state && history.state.lb) history.back();`) {
+		t.Fatal("the close still goes Back unconditionally, which leaves a deep-linked page")
+	}
+}

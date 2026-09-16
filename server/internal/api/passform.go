@@ -118,11 +118,13 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 	if openDests[dest] {
 		return true
 	}
-	// A sandboxed site page is an opaque origin, so its stylesheet, script
-	// and font requests arrive cross-site and would otherwise drop the
-	// cookie. Honour it only when the Referer is a /site page of the SAME
-	// drop: another unlocked drop's page cannot pull this drop's scripts.
-	return siteAssetDest(dest) && siteRefererSameDrop(r)
+	// Everything else asks to pull the response INTO a page. A protected
+	// site's own stylesheets and scripts are NOT an exception here: a
+	// sandboxed page is an opaque origin, so its subresource requests carry
+	// no cookie to honour in the first place (and no Referer to tell them
+	// apart by). They prove access with the grant in their address instead,
+	// which siteGate checks (site.go).
+	return false
 }
 
 func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {
