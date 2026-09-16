@@ -155,3 +155,328 @@ func TestPendingApprovalRetainsCustomDNSUntilConnected(t *testing.T) {
 		t.Fatal("connected free name retained obsolete DNS config")
 	}
 }
+
+func TestReviewApprovedBackgroundRetryFinishesDomainAdoption(t *testing.T) {
+	approved, failUpdate := false, true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/claim" {
+			if !approved {
+				w.WriteHeader(428)
+				_, _ = w.Write([]byte(`{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=test","challenge":"nonce","expiresAt":2000000600}`))
+				return
+			}
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+			return
+		}
+		if failUpdate {
+			w.WriteHeader(503)
+			_, _ = w.Write([]byte(`{"code":"temporary","error":"temporary"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"name":"alice","ip":"203.0.113.7","state":"active"}`))
+	}))
+	defer srv.Close()
+	u, _ := emptyUpdaterFor(t, srv)
+	now := time.Unix(2000000000, 0)
+	u.Now = func() time.Time { return now }
+	connected := ""
+	u.Connected = func(name string) error { connected = name; return nil }
+	_ = u.Choose(context.Background(), "alice", "server")
+	approved = true
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("expected temporary update failure")
+	}
+	failUpdate = false
+	now = now.Add(time.Hour)
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if connected != "alice.hyperdrop.link" {
+		t.Fatalf("successful background retry lost domain adoption: connected=%q, configured=%v", connected, u.Store().Configured())
+	}
+}
+
+func TestReviewPendingApprovalKeepsCustomDNSUpdating(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(428)
+		_, _ = w.Write([]byte(`{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=test","challenge":"nonce","expiresAt":2000000600}`))
+	}))
+	defer srv.Close()
+	writes := 0
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writes++; w.WriteHeader(200) }))
+	defer provider.Close()
+	u, st := emptyUpdaterFor(t, srv)
+	now := time.Unix(2000000000, 0)
+	u.Now = func() time.Time { return now }
+	u.Domain = func() string { return "drop.example.com" }
+	u.RecipeHTTP = provider.Client()
+	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
+	}
+	if err := st.change(func(s *State) {
+		s.Custom = &HTTPConfig{Mode: "custom", Domain: "drop.example.com", Requests: []HTTPRequest{{Method: "PUT", URL: provider.URL}}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 1 {
+		t.Fatalf("control failed: writes=%d", writes)
+	}
+	_ = u.Choose(context.Background(), "alice", "server")
+	u.addr = func(context.Context) (string, bool) { return "203.0.113.8", true }
+	_ = u.Tick(context.Background())
+	if writes != 2 {
+		t.Fatalf("pending approval stopped existing custom DNS updates after IP change: writes=%d", writes)
+	}
+}
+
+func TestApprovedAdoptionFailureResumesAfterRestartKeepingCustomUntilComplete(t *testing.T) {
+	claims, updates := 0, 0
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/claim" {
+			claims++
+			w.WriteHeader(201)
+		} else {
+			updates++
+		}
+		_, _ = w.Write([]byte(`{"name":"alice","ip":"203.0.113.7","state":"active"}`))
+	}))
+	defer registry.Close()
+	u, store := emptyUpdaterFor(t, registry)
+	_ = store.change(func(s *State) { s.Custom = &HTTPConfig{Mode: "external", Domain: "old.example.com"} })
+	u.Connected = func(string) error { return errors.New("temporary certificate registration error") }
+	if err := u.Choose(context.Background(), "alice", "server"); err == nil {
+		t.Fatal("adoption error hidden")
+	}
+	if st := store.Snapshot(); !st.Pending || !st.Approved || st.Custom == nil || store.Configured() {
+		t.Fatalf("unfinished adoption lost: %+v", st)
+	}
+	reloaded, err := Load(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u = NewUpdater(reloaded, &Client{BaseURL: registry.URL}, func(context.Context) (string, bool) { return "203.0.113.7", true })
+	connected := ""
+	u.Connected = func(name string) error { connected = name; return nil }
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if connected != "alice.hyperdrop.link" || !reloaded.Configured() || reloaded.Snapshot().Custom != nil || claims != 1 || updates != 1 {
+		t.Fatalf("restart did not finish exactly once: connected=%s claims=%d updates=%d state=%+v", connected, claims, updates, reloaded.Snapshot())
+	}
+}
+
+func TestCustomUpdatesDoNotStarveApprovedPublicationRetry(t *testing.T) {
+	fail := true
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/claim" {
+			w.WriteHeader(201)
+		} else if fail {
+			w.WriteHeader(503)
+			return
+		}
+		_, _ = w.Write([]byte(`{"name":"alice","ip":"203.0.113.7","state":"active"}`))
+	}))
+	defer registry.Close()
+	u, st := emptyUpdaterFor(t, registry)
+	now := time.Unix(2000000000, 0)
+	u.Now = func() time.Time { return now }
+	u.Domain = func() string { return "old.example.com" }
+	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
+	}
+	_ = st.change(func(s *State) { s.Custom = &HTTPConfig{Mode: "external", Domain: "old.example.com"} })
+	connected := ""
+	u.Connected = func(name string) error { connected = name; return nil }
+	if err := u.Choose(context.Background(), "alice", "server"); err == nil {
+		t.Fatal("expected failed first publication")
+	}
+	fail = false
+	now = now.Add(time.Hour)
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if connected == "" || !st.Configured() {
+		t.Fatal("custom health checks starved managed publication retry")
+	}
+}
+
+func TestCancelledEnrollmentCannotCompleteAfterFailedDisconnectAndRestart(t *testing.T) {
+	failRelease := true
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/name" {
+			if failRelease {
+				w.WriteHeader(503)
+			}
+			return
+		}
+		t.Error("cancelled enrollment contacted claim/update")
+	}))
+	defer registry.Close()
+	u, store := emptyUpdaterFor(t, registry)
+	_ = store.BeginClaim("alice", "token", "server")
+	domain := "old.example.com"
+	err := u.ChangeDomain(context.Background(), func() error { domain = "custom.example.com"; return nil })
+	if err == nil {
+		t.Fatal("failed disconnect hidden")
+	}
+	st, err := Load(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Snapshot().Cancelled || domain != "custom.example.com" {
+		t.Fatal("cancellation not durable")
+	}
+	u = NewUpdater(st, &Client{BaseURL: registry.URL}, nil)
+	u.Connected = func(string) error { t.Fatal("cancelled approval adopted a domain"); return nil }
+	failRelease = false
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st.Snapshot().Name != "" {
+		t.Fatal("disconnect was not retried")
+	}
+}
+
+func TestManagedReplacementAndConditionalCandidateCancellation(t *testing.T) {
+	releases, claims := 0, 0
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/name" {
+			releases++
+			return
+		}
+		if r.URL.Path != "/v1/claim" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		claims++
+		w.WriteHeader(428)
+		_, _ = w.Write([]byte(`{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=test","challenge":"nonce","expiresAt":2000000600}`))
+	}))
+	defer registry.Close()
+	u, st := emptyUpdaterFor(t, registry)
+	u.Now = func() time.Time { return time.Unix(2000000000, 0) }
+	_ = st.Set("newname", "token")
+	if err := u.Replace(context.Background(), "oldname", "server"); err == nil {
+		t.Fatal("expected account approval")
+	}
+	if releases != 1 || claims != 1 || st.Snapshot().Name != "oldname" {
+		t.Fatal("connected target was not replaced")
+	}
+	if err := u.Replace(context.Background(), "another", "server"); err == nil {
+		t.Fatal("expected account approval")
+	}
+	if err := u.CancelCandidate(context.Background(), "oldname"); err != nil {
+		t.Fatal(err)
+	}
+	if st.Snapshot().Name != "another" || releases != 2 {
+		t.Fatal("stale cancellation removed new candidate")
+	}
+	if err := u.CancelCandidate(context.Background(), "another"); err != nil {
+		t.Fatal(err)
+	}
+	if st.Snapshot().Name != "" || releases != 3 {
+		t.Fatal("pending candidate not cancelled")
+	}
+}
+
+func TestCustomSwitchSerializesAgainstManagedCompletion(t *testing.T) {
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"alice","ip":"203.0.113.7"}`))
+	}))
+	defer registry.Close()
+	u, st := emptyUpdaterFor(t, registry)
+	_ = st.BeginClaim("alice", "token", "server")
+	_ = st.change(func(s *State) { s.Approved = true })
+	entered, finish := make(chan struct{}), make(chan struct{})
+	domain := "old.example.com"
+	u.Connected = func(name string) error { close(entered); <-finish; domain = name; return nil }
+	tickDone := make(chan error, 1)
+	go func() { tickDone <- u.Tick(context.Background()) }()
+	<-entered
+	switchDone := make(chan error, 1)
+	go func() {
+		switchDone <- u.ChangeDomain(context.Background(), func() error { domain = "custom.example.com"; return nil })
+	}()
+	close(finish)
+	if err := <-tickDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-switchDone; err != nil {
+		t.Fatal(err)
+	}
+	if domain != "custom.example.com" {
+		t.Fatalf("background completion replaced custom choice: %s", domain)
+	}
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if domain != "custom.example.com" {
+		t.Fatal("later tick repeated adoption")
+	}
+}
+
+func TestCancelledCandidateIsNotResurrectedByBootSeed(t *testing.T) {
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "DELETE" || r.URL.Path != "/v1/name" {
+			t.Errorf("boot resurrected cancelled enrollment: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer registry.Close()
+	u, st := emptyUpdaterFor(t, registry)
+	_ = st.BeginClaim("alice", "token", "server")
+	if err := u.CancelCandidate(context.Background(), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(st.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u = NewUpdater(reloaded, &Client{BaseURL: registry.URL}, nil)
+	if err := u.Take(context.Background(), "alice", "server"); err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Snapshot().Name != "" {
+		t.Fatal("boot restaged a cancelled name")
+	}
+}
+
+func TestCustomObservationCannotHideManagedIPChangeDuringAdoptionRetry(t *testing.T) {
+	updates := 0
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/claim" {
+			w.WriteHeader(201)
+		}
+		if r.URL.Path == "/v1/update" {
+			updates++
+		}
+		_, _ = w.Write([]byte(`{"name":"alice","ip":"203.0.113.7"}`))
+	}))
+	defer registry.Close()
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	defer provider.Close()
+	u, st := emptyUpdaterFor(t, registry)
+	u.Domain = func() string { return "old.example.com" }
+	u.RecipeHTTP = provider.Client()
+	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
+		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
+	}
+	_ = st.change(func(s *State) {
+		s.Custom = &HTTPConfig{Mode: "custom", Domain: "old.example.com", Requests: []HTTPRequest{{Method: "PUT", URL: provider.URL}}}
+	})
+	u.Connected = func(string) error { return errors.New("temporary adoption failure") }
+	_ = u.Choose(context.Background(), "alice", "server")
+	if updates != 1 {
+		t.Fatal("first publication missing")
+	}
+	u.addr = func(context.Context) (string, bool) { return "203.0.113.8", true }
+	u.Connected = func(string) error { return nil }
+	if err := u.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if updates != 2 {
+		t.Fatal("custom observation hid the managed DNS IP change")
+	}
+}

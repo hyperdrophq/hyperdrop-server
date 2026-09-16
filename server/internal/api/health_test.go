@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/store"
 )
@@ -320,4 +321,40 @@ func healthField(t *testing.T, h http.Handler, key string) any {
 		t.Fatal(err)
 	}
 	return out[key]
+}
+
+func TestHealthDoesNotAdoptUnapprovedOrReleasedManagedDomain(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upd := ddns.NewUpdater(ds, &ddns.Client{}, nil)
+	h := New(st, testUsers(t), "2.0.0", dom, upd)
+	if err := dom.Adopt("alice.hyperdrop.link"); err != nil {
+		t.Fatal(err)
+	}
+	if got := healthField(t, h, "domain"); got != nil {
+		t.Fatalf("released domain advertised: %v", got)
+	}
+	_ = ds.BeginClaim("alice", "token", "server")
+	if got := healthField(t, h, "domain"); got != nil {
+		t.Fatalf("unapproved domain advertised: %v", got)
+	}
+	_ = dom.Adopt("custom.example.com")
+	if got := healthField(t, h, "domain"); got != "custom.example.com" {
+		t.Fatalf("live custom domain hidden: %v", got)
+	}
+	_ = dom.Adopt("alice.hyperdrop.link")
+	_ = ds.ConfirmClaim()
+	if got := healthField(t, h, "domain"); got != "alice.hyperdrop.link" {
+		t.Fatalf("approved domain hidden: %v", got)
+	}
 }

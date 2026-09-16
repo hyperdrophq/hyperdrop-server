@@ -265,7 +265,11 @@ func (u *Updater) customTick(ctx context.Context) error {
 			return u.failure(ctx, "DDNS credentials have expired", now+3600, true)
 		}
 		// Reconcile every twelve hours, including records edited elsewhere.
-		due := s.Connectivity.LastSuccess == 0 || ip != s.LastProbe || now-s.Connectivity.LastSuccess >= int64(Heartbeat/time.Second)
+		lastProbe := s.LastProbe
+		if s.Pending {
+			lastProbe = s.CustomLastProbe
+		}
+		due := s.Connectivity.LastSuccess == 0 || ip != lastProbe || now-s.Connectivity.LastSuccess >= int64(Heartbeat/time.Second)
 		if due {
 			if err := u.store.change(func(s *State) {
 				s.Connectivity.LastAttempt = now
@@ -301,7 +305,11 @@ func (u *Updater) customTick(ctx context.Context) error {
 				}
 			}
 			if err := u.store.change(func(s *State) {
-				s.LastProbe = ip
+				if s.Pending {
+					s.CustomLastProbe = ip
+				} else {
+					s.LastProbe = ip
+				}
 				s.Connectivity.LastSuccess = now
 				s.Connectivity.NextAttempt = 0
 				addEvent(&s.Connectivity, now, "update-accepted", "Provider accepted all requests; checking DNS and HTTPS")

@@ -34,17 +34,23 @@ func ValidName(name string) bool {
 // State persists the machine connection and its last DNS observations. Account
 // ownership lives in the names service and does not expire.
 type State struct {
-	Custom       *HTTPConfig  `json:"custom,omitempty"`
-	Connectivity Connectivity `json:"connectivity,omitempty"`
-	Name         string       `json:"name"`
-	Token        string       `json:"token"`
-	Pending      bool         `json:"pending,omitempty"`
-	Enrollment   *Enrollment  `json:"enrollment,omitempty"`
-	ServerID     string       `json:"serverID,omitempty"`
-	LastUpdate   int64        `json:"lastUpdate,omitempty"`
-	LastIP       string       `json:"lastIP,omitempty"`
-	LastProbe    string       `json:"lastProbe,omitempty"`
-	LastError    string       `json:"lastError,omitempty"`
+	Custom          *HTTPConfig  `json:"custom,omitempty"`
+	Connectivity    Connectivity `json:"connectivity,omitempty"`
+	Name            string       `json:"name"`
+	Token           string       `json:"token"`
+	Disconnected    bool         `json:"disconnected,omitempty"`
+	Cancelled       bool         `json:"cancelled,omitempty"`
+	Approved        bool         `json:"approved,omitempty"`
+	Pending         bool         `json:"pending,omitempty"`
+	Enrollment      *Enrollment  `json:"enrollment,omitempty"`
+	ServerID        string       `json:"serverID,omitempty"`
+	RetryAt         int64        `json:"retryAt,omitempty"`
+	ManagedFailures int          `json:"managedFailures,omitempty"`
+	LastUpdate      int64        `json:"lastUpdate,omitempty"`
+	LastIP          string       `json:"lastIP,omitempty"`
+	CustomLastProbe string       `json:"customLastProbe,omitempty"`
+	LastProbe       string       `json:"lastProbe,omitempty"`
+	LastError       string       `json:"lastError,omitempty"`
 }
 
 type Store struct {
@@ -89,7 +95,7 @@ func (s *Store) BeginClaim(name, token, serverID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token),
-		Pending: true, ServerID: strings.TrimSpace(serverID), Custom: s.st.Custom, Connectivity: s.st.Connectivity}
+		CustomLastProbe: s.st.LastProbe, Pending: true, ServerID: strings.TrimSpace(serverID), Custom: s.st.Custom, Connectivity: s.st.Connectivity}
 	if err := s.write(next); err != nil {
 		return err
 	}
@@ -105,6 +111,7 @@ func (s *Store) ConfirmClaim() error {
 	}
 	next := s.st
 	next.Pending = false
+	next.Approved = false
 	next.Custom = nil
 	next.Connectivity = Connectivity{}
 	next.Enrollment = nil
@@ -129,12 +136,17 @@ func (s *Store) Set(name, token string) error {
 	return nil
 }
 
-func (s *Store) Clear() error {
+func (s *Store) Clear() error { return s.clear(false) }
+
+func (s *Store) Disconnect() error { return s.clear(true) }
+
+func (s *Store) clear(disconnected bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := State{Connectivity: s.st.Connectivity}
+	next := State{Connectivity: s.st.Connectivity, Disconnected: disconnected}
 	if s.st.Pending {
 		next.Custom = s.st.Custom
+		next.LastProbe = s.st.CustomLastProbe
 	}
 	if err := s.write(next); err != nil {
 		return err
@@ -159,6 +171,8 @@ func (s *Store) Record(ip, probe string, at int64, failure string) error {
 		next.LastError = failure
 	} else {
 		next.LastError = ""
+		next.RetryAt = 0
+		next.ManagedFailures = 0
 		next.LastUpdate = at
 		next.LastIP = ip
 		next.LastProbe = probe

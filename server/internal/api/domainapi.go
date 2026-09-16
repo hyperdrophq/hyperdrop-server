@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net/http"
+	"strings"
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
@@ -55,7 +55,18 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		set = func(_ context.Context, d string) error { return h.dom.Adopt(d) }
 	}
 	var np *domain.ErrNotPointing
-	switch err := set(context.WithoutCancel(r.Context()), req.Domain); {
+	apply := func() error { return set(context.WithoutCancel(r.Context()), req.Domain) }
+	var applyErr error
+	if h.ddns != nil {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(req.Domain, ".")), "."+ddns.Zone) {
+			writeError(w, 400, "connect managed domains through account approval")
+			return
+		}
+		applyErr = h.ddns.ChangeDomain(context.WithoutCancel(r.Context()), apply)
+	} else {
+		applyErr = apply()
+	}
+	switch err := applyErr; {
 	case errors.Is(err, domain.ErrBadDomain):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrNoTLS):
@@ -65,17 +76,6 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		// A free name outlives the domain change that supersedes it: links
-		// already issued under it must keep answering, so the server goes on
-		// holding a certificate for it. The ddns state is deliberately
-		// untouched; giving a name up is DELETE /api/ddns and nothing else.
-		if h.ddns != nil && h.dom != nil {
-			if st := h.ddns.Store().Snapshot(); st.Name != "" && h.dom.Manage != nil {
-				if err := h.dom.Manage(ddns.FQDN(st.Name)); err != nil {
-					log.Printf("ddns: keeping a certificate for %s: %v", ddns.FQDN(st.Name), err)
-				}
-			}
-		}
 		writeJSON(w, http.StatusOK, h.domainOut())
 	}
 }

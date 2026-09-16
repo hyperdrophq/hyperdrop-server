@@ -117,8 +117,7 @@ func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, 
 // Take claims a name for this install and starts holding it: durably stage a
 // generated token, claim idempotently, confirm locally, then post the first
 // update so the address is published.
-// Adoption is the caller's, because boot and PUT /api/ddns adopt at
-// different moments.
+// Completion waits until the Connected callback is installed at boot.
 //
 // A name already held is left exactly as it is. Without that a restart
 // would claim again on every boot, burning the per-address limit against a
@@ -127,6 +126,9 @@ func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
 	st := u.store.Snapshot()
+	if st.Disconnected {
+		return nil
+	}
 	if st.Pending && st.Name == name {
 		return u.finishClaimLocked(ctx, st)
 	}
@@ -148,41 +150,47 @@ func (u *Updater) beginClaimLocked(ctx context.Context, name, serverID string) e
 }
 
 func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
-	_, err := u.names.Claim(ctx, st.Name, st.ServerID, st.Token)
-	if err != nil {
-		var approval *ServiceError
-		if errors.As(err, &approval) && approval.Code == "account-required" {
-			if saveErr := u.rememberEnrollment(approval); saveErr != nil {
-				return saveErr
+	if st.Cancelled {
+		return errors.New("the previous connection is being cancelled; retry after disconnect completes")
+	}
+	if !st.Approved {
+		_, err := u.names.Claim(ctx, st.Name, st.ServerID, st.Token)
+		if err != nil {
+			var approval *ServiceError
+			if errors.As(err, &approval) && approval.Code == "account-required" {
+				if saveErr := u.rememberEnrollment(approval); saveErr != nil {
+					return saveErr
+				}
 			}
+			u.lastClaimError = err.Error()
+			if errors.Is(err, ErrNameTaken) || errors.Is(err, ErrNameRefused) || errors.Is(err, ErrClaimRateLimited) {
+				_ = u.store.Clear()
+			}
+			return err
 		}
-		// Store.Record is a no-op with no name held, and a refused claim
-		// leaves no name held, so the reason is kept here instead of on
-		// the store: ddnsOut reports it when the store holds no name.
-		u.lastClaimError = err.Error()
-		if errors.Is(err, ErrNameTaken) || errors.Is(err, ErrNameRefused) || errors.Is(err, ErrClaimRateLimited) {
-			_ = u.store.Clear()
+		// Approval is durable, but the transition is still pending until the
+		// first publication and domain/certificate adoption both succeed.
+		if err := u.store.change(func(s *State) { s.Approved = true; s.Enrollment = nil }); err != nil {
+			return err
 		}
-		return err
+		u.lastClaimError = ""
+		u.failStreak = 0
+		u.backoffUntil = time.Time{}
 	}
-	u.lastClaimError = ""
-	if err := u.store.ConfirmClaim(); err != nil {
-		return err
+	if err := u.managedPostLocked(ctx); err != nil {
+		if current := u.store.Snapshot(); current.LastUpdate == 0 || current.LastError != "" {
+			return err
+		}
 	}
-	// A name just claimed has never posted, so any backoff this updater was
-	// carrying belongs to whatever name it held before: without clearing it
-	// here, a claim that follows a failing streak (DELETE /api/ddns does not
-	// touch these fields) would skip the first publish and leave the fresh
-	// address resolving nowhere until the backoff lapses.
-	u.failStreak = 0
-	u.backoffUntil = time.Time{}
-	if err := u.postLocked(ctx); err != nil {
-		return err
-	}
+	if published := u.store.Snapshot(); published.LastUpdate == 0 || published.LastError != "" {
+		return nil
+	} // publication is backed off
 	if u.Connected != nil {
-		return u.Connected(FQDN(st.Name))
+		if err := u.Connected(FQDN(st.Name)); err != nil {
+			return err
+		}
 	}
-	return nil
+	return u.store.ConfirmClaim()
 }
 
 // Choose starts or retries account approval for this server. Disconnect an
@@ -212,6 +220,10 @@ func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 func (u *Updater) Release(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
+	return u.releaseLocked(ctx)
+}
+
+func (u *Updater) releaseLocked(ctx context.Context) error {
 	st := u.store.Snapshot()
 	if st.Name == "" || st.Token == "" {
 		return nil
@@ -219,12 +231,71 @@ func (u *Updater) Release(ctx context.Context) error {
 	if err := u.names.Release(ctx, st.Token); err != nil && !errors.Is(err, ErrReleased) && !errors.Is(err, ErrUnknownToken) {
 		return err
 	}
-	if err := u.store.Clear(); err != nil {
+	if err := u.store.Disconnect(); err != nil {
 		return err
 	}
 	u.failStreak = 0
 	u.backoffUntil = time.Time{}
 	return nil
+}
+
+// ChangeDomain serializes the user-selected domain with enrollment completion.
+// The durable cancellation intent prevents a crash or failed central disconnect
+// from letting an old approval replace the user's new custom domain later.
+func (u *Updater) ChangeDomain(ctx context.Context, change func() error) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	before := u.store.Snapshot()
+	pending := before.Pending
+	if pending {
+		if err := u.store.change(func(s *State) { s.Cancelled = true; s.Enrollment = nil }); err != nil {
+			return err
+		}
+	}
+	if err := change(); err != nil {
+		if pending {
+			_ = u.store.change(func(s *State) { s.Cancelled = before.Cancelled; s.Enrollment = before.Enrollment })
+		}
+		return err
+	}
+	if pending {
+		return u.releaseLocked(ctx)
+	}
+	return nil
+}
+
+// Replace disconnects this install only; account ownership remains unchanged.
+func (u *Updater) Replace(ctx context.Context, name, serverID string) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	st := u.store.Snapshot()
+	if st.Name != "" && st.Name != name {
+		if err := u.releaseLocked(ctx); err != nil {
+			return err
+		}
+	}
+	st = u.store.Snapshot()
+	if st.Pending {
+		return u.finishClaimLocked(ctx, st)
+	}
+	if st.Name == name && st.Token != "" {
+		return u.managedPostLocked(ctx)
+	}
+	return u.beginClaimLocked(ctx, name, serverID)
+}
+
+// CancelCandidate is conditional: an old UI task cannot cancel a later name.
+func (u *Updater) CancelCandidate(ctx context.Context, name string) error {
+	u.tickMu.Lock()
+	defer u.tickMu.Unlock()
+	st := u.store.Snapshot()
+	if st.Name != name || !st.Pending {
+		return nil
+	}
+	if err := u.store.change(func(s *State) { s.Cancelled = true; s.Enrollment = nil }); err != nil {
+		return err
+	}
+	return u.releaseLocked(ctx)
 }
 
 // LastClaimError is why the most recent claim was refused, or empty if none
@@ -253,9 +324,22 @@ func (u *Updater) postLocked(ctx context.Context) error {
 		return nil
 	}
 	st := u.store.Snapshot()
-	if st.Pending {
-		return u.finishClaimLocked(ctx, st)
+	if st.Cancelled {
+		return u.releaseLocked(ctx)
 	}
+	if st.Pending {
+		// The selected custom domain remains live throughout approval and
+		// publication retries. Its provider must continue receiving IP moves.
+		if st.Custom != nil {
+			_ = u.customTick(ctx)
+		}
+		return u.finishClaimLocked(ctx, u.store.Snapshot())
+	}
+	return u.managedPostLocked(ctx)
+}
+
+func (u *Updater) managedPostLocked(ctx context.Context) error {
+	st := u.store.Snapshot()
 	if st.Name == "" || st.Token == "" {
 		if u.Domain != nil && u.Domain() != "" {
 			return u.customTick(ctx)
@@ -263,11 +347,11 @@ func (u *Updater) postLocked(ctx context.Context) error {
 		return nil
 	}
 	nowTime := u.Now()
-	if st.LastError != "" && st.Connectivity.NextAttempt > nowTime.Unix() {
+	if st.LastError != "" && st.RetryAt > nowTime.Unix() {
 		return nil
 	}
 	if u.failStreak == 0 && st.LastError != "" {
-		u.failStreak = st.Connectivity.Failures
+		u.failStreak = st.ManagedFailures
 	}
 	if u.failStreak > 0 && nowTime.Before(u.backoffUntil) {
 		// A consecutive failure is backing this tick off: attempting again
@@ -313,6 +397,7 @@ func (u *Updater) postLocked(ctx context.Context) error {
 		if errors.As(err, &serviceErr) && serviceErr.RetryAfter > u.backoffUntil.Unix() {
 			u.backoffUntil = time.Unix(serviceErr.RetryAfter, 0)
 		}
+		_ = u.store.change(func(s *State) { s.RetryAt = u.backoffUntil.Unix(); s.ManagedFailures = u.failStreak })
 		_ = u.failure(ctx, err.Error(), u.backoffUntil.Unix(), errors.Is(err, ErrReleased) || errors.Is(err, ErrUnknownToken))
 		return err
 	}

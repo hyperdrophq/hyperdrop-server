@@ -423,13 +423,14 @@ func main() {
 		return ip, err == nil
 	})
 	dom.BehindNAT = bc.BehindNAT
+	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
 	updater.ServerID = st.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
 	// and carried in GET /api/ddns: the server still boots and serves over
 	// its IP, it simply does not hold the name it was asked to.
-	if bc.DDNSName != "" {
+	if bc.DDNSName != "" && (dom.Current() == "" || domainName == ddns.FQDN(bc.DDNSName)) {
 		if err := updater.Take(context.Background(), bc.DDNSName, st.ServerID()); err != nil {
 			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
 		}
@@ -533,6 +534,11 @@ func main() {
 	}
 
 	updater.Connected = dom.Adopt
+	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
+		go bootstrapIPCertificate(ctx, 30*time.Second, namesClient.PublicIPv4, func(ip string) error {
+			return magic.ManageAsync(ctx, []string{ip})
+		})
+	}
 
 	// A server that already holds a name resumes its heartbeat on boot,
 	// the same way it resumes after any PUT /api/ddns: a restart must not

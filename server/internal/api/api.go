@@ -154,6 +154,9 @@ func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *d
 }
 
 func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater) *handler {
+	if upd != nil && dom != nil {
+		upd.Connected = dom.Adopt
+	}
 	st.Limits = func(owner string) (quota, maxDrop int64) {
 		u, err := um.Get(owner)
 		if err != nil {
@@ -477,7 +480,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// cannot read that route and most needs this. It discloses nothing, the TLS
 	// certificate presents the same name to anyone who connects on 443, and
 	// og:url embeds it in every unfurl.
-	if d := h.dom.Current(); d != "" {
+	if d := h.advertisedDomain(); d != "" {
 		out["domain"] = d
 	}
 	// The read-only freeze is the ONE thing that unmasks a migrated-away
@@ -1762,4 +1765,17 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any
 // (e.g. "quota" → the app words the failure as a quota, not a full disk).
 func writeErrorCode(w http.ResponseWriter, code int, errCode, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg, "code": errCode})
+}
+
+// Pending or disconnected managed domains must not pull a direct-IP client
+// back onto an unapproved name or a released name still cached in DNS.
+func (h *handler) advertisedDomain() string {
+	d := h.dom.Current()
+	if h.ddns != nil && strings.HasSuffix(d, "."+ddns.Zone) {
+		st := h.ddns.Store().Snapshot()
+		if !h.ddns.Store().Configured() || ddns.FQDN(st.Name) != d {
+			return ""
+		}
+	}
+	return d
 }

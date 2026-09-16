@@ -18,6 +18,7 @@ func (h *handler) ddnsOut() map[string]any {
 	}
 	st := h.ddns.Store().Snapshot()
 	if st.Name == "" || st.Pending {
+		out["name"] = st.Name
 		if st.Pending && st.Enrollment != nil {
 			out["name"] = st.Name
 			out["enrollment"] = map[string]any{"approvalURL": st.Enrollment.ApprovalURL, "expiresAt": st.Enrollment.ExpiresAt}
@@ -47,7 +48,8 @@ func (h *handler) getDDNS(w http.ResponseWriter, r *http.Request) {
 // putDDNS starts account approval, then adopts the domain after publication.
 func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name string `json:"name"`
+		Name    string `json:"name"`
+		Replace bool   `json:"replace,omitempty"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 	if err != nil || len(body) == 0 || decodeNameRequest(body, &req) != nil {
@@ -66,7 +68,13 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	// Detached from the request context for the same reason PUT /api/domain
 	// is: a client disconnect must not half-apply the sequence.
 	ctx := context.WithoutCancel(r.Context())
-	if err := h.ddns.Choose(ctx, req.Name, h.st.ServerID()); err != nil {
+	choose := h.ddns.Choose
+	if req.Replace {
+		choose = h.ddns.Replace
+	}
+	// Keep retries alive even when the first claim or publication fails.
+	defer h.ddns.Start(context.Background())
+	if err := choose(ctx, req.Name, h.st.ServerID()); err != nil {
 		var serviceErr *ddns.ServiceError
 		if errors.As(err, &serviceErr) {
 			if serviceErr.Code == "account-required" {
@@ -88,12 +96,6 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.dom != nil {
-		if err := h.dom.Adopt(ddns.FQDN(req.Name)); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
 	// Resume periodic address monitoring after connection.
 	h.ddns.Start(context.Background())
 	writeJSON(w, http.StatusOK, h.ddnsOut())
@@ -121,11 +123,15 @@ func claimErrorStatus(err error) int {
 // domain switch has already installed a replacement before calling this.
 func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
 	if h.ddns != nil {
-		if err := h.ddns.Release(context.WithoutCancel(r.Context())); err != nil {
+		release := func() error { return h.ddns.Release(context.WithoutCancel(r.Context())) }
+		if name := r.URL.Query().Get("pendingName"); name != "" {
+			release = func() error { return h.ddns.CancelCandidate(context.WithoutCancel(r.Context()), name) }
+		}
+		if err := release(); err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		h.ddns.Stop()
+		h.ddns.Start(context.Background())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"configured": false})
 }

@@ -74,9 +74,5 @@ func (h *handler) availableDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, "invalid availability response")
 		return
 	}
-	s := h.ddns.Store().Snapshot()
-	if s.Name != "" && s.Name != r.URL.Query().Get("name") {
-		answer["claimable"] = map[string]any{"ok": false, "reason": "server-limit"}
-	}
 	writeJSON(w, 200, answer)
 }
