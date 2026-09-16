@@ -64,7 +64,6 @@ func (h *handler) galleryItems(sh store.Drop) []galleryItem {
 		thumbs = map[string]bool{}
 	}
 	out := make([]galleryItem, 0, len(sh.Files))
-	grant := h.grantFor(sh)
 	for _, f := range sh.Files {
 		name := path.Base(f.Path)
 		it := galleryItem{
@@ -73,7 +72,7 @@ func (h *handler) galleryItems(sh store.Drop) []galleryItem {
 			// viewURL, not a hand-built /view: an HTML file in a gallery's
 			// file list opens by PATH like it does in the listing, so its
 			// relative references resolve. Every other kind gets /view.
-			View: h.payloadURL(viewURL(sh, f, grant)),
+			View: h.payloadURL(viewURL(sh, f, "")),
 			Down: h.payloadURL("/download/" + sh.ID + "/" + f.Slug),
 		}
 		if f.Path != name {

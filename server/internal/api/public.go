@@ -46,10 +46,11 @@ type fileRoute struct {
 	// gate with a token. The DOWNLOAD route only.
 	allowBearer bool
 	// gate, when set, decides a protected drop's access in place of the
-	// cookie gate below. /site takes it: a page's relative references cannot
-	// carry a cookie, so they carry a grant in the address (siteGate). It
-	// answers proven when the request already holds one, and done when it
-	// wrote the response itself.
+	// cookie gate below. /site takes it (siteGate): page addresses stay
+	// copyable, and sandboxed stylesheet, script and font requests prove
+	// access with the cookie plus a same-drop Referer. It answers proven
+	// when the request already holds that proof, and done when it wrote the
+	// response itself.
 	gate    func(w http.ResponseWriter, r *http.Request, sh store.Drop) (proven, done bool)
 	resolve func(*http.Request, store.Drop) resolution
 }

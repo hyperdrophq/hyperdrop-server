@@ -150,9 +150,10 @@ func sitePath(id, rel string) string {
 	return siteAddr(siteBase(id, ""), rel)
 }
 
-// siteBase is the prefix a drop's /site addresses drop: with a grant when
-// the drop is protected, so every relative reference inside a page
-// resolves to a granted address, and bare otherwise.
+// siteBase is the prefix a drop's /site addresses drop: with a grant once
+// the visitor of a protected drop has proven access, so every relative
+// reference inside a page resolves to a granted address, and bare
+// otherwise.
 func siteBase(id, grant string) string {
 	if grant == "" {
 		return "/site/" + id + "/"
@@ -166,20 +167,40 @@ func siteAddr(base, rel string) string {
 	return u.String()
 }
 
+// siteRedirect is a /site address with the request's own query kept: a
+// static site reads its query string, so the redirect that puts a page
+// under a grant must not drop it. `pw` is left behind, spent on the cookie
+// this redirect follows.
+func siteRedirect(id, grant, rest, rawQuery string) string {
+	addr := siteAddr(siteBase(id, grant), rest)
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return addr
+	}
+	q.Del("pw")
+	if len(q) == 0 {
+		return addr
+	}
+	return addr + "?" + q.Encode()
+}
+
 // A grant is the access cookie's value carried in the address instead of in
 // a cookie: "<expUnix>.<hex HMAC>", bound to the drop, its password
 // generation and an expiry by signAccess. A protected site needs it because
-// its pages run in the sandbox's opaque origin, so their stylesheet, script
-// and font requests arrive cross-site and carry no cookie, and the cookie
-// gate deliberately refuses those destinations anyway (openDests). Carried
-// in the path, the grant is inherited by every relative reference the page
-// makes. Changing the password bumps the generation and revokes every grant
-// with it, exactly as it revokes every cookie.
+// its pages run in the sandbox's opaque origin, and a subresource request
+// from such a page arrives with NEITHER the cookie NOR a Referer to stand
+// in for it (measured in Chrome: Sec-Fetch-Site: cross-site, no Cookie
+// header, no Referer, under every Referrer-Policy the page can set). The
+// grant rides the page's own address, which every relative reference
+// inherits, and it is the only proof a stylesheet, script, font or picture
+// of a protected site can carry. Changing the password bumps the generation
+// and revokes every grant with it, exactly as it revokes every cookie.
 //
-// Its cost is the one the site spec named: a granted address opens the
-// drop for anyone it is pasted to until it expires, the same 12 hours a
-// cookie lasts. Referrer-Policy: no-referrer on granted responses keeps it
-// out of the Referer of anything the page loads elsewhere.
+// What it is NOT is a way into a PAGE: siteGate opens a document through the
+// cookie gate alone, so an address copied out of the address bar asks the
+// next visitor for the password even with a live grant in it. That is the
+// difference between this and the first version of the scheme, where the
+// granted address opened everything for anyone it was pasted to.
 
 // splitGrant separates a leading grant segment from the rest of a /site
 // path. Recognition is by shape alone; whether it VERIFIES is the gate's
@@ -216,6 +237,7 @@ func isGrantShaped(seg string) bool {
 	return true
 }
 
+
 // grantFor mints a fresh grant for a protected drop, or "" for an open
 // one, whose site addresses carry none.
 func (h *handler) grantFor(sh store.Drop) string {
@@ -233,11 +255,18 @@ func (h *handler) grantFor(sh store.Drop) string {
 //   - An open drop resolves the path as given. A grant-shaped segment on it
 //     is a stale address from before the password was removed, redirected to
 //     the plain form of the same page.
-//   - A protected drop with a grant that verifies is proven, and its
-//     responses carry no Referer.
-//   - Otherwise the cookie gate decides (enforceAccess: cookie, ?pw=, or the
-//     password form), and a visitor it admits is redirected to the same page
-//     under a fresh grant, which is where the page's own references resolve.
+//   - A protected drop's SUBRESOURCES (stylesheet, script, font, picture,
+//     media) are proven by a verified grant in the path, which is the only
+//     proof they can carry: the page asking for them is sandboxed into an
+//     opaque origin, whose requests bring no cookie and no Referer.
+//   - A protected drop's PAGE is never opened by a grant alone: a document
+//     goes through the cookie gate (enforceAccess: cookie, ?pw=, or the
+//     password form), which is what keeps a copied /site address asking the
+//     next visitor for the password.
+//   - An admitted visitor is served in place when the address already
+//     carries a live grant, and redirected to a freshly granted address
+//     otherwise, since a page's relative references resolve against its own
+//     address and that is where their proof has to be.
 func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, sh store.Drop) (sc siteCtx, proven, done bool) {
 	grant, rest := splitGrant(r.PathValue("path"))
 	if sh.PasswordHash == "" {
@@ -247,15 +276,31 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, sh store.Drop
 		}
 		return siteCtx{rel: rest, base: siteBase(sh.ID, "")}, false, false
 	}
-	if grant != "" && h.accessValueValid(grant, sh.ID, sh.PasswordGen) {
+	granted := grant != "" && h.accessValueValid(grant, sh.ID, sh.PasswordGen)
+	if granted && siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		return siteCtx{rel: rest, base: siteBase(sh.ID, grant)}, true, false
 	}
 	if _, ok := h.enforceAccess(w, r, sh); !ok {
 		return sc, false, true
 	}
-	http.Redirect(w, r, siteAddr(siteBase(sh.ID, h.grantFor(sh)), rest), http.StatusFound)
+	// Serving the granted address in place is also what stops a redirect
+	// loop: a fresh grant differs from a live one only by its expiry, so a
+	// gate that always redirected would never stop minting.
+	if granted {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		return siteCtx{rel: rest, base: siteBase(sh.ID, grant)}, false, false
+	}
+	http.Redirect(w, r, siteRedirect(sh.ID, h.grantFor(sh), rest, r.URL.RawQuery), http.StatusFound)
 	return sc, false, true
+}
+
+func siteAssetDest(dest string) bool {
+	return dest == "style" || dest == "script" || dest == "font"
+}
+
+func siteGrantDest(dest string) bool {
+	return siteAssetDest(dest) || openDests[dest]
 }
 
 // siteEntryURL is the /site URL /drop/{id} opens instead of its listing, or
@@ -270,7 +315,8 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, sh store.Drop
 //     page until every asset is committed.
 //
 // A password is not a condition: it decides who may open the link, never
-// what it opens. grant is the drop's grant (grantFor), "" for an open drop.
+// what it opens. grant is empty for copyable page addresses; a leftover
+// granted bookmark is accepted only as a subresource.
 func siteEntryURL(sh store.Drop, grant string) string {
 	if sh.Entry == "" {
 		return ""
@@ -284,8 +330,9 @@ func siteEntryURL(sh store.Drop, grant string) string {
 // viewURL is a file's View link on the listing page. HTML is addressed by
 // RELPATH, because that is the only address a relative href inside it can
 // resolve against; everything else keeps the slug, which is the identity a
-// content replacement donates. On a protected drop the relpath address
-// carries the grant.
+// content replacement donates. Protected pages use the same copyable
+// relpath address as open ones: the access cookie, not a grant in the path,
+// is what lets the owner open them.
 func viewURL(sh store.Drop, f store.FileEntry, grant string) string {
 	if isHTML(f.Mime) {
 		return siteAddr(siteBase(sh.ID, grant), f.Path)
@@ -306,12 +353,13 @@ func isHTML(mimeType string) bool {
 }
 
 // siteFile serves a drop's file by relative path. A protected drop is
-// gated by siteGate rather than by the cookie: its pages are served under a
-// grant carried in the address, which their relative references inherit.
+// gated by siteGate rather than by serveFile's cookie gate: page addresses
+// stay copyable, and stylesheet, script and font requests of a sandboxed
+// page prove access with the cookie plus a same-drop Referer.
 //
 // A live drop's pages come the same way, relayed off the sharer's Mac
 // through serveFile's stream twin: the sandbox, the origin split and the
-// grant are the route's, whatever holds the bytes.
+// access cookie are the route's, whatever holds the bytes.
 func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 	var sc siteCtx
 	h.serveFile(w, r, fileRoute{inline: true,

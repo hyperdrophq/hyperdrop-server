@@ -115,7 +115,16 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 		return isStatusPath(r.URL.Path) &&
 			r.Header.Get("Sec-Fetch-Site") == "same-origin"
 	}
-	return openDests[dest]
+	if openDests[dest] {
+		return true
+	}
+	// Everything else asks to pull the response INTO a page. A protected
+	// site's own stylesheets and scripts are NOT an exception here: a
+	// sandboxed page is an opaque origin, so its subresource requests carry
+	// no cookie to honour in the first place (and no Referer to tell them
+	// apart by). They prove access with the grant in their address instead,
+	// which siteGate checks (site.go).
+	return false
 }
 
 func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {
