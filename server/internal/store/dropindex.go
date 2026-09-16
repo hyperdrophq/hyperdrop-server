@@ -60,7 +60,7 @@ func packOwnerRow(idx uint32, catch bool) uint32 {
 }
 
 func (r *listRow) ownerIdx() uint32 { return r.owner &^ catchRowBit }
-func (r *listRow) isCatch() bool  { return r.owner&catchRowBit != 0 }
+func (r *listRow) isCatch() bool    { return r.owner&catchRowBit != 0 }
 
 type dropIndex struct {
 	mu   sync.Mutex
@@ -149,7 +149,7 @@ type dropRow struct {
 	expiresAt, due   int64
 	bytes            int64
 	committed, files int32
-	catch          bool
+	catch            bool
 }
 
 func rowFor(sh Drop) dropRow {

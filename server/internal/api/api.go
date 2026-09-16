@@ -553,7 +553,7 @@ type dropOut struct {
 	// Catch marks a CATCH (a container strangers fill through the public
 	// /catch/{id} page); Note, Closed and the caps travel with it. The default
 	// listing excludes requests: clients ask for them with ?kind=catch.
-	Catch  bool   `json:"catch,omitempty"`
+	Catch    bool   `json:"catch,omitempty"`
 	Note     string `json:"note,omitempty"`
 	Closed   bool   `json:"closed,omitempty"`
 	MaxBytes int64  `json:"maxBytes,omitempty"`
@@ -688,7 +688,7 @@ func toDropOut(sh store.Drop, withOwner bool) dropOut {
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Media:   sh.Media,
 		Listing: sh.Listing,
-		Catch: sh.Catch, Note: sh.Note, Closed: sh.Closed,
+		Catch:   sh.Catch, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Source: sh.Source, SourceMissing: sh.SourceMissing, Sources: sh.SourceList(),
 		Pending: pending, Files: files, Folders: sh.Folders,
@@ -1110,7 +1110,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		// Catch creates a CATCH: a container strangers fill through the
 		// public /catch/{id} page. Note is the page's message; the caps bound
 		// what the request accepts in total (defaults when 0).
-		Catch  bool   `json:"catch"`
+		Catch    bool   `json:"catch"`
 		Note     string `json:"note"`
 		MaxBytes int64  `json:"maxBytes"`
 		MaxFiles int    `json:"maxFiles"`
@@ -1236,7 +1236,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		Entry:   req.Entry,
 		Media:   req.Media,
 		Listing: req.Listing,
-		Catch: req.Catch, Note: req.Note,
+		Catch:   req.Catch, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
 		Sources: sources}
 	for _, f := range req.Files {

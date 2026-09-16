@@ -30,7 +30,7 @@ func TestCreateCatchFieldsAndDefaults(t *testing.T) {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
-		Catch  bool   `json:"catch"`
+		Catch    bool   `json:"catch"`
 		Note     string `json:"note"`
 		Closed   bool   `json:"closed"`
 		MaxBytes int64  `json:"maxBytes"`
@@ -50,15 +50,15 @@ func TestCreateCatchFieldsAndDefaults(t *testing.T) {
 func TestCreateCatchRefusals(t *testing.T) {
 	h := newTestAPI(t)
 	for name, body := range map[string]string{
-		"manifest":         `{"name":"x","catch":true,"files":[{"path":"a.txt","size":1}]}`,
-		"entry":            `{"name":"x","catch":true,"entry":"index.html"}`,
-		"expiry":           `{"name":"x","catch":true,"expiresInSeconds":60}`,
-		"reservation":      `{"name":"x","catch":true,"reserveBytes":10}`,
-		"no name":          `{"catch":true}`,
+		"manifest":       `{"name":"x","catch":true,"files":[{"path":"a.txt","size":1}]}`,
+		"entry":          `{"name":"x","catch":true,"entry":"index.html"}`,
+		"expiry":         `{"name":"x","catch":true,"expiresInSeconds":60}`,
+		"reservation":    `{"name":"x","catch":true,"reserveBytes":10}`,
+		"no name":        `{"catch":true}`,
 		"caps off catch": `{"name":"x","maxFiles":5}`,
 		"note off catch": `{"name":"x","note":"hi"}`,
-		"negative cap":     `{"name":"x","catch":true,"maxFiles":-1}`,
-		"note too long":    `{"name":"x","catch":true,"note":"` + strings.Repeat("n", 501) + `"}`,
+		"negative cap":   `{"name":"x","catch":true,"maxFiles":-1}`,
+		"note too long":  `{"name":"x","catch":true,"note":"` + strings.Repeat("n", 501) + `"}`,
 	} {
 		if rec := doReq(t, h, "POST", "/api/drops", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: code = %d %s", name, rec.Code, rec.Body)

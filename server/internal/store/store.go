@@ -390,7 +390,7 @@ type CreateOptions struct {
 	// Catch/Note/MaxBytes/MaxFiles create a CATCH (see Drop.Catch).
 	// The API layer owns the defaults and refuses the combinations a request
 	// cannot carry (manifest, entry, expiry).
-	Catch  bool
+	Catch    bool
 	Note     string
 	MaxBytes int64
 	MaxFiles int
@@ -831,7 +831,7 @@ func (s *Store) CreateDrop(opts CreateOptions) (Drop, error) {
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
 		Media:   opts.Media,
 		Listing: opts.Listing,
-		Catch: opts.Catch, Note: opts.Note,
+		Catch:   opts.Catch, Note: opts.Note,
 		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
 		Source:  opts.Source,
 		Sources: opts.Sources,

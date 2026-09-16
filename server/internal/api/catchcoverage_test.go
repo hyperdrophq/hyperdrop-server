@@ -70,14 +70,14 @@ var routeExposure = map[string]catchExposure{
 	"GET /drop/{id}/status":        hidden,
 	// Redirects to /site/{id}/ on the id's SHAPE alone (relative references in
 	// an index need the trailing slash), without resolving the drop.
-	"GET /site/{id}":             beforeLookup,
-	"GET /site/{id}/{path...}":   hidden,
-	"GET /thumb/{id}/{slug}":     hidden,
-	"GET /view/{id}/{path...}":   hidden,
-	"GET /zip/{id}":              hidden,
+	"GET /site/{id}":               beforeLookup,
+	"GET /site/{id}/{path...}":     hidden,
+	"GET /thumb/{id}/{slug}":       hidden,
+	"GET /view/{id}/{path...}":     hidden,
+	"GET /zip/{id}":                hidden,
 	"GET /catch/{id}":              catchOwn,
 	"PUT /catch/{id}/files/{name}": catchOwn,
-	"POST /unlock/{id}":          catchOwn,
+	"POST /unlock/{id}":            catchOwn,
 }
 
 // Every registered public route is classified, and every classification is a

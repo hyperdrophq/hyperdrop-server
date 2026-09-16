@@ -68,8 +68,8 @@ var routeOrigins = map[string]originClass{
 	"/site/{id}/{path...}":     onFile,
 	"/download/{id}/{path...}": onFile,
 	"/zip/{id}":                onFile,
-	"/catch/{id}":                onApp,
-	"/catch/{id}/files/{name}":   onApp,
+	"/catch/{id}":              onApp,
+	"/catch/{id}/files/{name}": onApp,
 }
 
 // muxPatternRE pulls the method and the path out of every mux registration in
