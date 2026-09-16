@@ -121,10 +121,7 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect so a one-page drop with an entry
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
-	// A protected drop's site addresses carry a grant, minted here because
-	// loadPublicDrop has already proven this visitor's access.
-	grant := h.grantFor(sh)
-	if site := siteEntryURL(sh, grant); site != "" && r.URL.Query().Get("files") != "1" {
+	if site := siteEntryURL(sh, ""); site != "" && r.URL.Query().Get("files") != "1" {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
@@ -162,7 +159,7 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 			total += f.Size
 			e := folderEntry{Path: f.Path, Size: f.Size}
 			if rest, ok := strings.CutPrefix(f.Path, prefix); ok && !strings.Contains(rest, "/") {
-				e.View = viewURL(sh, f, grant)
+				e.View = viewURL(sh, f, "")
 				e.Down = "/download/" + id + "/" + f.Slug
 			}
 			if !yield(e) {
@@ -182,7 +179,7 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	page.Crumbs = crumbsFor(id, title, dir, filesFlag)
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
 		TotalSize: humanSize(total), Page: page,
-		Site:    siteEntryURL(sh, grant),
+		Site:    siteEntryURL(sh, ""),
 		Gallery: galleryBackURL(sh),
 		Offline: sh.LiveDrop && !h.liveDropReg.Online(sh.ID),
 		OG:      h.dropCard(r, sh).tags()}

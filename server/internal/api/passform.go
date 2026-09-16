@@ -115,7 +115,14 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 		return isStatusPath(r.URL.Path) &&
 			r.Header.Get("Sec-Fetch-Site") == "same-origin"
 	}
-	return openDests[dest]
+	if openDests[dest] {
+		return true
+	}
+	// A sandboxed site page is an opaque origin, so its stylesheet, script
+	// and font requests arrive cross-site and would otherwise drop the
+	// cookie. Honour it only when the Referer is a /site page of the SAME
+	// drop: another unlocked drop's page cannot pull this drop's scripts.
+	return siteAssetDest(dest) && siteRefererSameDrop(r)
 }
 
 func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {
