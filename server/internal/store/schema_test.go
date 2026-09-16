@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-func TestMigrateStampsFreshDir(t *testing.T) {
+func TestPrepareSchemaStampsFreshDir(t *testing.T) {
 	s, _ := New(t.TempDir())
-	if err := s.Migrate(); err != nil {
+	if err := s.PrepareSchema(); err != nil {
 		t.Fatal(err)
 	}
 	v, err := s.SchemaVersion()
@@ -18,39 +18,78 @@ func TestMigrateStampsFreshDir(t *testing.T) {
 		t.Fatalf("schema = %d err %v, want %d", v, err, currentSchema)
 	}
 	// Idempotent: second run is a no-op.
-	if err := s.Migrate(); err != nil {
+	if err := s.PrepareSchema(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestMigrateRestampsOlderStamp(t *testing.T) {
+func TestPrepareSchemaRefusesZeroStamp(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := New(dir)
 	os.WriteFile(filepath.Join(dir, "schema"), []byte("0\n"), 0o644)
-	if err := s.Migrate(); err != nil {
-		t.Fatal(err)
+	if err := s.PrepareSchema(); !errors.Is(err, ErrSchemaTooOld) {
+		t.Fatalf("err = %v, want ErrSchemaTooOld", err)
 	}
-	if v, _ := s.SchemaVersion(); v != currentSchema {
-		t.Fatalf("schema = %d, want %d", v, currentSchema)
+	if v, _ := s.SchemaVersion(); v != 0 {
+		t.Fatalf("schema = %d, want unchanged zero stamp", v)
 	}
 }
 
-func TestMigrateRefusesNewerSchema(t *testing.T) {
+func TestPrepareSchemaRefusesNewerSchema(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := New(dir)
 	os.WriteFile(filepath.Join(dir, "schema"), []byte(fmt.Sprintf("%d\n", currentSchema+5)), 0o644)
-	err := s.Migrate()
+	err := s.PrepareSchema()
 	if !errors.Is(err, ErrSchemaTooNew) {
 		t.Fatalf("err = %v, want ErrSchemaTooNew", err)
 	}
 }
 
-func TestMigrateRejectsCorruptStamp(t *testing.T) {
+func TestPrepareSchemaRejectsCorruptStamp(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := New(dir)
 	os.WriteFile(filepath.Join(dir, "schema"), []byte("not-a-number\n"), 0o644)
-	if err := s.Migrate(); err == nil {
+	if err := s.PrepareSchema(); err == nil {
 		t.Fatal("corrupt stamp must refuse to load")
+	}
+}
+
+func TestPrepareSchemaRefusesUnstampedExistingData(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRecord := filepath.Join(dir, "drops", "old-record")
+	if err := os.Mkdir(oldRecord, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []func() error{s.CheckSchema, s.PrepareSchema} {
+		if err := check(); !errors.Is(err, ErrSchemaTooOld) {
+			t.Fatalf("err = %v, want ErrSchemaTooOld", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "schema")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal wrote a schema stamp: %v", err)
+	}
+}
+
+func TestPrepareSchemaAcceptsFreshProvisioningInfrastructure(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"update", "certmagic"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "domain"), []byte("drop.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrepareSchema(); err != nil {
+		t.Fatalf("fresh provisioned volume: %v", err)
 	}
 }
 
@@ -81,10 +120,10 @@ func TestCheckSchemaIsReadOnly(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := New(dir)
 	os.WriteFile(filepath.Join(dir, "schema"), []byte("0\n"), 0o644)
-	if err := s.CheckSchema(); err != nil {
-		t.Fatal(err)
+	if err := s.CheckSchema(); !errors.Is(err, ErrSchemaTooOld) {
+		t.Fatalf("err = %v, want ErrSchemaTooOld", err)
 	}
-	// Unlike Migrate, CheckSchema must NOT bump the stamp.
+	// Unlike PrepareSchema, CheckSchema must NOT bump the stamp.
 	if v, _ := s.SchemaVersion(); v != 0 {
 		t.Fatalf("schema = %d, want 0 (CheckSchema must not write)", v)
 	}
@@ -100,7 +139,7 @@ func TestOldNamingSchemaIsRefusedWithoutChangingData(t *testing.T) {
 	if err := os.WriteFile(stamp, []byte("2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, check := range []func() error{s.CheckSchema, s.Migrate} {
+	for _, check := range []func() error{s.CheckSchema, s.PrepareSchema} {
 		if err := check(); err == nil {
 			t.Fatal("the old naming schema must be refused, not silently opened or restamped")
 		}

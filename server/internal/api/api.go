@@ -1423,10 +1423,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return // decodeBody has already answered
 	}
 	defer cleanup()
-	expected := r.ContentLength
-	if decoded {
-		expected = -1 // wire length says nothing about the stored (original) size
-	}
+	_ = decoded // decoded bodies still use the original-byte Upload-Total
 
 	// What the client says this file was ENCODED FROM. Query parameters rather
 	// than headers to sit beside ?replaces= and ?replaceAll=, and both are
@@ -1446,49 +1443,53 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Offset mode (resumable): Upload-Offset + Upload-Total headers append to
-	// the pending .part; header-less PUT keeps legacy full-replace semantics.
+	// Every upload is resumable: Upload-Offset + Upload-Total append to the
+	// pending .part and commit once the declared total arrives.
 	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
-	if (offH == "") != (totH == "") {
-		writeError(w, http.StatusBadRequest, "Upload-Offset and Upload-Total must be sent together")
+	if offH == "" || totH == "" {
+		writeError(w, http.StatusBadRequest, "Upload-Offset and Upload-Total are required")
 		return
 	}
-	if offH != "" {
-		offset, err1 := strconv.ParseInt(offH, 10, 64)
-		total, err2 := strconv.ParseInt(totH, 10, 64)
-		if err1 != nil || err2 != nil || offset < 0 || total <= 0 || offset > total {
-			writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
+	offset, err1 := strconv.ParseInt(offH, 10, 64)
+	total, err2 := strconv.ParseInt(totH, 10, 64)
+	if err1 != nil || err2 != nil || offset < 0 || total < 0 || offset > total {
+		writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
+		return
+	}
+	if total == 0 {
+		var probe [1]byte
+		if n, readErr := body.Read(probe[:]); n != 0 || !errors.Is(readErr, io.EOF) {
+			writeError(w, http.StatusBadRequest, "body exceeds Upload-Total")
 			return
 		}
-		entry, committed, err := h.st.AddFileAt(id, rel, body, offset, total, cm)
-		var oe *store.OffsetError
-		switch {
-		case errors.As(err, &oe):
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
-		case err != nil:
+		entry, err := h.st.AddFile(id, rel, body, 0, cm)
+		if err != nil {
 			h.writeUploadError(w, err)
-		case !committed:
-			writeJSON(w, http.StatusAccepted, map[string]any{"offset": entry.Size})
-		default:
-			entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
-			if !ok {
-				return
-			}
-			h.writeUploadDone(w, entry)
+			return
 		}
+		entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
+		if !ok {
+			return
+		}
+		h.writeUploadDone(w, entry)
 		return
 	}
-
-	entry, err := h.st.AddFile(id, rel, body, expected, cm)
-	if err != nil {
+	entry, committed, err := h.st.AddFileAt(id, rel, body, offset, total, cm)
+	var oe *store.OffsetError
+	switch {
+	case errors.As(err, &oe):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
+	case err != nil:
 		h.writeUploadError(w, err)
-		return
+	case !committed:
+		writeJSON(w, http.StatusAccepted, map[string]any{"offset": entry.Size})
+	default:
+		entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
+		if !ok {
+			return
+		}
+		h.writeUploadDone(w, entry)
 	}
-	entry, ok = h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
-	if !ok {
-		return
-	}
-	h.writeUploadDone(w, entry)
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
@@ -1677,11 +1678,9 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
 }
 
-// validUploadSession bounds the client-minted upload-session identity: absent
-// is fine (a sessionless legacy client), anything present must look like the
-// opaque token it is meant to be, never free text.
+// validUploadSession bounds the required client-minted upload-session identity.
 func validUploadSession(s string) bool {
-	if len(s) > 64 {
+	if len(s) < 6 || len(s) > 64 {
 		return false
 	}
 	for _, c := range s {

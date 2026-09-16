@@ -1,5 +1,5 @@
-// Data-schema versioning: <dataDir>/schema holds an integer stamp. There is one
-// schema (see currentSchema); the binary refuses any other nonzero stamp and stamps a fresh volume at boot.
+// Data-schema versioning: <dataDir>/schema holds an integer stamp. The binary
+// refuses every other stamp and stamps a fresh, record-free volume at boot.
 package store
 
 import (
@@ -11,22 +11,20 @@ import (
 	"strings"
 )
 
-// currentSchema is the data layout this binary writes. HyperDrop has never
-// been released, so there is exactly ONE schema and no history to carry: every
-// earlier numbering was development churn and is gone. The stamp exists purely
-// to prevent older or newer layouts from being interpreted as this one.
+// currentSchema is the data layout this binary writes. Schema 3 is the v2
+// baseline; its number remains distinct from earlier development layouts so
+// stale data can never be mistaken for current data.
 //
-// Bump it on a breaking data-format change. From the first release onward a bump
-// also owes a forward migration;
-// until then, a dev volume that can't be read is simply wiped.
+// A future breaking data-format change bumps this number and ships a forward
+// migration with fixture coverage. Never reset or reuse a schema number.
 const currentSchema = 3
 
 // ErrSchemaTooNew: the data dir was written by a newer server binary.
 var ErrSchemaTooNew = errors.New("data schema is newer than this server — deploy the current server version")
 
-// ErrSchemaTooOld refuses pre-release data using the previous naming contract.
-// No files are migrated or deleted automatically.
-var ErrSchemaTooOld = errors.New("data schema predates the Catch naming contract — use a fresh data directory")
+// ErrSchemaTooOld refuses data that predates the v2 baseline. No files are
+// migrated or deleted automatically.
+var ErrSchemaTooOld = errors.New("data schema predates the v2 baseline — use a fresh data directory")
 
 func (s *Store) schemaPath() string { return filepath.Join(s.dataDir, "schema") }
 
@@ -64,11 +62,45 @@ func (s *Store) schemaGuard() (int, error) {
 	if cur != 0 && cur < currentSchema {
 		return cur, fmt.Errorf("%w (data schema %d, this server requires %d)", ErrSchemaTooOld, cur, currentSchema)
 	}
+	if cur == 0 {
+		if _, err := os.Stat(s.schemaPath()); err == nil {
+			return 0, fmt.Errorf("%w (data schema 0, this server requires %d)", ErrSchemaTooOld, currentSchema)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+		hasRecords, err := s.hasUnstampedRecords()
+		if err != nil {
+			return 0, err
+		}
+		if hasRecords {
+			return 0, fmt.Errorf("%w (existing data has no schema stamp; this server requires %d)", ErrSchemaTooOld, currentSchema)
+		}
+	}
 	return cur, nil
 }
 
+// hasUnstampedRecords distinguishes product records from infrastructure state
+// that a fresh installer may create before first boot (update staging,
+// certificates, domain configuration). Only record-bearing directories make
+// a missing stamp unsafe to bless.
+func (s *Store) hasUnstampedRecords() (bool, error) {
+	for _, name := range []string{"drops", "users"} {
+		entries, err := os.ReadDir(filepath.Join(s.dataDir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if len(entries) != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // CheckSchema reports whether THIS binary can load the data as-is, WITHOUT
-// modifying the stamp (unlike Migrate). Returns ErrSchemaTooNew when the data
+// modifying the stamp (unlike PrepareSchema). Returns ErrSchemaTooNew when the data
 // is newer than this server knows. Used by the `checkschema` pre-flight so a
 // downgrade is refused before the running container is replaced.
 func (s *Store) CheckSchema() error {
@@ -76,9 +108,9 @@ func (s *Store) CheckSchema() error {
 	return err
 }
 
-// Migrate stamps the data dir at the current schema. Call before serving;
-// on error the server must not start.
-func (s *Store) Migrate() error {
+// PrepareSchema validates an existing schema stamp or stamps a fresh data
+// directory. It never migrates, deletes, or rewrites existing data.
+func (s *Store) PrepareSchema() error {
 	cur, err := s.schemaGuard()
 	if err != nil {
 		return err

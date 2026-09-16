@@ -427,10 +427,9 @@ func TestParsePoll(t *testing.T) {
 		"HYPERDROP-POLL:12:running:dead":  {12, "running", false, true},
 		"HYPERDROP-POLL:  3:0:alive":      {3, "0", true, true},
 		"HYPERDROP-POLL:4:1:dead":         {4, "1", false, true},
-		// A liveness-less marker (legacy shape) defaults to alive.
-		"HYPERDROP-POLL:5:running": {5, "running", true, true},
-		"random log line":          {0, "", false, false},
-		"HYPERDROP-POLL:xyz":       {0, "", false, false},
+		"HYPERDROP-POLL:5:running":        {0, "", false, false},
+		"random log line":                 {0, "", false, false},
+		"HYPERDROP-POLL:xyz":              {0, "", false, false},
 	} {
 		total, status, alive, ok := parsePoll(line)
 		if total != want.total || status != want.status || alive != want.alive || ok != want.ok {

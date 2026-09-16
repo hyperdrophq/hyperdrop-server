@@ -94,6 +94,7 @@ func TestUploadSessionHeaderValidation(t *testing.T) {
 	id := createDrop(t, h, "x")
 	put := "/api/drops/" + id + "/files/a.bin"
 	for _, bad := range []string{
+		"",
 		strings.Repeat("x", 65),
 		"spaces are not ok",
 		"newline\nnope",

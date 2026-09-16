@@ -77,7 +77,7 @@ func TestFinalizeGetsACertificateForTheFreeName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Migrate(); err != nil {
+	if err := st.PrepareSchema(); err != nil {
 		t.Fatal(err)
 	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")

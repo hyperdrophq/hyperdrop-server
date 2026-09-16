@@ -13,6 +13,7 @@ func doReqResume(t *testing.T, h http.Handler, path, body, offset, total string)
 	t.Helper()
 	req := httptest.NewRequest("PUT", path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Upload-Session", "test-session")
 	if offset != "" {
 		req.Header.Set("Upload-Offset", offset)
 	}
@@ -43,7 +44,7 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 	}
 
 	// Status while pending.
-	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin?session=test-session", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -73,10 +74,19 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 	}
 
 	// Status after commit reports complete with size + slug.
-	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin?session=test-session", testToken, "")
 	json.Unmarshal(rec.Body.Bytes(), &st)
 	if !st.Complete || st.Offset != 11 || st.Slug != done.Slug {
 		t.Fatalf("complete status = %+v, want offset 11 complete true slug %s", st, done.Slug)
+	}
+}
+
+func TestZeroByteUploadUsesTheSameRequiredProtocol(t *testing.T) {
+	h := newTestAPI(t)
+	id := createDrop(t, h, "empty")
+	rec := doReqResume(t, h, "/api/drops/"+id+"/files/empty.txt", "", "0", "0")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body %s", rec.Code, rec.Body)
 	}
 }
 
@@ -120,7 +130,7 @@ func TestResumableUploadHeaderValidation(t *testing.T) {
 
 func TestUploadStatusUnknownDrop404(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/api/drops/zzzzzzzzzz/uploads/a.bin", testToken, ""); rec.Code != 404 {
+	if rec := doReq(t, h, "GET", "/api/drops/zzzzzzzzzz/uploads/a.bin?session=test-session", testToken, ""); rec.Code != 404 {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
@@ -128,7 +138,7 @@ func TestUploadStatusUnknownDrop404(t *testing.T) {
 func TestUploadStatusNoPending(t *testing.T) {
 	h := newTestAPI(t)
 	id := createDrop(t, h, "x")
-	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/never.bin", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/never.bin?session=test-session", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -149,24 +159,26 @@ func TestUploadStatusRequiresAuth(t *testing.T) {
 	}
 }
 
-// Legacy header-less PUT keeps full-replace semantics even when a .part is
-// pending: it overwrites from scratch.
-func TestLegacyPutReplacesPending(t *testing.T) {
+func TestUploadRequiresOffsetTotalAndSession(t *testing.T) {
 	h := newTestAPI(t)
 	id := createDrop(t, h, "x")
 	put := "/api/drops/" + id + "/files/a.bin"
-	if rec := doReqResume(t, h, put, "1234", "0", "10"); rec.Code != 202 {
-		t.Fatalf("setup status = %d", rec.Code)
-	}
-	rec := doReq(t, h, "PUT", put, testToken, "fresh")
-	if rec.Code != 201 {
-		t.Fatalf("legacy PUT status = %d; body %s", rec.Code, rec.Body)
-	}
-	var resp struct {
-		Size int64 `json:"size"`
-	}
-	json.Unmarshal(rec.Body.Bytes(), &resp)
-	if resp.Size != 5 {
-		t.Errorf("size = %d, want 5 (full replace)", resp.Size)
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"no headers", nil},
+		{"no session", map[string]string{"Upload-Offset": "0", "Upload-Total": "5"}},
+	} {
+		req := httptest.NewRequest("PUT", put, strings.NewReader("fresh"))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		for k, v := range tc.headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 400 {
+			t.Errorf("%s: status = %d, want 400; body %s", tc.name, rec.Code, rec.Body)
+		}
 	}
 }

@@ -651,8 +651,6 @@ func pollCommand(after int64) string {
 
 // parsePoll extracts the poll status marker: total complete log lines,
 // "running" or the run's exit code, and whether the run's pid is still alive.
-// The liveness field is optional — an absent one defaults to alive so a stale
-// marker never reads as a spurious death.
 func parsePoll(line string) (total int64, status string, alive bool, ok bool) {
 	rest, found := strings.CutPrefix(line, "HYPERDROP-POLL:")
 	if !found {
@@ -666,8 +664,12 @@ func parsePoll(line string) (total int64, status string, alive bool, ok bool) {
 	if err != nil {
 		return 0, "", false, false
 	}
-	status, aliveStr, _ := strings.Cut(rest, ":")
-	return t, strings.TrimSpace(status), strings.TrimSpace(aliveStr) != "dead", true
+	status, aliveStr, found := strings.Cut(rest, ":")
+	aliveStr = strings.TrimSpace(aliveStr)
+	if !found || (aliveStr != "alive" && aliveStr != "dead") {
+		return 0, "", false, false
+	}
+	return t, strings.TrimSpace(status), aliveStr != "dead", true
 }
 
 // SudoCheckCommand verifies passwordless sudo without side effects; -n

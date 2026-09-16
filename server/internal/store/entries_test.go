@@ -148,7 +148,7 @@ func TestNewerSchemaIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(); !errors.Is(err, ErrSchemaTooNew) {
+	if err := s.PrepareSchema(); !errors.Is(err, ErrSchemaTooNew) {
 		t.Fatalf("Migrate on newer data = %v, want ErrSchemaTooNew", err)
 	}
 	if err := s.CheckSchema(); !errors.Is(err, ErrSchemaTooNew) {
@@ -166,7 +166,7 @@ func TestFreshDataDirIsStamped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Migrate(); err != nil {
+	if err := s.PrepareSchema(); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := s.SchemaVersion(); v != currentSchema {

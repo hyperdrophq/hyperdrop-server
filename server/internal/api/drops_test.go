@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,11 @@ func doReq(t *testing.T, h http.Handler, method, path, token, body string) *http
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if method == http.MethodPut && strings.HasPrefix(path, "/api/drops/") && strings.Contains(path, "/files/") {
+		req.Header.Set("Upload-Offset", "0")
+		req.Header.Set("Upload-Total", strconv.Itoa(len(body)))
+		req.Header.Set("Upload-Session", "test-session")
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

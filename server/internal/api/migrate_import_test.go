@@ -25,7 +25,7 @@ func newMigrateAPI(t *testing.T) (http.Handler, *store.Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Migrate(); err != nil {
+	if err := st.PrepareSchema(); err != nil {
 		t.Fatal(err)
 	}
 	upd, _ := testDDNS(t)
@@ -44,7 +44,7 @@ func migrateAPIWithDDNS(t *testing.T) (http.Handler, *ddns.Updater, *atomic.Int3
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Migrate(); err != nil {
+	if err := st.PrepareSchema(); err != nil {
 		t.Fatal(err)
 	}
 	upd, hits := testDDNS(t)

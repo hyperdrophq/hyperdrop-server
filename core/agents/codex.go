@@ -36,9 +36,8 @@ func (codex) hint() string {
 	return "Restart Codex or start a new Codex session to load this connection."
 }
 
-// connect appends or upgrades our table. Replacing the whole table also moves
-// legacy two-line entries onto the current timeout and approval policy while
-// preserving every neighboring Codex setting.
+// connect writes the current connection settings while preserving every
+// neighboring Codex setting.
 func (c codex) connect(e Env) error {
 	path := c.configPath(e)
 	data, err := os.ReadFile(path)

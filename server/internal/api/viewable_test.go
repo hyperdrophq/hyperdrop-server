@@ -54,7 +54,7 @@ func TestUploadStatusCarriesViewable(t *testing.T) {
 	h := newTestAPI(t)
 	id := createDrop(t, h, "v")
 	uploadEcho(t, h, id, "a.txt", "text")
-	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/a.txt", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/a.txt?session=test-session", testToken, "")
 	var st map[string]any
 	unmarshal(t, rec, &st)
 	if st["complete"] != true || st["viewable"] != true {

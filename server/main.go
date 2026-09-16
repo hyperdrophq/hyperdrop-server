@@ -42,7 +42,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "1.63.0"
+const version = "2.0.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -275,6 +275,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("opening store at %s: %v", dataDir, err)
 	}
+	// Validate or stamp the data layout before any other subsystem creates
+	// state on a fresh volume. An unstamped volume with records is refused.
+	if err := st.PrepareSchema(); err != nil {
+		log.Fatalf("data schema: %v", err)
+	}
 	roots, err := linked.FromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("linked roots: %v", err)
@@ -354,9 +359,6 @@ func main() {
 			log.Printf("drop index: volume fits again, full listing restored (%d drops)",
 				st.CountDrops())
 		}
-	}
-	if err := st.Migrate(); err != nil {
-		log.Fatalf("data migration: %v", err)
 	}
 	if err := st.BuildIndexes(); err != nil {
 		log.Fatalf("building drop indexes: %v", err)

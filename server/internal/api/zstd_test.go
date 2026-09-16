@@ -29,6 +29,7 @@ func putRaw(t *testing.T, h http.Handler, path string, body []byte, headers map[
 	t.Helper()
 	req := httptest.NewRequest("PUT", path, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Upload-Session", "zstd-test-session")
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -37,13 +38,14 @@ func putRaw(t *testing.T, h http.Handler, path string, body []byte, headers map[
 	return rec
 }
 
-func TestZstdUploadHeaderless(t *testing.T) {
+func TestZstdUpload(t *testing.T) {
 	h := newTestAPI(t)
 	id := createDrop(t, h, "z")
 	content := strings.Repeat("compressible text ", 200)
 
 	rec := putRaw(t, h, "/api/drops/"+id+"/files/a.txt", zstdBytes(t, content),
-		map[string]string{"Content-Encoding": "zstd"})
+		map[string]string{"Content-Encoding": "zstd", "Upload-Offset": "0",
+			"Upload-Total": strconv.Itoa(len(content))})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}

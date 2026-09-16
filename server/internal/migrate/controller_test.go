@@ -31,7 +31,7 @@ func sourceServer(t *testing.T) (*store.Store, *users.Manager) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Migrate(); err != nil {
+	if err := st.PrepareSchema(); err != nil {
 		t.Fatal(err)
 	}
 	um, err := users.Load(filepath.Join(dir, "users"))
