@@ -31,26 +31,20 @@ func ValidName(name string) bool {
 	return nameShape.MatchString(name) && !strings.Contains(name, "--")
 }
 
-// State is what is persisted. ExpiresAt is what the service last told us,
-// not a value computed here: when updates start failing it stops advancing,
-// which is exactly what a warning must count down to. LastIP and LastProbe
-// are observations made over separate connections and are kept apart on
-// purpose: LastIP is what the authenticated update saw, while LastProbe is
-// what the preceding credential-free /v1/ip request saw. A multi-homed
-// server can route those connections differently without its address moving.
+// State persists the machine connection and its last DNS observations. Account
+// ownership lives in the names service and does not expire.
 type State struct {
-	AssignedName string       `json:"assignedName,omitempty"`
 	Custom       *HTTPConfig  `json:"custom,omitempty"`
 	Connectivity Connectivity `json:"connectivity,omitempty"`
 	Name         string       `json:"name"`
 	Token        string       `json:"token"`
 	Pending      bool         `json:"pending,omitempty"`
+	Enrollment   *Enrollment  `json:"enrollment,omitempty"`
 	ServerID     string       `json:"serverID,omitempty"`
 	LastUpdate   int64        `json:"lastUpdate,omitempty"`
 	LastIP       string       `json:"lastIP,omitempty"`
 	LastProbe    string       `json:"lastProbe,omitempty"`
 	LastError    string       `json:"lastError,omitempty"`
-	ExpiresAt    int64        `json:"expiresAt,omitempty"`
 }
 
 type Store struct {
@@ -73,9 +67,6 @@ func Load(path string) (*Store, error) {
 	if err := json.Unmarshal(b, &s.st); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
-	if s.st.AssignedName == "" && s.st.Name != "" && !s.st.Pending {
-		s.st.AssignedName = s.st.Name
-	}
 	return s, nil
 }
 
@@ -93,12 +84,12 @@ func (s *Store) Configured() bool {
 
 // BeginClaim durably stages the locally generated token before the central
 // registry sees it. A lost response or process restart can therefore repeat
-// the exact claim without stranding a reservation whose token was never saved.
+// the exact claim without losing the credential that authenticates its connection approval.
 func (s *Store) BeginClaim(name, token, serverID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token),
-		Pending: true, ServerID: strings.TrimSpace(serverID)}
+		Pending: true, ServerID: strings.TrimSpace(serverID), Custom: s.st.Custom, Connectivity: s.st.Connectivity}
 	if err := s.write(next); err != nil {
 		return err
 	}
@@ -114,7 +105,9 @@ func (s *Store) ConfirmClaim() error {
 	}
 	next := s.st
 	next.Pending = false
-	next.AssignedName = next.Name
+	next.Custom = nil
+	next.Connectivity = Connectivity{}
+	next.Enrollment = nil
 	next.ServerID = ""
 	if err := s.write(next); err != nil {
 		return err
@@ -128,7 +121,7 @@ func (s *Store) ConfirmClaim() error {
 func (s *Store) Set(name, token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token), AssignedName: strings.ToLower(strings.TrimSpace(name)), Connectivity: s.st.Connectivity}
+	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token), Connectivity: s.st.Connectivity}
 	if err := s.write(next); err != nil {
 		return err
 	}
@@ -139,7 +132,10 @@ func (s *Store) Set(name, token string) error {
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := State{AssignedName: s.st.AssignedName, Connectivity: s.st.Connectivity}
+	next := State{Connectivity: s.st.Connectivity}
+	if s.st.Pending {
+		next.Custom = s.st.Custom
+	}
 	if err := s.write(next); err != nil {
 		return err
 	}
@@ -152,7 +148,7 @@ func (s *Store) Clear() error {
 // same tick. A failure never disturbs the last success, including
 // LastProbe, because the warning in the app counts from that and the next
 // tick's move comparison must still be against the last CONFIRMED probe.
-func (s *Store) Record(ip, probe string, at, expiresAt int64, failure string) error {
+func (s *Store) Record(ip, probe string, at int64, failure string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.st.Name == "" {
@@ -166,7 +162,6 @@ func (s *Store) Record(ip, probe string, at, expiresAt int64, failure string) er
 		next.LastUpdate = at
 		next.LastIP = ip
 		next.LastProbe = probe
-		next.ExpiresAt = expiresAt
 	}
 	if err := s.write(next); err != nil {
 		return err

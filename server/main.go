@@ -157,6 +157,18 @@ func orDefault(v, def string) string {
 
 // certSubjects: both origins always; the bare IP only when there is one, as
 // an ADDITIONAL subject (see the comment at the ManageAsync call).
+// A pending account connection must not request domain certificates before
+// the names service authorizes publication and charges certificate capacity.
+func initialCertSubjects(domainName, publicIP string, pending bool) []string {
+	if pending && strings.HasSuffix(domainName, "."+ddns.Zone) {
+		if publicIP != "" {
+			return []string{publicIP}
+		}
+		return nil
+	}
+	return certSubjects(domainName, publicIP)
+}
+
 func certSubjects(domainName, publicIP string) []string {
 	subjects := []string{domainName, api.DropHost(domainName)}
 	if isPublicIPv4(publicIP) {
@@ -512,13 +524,15 @@ func main() {
 	//
 	// Async so a transient ACME/network outage doesn't crash-loop the
 	// service; issuance retries while :80 stays up.
-	subjects := certSubjects(subject, publicIP)
+	subjects := initialCertSubjects(subject, publicIP, !dstore.Configured())
 	if err := magic.ManageAsync(context.Background(), subjects); err != nil {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
 	dom.Manage = func(d string) error {
 		return magic.ManageAsync(context.Background(), []string{d, api.DropHost(d)})
 	}
+
+	updater.Connected = dom.Adopt
 
 	// A server that already holds a name resumes its heartbeat on boot,
 	// the same way it resumes after any PUT /api/ddns: a restart must not
@@ -533,7 +547,7 @@ func main() {
 	// Without this a server that changed domain would lose the free name's
 	// certificate at its next restart, and every link issued under that name
 	// would start failing a TLS handshake instead of just going unused.
-	if st := dstore.Snapshot(); st.Name != "" && ddns.FQDN(st.Name) != dom.Current() {
+	if st := dstore.Snapshot(); !st.Pending && st.Name != "" && ddns.FQDN(st.Name) != dom.Current() {
 		if err := dom.Manage(ddns.FQDN(st.Name)); err != nil {
 			log.Printf("ddns: keeping a certificate for %s: %v", ddns.FQDN(st.Name), err)
 		}
@@ -557,6 +571,7 @@ func main() {
 	// :80 — ACME challenge + health + redirect to https.
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
+	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
 	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Host-aware: a request already addressed to one of our two names
 		// keeps it (so an http:// link to a file lands on the file origin);

@@ -204,6 +204,7 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", h.health)
+	mux.HandleFunc("GET /.well-known/hyperdrop-names", h.namesEnrollmentChallenge)
 	mux.HandleFunc("POST /api/auth/login", h.login)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
 	mux.Handle("GET /api/me", h.read(h.me))
@@ -307,10 +308,6 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/connectivity", h.adminWrite(h.putConnectivity))
 	mux.Handle("POST /api/connectivity/check", h.adminWrite(h.checkConnectivity))
 	mux.Handle("GET /api/ddns/available", h.admin(h.availableDDNS))
-	// The claim token can move the server's public address, so a device token
-	// alone is not enough to read it. The handler step-up authenticates with
-	// the caller's current password and second factor before returning it.
-	mux.Handle("POST /api/ddns/recovery-token", h.admin(h.exportDDNSRecoveryToken))
 	mux.Handle("PUT /api/ddns", h.adminWrite(h.putDDNS))
 	mux.Handle("DELETE /api/ddns", h.adminWrite(h.deleteDDNS))
 	// Source-side migration control. NOT wrapped in refuseReadOnly: the

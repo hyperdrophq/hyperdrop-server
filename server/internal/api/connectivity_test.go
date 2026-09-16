@@ -63,17 +63,17 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 	}
 }
 
-func TestFinalizeTransfersCustomConfigurationAndAssignment(t *testing.T) {
+func TestFinalizeTransfersCustomConfiguration(t *testing.T) {
 	h, u, _ := migrateAPIWithDDNS(t)
 	tok := openSession(t, h)
-	body := `{"domain":"drop.example.com","assignedName":"alice","customDNS":{"mode":"external","domain":"drop.example.com","secrets":{"token":"private"}}}`
+	body := `{"domain":"drop.example.com","customDNS":{"mode":"external","domain":"drop.example.com","secrets":{"token":"private"}}}`
 	rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, body)
 	if rec.Code != 200 {
 		t.Fatalf("finalize: %d %s", rec.Code, rec.Body)
 	}
 	s := u.Store().Snapshot()
-	if s.Custom == nil || s.Custom.Secrets["token"] != "private" || s.AssignedName != "alice" {
-		t.Fatal("DNS configuration or assignment lost in migration")
+	if s.Custom == nil || s.Custom.Secrets["token"] != "private" {
+		t.Fatal("DNS configuration lost in migration")
 	}
 	if strings.Contains(rec.Body.String(), "private") {
 		t.Fatal("finalize response leaked secret")

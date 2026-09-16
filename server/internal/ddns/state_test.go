@@ -87,24 +87,23 @@ func TestRecordKeepsTheLastSuccessAndTheLastFailureApart(t *testing.T) {
 	if err := s.Set("alice", "tok"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Record("203.0.113.7", "203.0.113.7", 1000, 5000, ""); err != nil {
+	if err := s.Record("203.0.113.7", "203.0.113.7", 1000, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.Snapshot(); got.LastIP != "203.0.113.7" || got.LastProbe != "203.0.113.7" ||
-		got.LastUpdate != 1000 || got.ExpiresAt != 5000 || got.LastError != "" {
+		got.LastUpdate != 1000 || got.LastError != "" {
 		t.Fatalf("after success: %+v", got)
 	}
 	// A failure records itself without disturbing the last success, which is
 	// what the app's warning counts down from.
-	if err := s.Record("", "", 2000, 0, "the service is unreachable"); err != nil {
+	if err := s.Record("", "", 2000, "the service is unreachable"); err != nil {
 		t.Fatal(err)
 	}
 	got := s.Snapshot()
 	if got.LastError != "the service is unreachable" {
 		t.Fatalf("lastError %q", got.LastError)
 	}
-	if got.LastUpdate != 1000 || got.LastIP != "203.0.113.7" || got.LastProbe != "203.0.113.7" ||
-		got.ExpiresAt != 5000 {
+	if got.LastUpdate != 1000 || got.LastIP != "203.0.113.7" || got.LastProbe != "203.0.113.7" {
 		t.Fatalf("a failure moved the last success: %+v", got)
 	}
 }
@@ -112,14 +111,14 @@ func TestRecordKeepsTheLastSuccessAndTheLastFailureApart(t *testing.T) {
 func TestASuccessClearsAnEarlierFailure(t *testing.T) {
 	s, _ := tempStore(t)
 	_ = s.Set("alice", "tok")
-	_ = s.Record("", "", 1000, 0, "boom")
-	_ = s.Record("203.0.113.7", "203.0.113.7", 2000, 6000, "")
+	_ = s.Record("", "", 1000, "boom")
+	_ = s.Record("203.0.113.7", "203.0.113.7", 2000, "")
 	if got := s.Snapshot(); got.LastError != "" {
 		t.Fatalf("lastError %q, want cleared", got.LastError)
 	}
 }
 
-func TestClearPreservesAssignmentButRemovesCredential(t *testing.T) {
+func TestClearRemovesTheMachineConnection(t *testing.T) {
 	s, path := tempStore(t)
 	_ = s.Set("alice", "tok")
 	if err := s.Clear(); err != nil {
@@ -129,8 +128,8 @@ func TestClearPreservesAssignmentButRemovesCredential(t *testing.T) {
 		t.Fatal("still configured after Clear")
 	}
 	reloaded, err := Load(path)
-	if err != nil || reloaded.Snapshot().AssignedName != "alice" || reloaded.Snapshot().Token != "" {
-		t.Fatalf("assignment was lost or credential retained: %v", err)
+	if err != nil || reloaded.Snapshot().Name != "" || reloaded.Snapshot().Token != "" {
+		t.Fatalf("connection was retained: %v", err)
 	}
 	// Clearing twice is not an error: the second call has nothing to do.
 	if err := s.Clear(); err != nil {

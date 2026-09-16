@@ -59,15 +59,16 @@ func (e catchExposure) String() string {
 // catch owes it. Every entry is a decision: `catchOwn` is as
 // deliberate as `hidden`, and adding a route means making one.
 var routeExposure = map[string]catchExposure{
-	"GET /":                        notDropScoped,
-	"GET /card-video.png":          notDropScoped,
-	"GET /card.png":                notDropScoped,
-	"GET /favicon.ico":             notDropScoped,
-	"GET /icon.svg":                notDropScoped,
-	"GET /card/{id}/poster.jpg":    hidden,
-	"GET /download/{id}/{path...}": hidden,
-	"GET /drop/{id}":               hidden,
-	"GET /drop/{id}/status":        hidden,
+	"GET /.well-known/hyperdrop-names": notDropScoped,
+	"GET /":                            notDropScoped,
+	"GET /card-video.png":              notDropScoped,
+	"GET /card.png":                    notDropScoped,
+	"GET /favicon.ico":                 notDropScoped,
+	"GET /icon.svg":                    notDropScoped,
+	"GET /card/{id}/poster.jpg":        hidden,
+	"GET /download/{id}/{path...}":     hidden,
+	"GET /drop/{id}":                   hidden,
+	"GET /drop/{id}/status":            hidden,
 	// Redirects to /site/{id}/ on the id's SHAPE alone (relative references in
 	// an index need the trailing slash), without resolving the drop.
 	"GET /site/{id}":               beforeLookup,

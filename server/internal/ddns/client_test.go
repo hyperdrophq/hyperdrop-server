@@ -189,24 +189,6 @@ func TestClaimCarriesTheServicesReason(t *testing.T) {
 	}
 }
 
-func TestReplaceKeepsTheBearerAndReadsTheNewName(t *testing.T) {
-	var gotAuth, gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		body, _ := readAllForTest(r)
-		gotBody = string(body)
-		_, _ = w.Write([]byte(`{"name":"bravo","fqdn":"bravo.hyperdrop.link","expiresAt":99}`))
-	}))
-	defer srv.Close()
-	got, err := (&Client{BaseURL: srv.URL}).Replace(context.Background(), "tok", "bravo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotAuth != "Bearer tok" || !strings.Contains(gotBody, `"name":"bravo"`) || got.Name != "bravo" {
-		t.Fatalf("auth %q body %q result %+v", gotAuth, gotBody, got)
-	}
-}
-
 func TestReleaseUsesTheBearerAndClassifiesACompletedRelease(t *testing.T) {
 	var gotMethod, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

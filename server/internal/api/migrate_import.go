@@ -241,9 +241,8 @@ func (m *migration) migratePutIdentity(w http.ResponseWriter, r *http.Request) {
 
 func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		CustomDNS    *ddns.HTTPConfig `json:"customDNS,omitempty"`
-		AssignedName string           `json:"assignedName,omitempty"`
-		Domain       string           `json:"domain,omitempty"`
+		CustomDNS *ddns.HTTPConfig `json:"customDNS,omitempty"`
+		Domain    string           `json:"domain,omitempty"`
 		// Certs are CertMagic storage entries: relative path → base64 bytes.
 		Certs map[string]string `json:"certs,omitempty"`
 		// DDNS is the source's free name, handed over here because this is
@@ -317,7 +316,7 @@ func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		// server manages for its own domain at boot.
 	}
 	if m.ddns != nil {
-		if err := m.ddns.ImportHTTP(in.CustomDNS, in.AssignedName); err != nil {
+		if err := m.ddns.ImportHTTP(in.CustomDNS); err != nil {
 			writeError(w, 500, "could not persist DNS handover")
 			return
 		}

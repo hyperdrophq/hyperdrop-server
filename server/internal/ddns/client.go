@@ -18,7 +18,7 @@ import (
 const DefaultBaseURL = "https://api.gethyperdrop.com"
 
 var (
-	ErrNamePermanent = errors.New("this server's free name is permanent; use the same recovery token to move it or switch to a custom domain")
+	ErrNamePermanent = errors.New("disconnect the current domain before connecting another account-owned name")
 	// ErrUnknownToken means this token names no row: the name was released
 	// and taken by somebody else, or the token was rotated elsewhere.
 	ErrUnknownToken = errors.New("ddns: the names service does not know this token")
@@ -41,9 +41,12 @@ type Client struct {
 }
 
 type ServiceError struct {
-	Code       string `json:"code"`
-	Message    string `json:"error"`
-	RetryAfter int64  `json:"retryAfter,omitempty"`
+	Code        string `json:"code"`
+	Message     string `json:"error"`
+	RetryAfter  int64  `json:"retryAfter,omitempty"`
+	ApprovalURL string `json:"approvalURL,omitempty"`
+	Challenge   string `json:"challenge,omitempty"`
+	ExpiresAt   int64  `json:"expiresAt,omitempty"`
 }
 
 func (e *ServiceError) Error() string { return e.Message }
@@ -178,14 +181,7 @@ type ClaimResult struct {
 	ExpiresAt int64  `json:"expiresAt"`
 }
 
-type ReplaceResult struct {
-	Name      string `json:"name"`
-	FQDN      string `json:"fqdn"`
-	ExpiresAt int64  `json:"expiresAt"`
-}
-
-// Claim asks the service for a name on this install's behalf. serverID is
-// what caps one active name per install, so it is always sent.
+// Claim starts or retries account approval for this machine’s connection.
 func (c *Client) Claim(ctx context.Context, name, serverID, token string) (ClaimResult, error) {
 	base := c.BaseURL
 	if base == "" {
@@ -224,7 +220,7 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 		return ClaimResult{}, fmt.Errorf("%w: %s", ErrNameRefused, serviceReason(body))
 	case http.StatusTooManyRequests:
 		return ClaimResult{}, errors.Join(ErrClaimRateLimited, registryError(resp, body))
-	case http.StatusServiceUnavailable:
+	case http.StatusServiceUnavailable, http.StatusPreconditionRequired:
 		return ClaimResult{}, registryError(resp, body)
 	default:
 		return ClaimResult{}, fmt.Errorf("ddns: the names service answered %d: %s",
@@ -238,58 +234,7 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 	return out, nil
 }
 
-// Replace atomically moves token from its active name to name. The token is
-// deliberately kept, so every recovery copy continues to work.
-func (c *Client) Replace(ctx context.Context, token, name string) (ReplaceResult, error) {
-	base := c.BaseURL
-	if base == "" {
-		base = DefaultBaseURL
-	}
-	body, err := json.Marshal(map[string]string{"name": name})
-	if err != nil {
-		return ReplaceResult{}, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/replace", bytes.NewReader(body))
-	if err != nil {
-		return ReplaceResult{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return ReplaceResult{}, err
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized:
-		return ReplaceResult{}, ErrUnknownToken
-	case http.StatusGone:
-		return ReplaceResult{}, ErrReleased
-	case http.StatusConflict:
-		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrNameTaken, serviceReason(data))
-	case http.StatusUnprocessableEntity:
-		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrNameRefused, serviceReason(data))
-	case http.StatusTooManyRequests:
-		return ReplaceResult{}, fmt.Errorf("%w: %s", ErrClaimRateLimited, serviceReason(data))
-	default:
-		return ReplaceResult{}, fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, data)
-	}
-	var out ReplaceResult
-	if err := json.Unmarshal(data, &out); err != nil {
-		return ReplaceResult{}, fmt.Errorf("ddns: unreadable answer: %w", err)
-	}
-	return out, nil
-}
-
-// Release permanently returns the token's name to the public pool. DNS is
-// removed before the registry row disappears, so a server never clears its
-// local token until this succeeds.
+// Release disconnects the machine, retaining the name in its owner’s account.
 func (c *Client) Release(ctx context.Context, token string) error {
 	base := c.BaseURL
 	if base == "" {

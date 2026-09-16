@@ -15,14 +15,7 @@ func (h *handler) getConnectivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := h.ddns.Store().Snapshot()
-	writeJSON(w, 200, map[string]any{"serverID": h.st.ServerID(), "status": h.ddns.Connectivity(), "freeNamesUsed": boolInt(s.Name != "" || s.AssignedName != ""), "freeNamesLimit": 1, "renameAllowed": false, "hasCustomConfig": s.Custom != nil, "automaticMigration": h.st.ReadOnly() && s.Connectivity.Mode == "custom", "certStatus": h.dom.CertStatus()})
-}
-
-func boolInt(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
+	writeJSON(w, 200, map[string]any{"serverID": h.st.ServerID(), "status": h.ddns.Connectivity(), "hasCustomConfig": s.Custom != nil, "automaticMigration": h.st.ReadOnly() && s.Connectivity.Mode == "custom", "certStatus": h.dom.CertStatus()})
 }
 
 func (h *handler) putConnectivity(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +75,7 @@ func (h *handler) availableDDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := h.ddns.Store().Snapshot()
-	if s.Name != "" || s.AssignedName != "" {
+	if s.Name != "" && s.Name != r.URL.Query().Get("name") {
 		answer["claimable"] = map[string]any{"ok": false, "reason": "server-limit"}
 	}
 	writeJSON(w, 200, answer)

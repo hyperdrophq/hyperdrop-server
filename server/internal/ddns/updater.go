@@ -17,8 +17,7 @@ const (
 	// names service. Five minutes detects a changed home address promptly while
 	// jittering the fleet far below a request per server per minute.
 	TickInterval = 5 * time.Minute
-	// A post happens at least this often even when nothing moved, because
-	// the service releases a name after sixty days of silence.
+	// Periodically confirm DNS even when the public address has not changed.
 	Heartbeat = 12 * time.Hour
 	// MaxBackoff caps how long a persistently failing server waits between
 	// attempts. It prevents a disconnected fleet from hammering the service
@@ -28,7 +27,8 @@ const (
 )
 
 type Updater struct {
-	RecipeHTTP *http.Client // test transport; production uses the restricted HTTPS client
+	RecipeHTTP *http.Client       // test transport; production uses the restricted HTTPS client
+	Connected  func(string) error // adopt and manage certificates after approved publication
 	Domain     func() string
 	ServerID   func() string
 	Enabled    func() bool
@@ -83,17 +83,12 @@ func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) 
 
 func (u *Updater) Store() *Store { return u.store }
 
-// Adopt takes a name and its token: it posts against the token FIRST, and
-// only once the service accepts it does it persist the name and record the
-// result. PUT /api/ddns uses this rather than Store().Set followed by Tick,
-// because persisting an unconfirmed token would leave the server reporting
-// a name it does not actually hold until someone notices and clears it by
-// hand.
+// Adopt confirms an internal machine credential during authenticated server migration.
 func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, error) {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
 	st := u.store.Snapshot()
-	if (st.Name != "" && st.Name != name) || (st.AssignedName != "" && st.AssignedName != name) {
+	if st.Name != "" && st.Name != name {
 		return UpdateResult{}, ErrNamePermanent
 	}
 	addr, known := u.addr(ctx)
@@ -102,7 +97,7 @@ func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, 
 		return UpdateResult{}, err
 	}
 	if res.Name != "" && res.Name != name {
-		return UpdateResult{}, errors.New("recovery token belongs to a different name")
+		return UpdateResult{}, errors.New("machine credential belongs to a different name")
 	}
 	if err := u.store.Set(name, token); err != nil {
 		return UpdateResult{}, err
@@ -111,7 +106,7 @@ func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, 
 	if known {
 		probe = addr
 	}
-	if err := u.store.Record(res.IP, probe, u.Now().Unix(), res.ExpiresAt, ""); err != nil {
+	if err := u.store.Record(res.IP, probe, u.Now().Unix(), ""); err != nil {
 		return UpdateResult{}, err
 	}
 	u.failStreak = 0
@@ -142,9 +137,6 @@ func (u *Updater) Take(ctx context.Context, name, serverID string) error {
 }
 
 func (u *Updater) beginClaimLocked(ctx context.Context, name, serverID string) error {
-	if assigned := u.store.Snapshot().AssignedName; assigned != "" {
-		return ErrNamePermanent
-	}
 	raw := make([]byte, 32)
 	if _, err := crand.Read(raw); err != nil {
 		return err
@@ -158,6 +150,12 @@ func (u *Updater) beginClaimLocked(ctx context.Context, name, serverID string) e
 func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 	_, err := u.names.Claim(ctx, st.Name, st.ServerID, st.Token)
 	if err != nil {
+		var approval *ServiceError
+		if errors.As(err, &approval) && approval.Code == "account-required" {
+			if saveErr := u.rememberEnrollment(approval); saveErr != nil {
+				return saveErr
+			}
+		}
 		// Store.Record is a no-op with no name held, and a refused claim
 		// leaves no name held, so the reason is kept here instead of on
 		// the store: ddnsOut reports it when the store holds no name.
@@ -178,12 +176,17 @@ func (u *Updater) finishClaimLocked(ctx context.Context, st State) error {
 	// address resolving nowhere until the backoff lapses.
 	u.failStreak = 0
 	u.backoffUntil = time.Time{}
-	return u.postLocked(ctx)
+	if err := u.postLocked(ctx); err != nil {
+		return err
+	}
+	if u.Connected != nil {
+		return u.Connected(FQDN(st.Name))
+	}
+	return nil
 }
 
-// Choose is the single product operation for a managed name. A fresh server
-// claims it itself; an existing assignment is permanent. Recovery and
-// migration transfer the same name rather than spending another reservation.
+// Choose starts or retries account approval for this server. Disconnect an
+// existing connection before choosing a different name.
 func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -194,15 +197,18 @@ func (u *Updater) Choose(ctx context.Context, name, serverID string) error {
 	if st.Pending {
 		return u.finishClaimLocked(ctx, st)
 	}
-	if st.Name == "" || st.Token == "" {
+	if st.Name == "" || st.Token == "" || st.LastError == ErrUnknownToken.Error() || st.LastError == ErrReleased.Error() {
 		return u.beginClaimLocked(ctx, name, serverID)
 	}
-	return u.postLocked(ctx)
+	err := u.postLocked(ctx)
+	if errors.Is(err, ErrUnknownToken) || errors.Is(err, ErrReleased) {
+		return u.beginClaimLocked(ctx, name, serverID)
+	}
+	return err
 }
 
-// Release removes DNS and returns the managed name to the pool before the
-// local token is forgotten. A failed central release therefore remains
-// retryable instead of silently leaking a name for sixty days.
+// Release disconnects the machine after durable central DNS cleanup. The
+// name stays owned by its account until its owner explicitly releases it.
 func (u *Updater) Release(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -296,11 +302,11 @@ func (u *Updater) postLocked(ctx context.Context) error {
 
 	_ = u.store.change(func(s *State) {
 		s.Connectivity.LastAttempt = now
-		addEvent(&s.Connectivity, now, "update-started", "Updating managed DNS reservation")
+		addEvent(&s.Connectivity, now, "update-started", "Updating managed DNS")
 	})
 	res, err := u.names.Update(ctx, st.Token)
 	if err != nil {
-		_ = u.store.Record("", "", now, 0, err.Error())
+		_ = u.store.Record("", "", now, err.Error())
 		u.failStreak++
 		u.backoffUntil = nowTime.Add(backoffFor(u.failStreak))
 		var serviceErr *ServiceError
@@ -319,7 +325,7 @@ func (u *Updater) postLocked(ctx context.Context) error {
 	if known {
 		probe = addr
 	}
-	if err := u.store.Record(res.IP, probe, now, res.ExpiresAt, ""); err != nil {
+	if err := u.store.Record(res.IP, probe, now, ""); err != nil {
 		return err
 	}
 	_ = u.store.change(func(s *State) {

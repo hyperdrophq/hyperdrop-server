@@ -171,11 +171,9 @@ func TestRecipeValidationRejectsUnsafeAndUnboundedConfiguration(t *testing.T) {
 	}
 }
 
-func TestPermanentAssignmentSurvivesReleaseAndRestart(t *testing.T) {
+func TestDisconnectAllowsAnotherAccountApprovalAfterRestart(t *testing.T) {
 	s, path := tempStore(t)
-	if err := s.Set("alice", "token"); err != nil {
-		t.Fatal(err)
-	}
+	_ = s.Set("alice", "token")
 	if err := s.Clear(); err != nil {
 		t.Fatal(err)
 	}
@@ -183,9 +181,18 @@ func TestPermanentAssignmentSurvivesReleaseAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := NewUpdater(s, &Client{}, nil)
-	if err := u.Choose(context.Background(), "bravo", "server"); !errors.Is(err, ErrNamePermanent) {
-		t.Fatalf("release/reclaim bypass: %v", err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPreconditionRequired)
+		fmt.Fprintf(w, `{"code":"account-required","approvalURL":"https://gethyperdrop.com/account/#code=new","challenge":"nonce","expiresAt":%d}`, time.Now().Add(time.Minute).Unix())
+	}))
+	defer srv.Close()
+	u := NewUpdater(s, &Client{BaseURL: srv.URL}, nil)
+	var approval *ServiceError
+	if err := u.Choose(context.Background(), "bravo", "server"); !errors.As(err, &approval) || approval.Code != "account-required" {
+		t.Fatalf("new approval: %v", err)
+	}
+	if st := s.Snapshot(); !st.Pending || st.Name != "bravo" {
+		t.Fatalf("state: %+v", st)
 	}
 }
 

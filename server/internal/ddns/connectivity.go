@@ -109,7 +109,7 @@ func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 	defer u.tickMu.Unlock()
 	st := u.store.Snapshot()
 	if st.Name != "" {
-		return errors.New("release the managed name after switching to a custom domain first")
+		return errors.New("disconnect the managed name after switching to a custom domain first")
 	}
 	if u.Domain == nil || u.Domain() != config.Domain {
 		return errors.New("configure this server's custom domain before enabling DDNS")
@@ -134,7 +134,7 @@ func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 
 // ImportHTTP is called only by the authenticated migration finalizer, after
 // domain/certificate adoption and before the destination updater starts.
-func (u *Updater) ImportHTTP(config *HTTPConfig, assigned string) error {
+func (u *Updater) ImportHTTP(config *HTTPConfig) error {
 	if config != nil {
 		if err := config.Validate(); err != nil {
 			return err
@@ -142,9 +142,6 @@ func (u *Updater) ImportHTTP(config *HTTPConfig, assigned string) error {
 	}
 	return u.store.change(func(s *State) {
 		s.Custom = config
-		if assigned != "" {
-			s.AssignedName = assigned
-		}
 		s.Connectivity = Connectivity{}
 	})
 }
