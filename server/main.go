@@ -505,10 +505,11 @@ func main() {
 		updater.CertificateEvent(event, data)
 		return nil
 	}
-	// A client that sends no SNI (a bare-IP probe, and anything behind NAT
-	// where certificate selection by local address can never match) gets the
-	// page origin's certificate.
+	// Keep the ordinary fallback stable. The selector below handles direct-IP
+	// NAT connections separately, without mutating live CertMagic configuration.
 	magic.DefaultServerName = subject
+	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
+	bootstrapTLS.observe(publicIP)
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
 	magic.Issuers = []certmagic.Issuer{acme}
 
@@ -535,8 +536,12 @@ func main() {
 
 	updater.Connected = dom.Adopt
 	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
-		go bootstrapIPCertificate(ctx, 30*time.Second, namesClient.PublicIPv4, func(ip string) error {
-			return magic.ManageAsync(ctx, []string{ip})
+		go bootstrapIPCertificate(ctx, 30*time.Second, ddns.TickInterval, namesClient.PublicIPv4, func(ip string) error {
+			if err := magic.ManageAsync(ctx, []string{ip}); err != nil {
+				return err
+			}
+			bootstrapTLS.observe(ip)
+			return nil
 		})
 	}
 
@@ -595,6 +600,7 @@ func main() {
 	httpSrv := newServer(bc.HTTPAddr, acme.HTTPChallengeHandler(httpMux))
 
 	tlsConfig := magic.TLSConfig()
+	tlsConfig.GetCertificate = bootstrapTLS.GetCertificate
 	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
 	ln, err := tls.Listen("tcp", bc.HTTPSAddr, tlsConfig)
 	if err != nil {
