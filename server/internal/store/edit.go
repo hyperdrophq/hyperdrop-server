@@ -60,8 +60,8 @@ type UpdateOptions struct {
 	Media        bool // with SetMedia: the link opens the gallery, or the listing
 	SetListing   bool
 	Listing      bool // with SetListing: a one-file drop opens its listing, or the file
-	// SetClosed/SetNote/SetNotify/SeenAt mutate a receive link
-	// (Drop.Receive); the API layer refuses them on ordinary drops.
+	// SetClosed/SetNote/SetNotify/SeenAt mutate a catch
+	// (Drop.Catch); the API layer refuses them on ordinary drops.
 	SetClosed bool
 	Closed    bool
 	SetNote   bool
@@ -265,7 +265,7 @@ func (s *Store) UpdateDrop(id string, opts UpdateOptions) (Drop, error) {
 		seen := opts.SeenAt.UTC()
 		sh.SeenAt = &seen
 	}
-	// Merely reading a receive link does not edit its content or properties.
+	// Merely reading a catch does not edit its content or properties.
 	before.SeenAt = sh.SeenAt
 	if !reflect.DeepEqual(before, sh) {
 		sh.markModified(time.Now())

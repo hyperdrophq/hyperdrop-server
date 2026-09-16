@@ -92,19 +92,19 @@ func TestFolderRouteRefusals(t *testing.T) {
 	}
 }
 
-// A receive link holds no folders.
-func TestReceiveLinkRefusesFolders(t *testing.T) {
+// A catch holds no folders.
+func TestCatchRefusesFolders(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"inbox","receive":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"inbox","catch":true}`)
 	if rec.Code != 201 {
-		t.Fatalf("create receive = %d %s", rec.Code, rec.Body)
+		t.Fatalf("create catch = %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &out)
-	if code, body := mkdirReq(t, h, out.ID, testToken, "x"); code != 400 || !strings.Contains(body, "receive") {
-		t.Errorf("create on a receive link = %d %s", code, body)
+	if code, body := mkdirReq(t, h, out.ID, testToken, "x"); code != 400 || !strings.Contains(body, "catch") {
+		t.Errorf("create on a catch = %d %s", code, body)
 	}
 }
 

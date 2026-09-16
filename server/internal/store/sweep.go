@@ -27,7 +27,7 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 	// the delete keeps its drop (recordFile holds that lock too).
 	for _, id := range s.emptyCandidateIDs(time.Now().Add(-grace)) {
 		cond := func(sh Drop) bool {
-			// A receive drop WAITS empty for a stranger to fill it: empty is
+			// A catch drop WAITS empty for a stranger to fill it: empty is
 			// its normal state, never abandonment, so the sweep must not
 			// touch it however old it grows.
 			// A LINKED drop holds no files of its own by construction: its
@@ -39,7 +39,7 @@ func (s *Store) SweepEmpty(grace time.Duration) (int, error) {
 			// it (see AbandonedUploadWindow).
 			// A drop holding explicit folders is one being built: its
 			// records are its content.
-			return !sh.Receive && !sh.Linked() && !sh.HasCommitted() && len(sh.Folders) == 0 &&
+			return !sh.Catch && !sh.Linked() && !sh.HasCommitted() && len(sh.Folders) == 0 &&
 				time.Since(sh.CreatedAt) >= grace &&
 				!s.hasRecentPart(id, AbandonedUploadWindow())
 		}

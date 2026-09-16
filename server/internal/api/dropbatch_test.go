@@ -167,12 +167,12 @@ func TestBatchEditRemovesExpiryAndReportsAMiss(t *testing.T) {
 	}
 }
 
-func TestBatchEditRefusesAReceiveLinkExpiryAndEditsTheRest(t *testing.T) {
+func TestBatchEditRefusesACatchExpiryAndEditsTheRest(t *testing.T) {
 	h := newTestAPI(t)
 	ordinary := createDrop(t, h, "files")
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"drop","receive":true}`)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"drop","catch":true}`)
 	if rec.Code != 201 {
-		t.Fatalf("receive create = %d %s", rec.Code, rec.Body)
+		t.Fatalf("catch create = %d %s", rec.Code, rec.Body)
 	}
 	var created struct {
 		ID string `json:"id"`

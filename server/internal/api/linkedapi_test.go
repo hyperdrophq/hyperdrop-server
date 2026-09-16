@@ -164,8 +164,8 @@ func TestBrowseListsOneLevelInsideAllowedRootsOnly(t *testing.T) {
 func TestCreateLinkedDropValidatesAndTakesUploadsBesideItsSource(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
 	for body, code := range map[string]int{
-		// A receive link's content is never published; a source is.
-		`{"source":"photo/2024","receive":true,"name":"n"}`: 400,
+		// A catch's content is never published; a source is.
+		`{"source":"photo/2024","catch":true,"name":"n"}`: 400,
 		// An upload cannot take a linked entry's own name (a.jpg is served
 		// by the source); a name the source does not serve is welcome.
 		`{"source":"photo/2024","files":[{"path":"a.jpg","size":1}]}`: 400,
@@ -491,13 +491,13 @@ func TestMixedDropHoldsUploadsAndSources(t *testing.T) {
 			t.Errorf("patch %s: %d, want %d (%s)", body, rec.Code, code, rec.Body)
 		}
 	}
-	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"receive":true,"name":"r"}`)
+	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"catch":true,"name":"r"}`)
 	var recv struct {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &recv)
 	if rec := doReq(t, h, "PATCH", "/api/drops/"+recv.ID, testToken, `{"sources":["photo/2024"]}`); rec.Code != 400 {
-		t.Fatalf("sources on a receive link: %d", rec.Code)
+		t.Fatalf("sources on a catch: %d", rec.Code)
 	}
 
 	// A bare single-folder drop STAYS flat when it first gains an upload:

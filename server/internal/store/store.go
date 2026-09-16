@@ -171,7 +171,7 @@ type Drop struct {
 	Entry string `json:"entry,omitempty"`
 	// Media marks a GALLERY: /drop/{id} renders the pictures instead of the
 	// file listing. Immutable after creation, and mutually exclusive with
-	// both Receive (whose content is never served publicly, so it has no page
+	// both Catch (whose content is never served publicly, so it has no page
 	// to render) and Entry (which answers the same question and would
 	// disagree).
 	//
@@ -182,32 +182,32 @@ type Drop struct {
 	// Listing forces the file listing on a drop of ONE file, which
 	// /drop/{id} otherwise redirects straight to. Mutually exclusive with
 	// Entry and Media (which answer the same question differently) and with
-	// Receive (whose content is never served publicly). Redundant on a drop
+	// Catch (whose content is never served publicly). Redundant on a drop
 	// of several files, which lists by default.
 	Listing bool `json:"listing,omitempty"`
-	// Receive marks a REQUEST: a container strangers fill through the public
-	// /req/{id} page. Its content is never served publicly (visibleDrop
-	// refuses receive drops); the upload page and the anonymous PUT are its
+	// Catch marks a CATCH: a container strangers fill through the public
+	// /catch/{id} page. Its content is never served publicly (visibleDrop
+	// refuses catch drops); the upload page and the anonymous PUT are its
 	// only public surface. Immutable after creation.
-	Receive bool `json:"receive,omitempty"`
-	// Note is the message the request's upload page shows. Receive only.
+	Catch bool `json:"catch,omitempty"`
+	// Note is the message the request's upload page shows. Catch only.
 	Note string `json:"note,omitempty"`
-	// Closed stops a request accepting uploads; its page says so. Receive
+	// Closed stops a request accepting uploads; its page says so. Catch
 	// only.
 	Closed bool `json:"closed,omitempty"`
 	// MaxBytes/MaxFiles cap what a request accepts IN TOTAL, checked by the
-	// public upload handler before any byte is read. Receive only; the API
+	// public upload handler before any byte is read. Catch only; the API
 	// defaults them at creation, so 0 never reaches disk.
 	MaxBytes int64 `json:"maxBytes,omitempty"`
 	MaxFiles int   `json:"maxFiles,omitempty"`
-	// NotifyOff mutes arrival notifications for this receive link. Stored
+	// NotifyOff mutes arrival notifications for this catch. Stored
 	// INVERTED so the zero value means notifications on: a link exists to
-	// receive files, so silence is never what one starts with, and a link
-	// written before this field reads the same way. Receive only.
+	// catch files, so silence is never what one starts with, and a link
+	// written before this field reads the same way. Catch only.
 	NotifyOff bool `json:"notifyOff,omitempty"`
 	// SeenAt is the owner's read watermark: files committed at or before it
 	// are not new. Clients set it and the store keeps the later of the two,
-	// so a client running behind cannot rewind another's badge. Receive only.
+	// so a client running behind cannot rewind another's badge. Catch only.
 	SeenAt *time.Time `json:"seenAt,omitempty"`
 	// Source names a file or folder on the SERVER's own disk, root-relative
 	// (linked.Roots), that this drop serves live: no blobs, no entries log,
@@ -382,15 +382,15 @@ type CreateOptions struct {
 	PasswordHash string     // bcrypt hash, or "" for an open drop
 	ExpiresAt    *time.Time // nil = never
 	// Media creates a GALLERY (see Drop.Media). The API layer refuses it
-	// alongside Receive or Entry.
+	// alongside Catch or Entry.
 	Media bool
 	// Listing forces the file listing (see Drop.Listing). The API layer
-	// refuses it alongside Entry, Media or Receive.
+	// refuses it alongside Entry, Media or Catch.
 	Listing bool
-	// Receive/Note/MaxBytes/MaxFiles create a REQUEST (see Drop.Receive).
+	// Catch/Note/MaxBytes/MaxFiles create a CATCH (see Drop.Catch).
 	// The API layer owns the defaults and refuses the combinations a request
 	// cannot carry (manifest, entry, expiry).
-	Receive  bool
+	Catch  bool
 	Note     string
 	MaxBytes int64
 	MaxFiles int
@@ -441,12 +441,12 @@ type Store struct {
 	// never took.
 	secretMu sync.RWMutex
 	secret   []byte
-	// receiveMu guards receiveClaims: names handed to in-flight receive
+	// catchMu guards catchClaims: names handed to in-flight catch
 	// uploads (mapped to the sender's declared size and grouping token), per
 	// drop id, so two simultaneous senders of report.pdf get report.pdf and
-	// report-2.pdf rather than one shared staging file. See ClaimReceiveName.
-	receiveMu     sync.Mutex
-	receiveClaims map[string]map[string]receiveClaim
+	// report-2.pdf rather than one shared staging file. See ClaimCatchName.
+	catchMu     sync.Mutex
+	catchClaims map[string]map[string]catchClaim
 	// replayGate bounds CONCURRENT full replays of big non-compact logs (the
 	// capped-read fallback): a listing page reads 16 drops at once, and 16
 	// simultaneous O(files) replays of fat dirty drops is the transient
@@ -831,7 +831,7 @@ func (s *Store) CreateDrop(opts CreateOptions) (Drop, error) {
 		ExpiresAt: opts.ExpiresAt, PasswordHash: opts.PasswordHash,
 		Media:   opts.Media,
 		Listing: opts.Listing,
-		Receive: opts.Receive, Note: opts.Note,
+		Catch: opts.Catch, Note: opts.Note,
 		MaxBytes: opts.MaxBytes, MaxFiles: opts.MaxFiles,
 		Source:  opts.Source,
 		Sources: opts.Sources,
@@ -934,8 +934,8 @@ func (s *Store) GetCapped(id string, maxFiles int) (Drop, error) {
 // capDrop windows an already-loaded drop's file list. Used where the whole
 // record had to be read anyway; the cheap path is getRawCapped.
 //
-// A RECEIVE LINK keeps the NEWEST entries, every other drop the first. A
-// drop is a thing published once and listed from the top; a receive link is
+// A CATCH keeps the NEWEST entries, every other drop the first. A
+// drop is a thing published once and listed from the top; a catch is
 // a stream someone keeps dropping into, where the interesting end is what
 // just arrived. Windowing it from the front hides every new arrival behind
 // the first hundred, which reads to its owner as a link that has silently
@@ -950,7 +950,7 @@ func capDrop(sh Drop, maxFiles int) Drop {
 		// Copy rather than reslice: a window into the full slice keeps the
 		// whole replay's backing array alive, which is the cost being avoided.
 		files := make([]FileEntry, maxFiles)
-		if sh.Receive {
+		if sh.Catch {
 			copy(files, sh.Files[len(sh.Files)-maxFiles:])
 		} else {
 			copy(files, sh.Files[:maxFiles])
@@ -1061,7 +1061,7 @@ func (s *Store) getRawCapped(id string, maxFiles int) (Drop, error) {
 		return Drop{}, err
 	}
 	if sh.EntriesCompact {
-		ce, ok, cerr := s.readEntriesCapped(id, maxFiles, sh.Receive)
+		ce, ok, cerr := s.readEntriesCapped(id, maxFiles, sh.Catch)
 		switch {
 		case errors.Is(cerr, fs.ErrNotExist):
 			// A meta with no log: creation didn't finish. Empty, not broken.

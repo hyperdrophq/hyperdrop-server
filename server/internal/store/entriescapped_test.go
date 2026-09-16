@@ -514,7 +514,7 @@ func TestWriteMetaForcesCompactTrue(t *testing.T) {
 }
 
 // The newest window is the tail of the log, and its aggregates still cover
-// the whole drop. This is what a receive link reads with: its owner is
+// the whole drop. This is what a catch reads with: its owner is
 // watching for what just arrived.
 func TestReadEntriesCappedNewestKeepsTheTail(t *testing.T) {
 	s, err := New(t.TempDir())

@@ -68,8 +68,8 @@ var routeOrigins = map[string]originClass{
 	"/site/{id}/{path...}":     onFile,
 	"/download/{id}/{path...}": onFile,
 	"/zip/{id}":                onFile,
-	"/req/{id}":                onApp,
-	"/req/{id}/files/{name}":   onApp,
+	"/catch/{id}":                onApp,
+	"/catch/{id}/files/{name}":   onApp,
 }
 
 // muxPatternRE pulls the method and the path out of every mux registration in
@@ -78,7 +78,7 @@ var routeOrigins = map[string]originClass{
 // and TestFileOriginLabelMatchesServerSource read theirs.
 //
 // ONE reader, because two coverage rules now hang off it (the origin split
-// here and the receive-link containment in receivecoverage_test.go), and a
+// here and the catch containment in catchcoverage_test.go), and a
 // second regex is a second thing to drift from the source.
 var muxPatternRE = regexp.MustCompile(`mux\.(?:Handle|HandleFunc)\("([A-Z]+) (/[^"]*)"`)
 

@@ -187,10 +187,10 @@ type cappedEntries struct {
 // matching end of the full replay.
 //
 // newest picks WHICH end: false keeps the first maxFiles (the listing order a
-// published drop is read in), true keeps the last (a receive link, where the
+// published drop is read in), true keeps the last (a catch, where the
 // interesting entries are the ones that just arrived). The newest window
 // decodes every record rather than probing three fields, which is the price
-// of a tail: it is paid only by receive links, and memory stays O(maxFiles)
+// of a tail: it is paid only by catches, and memory stays O(maxFiles)
 // because entries beyond the window are evicted as they are passed.
 //
 // ok=false means the invariant could not be trusted: a del record, or a

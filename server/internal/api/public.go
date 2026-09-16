@@ -73,11 +73,11 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
-	// A receive request is invisible on every public read. The ONE exception
+	// A catch is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
 	// `hyperdrop fetch`): that read is authenticated, not public, and without
-	// it the owner could receive files they can never open.
-	if sh.Receive && !(rt.allowBearer && h.bearerOwns(r, sh)) {
+	// it the owner could catch files they can never open.
+	if sh.Catch && !(rt.allowBearer && h.bearerOwns(r, sh)) {
 		http.NotFound(w, r)
 		return
 	}

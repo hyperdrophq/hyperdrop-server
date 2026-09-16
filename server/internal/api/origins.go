@@ -107,13 +107,13 @@ func isPagePath(path string) bool {
 	if isStatusPath(path) {
 		return false
 	}
-	// /req/ covers the receive upload page AND its PUT endpoint: the PUT is
+	// /catch/ covers the catch upload page AND its PUT endpoint: the PUT is
 	// cookie-gated (the unlock cookie proves the sender passed the password
 	// form), so it must live where the cookie policy already pins pages.
 	// The page's own JS PUTs same-origin, so the no-redirect-for-non-GET
 	// rule in originRouter never bites it.
 	return strings.HasPrefix(path, "/drop/") || path == "/drop" ||
-		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/req/")
+		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/catch/")
 }
 
 // Misrouted reports whether a request for path arriving with this Host

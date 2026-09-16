@@ -16,7 +16,7 @@ import (
 // `refuseReadOnly` into a line that already had three other wrappers on it.
 //
 // This walks the finished route table and forces a DECISION per mutating
-// route, the same shape as origincoverage_test.go and receivecoverage_test.go.
+// route, the same shape as origincoverage_test.go and catchcoverage_test.go.
 // A new POST/PUT/PATCH/DELETE that nobody classified fails the build.
 type freezePolicy int
 
@@ -135,7 +135,7 @@ func TestEveryWriteGateRefusesWhileFrozen(t *testing.T) {
 		{"write", "DELETE", "/api/drops/Qx7mK2pR9v", ""},
 		{"adminWrite", "DELETE", "/api/ddns", ""},
 		{"adminHeavyWrite", "POST", "/api/users", `{"username":"bob","quotaBytes":0}`},
-		{"anonWrite", "PUT", "/req/Qx7mK2pR9v/files/a.txt", "hello"},
+		{"anonWrite", "PUT", "/catch/Qx7mK2pR9v/files/a.txt", "hello"},
 	} {
 		api, st := newTestAPIStore(t)
 		st.SetReadOnly(true)

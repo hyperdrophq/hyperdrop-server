@@ -41,8 +41,8 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
 		return
 	}
-	if sh.Receive {
-		writeErrorCode(w, http.StatusBadRequest, "receive", "a receive link's files cannot be moved")
+	if sh.Catch {
+		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch's files cannot be moved")
 		return
 	}
 	if sh.Linked() {

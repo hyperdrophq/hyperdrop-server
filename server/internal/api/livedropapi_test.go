@@ -163,7 +163,7 @@ func TestLiveDropResumeRejectsChangedManifestAndAnotherOwner(t *testing.T) {
 
 // TestAJobBodyNeverCrossesAccounts is a security test: a second account must
 // not be able to see or claim jobs on a live drop it does not own, and a
-// visitor parked on the real job must receive ZERO bytes from the attempt,
+// visitor parked on the real job must catch ZERO bytes from the attempt,
 // asserted on the delivered bytes, not just the HTTP status of the attempt.
 //
 // As in the round-trip test above, the "visitor parked on /download" is simulated by

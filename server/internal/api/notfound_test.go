@@ -81,7 +81,7 @@ func TestMissingPublicDropRoutesGetTheBranded404(t *testing.T) {
 		{"download", http.MethodGet, "files.drop.example.com", "/download/zzzzzzzzzz/missing"},
 		{"zip", http.MethodGet, "files.drop.example.com", "/zip/zzzzzzzzzz"},
 		{"site", http.MethodGet, "files.drop.example.com", "/site/zzzzzzzzzz/missing"},
-		{"receive page", http.MethodGet, "drop.example.com", "/req/zzzzzzzzzz"},
+		{"catch page", http.MethodGet, "drop.example.com", "/catch/zzzzzzzzzz"},
 		{"password submit", http.MethodPost, "drop.example.com", "/unlock/zzzzzzzzzz"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

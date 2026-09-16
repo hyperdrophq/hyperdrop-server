@@ -40,27 +40,27 @@ type listRow struct {
 	committed int32  // committed file count
 	files     int32  // total file count including pending
 	pos       int32  // this row's slot in sorted, so a drop needs no scan
-	// owner packs the dropIndex.owners index with the receive flag in the
+	// owner packs the dropIndex.owners index with the catch flag in the
 	// top bit (see packOwnerRow): the row is exactly 64 bytes without it,
 	// and a bare bool pads it to 72, which the per-drop memory budget
 	// (TestIndexRowCostStaysUnderBudget) rightly refuses. Read through
-	// ownerIdx/isReceive, never directly.
+	// ownerIdx/isCatch, never directly.
 	owner uint32
 }
 
-// receiveRowBit marks a request row inside listRow.owner. Owner indexes are
+// catchRowBit marks a request row inside listRow.owner. Owner indexes are
 // interned usernames, so they can never approach 1<<31.
-const receiveRowBit uint32 = 1 << 31
+const catchRowBit uint32 = 1 << 31
 
-func packOwnerRow(idx uint32, receive bool) uint32 {
-	if receive {
-		return idx | receiveRowBit
+func packOwnerRow(idx uint32, catch bool) uint32 {
+	if catch {
+		return idx | catchRowBit
 	}
 	return idx
 }
 
-func (r *listRow) ownerIdx() uint32 { return r.owner &^ receiveRowBit }
-func (r *listRow) isReceive() bool  { return r.owner&receiveRowBit != 0 }
+func (r *listRow) ownerIdx() uint32 { return r.owner &^ catchRowBit }
+func (r *listRow) isCatch() bool  { return r.owner&catchRowBit != 0 }
 
 type dropIndex struct {
 	mu   sync.Mutex
@@ -149,7 +149,7 @@ type dropRow struct {
 	expiresAt, due   int64
 	bytes            int64
 	committed, files int32
-	receive          bool
+	catch          bool
 }
 
 func rowFor(sh Drop) dropRow {
@@ -177,7 +177,7 @@ func rowFor(sh Drop) dropRow {
 func metaRow(sh Drop, bytes int64, committed, files int32) dropRow {
 	r := dropRow{id: sh.ID, owner: sh.Owner, name: sh.Name,
 		createdAt: sh.CreatedAt.Unix(), expiresAt: unixOrZero(sh.ExpiresAt),
-		bytes: bytes, committed: committed, files: files, receive: sh.Receive}
+		bytes: bytes, committed: committed, files: files, catch: sh.Catch}
 	if r.owner == "" {
 		r.owner = "admin"
 	}
@@ -208,7 +208,7 @@ func (ix *dropIndex) upsert(r dropRow) (prevBytes int64, prevOwner string, known
 		}
 		row.name, row.bytes = r.name, r.bytes
 		row.committed, row.files = r.committed, r.files
-		row.owner = packOwnerRow(ix.ownerID(r.owner), r.receive)
+		row.owner = packOwnerRow(ix.ownerID(r.owner), r.catch)
 		return prevBytes, prevOwner, true
 	}
 
@@ -240,7 +240,7 @@ func (ix *dropIndex) upsert(r dropRow) (prevBytes int64, prevOwner string, known
 	ix.sideLocked(r)
 	row := &listRow{id: r.id, name: r.name, createdAt: r.createdAt,
 		bytes: r.bytes, committed: r.committed, files: r.files,
-		owner: packOwnerRow(ix.ownerID(r.owner), r.receive),
+		owner: packOwnerRow(ix.ownerID(r.owner), r.catch),
 		pos:   int32(len(ix.sorted))}
 	ix.rows[r.id] = row
 	ix.sorted = append(ix.sorted, row)
@@ -415,18 +415,18 @@ type ListQuery struct {
 	// medium drops, which the per-drop cap alone does not.
 	MaxPageFiles int
 	// Kind scopes the listing: "" = ordinary drops only (a request is not
-	// a drop to any listing consumer), KindReceive = requests only.
+	// a drop to any listing consumer), KindCatch = catches only.
 	Kind string
 }
 
-// KindReceive is ListQuery.Kind for requests (Drop.Receive containers).
-const KindReceive = "receive"
+// KindCatch is ListQuery.Kind for catches (Drop.Catch containers).
+const KindCatch = "catch"
 
 func (ix *dropIndex) matches(row *listRow, q ListQuery, nameLower string) bool {
 	if q.Owner != "" && ix.ownerName(row.ownerIdx()) != q.Owner {
 		return false
 	}
-	if row.isReceive() != (q.Kind == KindReceive) {
+	if row.isCatch() != (q.Kind == KindCatch) {
 		return false
 	}
 	if nameLower != "" && !strings.Contains(strings.ToLower(row.name), nameLower) {

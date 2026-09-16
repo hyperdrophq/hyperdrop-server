@@ -152,7 +152,7 @@ func clampDuration(v int) int {
 //
 // The gate is /view's, not /card's: a thumbnail is a view of the drop's
 // CONTENT, so a protected drop's thumbnails are behind its password, and
-// visibleDrop keeps an expired drop, a suspended owner and a receive link
+// visibleDrop keeps an expired drop, a suspended owner and a catch
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	// META only, not the whole drop: a gallery fires one of these per file,

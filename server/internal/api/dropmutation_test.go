@@ -16,7 +16,7 @@ func TestLinkOpensAcceptsAtMostOneAnswer(t *testing.T) {
 		{Listing: true},
 		{Entry: true},
 		{Gallery: true},
-		{Receive: true},
+		{Catch: true},
 	} {
 		if msg := o.refuse(); msg != "" {
 			t.Errorf("%+v is one answer, refused with %q", o, msg)
@@ -30,9 +30,9 @@ func TestLinkOpensRefusesEveryConflictingPair(t *testing.T) {
 		o    linkOpens
 		says string
 	}{
-		{linkOpens{Gallery: true, Receive: true}, "never both"},
-		{linkOpens{Listing: true, Receive: true}, "receive link"},
-		{linkOpens{Entry: true, Receive: true}, "receive link"},
+		{linkOpens{Gallery: true, Catch: true}, "never both"},
+		{linkOpens{Listing: true, Catch: true}, "catch"},
+		{linkOpens{Entry: true, Catch: true}, "catch"},
 		{linkOpens{Gallery: true, Entry: true}, "gallery has no entry page"},
 		{linkOpens{Listing: true, Gallery: true}, "gallery is not a file listing"},
 		{linkOpens{Listing: true, Entry: true}, "page is not a file listing"},

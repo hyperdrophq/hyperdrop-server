@@ -27,8 +27,8 @@ const testVersion = "1.1.0"
 func hashOf(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
 // destination starts a real HyperDrop API on a temp volume and returns its base
-// URL and an admin bearer token.
-func destination(t *testing.T) (string, string) {
+// URL, an admin bearer token and its data schema.
+func destination(t *testing.T) (string, string, int) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.New(dir)
@@ -51,15 +51,19 @@ func destination(t *testing.T) (string, string) {
 	}
 	srv := httptest.NewServer(api.NewWithMigration(st, um, testVersion, nil, nil, api.Deployment{DataDir: dir}))
 	t.Cleanup(srv.Close)
-	return srv.URL, token
+	schema, err := st.SchemaVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv.URL, token, schema
 }
 
 func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
-	url, adminToken := destination(t)
+	url, adminToken, schema := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
 
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, schema, 0, 0); err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
 
@@ -94,10 +98,10 @@ func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
 }
 
 func TestClientSurfacesMissingHashesFromPutDrop(t *testing.T) {
-	url, adminToken := destination(t)
+	url, adminToken, schema := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, schema, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	h := hashOf([]byte("never uploaded"))
@@ -114,10 +118,10 @@ func TestClientSurfacesMissingHashesFromPutDrop(t *testing.T) {
 }
 
 func TestClientResumesAPartialBlob(t *testing.T) {
-	url, adminToken := destination(t)
+	url, adminToken, schema := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, schema, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	payload := bytes.Repeat([]byte("r"), 5000)
@@ -139,10 +143,10 @@ func TestClientResumesAPartialBlob(t *testing.T) {
 // The identity import is what keeps every client from hard-blocking after the
 // move, so it has to actually change the destination's serverID.
 func TestClientPutIdentityAndUsers(t *testing.T) {
-	url, adminToken := destination(t)
+	url, adminToken, schema := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
-	if err := c.OpenSession(ctx, "srcserverid01", testVersion, 2, 0, 0); err != nil {
+	if err := c.OpenSession(ctx, "srcserverid01", testVersion, schema, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	before := healthServerID(t, url)

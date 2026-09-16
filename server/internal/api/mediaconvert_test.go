@@ -150,15 +150,15 @@ func TestAGalleryStillRefusesAnEntryPage(t *testing.T) {
 	}
 }
 
-// A receive link's content is never served publicly, so it has no page to
+// A catch's content is never served publicly, so it has no page to
 // render and nothing to choose between.
 //
 // The link HOLDS a playable picture on purpose. Probing an empty one proves
-// nothing: it is refused for having no pictures, whatever the receive rule
+// nothing: it is refused for having no pictures, whatever the catch rule
 // says, which is how the gap this pins stayed invisible.
-func TestAReceiveLinkIsRefusedAGallery(t *testing.T) {
+func TestACatchIsRefusedAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Send me","receive":true}`)
+	id := createDropBody(t, h, `{"name":"Send me","catch":true}`)
 	uploadFile(t, h, testToken, id, "a.png", "\x89PNG\r\n\x1a\n pretend")
 	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
 	if rec.Code != 400 {
@@ -166,7 +166,7 @@ func TestAReceiveLinkIsRefusedAGallery(t *testing.T) {
 	}
 	sh := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if strings.Contains(sh.Body.String(), `"media":true`) {
-		t.Fatalf("the receive link became a gallery: %s", sh.Body)
+		t.Fatalf("the catch became a gallery: %s", sh.Body)
 	}
 }
 

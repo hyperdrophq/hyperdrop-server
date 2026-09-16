@@ -137,7 +137,7 @@ func TestDropPropertyDates(t *testing.T) {
 
 func TestScheduledAndNonEditingDates(t *testing.T) {
 	s := newTestStore(t)
-	sh, _ := s.CreateDrop(CreateOptions{Name: "dates", Receive: true})
+	sh, _ := s.CreateDrop(CreateOptions{Name: "dates", Catch: true})
 	now := time.Now()
 	got, err := s.UpdateDrop(sh.ID, UpdateOptions{SetName: true, Name: "dates", SeenAt: &now})
 	if err != nil {

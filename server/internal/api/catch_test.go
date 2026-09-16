@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// createRequest makes a receive request and returns its id.
-func createRequest(t *testing.T, h http.Handler, body string) string {
+// createCatch makes a catch and returns its id.
+func createCatch(t *testing.T, h http.Handler, body string) string {
 	t.Helper()
 	rec := doReq(t, h, "POST", "/api/drops", testToken, body)
 	if rec.Code != 201 {
@@ -22,22 +22,22 @@ func createRequest(t *testing.T, h http.Handler, body string) string {
 	return resp.ID
 }
 
-func TestCreateReceiveRequestFieldsAndDefaults(t *testing.T) {
+func TestCreateCatchFieldsAndDefaults(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/drops", testToken,
-		`{"name":"logs from alex","receive":true,"note":"the crash logs please"}`)
+		`{"name":"logs from alex","catch":true,"note":"the crash logs please"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
-		Receive  bool   `json:"receive"`
+		Catch  bool   `json:"catch"`
 		Note     string `json:"note"`
 		Closed   bool   `json:"closed"`
 		MaxBytes int64  `json:"maxBytes"`
 		MaxFiles int    `json:"maxFiles"`
 	}
 	unmarshal(t, rec, &out)
-	if !out.Receive || out.Note != "the crash logs please" || out.Closed {
+	if !out.Catch || out.Note != "the crash logs please" || out.Closed {
 		t.Fatalf("fields = %+v", out)
 	}
 	// The caps are OPT-IN: unset stays 0 (unlimited), the owner's quota
@@ -47,18 +47,18 @@ func TestCreateReceiveRequestFieldsAndDefaults(t *testing.T) {
 	}
 }
 
-func TestCreateReceiveRequestRefusals(t *testing.T) {
+func TestCreateCatchRefusals(t *testing.T) {
 	h := newTestAPI(t)
 	for name, body := range map[string]string{
-		"manifest":         `{"name":"x","receive":true,"files":[{"path":"a.txt","size":1}]}`,
-		"entry":            `{"name":"x","receive":true,"entry":"index.html"}`,
-		"expiry":           `{"name":"x","receive":true,"expiresInSeconds":60}`,
-		"reservation":      `{"name":"x","receive":true,"reserveBytes":10}`,
-		"no name":          `{"receive":true}`,
-		"caps off receive": `{"name":"x","maxFiles":5}`,
-		"note off receive": `{"name":"x","note":"hi"}`,
-		"negative cap":     `{"name":"x","receive":true,"maxFiles":-1}`,
-		"note too long":    `{"name":"x","receive":true,"note":"` + strings.Repeat("n", 501) + `"}`,
+		"manifest":         `{"name":"x","catch":true,"files":[{"path":"a.txt","size":1}]}`,
+		"entry":            `{"name":"x","catch":true,"entry":"index.html"}`,
+		"expiry":           `{"name":"x","catch":true,"expiresInSeconds":60}`,
+		"reservation":      `{"name":"x","catch":true,"reserveBytes":10}`,
+		"no name":          `{"catch":true}`,
+		"caps off catch": `{"name":"x","maxFiles":5}`,
+		"note off catch": `{"name":"x","note":"hi"}`,
+		"negative cap":     `{"name":"x","catch":true,"maxFiles":-1}`,
+		"note too long":    `{"name":"x","catch":true,"note":"` + strings.Repeat("n", 501) + `"}`,
 	} {
 		if rec := doReq(t, h, "POST", "/api/drops", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: code = %d %s", name, rec.Code, rec.Body)
@@ -66,29 +66,29 @@ func TestCreateReceiveRequestRefusals(t *testing.T) {
 	}
 }
 
-// The default listing is ordinary drops only; ?kind=receive is the
+// The default listing is ordinary drops only; ?kind=catch is the
 // requests scope; anything else is refused rather than silently everything.
-func TestListingScopesRequestsOut(t *testing.T) {
+func TestListingScopesCatchesOut(t *testing.T) {
 	h := newTestAPI(t)
 	createDrop(t, h, "plain")
-	reqID := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	reqID := createCatch(t, h, `{"name":"inbox","catch":true}`)
 	rec := doReq(t, h, "GET", "/api/drops", testToken, "")
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), reqID) {
 		t.Fatalf("default listing leaked the request: %d %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "GET", "/api/drops?kind=receive", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops?kind=catch", testToken, "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), reqID) ||
 		strings.Contains(rec.Body.String(), `"name":"plain"`) {
-		t.Fatalf("receive listing = %d %s", rec.Code, rec.Body)
+		t.Fatalf("catch listing = %d %s", rec.Code, rec.Body)
 	}
 	if rec := doReq(t, h, "GET", "/api/drops?kind=bogus", testToken, ""); rec.Code != 400 {
 		t.Fatalf("bogus kind = %d", rec.Code)
 	}
 }
 
-func TestPatchRequestCloseReopenAndNote(t *testing.T) {
+func TestPatchCatchCloseReopenAndNote(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
 	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"closed":true}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"closed":true`) {
 		t.Fatalf("close = %d %s", rec.Code, rec.Body)
@@ -108,7 +108,7 @@ func TestPatchRequestCloseReopenAndNote(t *testing.T) {
 			t.Errorf("%s on request = %d %s", name, rec.Code, rec.Body)
 		}
 	}
-	// And the receive-side fields cannot apply to an ordinary drop.
+	// And the catch-side fields cannot apply to an ordinary drop.
 	plain := createDrop(t, h, "plain")
 	for name, body := range map[string]string{
 		"closed": `{"closed":true}`,
@@ -123,17 +123,17 @@ func TestPatchRequestCloseReopenAndNote(t *testing.T) {
 // The heart of the feature: an anonymous PUT lands a file in the request,
 // a colliding name is renamed rather than overwritten, and the response
 // carries nothing an uploader could fetch back.
-func TestReceiveUploadAndAutoRename(t *testing.T) {
+func TestCatchUploadAndAutoRename(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	rec := doReq(t, h, "PUT", "/req/"+id+"/files/report.pdf", "", "first sender")
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	rec := doReq(t, h, "PUT", "/catch/"+id+"/files/report.pdf", "", "first sender")
 	if rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
 	if strings.Contains(rec.Body.String(), "slug") {
 		t.Fatalf("upload response leaks a slug: %s", rec.Body)
 	}
-	rec = doReq(t, h, "PUT", "/req/"+id+"/files/report.pdf", "", "second sender!")
+	rec = doReq(t, h, "PUT", "/catch/"+id+"/files/report.pdf", "", "second sender!")
 	if rec.Code != 201 || !strings.Contains(rec.Body.String(), "report-2.pdf") {
 		t.Fatalf("collision = %d %s", rec.Code, rec.Body)
 	}
@@ -145,25 +145,25 @@ func TestReceiveUploadAndAutoRename(t *testing.T) {
 	}
 }
 
-func TestReceiveUploadRefusals(t *testing.T) {
+func TestCatchUploadRefusals(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
 	// Bad names never commit: a slash smuggled percent-encoded is a 400
 	// here; a plain dot segment is the mux's own clean-and-redirect, which
 	// is equally not an accepted upload.
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a%2Fb.txt", "", "x"); rec.Code != 400 {
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/a%2Fb.txt", "", "x"); rec.Code != 400 {
 		t.Errorf("encoded slash = %d", rec.Code)
 	}
 	for _, path := range []string{
-		"/req/" + id + "/files/..",
-		"/req/" + id + "/files/%2E%2E",
+		"/catch/" + id + "/files/..",
+		"/catch/" + id + "/files/%2E%2E",
 	} {
 		if rec := doReq(t, h, "PUT", path, "", "x"); rec.Code == 201 {
 			t.Errorf("%s was accepted", path)
 		}
 	}
 	// A missing Content-Length cannot be cap-checked and is refused.
-	req := httptest.NewRequest("PUT", "/req/"+id+"/files/a.txt", nil)
+	req := httptest.NewRequest("PUT", "/catch/"+id+"/files/a.txt", nil)
 	req.Body = http.NoBody
 	req.ContentLength = -1
 	rec := httptest.NewRecorder()
@@ -172,41 +172,41 @@ func TestReceiveUploadRefusals(t *testing.T) {
 		t.Fatalf("no length = %d", rec.Code)
 	}
 	// Unknown id and an ORDINARY drop's id are the same 404.
-	if rec := doReq(t, h, "PUT", "/req/zzzzzzzzzz/files/a.txt", "", "x"); rec.Code != 404 {
+	if rec := doReq(t, h, "PUT", "/catch/zzzzzzzzzz/files/a.txt", "", "x"); rec.Code != 404 {
 		t.Fatalf("unknown id = %d", rec.Code)
 	}
 	plain := createDrop(t, h, "plain")
-	if rec := doReq(t, h, "PUT", "/req/"+plain+"/files/a.txt", "", "x"); rec.Code != 404 {
-		t.Fatalf("drop id on /req = %d", rec.Code)
+	if rec := doReq(t, h, "PUT", "/catch/"+plain+"/files/a.txt", "", "x"); rec.Code != 404 {
+		t.Fatalf("drop id on /catch = %d", rec.Code)
 	}
 	// Closed refuses with its own code.
 	doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"closed":true}`)
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "x"); rec.Code != 403 {
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/a.txt", "", "x"); rec.Code != 403 {
 		t.Fatalf("closed = %d %s", rec.Code, rec.Body)
 	}
 }
 
-func TestReceiveCapsRefuseBeforeBytes(t *testing.T) {
+func TestCatchCapsRefuseBeforeBytes(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true,"maxFiles":1,"maxBytes":100}`)
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/big.bin", "", strings.Repeat("x", 101)); rec.Code != 413 {
+	id := createCatch(t, h, `{"name":"inbox","catch":true,"maxFiles":1,"maxBytes":100}`)
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/big.bin", "", strings.Repeat("x", 101)); rec.Code != 413 {
 		t.Fatalf("over byte cap = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "ok"); rec.Code != 201 {
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/a.txt", "", "ok"); rec.Code != 201 {
 		t.Fatalf("first = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "PUT", "/req/"+id+"/files/b.txt", "", "no")
-	if rec.Code != 413 || !strings.Contains(rec.Body.String(), "request-full") {
+	rec := doReq(t, h, "PUT", "/catch/"+id+"/files/b.txt", "", "no")
+	if rec.Code != 413 || !strings.Contains(rec.Body.String(), "catch-full") {
 		t.Fatalf("over file cap = %d %s", rec.Code, rec.Body)
 	}
 }
 
 // The containment rule: a request answers 404 on EVERY public read route.
 // Its only public surface is the upload page and the upload PUT.
-func TestReceiveDropIsInvisibleOnPublicReadRoutes(t *testing.T) {
+func TestCatchDropIsInvisibleOnPublicReadRoutes(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/secret.txt", "", "private"); rec.Code != 201 {
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/secret.txt", "", "private"); rec.Code != 201 {
 		t.Fatalf("upload = %d", rec.Code)
 	}
 	// The slug, via the owner API, to probe the payload routes with a REAL one.
@@ -244,13 +244,13 @@ func TestReceiveDropIsInvisibleOnPublicReadRoutes(t *testing.T) {
 	}
 }
 
-func TestReceivePageStates(t *testing.T) {
+func TestCatchPageStates(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"logs from alex","receive":true,"note":"crash logs please"}`)
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/already-there.txt", "", "x"); rec.Code != 201 {
+	id := createCatch(t, h, `{"name":"logs from alex","catch":true,"note":"crash logs please"}`)
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/already-there.txt", "", "x"); rec.Code != 201 {
 		t.Fatalf("seed upload = %d", rec.Code)
 	}
-	rec := doReq(t, h, "GET", "/req/"+id, "", "")
+	rec := doReq(t, h, "GET", "/catch/"+id, "", "")
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(body, "logs from alex") ||
 		!strings.Contains(body, "crash logs please") {
@@ -261,39 +261,39 @@ func TestReceivePageStates(t *testing.T) {
 		t.Fatal("upload page leaks received file names")
 	}
 	doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"closed":true}`)
-	rec = doReq(t, h, "GET", "/req/"+id, "", "")
+	rec = doReq(t, h, "GET", "/catch/"+id, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "no longer accepting") {
 		t.Fatalf("closed page = %d", rec.Code)
 	}
 	// An ordinary drop's id renders nothing here.
 	plain := createDrop(t, h, "plain")
-	if rec := doReq(t, h, "GET", "/req/"+plain, "", ""); rec.Code != 404 {
-		t.Fatalf("drop id on /req page = %d", rec.Code)
+	if rec := doReq(t, h, "GET", "/catch/"+plain, "", ""); rec.Code != 404 {
+		t.Fatalf("drop id on /catch page = %d", rec.Code)
 	}
 }
 
 // A protected request gates the page behind the shared password form, the
 // PUT behind the unlock cookie, and the unlock POST keeps working for it.
-func TestReceivePasswordGate(t *testing.T) {
+func TestCatchPasswordGate(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true,"password":"pw1"}`)
-	rec := doReq(t, h, "GET", "/req/"+id, "", "")
+	id := createCatch(t, h, `{"name":"inbox","catch":true,"password":"pw1"}`)
+	rec := doReq(t, h, "GET", "/catch/"+id, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "password") {
 		t.Fatalf("protected page = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "x"); rec.Code != 401 {
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/a.txt", "", "x"); rec.Code != 401 {
 		t.Fatalf("PUT without cookie = %d", rec.Code)
 	}
 	// ?pw= on the request's OWN page mints the cookie (the /drop route
 	// rightly 404s a request, so the shared unlockCookies helper cannot).
-	unlock := httptest.NewRequest("GET", "/req/"+id+"?pw=pw1", nil)
+	unlock := httptest.NewRequest("GET", "/catch/"+id+"?pw=pw1", nil)
 	unlockRec := httptest.NewRecorder()
 	h.ServeHTTP(unlockRec, unlock)
 	cookies := unlockRec.Result().Cookies()
 	if unlockRec.Code != 200 || len(cookies) == 0 {
-		t.Fatalf("no cookie from /req?pw= (code %d)", unlockRec.Code)
+		t.Fatalf("no cookie from /catch?pw= (code %d)", unlockRec.Code)
 	}
-	req := httptest.NewRequest("PUT", "/req/"+id+"/files/a.txt", strings.NewReader("x"))
+	req := httptest.NewRequest("PUT", "/catch/"+id+"/files/a.txt", strings.NewReader("x"))
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
@@ -309,8 +309,8 @@ func TestReceivePasswordGate(t *testing.T) {
 // when the upload settles.
 func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	_, release, err := st.ClaimReceiveName(id, "big.bin", 1000, "")
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	_, release, err := st.ClaimCatchName(id, "big.bin", 1000, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"total":1000`) {
 		t.Fatalf("getDrop incoming: %s", rec.Body)
 	}
-	rec = doReq(t, h, "GET", "/api/drops?kind=receive", testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops?kind=catch", testToken, "")
 	if !strings.Contains(rec.Body.String(), `"big.bin"`) {
 		t.Fatalf("listing incoming: %s", rec.Body)
 	}
@@ -333,13 +333,13 @@ func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 
 // A pasted request link unfurls: bots get an Open Graph card carrying the
 // name and note, never the upload page and never received content.
-func TestReceivePageUnfurlerCard(t *testing.T) {
+func TestCatchPageUnfurlerCard(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"logs from alex","receive":true,"note":"crash logs please"}`)
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/secret.txt", "", "private"); rec.Code != 201 {
+	id := createCatch(t, h, `{"name":"logs from alex","catch":true,"note":"crash logs please"}`)
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/secret.txt", "", "private"); rec.Code != 201 {
 		t.Fatalf("seed upload = %d", rec.Code)
 	}
-	rec := doReqUA(t, h, "/req/"+id, "Slackbot-LinkExpanding 1.0")
+	rec := doReqUA(t, h, "/catch/"+id, "Slackbot-LinkExpanding 1.0")
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(body, `og:title`) ||
 		!strings.Contains(body, "logs from alex") || !strings.Contains(body, "crash logs please") {
@@ -351,7 +351,7 @@ func TestReceivePageUnfurlerCard(t *testing.T) {
 }
 
 // doReqCookies is doReq with a cookie jar, which is how a browser's second
-// request to a receive link carries what the first one handed it.
+// request to a catch carries what the first one handed it.
 func doReqCookies(t *testing.T, h http.Handler, method, path, body string,
 	cookies []*http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
@@ -366,8 +366,8 @@ func doReqCookies(t *testing.T, h http.Handler, method, path, body string,
 
 func TestUploadPageMintsAVisitorCookie(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	rec := doReq(t, h, "GET", "/req/"+id, "", "")
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	rec := doReq(t, h, "GET", "/catch/"+id, "", "")
 	if rec.Code != 200 {
 		t.Fatalf("page = %d", rec.Code)
 	}
@@ -383,7 +383,7 @@ func TestUploadPageMintsAVisitorCookie(t *testing.T) {
 	if !got.HttpOnly || got.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("weak cookie flags: %+v", got)
 	}
-	if got.Path != "/req/"+id {
+	if got.Path != "/catch/"+id {
 		t.Fatalf("path %q must scope the cookie to this link alone", got.Path)
 	}
 	// Host-only: the grouping token has no business on the file origin.
@@ -399,10 +399,10 @@ func TestUploadPageMintsAVisitorCookie(t *testing.T) {
 // look like a new sender.
 func TestVisitorCookieIsReusedNotReminted(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	first := doReq(t, h, "GET", "/req/"+id, "", "")
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	first := doReq(t, h, "GET", "/catch/"+id, "", "")
 	jar := first.Result().Cookies()
-	second := doReqCookies(t, h, "GET", "/req/"+id, "", jar)
+	second := doReqCookies(t, h, "GET", "/catch/"+id, "", jar)
 	for _, c := range second.Result().Cookies() {
 		if c.Name == visitorCookieName(id) {
 			t.Fatalf("re-minted a token the sender already had: %q", c.Value)
@@ -414,14 +414,14 @@ func TestVisitorCookieIsReusedNotReminted(t *testing.T) {
 // access cookie, and holding one must not open a protected link.
 func TestVisitorCookieGrantsNoAccess(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true,"password":"hunter2"}`)
+	id := createCatch(t, h, `{"name":"inbox","catch":true,"password":"hunter2"}`)
 	if visitorCookieName(id) == "hd_"+id {
 		t.Fatal("visitor and access cookie names collide")
 	}
 	// A protected link hands out no visitor cookie until the password is
 	// answered, and an upload carrying only a hand-made one is still 401.
 	forged := &http.Cookie{Name: visitorCookieName(id), Value: "AbC-_0123456789abcdefg"}
-	rec := doReqCookies(t, h, "PUT", "/req/"+id+"/files/a.txt", "hello",
+	rec := doReqCookies(t, h, "PUT", "/catch/"+id+"/files/a.txt", "hello",
 		[]*http.Cookie{forged})
 	if rec.Code != 401 {
 		t.Fatalf("upload with only a visitor cookie = %d, want 401", rec.Code)
@@ -441,11 +441,11 @@ func TestVisitorValueIsValidated(t *testing.T) {
 	}
 }
 
-func TestReceiveUploadRecordsTheSender(t *testing.T) {
+func TestCatchUploadRecordsTheSender(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	jar := doReq(t, h, "GET", "/req/"+id, "", "").Result().Cookies()
-	if rec := doReqCookies(t, h, "PUT", "/req/"+id+"/files/a.txt", "hello", jar); rec.Code != 201 {
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	jar := doReq(t, h, "GET", "/catch/"+id, "", "").Result().Cookies()
+	if rec := doReqCookies(t, h, "PUT", "/catch/"+id+"/files/a.txt", "hello", jar); rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
 	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
@@ -465,10 +465,10 @@ func TestReceiveUploadRecordsTheSender(t *testing.T) {
 }
 
 // A sender with no cookie still uploads; it is simply its own group.
-func TestReceiveUploadWithoutACookieStillCommits(t *testing.T) {
+func TestCatchUploadWithoutACookieStillCommits(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	if rec := doReq(t, h, "PUT", "/req/"+id+"/files/a.txt", "", "hello"); rec.Code != 201 {
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/a.txt", "", "hello"); rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
 	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
@@ -477,9 +477,9 @@ func TestReceiveUploadWithoutACookieStillCommits(t *testing.T) {
 	}
 }
 
-// uploadedBy is a receive-link field: an owner's own upload session must not
+// uploadedBy is a catch field: an owner's own upload session must not
 // ride an ordinary drop's rows.
-func TestUploadedByIsReceiveOnly(t *testing.T) {
+func TestUploadedByIsCatchOnly(t *testing.T) {
 	h := newTestAPI(t)
 	id := createDrop(t, h, "docs")
 	if rec := doReqWithHeader(t, h, "PUT", "/api/drops/"+id+"/files/doc.txt",
@@ -495,8 +495,8 @@ func TestUploadedByIsReceiveOnly(t *testing.T) {
 // The owner watching an upload happen sees WHICH sender it belongs to.
 func TestIncomingCarriesTheSender(t *testing.T) {
 	h, st := newTestAPIStore(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
-	_, release, err := st.ClaimReceiveName(id, "big.bin", 1000, "SENDER0123456789012345")
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	_, release, err := st.ClaimCatchName(id, "big.bin", 1000, "SENDER0123456789012345")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,11 +514,11 @@ func TestIncomingCarriesTheSender(t *testing.T) {
 	}
 }
 
-// A link exists to receive files, so notifications start ON, and a link
+// A link exists to catch files, so notifications start ON, and a link
 // created before the field reads the same way (the meta field is inverted).
 func TestNotifyDefaultsOn(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
 	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var out struct {
 		Notify *bool `json:"notify"`
@@ -531,7 +531,7 @@ func TestNotifyDefaultsOn(t *testing.T) {
 
 func TestNotifyIsSettable(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
 	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"notify":false}`); rec.Code != 200 {
 		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
 	}
@@ -545,7 +545,7 @@ func TestNotifyIsSettable(t *testing.T) {
 	}
 }
 
-// notify and seenAt are receive-link fields, exactly as closed and note are.
+// notify and seenAt are catch fields, exactly as closed and note are.
 func TestNotifyAndSeenAtRefusedOnAnOrdinaryDrop(t *testing.T) {
 	h := newTestAPI(t)
 	id := createDrop(t, h, "docs")
@@ -556,13 +556,13 @@ func TestNotifyAndSeenAtRefusedOnAnOrdinaryDrop(t *testing.T) {
 	}
 	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if strings.Contains(rec.Body.String(), "notify") || strings.Contains(rec.Body.String(), "seenAt") {
-		t.Fatalf("ordinary drop reports receive-only fields: %s", rec.Body)
+		t.Fatalf("ordinary drop reports catch-only fields: %s", rec.Body)
 	}
 }
 
 func TestSeenAtRoundTripsAndNeverGoesBackwards(t *testing.T) {
 	h := newTestAPI(t)
-	id := createRequest(t, h, `{"name":"inbox","receive":true}`)
+	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
 	late := "2026-08-23T10:00:00Z"
 	early := "2026-08-23T09:00:00Z"
 	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"seenAt":"`+late+`"}`); rec.Code != 200 {

@@ -12,7 +12,7 @@ import (
 // completeness.
 
 // linkOpens is the state of the ONE question a drop's View link answers: the
-// file itself, the file listing, a page in the drop, or a gallery. A receive
+// file itself, the file listing, a page in the drop, or a gallery. A catch
 // link settles it too, its content never being served publicly at all.
 //
 // Asked of the RESULTING state rather than of what is stored, so one request
@@ -21,9 +21,9 @@ type linkOpens struct {
 	Listing bool
 	Entry   bool
 	Gallery bool
-	// Receive applies at creation only: a drop never becomes a receive link
+	// Catch applies at creation only: a drop never becomes a catch
 	// afterwards.
-	Receive bool
+	Catch bool
 }
 
 // refuse names the pair of answers that cannot both be given, or "" when at
@@ -34,12 +34,12 @@ type linkOpens struct {
 // would leave them to work out which.
 func (o linkOpens) refuse() string {
 	switch {
-	case o.Gallery && o.Receive:
-		return "a drop is a gallery or a receive link, never both"
-	case o.Listing && o.Receive:
-		return "a receive link has no file listing: its content is never served publicly"
-	case o.Entry && o.Receive:
-		return "a receive link has no entry page: its content is never served publicly"
+	case o.Gallery && o.Catch:
+		return "a drop is a gallery or a catch, never both"
+	case o.Listing && o.Catch:
+		return "a catch has no file listing: its content is never served publicly"
+	case o.Entry && o.Catch:
+		return "a catch has no entry page: its content is never served publicly"
 	case o.Gallery && o.Entry:
 		return "a gallery has no entry page: the gallery is the page"
 	case o.Listing && o.Gallery:

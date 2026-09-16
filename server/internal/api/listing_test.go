@@ -362,7 +362,7 @@ func TestCreateRefusesListingWithAnotherAnswer(t *testing.T) {
 	for _, body := range []string{
 		`{"name":"x","listing":true,"media":true}`,
 		`{"name":"x","listing":true,"entry":"index.html"}`,
-		`{"name":"x","listing":true,"receive":true}`,
+		`{"name":"x","listing":true,"catch":true}`,
 	} {
 		if rec := doReq(t, h, "POST", "/api/drops", testToken, body); rec.Code != 400 {
 			t.Errorf("%s -> %d %s", body, rec.Code, rec.Body.String())

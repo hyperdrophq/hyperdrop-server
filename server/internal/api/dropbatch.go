@@ -124,7 +124,7 @@ type editDropsReq struct {
 
 // editDrops applies one password and/or expiry change to many drops the
 // caller owns. The fields use PATCH /api/drops/{id} pointer semantics.
-// Name, entry, gallery and receive-only fields are not accepted: a bulk
+// Name, entry, gallery and catch-only fields are not accepted: a bulk
 // pane only ever sets or clears a password or an expiry. One bcrypt of the
 // password covers every drop.
 func (h *handler) editDrops(w http.ResponseWriter, r *http.Request) {
@@ -202,8 +202,8 @@ func (h *handler) editOwned(id string, u users.User, req editDropsReq, hash stri
 	if sh.Owner != u.Username && !u.IsAdmin() {
 		return nil, store.ErrNotFound
 	}
-	if sh.Receive && req.ExpiresInSeconds != nil {
-		return nil, errReceiveExpiry
+	if sh.Catch && req.ExpiresInSeconds != nil {
+		return nil, errCatchExpiry
 	}
 	ownerTTL := u.MaxDropTTLSeconds
 	if sh.Owner != u.Username {
@@ -232,6 +232,6 @@ func (h *handler) editOwned(id string, u users.User, req editDropsReq, hash stri
 	return h.resolvedRow(updated, u.IsAdmin()), nil
 }
 
-// A receive link takes no expiry: the same refusal PATCH uses, as an error
+// A catch takes no expiry: the same refusal PATCH uses, as an error
 // value so a batch can fail that one id and still edit the rest.
-var errReceiveExpiry = errors.New("a receive request takes no expiry")
+var errCatchExpiry = errors.New("a catch takes no expiry")

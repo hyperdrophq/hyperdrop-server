@@ -97,7 +97,7 @@ func TestOldNamingSchemaIsRefusedWithoutChangingData(t *testing.T) {
 		t.Fatal(err)
 	}
 	stamp := filepath.Join(dir, "schema")
-	if err := os.WriteFile(stamp, []byte("1\n"), 0o600); err != nil {
+	if err := os.WriteFile(stamp, []byte("2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, check := range []func() error{s.CheckSchema, s.Migrate} {
@@ -105,7 +105,7 @@ func TestOldNamingSchemaIsRefusedWithoutChangingData(t *testing.T) {
 			t.Fatal("the old naming schema must be refused, not silently opened or restamped")
 		}
 	}
-	if data, err := os.ReadFile(stamp); err != nil || string(data) != "1\n" {
+	if data, err := os.ReadFile(stamp); err != nil || string(data) != "2\n" {
 		t.Fatalf("old stamp was changed: %q, %v", data, err)
 	}
 }

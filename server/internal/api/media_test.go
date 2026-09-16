@@ -56,10 +56,10 @@ func jsonHasTrue(body, key string) bool {
 	return ok && v
 }
 
-func TestMediaAndReceiveAreRefusedTogether(t *testing.T) {
+func TestMediaAndCatchAreRefusedTogether(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/drops", testToken,
-		`{"name":"Both","media":true,"receive":true}`)
+		`{"name":"Both","media":true,"catch":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}

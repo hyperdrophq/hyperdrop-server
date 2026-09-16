@@ -57,7 +57,7 @@ func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:
 // openSession does the admin-authenticated handshake and returns the session token.
 func openSession(t *testing.T, h http.Handler) string {
 	t.Helper()
-	body := fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":2}`, migrateTestVersion)
+	body := fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":%d}`, migrateTestVersion, currentSchemaOf(t, h))
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("open session: %d %s", rec.Code, rec.Body)
@@ -108,7 +108,7 @@ func TestImportRoutesRejectTheAdminToken(t *testing.T) {
 func TestSessionRefusesAVersionMismatch(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken,
-		`{"sourceServerID":"srcserverid01","version":"9.9.9","schema":2}`)
+		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":"9.9.9","schema":%d}`, currentSchemaOf(t, h)))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("version mismatch = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
@@ -118,7 +118,7 @@ func TestSessionRefusesANonEmptyDestination(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	createDrop(t, h, "already here")
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken,
-		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":2}`, migrateTestVersion))
+		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":%d}`, migrateTestVersion, currentSchemaOf(t, h)))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("non-empty destination = %d, want 409 (%s)", rec.Code, rec.Body)
 	}

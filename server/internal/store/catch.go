@@ -8,31 +8,31 @@ import (
 	"strings"
 )
 
-// ClaimReceiveName picks the path a receive upload commits under and holds
+// ClaimCatchName picks the path a catch upload commits under and holds
 // it (with the sender's declared size) until release is called. The name
 // itself when free; otherwise the first free numbered variant (report.pdf,
 // report-2.pdf, report-3.pdf): a blind drop's second sender must never
 // overwrite the first, so a collision renames instead of upserting the way
 // an owner's own re-upload does. "Taken" is the union of the drop's live
-// entries (committed or pending) and every name another in-flight receive
+// entries (committed or pending) and every name another in-flight catch
 // upload has claimed and not yet released, which also keeps two
 // simultaneous uploads off one staging .part (parts are keyed by relpath).
 //
 // Claiming and releasing both wake the owner's watch stream, so the app
-// learns an upload STARTED (and can render IncomingReceive progress), not
+// learns an upload STARTED (and can render IncomingCatch progress), not
 // only that one committed.
 //
 // The caller must call release exactly once, when the upload settles
 // (commit or error); after a commit the entry itself keeps the name taken.
-// receiveClaim is one in-flight anonymous upload: the size its sender
+// catchClaim is one in-flight anonymous upload: the size its sender
 // declared and the visitor token grouping it with that sender's other files.
 // By is empty when the sender carries no cookie.
-type receiveClaim struct {
+type catchClaim struct {
 	Total int64
 	By    string
 }
 
-func (s *Store) ClaimReceiveName(id, name string, size int64, by string) (chosen string, release func(), err error) {
+func (s *Store) ClaimCatchName(id, name string, size int64, by string) (chosen string, release func(), err error) {
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return "", nil, err
@@ -41,8 +41,8 @@ func (s *Store) ClaimReceiveName(id, name string, size int64, by string) (chosen
 	for _, f := range sh.Files {
 		taken[f.Path] = true
 	}
-	s.receiveMu.Lock()
-	for n := range s.receiveClaims[id] {
+	s.catchMu.Lock()
+	for n := range s.catchClaims[id] {
 		taken[n] = true
 	}
 	chosen = name
@@ -56,23 +56,23 @@ func (s *Store) ClaimReceiveName(id, name string, size int64, by string) (chosen
 			}
 		}
 	}
-	if s.receiveClaims == nil {
-		s.receiveClaims = map[string]map[string]receiveClaim{}
+	if s.catchClaims == nil {
+		s.catchClaims = map[string]map[string]catchClaim{}
 	}
-	if s.receiveClaims[id] == nil {
-		s.receiveClaims[id] = map[string]receiveClaim{}
+	if s.catchClaims[id] == nil {
+		s.catchClaims[id] = map[string]catchClaim{}
 	}
-	s.receiveClaims[id][chosen] = receiveClaim{Total: size, By: by}
-	s.receiveMu.Unlock()
+	s.catchClaims[id][chosen] = catchClaim{Total: size, By: by}
+	s.catchMu.Unlock()
 	owner := sh.Owner
 	s.changed(owner, id, false)
 	release = func() {
-		s.receiveMu.Lock()
-		delete(s.receiveClaims[id], chosen)
-		if len(s.receiveClaims[id]) == 0 {
-			delete(s.receiveClaims, id)
+		s.catchMu.Lock()
+		delete(s.catchClaims[id], chosen)
+		if len(s.catchClaims[id]) == 0 {
+			delete(s.catchClaims, id)
 		}
-		s.receiveMu.Unlock()
+		s.catchMu.Unlock()
 		// A commit already wakes the watchers through the meta write; this
 		// covers the FAILED upload, whose ghost row must disappear too.
 		s.changed(owner, id, false)
@@ -80,7 +80,7 @@ func (s *Store) ClaimReceiveName(id, name string, size int64, by string) (chosen
 	return chosen, release, nil
 }
 
-// IncomingFile is one receive upload in flight: its claimed name, the bytes
+// IncomingFile is one catch upload in flight: its claimed name, the bytes
 // staged so far, the sender's declared total, and the sender itself.
 type IncomingFile struct {
 	Name  string
@@ -91,17 +91,17 @@ type IncomingFile struct {
 	By string
 }
 
-// IncomingReceive lists the receive uploads currently in flight for id:
+// IncomingCatch lists the catch uploads currently in flight for id:
 // the live name claims plus each staged .part's size. Best-effort by
 // nature (a racing commit reads 0 for one poll); the entries log is the
 // authority on what actually landed.
-func (s *Store) IncomingReceive(id string) []IncomingFile {
-	s.receiveMu.Lock()
-	claims := make(map[string]receiveClaim, len(s.receiveClaims[id]))
-	for n, cl := range s.receiveClaims[id] {
+func (s *Store) IncomingCatch(id string) []IncomingFile {
+	s.catchMu.Lock()
+	claims := make(map[string]catchClaim, len(s.catchClaims[id]))
+	for n, cl := range s.catchClaims[id] {
 		claims[n] = cl
 	}
-	s.receiveMu.Unlock()
+	s.catchMu.Unlock()
 	out := make([]IncomingFile, 0, len(claims))
 	for name, cl := range claims {
 		f := IncomingFile{Name: name, Total: cl.Total, By: cl.By}

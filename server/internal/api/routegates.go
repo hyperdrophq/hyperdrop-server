@@ -61,7 +61,7 @@ func (h *handler) mintWrite(next http.HandlerFunc) http.Handler {
 }
 
 // anonWrite is the server's ONE anonymous write path: a stranger uploading
-// into a receive link. Auth here is the request id plus the password cookie,
+// into a catch. Auth here is the request id plus the password cookie,
 // checked inside the handler, so this wears the write gates without the bearer
 // one. Deliberately a method like the rest, so the route table reads uniformly
 // and this route's absence of auth is a named thing rather than a bare call.

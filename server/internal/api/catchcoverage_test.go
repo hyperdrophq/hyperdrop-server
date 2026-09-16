@@ -9,7 +9,7 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// What a RECEIVE link owes each public route. A receive link collects files
+// What a CATCH owes each public route. A catch collects files
 // strangers upload INTO it, so its content is never served publicly: that is
 // the containment rule, and it is the one invariant here whose failure hands
 // somebody else's private uploads to anyone holding the link.
@@ -21,16 +21,16 @@ import (
 // to be public. That is the same open-and-silent shape the origin split has,
 // and it is answered the same way — by walking the mux rather than by keeping
 // a hand-written list of paths in step with it.
-type receiveExposure int
+type catchExposure int
 
 const (
-	// hidden: an anonymous request must answer 404 for a receive link.
-	hidden receiveExposure = iota
-	// receiveOwn: the link's own public surface. The upload page, the
+	// hidden: an anonymous request must answer 404 for a catch.
+	hidden catchExposure = iota
+	// catchOwn: the link's own public surface. The upload page, the
 	// anonymous PUT that feeds it, and the unlock that a password-protected
 	// upload page needs are exactly the three carve-outs, and
 	// they are the reason `visibleDropAny` exists at all.
-	receiveOwn
+	catchOwn
 	// notDropScoped: the route takes no drop id, so containment cannot
 	// apply to it.
 	notDropScoped
@@ -42,11 +42,11 @@ const (
 	beforeLookup
 )
 
-func (e receiveExposure) String() string {
+func (e catchExposure) String() string {
 	switch e {
 	case hidden:
 		return "hidden from the public"
-	case receiveOwn:
+	case catchOwn:
 		return "the link's own surface"
 	case beforeLookup:
 		return "answered before any lookup"
@@ -56,9 +56,9 @@ func (e receiveExposure) String() string {
 }
 
 // routeExposure names every public route registered in api.go and what a
-// receive link owes it. Every entry is a decision: `receiveOwn` is as
+// catch owes it. Every entry is a decision: `catchOwn` is as
 // deliberate as `hidden`, and adding a route means making one.
-var routeExposure = map[string]receiveExposure{
+var routeExposure = map[string]catchExposure{
 	"GET /":                        notDropScoped,
 	"GET /card-video.png":          notDropScoped,
 	"GET /card.png":                notDropScoped,
@@ -75,9 +75,9 @@ var routeExposure = map[string]receiveExposure{
 	"GET /thumb/{id}/{slug}":     hidden,
 	"GET /view/{id}/{path...}":   hidden,
 	"GET /zip/{id}":              hidden,
-	"GET /req/{id}":              receiveOwn,
-	"PUT /req/{id}/files/{name}": receiveOwn,
-	"POST /unlock/{id}":          receiveOwn,
+	"GET /catch/{id}":              catchOwn,
+	"PUT /catch/{id}/files/{name}": catchOwn,
+	"POST /unlock/{id}":          catchOwn,
 }
 
 // Every registered public route is classified, and every classification is a
@@ -93,7 +93,7 @@ func TestEveryPublicRouteIsClassifiedForContainment(t *testing.T) {
 		seen[key] = true
 		if _, ok := routeExposure[key]; !ok {
 			t.Errorf("route %q is registered but not in routeExposure: decide whether a "+
-				"receive link is hidden from it or serves it", key)
+				"catch is hidden from it or serves it", key)
 		}
 	}
 	for key := range routeExposure {
@@ -105,14 +105,14 @@ func TestEveryPublicRouteIsClassifiedForContainment(t *testing.T) {
 
 // The rule itself, driven through every route the table calls hidden.
 //
-// TWO drops, identical in content, differing only in `receive`. Each hidden
-// route must SERVE the ordinary one and refuse the receive one, and the first
+// TWO drops, identical in content, differing only in `catch`. Each hidden
+// route must SERVE the ordinary one and refuse the catch one, and the first
 // half is what keeps the second from passing for the wrong reason: a probe
 // that 404s because the drop holds no such thing proves nothing about the
 // gate, and a mutation putting the thumbnail route on the unrefusing gate went
 // undetected until the ordinary drop was there to show the route can answer
 // at all.
-func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
+func TestACatchIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	h, st := newTestAPIStore(t)
 	ordinary, ordinarySlug := publicProbeDrop(t, h, false)
 	link, linkSlug := publicProbeDrop(t, h, true)
@@ -128,24 +128,24 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 		switch exposure {
 		case hidden:
 			// The ordinary drop proves the route can answer at all.
-			served := doReq(t, h, method, receivePath(pattern, ordinary, ordinarySlug), "", "")
+			served := doReq(t, h, method, catchPath(pattern, ordinary, ordinarySlug), "", "")
 			if served.Code == 404 {
 				t.Errorf("%s %s = 404 for an ORDINARY drop: this probe cannot tell a "+
-					"refused receive link from a route with nothing to serve", method, pattern)
+					"refused catch from a route with nothing to serve", method, pattern)
 				continue
 			}
-			path := receivePath(pattern, link, linkSlug)
+			path := catchPath(pattern, link, linkSlug)
 			if rec := doReq(t, h, method, path, "", ""); rec.Code != 404 {
-				t.Errorf("%s %s = %d, want 404: this route serves a receive link's content "+
+				t.Errorf("%s %s = %d, want 404: this route serves a catch's content "+
 					"to anyone holding the link", method, path, rec.Code)
 			}
 			tested++
 		case beforeLookup:
-			mine := doReq(t, h, method, receivePath(pattern, link, linkSlug), "", "")
-			none := doReq(t, h, method, receivePath(pattern, stranger, linkSlug), "", "")
+			mine := doReq(t, h, method, catchPath(pattern, link, linkSlug), "", "")
+			none := doReq(t, h, method, catchPath(pattern, stranger, linkSlug), "", "")
 			wantLocation := strings.Replace(none.Header().Get("Location"), stranger, link, 1)
 			if mine.Code != none.Code || mine.Header().Get("Location") != wantLocation {
-				t.Errorf("%s %s answers %d for a receive link and %d for an id that never "+
+				t.Errorf("%s %s answers %d for a catch and %d for an id that never "+
 					"existed: it is resolving the drop, so it owes the containment rule",
 					method, pattern, mine.Code, none.Code)
 			}
@@ -156,7 +156,7 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 		t.Fatal("no routes were exercised: the table has drifted from the mux")
 	}
 
-	// A linked drop is a third kind alongside the ordinary and the receive
+	// A linked drop is a third kind alongside the ordinary and the catch
 	// probe above: its content lives under a server folder rather than
 	// uploaded bytes, and every hidden route must serve it exactly like an
 	// ordinary drop.
@@ -165,7 +165,7 @@ func TestAReceiveLinkIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 			continue
 		}
 		method, pattern, _ := strings.Cut(key, " ")
-		path := receivePath(pattern, linkedID, linkedSlug)
+		path := catchPath(pattern, linkedID, linkedSlug)
 		if rec := doReq(t, h, method, path, "", ""); rec.Code == 404 {
 			t.Errorf("%s %s = 404 for a LINKED drop: this route should serve its content "+
 				"like an ordinary drop", method, path)
@@ -185,17 +185,17 @@ const probeFileName = "index.html"
 // The file is `index.html` because /site and /view answer for a PAGE; naming
 // it anything else makes those two routes 404 for a reason that has nothing to
 // do with containment.
-func publicProbeDrop(t *testing.T, h http.Handler, receive bool) (string, string) {
+func publicProbeDrop(t *testing.T, h http.Handler, catch bool) (string, string) {
 	t.Helper()
 	body := `{"name":"probe","files":[{"path":"` + probeFileName + `","size":15}]}`
-	if receive {
-		body = `{"name":"probe","receive":true}`
+	if catch {
+		body = `{"name":"probe","catch":true}`
 	}
-	id := createRequest(t, h, body)
-	if receive {
-		// A receive link takes its files through the anonymous PUT.
-		if rec := doReq(t, h, "PUT", "/req/"+id+"/files/"+probeFileName, "", "<html>hi</html>"); rec.Code != 201 {
-			t.Fatalf("receive upload = %d %s", rec.Code, rec.Body)
+	id := createCatch(t, h, body)
+	if catch {
+		// A catch takes its files through the anonymous PUT.
+		if rec := doReq(t, h, "PUT", "/catch/"+id+"/files/"+probeFileName, "", "<html>hi</html>"); rec.Code != 201 {
+			t.Fatalf("catch upload = %d %s", rec.Code, rec.Body)
 		}
 	} else if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+probeFileName, testToken,
 		"<html>hi</html>"); rec.Code != 201 {
@@ -226,14 +226,14 @@ func publicProbeDrop(t *testing.T, h http.Handler, receive bool) (string, string
 // under a server folder rather than uploaded bytes: it points the drop at
 // public-drop/index.html on a fixture volume (the same fixture
 // linkedserve_test.go seeds), which plays probeFileName's role for a linked
-// drop the way the ordinary and receive probes' own upload does for theirs.
+// drop the way the ordinary and catch probes' own upload does for theirs.
 // It returns the drop id and its file's slug.
 func publicProbeLinkedDrop(t *testing.T, h http.Handler, st *store.Store) (string, string) {
 	t.Helper()
 	vol := seedLinkedVolume(t)
 	roots, _ := linked.NewRoots(nil, []string{vol})
 	st.SetLinkedRoots(roots)
-	id := createRequest(t, h, `{"source":"public-drop"}`)
+	id := createCatch(t, h, `{"source":"public-drop"}`)
 	var sh struct {
 		Files []struct {
 			Slug string `json:"slug"`
@@ -258,7 +258,7 @@ func publicProbeLinkedDrop(t *testing.T, h http.Handler, st *store.Store) (strin
 	return id, slug
 }
 
-// receivePath fills a mux pattern with this drop's own id, slug and relpath.
+// catchPath fills a mux pattern with this drop's own id, slug and relpath.
 //
 // Distinct from samplePath, which uses fixed stand-ins: containment can only
 // be tested against content that really exists, since a made-up id answers 404
@@ -268,7 +268,7 @@ func publicProbeLinkedDrop(t *testing.T, h http.Handler, st *store.Store) (strin
 // while /site takes the file's RELPATH, because a site's pages reference each
 // other by name. Feeding one to the other 404s for a reason that has nothing
 // to do with the gate.
-func receivePath(pattern, id, slug string) string {
+func catchPath(pattern, id, slug string) string {
 	wildcard := slug
 	if strings.HasPrefix(pattern, "/site/") {
 		wildcard = probeFileName

@@ -12,11 +12,11 @@ import (
 	"hyperdrop/server/internal/store"
 )
 
-// receiveNoteLimit caps the message a request's upload page shows. The
+// catchNoteLimit caps the message a catch's upload page shows. The
 // byte/file caps themselves are OPTIONAL and default to unlimited: the
-// owner's quota is the standing bound, and a per-request cap exists only
+// owner's quota is the standing bound, and a per-catch cap exists only
 // when the owner asks for one at creation.
-const receiveNoteLimit = 500
+const catchNoteLimit = 500
 
 // visitorTTL is how long one sender's grouping token lives: long enough for a
 // slow drop of many files, short enough that a shared browser does not group
@@ -74,18 +74,18 @@ func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id stri
 	v := base64.RawURLEncoding.EncodeToString(buf)
 	http.SetCookie(w, &http.Cookie{
 		Name: visitorCookieName(id), Value: v,
-		Path: "/req/" + id, MaxAge: int(visitorTTL / time.Second),
+		Path: "/catch/" + id, MaxAge: int(visitorTTL / time.Second),
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
 	})
 	return v
 }
 
-// receivePage serves GET /req/{id}: the public upload page. A protected
-// request shows the shared password form first (same cookie, same lockout);
-// a closed request renders the page in its closed state rather than 404,
+// catchPage serves GET /catch/{id}: the public upload page. A protected
+// catch shows the shared password form first (same cookie, same lockout);
+// a closed catch renders the page in its closed state rather than 404,
 // so a sender with the link learns the state instead of suspecting a typo.
-func (h *handler) receivePage(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleRequest(r)
+func (h *handler) catchPage(w http.ResponseWriter, r *http.Request) {
+	sh, ok := h.visibleCatch(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -94,17 +94,17 @@ func (h *handler) receivePage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// A link unfurler gets an Open Graph card, so a pasted request link
+	// A link unfurler gets an Open Graph card, so a pasted catch link
 	// shows a real preview in chat apps. Only the page copy the sender
 	// would see anyway (name and note), never received content; a
-	// protected request never reaches here for a bot (the password form
+	// protected catch never reaches here for a bot (the password form
 	// above carries the generic protected card).
 	if isUnfurler(r.UserAgent()) {
 		desc := sh.Note
 		if desc == "" {
 			desc = "Drop files here from your browser"
 		}
-		h.renderCard(w, h.newCard(r, sh.Name, desc+" · "+cardFooter, "/req/"+sh.ID))
+		h.renderCard(w, h.newCard(r, sh.Name, desc+" · "+cardFooter, "/catch/"+sh.ID))
 		return
 	}
 	noIndex(w)
@@ -112,17 +112,17 @@ func (h *handler) receivePage(w http.ResponseWriter, r *http.Request) {
 	// the page's JS never handles an identity of its own.
 	_ = h.visitorSession(w, r, sh.ID)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = receiveTmpl.Execute(w, receiveData{ID: sh.ID, Name: sh.Name,
+	_ = catchTmpl.Execute(w, catchData{ID: sh.ID, Name: sh.Name,
 		Note: sh.Note, Closed: sh.Closed})
 }
 
-// receiveUpload serves PUT /req/{id}/files/{name}: the anonymous upload.
-// Gate order: request exists (404) -> password cookie (401 JSON, the page
+// catchUpload serves PUT /catch/{id}/files/{name}: the anonymous upload.
+// Gate order: catch exists (404) -> password cookie (401 JSON, the page
 // re-establishes it) -> open (403) -> name valid -> caps -> the store's
 // owner-quota/reserve chain, which resolves the owner from the drop meta,
-// so the bytes are charged to the request's owner.
-func (h *handler) receiveUpload(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleRequest(r)
+// so the bytes are charged to the catch's owner.
+func (h *handler) catchUpload(w http.ResponseWriter, r *http.Request) {
+	sh, ok := h.visibleCatch(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -132,7 +132,7 @@ func (h *handler) receiveUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sh.Closed {
-		writeErrorCode(w, http.StatusForbidden, "closed", "this request is no longer accepting files")
+		writeErrorCode(w, http.StatusForbidden, "closed", "this catch is no longer accepting files")
 		return
 	}
 	// One path segment, NFC like every relpath on the wire. The wildcard is
@@ -146,7 +146,7 @@ func (h *handler) receiveUpload(w http.ResponseWriter, r *http.Request) {
 	// The caps must be checkable before the first byte, so the length is
 	// required and the body arrives uncompressed (browsers do both).
 	if r.Header.Get("Content-Encoding") != "" {
-		writeError(w, http.StatusBadRequest, "no transport compression on receive uploads")
+		writeError(w, http.StatusBadRequest, "no transport compression on catch uploads")
 		return
 	}
 	if r.ContentLength < 0 {
@@ -155,20 +155,20 @@ func (h *handler) receiveUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	count, bytes := sh.Totals()
 	if sh.MaxFiles > 0 && count >= sh.MaxFiles {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "request-full",
-			"this request is not accepting more files")
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "catch-full",
+			"this catch is not accepting more files")
 		return
 	}
 	if sh.MaxBytes > 0 && bytes+r.ContentLength > sh.MaxBytes {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "request-full",
-			"this file does not fit what the request accepts")
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "catch-full",
+			"this file does not fit what the catch accepts")
 		return
 	}
 	// The claim renames a colliding basename (blind drop: a second sender
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
 	by := readVisitor(r, sh.ID)
-	chosen, release, err := h.st.ClaimReceiveName(sh.ID, name, r.ContentLength, by)
+	chosen, release, err := h.st.ClaimCatchName(sh.ID, name, r.ContentLength, by)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -187,8 +187,8 @@ func (h *handler) receiveUpload(w http.ResponseWriter, r *http.Request) {
 		if cur, err := h.st.Get(sh.ID); err == nil {
 			if _, total := cur.Totals(); total > sh.MaxBytes {
 				_, _ = h.st.RemoveFiles(sh.ID, []string{chosen})
-				writeErrorCode(w, http.StatusRequestEntityTooLarge, "request-full",
-					"this file does not fit what the request accepts")
+				writeErrorCode(w, http.StatusRequestEntityTooLarge, "catch-full",
+					"this file does not fit what the catch accepts")
 				return
 			}
 		}

@@ -73,18 +73,18 @@ func (h *handler) visibleDrop(r *http.Request) (store.Drop, bool) {
 // box) for every fresh viewer.
 func (h *handler) visibleDropVia(r *http.Request, read func(string) (store.Drop, error)) (store.Drop, bool) {
 	sh, ok := h.visibleDropAnyVia(r, read)
-	// A receive request's content is NEVER served publicly: its only public
-	// surface is /req/{id} and the upload PUT, which resolve it through
-	// visibleRequest instead. Refusing here covers every read route in one
+	// A catch's content is NEVER served publicly: its only public
+	// surface is /catch/{id} and the upload PUT, which resolve it through
+	// visibleCatch instead. Refusing here covers every read route in one
 	// place, so a new consumer of visibleDrop inherits the containment.
-	if !ok || sh.Receive {
+	if !ok || sh.Catch {
 		return store.Drop{}, false
 	}
 	return sh, true
 }
 
 // visibleDropAny is visibleDrop without the kind rule: exists, not
-// expired, owner active. The /req handlers and /unlock (which must keep
+// expired, owner active. The /catch handlers and /unlock (which must keep
 // resolving password-protected requests) build on it.
 func (h *handler) visibleDropAny(r *http.Request) (store.Drop, bool) {
 	return h.visibleDropAnyVia(r, h.st.Get)
@@ -110,12 +110,12 @@ func (h *handler) visibleDropAnyVia(r *http.Request, read func(string) (store.Dr
 	return sh, true
 }
 
-// visibleRequest resolves a receive request for the /req routes: same
+// visibleCatch resolves a catch for the /catch routes: same
 // existence rules, and anything that is NOT a request answers 404, so a
-// drop id pasted into a /req URL reveals nothing.
-func (h *handler) visibleRequest(r *http.Request) (store.Drop, bool) {
+// drop id pasted into a /catch URL reveals nothing.
+func (h *handler) visibleCatch(r *http.Request) (store.Drop, bool) {
 	sh, ok := h.visibleDropAny(r)
-	if !ok || !sh.Receive {
+	if !ok || !sh.Catch {
 		return store.Drop{}, false
 	}
 	return sh, true
@@ -194,7 +194,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, sh store
 // form with a 401 and an error message.
 func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	// Any kind: this is how a password-protected RECEIVE request's form
+	// Any kind: this is how a password-protected CATCH's form
 	// submits too, so the kind rule cannot apply here.
 	sh, ok := h.visibleDropAny(r)
 	if !ok || sh.PasswordHash == "" {
@@ -218,8 +218,8 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	// "/\evil.com" would become "//evil.com" too) — otherwise fall back to
 	// the drop's own listing.
 	next := "/drop/" + id
-	if sh.Receive {
-		next = "/req/" + id
+	if sh.Catch {
+		next = "/catch/" + id
 	}
 	if u, err := url.Parse(r.FormValue("next")); err == nil && u.Scheme == "" && u.Host == "" &&
 		strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") &&

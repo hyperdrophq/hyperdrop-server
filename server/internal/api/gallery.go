@@ -119,7 +119,7 @@ type galleryData struct {
 const galleryFilterAbove = 12
 
 // galleryPage renders a media drop's pictures. The caller has already put
-// the drop through loadPublicDrop, so expiry, a suspended owner, a receive
+// the drop through loadPublicDrop, so expiry, a suspended owner, a catch
 // link and the password gate are all settled before anything here runs.
 func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.Drop) {
 	items := h.galleryItems(sh)

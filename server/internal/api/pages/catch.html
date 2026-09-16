@@ -44,7 +44,7 @@ footer a:hover { text-decoration:underline; }
 <h1>{{.Name}}</h1>
 {{if .Note}}<p class="note">{{.Note}}</p>{{end}}
 {{if .Closed}}
-<div class="closed">This request is no longer accepting files.</div>
+<div class="closed">This catch is no longer accepting files.</div>
 {{else}}
 <div id="zone">
   <strong>Drop files here</strong>
@@ -94,7 +94,7 @@ function pump() {
   busy = true;
   var job = queue.shift();
   var xhr = new XMLHttpRequest();
-  xhr.open("PUT", "/req/" + REQ + "/files/" + encodeURIComponent(job.file.name));
+  xhr.open("PUT", "/catch/" + REQ + "/files/" + encodeURIComponent(job.file.name));
   xhr.upload.onprogress = function (e) {
     if (e.lengthComputable) {
       job.fill.style.width = Math.round(e.loaded * 100 / e.total) + "%";

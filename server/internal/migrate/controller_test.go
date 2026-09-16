@@ -63,7 +63,7 @@ func TestControllerCopiesEverything(t *testing.T) {
 	addDrop(t, src, "one", payload)
 	addDrop(t, src, "two", payload)
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	if err := ct.Run(context.Background()); err != nil {
@@ -100,7 +100,7 @@ func TestControllerIsIdempotent(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	for i := 0; i < 2; i++ {
 		ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
@@ -124,7 +124,7 @@ func TestControllerPropagatesADeleteBetweenPasses(t *testing.T) {
 	keep := addDrop(t, src, "keep", []byte("x"))
 	drop := addDrop(t, src, "drop", []byte("y"))
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
@@ -152,7 +152,7 @@ func TestCancelStopsTheRun(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		addDrop(t, src, "s", []byte{byte(i)})
 	}
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken),
 		filepath.Join(t.TempDir(), "migration.json"), testVersion)
 
@@ -172,7 +172,7 @@ func TestCutoverFreezesAndPersists(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
 	if err := ct.Run(context.Background()); err != nil {
@@ -242,7 +242,7 @@ func TestCutoverCallsBeforeAndAfterHandoverInOrder(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	var seq atomic.Int32
 	var beforeAt, finalizeAt, afterAt int32
@@ -284,7 +284,7 @@ func TestFailedFinalizeStillCallsAfterHandoverWithTheError(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	c.HTTP = &http.Client{Transport: refusingTransport{
 		base: http.DefaultTransport, on: "/api/migrate/finalize", status: http.StatusConflict}}
@@ -343,7 +343,7 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
-	url, adminToken := destination(t)
+	url, adminToken, schema := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
@@ -352,7 +352,7 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 
 	// The destination's original admin token is now dead — prove it.
 	dead := migrate.NewClient(url, adminToken)
-	if err := dead.OpenSession(context.Background(), src.ServerID(), testVersion, 2, 0, 0); err == nil {
+	if err := dead.OpenSession(context.Background(), src.ServerID(), testVersion, schema, 0, 0); err == nil {
 		t.Fatal("the destination's pre-import admin token still opens a session")
 	}
 
@@ -376,7 +376,7 @@ func TestSecondRunCopiesNothing(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		addDrop(t, src, "s", []byte{byte(i), 0x42})
 	}
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 
 	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
@@ -415,7 +415,7 @@ func TestProgressReachesTotalWithDedup(t *testing.T) {
 		addDrop(t, src, "dup", shared)
 	}
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken),
 		filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	if err := ct.Run(context.Background()); err != nil {
@@ -442,7 +442,7 @@ func TestConvergedRunReportsEverythingDone(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		addDrop(t, src, "s", []byte{byte(i), 0x7f})
 	}
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 
 	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
@@ -467,7 +467,7 @@ func TestProgressNeverExceedsTotal(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "a", []byte("aaaa"))
 	addDrop(t, src, "b", []byte("bbbb"))
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	for i := 0; i < 3; i++ {
 		ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
@@ -512,7 +512,7 @@ func TestTransientDropImportFailureRetries(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "one", []byte("drop record retry"))
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	c.HTTP = &http.Client{Transport: &flakyTransport{
 		base: http.DefaultTransport, on: "/api/migrate/drops/", fail: 2}}
@@ -569,7 +569,7 @@ func TestBlobResumesFromTheDestinationsOffset(t *testing.T) {
 	payload := bytes.Repeat([]byte("resume me "), 300_000) // ~3 MB, worth cutting
 	addDrop(t, src, "big", payload)
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	c.HTTP = &http.Client{Transport: &cuttingTransport{
 		base: http.DefaultTransport, after: 1 << 20, cut: 1}}
@@ -595,7 +595,7 @@ func TestCutoverResyncsAccounts(t *testing.T) {
 	src, um := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
-	url, adminToken := destination(t)
+	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
 	if err := ct.Run(context.Background()); err != nil {

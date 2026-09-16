@@ -19,14 +19,14 @@ import (
 // Bump it on a breaking data-format change. From the first release onward a bump
 // also owes a forward migration;
 // until then, a dev volume that can't be read is simply wiped.
-const currentSchema = 2
+const currentSchema = 3
 
 // ErrSchemaTooNew: the data dir was written by a newer server binary.
 var ErrSchemaTooNew = errors.New("data schema is newer than this server — deploy the current server version")
 
 // ErrSchemaTooOld refuses pre-release data using the previous naming contract.
 // No files are migrated or deleted automatically.
-var ErrSchemaTooOld = errors.New("data schema predates the Drop naming contract — use a fresh data directory")
+var ErrSchemaTooOld = errors.New("data schema predates the Catch naming contract — use a fresh data directory")
 
 func (s *Store) schemaPath() string { return filepath.Join(s.dataDir, "schema") }
 

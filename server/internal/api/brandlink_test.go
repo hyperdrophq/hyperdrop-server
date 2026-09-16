@@ -32,7 +32,7 @@ func TestEveryBrandLineLinksToTheSite(t *testing.T) {
 		}
 	}
 	if seen < 5 {
-		t.Fatalf("only %d pages carry a brand line; the listing, gallery, waiting, unavailable, receive and 404 pages all do", seen)
+		t.Fatalf("only %d pages carry a brand line; the listing, gallery, waiting, unavailable, catch and 404 pages all do", seen)
 	}
 	// Rendered, not only in the template: the 404 page is the one a visitor
 	// with a stale link lands on.

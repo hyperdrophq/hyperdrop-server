@@ -29,8 +29,8 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
-	if sh.Receive {
-		writeErrorCode(w, http.StatusBadRequest, "receive", "a receive link holds no folders")
+	if sh.Catch {
+		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch holds no folders")
 		return
 	}
 	if sh.Linked() {
@@ -73,8 +73,8 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
-	if sh.Receive {
-		writeErrorCode(w, http.StatusBadRequest, "receive", "a receive link holds no folders")
+	if sh.Catch {
+		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch holds no folders")
 		return
 	}
 	out, err := h.st.RemoveFolder(sh.ID, rel)

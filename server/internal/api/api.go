@@ -353,12 +353,12 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /download/{id}/{path...}", h.brandedNotFound(h.downloadFile))
 	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipDrop))
 	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
-	// The receive-request surface: the upload page and the one ANONYMOUS
+	// The catch surface: the upload page and the one ANONYMOUS
 	// write path the server has. The PUT wears the same write gates as
 	// every authed write; auth itself is the request id plus the password
 	// cookie when the request is protected.
-	mux.HandleFunc("GET /req/{id}", compressText(h.brandedNotFound(h.receivePage)))
-	mux.HandleFunc("PUT /req/{id}/files/{name}", h.anonWrite(h.receiveUpload))
+	mux.HandleFunc("GET /catch/{id}", compressText(h.brandedNotFound(h.catchPage)))
+	mux.HandleFunc("PUT /catch/{id}/files/{name}", h.anonWrite(h.catchUpload))
 	// The browser-facing fallback. The root pattern is least specific, so every
 	// route above keeps precedence while an unknown GET on either the free or
 	// custom domain gets a real page instead of net/http's plain-text default.
@@ -544,16 +544,16 @@ type dropOut struct {
 	// thumbnail without probing and 404ing per drop.
 	HasPoster bool `json:"hasPoster,omitempty"`
 	// Media marks a GALLERY: its public link opens the pictures instead of
-	// the file listing. Unlike a receive link it is NOT excluded from the
+	// the file listing. Unlike a catch it is NOT excluded from the
 	// default listing, being an ordinary drop you hand out.
 	Media bool `json:"media,omitempty"`
 	// Listing forces the file listing on a drop of ONE file, which
 	// /drop/{id} otherwise redirects straight to.
 	Listing bool `json:"listing,omitempty"`
-	// Receive marks a REQUEST (a container strangers fill through the public
-	// /req/{id} page); Note, Closed and the caps travel with it. The default
-	// listing excludes requests: clients ask for them with ?kind=receive.
-	Receive  bool   `json:"receive,omitempty"`
+	// Catch marks a CATCH (a container strangers fill through the public
+	// /catch/{id} page); Note, Closed and the caps travel with it. The default
+	// listing excludes requests: clients ask for them with ?kind=catch.
+	Catch  bool   `json:"catch,omitempty"`
 	Note     string `json:"note,omitempty"`
 	Closed   bool   `json:"closed,omitempty"`
 	MaxBytes int64  `json:"maxBytes,omitempty"`
@@ -567,7 +567,7 @@ type dropOut struct {
 	// source's base name.
 	Sources []string `json:"sources,omitempty"`
 	// Notify says whether arrivals announce themselves on the owner's
-	// clients. A POINTER because it is present on receive links only and
+	// clients. A POINTER because it is present on catches only and
 	// ALWAYS present there: a client must read a definite value rather than
 	// infer one from an absent omitempty field.
 	Notify *bool `json:"notify,omitempty"`
@@ -576,7 +576,7 @@ type dropOut struct {
 	// Incoming lists a request's uploads IN FLIGHT (claimed name, staged
 	// bytes, sender's declared total), so the owner watches an upload
 	// happen rather than only its result. Authed reads fill it (getDrop,
-	// the receive listing); it is never on any public surface.
+	// the catch listing); it is never on any public surface.
 	Incoming []incomingOut `json:"incoming,omitempty"`
 	// Pending mirrors scheduled password/expiry changes — hashes stay
 	// server-only, clients see only kind/when/set-vs-clear.
@@ -614,11 +614,11 @@ type incomingOut struct {
 // incomingFor maps a request's in-flight uploads for the authed DTOs; nil
 // for an ordinary drop so the field stays absent.
 func (h *handler) incomingFor(sh store.Drop) []incomingOut {
-	if !sh.Receive {
+	if !sh.Catch {
 		return nil
 	}
 	var out []incomingOut
-	for _, f := range h.st.IncomingReceive(sh.ID) {
+	for _, f := range h.st.IncomingCatch(sh.ID) {
 		out = append(out, incomingOut{Name: f.Name, Bytes: f.Bytes, Total: f.Total, By: f.By})
 	}
 	return out
@@ -644,7 +644,7 @@ type fileOut struct {
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
 	AddedAt     *time.Time `json:"addedAt,omitempty"`
 	// UploadedBy groups a received file with the rest of one sender's drop.
-	// Filled on RECEIVE LINKS only, by toDropOut: an owner's own upload
+	// Filled on CATCHES only, by toDropOut: an owner's own upload
 	// session is theirs and has no business on the wire.
 	UploadedBy string `json:"uploadedBy,omitempty"`
 }
@@ -670,7 +670,7 @@ func toDropOut(sh store.Drop, withOwner bool) dropOut {
 	files := make([]fileOut, 0, len(sh.Files))
 	for _, f := range sh.Files {
 		out := toFileOut(f)
-		if sh.Receive {
+		if sh.Catch {
 			out.UploadedBy = f.UploadSession
 		}
 		files = append(files, out)
@@ -688,13 +688,13 @@ func toDropOut(sh store.Drop, withOwner bool) dropOut {
 		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
 		Media:   sh.Media,
 		Listing: sh.Listing,
-		Receive: sh.Receive, Note: sh.Note, Closed: sh.Closed,
+		Catch: sh.Catch, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Source: sh.Source, SourceMissing: sh.SourceMissing, Sources: sh.SourceList(),
 		Pending: pending, Files: files, Folders: sh.Folders,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
-	if sh.Receive {
+	if sh.Catch {
 		notify := !sh.NotifyOff
 		out.Notify = &notify
 		out.SeenAt = sh.SeenAt
@@ -756,7 +756,7 @@ func clampExpiry(ttlSeconds int64, requested *time.Time, now time.Time) *time.Ti
 // can rescue it by setting a new expiry.
 // dropUpdate is the PATCH /api/drops/{id} body. A named type rather than an
 // anonymous struct so the questions asked of it (is anything set? which fields
-// belong to a receive link?) can be methods beside the fields they read,
+// belong to a catch?) can be methods beside the fields they read,
 // instead of three long conjunctions inside the handler.
 type dropUpdate struct {
 	// Pointer semantics: absent = leave unchanged. "" removes the
@@ -774,15 +774,15 @@ type dropUpdate struct {
 	// = the page /drop opens. Not checked against the file list, which may
 	// legitimately be empty when this is set: /drop resolves it at serve time.
 	Entry *string `json:"entry"`
-	// Closed/Note mutate a receive request (refused on ordinary drops):
-	// closed stops the /req page accepting uploads, note is its message.
+	// Closed/Note mutate a catch (refused on ordinary drops):
+	// closed stops the /catch page accepting uploads, note is its message.
 	Closed *bool   `json:"closed"`
 	Note   *string `json:"note"`
-	// Notify/SeenAt are receive-link fields like Closed and Note.
+	// Notify/SeenAt are catch fields like Closed and Note.
 	Notify *bool      `json:"notify"`
 	SeenAt *time.Time `json:"seenAt"`
 	// Sources replaces the drop's sources, validated exactly like create.
-	// Refused on a receive link. An empty list is a drop with no sources.
+	// Refused on a catch. An empty list is a drop with no sources.
 	Sources *[]string `json:"sources"`
 	// Media turns the drop into a GALLERY, or back into a file listing.
 	// Asymmetric on purpose: false is always allowed, because a listing
@@ -805,14 +805,14 @@ func (u dropUpdate) any() bool {
 		u.Sources != nil
 }
 
-// receiveOnly reports whether the request touches a field that exists only on
-// a receive link.
-func (u dropUpdate) receiveOnly() bool {
+// catchOnly reports whether the request touches a field that exists only on
+// a catch.
+func (u dropUpdate) catchOnly() bool {
 	return u.Closed != nil || u.Note != nil || u.Notify != nil || u.SeenAt != nil
 }
 
 // publishOnly reports whether the request touches a field that only a
-// PUBLISHED drop has. A receive link's content is never served, so none of
+// PUBLISHED drop has. A catch's content is never served, so none of
 // these can apply to one.
 func (u dropUpdate) publishOnly() bool {
 	return u.Entry != nil || u.Media != nil || u.Listing != nil ||
@@ -914,8 +914,8 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	}
 	sourcesFolder := false
 	if req.Sources != nil {
-		if owned.Receive {
-			writeErrorCode(w, http.StatusBadRequest, "source-exclusive", "a receive link takes no sources")
+		if owned.Catch {
+			writeErrorCode(w, http.StatusBadRequest, "source-exclusive", "a catch takes no sources")
 			return
 		}
 		anyDir, ok := h.checkSources(w, caller, *req.Sources)
@@ -924,21 +924,21 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 		}
 		sourcesFolder = anyDir
 	}
-	if owned.Receive {
+	if owned.Catch {
 		// A request's content is never published, so the publish-side fields
 		// cannot apply: no entry page, no expiry, and nothing schedulable
 		// (open/closed takes effect the moment it is set).
 		if req.publishOnly() {
 			writeError(w, http.StatusBadRequest,
-				"a receive request takes no entry, gallery, listing, expiry or scheduled change")
+				"a catch takes no entry, gallery, listing, expiry or scheduled change")
 			return
 		}
-	} else if req.receiveOnly() {
+	} else if req.catchOnly() {
 		writeError(w, http.StatusBadRequest,
-			"closed, note, notify and seenAt apply to receive links only")
+			"closed, note, notify and seenAt apply to catches only")
 		return
 	}
-	// After the receive refusal above, so a receive link is turned away for
+	// After the catch refusal above, so a catch is turned away for
 	// being one rather than for having no pictures to show.
 	if req.Media != nil && *req.Media && !owned.Media {
 		if code, msg := galleryRefusal(owned); code != "" {
@@ -946,7 +946,7 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > receiveNoteLimit {
+	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > catchNoteLimit {
 		writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
 		return
 	}
@@ -1107,15 +1107,15 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		// Listing forces the file listing on a drop of ONE file, which
 		// /drop/{id} otherwise redirects straight to.
 		Listing bool `json:"listing"`
-		// Receive creates a REQUEST: a container strangers fill through the
-		// public /req/{id} page. Note is the page's message; the caps bound
+		// Catch creates a CATCH: a container strangers fill through the
+		// public /catch/{id} page. Note is the page's message; the caps bound
 		// what the request accepts in total (defaults when 0).
-		Receive  bool   `json:"receive"`
+		Catch  bool   `json:"catch"`
 		Note     string `json:"note"`
 		MaxBytes int64  `json:"maxBytes"`
 		MaxFiles int    `json:"maxFiles"`
 		// Source creates a LINKED drop of a folder or file already on the
-		// server's disk: no manifest, no receive flag and no reservation,
+		// server's disk: no manifest, no catch flag and no reservation,
 		// because there is nothing to upload.
 		Source string `json:"source"`
 		// Sources makes ONE linked drop of several picks at once; each
@@ -1157,10 +1157,10 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		req.Name = clean
 	}
 	// A gallery is a published page, and both of these answer the same
-	// question it does: a receive link is never served publicly at all, and
+	// question it does: a catch is never served publicly at all, and
 	// an entry names some other page as the landing one.
 	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != "",
-		Gallery: req.Media, Receive: req.Receive}) {
+		Gallery: req.Media, Catch: req.Catch}) {
 		return
 	}
 	if req.Source != "" && len(req.Sources) > 0 {
@@ -1172,9 +1172,9 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		sources = []string{req.Source}
 	}
 	if len(sources) > 0 {
-		if req.Receive {
+		if req.Catch {
 			writeErrorCode(w, http.StatusBadRequest, "source-exclusive",
-				"a receive link takes no sources")
+				"a catch takes no sources")
 			return
 		}
 		anyDir, ok := h.checkSources(w, reqUser(r), sources)
@@ -1191,23 +1191,23 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if req.Receive {
+	if req.Catch {
 		// A request carries none of a drop's publish-side machinery: no
 		// manifest (nothing is known up front), no entry page (its content
 		// is never served publicly), no expiry (close is the off switch),
 		// and no reservation (the owner is not about to upload).
 		if len(req.Files) > 0 || req.Entry != "" || req.ExpiresInSeconds != 0 || req.ReserveBytes != 0 {
-			writeError(w, http.StatusBadRequest, "a receive request takes no manifest, entry, expiry or reservation")
+			writeError(w, http.StatusBadRequest, "a catch takes no manifest, entry, expiry or reservation")
 			return
 		}
 		// The name titles the upload page, so unlike a drop there is no
 		// filename to fall back on.
 		if req.Name == "" {
-			writeError(w, http.StatusBadRequest, "a receive request needs a name")
+			writeError(w, http.StatusBadRequest, "a catch needs a name")
 			return
 		}
 		req.Note = strings.TrimSpace(req.Note)
-		if len(req.Note) > receiveNoteLimit {
+		if len(req.Note) > catchNoteLimit {
 			writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
 			return
 		}
@@ -1218,7 +1218,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if req.Note != "" || req.MaxBytes != 0 || req.MaxFiles != 0 {
-		writeError(w, http.StatusBadRequest, "note and caps apply to receive requests only")
+		writeError(w, http.StatusBadRequest, "note and caps apply to catches only")
 		return
 	}
 	u := reqUser(r)
@@ -1236,7 +1236,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		Entry:   req.Entry,
 		Media:   req.Media,
 		Listing: req.Listing,
-		Receive: req.Receive, Note: req.Note,
+		Catch: req.Catch, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
 		Sources: sources}
 	for _, f := range req.Files {
@@ -1275,7 +1275,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		}
 		sh = walked
 		// refuseOpens only checks the exclusivity of Entry/Listing/Gallery/
-		// Receive; a linked drop's files are only known after this walk,
+		// Catch; a linked drop's files are only known after this walk,
 		// so gallery playability is gated here instead, exactly as PATCH
 		// gates it against an ordinary drop's already-uploaded files.
 		if req.Media {
@@ -1357,12 +1357,12 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 	q := store.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit,
 		MaxFiles: listMaxFilesPerDrop, MaxPageFiles: listMaxFilesPerPage}
 	// The default listing is ordinary drops only; requests are their own
-	// scope (?kind=receive), so no existing consumer ever sees them.
+	// scope (?kind=catch), so no existing consumer ever sees them.
 	switch kind := r.URL.Query().Get("kind"); kind {
-	case "", store.KindReceive:
+	case "", store.KindCatch:
 		q.Kind = kind
 	default:
-		writeError(w, http.StatusBadRequest, "kind takes receive")
+		writeError(w, http.StatusBadRequest, "kind takes catch")
 		return
 	}
 	if !u.IsAdmin() {
