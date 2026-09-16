@@ -64,10 +64,6 @@ var freezePolicies = map[string]freezePolicy{
 	// The blob probe is a read, answerable while frozen so a backup or a
 	// restore can be planned against a frozen box.
 	"POST /api/restore/blobs/missing": servesWhenFrozen,
-	// Exporting the managed-name recovery token READS it and writes nothing;
-	// it is a POST because the step-up password rides the body, not because it
-	// mutates. A frozen box is one whose recovery copy someone still wants.
-	"POST /api/ddns/recovery-token": servesWhenFrozen,
 	// Sign-out revokes this device's own token, which is not store state.
 	"DELETE /api/auth/token": servesWhenFrozen,
 	"POST /api/auth/login":   servesWhenFrozen,
