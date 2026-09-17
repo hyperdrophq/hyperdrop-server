@@ -11,9 +11,32 @@ DATA="$VAR/data"
 LOG="$VAR/hyperdrop.log"
 PID="$VAR/hyperdrop.pid"
 SEED="$VAR/admin-password.seed"
+BIN="$TARGET/bin/hyperdrop-server"
+
+# Every live process running this package's binary, by resolved executable
+# rather than by the pid file: a start that cannot bind still records its own
+# pid, so the file can name a dead process while the real server keeps running
+# and holding the port. An upgrade replaces the binary under a running
+# process, and /proc then reports its path with a " (deleted)" suffix.
+server_pids() {
+    target=$(readlink -f "$BIN" 2>/dev/null || echo "$BIN")
+    for entry in /proc/[0-9]*; do
+        exe=$(readlink "$entry/exe" 2>/dev/null) || continue
+        case "${exe% (deleted)}" in
+            "$target") echo "${entry#/proc/}" ;;
+        esac
+    done
+}
 
 case "$1" in
 start)
+    # One server at a time: a second would fail to bind and then overwrite the
+    # pid of the one that is actually serving.
+    running=$(server_pids)
+    if [ -n "$running" ]; then
+        echo "$running" | head -n 1 > "$PID"
+        exit 0
+    fi
     mkdir -p "$DATA"
     # Crude rotation so a chatty year cannot fill the volume.
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
@@ -57,13 +80,24 @@ stop)
             n=$((n+1))
         done
     fi
+    # Whatever the pid file named, nothing running this binary may survive a
+    # stop, or the next start cannot bind the port.
+    for pid in $(server_pids); do
+        kill "$pid" 2>/dev/null
+    done
+    n=0
+    while [ -n "$(server_pids)" ] && [ "$n" -lt 30 ]; do
+        sleep 1
+        n=$((n+1))
+    done
+    for pid in $(server_pids); do
+        kill -9 "$pid" 2>/dev/null
+    done
     rm -f "$PID"
     exit 0
     ;;
 status)
-    if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
-        exit 0
-    fi
+    [ -n "$(server_pids)" ] && exit 0
     exit 3
     ;;
 *)

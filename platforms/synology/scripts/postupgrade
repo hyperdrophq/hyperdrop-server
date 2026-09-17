@@ -5,7 +5,10 @@ PKG="hyperdrop"
 if [ -n "$SYNOPKG_PKGVAR" ] && [ -d "$SYNOPKG_PKGVAR" ]; then
     U=$(id -un "$PKG" 2>/dev/null || echo "")
     if [ -n "$U" ]; then
-        chown -R "$U" "$SYNOPKG_PKGVAR" 2>/dev/null || true
+        # The /". suffix matters: var is a symlink to @appdata, and a bare
+        # chown -R retargets only the link, leaving the data behind it as
+        # whatever user wrote it.
+        chown -R "$U" "$SYNOPKG_PKGVAR/." 2>/dev/null || true
     fi
 fi
 exit 0
