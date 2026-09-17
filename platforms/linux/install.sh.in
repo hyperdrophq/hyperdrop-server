@@ -10,6 +10,7 @@
 # Inputs (environment; the terminal is asked for what is missing):
 #   HYPERDROP_DDNS_NAME       a free <name>.hyperdrop.link address, OR
 #   HYPERDROP_DOMAIN          your own domain (never both)
+#   HYPERDROP_ADMIN_USER      the admin username (empty: asked, default admin)
 #   HYPERDROP_ADMIN_PASSWORD  the admin password (empty: one is generated)
 #   HYPERDROP_IP              this box's public IPv4 (empty: the registry is asked)
 #   HYPERDROP_BEHIND_NAT=1    no public IPv4 here; a router forwards 443 to this box
@@ -42,8 +43,8 @@ HyperDrop Server $HYPERDROP_VERSION installer
   sudo sh install.sh --uninstall            remove the service and the binary, keep the data
   sudo sh install.sh --uninstall --purge    remove everything, the data included
 
-Environment: HYPERDROP_DDNS_NAME or HYPERDROP_DOMAIN, HYPERDROP_ADMIN_PASSWORD,
-HYPERDROP_IP, HYPERDROP_BEHIND_NAT=1, HYPERDROP_RESET_ADMIN=1.
+Environment: HYPERDROP_DDNS_NAME or HYPERDROP_DOMAIN, HYPERDROP_ADMIN_USER,
+HYPERDROP_ADMIN_PASSWORD, HYPERDROP_IP, HYPERDROP_BEHIND_NAT=1, HYPERDROP_RESET_ADMIN=1.
 EOF
 }
 
@@ -230,7 +231,9 @@ case "$arch" in
     *) die "arch-unsupported: HyperDrop Server is built for x86_64 and ARM64; this box is $arch" ;;
 esac
 
-if [ -f "$DATA_DIR/users/admin.json" ] && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
+# An admin is any user file carrying the admin role, under whatever name the
+# first install chose.
+if grep -lqs '"role": *"admin"' "$DATA_DIR"/users/*.json 2>/dev/null && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
     explain admin-exists >&2
     exit 1
 fi
@@ -287,6 +290,25 @@ elif [ -n "$address_fqdn" ]; then
     is_public_ipv4 "$HYPERDROP_IP" || die "this box needs a public IPv4 (the registry saw \"$HYPERDROP_IP\"): set HYPERDROP_IP to it, or HYPERDROP_BEHIND_NAT=1 behind a router that forwards 443 here"
 fi
 
+# ------------------------------------------------------------ the account
+
+# The first administrator's username. Asked on a terminal, defaulting to
+# "admin"; the server enforces the same rule, so a bad name is refused here
+# before anything is downloaded.
+HYPERDROP_ADMIN_USER="${HYPERDROP_ADMIN_USER:-}"
+if [ -z "$HYPERDROP_ADMIN_USER" ] && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ] && have_tty; then
+    printf '%s ' "Admin username [admin]:" > /dev/tty
+    IFS= read -r HYPERDROP_ADMIN_USER < /dev/tty || HYPERDROP_ADMIN_USER=""
+fi
+if [ -n "$HYPERDROP_ADMIN_USER" ]; then
+    case "$HYPERDROP_ADMIN_USER" in
+        *[!a-z0-9._-]*) die "HYPERDROP_ADMIN_USER \"$HYPERDROP_ADMIN_USER\": a username is 3-32 characters of a-z, 0-9, dot, dash or underscore" ;;
+    esac
+    n=${#HYPERDROP_ADMIN_USER}
+    [ "$n" -ge 3 ] && [ "$n" -le 32 ] || die "HYPERDROP_ADMIN_USER \"$HYPERDROP_ADMIN_USER\": a username is 3-32 characters of a-z, 0-9, dot, dash or underscore"
+fi
+shown_user="${HYPERDROP_ADMIN_USER:-admin}"
+
 # ------------------------------------------------------------ the password
 
 HYPERDROP_ADMIN_PASSWORD="${HYPERDROP_ADMIN_PASSWORD:-}"
@@ -325,7 +347,7 @@ write_provisioner
 export HYPERDROP_ADMIN_PASSWORD HYPERDROP_DOMAIN HYPERDROP_DDNS_NAME HYPERDROP_IP
 HYPERDROP_BIN_SHA256="$sha"
 export HYPERDROP_BIN_SHA256
-for passthrough in HYPERDROP_BEHIND_NAT HYPERDROP_RESET_ADMIN HYPERDROP_ALLOW_PRIVATE HYPERDROP_ACME_EMAIL HYPERDROP_ACME_CA; do
+for passthrough in HYPERDROP_ADMIN_USER HYPERDROP_BEHIND_NAT HYPERDROP_RESET_ADMIN HYPERDROP_ALLOW_PRIVATE HYPERDROP_ACME_EMAIL HYPERDROP_ACME_CA; do
     eval "val=\${$passthrough:-}"
     if [ -n "$val" ]; then
         export "$passthrough"
@@ -376,7 +398,11 @@ fi
 say ""
 say "HyperDrop Server $HYPERDROP_VERSION is running."
 say "    Address:   $address"
-say "    User:      admin"
+if [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ] && [ -z "$HYPERDROP_ADMIN_USER" ]; then
+    say "    User:      your admin account"
+else
+    say "    User:      $shown_user"
+fi
 if [ "$generated" = 1 ]; then
     say "    Password:  $HYPERDROP_ADMIN_PASSWORD"
 else

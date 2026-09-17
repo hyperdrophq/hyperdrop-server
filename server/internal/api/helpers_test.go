@@ -51,7 +51,7 @@ func testUsersAt(t *testing.T, dir string) *users.Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := users.User{Username: users.AdminName, PasswordHash: string(hash),
+	u := users.User{Username: users.DefaultAdminName, PasswordHash: string(hash),
 		Role: users.RoleAdmin, CreatedAt: time.Now().UTC(),
 		Tokens: []users.Token{{ID: "seeded", SHA256: users.TokenHash(testToken),
 			CreatedAt: time.Now().UTC()}}}
@@ -59,7 +59,7 @@ func testUsersAt(t *testing.T, dir string) *users.Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, users.AdminName+".json"), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, users.DefaultAdminName+".json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := users.Load(dir)

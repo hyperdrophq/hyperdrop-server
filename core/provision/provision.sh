@@ -11,8 +11,13 @@
 #
 # Inputs (env):
 #   HYPERDROP_ADMIN_PASSWORD  required — first-boot admin password (the server
-#                             creates the admin account from it once; an
+#                             creates the first admin account from it once; an
 #                             existing admin always wins)
+#   HYPERDROP_ADMIN_USER  optional: the first admin's username (3-32 of
+#                             a-z 0-9 . _ -); empty means "admin". With
+#                             HYPERDROP_RESET_ADMIN=1 it names the admin to
+#                             reset (or to create beside the existing ones);
+#                             empty then targets the sole admin.
 #   HYPERDROP_BIN_SHA256  optional — sha256 of the uploaded .gz; verified
 #   HYPERDROP_DOMAIN      required — the custom domain; drop pages serve on it
 #                             and uploaded files on file.<domain>. Both need
@@ -134,7 +139,13 @@ command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
 # HYPERDROP_RESET_ADMIN=1 is the fix rather than the refusal: whoever runs this
 # already has root over SSH, which is strictly more authority than the account
 # being reset, and every drop on the volume is kept.
-if [ -f "$DATA_DIR/users/admin.json" ] && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
+#
+# An admin is any user file carrying the admin role; the first one can be
+# named anything the installer chose, so the file name says nothing.
+has_admin() {
+    grep -lqs '"role": *"admin"' "$DATA_DIR"/users/*.json 2>/dev/null
+}
+if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
     fail "admin-exists"
 fi
 
@@ -222,9 +233,10 @@ fi
 # Reset the admin password on a volume that already had one. After the schema
 # step, so the binary and the data are both known good, and before the service
 # starts, so no window exists where the old password still works.
-if [ -f "$DATA_DIR/users/admin.json" ] && [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ]; then
+if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ]; then
     echo "resetting the existing admin password"
     HYPERDROP_DATA="$DATA_DIR" HYPERDROP_ADMIN_PASSWORD="$HYPERDROP_ADMIN_PASSWORD" \
+        HYPERDROP_ADMIN_USER="${HYPERDROP_ADMIN_USER:-}" \
         "$BIN" resetadmin || fail "admin-reset"
 fi
 
@@ -235,6 +247,7 @@ umask 077
 cat > "$ENV_FILE" <<EOF
 HYPERDROP_DATA=$DATA_DIR
 HYPERDROP_ADMIN_PASSWORD=$HYPERDROP_ADMIN_PASSWORD
+HYPERDROP_ADMIN_USER=${HYPERDROP_ADMIN_USER:-}
 HYPERDROP_IP=${HYPERDROP_IP:-}
 HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
 HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}

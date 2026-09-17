@@ -36,11 +36,14 @@ HYPERDROP_HTTPS_ADDR=:${wizard_https_port:-5443}
 EOF
     chmod 600 "$VAR/hyperdrop.conf"
 fi
-# The admin password seed is one-shot: the first boot's EnsureAdmin consumes
-# it and the start script deletes it once the users dir exists.
+# The admin seeds are one-shot: the first boot's EnsureAdmin consumes them
+# and the start script deletes them once the users dir exists. The username
+# rides beside the password (empty means "admin" to the server).
 if [ -n "$wizard_admin_password" ]; then
     printf '%s' "$wizard_admin_password" > "$VAR/admin-password.seed"
     chmod 600 "$VAR/admin-password.seed"
+    printf '%s' "${wizard_admin_user:-}" > "$VAR/admin-user.seed"
+    chmod 600 "$VAR/admin-user.seed"
 fi
 # The service runs as the package user while this script may run
 # as root: files written here must end up READABLE by the service, or its

@@ -40,10 +40,13 @@ var (
 const (
 	RoleAdmin = "admin"
 	RoleUser  = "user"
-	// AdminName is the built-in administrator, created at first boot from
-	// HYPERDROP_ADMIN_PASSWORD (see EnsureAdmin).
-	AdminName = "admin"
+	// DefaultAdminName names the first administrator when the installer
+	// gives no name (HYPERDROP_ADMIN_USER empty, see EnsureAdmin).
+	DefaultAdminName = "admin"
 )
+
+// ValidRole reports whether role is one of the two roles an account can hold.
+func ValidRole(role string) bool { return role == RoleAdmin || role == RoleUser }
 
 // Token is one login-minted device token. The raw value is shown once at
 // login; only its SHA-256 lands on disk.
@@ -102,9 +105,15 @@ type Settings struct {
 	AccountExpiresAt   *time.Time
 	ClearAccountExpiry bool
 	SourceRoots        *[]string
+	// Role moves the account between the two roles; the caller validates it
+	// with ValidRole and enforces who may change whose.
+	Role *string
 }
 
 func (s Settings) apply(u *User) {
+	if s.Role != nil {
+		u.Role = *s.Role
+	}
 	if s.QuotaBytes != nil {
 		u.QuotaBytes = *s.QuotaBytes
 	}
@@ -252,22 +261,106 @@ func (m *Manager) ReplaceAll(list []User) error {
 	return nil
 }
 
-// EnsureAdmin creates the built-in admin account from the boot password when
-// no admin exists yet. An existing admin always wins — the env value is only
-// a first-boot seed, later password changes live in the user file.
-func (m *Manager) EnsureAdmin(password string) error {
+// EnsureAdmin creates the first administrator from the boot seed when the
+// volume holds no admin account yet. An existing admin, under any name,
+// always wins: the env values are a first-boot seed only, and later renames
+// and password changes live in the user files. An empty name means
+// DefaultAdminName.
+func (m *Manager) EnsureAdmin(name, password string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, err := m.read(AdminName); err == nil {
-		return nil
-	} else if !errors.Is(err, ErrUserNotFound) {
+	admins, err := m.adminsLocked()
+	if err != nil {
 		return err
+	}
+	if len(admins) > 0 {
+		return nil
+	}
+	if name == "" {
+		name = DefaultAdminName
+	}
+	if !ValidUsername(name) {
+		return fmt.Errorf("HYPERDROP_ADMIN_USER: %w (got %q)", ErrBadName, name)
 	}
 	if password == "" {
 		return errors.New("no admin account exists and HYPERDROP_ADMIN_PASSWORD is not set")
 	}
-	_, err := m.createLocked(AdminName, password, RoleAdmin, Settings{})
+	_, err = m.createLocked(name, password, RoleAdmin, Settings{})
 	return err
+}
+
+// ResetAdmin puts an administrator with the given password on the volume and
+// answers its name: the account is created when missing and otherwise gets
+// the password, every device token revoked with it. A name that belongs to a
+// non-admin account is refused rather than promoted. With no name it targets
+// the sole admin, creates DefaultAdminName when there is none, and refuses to
+// guess between several.
+func (m *Manager) ResetAdmin(name, password string) (string, error) {
+	if password == "" {
+		return "", errors.New("HYPERDROP_ADMIN_PASSWORD is not set")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	admins, err := m.adminsLocked()
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		switch len(admins) {
+		case 0:
+			name = DefaultAdminName
+		case 1:
+			name = admins[0]
+		default:
+			return "", fmt.Errorf("several admin accounts exist (%s); set HYPERDROP_ADMIN_USER to the one to reset",
+				strings.Join(admins, ", "))
+		}
+	}
+	if !ValidUsername(name) {
+		return "", fmt.Errorf("HYPERDROP_ADMIN_USER: %w (got %q)", ErrBadName, name)
+	}
+	u, err := m.read(name)
+	if errors.Is(err, ErrUserNotFound) {
+		_, err = m.createLocked(name, password, RoleAdmin, Settings{})
+		return name, err
+	}
+	if err != nil {
+		return "", err
+	}
+	if !u.IsAdmin() {
+		return "", fmt.Errorf("%s is not an admin account; set HYPERDROP_ADMIN_USER to an admin or a new name", name)
+	}
+	return name, m.setPasswordLocked(name, password, true)
+}
+
+// AdminNames lists the accounts holding the admin role, sorted.
+func (m *Manager) AdminNames() ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.adminsLocked()
+}
+
+// adminsLocked walks the directory for admin accounts. Callers hold m.mu.
+func (m *Manager) adminsLocked() ([]string, error) {
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		u, err := m.read(strings.TrimSuffix(e.Name(), ".json"))
+		if err != nil {
+			continue
+		}
+		if u.IsAdmin() {
+			out = append(out, u.Username)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (m *Manager) Create(name, password, role string, s Settings) (User, error) {
@@ -402,12 +495,17 @@ func (m *Manager) SetPasswordKeepingTokens(name, password string) error {
 }
 
 func (m *Manager) setPassword(name, password string, revokeTokens bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.setPasswordLocked(name, password, revokeTokens)
+}
+
+// setPasswordLocked is setPassword for a caller already holding m.mu.
+func (m *Manager) setPasswordLocked(name, password string, revokeTokens bool) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	u, err := m.read(name)
 	if err != nil {
 		return err

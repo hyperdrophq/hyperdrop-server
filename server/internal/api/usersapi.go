@@ -12,9 +12,12 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-// Admin user management. v1 keeps exactly one admin (the built-in "admin"
-// account): created users are always role "user", and the admin account
-// itself can't be edited or deleted here.
+// Admin user management. Two roles exist, "admin" and "user", and both are
+// set at creation and editable afterwards. The one rule is that an admin
+// cannot lock themselves out through the API: demoting, disabling, expiring
+// or deleting the CALLER's own account is refused (403 self-target), which
+// is what keeps every server holding at least one active admin, the caller
+// being one.
 
 func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 	list, err := h.um.List()
@@ -40,9 +43,18 @@ type userSettingsReq struct {
 	AccountExpiresAt   *time.Time `json:"accountExpiresAt"`
 	ClearAccountExpiry bool       `json:"clearAccountExpiry"`
 	SourceRoots        *[]string  `json:"sourceRoots"`
+	// Role is "admin" or "user"; absent leaves it unchanged (create reads
+	// absent as "user").
+	Role *string `json:"role"`
 }
 
+// errBadRole is the 400 a role outside the two known ones earns.
+var errBadRole = errors.New("role must be \"admin\" or \"user\"")
+
 func (r userSettingsReq) settings() (users.Settings, error) {
+	if r.Role != nil && !users.ValidRole(*r.Role) {
+		return users.Settings{}, errBadRole
+	}
 	for name, v := range map[string]*int64{"quotaBytes": r.QuotaBytes,
 		"maxDropBytes": r.MaxDropBytes, "maxDropTTLSeconds": r.MaxDropTTLSeconds} {
 		if v != nil && *v < 0 {
@@ -59,7 +71,24 @@ func (r userSettingsReq) settings() (users.Settings, error) {
 	return users.Settings{QuotaBytes: r.QuotaBytes, MaxDropBytes: r.MaxDropBytes,
 		MaxDropTTLSeconds: r.MaxDropTTLSeconds, NoEmbed: r.NoEmbed, Disabled: r.Disabled,
 		AccountExpiresAt: r.AccountExpiresAt, ClearAccountExpiry: r.ClearAccountExpiry,
-		SourceRoots: r.SourceRoots}, nil
+		SourceRoots: r.SourceRoots, Role: r.Role}, nil
+}
+
+// locksOutCaller reports whether a PATCH aimed at the caller's own account
+// would take its admin access away: a demotion, a suspension, or an expiry
+// (a future one included, since the moment it lands there would be no admin
+// left to undo it). Clearing an expiry and every limit stay allowed.
+func locksOutCaller(req userSettingsReq) bool {
+	return (req.Role != nil && *req.Role != users.RoleAdmin) ||
+		(req.Disabled != nil && *req.Disabled) ||
+		req.AccountExpiresAt != nil
+}
+
+// writeSelfTarget is the refusal for an admin aiming a lock-out at their own
+// account. Coded, so a client can tell it from a plain permission refusal.
+func writeSelfTarget(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusForbidden, "self-target",
+		"you cannot demote, suspend, expire or delete your own account; ask another admin")
 }
 
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
@@ -74,11 +103,21 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
 	}
-	// An account with no quota is not merely generous — an unset limit skips
-	// the per-owner admission check entirely, so the only thing between that
+	role := users.RoleUser
+	if req.Role != nil {
+		role = *req.Role
+	}
+	if !users.ValidRole(role) {
+		writeErrorCode(w, http.StatusBadRequest, "bad-role", errBadRole.Error())
+		return
+	}
+	// A user with no quota is not merely generous: an unset limit skips the
+	// per-owner admission check entirely, so the only thing between that
 	// account and a full disk is the system reserve floor. Creation therefore
 	// refuses to guess: send a quota, or 0 to mean "no limit" deliberately.
-	if req.QuotaBytes == nil {
+	// An admin is trusted with the disk already (no create rate limit, every
+	// server root), so an absent quota there means no limit.
+	if req.QuotaBytes == nil && role == users.RoleUser {
 		writeErrorCode(w, http.StatusBadRequest, "quota-required",
 			"set a storage quota for this account (quotaBytes; send 0 for no limit)")
 		return
@@ -88,11 +127,12 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.Role = nil
 	password, generated := req.Password, false
 	if password == "" {
 		password, generated = users.GeneratePassword(), true
 	}
-	u, err := h.um.Create(req.Username, password, users.RoleUser, s)
+	u, err := h.um.Create(req.Username, password, role, s)
 	switch {
 	case errors.Is(err, users.ErrBadName):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -126,10 +166,6 @@ func (h *handler) getUser(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == users.AdminName {
-		writeError(w, http.StatusBadRequest, "the admin account cannot be modified here")
-		return
-	}
 	var req struct {
 		userSettingsReq
 		// ResetPassword: mint a new generated password (returned once) and
@@ -150,8 +186,16 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := req.settings()
+	if errors.Is(err, errBadRole) {
+		writeErrorCode(w, http.StatusBadRequest, "bad-role", err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if name == reqUser(r).Username && locksOutCaller(req.userSettingsReq) {
+		writeSelfTarget(w)
 		return
 	}
 	u, err := h.um.Update(name, s)
@@ -183,8 +227,8 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 // deleteUser removes the account AND all its drops (blob GC as usual).
 func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == users.AdminName {
-		writeError(w, http.StatusBadRequest, "the admin account cannot be deleted")
+	if name == reqUser(r).Username {
+		writeSelfTarget(w)
 		return
 	}
 	if _, err := h.um.Get(name); errors.Is(err, users.ErrUserNotFound) {

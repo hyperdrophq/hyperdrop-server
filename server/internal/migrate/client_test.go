@@ -42,10 +42,10 @@ func destination(t *testing.T) (string, string, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := um.EnsureAdmin("test-admin-password"); err != nil {
+	if err := um.EnsureAdmin("", "test-admin-password"); err != nil {
 		t.Fatal(err)
 	}
-	token, err := um.MintToken(users.AdminName, "test")
+	token, err := um.MintToken(users.DefaultAdminName, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

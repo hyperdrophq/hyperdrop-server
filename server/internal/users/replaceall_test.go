@@ -13,10 +13,10 @@ func TestReplaceAllDropsTheOldAccountSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.EnsureAdmin("destination-boot-pw"); err != nil {
+	if err := m.EnsureAdmin("", "destination-boot-pw"); err != nil {
 		t.Fatal(err)
 	}
-	oldToken, err := m.MintToken(AdminName, "provisioning")
+	oldToken, err := m.MintToken(DefaultAdminName, "provisioning")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestReplaceAllDropsTheOldAccountSet(t *testing.T) {
 	}
 
 	incoming := []User{{
-		Username: AdminName, PasswordHash: "$2a$10$sourcehashsourcehashso",
+		Username: DefaultAdminName, PasswordHash: "$2a$10$sourcehashsourcehashso",
 		Role: RoleAdmin, CreatedAt: time.Now().UTC(),
 		Tokens: []Token{{ID: "src", SHA256: TokenHash("hd_u_sourcetoken"), CreatedAt: time.Now().UTC()}},
 	}, {

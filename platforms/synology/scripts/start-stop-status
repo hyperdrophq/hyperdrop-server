@@ -11,6 +11,7 @@ DATA="$VAR/data"
 LOG="$VAR/hyperdrop.log"
 PID="$VAR/hyperdrop.pid"
 SEED="$VAR/admin-password.seed"
+USER_SEED="$VAR/admin-user.seed"
 BIN="$TARGET/bin/hyperdrop-server"
 
 # Every live process running this package's binary, by resolved executable
@@ -63,12 +64,16 @@ start)
     if [ -f "$SEED" ]; then
         HYPERDROP_ADMIN_PASSWORD=$(cat "$SEED")
         export HYPERDROP_ADMIN_PASSWORD
+        if [ -f "$USER_SEED" ]; then
+            HYPERDROP_ADMIN_USER=$(cat "$USER_SEED")
+            export HYPERDROP_ADMIN_USER
+        fi
     fi
     "$TARGET/bin/hyperdrop-server" >> "$LOG" 2>&1 &
     echo $! > "$PID"
-    # One-shot seed: once an admin account exists the env value is ignored
-    # by the server anyway, so the copy on disk is pure liability.
-    [ -d "$DATA/users" ] && rm -f "$SEED"
+    # One-shot seeds: once an admin account exists the env values are ignored
+    # by the server anyway, so the copies on disk are pure liability.
+    [ -d "$DATA/users" ] && rm -f "$SEED" "$USER_SEED"
     exit 0
     ;;
 stop)

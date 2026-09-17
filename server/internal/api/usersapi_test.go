@@ -1,8 +1,11 @@
 package api
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/users"
 )
 
 func TestCreateUserGeneratedPassword(t *testing.T) {
@@ -247,12 +250,103 @@ func TestUsersRoutesAdminOnly(t *testing.T) {
 	}
 }
 
-func TestAdminAccountImmutable(t *testing.T) {
+func TestCreateUserWithRole(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	if rec := doReq(t, h, "PATCH", "/api/users/admin", testToken, `{"disabled":true}`); rec.Code != 400 {
-		t.Fatalf("patch admin: %d, want 400", rec.Code)
+	// An admin needs no quota decision: absent means no limit.
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","role":"admin"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create admin: %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "DELETE", "/api/users/admin", testToken, ""); rec.Code != 400 {
-		t.Fatalf("delete admin: %d, want 400", rec.Code)
+	var out struct {
+		Password string `json:"password"`
+		User     struct {
+			Role       string `json:"role"`
+			QuotaBytes int64  `json:"quotaBytes"`
+		} `json:"user"`
+	}
+	unmarshal(t, rec, &out)
+	if out.User.Role != "admin" || out.User.QuotaBytes != 0 {
+		t.Fatalf("admin: %+v", out.User)
+	}
+	// The new admin reaches an admin-only route.
+	tok, code := login(t, h, "carol", out.Password)
+	if code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	if rec := doReq(t, h, "GET", "/api/users", tok, ""); rec.Code != 200 {
+		t.Fatalf("new admin on /api/users: %d %s", rec.Code, rec.Body)
+	}
+	// A user still owes a quota, and an unknown role is refused by code.
+	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"dave","role":"user"}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "quota-required") {
+		t.Fatalf("user without quota: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"dave","role":"owner","quotaBytes":1}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "bad-role") {
+		t.Fatalf("unknown role: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"dave","quotaBytes":1}`); rec.Code != 201 || !strings.Contains(rec.Body.String(), `"role":"user"`) {
+		t.Fatalf("default role: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPatchChangesTheRole(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	alice := seedUser(t, um, "alice")
+	if rec := doReq(t, h, "GET", "/api/users", alice, ""); rec.Code != 403 {
+		t.Fatalf("user on the admin route before promotion: %d", rec.Code)
+	}
+	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"role":"admin"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"role":"admin"`) {
+		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/api/users", alice, ""); rec.Code != 200 {
+		t.Fatalf("promoted alice on the admin route: %d %s", rec.Code, rec.Body)
+	}
+	// The original admin is an ordinary account to the promoted one: its
+	// limits are editable and it can be demoted by ANOTHER admin.
+	rec = doReq(t, h, "PATCH", "/api/users/admin", alice, `{"quotaBytes":5,"role":"user"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"role":"user"`) {
+		t.Fatalf("demote the first admin: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/api/users", testToken, ""); rec.Code != 403 {
+		t.Fatalf("demoted admin still on the admin route: %d", rec.Code)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/users/admin", alice, `{"role":"root"}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "bad-role") {
+		t.Fatalf("unknown role on PATCH: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAnAdminCannotLockThemselvesOut(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	for _, body := range []string{`{"role":"user"}`, `{"disabled":true}`, `{"accountExpiresAt":"2099-01-01T00:00:00Z"}`} {
+		rec := doReq(t, h, "PATCH", "/api/users/admin", testToken, body)
+		if rec.Code != 403 || !strings.Contains(rec.Body.String(), "self-target") {
+			t.Fatalf("PATCH self %s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if rec := doReq(t, h, "DELETE", "/api/users/admin", testToken, ""); rec.Code != 403 || !strings.Contains(rec.Body.String(), "self-target") {
+		t.Fatalf("DELETE self: %d %s", rec.Code, rec.Body)
+	}
+	// Harmless self-edits go through: a limit, keeping the admin role, and
+	// clearing an expiry.
+	for _, body := range []string{`{"quotaBytes":10}`, `{"role":"admin","disabled":false}`, `{"clearAccountExpiry":true}`} {
+		if rec := doReq(t, h, "PATCH", "/api/users/admin", testToken, body); rec.Code != 200 {
+			t.Fatalf("PATCH self %s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if rec := doReq(t, h, "GET", "/api/users", testToken, ""); rec.Code != 200 {
+		t.Fatalf("admin lost after self-edits: %d", rec.Code)
+	}
+}
+
+func TestAnotherAdminCanBeDeleted(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	if _, err := um.Create("bob", "bob-pw", users.RoleAdmin, users.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/users/bob", testToken, ""); rec.Code != 204 {
+		t.Fatalf("delete another admin: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := um.Get("bob"); !errors.Is(err, users.ErrUserNotFound) {
+		t.Fatalf("bob survived: %v", err)
 	}
 }

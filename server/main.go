@@ -8,7 +8,8 @@
 //     LAN installs, or behind a TLS-terminating proxy.
 //
 // Storage: self-hosted server — file-based user accounts (login-minted
-// bearer tokens; admin bootstrapped from HYPERDROP_ADMIN_PASSWORD), drops
+// bearer tokens; the first admin bootstrapped from HYPERDROP_ADMIN_USER and
+// HYPERDROP_ADMIN_PASSWORD), drops
 // on the local filesystem (HYPERDROP_DATA).
 package main
 
@@ -42,7 +43,7 @@ import (
 	"hyperdrop/server/internal/users"
 )
 
-const version = "2.1.2"
+const version = "2.2.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -198,8 +199,12 @@ func runCheckSchema(dataDir string) int {
 	return 0
 }
 
-// runResetAdmin replaces the admin password on an existing volume.
-func runResetAdmin(dataDir, password string) int {
+// runResetAdmin puts an administrator named by HYPERDROP_ADMIN_USER (empty:
+// the sole existing admin, or the default name on an empty volume) on the
+// volume with the password from HYPERDROP_ADMIN_PASSWORD. Every device token
+// of that account is revoked with it: they were minted under the password
+// being replaced.
+func runResetAdmin(dataDir, name, password string) int {
 	if password == "" {
 		fmt.Fprintln(os.Stderr, "resetadmin: HYPERDROP_ADMIN_PASSWORD is not set")
 		return 2
@@ -209,18 +214,12 @@ func runResetAdmin(dataDir, password string) int {
 		fmt.Fprintln(os.Stderr, "resetadmin:", err)
 		return 1
 	}
-	if err := um.EnsureAdmin(password); err != nil {
+	got, err := um.ResetAdmin(name, password)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "resetadmin:", err)
 		return 1
 	}
-	// EnsureAdmin is a no-op when the account already exists, which is the
-	// whole case this handles, so set it explicitly. Every device token is
-	// revoked with it: they were minted under the password being replaced.
-	if err := um.SetPassword(users.AdminName, password); err != nil {
-		fmt.Fprintln(os.Stderr, "resetadmin:", err)
-		return 1
-	}
-	fmt.Println("admin password reset")
+	fmt.Printf("admin password reset for %s\n", got)
 	return 0
 }
 
@@ -243,7 +242,7 @@ func main() {
 	// admin account it resets, so it grants nothing new. It deliberately keeps
 	// every drop: only the password changes.
 	if len(os.Args) > 1 && os.Args[1] == "resetadmin" {
-		os.Exit(runResetAdmin(envOr("HYPERDROP_DATA", "/data"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
+		os.Exit(runResetAdmin(envOr("HYPERDROP_DATA", "/data"), os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
 	}
 
 	// version: prints and exits, serving nothing. The over-the-air update
@@ -304,14 +303,15 @@ func main() {
 		}
 		log.Printf("linked roots: %s", strings.Join(names, ", "))
 	}
-	// Users live on the data volume next to the drops they own. The admin
-	// account is bootstrapped from HYPERDROP_ADMIN_PASSWORD on first boot;
-	// once it exists the env value is ignored (password changes win).
+	// Users live on the data volume next to the drops they own. The first
+	// administrator is bootstrapped from HYPERDROP_ADMIN_USER (empty: "admin")
+	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
+	// env values are ignored (renames and password changes win).
 	um, err := users.Load(filepath.Join(dataDir, "users"))
 	if err != nil {
 		log.Fatalf("loading users: %v", err)
 	}
-	if err := um.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
+	if err := um.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
 	// A source that crashed mid-cutover must come back REFUSING writes: DNS may

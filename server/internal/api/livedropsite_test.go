@@ -25,7 +25,7 @@ func TestALiveDropOpensAsAWebsite(t *testing.T) {
 	if sh.Entry != "index.html" {
 		t.Fatalf("created drop entry = %q, want index.html", sh.Entry)
 	}
-	serveLiveDropBody(t, h, sh.ID, users.AdminName, "hello")
+	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, "hello")
 
 	rec := doReq(t, mux, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/site/"+sh.ID+"/index.html" {

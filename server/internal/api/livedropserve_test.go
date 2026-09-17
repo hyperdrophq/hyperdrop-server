@@ -97,7 +97,7 @@ func TestLiveDropRangeRequest(t *testing.T) {
 	slug := sh.Files[0].Slug
 	content := "abcdefghijklmnopqrstuvwxyz"
 
-	serveLiveDropBody(t, h, sh.ID, users.AdminName, content)
+	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, content)
 
 	rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{"Range": "bytes=10-19"})
 	if rec.Code != http.StatusPartialContent {
@@ -126,7 +126,7 @@ func TestLiveDropETagIsStrongAndStable(t *testing.T) {
 	slug := sh.Files[0].Slug
 	content := "abcdefghijklmnopqrstuvwxyz"
 
-	serveLiveDropBody(t, h, sh.ID, users.AdminName, content)
+	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, content)
 
 	rec1 := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 	etag1 := rec1.Header().Get("ETag")
@@ -165,7 +165,7 @@ func TestLiveDropNeverNegotiatesEncoding(t *testing.T) {
 	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
-	serveLiveDropBody(t, h, sh.ID, users.AdminName, "hello")
+	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, "hello")
 
 	rec := doLiveDropGet(t, mux, "/view/"+sh.ID+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
 	if rec.Code != http.StatusOK {
@@ -239,11 +239,11 @@ func TestSharerFailureTruncatesTheDownload(t *testing.T) {
 	// HTTP route, so the failure is exact and not at the mercy of how Go's
 	// http.Client happens to buffer a request body that errors mid-stream.
 	go func() {
-		offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
+		offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, 5*time.Second)
 		if err != nil || len(offers) != 1 {
 			return
 		}
-		c, ok := h.liveDropReg.Claim(users.AdminName, offers[0].Job)
+		c, ok := h.liveDropReg.Claim(users.DefaultAdminName, offers[0].Job)
 		if !ok {
 			return
 		}
@@ -277,7 +277,7 @@ func TestLiveDropZipHasExactLength(t *testing.T) {
 		t.Fatalf("fixture bug: %q is %d bytes, want 12", zipContent, len(zipContent))
 	}
 
-	serveLiveDropBody(t, h, sh.ID, users.AdminName, zipContent)
+	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, zipContent)
 
 	rec := doLiveDropGet(t, mux, "/zip/"+sh.ID, nil)
 	if rec.Code != http.StatusOK {
@@ -325,7 +325,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("unfurler content-type = %q, want an HTML card", ct)
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("ogmedia=1 content-type = %q, want an HTML card (bytes must never be served)", ct)
 	}
 
-	offers, err = h.liveDropReg.Poll(context.Background(), videoSh.ID, users.AdminName, h.liveDropPark())
+	offers, err = h.liveDropReg.Poll(context.Background(), videoSh.ID, users.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -410,7 +410,7 @@ func TestHeadNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -449,7 +449,7 @@ func TestRangedHeadAnswersWithContentRange(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -521,11 +521,11 @@ func TestLiveDropJobFailureCodeMapsToStatus(t *testing.T) {
 			slug := sh.Files[0].Slug
 
 			go func() {
-				offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.AdminName, 5*time.Second)
+				offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, 5*time.Second)
 				if err != nil || len(offers) != 1 {
 					return
 				}
-				h.liveDropReg.Fail(users.AdminName, offers[0].Job, c.code)
+				h.liveDropReg.Fail(users.DefaultAdminName, offers[0].Job, c.code)
 			}()
 
 			rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
@@ -639,7 +639,7 @@ func TestALiveDropNeverWritesToTheVolume(t *testing.T) {
 	// (5 bytes) and the zip (8 bytes) each take a prefix of it. Correctness
 	// of the bytes themselves is pinned by the other tests above; this one
 	// only cares whether the volume moved.
-	serveLiveDropBody(t, h, sh.ID, users.AdminName, "abcdefgh")
+	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, "abcdefgh")
 
 	before := snapshotDir(t, dir)
 

@@ -132,7 +132,7 @@ func TestDropDownloadsRouteIsOwnerScoped(t *testing.T) {
 	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 	id, _ := dropWithFiles(t, routes, "s", map[string]string{"a.txt": "data"})
-	defer h.dl.begin(id, users.AdminName)()
+	defer h.dl.begin(id, users.DefaultAdminName)()
 
 	if n := activeDownloadsVia(t, routes, testToken, id); n != 1 {
 		t.Fatalf("the owner's answer = %d, want 1", n)
@@ -155,9 +155,9 @@ func TestDropDownloadsRouteTotalsTheIDsAsked(t *testing.T) {
 	first, _ := dropWithFiles(t, routes, "a", map[string]string{"a.txt": "data"})
 	second, _ := dropWithFiles(t, routes, "b", map[string]string{"b.txt": "data"})
 	third, _ := dropWithFiles(t, routes, "c", map[string]string{"c.txt": "data"})
-	defer h.dl.begin(first, users.AdminName)()
-	defer h.dl.begin(second, users.AdminName)()
-	defer h.dl.begin(second, users.AdminName)()
+	defer h.dl.begin(first, users.DefaultAdminName)()
+	defer h.dl.begin(second, users.DefaultAdminName)()
+	defer h.dl.begin(second, users.DefaultAdminName)()
 
 	if n := activeDownloadsVia(t, routes, testToken, first, second, third); n != 3 {
 		t.Errorf("total across three drops = %d, want 3", n)

@@ -13,7 +13,7 @@ func loadTestManager(t *testing.T) *Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.EnsureAdmin("admin-pw"); err != nil {
+	if err := m.EnsureAdmin("", "admin-pw"); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -25,10 +25,10 @@ func loadTestManager(t *testing.T) *Manager {
 // cache for every later reader.
 func TestGetHandsOutACopyNotTheCachedUser(t *testing.T) {
 	m := loadTestManager(t)
-	if _, err := m.MintToken(AdminName, "laptop"); err != nil {
+	if _, err := m.MintToken(DefaultAdminName, "laptop"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := m.Get(AdminName)
+	first, err := m.Get(DefaultAdminName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,11 +40,11 @@ func TestGetHandsOutACopyNotTheCachedUser(t *testing.T) {
 	first.Tokens = first.Tokens[:0]
 	first.Username = "someone-else"
 
-	second, err := m.Get(AdminName)
+	second, err := m.Get(DefaultAdminName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Username != AdminName {
+	if second.Username != DefaultAdminName {
 		t.Errorf("username = %q, the cache was mutated through a caller's copy", second.Username)
 	}
 	if len(second.Tokens) != 1 {
@@ -61,7 +61,7 @@ func TestGetHandsOutACopyNotTheCachedUser(t *testing.T) {
 func TestGetCopiesTheSecondFactor(t *testing.T) {
 	m := loadTestManager(t)
 	m.mu.Lock()
-	u, err := m.read(AdminName)
+	u, err := m.read(DefaultAdminName)
 	if err != nil {
 		m.mu.Unlock()
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestGetCopiesTheSecondFactor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := m.Get(AdminName)
+	got, err := m.Get(DefaultAdminName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestGetCopiesTheSecondFactor(t *testing.T) {
 	got.TwoFactor.Secret = "clobbered"
 	got.TwoFactor.RecoveryCodes[0] = "clobbered"
 
-	again, err := m.Get(AdminName)
+	again, err := m.Get(DefaultAdminName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,13 +98,13 @@ func TestGetCopiesTheSecondFactor(t *testing.T) {
 // rather than a speed-up.
 func TestAWriteIsVisibleToTheNextRead(t *testing.T) {
 	m := loadTestManager(t)
-	if _, err := m.Get(AdminName); err != nil { // prime the cache
+	if _, err := m.Get(DefaultAdminName); err != nil { // prime the cache
 		t.Fatal(err)
 	}
-	if _, err := m.MintToken(AdminName, "phone"); err != nil {
+	if _, err := m.MintToken(DefaultAdminName, "phone"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := m.Get(AdminName)
+	got, err := m.Get(DefaultAdminName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestDeleteEvictsTheCachedUser(t *testing.T) {
 // user that may no longer exist.
 func TestReplaceAllClearsTheCache(t *testing.T) {
 	m := loadTestManager(t)
-	if _, err := m.Get(AdminName); err != nil { // prime
+	if _, err := m.Get(DefaultAdminName); err != nil { // prime
 		t.Fatal(err)
 	}
 	if err := m.ReplaceAll([]User{{
@@ -142,7 +142,7 @@ func TestReplaceAllClearsTheCache(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Get(AdminName); err == nil {
+	if _, err := m.Get(DefaultAdminName); err == nil {
 		t.Fatal("an account replaced away was still served from the cache")
 	}
 	if _, err := m.Get("carol"); err != nil {
@@ -158,7 +158,7 @@ func TestAnUncachedUserIsReadFromDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.EnsureAdmin("pw"); err != nil {
+	if err := m.EnsureAdmin("", "pw"); err != nil {
 		t.Fatal(err)
 	}
 	// A second Manager over the same directory starts with an empty cache.
@@ -166,10 +166,10 @@ func TestAnUncachedUserIsReadFromDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m2.Get(AdminName); err != nil {
+	if _, err := m2.Get(DefaultAdminName); err != nil {
 		t.Fatalf("admin not found by a freshly loaded manager: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, AdminName+".json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, DefaultAdminName+".json")); err != nil {
 		t.Fatal(err)
 	}
 }

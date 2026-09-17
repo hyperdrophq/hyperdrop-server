@@ -38,7 +38,7 @@ func sourceServer(t *testing.T) (*store.Store, *users.Manager) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := um.EnsureAdmin("source-admin-password"); err != nil {
+	if err := um.EnsureAdmin("", "source-admin-password"); err != nil {
 		t.Fatal(err)
 	}
 	return st, um
@@ -604,7 +604,7 @@ func TestCutoverResyncsAccounts(t *testing.T) {
 
 	// A credential minted AFTER the seed — exactly what a login or a setup
 	// re-run does mid-migration.
-	late, err := um.MintToken(users.AdminName, "minted-after-the-seed")
+	late, err := um.MintToken(users.DefaultAdminName, "minted-after-the-seed")
 	if err != nil {
 		t.Fatal(err)
 	}

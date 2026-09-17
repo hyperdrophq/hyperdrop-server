@@ -77,7 +77,7 @@ func TestWatchWakesWhenADropIsCreated(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(200 * time.Millisecond) // let the request park
-	if _, err := st.CreateDrop(store.CreateOptions{Name: "woken", Owner: users.AdminName}); err != nil {
+	if _, err := st.CreateDrop(store.CreateOptions{Name: "woken", Owner: users.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,7 +121,7 @@ func TestWatchIsOwnerScoped(t *testing.T) {
 	}()
 	time.Sleep(150 * time.Millisecond)
 	// The ADMIN's drop, not the guest's.
-	if _, err := st.CreateDrop(store.CreateOptions{Name: "not yours", Owner: users.AdminName}); err != nil {
+	if _, err := st.CreateDrop(store.CreateOptions{Name: "not yours", Owner: users.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 

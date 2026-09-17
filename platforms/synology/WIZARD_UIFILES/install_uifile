@@ -3,8 +3,23 @@
     "step_title": "HyperDrop settings",
     "items": [
       {
+        "type": "textfield",
+        "desc": "The administrator account you will sign in with from the HyperDrop app.",
+        "subitems": [
+          {
+            "key": "wizard_admin_user",
+            "desc": "Admin username",
+            "defaultValue": "admin",
+            "validator": {
+              "required": {"error_text": "An admin username is required."},
+              "regex": {"expr": "/^[a-z0-9._-]{3,32}$/", "error_text": "3-32 characters of a-z, 0-9, dot, dash or underscore."}
+            }
+          }
+        ]
+      },
+      {
         "type": "password",
-        "desc": "The admin password you will sign in with from the HyperDrop app.",
+        "desc": "Its password.",
         "subitems": [
           {
             "key": "wizard_admin_password",
