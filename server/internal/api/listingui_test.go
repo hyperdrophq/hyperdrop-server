@@ -44,3 +44,49 @@ func TestListingRendersAnEmptyFolder(t *testing.T) {
 		t.Errorf("a folders-only drop should show its folder rows: %s", page)
 	}
 }
+
+// A visitor takes one folder home without opening it (the row's own Download)
+// and from inside it (the second button). The whole-drop button stays: the
+// folder one is an addition to it, not a replacement.
+func TestListingOffersEachFolderAsItsOwnZip(t *testing.T) {
+	h := newTestAPI(t)
+	id, _ := dropWithFiles(t, h, "multi", map[string]string{
+		"evidence/a.txt": "alpha",
+		"evidence/b.txt": "bravo",
+		"notes.txt":      "note",
+	})
+	root := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
+	if !strings.Contains(root, `href="/zip/`+id+`">Download all`) {
+		t.Errorf("root page lost Download all: %s", root)
+	}
+	if !strings.Contains(root, `href="/zip/`+id+`?dir=evidence">Download`) {
+		t.Errorf("folder row has no Download: %s", root)
+	}
+	if strings.Contains(root, "Download this folder") {
+		t.Errorf("the root IS the whole drop; it needs no folder button: %s", root)
+	}
+	inside := doReq(t, h, "GET", "/drop/"+id+"?dir=evidence", "", "").Body.String()
+	if !strings.Contains(inside, `href="/zip/`+id+`?dir=evidence">Download this folder`) {
+		t.Errorf("folder page has no folder button: %s", inside)
+	}
+}
+
+// An empty folder record has nothing to archive, and the route refuses it, so
+// the row offers no link into that refusal.
+func TestListingOffersNoZipForAnEmptyFolder(t *testing.T) {
+	h := newTestAPI(t)
+	id := createDrop(t, h, "site")
+	uploadGetSlug(t, h, id, "a.txt", "a")
+	uploadGetSlug(t, h, id, "b.txt", "b")
+	if code, body := mkdirReq(t, h, id, testToken, "drafts"); code != 200 {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	root := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
+	if strings.Contains(root, "dir=drafts\">Download") {
+		t.Errorf("empty folder row offers a download: %s", root)
+	}
+	inside := doReq(t, h, "GET", "/drop/"+id+"?dir=drafts", "", "").Body.String()
+	if strings.Contains(inside, "Download this folder") {
+		t.Errorf("empty folder page offers a download: %s", inside)
+	}
+}

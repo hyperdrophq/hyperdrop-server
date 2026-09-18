@@ -21,6 +21,7 @@ type folderRow struct {
 	Name  string // basename
 	Path  string // relpath, what the link carries
 	Href  string // filled by the caller from Path (folderHref)
+	Zip   string // filled by the caller from Path (zipHref), "" when empty
 	Count int    // files anywhere beneath
 	Size  string // bytes anywhere beneath, humanSize
 	bytes int64
@@ -112,6 +113,17 @@ func folderView(entries iter.Seq[folderEntry], folders []string, dir string) (fo
 // the folder in the dir query parameter (never in the path, which is what
 // keeps every drop address one route), and files=1 carried along when the
 // listing is the drop's escape hatch from its gallery or site.
+// zipHref is the archive of ONE folder of a drop: the whole-drop route with
+// the folder named, so a visitor takes a subtree home without opening it and
+// picking the files out one at a time. Empty for a folder holding no files,
+// which the route itself refuses.
+func zipHref(id, dir string) string {
+	if dir == "" {
+		return "/zip/" + id
+	}
+	return "/zip/" + id + "?" + url.Values{"dir": {dir}}.Encode()
+}
+
 func folderHref(id, dir string, filesFlag bool) string {
 	q := url.Values{}
 	if dir != "" {

@@ -60,6 +60,10 @@ type listingData struct {
 	// resolves. Non-empty only on ?files=1, since otherwise the page would
 	// have redirected there.
 	Site string
+	// FolderZip is the archive of the folder being shown, empty at the root
+	// (Download all already is that archive) and empty for a folder holding
+	// no files.
+	FolderZip string
 	// Gallery is /drop/{id} when this drop is a media drop, whose plain
 	// address renders the gallery. Non-empty only on ?files=1, for the same
 	// reason as Site, and never alongside it: media with entry is refused.
@@ -173,12 +177,24 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filesFlag := r.URL.Query().Get("files") == "1"
+	// A folder holds files somewhere beneath it, which is what makes it
+	// downloadable: an empty folder record is listed but has nothing to
+	// archive.
+	beneath := len(page.Files)
 	for i := range page.Dirs {
 		page.Dirs[i].Href = folderHref(id, page.Dirs[i].Path, filesFlag)
+		if page.Dirs[i].Count > 0 {
+			page.Dirs[i].Zip = zipHref(id, page.Dirs[i].Path)
+		}
+		beneath += page.Dirs[i].Count
 	}
 	page.Crumbs = crumbsFor(id, title, dir, filesFlag)
+	folderZip := ""
+	if dir != "" && beneath > 0 {
+		folderZip = zipHref(id, dir)
+	}
 	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
-		TotalSize: humanSize(total), Page: page,
+		TotalSize: humanSize(total), Page: page, FolderZip: folderZip,
 		Site:    siteEntryURL(sh, ""),
 		Gallery: galleryBackURL(sh),
 		Offline: sh.LiveDrop && !h.liveDropReg.Online(sh.ID),

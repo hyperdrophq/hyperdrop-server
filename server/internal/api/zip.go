@@ -5,8 +5,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/store"
@@ -79,6 +81,33 @@ func zipDownloadName(sh store.Drop) string {
 	return sh.ID
 }
 
+// zipFolderName is the archive's basename for a folder zip: the folder's own
+// name, which is what the visitor clicked. Never the drop's, or every folder
+// of a drop would download under one name.
+func zipFolderName(dir string) string { return path.Base(dir) }
+
+// zipFolderEntries narrows a drop's manifest to one folder and rebases the
+// names inside the archive onto it, so evidence.zip holds what is IN evidence
+// at its root — the same relation the whole-drop zip has to the drop, whose
+// name is not a folder inside it either.
+//
+// ok is false when dir names no folder holding files: the same answer an
+// unknown slug gets, rather than an empty archive that looks like a download
+// which worked.
+func zipFolderEntries(files []store.FileEntry, dir string) ([]store.FileEntry, bool) {
+	prefix := dir + "/"
+	out := make([]store.FileEntry, 0, len(files))
+	for _, f := range files {
+		rest, ok := strings.CutPrefix(f.Path, prefix)
+		if !ok {
+			continue
+		}
+		f.Path = rest
+		out = append(out, f)
+	}
+	return out, len(out) > 0
+}
+
 // zipDrop streams the whole drop as an uncompressed zip (Store method —
 // no point recompressing arbitrary user files; streaming stays CPU-cheap).
 // When the archive fits without zip64 records the response carries an exact
@@ -87,6 +116,15 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
 	sh, ok := h.loadPublicDrop(w, r)
 	if !ok {
+		return
+	}
+	// One folder of the drop instead of all of it, named the way the listing
+	// page's own folder links name it. Validated exactly as /drop validates
+	// the same parameter: ServeMux hands over a decoded value, so a path that
+	// is not a clean relpath never reaches the manifest.
+	dir := r.URL.Query().Get("dir")
+	if dir != "" && !store.ValidRelPath(dir) {
+		h.notFoundPage(w, r)
 		return
 	}
 	// Building a whole archive for a link preview costs a full disk read and
@@ -102,7 +140,7 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 		defer h.dl.begin(sh.ID, sh.Owner)()
 	}
 	if sh.LiveDrop {
-		h.serveLiveDropZip(w, r, sh)
+		h.serveLiveDropZip(w, r, sh, dir)
 		return
 	}
 	if sh.AnyPending() {
@@ -119,6 +157,14 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 	name := zipDownloadName(sh)
 
 	entries := sh.Files
+	if dir != "" {
+		entries, ok = zipFolderEntries(entries, dir)
+		if !ok {
+			h.notFoundPage(w, r)
+			return
+		}
+		name = zipFolderName(dir)
+	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	now := time.Now()
 
@@ -132,7 +178,9 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 
 	zw := zip.NewWriter(w)
 	for _, f := range entries {
-		src, _, err := h.st.OpenFile(sh, f.Path)
+		// The entry's Path is the name INSIDE the archive, which a folder zip
+		// has rebased; the store is always opened at the drop-relative path.
+		src, _, err := h.st.OpenFile(sh, path.Join(dir, f.Path))
 		if err != nil {
 			continue // half-deleted drop; skip rather than corrupt the stream
 		}

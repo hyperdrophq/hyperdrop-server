@@ -32,6 +32,9 @@
     border-radius: 9px; box-shadow: 0 1px 4px rgba(107, 82, 242, .35);
   }
   .zip:hover { filter: brightness(1.07); text-decoration: none; }
+  .zip.quiet { background: none; color: var(--indigo); box-shadow: none;
+               border: 1px solid var(--hairline); }
+  @media (prefers-color-scheme: dark) { .zip.quiet { color: var(--sky); } }
   .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem;
             margin: 0 0 .7rem; font-size: .9rem; color: var(--muted); }
   .crumbs a { color: var(--indigo); }
@@ -42,13 +45,12 @@
                   padding: .45rem .3rem; border-top: 1px solid var(--hairline); }
   .row .name, .folder .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   a.name { color: var(--ink); }
-  a.folder { color: var(--ink); text-decoration: none; }
-  a.folder .name { font-weight: 600; }
-  a.folder:hover .name { text-decoration: underline; }
+  .folder a.name { font-weight: 600; text-decoration: none; }
+  .folder a.name:hover { text-decoration: underline; }
   .folder .mark { flex: none; align-self: center; color: var(--muted); }
   .row .size, .folder .size { color: var(--muted); font-size: .82rem;
                font-family: ui-monospace, Menlo, monospace; white-space: nowrap; }
-  .row .actions { white-space: nowrap; font-size: .9rem; }
+  .row .actions, .folder .actions { white-space: nowrap; font-size: .9rem; }
   .count { color: var(--muted); font-weight: 400; font-size: .8rem; white-space: nowrap; }
   a { color: var(--indigo); text-decoration: none; }
   a:hover { text-decoration: underline; }
@@ -73,16 +75,17 @@
 </div>
 </header>
 <hr class="rule">
-{{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/zip/{{.ID}}">Download all (.zip)</a>{{end}}
+{{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/zip/{{.ID}}">Download all (.zip)</a>{{end}}{{if .FolderZip}} <a class="zip quiet" href="{{.FolderZip}}">Download this folder (.zip)</a>{{end}}
 {{if .Offline}}<div class="note">The person sharing this is offline right now. The download links will work again when they reconnect.</div>{{end}}
 {{if .Page.Crumbs}}<nav class="crumbs">{{range $i, $c := .Page.Crumbs}}{{if $i}}<span class="sep">›</span>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Name}}</a>{{else}}<span>{{$c.Name}}</span>{{end}}{{end}}</nav>{{end}}
 <main>
-{{range .Page.Dirs}}<a class="folder" href="{{.Href}}">
+{{range .Page.Dirs}}<div class="folder">
 <svg class="mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4.5A1.5 1.5 0 0 1 3 3h3.3l1.5 1.5H13a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
-<span class="name">{{.Name}}</span>
+<a class="name" href="{{.Href}}">{{.Name}}</a>
 <span class="size">{{.Size}}</span>
 <span class="count">{{if .Count}}{{.Count}} file{{if ne .Count 1}}s{{end}}{{else}}empty{{end}}</span>
-</a>{{end}}{{range .Page.Files}}<div class="row">
+<span class="actions">{{if .Zip}}<a href="{{.Zip}}">Download</a>{{end}}</span>
+</div>{{end}}{{range .Page.Files}}<div class="row">
 <a class="name" href="{{.View}}">{{.Name}}</a>
 <span class="size">{{.Size}}</span>
 <span class="actions"><a href="{{.View}}">View</a> · <a href="{{.Down}}">Download</a></span>

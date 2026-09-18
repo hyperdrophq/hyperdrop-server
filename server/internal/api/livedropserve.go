@@ -195,11 +195,17 @@ func (h *handler) serveLiveDropFile(w http.ResponseWriter, r *http.Request, sh s
 	io.Copy(w, io.LimitReader(body, length))
 }
 
-// serveLiveDropZip relays the whole drop as one archive: exact Content-Length
+// serveLiveDropZip relays the drop as one archive: exact Content-Length
 // from the sharer client's own zipStreamSize prediction (the same predictor
 // the CLI already trusts to declare Upload-Total for a stored zip drop),
 // and no ranges, matching stored /zip.
-func (h *handler) serveLiveDropZip(w http.ResponseWriter, r *http.Request, sh store.Drop) {
+//
+// dir narrows it to one folder, carried to the sharer in the job's Path — the
+// field a zip job leaves empty — so the client re-plans the archive for that
+// subtree. Its length is the one thing that cannot come along: the client
+// predicts the WHOLE drop's size, so a folder zip streams without a
+// Content-Length rather than with a wrong one.
+func (h *handler) serveLiveDropZip(w http.ResponseWriter, r *http.Request, sh store.Drop, dir string) {
 	rec, ok := h.liveDropReg.Get(sh.ID)
 	if !ok {
 		http.NotFound(w, r)
@@ -209,10 +215,14 @@ func (h *handler) serveLiveDropZip(w http.ResponseWriter, r *http.Request, sh st
 		liveDropOffline(w)
 		return
 	}
+	name := zipDownloadName(sh)
+	if dir != "" {
+		name = zipFolderName(dir)
+	}
 	writeHeaders := func() {
 		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", dispositionHeader(false, zipDownloadName(sh)+".zip"))
-		if rec.ZipSize > 0 {
+		w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
+		if rec.ZipSize > 0 && dir == "" {
 			w.Header().Set("Content-Length", strconv.FormatInt(rec.ZipSize, 10))
 		}
 	}
@@ -220,7 +230,7 @@ func (h *handler) serveLiveDropZip(w http.ResponseWriter, r *http.Request, sh st
 		writeHeaders()
 		return
 	}
-	job, err := h.liveDropReg.NewJob(sh.ID, "zip", "", 0, -1)
+	job, err := h.liveDropReg.NewJob(sh.ID, "zip", dir, 0, -1)
 	if err != nil {
 		http.NotFound(w, r)
 		return
