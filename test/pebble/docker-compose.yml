@@ -1,12 +1,13 @@
 services:
   challtestsrv:
     image: ghcr.io/letsencrypt/pebble-challtestsrv:latest
-    # -defaultIPv4 sets the literal bytes of every DNS answer this server
-    # gives, so it needs a real IP, not a hostname. On this Docker runtime
-    # (Docker Desktop and OrbStack both expose the same name),
-    # "host.docker.internal" resolves inside a container to this address;
-    # confirm it with: docker run --rm alpine getent hosts host.docker.internal
-    command: -defaultIPv6 "" -defaultIPv4 0.250.250.254
+    # -defaultIPv4 needs a real IP literal, never a hostname, and only
+    # answers queries the test has not overridden. The test registers the
+    # two names it actually validates (pair.example.com and
+    # files.pair.example.com) against the real host address at run time
+    # through the /add-a management call on :8055, so this default is a
+    # harmless catch-all and PEBBLE_CHALLTESTSRV_DEFAULT_IPV4 need not be set.
+    command: -defaultIPv6 "" -defaultIPv4 ${PEBBLE_CHALLTESTSRV_DEFAULT_IPV4:-127.0.0.1}
     ports:
       - "8055:8055"
   pebble:

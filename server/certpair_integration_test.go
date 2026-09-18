@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,7 @@ import (
 // carrying the app domain and the file origin, which is what halves the cost
 // of a name at Let's Encrypt.
 //
-// Run with:
+// Run with, on any machine with Docker (no file to edit first):
 //
 //	cd test/pebble && docker compose up -d
 //	cd ../../server && go test -tags acme -run TestOneCertificateCoversBothOrigins -v .
@@ -31,6 +32,9 @@ func TestOneCertificateCoversBothOrigins(t *testing.T) {
 	const domain = "pair.example.com"
 
 	root := fetchPebbleTrustRoot(t)
+	hostIP := hostGatewayIPv4(t)
+	pointChallengeDNSAt(t, domain, hostIP)
+	pointChallengeDNSAt(t, "files."+domain, hostIP)
 
 	dataDir := t.TempDir()
 	cmd := exec.Command(serverBinary(t))
@@ -143,6 +147,44 @@ func fetchPebbleTrustRoot(t *testing.T) string {
 		t.Fatalf("read pebble.minica.pem contents: %v", err)
 	}
 	return string(pem)
+}
+
+// hostGatewayIPv4 returns the address a container reaches this Mac host at.
+// "host.docker.internal" is the portable name for it on both Docker Desktop
+// and OrbStack, but it only resolves from inside a container, not from the
+// host's own resolver, so this asks a throwaway container to look it up.
+// Nothing in this repository, or in the committed compose file, hardcodes
+// the answer: it can differ between machines and between Docker runtimes.
+func hostGatewayIPv4(t *testing.T) string {
+	t.Helper()
+	cmd := exec.Command("docker", "run", "--rm", "alpine", "getent", "hosts", "host.docker.internal")
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("resolve host.docker.internal (needs the alpine image, pulled automatically): %v: %s", err, stderr.String())
+	}
+	fields := strings.Fields(out.String())
+	if len(fields) == 0 {
+		t.Fatalf("host.docker.internal did not resolve inside a container: %q", out.String())
+	}
+	return fields[0]
+}
+
+// pointChallengeDNSAt registers an A record on challtestsrv's management API
+// (challtestsrv is Pebble's configured DNS server) so Pebble resolves name to
+// addr when it dials back for HTTP-01 or TLS-ALPN-01 validation. The trailing
+// dot matches the FQDN form challtestsrv's mocks are keyed on.
+func pointChallengeDNSAt(t *testing.T, name, addr string) {
+	t.Helper()
+	body := strings.NewReader(`{"host":"` + name + `.","addresses":["` + addr + `"]}`)
+	resp, err := http.Post("http://localhost:8055/add-a", "application/json", body)
+	if err != nil {
+		t.Skipf("challtestsrv is not running on localhost:8055 (start it with: cd ../test/pebble && docker compose up -d): %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("challtestsrv POST /add-a for %s: %s", name, resp.Status)
+	}
 }
 
 func waitForLeaf(t *testing.T, addr, serverName string) *x509.Certificate {

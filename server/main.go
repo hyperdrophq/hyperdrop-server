@@ -496,8 +496,14 @@ func main() {
 	if profile, set := os.LookupEnv("HYPERDROP_ACME_PROFILE"); set {
 		certmagic.DefaultACME.Profile = profile
 	}
+	// Test hook: point ACME at a private CA (e.g. Pebble) instead of Let's
+	// Encrypt. Both CA and TestCA are set to the override: certmagic retries
+	// a failed order against TestCA, so leaving it at its Let's Encrypt
+	// staging default would send a test server's ACME traffic to a public
+	// CA on the open internet on the very first retry.
 	if ca := os.Getenv("HYPERDROP_ACME_CA"); ca != "" {
 		certmagic.DefaultACME.CA = ca
+		certmagic.DefaultACME.TestCA = ca
 	}
 	// Test hook: trust a private ACME CA's TLS cert (e.g. Pebble). PEM content.
 	if pem := os.Getenv("HYPERDROP_ACME_CA_CERT"); pem != "" {
