@@ -1,10 +1,12 @@
 package api
 
 import (
+	"io"
 	"mime"
 	"net/http"
 	"path"
 
+	"hyperdrop/server/internal/hevctag"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
@@ -27,6 +29,18 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh sto
 		mimeType = mimetype.Detect(f, name)
 	}
 	sandboxDocument(w, mimeType)
+	// An `hev1` HEVC movie is rewritten to `hvc1` on the way out of the
+	// INLINE route, which is the one a browser plays: the same bitstream
+	// under the name every decoder accepts (server/internal/hevctag).
+	// /download is deliberately left alone, so what a visitor SAVES is the
+	// file the owner put there, byte for byte.
+	var body io.ReadSeeker = f
+	retagged := false
+	if inline && hevctag.Applies(name) {
+		if offs := h.hevcOffsets(sh, rel, sha256, fi, f); len(offs) > 0 {
+			body, retagged = hevctag.Reader(f, offs), true
+		}
+	}
 	negotiable := canNegotiateFile(r, mimeType, inline)
 	enc := ""
 	if negotiable {
@@ -34,6 +48,13 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh sto
 	}
 	if sha256 != "" {
 		tag := sha256
+		if retagged {
+			// A rewritten body is a DIFFERENT representation from the stored
+			// file and owes a different entity tag, for the reason the
+			// encodings below owe one: /view and /download must never
+			// validate against each other's cached bytes.
+			tag += "-hvc1"
+		}
 		if enc != "" {
 			// A content-coded response is a DIFFERENT representation and owes a
 			// different entity tag. Sharing one would let a cache holding the
@@ -53,12 +74,12 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh sto
 			// have been sent zstd.
 			w.Header().Set("Vary", "Accept-Encoding")
 		}
-		http.ServeContent(w, r, "", fi.ModTime(), f)
+		http.ServeContent(w, r, "", fi.ModTime(), body)
 		return
 	}
 	cw := &compressingWriter{ResponseWriter: w, encoding: enc}
 	defer cw.finish()
-	http.ServeContent(cw, r, "", fi.ModTime(), f)
+	http.ServeContent(cw, r, "", fi.ModTime(), body)
 }
 
 // sandboxCSP puts an uploaded page in an opaque origin. It keeps the things
