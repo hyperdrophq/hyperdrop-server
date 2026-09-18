@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/caddyserver/certmagic"
+	"github.com/mholt/acmez/v3/acme"
 )
 
 // recordingIssuer stands in for the ACME issuer and keeps the CSR it was given.
@@ -32,6 +33,20 @@ func (r *recordingIssuer) IssuerKey() string { return "recording" }
 func (r *recordingIssuer) PreCheck(_ context.Context, names []string, _ bool) error {
 	r.preChecked = names
 	return nil
+}
+
+// ariRecordingIssuer stands in for an ACME issuer that supports ACME Renewal
+// Information, and records the certificate it was asked about.
+type ariRecordingIssuer struct {
+	recordingIssuer
+	got  certmagic.Certificate
+	info acme.RenewalInfo
+	err  error
+}
+
+func (r *ariRecordingIssuer) GetRenewalInfo(_ context.Context, cert certmagic.Certificate) (acme.RenewalInfo, error) {
+	r.got = cert
+	return r.info, r.err
 }
 
 // filesOrigin stands in for api.DropHost: the file origin is "files." plus
@@ -179,6 +194,49 @@ func TestAnInnerFailureIsReturned(t *testing.T) {
 	iss := NewPairIssuer(inner, rec, filesOrigin)
 	if _, err := iss.Issue(context.Background(), signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)); err == nil {
 		t.Fatal("the inner issuer's failure was swallowed")
+	}
+}
+
+func TestGetRenewalInfoForwardsToAnARICapableInnerIssuer(t *testing.T) {
+	rec, _ := newTestPair(t)
+	want := acme.RenewalInfo{ExplanationURL: "https://example.com/ari"}
+	inner := &ariRecordingIssuer{info: want}
+	iss := NewPairIssuer(inner, rec, filesOrigin)
+
+	cert := certmagic.Certificate{Names: []string{"alice.hyperdrop.link"}}
+	got, err := iss.GetRenewalInfo(context.Background(), cert)
+	if err != nil {
+		t.Fatalf("GetRenewalInfo: %v", err)
+	}
+	if got != want {
+		t.Fatalf("GetRenewalInfo returned %+v, want %+v", got, want)
+	}
+	if len(inner.got.Names) != 1 || inner.got.Names[0] != "alice.hyperdrop.link" {
+		t.Fatalf("inner issuer was asked about %+v, want the passed certificate", inner.got)
+	}
+}
+
+func TestGetRenewalInfoReturnsTheInnerIssuersError(t *testing.T) {
+	rec, _ := newTestPair(t)
+	wantErr := errors.New("ari said no")
+	inner := &ariRecordingIssuer{err: wantErr}
+	iss := NewPairIssuer(inner, rec, filesOrigin)
+
+	if _, err := iss.GetRenewalInfo(context.Background(), certmagic.Certificate{}); !errors.Is(err, wantErr) {
+		t.Fatalf("GetRenewalInfo error = %v, want %v", err, wantErr)
+	}
+}
+
+// An inner issuer that does not support ACME Renewal Information is reported
+// as an error rather than a zero-value success, so CertMagic's caller logs it
+// and moves on the same way it treats any issuer with nothing to offer here.
+func TestGetRenewalInfoErrorsWhenTheInnerIssuerDoesNotSupportIt(t *testing.T) {
+	rec, _ := newTestPair(t)
+	inner := &recordingIssuer{}
+	iss := NewPairIssuer(inner, rec, filesOrigin)
+
+	if _, err := iss.GetRenewalInfo(context.Background(), certmagic.Certificate{}); err == nil {
+		t.Fatal("an inner issuer with no ARI support answered without an error")
 	}
 }
 

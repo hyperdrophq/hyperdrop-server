@@ -9,6 +9,7 @@ import (
 	"net"
 
 	"github.com/caddyserver/certmagic"
+	"github.com/mholt/acmez/v3/acme"
 	"golang.org/x/net/idna"
 )
 
@@ -80,6 +81,21 @@ func (p *PairIssuer) PreCheck(ctx context.Context, names []string, interactive b
 		return nil
 	}
 	return prechecker.PreCheck(ctx, p.expand(names), interactive)
+}
+
+// GetRenewalInfo forwards to the inner issuer's ACME Renewal Information (ARI)
+// lookup. CertMagic finds ARI support by type-asserting each configured
+// issuer against this interface, so a wrapper that does not implement it
+// leaves the CA's renewal advice unreachable and CertMagic falls back to its
+// own time-ratio estimate. When the inner issuer does not support ARI
+// either, that is reported as an error so CertMagic logs and moves on the
+// same way it would for any other issuer with nothing to offer here.
+func (p *PairIssuer) GetRenewalInfo(ctx context.Context, cert certmagic.Certificate) (acme.RenewalInfo, error) {
+	ariGetter, ok := p.inner.(certmagic.RenewalInfoGetter)
+	if !ok {
+		return acme.RenewalInfo{}, fmt.Errorf("certpair: inner issuer %s does not support ACME renewal info", p.inner.IssuerKey())
+	}
+	return ariGetter.GetRenewalInfo(ctx, cert)
 }
 
 func (p *PairIssuer) expand(names []string) []string {
