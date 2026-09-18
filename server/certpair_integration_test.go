@@ -56,12 +56,15 @@ func TestOneCertificateCoversBothOrigins(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 
 	leaf := waitForLeaf(t, "localhost:5001", domain)
-	names := append([]string{}, leaf.DNSNames...)
-	if len(names) != 2 {
-		t.Fatalf("leaf carries %v, want exactly two names", names)
+	// The SET of names is the contract. A CA normalizes and byte-sorts the
+	// SAN set when it issues, so the order the CSR asked for is the CA's to
+	// choose and asserting it here would only pin this CA's habits.
+	names := map[string]bool{}
+	for _, n := range leaf.DNSNames {
+		names[n] = true
 	}
-	if names[0] != domain || names[1] != "files."+domain {
-		t.Fatalf("leaf carries %v, want [%s files.%s]", names, domain, domain)
+	if len(names) != 2 || !names[domain] || !names["files."+domain] {
+		t.Fatalf("leaf carries %v, want exactly %s and files.%s", leaf.DNSNames, domain, domain)
 	}
 
 	// The same certificate has to answer the file origin's SNI, or the split
