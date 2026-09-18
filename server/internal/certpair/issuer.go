@@ -6,30 +6,32 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"fmt"
+	"net"
 
 	"github.com/caddyserver/certmagic"
 	"golang.org/x/net/idna"
 )
 
 // PairIssuer widens the certificate signing request CertMagic hands it so one
-// certificate carries the app domain and the file origin together.
+// certificate carries an app domain and its file origin together.
 //
 // CertMagic manages the app domain alone and caches what comes back under
 // every SAN the leaf actually carries, so the file origin is served from this
 // certificate without being managed. That is also why a request that cannot be
 // widened is refused: the file origin has no other certificate to fall back to.
+//
+// The file origin is derived per request from fileOrigin rather than fixed at
+// construction, so one PairIssuer instance covers every domain this process
+// ever manages: the boot domain, a free name claimed at runtime, a domain set
+// through the API, and a domain adopted during migration.
 type PairIssuer struct {
 	inner      certmagic.Issuer
 	keys       *KeyRecorder
-	appDomain  string
-	fileDomain string
+	fileOrigin func(string) string
 }
 
-func NewPairIssuer(inner certmagic.Issuer, keys *KeyRecorder, appDomain, fileDomain string) *PairIssuer {
-	p := &PairIssuer{inner: inner, keys: keys}
-	p.appDomain = normalizeToASCII(appDomain)
-	p.fileDomain = normalizeToASCII(fileDomain)
-	return p
+func NewPairIssuer(inner certmagic.Issuer, keys *KeyRecorder, fileOrigin func(string) string) *PairIssuer {
+	return &PairIssuer{inner: inner, keys: keys, fileOrigin: fileOrigin}
 }
 
 // normalizeToASCII converts a domain to its punycode ASCII form.
@@ -49,14 +51,18 @@ func normalizeToASCII(domain string) string {
 func (p *PairIssuer) IssuerKey() string { return p.inner.IssuerKey() }
 
 func (p *PairIssuer) Issue(ctx context.Context, csr *x509.CertificateRequest) (*certmagic.IssuedCertificate, error) {
-	if !p.isAppDomainRequest(csr) {
+	if len(csr.DNSNames) != 1 || len(csr.IPAddresses) != 0 {
+		return p.inner.Issue(ctx, csr)
+	}
+	name, file, ok := p.pair(csr.DNSNames[0])
+	if !ok {
 		return p.inner.Issue(ctx, csr)
 	}
 	key, ok := p.keys.Lookup(csr.PublicKey)
 	if !ok {
-		return nil, fmt.Errorf("certpair: no recorded key for the %s request, refusing to order a certificate that omits %s", p.appDomain, p.fileDomain)
+		return nil, fmt.Errorf("certpair: no recorded key for the %s request, refusing to order a certificate that omits %s", name, file)
 	}
-	wider, err := widenCSR(key, p.appDomain, p.fileDomain)
+	wider, err := widenCSR(key, name, file)
 	if err != nil {
 		return nil, err
 	}
@@ -74,17 +80,26 @@ func (p *PairIssuer) PreCheck(ctx context.Context, names []string, interactive b
 }
 
 func (p *PairIssuer) expand(names []string) []string {
-	if len(names) == 1 && names[0] == p.appDomain {
-		return []string{p.appDomain, p.fileDomain}
+	if len(names) != 1 {
+		return names
 	}
-	return names
+	name, file, ok := p.pair(names[0])
+	if !ok {
+		return names
+	}
+	return []string{name, file}
 }
 
-// isAppDomainRequest matches exactly the order CertMagic makes for the managed
-// app domain. The separate IP certificate carries no DNS name and passes
-// through untouched.
-func (p *PairIssuer) isAppDomainRequest(csr *x509.CertificateRequest) bool {
-	return len(csr.DNSNames) == 1 && csr.DNSNames[0] == p.appDomain && len(csr.IPAddresses) == 0
+// pair answers name's normalized form and its file origin, and false when
+// there is nothing to pair: fileOrigin answers empty (no file origin, e.g. an
+// empty domain) or the domain itself.
+func (p *PairIssuer) pair(rawName string) (name, file string, ok bool) {
+	name = normalizeToASCII(rawName)
+	file = normalizeToASCII(p.fileOrigin(name))
+	if file == "" || file == name {
+		return "", "", false
+	}
+	return name, file, true
 }
 
 func widenCSR(key crypto.Signer, names ...string) (*x509.CertificateRequest, error) {
@@ -108,17 +123,31 @@ func widenCSR(key crypto.Signer, names ...string) (*x509.CertificateRequest, err
 }
 
 // PairedCertEvent answers the copy of a CertMagic certificate event that names
-// the file origin, so /api/domain reports a state for both names from the one
-// certificate that covers them. The second return is false for any other
-// subject, including the IP certificate.
-func PairedCertEvent(appDomain, fileDomain string, data map[string]any) (map[string]any, bool) {
-	if subject, _ := data["identifier"].(string); subject != appDomain {
+// the file origin for an app domain event, so /api/domain reports a state for
+// both names from the one certificate that covers them. The second return is
+// false when there is nothing to pair: no string identifier, an IP identifier
+// (the separate IP certificate never pairs with anything), or a file origin
+// that is empty or the same as the identifier.
+//
+// The identifier is matched and emitted exactly as CertMagic gave it, never
+// normalized to punycode: that is the raw form the rest of the event data,
+// and every other event for the same subject, already uses.
+func PairedCertEvent(fileOrigin func(string) string, data map[string]any) (map[string]any, bool) {
+	subject, ok := data["identifier"].(string)
+	if !ok {
+		return nil, false
+	}
+	if net.ParseIP(subject) != nil {
+		return nil, false
+	}
+	file := fileOrigin(subject)
+	if file == "" || file == subject {
 		return nil, false
 	}
 	paired := make(map[string]any, len(data))
 	for k, v := range data {
 		paired[k] = v
 	}
-	paired["identifier"] = fileDomain
+	paired["identifier"] = file
 	return paired, true
 }

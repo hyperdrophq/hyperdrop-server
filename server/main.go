@@ -508,16 +508,16 @@ func main() {
 		certmagic.DefaultACME.TrustedRoots = pool
 	}
 	magic := certmagic.NewDefault()
-	fileHost := api.DropHost(subject)
 	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
 	magic.KeySource = keys
 
-	// One certificate covers both origins, so a lifecycle event for the app
-	// domain is the file origin's event too: /api/domain reports a state for
-	// each name an operator can point DNS at.
+	// One certificate covers both origins, so a lifecycle event for a
+	// managed domain is its file origin's event too: /api/domain reports a
+	// state for each name an operator can point DNS at, for every domain
+	// this process manages, not only the one it booted with.
 	magic.OnEvent = func(_ context.Context, event string, data map[string]any) error {
 		dom.RecordCertEvent(event, data)
-		if paired, ok := certpair.PairedCertEvent(subject, fileHost, data); ok {
+		if paired, ok := certpair.PairedCertEvent(api.DropHost, data); ok {
 			dom.RecordCertEvent(event, paired)
 		}
 		updater.CertificateEvent(event, data)
@@ -529,7 +529,10 @@ func main() {
 	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
 	bootstrapTLS.observe(publicIP)
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
-	magic.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, subject, fileHost)}
+	// One PairIssuer instance serves every domain this process ever manages:
+	// the boot domain, a free name claimed at runtime, a domain set through
+	// the API, and a domain adopted during migration all widen through it.
+	magic.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, api.DropHost)}
 
 	// The app domain alone: files.<domain> is a real origin serving real
 	// bytes and still needs its own DNS A record, which is why `domain set`
@@ -549,8 +552,13 @@ func main() {
 	if err := magic.ManageAsync(context.Background(), subjects); err != nil {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
+	// Every domain change after boot, a free name claimed at runtime, an
+	// operator-set domain, or a migration handover, runs certificate
+	// management through this closure. It manages the domain alone: the
+	// PairIssuer constructed above widens whichever domain CertMagic orders
+	// a certificate for, so the file origin never needs its own subject here.
 	dom.Manage = func(d string) error {
-		return magic.ManageAsync(context.Background(), []string{d, api.DropHost(d)})
+		return magic.ManageAsync(context.Background(), []string{d})
 	}
 
 	updater.Connected = dom.Adopt

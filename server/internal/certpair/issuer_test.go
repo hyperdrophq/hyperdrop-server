@@ -34,6 +34,15 @@ func (r *recordingIssuer) PreCheck(_ context.Context, names []string, _ bool) er
 	return nil
 }
 
+// filesOrigin stands in for api.DropHost: the file origin is "files." plus
+// the domain, empty for an empty domain.
+func filesOrigin(domain string) string {
+	if domain == "" {
+		return ""
+	}
+	return "files." + domain
+}
+
 func signedCSR(t *testing.T, key crypto.Signer, dnsNames []string, ips []net.IP) *x509.CertificateRequest {
 	t.Helper()
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: dnsNames, IPAddresses: ips}, key)
@@ -60,7 +69,7 @@ func newTestPair(t *testing.T) (*KeyRecorder, crypto.Signer) {
 func TestTheAppDomainCSRIsWidenedToCarryBothNames(t *testing.T) {
 	rec, key := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	iss := NewPairIssuer(inner, rec, filesOrigin)
 
 	csr := signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)
 	if _, err := iss.Issue(context.Background(), csr); err != nil {
@@ -78,10 +87,41 @@ func TestTheAppDomainCSRIsWidenedToCarryBothNames(t *testing.T) {
 	}
 }
 
+// The property this design exists for: one PairIssuer instance, constructed
+// once, widens every app domain it is handed a CSR for, not just the one it
+// saw first.
+func TestTheSameIssuerWidensTwoDifferentAppDomains(t *testing.T) {
+	rec, keyAlice := newTestPair(t)
+	keyBob, err := rec.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	inner := &recordingIssuer{}
+	iss := NewPairIssuer(inner, rec, filesOrigin)
+
+	csrAlice := signedCSR(t, keyAlice, []string{"alice.hyperdrop.link"}, nil)
+	if _, err := iss.Issue(context.Background(), csrAlice); err != nil {
+		t.Fatalf("issue alice: %v", err)
+	}
+	wantAlice := []string{"alice.hyperdrop.link", "files.alice.hyperdrop.link"}
+	if len(inner.got.DNSNames) != 2 || inner.got.DNSNames[0] != wantAlice[0] || inner.got.DNSNames[1] != wantAlice[1] {
+		t.Fatalf("alice's delegated CSR carries %v, want %v", inner.got.DNSNames, wantAlice)
+	}
+
+	csrBob := signedCSR(t, keyBob.(crypto.Signer), []string{"bob.hyperdrop.link"}, nil)
+	if _, err := iss.Issue(context.Background(), csrBob); err != nil {
+		t.Fatalf("issue bob: %v", err)
+	}
+	wantBob := []string{"bob.hyperdrop.link", "files.bob.hyperdrop.link"}
+	if len(inner.got.DNSNames) != 2 || inner.got.DNSNames[0] != wantBob[0] || inner.got.DNSNames[1] != wantBob[1] {
+		t.Fatalf("bob's delegated CSR carries %v, want %v", inner.got.DNSNames, wantBob)
+	}
+}
+
 func TestTheIPCertificateIsDelegatedUnchanged(t *testing.T) {
 	rec, key := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	iss := NewPairIssuer(inner, rec, filesOrigin)
 
 	csr := signedCSR(t, key, nil, []net.IP{net.ParseIP("203.0.113.7")})
 	if _, err := iss.Issue(context.Background(), csr); err != nil {
@@ -101,7 +141,7 @@ func TestAnUnrecordedKeyRefusesRatherThanNarrowing(t *testing.T) {
 		t.Fatalf("generate: %v", err)
 	}
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	iss := NewPairIssuer(inner, rec, filesOrigin)
 
 	csr := signedCSR(t, stray.(crypto.Signer), []string{"alice.hyperdrop.link"}, nil)
 	if _, err := iss.Issue(context.Background(), csr); err == nil {
@@ -115,7 +155,7 @@ func TestAnUnrecordedKeyRefusesRatherThanNarrowing(t *testing.T) {
 func TestPreCheckCoversBothNames(t *testing.T) {
 	rec, _ := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	iss := NewPairIssuer(inner, rec, filesOrigin)
 
 	if err := iss.PreCheck(context.Background(), []string{"alice.hyperdrop.link"}, false); err != nil {
 		t.Fatalf("precheck: %v", err)
@@ -127,7 +167,7 @@ func TestPreCheckCoversBothNames(t *testing.T) {
 
 func TestTheIssuerKeyIsTheInnerOneSoStoragePathsAreUnchanged(t *testing.T) {
 	rec, _ := newTestPair(t)
-	iss := NewPairIssuer(&recordingIssuer{}, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	iss := NewPairIssuer(&recordingIssuer{}, rec, filesOrigin)
 	if got := iss.IssuerKey(); got != "recording" {
 		t.Fatalf("IssuerKey is %q, want the inner issuer's", got)
 	}
@@ -136,7 +176,7 @@ func TestTheIssuerKeyIsTheInnerOneSoStoragePathsAreUnchanged(t *testing.T) {
 func TestAnInnerFailureIsReturned(t *testing.T) {
 	rec, key := newTestPair(t)
 	inner := &recordingIssuer{err: errors.New("acme said no")}
-	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	iss := NewPairIssuer(inner, rec, filesOrigin)
 	if _, err := iss.Issue(context.Background(), signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)); err == nil {
 		t.Fatal("the inner issuer's failure was swallowed")
 	}
@@ -144,7 +184,7 @@ func TestAnInnerFailureIsReturned(t *testing.T) {
 
 func TestACertEventForTheAppDomainIsPairedToTheFileOrigin(t *testing.T) {
 	data := map[string]any{"identifier": "alice.hyperdrop.link", "error": "boom"}
-	paired, ok := PairedCertEvent("alice.hyperdrop.link", "files.alice.hyperdrop.link", data)
+	paired, ok := PairedCertEvent(filesOrigin, data)
 	if !ok {
 		t.Fatal("the app domain event was not paired")
 	}
@@ -157,7 +197,7 @@ func TestACertEventForTheAppDomainIsPairedToTheFileOrigin(t *testing.T) {
 	if data["identifier"] != "alice.hyperdrop.link" {
 		t.Fatal("the original event was mutated")
 	}
-	if _, ok := PairedCertEvent("alice.hyperdrop.link", "files.alice.hyperdrop.link", map[string]any{"identifier": "203.0.113.7"}); ok {
+	if _, ok := PairedCertEvent(filesOrigin, map[string]any{"identifier": "203.0.113.7"}); ok {
 		t.Fatal("the IP event was paired")
 	}
 }
@@ -165,7 +205,7 @@ func TestACertEventForTheAppDomainIsPairedToTheFileOrigin(t *testing.T) {
 func TestAUnicodeDomainIsMatchedInItsPunycodeForm(t *testing.T) {
 	rec, key := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, "café.example.com", "files.café.example.com")
+	iss := NewPairIssuer(inner, rec, filesOrigin)
 
 	// CertMagic punycodes every name before it signs the request.
 	csr := signedCSR(t, key, []string{"xn--caf-dma.example.com"}, nil)
