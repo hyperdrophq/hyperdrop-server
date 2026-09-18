@@ -1,0 +1,21 @@
+services:
+  challtestsrv:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:latest
+    # -defaultIPv4 sets the literal bytes of every DNS answer this server
+    # gives, so it needs a real IP, not a hostname. On this Docker runtime
+    # (Docker Desktop and OrbStack both expose the same name),
+    # "host.docker.internal" resolves inside a container to this address;
+    # confirm it with: docker run --rm alpine getent hosts host.docker.internal
+    command: -defaultIPv6 "" -defaultIPv4 0.250.250.254
+    ports:
+      - "8055:8055"
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:latest
+    command: -config /test/config/pebble-config.json -dnsserver challtestsrv:8053
+    depends_on:
+      - challtestsrv
+    volumes:
+      - ./pebble-config.json:/test/config/pebble-config.json:ro
+    ports:
+      - "14000:14000"
+      - "15000:15000"

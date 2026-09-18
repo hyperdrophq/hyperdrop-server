@@ -1,0 +1,181 @@
+//go:build acme
+
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestOneCertificateCoversBothOrigins drives a real ACME exchange against a
+// local Pebble server and asserts the server ends up with a single leaf
+// carrying the app domain and the file origin, which is what halves the cost
+// of a name at Let's Encrypt.
+//
+// Run with:
+//
+//	cd test/pebble && docker compose up -d
+//	cd ../../server && go test -tags acme -run TestOneCertificateCoversBothOrigins -v .
+//	cd ../test/pebble && docker compose down
+func TestOneCertificateCoversBothOrigins(t *testing.T) {
+	const domain = "pair.example.com"
+
+	root := fetchPebbleTrustRoot(t)
+
+	dataDir := t.TempDir()
+	cmd := exec.Command(serverBinary(t))
+	cmd.Env = append(os.Environ(),
+		"HYPERDROP_DOMAIN="+domain,
+		"HYPERDROP_DATA="+dataDir,
+		"HYPERDROP_ADMIN_PASSWORD=t",
+		"HYPERDROP_BEHIND_NAT=1",
+		"HYPERDROP_ACME_CA=https://localhost:14000/dir",
+		"HYPERDROP_ACME_CA_CERT="+root,
+		"HYPERDROP_ACME_PROFILE=",
+		"HYPERDROP_HTTP_ADDR=:5002",
+		"HYPERDROP_HTTPS_ADDR=:5001",
+	)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+
+	leaf := waitForLeaf(t, "localhost:5001", domain)
+	names := append([]string{}, leaf.DNSNames...)
+	if len(names) != 2 {
+		t.Fatalf("leaf carries %v, want exactly two names", names)
+	}
+	if names[0] != domain || names[1] != "files."+domain {
+		t.Fatalf("leaf carries %v, want [%s files.%s]", names, domain, domain)
+	}
+
+	// The same certificate has to answer the file origin's SNI, or the split
+	// origin has no certificate at all.
+	fileLeaf := waitForLeaf(t, "localhost:5001", "files."+domain)
+	if !fileLeaf.Equal(leaf) {
+		t.Fatal("the file origin is served a different certificate")
+	}
+
+	assertNoManagedFileOriginCertificate(t, dataDir, domain)
+}
+
+// assertNoManagedFileOriginCertificate walks the certmagic storage tree and
+// fails the test if a certificate was ever ordered for the file origin on
+// its own: the whole point of the pairing is that files.<domain> rides the
+// app domain's order and is never a managed subject in its own right.
+func assertNoManagedFileOriginCertificate(t *testing.T, dataDir, domain string) {
+	t.Helper()
+	certRoot := filepath.Join(dataDir, "certmagic")
+	fileOrigin := "files." + domain
+	var found []string
+	var listing []string
+	var sawAppDomainCert bool
+	err := filepath.WalkDir(certRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(certRoot, path)
+		if relErr != nil {
+			rel = path
+		}
+		if d.IsDir() {
+			return nil
+		}
+		listing = append(listing, rel)
+		if strings.Contains(path, fileOrigin) {
+			found = append(found, rel)
+		}
+		if strings.HasSuffix(path, domain+".crt") {
+			sawAppDomainCert = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", certRoot, err)
+	}
+	t.Logf("certmagic storage tree under %s:\n%s", certRoot, strings.Join(listing, "\n"))
+	// A tree with nothing in it would let the "no files.<domain> files" check
+	// below pass without proving anything, so the app domain's own leaf must
+	// actually be on disk first.
+	if !sawAppDomainCert {
+		t.Fatalf("no %s.crt found under %s, the storage tree proves nothing", domain, certRoot)
+	}
+	if len(found) > 0 {
+		t.Fatalf("the file origin has managed certificate files, it must not: %v", found)
+	}
+}
+
+// fetchPebbleTrustRoot returns the PEM root that signs Pebble's OWN HTTPS
+// listener (its directory and management API on :14000/:15000), which is a
+// static "minica" CA baked into the pebble image at
+// test/certs/pebble.minica.pem. That CA is separate from the CA Pebble
+// generates at startup to sign the certificates it ISSUES (served from
+// GET /roots/0): the server under test never needs to trust the latter, only
+// to reach Pebble's API over TLS, so this fetches the former, straight out
+// of the running container, which keeps the trust root correct even when
+// pebble:latest regenerates it.
+func fetchPebbleTrustRoot(t *testing.T) string {
+	t.Helper()
+	composeFile := filepath.Join("..", "test", "pebble", "docker-compose.yml")
+	cmd := exec.Command("docker", "compose", "-f", composeFile, "cp", "pebble:/test/certs/pebble.minica.pem", "-")
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Skipf("pebble is not running (start it with: cd ../test/pebble && docker compose up -d): %v: %s", err, stderr.String())
+	}
+	tr := tar.NewReader(&out)
+	if _, err := tr.Next(); err != nil {
+		t.Fatalf("read pebble.minica.pem from the container copy stream: %v", err)
+	}
+	pem, err := io.ReadAll(tr)
+	if err != nil {
+		t.Fatalf("read pebble.minica.pem contents: %v", err)
+	}
+	return string(pem)
+}
+
+func waitForLeaf(t *testing.T, addr, serverName string) *x509.Certificate {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: serverName, InsecureSkipVerify: true})
+		if err == nil {
+			state := conn.ConnectionState()
+			conn.Close()
+			if len(state.PeerCertificates) > 0 {
+				leaf := state.PeerCertificates[0]
+				if len(leaf.DNSNames) > 0 {
+					return leaf
+				}
+			}
+		} else {
+			lastErr = err
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("no certificate for %s within the deadline, last dial error: %v", serverName, lastErr)
+	return nil
+}
+
+func serverBinary(t *testing.T) string {
+	t.Helper()
+	path := t.TempDir() + "/hyperdrop-server"
+	build := exec.Command("go", "build", "-o", path, ".")
+	build.Stdout, build.Stderr = os.Stderr, os.Stderr
+	if err := build.Run(); err != nil {
+		t.Fatalf("build server: %v", err)
+	}
+	return path
+}
