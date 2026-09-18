@@ -53,6 +53,14 @@ type State struct {
 	LastError       string       `json:"lastError,omitempty"`
 }
 
+// tokenRefused reports whether the registry has refused the token on file.
+// A refused token names no connection: the name has to be claimed again
+// rather than heartbeat, or the server reports a name live while the
+// registry holds no server for it.
+func (st State) tokenRefused() bool {
+	return st.LastError == ErrUnknownToken.Error() || st.LastError == ErrReleased.Error()
+}
+
 type Store struct {
 	path string
 	mu   sync.Mutex
