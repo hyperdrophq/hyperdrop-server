@@ -332,7 +332,7 @@ func TestTheViewerCarriesAFilmstrip(t *testing.T) {
 	body := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
 	for _, want := range []string{
 		`<div class="strip" id="lbstrip">`,
-		`.lb .th.on{opacity:1;outline:2px solid #fff;outline-offset:-2px}`,
+		`.lb .th.on{opacity:1;outline-color:#fff}`,
 		`.lb .th.gap{visibility:hidden}`,
 		`gap.className = "th gap";`,
 	} {

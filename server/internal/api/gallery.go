@@ -105,17 +105,11 @@ type galleryData struct {
 	// template.JS, which is safe because json.Marshal escapes <, > and & to
 	// their \u form: a file called </script> cannot close the block it is
 	// written into.
-	Items template.JS
-	// Search shows the filter box. Below this many items the eye is faster
-	// than typing, exactly as on the listing page.
-	Search   bool
+	Items    template.JS
 	ZipURL   string
 	FilesURL string
 	OG       template.HTML
 }
-
-// galleryFilterAbove is where the search box appears.
-const galleryFilterAbove = 12
 
 // galleryPage renders a media drop's pictures. The caller has already put
 // the drop through loadPublicDrop, so expiry, a suspended owner, a catch
@@ -135,7 +129,7 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.D
 	noIndex(w)
 	galleryTmpl.Execute(w, galleryData{
 		ID: sh.ID, Title: title, Count: count, TotalSize: humanSize(total),
-		Items: template.JS(data), Search: len(items) >= galleryFilterAbove,
+		Items:    template.JS(data),
 		ZipURL:   h.payloadURL("/zip/" + sh.ID),
 		FilesURL: "/drop/" + sh.ID + "?files=1",
 		OG:       h.dropCard(r, sh).tags(),
