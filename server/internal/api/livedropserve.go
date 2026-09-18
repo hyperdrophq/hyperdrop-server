@@ -200,8 +200,8 @@ func (h *handler) serveLiveDropFile(w http.ResponseWriter, r *http.Request, sh s
 // the CLI already trusts to declare Upload-Total for a stored zip drop),
 // and no ranges, matching stored /zip.
 //
-// dir narrows it to one folder, carried to the sharer in the job's Path — the
-// field a zip job leaves empty — so the client re-plans the archive for that
+// dir narrows it to one folder, carried to the sharer in the job's Path (the
+// field a zip job leaves empty), so the client re-plans the archive for that
 // subtree. Its length is the one thing that cannot come along: the client
 // predicts the WHOLE drop's size, so a folder zip streams without a
 // Content-Length rather than with a wrong one.

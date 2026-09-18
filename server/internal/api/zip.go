@@ -88,7 +88,7 @@ func zipFolderName(dir string) string { return path.Base(dir) }
 
 // zipFolderEntries narrows a drop's manifest to one folder and rebases the
 // names inside the archive onto it, so evidence.zip holds what is IN evidence
-// at its root — the same relation the whole-drop zip has to the drop, whose
+// at its root, the same relation the whole-drop zip has to the drop, whose
 // name is not a folder inside it either.
 //
 // ok is false when dir names no folder holding files: the same answer an
