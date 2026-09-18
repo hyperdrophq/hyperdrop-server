@@ -26,7 +26,22 @@ type PairIssuer struct {
 }
 
 func NewPairIssuer(inner certmagic.Issuer, keys *KeyRecorder, appDomain, fileDomain string) *PairIssuer {
-	return &PairIssuer{inner: inner, keys: keys, appDomain: appDomain, fileDomain: fileDomain}
+	p := &PairIssuer{inner: inner, keys: keys}
+	p.appDomain = normalizeToASCII(appDomain)
+	p.fileDomain = normalizeToASCII(fileDomain)
+	return p
+}
+
+// normalizeToASCII converts a domain to its punycode ASCII form.
+// If conversion fails, the original value is returned unchanged,
+// because a name that cannot be converted will not match a CSR either way
+// and the loud-refusal path is the correct outcome.
+func normalizeToASCII(domain string) string {
+	ascii, err := idna.ToASCII(domain)
+	if err != nil {
+		return domain
+	}
+	return ascii
 }
 
 // IssuerKey is the inner issuer's, so certificates land on the storage paths

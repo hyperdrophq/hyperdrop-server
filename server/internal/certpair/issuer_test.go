@@ -92,8 +92,8 @@ func TestTheIPCertificateIsDelegatedUnchanged(t *testing.T) {
 	}
 }
 
-// files.<domain> is no longer managed, so narrowing silently would leave the
-// file origin with no certificate at all. The failure has to be loud.
+// files.<domain> has no certificate of its own, so narrowing here would
+// leave the file origin with nothing to serve over TLS. The failure has to be loud.
 func TestAnUnrecordedKeyRefusesRatherThanNarrowing(t *testing.T) {
 	rec := NewKeyRecorder(certmagic.StandardKeyGenerator{KeyType: certmagic.P256})
 	stray, err := certmagic.StandardKeyGenerator{KeyType: certmagic.P256}.GenerateKey()
@@ -159,5 +159,23 @@ func TestACertEventForTheAppDomainIsPairedToTheFileOrigin(t *testing.T) {
 	}
 	if _, ok := PairedCertEvent("alice.hyperdrop.link", "files.alice.hyperdrop.link", map[string]any{"identifier": "203.0.113.7"}); ok {
 		t.Fatal("the IP event was paired")
+	}
+}
+
+func TestAUnicodeDomainIsMatchedInItsPunycodeForm(t *testing.T) {
+	rec, key := newTestPair(t)
+	inner := &recordingIssuer{}
+	iss := NewPairIssuer(inner, rec, "café.example.com", "files.café.example.com")
+
+	// CertMagic punycodes every name before it signs the request.
+	csr := signedCSR(t, key, []string{"xn--caf-dma.example.com"}, nil)
+	if _, err := iss.Issue(context.Background(), csr); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if len(inner.got.DNSNames) != 2 {
+		t.Fatalf("delegated CSR carries %v, want both names", inner.got.DNSNames)
+	}
+	if inner.got.DNSNames[1] != "files.xn--caf-dma.example.com" {
+		t.Fatalf("file origin SAN is %q", inner.got.DNSNames[1])
 	}
 }
