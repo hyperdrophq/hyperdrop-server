@@ -17,7 +17,10 @@
          --tile:#1E1E22; --chip:#232329; --chipOn:#F5F5F7; --chipOnInk:#131315; }
 }
 *{box-sizing:border-box}
-html,body{overflow-x:hidden}
+/* On the root only: an overflow clip on body would make body the bar's
+   sticky container, and body never scrolls here, so the bar would scroll
+   away with the grid. */
+html{overflow-x:hidden}
 body{margin:0;background:var(--paper);color:var(--ink);
      font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
      -webkit-text-size-adjust:100%}
@@ -62,6 +65,9 @@ select:focus{outline:2px solid var(--sky);outline-offset:1px}
           transition:transform .18s ease}
 .tile:hover img{transform:scale(1.035)}
 .tile:focus{outline:3px solid var(--sky);outline-offset:2px}
+/* Scrolled into view, a tile clears the sticky bar above and the edge below,
+   ring included. */
+.tile{scroll-margin:78px 0 14px}
 .tile .glyph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
              color:var(--muted)}
 .tile .cap{position:absolute;left:0;right:0;bottom:0;padding:16px 8px 6px;font-size:11.5px;
@@ -155,9 +161,10 @@ html.lbopen,html.lbopen body{overflow:hidden}
    out after a pause, and keeps it while a clip is paused, which is when the
    browser keeps its controls. Both corners are the top ones, clear of a
    clip's control bar. */
+/* Out over the second Chrome's panel takes, in at once as the panel comes. */
 .lb .hud{position:absolute;pointer-events:none;opacity:0;z-index:3;
-         transition:opacity .2s ease}
-.lb .hud.on{opacity:1}
+         transition:opacity 1s ease}
+.lb .hud.on{opacity:1;transition-duration:.15s}
 .lb .hud.on .acts{pointer-events:auto}
 .lb .hud .meta{position:absolute;left:10px;top:10px;max-width:calc(100% - 114px);
                padding:6px 10px;border-radius:8px;background:rgba(0,0,0,.5);
@@ -679,15 +686,22 @@ function clearStage(){
 /* ---------- the overlay ---------- */
 
 /* The item's details and its buttons, laid over the box the item occupies and
-   shown while a clip's own controls would be: on pointer or key activity, for
-   a few seconds after it, and for as long as a clip is paused. The browser's
-   controls live in a shadow tree this page cannot read, so the overlay keeps
-   its own clock on the same rule. A photo has no controls, and there the
-   overlay simply rests once the reader has stopped moving. */
-var HUD_IDLE_MS = 3000;
+   shown while a clip's own controls would be. The browser's controls live in
+   a shadow tree this page cannot read, so the overlay keeps its own clock on
+   Chrome's rule: the controls go 2.5 s after play begins or after the last
+   mouse movement OVER THE CLIP (measured against the panel in Chrome's
+   shadow tree, not read from its source), fade out over a second and stay
+   while it is paused. The clock here counts the same events (play, the mouse over
+   the item, a touch, a key), and a step arms only what is left of the window
+   once the slide has settled, so the two fade together. A photo has no
+   controls, and there the overlay simply rests once the reader has stopped
+   moving. */
+var HUD_IDLE_MS = 2500;
 var hudTimer = null;
 var settleTimer = null;
 var hudWatch = null;
+// When the last activity happened, on the same clock the timers use.
+var hudLast = 0;
 
 function shownMedia(){
   if (!shownEl) return null;
@@ -712,15 +726,27 @@ function hudRest(){
   lbHud.classList.remove("on");
 }
 
+function hudArm(ms){
+  if (hudTimer !== null) clearTimeout(hudTimer);
+  hudTimer = setTimeout(hudRest, ms);
+}
+
 // Something moved: show the overlay, and let it rest again after a pause.
 // Measured again on the way in, so whatever moved the item while the overlay
-// was resting cannot show it in the wrong place.
+// was resting cannot show it in the wrong place. During a flight the moment
+// is only noted: the settle shows the overlay for what is left of the window.
 function hudPoke(){
-  if (lb.classList.contains("hide") || settleTimer !== null) return;
+  if (lb.classList.contains("hide")) return;
+  hudLast = performance.now();
+  if (settleTimer !== null) return;
   if (!lbHud.classList.contains("on")) placeHud();
   lbHud.classList.add("on");
-  if (hudTimer !== null) clearTimeout(hudTimer);
-  hudTimer = setTimeout(hudRest, HUD_IDLE_MS);
+  hudArm(HUD_IDLE_MS);
+}
+
+// Chrome's controls answer the mouse over the clip, not over the page.
+function overItem(t){
+  return !!(t && ((shownEl && shownEl.contains(t)) || lbHud.contains(t)));
 }
 
 function hudHide(){
@@ -739,7 +765,10 @@ function settleHud(after){
     settleTimer = null;
     placeHud();
     watchHud();
-    hudPoke();
+    var left = HUD_IDLE_MS - (performance.now() - hudLast);
+    if (left <= 0) { hudRest(); return; }
+    lbHud.classList.add("on");
+    hudArm(left);
   }, after);
 }
 
@@ -949,7 +978,6 @@ function show(i, hashMode){
   var d = dateOf(it);
   if (d) bits.push(fmtDate(d));
   if (it.w > 0 && it.h > 0) bits.push(it.w + " x " + it.h);
-  if (it.ms > 0) bits.push(fmtDur(it.ms));
   bits.push(fmtSize(it.z));
   lbMeta.textContent = bits.join("  ·  ");
   lbDown.setAttribute("href", it.d);
@@ -966,6 +994,14 @@ function show(i, hashMode){
   // by a direct link to one item does not, and closing there must not leave
   // the page. It lives in the history state so a Forward press back onto a
   // pushed entry still knows.
+  // The grid's entry is marked before the lightbox's is pushed over it, and
+  // the mark belongs to the ENTRY: the way back must not bring the grid's own
+  // scroll position with it. The tile the reader lands on is scrolled into
+  // view at close, and the browser would then put the page back where it
+  // stood when the reader clicked in, which after a walk through the gallery
+  // is nowhere near that tile. The popstate handler puts auto back once the
+  // traversal is over, so a reload still restores.
+  if (hashMode === "push" && "scrollRestoration" in history) history.scrollRestoration = "manual";
   if (hashMode === "push") history.pushState({lb: 1, own: 1}, "", "#" + it.s);
   else if (hashMode === "replace") history.replaceState({lb: 1, own: ownEntry()}, "", "#" + it.s);
 
@@ -1364,7 +1400,7 @@ stage.addEventListener("click", function(ev){
   if (ev.target === stage) close(false);
 });
 
-lb.addEventListener("mousemove", hudPoke);
+lb.addEventListener("mousemove", function(ev){ if (overItem(ev.target)) hudPoke(); });
 lb.addEventListener("touchstart", hudPoke, {passive: true});
 
 /* Clicking a clip's own controls parks focus on the video, and from there
@@ -1430,6 +1466,11 @@ stage.addEventListener("touchend", function(ev){
 }, {passive: true});
 
 window.addEventListener("popstate", function(){
+  // The browser restores the entry's scroll position AFTER this event, so
+  // auto goes back on a task of its own, past that step.
+  if ("scrollRestoration" in history && history.scrollRestoration === "manual") {
+    setTimeout(function(){ history.scrollRestoration = "auto"; }, 0);
+  }
   var slug = location.hash.replace("#", "");
   if (!slug) { close(true); return; }
   var i = indexOfSlug(slug);
