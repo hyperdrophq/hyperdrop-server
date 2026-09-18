@@ -186,6 +186,57 @@ func certSubjects(domainName, publicIP string) []string {
 	return subjects
 }
 
+// ensurePairedCertificates orders a replacement for any managed domain whose
+// stored certificate does not carry that domain's file origin. CertMagic
+// decides whether a stored certificate is still good from its expiry alone and
+// never from the names it carries, so a certificate covering the app domain by
+// itself would be served until its own renewal window while the file origin
+// had no certificate at all and every View, Download, zip, /site and /thumb
+// link failed its TLS handshake.
+//
+// A subject with no certificate in storage is left alone: that is the ordinary
+// first boot, and certificate management is already obtaining a paired one.
+// The IP certificate is a separate subject with no file origin and is skipped.
+func ensurePairedCertificates(ctx context.Context, magic *certmagic.Config, subjects []string) {
+	for _, subject := range subjects {
+		fileOrigin := api.DropHost(subject)
+		if fileOrigin == "" || net.ParseIP(subject) != nil {
+			continue
+		}
+		cert, err := magic.CacheManagedCertificate(ctx, subject)
+		if err != nil {
+			continue
+		}
+		if !pairedCertificateOwed(cert.Names, fileOrigin) {
+			continue
+		}
+		log.Printf("certmagic: the certificate for %s does not cover %s; ordering one that covers both", subject, fileOrigin)
+		if err := magic.RenewCertAsync(ctx, subject, true); err != nil {
+			log.Printf("certmagic: ordering a certificate covering %s and %s: %v", subject, fileOrigin, err)
+			continue
+		}
+		if _, err := magic.CacheManagedCertificate(ctx, subject); err != nil {
+			log.Printf("certmagic: caching the certificate covering %s and %s: %v", subject, fileOrigin, err)
+		}
+	}
+}
+
+// pairedCertificateOwed reports whether a certificate carrying names has to be
+// replaced because it does not cover fileOrigin. A certificate that already
+// carries it is answered false, so a restart never spends a certificate from
+// the weekly budget.
+func pairedCertificateOwed(names []string, fileOrigin string) bool {
+	if fileOrigin == "" {
+		return false
+	}
+	for _, name := range names {
+		if strings.EqualFold(name, fileOrigin) {
+			return false
+		}
+	}
+	return true
+}
+
 // runCheckSchema powers the `checkschema` subcommand. Exit codes:
 //
 //	0 — this binary can load the data (stamp == currentSchema, or fresh)
@@ -558,6 +609,9 @@ func main() {
 	if err := magic.ManageAsync(context.Background(), subjects); err != nil {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
+	// Async for the same reason management is: a transient ACME outage must
+	// not crash-loop the service.
+	go ensurePairedCertificates(context.Background(), magic, subjects)
 	// Every domain change after boot, a free name claimed at runtime, an
 	// operator-set domain, or a migration handover, runs certificate
 	// management through this closure. It manages the domain alone: the
