@@ -323,6 +323,65 @@ func TestTheSlideshowButtonCarriesBothIcons(t *testing.T) {
 	}
 }
 
+// The lightbox's top bar carries a filmstrip of the items either side of the
+// one on screen, and the current one is ringed. The blank slots are what keep
+// it in the centre of the strip at every index.
+func TestTheViewerCarriesAFilmstrip(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaDrop(t, h, map[string]string{"a.jpg": "x", "b.jpg": "y", "c.jpg": "z"})
+	body := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
+	for _, want := range []string{
+		`<div class="strip" id="lbstrip">`,
+		`.lb .th.on{opacity:1;outline:2px solid #fff;outline-offset:-2px}`,
+		`.lb .th.gap{visibility:hidden}`,
+		`gap.className = "th gap";`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("gallery page misses %q", want)
+		}
+	}
+}
+
+// An item is sized before its bytes arrive, and a clip's box is the FITTED
+// one: a replaced element handed both a width and a height clamps each
+// against its own maximum, which would fill the stage and letterbox the
+// picture inside it.
+func TestTheViewerSizesAnItemBeforeItLoads(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaDrop(t, h, map[string]string{"a.mp4": "x"})
+	body := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
+	for _, want := range []string{
+		`var k = Math.min(sw / w, sh / h, 1);`,
+		`el.addEventListener("loadedmetadata", function(){`,
+		// The neighbours are held as elements, and only the neighbours.
+		`preload(i + 1, "auto");`,
+		`preload(i - 1, "metadata");`,
+		`keepOnly(i);`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("gallery page misses %q", want)
+		}
+	}
+}
+
+// Chrome's media controls live in a shadow tree the page cannot see into: a
+// key pressed while they hold focus never reaches the document, so Left and
+// Right would scrub the clip instead of moving through the drop. Focus is
+// handed back to the dialog as soon as a click parks it there.
+func TestTheViewerKeepsTheArrowsItsOwn(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaDrop(t, h, map[string]string{"a.mp4": "x", "b.mp4": "y"})
+	body := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
+	for _, want := range []string{
+		`stage.addEventListener("focusin", function(ev){`,
+		`if (tag === "VIDEO" || tag === "AUDIO") lb.focus();`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("gallery page misses %q", want)
+		}
+	}
+}
+
 // A direct link to one item (/drop/{id}#slug) is the gallery's own history
 // entry: the ✕ must land the reader on the grid, so it drops the item from
 // the address rather than pressing Back, which would leave the page. An

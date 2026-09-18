@@ -54,7 +54,7 @@ input[type=search]:focus,select:focus{outline:2px solid var(--sky);outline-offse
 .grid{display:flex;flex-wrap:wrap;gap:var(--gap)}
 .grid::after{content:"";flex-grow:999999}
 .tile{position:relative;height:var(--rh);flex:1 1 auto;min-width:80px;
-      border-radius:8px;overflow:hidden;background:var(--tile);display:block;cursor:zoom-in}
+      border-radius:8px;overflow:hidden;background:var(--tile);display:block;cursor:pointer}
 .tile img{width:100%;height:100%;object-fit:cover;display:block;
           transition:transform .18s ease}
 .tile:hover img{transform:scale(1.035)}
@@ -93,18 +93,46 @@ html.lbopen,html.lbopen body{overflow:hidden}
 
 /* The lightbox is always dark: that is what a picture wants behind it. */
 .lb{position:fixed;inset:0;z-index:50;background:#000;color:#fff;
-    display:flex;flex-direction:column}
+    display:flex;flex-direction:column;transition:background-color .24s ease}
+/* Veiled is the state at both ends of the flight, when the item is travelling
+   between its tile and the screen: no backdrop and no chrome, so what moves is
+   the picture and the grid stays where the reader left it. */
+.lb.veil{background-color:transparent}
+.lb.veil .top,.lb.veil .bot,.lb.veil .nav,.lb.veil .flash{opacity:0}
 .lb:focus{outline:none}
 .lb .top,.lb .bot{display:flex;align-items:center;gap:10px;padding:10px 14px;
-                  background:rgba(0,0,0,.55);flex:none;z-index:2}
+                  background:rgba(0,0,0,.55);flex:none;z-index:2;
+                  transition:opacity .2s ease}
 .lb .top{padding-top:calc(10px + env(safe-area-inset-top))}
 .lb .bot{padding-bottom:calc(10px + env(safe-area-inset-bottom));font-size:12.5px;color:#c9c9cf}
 .lb .name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
           font-size:14px}
+.lb .top .name{flex:0 1 auto;max-width:30%}
+/* The filmstrip fills the middle of the top bar, which is otherwise empty:
+   where you are in the drop, in pictures, without a row of its own. The slots
+   are fixed width and the ends of the strip carry BLANK ones, so the current
+   item sits in the centre at every index and the eye does not chase it along
+   the bar. Too narrow for the window, the strip is clipped evenly on both
+   sides and faded out at its edges rather than cutting a thumbnail in half. */
+.lb .strip{flex:1 1 auto;min-width:0;display:flex;justify-content:center;align-items:center;
+           gap:6px;overflow:hidden;
+           -webkit-mask-image:linear-gradient(90deg,transparent,#000 30px,#000 calc(100% - 30px),transparent);
+           mask-image:linear-gradient(90deg,transparent,#000 30px,#000 calc(100% - 30px),transparent)}
+.lb .th{flex:none;width:46px;height:46px;padding:0;border:0;border-radius:7px;overflow:hidden;
+        background:rgba(255,255,255,.09);cursor:pointer;position:relative;opacity:.5;
+        transition:opacity .15s ease}
+.lb .th:hover{opacity:.85}
+/* The ring is drawn INSIDE the slot: an outer one would be clipped by the
+   strip's own overflow, and a box-shadow would sit under the thumbnail. */
+.lb .th.on{opacity:1;outline:2px solid #fff;outline-offset:-2px}
+.lb .th.gap{visibility:hidden}
+.lb .th img{width:100%;height:100%;object-fit:cover;display:block}
+.lb .th .glyph{color:#9a9aa0}
 .lb .stage{flex:1 1 auto;position:relative;display:flex;align-items:center;
-           justify-content:center;overflow:auto;min-height:0}
-.lb .stage img{max-width:100%;max-height:100%;object-fit:contain;display:block;cursor:zoom-in}
-.lb .stage img.zoom{max-width:none;max-height:none;cursor:zoom-out}
+           justify-content:center;overflow:hidden;min-height:0}
+/* An open item is something to look at, not another control: plain arrow over
+   it, and a click on the picture itself does nothing. */
+.lb .stage img{max-width:100%;max-height:100%;object-fit:contain;display:block;cursor:default}
 .lb .stage video{max-width:100%;max-height:100%;background:#000}
 .lb .pane{display:flex;flex-direction:column;align-items:center;gap:18px;padding:20px;
           width:min(560px,92vw);text-align:center}
@@ -112,7 +140,8 @@ html.lbopen,html.lbopen body{overflow:hidden}
 .lb .pane audio{width:100%}
 .lb .nav{position:absolute;top:50%;transform:translateY(-50%);width:46px;height:76px;
          border:0;border-radius:10px;background:rgba(255,255,255,.10);color:#fff;
-         cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:3}
+         cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:3;
+         transition:opacity .2s ease}
 .lb .nav:hover{background:rgba(255,255,255,.2)}
 .lb .prev{left:10px} .lb .next{right:10px}
 .lb .ico{width:38px;height:38px;min-height:38px;padding:0;border:0;border-radius:9px;
@@ -139,9 +168,10 @@ html.lbopen,html.lbopen body{overflow:hidden}
   .chips{order:3;flex:1 0 100%;padding-top:5px}
   input[type=search]{flex:1 1 auto;width:auto;min-width:0}
   .lb .nav{width:38px;height:60px;background:rgba(255,255,255,.06)}
+  .lb .strip{display:none}
 }
 @media (prefers-reduced-motion: reduce){
-  .tile img,.lb .flash{transition:none}
+  .tile img,.lb .flash,.lb .th,.lb,.lb .top,.lb .bot,.lb .nav{transition:none}
   .tile:hover img{transform:none}
 }
 </style>
@@ -194,6 +224,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
 <div id="lb" class="lb hide" role="dialog" aria-modal="true" aria-label="Media viewer" tabindex="-1">
   <div class="top">
     <span class="name" id="lbname"></span>
+    <div class="strip" id="lbstrip"></div>
     <span class="count" id="lbcount"></span>
     <button class="ico" id="lbplay" aria-pressed="false" title="Slideshow" aria-label="Slideshow">
       <svg class="go" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5 L13 8 L4 13.5 Z" fill="currentColor"/></svg>
@@ -445,6 +476,7 @@ function render(){
     fileSec.classList.add("hide");
   }
   emptyEl.classList.toggle("hide", media.length + files.length > 0);
+  resetStrip();
   renderChips();
 }
 
@@ -502,6 +534,7 @@ var lbDown = document.getElementById("lbdown");
 var lbCopy = document.getElementById("lbcopy");
 var lbPlay = document.getElementById("lbplay");
 var lbFlash = document.getElementById("lbflash");
+var lbStrip = document.getElementById("lbstrip");
 var lbPrev = document.getElementById("lbprev");
 var lbNext = document.getElementById("lbnext");
 var current = -1;
@@ -522,46 +555,269 @@ function playOrFallBack(el){
   });
 }
 
-function stageMedia(it){
-  var el;
-  if (it.k === "video") {
-    el = document.createElement("video");
-    el.src = it.v;
-    el.controls = true;
-    el.autoplay = true;
-    el.setAttribute("playsinline", "");
-    if (it.t) el.poster = it.t;
-    el.addEventListener("ended", function(){ if (slideOn) step(1); });
-    playOrFallBack(el);
-  } else if (it.k === "audio") {
-    el = document.createElement("div");
-    el.className = "pane";
-    el.innerHTML = (it.t ? '<img src="' + esc(it.t) + '" alt="">' : '<div>' + NOTE_SVG + '</div>') +
-                   '<div>' + esc(it.n) + '</div>' +
-                   '<audio controls autoplay src="' + esc(it.v) + '"></audio>';
-    var au = el.querySelector("audio");
-    if (au) {
-      au.addEventListener("ended", function(){ if (slideOn) step(1); });
-      playOrFallBack(au);
-    }
-  } else {
-    el = document.createElement("img");
-    el.src = it.v;
-    el.alt = it.n;
-    el.addEventListener("click", function(ev){
-      ev.stopPropagation();
-      el.classList.toggle("zoom");
-    });
+// The stage reserves the item's own box before a byte of it arrives, from the
+// dimensions in the gallery sidecar. Without them a clip is born at the
+// 300x150 every video element starts at, and a POSTER is no answer: while one
+// is on screen the element takes the THUMBNAIL's size, so the picture lands
+// small and grows the moment the first frame decodes.
+//
+// The box is the FITTED one rather than the item's own size under
+// max-width/max-height: a replaced element given both a width and a height
+// clamps each against its maximum on its own, which fills the stage and
+// letterboxes the picture inside it. Fitting here is what keeps that pair in
+// proportion, and it is the same box the stylesheet would have arrived at.
+function fitInStage(w, h){
+  var sw = stage.clientWidth, sh = stage.clientHeight;
+  if (!(w > 0) || !(h > 0) || sw <= 0 || sh <= 0) return null;
+  // Never past its own size: a lightbox is not a magnifier, and a small clip
+  // blown up to a 4K screen is a worse answer than a small clip.
+  var k = Math.min(sw / w, sh / h, 1);
+  return [Math.round(w * k), Math.round(h * k)];
+}
+
+function sizeTo(el, w, h){
+  var box = fitInStage(w, h);
+  if (!box) {
+    el.removeAttribute("width");
+    el.removeAttribute("height");
+    return;
   }
+  el.width = box[0];
+  el.height = box[1];
+}
+
+// The clip's own numbers replace the sidecar's as soon as it knows them, which
+// is also what sizes a clip the sidecar says nothing about: a REPLACED file
+// keeps its slug and inherits the old pair, so a stale one costs a moment of
+// the wrong box and never a picture in the wrong proportions.
+function sizeVideo(el, it){
+  sizeTo(el, it.w, it.h);
+  el.addEventListener("loadedmetadata", function(){
+    sizeTo(el, el.videoWidth, el.videoHeight);
+  });
+}
+
+// A clip holds its box as an attribute, so a window that changes size is the
+// one thing that can leave it stale. A picture has handed its own back by
+// then and follows the stylesheet.
+function refitStage(){
+  var v = shownEl;
+  if (!v || v.tagName !== "VIDEO" || current < 0) return;
+  var it = state.shown[current];
+  if (v.videoWidth > 0) sizeTo(v, v.videoWidth, v.videoHeight);
+  else if (it) sizeTo(v, it.w, it.h);
+}
+
+function mediaEl(it, how){
+  var el = document.createElement(it.k === "audio" ? "audio" : "video");
+  el.preload = how;
+  el.setAttribute("playsinline", "");
+  if (it.k !== "audio") {
+    if (it.t) el.poster = it.t;
+    sizeVideo(el, it);
+  }
+  el.src = it.v;
   return el;
+}
+
+function audioPane(it, au){
+  var el = document.createElement("div");
+  el.className = "pane";
+  el.innerHTML = (it.t ? '<img src="' + esc(it.t) + '" alt="">' : '<div>' + NOTE_SVG + '</div>') +
+                 '<div>' + esc(it.n) + '</div>';
+  el.appendChild(au);
+  return el;
+}
+
+function stageMedia(it){
+  if (it.k === "video" || it.k === "audio") {
+    // The neighbour's element is handed over as it stands: it has already
+    // buffered its opening, so play() starts on the frame the reader asked
+    // for instead of after a round trip.
+    var m = ahead[it.s];
+    if (m) delete ahead[it.s]; else m = mediaEl(it, "auto");
+    m.preload = "auto";
+    m.controls = true;
+    m.addEventListener("ended", function(){ if (slideOn) step(1); });
+    playOrFallBack(m);
+    return it.k === "audio" ? audioPane(it, m) : m;
+  }
+  var el = document.createElement("img");
+  el.alt = it.n;
+  // The picture's own box up front, handed back to the stylesheet once the
+  // file itself supplies the size. The two agree, so nothing moves; what the
+  // handover buys is a resize, which the stylesheet then refits for free.
+  sizeTo(el, it.w, it.h);
+  el.addEventListener("load", function(){
+    el.removeAttribute("width");
+    el.removeAttribute("height");
+  });
+  el.src = it.v;
+  return el;
+}
+
+// Detaching a media element pauses it but does not end its fetch, so a clip
+// the reader has moved past would keep downloading behind the one on screen.
+// Dropping the source is what stops it.
+function release(el){
+  if (!el) return;
+  el.pause();
+  el.removeAttribute("src");
+  el.load();
+}
+
+function clearStage(){
+  var m = stage.querySelectorAll("video, audio");
+  for (var i = 0; i < m.length; i++) release(m[i]);
+  stage.innerHTML = "";
+  leaving = [];
+  shownEl = null;
+}
+
+/* ---------- moving between items ---------- */
+
+/* A carousel, as a phone's own photo viewer does it: the two items travel
+   together by the width of the stage, one leaving as the next arrives, and
+   NEITHER fades. A crossfade says "this picture became that one"; a strip
+   moving along says where the next one came from, which is what the arrows
+   mean. The gap is the black the eye reads the two as separate pages by.
+   The leaver is taken OUT OF FLOW first, pinned to the box it already
+   occupies, or the stage's centring would lay the two items side by side and
+   shove the incoming one off centre for the length of the animation. */
+var SLIDE_MS = 280;
+var SLIDE_EASE = "cubic-bezier(.32,.72,0,1)";
+var SLIDE_GAP = 24;
+
+// The element on stage, which is not simply its first child while one is on
+// its way out.
+var shownEl = null;
+var leaving = [];
+
+function slideBy(){
+  return stage.clientWidth + SLIDE_GAP;
+}
+
+// Their media was let go as they left; this is only the node.
+function dropLeavers(){
+  for (var i = 0; i < leaving.length; i++) {
+    if (leaving[i].parentNode === stage) stage.removeChild(leaving[i]);
+  }
+  leaving = [];
+}
+
+function leaveStage(el, dir){
+  if (!el) return;
+  // A leaver that has not finished is dropped where it stands: holding the
+  // arrow key must not pile a gallery's worth of them onto the stage.
+  dropLeavers();
+  var s = stage.getBoundingClientRect(), r = el.getBoundingClientRect();
+  release(el.tagName === "VIDEO" || el.tagName === "AUDIO" ? el : el.querySelector("video, audio"));
+  el.style.position = "absolute";
+  el.style.margin = "0";
+  el.style.left = Math.round(r.left - s.left + stage.scrollLeft) + "px";
+  el.style.top = Math.round(r.top - s.top + stage.scrollTop) + "px";
+  el.style.width = Math.round(r.width) + "px";
+  el.style.height = Math.round(r.height) + "px";
+  el.style.pointerEvents = "none";
+  el.style.transition = "transform " + SLIDE_MS + "ms " + SLIDE_EASE;
+  el.style.transform = "translateX(" + (-dir * slideBy()) + "px)";
+  leaving.push(el);
+  setTimeout(dropLeavers, SLIDE_MS);
+}
+
+function enterStage(el, dir){
+  el.style.transition = "none";
+  el.style.transform = "translateX(" + (dir * slideBy()) + "px)";
+  requestAnimationFrame(function(){
+    requestAnimationFrame(function(){
+      el.style.transition = "transform " + SLIDE_MS + "ms " + SLIDE_EASE;
+      el.style.transform = "none";
+    });
+  });
+}
+
+/* ---------- the filmstrip ---------- */
+
+/* The window of items either side of the one on screen. The strip always
+   emits 2R+1 slots and pads past the ends with blank ones, so the current
+   item is centred at index 0 exactly as it is in the middle of the drop. */
+var STRIP_R = 7;
+
+// The thumbnails are CACHED and moved rather than rewritten. A fresh <img>
+// for a picture already on screen repaints, and the whole strip blinks on
+// every step.
+var stripCache = {};
+
+function resetStrip(){ stripCache = {}; }
+
+function stripThumb(i){
+  var it = state.shown[i];
+  var el = stripCache[it.s];
+  if (el) return el;
+  el = document.createElement("button");
+  el.type = "button";
+  el.className = "th";
+  // Out of the tab order on purpose: fifteen stops between the name and the
+  // close button is not a way through a dialog.
+  el.tabIndex = -1;
+  el.title = it.n;
+  el.setAttribute("aria-label", it.n);
+  var src = it.t || (it.k === "photo" ? it.v : "");
+  if (src) {
+    var img = document.createElement("img");
+    img.decoding = "async";
+    img.alt = "";
+    img.src = src;
+    el.appendChild(img);
+  } else {
+    var g = document.createElement("div");
+    g.className = "glyph";
+    g.innerHTML = it.k === "video" ? PLAY_SVG : (it.k === "audio" ? NOTE_SVG : DOC_SVG);
+    el.appendChild(g);
+  }
+  // The slug rather than the index: a filter or a sort rebuilds the list
+  // under a button this cache is still holding.
+  el.addEventListener("click", function(){
+    var at = indexOfSlug(it.s);
+    if (at < 0) return;
+    stopSlide();
+    show(at, "replace");
+  });
+  stripCache[it.s] = el;
+  return el;
+}
+
+function renderStrip(i){
+  // The stylesheet hides the strip on a phone, where the bar has no room for
+  // it. Building it anyway would fetch thumbnails the grid has not asked for.
+  if (window.innerWidth < NARROW_AT) { lbStrip.innerHTML = ""; return; }
+  var frag = document.createDocumentFragment();
+  for (var j = i - STRIP_R; j <= i + STRIP_R; j++) {
+    if (j < 0 || j >= state.shown.length) {
+      var gap = document.createElement("span");
+      gap.className = "th gap";
+      frag.appendChild(gap);
+      continue;
+    }
+    var el = stripThumb(j);
+    el.classList.toggle("on", j === i);
+    frag.appendChild(el);
+  }
+  lbStrip.innerHTML = "";
+  lbStrip.appendChild(frag);
 }
 
 function show(i, hashMode){
   if (i < 0 || i >= state.shown.length) return;
+  // Which way the reader is moving, and nothing when there is nowhere to move
+  // from: an item opened from the grid flies out of its tile instead.
+  var dir = (current < 0 || current === i || reduceMotion()) ? 0 : (i > current ? 1 : -1);
+  if (dir === 0) clearStage(); else leaveStage(shownEl, dir);
   current = i;
   var it = state.shown[i];
-  stage.innerHTML = "";
-  stage.appendChild(stageMedia(it));
+  shownEl = stageMedia(it);
+  stage.appendChild(shownEl);
+  if (dir !== 0) enterStage(shownEl, dir);
 
   lbName.textContent = it.n;
   lbCount.textContent = (i + 1) + " / " + state.shown.length;
@@ -576,6 +832,8 @@ function show(i, hashMode){
   var single = state.shown.length < 2;
   lbPrev.classList.toggle("hide", single);
   lbNext.classList.toggle("hide", single);
+  lbStrip.classList.toggle("hide", single);
+  renderStrip(i);
 
   // The lightbox is ONE history entry, replaced as you move: arrowing through
   // 200 photos must not cost 200 presses of Back to leave. `own` marks an
@@ -586,42 +844,187 @@ function show(i, hashMode){
   if (hashMode === "push") history.pushState({lb: 1, own: 1}, "", "#" + it.s);
   else if (hashMode === "replace") history.replaceState({lb: 1, own: ownEntry()}, "", "#" + it.s);
 
-  preload(i + 1);
-  preload(i - 1);
+  // Forward is where a reader is going, so the next clip buffers enough to
+  // start and the one behind settles for its metadata: holding two downloads
+  // open in both directions would spend a gallery's bandwidth on clips nobody
+  // has asked for.
+  preload(i + 1, "auto");
+  preload(i - 1, "metadata");
+  keepOnly(i);
   armSlide();
 }
 
-function preload(i){
+// What is held for the neighbours, keyed by slug. A photo needs no element
+// (the image cache is the preload); a clip keeps ITS OWN element, because a
+// second one asking for the same URL starts its buffering over.
+var ahead = {};
+
+function preload(i, how){
   if (i < 0 || i >= state.shown.length) return;
   var it = state.shown[i];
-  if (it.k !== "photo") return;
-  var img = new Image();
-  img.src = it.v;
+  if (it.k === "photo") {
+    var img = new Image();
+    img.src = it.v;
+    return;
+  }
+  if (it.k !== "video" && it.k !== "audio") return;
+  if (ahead[it.s]) return;
+  ahead[it.s] = mediaEl(it, how);
 }
 
-function openAt(i, hashMode){
-  if (i < 0 || i >= state.shown.length) return;
-  if (!lb.classList.contains("hide") && hashMode === "push") hashMode = "replace";
-  lastFocus = document.activeElement;
-  lb.classList.remove("hide");
+// Only the two neighbours are held. Arrowing through a gallery would
+// otherwise leave a download running for every clip passed.
+function keepOnly(i){
+  var keep = {};
+  if (i > 0) keep[state.shown[i - 1].s] = 1;
+  if (i + 1 < state.shown.length) keep[state.shown[i + 1].s] = 1;
+  for (var slug in ahead) {
+    if (!ahead.hasOwnProperty(slug) || keep[slug]) continue;
+    release(ahead[slug]);
+    delete ahead[slug];
+  }
+}
+
+function dropAhead(){
+  for (var slug in ahead) {
+    if (ahead.hasOwnProperty(slug)) release(ahead[slug]);
+  }
+  ahead = {};
+}
+
+/* ---------- the flight ---------- */
+
+/* Opening is the tile GROWING into the screen and closing is it going back,
+   rather than a picture appearing over the grid: what the reader clicked and
+   what they are now looking at are visibly the same thing, and closing hands
+   them back to the row they were reading.
+   It is a FLIP: the element is laid out where it belongs, then put back at the
+   tile's box with a transform and released. Measuring beats animating width
+   and height, which would relayout on every frame. The scale is per axis
+   because a tile CROPS (object-fit: cover) while the stage shows the whole
+   picture, so the two boxes rarely share a shape. */
+var ZOOM_MS = 240;
+var shutTimer = null;
+
+function reduceMotion(){
+  return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
+// The tile an item flies to or from, or nothing when there is none on screen
+// to fly to: a deep link opens with the grid never drawn, and a filter can
+// leave the item without a tile at all.
+function tileRect(i){
+  var all = tiles();
+  if (i < 0 || i >= all.length || reduceMotion()) return null;
+  var r = all[i].getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return null;
+  if (r.bottom <= 0 || r.top >= window.innerHeight) return null;
+  return r;
+}
+
+function flightTo(from, to){
+  var sx = from.width / to.width, sy = from.height / to.height;
+  var dx = (from.left + from.width / 2) - (to.left + to.width / 2);
+  var dy = (from.top + from.height / 2) - (to.top + to.height / 2);
+  return "translate(" + dx.toFixed(1) + "px," + dy.toFixed(1) + "px) scale(" +
+         sx.toFixed(4) + "," + sy.toFixed(4) + ")";
+}
+
+// Out of the tile. The start state has to be painted before the transition is
+// armed, or the browser collapses the two into one frame and nothing moves:
+// two frames, because the first is the one the lightbox itself appears in.
+function flyOut(el, from){
+  if (!el || !from) return false;
+  var to = el.getBoundingClientRect();
+  if (to.width <= 0 || to.height <= 0) return false;
+  el.style.transition = "none";
+  el.style.transform = flightTo(from, to);
+  requestAnimationFrame(function(){
+    requestAnimationFrame(function(){
+      el.style.transition = "transform " + ZOOM_MS + "ms cubic-bezier(.2,.7,.3,1)";
+      el.style.transform = "none";
+      lb.classList.remove("veil");
+    });
+  });
+  return true;
+}
+
+// Back into it.
+function flyBack(el, to){
+  if (!el || !to) return false;
+  var from = el.getBoundingClientRect();
+  if (from.width <= 0 || from.height <= 0) return false;
+  el.style.transition = "transform " + ZOOM_MS + "ms cubic-bezier(.4,0,.2,1)";
+  el.style.transform = flightTo(to, from);
+  return true;
+}
+
+/* Locking the page takes its scrollbar away, and on a system that shows one
+   that is a column of the width the justified grid was laid out in: every
+   tile reflows under the lightbox, so what opens jumps and what closes flies
+   back to a box that has moved. The gutter is held open with padding for as
+   long as the lock lasts, which costs nothing where the scrollbar is an
+   overlay and measures zero. */
+function lockPage(){
+  var gutter = window.innerWidth - document.documentElement.clientWidth;
+  if (gutter > 0) document.documentElement.style.paddingRight = gutter + "px";
   document.documentElement.classList.add("lbopen");
+}
+
+function unlockPage(){
+  document.documentElement.classList.remove("lbopen");
+  document.documentElement.style.paddingRight = "";
+}
+
+function openAt(i, hashMode, tile){
+  if (i < 0 || i >= state.shown.length) return;
+  // A lightbox still flying back to its tile is on its way out, so what
+  // follows is an open and not a move within one.
+  if (shutTimer !== null) hideBox();
+  var already = !lb.classList.contains("hide");
+  if (already && hashMode === "push") hashMode = "replace";
+  lastFocus = document.activeElement;
+  lockPage();
+  // Measured with the page already locked: hiding the scrollbar can move the
+  // grid under it, and the tile is being aimed at to the pixel.
+  var from = already || !tile ? null : tileRect(parseInt(tile.getAttribute("data-i"), 10));
+  if (from) lb.classList.add("veil");
+  lb.classList.remove("hide");
   show(i, hashMode);
+  if (!flyOut(shownEl, from)) lb.classList.remove("veil");
   lb.focus();
 }
 
+function hideBox(){
+  if (shutTimer !== null) { clearTimeout(shutTimer); shutTimer = null; }
+  clearStage();
+  dropAhead();
+  lb.classList.add("hide");
+  lb.classList.remove("veil");
+  unlockPage();
+}
+
 function close(fromPop){
-  if (lb.classList.contains("hide")) return;
+  if (lb.classList.contains("hide") || shutTimer !== null) return;
   stopSlide();
   // Where the reader actually IS, which is not where they came in: after
   // arrowing through a gallery full screen, the cursor belongs on the picture
   // that was on screen, not on the tile that opened the lightbox.
   var landed = current;
-  stage.innerHTML = "";
-  lb.classList.add("hide");
-  document.documentElement.classList.remove("lbopen");
+  var el = shownEl;
+  var playing = stage.querySelector("video, audio");
+  if (playing) playing.pause();
   current = -1;
+  // Before the tile is measured: the cursor lands on it, which is what scrolls
+  // it back into view, and its box is only then where it will be.
   if (landed >= 0) focusTileAt(landed);
   else if (lastFocus && lastFocus.focus) lastFocus.focus();
+  if (flyBack(el, tileRect(landed))) {
+    lb.classList.add("veil");
+    shutTimer = setTimeout(function(){ shutTimer = null; hideBox(); }, ZOOM_MS);
+  } else {
+    hideBox();
+  }
   if (fromPop || !history.state || !history.state.lb) return;
   // Back is the way out of an entry the gallery pushed: it lands on the grid
   // and keeps the history short. A direct link to one item IS the gallery's
@@ -769,7 +1172,7 @@ function gridKey(ev){
   else if (ev.key === "ArrowUp") { ev.preventDefault(); focusTileAt(rowNeighbour(cur, -1)); }
   else if (ev.key === "Home") { ev.preventDefault(); focusTileAt(0); }
   else if (ev.key === "End") { ev.preventDefault(); focusTileAt(n - 1); }
-  else if (isSpace(ev.key) || ev.key === "Enter") { ev.preventDefault(); openAt(i, "push"); }
+  else if (isSpace(ev.key) || ev.key === "Enter") { ev.preventDefault(); openAt(i, "push", cur); }
 }
 
 /* ---------- wiring ---------- */
@@ -781,7 +1184,7 @@ groupsEl.addEventListener("click", function(ev){
   var i = parseInt(t.getAttribute("data-i"), 10);
   if (isNaN(i)) return;
   ev.preventDefault();
-  openAt(i, "push");
+  openAt(i, "push", t);
 });
 
 chipsEl.addEventListener("click", function(ev){
@@ -815,10 +1218,12 @@ window.addEventListener("resize", function(){
   // breakpoint changes a number the script computed.
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(function(){
+    refitStage();
     var narrow = window.innerWidth < NARROW_AT;
     if (narrow === wasNarrow) return;
     wasNarrow = narrow;
     render();
+    if (current >= 0) renderStrip(current);
   }, 150);
 });
 
@@ -849,6 +1254,22 @@ stage.addEventListener("click", function(ev){
   if (ev.target === stage) close(false);
 });
 
+/* Clicking a clip's own controls parks focus on the video, and from there
+   Left and Right scrub it: Chrome's controls live in a shadow tree this page
+   cannot see into, where the slider answers the key and NOTHING reaches the
+   document, not even a capture listener on it. Focus comes straight back to
+   the dialog, which costs the controls their own keyboard (they are reached
+   by pointer) and keeps the arrows the gallery's. The click itself is
+   untouched: the seek lands, and dragging the scrubber still works, because
+   the slider tracks the pointer rather than the focus. */
+stage.addEventListener("focusin", function(ev){
+  var tag = ev.target.tagName;
+  if (tag === "VIDEO" || tag === "AUDIO") lb.focus();
+});
+
+/* In the CAPTURE phase, which is what makes the lightbox's keys ITS keys:
+   whatever inside the dialog holds focus, the key is answered here and goes
+   no further. */
 document.addEventListener("keydown", function(ev){
   if (lb.classList.contains("hide")) {
     if (typing(document.activeElement)) return;
@@ -860,15 +1281,21 @@ document.addEventListener("keydown", function(ev){
     gridKey(ev);
     return;
   }
+  // Fullscreen is the clip's own screen, and the keys there are its own.
+  if (document.fullscreenElement || document.webkitFullscreenElement) return;
   // Space opened it, so Space closes it. That costs the video element its
   // native play/pause on the same key, which is the trade the one-key
   // open-and-close is worth: the controls and click-to-play still toggle it.
-  if (ev.key === "Escape" || isSpace(ev.key)) { ev.preventDefault(); close(false); }
-  else if (ev.key === "ArrowRight") { ev.preventDefault(); stopSlide(); step(1); }
-  else if (ev.key === "ArrowLeft") { ev.preventDefault(); stopSlide(); step(-1); }
-  else if (ev.key === "Home") { ev.preventDefault(); stopSlide(); show(0, "replace"); }
-  else if (ev.key === "End") { ev.preventDefault(); stopSlide(); show(state.shown.length - 1, "replace"); }
-});
+  if (ev.key !== "Escape" && !isSpace(ev.key) && ev.key !== "ArrowRight"
+      && ev.key !== "ArrowLeft" && ev.key !== "Home" && ev.key !== "End") return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (ev.key === "Escape" || isSpace(ev.key)) close(false);
+  else if (ev.key === "ArrowRight") { stopSlide(); step(1); }
+  else if (ev.key === "ArrowLeft") { stopSlide(); step(-1); }
+  else if (ev.key === "Home") { stopSlide(); show(0, "replace"); }
+  else { stopSlide(); show(state.shown.length - 1, "replace"); }
+}, true);
 
 /* Touch: swipe across to move, swipe down to close. Bound on the stage and
    passive, so the browser keeps pinch-zoom and the media controls keep their
