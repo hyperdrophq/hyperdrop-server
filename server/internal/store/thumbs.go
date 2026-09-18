@@ -52,21 +52,25 @@ func ValidSlug(slug string) bool {
 // composes it too, and the layout is the store's to know.
 func ThumbSidecarName(slug string) string { return thumbsDirName + "/" + slug + ".jpg" }
 
-// dropThumbs removes the tiles for slugs that no longer name live content:
-// an entry that left the drop, and an entry whose slug was DONATED to
-// different bytes (a stale tile there is worse than none, because it shows the
-// picture that was replaced).
+// dropDerived forgets everything derived from slugs that no longer name live
+// content: an entry that left the drop, and an entry whose slug was DONATED to
+// different bytes. Both sidecars go, the tile and the gallery metadata row (a
+// stale tile is worse than none, because it shows the picture that was
+// replaced, and stale dimensions lay the new one out in the old one's shape).
 //
 // Best effort, and deliberately here rather than at the read: `/thumb` serves
 // one request per picture, and re-deriving the whole file list per tile to
-// notice a dead slug is what made that page quadratic. Every path that drops
-// or re-points an entry owes a call.
-func (s *Store) dropThumbs(id string, slugs ...string) {
+// notice a dead slug is what made that page quadratic. It is also the ONLY
+// pruner of gallery.json, which SetGallery merges into rather than replaces.
+// Every path that drops or re-points an entry owes a call, and every caller
+// holds the drop lock.
+func (s *Store) dropDerived(id string, slugs ...string) {
 	for _, slug := range slugs {
 		if path, err := s.thumbPath(id, slug); err == nil {
 			_ = os.Remove(path)
 		}
 	}
+	s.forgetGallery(id, slugs...)
 }
 
 // thumbPath is where one file's thumbnail lives (validated id and slug).

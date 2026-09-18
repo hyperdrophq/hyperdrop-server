@@ -43,9 +43,24 @@ func (s *Store) galleryPath(id string) (string, error) {
 	return filepath.Join(s.dropDir(id), galleryFileName), nil
 }
 
-// SetGallery replaces a drop's gallery metadata wholesale. The drop must
-// exist; the caller owns validating that each slug names one of its files.
+// SetGallery records metadata for the slugs it names, MERGING with what the
+// drop already holds rather than replacing it. The drop must exist; the caller
+// owns validating that each slug names one of its files.
+//
+// Merge, because a client only ever knows the batch it just measured: files
+// join a gallery a batch at a time, and a wholesale write would erase the
+// dimensions and dates of everything already there, which is what the grid
+// lays itself out from. A client that does know the whole drop sends the whole
+// drop and gets the same result.
+//
+// Rows are pruned where an entry stops naming live content, not here:
+// dropDerived is the one place that knows a slug has died, and the walk-free
+// read this holds cannot see a linked drop's entries at all.
 func (s *Store) SetGallery(id string, items map[string]GalleryItem) error {
+	// The read-modify-write below is one drop's, so it takes that drop's
+	// lock: two batches of a gallery arriving at once would otherwise each
+	// merge onto the state before the other and the loser's rows vanish.
+	defer s.lockDrop(id)()
 	sh, err := s.getRaw(id)
 	if err != nil {
 		return err
@@ -54,7 +69,14 @@ func (s *Store) SetGallery(id string, items map[string]GalleryItem) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(items)
+	merged, err := s.Gallery(id)
+	if err != nil || merged == nil {
+		merged = map[string]GalleryItem{}
+	}
+	for slug, it := range items {
+		merged[slug] = it
+	}
+	data, err := json.Marshal(merged)
 	if err != nil {
 		return err
 	}
@@ -90,4 +112,35 @@ func (s *Store) Gallery(id string) (map[string]GalleryItem, error) {
 		return map[string]GalleryItem{}, nil
 	}
 	return items, nil
+}
+
+// forgetGallery removes the metadata rows for slugs that no longer name live
+// content. Called from dropDerived beside the tile removal, so one audited set
+// of call sites covers both sidecars.
+//
+// Best effort, like the tile removal beside it: a row nothing can match is
+// invisible to the page, so failing a delete here costs nothing but a few
+// bytes on disk. Callers hold the drop lock.
+func (s *Store) forgetGallery(id string, slugs ...string) {
+	path, err := s.galleryPath(id)
+	if err != nil {
+		return
+	}
+	items, err := s.Gallery(id)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	gone := false
+	for _, slug := range slugs {
+		if _, ok := items[slug]; ok {
+			delete(items, slug)
+			gone = true
+		}
+	}
+	if !gone {
+		return
+	}
+	if data, err := json.Marshal(items); err == nil {
+		_ = writeSidecarFile(path, data)
+	}
 }

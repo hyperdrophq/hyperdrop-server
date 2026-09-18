@@ -77,17 +77,66 @@ func TestSetGalleryRefusesAnUnknownDrop(t *testing.T) {
 	}
 }
 
-func TestSetGalleryReplacesWholesale(t *testing.T) {
+// Files join a gallery a batch at a time and a client knows only the batch it
+// just measured: a second write must not cost the first batch its dimensions.
+func TestSetGalleryMergesBySlug(t *testing.T) {
 	s := newTestStore(t)
 	sh, _ := s.CreateDrop(CreateOptions{Name: "Trip", Media: true})
 	a, b := NewUUID(), NewUUID()
 	s.SetGallery(sh.ID, map[string]GalleryItem{a: {Width: 1, Height: 1}})
 	s.SetGallery(sh.ID, map[string]GalleryItem{b: {Width: 2, Height: 2}})
 	got, _ := s.Gallery(sh.ID)
-	if _, still := got[a]; still {
-		t.Fatalf("Gallery still holds the first write: %v", got)
+	if got[a].Width != 1 {
+		t.Fatalf("Gallery lost the first write: %v", got)
 	}
 	if got[b].Width != 2 {
-		t.Fatalf("Gallery = %v, want the second write", got)
+		t.Fatalf("Gallery = %v, want the second write too", got)
+	}
+}
+
+// The same slug written twice is the LAST answer, not both merged field by
+// field: a replaced picture's numbers must not keep the old one's height.
+func TestSetGalleryOverwritesASlugItAlreadyHolds(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateDrop(CreateOptions{Name: "Trip", Media: true})
+	a := NewUUID()
+	taken := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	s.SetGallery(sh.ID, map[string]GalleryItem{a: {Width: 1, Height: 1, TakenAt: &taken}})
+	s.SetGallery(sh.ID, map[string]GalleryItem{a: {Width: 9, Height: 16}})
+	got, _ := s.Gallery(sh.ID)
+	if got[a].Width != 9 || got[a].Height != 16 || got[a].TakenAt != nil {
+		t.Fatalf("Gallery = %+v, want the second write alone", got[a])
+	}
+}
+
+// Merging means nothing else clears a row, so the path that retires a slug
+// owes both sidecars. A file removed from the drop must take its metadata with
+// it, or the map grows forever and a donated slug lays new bytes out in the
+// old picture's shape.
+func TestRemovingAFileForgetsItsGalleryRow(t *testing.T) {
+	s := newTestStore(t)
+	sh, _ := s.CreateDrop(CreateOptions{Name: "Trip", Media: true})
+	addFile(t, s, sh.ID, "a.jpg", "a")
+	addFile(t, s, sh.ID, "b.jpg", "b")
+	full, err := s.Get(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := map[string]string{}
+	for _, f := range full.Files {
+		slug[f.Path] = f.Slug
+	}
+	s.SetGallery(sh.ID, map[string]GalleryItem{
+		slug["a.jpg"]: {Width: 1, Height: 1}, slug["b.jpg"]: {Width: 2, Height: 2},
+	})
+	if _, err := s.RemoveFiles(sh.ID, []string{"a.jpg"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Gallery(sh.ID)
+	if _, still := got[slug["a.jpg"]]; still {
+		t.Fatalf("Gallery still holds the removed file: %v", got)
+	}
+	if got[slug["b.jpg"]].Width != 2 {
+		t.Fatalf("Gallery lost the file that stayed: %v", got)
 	}
 }

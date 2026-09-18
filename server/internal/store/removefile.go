@@ -44,7 +44,7 @@ func (s *Store) RemoveFiles(id string, paths []string) (Drop, error) {
 	}
 	// A gallery tile belongs to its file, so it goes with it.
 	for _, f := range removed {
-		s.dropThumbs(id, f.Slug)
+		s.dropDerived(id, f.Slug)
 	}
 	sh.Files = kept
 	if sh.Entry != "" {

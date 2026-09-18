@@ -353,7 +353,7 @@ func (s *Store) ReplaceEntry(id, newPath, oldPath string) (Drop, error) {
 	// The donated slug survives but the bytes behind it do not, so its tile is
 	// now a picture of content this drop no longer serves; the replaced
 	// entry's own tile has nothing left to belong to.
-	s.dropThumbs(id, donated, dropped)
+	s.dropDerived(id, donated, dropped)
 	if p, err := s.FilePath(id, oldPath); err == nil {
 		_ = os.Remove(p) // blob GC reclaims the content if orphaned
 		s.blobsDirty.Store(true)
@@ -418,9 +418,9 @@ func (s *Store) ReplaceAll(id, newPath string) (Drop, error) {
 	}
 	// Every entry that left takes its tile, and so does the one that stayed:
 	// its slug may have been donated, and its bytes are new either way.
-	s.dropThumbs(id, keep.Slug)
+	s.dropDerived(id, keep.Slug)
 	for _, f := range removed {
-		s.dropThumbs(id, f.Slug)
+		s.dropDerived(id, f.Slug)
 		if p, err := s.FilePath(id, f.Path); err == nil {
 			_ = os.Remove(p)
 		}

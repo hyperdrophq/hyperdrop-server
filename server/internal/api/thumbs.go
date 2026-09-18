@@ -71,7 +71,13 @@ type galleryMetaIn struct {
 	TakenAt    *time.Time `json:"takenAt"`
 }
 
-// setGallery replaces a drop's gallery metadata: PUT /api/drops/{id}/gallery.
+// setGallery records a drop's gallery metadata: PUT /api/drops/{id}/gallery.
+//
+// The write MERGES by slug (store.SetGallery): files join a gallery a batch at
+// a time, and a client knows only the batch it just measured, so a wholesale
+// write would erase the dimensions and dates of everything already there. A
+// row is pruned where its entry leaves the drop or hands its slug on, never
+// here.
 //
 // Items naming a slug this drop does not hold are DROPPED rather than
 // refused, and the response reports how many: a client that uploads metadata
