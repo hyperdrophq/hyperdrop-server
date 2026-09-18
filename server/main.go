@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log"
@@ -24,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -219,6 +221,119 @@ func ensurePairedCertificates(ctx context.Context, magic *certmagic.Config, subj
 			log.Printf("certmagic: caching the certificate covering %s and %s: %v", subject, fileOrigin, err)
 		}
 	}
+}
+
+// carryOverFileOriginCertificates caches the certificate storage already holds
+// for each managed domain's file origin, so every View, Download, zip, /site
+// and /thumb link keeps answering a TLS handshake while ensurePairedCertificates
+// orders the certificate covering both origins. That order is an ACME round
+// trip, and the file origin is not a managed subject, so nothing else puts a
+// certificate for it in the cache: a server holding one narrow certificate per
+// hostname would serve the file origin nothing at all until the paired
+// certificate arrived, which reads as a DNS fault and is not one.
+//
+// The certificate is read through a raw FileStorage over the certificate
+// directory rather than through the configured storage. The configured storage
+// is certpair.FileOriginAlias, which answers a read of the file origin's asset
+// with the app domain's asset, so reading through it would hand back a
+// certificate that does not carry the file origin at all.
+//
+// It is cached UNMANAGED. Certificate maintenance renews managed certificates
+// only, so nothing here can order a certificate for the file origin alone and
+// spend a second certificate from the weekly budget. CertMagic's default
+// selector serves whichever cached certificate for a name is both compatible
+// with the client and currently valid, so the paired certificate takes over the
+// moment it is cached, and this one is skipped once it expires.
+//
+// Nothing here is an error and nothing here blocks: a file origin with no
+// stored certificate is the ordinary first boot, and a certificate that is only
+// an improvement on an empty cache must never fail a boot.
+func carryOverFileOriginCertificates(ctx context.Context, magic *certmagic.Config, certPath string, subjects []string) {
+	raw := &certmagic.FileStorage{Path: certPath}
+	for _, subject := range subjects {
+		fileOrigin := api.DropHost(subject)
+		if fileOrigin == "" || net.ParseIP(subject) != nil {
+			continue
+		}
+		certPEM, keyPEM, found := storedCertificate(ctx, raw, fileOrigin)
+		if !found || !carriedOverCertificateUsable(certPEM, fileOrigin, time.Now()) {
+			continue
+		}
+		if _, err := magic.CacheUnmanagedCertificatePEMBytes(ctx, certPEM, keyPEM, nil); err != nil {
+			log.Printf("certmagic: serving the stored certificate for %s: %v", fileOrigin, err)
+			continue
+		}
+		log.Printf("certmagic: serving the stored certificate for %s until one covering both origins arrives", fileOrigin)
+	}
+}
+
+// storedCertificate answers the PEM certificate and private key storage holds
+// for name under any issuer, and false when there is none.
+//
+// Issuers are enumerated from storage rather than taken from the configured
+// issuer list, because the certificate being looked for was written by an
+// earlier version of this server, under whatever issuer key that version was
+// pointed at.
+func storedCertificate(ctx context.Context, storage certmagic.Storage, name string) ([]byte, []byte, bool) {
+	issuers, err := storage.List(ctx, certmagic.StorageKeys.CertsPrefix(""), false)
+	if err != nil {
+		return nil, nil, false
+	}
+	for _, issuer := range issuers {
+		issuerKey := path.Base(issuer)
+		certPEM, err := storage.Load(ctx, certmagic.StorageKeys.SiteCert(issuerKey, name))
+		if err != nil {
+			continue
+		}
+		keyPEM, err := storage.Load(ctx, certmagic.StorageKeys.SitePrivateKey(issuerKey, name))
+		if err != nil {
+			continue
+		}
+		return certPEM, keyPEM, true
+	}
+	return nil, nil, false
+}
+
+// carriedOverCertificateUsable reports whether a certificate storage holds for
+// fileOrigin is worth serving until the paired certificate arrives: it has to
+// parse, it has to carry fileOrigin, and it has to be valid at now. Anything
+// else is no better than the empty cache it would be filling, so it is skipped
+// rather than reported.
+func carriedOverCertificateUsable(certPEM []byte, fileOrigin string, now time.Time) bool {
+	leaf, err := leafCertificate(certPEM)
+	if err != nil {
+		return false
+	}
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return false
+	}
+	return !pairedCertificateOwed(certificateNames(leaf), fileOrigin)
+}
+
+// leafCertificate parses the first certificate in a PEM bundle, which is the
+// leaf: storage holds the leaf ahead of the chain it was issued with.
+func leafCertificate(certPEM []byte) (*x509.Certificate, error) {
+	for rest := certPEM; len(rest) > 0; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		return x509.ParseCertificate(block.Bytes)
+	}
+	return nil, errors.New("no certificate in PEM bundle")
+}
+
+// certificateNames lists the names a certificate carries the way CertMagic's
+// cache keys one: the deprecated common name, then every DNS name on it.
+func certificateNames(leaf *x509.Certificate) []string {
+	if leaf.Subject.CommonName == "" {
+		return leaf.DNSNames
+	}
+	return append([]string{leaf.Subject.CommonName}, leaf.DNSNames...)
 }
 
 // pairedCertificateOwed reports whether a certificate carrying names has to be
@@ -544,8 +659,9 @@ func main() {
 	// both the storage alias and the subject transformer below consult. It is
 	// filled by the manage closure, the one way a domain enters management.
 	managed := certpair.NewSubjects(api.DropHost)
+	certPath := filepath.Join(dataDir, "certmagic")
 	certmagic.Default.Storage = certpair.NewFileOriginAlias(
-		&certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}, managed)
+		&certmagic.FileStorage{Path: certPath}, managed)
 	certmagic.DefaultACME.Agreed = true
 	certmagic.DefaultACME.Email = os.Getenv("HYPERDROP_ACME_EMAIL")
 	certmagic.DefaultACME.Profile = "shortlived"
@@ -619,8 +735,13 @@ func main() {
 			return err
 		}
 		// Async for the same reason management is: a transient ACME outage
-		// must not crash-loop the service.
-		go ensurePairedCertificates(ctx, magic, names)
+		// must not crash-loop the service. The carry-over runs first and in
+		// the same goroutine, so the file origin has a certificate to serve
+		// before the ACME round trip the check below can start.
+		go func() {
+			carryOverFileOriginCertificates(ctx, magic, certPath, names)
+			ensurePairedCertificates(ctx, magic, names)
+		}()
 		return nil
 	}
 
