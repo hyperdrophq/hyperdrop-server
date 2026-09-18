@@ -65,6 +65,9 @@ type handler struct {
 	// in tests.
 	liveDropReg      *livedrop.Registry
 	liveDropPollPark time.Duration
+	// hevc remembers where each movie's `hev1` sample entries are, so the
+	// public view route scans a header once rather than per visitor.
+	hevc hevcCache
 }
 
 // New returns the HTTP handler. um authenticates /api/* (except /api/health
