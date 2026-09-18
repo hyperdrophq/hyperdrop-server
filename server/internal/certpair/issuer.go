@@ -19,6 +19,9 @@ import (
 // every SAN the leaf actually carries, so the file origin is served from this
 // certificate without being managed. That is also why a request that cannot be
 // widened is refused: the file origin has no other certificate to fall back to.
+// A CSR carrying one DNS name is therefore either widened or refused, never
+// delegated narrow. The one CSR that passes through untouched is the IP
+// certificate, which carries no DNS name and names no origin to pair with.
 //
 // The file origin is derived per request from fileOrigin rather than fixed at
 // construction, so one PairIssuer instance covers every domain this process
@@ -56,7 +59,7 @@ func (p *PairIssuer) Issue(ctx context.Context, csr *x509.CertificateRequest) (*
 	}
 	name, file, ok := p.pair(csr.DNSNames[0])
 	if !ok {
-		return p.inner.Issue(ctx, csr)
+		return nil, fmt.Errorf("certpair: no file origin for %q, refusing to order a certificate that covers one origin of a server that serves two", csr.DNSNames[0])
 	}
 	key, ok := p.keys.Lookup(csr.PublicKey)
 	if !ok {

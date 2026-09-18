@@ -219,3 +219,117 @@ func TestAUnicodeDomainIsMatchedInItsPunycodeForm(t *testing.T) {
 		t.Fatalf("file origin SAN is %q", inner.got.DNSNames[1])
 	}
 }
+
+// noFileOrigin and sameAsName stand for a fileOrigin function that answers no
+// second name. fileOrigin is injected, so the type alone does not guarantee
+// that every name has a file origin.
+func noFileOrigin(string) string { return "" }
+
+func sameAsName(domain string) string { return domain }
+
+func TestPairAnswersWhetherThereIsASecondNameToCarry(t *testing.T) {
+	cases := []struct {
+		label      string
+		fileOrigin func(string) string
+		in         string
+		wantName   string
+		wantFile   string
+		wantOK     bool
+	}{
+		{"an ordinary domain", filesOrigin, "alice.hyperdrop.link", "alice.hyperdrop.link", "files.alice.hyperdrop.link", true},
+		{"a punycoded domain", filesOrigin, "xn--caf-dma.example.com", "xn--caf-dma.example.com", "files.xn--caf-dma.example.com", true},
+		{"no file origin", noFileOrigin, "alice.hyperdrop.link", "", "", false},
+		{"the file origin is the name itself", sameAsName, "alice.hyperdrop.link", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			iss := NewPairIssuer(&recordingIssuer{}, NewKeyRecorder(certmagic.StandardKeyGenerator{KeyType: certmagic.P256}), tc.fileOrigin)
+			name, file, ok := iss.pair(tc.in)
+			if ok != tc.wantOK || name != tc.wantName || file != tc.wantFile {
+				t.Fatalf("pair(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.in, name, file, ok, tc.wantName, tc.wantFile, tc.wantOK)
+			}
+		})
+	}
+}
+
+// A name with no file origin is refused rather than issued narrow: a
+// certificate covering one origin of a server that serves two is the outage
+// this package exists to prevent.
+func TestANameWithNoFileOriginIsRefusedRatherThanIssuedNarrow(t *testing.T) {
+	for _, tc := range []struct {
+		label      string
+		fileOrigin func(string) string
+	}{
+		{"no file origin", noFileOrigin},
+		{"the file origin is the name itself", sameAsName},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			rec, key := newTestPair(t)
+			inner := &recordingIssuer{}
+			iss := NewPairIssuer(inner, rec, tc.fileOrigin)
+			if _, err := iss.Issue(context.Background(), signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)); err == nil {
+				t.Fatal("a name with no file origin produced a certificate")
+			}
+			if inner.got != nil {
+				t.Fatal("the narrow CSR reached the inner issuer")
+			}
+		})
+	}
+}
+
+// PreCheck only tells the solver which names to verify, so a name with no
+// second name to check is passed through as it arrived. Issuance is where a
+// name that cannot be paired is refused.
+func TestPreCheckPassesANameWithNoFileOriginThrough(t *testing.T) {
+	for _, tc := range []struct {
+		label      string
+		fileOrigin func(string) string
+	}{
+		{"no file origin", noFileOrigin},
+		{"the file origin is the name itself", sameAsName},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			rec, _ := newTestPair(t)
+			inner := &recordingIssuer{}
+			iss := NewPairIssuer(inner, rec, tc.fileOrigin)
+			if err := iss.PreCheck(context.Background(), []string{"alice.hyperdrop.link"}, false); err != nil {
+				t.Fatalf("precheck: %v", err)
+			}
+			if len(inner.preChecked) != 1 || inner.preChecked[0] != "alice.hyperdrop.link" {
+				t.Fatalf("prechecked %v, want the one name it was given", inner.preChecked)
+			}
+		})
+	}
+}
+
+func TestACertEventIsPairedOnlyWhenThereIsASecondNameToReport(t *testing.T) {
+	for _, tc := range []struct {
+		label      string
+		fileOrigin func(string) string
+		identifier any
+		wantFile   string
+		wantOK     bool
+	}{
+		{"an ordinary domain", filesOrigin, "alice.hyperdrop.link", "files.alice.hyperdrop.link", true},
+		{"an IP identifier", filesOrigin, "203.0.113.7", "", false},
+		{"a non-string identifier", filesOrigin, 7, "", false},
+		{"no file origin", noFileOrigin, "alice.hyperdrop.link", "", false},
+		{"the file origin is the identifier", sameAsName, "alice.hyperdrop.link", "", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			paired, ok := PairedCertEvent(tc.fileOrigin, map[string]any{"identifier": tc.identifier})
+			if ok != tc.wantOK {
+				t.Fatalf("paired = %v, want %v", ok, tc.wantOK)
+			}
+			if !ok {
+				if paired != nil {
+					t.Fatalf("an unpaired event answered %v", paired)
+				}
+				return
+			}
+			if paired["identifier"] != tc.wantFile {
+				t.Fatalf("paired identifier is %v, want %q", paired["identifier"], tc.wantFile)
+			}
+		})
+	}
+}
