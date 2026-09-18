@@ -540,7 +540,12 @@ func main() {
 	}
 	subject := domainName
 
-	certmagic.Default.Storage = &certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}
+	// managed is the live set of domains under certificate management, which
+	// both the storage alias and the subject transformer below consult. It is
+	// filled by the manage closure, the one way a domain enters management.
+	managed := certpair.NewSubjects(api.DropHost)
+	certmagic.Default.Storage = certpair.NewFileOriginAlias(
+		&certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}, managed)
 	certmagic.DefaultACME.Agreed = true
 	certmagic.DefaultACME.Email = os.Getenv("HYPERDROP_ACME_EMAIL")
 	certmagic.DefaultACME.Profile = "shortlived"
@@ -564,15 +569,26 @@ func main() {
 		}
 		certmagic.DefaultACME.TrustedRoots = pool
 	}
-	magic := certmagic.NewDefault()
 	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
-	magic.KeySource = keys
-
+	// Every field the certificate pair depends on is set on certmagic.Default
+	// rather than on the config below, because background certificate
+	// maintenance does not use that config: it asks the certificate cache for
+	// one, and the cache builds a fresh config out of certmagic.Default. A
+	// renewal that ran with the stock key generator and the bare ACME issuer
+	// would replace the certificate with one covering the app domain alone
+	// and take the file origin down.
+	certmagic.Default.KeySource = keys
+	// CertMagic renews a cached certificate under its FIRST name, which for a
+	// paired certificate is whichever of the two origins sorts first (see
+	// certpair.FileOriginAlias). Mapping a file origin back to its app domain
+	// here is what keeps the ACME order, the storage lock and every
+	// certificate event naming the domain an operator can act on.
+	certmagic.Default.SubjectTransformer = managed.Subject
 	// One certificate covers both origins, so a lifecycle event for a
 	// managed domain is its file origin's event too: /api/domain reports a
 	// state for each name an operator can point DNS at, for every domain
 	// this process manages, not only the one it booted with.
-	magic.OnEvent = func(_ context.Context, event string, data map[string]any) error {
+	certmagic.Default.OnEvent = func(_ context.Context, event string, data map[string]any) error {
 		dom.RecordCertEvent(event, data)
 		if paired, ok := certpair.PairedCertEvent(api.DropHost, data); ok {
 			dom.RecordCertEvent(event, paired)
@@ -582,14 +598,31 @@ func main() {
 	}
 	// Keep the ordinary fallback stable. The selector below handles direct-IP
 	// NAT connections separately, without mutating live CertMagic configuration.
-	magic.DefaultServerName = subject
+	certmagic.Default.DefaultServerName = subject
+	magic := certmagic.NewDefault()
 	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
 	bootstrapTLS.observe(publicIP)
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
 	// One PairIssuer instance serves every domain this process ever manages:
 	// the boot domain, a free name claimed at runtime, a domain set through
 	// the API, and a domain adopted during migration all widen through it.
-	magic.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, api.DropHost)}
+	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, api.DropHost)}
+	magic.Issuers = certmagic.Default.Issuers
+
+	// manage is the one way a domain enters certificate management, so it is
+	// where the alias, the subject transformer and the paired-certificate
+	// check all see it. Recording precedes the request: certificate work
+	// begins immediately and resolves names through that set.
+	manage := func(ctx context.Context, names []string) error {
+		managed.Add(names...)
+		if err := magic.ManageAsync(ctx, names); err != nil {
+			return err
+		}
+		// Async for the same reason management is: a transient ACME outage
+		// must not crash-loop the service.
+		go ensurePairedCertificates(ctx, magic, names)
+		return nil
+	}
 
 	// The app domain alone: files.<domain> is a real origin serving real
 	// bytes and still needs its own DNS A record, which is why `domain set`
@@ -606,25 +639,22 @@ func main() {
 	// Async so a transient ACME/network outage doesn't crash-loop the
 	// service; issuance retries while :80 stays up.
 	subjects := initialCertSubjects(subject, publicIP, !dstore.Configured())
-	if err := magic.ManageAsync(context.Background(), subjects); err != nil {
+	if err := manage(context.Background(), subjects); err != nil {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
-	// Async for the same reason management is: a transient ACME outage must
-	// not crash-loop the service.
-	go ensurePairedCertificates(context.Background(), magic, subjects)
 	// Every domain change after boot, a free name claimed at runtime, an
 	// operator-set domain, or a migration handover, runs certificate
 	// management through this closure. It manages the domain alone: the
 	// PairIssuer constructed above widens whichever domain CertMagic orders
 	// a certificate for, so the file origin never needs its own subject here.
 	dom.Manage = func(d string) error {
-		return magic.ManageAsync(context.Background(), []string{d})
+		return manage(context.Background(), []string{d})
 	}
 
 	updater.Connected = dom.Adopt
 	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
 		go bootstrapIPCertificate(ctx, 30*time.Second, ddns.TickInterval, namesClient.PublicIPv4, func(ip string) error {
-			if err := magic.ManageAsync(ctx, []string{ip}); err != nil {
+			if err := manage(ctx, []string{ip}); err != nil {
 				return err
 			}
 			bootstrapTLS.observe(ip)
