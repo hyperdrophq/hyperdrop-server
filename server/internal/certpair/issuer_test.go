@@ -1,0 +1,163 @@
+package certpair
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/x509"
+	"errors"
+	"net"
+	"testing"
+
+	"github.com/caddyserver/certmagic"
+)
+
+// recordingIssuer stands in for the ACME issuer and keeps the CSR it was given.
+type recordingIssuer struct {
+	got        *x509.CertificateRequest
+	preChecked []string
+	err        error
+}
+
+func (r *recordingIssuer) Issue(_ context.Context, csr *x509.CertificateRequest) (*certmagic.IssuedCertificate, error) {
+	r.got = csr
+	if r.err != nil {
+		return nil, r.err
+	}
+	return &certmagic.IssuedCertificate{Certificate: []byte("chain")}, nil
+}
+
+func (r *recordingIssuer) IssuerKey() string { return "recording" }
+
+func (r *recordingIssuer) PreCheck(_ context.Context, names []string, _ bool) error {
+	r.preChecked = names
+	return nil
+}
+
+func signedCSR(t *testing.T, key crypto.Signer, dnsNames []string, ips []net.IP) *x509.CertificateRequest {
+	t.Helper()
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: dnsNames, IPAddresses: ips}, key)
+	if err != nil {
+		t.Fatalf("create csr: %v", err)
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		t.Fatalf("parse csr: %v", err)
+	}
+	return csr
+}
+
+func newTestPair(t *testing.T) (*KeyRecorder, crypto.Signer) {
+	t.Helper()
+	rec := NewKeyRecorder(certmagic.StandardKeyGenerator{KeyType: certmagic.P256})
+	key, err := rec.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	return rec, key.(crypto.Signer)
+}
+
+func TestTheAppDomainCSRIsWidenedToCarryBothNames(t *testing.T) {
+	rec, key := newTestPair(t)
+	inner := &recordingIssuer{}
+	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+
+	csr := signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)
+	if _, err := iss.Issue(context.Background(), csr); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	want := []string{"alice.hyperdrop.link", "files.alice.hyperdrop.link"}
+	if len(inner.got.DNSNames) != 2 || inner.got.DNSNames[0] != want[0] || inner.got.DNSNames[1] != want[1] {
+		t.Fatalf("delegated CSR carries %v, want %v", inner.got.DNSNames, want)
+	}
+	if err := inner.got.CheckSignature(); err != nil {
+		t.Fatalf("widened CSR does not verify: %v", err)
+	}
+	if !inner.got.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(key.Public()) {
+		t.Fatal("widened CSR is bound to a different key")
+	}
+}
+
+func TestTheIPCertificateIsDelegatedUnchanged(t *testing.T) {
+	rec, key := newTestPair(t)
+	inner := &recordingIssuer{}
+	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+
+	csr := signedCSR(t, key, nil, []net.IP{net.ParseIP("203.0.113.7")})
+	if _, err := iss.Issue(context.Background(), csr); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if len(inner.got.DNSNames) != 0 || len(inner.got.IPAddresses) != 1 {
+		t.Fatalf("the IP CSR was rewritten: dns=%v ips=%v", inner.got.DNSNames, inner.got.IPAddresses)
+	}
+}
+
+// files.<domain> is no longer managed, so narrowing silently would leave the
+// file origin with no certificate at all. The failure has to be loud.
+func TestAnUnrecordedKeyRefusesRatherThanNarrowing(t *testing.T) {
+	rec := NewKeyRecorder(certmagic.StandardKeyGenerator{KeyType: certmagic.P256})
+	stray, err := certmagic.StandardKeyGenerator{KeyType: certmagic.P256}.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	inner := &recordingIssuer{}
+	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+
+	csr := signedCSR(t, stray.(crypto.Signer), []string{"alice.hyperdrop.link"}, nil)
+	if _, err := iss.Issue(context.Background(), csr); err == nil {
+		t.Fatal("an unrecorded key was allowed to produce a single-name certificate")
+	}
+	if inner.got != nil {
+		t.Fatal("the narrow CSR reached the inner issuer")
+	}
+}
+
+func TestPreCheckCoversBothNames(t *testing.T) {
+	rec, _ := newTestPair(t)
+	inner := &recordingIssuer{}
+	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+
+	if err := iss.PreCheck(context.Background(), []string{"alice.hyperdrop.link"}, false); err != nil {
+		t.Fatalf("precheck: %v", err)
+	}
+	if len(inner.preChecked) != 2 || inner.preChecked[1] != "files.alice.hyperdrop.link" {
+		t.Fatalf("prechecked %v, want both names", inner.preChecked)
+	}
+}
+
+func TestTheIssuerKeyIsTheInnerOneSoStoragePathsAreUnchanged(t *testing.T) {
+	rec, _ := newTestPair(t)
+	iss := NewPairIssuer(&recordingIssuer{}, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	if got := iss.IssuerKey(); got != "recording" {
+		t.Fatalf("IssuerKey is %q, want the inner issuer's", got)
+	}
+}
+
+func TestAnInnerFailureIsReturned(t *testing.T) {
+	rec, key := newTestPair(t)
+	inner := &recordingIssuer{err: errors.New("acme said no")}
+	iss := NewPairIssuer(inner, rec, "alice.hyperdrop.link", "files.alice.hyperdrop.link")
+	if _, err := iss.Issue(context.Background(), signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)); err == nil {
+		t.Fatal("the inner issuer's failure was swallowed")
+	}
+}
+
+func TestACertEventForTheAppDomainIsPairedToTheFileOrigin(t *testing.T) {
+	data := map[string]any{"identifier": "alice.hyperdrop.link", "error": "boom"}
+	paired, ok := PairedCertEvent("alice.hyperdrop.link", "files.alice.hyperdrop.link", data)
+	if !ok {
+		t.Fatal("the app domain event was not paired")
+	}
+	if paired["identifier"] != "files.alice.hyperdrop.link" {
+		t.Fatalf("paired identifier is %v", paired["identifier"])
+	}
+	if paired["error"] != "boom" {
+		t.Fatal("the paired event lost the rest of the data")
+	}
+	if data["identifier"] != "alice.hyperdrop.link" {
+		t.Fatal("the original event was mutated")
+	}
+	if _, ok := PairedCertEvent("alice.hyperdrop.link", "files.alice.hyperdrop.link", map[string]any{"identifier": "203.0.113.7"}); ok {
+		t.Fatal("the IP event was paired")
+	}
+}
