@@ -278,7 +278,9 @@ func (u *Updater) Replace(ctx context.Context, name, serverID string) error {
 	if st.Pending {
 		return u.finishClaimLocked(ctx, st)
 	}
-	if st.Name == name && st.Token != "" {
+	// A token the registry has refused names no connection: heartbeating it
+	// would report the name live while the registry holds no server for it.
+	if st.Name == name && st.Token != "" && st.LastError != ErrUnknownToken.Error() && st.LastError != ErrReleased.Error() {
 		return u.managedPostLocked(ctx)
 	}
 	return u.beginClaimLocked(ctx, name, serverID)

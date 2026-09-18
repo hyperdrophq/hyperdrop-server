@@ -929,3 +929,49 @@ func TestTakeAfterAFailingStreakPublishesImmediately(t *testing.T) {
 		t.Fatal("the first publish never happened: the claimed address resolves nowhere")
 	}
 }
+
+// A token the registry has refused is dead. Replacing the same name has to
+// start a real claim rather than heartbeat a connection that does not exist.
+func TestReplacingARefusedTokenStartsAFreshClaim(t *testing.T) {
+	for _, refusal := range []string{ErrUnknownToken.Error(), ErrReleased.Error()} {
+		t.Run(refusal, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/claim":
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"name":"alice","expiresAt":9}`))
+				case "/v1/update":
+					_, _ = w.Write([]byte(`{"ip":"203.0.113.7","state":"tentative","expiresAt":99}`))
+				}
+			}))
+			defer srv.Close()
+			u, store := updaterFor(t, srv, func(context.Context) (string, bool) { return "203.0.113.7", true })
+			if err := store.Record("203.0.113.7", "203.0.113.7", 1, refusal); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := u.Replace(context.Background(), "alice", "server-1"); err != nil {
+				t.Fatalf("replace: %v", err)
+			}
+			if got := store.Snapshot(); got.Token == "tok" {
+				t.Fatalf("replace heartbeat a dead token instead of claiming the name: %+v", got)
+			}
+		})
+	}
+}
+
+// A healthy connection to the same name is still just a heartbeat.
+func TestReplacingAHealthyConnectionOnlyHeartbeats(t *testing.T) {
+	var posts atomic.Int64
+	ip := "203.0.113.7"
+	srv := fakeService(t, &posts, &ip)
+	defer srv.Close()
+	u, store := updaterFor(t, srv, func(context.Context) (string, bool) { return ip, true })
+
+	if err := u.Replace(context.Background(), "alice", "server-1"); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if got := store.Snapshot(); got.Token != "tok" {
+		t.Fatalf("replace threw away a working connection: %+v", got)
+	}
+}
