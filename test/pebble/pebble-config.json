@@ -7,6 +7,12 @@
     "httpPort": 5002,
     "tlsPort": 5001,
     "ondemandLifetime": 0,
-    "retryAfter": { "authz": 3, "order": 5 }
+    "retryAfter": { "authz": 3, "order": 5 },
+    "profiles": {
+      "default": {
+        "description": "55 minutes: long enough that a freshly issued certificate is not inside the window CertMagic renews within (five 10-minute check intervals, so 50 minutes), short enough that it is inside that window one check interval later. A background maintenance renewal is therefore observable about 10 minutes after a server starts. Pebble issues notAfter one second short of the period and does not backdate notBefore.",
+        "validityPeriod": 3300
+      }
+    }
   }
 }
