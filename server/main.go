@@ -34,6 +34,7 @@ import (
 	"github.com/caddyserver/certmagic"
 
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/linked"
@@ -156,10 +157,9 @@ func orDefault(v, def string) string {
 	return def
 }
 
-// certSubjects: both origins always; the bare IP only when there is one, as
-// an ADDITIONAL subject (see the comment at the ManageAsync call).
-// A pending account connection must not request domain certificates before
-// the names service authorizes publication and charges certificate capacity.
+// initialCertSubjects is the subject list requested at boot. A pending
+// account connection must not request domain certificates before the names
+// service authorizes publication and charges certificate capacity.
 func initialCertSubjects(domainName, publicIP string, pending bool) []string {
 	if pending && strings.HasSuffix(domainName, "."+ddns.Zone) {
 		if publicIP != "" {
@@ -170,8 +170,16 @@ func initialCertSubjects(domainName, publicIP string, pending bool) []string {
 	return certSubjects(domainName, publicIP)
 }
 
+// certSubjects is what CertMagic manages. The file origin is deliberately
+// absent: certpair widens the app domain's order to carry it, and one
+// certificate covering both names costs the zone half of what two cost at
+// Let's Encrypt, whose budget is per registered domain.
+//
+// The bare IP is kept as a SEPARATE certificate, never folded into that pair:
+// a single Certificate Transparency entry binding a subdomain to the operator's
+// address would publish it permanently, and the address moves under DDNS.
 func certSubjects(domainName, publicIP string) []string {
-	subjects := []string{domainName, api.DropHost(domainName)}
+	subjects := []string{domainName}
 	if isPublicIPv4(publicIP) {
 		subjects = append(subjects, publicIP)
 	}
@@ -485,6 +493,9 @@ func main() {
 	certmagic.DefaultACME.Agreed = true
 	certmagic.DefaultACME.Email = os.Getenv("HYPERDROP_ACME_EMAIL")
 	certmagic.DefaultACME.Profile = "shortlived"
+	if profile, set := os.LookupEnv("HYPERDROP_ACME_PROFILE"); set {
+		certmagic.DefaultACME.Profile = profile
+	}
 	if ca := os.Getenv("HYPERDROP_ACME_CA"); ca != "" {
 		certmagic.DefaultACME.CA = ca
 	}
@@ -497,11 +508,18 @@ func main() {
 		certmagic.DefaultACME.TrustedRoots = pool
 	}
 	magic := certmagic.NewDefault()
-	// Every certificate lifecycle event lands in the domain manager, which
-	// serves the per-subject state on GET /api/domain: an operator whose
-	// forward is wrong reads the CA's verdict there instead of a silent wait.
+	fileHost := api.DropHost(subject)
+	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
+	magic.KeySource = keys
+
+	// One certificate covers both origins, so a lifecycle event for the app
+	// domain is the file origin's event too: /api/domain reports a state for
+	// each name an operator can point DNS at.
 	magic.OnEvent = func(_ context.Context, event string, data map[string]any) error {
 		dom.RecordCertEvent(event, data)
+		if paired, ok := certpair.PairedCertEvent(subject, fileHost, data); ok {
+			dom.RecordCertEvent(event, paired)
+		}
 		updater.CertificateEvent(event, data)
 		return nil
 	}
@@ -511,14 +529,15 @@ func main() {
 	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
 	bootstrapTLS.observe(publicIP)
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
-	magic.Issuers = []certmagic.Issuer{acme}
+	magic.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, subject, fileHost)}
 
-	// BOTH names. files.<domain> is a real origin serving real bytes, so it
-	// needs a real certificate — and it needs its own DNS A record, which is
-	// why `domain set` creates two.
+	// The app domain alone: files.<domain> is a real origin serving real
+	// bytes and still needs its own DNS A record, which is why `domain set`
+	// creates two, but its certificate rides the app domain's order through
+	// the paired issuer above instead of being requested here.
 	//
 	// The bare IP is kept as an ADDITIONAL subject, never as the identity: a
-	// server has to be reachable before its DNS points here at all — the
+	// server has to be reachable before its DNS points here at all, the
 	// client logs in right after installing, and a migration destination
 	// serves the source's domain only after cutover. It does not reopen the
 	// origin split, which is enforced by the Host header (origins.go): a

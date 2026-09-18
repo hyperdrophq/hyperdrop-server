@@ -88,13 +88,13 @@ func TestResolveBoot(t *testing.T) {
 
 func TestCertSubjects(t *testing.T) {
 	got := certSubjects("drop.example.com", "203.0.113.7")
-	want := []string{"drop.example.com", "files.drop.example.com", "203.0.113.7"}
-	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+	want := []string{"drop.example.com", "203.0.113.7"}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("got %v", got)
 	}
 	got = certSubjects("drop.example.com", "")
-	if len(got) != 2 {
-		t.Fatalf("behind NAT: got %v, want domain and file.domain only", got)
+	if len(got) != 1 {
+		t.Fatalf("behind NAT: got %v, want the domain alone", got)
 	}
 }
 
