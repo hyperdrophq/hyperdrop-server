@@ -38,7 +38,7 @@ const SidecarMaxBytes = 4 << 20
 // slash-separated form the archive uses.
 func validSidecarName(name string) bool {
 	switch name {
-	case posterFileName, galleryFileName, linkedSlugsFileName:
+	case posterFileName, galleryFileName, linkedSlugsFileName, linkedFilterFileName:
 		return true
 	}
 	_, ok := thumbSlug(name)

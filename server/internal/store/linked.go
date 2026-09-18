@@ -277,6 +277,10 @@ func (s *Store) walkSources(sh *Drop, max int) ([]linked.Entry, bool, bool) {
 	var out []linked.Entry
 	truncated, readable := false, false
 	prefixed := sh.LinkedPrefixed()
+	filter := s.readLinkedFilter(sh.ID)
+	if len(filter.Sources) > 0 {
+		sh.LinkedState = make(map[string]LinkedSourceState, len(filter.Sources))
+	}
 	for _, source := range sh.SourceList() {
 		if len(out) >= max {
 			truncated = true
@@ -298,6 +302,15 @@ func (s *Store) walkSources(sh *Drop, max int) ([]linked.Entry, bool, bool) {
 		}
 		readable = true
 		truncated = truncated || more
+		// What this source SHOWS of what it holds, applied on the
+		// source-relative names the filter is written in, before a
+		// multi-source drop prefixes them.
+		if sf, ok := filter.Sources[source]; ok {
+			shown := sf.apply(entries)
+			sh.LinkedState[source] = LinkedSourceState{
+				Fixed: sf.Fixed != nil, Hidden: len(entries) - len(shown)}
+			entries = shown
+		}
 		if prefixed && st.IsDir() {
 			base := path.Base(source)
 			for i := range entries {

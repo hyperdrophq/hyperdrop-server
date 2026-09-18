@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -569,6 +570,11 @@ type dropOut struct {
 	// one-source drop); with several, each file lists under its
 	// source's base name.
 	Sources []string `json:"sources,omitempty"`
+	// Linked is what each source's filter does, keyed by source: whether
+	// it is fixed to what it held when it was picked, and how many paths
+	// it hides. Present only for sources that have a filter; the lists
+	// themselves never travel (docs/linked-drops.md).
+	Linked map[string]store.LinkedSourceState `json:"linked,omitempty"`
 	// Notify says whether arrivals announce themselves on the owner's
 	// clients. A POINTER because it is present on catches only and
 	// ALWAYS present there: a client must read a definite value rather than
@@ -694,6 +700,7 @@ func toDropOut(sh store.Drop, withOwner bool) dropOut {
 		Catch:   sh.Catch, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Source: sh.Source, SourceMissing: sh.SourceMissing, Sources: sh.SourceList(),
+		Linked:  sh.LinkedState,
 		Pending: pending, Files: files, Folders: sh.Folders,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
@@ -787,6 +794,12 @@ type dropUpdate struct {
 	// Sources replaces the drop's sources, validated exactly like create.
 	// Refused on a catch. An empty list is a drop with no sources.
 	Sources *[]string `json:"sources"`
+	// Linked edits what each named source SHOWS of what its walk finds,
+	// applied per source and merged with what the drop holds: a client that
+	// knows one source's change need not know the others'. Applied after
+	// Sources, so a source added in the same request can be fixed in it.
+	// Refused on a catch, like Sources.
+	Linked map[string]linkedSourceEdit `json:"linked"`
 	// Media turns the drop into a GALLERY, or back into a file listing.
 	// Asymmetric on purpose: false is always allowed, because a listing
 	// renders anything, while true is gated on every file that would be
@@ -798,6 +811,24 @@ type dropUpdate struct {
 	Listing *bool `json:"listing"`
 }
 
+// linkedSourceEdit is one source's instruction under dropUpdate.Linked.
+// Fixed true snapshots the source now (the server walks it and records what
+// it found), false returns it to live, absent leaves that alone. Hide takes
+// relpaths (source-relative) out of what the source shows; Show is the undo.
+type linkedSourceEdit struct {
+	Fixed *bool    `json:"fixed"`
+	Hide  []string `json:"hide"`
+	Show  []string `json:"show"`
+}
+
+func (e linkedSourceEdit) edit(source string) store.LinkedFilterEdit {
+	out := store.LinkedFilterEdit{Source: source, Hide: e.Hide, Show: e.Show}
+	if e.Fixed != nil {
+		out.SetFixed, out.Fixed = true, *e.Fixed
+	}
+	return out
+}
+
 // any reports whether the request asks for anything at all. Every field is a
 // pointer or a zero-meaning-absent scalar, so "nothing to change" is a real
 // state a client can send by accident.
@@ -805,7 +836,7 @@ func (u dropUpdate) any() bool {
 	return u.Password != nil || u.ExpiresInSeconds != nil || u.CancelPending != "" ||
 		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
 		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil ||
-		u.Sources != nil
+		u.Sources != nil || len(u.Linked) > 0
 }
 
 // catchOnly reports whether the request touches a field that exists only on
@@ -916,6 +947,10 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sourcesFolder := false
+	if len(req.Linked) > 0 && owned.Catch {
+		writeErrorCode(w, http.StatusBadRequest, "source-exclusive", "a catch takes no sources")
+		return
+	}
 	if req.Sources != nil {
 		if owned.Catch {
 			writeErrorCode(w, http.StatusBadRequest, "source-exclusive", "a catch takes no sources")
@@ -1012,6 +1047,33 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	}
 	if opts.Any() {
 		if !apply(func() (store.Drop, error) { return h.st.UpdateDrop(id, opts) }) {
+			return
+		}
+	}
+	if len(req.Linked) > 0 {
+		edits := make([]store.LinkedFilterEdit, 0, len(req.Linked))
+		for source, e := range req.Linked {
+			edits = append(edits, e.edit(source))
+		}
+		// In source order, so two edits in one request apply the same way
+		// twice and a refusal names the same one.
+		sort.Slice(edits, func(i, j int) bool { return edits[i].Source < edits[j].Source })
+		sh, err = h.st.EditLinkedFilter(id, edits)
+		switch {
+		case errors.Is(err, store.ErrNotASource):
+			writeErrorCode(w, http.StatusBadRequest, "not-a-source", err.Error())
+			return
+		case errors.Is(err, store.ErrSourceTooBigToFix):
+			writeErrorCode(w, http.StatusBadRequest, "source-too-big-to-fix", err.Error())
+			return
+		case errors.Is(err, store.ErrLinkedFilterTooBig):
+			writeErrorCode(w, http.StatusRequestEntityTooLarge, "linked-filter-too-big", err.Error())
+			return
+		case errors.Is(err, store.ErrNotFound):
+			writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
+			return
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	}

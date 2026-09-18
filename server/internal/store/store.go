@@ -216,6 +216,10 @@ type Drop struct {
 	// unreadable, and the public routes answer the unavailable page.
 	Source        string `json:"source,omitempty"`
 	SourceMissing bool   `json:"-"`
+	// LinkedState is what each source's filter does (fixed, and how many
+	// paths it hides), filled by the walk for a read. Runtime-only like
+	// SourceMissing: the filter itself is the linkedfilter.json sidecar.
+	LinkedState map[string]LinkedSourceState `json:"-"`
 	// Sources is the full list when a linked drop was made from several
 	// picks at once; Source then holds the first. With ONE source the list
 	// holds that one and the files list as they always did; with several,

@@ -247,6 +247,9 @@ func (s *Store) UpdateDrop(id string, opts UpdateOptions) (Drop, error) {
 		}
 		sh.Sources, sh.Source = next.Sources, next.Source
 		sh.Folder = sh.Folder || sh.LinkedPrefixed() || opts.SourcesFolder || len(stored) > 0
+		// A source that left takes its filter with it: nothing else would
+		// ever clear the entry, and a path re-added later starts live.
+		s.forgetLinkedSources(id, sh.SourceList())
 	}
 	// Never scheduled either: open/closed is a switch the owner flips and
 	// the upload page reads live, and the note is page copy, not access.
