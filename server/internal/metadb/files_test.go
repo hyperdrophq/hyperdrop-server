@@ -162,9 +162,36 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	old := commit(t, db, d.ID, "old/report.pdf", 1)
 	commit(t, db, d.ID, "other.txt", 1)
 	commit(t, db, d.ID, "new/report.pdf", 5)
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO gallery(drop_id, slug, width) VALUES(?, ?, 10)`, d.ID, old.Slug)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	got, err := db.ReplaceAll(d.ID, "new/report.pdf")
 	if err != nil || len(got.Files) != 1 || got.Files[0].Slug != old.Slug || got.Name != "report.pdf" {
 		t.Fatalf("same-name donation: %+v, %v", got, err)
+	}
+	var gallerySlugs []string
+	if err := db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT slug FROM gallery WHERE drop_id = ?`, d.ID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				return err
+			}
+			gallerySlugs = append(gallerySlugs, s)
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(gallerySlugs) != 1 || gallerySlugs[0] != old.Slug {
+		t.Fatalf("gallery row must follow the donated slug: %v", gallerySlugs)
 	}
 	// A sole removed file donates and the drop named after it is renamed.
 	e := mustDrop(t, db, CreateOptions{Name: "a.txt", Owner: "alice"})
@@ -220,6 +247,10 @@ func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 	}
 	if _, err := db.MoveEntries(d.ID, "readme", "www/index.html/under"); !errors.Is(err, ErrPathTaken) {
 		t.Fatalf("beneath a file: %v", err)
+	}
+	seedFolder(t, db, d.ID, "taken")
+	if _, err := db.MoveEntries(d.ID, "readme", "taken"); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("folder record at destination: %v", err)
 	}
 	if _, err := db.DeclareFile(d.ID, "up.bin", 1); err != nil {
 		t.Fatal(err)

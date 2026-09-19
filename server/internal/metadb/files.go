@@ -307,13 +307,13 @@ func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
 		if _, err := tx.Exec(`DELETE FROM folders WHERE drop_id = ?`, dropID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
-			return err
-		}
 		if donor != "" {
 			if _, err := tx.Exec(`UPDATE files SET slug = ? WHERE drop_id = ? AND path = ?`, donor, dropID, newPath); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
+			return err
 		}
 		if len(removed) == 1 && cur.Name == base(removed[0].Path) {
 			if _, err := tx.Exec(`UPDATE drops SET name = ?, name_lower = lower(?) WHERE id = ?`, base(newPath), base(newPath), dropID); err != nil {
