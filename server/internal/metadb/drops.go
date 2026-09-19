@@ -104,30 +104,73 @@ func newSlug() string {
 const dropCols = `id, owner, name, folder, entry, media, listing, catch, note, closed, max_bytes, max_files,
 	notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files`
 
+// rowScanner is what *sql.Row and *sql.Rows have in common, so one column
+// mapping serves a single-row read and a batched one.
+type rowScanner interface{ Scan(dest ...any) error }
+
+// scanDropRow maps one drops row selected in dropCols order onto a Drop.
+// The child rows (files, folders, scheduled, sources) are the caller's.
+func scanDropRow(sc rowScanner) (Drop, error) {
+	var d Drop
+	var seen, modified, expires sql.NullInt64
+	var pw sql.NullString
+	var created int64
+	if err := sc.Scan(
+		&d.ID, &d.Owner, &d.Name, &d.Folder, &d.Entry, &d.Media, &d.Listing, &d.Catch, &d.Note, &d.Closed,
+		&d.MaxBytes, &d.MaxFiles, &d.NotifyOff, &seen, &pw, &d.PasswordGen, &created, &modified, &expires,
+		&d.Bytes, &d.Committed, &d.FileCount); err != nil {
+		return Drop{}, err
+	}
+	d.SeenAt, d.ModifiedAt, d.ExpiresAt = fromNSPtr(seen), fromNSPtr(modified), fromNSPtr(expires)
+	d.PasswordHash = pw.String
+	d.CreatedAt = fromNS(created)
+	return d, nil
+}
+
+// scheduledCols selects one scheduled row; scanScheduledRow maps it.
+const scheduledCols = `kind, apply_at, clear, password_hash, expires_at`
+
+func scanScheduledRow(sc rowScanner, extra ...any) (Scheduled, error) {
+	var s Scheduled
+	var applyAt int64
+	var hash sql.NullString
+	var exp sql.NullInt64
+	dest := append([]any{&s.Kind, &applyAt, &s.Clear, &hash, &exp}, extra...)
+	if err := sc.Scan(dest...); err != nil {
+		return Scheduled{}, err
+	}
+	s.ApplyAt, s.PasswordHash, s.ExpiresAt = fromNS(applyAt), hash.String, fromNSPtr(exp)
+	return s, nil
+}
+
+// sourceCols selects one source of the drop_sources rows aliased s, with the
+// count of paths hidden under it; scanSourceRow maps it.
+const sourceCols = `s.source, s.fixed,
+	(SELECT count(*) FROM source_paths p WHERE p.drop_id = s.drop_id AND p.source = s.source AND p.kind = 'hidden')`
+
+func scanSourceRow(sc rowScanner, extra ...any) (Source, error) {
+	var src Source
+	dest := append([]any{&src.Path, &src.Fixed, &src.Hidden}, extra...)
+	if err := sc.Scan(dest...); err != nil {
+		return Source{}, err
+	}
+	return src, nil
+}
+
 // scanDrop reads a drop and its child rows. maxFiles <= 0 reads every file.
 func scanDrop(tx *sql.Tx, id string, maxFiles int) (Drop, error) {
 	if !dropid.ValidID(id) {
 		return Drop{}, ErrNotFound
 	}
-	var d Drop
-	var seen, modified, expires sql.NullInt64
-	var pw sql.NullString
-	var created int64
-	err := tx.QueryRow(`SELECT `+dropCols+` FROM drops WHERE id = ?`, id).Scan(
-		&d.ID, &d.Owner, &d.Name, &d.Folder, &d.Entry, &d.Media, &d.Listing, &d.Catch, &d.Note, &d.Closed,
-		&d.MaxBytes, &d.MaxFiles, &d.NotifyOff, &seen, &pw, &d.PasswordGen, &created, &modified, &expires,
-		&d.Bytes, &d.Committed, &d.FileCount)
+	d, err := scanDropRow(tx.QueryRow(`SELECT `+dropCols+` FROM drops WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Drop{}, ErrNotFound
 	}
 	if err != nil {
 		return Drop{}, err
 	}
-	d.SeenAt, d.ModifiedAt, d.ExpiresAt = fromNSPtr(seen), fromNSPtr(modified), fromNSPtr(expires)
-	d.PasswordHash = pw.String
-	d.CreatedAt = fromNS(created)
 
-	q := `SELECT path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session FROM files WHERE drop_id = ? ORDER BY path`
+	q := `SELECT ` + fileCols + ` FROM files WHERE drop_id = ? ORDER BY path`
 	args := []any{id}
 	if maxFiles > 0 {
 		q += ` LIMIT ?`
@@ -138,15 +181,11 @@ func scanDrop(tx *sql.Tx, id string, maxFiles int) (Drop, error) {
 		return Drop{}, err
 	}
 	for rows.Next() {
-		var f File
-		var sha sql.NullString
-		var ca, aa sql.NullInt64
-		if err := rows.Scan(&f.Path, &f.Slug, &f.Size, &sha, &f.Mime, &f.Pending, &ca, &aa, &f.UploadSession); err != nil {
+		f, err := scanFileRow(rows)
+		if err != nil {
 			rows.Close()
 			return Drop{}, err
 		}
-		f.SHA256 = sha.String
-		f.CommittedAt, f.AddedAt = fromNSPtr(ca), fromNSPtr(aa)
 		d.Files = append(d.Files, f)
 	}
 	rows.Close()
@@ -166,37 +205,31 @@ func scanDrop(tx *sql.Tx, id string, maxFiles int) (Drop, error) {
 	}
 	rows.Close()
 
-	rows, err = tx.Query(`SELECT kind, apply_at, clear, password_hash, expires_at FROM scheduled WHERE drop_id = ? ORDER BY kind`, id)
+	rows, err = tx.Query(`SELECT `+scheduledCols+` FROM scheduled WHERE drop_id = ? ORDER BY kind`, id)
 	if err != nil {
 		return Drop{}, err
 	}
 	for rows.Next() {
-		var s Scheduled
-		var applyAt int64
-		var hash sql.NullString
-		var exp sql.NullInt64
-		if err := rows.Scan(&s.Kind, &applyAt, &s.Clear, &hash, &exp); err != nil {
+		s, err := scanScheduledRow(rows)
+		if err != nil {
 			rows.Close()
 			return Drop{}, err
 		}
-		s.ApplyAt, s.PasswordHash, s.ExpiresAt = fromNS(applyAt), hash.String, fromNSPtr(exp)
 		d.Scheduled = append(d.Scheduled, s)
 	}
 	rows.Close()
 
-	rows, err = tx.Query(`SELECT s.source, s.fixed,
-		(SELECT count(*) FROM source_paths p WHERE p.drop_id = s.drop_id AND p.source = s.source AND p.kind = 'hidden')
-		FROM drop_sources s WHERE s.drop_id = ? ORDER BY s.position`, id)
+	rows, err = tx.Query(`SELECT `+sourceCols+` FROM drop_sources s WHERE s.drop_id = ? ORDER BY s.position`, id)
 	if err != nil {
 		return Drop{}, err
 	}
 	for rows.Next() {
-		var s Source
-		if err := rows.Scan(&s.Path, &s.Fixed, &s.Hidden); err != nil {
+		src, err := scanSourceRow(rows)
+		if err != nil {
 			rows.Close()
 			return Drop{}, err
 		}
-		d.Sources = append(d.Sources, s)
+		d.Sources = append(d.Sources, src)
 	}
 	rows.Close()
 	return d, nil

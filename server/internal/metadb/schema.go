@@ -69,10 +69,12 @@ CREATE TABLE drops (
   CHECK ((entry <> '') + media + listing <= 1)   -- one View answer, enforced by the database
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX drops_owner_created ON drops(owner, created_at DESC, id DESC);
-CREATE INDEX drops_owner_name    ON drops(owner, name_lower, created_at DESC, id DESC);
+-- catch sits beside owner because every listing filters on it: without it an
+-- offset skip reads a table row per skipped index entry to test the kind.
+CREATE INDEX drops_owner_created ON drops(owner, catch, created_at DESC, id DESC);
+CREATE INDEX drops_owner_name    ON drops(owner, catch, name_lower, created_at DESC, id DESC);
 CREATE INDEX drops_expiring      ON drops(expires_at) WHERE expires_at IS NOT NULL;
-CREATE INDEX drops_created       ON drops(created_at DESC, id DESC);
+CREATE INDEX drops_created       ON drops(catch, created_at DESC, id DESC);
 
 CREATE TABLE owner_stats (                       -- kept by triggers; usage and page totals in O(1)
   owner     TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE,

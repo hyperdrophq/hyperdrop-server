@@ -51,18 +51,28 @@ func touch(tx *sql.Tx, id string, now time.Time) error {
 	return err
 }
 
-func scanFile(tx *sql.Tx, dropID, path string) (File, error) {
+const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session`
+
+// scanFileRow maps one files row selected in fileCols order onto a File.
+// extra receives any columns the query selects after them.
+func scanFileRow(sc rowScanner, extra ...any) (File, error) {
 	var f File
 	var sha sql.NullString
 	var ca, aa sql.NullInt64
-	err := tx.QueryRow(`SELECT path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session
-		FROM files WHERE drop_id = ? AND path = ?`, dropID, path).
-		Scan(&f.Path, &f.Slug, &f.Size, &sha, &f.Mime, &f.Pending, &ca, &aa, &f.UploadSession)
-	if errors.Is(err, sql.ErrNoRows) {
-		return File{}, ErrNotFound
+	dest := append([]any{&f.Path, &f.Slug, &f.Size, &sha, &f.Mime, &f.Pending, &ca, &aa, &f.UploadSession}, extra...)
+	if err := sc.Scan(dest...); err != nil {
+		return File{}, err
 	}
 	f.SHA256 = sha.String
 	f.CommittedAt, f.AddedAt = fromNSPtr(ca), fromNSPtr(aa)
+	return f, nil
+}
+
+func scanFile(tx *sql.Tx, dropID, path string) (File, error) {
+	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE drop_id = ? AND path = ?`, dropID, path))
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
 	return f, err
 }
 
