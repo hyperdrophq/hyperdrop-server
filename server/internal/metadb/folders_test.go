@@ -47,3 +47,30 @@ func TestFoldersAreRecordsWithACapAndAnEmptinessRule(t *testing.T) {
 		t.Fatalf("cap: %v", err)
 	}
 }
+
+// TestRemoveFolderTakesTheWholeSubtree pins that a folder is removable
+// whether it has a record of its own or exists only through its children.
+func TestRemoveFolderTakesTheWholeSubtree(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	if _, err := db.AddFolder(d.ID, "a/b"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.RemoveFolder(d.ID, "a")
+	if err != nil || len(got.Folders) != 0 {
+		t.Fatalf("child only: %v, %v", got.Folders, err)
+	}
+	for _, rel := range []string{"a", "a/b", "a/b/c", "ab"} {
+		if _, err := db.AddFolder(d.ID, rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = db.RemoveFolder(d.ID, "a")
+	if err != nil || len(got.Folders) != 1 || got.Folders[0] != "ab" {
+		t.Fatalf("subtree: %v, %v", got.Folders, err)
+	}
+	if _, err := db.RemoveFolder(d.ID, "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("nothing left: %v", err)
+	}
+}

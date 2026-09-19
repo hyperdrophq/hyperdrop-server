@@ -83,29 +83,37 @@ func (db *DB) CancelScheduled(id, kind string) (d Drop, err error) {
 	return
 }
 
+// errScheduleGone reports that the due row was cancelled or replaced between
+// the read and the apply, so its snapshot is stale and applies to nothing.
+var errScheduleGone = errors.New("scheduled change is gone")
+
 // ApplyDue applies every scheduled change whose time has come, one
-// transaction per row so one bad row cannot hold the others back. A
+// transaction per row so one bad row cannot hold the others back. Each of
+// those transactions first deletes the row it read, keyed on its own
+// apply_at, and applies the change only when that delete found it: a row the
+// owner cancelled or rescheduled meanwhile is skipped and not counted. A
 // scheduled password bumps password_gen like an immediate one. A row whose
-// drop was deleted since the read (its scheduled row went with it) is
-// skipped silently; any other row error is kept as the returned error, the
-// first one if several rows fail, while the remaining rows still apply.
+// drop was deleted since the read is skipped silently; any other row error is
+// kept as the returned error, the first one if several rows fail, while the
+// remaining rows still apply.
 func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 	type due struct {
 		id, kind string
+		applyAt  int64
 		clear    bool
 		hash     sql.NullString
 		exp      sql.NullInt64
 	}
 	var rows []due
 	err = db.read(func(tx *sql.Tx) error {
-		rs, err := tx.Query(`SELECT drop_id, kind, clear, password_hash, expires_at FROM scheduled WHERE apply_at <= ? ORDER BY apply_at`, toNS(now))
+		rs, err := tx.Query(`SELECT drop_id, kind, apply_at, clear, password_hash, expires_at FROM scheduled WHERE apply_at <= ? ORDER BY apply_at`, toNS(now))
 		if err != nil {
 			return err
 		}
 		defer rs.Close()
 		for rs.Next() {
 			var r due
-			if err := rs.Scan(&r.id, &r.kind, &r.clear, &r.hash, &r.exp); err != nil {
+			if err := rs.Scan(&r.id, &r.kind, &r.applyAt, &r.clear, &r.hash, &r.exp); err != nil {
 				return err
 			}
 			rows = append(rows, r)
@@ -130,9 +138,19 @@ func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 				o.ExpiresAt = fromNSPtr(r.exp)
 			}
 		}
-		// applyUpdate deletes the scheduled row of the kind it applies.
-		if _, err := db.UpdateDrop(r.id, o); err != nil {
-			if !errors.Is(err, ErrNotFound) && firstErr == nil {
+		err := db.commit(func(tx *sql.Tx) error {
+			res, err := tx.Exec(`DELETE FROM scheduled WHERE drop_id = ? AND kind = ? AND apply_at = ?`, r.id, r.kind, r.applyAt)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				return errScheduleGone
+			}
+			_, err = updateDrop(tx, r.id, o, time.Now())
+			return err
+		})
+		if err != nil {
+			if !errors.Is(err, ErrNotFound) && !errors.Is(err, errScheduleGone) && firstErr == nil {
 				firstErr = err
 			}
 			continue

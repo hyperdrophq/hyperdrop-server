@@ -59,6 +59,9 @@ func (db *DB) AddFolder(dropID, rel string) (d Drop, err error) {
 	return
 }
 
+// RemoveFolder deletes the folder record at rel and every record beneath it,
+// which is what makes a folder that exists only through its children
+// removable. It refuses while a stored file lies at or beneath rel.
 func (db *DB) RemoveFolder(dropID, rel string) (d Drop, err error) {
 	if !dropid.ValidRelPath(rel) {
 		return Drop{}, fmt.Errorf("%w: folder %q", ErrBadRequest, rel)
@@ -75,7 +78,8 @@ func (db *DB) RemoveFolder(dropID, rel string) (d Drop, err error) {
 		if n > 0 {
 			return ErrFolderNotEmpty
 		}
-		res, err := tx.Exec(`DELETE FROM folders WHERE drop_id = ? AND path = ?`, dropID, rel)
+		res, err := tx.Exec(`DELETE FROM folders WHERE drop_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')`,
+			dropID, rel, likePrefix(rel)+"/%")
 		if err != nil {
 			return err
 		}

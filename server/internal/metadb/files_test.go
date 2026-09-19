@@ -248,3 +248,43 @@ func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 		t.Fatalf("pending: %v", err)
 	}
 }
+
+// TestRemovingTheEntryPageClearsIt pins that the View answer never outlives
+// the file it names, whichever route removed that file.
+func TestRemovingTheEntryPageClearsIt(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	commit(t, db, d.ID, "index.html", 1)
+	commit(t, db, d.ID, "other.html", 1)
+	got, err := db.RemoveFiles(d.ID, []string{"index.html"})
+	if err != nil || got.Entry != "" {
+		t.Fatalf("remove: entry = %q, %v", got.Entry, err)
+	}
+
+	e := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	commit(t, db, e.ID, "index.html", 1)
+	commit(t, db, e.ID, "next.html", 1)
+	got, err = db.ReplaceAll(e.ID, "next.html")
+	if err != nil || got.Entry != "" {
+		t.Fatalf("replace all: entry = %q, %v", got.Entry, err)
+	}
+
+	f := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html",
+		Files: []PendingFile{{Path: "index.html", Size: 1}}})
+	if err := db.RemovePending(f.ID, "index.html"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = db.Drop(f.ID); got.Entry != "" {
+		t.Fatalf("remove pending: entry = %q", got.Entry)
+	}
+
+	// An entry the drop still holds is left alone.
+	g := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	commit(t, db, g.ID, "index.html", 1)
+	commit(t, db, g.ID, "spare.html", 1)
+	got, err = db.RemoveFiles(g.ID, []string{"spare.html"})
+	if err != nil || got.Entry != "index.html" {
+		t.Fatalf("kept entry: %q, %v", got.Entry, err)
+	}
+}

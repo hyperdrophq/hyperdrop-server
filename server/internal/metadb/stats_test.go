@@ -93,3 +93,19 @@ func TestHashHelpersServeBackupAndMigration(t *testing.T) {
 		t.Fatalf("Optimize: %v", err)
 	}
 }
+
+// TestEmptyDropsSpareADropBuiltFolderFirst pins that a drop whose first
+// content is a folder record is not swept as one that never arrived.
+func TestEmptyDropsSpareADropBuiltFolderFirst(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	shaped := mustDrop(t, db, CreateOptions{Name: "shaped", Owner: "alice", CreatedAt: at.Add(-2 * time.Hour)})
+	if _, err := db.AddFolder(shaped.ID, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	bare := mustDrop(t, db, CreateOptions{Name: "bare", Owner: "alice", CreatedAt: at.Add(-2 * time.Hour)})
+	ids, err := db.EmptyDrops(at.Add(-time.Hour))
+	if err != nil || len(ids) != 1 || ids[0] != bare.ID {
+		t.Fatalf("EmptyDrops = %v (shaped %s), %v", ids, shaped.ID, err)
+	}
+}

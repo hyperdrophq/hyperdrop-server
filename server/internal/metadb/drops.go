@@ -367,9 +367,13 @@ type UpdateOptions struct {
 	SeenAt       *time.Time // kept only when later than the stored one
 }
 
-func (o UpdateOptions) empty() bool {
-	return !o.SetPassword && !o.SetExpiry && !o.SetName && !o.SetEntry && !o.SetMedia && !o.SetListing &&
-		!o.SetClosed && !o.SetNote && !o.SetNotify && o.SeenAt == nil
+func (o UpdateOptions) empty() bool { return !o.editsFields() && o.SeenAt == nil }
+
+// editsFields reports whether o carries a field other than SeenAt. Reading a
+// drop is not an edit, so a SeenAt-only update leaves modified_at alone.
+func (o UpdateOptions) editsFields() bool {
+	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry || o.SetMedia || o.SetListing ||
+		o.SetClosed || o.SetNote || o.SetNotify
 }
 
 // applyUpdate writes o onto the row inside tx. The opens-as CHECK constraint
@@ -443,6 +447,9 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 			return err
 		}
 	}
+	if !o.editsFields() {
+		return nil
+	}
 	return touch(tx, id, now)
 }
 
@@ -454,24 +461,31 @@ func checkErr(err error) error {
 	return err
 }
 
+// updateDrop writes o onto the drop, records the change and reads the drop
+// back, all inside the caller's transaction. ApplyDue shares it so a due row
+// is applied under the same rules as an immediate edit.
+func updateDrop(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Drop, error) {
+	h, err := readHead(tx, id)
+	if err != nil {
+		return Drop{}, err
+	}
+	if err := applyUpdate(tx, id, o, now); err != nil {
+		return Drop{}, err
+	}
+	if err := recordChange(tx, h.owner, id, false, now); err != nil {
+		return Drop{}, err
+	}
+	return scanDrop(tx, id, 0)
+}
+
 func (db *DB) UpdateDrop(id string, o UpdateOptions) (d Drop, err error) {
 	if o.empty() {
 		return Drop{}, fmt.Errorf("%w: nothing to update", ErrBadRequest)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, id)
-		if err != nil {
-			return err
-		}
-		now := time.Now()
-		if err := applyUpdate(tx, id, o, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, id, false, now); err != nil {
-			return err
-		}
-		d, err = scanDrop(tx, id, 0)
-		return err
+		var uerr error
+		d, uerr = updateDrop(tx, id, o, time.Now())
+		return uerr
 	})
 	return
 }

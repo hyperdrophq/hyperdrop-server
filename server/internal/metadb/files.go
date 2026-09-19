@@ -46,6 +46,14 @@ func readHead(tx *sql.Tx, id string) (dropHead, error) {
 	return h, err
 }
 
+// clearDanglingEntry clears an entry naming a path the drop no longer holds,
+// so a drop cannot go on claiming it opens a page that is not there.
+func clearDanglingEntry(tx *sql.Tx, dropID string) error {
+	_, err := tx.Exec(`UPDATE drops SET entry = '' WHERE id = ? AND entry <> ''
+		AND entry NOT IN (SELECT path FROM files WHERE drop_id = ?)`, dropID, dropID)
+	return err
+}
+
 func touch(tx *sql.Tx, id string, now time.Time) error {
 	_, err := tx.Exec(`UPDATE drops SET modified_at = ? WHERE id = ?`, toNS(now), id)
 	return err
@@ -215,6 +223,9 @@ func (db *DB) RemoveFiles(dropID string, paths []string) (d Drop, err error) {
 				return err
 			}
 		}
+		if err := clearDanglingEntry(tx, dropID); err != nil {
+			return err
+		}
 		now := time.Now()
 		if err := touch(tx, dropID, now); err != nil {
 			return err
@@ -323,6 +334,9 @@ func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
 			}
 		}
 		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
+			return err
+		}
+		if err := clearDanglingEntry(tx, dropID); err != nil {
 			return err
 		}
 		if len(removed) == 1 && cur.Name == base(removed[0].Path) {

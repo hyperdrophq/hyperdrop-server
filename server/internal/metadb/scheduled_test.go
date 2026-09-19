@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -113,5 +114,107 @@ func TestScheduledChangesApplyWhenDueAndAreCancelledByImmediateEdits(t *testing.
 	}
 	if _, err := db.Schedule(d.ID, Scheduled{Kind: "colour", ApplyAt: at}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("unknown kind schedule: %v", err)
+	}
+}
+
+// TestApplyDueSkipsAChangeTheOwnerOvertook pins the guard the per-row apply
+// takes: the snapshot read before the write is applied only while the row it
+// came from is still the row the drop carries.
+func TestApplyDueSkipsAChangeTheOwnerOvertook(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+
+	// An immediate edit between the schedule and the apply wins.
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	if _, err := db.Schedule(d.ID, Scheduled{Kind: ScheduledPassword, ApplyAt: at.Add(time.Hour), PasswordHash: "later"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpdateDrop(d.ID, UpdateOptions{SetPassword: true, PasswordHash: "immediate"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := db.ApplyDue(at.Add(2 * time.Hour))
+	if err != nil || n != 0 {
+		t.Fatalf("cancelled schedule: applied %d, %v", n, err)
+	}
+	got, _ := db.Drop(d.ID)
+	if got.PasswordHash != "immediate" {
+		t.Fatalf("password = %q, want the immediate edit kept", got.PasswordHash)
+	}
+
+	// Rescheduling the same kind later moves the row out of the old window.
+	e := mustDrop(t, db, CreateOptions{Name: "y", Owner: "alice"})
+	if _, err := db.Schedule(e.ID, Scheduled{Kind: ScheduledExpiry, ApplyAt: at.Add(time.Hour), Clear: true}); err != nil {
+		t.Fatal(err)
+	}
+	exp := at.Add(72 * time.Hour)
+	if _, err := db.Schedule(e.ID, Scheduled{Kind: ScheduledExpiry, ApplyAt: at.Add(3 * time.Hour), ExpiresAt: &exp}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.ApplyDue(at.Add(2 * time.Hour)); err != nil || n != 0 {
+		t.Fatalf("replaced schedule: applied %d, %v", n, err)
+	}
+	got, _ = db.Drop(e.ID)
+	if len(got.Scheduled) != 1 || !got.Scheduled[0].ApplyAt.Equal(at.Add(3*time.Hour)) {
+		t.Fatalf("the replacement must survive: %+v", got.Scheduled)
+	}
+	if n, err := db.ApplyDue(at.Add(4 * time.Hour)); err != nil || n != 1 {
+		t.Fatalf("replacement due: applied %d, %v", n, err)
+	}
+	got, _ = db.Drop(e.ID)
+	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) {
+		t.Fatalf("expiry = %v, want %v", got.ExpiresAt, exp)
+	}
+
+	// Several sweeps running at once read the same due row; the guard is
+	// what makes exactly one of them apply it.
+	f := mustDrop(t, db, CreateOptions{Name: "z", Owner: "alice"})
+	if _, err := db.Schedule(f.ID, Scheduled{Kind: ScheduledPassword, ApplyAt: at.Add(time.Hour), PasswordHash: "once"}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	total := 0
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n, err := db.ApplyDue(at.Add(2 * time.Hour))
+			mu.Lock()
+			defer mu.Unlock()
+			total += n
+			if err != nil {
+				t.Errorf("ApplyDue: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	got, _ = db.Drop(f.ID)
+	if total != 1 || got.PasswordGen != 1 {
+		t.Fatalf("concurrent sweeps applied %d times, password_gen = %d, want 1 and 1", total, got.PasswordGen)
+	}
+}
+
+// TestMarkSeenIsNotAnEdit pins that reading a catch records its change row
+// without moving the drop's modified stamp.
+func TestMarkSeenIsNotAnEdit(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	c := mustDrop(t, db, CreateOptions{Name: "inbox", Owner: "alice", Catch: true})
+	before, _ := changeRows(t, db)
+	if err := db.MarkSeen(c.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := db.Drop(c.ID)
+	if got.ModifiedAt != nil {
+		t.Fatalf("ModifiedAt = %v, want nil after a seen-only update", got.ModifiedAt)
+	}
+	if after, _ := changeRows(t, db); after != before+1 {
+		t.Fatalf("changes went %d to %d, want one row for the seen update", before, after)
+	}
+	if _, err := db.UpdateDrop(c.ID, UpdateOptions{SetName: true, Name: "read"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = db.Drop(c.ID); got.ModifiedAt == nil {
+		t.Fatal("a real edit must set ModifiedAt")
 	}
 }
