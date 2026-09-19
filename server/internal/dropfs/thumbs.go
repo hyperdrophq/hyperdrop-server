@@ -58,7 +58,11 @@ func writeAtomic(r *os.Root, rel string, data []byte) error {
 		r.Remove(tmp)
 		return err
 	}
-	return r.Rename(tmp, rel)
+	if err := r.Rename(tmp, rel); err != nil {
+		r.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // SetThumb stores or replaces one file's gallery tile. Only a decodable

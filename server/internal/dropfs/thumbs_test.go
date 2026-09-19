@@ -5,6 +5,9 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -42,6 +45,15 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	pic := jpegBytes(t)
 	if err := f.SetThumb(testID, slugA, pic); err != nil {
 		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(dropDir(f, testID), thumbsDirName)); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".tmp") {
+				t.Fatalf("leftover tmp file: %s", e.Name())
+			}
+		}
 	}
 	got, err := f.Thumb(testID, slugA)
 	if err != nil || !bytes.Equal(got, pic) {
