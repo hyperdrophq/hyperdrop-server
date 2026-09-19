@@ -10,7 +10,7 @@ import (
 )
 
 func TestUnknownBrowserPathGetsTheBranded404(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 
 	for _, tc := range []struct {
 		name string
@@ -47,7 +47,7 @@ func TestUnknownBrowserPathGetsTheBranded404(t *testing.T) {
 }
 
 func TestNotFoundHeadHasNoBody(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	rec := req(t, h, http.MethodHead, "drop.example.com", "/missing")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
@@ -72,7 +72,7 @@ func assertBrandedNotFound(t *testing.T, recBody string, code int, contentType s
 }
 
 func TestMissingPublicDropRoutesGetTheBranded404(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	for _, tc := range []struct {
 		name, method, host, path string
 	}{
@@ -92,14 +92,14 @@ func TestMissingPublicDropRoutesGetTheBranded404(t *testing.T) {
 }
 
 func TestMissingFileInsideExistingDropGetsTheBranded404(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, _ := dropWithFiles(t, h, "report", map[string]string{"report.txt": "hello"})
 	rec := req(t, h, http.MethodGet, "files.drop.example.com", "/view/"+id+"/missing-file-slug")
 	assertBrandedNotFound(t, rec.Body.String(), rec.Code, rec.Header().Get("Content-Type"))
 }
 
 func TestDropStatus404StaysMachineReadable(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	rec := req(t, h, http.MethodGet, "drop.example.com", "/drop/zzzzzzzzzz/status")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
@@ -111,7 +111,7 @@ func TestDropStatus404StaysMachineReadable(t *testing.T) {
 }
 
 func TestBrandedRoute404UsesNegotiatedCompression(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	r := httptest.NewRequest(http.MethodGet, "/drop/zzzzzzzzzz", nil)
 	r.Host = "drop.example.com"
 	r.Header.Set("Accept-Encoding", "gzip")

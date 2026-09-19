@@ -115,7 +115,7 @@ func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 // Content-Length, so recipients get a real progress bar.
 func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
-	v, ok := h.loadPublicView(w, r)
+	v, ok := h.loadPublicDrop(w, r)
 	if !ok {
 		return
 	}

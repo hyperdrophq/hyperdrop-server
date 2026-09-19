@@ -4,9 +4,7 @@ import (
 	"path"
 	"strings"
 
-	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
-	"hyperdrop/server/internal/store"
 )
 
 // The four buckets a gallery sorts its files into. Three of them are things a
@@ -153,14 +151,4 @@ func galleryRefusal(v dropView) (code, msg string) {
 // actual problem instead.
 func wouldBeTiled(f fileView) bool {
 	return mediaKind(f.Mime, f.Path) != kindFile || mediaKind("", f.Path) != kindFile
-}
-
-// legacyGalleryRefusal is galleryRefusal for a drop read through the store.
-func legacyGalleryRefusal(sh store.Drop) (code, msg string) {
-	var v dropView
-	for _, f := range sh.Files {
-		v.Files = append(v.Files, fileView{File: metadb.File{
-			Path: f.Path, Mime: f.Mime, Pending: f.Pending}})
-	}
-	return galleryRefusal(v)
 }

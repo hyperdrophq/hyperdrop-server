@@ -14,7 +14,7 @@ import (
 // the removed entry was the drop's entry page the link falls back to the
 // file listing. Responds with the updated sanitized drop.
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedViewMeta(w, r)
+	v, u, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}

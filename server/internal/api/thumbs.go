@@ -36,7 +36,7 @@ const galleryMetaMaxBytes = 4 << 20
 // bytes it will later serve to strangers, and "it is a JPEG because the route
 // says so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedViewMeta(w, r)
+	v, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -102,7 +102,7 @@ type galleryMetaIn struct {
 // that worked. Nothing the client sent is stored verbatim; the map is rebuilt
 // from validated fields, because the gallery page renders it.
 func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedView(w, r)
+	v, _, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
@@ -175,7 +175,7 @@ func clampDuration(v int) int {
 //
 // The gate is /view's, not /card's: a thumbnail is a view of the drop's
 // CONTENT, so a protected drop's thumbnails are behind its password, and
-// visibleView keeps an expired drop, a suspended owner and a catch
+// visibleDrop keeps an expired drop, a suspended owner and a catch
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	// The META read, not the whole drop: a gallery fires one of these per
@@ -183,7 +183,7 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	// dropfs.ValidSlug (inside Thumb) is what bounds the path, and a tile
 	// whose file was deleted is deleted with it, so the slug does not have to
 	// be re-checked against the drop on every read.
-	v, ok := h.loadPublicViewVia(w, r, h.viewMeta)
+	v, ok := h.loadPublicDropVia(w, r, h.viewMeta)
 	if !ok {
 		return
 	}
@@ -309,7 +309,7 @@ func readSidecarTar(fs *dropfs.FS, w http.ResponseWriter, r *http.Request, dropI
 
 // setThumbBatch takes a tar of <slug>.jpg entries.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedViewMeta(w, r)
+	v, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}

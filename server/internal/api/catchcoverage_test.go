@@ -13,9 +13,9 @@ import (
 // the containment rule, and it is the one invariant here whose failure hands
 // somebody else's private uploads to anyone holding the link.
 //
-// The rule lives in `visibleView`, which every public read is supposed to
+// The rule lives in `visibleDrop`, which every public read is supposed to
 // resolve through. Nothing but this file forces a NEW public route to resolve
-// through it: a route that reaches for `visibleViewAny` (or reads the drop
+// through it: a route that reaches for `visibleDropAny` (or reads the drop
 // directly) still answers, it just answers with content that was never meant
 // to be public. That is the same open-and-silent shape the origin split has,
 // and it is answered the same way — by walking the mux rather than by keeping
@@ -28,7 +28,7 @@ const (
 	// catchOwn: the link's own public surface. The upload page, the
 	// anonymous PUT that feeds it, and the unlock that a password-protected
 	// upload page needs are exactly the three carve-outs, and
-	// they are the reason `visibleViewAny` exists at all.
+	// they are the reason `visibleDropAny` exists at all.
 	catchOwn
 	// notDropScoped: the route takes no drop id, so containment cannot
 	// apply to it.

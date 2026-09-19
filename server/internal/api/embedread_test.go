@@ -62,7 +62,7 @@ func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 // The other half of the answer is the sandbox below, which takes away the
 // same-origin privilege that makes any of these readable at all.
 func TestUploadedPageCannotReadAnUnlockedDropAsADocumentSubresource(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -79,7 +79,7 @@ func TestUploadedPageCannotReadAnUnlockedDropAsADocumentSubresource(t *testing.T
 // A fetch()/XHR is not how a person opens a drop, and it is the most direct
 // read an uploaded page can attempt.
 func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -99,7 +99,7 @@ func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
 // canvas, not a credentialed fetch. allow-same-origin would hand that
 // privilege straight back and must never appear.
 func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"pages"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
@@ -124,7 +124,7 @@ func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {
 // for no gain — only content a browser can turn into a document can read
 // anything.
 func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"files"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
@@ -142,7 +142,7 @@ func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
 // A navigation is how a person actually opens a drop — the control for the
 // tests above.
 func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -162,7 +162,7 @@ func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
 // an ordinary download of a protected file. A fetch()/XHR is never
 // mode=navigate, so the pair separates them.
 func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -176,7 +176,7 @@ func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
 // A client with no Sec-Fetch headers at all (curl, an old browser, the app
 // itself) must keep working — the headers are a hint, not an authorisation.
 func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -193,7 +193,7 @@ func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
 // broke the poll. It 401'd, the page reloaded on 401, and a protected drop
 // with an upload still running reloaded itself every 1.5 s.
 func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -215,7 +215,7 @@ func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
 // …and without the cookie it still refuses, or the password would be
 // bypassable by asking for the JSON instead of the page.
 func TestStatusPollWithoutACookieIsStillRefused(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 
 	r := httptest.NewRequest("GET", "/drop/"+id+"/status", nil)

@@ -254,7 +254,7 @@ func (h *handler) grantFor(v dropView) string {
 //     proof they can carry: the page asking for them is sandboxed into an
 //     opaque origin, whose requests bring no cookie and no Referer.
 //   - A protected drop's PAGE is never opened by a grant alone: a document
-//     goes through the cookie gate (enforceAccessView: cookie, ?pw=, or the
+//     goes through the cookie gate (enforceAccess: cookie, ?pw=, or the
 //     password form), which is what keeps a copied /site address asking the
 //     next visitor for the password.
 //   - An admitted visitor is served in place when the address already
@@ -275,7 +275,7 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v dropView) (
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, true, false
 	}
-	if _, ok := h.enforceAccessView(w, r, v); !ok {
+	if _, ok := h.enforceAccess(w, r, v); !ok {
 		return sc, false, true
 	}
 	// Serving the granted address in place is also what stops a redirect

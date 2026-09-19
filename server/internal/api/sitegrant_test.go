@@ -103,7 +103,7 @@ func fileGetWith(t *testing.T, h http.Handler, path string, headers map[string]s
 // site behind the password form too.
 func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 	t.Run("site", func(t *testing.T) {
-		h, _ := withDomain(t, "drop.example.com")
+		h := withDomain(t, "drop.example.com")
 		id := protectedSite(t, h, "hunter2")
 
 		var sh struct{ Entry string }
@@ -131,7 +131,7 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		}
 	})
 	t.Run("gallery", func(t *testing.T) {
-		h, _ := withDomain(t, "drop.example.com")
+		h := withDomain(t, "drop.example.com")
 		id := createDropBody(t, h, `{"name":"Trip","media":true}`)
 		uploadGetSlug(t, h, id, "a.jpg", "x")
 		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
@@ -143,7 +143,7 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		}
 	})
 	t.Run("listing", func(t *testing.T) {
-		h, _ := withDomain(t, "drop.example.com")
+		h := withDomain(t, "drop.example.com")
 		id := createDropBody(t, h, `{"name":"Docs","listing":true}`)
 		uploadGetSlug(t, h, id, "only.pdf", "x")
 		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
@@ -166,7 +166,7 @@ func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		}
 	}
 	t.Run("site", func(t *testing.T) {
-		h, _ := withDomain(t, "drop.example.com")
+		h := withDomain(t, "drop.example.com")
 		id := siteDrop(t, h, "index.html", "assets/style.css")
 		setEntry(t, h, id, "index.html")
 		expire(t, h, id)
@@ -176,7 +176,7 @@ func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		}
 	})
 	t.Run("gallery", func(t *testing.T) {
-		h, _ := withDomain(t, "drop.example.com")
+		h := withDomain(t, "drop.example.com")
 		id := createDropBody(t, h, `{"name":"Trip","media":true}`)
 		uploadGetSlug(t, h, id, "a.jpg", "x")
 		expire(t, h, id)
@@ -186,7 +186,7 @@ func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		}
 	})
 	t.Run("listing", func(t *testing.T) {
-		h, _ := withDomain(t, "drop.example.com")
+		h := withDomain(t, "drop.example.com")
 		id := createDropBody(t, h, `{"name":"Docs","listing":true}`)
 		uploadGetSlug(t, h, id, "only.pdf", "x")
 		expire(t, h, id)
@@ -201,7 +201,7 @@ func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 // password is added: it asks for the password like every other link, and
 // once unlocked serves that same copyable address.
 func TestAPlainSiteLinkOnAProtectedDropAsksForThePassword(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	plain := "/site/" + id + "/docs/index.html"
 
@@ -236,7 +236,7 @@ func TestAPlainSiteLinkOnAProtectedDropAsksForThePassword(t *testing.T) {
 // Another person opening it as a top-level navigation must enter the
 // password, the same as the public View link.
 func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	copied := "/site/" + id + "/" + accessCookieValue(t, cookies, id) + "/docs/index.html"
@@ -256,7 +256,7 @@ func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
 // A grant only this server could have signed opens the drop; anything
 // else is a visitor without the password.
 func TestAForgedGrantIsRefused(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	forged := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/index.html"
 	rec := fileGet(t, h, forged)
@@ -272,7 +272,7 @@ func TestAForgedGrantIsRefused(t *testing.T) {
 // a stale address: they are reissued a live grant for the same page rather
 // than sent to the form.
 func TestAnInvalidGrantWithAValidCookieIsReissued(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	stale := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/docs/index.html"
@@ -290,7 +290,7 @@ func TestAnInvalidGrantWithAValidCookieIsReissued(t *testing.T) {
 // Changing the password revokes every granted address at once, the way it
 // already revokes every cookie.
 func TestChangingThePasswordRevokesAGrant(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	old := "/site/" + id + "/" + accessCookieValue(t, cookies, id) + "/index.html"
@@ -306,7 +306,7 @@ func TestChangingThePasswordRevokesAGrant(t *testing.T) {
 // A grant names one drop. Two drops behind the same password do not
 // drop it.
 func TestAGrantIsBoundToItsDrop(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	a := protectedSite(t, h, "hunter2")
 	b := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, a, "hunter2")
@@ -322,7 +322,7 @@ func TestAGrantIsBoundToItsDrop(t *testing.T) {
 // directory too high, and dropping the grant on the way would refuse every
 // one of them.
 func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	granted := grantedPage(t, h, "/site/"+id+"/docs", cookies)
@@ -340,7 +340,7 @@ func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
 // still carrying one is sent to the plain form of the same page instead of
 // answering 404 for a file the drop plainly holds.
 func TestAnOldGrantOnAnOpenDropRedirectsToThePlainPath(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	old := "/site/" + id + "/" + accessCookieValue(t, cookies, id) + "/index.html"
@@ -358,7 +358,7 @@ func TestAnOldGrantOnAnOpenDropRedirectsToThePlainPath(t *testing.T) {
 // sandbox strips the Referer of a page's own subresources anyway, which is
 // why they need the grant at all.)
 func TestAGrantedSiteResponseSendsNoReferrer(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	loc, cookies := unlockSite(t, h, id, "hunter2")
 	granted := grantedPage(t, h, loc, cookies)
@@ -370,7 +370,7 @@ func TestAGrantedSiteResponseSendsNoReferrer(t *testing.T) {
 // The listing of a protected drop links its pages by relpath, so a copied
 // file-list URL still asks the next visitor for the password.
 func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	rec := pageGet(t, h, "/drop/"+id+"?files=1&pw=hunter2")
 	if rec.Code != 200 {
@@ -396,7 +396,7 @@ func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
 // drop stands in for it: a browser sends neither from a sandboxed page, so
 // honouring them would only ever admit something that is not that browser.
 func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	plain := "/site/" + id + "/assets/style.css"
@@ -423,7 +423,7 @@ func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
 // the page can set), so any gate that wants one of those refuses the whole
 // site's CSS, scripts and pictures while the page itself loads.
 func TestASandboxedPagesOwnAssetsLoadWithNothingButTheGrant(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := protectedSite(t, h, "hunter2")
 	loc, cookies := unlockSite(t, h, id, "hunter2")
 	granted := grantedPage(t, h, loc, cookies)

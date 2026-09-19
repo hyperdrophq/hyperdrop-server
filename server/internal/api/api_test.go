@@ -7,7 +7,8 @@ import (
 )
 
 func TestHealthNoAuth(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	b := testBackend(t)
+	h := New(b, "2.0.0", testDomain(t), nil)
 	req := httptest.NewRequest("GET", "/api/health", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -26,7 +27,7 @@ func TestHealthNoAuth(t *testing.T) {
 	if body.Status != "ok" || body.Version != "2.0.0" {
 		t.Fatalf("body = %+v, want status ok version 2.0.0", body)
 	}
-	if body.ServerID == "" || body.ServerID != st.ServerID() {
-		t.Fatalf("serverID = %q, want %q", body.ServerID, st.ServerID())
+	if body.ServerID == "" || body.ServerID != b.FS.ServerID() {
+		t.Fatalf("serverID = %q, want %q", body.ServerID, b.FS.ServerID())
 	}
 }

@@ -8,18 +8,13 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/store"
 )
 
 // withDomain builds a handler whose domain is already configured, so the
 // origin split is live. Adopt rather than Set: Set verifies the domain
 // resolves HERE, which no unit test can arrange.
-func withDomain(t *testing.T, name string) (http.Handler, *store.Store) {
+func withDomain(t *testing.T, name string) http.Handler {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +22,7 @@ func withDomain(t *testing.T, name string) (http.Handler, *store.Store) {
 	if err := dom.Adopt(name); err != nil {
 		t.Fatalf("Adopt(%q): %v", name, err)
 	}
-	return New(testBackend(t), "2.0.0", dom, nil), st
+	return New(testBackend(t), "2.0.0", dom, nil)
 }
 
 // createDropWithPassword makes a password-protected drop holding one file
@@ -57,7 +52,7 @@ func req(t *testing.T, h http.Handler, method, host, path string) *httptest.Resp
 // The whole point of the split: an uploaded .html must not be servable from
 // the origin that hosts the listing and the password form.
 func TestPayloadOnTheAppOriginRedirectsToTheFileOrigin(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "mine")
 
 	rec := req(t, h, "GET", "drop.example.com", "/view/"+id+"/whatever")
@@ -70,7 +65,7 @@ func TestPayloadOnTheAppOriginRedirectsToTheFileOrigin(t *testing.T) {
 }
 
 func TestListingOnTheFileOriginRedirectsBack(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "mine")
 
 	rec := req(t, h, "GET", "files.drop.example.com", "/drop/"+id)
@@ -85,7 +80,7 @@ func TestListingOnTheFileOriginRedirectsBack(t *testing.T) {
 // Only GETs are links somebody might hold. Anything else on the wrong origin
 // is a mistake or a probe, and must not be redirected into a replay.
 func TestNonGetOnTheWrongOriginIs404(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "mine")
 	rec := req(t, h, "POST", "files.drop.example.com", "/unlock/"+id)
 	if rec.Code != http.StatusNotFound {
@@ -95,7 +90,7 @@ func TestNonGetOnTheWrongOriginIs404(t *testing.T) {
 
 // Sniffing routes around every decision made from the declared Content-Type.
 func TestEveryResponseCarriesNoSniff(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "mine")
 	for _, c := range []struct{ host, path string }{
 		{"drop.example.com", "/drop/" + id},
@@ -112,7 +107,7 @@ func TestEveryResponseCarriesNoSniff(t *testing.T) {
 // A drop unlocked on the app origin has to stay unlocked when its files
 // download from the file origin, so the cookie is scoped to cover both.
 func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDropWithPassword(t, h, "secret", "pw123")
 
 	r := httptest.NewRequest("GET", "/drop/"+id+"?pw=pw123", nil)
@@ -142,7 +137,7 @@ func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
 // their own JSON (the status poll), and no upload is ever served from there,
 // so the refusal belongs on the file origin.
 func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDropWithPassword(t, h, "secret", "pw123")
 
 	unlock := httptest.NewRequest("GET", "/drop/"+id+"?pw=pw123", nil)
@@ -196,7 +191,7 @@ func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 // the upload and after it commits. The status sub-route answers on BOTH
 // origins.
 func TestStatusAnswersOnTheFileOrigin(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "mine")
 	rec := req(t, h, "GET", "files.drop.example.com", "/drop/"+id+"/status")
 	if rec.Code != http.StatusOK {
@@ -216,7 +211,7 @@ func TestStatusAnswersOnTheFileOrigin(t *testing.T) {
 // fetches arrive Sec-Fetch-Site: cross-site), and status is progress
 // metadata, never payload bytes.
 func TestProtectedStatusPollOnTheFileOriginHonoursTheCookie(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDropWithPassword(t, h, "secret", "pw123")
 
 	unlock := httptest.NewRequest("GET", "/drop/"+id+"?pw=pw123", nil)

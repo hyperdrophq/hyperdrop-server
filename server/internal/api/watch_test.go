@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/users"
 )
 
 // newTestWatchAPI builds the handler directly (rather than through New) so a
@@ -73,7 +72,7 @@ func TestWatchWakesWhenADropIsCreated(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(200 * time.Millisecond) // let the request park
-	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "woken", Owner: users.DefaultAdminName}); err != nil {
+	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "woken", Owner: metadb.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -117,7 +116,7 @@ func TestWatchIsOwnerScoped(t *testing.T) {
 	}()
 	time.Sleep(150 * time.Millisecond)
 	// The ADMIN's drop, not the guest's.
-	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "not yours", Owner: users.DefaultAdminName}); err != nil {
+	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "not yours", Owner: metadb.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 

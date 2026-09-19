@@ -107,7 +107,7 @@ func (h *handler) entryPath(v dropView, f fileView) (string, error) {
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
 	inline := rt.inline
-	v, ok := h.visibleViewAny(r)
+	v, ok := h.visibleDropAny(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -132,7 +132,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// minted, /view stays exactly as public as it was, and an uploaded sandboxed
 	// page cannot ride this, since it never holds a token.
 	if !proven && !(rt.allowBearer && v.PasswordHash != "" && h.bearerOwns(r, v)) {
-		if v, ok = h.enforceAccessView(w, r, v); !ok {
+		if v, ok = h.enforceAccess(w, r, v); !ok {
 			return
 		}
 	}

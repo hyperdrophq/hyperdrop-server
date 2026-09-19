@@ -1,6 +1,7 @@
 // Package api wires the HyperDrop server's HTTP routes: the /api surface
 // used by client apps (login-minted per-user bearer tokens) and the public
-// drop routes. Self-hosted VPS only — filesystem store, file-based users.
+// drop routes. Self-hosted VPS only: the rows live in a local database and
+// the bytes on the local filesystem.
 package api
 
 import (
@@ -31,8 +32,6 @@ import (
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 type handler struct {
@@ -41,8 +40,6 @@ type handler struct {
 	db      *metadb.DB
 	fs      *dropfs.FS
 	roots   *linked.Roots
-	st      *store.Store
-	um      *users.Manager
 	version string
 	dom     *domain.Manager
 	// ddns drives the free-name heartbeat; nil on a server built without it.
@@ -122,12 +119,11 @@ func (s *Server) Drain() {
 // serves: the paths and names that come from the box rather than from a
 // request.
 //
-// A struct rather than four adjacent string parameters, which is what these
-// were. `NewWithMigration(st, um, version, dom, upd, dataDir, updateDir,
-// channel, localPort)` accepts any permutation of the last four, and a
-// transposed pair is a server that stages its update in the wrong place and
-// reports the wrong install manager, with nothing anywhere to say so. Named
-// fields cannot be swapped silently.
+// A struct rather than four adjacent string parameters. A signature ending
+// in `dataDir, updateDir, channel, localPort` accepts any permutation of the
+// four, and a transposed pair is a server that stages its update in the wrong
+// place and reports the wrong install manager, with nothing anywhere to say
+// so. Named fields cannot be swapped silently.
 type Deployment struct {
 	// DataDir is where the migration state and session files live, and the
 	// root of the CertMagic storage a cutover copies.
@@ -172,41 +168,6 @@ func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.
 	return &Server{Handler: h.routes(), h: h}
 }
 
-// legacyRoot is the one throwaway directory this process puts every legacy
-// backend under, made on first use. A server makes a single handler, so this
-// is one directory either way; a test binary makes hundreds, and one root to
-// remove is the difference between a tidy temp directory and hundreds of
-// stray trees. legacyRootDir names it for the test binary's own cleanup.
-var legacyRootDir string
-
-var legacyRoot = sync.OnceValue(func() string {
-	dir, err := os.MkdirTemp("", "hyperdrop-legacy-*")
-	if err != nil {
-		panic(err)
-	}
-	legacyRootDir = dir
-	return dir
-})
-
-// legacyBackend builds the store and users manager the unconverted routes
-// still call, in a throwaway directory of its own so two handlers never share
-// an account or a drop. Removed with the last of those routes.
-func legacyBackend() (*store.Store, *users.Manager) {
-	dir, err := os.MkdirTemp(legacyRoot(), "backend-*")
-	if err != nil {
-		panic(err)
-	}
-	st, err := store.New(dir)
-	if err != nil {
-		panic(err)
-	}
-	um, err := users.Load(filepath.Join(dir, "users"))
-	if err != nil {
-		panic(err)
-	}
-	return st, um
-}
-
 func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) *handler {
 	if upd != nil && dom != nil {
 		upd.Connected = dom.Adopt
@@ -214,7 +175,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	// A live drop and a stored drop mint IDs from the same dropid.NewID
 	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
 	// but not impossible) would make the live drop unreachable forever:
-	// visibleView checks the database FIRST, so the id would always resolve
+	// visibleDrop checks the database FIRST, so the id would always resolve
 	// to the pre-existing stored drop and the relay registry's own copy would
 	// never be consulted. newLiveDropID loops past any id the database
 	// already holds; see its doc comment (livedropapi.go) for the testable
@@ -223,8 +184,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		_, err := b.DB.Drop(id)
 		return err == nil
 	}
-	st, um := legacyBackend()
-	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots, st: st, um: um,
+	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
 		version: version, dom: dom, ddns: upd,
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
@@ -718,12 +678,6 @@ func toFileOut(f fileView) fileOut {
 		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
-func legacyFileOut(f store.FileEntry) fileOut {
-	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
-		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending, Linked: f.Linked,
-		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
-}
-
 // resolvedRow is a drop as the authed read routes answer it: the sanitized
 // DTO plus the two per-row file-layer lookups toDropOut deliberately leaves
 // out so it stays a pure mapper. HasPoster costs one os.Stat per row,
@@ -751,17 +705,6 @@ func (h *handler) resolvedRow(v dropView, withOwner bool) dropOut {
 // only while it is no older than the file's modification time, which the
 // walk reports as CommittedAt.
 func thumbCurrent(f fileView, tiles map[string]time.Time) bool {
-	at, ok := tiles[f.Slug]
-	if !ok {
-		return false
-	}
-	if f.Linked && f.CommittedAt != nil && at.Before(*f.CommittedAt) {
-		return false
-	}
-	return true
-}
-
-func legacyThumbCurrent(f store.FileEntry, tiles map[string]time.Time) bool {
 	at, ok := tiles[f.Slug]
 	if !ok {
 		return false
@@ -810,78 +753,6 @@ func toDropOut(v dropView, withOwner bool) dropOut {
 		out.Owner = v.Owner
 	}
 	return out
-}
-
-func legacyDropOut(sh store.Drop, withOwner bool) dropOut {
-	files := make([]fileOut, 0, len(sh.Files))
-	for _, f := range sh.Files {
-		out := legacyFileOut(f)
-		if sh.Catch {
-			out.UploadedBy = f.UploadSession
-		}
-		files = append(files, out)
-	}
-	var pending []pendingOut
-	for _, p := range sh.Pending {
-		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
-	}
-	count, total := sh.Totals()
-	state := map[string]linked.SourceState{}
-	for k, v := range sh.LinkedState {
-		state[k] = linked.SourceState{Fixed: v.Fixed, Hidden: v.Hidden}
-	}
-	if len(state) == 0 {
-		state = nil
-	}
-	out := dropOut{
-		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Entry: sh.Entry,
-		CreatedAt: sh.CreatedAt, ModifiedAt: sh.ModifiedAt,
-		ExpiresAt: sh.ExpiresAt, HasPassword: sh.PasswordHash != "",
-		Media:   sh.Media,
-		Listing: sh.Listing,
-		Catch:   sh.Catch, Note: sh.Note, Closed: sh.Closed,
-		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
-		Source: sh.Source, SourceMissing: sh.SourceMissing, Sources: sh.SourceList(),
-		Linked:  state,
-		Pending: pending, Files: files, Folders: sh.Folders,
-		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
-	}
-	if sh.Catch {
-		notify := !sh.NotifyOff
-		out.Notify = &notify
-		out.SeenAt = sh.SeenAt
-	}
-	if withOwner {
-		out.Owner = sh.Owner
-	}
-	return out
-}
-
-// ownedDropMeta loads a drop for an authenticated route that never touches
-// the file list and enforces ownership: a meta-only read, so the gate on the
-// per-file hot path costs O(1) instead of a full entries replay. A non-admin
-// caller only ever sees their own drops, anything else being a plain 404
-// indistinguishable from a drop that does not exist. ok=false means the
-// response has been written.
-func (h *handler) ownedDropMeta(w http.ResponseWriter, r *http.Request) (store.Drop, metadb.User, bool) {
-	return h.ownedDropVia(w, r, h.st.GetMeta)
-}
-
-func (h *handler) ownedDropVia(w http.ResponseWriter, r *http.Request, read func(string) (store.Drop, error)) (store.Drop, metadb.User, bool) {
-	u := reqUser(r)
-	sh, err := read(r.PathValue("id"))
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
-		return store.Drop{}, u, false
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return store.Drop{}, u, false
-	case sh.Owner != u.Username && !u.IsAdmin():
-		writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
-		return store.Drop{}, u, false
-	}
-	return sh, u, true
 }
 
 // clampExpiry enforces a max drop lifetime (0 = unlimited): the effective
@@ -1065,7 +936,7 @@ func (u dropUpdate) options(name, passwordHash string, ownerTTL int64,
 }
 
 func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
-	v, caller, ok := h.ownedView(w, r)
+	v, caller, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
@@ -1357,7 +1228,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 // getDrop returns one drop by ID — the single-drop read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
 func (h *handler) getDrop(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedView(w, r)
+	v, u, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
@@ -1485,7 +1356,7 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	v, u, ok := h.ownedViewMeta(w, r)
+	v, u, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -1665,27 +1536,6 @@ func spaceMessage(err error, isAdmin bool) string {
 	return "not enough space on the server right now — ask whoever runs it"
 }
 
-// storeErrStatus maps a store error onto the HTTP status, the machine-readable
-// code and the message the restore routes report. The code half of that
-// contract is what clients branch on (ServerErrorText); dbErrStatus is the
-// same table for the routes that answer the database and the file layer.
-func storeErrStatus(err error) (status int, code, msg string) {
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return http.StatusNotFound, "not-found", "drop not found"
-	case errors.Is(err, store.ErrBadRequest):
-		return http.StatusBadRequest, "", err.Error()
-	case errors.Is(err, store.ErrQuota):
-		return http.StatusInsufficientStorage, "quota", err.Error()
-	case errors.Is(err, store.ErrDropTooBig):
-		return http.StatusRequestEntityTooLarge, "drop-too-big", err.Error()
-	case errors.Is(err, store.ErrDiskFull):
-		return http.StatusRequestEntityTooLarge, "", err.Error()
-	default:
-		return http.StatusInternalServerError, "", err.Error()
-	}
-}
-
 // writeUploadError answers an upload failure through the one error table.
 func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
 	writeDBError(w, err)
@@ -1705,7 +1555,7 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	v, _, ok := h.ownedView(w, r)
+	v, _, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
@@ -1761,7 +1611,7 @@ func validUploadSession(s string) bool {
 }
 
 func (h *handler) deleteDrop(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.ownedViewMeta(w, r); !ok {
+	if _, _, ok := h.ownedDropMeta(w, r); !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -1804,7 +1654,7 @@ func (z zstdBody) Read(p []byte) (int, error) {
 	if err != nil && err != io.EOF {
 		if errors.Is(err, zstd.ErrMagicMismatch) || errors.Is(err, zstd.ErrCRCMismatch) ||
 			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
-			err = fmt.Errorf("%w: corrupt zstd body: %v", store.ErrBadRequest, err)
+			err = fmt.Errorf("%w: corrupt zstd body: %v", dropfs.ErrBadRequest, err)
 		}
 	}
 	return n, err

@@ -31,7 +31,7 @@ func fileGet(t *testing.T, h http.Handler, path string) *httptest.ResponseRecord
 // every relative reference in a shared page is dead. Addressed by relpath it
 // resolves.
 func TestARelativeAssetResolvesByPath(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "index.html", "style.css")
 
 	if rec := fileGet(t, h, "/view/"+id+"/style.css"); rec.Code != 404 {
@@ -51,7 +51,7 @@ func TestARelativeAssetResolvesByPath(t *testing.T) {
 // request without one must redirect rather than serve: without the slash
 // every asset would be looked up one directory too high.
 func TestADirectoryRequestIsItsIndex(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "index.html", "docs/index.html", "docs/a.css")
 
 	for _, tc := range []struct {
@@ -87,7 +87,7 @@ func TestADirectoryRequestIsItsIndex(t *testing.T) {
 // A drop with no index has no directory listing to fall back on: /site serves
 // files, and the listing page is /drop's job on the app origin.
 func TestADirectoryWithNoIndexIsNotFound(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "a.txt", "docs/b.txt")
 	for _, p := range []string{"/site/" + id + "/", "/site/" + id + "/docs/", "/site/" + id + "/docs"} {
 		if rec := fileGet(t, h, p); rec.Code != 404 {
@@ -100,7 +100,7 @@ func TestADirectoryWithNoIndexIsNotFound(t *testing.T) {
 // lookup is exact. A Swift or Go caller that matched case-insensitively (as a
 // Mac filesystem does) would offer a site the server then cannot open.
 func TestIndexMatchingIsCaseSensitive(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "Index.html")
 	if rec := fileGet(t, h, "/site/"+id+"/"); rec.Code != 404 {
 		t.Errorf("Index.html served as an index: %d", rec.Code)
@@ -114,7 +114,7 @@ func TestIndexMatchingIsCaseSensitive(t *testing.T) {
 // the drop does not hold cannot be served however it is spelled. A slug is
 // refused for the same reason — it is not a relpath the drop contains.
 func TestSiteRefusesAnythingTheDropDoesNotHold(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "site")
 	slug := uploadGetSlug(t, h, id, "index.html", "hello")
 
@@ -136,7 +136,7 @@ func TestSiteRefusesAnythingTheDropDoesNotHold(t *testing.T) {
 // /site must carry it exactly as /view does, or the new route is a hole in the old
 // route's defence.
 func TestSiteCarriesTheSandbox(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "index.html", "art.svg", "style.css")
 
 	for _, p := range []string{"index.html", "art.svg"} {
@@ -154,7 +154,7 @@ func TestSiteCarriesTheSandbox(t *testing.T) {
 // must never be reachable on the hostname that serves the listing, the
 // password form and the note page.
 func TestSiteIsPinnedToTheFileOrigin(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "index.html")
 
 	rec := req(t, h, "GET", "drop.example.com", "/site/"+id+"/index.html")
@@ -187,7 +187,7 @@ func pageGet(t *testing.T, h http.Handler, path string) *httptest.ResponseRecord
 // and ?files=1 is the listing's own address — the only way back, since the
 // site page is the user's own HTML and nothing may be injected into it.
 func TestAnEntryPointRedirectsTheDropLink(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "index.html", "style.css")
 
 	if rec := pageGet(t, h, "/drop/"+id); rec.Code != 200 {
@@ -220,7 +220,7 @@ func TestAnEntryPointRedirectsTheDropLink(t *testing.T) {
 // site, so both the drop link and direct site paths wait for the full
 // manifest rather than only for the requested file.
 func TestWebsiteWaitsUntilEveryFileIsUploaded(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"site","folder":true,"entry":"index.html","files":[{"path":"index.html","size":5},{"path":"style.css","size":6}]}`)
 	if rec.Code != http.StatusCreated {
@@ -258,7 +258,7 @@ func TestWebsiteWaitsUntilEveryFileIsUploaded(t *testing.T) {
 // resolved here, and a value naming nothing falls back to the listing rather
 // than redirecting into a 404.
 func TestAnEntryThatNamesNothingFallsBackToTheListing(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "index.html", "style.css")
 	if rec := setEntry(t, h, id, "missing.html"); rec.Code != 200 {
 		t.Fatalf("PATCH = %d %s", rec.Code, rec.Body)
@@ -270,7 +270,7 @@ func TestAnEntryThatNamesNothingFallsBackToTheListing(t *testing.T) {
 
 // An entry point has to be a relative path: it becomes a URL under /site/{id}/.
 func TestAnInvalidEntryIsRefused(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := siteDrop(t, h, "index.html")
 	for _, bad := range []string{"../escape.html", "/abs.html", "."} {
 		if rec := setEntry(t, h, id, bad); rec.Code != 400 {
@@ -287,7 +287,7 @@ func TestAnInvalidEntryIsRefused(t *testing.T) {
 // relative href inside them can resolve against. Everything else keeps the
 // slug, which is the identity a content replacement donates.
 func TestTheListingLinksHTMLByPathAndTheRestBySlug(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "site")
 	uploadGetSlug(t, h, id, "index.html", "<html>")
 	cssSlug := uploadGetSlug(t, h, id, "style.css", "body{}")

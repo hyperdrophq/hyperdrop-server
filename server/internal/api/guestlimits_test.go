@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 )
 
 // Handing out an account with no quota is what lets a guest fill the disk (an
@@ -179,7 +179,7 @@ func TestFairSemPerOwnerCap(t *testing.T) {
 // A guest can trigger a 507 at will, so its text must not report server-wide
 // free space — /api/usage is admin-only for the same reason.
 func TestNoSpaceMessageHidesServerNumbersFromGuests(t *testing.T) {
-	detail := store.ErrNoSpace
+	detail := dropfs.ErrNoSpace
 	if got := spaceMessage(detail, false); got == detail.Error() {
 		t.Fatal("guest got the detailed message")
 	}

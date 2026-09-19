@@ -113,7 +113,7 @@ func isVideoExt(name string) bool {
 // the user's files: it takes no slug, never appears in a listing or a zip, and
 // is not counted against the quota.
 func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedViewMeta(w, r)
+	v, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -148,7 +148,7 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 // proven they own the drop, and this is the thumbnail their own app shows
 // beside it. Cache-Control is private so no shared cache ever holds it.
 func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedViewMeta(w, r)
+	v, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -176,13 +176,13 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 // someone's video into chat providers' preview caches, which outlive deleting
 // the drop.
 func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
-	// visibleView is the canonical public gate: it already answers 404 for an
+	// visibleDrop is the canonical public gate: it already answers 404 for an
 	// expired drop and for a suspended or expired OWNER, so a poster cannot
 	// outlive the link it previews. The META read, for the reason thumbImage
 	// takes it: the image is a sidecar, so no file list and no source walk is
-	// needed to answer. visibleView rather than loadPublicView, because a
+	// needed to answer. visibleDrop rather than loadPublicDrop, because a
 	// protected drop is REFUSED here rather than shown the password form.
-	v, ok := h.visibleViewVia(r, h.viewMeta)
+	v, ok := h.visibleDropVia(r, h.viewMeta)
 	if !ok || v.PasswordHash != "" {
 		http.NotFound(w, r)
 		return

@@ -87,12 +87,12 @@ func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id stri
 // a closed catch renders the page in its closed state rather than 404,
 // so a sender with the link learns the state instead of suspecting a typo.
 func (h *handler) catchPage(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.visibleCatchView(r)
+	v, ok := h.visibleCatch(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	v, ok = h.enforceAccessView(w, r, v)
+	v, ok = h.enforceAccess(w, r, v)
 	if !ok {
 		return
 	}
@@ -124,7 +124,7 @@ func (h *handler) catchPage(w http.ResponseWriter, r *http.Request) {
 // -> disk room -> the row, which charges the bytes to the catch's OWNER
 // and enforces the link's own caps inside its transaction.
 func (h *handler) catchUpload(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.visibleCatchView(r)
+	v, ok := h.visibleCatch(r)
 	if !ok {
 		http.NotFound(w, r)
 		return

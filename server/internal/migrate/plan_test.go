@@ -62,20 +62,3 @@ func TestPlanDropsIsDeterministicallyOrdered(t *testing.T) {
 		t.Fatalf("PlanDrops = %+v, want %+v", got, want)
 	}
 }
-
-func TestMissingHashesDedupesAndPreservesOrder(t *testing.T) {
-	got := MissingHashes(
-		[]string{"h1", "h2", "h1", "h3"},
-		map[string]bool{"h2": true},
-	)
-	want := []string{"h1", "h3"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("MissingHashes = %v, want %v", got, want)
-	}
-}
-
-func TestMissingHashesEmptyWhenDestHasAll(t *testing.T) {
-	if got := MissingHashes([]string{"h1"}, map[string]bool{"h1": true}); len(got) != 0 {
-		t.Fatalf("MissingHashes = %v, want none", got)
-	}
-}

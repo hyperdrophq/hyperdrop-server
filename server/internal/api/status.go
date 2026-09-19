@@ -7,7 +7,7 @@ import "net/http"
 // stale access cookie is a 401 the page script reacts to by reloading
 // (which then shows the form).
 func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleView(r)
+	sh, ok := h.visibleDrop(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "drop not found")
 		return

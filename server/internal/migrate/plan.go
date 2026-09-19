@@ -42,18 +42,3 @@ func PlanDrops(source, dest map[string]metadb.Fingerprint) []Action {
 	sort.Slice(out, func(i, j int) bool { return out[i].DropID < out[j].DropID })
 	return out
 }
-
-// MissingHashes returns the hashes the destination lacks, deduplicated and in
-// first-appearance order so the upload sequence is stable across retries.
-func MissingHashes(sourceHashes []string, destHas map[string]bool) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, h := range sourceHashes {
-		if destHas[h] || seen[h] {
-			continue
-		}
-		seen[h] = true
-		out = append(out, h)
-	}
-	return out
-}

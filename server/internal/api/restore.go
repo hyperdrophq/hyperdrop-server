@@ -459,7 +459,7 @@ func adoptRecord(fs *dropfs.FS, kind, owner string, rec metadb.DropRecord, plan 
 //
 // The drop must already exist: this runs after PUT /api/restore/drops/{id}.
 func (h *handler) restorePutSidecars(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedViewMeta(w, r)
+	v, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}

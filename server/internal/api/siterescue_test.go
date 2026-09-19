@@ -43,7 +43,7 @@ func rescueDrop(t *testing.T, h http.Handler) string {
 // names no file, so the request is rescued by decoding once more and answered
 // with a redirect to the canonical address.
 func TestSiteRescuesADoubleEncodedAddress(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := rescueDrop(t, h)
 
 	for _, tc := range []struct{ req, rel string }{
@@ -81,7 +81,7 @@ func TestSiteRescuesADoubleEncodedAddress(t *testing.T) {
 // same address decodes to lit$.html, which the drop does not hold and which a
 // second decoding cannot change, so it is a plain 404.
 func TestSiteExactMatchBeatsTheRescue(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := rescueDrop(t, h)
 
 	rec := fileGet(t, h, "/site/"+id+"/lit%2524.html")
@@ -100,7 +100,7 @@ func TestSiteExactMatchBeatsTheRescue(t *testing.T) {
 // branch it borrows: without the slash a relative href inside the index would
 // resolve against the parent.
 func TestSiteRescuesADirectory(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := rescueDrop(t, h)
 
 	want := sitePath(id, "d#ir/")
@@ -121,7 +121,7 @@ func TestSiteRescuesADirectory(t *testing.T) {
 // The rescue decodes ONCE. A triply-encoded address, and a path that names
 // nothing however it is decoded, both answer the ordinary 404.
 func TestSiteRescuesOnlyOnce(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	id := rescueDrop(t, h)
 
 	for _, p := range []string{

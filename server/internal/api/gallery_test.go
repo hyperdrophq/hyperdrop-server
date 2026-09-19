@@ -205,7 +205,7 @@ func TestGalleryURLsFollowTheOriginSplit(t *testing.T) {
 		}
 	}
 
-	hd, _ := withDomain(t, "drop.example.com")
+	hd := withDomain(t, "drop.example.com")
 	id2 := newMediaDrop(t, hd, map[string]string{"a.jpg": "x", "b.jpg": "y"})
 	items = galleryItemsOf(t, req(t, hd, "GET", "drop.example.com", "/drop/"+id2).Body.String())
 	for _, it := range items {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -19,7 +18,6 @@ import (
 	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 )
 
 func init() {
@@ -221,24 +219,6 @@ func unmarshal(t *testing.T, rec *httptest.ResponseRecorder, v any) {
 	}
 }
 
-// The fixtures below stand beside a handler whose routes for that area have
-// not moved onto the backend yet: a store of its own, in the shape those
-// tests still read.
-
-func legacyStore(t *testing.T) *store.Store {
-	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st
-}
-
-func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	return New(testBackend(t), "2.0.0", testDomain(t), nil), legacyStore(t)
-}
-
 // errCode reads the machine-readable code out of an error body, which is
 // what a client acts on; the wording beside it is for a person.
 func errCode(t *testing.T, body string) string {
@@ -251,16 +231,4 @@ func errCode(t *testing.T, body string) string {
 		t.Fatalf("decoding error body %q: %v", body, err)
 	}
 	return e.Code
-}
-
-// TestMain removes the throwaway tree the unconverted routes' legacy backends
-// are built under. The suite makes one per handler and several hundred
-// handlers, which without this is several hundred directories left in the
-// system temp directory after every run.
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if legacyRootDir != "" {
-		_ = os.RemoveAll(legacyRootDir)
-	}
-	os.Exit(code)
 }

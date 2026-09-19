@@ -81,7 +81,7 @@ type listingData struct {
 }
 
 func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.loadPublicView(w, r)
+	v, ok := h.loadPublicDrop(w, r)
 	if !ok {
 		return
 	}

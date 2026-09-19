@@ -16,7 +16,7 @@ import (
 // sanitized drop. A name the drop's source lists is refused exactly as an
 // upload there would be.
 func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedView(w, r)
+	v, u, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
@@ -80,7 +80,7 @@ func folderTaken(v dropView, rel string) string {
 // it: DELETE /api/drops/{id}/folders/{path...}. Refused while a stored
 // file sits inside; nothing here deletes files.
 func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedViewMeta(w, r)
+	v, u, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}

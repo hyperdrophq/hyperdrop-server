@@ -2,11 +2,8 @@ package api
 
 import (
 	"archive/tar"
-	"time"
-
 	"bytes"
 	"encoding/json"
-	"hyperdrop/server/internal/store"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -14,6 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // aJPEG returns a real, decodable JPEG of the given size. The thumbnail route
@@ -125,7 +125,7 @@ func TestThumbRefusesASlugTheDropDoesNotHold(t *testing.T) {
 }
 
 func TestThumbNeedsTheOwner(t *testing.T) {
-	h, _ := newTestAPIStore(t)
+	h := newTestAPI(t)
 	id, slug := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
 	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, "", string(aJPEG(t, 8, 8)))
 	if rec.Code != 401 {
@@ -304,7 +304,7 @@ func TestThumbBatchRefusesTooManyEntries(t *testing.T) {
 // purpose, and this pins it for the thumbnail route the way embedread_test
 // pins it for /view.
 func TestAProtectedThumbLoadsAsAnImageAndNotAsAScriptRead(t *testing.T) {
-	h, _ := withDomain(t, "drop.example.com")
+	h := withDomain(t, "drop.example.com")
 	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"Trip","media":true,"password":"pw123"}`)
 	if rec.Code != 201 {
@@ -399,17 +399,17 @@ func TestALinkedTileOlderThanItsFileIsNotCurrent(t *testing.T) {
 	tiles := map[string]time.Time{"s": tileAt}
 	cases := []struct {
 		name string
-		f    store.FileEntry
+		f    fileView
 		want bool
 	}{
-		{"no tile", store.FileEntry{Slug: "x"}, false},
-		{"stored, any age", store.FileEntry{Slug: "s", CommittedAt: &newer}, true},
-		{"linked, file older than tile", store.FileEntry{Slug: "s", Linked: true, CommittedAt: &older}, true},
-		{"linked, file rewritten after the tile", store.FileEntry{Slug: "s", Linked: true, CommittedAt: &newer}, false},
-		{"linked, no date", store.FileEntry{Slug: "s", Linked: true}, true},
+		{"no tile", fileView{File: metadb.File{Slug: "x"}}, false},
+		{"stored, any age", fileView{File: metadb.File{Slug: "s", CommittedAt: &newer}}, true},
+		{"linked, file older than tile", fileView{File: metadb.File{Slug: "s", CommittedAt: &older}, Linked: true}, true},
+		{"linked, file rewritten after the tile", fileView{File: metadb.File{Slug: "s", CommittedAt: &newer}, Linked: true}, false},
+		{"linked, no date", fileView{File: metadb.File{Slug: "s"}, Linked: true}, true},
 	}
 	for _, c := range cases {
-		if got := legacyThumbCurrent(c.f, tiles); got != c.want {
+		if got := thumbCurrent(c.f, tiles); got != c.want {
 			t.Errorf("%s: thumbCurrent = %v, want %v", c.name, got, c.want)
 		}
 	}

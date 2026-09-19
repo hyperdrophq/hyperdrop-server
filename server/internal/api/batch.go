@@ -36,7 +36,7 @@ const (
 // exactly as a single-file PUT would (same staging and commit path → same
 // hashing, dedup, slug minting, quota re-check).
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedViewMeta(w, r)
+	v, u, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
