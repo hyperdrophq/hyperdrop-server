@@ -237,7 +237,6 @@ func isGrantShaped(seg string) bool {
 	return true
 }
 
-
 // grantFor mints a fresh grant for a protected drop, or "" for an open
 // one, whose site addresses carry none.
 func (h *handler) grantFor(sh store.Drop) string {
