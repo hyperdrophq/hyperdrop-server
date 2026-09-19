@@ -1,7 +1,3 @@
-// Package metadb is the server's metadata store: one SQLite file holding
-// drops, files, accounts, tokens, scheduled changes, linked-drop records,
-// gallery metadata and the change journal. It is the only package that
-// contains SQL. Every exported method is exactly one transaction.
 package metadb
 
 import (
