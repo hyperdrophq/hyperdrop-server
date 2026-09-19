@@ -1,7 +1,3 @@
-// Package dropfs is the server's file layer: the one package that reads and
-// writes the data directory apart from the database file. It knows paths,
-// staging, renames, thumbnails, posters, incoming transfers, free space and
-// the boot orphan pass, and nothing about owners, quotas, slugs or expiry.
 package dropfs
 
 import (
