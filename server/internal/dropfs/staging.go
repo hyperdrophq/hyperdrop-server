@@ -84,7 +84,7 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 		return 0, err
 	}
 	h := sha256.New()
-	n, err := f.copyToFile(dst, io.TeeReader(r, h))
+	n, err := f.copyToFile(dst, io.TeeReader(f.touching(id, r), h))
 	if err != nil {
 		removePart(root, rel)
 		return 0, err
@@ -151,7 +151,7 @@ func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session st
 	h := loadPartDigest(root, rel, offset)
 	remaining := total - offset
 	// One byte past the declared remainder detects an oversized body.
-	src := io.Reader(io.LimitReader(r, remaining+1))
+	src := io.Reader(io.LimitReader(f.touching(id, r), remaining+1))
 	if h != nil {
 		src = io.TeeReader(src, h)
 	}

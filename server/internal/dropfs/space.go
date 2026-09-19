@@ -2,6 +2,7 @@ package dropfs
 
 import (
 	"fmt"
+	"io"
 	"syscall"
 	"time"
 
@@ -147,6 +148,34 @@ func (f *FS) TouchReservation(dropID string) {
 		f.reservations[dropID] = r
 	}
 	f.resMu.Unlock()
+}
+
+// touchInterval bounds how often a running copy refreshes its drop's
+// reservation: often enough that a body streaming for hours keeps its hold,
+// rarely enough that the refresh costs nothing.
+var touchInterval = time.Minute
+
+// reservationToucher refreshes the drop's reservation as bytes flow through
+// it, so a long body cannot have its hold swept mid-copy.
+type reservationToucher struct {
+	r    io.Reader
+	f    *FS
+	id   string
+	last time.Time
+}
+
+func (t *reservationToucher) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if now := time.Now(); now.Sub(t.last) >= touchInterval {
+		t.f.TouchReservation(t.id)
+		t.last = now
+	}
+	return n, err
+}
+
+// touching wraps a body so the drop's hold is refreshed while it copies.
+func (f *FS) touching(id string, r io.Reader) io.Reader {
+	return &reservationToucher{r: r, f: f, id: id, last: time.Now()}
 }
 
 // ConsumeReservation shrinks a drop's hold by bytes that have landed on

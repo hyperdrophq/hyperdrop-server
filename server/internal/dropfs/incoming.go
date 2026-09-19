@@ -226,7 +226,7 @@ func (f *FS) Adopt(kind, owner, hash, id, rel string) (int64, error) {
 	if err != nil {
 		return 0, pathErr(err)
 	}
-	n, err := f.copyToFile(dst, src)
+	n, err := f.copyToFile(dst, f.touching(id, src))
 	if err != nil {
 		root.Remove(tmp)
 		return 0, err

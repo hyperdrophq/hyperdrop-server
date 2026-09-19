@@ -2,6 +2,7 @@ package dropfs
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -118,5 +119,80 @@ func TestCheckSpaceAndIdleSweep(t *testing.T) {
 	f.TouchReservation("abcdefghjk")
 	if n := f.SweepReservations(); n != 0 {
 		t.Fatalf("a touched hold survives: swept %d", n)
+	}
+}
+
+// chunkReader yields one chunk per Read and pauses between them, so a test
+// can tell that the clock moved while a copy was running.
+type chunkReader struct{ chunks []string }
+
+func (c *chunkReader) Read(p []byte) (int, error) {
+	if len(c.chunks) == 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(time.Millisecond)
+	n := copy(p, c.chunks[0])
+	c.chunks = c.chunks[1:]
+	return n, nil
+}
+
+func TestACopyInProgressKeepsItsReservationAlive(t *testing.T) {
+	f := openTest(t)
+	// Every chunk refreshes the hold, which is what the interval bounds in
+	// production and what makes the refresh observable here.
+	restore := touchInterval
+	t.Cleanup(func() { touchInterval = restore })
+	touchInterval = 0
+	for _, tc := range []struct {
+		name string
+		copy func(r io.Reader) error
+	}{
+		{"Write", func(r io.Reader) error { _, err := f.Write(testID, "w", r); return err }},
+		{"Append", func(r io.Reader) error { _, err := f.Append(testID, "a", r, 0, 6, "s"); return err }},
+	} {
+		if err := f.Reserve(testID, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		f.resMu.Lock()
+		before := f.reservations[testID].lastActivity
+		f.resMu.Unlock()
+		if err := tc.copy(&chunkReader{chunks: []string{"ab", "cd", "ef"}}); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		f.resMu.Lock()
+		after := f.reservations[testID].lastActivity
+		f.resMu.Unlock()
+		if !after.After(before) {
+			t.Fatalf("%s left the hold untouched since %v", tc.name, before)
+		}
+		f.ReleaseReservation(testID)
+	}
+}
+
+func TestAnAdoptionKeepsTheDestinationReservationAlive(t *testing.T) {
+	f := openTest(t)
+	restore := touchInterval
+	t.Cleanup(func() { touchInterval = restore })
+	touchInterval = 0
+	body := "adopted bytes"
+	h := sha256Hex(body)
+	if _, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body), 0, int64(len(body))); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Reserve(testID, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	f.resMu.Lock()
+	before := f.reservations[testID].lastActivity
+	f.resMu.Unlock()
+	time.Sleep(time.Millisecond)
+	if _, err := f.Adopt(KindRestore, "alice", h, testID, "a.bin"); err != nil {
+		t.Fatal(err)
+	}
+	f.resMu.Lock()
+	after := f.reservations[testID].lastActivity
+	f.resMu.Unlock()
+	if !after.After(before) {
+		t.Fatalf("Adopt left the hold untouched since %v", before)
 	}
 }
