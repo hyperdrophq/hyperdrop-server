@@ -107,16 +107,17 @@ func TestZstdOffsetModeChecksFreeDisk(t *testing.T) {
 	// In offset mode the true remaining size is total-offset regardless of
 	// the transport encoding, so the per-PUT free-disk check must fire even
 	// though the zstd wire length says nothing about the stored size.
-	h, st := newTestAPIStore(t)
-	st.ReservePercent = 10 // reserve = 10 GB of the 100 GB disk
-	st.DiskSpace = func(string) (int64, int64, error) { return 15 << 30, 100 << 30, nil }
+	b := testBackend(t)
+	b.FS.ReservePercent = 10 // reserve = 10 GB of the 100 GB disk
+	b.FS.DiskSpace = func(string) (int64, int64, error) { return 15 << 30, 100 << 30, nil }
+	h := New(b, "2.0.0", testDomain(t), nil)
 	id := createDrop(t, h, "z")
 
 	rec := putRaw(t, h, "/api/drops/"+id+"/files/big.bin", zstdBytes(t, "x"),
 		map[string]string{"Content-Encoding": "zstd",
 			"Upload-Offset": "0", "Upload-Total": strconv.FormatInt(6<<30, 10)})
-	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d body %s, want 413", rec.Code, rec.Body)
+	if rec.Code != http.StatusInsufficientStorage {
+		t.Fatalf("status = %d body %s, want 507", rec.Code, rec.Body)
 	}
 }
 

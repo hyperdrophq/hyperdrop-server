@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 func TestCreateWithExpiryEchoesExpiresAt(t *testing.T) {
@@ -32,18 +32,20 @@ func TestUnexpiredDropServes(t *testing.T) {
 }
 
 func TestExpiredDropGate404(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	past := time.Now().Add(-time.Hour).UTC()
-	sh, err := st.CreateDrop(store.CreateOptions{Name: "x", ExpiresAt: &past})
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{ID: "expiredrop", Name: "x",
+		Owner: metadb.DefaultAdminName, ExpiresAt: &past})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddFile(sh.ID, "a.txt", strings.NewReader("data"), 4, store.CommitMeta{}); err != nil {
+	commitFile(t, b, d.ID, "a.txt", "data")
+	got, err := b.DB.Drop(d.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ := st.Get(sh.ID)
 	slug := got.Files[0].Slug
-	for _, p := range []string{"/drop/" + sh.ID, "/download/" + sh.ID + "/" + slug, "/view/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
+	for _, p := range []string{"/drop/" + d.ID, "/download/" + d.ID + "/" + slug, "/view/" + d.ID + "/" + slug, "/zip/" + d.ID} {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code != 404 {
 			t.Errorf("GET %s on expired drop = %d, want 404", p, rec.Code)
 		}

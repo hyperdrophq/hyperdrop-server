@@ -68,7 +68,6 @@ func TestCrossUserAccessIs404(t *testing.T) {
 		{"PATCH", "/api/drops/" + id, `{"expiresInSeconds":60}`},
 		{"DELETE", "/api/drops/" + id, ""},
 		{"PUT", "/api/drops/" + id + "/files/evil.txt", "boo"},
-		{"POST", "/api/drops/" + id + "/encoded", `{"path":"x","sourceSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","encodeProfile":"p"}`},
 		{"GET", "/api/drops/" + id + "/uploads/a.txt", ""},
 	}
 	for _, c := range cases {

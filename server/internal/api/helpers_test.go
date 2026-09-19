@@ -96,6 +96,15 @@ func commitFile(t *testing.T, b Backend, id, rel, content string) {
 	}
 }
 
+// newTestAPIParts is a handler plus the struct behind it, for a test that
+// needs the request state a route keeps rather than only its routes (the
+// catch name claims in flight).
+func newTestAPIParts(t *testing.T) (http.Handler, *handler) {
+	t.Helper()
+	hd := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
+	return hd.routes(), hd
+}
+
 // testDomain is the domain manager most handler tests pass to New — TLS
 // mode (a public IP) with no domain configured.
 func testDomain(t *testing.T) *domain.Manager {

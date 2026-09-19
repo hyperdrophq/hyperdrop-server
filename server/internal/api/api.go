@@ -79,6 +79,10 @@ type handler struct {
 	// hevc remembers where each movie's `hev1` sample entries are, so the
 	// public view route scans a header once rather than per visitor.
 	hevc hevcCache
+	// claims holds the catch uploads in flight, so a second sender's
+	// colliding name is renamed rather than overwriting the first
+	// (catchclaims.go).
+	claims *catchClaims
 }
 
 // New returns the HTTP handler over b: the rows, the bytes and the server
@@ -231,6 +235,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
 			drain:    make(chan struct{}),
 		},
+		claims: newCatchClaims(),
 		liveDropReg: livedrop.NewRegistry(livedrop.Config{
 			Grace: liveDropGraceFromEnv(), NewID: newLiveDropID(dropid.NewID, liveDropIDExists),
 			NewSlug: dropid.NewSlug,
@@ -263,7 +268,6 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/local-addresses", h.auth(h.localAddresses))
 	mux.Handle("GET /api/me/tokens", h.read(h.listMyTokens))
 	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
-	mux.Handle("GET /api/encodes", h.auth(h.encodeLookup))
 	mux.Handle("PATCH /api/me/password", h.write(h.changeOwnPassword))
 	// Optional TOTP second factor, self-scope. Every mutating one is wrapped
 	// in refuseReadOnly for the password change's reason: a factor enabled
@@ -311,7 +315,6 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/drops/{id}/folders", h.write(h.createFolder))
 	mux.Handle("DELETE /api/drops/{id}/folders/{path...}", h.write(h.deleteFolder))
 	mux.Handle("POST /api/drops/{id}/batch", h.write(h.uploadBatch))
-	mux.Handle("POST /api/drops/{id}/encoded", h.write(h.linkEncodedFile))
 	mux.Handle("PUT /api/drops/{id}/poster", h.write(h.setPoster))
 	// A media drop's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
@@ -656,7 +659,25 @@ type incomingOut struct {
 	By string `json:"by,omitempty"`
 }
 
-func (h *handler) incomingFor(v dropView) []incomingOut { return nil }
+// incomingFor maps a catch's in-flight uploads for the authed DTOs: the
+// claimed names with each staged part measured. Best effort by nature (a
+// racing commit reads 0 for one poll); nil for an ordinary drop so the
+// field stays absent.
+func (h *handler) incomingFor(v dropView) []incomingOut {
+	if !v.Catch {
+		return nil
+	}
+	out := h.claims.incoming(v.ID)
+	for i := range out {
+		if n, err := h.fs.PartSize(v.ID, out[i].Name); err == nil {
+			out[i].Bytes = n
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 // legacyIncomingFor maps a request's in-flight uploads for the authed DTOs;
 // nil for an ordinary drop so the field stays absent.
@@ -870,8 +891,8 @@ func (h *handler) ownedDrop(w http.ResponseWriter, r *http.Request) (store.Drop,
 }
 
 // ownedDropMeta is ownedDrop for the routes that never touch the file
-// list (upload, encoded reuse, batch): a meta-only read, so the ownership gate on
-// the per-file hot path costs O(1) instead of a full entries replay.
+// list: a meta-only read, so the ownership gate on the per-file hot path
+// costs O(1) instead of a full entries replay.
 func (h *handler) ownedDropMeta(w http.ResponseWriter, r *http.Request) (store.Drop, metadb.User, bool) {
 	return h.ownedDropVia(w, r, h.st.GetMeta)
 }
@@ -1620,20 +1641,41 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// commitUpload is the second half of every upload whose bytes are staged:
+// the rename into files/, then the row. The rename comes first because a
+// crash between leaves a pending row and a file nothing serves, which the
+// client's retry overwrites and the stalled sweep removes; the other order
+// would leave a committed row naming bytes that are not there. A row the
+// database refuses (quota, cap, a closed catch) takes its bytes with it.
+func (h *handler) commitUpload(id, rel string, size int64, session string, anonymous bool) (metadb.File, error) {
+	c, err := h.fs.Commit(id, rel, size)
+	if err != nil {
+		return metadb.File{}, err
+	}
+	f, err := h.db.CommitFile(metadb.CommitInput{DropID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
+		Mime: c.Mime, UploadSession: session, Anonymous: anonymous})
+	if err != nil {
+		_ = h.fs.RemoveFile(id, rel)
+		return metadb.File{}, err
+	}
+	h.fs.ConsumeReservation(id, c.Size)
+	return f, nil
+}
+
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	sh, _, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedViewMeta(w, r)
 	if !ok {
 		return
 	}
-	if !h.prepareUpload(w, sh, rel) {
+	if !h.prepareUpload(w, v, rel) {
 		return
 	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
 	// oldpath's public slug and oldpath is removed — links keep working.
 	// ?replaceAll=1: on commit the new file becomes the drop's ONLY file
-	// (slug inheritance per store.ReplaceAll) — whole-drop replacement.
+	// (slug inheritance per metadb.ReplaceAll) — whole-drop replacement.
 	replaces := r.URL.Query().Get("replaces")
 	replaceAll := r.URL.Query().Get("replaceAll") == "1"
 	if replaces != "" && replaceAll {
@@ -1651,20 +1693,8 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	defer cleanup()
 	_ = decoded // decoded bodies still use the original-byte Upload-Total
 
-	// What the client says this file was ENCODED FROM. Query parameters rather
-	// than headers to sit beside ?replaces= and ?replaceAll=, and both are
-	// unverifiable assertions, which is why the index over them is per owner
-	// (see store/sourceindex.go).
-	cm := store.CommitMeta{
-		SourceSHA256:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sourceSha256"))),
-		EncodeProfile: strings.TrimSpace(r.URL.Query().Get("encodeProfile")),
-		UploadSession: r.Header.Get("Upload-Session"),
-	}
-	if !validSourceMeta(cm) {
-		writeError(w, http.StatusBadRequest, "invalid sourceSha256 or encodeProfile")
-		return
-	}
-	if !validUploadSession(cm.UploadSession) {
+	session := r.Header.Get("Upload-Session")
+	if !validUploadSession(session) {
 		writeError(w, http.StatusBadRequest, "invalid Upload-Session")
 		return
 	}
@@ -1688,7 +1718,11 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "body exceeds Upload-Total")
 			return
 		}
-		entry, err := h.st.AddFile(id, rel, body, 0, cm)
+		if _, err := h.fs.Write(id, rel, body); err != nil {
+			h.writeUploadError(w, err)
+			return
+		}
+		entry, err := h.commitUpload(id, rel, 0, session, false)
 		if err != nil {
 			h.writeUploadError(w, err)
 			return
@@ -1700,16 +1734,36 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		h.writeUploadDone(w, entry)
 		return
 	}
-	entry, committed, err := h.st.AddFileAt(id, rel, body, offset, total, cm)
-	var oe *store.OffsetError
+	if offset == 0 {
+		// A resume was admitted when it started; a fresh start is checked
+		// once, before a byte lands.
+		if err := h.admitBytes(u, id, total); err != nil {
+			writeDBError(w, err)
+			return
+		}
+		// The pending row first, so a drop whose only file is arriving is
+		// never seen empty by the sweep that removes empty drops. A path
+		// the manifest already declared keeps its row and its slug.
+		if _, err := h.db.DeclareFile(id, rel, total); err != nil {
+			writeDBError(w, err)
+			return
+		}
+	}
+	n, err := h.fs.Append(id, rel, body, offset, total, session)
+	var oe *dropfs.OffsetError
 	switch {
 	case errors.As(err, &oe):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
 	case err != nil:
 		h.writeUploadError(w, err)
-	case !committed:
-		writeJSON(w, http.StatusAccepted, map[string]any{"offset": entry.Size})
+	case n < total:
+		writeJSON(w, http.StatusAccepted, map[string]any{"offset": n})
 	default:
+		entry, err := h.commitUpload(id, rel, total, session, false)
+		if err != nil {
+			h.writeUploadError(w, err)
+			return
+		}
 		entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
 		if !ok {
 			return
@@ -1720,89 +1774,48 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
 // whole-drop collapse) after a committed upload, returning the entry with
-// its final (inherited) slug. ok=false means it already wrote an error
-// response.
-func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string, replaceAll bool, entry store.FileEntry) (store.FileEntry, bool) {
+// its final (inherited) slug and removing the bytes and tiles of what it
+// replaced. ok=false means it already wrote an error response.
+func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string, replaceAll bool, entry metadb.File) (metadb.File, bool) {
 	if replaces == "" && !replaceAll {
 		return entry, true
 	}
-	var sh store.Drop
-	var err error
+	// The paths and slugs the rows are about to lose, read before the write:
+	// afterwards there is nothing left to name the bytes and the tiles.
+	before, err := h.db.Drop(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return entry, false
+	}
+	var d metadb.Drop
 	if replaceAll {
-		sh, err = h.st.ReplaceAll(id, rel)
+		d, err = h.db.ReplaceAll(id, rel)
 	} else {
-		sh, err = h.st.ReplaceEntry(id, rel, replaces)
+		d, err = h.db.ReplaceEntry(id, rel, replaces)
 	}
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrBadRequest):
+		case errors.Is(err, metadb.ErrNotFound), errors.Is(err, metadb.ErrBadRequest):
 			writeError(w, http.StatusBadRequest, err.Error())
 		default:
 			writeError(w, http.StatusInternalServerError, err.Error())
 		}
 		return entry, false
 	}
-	for _, f := range sh.Files {
+	for _, f := range before.Files {
+		if f.Path == rel || (!replaceAll && f.Path != replaces) {
+			continue
+		}
+		_ = h.fs.RemoveFile(id, f.Path)
+		h.fs.RemoveThumb(id, f.Slug)
+	}
+	for _, f := range d.Files {
 		if f.Path == rel {
 			entry = f
 			break
 		}
 	}
 	return entry, true
-}
-
-// linkEncodedFile commits an earlier encode owned by this account into a new
-// drop. This is narrowly scoped encode reuse, not a general content-hash
-// upload shortcut.
-func (h *handler) linkEncodedFile(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Path          string `json:"path"`
-		SourceSHA256  string `json:"sourceSha256"`
-		EncodeProfile string `json:"encodeProfile"`
-	}
-	sh, user, ok := h.ownedDropMeta(w, r)
-	if !ok {
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || json.Unmarshal(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	if !h.prepareUpload(w, sh, req.Path) {
-		return
-	}
-	cm := store.CommitMeta{
-		SourceSHA256:  strings.ToLower(strings.TrimSpace(req.SourceSHA256)),
-		EncodeProfile: strings.TrimSpace(req.EncodeProfile),
-	}
-	if !validSourceMeta(cm) || cm.SourceSHA256 == "" {
-		writeError(w, http.StatusBadRequest, "invalid sourceSha256 or encodeProfile")
-		return
-	}
-	sha, ok := h.st.EncodeFor(user.Username, cm.SourceSHA256, cm.EncodeProfile)
-	if !ok {
-		writeError(w, http.StatusNotFound, "no encode for that source")
-		return
-	}
-	size := h.st.BlobSize(sha)
-	if size <= 0 {
-		writeError(w, http.StatusNotFound, "no blob")
-		return
-	}
-	entry, err := h.st.LinkExisting(r.PathValue("id"), req.Path, sha, size, cm)
-	switch {
-	case errors.Is(err, store.ErrNoBlob):
-		writeError(w, http.StatusNotFound, "no blob")
-	case errors.Is(err, store.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
-	case errors.Is(err, store.ErrBadRequest):
-		writeError(w, http.StatusBadRequest, err.Error())
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
-	default:
-		h.writeUploadDone(w, entry)
-	}
 }
 
 // spaceMessage keeps the server-wide detail (how much room is left, how much
@@ -1818,10 +1831,9 @@ func spaceMessage(err error, isAdmin bool) string {
 }
 
 // storeErrStatus maps a store error onto the HTTP status, the machine-readable
-// code and the message an upload reports. ONE table: the single-file route and
-// the batch route answer the same store calls and must answer them alike, and
-// the code half of that contract is what clients branch on (ServerErrorText).
-// The batch route used to carry its own copy without the codes at all.
+// code and the message the restore routes report. The code half of that
+// contract is what clients branch on (ServerErrorText); dbErrStatus is the
+// same table for the routes that answer the database and the file layer.
 func storeErrStatus(err error) (status int, code, msg string) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -1839,22 +1851,17 @@ func storeErrStatus(err error) (status int, code, msg string) {
 	}
 }
 
-// writeUploadError maps store errors to upload HTTP statuses.
+// writeUploadError answers an upload failure through the one error table.
 func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
-	status, code, msg := storeErrStatus(err)
-	if code != "" {
-		writeErrorCode(w, status, code, msg)
-		return
-	}
-	writeError(w, status, msg)
+	writeDBError(w, err)
 }
 
 // writeUploadDone sends the 201 upload response, echoing the stored size (the
 // client hard-fails on mismatch) and the file's public slug.
-func (h *handler) writeUploadDone(w http.ResponseWriter, entry store.FileEntry) {
+func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"path": entry.Path, "size": entry.Size, "slug": entry.Slug,
-		"sha256": entry.SHA256, "viewable": mimetype.Viewable(entry.Mime)})
+		"path": f.Path, "size": f.Size, "slug": f.Slug,
+		"sha256": f.SHA256, "viewable": mimetype.Viewable(f.Mime)})
 }
 
 // uploadStatus tells a resuming client where an upload stands: pending bytes
@@ -1863,7 +1870,7 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, entry store.FileEntry) 
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	sh, _, ok := h.ownedDrop(w, r)
+	v, _, ok := h.ownedView(w, r)
 	if !ok {
 		return
 	}
@@ -1872,8 +1879,8 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid session")
 		return
 	}
-	pending, err := h.st.PendingSize(id, rel)
-	if errors.Is(err, store.ErrBadRequest) {
+	pending, err := h.fs.PartSize(id, rel)
+	if errors.Is(err, dropfs.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1884,22 +1891,20 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	if pending > 0 {
 		// A partial belongs to the session that staged it; anyone else's
 		// resume point is 0 (the PUT would refuse their append anyway).
-		if h.st.PartSession(id, rel) != session {
+		if h.fs.PartSession(id, rel) != session {
 			pending = 0
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"offset": pending, "complete": false})
 		return
 	}
-	for _, f := range sh.Files {
-		if f.Path == rel {
-			// The committing session travels back so a client whose commit
-			// response was lost can tell its own commit from another
-			// device's same-size one.
-			writeJSON(w, http.StatusOK, map[string]any{
-				"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
-				"viewable": mimetype.Viewable(f.Mime), "session": f.UploadSession})
-			return
-		}
+	if f, ok := v.FileByPath(rel); ok && !f.Pending {
+		// The committing session travels back so a client whose commit
+		// response was lost can tell its own commit from another
+		// device's same-size one.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
+			"viewable": mimetype.Viewable(f.Mime), "session": f.UploadSession})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
 }

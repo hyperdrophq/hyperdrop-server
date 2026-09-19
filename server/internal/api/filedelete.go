@@ -23,7 +23,7 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		if full, err := h.st.Get(sh.ID); err == nil {
 			for _, f := range full.Files {
 				if f.Path == r.PathValue("path") && f.Linked {
-					h.refuseLinked(w, sh)
+					h.legacyRefuseLinked(w, sh)
 					return
 				}
 			}

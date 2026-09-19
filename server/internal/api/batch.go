@@ -7,7 +7,7 @@ import (
 	"log"
 	"net/http"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/linked"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -25,7 +25,7 @@ import (
 // a batch is bounded.
 const (
 	// batchMaxFiles bounds entries per request, so one caller can't hold a
-	// connection (and a store lock cadence) indefinitely.
+	// connection (and a write-lock cadence) indefinitely.
 	batchMaxFiles = 2000
 	// batchMaxBytes bounds the ORIGINAL (post-decompression) bytes a single
 	// batch may carry. Quotas still apply per file as it commits.
@@ -33,10 +33,10 @@ const (
 )
 
 // uploadBatch unpacks a tar stream into the drop, committing each entry
-// exactly as a single-file PUT would (same store path → same hashing, dedup,
-// slug minting, quota re-check).
+// exactly as a single-file PUT would (same staging and commit path → same
+// hashing, dedup, slug minting, quota re-check).
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedViewMeta(w, r)
 	if !ok {
 		return
 	}
@@ -82,29 +82,48 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// A batched file takes the source's name rule exactly as a single
 		// PUT does: a name the source already serves is refused, and the
 		// files before it stay committed.
-		if sh.Linked() && h.st.UploadCollidesWithSource(sh, hdr.Name) {
+		if v.Linked() && h.roots != nil && linked.Collides(h.roots, h.dbSpecs(v.Drop), v.Prefixed(), hdr.Name) {
 			h.writeBatchResult(w, http.StatusBadRequest, committed, "path-taken",
 				hdr.Name+": a source already lists under the name "+hdr.Name)
 			return
 		}
-		// Path validation, hashing, dedup, quota re-check and the entry record
-		// all live in the store — the same call the single-file PUT makes, so
-		// a batched file is indistinguishable from an individually uploaded one.
-		// A batch carries many files; a source assertion is per FILE and the
-		// tar header has nowhere to put one, so batched uploads never claim
-		// one. Re-encodes go one file at a time anyway.
-		entry, err := h.st.AddFile(sh.ID, hdr.Name, tr, hdr.Size, store.CommitMeta{})
-		if err != nil {
-			status, code, msg := storeErrStatus(err)
+		// The same admission, staging and commit the single-file PUT makes,
+		// so a batched file is indistinguishable from an individually
+		// uploaded one. The entry is not resumable: one body, one part, one
+		// commit.
+		if err := h.admitBytes(u, v.ID, hdr.Size); err != nil {
+			status, code, msg := dbErrStatus(err)
 			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
 			return
 		}
-		total += entry.Size
-		committed = append(committed, legacyFileOut(entry))
+		if _, err := h.db.DeclareFile(v.ID, hdr.Name, hdr.Size); err != nil {
+			status, code, msg := dbErrStatus(err)
+			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
+			return
+		}
+		n, err := h.fs.Write(v.ID, hdr.Name, io.LimitReader(tr, hdr.Size))
+		if err == nil && n != hdr.Size {
+			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
+				hdr.Name+": batch entry shorter than its header")
+			return
+		}
+		if err != nil {
+			status, code, msg := dbErrStatus(err)
+			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
+			return
+		}
+		f, err := h.commitUpload(v.ID, hdr.Name, hdr.Size, "", false)
+		if err != nil {
+			status, code, msg := dbErrStatus(err)
+			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
+			return
+		}
+		total += f.Size
+		committed = append(committed, toFileOut(fileView{File: f}))
 	}
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.
-	log.Printf("batch: drop %s committed %d files, %d bytes", sh.ID, len(committed), total)
+	log.Printf("batch: drop %s committed %d files, %d bytes", v.ID, len(committed), total)
 	h.writeBatchResult(w, http.StatusOK, committed, "", "")
 }
 

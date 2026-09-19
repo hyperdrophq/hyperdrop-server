@@ -308,12 +308,9 @@ func TestCatchPasswordGate(t *testing.T) {
 // on the authed reads (with the sender's declared total) and disappears
 // when the upload settles.
 func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, hd := newTestAPIParts(t)
 	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
-	_, release, err := st.ClaimCatchName(id, "big.bin", 1000, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, release := hd.claims.claim(id, "big.bin", nil, 1000, "")
 	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), `"incoming"`) ||
 		!strings.Contains(rec.Body.String(), `"big.bin"`) ||
@@ -494,12 +491,9 @@ func TestUploadedByIsCatchOnly(t *testing.T) {
 
 // The owner watching an upload happen sees WHICH sender it belongs to.
 func TestIncomingCarriesTheSender(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, hd := newTestAPIParts(t)
 	id := createCatch(t, h, `{"name":"inbox","catch":true}`)
-	_, release, err := st.ClaimCatchName(id, "big.bin", 1000, "SENDER0123456789012345")
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, release := hd.claims.claim(id, "big.bin", nil, 1000, "SENDER0123456789012345")
 	defer release()
 	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	var out struct {

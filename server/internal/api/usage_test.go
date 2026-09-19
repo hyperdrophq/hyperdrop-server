@@ -52,17 +52,21 @@ func TestUsageEndpointVPS(t *testing.T) {
 }
 
 func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
-	// 50 free of 1000, reserve 100: a 10-byte upload leaves 40 < 100 → 413.
+	// 50 free of 1000, reserve 100: a 10-byte upload leaves 40 < 100, which
+	// is the reserve floor, so it is refused before a byte is staged.
 	h := New(newTestAPIWithDisk(t, 50), "2.0.0", testDomain(t), nil)
 	id := createDrop(t, h, "big")
 
 	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/big.bin", testToken,
 		strings.Repeat("x", 10))
-	if rec.Code != 413 {
-		t.Fatalf("status = %d body %s, want 413", rec.Code, rec.Body)
+	if rec.Code != 507 {
+		t.Fatalf("status = %d body %s, want 507", rec.Code, rec.Body)
 	}
-	if !strings.Contains(rec.Body.String(), "disk almost full") {
-		t.Errorf("body should say disk almost full, got %s", rec.Body)
+	if errCode(t, rec.Body.String()) != "no-space" {
+		t.Errorf("code should be no-space, got %s", rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "in reserve") {
+		t.Errorf("body should name the reserve, got %s", rec.Body)
 	}
 }
 

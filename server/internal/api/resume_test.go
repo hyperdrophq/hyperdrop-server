@@ -1,11 +1,17 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 )
 
 // doReqResume issues a PUT with Upload-Offset/Upload-Total headers.
@@ -180,5 +186,82 @@ func TestUploadRequiresOffsetTotalAndSession(t *testing.T) {
 		if rec.Code != 400 {
 			t.Errorf("%s: status = %d, want 400; body %s", tc.name, rec.Code, rec.Body)
 		}
+	}
+}
+
+// A row the database refuses takes its bytes with it: nothing is left in
+// files/ for a path no entry names, and nothing is left staged either. The
+// anonymous catch PUT is where this matters most, because it skips the
+// advisory admission check (it has no user row to read) and the commit is
+// the only gate the owner's quota has.
+func TestACommitRefusedByTheRowTakesItsBytesWithIt(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	quota := int64(5)
+	if _, err := b.DB.UpdateUser(metadb.DefaultAdminName, metadb.Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	id := createDrop(t, h, "tight")
+	rec := doReqResume(t, h, "/api/drops/"+id+"/files/big.bin", strings.Repeat("x", 10), "0", "10")
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
+		t.Fatalf("over quota = %d %s, want 507 quota", rec.Code, rec.Body)
+	}
+	if _, err := b.FS.Stat(id, "big.bin"); !errors.Is(err, dropfs.ErrNotFound) {
+		t.Fatalf("bytes for a refused commit = %v, want ErrNotFound", err)
+	}
+
+	catch := createCatch(t, h, `{"name":"inbox","catch":true}`)
+	rec = doReq(t, h, "PUT", "/catch/"+catch+"/files/big.bin", "", strings.Repeat("x", 10))
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
+		t.Fatalf("catch over quota = %d %s, want 507 quota", rec.Code, rec.Body)
+	}
+	if _, err := b.FS.Stat(catch, "big.bin"); !errors.Is(err, dropfs.ErrNotFound) {
+		t.Fatalf("catch bytes for a refused commit = %v, want ErrNotFound", err)
+	}
+	d, err := b.DB.Drop(catch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Files) != 0 {
+		t.Fatalf("a refused catch upload left rows behind: %+v", d.Files)
+	}
+	if n, err := b.FS.PartSize(catch, "big.bin"); err != nil || n != 0 {
+		t.Fatalf("staged part after a refused commit = %d (%v), want 0", n, err)
+	}
+}
+
+// A resumed upload keeps what landed and commits the whole file: the part
+// survives between the two requests, status reports it, and the committed
+// hash covers both halves.
+func TestAResumedUploadKeepsItsPart(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createDrop(t, h, "resumed")
+	put := "/api/drops/" + id + "/files/six.bin"
+	if rec := doReqResume(t, h, put, "abc", "0", "6"); rec.Code != 202 {
+		t.Fatalf("first chunk = %d %s, want 202", rec.Code, rec.Body)
+	}
+	if n, err := b.FS.PartSize(id, "six.bin"); err != nil || n != 3 {
+		t.Fatalf("staged part = %d (%v), want 3", n, err)
+	}
+	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/six.bin?session=test-session", testToken, "")
+	var st struct {
+		Offset   int64 `json:"offset"`
+		Complete bool  `json:"complete"`
+	}
+	unmarshal(t, rec, &st)
+	if st.Offset != 3 || st.Complete {
+		t.Fatalf("status between chunks = %+v, want offset 3 complete false", st)
+	}
+	rec = doReqResume(t, h, put, "def", "3", "6")
+	if rec.Code != 201 {
+		t.Fatalf("second chunk = %d %s, want 201", rec.Code, rec.Body)
+	}
+	var done struct {
+		Size   int64  `json:"size"`
+		SHA256 string `json:"sha256"`
+	}
+	unmarshal(t, rec, &done)
+	want := fmt.Sprintf("%x", sha256.Sum256([]byte("abcdef")))
+	if done.Size != 6 || done.SHA256 != want {
+		t.Fatalf("committed = %+v, want size 6 sha %s", done, want)
 	}
 }

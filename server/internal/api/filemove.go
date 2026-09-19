@@ -91,7 +91,7 @@ func (h *handler) moveAllowedInLinked(w http.ResponseWriter, full store.Drop, fr
 			continue
 		}
 		if f.Linked {
-			h.refuseLinked(w, full)
+			h.legacyRefuseLinked(w, full)
 			return false
 		}
 		dests = append(dests, to+f.Path[len(from):])
@@ -114,5 +114,5 @@ func (h *handler) moveAllowedInLinked(w http.ResponseWriter, full store.Drop, fr
 			return taken(to)
 		}
 	}
-	return !h.refuseSourceName(w, full, to)
+	return !h.legacyRefuseSourceName(w, full, to)
 }

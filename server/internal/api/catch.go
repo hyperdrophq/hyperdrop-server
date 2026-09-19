@@ -3,13 +3,15 @@ package api
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"golang.org/x/text/unicode/norm"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/dropid"
 )
 
 // catchNoteLimit caps the message a catch's upload page shows. The
@@ -85,12 +87,12 @@ func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id stri
 // a closed catch renders the page in its closed state rather than 404,
 // so a sender with the link learns the state instead of suspecting a typo.
 func (h *handler) catchPage(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleCatch(r)
+	v, ok := h.visibleCatchView(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	sh, ok = h.enforceAccess(w, r, sh)
+	v, ok = h.enforceAccessView(w, r, v)
 	if !ok {
 		return
 	}
@@ -100,38 +102,38 @@ func (h *handler) catchPage(w http.ResponseWriter, r *http.Request) {
 	// protected catch never reaches here for a bot (the password form
 	// above carries the generic protected card).
 	if isUnfurler(r.UserAgent()) {
-		desc := sh.Note
+		desc := v.Note
 		if desc == "" {
 			desc = "Drop files here from your browser"
 		}
-		h.renderCard(w, h.newCard(r, sh.Name, desc+" · "+cardFooter, "/catch/"+sh.ID))
+		h.renderCard(w, h.newCard(r, v.Name, desc+" · "+cardFooter, "/catch/"+v.ID))
 		return
 	}
 	noIndex(w)
 	// The sender's grouping token rides the uploads below automatically, so
 	// the page's JS never handles an identity of its own.
-	_ = h.visitorSession(w, r, sh.ID)
+	_ = h.visitorSession(w, r, v.ID)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = catchTmpl.Execute(w, catchData{ID: sh.ID, Name: sh.Name,
-		Note: sh.Note, Closed: sh.Closed})
+	_ = catchTmpl.Execute(w, catchData{ID: v.ID, Name: v.Name,
+		Note: v.Note, Closed: v.Closed})
 }
 
 // catchUpload serves PUT /catch/{id}/files/{name}: the anonymous upload.
 // Gate order: catch exists (404) -> password cookie (401 JSON, the page
-// re-establishes it) -> open (403) -> name valid -> caps -> the store's
-// owner-quota/reserve chain, which resolves the owner from the drop meta,
-// so the bytes are charged to the catch's owner.
+// re-establishes it) -> open (403) -> name valid -> caps -> the name claim
+// -> disk room -> the row, which charges the bytes to the catch's OWNER
+// and enforces the link's own caps inside its transaction.
 func (h *handler) catchUpload(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleCatch(r)
+	v, ok := h.visibleCatchView(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if sh.PasswordHash != "" && !h.validAccess(r, sh.ID, sh.PasswordGen) {
+	if v.PasswordHash != "" && !h.validAccess(r, v.ID, v.PasswordGen) {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}
-	if sh.Closed {
+	if v.Closed {
 		writeErrorCode(w, http.StatusForbidden, "closed", "this catch is no longer accepting files")
 		return
 	}
@@ -139,7 +141,7 @@ func (h *handler) catchUpload(w http.ResponseWriter, r *http.Request) {
 	// {name}, but ServeMux hands it the percent-DECODED value, so a %2F
 	// arrives as a slash and must be refused here.
 	name := norm.NFC.String(r.PathValue("name"))
-	if name == "" || strings.Contains(name, "/") || !store.ValidRelPath(name) {
+	if name == "" || strings.Contains(name, "/") || !dropid.ValidRelPath(name) {
 		writeError(w, http.StatusBadRequest, "bad file name")
 		return
 	}
@@ -153,13 +155,13 @@ func (h *handler) catchUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusLengthRequired, "Content-Length required")
 		return
 	}
-	count, bytes := sh.Totals()
-	if sh.MaxFiles > 0 && count >= sh.MaxFiles {
+	count, bytes := v.Totals()
+	if v.MaxFiles > 0 && count >= v.MaxFiles {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "catch-full",
 			"this catch is not accepting more files")
 		return
 	}
-	if sh.MaxBytes > 0 && bytes+r.ContentLength > sh.MaxBytes {
+	if v.MaxBytes > 0 && bytes+r.ContentLength > v.MaxBytes {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "catch-full",
 			"this file does not fit what the catch accepts")
 		return
@@ -167,32 +169,45 @@ func (h *handler) catchUpload(w http.ResponseWriter, r *http.Request) {
 	// The claim renames a colliding basename (blind drop: a second sender
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
-	by := readVisitor(r, sh.ID)
-	chosen, release, err := h.st.ClaimCatchName(sh.ID, name, r.ContentLength, by)
+	by := readVisitor(r, v.ID)
+	full, err := h.db.Drop(v.ID) // the taken set is every path, not a window
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeDBError(w, err)
 		return
 	}
+	taken := make(map[string]bool, len(full.Files))
+	for _, f := range full.Files {
+		taken[f.Path] = true
+	}
+	chosen, release := h.claims.claim(v.ID, name, taken, r.ContentLength, by)
 	defer release()
-	entry, err := h.st.AddFile(sh.ID, chosen, r.Body, r.ContentLength,
-		store.CommitMeta{UploadSession: by})
-	if err != nil {
-		h.writeUploadError(w, err)
+	if err := h.fs.CheckSpace(v.ID, r.ContentLength); err != nil {
+		writeDBError(w, err)
 		return
 	}
-	// Two admitted uploads can race past the byte-cap check together; the
-	// re-read decides after commit, and the loser's file is removed before
-	// it is ever reported accepted.
-	if sh.MaxBytes > 0 {
-		if cur, err := h.st.Get(sh.ID); err == nil {
-			if _, total := cur.Totals(); total > sh.MaxBytes {
-				_, _ = h.st.RemoveFiles(sh.ID, []string{chosen})
-				writeErrorCode(w, http.StatusRequestEntityTooLarge, "catch-full",
-					"this file does not fit what the catch accepts")
-				return
-			}
-		}
+	if _, err := h.db.DeclareFile(v.ID, chosen, r.ContentLength); err != nil {
+		writeDBError(w, err)
+		return
+	}
+	n, err := h.fs.Write(v.ID, chosen, http.MaxBytesReader(w, r.Body, r.ContentLength))
+	if err == nil && n != r.ContentLength {
+		err = fmt.Errorf("%w: body shorter than Content-Length", dropfs.ErrBadRequest)
+	}
+	if err != nil {
+		h.fs.Discard(v.ID, chosen)
+		_ = h.db.RemovePending(v.ID, chosen)
+		writeDBError(w, err)
+		return
+	}
+	// The caps above are advisory: two admitted uploads can race past them
+	// together. CommitFile is where the link's byte and file caps, and the
+	// owner's quota, are decided, inside the writing transaction.
+	f, err := h.commitUpload(v.ID, chosen, r.ContentLength, by, true)
+	if err != nil {
+		_ = h.db.RemovePending(v.ID, chosen)
+		writeDBError(w, err)
+		return
 	}
 	// No slug, no links: an uploader gets nothing it could fetch back.
-	writeJSON(w, http.StatusCreated, map[string]any{"name": entry.Path, "size": entry.Size})
+	writeJSON(w, http.StatusCreated, map[string]any{"name": f.Path, "size": f.Size})
 }

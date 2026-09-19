@@ -217,20 +217,14 @@ func (h *handler) checkSources(w http.ResponseWriter, u metadb.User, sources []s
 
 // refuseSourceName answers 400 for an upload that would list on top of an
 // entry a source already serves, or beneath one of its files
-// (store.UploadCollidesWithSource). A folder the source serves is open: an
-// upload inside it lists beside the folder's own files.
-func (h *handler) refuseSourceName(w http.ResponseWriter, sh store.Drop, rel string) bool {
-	if !h.st.UploadCollidesWithSource(sh, rel) {
-		return false
-	}
-	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
-	return true
+// (linked.Collides). A folder the source serves is open: an upload inside
+// it lists beside the folder's own files.
+func (h *handler) refuseSourceName(w http.ResponseWriter, v dropView, rel string) bool {
+	return h.refuseSourceSpecName(w, h.dbSpecs(v.Drop), v.Prefixed(), rel)
 }
 
-// refuseSourceSpecName answers 400 for an upload that would list on top of
-// an entry a source already serves, or beneath one of its files
-// (linked.Collides). A folder the source serves is open: an upload inside it
-// lists beside the folder's own files.
+// refuseSourceSpecName is refuseSourceName over specs a caller composed
+// itself, for the create path, which has no drop to read them off yet.
 func (h *handler) refuseSourceSpecName(w http.ResponseWriter, specs []linked.SourceSpec, prefixed bool, rel string) bool {
 	if h.roots == nil || !linked.Collides(h.roots, specs, prefixed, rel) {
 		return false
@@ -241,13 +235,31 @@ func (h *handler) refuseSourceSpecName(w http.ResponseWriter, specs []linked.Sou
 
 // prepareUpload is what every upload into a linked drop calls first: the
 // one refusal a source imposes on an upload's name (refuseSourceName).
-func (h *handler) prepareUpload(w http.ResponseWriter, sh store.Drop, rel string) bool {
-	return !sh.Linked() || !h.refuseSourceName(w, sh, rel)
+func (h *handler) prepareUpload(w http.ResponseWriter, v dropView, rel string) bool {
+	return !v.Linked() || !h.refuseSourceName(w, v, rel)
 }
 
 // refuseLinked answers 409 for a write that would put bytes into a linked
 // drop: its content is the folder's, never uploaded.
-func (h *handler) refuseLinked(w http.ResponseWriter, sh store.Drop) bool {
+func (h *handler) refuseLinked(w http.ResponseWriter, v dropView) bool {
+	if !v.Linked() {
+		return false
+	}
+	writeErrorCode(w, http.StatusConflict, "drop-linked", "this drop serves a server folder; add files there instead")
+	return true
+}
+
+// The two below stand beside the routes whose drop is still the store's.
+
+func (h *handler) legacyRefuseSourceName(w http.ResponseWriter, sh store.Drop, rel string) bool {
+	if !h.st.UploadCollidesWithSource(sh, rel) {
+		return false
+	}
+	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
+	return true
+}
+
+func (h *handler) legacyRefuseLinked(w http.ResponseWriter, sh store.Drop) bool {
 	if !sh.Linked() {
 		return false
 	}

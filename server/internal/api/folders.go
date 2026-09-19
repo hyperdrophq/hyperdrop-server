@@ -39,7 +39,7 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if h.refuseSourceName(w, full, rel) {
+		if h.legacyRefuseSourceName(w, full, rel) {
 			return
 		}
 	}
