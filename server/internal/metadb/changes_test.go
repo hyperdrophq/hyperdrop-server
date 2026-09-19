@@ -1,7 +1,10 @@
 package metadb
 
 import (
+	"database/sql"
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -119,5 +122,41 @@ func TestCursorAfterATotalPruneDoesNotReset(t *testing.T) {
 	b, err := db.Since(cursor, "alice", false, 10)
 	if err != nil || b.Reset || len(b.Changes) != 0 {
 		t.Fatalf("since the watermark: %+v, %v", b, err)
+	}
+}
+
+func TestConsecutiveChangesToOneDropCoalesce(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	start, _ := db.Cursor()
+	a := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "a"})
+	for i := 0; i < 5; i++ {
+		if _, err := db.DeclareFile(a.ID, fmt.Sprintf("f%d", i), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "b"})
+	if _, err := db.DeclareFile(a.ID, "later", 1); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := db.Since(start, "alice", false, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The table holds one row for a's burst, one for b and one for a
+	// again; Since reports the newest row per drop, so it answers b then a.
+	var ids []string
+	for _, c := range batch.Changes {
+		ids = append(ids, c.DropID)
+	}
+	if strings.Join(ids, ",") != b.ID+","+a.ID {
+		t.Fatalf("rows %v", ids)
+	}
+	var n int
+	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`SELECT count(*) FROM changes`).Scan(&n) }); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("changes rows %d", n)
 	}
 }

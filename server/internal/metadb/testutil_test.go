@@ -1,6 +1,8 @@
 package metadb
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 	"time"
 )
@@ -19,3 +21,25 @@ func openTest(t *testing.T) *DB {
 
 // at is a fixed instant tests use so stored times compare exactly.
 var at = time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
+
+// hashOf is the SHA-256 of a body, as a file row carries it.
+func hashOf(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// fileSlug answers the slug a drop minted for one of its paths.
+func fileSlug(t *testing.T, db *DB, id, path string) string {
+	t.Helper()
+	d, err := db.Drop(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range d.Files {
+		if f.Path == path {
+			return f.Slug
+		}
+	}
+	t.Fatalf("drop %s holds no %q", id, path)
+	return ""
+}

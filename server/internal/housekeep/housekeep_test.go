@@ -275,8 +275,10 @@ func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
 	d := x.drop(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "a", "b")
 	time.Sleep(20 * time.Millisecond)
+	// The create and the upload touch one drop back to back, so the
+	// journal holds the single row they coalesced into.
 	res := x.pass(time.Now().Add(metadb.ChangesRetention + time.Hour))
-	if res.Incoming != 1 || res.Changes < 2 || res.ChangesErr != nil || res.OptimizeErr != nil {
+	if res.Incoming != 1 || res.Changes < 1 || res.ChangesErr != nil || res.OptimizeErr != nil {
 		t.Fatalf("aging: %+v", res)
 	}
 	if b, _ := x.db.Since("0", "alice", false, 10); !b.Reset {

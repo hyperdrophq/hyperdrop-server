@@ -136,6 +136,48 @@ func (f *FS) Open(id, rel string) (*os.File, os.FileInfo, error) {
 	return fh, fi, nil
 }
 
+// Stat answers a stored file's info without opening it: a regular file
+// only, through the drop's root, ErrNotFound for anything else.
+func (f *FS) Stat(id, rel string) (os.FileInfo, error) {
+	if !dropid.ValidRelPath(rel) {
+		return nil, ErrNotFound
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	fi, err := root.Stat(fileRel(rel))
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, ErrNotFound
+	}
+	return fi, nil
+}
+
+// CopyFile copies a stored file of one drop into a path of another (or the
+// same) drop, staged under parts/ and committed like an upload, for a
+// restore or a migration that already holds the bytes under another path.
+// Answers the bytes copied.
+func (f *FS) CopyFile(fromID, fromRel, toID, toRel string) (int64, error) {
+	src, fi, err := f.Open(fromID, fromRel)
+	if err != nil {
+		return 0, err
+	}
+	defer src.Close()
+	n, err := f.Write(toID, toRel, src)
+	if err != nil {
+		return 0, err
+	}
+	if n != fi.Size() {
+		f.Discard(toID, toRel)
+		return 0, fmt.Errorf("%w: copied %d of %d bytes", ErrBadRequest, n, fi.Size())
+	}
+	if _, err := f.Commit(toID, toRel, fi.Size()); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // pruneEmptyParents removes emptied directories above rel up to, never
 // including, files/.
 func pruneEmptyParents(r *os.Root, rel string) {

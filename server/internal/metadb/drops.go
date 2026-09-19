@@ -1,9 +1,7 @@
 package metadb
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -90,16 +88,7 @@ type CreateOptions struct {
 }
 
 // newSlug mints a UUIDv4, the public token of one file.
-func newSlug() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	h := hex.EncodeToString(b[:])
-	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-}
+func newSlug() string { return dropid.NewSlug() }
 
 const dropCols = `id, owner, name, folder, entry, media, listing, catch, note, closed, max_bytes, max_files,
 	notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files`

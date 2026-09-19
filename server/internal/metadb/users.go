@@ -17,27 +17,31 @@ import (
 // Token is one device's bearer credential. The raw token is never stored,
 // only its SHA-256.
 type Token struct {
-	ID         string
-	SHA256     string
-	Label      string
-	CreatedAt  time.Time
-	LastUsedAt time.Time // zero when never used
+	ID         string    `json:"id"`
+	SHA256     string    `json:"sha256"`
+	Label      string    `json:"label,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	LastUsedAt time.Time `json:"lastUsedAt,omitzero"` // zero when never used
 }
 
 // User is one account and everything it owns except its drops.
 type User struct {
-	Username, PasswordHash, Role                string
-	CreatedAt                                   time.Time
-	Disabled                                    bool
-	AccountExpiresAt                            *time.Time
-	QuotaBytes, MaxDropBytes, MaxDropTTLSeconds int64
-	NoEmbed                                     bool
-	SourceRoots                                 []string
-	Tokens                                      []Token
-	TOTPSecret                                  string     // "" = off
-	TOTPConfirmedAt                             *time.Time // nil while enrolment is unfinished
-	TOTPLastStep                                int64
-	RecoveryCodesLeft                           int
+	Username          string     `json:"username"`
+	PasswordHash      string     `json:"passwordHash"`
+	Role              string     `json:"role"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	Disabled          bool       `json:"disabled,omitempty"`
+	AccountExpiresAt  *time.Time `json:"accountExpiresAt,omitempty"`
+	QuotaBytes        int64      `json:"quotaBytes,omitempty"`
+	MaxDropBytes      int64      `json:"maxDropBytes,omitempty"`
+	MaxDropTTLSeconds int64      `json:"maxDropTTLSeconds,omitempty"`
+	NoEmbed           bool       `json:"noEmbed,omitempty"`
+	SourceRoots       []string   `json:"sourceRoots,omitempty"`
+	Tokens            []Token    `json:"tokens,omitempty"`
+	TOTPSecret        string     `json:"totpSecret,omitempty"`      // "" = off
+	TOTPConfirmedAt   *time.Time `json:"totpConfirmedAt,omitempty"` // nil while enrolment is unfinished
+	TOTPLastStep      int64      `json:"totpLastStep,omitempty"`
+	RecoveryCodesLeft int        `json:"recoveryCodesLeft,omitempty"`
 }
 
 func (u User) IsAdmin() bool          { return u.Role == RoleAdmin }
@@ -223,7 +227,7 @@ func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, erro
 	} else if !errors.Is(err, ErrUserNotFound) {
 		return User{}, err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
 	if err != nil {
 		return User{}, err
 	}
@@ -386,7 +390,7 @@ func (db *DB) ResetAdmin(name, password string) (chosen string, err error) {
 }
 
 func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
 	if err != nil {
 		return err
 	}
@@ -403,7 +407,7 @@ func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
 	return err
 }
 
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("hyperdrop-timing-dummy"), bcrypt.DefaultCost)
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("hyperdrop-timing-dummy"), BcryptCost)
 
 // Authenticate checks a password. An unknown name still costs one bcrypt
 // compare so timing does not reveal which names exist.
@@ -522,4 +526,138 @@ func (db *DB) RevokeToken(name, tokenID string) error {
 		_, err := tx.Exec(`DELETE FROM tokens WHERE username = ? AND id = ?`, name, tokenID)
 		return err
 	})
+}
+
+// BcryptCost is the work factor of every password hash this package makes.
+// Tests lower it; nothing on a request path writes it.
+var BcryptCost = bcrypt.DefaultCost
+
+// UserRecord is one account as a backup or a migration carries it: the row
+// plus the SHA-256 of each unused recovery code, which User leaves out
+// because a client never sees them.
+type UserRecord struct {
+	User
+	RecoveryCodes []string `json:"recoveryCodes,omitempty"`
+}
+
+// ExportUsers answers every account with its tokens and recovery-code
+// hashes, sorted by username.
+func (db *DB) ExportUsers() (out []UserRecord, err error) {
+	users, err := db.Users()
+	if err != nil {
+		return nil, err
+	}
+	codes := map[string][]string{}
+	if err := db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT username, sha256 FROM recovery_codes ORDER BY username, sha256`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name, hash string
+			if err := rows.Scan(&name, &hash); err != nil {
+				return err
+			}
+			codes[name] = append(codes[name], hash)
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	for _, u := range users {
+		out = append(out, UserRecord{User: u, RecoveryCodes: codes[u.Username]})
+	}
+	return out, nil
+}
+
+// ImportUsers replaces every account with recs in one transaction: the
+// existing accounts, tokens, allowlists and recovery codes are deleted and
+// the records inserted as given (hashes, tokens and dates verbatim). Foreign
+// keys are deferred to the commit, so a drop whose owner is not among recs
+// makes the whole import fail with ErrConflict naming the owner, and
+// nothing changes. Every username and role is validated first.
+func (db *DB) ImportUsers(recs []UserRecord) error {
+	for _, r := range recs {
+		if !ValidUsername(r.Username) {
+			return fmt.Errorf("%w (got %q)", ErrBadName, r.Username)
+		}
+		if !ValidRole(r.Role) {
+			return fmt.Errorf("%w: role %q", ErrBadRequest, r.Role)
+		}
+	}
+	err := db.write(func(tx *sql.Tx) error {
+		// Deferring holds the drops reference until the commit, so the
+		// accounts can go and come back inside one transaction.
+		if _, err := tx.Exec(`PRAGMA defer_foreign_keys = ON`); err != nil {
+			return err
+		}
+		for _, q := range []string{`DELETE FROM recovery_codes`, `DELETE FROM tokens`,
+			`DELETE FROM user_source_roots`, `DELETE FROM users`} {
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+		for _, r := range recs {
+			if err := insertUserRecord(tx, r); err != nil {
+				return err
+			}
+		}
+		// Deleting the accounts cascaded their owner_stats away; the totals
+		// the drops rows already carry are summed back onto them.
+		if _, err := tx.Exec(`INSERT INTO owner_stats(owner, drops, bytes, committed)
+			SELECT owner, count(*), sum(bytes), sum(committed) FROM drops GROUP BY owner`); err != nil {
+			return err
+		}
+		var orphan string
+		err := tx.QueryRow(`SELECT owner FROM drops WHERE owner NOT IN (SELECT username FROM users) ORDER BY owner LIMIT 1`).Scan(&orphan)
+		if err == nil {
+			return fmt.Errorf("%w: a drop is owned by %q, an account the import does not carry", ErrConflict, orphan)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	if err != nil && strings.Contains(err.Error(), "FOREIGN KEY") {
+		return fmt.Errorf("%w: a drop is owned by an account the import does not carry", ErrConflict)
+	}
+	return err
+}
+
+// insertUserRecord writes one exported account and its child rows verbatim.
+func insertUserRecord(tx *sql.Tx, r UserRecord) error {
+	var secret any
+	if r.TOTPSecret != "" {
+		secret = r.TOTPSecret
+	}
+	if _, err := tx.Exec(`INSERT INTO users(username, password_hash, role, created_at, disabled, account_expires_at,
+		quota_bytes, max_drop_bytes, max_drop_ttl_s, no_embed, totp_secret, totp_confirmed_at, totp_last_step)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Username, r.PasswordHash, r.Role, toNS(r.CreatedAt), r.Disabled, toNSPtr(r.AccountExpiresAt),
+		r.QuotaBytes, r.MaxDropBytes, r.MaxDropTTLSeconds, r.NoEmbed, secret, toNSPtr(r.TOTPConfirmedAt),
+		r.TOTPLastStep); err != nil {
+		return err
+	}
+	for _, root := range r.SourceRoots {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO user_source_roots(username, root) VALUES(?, ?)`, r.Username, root); err != nil {
+			return err
+		}
+	}
+	for _, tok := range r.Tokens {
+		var lastUsed any
+		if !tok.LastUsedAt.IsZero() {
+			lastUsed = toNS(tok.LastUsedAt)
+		}
+		if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at, last_used_at) VALUES(?, ?, ?, ?, ?, ?)`,
+			tok.ID, r.Username, tok.SHA256, tok.Label, toNS(tok.CreatedAt), lastUsed); err != nil {
+			return err
+		}
+	}
+	for _, hash := range r.RecoveryCodes {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO recovery_codes(username, sha256) VALUES(?, ?)`, r.Username, hash); err != nil {
+			return err
+		}
+	}
+	return nil
 }

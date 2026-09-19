@@ -224,8 +224,10 @@ func TestDeleteExpiredDropRechecksInsideTheTransaction(t *testing.T) {
 	if ok, err := db.DeleteExpiredDrop("nope", at); ok || err != nil {
 		t.Fatalf("invalid id: %v, %v", ok, err)
 	}
-	if n, del := changeRows(t, db); n != 3 || !del {
-		t.Fatalf("changes: n=%d lastDeleted=%v, want create + expiry edit + deletion", n, del)
+	// The create and the expiry edit coalesce into one row; the deletion
+	// differs in `deleted`, so it takes a row of its own.
+	if n, del := changeRows(t, db); n != 2 || !del {
+		t.Fatalf("changes: n=%d lastDeleted=%v, want the coalesced edit plus the deletion", n, del)
 	}
 }
 

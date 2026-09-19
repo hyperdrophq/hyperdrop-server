@@ -5,6 +5,7 @@ package dropid
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"path"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,41 @@ func ValidID(id string) bool {
 	}
 	for i := 0; i < len(id); i++ {
 		if !strings.ContainsRune(alphabet, rune(id[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+// NewSlug mints a UUIDv4, the public token of one file.
+func NewSlug() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err) // crypto/rand failure is unrecoverable
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+// ValidSlug accepts only the UUIDv4 shape NewSlug mints: 36 characters of
+// lowercase hex and hyphens as 8-4-4-4-12. A slug reaches the file layer
+// from a URL path and becomes a FILENAME, so the check is the same kind of
+// boundary ValidID is.
+func ValidSlug(slug string) bool {
+	if len(slug) != 36 {
+		return false
+	}
+	for i := 0; i < len(slug); i++ {
+		c := slug[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if !strings.ContainsRune("0123456789abcdef", rune(c)) {
 			return false
 		}
 	}

@@ -201,6 +201,7 @@ func TestMarkSeenIsNotAnEdit(t *testing.T) {
 	mustUser(t, db, "alice")
 	c := mustDrop(t, db, CreateOptions{Name: "inbox", Owner: "alice", Catch: true})
 	before, _ := changeRows(t, db)
+	beforeSeq, _ := db.Cursor()
 	if err := db.MarkSeen(c.ID, at); err != nil {
 		t.Fatal(err)
 	}
@@ -208,8 +209,11 @@ func TestMarkSeenIsNotAnEdit(t *testing.T) {
 	if got.ModifiedAt != nil {
 		t.Fatalf("ModifiedAt = %v, want nil after a seen-only update", got.ModifiedAt)
 	}
-	if after, _ := changeRows(t, db); after != before+1 {
-		t.Fatalf("changes went %d to %d, want one row for the seen update", before, after)
+	// The seen update coalesces into the creation's row, so the count
+	// holds and the journal head moves onto the new row.
+	afterSeq, _ := db.Cursor()
+	if after, _ := changeRows(t, db); after != before || afterSeq == beforeSeq {
+		t.Fatalf("changes went %d to %d, head %s to %s, want one coalesced row at a newer seq", before, after, beforeSeq, afterSeq)
 	}
 	if _, err := db.UpdateDrop(c.ID, UpdateOptions{SetName: true, Name: "read"}); err != nil {
 		t.Fatal(err)

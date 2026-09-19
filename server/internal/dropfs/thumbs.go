@@ -9,30 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"hyperdrop/server/internal/dropid"
 )
 
-// ValidSlug accepts only the UUIDv4 shape the database mints for a file: 36
-// characters of lowercase hex and hyphens as 8-4-4-4-12. A slug reaches this
-// package from a URL path and becomes a FILENAME, so the check is the same
-// kind of boundary dropid.ValidID is.
-func ValidSlug(slug string) bool {
-	if len(slug) != 36 {
-		return false
-	}
-	for i := 0; i < len(slug); i++ {
-		c := slug[i]
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if c != '-' {
-				return false
-			}
-			continue
-		}
-		if !strings.ContainsRune("0123456789abcdef", rune(c)) {
-			return false
-		}
-	}
-	return true
-}
+// ValidSlug accepts only the UUIDv4 shape the database mints for a file. A
+// slug reaches this package from a URL path and becomes a FILENAME, so the
+// check is the same kind of boundary dropid.ValidID is.
+func ValidSlug(slug string) bool { return dropid.ValidSlug(slug) }
 
 // ThumbSidecarName is the archive name of one file's tile.
 func ThumbSidecarName(slug string) string { return thumbsDirName + "/" + slug + ".jpg" }

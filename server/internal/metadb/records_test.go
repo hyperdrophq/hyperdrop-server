@@ -1,0 +1,121 @@
+package metadb
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestExportImportRoundTripsEverythingTheRowsHold(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	exp := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	d := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "n", Folder: true, PasswordHash: "h", ExpiresAt: &exp,
+		Files: []PendingFile{{Path: "a/x.txt", Size: 3}, {Path: "b.txt", Size: 1}}})
+	if _, err := db.CommitFile(CommitInput{DropID: d.ID, Path: "a/x.txt", Size: 3, SHA256: hashOf("abc"), Mime: "text/plain"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddFolder(d.ID, "empty"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Schedule(d.ID, Scheduled{Kind: "expiry", ApplyAt: exp, Clear: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetGallery(d.ID, map[string]GalleryItem{fileSlug(t, db, d.ID, "a/x.txt"): {Width: 4, Height: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := db.Export(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Files) != 1 || rec.Files[0].Path != "a/x.txt" || len(rec.Folders) != 1 || len(rec.Scheduled) != 1 || len(rec.Gallery) != 1 {
+		t.Fatalf("export: %+v", rec)
+	}
+	other := openTest(t)
+	mustUser(t, other, "alice")
+	if err := other.Import(rec); err != nil {
+		t.Fatal(err)
+	}
+	again, err := other.Export(d.ID)
+	if err != nil || !reflect.DeepEqual(rec, again) {
+		t.Fatalf("round trip differs:\n%+v\n%+v\n%v", rec, again, err)
+	}
+	fps, err := other.Fingerprints()
+	if err != nil || fps[d.ID] != FingerprintOf(rec) {
+		t.Fatalf("fingerprint: %v %v", fps, err)
+	}
+	// The pending file was left behind on purpose, and the counters agree.
+	got, _ := other.Drop(d.ID)
+	if got.FileCount != 1 || got.Bytes != 3 || got.PasswordGen != rec.PasswordGen {
+		t.Fatalf("imported drop: %+v", got)
+	}
+}
+
+func TestImportReplacesAnExistingDropAndRefusesAnUnknownOwner(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "old"})
+	rec, _ := db.Export(d.ID)
+	rec.Name = "new"
+	if err := db.Import(rec); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.Drop(d.ID); got.Name != "new" {
+		t.Fatalf("name %q", got.Name)
+	}
+	rec.Owner = "nobody"
+	if err := db.Import(rec); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unknown owner: %v", err)
+	}
+}
+
+func TestImportRoundTripsALinkedDropsSourcesFiltersAndSlugs(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "l", Sources: []string{"share/a", "share/b"}})
+	fixed := []string{"x", "y"}
+	if _, err := db.EditFilter(d.ID, []FilterEdit{{Source: "share/a", SetFixed: true, Fixed: true, FixedList: fixed, Hide: []string{"x"}}}); err != nil {
+		t.Fatal(err)
+	}
+	slugs, err := db.AssignSlugs(d.ID, []string{"a/x", "b/z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := db.Export(d.ID)
+	if len(rec.Sources) != 2 || rec.Sources[0].Fixed == nil || len(rec.Sources[0].Hidden) != 1 || !reflect.DeepEqual(rec.Slugs, slugs) {
+		t.Fatalf("export: %+v", rec)
+	}
+	other := openTest(t)
+	mustUser(t, other, "alice")
+	if err := other.Import(rec); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := other.AssignSlugs(d.ID, []string{"a/x", "b/z"}); !reflect.DeepEqual(again, slugs) {
+		t.Fatalf("slugs after import: %v", again)
+	}
+	f, _ := other.Filters(d.ID)
+	if f["share/a"].Fixed == nil || len(*f["share/a"].Fixed) != 2 || len(f["share/a"].Hidden) != 1 {
+		t.Fatalf("filters after import: %+v", f)
+	}
+}
+
+func TestHashLocationFindsOneCommittedFilePerOwner(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	mustUser(t, db, "bob")
+	a := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "a", Files: []PendingFile{{Path: "f", Size: 1}}})
+	h := hashOf("x")
+	if _, err := db.CommitFile(CommitInput{DropID: a.ID, Path: "f", Size: 1, SHA256: h}); err != nil {
+		t.Fatal(err)
+	}
+	if id, p, err := db.HashLocation("alice", h); err != nil || id != a.ID || p != "f" {
+		t.Fatalf("alice: %s %s %v", id, p, err)
+	}
+	if _, _, err := db.HashLocation("bob", h); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob: %v", err)
+	}
+	if id, _, err := db.HashLocation("", h); err != nil || id != a.ID {
+		t.Fatalf("any: %s %v", id, err)
+	}
+}

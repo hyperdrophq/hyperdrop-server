@@ -18,8 +18,16 @@ type Change struct {
 }
 
 // recordChange appends the journal row every mutation owes, inside the
-// mutation's own transaction.
+// mutation's own transaction. Consecutive changes to one drop coalesce into
+// the newest row, so a burst of commits into one drop is one row rather
+// than one per file: only the newest row of the whole table is a
+// candidate, which keeps the order between drops intact, and a reader
+// whose cursor sat on the replaced row re-reads that drop once.
 func recordChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time) error {
+	if _, err := tx.Exec(`DELETE FROM changes WHERE seq = (SELECT max(seq) FROM changes)
+		AND owner = ? AND drop_id = ? AND deleted = ?`, owner, id, deleted); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`INSERT INTO changes(owner, drop_id, deleted, at) VALUES(?, ?, ?, ?)`, owner, id, deleted, toNS(now))
 	return err
 }

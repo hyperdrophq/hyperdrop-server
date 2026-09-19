@@ -116,8 +116,10 @@ func TestRemoveFilesUpdatesCountersAndRefusesUnknownPaths(t *testing.T) {
 	if _, err := db.RemoveFiles(d.ID, []string{"zzz"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown path: %v", err)
 	}
-	if n, _ := changeRows(t, db); n != 4 {
-		t.Fatalf("changes = %d, want create + 2 commits + remove", n)
+	// Create, two commits and the remove all touch one drop back to back,
+	// so the journal coalesces them into a single row.
+	if n, _ := changeRows(t, db); n != 1 {
+		t.Fatalf("changes = %d, want one coalesced row", n)
 	}
 }
 

@@ -298,3 +298,52 @@ func TestRemoveDropReleasesTheHoldEvenWhenTheDirectoryStays(t *testing.T) {
 		t.Fatal("a failed removal kept the reservation")
 	}
 }
+
+func TestStatAnswersRegularFilesOnly(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "docs/note.txt", "hello world")
+	if _, err := f.Commit(testID, "docs/note.txt", 11); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := f.Stat(testID, "docs/note.txt")
+	if err != nil || fi.Size() != 11 || !fi.Mode().IsRegular() {
+		t.Fatalf("Stat: %v, %v", fi, err)
+	}
+	if _, err := f.Stat(testID, "docs/missing.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	if _, err := f.Stat(testID, "docs"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("directory: %v", err)
+	}
+	if _, err := f.Stat(testID, "../x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bad rel: %v", err)
+	}
+}
+
+func TestCopyFileCommitsAnIdenticalCopy(t *testing.T) {
+	f := openTest(t)
+	const other = "jkabcdefgh"
+	stage(t, f, testID, "a", "the bytes")
+	if _, err := f.Commit(testID, "a", 9); err != nil {
+		t.Fatal(err)
+	}
+	n, err := f.CopyFile(testID, "a", other, "d/b")
+	if err != nil || n != 9 {
+		t.Fatalf("CopyFile: %d, %v", n, err)
+	}
+	fh, fi, err := f.Open(other, "d/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fh.Close()
+	data, err := io.ReadAll(fh)
+	if err != nil || string(data) != "the bytes" || fi.Size() != 9 {
+		t.Fatalf("copy: %q, %d, %v", data, fi.Size(), err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dropDir(f, other), partsDirName)); len(entries) != 0 {
+		t.Fatalf("staging left behind: %v", entries)
+	}
+	if _, err := f.CopyFile(testID, "nope", other, "d/c"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing source: %v", err)
+	}
+}
