@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -199,5 +201,39 @@ func TestThumbAcceptsALinkedEntry(t *testing.T) {
 	}
 	if rec := doReq(t, h, "GET", "/thumb/"+d.ID+"/"+slug, "", ""); rec.Code != 200 {
 		t.Fatalf("get thumb = %d", rec.Code)
+	}
+}
+
+// The rows move first, so a rename that fails must put them back: a drop
+// whose bytes stayed where they were goes on listing them there, and the
+// link the caller already sent keeps serving.
+func TestAFailedRenameReturnsTheRowsToTheOldPath(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createDrop(t, h, "docs")
+	slug := uploadGetSlug(t, h, id, "a.txt", "aaa")
+	dir, err := b.FS.DropDir(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory standing where the file would land, with nothing in the
+	// rows to say so: the rename refuses, which is what this asks of it.
+	planted := filepath.Join(dir, "files", "docs", "a.txt")
+	if err := os.MkdirAll(filepath.Join(planted, "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, body := moveReq(t, h, id, testToken, "a.txt", "docs/a.txt")
+	if code != http.StatusInternalServerError {
+		t.Fatalf("move onto a planted directory = %d %s, want 500", code, body)
+	}
+	d, err := b.DB.Drop(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Files) != 1 || d.Files[0].Path != "a.txt" || d.Files[0].Slug != slug {
+		t.Fatalf("rows after the refused move: %+v", d.Files)
+	}
+	rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "aaa" {
+		t.Fatalf("link after the refused move = %d %q", rec.Code, rec.Body.String())
 	}
 }

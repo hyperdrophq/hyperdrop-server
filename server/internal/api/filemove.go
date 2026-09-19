@@ -64,15 +64,20 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeDBError(w, err)
 		return
 	}
-	// Rows first, bytes after: the rows name the new path while the bytes
-	// are still at the old one, and the next move of the same entry, or the
-	// stalled sweep, resolves it. Serving one path from the other's bytes
-	// would be worse than an error the caller can retry.
+	// Rows first, bytes after: for that instant the rows name the new path
+	// while the bytes are still at the old one, and serving one path from
+	// the other's bytes would be worse than an error the caller can retry.
+	// When the bytes refuse to move the rows follow them back, so a failed
+	// move leaves the drop exactly as it stood rather than listing a name
+	// nothing can serve.
 	//
 	// Nothing on disk at `from` is not a failure: a folder RECORD has no
 	// directory of its own, so a move of empty folders moves rows alone.
 	if err := h.fs.Rename(v.ID, from, to); err != nil && !errors.Is(err, dropfs.ErrNotFound) {
 		log.Printf("move %s %s to %s: %v", v.ID, from, to, err)
+		if _, back := h.db.MoveEntries(v.ID, to, from); back != nil {
+			log.Printf("move %s: returning the rows from %s to %s: %v", v.ID, to, from, back)
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
