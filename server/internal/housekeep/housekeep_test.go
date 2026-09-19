@@ -1,0 +1,253 @@
+package housekeep
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
+)
+
+type fixture struct {
+	dir string
+	db  *metadb.DB
+	fs  *dropfs.FS
+	now time.Time
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	fs, err := dropfs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("alice", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{dir: dir, db: db, fs: fs, now: time.Now()}
+}
+
+func (x *fixture) pass(at time.Time) Result {
+	return (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }}).Run()
+}
+
+func (x *fixture) drop(t *testing.T, o metadb.CreateOptions) metadb.Drop {
+	t.Helper()
+	o.Owner = "alice"
+	if o.Name == "" {
+		o.Name = "d"
+	}
+	d, err := x.db.CreateDrop(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func (x *fixture) upload(t *testing.T, id, rel, body string) {
+	t.Helper()
+	if _, err := x.fs.Write(id, rel, strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := x.fs.Commit(id, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.db.CommitFile(metadb.CommitInput{DropID: id, Path: rel, Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (x *fixture) dropDir(id string) string { return filepath.Join(x.dir, "drops", id) }
+
+func gone(t *testing.T, x *fixture, id string) {
+	t.Helper()
+	if _, err := x.db.Drop(id); err == nil {
+		t.Fatalf("%s rows still there", id)
+	}
+	if _, err := os.Stat(x.dropDir(id)); err == nil {
+		t.Fatalf("%s directory still there", id)
+	}
+}
+
+func TestExpiredDropsLoseRowsThenDirectory(t *testing.T) {
+	x := setup(t)
+	soon := x.now.Add(time.Hour)
+	d := x.drop(t, metadb.CreateOptions{ExpiresAt: &soon})
+	x.upload(t, d.ID, "a", "bytes")
+	keep := x.drop(t, metadb.CreateOptions{})
+	x.upload(t, keep.ID, "a", "bytes")
+	res := x.pass(x.now)
+	if res.Expired != 0 || res.Err() != nil {
+		t.Fatalf("not yet: %+v", res)
+	}
+	res = x.pass(x.now.Add(2 * time.Hour))
+	if res.Expired != 1 || res.Err() != nil || !res.Worked() {
+		t.Fatalf("expired: %+v", res)
+	}
+	gone(t, x, d.ID)
+	if _, err := x.db.Drop(keep.ID); err != nil {
+		t.Fatal("an unexpired drop was removed")
+	}
+	if len(res.Lines()) != 1 || !strings.Contains(res.Lines()[0], "expired") {
+		t.Fatalf("Lines = %v", res.Lines())
+	}
+}
+
+func TestDueScheduledChangesAreApplied(t *testing.T) {
+	x := setup(t)
+	d := x.drop(t, metadb.CreateOptions{})
+	x.upload(t, d.ID, "a", "b")
+	if _, err := x.db.Schedule(d.ID, metadb.Scheduled{Kind: metadb.ScheduledPassword, ApplyAt: x.now.Add(time.Hour), PasswordHash: "h"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now); res.Due != 0 {
+		t.Fatalf("not due: %+v", res)
+	}
+	res := x.pass(x.now.Add(2 * time.Hour))
+	if res.Due != 1 || res.DueErr != nil {
+		t.Fatalf("due: %+v", res)
+	}
+	got, _ := x.db.Drop(d.ID)
+	if !got.HasPassword() || len(got.Scheduled) != 0 {
+		t.Fatalf("after apply: %+v", got)
+	}
+}
+
+func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
+	x := setup(t)
+	window := dropfs.AbandonedUploadWindow()
+	d := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "dead", Size: 4}, {Path: "live", Size: 4}, {Path: "never", Size: 4}}})
+	if _, err := x.fs.Append(d.ID, "dead", strings.NewReader("ab"), 0, 4, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.fs.Append(d.ID, "live", strings.NewReader("abc"), 0, 4, "s"); err != nil {
+		t.Fatal(err)
+	}
+	sizeBefore, _ := x.fs.PartSize(d.ID, "dead")
+	// The part's own age is what decides, so the dead one is backdated. The
+	// two staged bodies have different lengths, so backdatePart tells them
+	// apart by size.
+	old := time.Now().Add(-2 * window)
+	backdatePart(t, x, d.ID, "dead", old)
+	later := x.now.Add(2 * window)
+	res := x.pass(later)
+	if res.StalledErr != nil || res.StalledParts != 1 || res.StalledRows != 2 {
+		t.Fatalf("stalled: %+v (dead part gone, dead and never rows gone, live kept)", res)
+	}
+	got, err := x.db.Drop(d.ID)
+	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "live" {
+		t.Fatalf("rows after sweep: %+v, %v", got.Files, err)
+	}
+	if size, _ := x.fs.PartSize(d.ID, "live"); size != 3 {
+		t.Fatal("the live part was discarded")
+	}
+	if size, _ := x.fs.PartSize(d.ID, "dead"); size != 0 || sizeBefore != 2 {
+		t.Fatal("the dead part survived")
+	}
+	if res.Empty != 0 {
+		t.Fatal("a drop with a live upload is not empty")
+	}
+}
+
+// backdatePart sets rel's staged part mtime; the part's name is the hash of
+// the relpath, which is the file layer's business, so the test finds it by
+// asking the layer for rel's staged size and matching that size on disk.
+func backdatePart(t *testing.T, x *fixture, id, rel string, to time.Time) {
+	t.Helper()
+	dir := filepath.Join(x.dropDir(id), "parts")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := x.fs.PartSize(id, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".part") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if fi.Size() == want {
+			if err := os.Chtimes(p, to, to); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("no part for %s", rel)
+}
+
+func TestEmptyDropsAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) {
+	x := setup(t)
+	empty := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "p", Size: 1}}})
+	if _, err := x.fs.Write(empty.ID, "p", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	catch := x.drop(t, metadb.CreateOptions{Catch: true})
+	full := x.drop(t, metadb.CreateOptions{})
+	x.upload(t, full.ID, "a", "b")
+	uploading := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "u", Size: 4}}})
+	if _, err := x.fs.Append(uploading.ID, "u", strings.NewReader("ab"), 0, 4, "s"); err != nil {
+		t.Fatal(err)
+	}
+	folderFirst := x.drop(t, metadb.CreateOptions{})
+	if _, err := x.db.AddFolder(folderFirst.ID, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now); res.Empty != 0 {
+		t.Fatalf("inside the grace: %+v", res)
+	}
+	window := dropfs.AbandonedUploadWindow()
+	backdatePart(t, x, empty.ID, "p", time.Now().Add(-2*window))
+	res := x.pass(x.now.Add(2 * window))
+	if res.Err() != nil || res.Empty != 1 {
+		t.Fatalf("empty sweep: %+v", res)
+	}
+	gone(t, x, empty.ID)
+	for name, id := range map[string]string{"catch": catch.ID, "full": full.ID, "uploading": uploading.ID, "folderFirst": folderFirst.ID} {
+		if _, err := x.db.Drop(id); err != nil {
+			t.Fatalf("%s was swept", name)
+		}
+	}
+	x.fs.SetImporting(true)
+	if res := x.pass(x.now.Add(48 * time.Hour)); res.Empty != 0 {
+		t.Fatal("an import in progress suspends the empty sweep")
+	}
+}
+
+func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
+	x := setup(t)
+	if _, err := x.fs.StageIncoming(dropfs.KindRestore, "alice", strings.Repeat("a", 64), strings.NewReader("ab"), 0, 4); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(x.dir, dropfs.KindRestore, "alice", "aa", strings.Repeat("a", 64)+".part")
+	old := time.Now().Add(-2 * IncomingMaxAge)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	d := x.drop(t, metadb.CreateOptions{})
+	x.upload(t, d.ID, "a", "b")
+	time.Sleep(20 * time.Millisecond)
+	res := x.pass(time.Now().Add(metadb.ChangesRetention + time.Hour))
+	if res.Incoming != 1 || res.Changes < 2 || res.ChangesErr != nil || res.OptimizeErr != nil {
+		t.Fatalf("aging: %+v", res)
+	}
+	if b, _ := x.db.Since("0", "alice", false, 10); !b.Reset {
+		t.Fatal("a cursor from before the prune must reset")
+	}
+}
