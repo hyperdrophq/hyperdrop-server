@@ -455,3 +455,50 @@ func TestRestoreRecordNamesWhatIsNotStagedYet(t *testing.T) {
 		t.Fatal("the refused record landed a row")
 	}
 }
+
+// A file row can outlive the bytes it names, and a restore is what puts
+// them back: the probe asks for the hash again rather than trusting the
+// row, and the record that follows lands the content behind the link the
+// drop already has.
+func TestRestoreAsksAgainForAHashWhoseFileIsGone(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createDrop(t, h, "lost")
+	uploadFile(t, h, testToken, id, "a.txt", "the only copy")
+	backup := doReq(t, h, "GET", "/api/backup", testToken, "")
+	if err := b.FS.RemoveFile(id, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256HexAPI([]byte("the only copy"))
+	hj, _ := json.Marshal(map[string]any{"hashes": []string{hash}})
+	miss := doReq(t, h, "POST", "/api/restore/blobs/missing", testToken, string(hj))
+	if miss.Code != 200 {
+		t.Fatalf("missing probe = %d %s", miss.Code, miss.Body)
+	}
+	var out struct {
+		Missing []string `json:"missing"`
+	}
+	unmarshal(t, miss, &out)
+	if len(out.Missing) != 1 || out.Missing[0] != hash {
+		t.Fatalf("missing = %v, want [%s]", out.Missing, hash)
+	}
+	for did, r := range restoreArchive(t, h, testToken, backup.Body.Bytes()) {
+		if r.Code != 201 {
+			t.Fatalf("record PUT %s: %d %s", did, r.Code, r.Body)
+		}
+	}
+	drop := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	var v struct {
+		Files []struct {
+			Path string `json:"path"`
+			Slug string `json:"slug"`
+		} `json:"files"`
+	}
+	unmarshal(t, drop, &v)
+	if len(v.Files) != 1 {
+		t.Fatalf("files after the restore: %+v", v.Files)
+	}
+	dl := doReq(t, h, "GET", "/download/"+id+"/"+v.Files[0].Slug, "", "")
+	if dl.Code != 200 || dl.Body.String() != "the only copy" {
+		t.Fatalf("restored download = %d %q", dl.Code, dl.Body)
+	}
+}

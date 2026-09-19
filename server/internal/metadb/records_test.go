@@ -109,13 +109,25 @@ func TestHashLocationFindsOneCommittedFilePerOwner(t *testing.T) {
 	if _, err := db.CommitFile(CommitInput{DropID: a.ID, Path: "f", Size: 1, SHA256: h}); err != nil {
 		t.Fatal(err)
 	}
-	if id, p, err := db.HashLocation("alice", h); err != nil || id != a.ID || p != "f" {
+	if id, p, err := db.HashLocation("alice", h, ""); err != nil || id != a.ID || p != "f" {
 		t.Fatalf("alice: %s %s %v", id, p, err)
 	}
-	if _, _, err := db.HashLocation("bob", h); !errors.Is(err, ErrNotFound) {
+	if _, _, err := db.HashLocation("bob", h, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bob: %v", err)
 	}
-	if id, _, err := db.HashLocation("", h); err != nil || id != a.ID {
+	if id, _, err := db.HashLocation("", h, ""); err != nil || id != a.ID {
 		t.Fatalf("any: %s %v", id, err)
+	}
+	// An excluded drop's own rows do not answer, and a second drop holding
+	// the same content does.
+	if _, _, err := db.HashLocation("alice", h, a.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("excluding the only holder: %v", err)
+	}
+	b := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "b", Files: []PendingFile{{Path: "g", Size: 1}}})
+	if _, err := db.CommitFile(CommitInput{DropID: b.ID, Path: "g", Size: 1, SHA256: h}); err != nil {
+		t.Fatal(err)
+	}
+	if id, p, err := db.HashLocation("alice", h, a.ID); err != nil || id != b.ID || p != "g" {
+		t.Fatalf("excluding the first holder: %s %s %v", id, p, err)
 	}
 }

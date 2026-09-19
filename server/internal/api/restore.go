@@ -364,17 +364,41 @@ func planContent(db *metadb.DB, fs *dropfs.FS, kind, owner string,
 			plan.staged[f.SHA256] = true
 			continue
 		}
-		dropID, rel, err := db.HashLocation(owner, f.SHA256)
-		if errors.Is(err, metadb.ErrNotFound) {
-			plan.missing = append(plan.missing, f.SHA256)
-			continue
-		}
+		loc, held, err := heldLocation(db, fs, owner, f.SHA256)
 		if err != nil {
 			return contentPlan{}, err
 		}
-		plan.copyOf[f.SHA256] = fileLoc{dropID: dropID, rel: rel}
+		if !held {
+			plan.missing = append(plan.missing, f.SHA256)
+			continue
+		}
+		plan.copyOf[f.SHA256] = loc
 	}
 	return plan, nil
+}
+
+// heldLocation names a stored file whose bytes are HERE for hash, or false
+// when the rows name none: a row can outlive the file it names (a drop
+// whose bytes were lost, a directory removed under the server), and a plan
+// that trusts such a row writes rows for content nothing can serve and
+// leaves the client no way to send it. The second ask skips the drop the
+// first named, so one broken row cannot hide a good copy beside it.
+func heldLocation(db *metadb.DB, fs *dropfs.FS, owner, hash string) (fileLoc, bool, error) {
+	except := ""
+	for range 2 {
+		dropID, rel, err := db.HashLocation(owner, hash, except)
+		if errors.Is(err, metadb.ErrNotFound) {
+			return fileLoc{}, false, nil
+		}
+		if err != nil {
+			return fileLoc{}, false, err
+		}
+		if _, err := fs.Stat(dropID, rel); err == nil {
+			return fileLoc{dropID: dropID, rel: rel}, true, nil
+		}
+		except = dropID
+	}
+	return fileLoc{}, false, nil
 }
 
 // missingHashes answers the probe route: which of the offered hashes this
@@ -394,19 +418,38 @@ func missingHashes(db *metadb.DB, fs *dropfs.FS, kind, owner string, hashes []st
 	}
 	var absent []string
 	if owner != "" {
-		var err error
-		if absent, err = db.MissingHashes(owner, offered); err != nil {
+		gone, err := db.MissingHashes(owner, offered)
+		if err != nil {
 			return nil, err
 		}
-	} else {
+		rowless := make(map[string]bool, len(gone))
+		for _, hash := range gone {
+			rowless[hash] = true
+		}
+		// A hash the rows report is only here if one of the files those
+		// rows name still has its bytes: the probe answers what the client
+		// must send, so a location that cannot be read is a hash to ask for.
 		for _, hash := range offered {
-			_, _, err := db.HashLocation("", hash)
-			if errors.Is(err, metadb.ErrNotFound) {
+			if rowless[hash] {
 				absent = append(absent, hash)
 				continue
 			}
+			_, held, err := heldLocation(db, fs, owner, hash)
 			if err != nil {
 				return nil, err
+			}
+			if !held {
+				absent = append(absent, hash)
+			}
+		}
+	} else {
+		for _, hash := range offered {
+			_, held, err := heldLocation(db, fs, "", hash)
+			if err != nil {
+				return nil, err
+			}
+			if !held {
+				absent = append(absent, hash)
 			}
 		}
 	}

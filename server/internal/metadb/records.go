@@ -492,12 +492,14 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 
 // HashLocation names one committed file of owner carrying hash ("" owner:
 // any account), for a restore or a migration that already holds the bytes
-// under another path. ErrNotFound when nobody holds it.
-func (db *DB) HashLocation(owner, hash string) (dropID, path string, err error) {
+// under another path. Rows of exceptDrop ("" none) do not count, which is
+// how a caller asks for a second copy once the first location turns out to
+// name a file whose bytes are gone. ErrNotFound when nobody holds it.
+func (db *DB) HashLocation(owner, hash, exceptDrop string) (dropID, path string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		err := tx.QueryRow(`SELECT f.drop_id, f.path FROM files f JOIN drops d ON d.id = f.drop_id
-			WHERE f.pending = 0 AND f.sha256 = ? AND (? = '' OR d.owner = ?)
-			ORDER BY f.drop_id, f.path LIMIT 1`, hash, owner, owner).Scan(&dropID, &path)
+			WHERE f.pending = 0 AND f.sha256 = ? AND (? = '' OR d.owner = ?) AND (? = '' OR f.drop_id <> ?)
+			ORDER BY f.drop_id, f.path LIMIT 1`, hash, owner, owner, exceptDrop, exceptDrop).Scan(&dropID, &path)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
