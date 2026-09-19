@@ -17,7 +17,10 @@ import (
 )
 
 // restoreArchive drives the restore routes from a backup tar, the way the
-// CLI does: preflight, one missing probe, blob PUTs, then record PUTs.
+// CLI does: one missing probe, a preflight for the bytes that probe says are
+// still to come, blob PUTs, then record PUTs. The probe comes first because
+// the preflight answers about what is ABOUT TO UPLOAD, so a re-run whose
+// content all landed asks about zero.
 // Returns the per-record response recorders keyed by drop id.
 func restoreArchive(t *testing.T, h http.Handler, token string, archive []byte) map[string]*httptest.ResponseRecorder {
 	t.Helper()
@@ -27,15 +30,11 @@ func restoreArchive(t *testing.T, h http.Handler, token string, archive []byte) 
 		t.Fatalf("manifest: %v", err)
 	}
 
-	pf := doReq(t, h, "POST", "/api/restore/preflight", token,
-		fmt.Sprintf(`{"schema":%d,"drops":%d,"totalBytes":%d}`, m.Schema, len(m.Drops), m.TotalBytes))
-	if pf.Code != 200 {
-		t.Fatalf("preflight: %d %s", pf.Code, pf.Body)
-	}
-
 	var hashes []string
+	size := map[string]int64{}
 	for _, b := range m.Blobs {
 		hashes = append(hashes, b.SHA256)
+		size[b.SHA256] = b.Size
 	}
 	hj, _ := json.Marshal(map[string]any{"hashes": hashes})
 	miss := doReq(t, h, "POST", "/api/restore/blobs/missing", token, string(hj))
@@ -46,6 +45,16 @@ func restoreArchive(t *testing.T, h http.Handler, token string, archive []byte) 
 		Missing []string `json:"missing"`
 	}
 	unmarshal(t, miss, &missing)
+
+	var missingBytes int64
+	for _, hash := range missing.Missing {
+		missingBytes += size[hash]
+	}
+	pf := doReq(t, h, "POST", "/api/restore/preflight", token,
+		fmt.Sprintf(`{"schema":%d,"drops":%d,"totalBytes":%d}`, m.Schema, len(m.Drops), missingBytes))
+	if pf.Code != 200 {
+		t.Fatalf("preflight: %d %s", pf.Code, pf.Body)
+	}
 
 	for _, hash := range missing.Missing {
 		data, has := bodies["blobs/"+hash]
@@ -346,5 +355,103 @@ func TestRestoreReplacesARecordAndMovesItsContent(t *testing.T) {
 	dl := doReq(t, dst, "GET", "/download/"+first+"/"+rec.Files[0].Slug, "", "")
 	if dl.Code != 200 || dl.Body.String() != "moving bytes" {
 		t.Fatalf("moved file = %d %q", dl.Code, dl.Body)
+	}
+}
+
+// The record PUT is where the account's ceilings are finally enforced: the
+// content was admitted as it arrived, but a record can name content this
+// account already holds and upload nothing at all.
+func TestRestoreRecordRefusedOverQuota(t *testing.T) {
+	src := newTestAPI(t)
+	id := createDrop(t, src, "fat")
+	uploadFile(t, src, testToken, id, "a.txt", "ten bytes!")
+	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
+	_, bodies := tarEntries(t, bytes.NewReader(backup.Body.Bytes()))
+	record := bodies["drops/"+id+".json"]
+
+	dst, b := newTestAPIBackend(t)
+	quota := int64(5)
+	if _, err := b.DB.CreateUser("tiny", "tiny-pw", metadb.RoleUser,
+		metadb.Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := b.DB.MintToken("tiny", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The content is staged by hand: the blob PUT's own admission would
+	// refuse it first, and the ceiling this pins is the RECORD's.
+	if _, err := b.FS.StageIncoming(dropfs.KindRestore, "tiny", sha256HexAPI([]byte("ten bytes!")),
+		strings.NewReader("ten bytes!"), 0, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doReq(t, dst, "PUT", "/api/restore/drops/"+id, tok, string(record))
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
+		t.Fatalf("over-quota record = %d %s, want 507 quota", rec.Code, rec.Body)
+	}
+	if _, err := b.DB.Drop(id); err == nil {
+		t.Fatal("the refused record landed a row")
+	}
+	if _, err := b.FS.Stat(id, "a.txt"); err == nil {
+		t.Fatal("the refused record landed a file")
+	}
+}
+
+// Re-restoring the same record must not be charged twice, or a converged
+// re-run fails on an account that exactly fits.
+func TestRestoreRecordCreditsTheIdItReplaces(t *testing.T) {
+	src := newTestAPI(t)
+	id := createDrop(t, src, "exact")
+	uploadFile(t, src, testToken, id, "a.txt", "ten bytes!")
+	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
+
+	dst, b := newTestAPIBackend(t)
+	quota := int64(10)
+	if _, err := b.DB.CreateUser("snug", "snug-pw", metadb.RoleUser,
+		metadb.Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := b.DB.MintToken("snug", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		for _, r := range restoreArchive(t, dst, tok, backup.Body.Bytes()) {
+			if r.Code != 201 {
+				t.Fatalf("pass %d: %d %s", pass, r.Code, r.Body)
+			}
+		}
+	}
+	if u, err := b.DB.Usage("snug"); err != nil || u.Bytes != 10 {
+		t.Fatalf("usage after two passes = %+v %v, want 10 bytes once", u, err)
+	}
+}
+
+// A record whose content is not here yet leaves the server exactly as it
+// found it, and names what to upload so the client fixes it in one round
+// trip.
+func TestRestoreRecordNamesWhatIsNotStagedYet(t *testing.T) {
+	src := newTestAPI(t)
+	id := createDrop(t, src, "unsent")
+	uploadFile(t, src, testToken, id, "a.txt", "never uploaded to the target")
+	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
+	_, bodies := tarEntries(t, bytes.NewReader(backup.Body.Bytes()))
+
+	dst, b := newTestAPIBackend(t)
+	rec := doReq(t, dst, "PUT", "/api/restore/drops/"+id, testToken, string(bodies["drops/"+id+".json"]))
+	if rec.Code != 409 || errCode(t, rec.Body.String()) != "missing-blobs" {
+		t.Fatalf("record with nothing staged = %d %s, want 409 missing-blobs", rec.Code, rec.Body)
+	}
+	var out struct {
+		Missing []string `json:"missing"`
+	}
+	unmarshal(t, rec, &out)
+	want := sha256HexAPI([]byte("never uploaded to the target"))
+	if len(out.Missing) != 1 || out.Missing[0] != want {
+		t.Fatalf("missing = %v, want [%s]", out.Missing, want)
+	}
+	if _, err := b.DB.Drop(id); err == nil {
+		t.Fatal("the refused record landed a row")
 	}
 }

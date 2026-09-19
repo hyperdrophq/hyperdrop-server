@@ -370,8 +370,6 @@ func TestMigrateStateReportsFingerprints(t *testing.T) {
 	}
 	// The destination answers exactly what the source would fingerprint the
 	// same record as, or the delta pass never converges.
-	rec2 := doReq(t, h, "GET", "/api/migrate/state", tok, "")
-	_ = rec2
 	want, err := b.DB.Export("aB3kD9xQm2")
 	if err != nil {
 		t.Fatal(err)

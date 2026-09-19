@@ -165,7 +165,7 @@ func (m *migration) migratePutDrop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "drop id in the body does not match the path")
 		return
 	}
-	importRecord(m.db, m.fs, w, dropfs.KindMigrate, "", rec, func() {
+	importRecord(m.db, m.fs, w, dropfs.KindMigrate, "", rec, nil, func() {
 		writeJSON(w, http.StatusOK, map[string]any{"id": rec.ID, "files": len(rec.Files)})
 	})
 }

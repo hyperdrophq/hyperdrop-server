@@ -247,9 +247,9 @@ func TestBackupRequiresAuth(t *testing.T) {
 // A gallery's tiles ride the archive too. Without them a restored gallery
 // comes back with no pictures in its grid.
 //
-// The four other shapes a sidecar used to take are not in the stream: a
-// poster is decoration the app regenerates, and the linked slugs, the source
-// filters and the gallery metadata are fields of the record now.
+// A tile is the only shape a sidecar takes here: a poster is decoration the
+// app regenerates, and the linked slugs, the source filters and the gallery
+// metadata are fields of the record.
 func TestBackupCarriesADropTiles(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Trip","media":true}`)

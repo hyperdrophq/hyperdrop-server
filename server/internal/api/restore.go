@@ -83,9 +83,56 @@ func (h *handler) restoreAdmission(u metadb.User, addBytes int64) error {
 	if err != nil {
 		return nil // an unreadable disk is not evidence the restore cannot land
 	}
-	if usable := space.Free - space.Reserve; addBytes > usable {
-		return fmt.Errorf("%w: it has %s usable and this restore needs %s",
-			dropfs.ErrNoSpace, byteText(max(usable, 0)), byteText(addBytes))
+	// Twice the bytes, because they land twice: content is staged under
+	// this transfer's own directory and COPIED into each drop that names
+	// it, and the staged copy stays until the age sweep reclaims it (another
+	// path, or another re-run, may name the same hash). Both halves have to
+	// fit at once.
+	need := 2 * addBytes
+	if usable := space.Free - space.Reserve; need > usable {
+		return fmt.Errorf("%w: it has %s usable and this restore needs %s, the bytes staged and the copy of them the drop keeps",
+			dropfs.ErrNoSpace, byteText(max(usable, 0)), byteText(need))
+	}
+	return nil
+}
+
+// restoreCapacity refuses a record the account has no room for: the bytes
+// the record names, crediting whatever the id it replaces already holds for
+// this owner, against the quota and the per-drop ceiling.
+//
+// The staged content was admitted as it arrived, but a record can name
+// content this account already holds and upload nothing at all, so the row
+// is where the two ceilings are finally enforced. Migration enforces
+// neither: it reproduces a volume that was already within its own limits,
+// and it carries the accounts those limits belong to.
+func (h *handler) restoreCapacity(u metadb.User, rec, prev metadb.DropRecord) error {
+	var size int64
+	for _, f := range rec.Files {
+		size += f.Size
+	}
+	if u.MaxDropBytes > 0 && size > u.MaxDropBytes {
+		return fmt.Errorf("%w: this drop would be %s and the limit for the account is %s per drop",
+			metadb.ErrDropTooBig, byteText(size), byteText(u.MaxDropBytes))
+	}
+	if u.QuotaBytes <= 0 {
+		return nil
+	}
+	// Overwrite credit: re-restoring the same record must not be charged
+	// twice, or a converged re-run fails on an account that exactly fits.
+	var held int64
+	if prev.Owner == u.Username {
+		for _, f := range prev.Files {
+			held += f.Size
+		}
+	}
+	usage, err := h.db.Usage(u.Username)
+	if err != nil {
+		return err
+	}
+	if usage.Bytes-held+size > u.QuotaBytes {
+		left := max(u.QuotaBytes-usage.Bytes+held, 0)
+		return fmt.Errorf("%w: %s of your %s quota is left and this drop needs %s",
+			metadb.ErrQuota, byteText(left), byteText(u.QuotaBytes), byteText(size))
 	}
 	return nil
 }
@@ -181,13 +228,20 @@ func (h *handler) restorePutDrop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An id another account already holds is refused rather than taken over:
-	// a restore is non-destructive on a live multi-user server.
-	if d, err := h.db.DropCapped(rec.ID, 1); err == nil && d.Owner != u.Username {
+	// a restore is non-destructive on a live multi-user server. An id
+	// nothing holds is the ordinary case; anything else is this server
+	// failing to answer, not the caller.
+	switch d, err := h.db.DropCapped(rec.ID, 1); {
+	case err == nil && d.Owner != u.Username:
 		writeErrorCode(w, http.StatusConflict, "owned-elsewhere",
 			"a different account already holds this drop id on this server")
 		return
+	case err != nil && !errors.Is(err, metadb.ErrNotFound):
+		writeDBError(w, err)
+		return
 	}
-	importRecord(h.db, h.fs, w, dropfs.KindRestore, u.Username, rec, func() {
+	admit := func(prev metadb.DropRecord) error { return h.restoreCapacity(u, rec, prev) }
+	importRecord(h.db, h.fs, w, dropfs.KindRestore, u.Username, rec, admit, func() {
 		v, err := h.view(rec.ID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -209,8 +263,23 @@ func (h *handler) restorePutDrop(w http.ResponseWriter, r *http.Request) {
 // Rows go in first, each file follows, and the paths the previous record
 // named and this one does not are removed: bytes no row points at are bytes
 // no quota counts.
+//
+// admit is the caller's last refusal before anything is written, handed the
+// record this one replaces (the zero value for an id nothing holds); nil
+// admits everything.
 func importRecord(db *metadb.DB, fs *dropfs.FS, w http.ResponseWriter, kind, owner string,
-	rec metadb.DropRecord, done func()) {
+	rec metadb.DropRecord, admit func(prev metadb.DropRecord) error, done func()) {
+	prev, err := db.Export(rec.ID)
+	if err != nil && !errors.Is(err, metadb.ErrNotFound) {
+		writeDBError(w, err)
+		return
+	}
+	if admit != nil {
+		if err := admit(prev); err != nil {
+			writeDBError(w, err)
+			return
+		}
+	}
 	plan, err := planContent(db, fs, kind, owner, rec)
 	if err != nil {
 		writeDBError(w, err)
@@ -223,9 +292,11 @@ func importRecord(db *metadb.DB, fs *dropfs.FS, w http.ResponseWriter, kind, own
 			"code":  "missing-blobs", "missing": plan.missing})
 		return
 	}
-	stale := stalePaths(db, rec)
+	stale := stalePaths(prev, rec)
 	if err := db.Import(rec); err != nil {
-		if errors.Is(err, metadb.ErrConflict) {
+		// Only the anonymous path can mean this: a restore forces the owner
+		// to the caller, who exists by definition.
+		if errors.Is(err, metadb.ErrConflict) && owner == "" {
 			writeErrorCode(w, http.StatusConflict, "unknown-owner", err.Error())
 			return
 		}
@@ -244,14 +315,10 @@ func importRecord(db *metadb.DB, fs *dropfs.FS, w http.ResponseWriter, kind, own
 	done()
 }
 
-// stalePaths names the stored files the drop holds now that the incoming
-// record does not: an id being replaced keeps its directory, and the paths
-// the new record drops would otherwise stay there forever.
-func stalePaths(db *metadb.DB, rec metadb.DropRecord) []string {
-	prev, err := db.Export(rec.ID)
-	if err != nil {
-		return nil
-	}
+// stalePaths names the stored files the record being replaced holds and the
+// incoming one does not: an id being replaced keeps its directory, and the
+// paths the new record drops would otherwise stay there forever.
+func stalePaths(prev, rec metadb.DropRecord) []string {
 	keep := make(map[string]bool, len(rec.Files))
 	for _, f := range rec.Files {
 		keep[f.Path] = true
