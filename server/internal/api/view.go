@@ -238,6 +238,29 @@ func (h *handler) view(id string) (dropView, error) {
 	return v, nil
 }
 
+// viewMeta reads a drop's IDENTITY and nothing else: the row's own fields
+// with at most one file entry and NO source walk. It is the read for a route
+// that needs only the id, the owner, the password, the kind and the expiry,
+// which is what the two sidecar images (a gallery tile, a card poster) need:
+// their bytes are named by a slug and bounded by dropfs.ValidSlug, never by
+// the drop's file list.
+//
+// The walk is the whole point of leaving it out. A gallery fires one tile
+// request per picture, and composing a LINKED drop costs a full source walk
+// plus a slug-assigning WRITE transaction, so gating tiles through it made a
+// 200-picture linked gallery 200 walks and 200 writes for every fresh viewer.
+//
+// SourceMissing stays false on such a view, which is what the gate wants
+// here: neither route serves a file of the drop, so an unreadable source has
+// nothing to say about whether a sidecar can be answered.
+func (h *handler) viewMeta(id string) (dropView, error) {
+	d, err := h.db.DropCapped(id, 1)
+	if err != nil {
+		return dropView{}, err
+	}
+	return viewOf(d), nil
+}
+
 // viewCapped is view over the windowed read the listing and the feeds use.
 func (h *handler) viewCapped(id string) (dropView, error) {
 	d, err := h.db.DropCapped(id, listMaxFilesPerDrop)

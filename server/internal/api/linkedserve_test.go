@@ -152,21 +152,12 @@ func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
 	}
 	b := testBackendWithRoots(t, roots)
 	h := New(b, "2.0.0", testDomain(t), nil)
-	hd := newHandler(b, "2.0.0", testDomain(t), nil)
-
 	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{"photo/2024"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := hd.view(d.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, ok := v.FileByPath("a.jpg")
-	if !ok || !a.Linked {
-		t.Fatalf("a.jpg = %+v, want a linked entry", a)
-	}
+	a := linkedEntry(t, h, d.ID, "a.jpg")
 	rec := doReq(t, h, "GET", "/download/"+d.ID+"/"+a.Slug, "", "")
 	if rec.Code != 200 || rec.Body.String() != "AAAA" {
 		t.Fatalf("download: %d %q", rec.Code, rec.Body.String())
@@ -179,7 +170,9 @@ func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
 	}
 	// The bytes are read live, never copied: rewriting the file on the
 	// server changes what the same link serves.
-	os.WriteFile(filepath.Join(vol, "photo", "2024", "a.jpg"), []byte("AAAAAAAA"), 0o644)
+	if err := os.WriteFile(filepath.Join(vol, "photo", "2024", "a.jpg"), []byte("AAAAAAAA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if rec := doReq(t, h, "GET", "/download/"+d.ID+"/"+a.Slug, "", ""); rec.Body.String() != "AAAAAAAA" {
 		t.Fatal("served stale bytes: the drop must read the file live")
 	}
@@ -192,5 +185,77 @@ func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), name) {
 			t.Errorf("zip lacks %s", name)
 		}
+	}
+}
+
+// linkedEntry reads one of a linked drop's entries back through the owner's
+// own drop route, which is where a linked entry's slug is minted. It asserts
+// the entry really is linked, so a test built on it cannot pass against an
+// upload of the same name.
+func linkedEntry(t *testing.T, h http.Handler, id, rel string) struct {
+	Path   string `json:"path"`
+	Slug   string `json:"slug"`
+	Linked bool   `json:"linked"`
+} {
+	t.Helper()
+	var d struct {
+		Files []struct {
+			Path   string `json:"path"`
+			Slug   string `json:"slug"`
+			Linked bool   `json:"linked"`
+		} `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &d)
+	for _, f := range d.Files {
+		if f.Path == rel {
+			if !f.Linked {
+				t.Fatalf("%s is not a linked entry: %+v", rel, f)
+			}
+			return f
+		}
+	}
+	t.Fatalf("drop %s holds no %s: %+v", id, rel, d.Files)
+	panic("unreachable")
+}
+
+// A gallery fires one tile request per picture, and composing a linked drop
+// costs a source walk plus a slug-assigning write, so the tile route must
+// not resolve the drop through the walk. Proven from the outside: with the
+// source folder GONE, every route that walks it renders the unavailable
+// page, and the tile still comes back as itself.
+func TestALinkedDropsTileIsServedWithoutWalkingTheSource(t *testing.T) {
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	h := New(b, "2.0.0", testDomain(t), nil)
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+		Folder: true, Media: true, Sources: []string{"photo/2024"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := linkedEntry(t, h, d.ID, "a.jpg").Slug
+	tile := aJPEG(t, 24, 18)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+d.ID+"/thumbs/"+slug, testToken,
+		string(tile)); rec.Code != 204 {
+		t.Fatalf("put tile = %d %s", rec.Code, rec.Body)
+	}
+	if err := os.RemoveAll(filepath.Join(vol, "photo")); err != nil {
+		t.Fatal(err)
+	}
+	// The source really is gone, so the assertion below cannot pass by
+	// accident: the listing, which does walk it, says so.
+	if rec := doReq(t, h, "GET", "/drop/"+d.ID, "", ""); !strings.Contains(rec.Body.String(),
+		"not available on this server") {
+		t.Fatalf("listing still resolves the source: %d", rec.Code)
+	}
+	rec := doReq(t, h, "GET", "/thumb/"+d.ID+"/"+slug, "", "")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("tile = %d %q, want the picture", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec.Body.String() != string(tile) {
+		t.Fatalf("tile body is %d bytes, want the %d stored", rec.Body.Len(), len(tile))
 	}
 }

@@ -176,15 +176,15 @@ func clampDuration(v int) int {
 //
 // The gate is /view's, not /card's: a thumbnail is a view of the drop's
 // CONTENT, so a protected drop's thumbnails are behind its password, and
-// visibleDrop keeps an expired drop, a suspended owner and a catch
+// visibleView keeps an expired drop, a suspended owner and a catch
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
-	// The WINDOWED read, not the whole drop: a gallery fires one of these per
-	// file, and nothing here needs the file list. dropfs.ValidSlug (inside
-	// Thumb) is what bounds the path, and a tile whose file was deleted is
-	// deleted with it, so the slug does not have to be re-checked against the
-	// drop on every read.
-	v, ok := h.loadPublicViewVia(w, r, h.viewCapped)
+	// The META read, not the whole drop: a gallery fires one of these per
+	// file, and nothing here needs the file list or a linked drop's walk.
+	// dropfs.ValidSlug (inside Thumb) is what bounds the path, and a tile
+	// whose file was deleted is deleted with it, so the slug does not have to
+	// be re-checked against the drop on every read.
+	v, ok := h.loadPublicViewVia(w, r, h.viewMeta)
 	if !ok {
 		return
 	}

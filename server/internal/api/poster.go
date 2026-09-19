@@ -118,8 +118,16 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, posterMaxBytes+1))
-	if err != nil || len(data) > posterMaxBytes {
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig), err == nil && len(data) > posterMaxBytes:
 		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
+		return
+	case err != nil:
+		// The body stopped arriving (a client that hung up mid-send): that
+		// is the request failing, not the poster being refused, and saying
+		// "too large" would send the caller looking for a smaller picture.
+		writeError(w, http.StatusBadRequest, "reading the request body: "+err.Error())
 		return
 	}
 	switch err := h.fs.SetPoster(v.ID, data); {
@@ -170,8 +178,11 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// visibleView is the canonical public gate: it already answers 404 for an
 	// expired drop and for a suspended or expired OWNER, so a poster cannot
-	// outlive the link it previews.
-	v, ok := h.visibleViewVia(r, h.viewCapped)
+	// outlive the link it previews. The META read, for the reason thumbImage
+	// takes it: the image is a sidecar, so no file list and no source walk is
+	// needed to answer. visibleView rather than loadPublicView, because a
+	// protected drop is REFUSED here rather than shown the password form.
+	v, ok := h.visibleViewVia(r, h.viewMeta)
 	if !ok || v.PasswordHash != "" {
 		http.NotFound(w, r)
 		return
