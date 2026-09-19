@@ -140,10 +140,12 @@ command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
 # already has root over SSH, which is strictly more authority than the account
 # being reset, and every drop on the volume is kept.
 #
-# An admin is any user file carrying the admin role; the first one can be
-# named anything the installer chose, so the file name says nothing.
+# An admin is whatever the server's own `admins` subcommand lists. The
+# binary is the previous install's on a redeploy and absent on a first
+# install, where there is nothing to list either way; the data directory is
+# named because the server's default is a container path.
 has_admin() {
-    grep -lqs '"role": *"admin"' "$DATA_DIR"/users/*.json 2>/dev/null
+    [ -x "$BIN" ] && HYPERDROP_DATA="$DATA_DIR" "$BIN" admins 2>/dev/null | grep -q .
 }
 if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
     fail "admin-exists"
@@ -226,6 +228,9 @@ HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema || rc=$?
 if [ "$rc" != "0" ]; then
     # Restore the previous binary before bailing: the box keeps what worked.
     if [ -f "$BIN.old" ]; then mv -f "$BIN.old" "$BIN"; fi
+    # A volume written by a 2.x server holds a schema file the 3.x server
+    # refuses; the way forward is a fresh directory, not an update.
+    [ -f "$DATA_DIR/schema" ] && fail "data-old"
     [ "$rc" = "3" ] && fail "app-outdated"
     fail "schema-check"
 fi

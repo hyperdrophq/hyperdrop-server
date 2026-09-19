@@ -72,8 +72,10 @@ start)
     "$TARGET/bin/hyperdrop-server" >> "$LOG" 2>&1 &
     echo $! > "$PID"
     # One-shot seeds: once an admin account exists the env values are ignored
-    # by the server anyway, so the copies on disk are pure liability.
-    [ -d "$DATA/users" ] && rm -f "$SEED" "$USER_SEED"
+    # by the server anyway, so the copies on disk are pure liability. The
+    # database is what says a seed has been consumed, because the server
+    # creates it on the boot that reads the seed.
+    [ -f "$DATA/hyperdrop.db" ] && rm -f "$SEED" "$USER_SEED"
     exit 0
     ;;
 stop)

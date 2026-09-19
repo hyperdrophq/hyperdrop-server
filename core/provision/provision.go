@@ -255,10 +255,13 @@ func prepareRemoteDir(session Session) error {
 // to a test VPS, a round trip is worth more than the tidiness of asking two
 // questions separately.
 //
-// An admin is any user file carrying the admin role, under whatever name the
-// installer chose, so the probe greps the role rather than testing for a
-// file name, and prints one marker line per admin with its name.
-const ArchProbeCommand = "uname -m; for f in $(grep -ls '\"role\": *\"admin\"' /var/lib/hyperdrop/users/*.json 2>/dev/null); do echo " + AdminMarker + "$(basename \"$f\" .json); done" +
+// The probe answers three things on separate lines: the machine's
+// architecture, one marker line per admin the volume holds, and the domain
+// the box serves when it has one. An admin is whatever the server's own
+// `admins` subcommand lists, so the binary is guarded: the probe is what
+// picks the build to upload, which means it runs on boxes that have never
+// held a server, and one with no binary has no admin to list either.
+const ArchProbeCommand = "uname -m; test -x /usr/local/bin/hyperdrop-server && HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server admins 2>/dev/null | sed 's/^/" + AdminMarker + "/'" +
 	"; test -f /var/lib/hyperdrop/domain && echo " + DomainMarker + "$(cat /var/lib/hyperdrop/domain) || true"
 
 // AdminMarker prefixes the name of each admin account already on the box.

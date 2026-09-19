@@ -161,6 +161,7 @@ explain() {
         binary-corrupt) say "The downloaded server binary did not match its checksum; nothing was installed. Run the installer again." ;;
         health-rollback) say "The new server never became healthy, so the previous binary was put back. journalctl -u hyperdrop says why." ;;
         app-outdated) say "The data on this box was written by a newer HyperDrop Server than this installer carries. Install the newest version." ;;
+        data-old) say "This box holds data written by a 2.x HyperDrop Server, which 3.0 cannot read. Stop the service, move /var/lib/hyperdrop aside (or delete it if you have a backup), and run this installer again." ;;
         schema-check) say "The server could not read its data directory; journalctl -u hyperdrop says why." ;;
         arch-unsupported) say "HyperDrop Server is built for x86_64 and ARM64 only." ;;
     esac
@@ -231,9 +232,9 @@ case "$arch" in
     *) die "arch-unsupported: HyperDrop Server is built for x86_64 and ARM64; this box is $arch" ;;
 esac
 
-# An admin is any user file carrying the admin role, under whatever name the
-# first install chose.
-if grep -lqs '"role": *"admin"' "$DATA_DIR"/users/*.json 2>/dev/null && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
+# An admin is whatever the server's own `admins` subcommand lists; a box with
+# no server binary yet has none.
+if [ -x /usr/local/bin/hyperdrop-server ] && HYPERDROP_DATA="$DATA_DIR" /usr/local/bin/hyperdrop-server admins 2>/dev/null | grep -q . && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
     explain admin-exists >&2
     exit 1
 fi

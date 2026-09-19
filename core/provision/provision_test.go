@@ -14,9 +14,12 @@ import (
 type fakeVPS struct {
 	// arch is what `uname -m` reports (default x86_64); archExit != 0 makes
 	// the probe itself fail. servedArch records which build was asked for.
-	arch       string
-	archExit   int
-	servedArch string
+	// archProbeOutput, when set, is the probe's WHOLE answer, line by line,
+	// so a test can script the admin and domain marker lines as well.
+	arch            string
+	archExit        int
+	servedArch      string
+	archProbeOutput string
 
 	uploads      map[string][]byte
 	attached     bool     // launcher answers ATTACHED instead of STARTED
@@ -97,6 +100,12 @@ func (s *vpsSession) Execute(cmd string, onLine func(string)) (int, error) {
 		}
 		if v.archExit != 0 {
 			return v.archExit, nil
+		}
+		if v.archProbeOutput != "" {
+			for _, line := range strings.Split(strings.TrimSuffix(v.archProbeOutput, "\n"), "\n") {
+				onLine(line)
+			}
+			return 0, nil
 		}
 		onLine(arch)
 		return 0, nil
@@ -578,6 +587,66 @@ func TestScriptChecksSchemaBeforeRestartingService(t *testing.T) {
 	}
 	if !strings.Contains(Script, "app-outdated") {
 		t.Error("exit 3 no longer maps to app-outdated")
+	}
+}
+
+// A 2.x volume is named by its own label, so the owner is told to move the
+// data directory aside rather than to update the app.
+func TestScriptNamesAnOldDataDirectory(t *testing.T) {
+	for _, want := range []string{"data-old", "$DATA_DIR/schema"} {
+		if !strings.Contains(Script, want) {
+			t.Errorf("the 2.x volume check is missing %q", want)
+		}
+	}
+}
+
+// The probe runs on boxes that have never held a server: it is what picks the
+// build to upload, so it must ask the binary for the admins only when one is
+// there to ask.
+func TestTheArchProbeGuardsTheServerBinary(t *testing.T) {
+	for _, want := range []string{"test -x /usr/local/bin/hyperdrop-server", "admins", AdminMarker} {
+		if !strings.Contains(ArchProbeCommand, want) {
+			t.Errorf("the arch probe is missing %q: %s", want, ArchProbeCommand)
+		}
+	}
+}
+
+// The probe's answer is three kinds of line in one reply, and the parser has
+// to tell them apart.
+func TestTheArchProbeReportsAdminsAndDomain(t *testing.T) {
+	cases := []struct {
+		name       string
+		out        string
+		wantAdmins []string
+		wantDomain string
+		wantBin    string
+	}{
+		{"a box with two admins and a domain",
+			"x86_64\nHYPERDROP-ADMIN:dana\nHYPERDROP-ADMIN:ops\nHYPERDROP-DOMAIN:drops.example\n",
+			[]string{"dana", "ops"}, "drops.example", "gz:amd64"},
+		{"a fresh box that answers the architecture alone",
+			"aarch64\n", nil, "", "gz:arm64"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			v := &fakeVPS{uploads: map[string][]byte{}, archProbeOutput: c.out}
+			bin, found, err := newProv(v).serverBinaryFor(&vpsSession{v: v})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(bin) != c.wantBin {
+				t.Errorf("served %q, want %q", bin, c.wantBin)
+			}
+			if strings.Join(found.Admins, ",") != strings.Join(c.wantAdmins, ",") {
+				t.Errorf("admins %v, want %v", found.Admins, c.wantAdmins)
+			}
+			if found.Domain != c.wantDomain {
+				t.Errorf("domain %q, want %q", found.Domain, c.wantDomain)
+			}
+			if found.HasAdmin() != (len(c.wantAdmins) > 0) {
+				t.Errorf("HasAdmin %v for %v", found.HasAdmin(), found.Admins)
+			}
+		})
 	}
 }
 
