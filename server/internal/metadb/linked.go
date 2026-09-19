@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -198,30 +199,66 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 }
 
 // AssignSlugs returns the slug of every listed linked entry, minting and
-// storing one for each entry that has none, all in one transaction so two
-// concurrent listings cannot mint two slugs for one entry.
+// storing one for each entry that has none.
+//
+// The slugs already stored are read first, and the write transaction opens
+// only for the rels that have none: every public read of a linked drop
+// passes through here, so taking the write lock for a source whose entries
+// all have slugs would serialize a gallery's tile requests behind one
+// another. Each of those rels is read again INSIDE the write, so two
+// listings racing on a new entry still mint one slug for it.
 func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, err error) {
 	out = make(map[string]string, len(rels))
-	err = db.write(func(tx *sql.Tx) error {
-		if !dropid.ValidID(dropID) {
-			return ErrNotFound
+	if !dropid.ValidID(dropID) {
+		return nil, ErrNotFound
+	}
+	var fresh []string
+	stored := func(tx *sql.Tx, rel string) (string, bool, error) {
+		var slug string
+		err := tx.QueryRow(`SELECT slug FROM linked_slugs WHERE drop_id = ? AND rel = ?`, dropID, rel).Scan(&slug)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
 		}
+		return slug, err == nil, err
+	}
+	if err = db.read(func(tx *sql.Tx) error {
 		for _, rel := range rels {
-			var slug string
-			err := tx.QueryRow(`SELECT slug FROM linked_slugs WHERE drop_id = ? AND rel = ?`, dropID, rel).Scan(&slug)
-			if err == sql.ErrNoRows {
-				slug = newSlug()
-				if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
-					return err
-				}
-			} else if err != nil {
+			slug, ok, err := stored(tx, rel)
+			if err != nil {
 				return err
+			}
+			if !ok {
+				fresh = append(fresh, rel)
+				continue
 			}
 			out[rel] = slug
 		}
 		return nil
-	})
-	return
+	}); err != nil {
+		return nil, err
+	}
+	if len(fresh) == 0 {
+		return out, nil
+	}
+	if err = db.write(func(tx *sql.Tx) error {
+		for _, rel := range fresh {
+			slug, ok, err := stored(tx, rel)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				slug = newSlug()
+				if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
+					return err
+				}
+			}
+			out[rel] = slug
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // RekeySlugs rewrites every linked entry's key through rekey, so a slug

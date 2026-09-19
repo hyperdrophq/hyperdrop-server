@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
@@ -20,9 +21,16 @@ type DB struct {
 	w *sql.DB // one connection; every write transaction starts BEGIN IMMEDIATE
 	r *sql.DB // read pool
 
+	// writes counts the write transactions opened, so a test can prove a
+	// read path takes the write lock only when it has something to write.
+	writes atomic.Int64
+
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
 }
+
+// writeCount is what the tests read off that counter.
+func (db *DB) writeCount() int64 { return db.writes.Load() }
 
 func dsn(path string, immediate bool) string {
 	s := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
@@ -92,6 +100,7 @@ func (db *DB) Close() error {
 
 // write runs fn in one immediate transaction on the write connection.
 func (db *DB) write(fn func(tx *sql.Tx) error) error {
+	db.writes.Add(1)
 	tx, err := db.w.Begin()
 	if err != nil {
 		return err

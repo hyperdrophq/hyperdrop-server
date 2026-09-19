@@ -97,3 +97,51 @@ func TestRekeySlugsMovesTheWholeMapAndKeepsTheSlug(t *testing.T) {
 		t.Fatalf("bad id: %v", err)
 	}
 }
+
+// Every public read of a linked drop assigns slugs, so a listing whose
+// entries all have one must not take the write lock, and neither call
+// touches the change journal: a slug is not a change to the drop.
+func TestAssignSlugsWritesOnlyForEntriesWithNoSlug(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
+	rels := []string{"photos/a.jpg", "photos/b.jpg"}
+	before := db.writeCount()
+	first, err := db.AssignSlugs(d.ID, rels)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("first assign: %v, %v", first, err)
+	}
+	minted := db.writeCount()
+	if minted != before+1 {
+		t.Fatalf("minting took %d write transactions, want 1", minted-before)
+	}
+	b, err := db.Since("0", "alice", false, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := b.Next
+	again, err := db.AssignSlugs(d.ID, rels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db.writeCount() != minted {
+		t.Fatalf("a second assign took %d write transactions, want none", db.writeCount()-minted)
+	}
+	for _, rel := range rels {
+		if again[rel] != first[rel] || again[rel] == "" {
+			t.Fatalf("slugs must be stable: %v vs %v", again, first)
+		}
+	}
+	// A third call for one known and one new entry mints the new one alone.
+	mixed, err := db.AssignSlugs(d.ID, []string{"photos/a.jpg", "photos/c.jpg"})
+	if err != nil || mixed["photos/a.jpg"] != first["photos/a.jpg"] || mixed["photos/c.jpg"] == "" {
+		t.Fatalf("mixed assign: %v, %v", mixed, err)
+	}
+	after, err := db.Since(seq, "alice", false, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Changes) != 0 {
+		t.Fatalf("assigning slugs recorded %d change(s)", len(after.Changes))
+	}
+}
