@@ -258,3 +258,29 @@ func newTestAPIStoreUsers(t *testing.T) (http.Handler, *store.Store, *users.Mana
 	h, st := newTestAPIStore(t)
 	return h, st, legacyUsers(t)
 }
+
+// errCode reads the machine-readable code out of an error body, which is
+// what a client acts on; the wording beside it is for a person.
+func errCode(t *testing.T, body string) string {
+	t.Helper()
+	var e struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &e); err != nil {
+		t.Fatalf("decoding error body %q: %v", body, err)
+	}
+	return e.Code
+}
+
+// TestMain removes the throwaway tree the unconverted routes' legacy backends
+// are built under. The suite makes one per handler and several hundred
+// handlers, which without this is several hundred directories left in the
+// system temp directory after every run.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if legacyRootDir != "" {
+		_ = os.RemoveAll(legacyRootDir)
+	}
+	os.Exit(code)
+}

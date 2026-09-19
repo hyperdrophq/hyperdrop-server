@@ -7,7 +7,7 @@ import "net/http"
 // stale access cookie is a 401 the page script reacts to by reloading
 // (which then shows the form).
 func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleDrop(r)
+	sh, ok := h.visibleView(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "drop not found")
 		return
@@ -45,7 +45,7 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 			if measurePartials || f.Slug == wantSlug {
 				// Best-effort: a racing commit or fs error reads as 0 — the
 				// next poll corrects it.
-				if n, err := h.st.PartSize(sh.ID, f.Path); err == nil {
+				if n, err := h.fs.PartSize(sh.ID, f.Path); err == nil {
 					st.Bytes = n
 				}
 			}

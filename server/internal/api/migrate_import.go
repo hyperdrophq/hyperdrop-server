@@ -96,7 +96,7 @@ func (m *migration) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Sweepers stay off until finalize: see store.Store.importing.
-	m.st.SetImporting(true)
+	m.fs.SetImporting(true)
 	log.Printf("migrate: import session open for source %s", in.SourceServerID)
 	writeJSON(w, http.StatusOK, map[string]any{"token": s.Token, "openedAt": s.OpenedAt})
 }
@@ -325,7 +325,7 @@ func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	m.st.SetImporting(false)
+	m.fs.SetImporting(false)
 	if m.ddns != nil {
 		m.ddns.Start(context.Background())
 	}

@@ -138,14 +138,6 @@ func (h *handler) restorePutDrop(w http.ResponseWriter, r *http.Request) {
 			"this drop's expiry has passed since the backup was taken")
 		return
 	}
-	// The ceiling counts DROPS, so only a record that would add one is
-	// refused at capacity; overwriting an existing id adds none.
-	if h.st.AtCapacity() {
-		if _, err := h.st.GetMeta(sh.ID); errors.Is(err, store.ErrNotFound) {
-			writeErrorCode(w, http.StatusInsufficientStorage, capacityCode, capacityMessage(h.st))
-			return
-		}
-	}
 	restored, err := h.st.RestoreDrop(u.Username, sh)
 	var mb *store.MissingBlobsError
 	switch {

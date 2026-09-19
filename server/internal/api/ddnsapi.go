@@ -74,7 +74,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep retries alive even when the first claim or publication fails.
 	defer h.ddns.Start(context.Background())
-	if err := choose(ctx, req.Name, h.st.ServerID()); err != nil {
+	if err := choose(ctx, req.Name, h.fs.ServerID()); err != nil {
 		var serviceErr *ddns.ServiceError
 		if errors.As(err, &serviceErr) {
 			if serviceErr.Code == "account-required" {

@@ -559,18 +559,6 @@ func main() {
 	if err := st.BuildIndexes(); err != nil {
 		log.Fatalf("building drop indexes: %v", err)
 	}
-	// The drop ceiling and, when it has been passed, the fact that this
-	// server is serving a WINDOW. Both go to the log because journald is the
-	// one diagnostic an owner has when the app cannot reach the box, and a
-	// degraded server that says nothing looks exactly like a healthy one
-	// whose drops have gone missing.
-	if max := st.MaxDrops(); max > 0 {
-		log.Printf("drop index: %d drops, ceiling %d", st.CountDrops(), max)
-	}
-	if over := st.OverCapacity(); over > 0 {
-		log.Printf("drop index: DEGRADED - %s. Delete drops, or move to a server with more memory.",
-			api.DegradedMessage(over))
-	}
 	// The startup pass runs in the background: its heavyweight member is the
 	// first blob-GC walk, which is advisory cleanup and already safe to run
 	// concurrently with serving (it takes the same locks as the 5-minute

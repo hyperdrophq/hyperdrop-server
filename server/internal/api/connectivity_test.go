@@ -9,14 +9,9 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/store"
 )
 
 func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	b := testBackend(t)
 	um := b.DB
 	guest := seedUser(t, um, "guest")
@@ -58,7 +53,7 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 	if s.Snapshot().Custom.Secrets["token"] != "sensitive-provider-token" {
 		t.Fatal("credential was not persisted")
 	}
-	st.SetReadOnly(true)
+	b.FS.SetReadOnly(true)
 	if rec := doReq(t, h, "PUT", "/api/connectivity", testToken, string(data)); rec.Code != 409 {
 		t.Fatalf("read-only config: %d", rec.Code)
 	}

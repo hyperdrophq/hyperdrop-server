@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"testing"
+	"time"
 )
 
 type changesResp struct {
@@ -83,29 +84,32 @@ func TestChangesIsOwnerScoped(t *testing.T) {
 	}
 }
 
-func TestChangesTombstonesADropTheJournalNamesButTheStoreLacks(t *testing.T) {
-	// The journal can name a drop the store no longer holds: it was deleted
-	// between the journal write and this read, and coalescing may have eaten
-	// the tombstone entry. The handler answers with a deletion either way.
-	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
-	routes := h.routes()
+// A cursor older than the rows the prune has removed cannot be honoured:
+// the journal no longer knows what happened in between, so the answer is
+// reset and the client re-walks GET /api/drops once.
+func TestChangesAnswersResetWhenTheCursorFellBehindThePrune(t *testing.T) {
+	h, b := newTestAPIBackend(t)
 
-	rec := doReq(t, routes, "GET", "/api/drops/changes", testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/changes", testToken, "")
 	var boot changesResp
 	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
 		t.Fatal(err)
 	}
+	createDrop(t, h, "before the prune")
+	if _, err := b.DB.PruneChanges(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 
-	h.watch.journal.Record("admin", "no-such-id", false)
-
-	rec = doReq(t, routes, "GET", "/api/drops/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
+	rec = doReq(t, h, "GET", "/api/drops/changes?since="+url.QueryEscape(boot.Cursor), testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
 	var after changesResp
-	json.Unmarshal(rec.Body.Bytes(), &after)
-	if after.Reset || len(after.Changes) != 1 || after.Changes[0].Deleted != "no-such-id" {
-		t.Fatalf("changes = %+v, want the no-such-id tombstone", after)
+	if err := json.Unmarshal(rec.Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Reset || after.Cursor == "" {
+		t.Fatalf("changes = %+v, want reset with a cursor to continue from", after)
 	}
 }
 

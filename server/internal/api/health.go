@@ -2,9 +2,8 @@ package api
 
 // The server's own verdict on whether it is in trouble, so a self-hosted box
 // can say so before it is too late. This product has no console: if the
-// server runs out of disk, of memory, or of index budget, the owner's only
-// chance of hearing about it is the app, and the app can only report what the
-// server tells it.
+// server runs out of disk or of memory, the owner's only chance of hearing
+// about it is the app, and the app can only report what the server tells it.
 //
 // Thresholds, deliberately, not trends: a projection needs a history file and
 // a rate, and the failure it would catch (a slow fill) is caught by the warn
@@ -12,10 +11,9 @@ package api
 
 import (
 	"fmt"
-	"hyperdrop/server/internal/bytefmt"
-	"runtime"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/bytefmt"
+	"hyperdrop/server/internal/dropfs"
 )
 
 // Health levels, ordered: a verdict takes the worst of its signals.
@@ -28,21 +26,18 @@ const (
 // Reason codes. Stable strings: clients word them for the user, so renaming
 // one silently downgrades a warning to "something is wrong".
 const (
-	reasonDiskLow      = "disk-low"
-	reasonMemoryLow    = "memory-low"
-	reasonDropsHigh    = "drops-high"
-	reasonIndexEvicted = "index-degraded"
+	reasonDiskLow   = "disk-low"
+	reasonMemoryLow = "memory-low"
 )
 
-// Signal thresholds. Disk is measured against the store's own system reserve
-// (max(10%, 1 GB)) rather than a flat percentage, because that reserve is
-// already the line below which uploads start failing: warning at twice it
+// Signal thresholds. Disk is measured against the file layer's own system
+// reserve (max(10%, 1 GB)) rather than a flat percentage, because that reserve
+// is already the line below which uploads start failing: warning at twice it
 // means "you have about as much room again as the server insists on keeping".
 const (
 	diskWarnReserveMultiple = 2.0
 	memWarnFraction         = 0.15
 	memCriticalFraction     = 0.08
-	dropsWarnFraction       = 0.75
 )
 
 type healthReason struct {
@@ -62,17 +57,6 @@ type healthInputs struct {
 	ReserveBytes int64
 	MemTotal     int64
 	MemAvailable int64
-	Drops        int
-	MaxDrops     int
-	// AdmissionLimit is the count at which the server actually starts
-	// refusing new drops. Critical is defined as "reached it", rather than
-	// as a fraction of MaxDrops that merely happens to be near it: the two
-	// were separate constants and disagreed, so a server refusing creation
-	// could report itself healthy (measured live at a small ceiling: 2 of 3
-	// drops, creation answering 507, health "ok").
-	AdmissionLimit int
-	// OverCapacity > 0 means the index is a window onto the volume.
-	OverCapacity int
 }
 
 func worse(a, b string) string {
@@ -119,22 +103,6 @@ func evaluateHealth(in healthInputs) healthVerdict {
 				"%s of memory available out of %s", byteText(in.MemAvailable), byteText(in.MemTotal)))
 		}
 	}
-
-	// Index headroom. Reported before the refusals start, so "you are nearly
-	// full" arrives while there is still room to act.
-	if in.OverCapacity > 0 {
-		add(healthCritical, reasonIndexEvicted, DegradedMessage(in.OverCapacity))
-	} else if in.MaxDrops > 0 {
-		switch {
-		case in.AdmissionLimit > 0 && in.Drops >= in.AdmissionLimit:
-			add(healthCritical, reasonDropsHigh, fmt.Sprintf(
-				"%d of %d drops: this server is no longer accepting new ones",
-				in.Drops, in.MaxDrops))
-		case float64(in.Drops) >= float64(in.MaxDrops)*dropsWarnFraction:
-			add(healthWarn, reasonDropsHigh, fmt.Sprintf(
-				"%d of the %d drops this server has memory for", in.Drops, in.MaxDrops))
-		}
-	}
 	return v
 }
 
@@ -145,28 +113,9 @@ func evaluateHealth(in healthInputs) healthVerdict {
 func byteText(n int64) string { return bytefmt.Decimal(n) }
 
 // health gathers the live numbers and evaluates them.
-func (h *handler) healthVerdict(du store.DiskUsage, memTotal, memAvail int64) healthVerdict {
+func (h *handler) healthVerdict(sp dropfs.Space, memTotal, memAvail int64) healthVerdict {
 	return evaluateHealth(healthInputs{
-		FreeBytes: du.FreeBytes, ReserveBytes: du.ReserveBytes,
+		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,
 		MemTotal: memTotal, MemAvailable: memAvail,
-		Drops: h.st.CountDrops(), MaxDrops: h.st.MaxDrops(),
-		AdmissionLimit: h.st.AdmissionLimit(),
-		OverCapacity:   h.st.OverCapacity(),
 	})
-}
-
-// indexReport is the measured cost of the index, not a figure derived from
-// the per-drop constant: an unforeseen allocation or unusually long drop
-// names have to show up as real pressure rather than be hidden by the model.
-func indexReport(st *store.Store) map[string]any {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	out := map[string]any{
-		"degraded":  st.Degraded(),
-		"heapBytes": int64(m.HeapAlloc),
-	}
-	if limit := store.MemoryLimit(); limit > 0 {
-		out["limitBytes"] = limit
-	}
-	return out
 }

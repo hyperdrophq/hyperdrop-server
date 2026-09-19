@@ -103,12 +103,15 @@ func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http
 type Server struct {
 	http.Handler
 	h *handler
+	// drainOnce keeps Drain idempotent: the drain channel is closed once,
+	// and a second SIGTERM must not panic on a closed channel.
+	drainOnce sync.Once
 }
 
 // Drain releases every parked long-poll (the drop watch and the stream job
 // polls) and makes later ones answer immediately.
 func (s *Server) Drain() {
-	s.h.watch.changes.Drain()
+	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveDropReg.Drain()
 }
 
@@ -166,10 +169,27 @@ func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.
 	return &Server{Handler: h.routes(), h: h}
 }
 
-// legacyBackend builds the store and users manager the unconverted routes
-// still call, in a throwaway directory. Removed with the last of those routes.
-func legacyBackend() (*store.Store, *users.Manager) {
+// legacyRoot is the one throwaway directory this process puts every legacy
+// backend under, made on first use. A server makes a single handler, so this
+// is one directory either way; a test binary makes hundreds, and one root to
+// remove is the difference between a tidy temp directory and hundreds of
+// stray trees. legacyRootDir names it for the test binary's own cleanup.
+var legacyRootDir string
+
+var legacyRoot = sync.OnceValue(func() string {
 	dir, err := os.MkdirTemp("", "hyperdrop-legacy-*")
+	if err != nil {
+		panic(err)
+	}
+	legacyRootDir = dir
+	return dir
+})
+
+// legacyBackend builds the store and users manager the unconverted routes
+// still call, in a throwaway directory of its own so two handlers never share
+// an account or a drop. Removed with the last of those routes.
+func legacyBackend() (*store.Store, *users.Manager) {
+	dir, err := os.MkdirTemp(legacyRoot(), "backend-*")
 	if err != nil {
 		panic(err)
 	}
@@ -208,8 +228,8 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		},
 		dl: newDownloads(),
 		watch: watchState{
-			changes:  newChangeTracker(),
 			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
+			drain:    make(chan struct{}),
 		},
 		liveDropReg: livedrop.NewRegistry(livedrop.Config{
 			Grace: liveDropGraceFromEnv(), NewID: newLiveDropID(dropid.NewID, liveDropIDExists),
@@ -220,9 +240,6 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		upd.ServerID = b.FS.ServerID
 		upd.Enabled = func() bool { return !b.FS.Importing() && !b.FS.ReadOnly() }
 	}
-	// h.watch.changes.instance is 16 hex chars, so it holds no colon and the
-	// journal's cursor parse (split on the first colon) can never misread it.
-	h.watch.journal = newChangeJournal(h.watch.changes.instance)
 	return h
 }
 
@@ -264,7 +281,7 @@ func (h *handler) routes() http.Handler {
 	// inside the handler (password + a second factor), because it grants root
 	// on the box and a bearer token alone must not.
 	mux.Handle("POST /api/server/update", h.adminWrite(h.updateServer))
-	mux.Handle("POST /api/drops", h.mintWrite(h.createDrop))
+	mux.Handle("POST /api/drops", h.write(h.createDrop))
 	mux.Handle("GET /api/drops", h.read(h.listDrops))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
 	// regardless of registration order (pinned by a test).
@@ -273,7 +290,7 @@ func (h *handler) routes() http.Handler {
 	// Literal segments, same ServeMux rule as /watch: POST /api/drops/{id}
 	// does not exist, but a future one must not swallow these.
 	mux.Handle("POST /api/drops/delete", h.write(h.deleteDrops))
-	mux.Handle("POST /api/drops/edit", h.heavyWrite(h.editDrops))
+	mux.Handle("POST /api/drops/edit", h.write(h.editDrops))
 	mux.Handle("GET /api/drops/{id}", h.read(h.getDrop))
 	mux.Handle("GET /api/sources", h.read(h.listSources))
 	mux.Handle("GET /api/sources/browse", h.read(h.browseSource))
@@ -285,16 +302,16 @@ func (h *handler) routes() http.Handler {
 	// probe is a read and stays answerable while frozen.
 	mux.Handle("POST /api/restore/preflight", h.write(h.restorePreflight))
 	mux.Handle("POST /api/restore/blobs/missing", h.auth(h.restoreBlobsMissing))
-	mux.Handle("PUT /api/restore/blobs/{hash}", h.heavyWrite(h.restorePutBlob))
-	mux.Handle("PUT /api/restore/drops/{id}", h.heavyWrite(h.restorePutDrop))
-	mux.Handle("PUT /api/restore/drops/{id}/sidecars", h.heavyWrite(h.restorePutSidecars))
-	mux.Handle("PUT /api/drops/{id}/files/{path...}", h.heavyWrite(h.uploadFile))
+	mux.Handle("PUT /api/restore/blobs/{hash}", h.write(h.restorePutBlob))
+	mux.Handle("PUT /api/restore/drops/{id}", h.write(h.restorePutDrop))
+	mux.Handle("PUT /api/restore/drops/{id}/sidecars", h.write(h.restorePutSidecars))
+	mux.Handle("PUT /api/drops/{id}/files/{path...}", h.write(h.uploadFile))
 	mux.Handle("DELETE /api/drops/{id}/files/{path...}", h.write(h.deleteFile))
 	mux.Handle("POST /api/drops/{id}/move", h.write(h.moveFile))
 	mux.Handle("POST /api/drops/{id}/folders", h.write(h.createFolder))
 	mux.Handle("DELETE /api/drops/{id}/folders/{path...}", h.write(h.deleteFolder))
-	mux.Handle("POST /api/drops/{id}/batch", h.heavyWrite(h.uploadBatch))
-	mux.Handle("POST /api/drops/{id}/encoded", h.heavyWrite(h.linkEncodedFile))
+	mux.Handle("POST /api/drops/{id}/batch", h.write(h.uploadBatch))
+	mux.Handle("POST /api/drops/{id}/encoded", h.write(h.linkEncodedFile))
 	mux.Handle("PUT /api/drops/{id}/poster", h.write(h.setPoster))
 	// A media drop's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
@@ -304,7 +321,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/downloads", h.auth(h.dropDownloads))
 	mux.Handle("GET /api/drops/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/drops/{id}/uploads/{path...}", h.auth(h.uploadStatus))
-	mux.Handle("PATCH /api/drops/{id}", h.heavyWrite(h.updateDrop))
+	mux.Handle("PATCH /api/drops/{id}", h.write(h.updateDrop))
 	mux.Handle("DELETE /api/drops/{id}", h.write(h.deleteDrop))
 	// Live Drops (server/internal/livedrop): relay-only, nothing lands on disk.
 	// Creation is wrapped in refuseReadOnly like every other drop mint: a
@@ -318,10 +335,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/live-drop/{id}", h.write(h.patchLiveDrop))
 	mux.Handle("DELETE /api/live-drop/{id}", h.auth(h.deleteLiveDrop))
 	mux.Handle("GET /api/users", h.adminRead(h.listUsers))
-	mux.Handle("POST /api/users", h.adminHeavyWrite(h.createUser))
+	mux.Handle("POST /api/users", h.adminWrite(h.createUser))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
-	mux.Handle("PATCH /api/users/{name}", h.adminHeavyWrite(h.updateUser))
-	mux.Handle("DELETE /api/users/{name}", h.adminHeavyWrite(h.deleteUser))
+	mux.Handle("PATCH /api/users/{name}", h.adminWrite(h.updateUser))
+	mux.Handle("DELETE /api/users/{name}", h.adminWrite(h.deleteUser))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	// The upload speed probe counts and discards its body, so it is neither
 	// admin-only (guests upload too) nor refused in read-only mode.
@@ -516,15 +533,20 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
-	du, err := h.st.Usage()
+	sp, err := h.fs.Space()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	drops, bytes, err := h.db.Totals()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	out := map[string]any{
-		"mode": "vps", "totalBytes": du.TotalBytes, "usedBytes": du.UsedBytes,
-		"freeBytes": du.FreeBytes, "hyperdropBytes": du.HyperdropBytes,
-		"reservePercent": du.ReservePercent, "reserveBytes": du.ReserveBytes,
+		"mode": "vps", "totalBytes": sp.Total, "usedBytes": sp.Used,
+		"freeBytes": sp.Free, "hyperdropBytes": bytes,
+		"reservePercent": h.fs.ReservePercent, "reserveBytes": sp.Reserve,
 	}
 	// Server health beyond disk: clients turn these into "your server
 	// needs attention" warnings instead of looking broken.
@@ -535,16 +557,12 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 		out["load1"] = load1
 	}
 	// The verdict is computed HERE, not in each client: the thresholds are a
-	// property of the server's own limits (its disk reserve, its index
-	// budget), and three clients deriving them separately would drift.
+	// property of the server's own limits (its disk reserve, the host's
+	// memory), and three clients deriving them separately would drift.
 	// Admin-only, like the rest of /api/usage - a guest reading how close the
 	// box is to failing is a disclosure, not a feature.
-	out["health"] = h.healthVerdict(du, memTotal, memAvail)
-	out["drops"] = map[string]any{
-		"count": h.st.CountDrops(), "max": h.st.MaxDrops(),
-		"overCapacity": h.st.OverCapacity(),
-	}
-	out["index"] = indexReport(h.st)
+	out["health"] = h.healthVerdict(sp, memTotal, memAvail)
+	out["drops"] = map[string]any{"count": drops}
 	writeJSON(w, http.StatusOK, out)
 }
 

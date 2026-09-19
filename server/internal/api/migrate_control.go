@@ -198,7 +198,7 @@ func (m *migration) migrateRollback(w http.ResponseWriter, r *http.Request) {
 	if ct := m.liveController(); ct != nil {
 		ct.Rollback()
 	} else {
-		m.st.SetReadOnly(false)
+		m.fs.SetReadOnly(false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "rolled back"})
 }
@@ -207,7 +207,7 @@ func (m *migration) migrateCancel(w http.ResponseWriter, r *http.Request) {
 	if ct := m.liveController(); ct != nil {
 		ct.Cancel()
 	} else {
-		m.st.SetReadOnly(false)
+		m.fs.SetReadOnly(false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "cancelled"})
 }
@@ -256,7 +256,7 @@ func (m *migration) migrateProbe(w http.ResponseWriter, r *http.Request) {
 // people reach. Its data is untouched — the box is destroyed separately and
 // deliberately, by the operator.
 func (m *migration) migrateFinish(w http.ResponseWriter, r *http.Request) {
-	m.st.SetReadOnly(true)
+	m.fs.SetReadOnly(true)
 	log.Printf("migrate: finished; this server is retired and stays read-only")
 	writeJSON(w, http.StatusOK, map[string]any{"status": "retired"})
 }

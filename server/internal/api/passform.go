@@ -24,7 +24,7 @@ func (h *handler) signAccess(id string, gen int, exp time.Time) string {
 	// "|" is a safe delimiter here because drop IDs are 10-char base58
 	// (crypto/rand) and never contain it.
 	msg := id + "|" + strconv.FormatInt(exp.Unix(), 10) + "|" + strconv.Itoa(gen)
-	mac := hmac.New(sha256.New, h.st.Secret())
+	mac := hmac.New(sha256.New, h.fs.Secret())
 	mac.Write([]byte(msg))
 	return strconv.FormatInt(exp.Unix(), 10) + "." + hex.EncodeToString(mac.Sum(nil))
 }

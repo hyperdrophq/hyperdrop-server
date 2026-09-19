@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 )
@@ -50,26 +51,74 @@ func (h *handler) watchDrops(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.watch.watchSem.release(owner)
 
+	cursor, changed, err := h.waitForChange(r.Context(), r.URL.Query().Get("since"),
+		owner, u.IsAdmin())
+	if err != nil {
+		writeDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "changed": changed})
+}
+
+// waitForChange parks until something of the caller's changed since the
+// cursor, the timeout passes, the request ends or the server drains. The
+// cursor is the journal's own (metadb.Cursor); a client that holds no
+// cursor is answered at once with the current one, so it can start
+// watching without a first re-walk.
+func (h *handler) waitForChange(ctx context.Context, since, owner string, admin bool) (cursor string, changed bool, err error) {
+	if since == "" {
+		cursor, err = h.db.Cursor()
+		return cursor, false, err
+	}
+	// Subscribe BEFORE the first check: a change landing between a check
+	// and the subscription would otherwise be missed until the timeout.
+	wake, cancel := h.db.Subscribe()
+	defer cancel()
+	changedSince := func() (string, bool, error) {
+		b, err := h.db.Since(since, owner, admin, 1)
+		if err != nil {
+			return "", false, err
+		}
+		if b.Reset || len(b.Changes) > 0 {
+			return b.Next, true, nil
+		}
+		return since, false, nil
+	}
+	if cursor, changed, err = changedSince(); err != nil || changed {
+		return cursor, changed, err
+	}
 	timeout := h.watch.watchTimeout
 	if timeout <= 0 {
 		timeout = defaultWatchTimeout
 	}
-	cursor, changed := h.watch.changes.Wait(r.Context(), owner, u.IsAdmin(),
-		r.URL.Query().Get("since"), timeout)
-	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "changed": changed})
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-wake:
+			if cursor, changed, err = changedSince(); err != nil || changed {
+				return cursor, changed, err
+			}
+		case <-timer.C:
+			return since, false, nil
+		case <-ctx.Done():
+			return since, false, nil
+		case <-h.watch.drain:
+			return since, false, nil
+		}
+	}
 }
 
 // watchState is the long-poll surface's own state. Grouped so watch.go and
-// dropschanges.go carry it together rather than as four loose fields on a
-// handler that has nothing else to do with them.
+// dropschanges.go carry it together rather than as loose fields on a handler
+// that has nothing else to do with them.
 type watchState struct {
-	// changes wakes the long-poll watchers behind the app's live drop list;
-	// journal records what actually changed so a waking client can be told.
-	changes *changeTracker
-	journal *changeJournal
 	// watchSem bounds how many connections each account may park at once.
 	watchSem *fairSem
 	// watchTimeout overrides defaultWatchTimeout in tests, where waiting out
 	// the real 50 s park would take minutes. Zero = the default.
 	watchTimeout time.Duration
+	// drain is closed once at shutdown: a closed channel wins every later
+	// select, so parked watchers release and new ones never park.
+	drain chan struct{}
 }

@@ -8,19 +8,18 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
 // newTestWatchAPI builds the handler directly (rather than through New) so a
 // test can shorten the 50 s park — the tests here are about the blocking
 // behaviour, and waiting out the real timeout would take minutes.
-func newTestWatchAPI(t *testing.T, timeout time.Duration) (http.Handler, *store.Store, *metadb.DB) {
+func newTestWatchAPI(t *testing.T, timeout time.Duration) (http.Handler, *metadb.DB) {
 	t.Helper()
 	b := testBackend(t)
 	h := newHandler(b, "2.0.0", testDomain(t), nil)
 	h.watch.watchTimeout = timeout
-	return h.routes(), legacyStore(t), b.DB
+	return h.routes(), b.DB
 }
 
 type watchResp struct {
@@ -40,14 +39,14 @@ func getWatch(t *testing.T, h http.Handler, token, since string) (int, watchResp
 }
 
 func TestWatchAnswersAFirstCallImmediately(t *testing.T) {
-	h, _, _ := newTestWatchAPI(t, time.Minute)
+	h, _ := newTestWatchAPI(t, time.Minute)
 	start := time.Now()
 	code, body := getWatch(t, h, testToken, "")
 	if code != http.StatusOK {
 		t.Fatalf("status %d", code)
 	}
-	if !body.Changed {
-		t.Fatal("a client with no cursor has nothing to compare — say changed")
+	if body.Changed {
+		t.Fatal("a client with no cursor is handed one to watch with, not a re-walk")
 	}
 	if body.Cursor == "" {
 		t.Fatal("the response must always carry the current cursor")
@@ -58,14 +57,14 @@ func TestWatchAnswersAFirstCallImmediately(t *testing.T) {
 }
 
 func TestWatchRequiresAToken(t *testing.T) {
-	h, _, _ := newTestWatchAPI(t, time.Second)
+	h, _ := newTestWatchAPI(t, time.Second)
 	if code, _ := getWatch(t, h, "", ""); code != http.StatusUnauthorized {
 		t.Fatalf("want 401, got %d", code)
 	}
 }
 
 func TestWatchWakesWhenADropIsCreated(t *testing.T) {
-	h, st, _ := newTestWatchAPI(t, 10*time.Second)
+	h, db := newTestWatchAPI(t, 10*time.Second)
 	_, first := getWatch(t, h, testToken, "")
 
 	done := make(chan watchResp, 1)
@@ -74,7 +73,7 @@ func TestWatchWakesWhenADropIsCreated(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(200 * time.Millisecond) // let the request park
-	if _, err := st.CreateDrop(store.CreateOptions{Name: "woken", Owner: users.DefaultAdminName}); err != nil {
+	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "woken", Owner: users.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -92,7 +91,7 @@ func TestWatchWakesWhenADropIsCreated(t *testing.T) {
 }
 
 func TestWatchTimesOutUnchanged(t *testing.T) {
-	h, _, _ := newTestWatchAPI(t, 300*time.Millisecond)
+	h, _ := newTestWatchAPI(t, 300*time.Millisecond)
 	_, first := getWatch(t, h, testToken, "")
 	code, b := getWatch(t, h, testToken, first.Cursor)
 	if code != http.StatusOK {
@@ -107,8 +106,8 @@ func TestWatchTimesOutUnchanged(t *testing.T) {
 }
 
 func TestWatchIsOwnerScoped(t *testing.T) {
-	h, st, um := newTestWatchAPI(t, 900*time.Millisecond)
-	guestToken := seedUser(t, um, "guest")
+	h, db := newTestWatchAPI(t, 900*time.Millisecond)
+	guestToken := seedUser(t, db, "guest")
 	_, gFirst := getWatch(t, h, guestToken, "")
 
 	done := make(chan watchResp, 1)
@@ -118,7 +117,7 @@ func TestWatchIsOwnerScoped(t *testing.T) {
 	}()
 	time.Sleep(150 * time.Millisecond)
 	// The ADMIN's drop, not the guest's.
-	if _, err := st.CreateDrop(store.CreateOptions{Name: "not yours", Owner: users.DefaultAdminName}); err != nil {
+	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "not yours", Owner: users.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,8 +133,8 @@ func TestWatchIsOwnerScoped(t *testing.T) {
 
 // Admin's listing is every owner's, so a guest's drop must wake it.
 func TestWatchWakesAdminForAnotherOwnersDrop(t *testing.T) {
-	h, st, um := newTestWatchAPI(t, 10*time.Second)
-	seedUser(t, um, "guest")
+	h, db := newTestWatchAPI(t, 10*time.Second)
+	seedUser(t, db, "guest")
 	_, first := getWatch(t, h, testToken, "")
 
 	done := make(chan watchResp, 1)
@@ -144,7 +143,7 @@ func TestWatchWakesAdminForAnotherOwnersDrop(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(200 * time.Millisecond)
-	if _, err := st.CreateDrop(store.CreateOptions{Name: "guest's", Owner: "guest"}); err != nil {
+	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "guest's", Owner: "guest"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -159,7 +158,7 @@ func TestWatchWakesAdminForAnotherOwnersDrop(t *testing.T) {
 }
 
 func TestWatchRefusesPastThePerOwnerCap(t *testing.T) {
-	h, _, _ := newTestWatchAPI(t, 3*time.Second)
+	h, _ := newTestWatchAPI(t, 3*time.Second)
 	_, first := getWatch(t, h, testToken, "")
 
 	// Hold watchMaxPerOwner requests open, then try one more.
@@ -179,7 +178,7 @@ func TestWatchRefusesPastThePerOwnerCap(t *testing.T) {
 // The route is a literal segment under /api/drops/{id} — Go's ServeMux must
 // prefer it, or "watch" would be read as a drop id and 404.
 func TestWatchIsNotSwallowedByTheDropIDRoute(t *testing.T) {
-	h, _, _ := newTestWatchAPI(t, time.Second)
+	h, _ := newTestWatchAPI(t, time.Second)
 	rec := doReq(t, h, "GET", "/api/drops/watch", testToken, "")
 	if rec.Code == http.StatusNotFound {
 		t.Fatal("GET /api/drops/{id} matched \"watch\" as an id")

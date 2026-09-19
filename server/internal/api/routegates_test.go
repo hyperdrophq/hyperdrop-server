@@ -7,13 +7,14 @@ import (
 	"testing"
 )
 
-// Which routes must refuse while the store is FROZEN for a migration cutover.
+// Which routes must refuse while the file layer is FROZEN for a migration
+// cutover.
 //
 // A write accepted during the freeze is silently undone by the cutover's
 // re-sync: the client is told it worked, and the change is gone. The gate that
 // prevents that is opt-in per route, so before routegates.go the only thing
 // standing between a new route and that bug was the author remembering to type
-// `refuseReadOnly` into a line that already had three other wrappers on it.
+// `refuseReadOnly` into a line that already had other wrappers on it.
 //
 // This walks the finished route table and forces a DECISION per mutating
 // route, the same shape as origincoverage_test.go and catchcoverage_test.go.
@@ -50,7 +51,7 @@ var freezePolicies = map[string]freezePolicy{
 	"PUT /api/migrate/users":               servesWhenFrozen,
 	"PUT /api/migrate/identity":            servesWhenFrozen,
 	"POST /api/migrate/finalize":           servesWhenFrozen,
-	// A live drop relays off the sharer's disk; nothing lands in the store,
+	// A live drop relays off the sharer's disk; nothing lands on the volume,
 	// so an in-flight one keeps serving (and can still be stopped) while the
 	// source is frozen for cutover.
 	"POST /api/live-drop/jobs/{job}":       servesWhenFrozen,
@@ -64,7 +65,7 @@ var freezePolicies = map[string]freezePolicy{
 	// The blob probe is a read, answerable while frozen so a backup or a
 	// restore can be planned against a frozen box.
 	"POST /api/restore/blobs/missing": servesWhenFrozen,
-	// Sign-out revokes this device's own token, which is not store state.
+	// Sign-out revokes this device's own token, which is not drop state.
 	"DELETE /api/auth/token": servesWhenFrozen,
 	"POST /api/auth/login":   servesWhenFrozen,
 }
@@ -72,8 +73,7 @@ var freezePolicies = map[string]freezePolicy{
 // The gate helpers a mutating route may be registered through. A route wearing
 // none of them is unclassified by construction.
 var writeGateNames = []string{
-	"h.write(", "h.heavyWrite(", "h.adminWrite(", "h.adminHeavyWrite(",
-	"h.mintWrite(", "h.anonWrite(",
+	"h.write(", "h.adminWrite(", "h.anonWrite(",
 }
 
 // Every mutating route either wears a write gate or is listed as an exception.
@@ -109,14 +109,14 @@ func TestEveryMutatingRouteIsGatedOrWaived(t *testing.T) {
 		default:
 			t.Errorf("%s mutates but passes through no write gate.\n"+
 				"Register it with one of %v, or add it to freezePolicies with the "+
-				"reason it must still answer while the store is frozen for a cutover.",
+				"reason it must still answer while the server is frozen for a cutover.",
 				key, writeGateNames)
 		}
 	}
 }
 
 // The gate is not merely present but effective. ONE route per gate helper, so
-// removing `refuseReadOnly` from any of the six turns this red. The
+// removing `refuseReadOnly` from any of the three turns this red. The
 // source-reading test above proves a route is SPELLED with a gate; this proves
 // the gate gates.
 //
@@ -126,15 +126,13 @@ func TestEveryMutatingRouteIsGatedOrWaived(t *testing.T) {
 // to close.
 func TestEveryWriteGateRefusesWhileFrozen(t *testing.T) {
 	for _, tc := range []struct{ gate, method, path, body string }{
-		{"mintWrite", "POST", "/api/drops", `{"name":"x"}`},
-		{"heavyWrite", "PATCH", "/api/drops/Qx7mK2pR9v", `{"name":"y"}`},
 		{"write", "DELETE", "/api/drops/Qx7mK2pR9v", ""},
 		{"adminWrite", "DELETE", "/api/ddns", ""},
-		{"adminHeavyWrite", "POST", "/api/users", `{"username":"bob","quotaBytes":0}`},
 		{"anonWrite", "PUT", "/catch/Qx7mK2pR9v/files/a.txt", "hello"},
 	} {
-		api, st := newTestAPIStore(t)
-		st.SetReadOnly(true)
+		b := testBackend(t)
+		api := New(b, "2.0.0", testDomain(t), nil)
+		b.FS.SetReadOnly(true)
 		// anonWrite carries no bearer: its auth is the request id plus the
 		// password cookie, checked inside the handler.
 		token := testToken
@@ -149,12 +147,11 @@ func TestEveryWriteGateRefusesWhileFrozen(t *testing.T) {
 	}
 }
 
-// Every gate helper the route table offers is exercised above, so a seventh
-// cannot be added without a frozen-store case of its own.
+// Every gate helper the route table offers is exercised above, so a fourth
+// cannot be added without a frozen-server case of its own.
 func TestEveryWriteGateHasFrozenCoverage(t *testing.T) {
 	covered := map[string]bool{
-		"mintWrite": true, "heavyWrite": true, "write": true,
-		"adminWrite": true, "adminHeavyWrite": true, "anonWrite": true,
+		"write": true, "adminWrite": true, "anonWrite": true,
 	}
 	for _, g := range writeGateNames {
 		name := strings.TrimSuffix(strings.TrimPrefix(g, "h."), "(")
