@@ -321,8 +321,8 @@ func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 	if isNull("c") {
 		t.Fatal("a hash the caller has must be stored")
 	}
-	var seen []HashRef
-	if err := db.ForEachHash("alice", func(r HashRef) error { seen = append(seen, r); return nil }); err != nil {
+	seen, err := db.Hashes("alice", "", "", 0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(seen) != 1 || seen[0].Path != "c" {

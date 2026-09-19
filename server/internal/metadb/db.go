@@ -114,6 +114,21 @@ func (db *DB) read(fn func(tx *sql.Tx) error) error {
 	return fn(tx)
 }
 
+// scanStrings drains a one-column string result, closes it whatever happens
+// and reports the error the iteration itself may have left behind.
+func scanStrings(rows *sql.Rows) ([]string, error) {
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // Subscribe returns a channel that receives one value after any commit that
 // changed drops, and a cancel func. Wakes coalesce: a subscriber that has not
 // drained its channel gets one pending wake, and the writer never blocks.

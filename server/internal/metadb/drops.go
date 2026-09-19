@@ -189,21 +189,18 @@ func scanDrop(tx *sql.Tx, id string, maxFiles int) (Drop, error) {
 		d.Files = append(d.Files, f)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Drop{}, err
+	}
 	d.Truncated = maxFiles > 0 && d.FileCount > len(d.Files)
 
 	rows, err = tx.Query(`SELECT path FROM folders WHERE drop_id = ? ORDER BY path`, id)
 	if err != nil {
 		return Drop{}, err
 	}
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			rows.Close()
-			return Drop{}, err
-		}
-		d.Folders = append(d.Folders, p)
+	if d.Folders, err = scanStrings(rows); err != nil {
+		return Drop{}, err
 	}
-	rows.Close()
 
 	rows, err = tx.Query(`SELECT `+scheduledCols+` FROM scheduled WHERE drop_id = ? ORDER BY kind`, id)
 	if err != nil {
@@ -218,6 +215,9 @@ func scanDrop(tx *sql.Tx, id string, maxFiles int) (Drop, error) {
 		d.Scheduled = append(d.Scheduled, s)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Drop{}, err
+	}
 
 	rows, err = tx.Query(`SELECT `+sourceCols+` FROM drop_sources s WHERE s.drop_id = ? ORDER BY s.position`, id)
 	if err != nil {
@@ -232,7 +232,7 @@ func scanDrop(tx *sql.Tx, id string, maxFiles int) (Drop, error) {
 		d.Sources = append(d.Sources, src)
 	}
 	rows.Close()
-	return d, nil
+	return d, rows.Err()
 }
 
 func (db *DB) Drop(id string) (d Drop, err error) {
@@ -505,15 +505,8 @@ func (db *DB) Expired(now time.Time) (ids []string, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
+		ids, err = scanStrings(rows)
+		return err
 	})
 	return
 }

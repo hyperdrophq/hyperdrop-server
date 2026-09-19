@@ -52,18 +52,16 @@ func (db *DB) SetSources(dropID string, sources []string) (d Drop, err error) {
 		if err != nil {
 			return err
 		}
+		had, err := scanStrings(rows)
+		if err != nil {
+			return err
+		}
 		var gone []string
-		for rows.Next() {
-			var s string
-			if err := rows.Scan(&s); err != nil {
-				rows.Close()
-				return err
-			}
+		for _, s := range had {
 			if !keep[s] {
 				gone = append(gone, s)
 			}
 		}
-		rows.Close()
 		for _, s := range gone {
 			if _, err := tx.Exec(`DELETE FROM drop_sources WHERE drop_id = ? AND source = ?`, dropID, s); err != nil {
 				return err
@@ -173,6 +171,9 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 			out[s] = f
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		rows, err = tx.Query(`SELECT source, kind, rel FROM source_paths WHERE drop_id = ? ORDER BY source, kind, rel`, dropID)
 		if err != nil {
 			return err

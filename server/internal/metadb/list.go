@@ -141,16 +141,10 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		if err != nil {
 			return err
 		}
-		var ids []string
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
+		ids, err := scanStrings(rows)
+		if err != nil {
+			return err
 		}
-		rows.Close()
 
 		if page.Drops, err = fetchPage(tx, ids, q.MaxFiles, q.MaxPageFiles); err != nil {
 			return err

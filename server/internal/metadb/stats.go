@@ -52,15 +52,8 @@ func (db *DB) EmptyDrops(olderThan time.Time) (ids []string, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
+		ids, err = scanStrings(rows)
+		return err
 	})
 	return
 }
@@ -76,15 +69,8 @@ func (db *DB) PendingPaths(dropID string) (paths []string, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var p string
-			if err := rows.Scan(&p); err != nil {
-				return err
-			}
-			paths = append(paths, p)
-		}
-		return rows.Err()
+		paths, err = scanStrings(rows)
+		return err
 	})
 	return
 }
@@ -120,11 +106,23 @@ type HashRef struct {
 	Size                 int64
 }
 
-// ForEachHash visits the owner's committed files in drop then path order.
-func (db *DB) ForEachHash(owner string, fn func(HashRef) error) error {
-	return db.read(func(tx *sql.Tx) error {
+// DefaultHashPage is how many rows Hashes answers when the caller names no
+// limit.
+const DefaultHashPage = 500
+
+// Hashes pages the owner's committed files that carry a hash, in drop then
+// path order, strictly after the (afterDrop, afterPath) cursor; an empty
+// afterDrop starts at the beginning and a limit of zero or less means
+// DefaultHashPage. A backup streams each page's bytes between calls, so no
+// read transaction is open while it does.
+func (db *DB) Hashes(owner, afterDrop, afterPath string, limit int) (out []HashRef, err error) {
+	if limit <= 0 {
+		limit = DefaultHashPage
+	}
+	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT f.drop_id, f.path, f.sha256, f.size FROM files f JOIN drops d ON d.id = f.drop_id
-			WHERE d.owner = ? AND f.pending = 0 AND f.sha256 IS NOT NULL ORDER BY f.drop_id, f.path`, owner)
+			WHERE d.owner = ? AND f.pending = 0 AND f.sha256 IS NOT NULL AND (f.drop_id, f.path) > (?, ?)
+			ORDER BY f.drop_id, f.path LIMIT ?`, owner, afterDrop, afterPath, limit)
 		if err != nil {
 			return err
 		}
@@ -134,12 +132,11 @@ func (db *DB) ForEachHash(owner string, fn func(HashRef) error) error {
 			if err := rows.Scan(&r.DropID, &r.Path, &r.SHA256, &r.Size); err != nil {
 				return err
 			}
-			if err := fn(r); err != nil {
-				return err
-			}
+			out = append(out, r)
 		}
 		return rows.Err()
 	})
+	return
 }
 
 // MissingHashes answers a restore or migration preflight: which of the
@@ -178,15 +175,8 @@ func (db *DB) Check() error {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var s string
-			if err := rows.Scan(&s); err != nil {
-				return err
-			}
-			lines = append(lines, s)
-		}
-		return rows.Err()
+		lines, err = scanStrings(rows)
+		return err
 	})
 	if err != nil {
 		return err

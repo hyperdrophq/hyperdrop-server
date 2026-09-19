@@ -118,15 +118,9 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	if err != nil {
 		return User{}, err
 	}
-	for rows.Next() {
-		var r string
-		if err := rows.Scan(&r); err != nil {
-			rows.Close()
-			return User{}, err
-		}
-		u.SourceRoots = append(u.SourceRoots, r)
+	if u.SourceRoots, err = scanStrings(rows); err != nil {
+		return User{}, err
 	}
-	rows.Close()
 	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
 	if err != nil {
 		return User{}, err
@@ -146,6 +140,9 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 		u.Tokens = append(u.Tokens, tok)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return User{}, err
+	}
 	if err := tx.QueryRow(`SELECT count(*) FROM recovery_codes WHERE username = ?`, name).Scan(&u.RecoveryCodesLeft); err != nil {
 		return User{}, err
 	}
@@ -256,16 +253,10 @@ func (db *DB) Users() (out []User, err error) {
 		if err != nil {
 			return err
 		}
-		var names []string
-		for rows.Next() {
-			var n string
-			if err := rows.Scan(&n); err != nil {
-				rows.Close()
-				return err
-			}
-			names = append(names, n)
+		names, err := scanStrings(rows)
+		if err != nil {
+			return err
 		}
-		rows.Close()
 		for _, n := range names {
 			u, err := scanUser(tx, n)
 			if err != nil {
@@ -317,16 +308,7 @@ func adminNames(tx *sql.Tx) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
+	return scanStrings(rows)
 }
 
 func (db *DB) AdminNames() (out []string, err error) {

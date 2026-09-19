@@ -1,6 +1,8 @@
 package metadb
 
 import (
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 )
@@ -75,12 +77,37 @@ func TestHashHelpersServeBackupAndMigration(t *testing.T) {
 		}
 	}
 	db.DeclareFile(a.ID, "pending", 1)
+	// Walk the owner's hashes two at a time; the caller streams bytes between
+	// pages and no read transaction spans its work.
 	var seen []HashRef
-	if err := db.ForEachHash("alice", func(r HashRef) error { seen = append(seen, r); return nil }); err != nil {
-		t.Fatal(err)
+	afterDrop, afterPath := "", ""
+	for {
+		page, err := db.Hashes("alice", afterDrop, afterPath, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		if len(page) > 2 {
+			t.Fatalf("a page of %d rows exceeds the limit", len(page))
+		}
+		seen = append(seen, page...)
+		afterDrop, afterPath = page[len(page)-1].DropID, page[len(page)-1].Path
 	}
-	if len(seen) != 3 {
-		t.Fatalf("ForEachHash visited %d rows, want 3 committed rows of alice", len(seen))
+	want := []HashRef{
+		{DropID: a.ID, Path: "one", SHA256: "h1", Size: 1},
+		{DropID: a.ID, Path: "two", SHA256: "h2", Size: 1},
+		{DropID: b.ID, Path: "again", SHA256: "h1", Size: 1},
+	}
+	sort.Slice(want, func(i, j int) bool {
+		if want[i].DropID != want[j].DropID {
+			return want[i].DropID < want[j].DropID
+		}
+		return want[i].Path < want[j].Path
+	})
+	if !reflect.DeepEqual(seen, want) {
+		t.Fatalf("the hash walk visited\n%+v\nwant\n%+v", seen, want)
 	}
 	missing, err := db.MissingHashes("alice", []string{"h1", "h2", "h3", "h9"})
 	if err != nil || len(missing) != 2 || missing[0] != "h3" || missing[1] != "h9" {
