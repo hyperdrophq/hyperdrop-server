@@ -2,13 +2,18 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/totp"
 
 	_ "modernc.org/sqlite"
 )
@@ -88,6 +93,229 @@ func TestRunResetAdminSetsThePassword(t *testing.T) {
 func TestRunResetAdminRefusesAnEmptyPassword(t *testing.T) {
 	if code := runResetAdmin(t.TempDir(), "", ""); code != 2 {
 		t.Fatalf("exit = %d, want 2", code)
+	}
+}
+
+// captureOutput runs fn with the process's standard output and standard
+// error redirected into pipes and returns what fn wrote to each. The
+// subcommands print straight to os.Stdout and os.Stderr, which is what
+// their callers read over SSH.
+func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedOut, savedErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outW, errW
+	defer func() { os.Stdout, os.Stderr = savedOut, savedErr }()
+	fn()
+	outW.Close()
+	errW.Close()
+	o, err := io.ReadAll(outR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := io.ReadAll(errR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR.Close()
+	errR.Close()
+	return string(o), string(e)
+}
+
+func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
+	// A directory that holds no database answers nothing and exits 0: the
+	// probe runs against boxes that have never had a server, and it must
+	// leave nothing behind on one an install then abandons.
+	empty := t.TempDir()
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runAdmins(empty) })
+	if exit != 0 || out != "" || errOut != "" {
+		t.Fatalf("empty dir: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(empty, metadb.FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the probe created a database: %v", err)
+	}
+
+	// One administrator beside an ordinary account: the admin alone.
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("dana", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("bob", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut = captureOutput(t, func() { exit = runAdmins(dir) })
+	if exit != 0 || out != "dana\n" || errOut != "" {
+		t.Fatalf("one admin: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+
+	// Two administrators: one name per line, sorted.
+	db, err = metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateUser("carol", "pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut = captureOutput(t, func() { exit = runAdmins(dir) })
+	if exit != 0 || out != "carol\ndana\n" || errOut != "" {
+		t.Fatalf("two admins: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+
+	// A 2.x volume holds no database of ours, and reading it as an empty
+	// directory would answer "no admin" for a volume full of accounts.
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut = captureOutput(t, func() { exit = runAdmins(old) })
+	if exit != 1 || out != "" {
+		t.Fatalf("2.x volume: exit %d, stdout %q", exit, out)
+	}
+	if !strings.Contains(errOut, "2.x") {
+		t.Errorf("stderr does not name the 2.x volume: %q", errOut)
+	}
+}
+
+func TestRunReset2FADisablesAFactorAndReportsAlreadyOff(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("dana", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := db.StartTOTP("dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	otp, err := totp.Code(secret, totp.StepAt(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ConfirmTOTP("dana", otp, now); err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.User("dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !u.TwoFactorEnabled() || u.RecoveryCodesLeft == 0 {
+		t.Fatalf("the enrolment did not take: enabled=%v codes=%d", u.TwoFactorEnabled(), u.RecoveryCodesLeft)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runReset2FA(dir, "dana") })
+	if exit != 0 || out != "RESET2FA-DONE\n" || errOut != "" {
+		t.Fatalf("reset: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	db, err = metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err = db.User("dana"); err != nil {
+		t.Fatal(err)
+	}
+	if u.TwoFactorEnabled() || u.TOTPSecret != "" || u.RecoveryCodesLeft != 0 {
+		t.Fatalf("the factor survived: enabled=%v secret=%q codes=%d", u.TwoFactorEnabled(), u.TOTPSecret, u.RecoveryCodesLeft)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A second run answers the marker the client maps onto "already off".
+	out, errOut = captureOutput(t, func() { exit = runReset2FA(dir, "dana") })
+	if exit != 0 || out != "RESET2FA-ALREADY-OFF\n" || errOut != "" {
+		t.Fatalf("second run: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+
+	// An account the volume does not hold gets its own exit code, so the
+	// client can name it rather than reporting a failure.
+	out, errOut = captureOutput(t, func() { exit = runReset2FA(dir, "nobody") })
+	if exit != 4 || out != "" {
+		t.Fatalf("unknown account: exit %d, stdout %q", exit, out)
+	}
+	if !strings.Contains(errOut, "no account nobody") {
+		t.Errorf("stderr does not name the account: %q", errOut)
+	}
+
+	// A missing or malformed account is refused before anything is opened.
+	fresh := t.TempDir()
+	for _, bad := range []string{"", "../x"} {
+		out, errOut = captureOutput(t, func() { exit = runReset2FA(fresh, bad) })
+		if exit != 2 || out != "" {
+			t.Fatalf("account %q: exit %d, stdout %q", bad, exit, out)
+		}
+		if !strings.Contains(errOut, "usage") {
+			t.Errorf("account %q: stderr does not carry the usage line: %q", bad, errOut)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(fresh, metadb.FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused account opened a database: %v", err)
+	}
+}
+
+func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runCheckDB(t.TempDir()) })
+	if exit != 0 || out != "ok\n" || errOut != "" {
+		t.Fatalf("fresh dir: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+
+	// A database whose pages are gone is what an operator suspecting the
+	// volume runs this for.
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, metadb.FileName), make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut = captureOutput(t, func() { exit = runCheckDB(dir) })
+	if exit != 1 || out != "" {
+		t.Fatalf("corrupt file: exit %d, stdout %q", exit, out)
+	}
+	if errOut == "" {
+		t.Error("a corrupt database was refused without a message")
+	}
+
+	// A 2.x volume: the refusal names the fresh directory to install into.
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut = captureOutput(t, func() { exit = runCheckDB(old) })
+	if exit != 1 || out != "" {
+		t.Fatalf("2.x volume: exit %d, stdout %q", exit, out)
+	}
+	if !strings.Contains(errOut, "fresh one") {
+		t.Errorf("stderr does not name the fresh directory: %q", errOut)
 	}
 }
 

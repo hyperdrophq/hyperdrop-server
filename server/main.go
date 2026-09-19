@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -402,6 +403,104 @@ func runResetAdmin(dataDir, name, password string) int {
 	return 0
 }
 
+// oldVolumeStamp is the schema stamp file a 2.x volume holds. metadb.Open
+// refuses a directory holding it, and `admins` reads it directly because it
+// answers before opening anything.
+const oldVolumeStamp = "schema"
+
+// runAdmins powers the `admins` subcommand the provisioner, the installer's
+// preflight and the app's arch probe run to learn whether a volume already
+// holds an administrator: one username per line, nothing when there is no
+// database yet. It never creates a database: a probe against a directory an
+// install then abandons must leave nothing behind. A volume written by a
+// 2.x server answers nothing on stdout and the reinstall message on stderr.
+func runAdmins(dataDir string) int {
+	if _, err := os.Stat(filepath.Join(dataDir, oldVolumeStamp)); err == nil {
+		fmt.Fprintf(os.Stderr, "admins: %v\n", metadb.ErrOldVolume)
+		return 1
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
+		return 1
+	}
+	db, err := metadb.Open(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	names, err := db.AdminNames()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
+		return 1
+	}
+	for _, n := range names {
+		fmt.Println(n)
+	}
+	return 0
+}
+
+// runReset2FA powers `reset2fa <account>`: it clears the account's second
+// factor and recovery codes. The client runs it over SSH with the unit
+// stopped, so no login is mid-flight while the factor goes away; the stdout
+// markers are what the client reads. An unfinished enrolment is cleared with
+// a confirmed one: only an account with no secret at all is already off.
+func runReset2FA(dataDir, account string) int {
+	if !metadb.ValidUsername(account) {
+		fmt.Fprintln(os.Stderr, "reset2fa: usage: hyperdrop-server reset2fa <account>")
+		return 2
+	}
+	db, err := metadb.Open(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	u, err := db.User(account)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		fmt.Fprintf(os.Stderr, "reset2fa: no account %s\n", account)
+		return 4
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
+		return 1
+	}
+	if !u.TwoFactorEnabled() && u.TOTPSecret == "" {
+		fmt.Println("RESET2FA-ALREADY-OFF")
+		return 0
+	}
+	if err := db.DisableTOTP(account); err != nil {
+		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
+		return 1
+	}
+	fmt.Println("RESET2FA-DONE")
+	return 0
+}
+
+// runCheckDB powers `checkdb`: an integrity check of the database, for an
+// operator who suspects the volume. Exit 3 keeps checkschema's meaning for a
+// database newer than this binary.
+func runCheckDB(dataDir string) int {
+	db, err := metadb.Open(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "checkdb: %v\n", err)
+		if errors.Is(err, metadb.ErrSchemaTooNew) {
+			return 3
+		}
+		return 1
+	}
+	defer db.Close()
+	if err := db.Check(); err != nil {
+		fmt.Fprintf(os.Stderr, "checkdb: %v\n", err)
+		return 1
+	}
+	fmt.Println("ok")
+	return 0
+}
+
 func main() {
 	// checkschema: a read-only pre-flight the provisioner runs against the
 	// data volume BEFORE replacing the running container, so a downgrade is
@@ -422,6 +521,32 @@ func main() {
 	// every drop: only the password changes.
 	if len(os.Args) > 1 && os.Args[1] == "resetadmin" {
 		os.Exit(runResetAdmin(envOr("HYPERDROP_DATA", "/data"), os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
+	}
+
+	// admins: prints the username of every administrator on the data volume,
+	// one per line, and exits. The provisioner, the installer's preflight and
+	// the app's arch probe read it to learn whether the volume already holds
+	// an administrator; empty output means it does not.
+	if len(os.Args) > 1 && os.Args[1] == "admins" {
+		os.Exit(runAdmins(envOr("HYPERDROP_DATA", "/data")))
+	}
+
+	// reset2fa <account>: clears one account's second factor and recovery
+	// codes and exits, for an operator who lost the authenticator that holds
+	// the only way into their own server. The client runs it over SSH with
+	// the unit stopped.
+	if len(os.Args) > 1 && os.Args[1] == "reset2fa" {
+		account := ""
+		if len(os.Args) > 2 {
+			account = os.Args[2]
+		}
+		os.Exit(runReset2FA(envOr("HYPERDROP_DATA", "/data"), account))
+	}
+
+	// checkdb: an integrity check of the data volume's database, printed and
+	// exited, serving nothing.
+	if len(os.Args) > 1 && os.Args[1] == "checkdb" {
+		os.Exit(runCheckDB(envOr("HYPERDROP_DATA", "/data")))
 	}
 
 	// version: prints and exits, serving nothing. The over-the-air update
