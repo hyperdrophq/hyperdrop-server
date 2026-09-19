@@ -1,0 +1,257 @@
+package linked
+
+import (
+	"os"
+	"path"
+	"strings"
+)
+
+// Composing a linked drop's listing: a drop whose content is a folder or a
+// file already on the server's own disk stores no bytes and keeps no entries
+// log, so its file list is a walk of its sources taken on every read, minus
+// what each source is set to show. This file holds that composition, the one
+// refusal a source imposes on an upload's name, and the open of a single
+// entry's bytes, all of them reading the sources through the roots alone.
+
+// SourceSpec is one source of a linked drop and what it shows of its walk:
+// Fixed nil is live (whatever the folder holds), non-nil is only those
+// paths; Hidden applies either way, prefix-matched on a segment boundary.
+// Paths are source-relative.
+type SourceSpec struct {
+	Path   string
+	Fixed  *[]string
+	Hidden []string
+}
+
+func (s SourceSpec) filtered() bool { return s.Fixed != nil || len(s.Hidden) > 0 }
+
+// SourceState is what a source's filter did on one read.
+type SourceState struct {
+	Fixed  bool `json:"fixed,omitempty"`
+	Hidden int  `json:"hidden,omitempty"`
+}
+
+// Listing is the composed walk of every source.
+type Listing struct {
+	Entries   []Entry
+	Truncated bool
+	// State has an entry for every source that has a filter.
+	State map[string]SourceState
+}
+
+// Compose walks every source within one budget. With several sources each
+// folder's entries list under the folder's base name and a file source
+// lists as itself; one source lists bare. A source that cannot be read is
+// skipped like an unreadable subfolder; readable is false only when no
+// source could be read, which is what marks a drop unavailable.
+func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable bool) {
+	for _, spec := range specs {
+		if len(l.Entries) >= max {
+			l.Truncated = true
+			break
+		}
+		root, sub, err := roots.Open(spec.Path)
+		if err != nil {
+			continue
+		}
+		st, err := root.Stat(sub)
+		if err != nil {
+			root.Close()
+			continue
+		}
+		entries, more, err := Walk(root, sub, max-len(l.Entries))
+		root.Close()
+		if err != nil {
+			continue
+		}
+		readable = true
+		l.Truncated = l.Truncated || more
+		// What this source SHOWS of what it holds, applied on the
+		// source-relative names the filter is written in, before a
+		// several-source drop prefixes them.
+		if spec.filtered() {
+			shown := Filtered(spec, entries)
+			if l.State == nil {
+				l.State = map[string]SourceState{}
+			}
+			l.State[spec.Path] = SourceState{Fixed: spec.Fixed != nil, Hidden: len(entries) - len(shown)}
+			entries = shown
+		}
+		if len(specs) > 1 && st.IsDir() {
+			base := path.Base(spec.Path) + "/"
+			for i := range entries {
+				entries[i].Rel = base + entries[i].Rel
+			}
+		}
+		l.Entries = append(l.Entries, entries...)
+	}
+	return l, readable
+}
+
+// resolve answers the spec rel belongs to and the path inside that source.
+// A drop of one source is the whole of rel; prefixed, rel's first segment
+// names the source by its base name and the rest is the path inside it, so
+// an empty inner names the source's own listing entry.
+func resolve(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, bool) {
+	if len(specs) == 0 {
+		return SourceSpec{}, "", false
+	}
+	if !prefixed {
+		return specs[0], rel, true
+	}
+	head, inner, _ := strings.Cut(rel, "/")
+	for _, spec := range specs {
+		if path.Base(spec.Path) == head {
+			return spec, inner, true
+		}
+	}
+	return SourceSpec{}, "", false
+}
+
+// Collides reports whether an upload at rel would list on top of, or
+// beneath, something a source serves live: rel names an entry the source
+// holds exactly, or a proper prefix of rel is a FILE the source holds. A
+// folder the source holds is open: an upload inside it lists beside the
+// folder's own files. prefixed says the drop lists each source under its
+// base name; then rel's first segment picks the source and the rest is the
+// path inside it, a name no source has is free, and a file source's own
+// name and anything below it are taken. A hidden segment collides with
+// nothing, because the walk never serves it.
+func Collides(roots *Roots, specs []SourceSpec, prefixed bool, rel string) bool {
+	if rel == "" || Hidden(rel) {
+		return false
+	}
+	spec, inner, ok := resolve(specs, prefixed, rel)
+	if !ok {
+		return false
+	}
+	if prefixed && inner == "" {
+		return true // the source's own listing name, folder or file
+	}
+	root, sub, err := roots.Open(spec.Path)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	st, err := root.Stat(sub)
+	if err != nil {
+		return false
+	}
+	if !st.IsDir() {
+		if prefixed {
+			return true // below a file source's name
+		}
+		base := path.Base(sub)
+		return Under(inner, base)
+	}
+	// Down the path one segment at a time: a prefix the source does not have
+	// means nothing of rel's exists below it, a prefix that is a file is
+	// taken along with everything under it, and the whole path existing is
+	// taken whatever it is.
+	segs := strings.Split(inner, "/")
+	for i := range segs {
+		st, err := root.Stat(path.Join(sub, strings.Join(segs[:i+1], "/")))
+		if err != nil {
+			return false
+		}
+		if i == len(segs)-1 || !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// OpenEntry opens one linked entry's bytes for serving: rel is resolved to
+// its source the way Collides resolves it, a hidden segment is refused, and
+// only a regular file is returned, through the source's root. The caller
+// closes both.
+func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os.Root, *os.File, os.FileInfo, error) {
+	if !ValidRel(rel) || Hidden(rel) {
+		return nil, nil, nil, os.ErrNotExist
+	}
+	spec, inner, ok := resolve(specs, prefixed, rel)
+	if !ok {
+		return nil, nil, nil, os.ErrNotExist
+	}
+	root, sub, err := roots.Open(spec.Path)
+	if err != nil {
+		return nil, nil, nil, os.ErrNotExist
+	}
+	st, err := root.Stat(sub)
+	if err != nil {
+		root.Close()
+		return nil, nil, nil, os.ErrNotExist
+	}
+	target := path.Join(sub, inner)
+	if !st.IsDir() {
+		// A source that is one FILE lists under its base name, which is the
+		// only relpath it can serve: naming it is what the drop is for. A
+		// prefixed drop spent that name on the first segment.
+		want := path.Base(sub)
+		if prefixed {
+			want = ""
+		}
+		if inner != want {
+			root.Close()
+			return nil, nil, nil, os.ErrNotExist
+		}
+		target = sub
+	} else if inner == "" {
+		root.Close()
+		return nil, nil, nil, os.ErrNotExist
+	}
+	// The TYPE is settled before the open, not after: opening a FIFO blocks
+	// until somebody writes to it, which would hang the request.
+	if st, err := root.Stat(target); err != nil || !st.Mode().IsRegular() {
+		root.Close()
+		return nil, nil, nil, os.ErrNotExist
+	}
+	f, err := root.Open(target)
+	if err != nil {
+		root.Close()
+		return nil, nil, nil, os.ErrNotExist
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		root.Close()
+		return nil, nil, nil, os.ErrNotExist
+	}
+	return root, f, fi, nil
+}
+
+// Filtered applies one spec's filter to walked entries, in walk order.
+func Filtered(spec SourceSpec, entries []Entry) []Entry {
+	if !spec.filtered() {
+		return entries
+	}
+	var fixed map[string]bool
+	if spec.Fixed != nil {
+		fixed = make(map[string]bool, len(*spec.Fixed))
+		for _, rel := range *spec.Fixed {
+			fixed[rel] = true
+		}
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		if fixed != nil && !fixed[e.Rel] {
+			continue
+		}
+		if Skipped(spec.Hidden, e.Rel) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// Skipped reports whether rel is one of hidden or lies under one of them.
+// A segment boundary, so hiding "a" takes "a/b.txt" and never "ab.txt".
+func Skipped(hidden []string, rel string) bool {
+	for _, h := range hidden {
+		if Under(rel, h) {
+			return true
+		}
+	}
+	return false
+}
