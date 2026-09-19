@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// serverIDVector is the id server/internal/store/serverid_vector_test.go
-// pins for the secret bytes 1..32 (byte(i+1)): the derivation is a published
-// contract shared with every client that stores a ServerID.
+// serverIDVector is the fixed derivation vector every client that has stored
+// a server id relies on: the id for the secret whose bytes are 1 through 32
+// (byte(i+1)).
 const serverIDVector = "9fd50944021c8ecb"
 
 func TestServerIDIsAStableHMACOfTheSecret(t *testing.T) {
