@@ -198,6 +198,45 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 	return
 }
 
+// Slugs returns the slug of every listed linked entry that HAS one, and
+// answers nothing for the rest. It writes nothing, which is what a read-only
+// server needs: a slug minted while the source is frozen would exist on the
+// source alone, and a link handed out from it dies the moment the destination
+// takes over.
+func (db *DB) Slugs(dropID string, rels []string) (out map[string]string, err error) {
+	out = make(map[string]string, len(rels))
+	if !dropid.ValidID(dropID) {
+		return nil, ErrNotFound
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		for _, rel := range rels {
+			slug, ok, err := storedSlug(tx, dropID, rel)
+			if err != nil {
+				return err
+			}
+			if ok {
+				out[rel] = slug
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// storedSlug reads one linked entry's stored slug, reporting whether the row
+// exists at all.
+func storedSlug(tx *sql.Tx, dropID, rel string) (string, bool, error) {
+	var slug string
+	err := tx.QueryRow(`SELECT slug FROM linked_slugs WHERE drop_id = ? AND rel = ?`, dropID, rel).Scan(&slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return slug, err == nil, err
+}
+
 // AssignSlugs returns the slug of every listed linked entry, minting and
 // storing one for each entry that has none.
 //
@@ -208,41 +247,22 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 // another. Each of those rels is read again INSIDE the write, so two
 // listings racing on a new entry still mint one slug for it.
 func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, err error) {
-	out = make(map[string]string, len(rels))
-	if !dropid.ValidID(dropID) {
-		return nil, ErrNotFound
+	out, err = db.Slugs(dropID, rels)
+	if err != nil {
+		return nil, err
 	}
 	var fresh []string
-	stored := func(tx *sql.Tx, rel string) (string, bool, error) {
-		var slug string
-		err := tx.QueryRow(`SELECT slug FROM linked_slugs WHERE drop_id = ? AND rel = ?`, dropID, rel).Scan(&slug)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", false, nil
+	for _, rel := range rels {
+		if _, ok := out[rel]; !ok {
+			fresh = append(fresh, rel)
 		}
-		return slug, err == nil, err
-	}
-	if err = db.read(func(tx *sql.Tx) error {
-		for _, rel := range rels {
-			slug, ok, err := stored(tx, rel)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				fresh = append(fresh, rel)
-				continue
-			}
-			out[rel] = slug
-		}
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	if len(fresh) == 0 {
 		return out, nil
 	}
 	if err = db.write(func(tx *sql.Tx) error {
 		for _, rel := range fresh {
-			slug, ok, err := stored(tx, rel)
+			slug, ok, err := storedSlug(tx, dropID, rel)
 			if err != nil {
 				return err
 			}

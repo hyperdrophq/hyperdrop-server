@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 )
@@ -202,5 +203,44 @@ func TestALinkedDropsTileIsServedWithoutWalkingTheSource(t *testing.T) {
 	}
 	if rec.Body.String() != string(tile) {
 		t.Fatalf("tile body is %d bytes, want the %d stored", rec.Body.Len(), len(tile))
+	}
+}
+
+// A frozen source stores nothing, slugs included: a link minted after the
+// last delta pass would exist on the source alone and die at cutover. The
+// listing still renders, from slugs good for that response only, and the
+// entry gets its lasting link once the freeze lifts.
+func TestAFrozenServerPersistsNoLinkedSlug(t *testing.T) {
+	h, b, _ := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
+	rels := []string{"a.jpg", "b.jpg"}
+	b.FS.SetReadOnly(true)
+	for i := range 2 {
+		for _, rel := range rels {
+			if s := linkedEntry(t, h, id, rel).Slug; !dropid.ValidSlug(s) {
+				t.Fatalf("read %d: %s has slug %q", i, rel, s)
+			}
+		}
+		if rec := doReq(t, h, "GET", "/drop/"+id, "", ""); rec.Code != 200 {
+			t.Fatalf("read %d: listing %d", i, rec.Code)
+		}
+		stored, err := b.DB.Slugs(id, rels)
+		if err != nil || len(stored) != 0 {
+			t.Fatalf("read %d: frozen server stored %+v, %v", i, stored, err)
+		}
+	}
+	b.FS.SetReadOnly(false)
+	want := map[string]string{}
+	for _, rel := range rels {
+		want[rel] = linkedEntry(t, h, id, rel).Slug
+	}
+	stored, err := b.DB.Slugs(id, rels)
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("unfrozen server stored %+v, %v", stored, err)
+	}
+	for _, rel := range rels {
+		if stored[rel] != want[rel] {
+			t.Fatalf("%s: stored %q, listed %q", rel, stored[rel], want[rel])
+		}
 	}
 }

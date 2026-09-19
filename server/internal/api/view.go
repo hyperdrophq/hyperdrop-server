@@ -4,6 +4,7 @@ import (
 	"path"
 	"time"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
@@ -212,7 +213,7 @@ func (h *handler) linkedView(d metadb.Drop, v *dropView) {
 			rels = append(rels, e.Rel)
 		}
 	}
-	slugs, err := h.db.AssignSlugs(d.ID, rels)
+	slugs, err := h.linkedSlugs(d.ID, rels)
 	if err != nil {
 		v.SourceMissing = true
 		return
@@ -225,6 +226,32 @@ func (h *handler) linkedView(d metadb.Drop, v *dropView) {
 		v.TotalBytes += e.Size
 	}
 	v.Truncated = v.Truncated || l.Truncated
+}
+
+// linkedSlugs answers a slug for every listed linked entry, minting and
+// STORING one for each entry that has none.
+//
+// A read-only server stores nothing. The freeze exists so that nothing the
+// source changes after the last delta pass is lost when the destination takes
+// over, and a slug minted here is exactly such a change: it would live on the
+// source alone, so a link copied off a frozen listing dies at cutover. The
+// missing slugs are filled for this response alone, which keeps the listing
+// and the page renderable; the entry gets its LASTING link once the freeze
+// lifts, which is the rule a linked entry has always followed.
+func (h *handler) linkedSlugs(dropID string, rels []string) (map[string]string, error) {
+	if !h.fs.ReadOnly() {
+		return h.db.AssignSlugs(dropID, rels)
+	}
+	slugs, err := h.db.Slugs(dropID, rels)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range rels {
+		if _, ok := slugs[rel]; !ok {
+			slugs[rel] = dropid.NewSlug()
+		}
+	}
+	return slugs, nil
 }
 
 // view reads one drop as a view: the full read, then the walk.
