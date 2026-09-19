@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/livedrop"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 const liveDropSiteBody = `{"name":"site","entry":"index.html","files":[` +
@@ -25,7 +25,7 @@ func TestALiveDropOpensAsAWebsite(t *testing.T) {
 	if sh.Entry != "index.html" {
 		t.Fatalf("created drop entry = %q, want index.html", sh.Entry)
 	}
-	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, "hello")
+	serveLiveDropBody(t, h, sh.ID, metadb.DefaultAdminName, "hello")
 
 	rec := doReq(t, mux, "GET", "/drop/"+sh.ID, "", "")
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/site/"+sh.ID+"/index.html" {

@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/livedrop"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 // serveLiveDropBody plays the sharer side of the job rendezvous for dropID, in
@@ -32,8 +32,8 @@ import (
 // would still show up here, in the bytes the visitor actually receives.
 //
 // Talking to h.liveDropReg directly rather than through the authenticated
-// /api/live-drop routes also means this helper never touches users.Manager, which
-// matters to TestALiveDropNeverWritesToTheVolume below: it is not what
+// /api/live-drop routes also means this helper never authenticates anyone,
+// which matters to TestALiveDropNeverWritesToTheVolume below: it is not what
 // could trip that test's assertion either way.
 func serveLiveDropBody(t *testing.T, h *handler, dropID, owner, content string) {
 	t.Helper()
@@ -96,7 +96,7 @@ func TestLiveDropRangeRequest(t *testing.T) {
 	slug := sh.Files[0].Slug
 	content := "abcdefghijklmnopqrstuvwxyz"
 
-	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, content)
+	serveLiveDropBody(t, h, sh.ID, metadb.DefaultAdminName, content)
 
 	rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, map[string]string{"Range": "bytes=10-19"})
 	if rec.Code != http.StatusPartialContent {
@@ -125,7 +125,7 @@ func TestLiveDropETagIsStrongAndStable(t *testing.T) {
 	slug := sh.Files[0].Slug
 	content := "abcdefghijklmnopqrstuvwxyz"
 
-	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, content)
+	serveLiveDropBody(t, h, sh.ID, metadb.DefaultAdminName, content)
 
 	rec1 := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
 	etag1 := rec1.Header().Get("ETag")
@@ -164,7 +164,7 @@ func TestLiveDropNeverNegotiatesEncoding(t *testing.T) {
 	sh := createLiveDrop(t, mux, testToken, body)
 	slug := sh.Files[0].Slug
 
-	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, "hello")
+	serveLiveDropBody(t, h, sh.ID, metadb.DefaultAdminName, "hello")
 
 	rec := doLiveDropGet(t, mux, "/view/"+sh.ID+"/"+slug, map[string]string{"Accept-Encoding": "zstd, gzip"})
 	if rec.Code != http.StatusOK {
@@ -238,11 +238,11 @@ func TestSharerFailureTruncatesTheDownload(t *testing.T) {
 	// HTTP route, so the failure is exact and not at the mercy of how Go's
 	// http.Client happens to buffer a request body that errors mid-stream.
 	go func() {
-		offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, 5*time.Second)
+		offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, 5*time.Second)
 		if err != nil || len(offers) != 1 {
 			return
 		}
-		c, ok := h.liveDropReg.Claim(users.DefaultAdminName, offers[0].Job)
+		c, ok := h.liveDropReg.Claim(metadb.DefaultAdminName, offers[0].Job)
 		if !ok {
 			return
 		}
@@ -276,7 +276,7 @@ func TestLiveDropZipHasExactLength(t *testing.T) {
 		t.Fatalf("fixture bug: %q is %d bytes, want 12", zipContent, len(zipContent))
 	}
 
-	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, zipContent)
+	serveLiveDropBody(t, h, sh.ID, metadb.DefaultAdminName, zipContent)
 
 	rec := doLiveDropGet(t, mux, "/zip/"+sh.ID, nil)
 	if rec.Code != http.StatusOK {
@@ -324,7 +324,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("unfurler content-type = %q, want an HTML card", ct)
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("ogmedia=1 content-type = %q, want an HTML card (bytes must never be served)", ct)
 	}
 
-	offers, err = h.liveDropReg.Poll(context.Background(), videoSh.ID, users.DefaultAdminName, h.liveDropPark())
+	offers, err = h.liveDropReg.Poll(context.Background(), videoSh.ID, metadb.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestHeadNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -448,7 +448,7 @@ func TestRangedHeadAnswersWithContentRange(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -484,7 +484,7 @@ func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 		t.Fatalf("HEAD response has a body: %q", rec.Body.String())
 	}
 
-	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, h.liveDropPark())
+	offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, h.liveDropPark())
 	if err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -520,11 +520,11 @@ func TestLiveDropJobFailureCodeMapsToStatus(t *testing.T) {
 			slug := sh.Files[0].Slug
 
 			go func() {
-				offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, users.DefaultAdminName, 5*time.Second)
+				offers, err := h.liveDropReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, 5*time.Second)
 				if err != nil || len(offers) != 1 {
 					return
 				}
-				h.liveDropReg.Fail(users.DefaultAdminName, offers[0].Job, c.code)
+				h.liveDropReg.Fail(metadb.DefaultAdminName, offers[0].Job, c.code)
 			}()
 
 			rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+slug, nil)
@@ -597,45 +597,72 @@ func snapshotDir(t *testing.T, dir string) map[string]dirEntrySnapshot {
 	return snap
 }
 
-// TestALiveDropNeverWritesToTheVolume is the headline claim, proven in two
-// parts because the two halves of a drop's lifecycle are not the same
-// claim.
+// dropIDsOf is the row-side half of the no-writes claim: every drop id the
+// database holds, in the ascending order DropIDs answers in.
+func dropIDsOf(t *testing.T, db *metadb.DB) []string {
+	t.Helper()
+	ids, err := db.DropIDs()
+	if err != nil {
+		t.Fatalf("drop ids: %v", err)
+	}
+	return ids
+}
+
+// TestALiveDropNeverWritesToTheVolume is the headline claim: a live drop
+// stores nothing, so an ANONYMOUS visitor's GET /drop, /download and /zip,
+// plus the poll/claim that answers them, must leave the drop store exactly
+// as they found it.
 //
-// The relay itself (an ANONYMOUS visitor's GET /drop, /download and /zip, plus the
-// poll/claim that answers them) is what this test snapshots around: a live
-// drop stores nothing, so nothing it serves may leave so much as one
-// changed byte, changed directory, or new empty directory on the volume.
-// users/ is co-located under the same data dir a real deployment uses
-// (<dataDir>/users), not a separate temp dir, so the snapshot actually
-// covers it and the claim is not vacuous.
+// "Stores nothing" is asked of the two places a stored byte could land, and
+// of nothing else. The data directory also holds the metadata database, and
+// the database writes its own pages, journal and WAL on a schedule of its
+// own that has nothing to do with any request, so snapshotting the whole
+// directory would test SQLite's bookkeeping rather than this claim. The two
+// halves asked instead are exact: drops/ must be byte-for-byte identical,
+// down to a new empty directory, and the set of drop ids the database holds
+// must be unchanged. A live drop that stored anything at all would have to
+// move one of them.
 //
-// Creating and deleting the drop are AUTHENTICATED calls, and
-// users.Manager.UserByToken bumps a token's LastUsedAt on disk (at most
-// once an hour) on every one of those, like any other authenticated
-// request anywhere in this server, not a property of live drops. That
-// write is real and expected, and it is NOT what this test is about, so
-// create and delete happen OUTSIDE the snapshotted window.
+// Creating and deleting the drop are AUTHENTICATED calls, and authenticating
+// a bearer records the token's last use, like any other authenticated
+// request anywhere in this server, not a property of live drops. That write
+// is real and expected, and it is NOT what this test is about, so create and
+// delete happen OUTSIDE the snapshotted window.
 func TestALiveDropNeverWritesToTheVolume(t *testing.T) {
 	dir := t.TempDir()
-	h := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil)
+	b := testBackendAt(t, dir)
+	h := newHandler(b, "2.0.0", testDomain(t), nil)
 	h.liveDropPollPark = 50 * time.Millisecond
 	mux := h.routes()
+	dropsDir := filepath.Join(dir, "drops")
 
 	body := `{"name":"vol-test","zipSize":8,"files":[` +
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"},` +
 		`{"path":"b.txt","size":7,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}` +
 		`]}`
-	// Authenticated, outside the window: this is the call expected to touch
-	// users/admin.json (LastUsedAt, first use of this token).
+	// Authenticated, outside the window: these are the calls expected to
+	// record the token's last use.
+	//
+	// An ordinary stored drop, holding one committed file, goes in first so
+	// neither half of the claim is vacuous: drops/ then holds a real
+	// directory with real bytes in it, and the id set is non-empty, so a
+	// relay that rewrote or removed either would be caught rather than
+	// compared empty against empty.
+	stored := createDrop(t, mux, "stored-neighbour")
+	uploadFile(t, mux, testToken, stored, "kept.txt", "kept")
 	sh := createLiveDrop(t, mux, testToken, body)
 
 	// One content string covers every job created below: the a.txt download
 	// (5 bytes) and the zip (8 bytes) each take a prefix of it. Correctness
 	// of the bytes themselves is pinned by the other tests above; this one
 	// only cares whether the volume moved.
-	serveLiveDropBody(t, h, sh.ID, users.DefaultAdminName, "abcdefgh")
+	serveLiveDropBody(t, h, sh.ID, metadb.DefaultAdminName, "abcdefgh")
 
-	before := snapshotDir(t, dir)
+	before := snapshotDir(t, dropsDir)
+	beforeIDs := dropIDsOf(t, b.DB)
+	if len(before) == 0 || len(beforeIDs) == 0 {
+		t.Fatalf("nothing to protect: drops/ holds %d entries and the database %d drops", len(before), len(beforeIDs))
+	}
 
 	if rec := doLiveDropGet(t, mux, "/download/"+sh.ID+"/"+sh.Files[0].Slug, nil); rec.Code != http.StatusOK {
 		t.Fatalf("/download = %d, want 200: %s", rec.Code, rec.Body)
@@ -647,9 +674,12 @@ func TestALiveDropNeverWritesToTheVolume(t *testing.T) {
 		t.Fatalf("/drop = %d, want 200: %s", rec.Code, rec.Body)
 	}
 
-	after := snapshotDir(t, dir)
+	after := snapshotDir(t, dropsDir)
 	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("the anonymous relay path touched the volume:\nbefore: %+v\nafter:  %+v", before, after)
+		t.Fatalf("the anonymous relay path wrote to drops/:\nbefore: %+v\nafter:  %+v", before, after)
+	}
+	if afterIDs := dropIDsOf(t, b.DB); !reflect.DeepEqual(beforeIDs, afterIDs) {
+		t.Fatalf("the anonymous relay path changed the drop rows: before %v, after %v", beforeIDs, afterIDs)
 	}
 
 	// Authenticated again, outside the window.

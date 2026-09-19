@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/livedrop"
-	"hyperdrop/server/internal/store"
 )
 
 // liveDropCreateBody is the manifest for a two-file live drop, used by most
@@ -503,9 +503,9 @@ func TestLiveDropFailJobRefusesAnOversizedBody(t *testing.T) {
 }
 
 // TestLiveDropCreateRejectsBadManifest is FINDING 2's regression test:
-// createLiveDrop must reject the same manifest shapes store.CreateDrop
-// does (store.go), a duplicate path and a negative size, rather than letting
-// either through to feed the Range and ETag math with garbage.
+// createLiveDrop must reject the same manifest shapes metadb.CreateDrop
+// does, a duplicate path and a negative size, rather than letting either
+// through to feed the Range and ETag math with garbage.
 func TestLiveDropCreateRejectsBadManifest(t *testing.T) {
 	h := newTestLiveDropHandler(t)
 	mux := h.routes()
@@ -533,11 +533,11 @@ func TestLiveDropCreateRejectsBadManifest(t *testing.T) {
 }
 
 // TestNewLiveDropIDSkipsAStoreCollision is FINDING 3's regression test. It
-// cannot force a real store.NewID collision (crypto/rand gives no seam for
+// cannot force a real dropid.NewID collision (crypto/rand gives no seam for
 // that), so it tests newLiveDropID's own loop directly: mint is a fake returning
 // a colliding id first and a fresh one second, exists reports the first as
 // already taken, and the loop must skip past it rather than handing out an
-// id the store already holds.
+// id the database already holds.
 func TestNewLiveDropIDSkipsAStoreCollision(t *testing.T) {
 	ids := []string{"AAAAAAAAAA", "BBBBBBBBBB"}
 	calls := 0
@@ -568,16 +568,16 @@ func newTestLiveDropHandler(t *testing.T) *handler {
 // newTestHandlerLiveDrop is newTestLiveDropHandler with the caller's own
 // livedrop.Config, so a test can inject a movable clock (cfg.Now) to drive
 // Online() past OfflineAfter without a real sleep (liveserve_test.go's
-// offline test). ID and slug minting fall back to the store's real ones
-// when the caller leaves them nil, matching newHandler's own wiring.
+// offline test). ID and slug minting fall back to dropid's real ones when
+// the caller leaves them nil, matching newHandler's own wiring.
 func newTestHandlerLiveDrop(t *testing.T, cfg livedrop.Config) *handler {
 	t.Helper()
 	h := newTestLiveDropHandler(t)
 	if cfg.NewID == nil {
-		cfg.NewID = store.NewID
+		cfg.NewID = dropid.NewID
 	}
 	if cfg.NewSlug == nil {
-		cfg.NewSlug = store.NewUUID
+		cfg.NewSlug = dropid.NewSlug
 	}
 	h.liveDropReg = livedrop.NewRegistry(cfg)
 	return h

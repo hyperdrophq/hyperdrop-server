@@ -12,9 +12,9 @@ import (
 	"os"
 	"time"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/livedrop"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 )
 
 // liveDropPark is how long a job poll holds before answering "nothing yet".
@@ -28,12 +28,12 @@ const liveDropPark = 20 * time.Second
 // this one is capped last because it was missed the first time around.
 const liveDropFailBodyLimit = 4 << 10
 
-// newLiveDropID wraps a raw id minter so it never hands out an id the on-disk
-// store already holds (see newHandler in api.go for why that collision would
-// make the live drop permanently unreachable). Factored out as a function
-// of mint/exists, rather than inlined as a closure over *store.Store, purely
-// so the loop itself is unit-testable without forcing a real store.NewID
-// collision, which crypto/rand gives no hook to do.
+// newLiveDropID wraps a raw id minter so it never hands out an id the
+// database already holds (see newHandler in api.go for why that collision
+// would make the live drop permanently unreachable). Factored out as a
+// function of mint/exists, rather than inlined as a closure over *metadb.DB,
+// purely so the loop itself is unit-testable without forcing a real
+// dropid.NewID collision, which crypto/rand gives no hook to do.
 func newLiveDropID(mint func() string, exists func(string) bool) func() string {
 	return func() string {
 		for {
@@ -59,27 +59,6 @@ func liveDropGraceFor(v string) time.Duration {
 
 func liveDropGraceFromEnv() time.Duration {
 	return liveDropGraceFor(os.Getenv("HYPERDROP_LIVE_DROP_GRACE"))
-}
-
-// liveDropOf converts a live record into the store.Drop every public route
-// consumes. CommittedAt carries the manifest mtime: it is what the strong
-// ETag is built from (livedropserve.go), and "when the bytes landed" is
-// honestly the source file's own mtime for a drop that stores nothing.
-func liveDropOf(rec livedrop.Record) store.Drop {
-	sh := store.Drop{
-		ID: rec.ID, Name: rec.Name, Owner: rec.Owner, Folder: rec.Folder,
-		CreatedAt: rec.CreatedAt, PasswordHash: rec.PasswordHash,
-		PasswordGen: 1, LiveDrop: true, Listing: rec.Listing, Media: rec.Media,
-		Entry: rec.Entry, ExpiresAt: rec.ExpiresAt,
-	}
-	for _, f := range rec.Files {
-		mt := f.MTime
-		sh.Files = append(sh.Files, store.FileEntry{
-			Path: f.Path, Size: f.Size, Slug: f.Slug, Mime: f.Mime,
-			CommittedAt: &mt,
-		})
-	}
-	return sh
 }
 
 // liveDropView converts a live record into the view every public route
@@ -150,16 +129,16 @@ func (h *handler) createLiveDrop(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Name = clean
 	}
-	// Mirrors store.CreateDrop's own manifest checks (store.go) exactly: a
-	// negative size or a duplicate path is nonsense a client should never
-	// send, and for a live drop it would otherwise feed straight into Task
-	// 4's Range and ETag math with nothing upstream having caught it.
+	// Mirrors metadb.CreateDrop's own manifest checks exactly: a negative
+	// size or a duplicate path is nonsense a client should never send, and
+	// for a live drop it would otherwise feed straight into the Range and
+	// ETag math with nothing upstream having caught it.
 	seen, err := validateLiveDropFiles(req.Files)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.Entry != "" && (!store.ValidRelPath(req.Entry) || !seen[req.Entry]) {
+	if req.Entry != "" && (!dropid.ValidRelPath(req.Entry) || !seen[req.Entry]) {
 		writeError(w, http.StatusBadRequest, "entry must name a file of the drop")
 		return
 	}
@@ -173,14 +152,14 @@ func (h *handler) createLiveDrop(w http.ResponseWriter, r *http.Request) {
 		rec.Files = append(rec.Files, livedrop.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
 	}
 	if req.Resume != "" {
-		if !store.ValidID(req.Resume) {
+		if !dropid.ValidID(req.Resume) {
 			writeError(w, http.StatusBadRequest, "invalid live drop id")
 			return
 		}
 		resumed, err := h.liveDropReg.Resume(req.Resume, rec)
 		switch err {
 		case nil:
-			writeJSON(w, http.StatusOK, legacyDropOut(liveDropOf(resumed), u.IsAdmin()))
+			writeJSON(w, http.StatusOK, toDropOut(liveDropView(resumed), u.IsAdmin()))
 		case livedrop.ErrResumeMismatch:
 			writeErrorCode(w, http.StatusConflict, "live-drop-resume-mismatch",
 				"the local files changed since this live drop stopped")
@@ -205,7 +184,7 @@ func (h *handler) createLiveDrop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, legacyDropOut(liveDropOf(rec), u.IsAdmin()))
+	writeJSON(w, http.StatusCreated, toDropOut(liveDropView(rec), u.IsAdmin()))
 }
 
 // liveDropPark is overridable in tests, like watchTimeout.
@@ -221,7 +200,7 @@ func (h *handler) liveDropPark() time.Duration {
 // every unclaimed offer at once.
 func (h *handler) liveDropPollJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !store.ValidID(id) {
+	if !dropid.ValidID(id) {
 		http.NotFound(w, r)
 		return
 	}
@@ -279,10 +258,10 @@ func (h *handler) liveDropFailJob(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteLiveDrop ends the drop and fails every job still waiting on it,
-// the registry-side equivalent of store.Delete.
+// the registry-side equivalent of metadb.DeleteDrop.
 func (h *handler) deleteLiveDrop(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !store.ValidID(id) || !h.liveDropReg.Delete(id, reqUser(r).Username) {
+	if !dropid.ValidID(id) || !h.liveDropReg.Delete(id, reqUser(r).Username) {
 		http.NotFound(w, r)
 		return
 	}
@@ -300,7 +279,7 @@ type liveDropFileInput struct {
 func validateLiveDropFiles(files []liveDropFileInput) (map[string]bool, error) {
 	seen := make(map[string]bool, len(files))
 	for _, f := range files {
-		if !store.ValidRelPath(f.Path) {
+		if !dropid.ValidRelPath(f.Path) {
 			return nil, fmt.Errorf("bad file path %s", f.Path)
 		}
 		if f.Size < 0 {
@@ -415,7 +394,7 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 	if req.Entry != nil && *req.Entry != "" {
 		// The page must be a file the relay will serve: one it holds, or
 		// one this same request adds.
-		if !store.ValidRelPath(*req.Entry) {
+		if !dropid.ValidRelPath(*req.Entry) {
 			writeError(w, http.StatusBadRequest, "entry must name a file of the drop")
 			return
 		}
@@ -440,7 +419,7 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Media != nil && *req.Media {
-		if code, msg := legacyGalleryRefusal(liveDropOf(rec)); code != "" {
+		if code, msg := galleryRefusal(liveDropView(rec)); code != "" {
 			writeErrorCode(w, http.StatusBadRequest, code, msg)
 			return
 		}
@@ -469,5 +448,5 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, legacyDropOut(liveDropOf(rec), u.IsAdmin()))
+	writeJSON(w, http.StatusOK, toDropOut(liveDropView(rec), u.IsAdmin()))
 }
