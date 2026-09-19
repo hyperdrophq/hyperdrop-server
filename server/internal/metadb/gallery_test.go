@@ -28,7 +28,7 @@ func TestGalleryMergesBySlugAndFollowsTheFile(t *testing.T) {
 }
 
 // A donated slug carries the new file's link, so the row measuring the old
-// bytes must not stay behind it.
+// bytes must not stay behind it, on either route that donates one.
 func TestGalleryRowGoesWithADonatedSlug(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
@@ -52,5 +52,25 @@ func TestGalleryRowGoesWithADonatedSlug(t *testing.T) {
 	}
 	if len(g) != 0 {
 		t.Fatalf("gallery: %+v, want no rows", g)
+	}
+
+	// Replace All donates too, and its trailing dangling prune cannot see the
+	// donated slug: the UPDATE has already put it on the surviving file.
+	d2 := mustDrop(t, db, CreateOptions{Name: "clips", Owner: "alice", Media: true})
+	c := commit(t, db, d2.ID, "c.mp4", 1)
+	commit(t, db, d2.ID, "d.mp4", 1)
+	if err := db.SetGallery(d2.ID, map[string]GalleryItem{c.Slug: {Width: 640, Height: 480, DurationMS: 3000}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.ReplaceAll(d2.ID, "d.mp4")
+	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "d.mp4" || got.Files[0].Slug != c.Slug {
+		t.Fatalf("replace all: %+v, %v", got, err)
+	}
+	g, err = db.Gallery(d2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g) != 0 {
+		t.Fatalf("replace all keeps the donor's row: %+v", g)
 	}
 }

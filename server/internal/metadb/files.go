@@ -315,7 +315,8 @@ func (db *DB) ReplaceEntry(dropID, newPath, oldPath string) (d Drop, err error) 
 // ReplaceAll commits newPath and removes every other row. Exactly one
 // removed file sharing newPath's base name donates its slug to newPath;
 // failing that, a sole removed file donates; otherwise newPath keeps its
-// fresh slug. If the drop's name equalled its single removed file's base
+// fresh slug. A donated slug's gallery row goes with the bytes that left,
+// the same way ReplaceEntry prunes one. If the drop's name equalled its single removed file's base
 // name, the drop is renamed to newPath's base name.
 func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
 	if !dropid.ValidRelPath(newPath) {
@@ -359,6 +360,12 @@ func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
 			return err
 		}
 		if donor != "" {
+			// The donated slug now carries newPath's link, so the row measuring
+			// the donor's own bytes goes before the UPDATE holds that slug and
+			// the dangling prune below stops seeing it.
+			if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug = ?`, dropID, donor); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(`UPDATE files SET slug = ? WHERE drop_id = ? AND path = ?`, donor, dropID, newPath); err != nil {
 				return err
 			}

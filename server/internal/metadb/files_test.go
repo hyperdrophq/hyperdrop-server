@@ -177,8 +177,11 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(gallerySlugs) != 1 || gallerySlugs[0] != old.Slug {
-		t.Fatalf("gallery row must follow the donated slug: %v", gallerySlugs)
+	// The donated slug now names the SURVIVING file, so the row measuring the
+	// donor's own bytes goes with it rather than following the link onto bytes
+	// it never described.
+	if len(gallerySlugs) != 0 {
+		t.Fatalf("gallery row must go with the donated slug: %v", gallerySlugs)
 	}
 	// A sole removed file donates and the drop named after it is renamed.
 	e := mustDrop(t, db, CreateOptions{Name: "a.txt", Owner: "alice"})
