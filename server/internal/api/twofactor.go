@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/totp"
-	"hyperdrop/server/internal/users"
 )
 
 // totpIssuer is the name an authenticator app shows above the account.
@@ -57,7 +57,7 @@ func (h *handler) requireCurrentPassword(w http.ResponseWriter, name, password s
 	// Under the bcrypt cap like every other compare on an unauthenticated
 	// amount of CPU work.
 	bcryptSem <- struct{}{}
-	_, err := h.um.Authenticate(name, password)
+	_, err := h.db.Authenticate(name, password)
 	<-bcryptSem
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "the current password is wrong")
@@ -70,12 +70,12 @@ func (h *handler) requireCurrentPassword(w http.ResponseWriter, name, password s
 // folds the same check into its guarded mint) and writes the error response
 // itself, returning non-nil when the caller must stop.
 func (h *handler) verifySecondFactor(w http.ResponseWriter, name, code string) error {
-	err := h.um.VerifySecondFactor(name, code, time.Now())
+	err := h.db.VerifySecondFactor(name, code, time.Now())
 	switch {
-	case errors.Is(err, users.ErrTOTPRequired):
+	case errors.Is(err, metadb.ErrTOTPRequired):
 		writeErrorCode(w, http.StatusUnauthorized, "totp-required",
 			"this account needs an authenticator code")
-	case errors.Is(err, users.ErrTOTPInvalid):
+	case errors.Is(err, metadb.ErrTOTPInvalid):
 		writeErrorCode(w, http.StatusUnauthorized, "totp-invalid",
 			"that authenticator code is wrong or already used")
 	case err != nil:
@@ -114,8 +114,8 @@ func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPassword(w, u.Username, body.CurrentPassword) {
 		return
 	}
-	secret, err := h.um.StartTOTP(u.Username)
-	if errors.Is(err, users.ErrTOTPAlreadyOn) {
+	secret, err := h.db.StartTOTP(u.Username)
+	if errors.Is(err, metadb.ErrTOTPAlreadyOn) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -140,12 +140,12 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	codes, err := h.um.ConfirmTOTP(u.Username, body.Code, time.Now())
+	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, time.Now())
 	switch {
-	case errors.Is(err, users.ErrTOTPNotPending):
+	case errors.Is(err, metadb.ErrTOTPNotPending):
 		writeError(w, http.StatusConflict, "no two-factor enrollment is in progress")
 		return
-	case errors.Is(err, users.ErrTOTPInvalid):
+	case errors.Is(err, metadb.ErrTOTPInvalid):
 		writeErrorCode(w, http.StatusUnauthorized, "totp-invalid",
 			"that authenticator code is wrong or already used")
 		return
@@ -176,7 +176,7 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 	if err := h.verifySecondFactor(w, u.Username, body.Code); err != nil {
 		return
 	}
-	if err := h.um.DisableTOTP(u.Username); err != nil {
+	if err := h.db.DisableTOTP(u.Username); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -201,7 +201,7 @@ func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 	if err := h.verifySecondFactor(w, u.Username, body.Code); err != nil {
 		return
 	}
-	codes, err := h.um.ResetRecoveryCodes(u.Username)
+	codes, err := h.db.ResetRecoveryCodes(u.Username)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -224,11 +224,11 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 			"turn your own two-factor off with your password and a code, or use a recovery code")
 		return
 	}
-	if _, err := h.um.Get(name); err != nil {
+	if _, err := h.db.User(name); err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
-	if err := h.um.DisableTOTP(name); err != nil {
+	if err := h.db.DisableTOTP(name); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

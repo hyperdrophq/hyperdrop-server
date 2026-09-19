@@ -20,7 +20,6 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 func init() {
@@ -223,8 +222,8 @@ func unmarshal(t *testing.T, rec *httptest.ResponseRecorder, v any) {
 }
 
 // The fixtures below stand beside a handler whose routes for that area have
-// not moved onto the backend yet: a store and a users manager of their own,
-// in the shape those tests still read.
+// not moved onto the backend yet: a store of its own, in the shape those
+// tests still read.
 
 func legacyStore(t *testing.T) *store.Store {
 	t.Helper()
@@ -235,49 +234,9 @@ func legacyStore(t *testing.T) *store.Store {
 	return st
 }
 
-func legacyUsers(t *testing.T) *users.Manager {
-	t.Helper()
-	return legacyUsersAt(t, t.TempDir())
-}
-
-// legacyUsersAt is legacyUsers rooted at a caller-chosen directory, for a
-// test that needs the users store CO-LOCATED with something else on disk.
-func legacyUsersAt(t *testing.T, dir string) *users.Manager {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(testAdminPassword), bcrypt.MinCost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := users.User{Username: users.DefaultAdminName, PasswordHash: string(hash),
-		Role: users.RoleAdmin, CreatedAt: time.Now().UTC(),
-		Tokens: []users.Token{{ID: "seeded", SHA256: users.TokenHash(testToken),
-			CreatedAt: time.Now().UTC()}}}
-	data, err := json.Marshal(u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, users.DefaultAdminName+".json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m, err := users.Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
-}
-
 func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	return New(testBackend(t), "2.0.0", testDomain(t), nil), legacyStore(t)
-}
-
-func newTestAPIStoreUsers(t *testing.T) (http.Handler, *store.Store, *users.Manager) {
-	t.Helper()
-	h, st := newTestAPIStore(t)
-	return h, st, legacyUsers(t)
 }
 
 // errCode reads the machine-readable code out of an error body, which is

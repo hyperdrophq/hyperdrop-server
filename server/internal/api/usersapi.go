@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
 
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 // Admin user management. Two roles exist, "admin" and "user", and both are
@@ -20,14 +21,14 @@ import (
 // being one.
 
 func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
-	list, err := h.um.List()
+	list, err := h.db.Users()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	out := make([]userOut, 0, len(list))
 	for _, u := range list {
-		out = append(out, h.toUserOut(legacyUserRow(u)))
+		out = append(out, h.toUserOut(u))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
@@ -51,24 +52,24 @@ type userSettingsReq struct {
 // errBadRole is the 400 a role outside the two known ones earns.
 var errBadRole = errors.New("role must be \"admin\" or \"user\"")
 
-func (r userSettingsReq) settings() (users.Settings, error) {
-	if r.Role != nil && !users.ValidRole(*r.Role) {
-		return users.Settings{}, errBadRole
+func (r userSettingsReq) settings() (metadb.Settings, error) {
+	if r.Role != nil && !metadb.ValidRole(*r.Role) {
+		return metadb.Settings{}, errBadRole
 	}
 	for name, v := range map[string]*int64{"quotaBytes": r.QuotaBytes,
 		"maxDropBytes": r.MaxDropBytes, "maxDropTTLSeconds": r.MaxDropTTLSeconds} {
 		if v != nil && *v < 0 {
-			return users.Settings{}, errors.New("negative " + name)
+			return metadb.Settings{}, errors.New("negative " + name)
 		}
 	}
 	if r.SourceRoots != nil {
 		for _, rel := range *r.SourceRoots {
 			if !linked.ValidRel(rel) {
-				return users.Settings{}, errors.New("sourceRoots entry " + strconv.Quote(rel) + " is not a root-relative path")
+				return metadb.Settings{}, errors.New("sourceRoots entry " + strconv.Quote(rel) + " is not a root-relative path")
 			}
 		}
 	}
-	return users.Settings{QuotaBytes: r.QuotaBytes, MaxDropBytes: r.MaxDropBytes,
+	return metadb.Settings{QuotaBytes: r.QuotaBytes, MaxDropBytes: r.MaxDropBytes,
 		MaxDropTTLSeconds: r.MaxDropTTLSeconds, NoEmbed: r.NoEmbed, Disabled: r.Disabled,
 		AccountExpiresAt: r.AccountExpiresAt, ClearAccountExpiry: r.ClearAccountExpiry,
 		SourceRoots: r.SourceRoots, Role: r.Role}, nil
@@ -79,7 +80,7 @@ func (r userSettingsReq) settings() (users.Settings, error) {
 // (a future one included, since the moment it lands there would be no admin
 // left to undo it). Clearing an expiry and every limit stay allowed.
 func locksOutCaller(req userSettingsReq) bool {
-	return (req.Role != nil && *req.Role != users.RoleAdmin) ||
+	return (req.Role != nil && *req.Role != metadb.RoleAdmin) ||
 		(req.Disabled != nil && *req.Disabled) ||
 		req.AccountExpiresAt != nil
 }
@@ -103,11 +104,11 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
 	}
-	role := users.RoleUser
+	role := metadb.RoleUser
 	if req.Role != nil {
 		role = *req.Role
 	}
-	if !users.ValidRole(role) {
+	if !metadb.ValidRole(role) {
 		writeErrorCode(w, http.StatusBadRequest, "bad-role", errBadRole.Error())
 		return
 	}
@@ -117,7 +118,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	// refuses to guess: send a quota, or 0 to mean "no limit" deliberately.
 	// An admin is trusted with the disk already (no create rate limit, every
 	// server root), so an absent quota there means no limit.
-	if req.QuotaBytes == nil && role == users.RoleUser {
+	if req.QuotaBytes == nil && role == metadb.RoleUser {
 		writeErrorCode(w, http.StatusBadRequest, "quota-required",
 			"set a storage quota for this account (quotaBytes; send 0 for no limit)")
 		return
@@ -130,21 +131,21 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	s.Role = nil
 	password, generated := req.Password, false
 	if password == "" {
-		password, generated = users.GeneratePassword(), true
+		password, generated = metadb.GeneratePassword(), true
 	}
-	u, err := h.um.Create(req.Username, password, role, s)
+	u, err := h.db.CreateUser(req.Username, password, role, s)
 	switch {
-	case errors.Is(err, users.ErrBadName):
+	case errors.Is(err, metadb.ErrBadName):
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
-	case errors.Is(err, users.ErrExists):
+	case errors.Is(err, metadb.ErrExists):
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := map[string]any{"user": h.toUserOut(legacyUserRow(u))}
+	out := map[string]any{"user": h.toUserOut(u)}
 	if generated {
 		out["password"] = password
 	}
@@ -152,8 +153,8 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) getUser(w http.ResponseWriter, r *http.Request) {
-	u, err := h.um.Get(r.PathValue("name"))
-	if errors.Is(err, users.ErrUserNotFound) {
+	u, err := h.db.User(r.PathValue("name"))
+	if errors.Is(err, metadb.ErrUserNotFound) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
@@ -161,7 +162,7 @@ func (h *handler) getUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, h.toUserOut(legacyUserRow(u)))
+	writeJSON(w, http.StatusOK, h.toUserOut(u))
 }
 
 func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
@@ -198,8 +199,8 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeSelfTarget(w)
 		return
 	}
-	u, err := h.um.Update(name, s)
-	if errors.Is(err, users.ErrUserNotFound) {
+	u, err := h.db.UpdateUser(name, s)
+	if errors.Is(err, metadb.ErrUserNotFound) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
@@ -207,16 +208,16 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := map[string]any{"user": h.toUserOut(legacyUserRow(u))}
+	out := map[string]any{"user": h.toUserOut(u)}
 	if req.ResetPassword {
-		password := users.GeneratePassword()
-		if err := h.um.SetPassword(name, password); err != nil {
+		password := metadb.GeneratePassword()
+		if err := h.db.SetPassword(name, password); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		out["password"] = password
 	} else if req.Password != "" {
-		if err := h.um.SetPassword(name, req.Password); err != nil {
+		if err := h.db.SetPassword(name, req.Password); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -231,22 +232,54 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeSelfTarget(w)
 		return
 	}
-	if _, err := h.um.Get(name); errors.Is(err, users.ErrUserNotFound) {
+	if _, err := h.db.User(name); errors.Is(err, metadb.ErrUserNotFound) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	for _, id := range h.st.IDsOwnedBy(name) {
-		if err := h.st.Delete(id); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
+	// The drops go first: an account that still owns one cannot be
+	// deleted at all.
+	if err := h.deleteUserDrops(name); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
-	if err := h.um.Delete(name); err != nil {
+	if err := h.db.DeleteUser(name); errors.Is(err, metadb.ErrConflict) {
+		writeErrorCode(w, http.StatusConflict, "user-has-drops",
+			"this account still owns drops")
+		return
+	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteUserDrops removes every drop the account owns, ordinary ones and
+// catches alike, rows before bytes. Each pass re-reads the first page, so
+// the loop shortens by a page per round and needs no cursor.
+func (h *handler) deleteUserDrops(name string) error {
+	for _, kind := range []string{"", kindCatch} {
+		for {
+			page, err := h.db.List(metadb.ListQuery{Owner: name, Kind: kind, MaxFiles: 1})
+			if err != nil {
+				return err
+			}
+			if len(page.Drops) == 0 {
+				break
+			}
+			for _, d := range page.Drops {
+				if err := h.db.DeleteDrop(d.ID); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+					return err
+				}
+				// The rows are gone, so the drop is gone; a directory left
+				// behind is the boot orphan pass's to remove.
+				if err := h.fs.RemoveDrop(d.ID); err != nil {
+					log.Printf("delete user %s: removing drop %s: %v", name, d.ID, err)
+				}
+			}
+		}
+	}
+	return nil
 }
