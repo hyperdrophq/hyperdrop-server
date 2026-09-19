@@ -170,14 +170,22 @@ func (h *handler) catchUpload(w http.ResponseWriter, r *http.Request) {
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
 	by := readVisitor(r, v.ID)
-	full, err := h.db.Drop(v.ID) // the taken set is every path, not a window
-	if err != nil {
-		writeDBError(w, err)
-		return
-	}
-	taken := make(map[string]bool, len(full.Files))
-	for _, f := range full.Files {
+	// The taken set is every path, not a window: the view the gate read
+	// already holds them all unless it was truncated, and only then is the
+	// whole list worth a second read.
+	taken := make(map[string]bool, len(v.Files))
+	for _, f := range v.Files {
 		taken[f.Path] = true
+	}
+	if v.Truncated {
+		full, err := h.db.Drop(v.ID)
+		if err != nil {
+			writeDBError(w, err)
+			return
+		}
+		for _, f := range full.Files {
+			taken[f.Path] = true
+		}
 	}
 	chosen, release := h.claims.claim(v.ID, name, taken, r.ContentLength, by)
 	defer release()

@@ -196,8 +196,8 @@ func (h *handler) liveDropPark() time.Duration {
 }
 
 // liveDropPollJobs is the sharer's long-poll for work: it parks until a visitor's
-// request has minted a job (Task 4) or the park elapses, then hands back
-// every unclaimed offer at once.
+// request has minted a job or the park elapses, then hands back every
+// unclaimed offer at once.
 func (h *handler) liveDropPollJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !dropid.ValidID(id) {

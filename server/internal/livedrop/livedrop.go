@@ -58,8 +58,8 @@ type Config struct {
 	Grace        time.Duration    // 0 = 5 * time.Minute
 	OfflineAfter time.Duration    // 0 = 10 * time.Second
 	MaxPerOwner  int              // 0 = 3
-	NewID        func() string    // store.NewID
-	NewSlug      func() string    // store.NewUUID
+	NewID        func() string    // dropid.NewID
+	NewSlug      func() string    // dropid.NewSlug
 	Now          func() time.Time // tests inject a fake clock
 }
 
@@ -77,10 +77,11 @@ type Registry struct {
 type liveDrop struct {
 	rec      Record
 	lastSeen time.Time
-	// parked counts polls currently held on this drop. While one
-	// is parked the drop is online whatever lastSeen says.
+	// parked counts polls currently held on this drop. While one is parked
+	// the drop is online whatever lastSeen says.
 	parked int
-	// jobs tracks transfers awaiting a response.
+	// jobs holds the offers visitors have minted and the sharer has not
+	// claimed yet.
 	jobs *jobSet
 }
 

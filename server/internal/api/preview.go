@@ -267,8 +267,9 @@ func (h *handler) protectedCard(r *http.Request, id string) ogCard {
 	// A locked VIDEO gets the generic play tile, so the link unfurls as
 	// something rather than a blank card. Never a real frame: pickCardImage
 	// refuses one for a protected drop, and this reads the drop only to
-	// learn whether it holds video at all.
-	if v, err := h.view(id); err == nil {
+	// learn whether it holds video at all, which the windowed read answers
+	// without walking a 200,000-file drop for a tile nobody sees.
+	if v, err := h.viewCapped(id); err == nil {
 		img := pickCardImage(v, dropHasVideo(v), h.fs.HasPoster(v.ID))
 		card.Image = h.canonicalBase(r) + img.path(v.ID)
 	}

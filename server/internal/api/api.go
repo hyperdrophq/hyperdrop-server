@@ -963,10 +963,12 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.resolvedRow(edited, caller.IsAdmin()))
 }
 
-// Manifest bounds for drop creation. maxManifestFiles is how many entries one
-// create request may declare: past it the request stops describing a drop
-// anybody is going to watch land. createBodyLimit is sized to hold that many
-// entries with room to spare (~90 bytes each) plus the rest of the request.
+// Manifest bounds for drop creation. maxManifestFiles is how many entries
+// one create request may declare, and createBodyLimit is the budget it is
+// sized against: an entry costs about 90 bytes on the wire, so 10,000 of
+// them is under a megabyte and the 4 MB body holds a full manifest with
+// room for the rest of the request. Past that count a create stops
+// describing a drop anybody is going to watch land.
 const (
 	maxManifestFiles = 10000
 	createBodyLimit  = 4 << 20

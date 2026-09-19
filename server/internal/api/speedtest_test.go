@@ -90,8 +90,8 @@ func TestSpeedTestRefusesABodyOverTheCap(t *testing.T) {
 	}
 }
 
-// Nothing is written, so a store frozen for a migration still answers.
-func TestSpeedTestAnswersWhileTheStoreIsReadOnly(t *testing.T) {
+// Nothing is written, so a file layer frozen for a migration still answers.
+func TestSpeedTestAnswersWhileTheFileLayerIsReadOnly(t *testing.T) {
 	b := testBackend(t)
 	h := New(b, "2.0.0", testDomain(t), nil)
 	b.FS.SetReadOnly(true)
