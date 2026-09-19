@@ -95,10 +95,7 @@ func TestCommitFileEnforcesCatchCapsForAnonymousSenders(t *testing.T) {
 	if got.Files[0].UploadSession != "v1" {
 		t.Fatalf("upload session not recorded: %+v", got.Files[0])
 	}
-	if err := db.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE drops SET closed = 1 WHERE id = ?`, c.ID)
-		return err
-	}); err != nil {
+	if _, err := db.UpdateDrop(c.ID, UpdateOptions{SetClosed: true, Closed: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := anon("d", 0); !errors.Is(err, ErrConflict) {
