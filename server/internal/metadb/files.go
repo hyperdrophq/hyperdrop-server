@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/dropid"
@@ -200,6 +202,211 @@ func (db *DB) RemoveFiles(dropID string, paths []string) (d Drop, err error) {
 				return fmt.Errorf("%w: %s", ErrNotFound, p)
 			}
 			if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		if err := touch(tx, dropID, now); err != nil {
+			return err
+		}
+		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+			return err
+		}
+		d, err = scanDrop(tx, dropID, 0)
+		return err
+	})
+	return
+}
+
+func base(p string) string { return path.Base(p) }
+
+// ReplaceEntry commits newPath, gives it oldPath's slug and addedAt, and
+// deletes oldPath's row. oldPath == newPath is a no-op.
+func (db *DB) ReplaceEntry(dropID, newPath, oldPath string) (d Drop, err error) {
+	if !dropid.ValidRelPath(newPath) || !dropid.ValidRelPath(oldPath) {
+		return Drop{}, fmt.Errorf("%w: replace", ErrBadRequest)
+	}
+	err = db.commit(func(tx *sql.Tx) error {
+		h, err := readHead(tx, dropID)
+		if err != nil {
+			return err
+		}
+		if newPath == oldPath {
+			d, err = scanDrop(tx, dropID, 0)
+			return err
+		}
+		old, err := scanFile(tx, dropID, oldPath)
+		if err != nil {
+			return err
+		}
+		if _, err := scanFile(tx, dropID, newPath); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM files WHERE drop_id = ? AND path = ?`, dropID, oldPath); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE files SET slug = ?, added_at = ? WHERE drop_id = ? AND path = ?`, old.Slug, toNSPtr(old.AddedAt), dropID, newPath); err != nil {
+			return err
+		}
+		now := time.Now()
+		if err := touch(tx, dropID, now); err != nil {
+			return err
+		}
+		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+			return err
+		}
+		d, err = scanDrop(tx, dropID, 0)
+		return err
+	})
+	return
+}
+
+// ReplaceAll commits newPath and removes every other row. Exactly one
+// removed file sharing newPath's base name donates its slug to newPath;
+// failing that, a sole removed file donates; otherwise newPath keeps its
+// fresh slug. If the drop's name equalled its single removed file's base
+// name, the drop is renamed to newPath's base name.
+func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
+	if !dropid.ValidRelPath(newPath) {
+		return Drop{}, fmt.Errorf("%w: replace-all", ErrBadRequest)
+	}
+	err = db.commit(func(tx *sql.Tx) error {
+		h, err := readHead(tx, dropID)
+		if err != nil {
+			return err
+		}
+		if _, err := scanFile(tx, dropID, newPath); err != nil {
+			return err
+		}
+		cur, err := scanDrop(tx, dropID, 0)
+		if err != nil {
+			return err
+		}
+		var removed []File
+		for _, f := range cur.Files {
+			if f.Path != newPath {
+				removed = append(removed, f)
+			}
+		}
+		donor := ""
+		var sameName []File
+		for _, f := range removed {
+			if base(f.Path) == base(newPath) {
+				sameName = append(sameName, f)
+			}
+		}
+		switch {
+		case len(sameName) == 1:
+			donor = sameName[0].Slug
+		case len(removed) == 1:
+			donor = removed[0].Slug
+		}
+		if _, err := tx.Exec(`DELETE FROM files WHERE drop_id = ? AND path <> ?`, dropID, newPath); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM folders WHERE drop_id = ?`, dropID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
+			return err
+		}
+		if donor != "" {
+			if _, err := tx.Exec(`UPDATE files SET slug = ? WHERE drop_id = ? AND path = ?`, donor, dropID, newPath); err != nil {
+				return err
+			}
+		}
+		if len(removed) == 1 && cur.Name == base(removed[0].Path) {
+			if _, err := tx.Exec(`UPDATE drops SET name = ?, name_lower = lower(?) WHERE id = ?`, base(newPath), base(newPath), dropID); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		if err := touch(tx, dropID, now); err != nil {
+			return err
+		}
+		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+			return err
+		}
+		d, err = scanDrop(tx, dropID, 0)
+		return err
+	})
+	return
+}
+
+// under reports whether p is rel itself or lies beneath it.
+func under(p, rel string) bool { return p == rel || strings.HasPrefix(p, rel+"/") }
+
+// MoveEntries renames every file and folder record at or beneath from to
+// the same relative path under to, and moves the drop's entry along with
+// it when the entry lay under from.
+func (db *DB) MoveEntries(dropID, from, to string) (d Drop, err error) {
+	if !dropid.ValidRelPath(from) || !dropid.ValidRelPath(to) {
+		return Drop{}, fmt.Errorf("%w: move", ErrBadRequest)
+	}
+	if under(to, from) {
+		return Drop{}, ErrIntoItself
+	}
+	err = db.commit(func(tx *sql.Tx) error {
+		h, err := readHead(tx, dropID)
+		if err != nil {
+			return err
+		}
+		cur, err := scanDrop(tx, dropID, 0)
+		if err != nil {
+			return err
+		}
+		var moving []File
+		for _, f := range cur.Files {
+			if under(f.Path, from) {
+				if f.Pending {
+					return ErrMovePending
+				}
+				moving = append(moving, f)
+			}
+		}
+		var movingFolders []string
+		for _, p := range cur.Folders {
+			if under(p, from) {
+				movingFolders = append(movingFolders, p)
+			}
+		}
+		if len(moving) == 0 && len(movingFolders) == 0 {
+			return fmt.Errorf("%w: nothing at %s", ErrNotFound, from)
+		}
+		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
+		for _, f := range cur.Files {
+			if under(f.Path, from) {
+				continue
+			}
+			for _, m := range moving {
+				dest := rename(m.Path)
+				if f.Path == dest || under(dest, f.Path) || under(f.Path, dest) {
+					return fmt.Errorf("%w: %s", ErrPathTaken, dest)
+				}
+			}
+			for _, p := range movingFolders {
+				if under(f.Path, rename(p)) {
+					return fmt.Errorf("%w: %s", ErrPathTaken, rename(p))
+				}
+			}
+		}
+		for _, p := range cur.Folders {
+			if !under(p, from) && p == to {
+				return fmt.Errorf("%w: %s", ErrPathTaken, to)
+			}
+		}
+		for _, m := range moving {
+			if _, err := tx.Exec(`UPDATE files SET path = ? WHERE drop_id = ? AND path = ?`, rename(m.Path), dropID, m.Path); err != nil {
+				return err
+			}
+		}
+		for _, p := range movingFolders {
+			if _, err := tx.Exec(`UPDATE folders SET path = ? WHERE drop_id = ? AND path = ?`, rename(p), dropID, p); err != nil {
+				return err
+			}
+		}
+		if cur.Entry != "" && under(cur.Entry, from) {
+			if _, err := tx.Exec(`UPDATE drops SET entry = ? WHERE id = ?`, rename(cur.Entry), dropID); err != nil {
 				return err
 			}
 		}

@@ -123,3 +123,108 @@ func TestRemoveFilesUpdatesCountersAndRefusesUnknownPaths(t *testing.T) {
 		t.Fatalf("changes = %d, want create + 2 commits + remove", n)
 	}
 }
+
+// seedFolder records an empty folder directly, ahead of the folder API.
+func seedFolder(t *testing.T, db *DB, id, rel string) {
+	t.Helper()
+	err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO folders(drop_id, path) VALUES(?, ?)`, id, rel)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReplaceEntryDonatesTheSlug(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	old := commit(t, db, d.ID, "v1.pdf", 10)
+	commit(t, db, d.ID, "v2.pdf", 12)
+	got, err := db.ReplaceEntry(d.ID, "v2.pdf", "v1.pdf")
+	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "v2.pdf" || got.Files[0].Slug != old.Slug || got.Bytes != 12 {
+		t.Fatalf("replace: %+v, %v", got, err)
+	}
+	if _, err := db.ReplaceEntry(d.ID, "v2.pdf", "gone"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing old: %v", err)
+	}
+	if _, err := db.ReplaceEntry(d.ID, "v2.pdf", "v2.pdf"); err != nil {
+		t.Fatal("same path is a no-op")
+	}
+}
+
+func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	// One removed file with the same base name donates.
+	d := mustDrop(t, db, CreateOptions{Name: "report.pdf", Owner: "alice"})
+	old := commit(t, db, d.ID, "old/report.pdf", 1)
+	commit(t, db, d.ID, "other.txt", 1)
+	commit(t, db, d.ID, "new/report.pdf", 5)
+	got, err := db.ReplaceAll(d.ID, "new/report.pdf")
+	if err != nil || len(got.Files) != 1 || got.Files[0].Slug != old.Slug || got.Name != "report.pdf" {
+		t.Fatalf("same-name donation: %+v, %v", got, err)
+	}
+	// A sole removed file donates and the drop named after it is renamed.
+	e := mustDrop(t, db, CreateOptions{Name: "a.txt", Owner: "alice"})
+	sole := commit(t, db, e.ID, "a.txt", 1)
+	fresh := commit(t, db, e.ID, "b.txt", 1)
+	got, err = db.ReplaceAll(e.ID, "b.txt")
+	if err != nil || got.Files[0].Slug != sole.Slug || got.Name != "b.txt" || fresh.Slug == sole.Slug {
+		t.Fatalf("sole donation: %+v, %v", got, err)
+	}
+	// Several removed files, none matching: the fresh slug stands.
+	g := mustDrop(t, db, CreateOptions{Name: "many", Owner: "alice"})
+	commit(t, db, g.ID, "p", 1)
+	commit(t, db, g.ID, "q", 1)
+	n := commit(t, db, g.ID, "r", 1)
+	got, err = db.ReplaceAll(g.ID, "r")
+	if err != nil || got.Files[0].Slug != n.Slug || got.Name != "many" {
+		t.Fatalf("no donation: %+v, %v", got, err)
+	}
+}
+
+func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "src/index.html"})
+	idx := commit(t, db, d.ID, "src/index.html", 1)
+	commit(t, db, d.ID, "src/css/a.css", 1)
+	commit(t, db, d.ID, "readme", 1)
+	seedFolder(t, db, d.ID, "src/empty")
+	got, err := db.MoveEntries(d.ID, "src", "www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, f := range got.Files {
+		paths[f.Path] = f.Slug
+	}
+	if paths["www/index.html"] != idx.Slug || paths["www/css/a.css"] == "" || paths["readme"] == "" || len(paths) != 3 {
+		t.Fatalf("moved files: %v", paths)
+	}
+	if got.Entry != "www/index.html" || len(got.Folders) != 1 || got.Folders[0] != "www/empty" {
+		t.Fatalf("entry/folders: %q %v", got.Entry, got.Folders)
+	}
+	for name, tc := range map[string][2]string{"into itself": {"www", "www/x"}, "same": {"www", "www"}} {
+		if _, err := db.MoveEntries(d.ID, tc[0], tc[1]); !errors.Is(err, ErrIntoItself) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := db.MoveEntries(d.ID, "nothing", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("nothing at from: %v", err)
+	}
+	if _, err := db.MoveEntries(d.ID, "readme", "www/index.html"); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("taken: %v", err)
+	}
+	if _, err := db.MoveEntries(d.ID, "readme", "www/index.html/under"); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("beneath a file: %v", err)
+	}
+	if _, err := db.DeclareFile(d.ID, "up.bin", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MoveEntries(d.ID, "up.bin", "moved.bin"); !errors.Is(err, ErrMovePending) {
+		t.Fatalf("pending: %v", err)
+	}
+}
