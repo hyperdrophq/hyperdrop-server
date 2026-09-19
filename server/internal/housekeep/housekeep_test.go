@@ -141,12 +141,19 @@ func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 	backdatePart(t, x, d.ID, "dead", old)
 	later := x.now.Add(2 * window)
 	res := x.pass(later)
-	if res.StalledErr != nil || res.StalledParts != 1 || res.StalledRows != 2 {
-		t.Fatalf("stalled: %+v (dead part gone, dead and never rows gone, live kept)", res)
+	if res.StalledErr != nil || res.StalledParts != 1 || res.StalledRows != 1 {
+		t.Fatalf("stalled: %+v (dead part and row gone, live and never kept)", res)
 	}
 	got, err := x.db.Drop(d.ID)
-	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "live" {
-		t.Fatalf("rows after sweep: %+v, %v", got.Files, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]bool{}
+	for _, f := range got.Files {
+		kept[f.Path] = true
+	}
+	if len(kept) != 2 || !kept["live"] || !kept["never"] {
+		t.Fatalf("rows after sweep: %+v", got.Files)
 	}
 	if size, _ := x.fs.PartSize(d.ID, "live"); size != 3 {
 		t.Fatal("the live part was discarded")
@@ -188,6 +195,47 @@ func TestAStalledRowLosesTheFileItNames(t *testing.T) {
 	got, err := x.db.Drop(d.ID)
 	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "kept" {
 		t.Fatalf("rows after sweep: %+v, %v", got.Files, err)
+	}
+}
+
+// A manifest row nothing was ever uploaded into is not a stalled upload:
+// no part was staged and no file stands for it, its slug may already be in
+// a link a client is holding, and expiry and the empty sweep own it.
+func TestAManifestRowWithNothingStagedKeepsItsRowAndSlug(t *testing.T) {
+	x := setup(t)
+	d := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "later", Size: 4}}})
+	// A committed file keeps the drop off the empty sweep, so the pending
+	// row is the only thing a pass could take.
+	x.upload(t, d.ID, "kept", "bytes")
+	before, err := x.db.Drop(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := ""
+	for _, f := range before.Files {
+		if f.Path == "later" {
+			slug = f.Slug
+		}
+	}
+	if slug == "" {
+		t.Fatal("the declared row has no slug")
+	}
+	res := x.pass(x.now.Add(4 * time.Hour))
+	if res.StalledErr != nil || res.StalledRows != 0 || res.StalledParts != 0 {
+		t.Fatalf("stalled: %+v (nothing was ever staged for the row)", res)
+	}
+	got, err := x.db.Drop(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range got.Files {
+		if f.Path == "later" {
+			found = f.Slug == slug && f.Pending
+		}
+	}
+	if !found {
+		t.Fatalf("the declared row lost its place: %+v", got.Files)
 	}
 }
 

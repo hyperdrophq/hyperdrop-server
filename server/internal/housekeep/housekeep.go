@@ -144,12 +144,17 @@ func (p *Pass) sweepExpired(now time.Time) (int, error) {
 }
 
 // sweepStalled clears the staging of uploads that stopped: a pending row
-// declared more than the window ago whose part is missing or has not been
-// written for the window loses the file it names, its part and its row, so
-// the drop stops telling visitors a file is still uploading when nothing
-// is. The file the row names goes too, because a commit that renamed into
-// files/ and then failed to record its row leaves bytes nothing serves. A
-// row whose part is fresh is a live upload and stays.
+// declared more than the window ago loses the file it names, its part and
+// its row when its part has not been written for the window, or when a
+// final file already stands under files/ for it, which is a commit that
+// renamed the part in and then failed to record its row and so leaves
+// bytes nothing serves. The drop then stops telling visitors a file is
+// still uploading when nothing is.
+//
+// Two rows stay. One whose part is fresh is a live upload. One with
+// neither a part nor a file has nothing staged to clear: the client that
+// declared it may not have sent a byte yet, its slug may already be in a
+// link, and expiry and the empty sweep own it.
 func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	window := dropfs.AbandonedUploadWindow()
 	refs, err := p.DB.PendingFiles(now.Add(-window))
@@ -164,6 +169,8 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 				continue
 			}
 			staged = true
+		} else if _, err := p.FS.Stat(ref.DropID, ref.Path); err != nil {
+			continue
 		}
 		// The file goes before the row: a removal that fails leaves the row
 		// for the next pass to try again, where dropping the row first would
