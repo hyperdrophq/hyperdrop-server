@@ -46,8 +46,8 @@ func (u User) Active(now time.Time) bool {
 	return !u.Disabled && (u.AccountExpiresAt == nil || now.Before(*u.AccountExpiresAt))
 }
 
-// Settings carries the fields an update may change. A nil pointer leaves the
-// field alone; a non-nil pointer sets it, matching users.Settings today.
+// Settings carries the fields an update may change. A pointer field is
+// applied; nil leaves that setting alone.
 type Settings struct {
 	QuotaBytes, MaxDropBytes, MaxDropTTLSeconds *int64
 	NoEmbed, Disabled                           *bool
@@ -430,10 +430,13 @@ func (db *DB) SetPasswordKeepingTokens(name, password string) error {
 	return db.write(func(tx *sql.Tx) error { return setPassword(tx, name, password, false) })
 }
 
+// insertToken stores a new device token and answers the raw credential, the
+// only moment it exists. The id is a global primary key, so it is wide enough
+// that two mints cannot collide.
 func insertToken(tx *sql.Tx, name, label string, now time.Time) (string, error) {
 	raw := "hd_u_" + randomHex(32)
 	_, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
-		randomHex(4), name, TokenHash(raw), label, toNS(secs(now)))
+		randomHex(8), name, TokenHash(raw), label, toNS(secs(now)))
 	return raw, err
 }
 

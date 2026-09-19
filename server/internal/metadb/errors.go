@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Sentinels. The API maps them to HTTP exactly as it maps the store's today.
+// Sentinels. The API maps them to HTTP status codes.
 var (
 	ErrNotFound           = errors.New("drop not found")
 	ErrBadRequest         = errors.New("bad request")

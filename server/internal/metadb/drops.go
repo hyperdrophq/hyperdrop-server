@@ -343,8 +343,8 @@ func (db *DB) CreateDrop(o CreateOptions) (d Drop, err error) {
 	return
 }
 
-// UpdateOptions mirrors store.UpdateOptions today: a Set* flag says the
-// field is present; the value beside it is what to write.
+// UpdateOptions is one edit. A Set* flag says the field is present; the value
+// beside it is what to write.
 type UpdateOptions struct {
 	SetPassword  bool
 	PasswordHash string // "" with SetPassword removes the password
