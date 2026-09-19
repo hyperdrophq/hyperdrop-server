@@ -324,8 +324,8 @@ func (db *DB) CreateDrop(o CreateOptions) (d Drop, err error) {
 			return err
 		}
 		for _, f := range o.Files {
-			if _, err := tx.Exec(`INSERT INTO files(drop_id, path, slug, size, pending) VALUES(?, ?, ?, ?, 1)`,
-				id, f.Path, newSlug(), f.Size); err != nil {
+			if _, err := tx.Exec(`INSERT INTO files(drop_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`,
+				id, f.Path, newSlug(), f.Size, toNS(now)); err != nil {
 				return err
 			}
 		}

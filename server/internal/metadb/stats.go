@@ -191,3 +191,100 @@ func (db *DB) Check() error {
 func (db *DB) Optimize() error {
 	return db.write(func(tx *sql.Tx) error { _, err := tx.Exec(`PRAGMA optimize`); return err })
 }
+
+// PendingRef names one pending file row, for the stalled-upload sweep.
+type PendingRef struct {
+	DropID, Path string
+	DeclaredAt   time.Time
+}
+
+// DropIDs lists every drop id, ascending. The boot pass compares it against
+// the directories under drops/.
+func (db *DB) DropIDs() (ids []string, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id FROM drops ORDER BY id`)
+		if err != nil {
+			return err
+		}
+		ids, err = scanStrings(rows)
+		return err
+	})
+	return
+}
+
+// PendingFiles lists the pending rows declared before olderThan, oldest
+// first, through the files_pending partial index: the stalled-upload sweep's
+// candidates, so a server with no upload in flight reads a few index pages
+// and no disk.
+func (db *DB) PendingFiles(olderThan time.Time) (refs []PendingRef, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT drop_id, path, declared_at FROM files INDEXED BY files_pending
+			WHERE pending = 1 AND declared_at < ? ORDER BY declared_at`, toNS(olderThan))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r PendingRef
+			var ns int64
+			if err := rows.Scan(&r.DropID, &r.Path, &ns); err != nil {
+				return err
+			}
+			r.DeclaredAt = fromNS(ns)
+			refs = append(refs, r)
+		}
+		return rows.Err()
+	})
+	return
+}
+
+// deleteDropIf removes the drop and everything under it only while cond (a
+// WHERE fragment over the drops row, aliased d) still holds, and records the
+// deletion. It answers false, without error, when the drop is gone or the
+// condition no longer holds: the sweep that asked read a snapshot, and an
+// edit or an upload may have landed since.
+func (db *DB) deleteDropIf(id, cond string, args ...any) (deleted bool, err error) {
+	if !dropid.ValidID(id) {
+		return false, nil
+	}
+	err = db.commit(func(tx *sql.Tx) error {
+		var owner string
+		err := tx.QueryRow(`SELECT d.owner FROM drops d WHERE d.id = ? AND (`+cond+`)`, append([]any{id}, args...)...).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errNothingToDelete
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM drops WHERE id = ?`, id); err != nil {
+			return err
+		}
+		deleted = true
+		return recordChange(tx, owner, id, true, time.Now())
+	})
+	if errors.Is(err, errNothingToDelete) {
+		return false, nil
+	}
+	return deleted, err
+}
+
+// errNothingToDelete rolls a conditional delete back without reporting a
+// failure to the caller.
+var errNothingToDelete = errors.New("nothing to delete")
+
+// DeleteExpiredDrop deletes the drop if its expiry is still before now. The
+// caller removes the directory afterwards when it answers true.
+func (db *DB) DeleteExpiredDrop(id string, now time.Time) (bool, error) {
+	return db.deleteDropIf(id, `d.expires_at IS NOT NULL AND d.expires_at < ?`, toNS(now))
+}
+
+// DeleteEmptyDrop deletes the drop if it still holds no committed file, is
+// not a catch, has no sources, no folder records, and was created before
+// olderThan. Pending rows do not keep it: the stalled sweep runs first and
+// has already removed the dead ones, and the caller keeps a drop whose
+// staging is still fresh before asking.
+func (db *DB) DeleteEmptyDrop(id string, olderThan time.Time) (bool, error) {
+	return db.deleteDropIf(id, `d.committed = 0 AND d.catch = 0 AND d.created_at < ?
+		AND NOT EXISTS (SELECT 1 FROM drop_sources s WHERE s.drop_id = d.id)
+		AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.drop_id = d.id)`, toNS(olderThan))
+}

@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"errors"
 	"reflect"
 	"sort"
 	"testing"
@@ -134,5 +135,134 @@ func TestEmptyDropsSpareADropBuiltFolderFirst(t *testing.T) {
 	ids, err := db.EmptyDrops(at.Add(-time.Hour))
 	if err != nil || len(ids) != 1 || ids[0] != bare.ID {
 		t.Fatalf("EmptyDrops = %v (shaped %s), %v", ids, shaped.ID, err)
+	}
+}
+
+func TestDropIDsListsEveryDrop(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	if ids, err := db.DropIDs(); err != nil || len(ids) != 0 {
+		t.Fatalf("empty: %v, %v", ids, err)
+	}
+	a := mustDrop(t, db, CreateOptions{Name: "a", Owner: "alice"})
+	b := mustDrop(t, db, CreateOptions{Name: "b", Owner: "alice", Catch: true})
+	ids, err := db.DropIDs()
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("DropIDs = %v, %v", ids, err)
+	}
+	want := map[string]bool{a.ID: true, b.ID: true}
+	for _, id := range ids {
+		if !want[id] {
+			t.Fatalf("unexpected id %s in %v", id, ids)
+		}
+	}
+	if ids[0] > ids[1] {
+		t.Fatalf("not ascending: %v", ids)
+	}
+}
+
+func TestPendingFilesComeFromTheDeclaredStamp(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	old := mustDrop(t, db, CreateOptions{Name: "old", Owner: "alice", Files: []PendingFile{{Path: "b", Size: 1}, {Path: "a", Size: 1}}})
+	if _, err := db.DeclareFile(old.ID, "late", 1); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := db.PendingFiles(time.Now().Add(time.Second))
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("all pending: %v, %v", refs, err)
+	}
+	for _, r := range refs {
+		if r.DropID != old.ID || r.DeclaredAt.IsZero() {
+			t.Fatalf("ref: %+v", r)
+		}
+	}
+	if refs[2].Path != "late" {
+		t.Fatalf("oldest first: %v", refs)
+	}
+	if refs, _ := db.PendingFiles(time.Now().Add(-time.Hour)); len(refs) != 0 {
+		t.Fatalf("nothing declared an hour ago: %v", refs)
+	}
+	commit(t, db, old.ID, "a", 1)
+	refs, _ = db.PendingFiles(time.Now().Add(time.Second))
+	if len(refs) != 2 {
+		t.Fatalf("a committed row leaves the pending set: %v", refs)
+	}
+	if err := db.RemovePending(old.ID, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if refs, _ := db.PendingFiles(time.Now().Add(time.Second)); len(refs) != 1 || refs[0].Path != "late" {
+		t.Fatalf("after RemovePending: %v", refs)
+	}
+}
+
+func TestDeleteExpiredDropRechecksInsideTheTransaction(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	exp := at.Add(time.Hour)
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice", ExpiresAt: &exp})
+	if ok, err := db.DeleteExpiredDrop(d.ID, at); ok || err != nil {
+		t.Fatalf("not yet expired: %v, %v", ok, err)
+	}
+	later := at.Add(48 * time.Hour)
+	if _, err := db.UpdateDrop(d.ID, UpdateOptions{SetExpiry: true, ExpiresAt: &later}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := db.DeleteExpiredDrop(d.ID, at.Add(2*time.Hour)); ok {
+		t.Fatal("an extended expiry must keep the drop")
+	}
+	ok, err := db.DeleteExpiredDrop(d.ID, at.Add(72*time.Hour))
+	if err != nil || !ok {
+		t.Fatalf("expired: %v, %v", ok, err)
+	}
+	if _, err := db.Drop(d.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("rows still there")
+	}
+	if ok, err := db.DeleteExpiredDrop(d.ID, at.Add(72*time.Hour)); ok || err != nil {
+		t.Fatalf("second delete: %v, %v", ok, err)
+	}
+	if ok, err := db.DeleteExpiredDrop("nope", at); ok || err != nil {
+		t.Fatalf("invalid id: %v, %v", ok, err)
+	}
+	if n, del := changeRows(t, db); n != 3 || !del {
+		t.Fatalf("changes: n=%d lastDeleted=%v, want create + expiry edit + deletion", n, del)
+	}
+}
+
+func TestDeleteEmptyDropRechecksEveryReasonToKeep(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	cutoff := at.Add(-time.Hour)
+	mk := func(name string, o CreateOptions) Drop {
+		o.Name, o.Owner, o.CreatedAt = name, "alice", at.Add(-2*time.Hour)
+		return mustDrop(t, db, o)
+	}
+	empty := mk("empty", CreateOptions{Files: []PendingFile{{Path: "p", Size: 1}}})
+	fresh := mustDrop(t, db, CreateOptions{Name: "fresh", Owner: "alice", CreatedAt: at.Add(-time.Minute)})
+	catch := mk("catch", CreateOptions{Catch: true})
+	linked := mk("linked", CreateOptions{Sources: []string{"photos"}})
+	withFolder := mk("folder", CreateOptions{})
+	if _, err := db.AddFolder(withFolder.ID, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	full := mk("full", CreateOptions{})
+	commit(t, db, full.ID, "a", 1)
+	for name, id := range map[string]string{"fresh": fresh.ID, "catch": catch.ID, "linked": linked.ID, "folder": withFolder.ID, "full": full.ID} {
+		if ok, err := db.DeleteEmptyDrop(id, cutoff); ok || err != nil {
+			t.Fatalf("%s must be kept: %v, %v", name, ok, err)
+		}
+	}
+	ok, err := db.DeleteEmptyDrop(empty.ID, cutoff)
+	if err != nil || !ok {
+		t.Fatalf("empty: %v, %v", ok, err)
+	}
+	if _, err := db.Drop(empty.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("rows still there")
+	}
+	if ok, _ := db.DeleteEmptyDrop(empty.ID, cutoff); ok {
+		t.Fatal("second delete")
+	}
+	if ok, err := db.DeleteEmptyDrop("nope", cutoff); ok || err != nil {
+		t.Fatalf("invalid id: %v, %v", ok, err)
 	}
 }

@@ -101,10 +101,11 @@ func (db *DB) DeclareFile(dropID, path string, size int64) (f File, err error) {
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO files(drop_id, path, slug, size, pending) VALUES(?, ?, ?, ?, 1)`, dropID, path, newSlug(), size); err != nil {
+		now := time.Now()
+		if _, err := tx.Exec(`INSERT INTO files(drop_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`, dropID, path, newSlug(), size, toNS(now)); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, time.Now()); err != nil {
+		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
 			return err
 		}
 		f, err = scanFile(tx, dropID, path)

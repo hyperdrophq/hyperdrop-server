@@ -109,6 +109,8 @@ func TestScaleLatencies(t *testing.T) {
 	median("commit one file", 20*time.Millisecond, func() {
 		db.CommitFile(CommitInput{DropID: scaleID(1), Path: fmt.Sprintf("new%d", r.Int()), Size: 1, SHA256: "x", Mime: "text/plain"})
 	})
+	median("pending files", 5*time.Millisecond, func() { db.PendingFiles(at) })
+	median("drop ids", 500*time.Millisecond, func() { db.DropIDs() })
 	walk := time.Now()
 	cursor := ""
 	pages := 0

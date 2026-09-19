@@ -97,11 +97,13 @@ CREATE TABLE files (
   committed_at   INTEGER,
   added_at       INTEGER,
   upload_session TEXT NOT NULL DEFAULT '',       -- the catch's per-sender grouping
+  declared_at    INTEGER,                        -- when the pending row was declared
   PRIMARY KEY (drop_id, path)
 ) STRICT, WITHOUT ROWID;
 
 CREATE UNIQUE INDEX files_slug ON files(drop_id, slug);
 CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL;  -- backup and migration
+CREATE INDEX files_pending ON files(declared_at) WHERE pending = 1;
 
 CREATE TABLE folders (                           -- explicit empty-folder records
   drop_id TEXT NOT NULL REFERENCES drops ON DELETE CASCADE,
