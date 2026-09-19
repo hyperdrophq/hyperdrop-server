@@ -161,7 +161,7 @@ func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.
 	}
 	h.dep = dep
 	h.mig = migration{
-		db: b.DB, fs: b.FS, st: h.st, um: h.um, dom: dom, ddns: upd, version: version, dep: dep,
+		db: b.DB, fs: b.FS, dom: dom, ddns: upd, version: version, dep: dep,
 		sessions: migrate.NewSessionStore(filepath.Join(dep.DataDir, "migrate-session.json")),
 	}
 	// A destination that restarted mid-import must not let its sweepers resume
@@ -482,7 +482,7 @@ func bearerToken(r *http.Request) string {
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
-		"status": "ok", "version": h.version, "serverID": h.st.ServerID(),
+		"status": "ok", "version": h.version, "serverID": h.fs.ServerID(),
 		// The architecture this binary was built for, so a client updating the
 		// server over the API sends the matching build. It replaces the
 		// `uname -m` probe the SSH path runs, and it is on the OPEN health
@@ -528,7 +528,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// source: the certificate and the serverID both deliberately survive a
 	// migration, so a client's LAN-shortcut probe reads this to know the box
 	// it can still reach is no longer where the server lives.
-	if h.st.ReadOnly() {
+	if h.fs.ReadOnly() {
 		out["readOnly"] = true
 	}
 	writeJSON(w, http.StatusOK, out)

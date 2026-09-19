@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 // tarEntries reads a whole tar stream into name-ordered slices.
@@ -147,7 +147,7 @@ func TestBackupLiveDropsManifestBlobsAndRecords(t *testing.T) {
 	if blobCount != 2 || recordCount != 2 {
 		t.Fatalf("entries: %d blobs, %d records; want 2 and 2 (%v)", blobCount, recordCount, names)
 	}
-	var lockedRec store.Drop
+	var lockedRec metadb.DropRecord
 	if err := json.Unmarshal(bodies["drops/"+locked.ID+".json"], &lockedRec); err != nil {
 		t.Fatalf("record: %v", err)
 	}
@@ -171,8 +171,8 @@ func TestBackupLiveDropsManifestBlobsAndRecords(t *testing.T) {
 }
 
 func TestBackupIsOwnerScoped(t *testing.T) {
-	h, um := newTestAPIWithUsers(t)
-	bobToken := seedUser(t, um, "bob")
+	h, db := newTestAPIWithUsers(t)
+	bobToken := seedUser(t, db, "bob")
 	rec := doReq(t, h, "POST", "/api/drops", bobToken, `{"name":"bobs"}`)
 	if rec.Code != 201 {
 		t.Fatalf("bob create: %d %s", rec.Code, rec.Body)
@@ -204,9 +204,9 @@ func TestBackupIsOwnerScoped(t *testing.T) {
 }
 
 func TestBackupSkipsExpired(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	past := time.Now().Add(-time.Hour)
-	dead, err := st.CreateDrop(store.CreateOptions{Name: "dead", Owner: "admin", ExpiresAt: &past})
+	dead, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "dead", Owner: "admin", ExpiresAt: &past})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,9 +225,9 @@ func TestBackupSkipsExpired(t *testing.T) {
 }
 
 func TestBackupAllowedInReadOnly(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	createDrop(t, h, "kept")
-	st.SetReadOnly(true)
+	b.FS.SetReadOnly(true)
 	rec := doReq(t, h, "GET", "/api/backup", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("read-only backup status = %d body %s", rec.Code, rec.Body)
@@ -244,19 +244,23 @@ func TestBackupRequiresAuth(t *testing.T) {
 	}
 }
 
-// A drop's derived files ride the archive too. Without them a restored
-// gallery comes back with no pictures in its grid, and a restored drop with
-// no thumbnail in its owner's own list.
-func TestBackupCarriesADropSidecars(t *testing.T) {
-	h, st := newTestAPIStore(t)
+// A gallery's tiles ride the archive too. Without them a restored gallery
+// comes back with no pictures in its grid.
+//
+// The four other shapes a sidecar used to take are not in the stream: a
+// poster is decoration the app regenerates, and the linked slugs, the source
+// filters and the gallery metadata are fields of the record now.
+func TestBackupCarriesADropTiles(t *testing.T) {
+	h, b := newTestAPIBackend(t)
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Trip","media":true}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.jpg", "photo bytes")
+	tile := aJPEG(t, 16, 12)
 	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/poster", testToken, "poster-bytes"); rec.Code != 204 {
 		t.Fatalf("poster = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/thumbs/"+slug, testToken, string(aJPEG(t, 16, 12))); rec.Code != 204 {
+	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/thumbs/"+slug, testToken, string(tile)); rec.Code != 204 {
 		t.Fatalf("thumb = %d", rec.Code)
 	}
 	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/gallery", testToken,
@@ -269,31 +273,33 @@ func TestBackupCarriesADropSidecars(t *testing.T) {
 		t.Fatalf("backup = %d", got.Code)
 	}
 	names, bodies := tarEntries(t, bytes.NewReader(got.Body.Bytes()))
-	_ = names
-	want := []string{
-		"sidecars/" + cr.ID + "/poster.jpg",
-		"sidecars/" + cr.ID + "/gallery.json",
-		"sidecars/" + cr.ID + "/thumbs/" + slug + ".jpg",
+	want := "sidecars/" + cr.ID + "/thumbs/" + slug + ".jpg"
+	if !bytes.Equal(bodies[want], tile) {
+		t.Fatalf("archive is missing %s (%v)", want, names)
 	}
-	for _, n := range want {
-		if _, ok := bodies[n]; !ok {
-			t.Errorf("archive is missing %s", n)
+	for _, gone := range []string{"poster.jpg", "gallery.json", "slugs.json", "linkedfilter.json"} {
+		if _, has := bodies["sidecars/"+cr.ID+"/"+gone]; has {
+			t.Errorf("the archive still carries %s", gone)
 		}
 	}
-	if string(bodies["sidecars/"+cr.ID+"/poster.jpg"]) != "poster-bytes" {
-		t.Errorf("poster body = %q", bodies["sidecars/"+cr.ID+"/poster.jpg"])
+	// The gallery metadata rides the RECORD instead.
+	var record metadb.DropRecord
+	if err := json.Unmarshal(bodies["drops/"+cr.ID+".json"], &record); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if item, ok := record.Gallery[slug]; !ok || item.Width != 40 || item.Height != 30 {
+		t.Fatalf("record gallery = %+v", record.Gallery)
 	}
 
-	// And they go back in through the restore route, which is what makes the
-	// round trip real rather than a well-formed archive nothing reads.
+	// And the tiles go back in through the restore route, which is what makes
+	// the round trip real rather than a well-formed archive nothing reads.
 	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Copy","media":true}`)
 	var copyID struct{ ID string }
 	unmarshal(t, rec, &copyID)
 	copySlug := uploadGetSlug(t, h, copyID.ID, "a.jpg", "photo bytes")
 	entries := [][2]any{
-		{"poster.jpg", bodies["sidecars/"+cr.ID+"/poster.jpg"]},
-		{"thumbs/" + copySlug + ".jpg", bodies["sidecars/"+cr.ID+"/thumbs/"+slug+".jpg"]},
-		{"meta.json", []byte("{}")}, // refused, and named, never fatal
+		{"thumbs/" + copySlug + ".jpg", bodies[want]},
+		{"poster.jpg", []byte("poster-bytes")}, // refused, and named, never fatal
 	}
 	rec = doReq(t, h, "PUT", "/api/restore/drops/"+copyID.ID+"/sidecars", testToken,
 		thumbTar(t, entries))
@@ -305,17 +311,47 @@ func TestBackupCarriesADropSidecars(t *testing.T) {
 		Skipped []string `json:"skipped"`
 	}
 	unmarshal(t, rec, &res)
-	if res.Stored != 2 || len(res.Skipped) != 1 || res.Skipped[0] != "meta.json" {
+	if res.Stored != 1 || len(res.Skipped) != 1 || res.Skipped[0] != "poster.jpg" {
 		t.Fatalf("restore result = %+v", res)
 	}
-	if got, err := st.Poster(copyID.ID); err != nil || string(got) != "poster-bytes" {
-		t.Errorf("restored poster = %q %v", got, err)
+	if got, err := b.FS.Thumb(copyID.ID, copySlug); err != nil || !bytes.Equal(got, tile) {
+		t.Errorf("restored tile = %d bytes %v", len(got), err)
 	}
-	if got, err := st.Thumb(copyID.ID, copySlug); err != nil || len(got) == 0 {
-		t.Errorf("restored thumb = %d bytes %v", len(got), err)
+}
+
+// A linked drop's record is the whole of it: it holds no stored file, so no
+// content rides the archive for it, and its sources, their filters and the
+// slugs its entries were handed are fields of the record.
+func TestBackupCarriesALinkedDropsSourcesAndSlugs(t *testing.T) {
+	h, b, _ := linkedTestAPI(t)
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "linked", Owner: metadb.DefaultAdminName,
+		Folder: true, Sources: []string{"photo/2024"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// meta.json was NOT overwritten by the refused entry.
-	if sh, err := st.Get(copyID.ID); err != nil || sh.Name != "Copy" {
-		t.Fatalf("meta was damaged: %+v %v", sh, err)
+	id := d.ID
+	// Reading the drop assigns the walk's slugs, which is what the record
+	// then carries.
+	if rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, ""); rec.Code != 200 {
+		t.Fatalf("read = %d %s", rec.Code, rec.Body)
+	}
+
+	got := doReq(t, h, "GET", "/api/backup", testToken, "")
+	if got.Code != 200 {
+		t.Fatalf("backup = %d", got.Code)
+	}
+	_, bodies := tarEntries(t, bytes.NewReader(got.Body.Bytes()))
+	var record metadb.DropRecord
+	if err := json.Unmarshal(bodies["drops/"+id+".json"], &record); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if len(record.Sources) != 1 || record.Sources[0].Path != "photo/2024" {
+		t.Fatalf("record sources = %+v", record.Sources)
+	}
+	if len(record.Slugs) == 0 {
+		t.Fatalf("record carries no linked slugs: %+v", record)
+	}
+	if len(record.Files) != 0 {
+		t.Fatalf("a linked drop's record names stored files: %+v", record.Files)
 	}
 }

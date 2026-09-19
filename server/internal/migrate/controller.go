@@ -8,33 +8,32 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
+	"sort"
 	"sync"
 	"time"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 )
 
-// Source is the slice of *store.Store the controller needs — an interface so
-// the controller can be reasoned about (and faked) without a whole server.
+// Source is the half of a server the controller reads: an interface, so the
+// controller can be reasoned about (and stood up) without a whole server.
 type Source interface {
-	DropFingerprints() (map[string]store.Fingerprint, error)
-	DropStates() (map[string]store.DropState, error)
-	Get(id string) (store.Drop, error)
-	FilePath(id, relPath string) (string, error)
-	// SidecarNames and OpenSidecar carry a drop's DERIVED files: its poster,
-	// and a gallery's tiles and dates. None is a file entry, so none rides
-	// the blob stream, and a migration without them lands a gallery with an
-	// empty grid.
-	SidecarNames(id string) ([]string, error)
-	OpenSidecar(id, name string) (io.ReadCloser, int64, error)
+	Fingerprints() (map[string]metadb.Fingerprint, error)
+	Export(id string) (metadb.DropRecord, error)
+	ExportUsers() ([]metadb.UserRecord, error)
+	OpenFile(id, rel string) (io.ReadCloser, int64, error)
+	// ThumbSlugs and Thumb carry a drop's gallery tiles. A tile is not a
+	// file entry, so none of them rides the blob stream, and a migration
+	// without them lands a gallery with an empty grid.
+	ThumbSlugs(id string) (map[string]bool, error)
+	Thumb(id, slug string) ([]byte, error)
 	Secret() []byte
 	SetReadOnly(bool)
 	ServerID() string
-	SchemaVersion() (int, error)
-	Usage() (store.DiskUsage, error)
+	SchemaVersion() int
+	Totals() (drops int, bytes int64, err error)
 }
 
 const (
@@ -54,7 +53,6 @@ const (
 // Controller drives one migration from the source side.
 type Controller struct {
 	src       Source
-	um        *users.Manager
 	c         *Client
 	statePath string
 	version   string
@@ -90,9 +88,9 @@ type Controller struct {
 	AfterHandover  func(err error)
 }
 
-func NewController(src Source, um *users.Manager, c *Client, statePath, version string) *Controller {
+func NewController(src Source, c *Client, statePath, version string) *Controller {
 	st, _ := LoadState(statePath)
-	return &Controller{src: src, um: um, c: c, statePath: statePath, version: version,
+	return &Controller{src: src, c: c, statePath: statePath, version: version,
 		state: st, retryWait: stallRetry}
 }
 
@@ -143,17 +141,13 @@ func (ct *Controller) Run(ctx context.Context) error {
 	ct.mu.Unlock()
 	defer cancel()
 
-	du, err := ct.src.Usage()
-	if err != nil {
-		return ct.fail(err)
-	}
-	fps, err := ct.src.DropFingerprints()
+	drops, bytes, err := ct.src.Totals()
 	if err != nil {
 		return ct.fail(err)
 	}
 	ct.set(func(s *State) {
 		s.Phase = PhasePreflight
-		s.BytesTotal, s.FilesTotal = du.HyperdropBytes, int64(len(fps))
+		s.BytesTotal, s.FilesTotal = bytes, int64(drops)
 		s.BytesDone, s.FilesDone = 0, 0
 		s.StartedAt, s.Err, s.StalledErr = time.Now(), "", ""
 	})
@@ -162,7 +156,7 @@ func (ct *Controller) Run(ctx context.Context) error {
 		return err
 	}
 
-	if err := ct.ensureSession(ctx, du.HyperdropBytes, int64(len(fps))); err != nil {
+	if err := ct.ensureSession(ctx, bytes, int64(drops)); err != nil {
 		return ct.fail(err)
 	}
 
@@ -173,7 +167,7 @@ func (ct *Controller) Run(ctx context.Context) error {
 	if err := ct.retrying(ctx, func() error { return ct.c.PutIdentity(ctx, ct.src.Secret()) }); err != nil {
 		return ct.fail(err)
 	}
-	list, err := ct.um.List()
+	list, err := ct.src.ExportUsers()
 	if err != nil {
 		return ct.fail(err)
 	}
@@ -207,10 +201,7 @@ func (ct *Controller) Run(ctx context.Context) error {
 // first time. That token is persisted in migration.json for this purpose, and
 // the destination keeps the session open until finalize.
 func (ct *Controller) ensureSession(ctx context.Context, bytesExpected, dropsExpected int64) error {
-	schema, err := ct.src.SchemaVersion()
-	if err != nil {
-		return fmt.Errorf("reading source schema: %w", err)
-	}
+	schema := ct.src.SchemaVersion()
 	admin := ct.c.Token
 	if tok := ct.Snapshot().DestToken; tok != "" {
 		ct.c.Token = tok
@@ -260,7 +251,7 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 	// re-run of setup minting a fresh token) would be silently left behind, and
 	// the owner would find their own token rejected the moment the domain moved.
 	// Cheap enough to do unconditionally: one PUT of a small JSON.
-	list, err := ct.um.List()
+	list, err := ct.src.ExportUsers()
 	if err != nil {
 		return ct.fail(err)
 	}
@@ -286,15 +277,15 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 // deletes what the source no longer has. Returns how many actions it took, so
 // the caller can loop until the two sides agree.
 func (ct *Controller) onePass(ctx context.Context) (int, error) {
-	srcStates, err := ct.src.DropStates()
+	totalDrops, totalBytes, err := ct.src.Totals()
 	if err != nil {
 		return 0, err
 	}
-	srcFps := make(map[string]store.Fingerprint, len(srcStates))
-	for id, st := range srcStates {
-		srcFps[id] = st.Fingerprint
+	srcFps, err := ct.src.Fingerprints()
+	if err != nil {
+		return 0, err
 	}
-	var destFps map[string]store.Fingerprint
+	var destFps map[string]metadb.Fingerprint
 	if err := ct.retrying(ctx, func() error {
 		var e error
 		destFps, e = ct.c.State(ctx)
@@ -309,25 +300,34 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 	// been pushed: every drop the destination already matches counts as done
 	// before this pass sends anything. Without that, a converged re-run would
 	// report 0 of N and a deduped migration could never reach 100%.
-	copying := make(map[string]bool, len(actions))
+	//
+	// One record read per drop to copy settles what this pass owes, which is
+	// what the reconciled figure is the complement of. A drop deleted between
+	// the plan and now simply has no weight.
+	sizes := make(map[string]int64, len(actions))
+	var owed int64
 	for _, a := range actions {
-		if !a.Delete {
-			copying[a.DropID] = true
+		if a.Delete {
+			continue
 		}
-	}
-	var doneBytes, doneCount int64
-	for id, st := range srcStates {
-		if !copying[id] {
-			doneBytes += st.Bytes
-			doneCount++
+		rec, err := ct.src.Export(a.DropID)
+		if errors.Is(err, metadb.ErrNotFound) {
+			continue
 		}
+		if err != nil {
+			return 0, err
+		}
+		sizes[a.DropID] = recordBytes(rec)
+		owed += sizes[a.DropID]
 	}
+	doneBytes := max(totalBytes-owed, 0)
+	doneCount := int64(max(totalDrops-len(sizes), 0))
 	ct.mu.Lock()
 	ct.baseDone, ct.inFlight = doneBytes, 0
 	ct.mu.Unlock()
 	ct.set(func(s *State) {
 		s.BytesDone, s.FilesDone = doneBytes, doneCount
-		s.BytesTotal, s.FilesTotal = totalBytes(srcStates), int64(len(srcStates))
+		s.BytesTotal, s.FilesTotal = totalBytes, int64(totalDrops)
 	})
 
 	for _, a := range actions {
@@ -350,7 +350,7 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 		// Fold this drop's weight into the reconciled total and drop the
 		// provisional in-flight figure, so the two can never drift.
 		ct.mu.Lock()
-		ct.baseDone += srcStates[a.DropID].Bytes
+		ct.baseDone += sizes[a.DropID]
 		ct.inFlight = 0
 		done := ct.baseDone
 		ct.mu.Unlock()
@@ -359,20 +359,20 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 	return len(actions), nil
 }
 
-// totalBytes is the denominator: committed bytes across every drop, the same
-// basis as DiskUsage.HyperdropBytes.
-func totalBytes(states map[string]store.DropState) int64 {
+// recordBytes is one drop's weight in the meter: its committed file sizes,
+// the same basis the database's own byte counters use.
+func recordBytes(rec metadb.DropRecord) int64 {
 	var n int64
-	for _, st := range states {
-		n += st.Bytes
+	for _, f := range rec.Files {
+		n += f.Size
 	}
 	return n
 }
 
-// copyDrop uploads whatever blobs the destination lacks, then the record.
+// copyDrop uploads whatever content the destination lacks, then the record.
 func (ct *Controller) copyDrop(ctx context.Context, id string) error {
-	sh, err := ct.src.Get(id)
-	if errors.Is(err, store.ErrNotFound) {
+	rec, err := ct.src.Export(id)
+	if errors.Is(err, metadb.ErrNotFound) {
 		return nil // deleted between the plan and now; the next pass tidies up
 	}
 	if err != nil {
@@ -380,8 +380,8 @@ func (ct *Controller) copyDrop(ctx context.Context, id string) error {
 	}
 
 	var hashes []string
-	for _, f := range sh.Files {
-		if !f.Pending && f.SHA256 != "" {
+	for _, f := range rec.Files {
+		if f.SHA256 != "" {
 			hashes = append(hashes, f.SHA256)
 		}
 	}
@@ -396,7 +396,7 @@ func (ct *Controller) copyDrop(ctx context.Context, id string) error {
 			return err
 		}
 		for _, hash := range missing {
-			if err := ct.sendBlob(ctx, sh, hash); err != nil {
+			if err := ct.sendBlob(ctx, rec, hash); err != nil {
 				return err
 			}
 		}
@@ -404,30 +404,30 @@ func (ct *Controller) copyDrop(ctx context.Context, id string) error {
 
 	// Through retrying, like every other call to the destination. Calling
 	// PutDrop directly made a transient network failure here ABORT the whole
-	// migration instead of stalling it — the one call that skipped the retry
+	// migration instead of stalling it: the one call that skipped the retry
 	// wrapper, and the exact opposite of what the rest of this file promises.
 	// Only interrupting a copy mid-flight reveals it; the happy path never does.
 	putDrop := func() ([]string, error) {
 		var missing []string
 		err := ct.retrying(ctx, func() error {
 			var e error
-			missing, e = ct.c.PutDrop(ctx, sh)
+			missing, e = ct.c.PutDrop(ctx, rec)
 			return e
 		})
 		return missing, err
 	}
 
-	// A 409 naming blobs means one arrived between the probe and now (or a pass
-	// raced); send those and retry once.
+	// A 409 naming hashes means one arrived between the probe and now (or a
+	// pass raced); send those and retry once.
 	missing, err := putDrop()
 	if err != nil {
 		return err
 	}
 	if len(missing) == 0 {
-		return nil
+		return ct.sendSidecars(ctx, id)
 	}
 	for _, hash := range missing {
-		if err := ct.sendBlob(ctx, sh, hash); err != nil {
+		if err := ct.sendBlob(ctx, rec, hash); err != nil {
 			return err
 		}
 	}
@@ -435,23 +435,28 @@ func (ct *Controller) copyDrop(ctx context.Context, id string) error {
 		return err
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("drop %s: destination still missing %d blob(s) after upload", id, len(missing))
+		return fmt.Errorf("drop %s: destination still missing %d hash(es) after upload", id, len(missing))
 	}
 	return ct.sendSidecars(ctx, id)
 }
 
-// sendSidecars copies a drop's derived files once its record has landed: the
-// poster, and a gallery's tiles and dates.
+// sendSidecars copies a drop's gallery tiles once its record has landed.
 //
 // Best effort, unlike everything above it. A migrated drop whose tiles did
 // not make it renders its gallery from the originals, which is slower and
 // entirely correct, and failing a cutover over a thumbnail would be the wrong
 // trade. What it cannot do it logs.
 func (ct *Controller) sendSidecars(ctx context.Context, id string) error {
-	names, err := ct.src.SidecarNames(id)
-	if err != nil || len(names) == 0 {
+	held, err := ct.src.ThumbSlugs(id)
+	if err != nil || len(held) == 0 {
 		return nil
 	}
+	slugs := make([]string, 0, len(held))
+	for slug := range held {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	flush := func() error {
@@ -469,27 +474,26 @@ func (ct *Controller) sendSidecars(ctx context.Context, id string) error {
 		return err
 	}
 	entries := 0
-	for _, name := range names {
-		src, size, err := ct.src.OpenSidecar(id, name)
+	for _, slug := range slugs {
+		data, err := ct.src.Thumb(id, slug)
 		if err != nil {
 			continue
 		}
-		if entries >= sidecarsPerRequest || int64(buf.Len())+size > sidecarBytesPerRequest {
+		if entries >= sidecarsPerRequest || int64(buf.Len()+len(data)) > sidecarBytesPerRequest {
 			if err := flush(); err != nil {
-				src.Close()
 				log.Printf("migrate: drop %s: sidecars: %v", id, err)
 				return nil
 			}
 			entries = 0
 		}
 		if err := tw.WriteHeader(&tar.Header{
-			Name: name, Mode: 0o644, Size: size, Typeflag: tar.TypeReg,
+			Name: dropfs.ThumbSidecarName(slug), Mode: 0o644,
+			Size: int64(len(data)), Typeflag: tar.TypeReg,
 		}); err == nil {
-			_, err = io.CopyN(tw, src, size)
+			_, err = tw.Write(data)
 		}
-		src.Close()
 		if err != nil {
-			log.Printf("migrate: drop %s: sidecar %s: %v", id, name, err)
+			log.Printf("migrate: drop %s: tile %s: %v", id, slug, err)
 			return nil
 		}
 		entries++
@@ -506,41 +510,38 @@ const (
 	sidecarBytesPerRequest = 256 << 20
 )
 
-// sendBlob streams one blob's bytes from the source's own file for it.
-func (ct *Controller) sendBlob(ctx context.Context, sh store.Drop, hash string) error {
-	var relPath string
+// sendBlob streams one hash's bytes from the first file of the record that
+// names it.
+func (ct *Controller) sendBlob(ctx context.Context, rec metadb.DropRecord, hash string) error {
+	var rel string
 	var size int64
-	for _, f := range sh.Files {
-		if f.SHA256 == hash && !f.Pending {
-			relPath, size = f.Path, f.Size
+	for _, f := range rec.Files {
+		if f.SHA256 == hash {
+			rel, size = f.Path, f.Size
 			break
 		}
 	}
-	if relPath == "" {
-		return fmt.Errorf("drop %s: no file for hash %s", sh.ID, hash)
-	}
-	path, err := ct.src.FilePath(sh.ID, relPath)
-	if err != nil {
-		return err
+	if rel == "" {
+		return fmt.Errorf("drop %s: no file for hash %s", rec.ID, hash)
 	}
 
-	// offset survives across attempts. A destination killed mid-blob KEEPS what
-	// it staged — that is what makes resume possible — so restarting from 0
-	// earns a 409 offset mismatch forever. The 409 carries the offset the
+	// offset survives across attempts. A destination killed mid-transfer KEEPS
+	// what it staged, which is what makes resume possible, so restarting from
+	// 0 earns a 409 offset mismatch forever. The 409 carries the offset the
 	// destination actually holds, so the next attempt seeks there and continues.
 	var offset int64
 	return ct.retrying(ctx, func() error {
-		f, err := os.Open(path)
+		rc, _, err := ct.src.OpenFile(rec.ID, rel)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		defer rc.Close()
 		if offset > 0 {
-			if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			if err := skip(rc, offset); err != nil {
 				return err
 			}
 		}
-		if err := ct.c.PutBlob(ctx, hash, f, offset, size); err != nil {
+		if err := ct.c.PutBlob(ctx, hash, rc, offset, size); err != nil {
 			var ae *APIError
 			if errors.As(err, &ae) && ae.Code == "offset" {
 				// Resync and let retrying come round again.
@@ -558,6 +559,17 @@ func (ct *Controller) sendBlob(ctx context.Context, sh store.Drop, hash string) 
 		ct.set(func(s *State) { s.BytesDone = done })
 		return nil
 	})
+}
+
+// skip advances a resumed transfer to the offset the destination holds,
+// seeking when the source's reader can and reading past it when it cannot.
+func skip(r io.Reader, offset int64) error {
+	if s, ok := r.(io.Seeker); ok {
+		_, err := s.Seek(offset, io.SeekStart)
+		return err
+	}
+	_, err := io.CopyN(io.Discard, r, offset)
+	return err
 }
 
 // retrying runs fn until it succeeds, the context is cancelled, or it fails

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 )
 
 // restoreArchive drives the restore routes from a backup tar, the way the
@@ -58,7 +58,7 @@ func restoreArchive(t *testing.T, h http.Handler, token string, archive []byte) 
 		req.Header.Set("Upload-Total", fmt.Sprint(len(data)))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != 200 {
+		if rec.Code != 201 {
 			t.Fatalf("blob PUT %s: %d %s", hash, rec.Code, rec.Body)
 		}
 	}
@@ -86,11 +86,11 @@ func TestRestoreRoundTripOverHTTP(t *testing.T) {
 	uploadFile(t, src, testToken, locked.ID, "b.txt", "carried bytes")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
 
-	dst, um := newTestAPIWithUsers(t)
-	carolToken := seedUser(t, um, "carol")
+	dst, db := newTestAPIWithUsers(t)
+	carolToken := seedUser(t, db, "carol")
 	results := restoreArchive(t, dst, carolToken, backup.Body.Bytes())
 	for id, r := range results {
-		if r.Code != 200 {
+		if r.Code != 201 {
 			t.Fatalf("record PUT %s: %d %s", id, r.Code, r.Body)
 		}
 	}
@@ -128,7 +128,7 @@ func TestRestoreRoundTripOverHTTP(t *testing.T) {
 	// Idempotent: a second pass converges with nothing to upload.
 	again := restoreArchive(t, dst, carolToken, backup.Body.Bytes())
 	for id, r := range again {
-		if r.Code != 200 {
+		if r.Code != 201 {
 			t.Fatalf("re-restore %s: %d %s", id, r.Code, r.Body)
 		}
 	}
@@ -140,11 +140,11 @@ func TestRestoreDropOwnedElsewhere409(t *testing.T) {
 	uploadFile(t, src, testToken, id, "a.txt", "abc")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
 
-	dst, um := newTestAPIWithUsers(t)
-	carol := seedUser(t, um, "carol")
-	dave := seedUser(t, um, "dave")
+	dst, db := newTestAPIWithUsers(t)
+	carol := seedUser(t, db, "carol")
+	dave := seedUser(t, db, "dave")
 	for _, r := range restoreArchive(t, dst, carol, backup.Body.Bytes()) {
-		if r.Code != 200 {
+		if r.Code != 201 {
 			t.Fatalf("carol restore: %d %s", r.Code, r.Body)
 		}
 	}
@@ -178,18 +178,17 @@ func TestRestorePreflightSchemaMismatch(t *testing.T) {
 }
 
 func TestRestorePreflightQuota(t *testing.T) {
-	h, um := newTestAPIWithUsers(t)
+	h, db := newTestAPIWithUsers(t)
 	quota := int64(10)
-	if _, err := um.CreateUser("tiny", "tiny-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota}); err != nil {
+	if _, err := db.CreateUser("tiny", "tiny-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := um.MintToken("tiny", "test")
+	tok, err := db.MintToken("tiny", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema := currentSchemaOf(t, h)
 	rec := doReq(t, h, "POST", "/api/restore/preflight", tok,
-		fmt.Sprintf(`{"schema":%d,"drops":1,"totalBytes":100}`, schema))
+		fmt.Sprintf(`{"schema":%d,"drops":1,"totalBytes":100}`, metadb.SchemaVersion))
 	if rec.Code != 507 {
 		t.Fatalf("preflight = %d %s, want 507", rec.Code, rec.Body)
 	}
@@ -202,26 +201,11 @@ func TestRestorePreflightQuota(t *testing.T) {
 	}
 }
 
-// currentSchemaOf reads the live schema through a valid preflight, so tests
-// need not import the store's constant.
-func currentSchemaOf(t *testing.T, h http.Handler) int {
-	t.Helper()
-	for schema := 0; schema < 20; schema++ {
-		rec := doReq(t, h, "POST", "/api/restore/preflight", testToken,
-			fmt.Sprintf(`{"schema":%d,"drops":0,"totalBytes":0}`, schema))
-		if rec.Code == 200 {
-			return schema
-		}
-	}
-	t.Fatalf("no accepted schema found")
-	return 0
-}
-
 func TestRestoreBlobQuotaAdmission507(t *testing.T) {
-	h, um := newTestAPIWithUsers(t)
+	h, db := newTestAPIWithUsers(t)
 	quota := int64(10)
-	um.CreateUser("tiny", "tiny-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota})
-	tok, _ := um.MintToken("tiny", "test")
+	db.CreateUser("tiny", "tiny-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota})
+	tok, _ := db.MintToken("tiny", "test")
 
 	content := strings.Repeat("x", 64)
 	hash := sha256HexAPI([]byte(content))
@@ -244,8 +228,8 @@ func TestRestoreBlobQuotaAdmission507(t *testing.T) {
 }
 
 func TestRestoreRefusedInReadOnly(t *testing.T) {
-	h, st := newTestAPIStore(t)
-	st.SetReadOnly(true)
+	h, b := newTestAPIBackend(t)
+	b.FS.SetReadOnly(true)
 	for _, tc := range []struct{ method, path, body string }{
 		{"POST", "/api/restore/preflight", `{"schema":1,"drops":0,"totalBytes":0}`},
 		{"PUT", "/api/restore/blobs/" + strings.Repeat("a", 64), "x"},
@@ -261,9 +245,10 @@ func TestRestoreRefusedInReadOnly(t *testing.T) {
 func TestRestoreExpiredRecord409(t *testing.T) {
 	h := newTestAPI(t)
 	past := time.Now().Add(-time.Hour).UTC()
-	sh := store.Drop{ID: "Abcde12345", Name: "dead", CreatedAt: time.Now().UTC(), ExpiresAt: &past}
-	data, _ := json.Marshal(sh)
-	rec := doReq(t, h, "PUT", "/api/restore/drops/"+sh.ID, testToken, string(data))
+	rec0 := metadb.DropRecord{ID: "Abcde12345", Name: "dead", Owner: "admin",
+		CreatedAt: time.Now().UTC(), ExpiresAt: &past}
+	data, _ := json.Marshal(rec0)
+	rec := doReq(t, h, "PUT", "/api/restore/drops/"+rec0.ID, testToken, string(data))
 	if rec.Code != 409 {
 		t.Fatalf("expired record = %d %s, want 409", rec.Code, rec.Body)
 	}
@@ -279,4 +264,87 @@ func TestRestoreExpiredRecord409(t *testing.T) {
 func sha256HexAPI(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// One staged copy of a hash serves every path naming it: the restore stages
+// the content once and each file the record names is given its own copy.
+func TestRestoreAdoptsOneStagedHashIntoEveryPath(t *testing.T) {
+	src := newTestAPI(t)
+	id := createDrop(t, src, "twins")
+	uploadFile(t, src, testToken, id, "one.txt", "identical bytes")
+	uploadFile(t, src, testToken, id, "two.txt", "identical bytes")
+	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
+
+	dst, b := newTestAPIBackend(t)
+	_, bodies := tarEntries(t, bytes.NewReader(backup.Body.Bytes()))
+	var m manifestOut
+	unmarshalBytes(t, bodies["manifest.json"], &m)
+	if len(m.Blobs) != 1 {
+		t.Fatalf("the archive carries %d blobs for one distinct content", len(m.Blobs))
+	}
+	for _, r := range restoreArchive(t, dst, testToken, backup.Body.Bytes()) {
+		if r.Code != 201 {
+			t.Fatalf("record PUT: %d %s", r.Code, r.Body)
+		}
+	}
+	for _, rel := range []string{"one.txt", "two.txt"} {
+		if _, err := b.FS.Stat(id, rel); err != nil {
+			t.Fatalf("%s was never given its bytes: %v", rel, err)
+		}
+	}
+	// The staged copy is not a file of the drop, and the record's own paths
+	// are what the owner reads.
+	if !b.FS.HasIncoming(dropfs.KindRestore, "admin", m.Blobs[0].SHA256) {
+		t.Fatal("the staged copy was consumed rather than kept for the next path")
+	}
+}
+
+// unmarshalBytes decodes a tar member the way unmarshal decodes a response.
+func unmarshalBytes(t *testing.T, data []byte, v any) {
+	t.Helper()
+	if err := json.Unmarshal(data, v); err != nil {
+		t.Fatalf("bad JSON %s: %v", data, err)
+	}
+}
+
+// A second record under the same id REPLACES the first: its rows take the
+// old ones away, so the content the new paths name has to be located while
+// the old rows still stand, and the paths the new record drops must not be
+// left on disk with no row pointing at them.
+func TestRestoreReplacesARecordAndMovesItsContent(t *testing.T) {
+	src := newTestAPI(t)
+	first := createDrop(t, src, "first")
+	uploadFile(t, src, testToken, first, "a.txt", "moving bytes")
+	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
+
+	dst, b := newTestAPIBackend(t)
+	for _, r := range restoreArchive(t, dst, testToken, backup.Body.Bytes()) {
+		if r.Code != 201 {
+			t.Fatalf("first restore: %d %s", r.Code, r.Body)
+		}
+	}
+	// The same content under a different path, and nothing staged any more.
+	b.FS.SweepIncoming(0)
+	rec, err := b.DB.Export(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Files[0].Path = "moved/b.txt"
+	body, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doReq(t, dst, "PUT", "/api/restore/drops/"+first, testToken, string(body)); got.Code != 201 {
+		t.Fatalf("replacing record: %d %s", got.Code, got.Body)
+	}
+	if _, err := b.FS.Stat(first, "moved/b.txt"); err != nil {
+		t.Fatalf("the replacing record's file has no bytes: %v", err)
+	}
+	if _, err := b.FS.Stat(first, "a.txt"); err == nil {
+		t.Fatal("the path the new record dropped is still on disk")
+	}
+	dl := doReq(t, dst, "GET", "/download/"+first+"/"+rec.Files[0].Slug, "", "")
+	if dl.Code != 200 || dl.Body.String() != "moving bytes" {
+		t.Fatalf("moved file = %d %q", dl.Code, dl.Body)
+	}
 }

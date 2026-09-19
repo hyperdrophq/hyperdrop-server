@@ -20,9 +20,10 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 // migrateBodyLimit caps the JSON bodies (drop records, user sets, hash lists).
@@ -66,20 +67,21 @@ func (m *migration) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 			"destination runs "+m.version+", source runs "+in.Version)
 		return
 	}
-	cur, err := m.st.SchemaVersion()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if in.Schema != cur {
+	if in.Schema != metadb.SchemaVersion {
 		writeErrorCode(w, http.StatusConflict, "schema-mismatch",
-			"destination schema "+strconv.Itoa(cur)+", source schema "+strconv.Itoa(in.Schema))
+			"destination schema "+strconv.Itoa(metadb.SchemaVersion)+
+				", source schema "+strconv.Itoa(in.Schema))
 		return
 	}
 	// The destination must be empty, or a mis-aimed migration would bury a
 	// live server under someone else's drops.
 	if _, open := m.sessions.Current(); !open {
-		if m.st.CountDrops() > 0 {
+		drops, _, err := m.db.Totals()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if drops > 0 {
 			writeErrorCode(w, http.StatusConflict, "not-empty",
 				"this server already holds drops; migration targets must be empty")
 			return
@@ -95,7 +97,8 @@ func (m *migration) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// Sweepers stay off until finalize: see store.Store.importing.
+	// The sweeps stay off until finalize, or they would mistake a
+	// half-imported drop for an abandoned one.
 	m.fs.SetImporting(true)
 	log.Printf("migrate: import session open for source %s", in.SourceServerID)
 	writeJSON(w, http.StatusOK, map[string]any{"token": s.Token, "openedAt": s.OpenedAt})
@@ -108,13 +111,12 @@ func (m *migration) migrateBlobsMissing(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
-	have := make(map[string]bool, len(in.Hashes))
-	for _, hash := range in.Hashes {
-		if m.st.HasBlob(hash) {
-			have[hash] = true
-		}
+	missing, err := missingHashes(m.db, m.fs, dropfs.KindMigrate, "", in.Hashes)
+	if err != nil {
+		writeDBError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"missing": migrate.MissingHashes(in.Hashes, have)})
+	writeJSON(w, http.StatusOK, map[string]any{"missing": missing})
 }
 
 func (m *migration) migratePutBlob(w http.ResponseWriter, r *http.Request) {
@@ -133,21 +135,7 @@ func (m *migration) migratePutBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	switch err := m.st.WriteBlobAt(hash, body, offset, total); {
-	case err == nil:
-		writeJSON(w, http.StatusOK, map[string]any{"hash": hash, "complete": m.st.HasBlob(hash)})
-	case errors.Is(err, store.ErrBlobOffset):
-		// Report the offset the destination actually has, so the source
-		// re-syncs in one round trip instead of guessing.
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": err.Error(), "code": "offset", "offset": m.st.BlobOffset(hash)})
-	case errors.Is(err, store.ErrBlobCorrupt):
-		writeErrorCode(w, http.StatusBadRequest, "corrupt", err.Error())
-	case errors.Is(err, store.ErrBadRequest):
-		writeError(w, http.StatusBadRequest, err.Error())
-	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
-	}
+	writeStagedResult(w, m.fs, dropfs.KindMigrate, "", hash, body, offset, total)
 }
 
 // headerInt reads an optional non-negative integer header. Absent = 0.
@@ -164,37 +152,34 @@ func headerInt(w http.ResponseWriter, r *http.Request, name string) (int64, bool
 	return n, true
 }
 
+// migratePutDrop lands one record verbatim: same id, same slugs, same owner.
+// Unlike the restore route there is no ownership rewrite and no quota, and
+// the accounts were seeded first, so an owner this destination does not hold
+// is the source and destination disagreeing about who exists.
 func (m *migration) migratePutDrop(w http.ResponseWriter, r *http.Request) {
-	var sh store.Drop
-	if !decodeJSONBody(w, r, migrateBodyLimit, &sh) {
+	var rec metadb.DropRecord
+	if !decodeJSONBody(w, r, migrateBodyLimit, &rec) {
 		return
 	}
-	if sh.ID != r.PathValue("id") {
+	if rec.ID != r.PathValue("id") || !dropid.ValidID(rec.ID) {
 		writeError(w, http.StatusBadRequest, "drop id in the body does not match the path")
 		return
 	}
-	err := m.st.ImportDrop(sh)
-	var mb *store.MissingBlobsError
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusOK, map[string]any{"id": sh.ID, "files": len(sh.Files)})
-	case errors.As(err, &mb):
-		// Naming the hashes is what lets the source fix it in one round trip
-		// instead of re-probing the whole drop.
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": mb.Error(), "code": "missing-blobs", "missing": mb.Hashes})
-	case errors.Is(err, store.ErrBadRequest):
-		writeError(w, http.StatusBadRequest, err.Error())
-	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
-	}
+	importRecord(m.db, m.fs, w, dropfs.KindMigrate, "", rec, func() {
+		writeJSON(w, http.StatusOK, map[string]any{"id": rec.ID, "files": len(rec.Files)})
+	})
 }
 
 func (m *migration) migrateDeleteDrop(w http.ResponseWriter, r *http.Request) {
 	// Idempotent: a drop already absent is a success, so a retried delete does
 	// not fail the delta pass.
-	if err := m.st.Delete(r.PathValue("id")); err != nil && !errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	id := r.PathValue("id")
+	if err := m.db.DeleteDrop(id); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+		writeDBError(w, err)
+		return
+	}
+	if err := m.fs.RemoveDrop(id); err != nil {
+		writeDBError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -202,7 +187,7 @@ func (m *migration) migrateDeleteDrop(w http.ResponseWriter, r *http.Request) {
 
 func (m *migration) migratePutUsers(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Users []users.User `json:"users"`
+		Users []metadb.UserRecord `json:"users"`
 	}
 	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
@@ -211,7 +196,7 @@ func (m *migration) migratePutUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "refusing to import an empty account set")
 		return
 	}
-	if err := m.um.ReplaceAll(in.Users); err != nil {
+	if err := m.db.ImportUsers(in.Users); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -231,12 +216,12 @@ func (m *migration) migratePutIdentity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "secret is not valid base64")
 		return
 	}
-	if err := m.st.SetSecret(secret); err != nil {
+	if err := m.fs.SetSecret(secret); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	log.Printf("migrate: server identity adopted, serverID now %s", m.st.ServerID())
-	writeJSON(w, http.StatusOK, map[string]any{"serverID": m.st.ServerID()})
+	log.Printf("migrate: server identity adopted, serverID now %s", m.fs.ServerID())
+	writeJSON(w, http.StatusOK, map[string]any{"serverID": m.fs.ServerID()})
 }
 
 func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
@@ -286,8 +271,8 @@ func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The store's Set must not land before the certificate and domain work
-	// above succeeds: store.Importing is in-memory only, and a server
+	// The free name's Set must not land before the certificate and domain work
+	// above succeeds: the importing flag is in-memory only, and a server
 	// restart resumes the heartbeat for whatever name is on disk regardless
 	// of how finalize ended. Setting the name any earlier risks a failure at
 	// either step, followed by a restart, leaving this server on the same
@@ -330,22 +315,17 @@ func (m *migration) migrateFinalize(w http.ResponseWriter, r *http.Request) {
 		m.ddns.Start(context.Background())
 	}
 	log.Printf("migrate: import finalized (domain %q)", in.Domain)
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "serverID": m.st.ServerID()})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "serverID": m.fs.ServerID()})
 }
 
 func (m *migration) migrateState(w http.ResponseWriter, r *http.Request) {
-	drops, err := m.st.List()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	fps, err := m.st.DropFingerprints()
+	fps, err := m.db.Fingerprints()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"drops": len(drops), "fingerprints": fps, "serverID": m.st.ServerID(),
+		"drops": len(fps), "fingerprints": fps, "serverID": m.fs.ServerID(),
 	})
 }
 
@@ -404,18 +384,22 @@ func decodeBody(w http.ResponseWriter, r *http.Request) (body io.Reader, cleanup
 	}
 }
 
-// migratePutSidecars puts back one drop's derived files during a migration:
-// its poster, and a gallery's tiles and dates. Same tar and same rules as the
-// restore route; they differ only in how the caller proved it may write here,
-// a migration session token rather than an owner's bearer.
+// migratePutSidecars puts back one drop's gallery tiles during a migration.
+// Same tar and same rules as the restore route; they differ only in how the
+// caller proved it may write here, a migration session token rather than an
+// owner's bearer.
 //
 // The drop must already exist, so the controller sends this after the record.
 func (m *migration) migratePutSidecars(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := m.st.GetMeta(id); err != nil {
+	if _, err := m.db.DropCapped(id, 1); err != nil {
 		writeError(w, http.StatusNotFound, "drop not found")
 		return
 	}
-	readSidecarTar(m.st, w, r, id, store.SidecarMaxBytes,
-		func(hdr *tar.Header) string { return hdr.Name })
+	holds := func(slug string) bool {
+		_, err := m.db.ResolveSlug(id, slug)
+		return err == nil
+	}
+	readSidecarTar(m.fs, w, r, id, holds,
+		func(hdr *tar.Header) string { return thumbSidecarSlug(hdr.Name) })
 }

@@ -9,10 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,59 +20,48 @@ import (
 	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 const testVersion = "1.1.0"
 
 func hashOf(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
+// aSlug is a fixed UUIDv4-shaped slug: a record's slugs are validated on the
+// way in, so a test record cannot make one up.
+func aSlug(n int) string { return fmt.Sprintf("0192b3c4-5678-4abc-8def-%012d", n) }
+
 // destination starts a real HyperDrop API on a temp volume and returns its base
 // URL, an admin bearer token and its data schema.
 func destination(t *testing.T) (string, string, int) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.PrepareSchema(); err != nil {
-		t.Fatal(err)
-	}
-	um, err := users.Load(filepath.Join(dir, "users"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := um.EnsureAdmin("", "test-admin-password"); err != nil {
-		t.Fatal(err)
-	}
-	// The API authenticates against the metadata database, which a 2.x
-	// volume refuses, so it opens in a directory of its own.
-	backendDir := t.TempDir()
-	db, err := metadb.Open(backendDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db, fs := backend(t, dir)
 	if err := db.EnsureAdmin("", "test-admin-password"); err != nil {
-		t.Fatal(err)
-	}
-	fs, err := dropfs.Open(backendDir)
-	if err != nil {
 		t.Fatal(err)
 	}
 	token, err := db.MintToken(metadb.DefaultAdminName, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(api.NewWithMigration(api.Backend{DB: db, FS: fs}, testVersion, nil, nil, api.Deployment{DataDir: dir}))
+	srv := httptest.NewServer(api.NewWithMigration(api.Backend{DB: db, FS: fs},
+		testVersion, nil, nil, api.Deployment{DataDir: dir}))
 	t.Cleanup(srv.Close)
-	schema, err := st.SchemaVersion()
+	return srv.URL, token, metadb.SchemaVersion
+}
+
+// backend opens the rows and the bytes of one server on a temp volume.
+func backend(t *testing.T, dir string) (*metadb.DB, *dropfs.FS) {
+	t.Helper()
+	db, err := metadb.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv.URL, token, schema
+	t.Cleanup(func() { db.Close() })
+	fs, err := dropfs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db, fs
 }
 
 func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
@@ -98,9 +87,9 @@ func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
 		t.Fatalf("after PutBlob, MissingBlobs = %v, %v", missing, err)
 	}
 
-	sh := store.Drop{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
-		Files: []store.FileEntry{{Path: "a.bin", Size: int64(len(payload)), Slug: "s1", SHA256: h}}}
-	stillMissing, err := c.PutDrop(ctx, sh)
+	rec := metadb.DropRecord{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
+		Files: []metadb.FileRecord{{Path: "a.bin", Size: int64(len(payload)), Slug: aSlug(1), SHA256: h}}}
+	stillMissing, err := c.PutDrop(ctx, rec)
 	if err != nil || len(stillMissing) != 0 {
 		t.Fatalf("PutDrop = %v, %v", stillMissing, err)
 	}
@@ -122,10 +111,10 @@ func TestClientSurfacesMissingHashesFromPutDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := hashOf([]byte("never uploaded"))
-	sh := store.Drop{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
-		Files: []store.FileEntry{{Path: "a.bin", Size: 4, Slug: "s1", SHA256: h}}}
+	rec := metadb.DropRecord{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
+		Files: []metadb.FileRecord{{Path: "a.bin", Size: 4, Slug: aSlug(1), SHA256: h}}}
 
-	missing, err := c.PutDrop(ctx, sh)
+	missing, err := c.PutDrop(ctx, rec)
 	if err != nil {
 		t.Fatalf("PutDrop returned an error instead of the missing list: %v", err)
 	}
@@ -175,8 +164,9 @@ func TestClientPutIdentityAndUsers(t *testing.T) {
 		t.Fatal("serverID unchanged after the identity import")
 	}
 
-	list := []users.User{{Username: "admin", PasswordHash: "$2a$10$sourcehashsourcehashso",
-		Role: users.RoleAdmin, CreatedAt: time.Now().UTC()}}
+	list := []metadb.UserRecord{{User: metadb.User{Username: "admin",
+		PasswordHash: "$2a$10$sourcehashsourcehashso",
+		Role:         metadb.RoleAdmin, CreatedAt: time.Now().UTC()}}}
 	if err := c.PutUsers(ctx, list); err != nil {
 		t.Fatalf("PutUsers: %v", err)
 	}

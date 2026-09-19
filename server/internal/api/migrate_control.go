@@ -21,8 +21,39 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 )
+
+// backendSource is the half of this server a migration reads: its rows and
+// its bytes, behind the controller's own interface so the state machine can
+// be stood up without a whole server.
+type backendSource struct {
+	db *metadb.DB
+	fs *dropfs.FS
+}
+
+func (s backendSource) Fingerprints() (map[string]metadb.Fingerprint, error) {
+	return s.db.Fingerprints()
+}
+func (s backendSource) Export(id string) (metadb.DropRecord, error) { return s.db.Export(id) }
+func (s backendSource) ExportUsers() ([]metadb.UserRecord, error)   { return s.db.ExportUsers() }
+
+func (s backendSource) OpenFile(id, rel string) (io.ReadCloser, int64, error) {
+	f, fi, err := s.fs.Open(id, rel)
+	if err != nil {
+		return nil, 0, err
+	}
+	return f, fi.Size(), nil
+}
+
+func (s backendSource) ThumbSlugs(id string) (map[string]bool, error) { return s.fs.ThumbSlugs(id) }
+func (s backendSource) Thumb(id, slug string) ([]byte, error)         { return s.fs.Thumb(id, slug) }
+func (s backendSource) Secret() []byte                                { return s.fs.Secret() }
+func (s backendSource) SetReadOnly(v bool)                            { s.fs.SetReadOnly(v) }
+func (s backendSource) ServerID() string                              { return s.fs.ServerID() }
+func (s backendSource) SchemaVersion() int                            { return metadb.SchemaVersion }
+func (s backendSource) Totals() (int, int64, error)                   { return s.db.Totals() }
 
 // migrateCtl guards the single in-flight controller.
 type migrateCtl struct {
@@ -93,7 +124,7 @@ func (m *migration) setController(ct *migrate.Controller) {
 // too; stopping first instead risks a window where neither side posts,
 // which is tolerable, since a name survives sixty days of silence.
 func (m *migration) newController(c *migrate.Client) *migrate.Controller {
-	ct := migrate.NewController(m.st, m.um, c, m.migrateStatePath(), m.version)
+	ct := migrate.NewController(backendSource{db: m.db, fs: m.fs}, c, m.migrateStatePath(), m.version)
 	ct.BeforeHandover = func() {
 		if m.ddns != nil {
 			m.ddns.Stop()

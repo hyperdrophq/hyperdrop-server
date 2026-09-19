@@ -13,8 +13,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 // Client is the source server acting as an HTTP client of the destination.
@@ -145,8 +144,8 @@ func (c *Client) PutBlob(ctx context.Context, hash string, r io.Reader, offset, 
 // PutDrop imports one drop. A 409 naming absent blobs is NOT an error: it is
 // the destination telling the source exactly what to upload, so the caller
 // uploads those and calls again.
-func (c *Client) PutDrop(ctx context.Context, sh store.Drop) ([]string, error) {
-	if _, err := c.sendJSON(ctx, "PUT", "/api/migrate/drops/"+sh.ID, sh); err != nil {
+func (c *Client) PutDrop(ctx context.Context, rec metadb.DropRecord) ([]string, error) {
+	if _, err := c.sendJSON(ctx, "PUT", "/api/migrate/drops/"+rec.ID, rec); err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Code == "missing-blobs" {
 			return ae.Missing, nil
@@ -156,9 +155,9 @@ func (c *Client) PutDrop(ctx context.Context, sh store.Drop) ([]string, error) {
 	return nil, nil
 }
 
-// PutSidecars sends one drop's derived files as a tar: its poster, and a
-// gallery's tiles and dates. None of them is a file entry, so none rides the
-// blob stream, and without this a migrated gallery arrives with an empty grid.
+// PutSidecars sends one drop's gallery tiles as a tar. A tile is not a file
+// entry, so none of them rides the blob stream, and without this a migrated
+// gallery arrives with an empty grid.
 //
 // Called after PutDrop: the destination writes into a drop that must
 // already exist.
@@ -174,7 +173,7 @@ func (c *Client) DeleteDrop(ctx context.Context, id string) error {
 	return err
 }
 
-func (c *Client) PutUsers(ctx context.Context, list []users.User) error {
+func (c *Client) PutUsers(ctx context.Context, list []metadb.UserRecord) error {
 	_, err := c.sendJSON(ctx, "PUT", "/api/migrate/users", map[string]any{"users": list})
 	return err
 }
@@ -206,19 +205,19 @@ func (c *Client) Finalize(ctx context.Context, domain string, certs map[string][
 	return err
 }
 
-func (c *Client) State(ctx context.Context) (map[string]store.Fingerprint, error) {
+func (c *Client) State(ctx context.Context) (map[string]metadb.Fingerprint, error) {
 	data, err := c.do(ctx, "GET", "/api/migrate/state", nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	var out struct {
-		Fingerprints map[string]store.Fingerprint `json:"fingerprints"`
+		Fingerprints map[string]metadb.Fingerprint `json:"fingerprints"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
 	}
 	if out.Fingerprints == nil {
-		out.Fingerprints = map[string]store.Fingerprint{}
+		out.Fingerprints = map[string]metadb.Fingerprint{}
 	}
 	return out.Fingerprints, nil
 }

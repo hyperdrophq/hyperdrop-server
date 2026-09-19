@@ -15,8 +15,8 @@ import (
 // A read-only source must keep SERVING while it stops ACCEPTING: that is what
 // makes the cutover invisible to recipients holding links.
 func TestReadOnlyRefusesWritesButServesReads(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
-	st.SetReadOnly(true)
+	h, b, _ := newMigrateAPI(t)
+	b.FS.SetReadOnly(true)
 
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"blocked"}`)
 	if rec.Code != http.StatusConflict {
@@ -42,8 +42,8 @@ func TestReadOnlyRefusesWritesButServesReads(t *testing.T) {
 // The migration itself must keep working while the source is frozen, or the
 // cutover could never finish.
 func TestReadOnlyDoesNotBlockMigrationRoutes(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
-	st.SetReadOnly(true)
+	h, b, _ := newMigrateAPI(t)
+	b.FS.SetReadOnly(true)
 	if rec := doReq(t, h, "GET", "/api/migrate", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/migrate while read-only = %d, want 200", rec.Code)
 	}
@@ -92,30 +92,30 @@ func TestMigrateCutoverWithoutARunIsRefused(t *testing.T) {
 // Cancel and rollback must lift the freeze even with no live controller — that
 // is the escape hatch after a restart left the source frozen.
 func TestCancelLiftsReadOnlyWithoutAController(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
-	st.SetReadOnly(true)
+	h, b, _ := newMigrateAPI(t)
+	b.FS.SetReadOnly(true)
 	if rec := doReq(t, h, "DELETE", "/api/migrate", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("cancel = %d, want 200", rec.Code)
 	}
-	if st.ReadOnly() {
+	if b.FS.ReadOnly() {
 		t.Fatal("cancel did not lift the freeze")
 	}
 
-	st.SetReadOnly(true)
+	b.FS.SetReadOnly(true)
 	if rec := doReq(t, h, "POST", "/api/migrate/rollback", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("rollback = %d, want 200", rec.Code)
 	}
-	if st.ReadOnly() {
+	if b.FS.ReadOnly() {
 		t.Fatal("rollback did not lift the freeze")
 	}
 }
 
 func TestFinishRetiresTheSource(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
+	h, b, _ := newMigrateAPI(t)
 	if rec := doReq(t, h, "POST", "/api/migrate/finish", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("finish = %d, want 200", rec.Code)
 	}
-	if !st.ReadOnly() {
+	if !b.FS.ReadOnly() {
 		t.Fatal("a retired source is still accepting writes")
 	}
 }
@@ -225,12 +225,12 @@ func TestMigrateProbeIsAdminOnly(t *testing.T) {
 // serverID both survive a migration by design, so the read-only freeze is
 // the only telltale the source has.
 func TestHealthReportsReadOnly(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	rec := doReq(t, h, "GET", "/api/health", "", "")
 	if strings.Contains(rec.Body.String(), "readOnly") {
 		t.Fatalf("a writable server advertises readOnly: %s", rec.Body)
 	}
-	st.SetReadOnly(true)
+	b.FS.SetReadOnly(true)
 	rec = doReq(t, h, "GET", "/api/health", "", "")
 	if !strings.Contains(rec.Body.String(), `"readOnly":true`) {
 		t.Fatalf("health while frozen = %s, want readOnly:true", rec.Body)

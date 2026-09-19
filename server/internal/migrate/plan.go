@@ -1,14 +1,15 @@
 // Package migrate moves one HyperDrop server's data volume onto another over
-// HTTPS, server to server. The store is content-addressed, so "what does the
-// destination still need" is a set difference over SHA-256 hashes rather than a
-// diffing protocol — which is what makes the transfer idempotent, resumable and
-// cheap to repeat as a delta pass.
+// HTTPS, server to server. The destination reports which content hashes it
+// lacks, so "what is still needed" is a set difference over SHA-256 rather
+// than a diffing protocol; a hash is staged once and adopted into every path
+// naming it, which is what makes the transfer idempotent, resumable and cheap
+// to repeat as a delta pass.
 package migrate
 
 import (
 	"sort"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 // Action is one unit of drop-level work: copy this drop, or delete it from
@@ -22,11 +23,11 @@ type Action struct {
 //
 // The reverse direction is not tidiness. A pass that only looks for new drops
 // resurrects a drop the user deleted during a two-hour copy, and hands its
-// links back out — a privacy failure, not a cosmetic one.
+// links back out: a privacy failure, not a cosmetic one.
 //
 // Returns actions sorted by drop ID so a resumed migration walks the same
 // order and progress does not jump around.
-func PlanDrops(source, dest map[string]store.Fingerprint) []Action {
+func PlanDrops(source, dest map[string]metadb.Fingerprint) []Action {
 	var out []Action
 	for id, sfp := range source {
 		if dfp, ok := dest[id]; !ok || dfp != sfp {

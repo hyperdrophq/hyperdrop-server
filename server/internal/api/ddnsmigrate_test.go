@@ -10,7 +10,6 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/store"
 )
 
 // waitForHit polls until the stub names service has been hit at least once.
@@ -73,13 +72,6 @@ func TestFinalizeTakesOverTheFreeName(t *testing.T) {
 // A record here while nothing here can complete the TLS handshake for it.
 func TestFinalizeGetsACertificateForTheFreeName(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.PrepareSchema(); err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +79,7 @@ func TestFinalizeGetsACertificateForTheFreeName(t *testing.T) {
 	var managed []string
 	dom.Manage = func(d string) error { managed = append(managed, d); return nil }
 	upd, _ := testDDNS(t)
-	h := NewWithMigration(testBackend(t), migrateTestVersion, dom, upd, Deployment{DataDir: dir})
+	h := NewWithMigration(testBackendAt(t, dir), migrateTestVersion, dom, upd, Deployment{DataDir: dir})
 	tok := openSession(t, h)
 
 	body := `{"ddns":{"name":"alice","token":"tok-123"}}`

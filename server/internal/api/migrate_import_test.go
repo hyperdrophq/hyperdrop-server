@@ -12,25 +12,29 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 )
 
 const migrateTestVersion = "2.0.0"
 
-// newMigrateAPI builds a destination-side handler with the migration surface.
-func newMigrateAPI(t *testing.T) (http.Handler, *store.Store, string) {
+// A record's slugs are validated on the way in, so a test record cannot make
+// one up.
+const (
+	migrateTestSlug  = "0192b3c4-5678-4abc-8def-000000000001"
+	migrateTestSlug2 = "0192b3c4-5678-4abc-8def-000000000002"
+)
+
+// newMigrateAPI builds a destination-side handler with the migration surface,
+// and hands back the backend it serves from so a test can read what an
+// import actually landed.
+func newMigrateAPI(t *testing.T) (http.Handler, Backend, string) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.PrepareSchema(); err != nil {
-		t.Fatal(err)
-	}
+	b := testBackendAt(t, dir)
 	upd, _ := testDDNS(t)
-	h := NewWithMigration(testBackend(t), migrateTestVersion, testDomain(t), upd, Deployment{DataDir: dir})
-	return h, st, dir
+	h := NewWithMigration(b, migrateTestVersion, testDomain(t), upd, Deployment{DataDir: dir})
+	return h, b, dir
 }
 
 // migrateAPIWithDDNS is newMigrateAPI plus the ddns.Updater it wired in and
@@ -40,15 +44,9 @@ func newMigrateAPI(t *testing.T) (http.Handler, *store.Store, string) {
 func migrateAPIWithDDNS(t *testing.T) (http.Handler, *ddns.Updater, *atomic.Int32) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.PrepareSchema(); err != nil {
-		t.Fatal(err)
-	}
 	upd, hits := testDDNS(t)
-	h := NewWithMigration(testBackend(t), migrateTestVersion, testDomain(t), upd, Deployment{DataDir: dir})
+	h := NewWithMigration(testBackendAt(t, dir), migrateTestVersion, testDomain(t), upd,
+		Deployment{DataDir: dir})
 	return h, upd, hits
 }
 
@@ -57,7 +55,8 @@ func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:
 // openSession does the admin-authenticated handshake and returns the session token.
 func openSession(t *testing.T, h http.Handler) string {
 	t.Helper()
-	body := fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":%d}`, migrateTestVersion, currentSchemaOf(t, h))
+	body := fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":%d}`,
+		migrateTestVersion, metadb.SchemaVersion)
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("open session: %d %s", rec.Code, rec.Body)
@@ -72,15 +71,19 @@ func openSession(t *testing.T, h http.Handler) string {
 	return out.Token
 }
 
-// putBlob issues PUT /api/migrate/blobs/{hash} with resume headers.
+// putBlob issues PUT /api/migrate/blobs/{hash} with resume headers. A total
+// of zero means this body is the whole of it: the header is always sent,
+// because the declared length is what tells a partial chunk from a finished
+// one.
 func putBlob(t *testing.T, h http.Handler, token, hash string, body []byte, offset, total int64) *httptest.ResponseRecorder {
 	t.Helper()
+	if total <= 0 {
+		total = offset + int64(len(body))
+	}
 	req := httptest.NewRequest("PUT", "/api/migrate/blobs/"+hash, strings.NewReader(string(body)))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Upload-Offset", fmt.Sprint(offset))
-	if total > 0 {
-		req.Header.Set("Upload-Total", fmt.Sprint(total))
-	}
+	req.Header.Set("Upload-Total", fmt.Sprint(total))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -108,7 +111,7 @@ func TestImportRoutesRejectTheAdminToken(t *testing.T) {
 func TestSessionRefusesAVersionMismatch(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken,
-		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":"9.9.9","schema":%d}`, currentSchemaOf(t, h)))
+		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":"9.9.9","schema":%d}`, metadb.SchemaVersion))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("version mismatch = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
@@ -118,7 +121,8 @@ func TestSessionRefusesANonEmptyDestination(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	createDrop(t, h, "already here")
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken,
-		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":%d}`, migrateTestVersion, currentSchemaOf(t, h)))
+		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":%d}`,
+			migrateTestVersion, metadb.SchemaVersion))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("non-empty destination = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
@@ -137,7 +141,7 @@ func TestBlobsMissingReportsTheSetDifference(t *testing.T) {
 
 	present := []byte("already here")
 	hPresent, hAbsent := sha(present), sha([]byte("not here"))
-	if rec := putBlob(t, h, tok, hPresent, present, 0, 0); rec.Code != http.StatusOK {
+	if rec := putBlob(t, h, tok, hPresent, present, 0, 0); rec.Code != http.StatusCreated {
 		t.Fatalf("putBlob: %d %s", rec.Code, rec.Body)
 	}
 
@@ -156,27 +160,27 @@ func TestBlobsMissingReportsTheSetDifference(t *testing.T) {
 }
 
 func TestBlobPutResumesAndRejectsCorruption(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
+	h, b, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
 	payload := []byte(strings.Repeat("q", 100))
 	hash := sha(payload)
-	if rec := putBlob(t, h, tok, hash, payload[:40], 0, 100); rec.Code != http.StatusOK {
+	if rec := putBlob(t, h, tok, hash, payload[:40], 0, 100); rec.Code != http.StatusAccepted {
 		t.Fatalf("first chunk: %d %s", rec.Code, rec.Body)
 	}
-	if st.HasBlob(hash) {
-		t.Fatal("a partial blob was committed")
+	if b.FS.HasIncoming(dropfs.KindMigrate, "", hash) {
+		t.Fatal("a partial transfer was marked complete")
 	}
-	if rec := putBlob(t, h, tok, hash, payload[40:], 40, 100); rec.Code != http.StatusOK {
+	if rec := putBlob(t, h, tok, hash, payload[40:], 40, 100); rec.Code != http.StatusCreated {
 		t.Fatalf("second chunk: %d %s", rec.Code, rec.Body)
 	}
-	if !st.HasBlob(hash) {
-		t.Fatal("blob missing after a resumed write")
+	if !b.FS.HasIncoming(dropfs.KindMigrate, "", hash) {
+		t.Fatal("content missing after a resumed write")
 	}
 
 	bad := sha([]byte("declared"))
 	if rec := putBlob(t, h, tok, bad, []byte("delivered"), 0, 0); rec.Code != http.StatusBadRequest {
-		t.Fatalf("corrupt blob = %d, want 400", rec.Code)
+		t.Fatalf("corrupt content = %d, want 400", rec.Code)
 	}
 }
 
@@ -208,7 +212,7 @@ func TestDropImportReports409WithMissingHashes(t *testing.T) {
 	absent := sha([]byte("never sent"))
 	body := fmt.Sprintf(`{"id":"aB3kD9xQm2","name":"n","owner":"admin",
 		"createdAt":"2026-01-01T00:00:00Z",
-		"files":[{"path":"a.bin","size":10,"slug":"s1","sha256":%q}]}`, absent)
+		"files":[{"path":"a.bin","size":10,"slug":%q,"sha256":%q}]}`, migrateTestSlug, absent)
 	rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body)
@@ -224,21 +228,27 @@ func TestDropImportReports409WithMissingHashes(t *testing.T) {
 }
 
 func TestDropImportLandsAndDeleteIsIdempotent(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
+	h, b, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
 	payload := []byte("drop content")
 	hash := sha(payload)
 	putBlob(t, h, tok, hash, payload, 0, 0)
 
-	body := fmt.Sprintf(`{"id":"aB3kD9xQm2","name":"n","owner":"admin",
-		"createdAt":"2026-01-01T00:00:00Z",
-		"files":[{"path":"a.bin","size":%d,"slug":"s1","sha256":%q}]}`, len(payload), hash)
+	body := migrateDropBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
 	if rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body); rec.Code != http.StatusOK {
 		t.Fatalf("import: %d %s", rec.Code, rec.Body)
 	}
-	if _, err := st.Get("aB3kD9xQm2"); err != nil {
+	d, err := b.DB.Drop("aB3kD9xQm2")
+	if err != nil {
 		t.Fatalf("drop not stored: %v", err)
+	}
+	if len(d.Files) != 1 || d.Files[0].SHA256 != hash {
+		t.Fatalf("row = %+v", d.Files)
+	}
+	// The bytes followed the rows, under the record's own path.
+	if _, err := b.FS.Stat("aB3kD9xQm2", "a.bin"); err != nil {
+		t.Fatalf("the adopted file is not there: %v", err)
 	}
 
 	for i := 0; i < 2; i++ {
@@ -249,10 +259,63 @@ func TestDropImportLandsAndDeleteIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestIdentityImportChangesServerID(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
+// migrateDropBody is one record on the wire, the shape the source sends.
+func migrateDropBody(id, owner, path, slug, hash string, size int) string {
+	return fmt.Sprintf(`{"id":%q,"name":"n","owner":%q,
+		"createdAt":"2026-01-01T00:00:00Z",
+		"files":[{"path":%q,"size":%d,"slug":%q,"sha256":%q}]}`,
+		id, owner, path, size, slug, hash)
+}
+
+// An account's bytes are not evidence for another account's on a LIVE server,
+// which is why a restore is per owner. A migration rebuilds a whole volume
+// from one source, so content already here under any account is content this
+// record can be given: it is copied into the new path rather than refused and
+// re-uploaded.
+func TestDropImportCopiesContentHeldUnderAnotherOwner(t *testing.T) {
+	h, b, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
-	before := st.ServerID()
+
+	payload := []byte("shared across accounts")
+	hash := sha(payload)
+	putBlob(t, h, tok, hash, payload, 0, 0)
+	first := migrateDropBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
+	if rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, first); rec.Code != http.StatusOK {
+		t.Fatalf("first import: %d %s", rec.Code, rec.Body)
+	}
+
+	// A second account, and a drop of theirs naming the same content. The
+	// staged copy is still there, so this also proves the copy path by
+	// sweeping it first.
+	users := `{"users":[` + migrateUserJSON("admin", metadb.RoleAdmin) + `,` +
+		migrateUserJSON("bob", metadb.RoleUser) + `]}`
+	if rec := doReq(t, h, "PUT", "/api/migrate/users", tok, users); rec.Code != http.StatusOK {
+		t.Fatalf("users: %d %s", rec.Code, rec.Body)
+	}
+	if b.FS.SweepIncoming(0) == 0 {
+		t.Fatal("nothing was staged, so the copy path is not what this exercises")
+	}
+
+	second := migrateDropBody("bB3kD9xQm3", "bob", "b.bin", migrateTestSlug2, hash, len(payload))
+	rec := doReq(t, h, "PUT", "/api/migrate/drops/bB3kD9xQm3", tok, second)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second import = %d %s, want it copied rather than refused", rec.Code, rec.Body)
+	}
+	if _, err := b.FS.Stat("bB3kD9xQm3", "b.bin"); err != nil {
+		t.Fatalf("the copied file is not there: %v", err)
+	}
+}
+
+// migrateUserJSON is one account record on the wire.
+func migrateUserJSON(name, role string) string {
+	return fmt.Sprintf(`{"username":%q,"passwordHash":"$2a$04$abcdefghijklmnopqrstuv",
+		"role":%q,"createdAt":"2026-01-01T00:00:00Z"}`, name, role)
+}
+
+func TestIdentityImportChangesServerID(t *testing.T) {
+	h, b, _ := newMigrateAPI(t)
+	tok := openSession(t, h)
+	before := b.FS.ServerID()
 
 	// 32 bytes of 0xA5, base64.
 	rec := doReq(t, h, "PUT", "/api/migrate/identity", tok,
@@ -260,21 +323,21 @@ func TestIdentityImportChangesServerID(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("identity: %d %s", rec.Code, rec.Body)
 	}
-	if st.ServerID() == before {
+	if b.FS.ServerID() == before {
 		t.Fatal("serverID unchanged after the identity import")
 	}
 }
 
 func TestSessionSuspendsSweepsUntilFinalize(t *testing.T) {
-	h, st, _ := newMigrateAPI(t)
+	h, b, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
-	if !st.Importing() {
+	if !b.FS.Importing() {
 		t.Fatal("opening a session did not suspend the sweepers")
 	}
 	if rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, `{}`); rec.Code != http.StatusOK {
 		t.Fatalf("finalize: %d %s", rec.Code, rec.Body)
 	}
-	if st.Importing() {
+	if b.FS.Importing() {
 		t.Fatal("finalize did not resume the sweepers")
 	}
 	// The token must be dead now.
@@ -284,15 +347,13 @@ func TestSessionSuspendsSweepsUntilFinalize(t *testing.T) {
 }
 
 func TestMigrateStateReportsFingerprints(t *testing.T) {
-	h, _, _ := newMigrateAPI(t)
+	h, b, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
 	payload := []byte("state content")
 	hash := sha(payload)
 	putBlob(t, h, tok, hash, payload, 0, 0)
-	body := fmt.Sprintf(`{"id":"aB3kD9xQm2","name":"n","owner":"admin",
-		"createdAt":"2026-01-01T00:00:00Z",
-		"files":[{"path":"a.bin","size":%d,"slug":"s1","sha256":%q}]}`, len(payload), hash)
+	body := migrateDropBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
 	doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body)
 
 	rec := doReq(t, h, "GET", "/api/migrate/state", tok, "")
@@ -300,14 +361,22 @@ func TestMigrateStateReportsFingerprints(t *testing.T) {
 		t.Fatalf("state: %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
-		Drops        int                          `json:"drops"`
-		Fingerprints map[string]store.Fingerprint `json:"fingerprints"`
+		Drops        int                           `json:"drops"`
+		Fingerprints map[string]metadb.Fingerprint `json:"fingerprints"`
 	}
 	unmarshal(t, rec, &out)
 	if out.Drops != 1 {
 		t.Fatalf("drops = %d, want 1", out.Drops)
 	}
-	if _, ok := out.Fingerprints["aB3kD9xQm2"]; !ok {
-		t.Fatalf("fingerprints = %v", out.Fingerprints)
+	// The destination answers exactly what the source would fingerprint the
+	// same record as, or the delta pass never converges.
+	rec2 := doReq(t, h, "GET", "/api/migrate/state", tok, "")
+	_ = rec2
+	want, err := b.DB.Export("aB3kD9xQm2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.Fingerprints["aB3kD9xQm2"]; got != metadb.FingerprintOf(want) {
+		t.Fatalf("fingerprint = %q, want %q", got, metadb.FingerprintOf(want))
 	}
 }

@@ -6,8 +6,6 @@ import (
 	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 // migration is the server-to-server migration surface: the SOURCE's control
@@ -27,8 +25,6 @@ import (
 type migration struct {
 	db      *metadb.DB
 	fs      *dropfs.FS
-	st      *store.Store
-	um      *users.Manager
 	dom     *domain.Manager
 	ddns    *ddns.Updater
 	version string

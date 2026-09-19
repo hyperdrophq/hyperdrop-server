@@ -13,7 +13,6 @@ import (
 
 	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 )
 
 // thumbMaxBytes caps one gallery thumbnail. A 512 px JPEG at q0.72 is around
@@ -206,15 +205,11 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// Batched sidecars: a whole gallery's tiles, or a whole drop's derived
-// files, in ONE request as a tar.
+// Batched sidecars: a whole gallery's tiles in ONE request as a tar.
 //
-// The per-slug PUT above validates its slug against the drop's file list,
-// which is a full entries replay, so one request per tile makes a gallery
-// cost O(files squared): measured at 7.2 ms per tile on a 1,500-file drop,
-// 11 seconds for that drop and half an hour for a 20,000-file one, all of it
-// after the drop has already committed. Reading that list ONCE and writing N
-// tiles takes it back to O(files), and 1,500 tiles to 0.19 s.
+// One request per tile costs a request, a meta read and a notification each,
+// which a 1,500-photo gallery pays 1,500 times over after the drop has
+// already committed. Reading the drop ONCE and writing N tiles pays it once.
 //
 // It is the same trade `/batch` makes for small files, and deliberately not a
 // replacement for the per-slug PUT: adding one file to an existing gallery
@@ -223,14 +218,14 @@ const (
 	// sidecarBatchMaxFiles bounds entries per request so one caller cannot
 	// hold a connection indefinitely, matching batchMaxFiles.
 	sidecarBatchMaxFiles = 2000
-	// sidecarBatchMaxBytes bounds the whole stream. store.SidecarMaxBytes
-	// still bounds each entry.
+	// sidecarBatchMaxBytes bounds the whole stream. thumbMaxBytes still
+	// bounds each entry.
 	sidecarBatchMaxBytes = 256 << 20
 )
 
-// sidecarBatchResult reports what landed. Entries the store refused (a name
-// that is not a sidecar, a tile naming no file in this drop, bytes that are
-// not a JPEG) are SKIPPED and named rather than failing the request: a
+// sidecarBatchResult reports what landed. Refused entries (a name that is
+// not a tile's, a tile naming no file in this drop, bytes that are not a
+// JPEG) are SKIPPED and named rather than failing the request: a
 // gallery's tiles are decoration, and losing every good one because of a
 // single bad entry would be the wrong trade.
 type sidecarBatchResult struct {
@@ -239,33 +234,25 @@ type sidecarBatchResult struct {
 	Error   string   `json:"error,omitempty"`
 }
 
-// readSidecarTar unpacks a tar of sidecars into one drop, naming each entry
-// with `name`, which is what lets the thumbnail route speak slugs while the
-// restore and migration routes speak archive names.
+// readSidecarTar unpacks a tar of gallery tiles into one drop, naming each
+// entry's slug with `slug`, which is what lets the thumbnail route speak
+// bare slugs while the restore and migration routes speak archive names.
+// An entry whose name yields no slug is skipped, so a caller that sends a
+// name this route does not understand loses that entry and nothing else.
 //
-// Every writer goes through store.SidecarBatch, so the slug check, the JPEG
-// check and the one-notification-per-batch rule are made once, in the store,
-// rather than in whichever route happened to be written first.
-// `maxEntry` bounds ONE entry. It is the caller's, not the store's ceiling:
-// the tile routes cap a thumbnail far below what a poster may be, and the
-// single-slug PUT and this batch must not disagree about what fits.
-// A free function taking the store rather than a handler method: the three
-// callers (thumbs, restore, migration import) live on different types now, and
-// the store is all it ever needed.
-func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, dropID string,
-	maxEntry int64, name func(hdr *tar.Header) string) {
+// `holds` decides whether a slug names one of this drop's files, which is
+// what bounds the number of tiles a drop can accumulate: without it a client
+// could mint slugs forever and fill the directory with bytes no quota counts.
+// A free function taking the file layer rather than a handler method: the
+// three callers (thumbs, restore, migration import) live on different types,
+// and the file layer is all it ever needed.
+func readSidecarTar(fs *dropfs.FS, w http.ResponseWriter, r *http.Request, dropID string,
+	holds func(slug string) bool, slug func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
 		return // decodeBody has already answered
 	}
 	defer cleanup()
-
-	batch, err := st.OpenSidecars(dropID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "drop not found")
-		return
-	}
-	defer batch.Close()
 
 	var res sidecarBatchResult
 	tr := tar.NewReader(io.LimitReader(body, sidecarBatchMaxBytes+1))
@@ -294,7 +281,7 @@ func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, dro
 		}
 		// The header's size is checked BEFORE the body is read, so an
 		// oversized entry is skipped without ever being buffered.
-		if hdr.Size > maxEntry {
+		if hdr.Size > thumbMaxBytes {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			if _, derr := io.Copy(io.Discard, tr); derr != nil {
 				res.Error = "sidecar stream ended early: " + derr.Error()
@@ -304,12 +291,14 @@ func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, dro
 			continue
 		}
 		entry.Reset()
-		if _, rerr := entry.ReadFrom(io.LimitReader(tr, maxEntry+1)); rerr != nil {
+		if _, rerr := entry.ReadFrom(io.LimitReader(tr, thumbMaxBytes+1)); rerr != nil {
 			res.Error = "sidecar stream ended early: " + rerr.Error()
 			writeJSON(w, http.StatusBadRequest, res)
 			return
 		}
-		if int64(entry.Len()) > maxEntry || batch.Put(name(hdr), entry.Bytes()) != nil {
+		name := slug(hdr)
+		if name == "" || int64(entry.Len()) > thumbMaxBytes || !holds(name) ||
+			fs.SetThumb(dropID, name, entry.Bytes()) != nil {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}
@@ -320,11 +309,10 @@ func readSidecarTar(st *store.Store, w http.ResponseWriter, r *http.Request, dro
 
 // setThumbBatch takes a tar of <slug>.jpg entries.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedDropMeta(w, r)
+	v, _, ok := h.ownedViewMeta(w, r)
 	if !ok {
 		return
 	}
-	readSidecarTar(h.st, w, r, sh.ID, thumbMaxBytes, func(hdr *tar.Header) string {
-		return store.ThumbSidecarName(strings.TrimSuffix(path.Base(hdr.Name), ".jpg"))
-	})
+	readSidecarTar(h.fs, w, r, v.ID, func(slug string) bool { return h.dropHoldsSlug(v, slug) },
+		func(hdr *tar.Header) string { return strings.TrimSuffix(path.Base(hdr.Name), ".jpg") })
 }

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,46 +17,72 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
-// sourceServer builds a populated source store plus its users manager.
-func sourceServer(t *testing.T) (*store.Store, *users.Manager) {
-	t.Helper()
-	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.PrepareSchema(); err != nil {
-		t.Fatal(err)
-	}
-	um, err := users.Load(filepath.Join(dir, "users"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := um.EnsureAdmin("", "source-admin-password"); err != nil {
-		t.Fatal(err)
-	}
-	return st, um
+// testSource is the migration Source over one server's rows and bytes, the
+// same pair the API wires into its own controller.
+type testSource struct {
+	db *metadb.DB
+	fs *dropfs.FS
 }
 
-func addDrop(t *testing.T, st *store.Store, name string, body []byte) string {
+func (s testSource) Fingerprints() (map[string]metadb.Fingerprint, error) {
+	return s.db.Fingerprints()
+}
+func (s testSource) Export(id string) (metadb.DropRecord, error) { return s.db.Export(id) }
+func (s testSource) ExportUsers() ([]metadb.UserRecord, error)   { return s.db.ExportUsers() }
+
+func (s testSource) OpenFile(id, rel string) (io.ReadCloser, int64, error) {
+	f, fi, err := s.fs.Open(id, rel)
+	if err != nil {
+		return nil, 0, err
+	}
+	return f, fi.Size(), nil
+}
+
+func (s testSource) ThumbSlugs(id string) (map[string]bool, error) { return s.fs.ThumbSlugs(id) }
+func (s testSource) Thumb(id, slug string) ([]byte, error)         { return s.fs.Thumb(id, slug) }
+func (s testSource) Secret() []byte                                { return s.fs.Secret() }
+func (s testSource) SetReadOnly(v bool)                            { s.fs.SetReadOnly(v) }
+func (s testSource) ServerID() string                              { return s.fs.ServerID() }
+func (s testSource) SchemaVersion() int                            { return metadb.SchemaVersion }
+func (s testSource) Totals() (int, int64, error)                   { return s.db.Totals() }
+
+// sourceServer builds a populated source volume with one admin on it.
+func sourceServer(t *testing.T) testSource {
 	t.Helper()
-	sh, err := st.CreateDrop(store.CreateOptions{Name: name, Owner: "admin"})
+	db, fs := backend(t, t.TempDir())
+	if err := db.EnsureAdmin("", "source-admin-password"); err != nil {
+		t.Fatal(err)
+	}
+	return testSource{db: db, fs: fs}
+}
+
+func addDrop(t *testing.T, src testSource, name string, body []byte) string {
+	t.Helper()
+	d, err := src.db.CreateDrop(metadb.CreateOptions{Name: name, Owner: "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddFile(sh.ID, "f.bin", bytes.NewReader(body), int64(len(body)), store.CommitMeta{}); err != nil {
+	if _, err := src.fs.Write(d.ID, "f.bin", bytes.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}
-	return sh.ID
+	c, err := src.fs.Commit(d.ID, "f.bin", int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.db.CommitFile(metadb.CommitInput{DropID: d.ID, Path: "f.bin",
+		Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
+		t.Fatal(err)
+	}
+	return d.ID
 }
 
 func TestControllerCopiesEverything(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	// Two drops over ONE blob, so the run also proves dedup survives the move.
 	payload := bytes.Repeat([]byte("m"), 2048)
 	addDrop(t, src, "one", payload)
@@ -65,7 +90,7 @@ func TestControllerCopiesEverything(t *testing.T) {
 
 	url, adminToken, _ := destination(t)
 	c := migrate.NewClient(url, adminToken)
-	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	ct := migrate.NewController(src, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -74,7 +99,7 @@ func TestControllerCopiesEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := src.DropFingerprints()
+	want, err := src.Fingerprints()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +122,13 @@ func TestControllerCopiesEverything(t *testing.T) {
 }
 
 func TestControllerIsIdempotent(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
 	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	for i := 0; i < 2; i++ {
-		ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+		ct := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion)
 		if err := ct.Run(context.Background()); err != nil {
 			t.Fatalf("run %d: %v", i, err)
 		}
@@ -120,20 +145,23 @@ func TestControllerIsIdempotent(t *testing.T) {
 // The privacy case, end to end: a drop deleted on the source between passes
 // must be deleted on the destination, not left with working links.
 func TestControllerPropagatesADeleteBetweenPasses(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	keep := addDrop(t, src, "keep", []byte("x"))
 	drop := addDrop(t, src, "drop", []byte("y"))
 
 	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
-	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+	if err := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := src.Delete(drop); err != nil {
+	if err := src.db.DeleteDrop(drop); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+	if err := src.fs.RemoveDrop(drop); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -148,12 +176,12 @@ func TestControllerPropagatesADeleteBetweenPasses(t *testing.T) {
 }
 
 func TestCancelStopsTheRun(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	for i := 0; i < 5; i++ {
 		addDrop(t, src, "s", []byte{byte(i)})
 	}
 	url, adminToken, _ := destination(t)
-	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken),
+	ct := migrate.NewController(src, migrate.NewClient(url, adminToken),
 		filepath.Join(t.TempDir(), "migration.json"), testVersion)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -169,19 +197,19 @@ func TestCancelStopsTheRun(t *testing.T) {
 // Cutover freezes the source before it does anything else, and that freeze is
 // persisted — a crash mid-cutover must not come back writable.
 func TestCutoverFreezesAndPersists(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
 	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
-	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+	ct := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion)
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := ct.Cutover(context.Background(), "", nil, ddns.State{}); err != nil {
 		t.Fatalf("Cutover: %v", err)
 	}
-	if !src.ReadOnly() {
+	if !src.fs.ReadOnly() {
 		t.Fatal("the source is still accepting writes after cutover")
 	}
 	if ct.Snapshot().Phase != migrate.PhaseDone {
@@ -239,7 +267,7 @@ func (r refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 // this server and the destination post for the same name, and resuming it
 // any earlier than AfterHandover would leave a window where neither does.
 func TestCutoverCallsBeforeAndAfterHandoverInOrder(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
 	url, adminToken, _ := destination(t)
@@ -251,7 +279,7 @@ func TestCutoverCallsBeforeAndAfterHandoverInOrder(t *testing.T) {
 		hit: func() { finalizeAt = seq.Add(1) },
 	}}
 
-	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	ct := migrate.NewController(src, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +309,7 @@ func TestCutoverCallsBeforeAndAfterHandoverInOrder(t *testing.T) {
 // non-nil error, which is what the caller uses to decide the name stays with
 // this server rather than being silently dropped.
 func TestFailedFinalizeStillCallsAfterHandoverWithTheError(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
 	url, adminToken, _ := destination(t)
@@ -289,7 +317,7 @@ func TestFailedFinalizeStillCallsAfterHandoverWithTheError(t *testing.T) {
 	c.HTTP = &http.Client{Transport: refusingTransport{
 		base: http.DefaultTransport, on: "/api/migrate/finalize", status: http.StatusConflict}}
 
-	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	ct := migrate.NewController(src, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +345,7 @@ func TestFailedFinalizeStillCallsAfterHandoverWithTheError(t *testing.T) {
 // destFingerprints reads the destination's state using the session token the
 // migration persisted, which is the only credential that still works once the
 // users import has replaced the destination's accounts.
-func destFingerprints(t *testing.T, url, statePath string) map[string]store.Fingerprint {
+func destFingerprints(t *testing.T, url, statePath string) map[string]metadb.Fingerprint {
 	t.Helper()
 	st, err := migrate.LoadState(statePath)
 	if err != nil {
@@ -340,12 +368,12 @@ func destFingerprints(t *testing.T, url, statePath string) map[string]store.Fing
 // to present the persisted session token — if it ever went back to the
 // handshake, every resume would 401 and the migration could never finish.
 func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
 	url, adminToken, schema := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
-	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+	if err := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +385,7 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 	}
 
 	// A resumed run must nevertheless succeed, via the persisted session token.
-	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+	if err := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
 		t.Fatalf("resume failed — it fell back to the dead admin token: %v", err)
 	}
@@ -372,19 +400,19 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 // means "drops reconciled", which reads N-of-N whether this pass copied them
 // or found them already there — true, but useless for telling the two apart.
 func TestSecondRunCopiesNothing(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	for i := 0; i < 3; i++ {
 		addDrop(t, src, "s", []byte{byte(i), 0x42})
 	}
 	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 
-	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+	if err := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
-	srcFps, err := src.DropFingerprints()
+	srcFps, err := src.Fingerprints()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,14 +437,14 @@ func TestSecondRunCopiesNothing(t *testing.T) {
 // run of 4 drops over 1 blob therefore finished at 300 KB of 1.2 MB — 25% —
 // and only looked right when the content happened to be distinct.
 func TestProgressReachesTotalWithDedup(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	shared := bytes.Repeat([]byte("identical"), 512)
 	for i := 0; i < 4; i++ {
 		addDrop(t, src, "dup", shared)
 	}
 
 	url, adminToken, _ := destination(t)
-	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken),
+	ct := migrate.NewController(src, migrate.NewClient(url, adminToken),
 		filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -438,18 +466,18 @@ func TestProgressReachesTotalWithDedup(t *testing.T) {
 // A converged re-run has nothing to do, and must say so as "all of them done" —
 // not "none done". Accumulating across passes is what produced "140 of 14".
 func TestConvergedRunReportsEverythingDone(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	for i := 0; i < 3; i++ {
 		addDrop(t, src, "s", []byte{byte(i), 0x7f})
 	}
 	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 
-	if err := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion).
+	if err := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	second := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+	second := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion)
 	if err := second.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -464,13 +492,13 @@ func TestConvergedRunReportsEverythingDone(t *testing.T) {
 
 // Progress must never exceed its total, whatever order passes land in.
 func TestProgressNeverExceedsTotal(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "a", []byte("aaaa"))
 	addDrop(t, src, "b", []byte("bbbb"))
 	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
 	for i := 0; i < 3; i++ {
-		ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+		ct := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion)
 		if err := ct.Run(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -509,7 +537,7 @@ func (f *flakyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // dropped connection there ended the whole run. The happy path cannot see it;
 // it took interrupting a live copy to surface it, and this pins it cheaply.
 func TestTransientDropImportFailureRetries(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("drop record retry"))
 
 	url, adminToken, _ := destination(t)
@@ -517,7 +545,7 @@ func TestTransientDropImportFailureRetries(t *testing.T) {
 	c.HTTP = &http.Client{Transport: &flakyTransport{
 		base: http.DefaultTransport, on: "/api/migrate/drops/", fail: 2}}
 
-	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	ct := migrate.NewController(src, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	migrate.SetRetryWait(ct, 10*time.Millisecond)
 
 	if err := ct.Run(context.Background()); err != nil {
@@ -565,7 +593,7 @@ func (errReader) Read([]byte) (int, error) { return 0, fmt.Errorf("connection cu
 // merits, so the migration died permanently at exactly the moment resume is
 // supposed to save it. Only killing a destination mid-blob reveals this.
 func TestBlobResumesFromTheDestinationsOffset(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	payload := bytes.Repeat([]byte("resume me "), 300_000) // ~3 MB, worth cutting
 	addDrop(t, src, "big", payload)
 
@@ -574,7 +602,7 @@ func TestBlobResumesFromTheDestinationsOffset(t *testing.T) {
 	c.HTTP = &http.Client{Transport: &cuttingTransport{
 		base: http.DefaultTransport, after: 1 << 20, cut: 1}}
 
-	ct := migrate.NewController(src, um, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
+	ct := migrate.NewController(src, c, filepath.Join(t.TempDir(), "migration.json"), testVersion)
 	migrate.SetRetryWait(ct, 10*time.Millisecond)
 
 	if err := ct.Run(context.Background()); err != nil {
@@ -592,19 +620,19 @@ func TestBlobResumesFromTheDestinationsOffset(t *testing.T) {
 // destination — and the owner found their own token rejected the moment the
 // domain moved. 
 func TestCutoverResyncsAccounts(t *testing.T) {
-	src, um := sourceServer(t)
+	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
 
 	url, adminToken, _ := destination(t)
 	statePath := filepath.Join(t.TempDir(), "migration.json")
-	ct := migrate.NewController(src, um, migrate.NewClient(url, adminToken), statePath, testVersion)
+	ct := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion)
 	if err := ct.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
 	// A credential minted AFTER the seed — exactly what a login or a setup
 	// re-run does mid-migration.
-	late, err := um.MintToken(users.DefaultAdminName, "minted-after-the-seed")
+	late, err := src.db.MintToken(metadb.DefaultAdminName, "minted-after-the-seed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,18 +671,14 @@ func aTile(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// A migrated gallery must arrive with its pictures. The sidecars are not file
+// A migrated gallery must arrive with its pictures. The tiles are not file
 // entries, so they ride their own request after the record, and this asserts
-// the source actually sends them.
+// the source actually offers them.
 func TestMigrationCopiesADropSidecars(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sh, err := st.CreateDrop(store.CreateOptions{
+	src := sourceServer(t)
+	d, err := src.db.CreateDrop(metadb.CreateOptions{
 		Name: "Trip", Owner: "admin", Media: true,
-		Files: []store.PendingFile{{Path: "a.jpg", Size: 1}},
+		Files: []metadb.PendingFile{{Path: "a.jpg", Size: 1}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -662,40 +686,25 @@ func TestMigrationCopiesADropSidecars(t *testing.T) {
 	// A tile has to name a file the drop holds and be a decodable JPEG, so
 	// the drop is created with one and the tile is a real picture.
 	tile := aTile(t)
-	st.SetPoster(sh.ID, strings.NewReader("poster-bytes"), 1<<20)
-	if err := st.SetThumb(sh.ID, sh.Files[0].Slug, bytes.NewReader(tile), 1<<20); err != nil {
+	if err := src.fs.SetThumb(d.ID, d.Files[0].Slug, tile); err != nil {
 		t.Fatal(err)
 	}
 
-	names, err := st.SidecarNames(sh.ID)
+	held, err := src.ThumbSlugs(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 2 {
-		t.Fatalf("SidecarNames = %v, want the poster and one tile", names)
+	if len(held) != 1 || !held[d.Files[0].Slug] {
+		t.Fatalf("ThumbSlugs = %v, want the one tile", held)
 	}
-	// The two calls the controller makes, exercised directly: the interface
-	// it needs from the store, and the bytes it would put in the tar.
-	var got []string
-	for _, name := range names {
-		rc, size, err := st.OpenSidecar(sh.ID, name)
-		if err != nil {
-			t.Fatalf("OpenSidecar(%q): %v", name, err)
-		}
-		data, _ := io.ReadAll(rc)
-		rc.Close()
-		if int64(len(data)) != size {
-			t.Fatalf("%q: %d bytes, header said %d", name, len(data), size)
-		}
-		got = append(got, string(data))
+	got, err := src.Thumb(d.ID, d.Files[0].Slug)
+	if err != nil {
+		t.Fatalf("Thumb: %v", err)
 	}
-	sort.Strings(got)
-	want := []string{"poster-bytes", string(tile)}
-	sort.Strings(want)
-	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("sidecar bodies = %d and %d bytes", len(got[0]), len(got[1]))
+	if !bytes.Equal(got, tile) {
+		t.Fatalf("tile = %d bytes, want %d", len(got), len(tile))
 	}
-	// And a *store.Store satisfies the controller's Source, which is what
-	// keeps the two from drifting.
-	var _ migrate.Source = st
+	// And the pair satisfies the controller's Source, which is what keeps
+	// the two from drifting.
+	var _ migrate.Source = src
 }
