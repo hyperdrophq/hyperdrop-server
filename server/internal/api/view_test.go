@@ -38,6 +38,18 @@ func TestViewOfCopiesRowsAndSumsDeclaredBytes(t *testing.T) {
 	if count, bytes := windowed.Totals(); count != 40 || bytes != 5 {
 		t.Errorf("windowed Totals() = %d, %d; want the counters 40, 5", count, bytes)
 	}
+	// A LINKED drop is counted from both halves: the counters answer for
+	// the stored files and the walk for the linked entries beside them,
+	// because neither half knows the other's size.
+	at2 := at
+	linkedDrop := viewOf(metadb.Drop{ID: "abcdefghij", Owner: "admin", FileCount: 40, Bytes: 5,
+		Truncated: true, Sources: []metadb.Source{{Path: "vol/photo"}}, Files: d.Files})
+	linkedDrop.Files = append(linkedDrop.Files,
+		fileView{Linked: true, File: metadb.File{Path: "c.txt", Size: 7, CommittedAt: &at2}})
+	if count, bytes := linkedDrop.Totals(); count != 41 || bytes != 12 {
+		t.Errorf("windowed linked Totals() = %d, %d; want the counters 40, 5 plus the one "+
+			"linked entry: 41, 12", count, bytes)
+	}
 }
 
 func TestLinkedViewShadowsStoredPathsAndAssignsSlugs(t *testing.T) {

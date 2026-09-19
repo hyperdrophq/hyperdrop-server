@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/dropid"
 )
 
 // A public file link is /view/{id}/{slug}, and a slug is a UUIDv4. So a
@@ -47,8 +47,8 @@ type siteCtx struct {
 
 // siteResolve addresses a file by its relative path, with directory requests
 // resolving to their index.
-func siteResolve(sh store.Drop, sc siteCtx) resolution {
-	waitForAll := sh.Entry != "" && sh.AnyPending()
+func siteResolve(v dropView, sc siteCtx) resolution {
+	waitForAll := v.Entry != "" && v.AnyPending()
 	// The client mints every relpath as NFC (core/relpath), but a browser
 	// sends whatever the page's author typed, and a Mac very often stores an
 	// accented name decomposed. Two spellings of café.css would otherwise be
@@ -57,22 +57,22 @@ func siteResolve(sh store.Drop, sc siteCtx) resolution {
 
 	// A directory request — the drop root, or any path ending in a slash.
 	if rel == "" || strings.HasSuffix(rel, "/") {
-		if f, ok := fileByPath(sh, rel+indexName); ok {
+		if f, ok := fileByPath(v, rel+indexName); ok {
 			return resolution{file: f, ok: true, waitForAll: waitForAll}
 		}
-		return siteRescue(sh, sc.base, rel, waitForAll)
+		return siteRescue(v, sc.base, rel, waitForAll)
 	}
-	if f, ok := fileByPath(sh, rel); ok {
+	if f, ok := fileByPath(v, rel); ok {
 		return resolution{file: f, ok: true, waitForAll: waitForAll}
 	}
 	// Not a file, but a directory that holds an index. Send the browser to
 	// the trailing-slash form rather than serving it here: without the slash,
 	// a relative href inside that page resolves against its PARENT, so every
 	// asset would be looked up one directory too high.
-	if _, ok := fileByPath(sh, rel+"/"+indexName); ok {
+	if _, ok := fileByPath(v, rel+"/"+indexName); ok {
 		return resolution{redirect: siteAddr(sc.base, rel+"/"), waitForAll: waitForAll}
 	}
-	return siteRescue(sh, sc.base, rel, waitForAll)
+	return siteRescue(v, sc.base, rel, waitForAll)
 }
 
 // siteRescue answers an address whose percent-encoding was applied twice.
@@ -88,7 +88,7 @@ func siteResolve(sh store.Drop, sc siteCtx) resolution {
 // redirects to the canonical address (a directory to its trailing-slash form),
 // so the visitor's address bar, and every relative href resolved against it,
 // hold the address the drop's own links use.
-func siteRescue(sh store.Drop, base, rel string, waitForAll bool) resolution {
+func siteRescue(v dropView, base, rel string, waitForAll bool) resolution {
 	if !hasPercentEscape(rel) {
 		return resolution{}
 	}
@@ -98,15 +98,15 @@ func siteRescue(sh store.Drop, base, rel string, waitForAll bool) resolution {
 	}
 	dec = norm.NFC.String(dec)
 	if strings.HasSuffix(dec, "/") {
-		if _, ok := fileByPath(sh, dec+indexName); ok {
+		if _, ok := fileByPath(v, dec+indexName); ok {
 			return resolution{redirect: siteAddr(base, dec), waitForAll: waitForAll}
 		}
 		return resolution{}
 	}
-	if _, ok := fileByPath(sh, dec); ok {
+	if _, ok := fileByPath(v, dec); ok {
 		return resolution{redirect: siteAddr(base, dec), waitForAll: waitForAll}
 	}
-	if _, ok := fileByPath(sh, dec+"/"+indexName); ok {
+	if _, ok := fileByPath(v, dec+"/"+indexName); ok {
 		return resolution{redirect: siteAddr(base, dec+"/"), waitForAll: waitForAll}
 	}
 	return resolution{}
@@ -132,16 +132,11 @@ func isHexDigit(c byte) bool {
 // does not contain cannot be served however it was spelled, so "../etc/passwd"
 // simply fails to match. ValidRelPath is kept anyway so a planted meta.json
 // cannot introduce a path the rest of the store would refuse.
-func fileByPath(sh store.Drop, rel string) (store.FileEntry, bool) {
-	if !store.ValidRelPath(rel) {
-		return store.FileEntry{}, false
+func fileByPath(v dropView, rel string) (fileView, bool) {
+	if !dropid.ValidRelPath(rel) {
+		return fileView{}, false
 	}
-	for _, f := range sh.Files {
-		if f.Path == rel {
-			return f, true
-		}
-	}
-	return store.FileEntry{}, false
+	return v.FileByPath(rel)
 }
 
 // sitePath builds a /site URL path, escaping each segment: rel arrives
@@ -239,11 +234,11 @@ func isGrantShaped(seg string) bool {
 
 // grantFor mints a fresh grant for a protected drop, or "" for an open
 // one, whose site addresses carry none.
-func (h *handler) grantFor(sh store.Drop) string {
-	if sh.PasswordHash == "" {
+func (h *handler) grantFor(v dropView) string {
+	if v.PasswordHash == "" {
 		return ""
 	}
-	return h.signAccess(sh.ID, sh.PasswordGen, time.Now().Add(accessTTL))
+	return h.signAccess(v.ID, v.PasswordGen, time.Now().Add(accessTTL))
 }
 
 // siteGate is /site's password gate, in place of the cookie gate serveFile
@@ -259,28 +254,28 @@ func (h *handler) grantFor(sh store.Drop) string {
 //     proof they can carry: the page asking for them is sandboxed into an
 //     opaque origin, whose requests bring no cookie and no Referer.
 //   - A protected drop's PAGE is never opened by a grant alone: a document
-//     goes through the cookie gate (enforceAccess: cookie, ?pw=, or the
+//     goes through the cookie gate (enforceAccessView: cookie, ?pw=, or the
 //     password form), which is what keeps a copied /site address asking the
 //     next visitor for the password.
 //   - An admitted visitor is served in place when the address already
 //     carries a live grant, and redirected to a freshly granted address
 //     otherwise, since a page's relative references resolve against its own
 //     address and that is where their proof has to be.
-func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, sh store.Drop) (sc siteCtx, proven, done bool) {
+func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v dropView) (sc siteCtx, proven, done bool) {
 	grant, rest := splitGrant(r.PathValue("path"))
-	if sh.PasswordHash == "" {
+	if v.PasswordHash == "" {
 		if grant != "" {
-			http.Redirect(w, r, sitePath(sh.ID, rest), http.StatusMovedPermanently)
+			http.Redirect(w, r, sitePath(v.ID, rest), http.StatusMovedPermanently)
 			return sc, false, true
 		}
-		return siteCtx{rel: rest, base: siteBase(sh.ID, "")}, false, false
+		return siteCtx{rel: rest, base: siteBase(v.ID, "")}, false, false
 	}
-	granted := grant != "" && h.accessValueValid(grant, sh.ID, sh.PasswordGen)
+	granted := grant != "" && h.accessValueValid(grant, v.ID, v.PasswordGen)
 	if granted && siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		return siteCtx{rel: rest, base: siteBase(sh.ID, grant)}, true, false
+		return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, true, false
 	}
-	if _, ok := h.enforceAccess(w, r, sh); !ok {
+	if _, ok := h.enforceAccessView(w, r, v); !ok {
 		return sc, false, true
 	}
 	// Serving the granted address in place is also what stops a redirect
@@ -288,9 +283,9 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, sh store.Drop
 	// gate that always redirected would never stop minting.
 	if granted {
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		return siteCtx{rel: rest, base: siteBase(sh.ID, grant)}, false, false
+		return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, false, false
 	}
-	http.Redirect(w, r, siteRedirect(sh.ID, h.grantFor(sh), rest, r.URL.RawQuery), http.StatusFound)
+	http.Redirect(w, r, siteRedirect(v.ID, h.grantFor(v), rest, r.URL.RawQuery), http.StatusFound)
 	return sc, false, true
 }
 
@@ -316,14 +311,14 @@ func siteGrantDest(dest string) bool {
 // A password is not a condition: it decides who may open the link, never
 // what it opens. grant is empty for copyable page addresses; a leftover
 // granted bookmark is accepted only as a subresource.
-func siteEntryURL(sh store.Drop, grant string) string {
-	if sh.Entry == "" {
+func siteEntryURL(v dropView, grant string) string {
+	if v.Entry == "" {
 		return ""
 	}
-	if _, ok := fileByPath(sh, sh.Entry); !ok {
+	if _, ok := fileByPath(v, v.Entry); !ok {
 		return ""
 	}
-	return siteAddr(siteBase(sh.ID, grant), sh.Entry)
+	return siteAddr(siteBase(v.ID, grant), v.Entry)
 }
 
 // viewURL is a file's View link on the listing page. HTML is addressed by
@@ -332,11 +327,11 @@ func siteEntryURL(sh store.Drop, grant string) string {
 // content replacement donates. Protected pages use the same copyable
 // relpath address as open ones: the access cookie, not a grant in the path,
 // is what lets the owner open them.
-func viewURL(sh store.Drop, f store.FileEntry, grant string) string {
+func viewURL(v dropView, f fileView, grant string) string {
 	if isHTML(f.Mime) {
-		return siteAddr(siteBase(sh.ID, grant), f.Path)
+		return siteAddr(siteBase(v.ID, grant), f.Path)
 	}
-	return "/view/" + sh.ID + "/" + f.Slug
+	return "/view/" + v.ID + "/" + f.Slug
 }
 
 // isHTML reports whether this entry is a page whose relative references need
@@ -362,11 +357,11 @@ func isHTML(mimeType string) bool {
 func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 	var sc siteCtx
 	h.serveFile(w, r, fileRoute{inline: true,
-		gate: func(w http.ResponseWriter, r *http.Request, sh store.Drop) (proven, done bool) {
-			sc, proven, done = h.siteGate(w, r, sh)
+		gate: func(w http.ResponseWriter, r *http.Request, v dropView) (proven, done bool) {
+			sc, proven, done = h.siteGate(w, r, v)
 			return proven, done
 		},
-		resolve: func(_ *http.Request, sh store.Drop) resolution { return siteResolve(sh, sc) },
+		resolve: func(_ *http.Request, v dropView) resolution { return siteResolve(v, sc) },
 	})
 }
 
@@ -375,7 +370,7 @@ func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 // resolve inside the drop rather than beside it.
 func (h *handler) siteRoot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !store.ValidID(id) {
+	if !dropid.ValidID(id) {
 		http.NotFound(w, r)
 		return
 	}

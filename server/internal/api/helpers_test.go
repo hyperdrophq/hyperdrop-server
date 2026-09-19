@@ -17,6 +17,7 @@ import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
@@ -63,6 +64,17 @@ func testBackendAt(t *testing.T, dir string) Backend {
 		t.Fatal(err)
 	}
 	return Backend{DB: db, FS: fs}
+}
+
+// testBackendWithRoots is testBackend with the server folders a linked drop
+// may serve from, which the handler needs before it is built: the roots gate
+// every serve, so a test that links a fixture volume has to name it here
+// rather than after the fact.
+func testBackendWithRoots(t *testing.T, roots *linked.Roots) Backend {
+	t.Helper()
+	b := testBackend(t)
+	b.Roots = roots
+	return b
 }
 
 // seedUser creates a normal user with a known password and returns a device

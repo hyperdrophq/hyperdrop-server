@@ -8,7 +8,7 @@ import (
 	"path"
 	"time"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 // galleryItem is one file as the gallery page reads it. The keys are short
@@ -54,17 +54,17 @@ func (h *handler) payloadURL(p string) string {
 // galleryItems joins the drop's files with the two sidecars. Both sidecar
 // reads are best effort: a drop whose metadata or thumbnails are missing
 // renders without them rather than not at all.
-func (h *handler) galleryItems(sh store.Drop) []galleryItem {
-	meta, err := h.st.Gallery(sh.ID)
+func (h *handler) galleryItems(v dropView) []galleryItem {
+	meta, err := h.db.Gallery(v.ID)
 	if err != nil {
-		meta = map[string]store.GalleryItem{}
+		meta = map[string]metadb.GalleryItem{}
 	}
-	thumbs, err := h.st.ThumbSlugs(sh.ID)
+	thumbs, err := h.fs.ThumbSlugs(v.ID)
 	if err != nil {
 		thumbs = map[string]bool{}
 	}
-	out := make([]galleryItem, 0, len(sh.Files))
-	for _, f := range sh.Files {
+	out := make([]galleryItem, 0, len(v.Files))
+	for _, f := range v.Files {
 		name := path.Base(f.Path)
 		it := galleryItem{
 			Slug: f.Slug, Name: name, Kind: mediaKind(f.Mime, f.Path),
@@ -72,14 +72,14 @@ func (h *handler) galleryItems(sh store.Drop) []galleryItem {
 			// viewURL, not a hand-built /view: an HTML file in a gallery's
 			// file list opens by PATH like it does in the listing, so its
 			// relative references resolve. Every other kind gets /view.
-			View: h.payloadURL(viewURL(sh, f, "")),
-			Down: h.payloadURL("/download/" + sh.ID + "/" + f.Slug),
+			View: h.payloadURL(viewURL(v, f, "")),
+			Down: h.payloadURL("/download/" + v.ID + "/" + f.Slug),
 		}
 		if f.Path != name {
 			it.Path = f.Path
 		}
 		if thumbs[f.Slug] {
-			it.Thumb = h.payloadURL("/thumb/" + sh.ID + "/" + f.Slug)
+			it.Thumb = h.payloadURL("/thumb/" + v.ID + "/" + f.Slug)
 		}
 		if m, ok := meta[f.Slug]; ok {
 			it.W, it.H, it.MS = m.Width, m.Height, m.DurationMS
@@ -112,36 +112,36 @@ type galleryData struct {
 }
 
 // galleryPage renders a media drop's pictures. The caller has already put
-// the drop through loadPublicDrop, so expiry, a suspended owner, a catch
+// the drop through loadPublicView, so expiry, a suspended owner, a catch
 // link and the password gate are all settled before anything here runs.
-func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, sh store.Drop) {
-	items := h.galleryItems(sh)
+func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, v dropView) {
+	items := h.galleryItems(v)
 	data, err := json.Marshal(items)
 	if err != nil {
 		data = []byte("[]")
 	}
-	count, total := sh.Totals()
-	title := sh.Name
+	count, total := v.Totals()
+	title := v.Name
 	if title == "" {
 		title = fmt.Sprintf("%d files", count)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
 	galleryTmpl.Execute(w, galleryData{
-		ID: sh.ID, Title: title, Count: count, TotalSize: humanSize(total),
+		ID: v.ID, Title: title, Count: count, TotalSize: humanSize(total),
 		Items:    template.JS(data),
-		ZipURL:   h.payloadURL("/zip/" + sh.ID),
-		FilesURL: "/drop/" + sh.ID + "?files=1",
-		OG:       h.dropCard(r, sh).tags(),
+		ZipURL:   h.payloadURL("/zip/" + v.ID),
+		FilesURL: "/drop/" + v.ID + "?files=1",
+		OG:       h.dropCard(r, v).tags(),
 	})
 }
 
 // galleryBackURL is the address of this drop's gallery, for the file list's
 // way back, or "" for a drop that has none. The plain /drop/{id} renders
 // the gallery whenever the drop is a media drop, so that is the whole rule.
-func galleryBackURL(sh store.Drop) string {
-	if !sh.Media {
+func galleryBackURL(v dropView) string {
+	if !v.Media {
 		return ""
 	}
-	return "/drop/" + sh.ID
+	return "/drop/" + v.ID
 }

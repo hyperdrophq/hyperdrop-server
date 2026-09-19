@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/store"
 )
 
 // What a CATCH owes each public route. A catch collects files
@@ -14,9 +13,9 @@ import (
 // the containment rule, and it is the one invariant here whose failure hands
 // somebody else's private uploads to anyone holding the link.
 //
-// The rule lives in `visibleDrop`, which every public read is supposed to
+// The rule lives in `visibleView`, which every public read is supposed to
 // resolve through. Nothing but this file forces a NEW public route to resolve
-// through it: a route that reaches for `visibleDropAny` (or reads the store
+// through it: a route that reaches for `visibleViewAny` (or reads the drop
 // directly) still answers, it just answers with content that was never meant
 // to be public. That is the same open-and-silent shape the origin split has,
 // and it is answered the same way — by walking the mux rather than by keeping
@@ -29,7 +28,7 @@ const (
 	// catchOwn: the link's own public surface. The upload page, the
 	// anonymous PUT that feeds it, and the unlock that a password-protected
 	// upload page needs are exactly the three carve-outs, and
-	// they are the reason `visibleDropAny` exists at all.
+	// they are the reason `visibleViewAny` exists at all.
 	catchOwn
 	// notDropScoped: the route takes no drop id, so containment cannot
 	// apply to it.
@@ -114,10 +113,18 @@ func TestEveryPublicRouteIsClassifiedForContainment(t *testing.T) {
 // undetected until the ordinary drop was there to show the route can answer
 // at all.
 func TestACatchIsHiddenOnEveryPublicReadRoute(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	// The fixture volume is scanned in before the handler is built: the
+	// server roots gate every serve, so a linked probe cannot be added to a
+	// running handler.
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(testBackendWithRoots(t, roots), "2.0.0", testDomain(t), nil)
 	ordinary, ordinarySlug := publicProbeDrop(t, h, false)
 	link, linkSlug := publicProbeDrop(t, h, true)
-	linkedID, linkedSlug := publicProbeLinkedDrop(t, h, st)
+	linkedID, linkedSlug := publicProbeLinkedDrop(t, h)
 
 	// A well-formed id that names nothing, for the routes that answer before
 	// they look anything up.
@@ -229,11 +236,8 @@ func publicProbeDrop(t *testing.T, h http.Handler, catch bool) (string, string) 
 // linkedserve_test.go seeds), which plays probeFileName's role for a linked
 // drop the way the ordinary and catch probes' own upload does for theirs.
 // It returns the drop id and its file's slug.
-func publicProbeLinkedDrop(t *testing.T, h http.Handler, st *store.Store) (string, string) {
+func publicProbeLinkedDrop(t *testing.T, h http.Handler) (string, string) {
 	t.Helper()
-	vol := seedLinkedVolume(t)
-	roots, _ := linked.NewRoots(nil, []string{vol})
-	st.SetLinkedRoots(roots)
 	id := createCatch(t, h, `{"source":"public-drop"}`)
 	var sh struct {
 		Files []struct {
@@ -249,9 +253,9 @@ func publicProbeLinkedDrop(t *testing.T, h http.Handler, st *store.Store) (strin
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("poster = %d %s", rec.Code, rec.Body)
 	}
-	// A linked entry's slug lives in slugs.json, which OpenSidecars now fills
-	// before checking a thumbnail's slug, so /thumb serves a linked drop
-	// exactly like an ordinary one and the loop below proves it.
+	// A linked entry's slug is minted beside the walk rather than stored as a
+	// file row, and the thumbnail route reads both, so /thumb serves a linked
+	// drop exactly like an ordinary one and the loop below proves it.
 	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, testToken,
 		string(aJPEG(t, 8, 6))); rec.Code != 204 {
 		t.Fatalf("linked thumbnail write = %d %s", rec.Code, rec.Body)

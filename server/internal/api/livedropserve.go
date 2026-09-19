@@ -17,7 +17,6 @@ import (
 
 	"hyperdrop/server/internal/livedrop"
 	"hyperdrop/server/internal/mimetype"
-	"hyperdrop/server/internal/store"
 )
 
 // liveDropClaimWait bounds how long a visitor's request waits for the sharer's
@@ -32,7 +31,7 @@ const liveDropClaimWait = 30 * time.Second
 // bodies can never answer under one tag. That enforced rule is what makes
 // If-Range resume safe with no content hash to tag with, since a live file
 // is never hashed.
-func liveDropETag(f store.FileEntry) string {
+func liveDropETag(f fileView) string {
 	var ns int64
 	if f.CommittedAt != nil {
 		ns = f.CommittedAt.UnixNano()
@@ -124,8 +123,8 @@ func writeLiveDropJobError(w http.ResponseWriter, r *http.Request, err error) {
 // never a negotiated content encoding (there is no stored representation to
 // compress, and http.ServeContent's Range handling needs a ReadSeeker a
 // pipe cannot be, so Range is parsed and applied here instead).
-func (h *handler) serveLiveDropFile(w http.ResponseWriter, r *http.Request, sh store.Drop, f store.FileEntry, inline bool) {
-	if !h.liveDropReg.Online(sh.ID) {
+func (h *handler) serveLiveDropFile(w http.ResponseWriter, r *http.Request, v dropView, f fileView, inline bool) {
+	if !h.liveDropReg.Online(v.ID) {
 		liveDropOffline(w)
 		return
 	}
@@ -172,7 +171,7 @@ func (h *handler) serveLiveDropFile(w http.ResponseWriter, r *http.Request, sh s
 	if end == f.Size-1 {
 		jEnd = -1 // "to EOF" keeps the wire shape the same for a whole file
 	}
-	job, err := h.liveDropReg.NewJob(sh.ID, "file", f.Path, start, jEnd)
+	job, err := h.liveDropReg.NewJob(v.ID, "file", f.Path, start, jEnd)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -205,17 +204,17 @@ func (h *handler) serveLiveDropFile(w http.ResponseWriter, r *http.Request, sh s
 // subtree. Its length is the one thing that cannot come along: the client
 // predicts the WHOLE drop's size, so a folder zip streams without a
 // Content-Length rather than with a wrong one.
-func (h *handler) serveLiveDropZip(w http.ResponseWriter, r *http.Request, sh store.Drop, dir string) {
-	rec, ok := h.liveDropReg.Get(sh.ID)
+func (h *handler) serveLiveDropZip(w http.ResponseWriter, r *http.Request, v dropView, dir string) {
+	rec, ok := h.liveDropReg.Get(v.ID)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if !h.liveDropReg.Online(sh.ID) {
+	if !h.liveDropReg.Online(v.ID) {
 		liveDropOffline(w)
 		return
 	}
-	name := zipDownloadName(sh)
+	name := zipDownloadName(v)
 	if dir != "" {
 		name = zipFolderName(dir)
 	}
@@ -230,7 +229,7 @@ func (h *handler) serveLiveDropZip(w http.ResponseWriter, r *http.Request, sh st
 		writeHeaders()
 		return
 	}
-	job, err := h.liveDropReg.NewJob(sh.ID, "zip", dir, 0, -1)
+	job, err := h.liveDropReg.NewJob(v.ID, "zip", dir, 0, -1)
 	if err != nil {
 		http.NotFound(w, r)
 		return

@@ -8,25 +8,29 @@ import (
 
 	"hyperdrop/server/internal/hevctag"
 	"hyperdrop/server/internal/mimetype"
-	"hyperdrop/server/internal/store"
 )
 
 // serveStoredFile streams from disk with correct MIME + disposition and full
-// Range support. The caller has already verified rel exists in the drop and
-// passes the entry's commit-time mime — the same one the viewable verdict
-// came from; sniffing is only the fallback for pre-mime metadata. sha256 (the
-// stored content hash) becomes a strong ETag so a Range-resumed download
+// Range support. The caller has already resolved the entry against the drop,
+// and the entry carries its commit-time mime, the same one the viewable
+// verdict came from; sniffing is only the fallback for an entry with none.
+// The content hash becomes a strong ETag so a Range-resumed download
 // can't splice old and new bytes across a content replacement (If-Range).
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh store.Drop, rel, mimeType, sha256 string, inline bool) {
-	f, fi, err := h.st.OpenFile(sh, rel)
+//
+// A linked entry opens through its source's root rather than the drop's
+// (openEntry), which is the only difference between serving a folder the
+// server already held and serving uploaded bytes.
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v dropView, f fileView, inline bool) {
+	rs, fi, err := h.openEntry(v, f)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
-	name := path.Base(rel)
+	defer rs.Close()
+	name := path.Base(f.Path)
+	mimeType, sha256 := f.Mime, f.SHA256
 	if mimeType == "" {
-		mimeType = mimetype.Detect(f, name)
+		mimeType = mimetype.Detect(rs, name)
 	}
 	sandboxDocument(w, mimeType)
 	// An `hev1` HEVC movie is rewritten to `hvc1` on the way out of the
@@ -34,11 +38,11 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, sh sto
 	// under the name every decoder accepts (server/internal/hevctag).
 	// /download is deliberately left alone, so what a visitor SAVES is the
 	// file the owner put there, byte for byte.
-	var body io.ReadSeeker = f
+	var body io.ReadSeeker = rs
 	retagged := false
 	if inline && hevctag.Applies(name) {
-		if offs := h.hevcOffsets(sh, rel, sha256, fi, f); len(offs) > 0 {
-			body, retagged = hevctag.Reader(f, offs), true
+		if offs := h.hevcOffsets(v, f.Path, sha256, fi, rs); len(offs) > 0 {
+			body, retagged = hevctag.Reader(rs, offs), true
 		}
 	}
 	negotiable := canNegotiateFile(r, mimeType, inline)

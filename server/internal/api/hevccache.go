@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"hyperdrop/server/internal/hevctag"
-	"hyperdrop/server/internal/store"
 )
 
 // The answer is a handful of offsets per file and the scan that finds them
@@ -30,10 +29,10 @@ type hevcCache struct {
 // drop hardlinking the same blob asks once; a linked file (no hash of its
 // own) is keyed by where it lives and what the filesystem last said about it,
 // so editing the file on the server re-scans it.
-func (h *handler) hevcOffsets(sh store.Drop, rel, sha256 string, fi os.FileInfo, rs io.ReadSeeker) []int64 {
+func (h *handler) hevcOffsets(v dropView, rel, sha256 string, fi os.FileInfo, rs io.ReadSeeker) []int64 {
 	key := sha256
 	if key == "" {
-		key = sh.ID + "\x00" + rel + "\x00" +
+		key = v.ID + "\x00" + rel + "\x00" +
 			strconv.FormatInt(fi.Size(), 10) + "\x00" +
 			strconv.FormatInt(fi.ModTime().UnixNano(), 10)
 	}

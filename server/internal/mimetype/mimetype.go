@@ -4,6 +4,7 @@
 package mimetype
 
 import (
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -12,8 +13,8 @@ import (
 )
 
 // Detect resolves by extension first, sniffing content only as fallback.
-// The file's read position is restored to the start.
-func Detect(f *os.File, name string) string {
+// The reader's position is restored to the start.
+func Detect(f io.ReadSeeker, name string) string {
 	if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
 		return ct
 	}

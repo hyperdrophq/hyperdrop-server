@@ -419,7 +419,7 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "entry must name a file of the drop")
 			return
 		}
-		if _, ok := fileByPath(liveDropOf(current), *req.Entry); !ok && !seen[*req.Entry] {
+		if _, ok := fileByPath(liveDropView(current), *req.Entry); !ok && !seen[*req.Entry] {
 			writeError(w, http.StatusBadRequest, "entry must name a file of the drop")
 			return
 		}

@@ -46,14 +46,38 @@ func viewOf(d metadb.Drop) dropView {
 
 // Totals describes the whole drop: the files the view holds and the bytes
 // they declare. A view whose file list is a WINDOW cannot count itself, so
-// a windowed stored drop answers the row's counters instead, which cover
-// committed bytes alone. A linked or live drop has no counters and always
-// answers its walk.
+// it answers the row's counters instead, which cover committed bytes alone.
+// A live drop has no counters and always answers its walk.
+//
+// A linked drop is counted from both halves, because neither knows the
+// other: the counters are the STORED files, exactly as they are for an
+// ordinary drop, and the walk is the only thing that can count the linked
+// entries beside them. The walk is never windowed by the file cap, so a
+// truncated linked drop is one whose SOURCE held more than linked.MaxWalk,
+// and there is nothing better to report for it than what the walk returned.
 func (v dropView) Totals() (count int, bytes int64) {
-	if v.Linked() || v.LiveDrop || !v.Truncated {
+	if v.LiveDrop || !v.Truncated {
 		return len(v.Files), v.TotalBytes
 	}
-	return v.FileCount, v.Bytes
+	count, bytes = v.FileCount, v.Bytes
+	for _, f := range v.Files {
+		if f.Linked {
+			count++
+			bytes += f.Size
+		}
+	}
+	return count, bytes
+}
+
+// MimeOrGuess is the entry's type, or an extension guess while its bytes
+// have not landed. Nothing is sniffed until a file commits, so a surface
+// that has to say what the finished file will open as (the waiting page's
+// copy, a client laying out a drop mid-upload) reads the name instead.
+func (f fileView) MimeOrGuess() string {
+	if f.Mime == "" && f.Pending {
+		return mimetype.ByName(path.Base(f.Path))
+	}
+	return f.Mime
 }
 
 func (v dropView) Expired() bool {
@@ -159,7 +183,8 @@ func (h *handler) dbSpecs(d metadb.Drop) []linked.SourceSpec {
 // linked entry of its relpath, so the listing names the path once, as the
 // upload. Nothing readable marks the drop SourceMissing with the stored
 // files alone. Counts and sizes cover what the walk returned; Truncated
-// says more exist.
+// says more exist, and it is ORed with the row's own so a windowed stored
+// half is not forgotten when the walk fits.
 func (h *handler) linkedView(d metadb.Drop, v *dropView) {
 	if !d.Linked() {
 		return
@@ -199,7 +224,7 @@ func (h *handler) linkedView(d metadb.Drop, v *dropView) {
 			Mime: mimetype.ByName(path.Base(e.Rel)), CommittedAt: &at}})
 		v.TotalBytes += e.Size
 	}
-	v.Truncated = l.Truncated
+	v.Truncated = v.Truncated || l.Truncated
 }
 
 // view reads one drop as a view: the full read, then the walk.

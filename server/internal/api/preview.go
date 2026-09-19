@@ -23,8 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	"hyperdrop/server/internal/store"
 )
 
 // unfurlerUAs are substrings identifying link-preview crawlers, matched
@@ -107,7 +105,7 @@ const ogVideoMaxBytes = 20 << 20
 //
 // Password-protected drops never reach here — they get protectedCard, whose
 // whole point is revealing nothing.
-func videoCardFields(f store.FileEntry, filePath string) (mime string, info mp4Info, ok bool) {
+func videoCardFields(f fileView, filePath string) (mime string, info mp4Info, ok bool) {
 	mt, _, _ := strings.Cut(f.Mime, ";")
 	if strings.TrimSpace(mt) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
 		return "", mp4Info{}, false
@@ -167,9 +165,9 @@ func (h *handler) newCard(r *http.Request, title, desc, urlPath string) ogCard {
 // withImage picks the card picture for a drop: a real frame when there is one
 // and the drop is open, a generic play tile when it is video, the brand mark
 // otherwise. See pickCardImage for why a protected drop never gets a frame.
-func (h *handler) withImage(c ogCard, r *http.Request, sh store.Drop) ogCard {
-	img := pickCardImage(sh, dropHasVideo(sh), h.st.HasPoster(sh.ID))
-	c.Image = h.canonicalBase(r) + img.path(sh.ID)
+func (h *handler) withImage(c ogCard, r *http.Request, v dropView) ogCard {
+	img := pickCardImage(v, dropHasVideo(v), h.fs.HasPoster(v.ID))
+	c.Image = h.canonicalBase(r) + img.path(v.ID)
 	return c
 }
 
@@ -186,30 +184,28 @@ func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 // fileCard describes one file: its name, what kind of thing it is, and how
 // big. Pending (declared-but-not-uploaded) files use their manifest size, so
 // an early link previews correctly from the moment it is created.
-func (h *handler) fileCard(r *http.Request, sh store.Drop, f store.FileEntry) ogCard {
+func (h *handler) fileCard(r *http.Request, v dropView, f fileView) ogCard {
 	name := path.Base(f.Path)
-	view := "/view/" + sh.ID + "/" + f.Slug
+	view := "/view/" + v.ID + "/" + f.Slug
 	card := h.withImage(
 		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
-		r, sh)
-	// A live drop has no local blob to read a frame or duration from, and
-	// a linked drop's bytes live under its source folder rather than the
-	// stored-blob layout FilePath assumes, so in both cases the path FilePath
-	// builds names nothing meaningful on disk (it only validates the id and
-	// path shape, not existence) and mp4meta would be handed nothing to read.
-	// Reading a live drop's frame this way would also hand an anonymous
-	// bot a URL that pulls real bytes off the sharer's own uplink and caches
-	// them: the same job-creation an unfurler must never cause anywhere else.
-	// The static tile stands in for both, exactly as it does for an
-	// oversized or still-pending video.
-	if sh.LiveDrop || sh.Linked() {
+		r, v)
+	// A live drop has no local blob to read a frame or duration from, and a
+	// linked entry's bytes live under its source folder rather than in the
+	// drop, which is where entryPath can name a file. Reading a live drop's
+	// frame this way would also hand an anonymous bot a URL that pulls real
+	// bytes off the sharer's own uplink and caches them: the same
+	// job-creation an unfurler must never cause anywhere else. The static
+	// tile stands in for both, exactly as it does for an oversized or
+	// still-pending video.
+	if v.LiveDrop || f.Linked {
 		return card
 	}
 	// An MP4 gets a playable card: the clip plays inside the chat message
 	// instead of a static tile. The duration goes in the description whether
 	// or not the video qualifies for inline play — it is header metadata, the
 	// same class of fact as the size.
-	filePath, err := h.st.FilePath(sh.ID, f.Path)
+	filePath, err := h.entryPath(v, f)
 	if err != nil {
 		return card
 	}
@@ -249,21 +245,18 @@ func twoDigits(n int) string {
 
 // dropCard describes a whole drop — the card for a folder listing or a
 // zip link.
-func (h *handler) dropCard(r *http.Request, sh store.Drop) ogCard {
-	var total int64
-	for _, f := range sh.Files {
-		total += f.Size
-	}
-	count := strconv.Itoa(len(sh.Files)) + " file"
-	if len(sh.Files) != 1 {
+func (h *handler) dropCard(r *http.Request, v dropView) ogCard {
+	n, total := v.Totals()
+	count := strconv.Itoa(n) + " file"
+	if n != 1 {
 		count += "s"
 	}
-	title := sh.Name
+	title := v.Name
 	if title == "" {
 		title = count
 	}
-	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/drop/"+sh.ID),
-		r, sh)
+	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/drop/"+v.ID),
+		r, v)
 }
 
 // protectedCard is what a password-protected drop reveals: that it exists
@@ -275,9 +268,9 @@ func (h *handler) protectedCard(r *http.Request, id string) ogCard {
 	// something rather than a blank card. Never a real frame: pickCardImage
 	// refuses one for a protected drop, and this reads the drop only to
 	// learn whether it holds video at all.
-	if sh, err := h.st.Get(id); err == nil {
-		img := pickCardImage(sh, dropHasVideo(sh), h.st.HasPoster(sh.ID))
-		card.Image = h.canonicalBase(r) + img.path(sh.ID)
+	if v, err := h.view(id); err == nil {
+		img := pickCardImage(v, dropHasVideo(v), h.fs.HasPoster(v.ID))
+		card.Image = h.canonicalBase(r) + img.path(v.ID)
 	}
 	return card
 }

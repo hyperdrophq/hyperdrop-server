@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"hyperdrop/server/internal/store"
 )
 
 // The "it's coming" page: served on /view, /download and /zip while the
@@ -31,8 +29,8 @@ type waitingData struct {
 // drop opens as, the reload of /zip starts the zip). willView says the
 // finished reload renders content in the browser (a /view of a viewable
 // file, the drop page), as opposed to starting a download.
-func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Drop, f *store.FileEntry, willView bool) {
-	d := waitingData{ID: sh.ID}
+func (h *handler) renderWaiting(w http.ResponseWriter, v dropView, f *fileView, willView bool) {
+	d := waitingData{ID: v.ID}
 	switch {
 	case f != nil && willView:
 		d.Waiting = "Still uploading — the file will appear right here the moment it's ready."
@@ -52,7 +50,7 @@ func (h *handler) renderWaiting(w http.ResponseWriter, sh store.Drop, f *store.F
 		d.Slug = f.Slug
 		d.Title = f.Path
 	} else {
-		d.Title = sh.Name
+		d.Title = v.Name
 		if d.Title == "" {
 			d.Title = "Files"
 		}

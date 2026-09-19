@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
 )
 
@@ -31,11 +33,11 @@ const galleryMetaMaxBytes = 4 << 20
 // the number of thumbnails a drop can accumulate: without it a client could
 // mint slugs forever and fill the directory with bytes no quota counts.
 //
-// The body must DECODE as a JPEG. The store is handed client-supplied bytes
-// it will later serve to strangers, and "it is a JPEG because the route says
-// so" is not a check.
+// The body must DECODE as a JPEG. The file layer is handed client-supplied
+// bytes it will later serve to strangers, and "it is a JPEG because the route
+// says so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedDropMeta(w, r)
+	v, _, ok := h.ownedViewMeta(w, r)
 	if !ok {
 		return
 	}
@@ -45,19 +47,35 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 			"thumbnail too large (limit 512 KB)")
 		return
 	}
-	// The store makes every check, because three writers reach the same file
-	// and a check in a route body is a check the other two skip: the slug's
-	// shape, that this drop holds it, and that the bytes decode as a JPEG.
-	switch err := h.st.SetThumb(sh.ID, r.PathValue("slug"), bytes.NewReader(data), thumbMaxBytes); {
-	case errors.Is(err, store.ErrNotFound):
+	if !h.dropHoldsSlug(v, r.PathValue("slug")) {
 		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this drop")
-	case errors.Is(err, store.ErrBadRequest):
+		return
+	}
+	// The file layer checks the slug's shape and that the bytes decode as a
+	// JPEG, because three writers reach the same file and a check in a route
+	// body is a check the other two skip.
+	switch err := h.fs.SetThumb(v.ID, r.PathValue("slug"), data); {
+	case errors.Is(err, dropfs.ErrNotFound):
+		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this drop")
+	case errors.Is(err, dropfs.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, "a thumbnail must be a non-empty JPEG")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// dropHoldsSlug reports whether a slug names one of this drop's files. The
+// file rows answer first and answer for a drop of any size, the view's own
+// list second: a LINKED entry's slug is minted beside the walk rather than
+// stored as a file row, so the walk is the only place that names it.
+func (h *handler) dropHoldsSlug(v dropView, slug string) bool {
+	if _, err := h.db.ResolveSlug(v.ID, slug); err == nil {
+		return true
+	}
+	_, ok := v.FileBySlug(slug)
+	return ok
 }
 
 // galleryMetaIn is one item as a client sends it. Field names are spelled out
@@ -73,7 +91,7 @@ type galleryMetaIn struct {
 
 // setGallery records a drop's gallery metadata: PUT /api/drops/{id}/gallery.
 //
-// The write MERGES by slug (store.SetGallery): files join a gallery a batch at
+// The write MERGES by slug (metadb.SetGallery): files join a gallery a batch at
 // a time, and a client knows only the batch it just measured, so a wholesale
 // write would erase the dimensions and dates of everything already there. A
 // row is pruned where its entry leaves the drop or hands its slug on, never
@@ -85,7 +103,7 @@ type galleryMetaIn struct {
 // that worked. Nothing the client sent is stored verbatim; the map is rebuilt
 // from validated fields, because the gallery page renders it.
 func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedDrop(w, r)
+	v, _, ok := h.ownedView(w, r)
 	if !ok {
 		return
 	}
@@ -102,26 +120,26 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	held := make(map[string]bool, len(sh.Files))
-	for _, f := range sh.Files {
+	held := make(map[string]bool, len(v.Files))
+	for _, f := range v.Files {
 		held[f.Slug] = true
 	}
-	items := make(map[string]store.GalleryItem, len(req.Items))
+	items := make(map[string]metadb.GalleryItem, len(req.Items))
 	dropped := 0
 	for _, in := range req.Items {
-		if !store.ValidSlug(in.Slug) || !held[in.Slug] {
+		if !dropfs.ValidSlug(in.Slug) || !held[in.Slug] {
 			dropped++
 			continue
 		}
-		items[in.Slug] = store.GalleryItem{
+		items[in.Slug] = metadb.GalleryItem{
 			Width:      clampDimension(in.Width),
 			Height:     clampDimension(in.Height),
 			DurationMS: clampDuration(in.DurationMS),
 			TakenAt:    in.TakenAt,
 		}
 	}
-	if err := h.st.SetGallery(sh.ID, items); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+	if err := h.db.SetGallery(v.ID, items); err != nil {
+		if errors.Is(err, metadb.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "drop not found")
 			return
 		}
@@ -161,17 +179,16 @@ func clampDuration(v int) int {
 // visibleDrop keeps an expired drop, a suspended owner and a catch
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
-	// META only, not the whole drop: a gallery fires one of these per file,
-	// and the full read replays the entries log, which made the page cost
-	// O(files squared). Nothing here needs the file list. store.ValidSlug
-	// (inside Thumb) is what bounds the path, and a tile whose file was
-	// deleted is deleted with it (store.RemoveFiles), so the slug does not
-	// have to be re-checked against the drop on every read.
-	sh, ok := h.loadPublicDropVia(w, r, h.st.GetMeta)
+	// The WINDOWED read, not the whole drop: a gallery fires one of these per
+	// file, and nothing here needs the file list. dropfs.ValidSlug (inside
+	// Thumb) is what bounds the path, and a tile whose file was deleted is
+	// deleted with it, so the slug does not have to be re-checked against the
+	// drop on every read.
+	v, ok := h.loadPublicViewVia(w, r, h.viewCapped)
 	if !ok {
 		return
 	}
-	data, err := h.st.Thumb(sh.ID, r.PathValue("slug"))
+	data, err := h.fs.Thumb(v.ID, r.PathValue("slug"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -181,7 +198,7 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
 	// A protected drop's picture must never sit in a shared cache, where the
 	// next request for the same URL would be answered without the cookie.
-	if sh.PasswordHash != "" {
+	if v.PasswordHash != "" {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=3600")

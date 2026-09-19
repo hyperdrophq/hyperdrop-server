@@ -96,7 +96,7 @@ func (h *handler) loadPublicViewVia(w http.ResponseWriter, r *http.Request,
 		return dropView{}, false
 	}
 	if v.SourceMissing {
-		h.renderUnavailableView(w, v)
+		h.renderUnavailable(w, v)
 		return dropView{}, false
 	}
 	return v, true

@@ -11,7 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/dropid"
 )
 
 // zipSem caps concurrent zip streams — each one is a full-drop disk read,
@@ -33,7 +34,7 @@ const zipNoZip64 = 1<<32 - 1
 // lengths) and adding the raw data lengths. ok=false when the archive
 // would need zip64 records or 65k+ entries — callers fall back to a
 // chunked stream with no declared length there.
-func zipTotalSize(entries []store.FileEntry, modified time.Time) (int64, bool) {
+func zipTotalSize(entries []fileView, modified time.Time) (int64, bool) {
 	if len(entries) >= 0xFFFF {
 		return 0, false
 	}
@@ -74,11 +75,11 @@ var _ io.Writer = (*countingWriter)(nil)
 // drop's name, or its ID when it has none. Shared by stored and live /zip so
 // the same drop never downloads under two different names depending on
 // which path happened to serve it.
-func zipDownloadName(sh store.Drop) string {
-	if sh.Name != "" {
-		return sh.Name
+func zipDownloadName(v dropView) string {
+	if v.Name != "" {
+		return v.Name
 	}
-	return sh.ID
+	return v.ID
 }
 
 // zipFolderName is the archive's basename for a folder zip: the folder's own
@@ -94,9 +95,9 @@ func zipFolderName(dir string) string { return path.Base(dir) }
 // ok is false when dir names no folder holding files: the same answer an
 // unknown slug gets, rather than an empty archive that looks like a download
 // which worked.
-func zipFolderEntries(files []store.FileEntry, dir string) ([]store.FileEntry, bool) {
+func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 	prefix := dir + "/"
-	out := make([]store.FileEntry, 0, len(files))
+	out := make([]fileView, 0, len(files))
 	for _, f := range files {
 		rest, ok := strings.CutPrefix(f.Path, prefix)
 		if !ok {
@@ -114,7 +115,7 @@ func zipFolderEntries(files []store.FileEntry, dir string) ([]store.FileEntry, b
 // Content-Length, so recipients get a real progress bar.
 func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 	noIndex(w)
-	sh, ok := h.loadPublicDrop(w, r)
+	v, ok := h.loadPublicView(w, r)
 	if !ok {
 		return
 	}
@@ -123,40 +124,40 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 	// the same parameter: ServeMux hands over a decoded value, so a path that
 	// is not a clean relpath never reaches the manifest.
 	dir := r.URL.Query().Get("dir")
-	if dir != "" && !store.ValidRelPath(dir) {
+	if dir != "" && !dropid.ValidRelPath(dir) {
 		h.notFoundPage(w, r)
 		return
 	}
 	// Building a whole archive for a link preview costs a full disk read and
 	// a stream slot, and the bot discards it. Hand over the card instead.
 	if isUnfurler(r.UserAgent()) {
-		h.renderCard(w, h.dropCard(r, sh))
+		h.renderCard(w, h.dropCard(r, v))
 		return
 	}
 	// The whole drop is about to stream: count it for the same reason
 	// serveFile does, and skip the owner's own pull for the same reason
 	// (see downloads).
-	if !h.ownersOwnRead(r, sh) {
-		defer h.dl.begin(sh.ID, sh.Owner)()
+	if !h.ownersOwnRead(r, v) {
+		defer h.dl.begin(v.ID, v.Owner)()
 	}
-	if sh.LiveDrop {
-		h.serveLiveDropZip(w, r, sh, dir)
+	if v.LiveDrop {
+		h.serveLiveDropZip(w, r, v, dir)
 		return
 	}
-	if sh.AnyPending() {
+	if v.AnyPending() {
 		// Can't zip what hasn't arrived: the waiting page reloads into the
 		// real zip once every file has committed.
-		h.renderWaiting(w, sh, nil, false)
+		h.renderWaiting(w, v, nil, false)
 		return
 	}
-	if !zipSem.acquire(r.Context(), sh.Owner) {
+	if !zipSem.acquire(r.Context(), v.Owner) {
 		return // client gave up while waiting for a stream slot
 	}
-	defer zipSem.release(sh.Owner)
-	id := sh.ID
-	name := zipDownloadName(sh)
+	defer zipSem.release(v.Owner)
+	id := v.ID
+	name := zipDownloadName(v)
 
-	entries := sh.Files
+	entries := v.Files
 	if dir != "" {
 		entries, ok = zipFolderEntries(entries, dir)
 		if !ok {
@@ -170,7 +171,7 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
-	if !sh.Linked() {
+	if !v.Linked() {
 		if size, ok := zipTotalSize(entries, now); ok {
 			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		}
@@ -179,14 +180,16 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 	zw := zip.NewWriter(w)
 	for _, f := range entries {
 		// The entry's Path is the name INSIDE the archive, which a folder zip
-		// has rebased; the store is always opened at the drop-relative path.
-		src, _, err := h.st.OpenFile(sh, path.Join(dir, f.Path))
+		// has rebased; the bytes are always opened at the drop-relative path.
+		entry := f
+		entry.Path = path.Join(dir, f.Path)
+		src, _, err := h.openEntry(v, entry)
 		if err != nil {
 			continue // half-deleted drop; skip rather than corrupt the stream
 		}
 		dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: now})
 		if err == nil {
-			_, err = store.CopyBuffer(dst, src) // pooled 1 MB buffer for multi-GB drops
+			_, err = dropfs.CopyBuffer(dst, src) // pooled 1 MB buffer for multi-GB drops
 		}
 		src.Close()
 		if err != nil {

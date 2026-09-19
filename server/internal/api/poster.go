@@ -2,10 +2,11 @@ package api
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/dropfs"
 )
 
 // CardImage is which picture a link preview shows. Chat apps and LinkedIn all
@@ -43,8 +44,8 @@ const posterMaxBytes = 4 << 20
 // `protectedCard` otherwise withholds. Accepted deliberately: a link that
 // unfurls as a blank card reads as broken, and knowing a locked thing is a
 // video is not the secret the password protects.
-func pickCardImage(sh store.Drop, hasVideo, hasPoster bool) CardImage {
-	if sh.PasswordHash != "" {
+func pickCardImage(v dropView, hasVideo, hasPoster bool) CardImage {
+	if v.PasswordHash != "" {
 		if hasVideo {
 			return CardVideoGeneric
 		}
@@ -77,8 +78,8 @@ func (c CardImage) path(dropID string) string {
 // which is what makes the generic play tile the right fallback. Pending files
 // count: an early link previews before the bytes land, and the card a chat app
 // caches first is the one it keeps.
-func dropHasVideo(sh store.Drop) bool {
-	for _, f := range sh.Files {
+func dropHasVideo(v dropView) bool {
+	for _, f := range v.Files {
 		if isVideoMime(f.Mime) || isVideoExt(f.Path) {
 			return true
 		}
@@ -110,17 +111,21 @@ func isVideoExt(name string) bool {
 //
 // A separate route rather than a file upload, because the poster is not one of
 // the user's files: it takes no slug, never appears in a listing or a zip, and
-// is not counted against the quota (see store.posterFileName).
+// is not counted against the quota.
 func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.ownedDropMeta(w, r); !ok {
+	v, _, ok := h.ownedViewMeta(w, r)
+	if !ok {
 		return
 	}
-	err := h.st.SetPoster(r.PathValue("id"), http.MaxBytesReader(w, r.Body, posterMaxBytes+1),
-		posterMaxBytes)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, posterMaxBytes+1))
+	if err != nil || len(data) > posterMaxBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
+		return
+	}
+	switch err := h.fs.SetPoster(v.ID, data); {
+	case errors.Is(err, dropfs.ErrNotFound):
 		writeError(w, http.StatusNotFound, "drop not found")
-	case errors.Is(err, store.ErrBadRequest):
+	case errors.Is(err, dropfs.ErrBadRequest):
 		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -135,11 +140,11 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 // proven they own the drop, and this is the thumbnail their own app shows
 // beside it. Cache-Control is private so no shared cache ever holds it.
 func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
-	sh, _, ok := h.ownedDropMeta(w, r)
+	v, _, ok := h.ownedViewMeta(w, r)
 	if !ok {
 		return
 	}
-	data, err := h.st.Poster(sh.ID)
+	data, err := h.fs.Poster(v.ID)
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "not-found", "drop has no poster")
 		return
@@ -163,15 +168,15 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 // someone's video into chat providers' preview caches, which outlive deleting
 // the drop.
 func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
-	// visibleDrop is the canonical public gate: it already answers 404 for an
+	// visibleView is the canonical public gate: it already answers 404 for an
 	// expired drop and for a suspended or expired OWNER, so a poster cannot
 	// outlive the link it previews.
-	sh, ok := h.visibleDrop(r)
-	if !ok || sh.PasswordHash != "" {
+	v, ok := h.visibleViewVia(r, h.viewCapped)
+	if !ok || v.PasswordHash != "" {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := h.st.Poster(sh.ID)
+	data, err := h.fs.Poster(v.ID)
 	if err != nil {
 		http.NotFound(w, r)
 		return

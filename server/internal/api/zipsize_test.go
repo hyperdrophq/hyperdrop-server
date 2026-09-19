@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 // The predictor must agree byte-for-byte with the writer zipDrop actually
@@ -28,11 +28,11 @@ func TestZipTotalSizeMatchesRealWriter(t *testing.T) {
 	}
 	now := time.Now()
 	for i, files := range cases {
-		var entries []store.FileEntry
+		var entries []fileView
 		var buf bytes.Buffer
 		zw := zip.NewWriter(&buf)
 		for _, f := range files {
-			entries = append(entries, store.FileEntry{Path: f.name, Size: int64(len(f.body))})
+			entries = append(entries, fileView{File: metadb.File{Path: f.name, Size: int64(len(f.body))}})
 			dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.name, Method: zip.Store, Modified: now})
 			if err != nil {
 				t.Fatal(err)
@@ -53,13 +53,13 @@ func TestZipTotalSizeMatchesRealWriter(t *testing.T) {
 
 func TestZipTotalSizeBailsOnZip64(t *testing.T) {
 	now := time.Now()
-	if _, ok := zipTotalSize([]store.FileEntry{{Path: "huge.bin", Size: 5 << 30}}, now); ok {
+	if _, ok := zipTotalSize([]fileView{{File: metadb.File{Path: "huge.bin", Size: 5 << 30}}}, now); ok {
 		t.Fatal("a ≥4GiB file needs zip64 records — predictor must bail")
 	}
 	// Files individually fine, total over the 4 GiB offset boundary.
-	many := []store.FileEntry{
-		{Path: "a.bin", Size: 3 << 30},
-		{Path: "b.bin", Size: 2 << 30},
+	many := []fileView{
+		{File: metadb.File{Path: "a.bin", Size: 3 << 30}},
+		{File: metadb.File{Path: "b.bin", Size: 2 << 30}},
 	}
 	if _, ok := zipTotalSize(many, now); ok {
 		t.Fatal("a ≥4GiB archive needs zip64 records — predictor must bail")

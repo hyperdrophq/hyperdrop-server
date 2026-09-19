@@ -3,14 +3,13 @@ package api
 import (
 	"testing"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
-func videoDrop(pw string) store.Drop {
-	return store.Drop{
-		ID:           "abc",
-		PasswordHash: pw,
-		Files:        []store.FileEntry{{Path: "clip.mp4", Mime: "video/mp4"}},
+func videoDrop(pw string) dropView {
+	return dropView{
+		Drop:  metadb.Drop{ID: "abc", PasswordHash: pw},
+		Files: []fileView{{File: metadb.File{Path: "clip.mp4", Mime: "video/mp4"}}},
 	}
 }
 
@@ -37,7 +36,7 @@ func TestProtectionOutranksAStoredPoster(t *testing.T) {
 	for _, hasVideo := range []bool{true, false} {
 		sh := videoDrop("$2a$hash")
 		if !hasVideo {
-			sh.Files = []store.FileEntry{{Path: "notes.pdf", Mime: "application/pdf"}}
+			sh.Files = []fileView{{File: metadb.File{Path: "notes.pdf", Mime: "application/pdf"}}}
 		}
 		if got := pickCardImage(sh, hasVideo, true); got == CardPoster {
 			t.Errorf("hasVideo=%v: protected drop chose the poster", hasVideo)
@@ -64,7 +63,8 @@ func TestAnOpenVideoWithoutAPosterGetsThePlayTile(t *testing.T) {
 }
 
 func TestNonVideoDropsKeepTheBrandImage(t *testing.T) {
-	sh := store.Drop{ID: "abc", Files: []store.FileEntry{{Path: "a.pdf", Mime: "application/pdf"}}}
+	sh := dropView{Drop: metadb.Drop{ID: "abc"},
+		Files: []fileView{{File: metadb.File{Path: "a.pdf", Mime: "application/pdf"}}}}
 	if got := pickCardImage(sh, false, false); got != CardBrand {
 		t.Errorf("pickCardImage = %v, want CardBrand", got)
 	}
@@ -73,23 +73,23 @@ func TestNonVideoDropsKeepTheBrandImage(t *testing.T) {
 func TestDropHasVideoByMimeAndByExtension(t *testing.T) {
 	cases := []struct {
 		name string
-		f    store.FileEntry
+		f    fileView
 		want bool
 	}{
-		{"committed mp4", store.FileEntry{Path: "a.mp4", Mime: "video/mp4"}, true},
-		{"mime with parameters", store.FileEntry{Path: "a", Mime: "video/mp4; codecs=avc1"}, true},
+		{"committed mp4", fileView{File: metadb.File{Path: "a.mp4", Mime: "video/mp4"}}, true},
+		{"mime with parameters", fileView{File: metadb.File{Path: "a", Mime: "video/mp4; codecs=avc1"}}, true},
 		// A pending manifest entry has only an extension guess, and an early
 		// link previews before the bytes land: the card a chat app caches
 		// first is the one it keeps.
-		{"pending, no mime", store.FileEntry{Path: "a.mov", Pending: true}, true},
-		{"pending webm", store.FileEntry{Path: "a.webm", Pending: true}, true},
-		{"pdf", store.FileEntry{Path: "a.pdf", Mime: "application/pdf"}, false},
-		{"no extension", store.FileEntry{Path: "README", Mime: "text/plain"}, false},
-		{"video in the name only", store.FileEntry{Path: "video.txt", Mime: "text/plain"}, false},
+		{"pending, no mime", fileView{File: metadb.File{Path: "a.mov", Pending: true}}, true},
+		{"pending webm", fileView{File: metadb.File{Path: "a.webm", Pending: true}}, true},
+		{"pdf", fileView{File: metadb.File{Path: "a.pdf", Mime: "application/pdf"}}, false},
+		{"no extension", fileView{File: metadb.File{Path: "README", Mime: "text/plain"}}, false},
+		{"video in the name only", fileView{File: metadb.File{Path: "video.txt", Mime: "text/plain"}}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			sh := store.Drop{Files: []store.FileEntry{c.f}}
+			sh := dropView{Files: []fileView{c.f}}
 			if got := dropHasVideo(sh); got != c.want {
 				t.Errorf("dropHasVideo = %v, want %v", got, c.want)
 			}

@@ -3,8 +3,6 @@ package api
 import (
 	"net/http"
 	"sync"
-
-	"hyperdrop/server/internal/store"
 )
 
 // downloads counts the byte-serving requests in flight per drop, so an owner
@@ -95,13 +93,13 @@ const maxDownloadQueryIDs = 1000
 // An admin's fetch of somebody else's drop IS counted: the question the
 // count answers is "is anyone pulling this right now", and an admin is
 // somebody else to the owner reading the answer.
-func (h *handler) ownersOwnRead(r *http.Request, sh store.Drop) bool {
+func (h *handler) ownersOwnRead(r *http.Request, v dropView) bool {
 	tok := bearerToken(r)
 	if tok == "" {
 		return false
 	}
-	u, err := h.um.UserByToken(tok)
-	return err == nil && u.Username == sh.Owner
+	u, err := h.db.UserByToken(tok)
+	return err == nil && u.Username == v.Owner
 }
 
 // dropDownloads answers how many reads of the named drops are in flight,

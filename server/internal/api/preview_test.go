@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 // telegramUA is a real Telegram link-preview User-Agent.
@@ -295,16 +295,19 @@ func TestPendingFileCardShowsFinalSizeNotProgress(t *testing.T) {
 }
 
 func TestExpiredDropHasNoCard(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	past := time.Now().Add(-time.Hour).UTC()
-	sh, err := st.CreateDrop(store.CreateOptions{Name: "gone", ExpiresAt: &past})
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "gone", Owner: metadb.DefaultAdminName,
+		ExpiresAt: &past})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddFile(sh.ID, "a.txt", strings.NewReader("bye"), 3, store.CommitMeta{}); err != nil {
+	commitFile(t, b, d.ID, "a.txt", "bye")
+	got, err := b.DB.Drop(d.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ := st.Get(sh.ID)
+	sh := got
 	slug := got.Files[0].Slug
 
 	for _, path := range []string{"/drop/" + sh.ID, "/view/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
@@ -507,7 +510,7 @@ func TestVideoCardFieldsGates(t *testing.T) {
 	if err := os.WriteFile(path, []byte(mp4Fixture(9, 800, 600, 256)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ok := store.FileEntry{Path: "clip.mp4", Mime: "video/mp4", Size: 1 << 20}
+	ok := fileView{File: metadb.File{Path: "clip.mp4", Mime: "video/mp4", Size: 1 << 20}}
 	if _, info, got := videoCardFields(ok, path); !got || info.Width != 800 || info.Duration != 9 {
 		t.Errorf("committed small mp4: ok=%v info=%+v", got, info)
 	}

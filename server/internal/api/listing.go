@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"html/template"
 	"hyperdrop/server/internal/bytefmt"
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/dropid"
 	"net/http"
 	"sort"
 	"strings"
@@ -81,7 +81,7 @@ type listingData struct {
 }
 
 func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.loadPublicDrop(w, r)
+	v, ok := h.loadPublicView(w, r)
 	if !ok {
 		return
 	}
@@ -89,21 +89,21 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	// unfurlers that don't follow redirects would otherwise see nothing at
 	// all.
 	if isUnfurler(r.UserAgent()) {
-		if len(sh.Files) == 1 {
-			h.renderCard(w, h.fileCard(r, sh, sh.Files[0]))
+		if len(v.Files) == 1 {
+			h.renderCard(w, h.fileCard(r, v, v.Files[0]))
 		} else {
-			h.renderCard(w, h.dropCard(r, sh))
+			h.renderCard(w, h.dropCard(r, v))
 		}
 		return
 	}
-	id := sh.ID
+	id := v.ID
 	// A drop still uploading is the waiting page, whatever it will open as:
 	// the visitor watches the whole drop's progress and is reloaded into
 	// the gallery, the site, the file or the listing the moment the last
 	// file lands. Ahead of every other branch, and of ?files=1, so no page
 	// ever renders a half-uploaded drop.
-	if sh.AnyPending() {
-		h.renderWaiting(w, sh, nil, true)
+	if v.AnyPending() {
+		h.renderWaiting(w, v, nil, true)
 		return
 	}
 	// A media drop IS a gallery: the link opens the pictures rather than the
@@ -113,8 +113,8 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect, so a gallery of one photo still opens
 	// as a gallery: the owner chose the kind deliberately, and handing over
 	// the raw image instead would answer a different question.
-	if sh.Media && r.URL.Query().Get("files") != "1" {
-		h.galleryPage(w, r, sh)
+	if v.Media && r.URL.Query().Get("files") != "1" {
+		h.galleryPage(w, r, v)
 		return
 	}
 	// A drop with an entry point IS a site: the link opens the page rather
@@ -125,7 +125,7 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect so a one-page drop with an entry
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
-	if site := siteEntryURL(sh, ""); site != "" && r.URL.Query().Get("files") != "1" {
+	if site := siteEntryURL(v, ""); site != "" && r.URL.Query().Get("files") != "1" {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
@@ -134,20 +134,20 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	// page, and for a file no browser renders it is the only View link there
 	// is. After the gallery and site branches, which answer the same question
 	// and already won.
-	if len(sh.Files) == 1 && !sh.Listing {
-		http.Redirect(w, r, "/view/"+id+"/"+sh.Files[0].Slug, http.StatusFound)
+	if len(v.Files) == 1 && !v.Listing {
+		http.Redirect(w, r, "/view/"+id+"/"+v.Files[0].Slug, http.StatusFound)
 		return
 	}
 
-	title := sh.Name
+	title := v.Name
 	if title == "" {
-		title = fmt.Sprintf("%d files", len(sh.Files))
+		title = fmt.Sprintf("%d files", len(v.Files))
 	}
 	// The folder shown: the root, or the dir query parameter, which must be
 	// a clean relpath naming a folder of the drop. Anything else is the
 	// same 404 an unknown slug gets.
 	dir := r.URL.Query().Get("dir")
-	if dir != "" && !store.ValidRelPath(dir) {
+	if dir != "" && !dropid.ValidRelPath(dir) {
 		h.notFoundPage(w, r)
 		return
 	}
@@ -159,11 +159,11 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 		prefix = dir + "/"
 	}
 	entries := func(yield func(folderEntry) bool) {
-		for _, f := range sh.Files {
+		for _, f := range v.Files {
 			total += f.Size
 			e := folderEntry{Path: f.Path, Size: f.Size}
 			if rest, ok := strings.CutPrefix(f.Path, prefix); ok && !strings.Contains(rest, "/") {
-				e.View = viewURL(sh, f, "")
+				e.View = viewURL(v, f, "")
 				e.Down = "/download/" + id + "/" + f.Slug
 			}
 			if !yield(e) {
@@ -171,7 +171,7 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	page, ok := folderView(entries, sh.Folders, dir)
+	page, ok := folderView(entries, v.Folders, dir)
 	if !ok {
 		h.notFoundPage(w, r)
 		return
@@ -193,12 +193,12 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	if dir != "" && beneath > 0 {
 		folderZip = zipHref(id, dir)
 	}
-	data := listingData{ID: id, Title: title, Folder: sh.Folder, Count: len(sh.Files),
+	data := listingData{ID: id, Title: title, Folder: v.Folder, Count: len(v.Files),
 		TotalSize: humanSize(total), Page: page, FolderZip: folderZip,
-		Site:    siteEntryURL(sh, ""),
-		Gallery: galleryBackURL(sh),
-		Offline: sh.LiveDrop && !h.liveDropReg.Online(sh.ID),
-		OG:      h.dropCard(r, sh).tags()}
+		Site:    siteEntryURL(v, ""),
+		Gallery: galleryBackURL(v),
+		Offline: v.LiveDrop && !h.liveDropReg.Online(v.ID),
+		OG:      h.dropCard(r, v).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
 	listingTmpl.Execute(w, data)

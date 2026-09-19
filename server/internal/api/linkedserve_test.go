@@ -138,3 +138,59 @@ func TestLinkedBearerDownloadOfAGoneFolderIs404(t *testing.T) {
 		t.Fatalf("anonymous download: %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// A linked drop serves its source folder live on every public byte route:
+// /view and /download open one entry through the source's own root, and
+// /zip streams the whole walk through it. The stored-blob layout holds
+// nothing for any of them, so this is the whole of what makes a linked drop
+// readable.
+func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	h := New(b, "2.0.0", testDomain(t), nil)
+	hd := newHandler(b, "2.0.0", testDomain(t), nil)
+
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+		Folder: true, Sources: []string{"photo/2024"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := hd.view(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := v.FileByPath("a.jpg")
+	if !ok || !a.Linked {
+		t.Fatalf("a.jpg = %+v, want a linked entry", a)
+	}
+	rec := doReq(t, h, "GET", "/download/"+d.ID+"/"+a.Slug, "", "")
+	if rec.Code != 200 || rec.Body.String() != "AAAA" {
+		t.Fatalf("download: %d %q", rec.Code, rec.Body.String())
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "a.jpg") {
+		t.Fatalf("disposition = %q", cd)
+	}
+	if rec := doReq(t, h, "GET", "/view/"+d.ID+"/"+a.Slug, "", ""); rec.Code != 200 {
+		t.Fatalf("view: %d", rec.Code)
+	}
+	// The bytes are read live, never copied: rewriting the file on the
+	// server changes what the same link serves.
+	os.WriteFile(filepath.Join(vol, "photo", "2024", "a.jpg"), []byte("AAAAAAAA"), 0o644)
+	if rec := doReq(t, h, "GET", "/download/"+d.ID+"/"+a.Slug, "", ""); rec.Body.String() != "AAAAAAAA" {
+		t.Fatal("served stale bytes: the drop must read the file live")
+	}
+	rec = doReq(t, h, "GET", "/zip/"+d.ID, "", "")
+	if rec.Code != 200 || rec.Header().Get("Content-Length") != "" {
+		t.Fatalf("zip: %d, Content-Length %q (a linked zip streams chunked)",
+			rec.Code, rec.Header().Get("Content-Length"))
+	}
+	for _, name := range []string{"a.jpg", "b.jpg"} {
+		if !strings.Contains(rec.Body.String(), name) {
+			t.Errorf("zip lacks %s", name)
+		}
+	}
+}

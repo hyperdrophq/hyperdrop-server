@@ -12,7 +12,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -728,12 +727,8 @@ func toFileOut(f fileView) fileOut {
 	// A file gets its type when its bytes land, so an entry still waiting
 	// for them is judged by its name: a client laying out a drop mid-upload
 	// needs to know which entries it will be able to open.
-	mime := f.Mime
-	if mime == "" && f.Pending {
-		mime = mimetype.ByName(path.Base(f.Path))
-	}
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
-		Viewable: mimetype.Viewable(mime), Pending: f.Pending, Linked: f.Linked,
+		Viewable: mimetype.Viewable(f.MimeOrGuess()), Pending: f.Pending, Linked: f.Linked,
 		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
