@@ -10,21 +10,18 @@ import (
 // account's quota and its per-drop cap against the counters, less what the
 // path this upload writes already holds, since an overwrite costs the
 // difference rather than the whole file. rel is "" for a check that names
-// no path (a drop's reservation). CommitFile enforces both inside the
-// writing transaction; this only spares a client an upload that would be
-// refused at the end.
+// no path (a drop's reservation). Both reads are bounded, one row and one
+// drop head, because this runs on every PUT and on every batch entry.
+// CommitFile enforces both inside the writing transaction; this only
+// spares a client an upload that would be refused at the end.
 func (h *handler) ownerRoom(u metadb.User, dropID, rel string, bytes int64) error {
 	if u.QuotaBytes <= 0 && u.MaxDropBytes <= 0 {
 		return nil
 	}
-	d, readErr := h.db.Drop(dropID)
 	var old int64
-	if readErr == nil && rel != "" {
-		for _, f := range d.Files {
-			if f.Path == rel && !f.Pending {
-				old = f.Size
-				break
-			}
+	if rel != "" {
+		if f, err := h.db.File(dropID, rel); err == nil && !f.Pending {
+			old = f.Size
 		}
 	}
 	if u.QuotaBytes > 0 {
@@ -33,8 +30,12 @@ func (h *handler) ownerRoom(u metadb.User, dropID, rel string, bytes int64) erro
 			return fmt.Errorf("%w: this account holds %d of %d bytes", metadb.ErrQuota, usage.Bytes, u.QuotaBytes)
 		}
 	}
-	if u.MaxDropBytes > 0 && readErr == nil && d.Bytes-old+bytes > u.MaxDropBytes {
-		return fmt.Errorf("%w: a drop may hold %d bytes", metadb.ErrDropTooBig, u.MaxDropBytes)
+	if u.MaxDropBytes > 0 {
+		// The head counters; one file row keeps the read small.
+		d, err := h.db.DropCapped(dropID, 1)
+		if err == nil && d.Bytes-old+bytes > u.MaxDropBytes {
+			return fmt.Errorf("%w: a drop may hold %d bytes", metadb.ErrDropTooBig, u.MaxDropBytes)
+		}
 	}
 	return nil
 }

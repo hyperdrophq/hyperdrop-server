@@ -281,3 +281,38 @@ func pathBase(p string) string {
 	}
 	return p
 }
+
+// A stream that dies inside an entry leaves no row for that entry: the
+// files before it stay committed, and the one whose bytes never arrived is
+// not left waiting for bytes nobody will send.
+func TestABatchEntryThatNeverLandsLeavesNoRow(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id := createDrop(t, h, "cut")
+	full := tarOf(t, map[string]string{
+		"one.txt": "ok",
+		"cut.bin": strings.Repeat("x", 4096),
+	}, []string{"one.txt", "cut.bin"})
+	rec := postBatch(t, h, id, testToken, full[:len(full)-2048], "")
+	if rec.Code == http.StatusOK {
+		t.Fatalf("a truncated batch = 200 %s, want a failure", rec.Body)
+	}
+	var out struct {
+		Committed int `json:"committed"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Committed != 1 {
+		t.Fatalf("committed = %d, want the one entry that landed whole", out.Committed)
+	}
+	d, err := b.DB.Drop(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range d.Files {
+		if f.Path == "cut.bin" {
+			t.Fatalf("the drop still holds %+v for an entry that never arrived", f)
+		}
+	}
+	if len(d.Files) != 1 || d.Files[0].Path != "one.txt" {
+		t.Fatalf("files = %+v, want one.txt alone", d.Files)
+	}
+}

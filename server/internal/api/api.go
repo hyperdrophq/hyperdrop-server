@@ -1656,6 +1656,10 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 // would leave a committed row naming bytes that are not there. A row the
 // database refuses (quota, cap, a closed catch) takes its bytes with it.
 func (h *handler) commitUpload(id, rel string, size int64, session string, anonymous bool) (metadb.File, error) {
+	// What the path held before the rename replaces it. The row does not
+	// change until CommitFile, so reading it here or after is the same
+	// answer, and here it is one bounded read on the way past.
+	before, beforeErr := h.db.File(id, rel)
 	c, err := h.fs.Commit(id, rel, size)
 	if err != nil {
 		return metadb.File{}, err
@@ -1670,13 +1674,8 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 		// refuses the ordinary refusals before a byte is staged, but a
 		// quota lowered while an overwrite is in flight takes the path's
 		// previous bytes with the upload that was replacing them.
-		if d, readErr := h.db.Drop(id); readErr == nil {
-			for _, old := range d.Files {
-				if old.Path == rel && !old.Pending {
-					_, _ = h.db.RemoveFiles(id, []string{rel})
-					break
-				}
-			}
+		if beforeErr == nil && !before.Pending {
+			_, _ = h.db.RemoveFiles(id, []string{rel})
 		}
 		_ = h.fs.RemoveFile(id, rel)
 		return metadb.File{}, err

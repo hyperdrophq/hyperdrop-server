@@ -6,6 +6,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -94,6 +96,16 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
 			return
 		}
+		// A row this entry declares is this entry's to withdraw if its
+		// bytes never land: a stream that dies must leave no entry nothing
+		// will ever fill. A row the creation manifest declared stays.
+		_, heldErr := h.db.File(v.ID, hdr.Name)
+		ours := errors.Is(heldErr, metadb.ErrNotFound)
+		withdraw := func() {
+			if ours {
+				_ = h.db.RemovePending(v.ID, hdr.Name)
+			}
+		}
 		if _, err := h.db.DeclareFile(v.ID, hdr.Name, hdr.Size); err != nil {
 			status, code, msg := dbErrStatus(err)
 			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
@@ -101,17 +113,20 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := h.fs.Write(v.ID, hdr.Name, io.LimitReader(tr, hdr.Size))
 		if err == nil && n != hdr.Size {
+			withdraw()
 			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
 				hdr.Name+": batch entry shorter than its header")
 			return
 		}
 		if err != nil {
+			withdraw()
 			status, code, msg := dbErrStatus(err)
 			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
 			return
 		}
 		f, err := h.commitUpload(v.ID, hdr.Name, hdr.Size, "", false)
 		if err != nil {
+			withdraw()
 			status, code, msg := dbErrStatus(err)
 			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
 			return

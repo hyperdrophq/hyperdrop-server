@@ -84,6 +84,18 @@ func scanFile(tx *sql.Tx, dropID, path string) (File, error) {
 	return f, err
 }
 
+// File answers one manifest entry, ErrNotFound when the drop does not hold
+// that path. The bounded read the upload path wants: an admission check and
+// a refused commit each need one row's size and state, and reading the
+// whole file table for it would undo the windowed read they gate.
+func (db *DB) File(dropID, path string) (f File, err error) {
+	if !dropid.ValidID(dropID) || !dropid.ValidRelPath(path) {
+		return File{}, ErrNotFound
+	}
+	err = db.read(func(tx *sql.Tx) error { f, err = scanFile(tx, dropID, path); return err })
+	return
+}
+
 // DeclareFile adds a pending entry (an early link) to an existing drop. A
 // path that already exists keeps its slug and its bytes; only a missing path
 // gets a row.

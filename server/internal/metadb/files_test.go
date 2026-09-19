@@ -331,3 +331,35 @@ func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 		t.Fatalf("the hash walk visited %+v, want the hashed row alone", seen)
 	}
 }
+
+func TestFileAnswersOneRow(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "waiting.bin", Size: 9}}})
+	landed := commit(t, db, d.ID, "a.txt", 7)
+
+	got, err := db.File(d.ID, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Slug != landed.Slug || got.Size != 7 || got.Pending || got.SHA256 != "abc" {
+		t.Fatalf("committed row = %+v", got)
+	}
+	waiting, err := db.File(d.ID, "waiting.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waiting.Pending || waiting.Size != 9 {
+		t.Fatalf("pending row = %+v", waiting)
+	}
+	if _, err := db.File(d.ID, "nothing.txt"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a path the drop does not hold = %v, want ErrNotFound", err)
+	}
+	if _, err := db.File("no-such-id", "a.txt"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown drop = %v, want ErrNotFound", err)
+	}
+	// A path no relpath check would pass never reaches the query.
+	if _, err := db.File(d.ID, "../escape"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a traversal = %v, want ErrNotFound", err)
+	}
+}
