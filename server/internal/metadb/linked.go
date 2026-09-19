@@ -1,0 +1,224 @@
+package metadb
+
+import (
+	"database/sql"
+	"fmt"
+	"time"
+
+	"hyperdrop/server/internal/dropid"
+)
+
+// FilterEdit is one PATCH `linked` entry for one source, source-relative paths.
+type FilterEdit struct {
+	Source    string
+	SetFixed  bool
+	Fixed     bool
+	FixedList []string // the walk the caller took now, stored when SetFixed && Fixed
+	Hide      []string
+	Show      []string
+}
+
+// Filter is what a source shows of its walk: a fixed list (nil = live) minus hidden paths.
+type Filter struct {
+	Fixed  *[]string
+	Hidden []string
+}
+
+func sourceKnown(tx *sql.Tx, dropID, source string) (bool, error) {
+	var n int
+	err := tx.QueryRow(`SELECT count(*) FROM drop_sources WHERE drop_id = ? AND source = ?`, dropID, source).Scan(&n)
+	return n > 0, err
+}
+
+func filterSize(tx *sql.Tx, dropID string) (int, error) {
+	var n int
+	err := tx.QueryRow(`SELECT count(*) FROM source_paths WHERE drop_id = ?`, dropID).Scan(&n)
+	return n, err
+}
+
+// SetSources replaces the source list. Filters and slugs belonging to a
+// source that stays are kept; those of a removed source cascade away.
+func (db *DB) SetSources(dropID string, sources []string) (d Drop, err error) {
+	err = db.commit(func(tx *sql.Tx) error {
+		h, err := readHead(tx, dropID)
+		if err != nil {
+			return err
+		}
+		keep := map[string]bool{}
+		for _, s := range sources {
+			keep[s] = true
+		}
+		rows, err := tx.Query(`SELECT source FROM drop_sources WHERE drop_id = ?`, dropID)
+		if err != nil {
+			return err
+		}
+		var gone []string
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				rows.Close()
+				return err
+			}
+			if !keep[s] {
+				gone = append(gone, s)
+			}
+		}
+		rows.Close()
+		for _, s := range gone {
+			if _, err := tx.Exec(`DELETE FROM drop_sources WHERE drop_id = ? AND source = ?`, dropID, s); err != nil {
+				return err
+			}
+		}
+		for i, s := range sources {
+			if _, err := tx.Exec(`INSERT INTO drop_sources(drop_id, source, position) VALUES(?, ?, ?)
+				ON CONFLICT(drop_id, source) DO UPDATE SET position = excluded.position`, dropID, s, i); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		if err := touch(tx, dropID, now); err != nil {
+			return err
+		}
+		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+			return err
+		}
+		d, err = scanDrop(tx, dropID, 0)
+		return err
+	})
+	return
+}
+
+func (db *DB) EditFilter(dropID string, edits []FilterEdit) (d Drop, err error) {
+	err = db.commit(func(tx *sql.Tx) error {
+		h, err := readHead(tx, dropID)
+		if err != nil {
+			return err
+		}
+		for _, e := range edits {
+			known, err := sourceKnown(tx, dropID, e.Source)
+			if err != nil {
+				return err
+			}
+			if !known {
+				return fmt.Errorf("%w: %s", ErrNotASource, e.Source)
+			}
+			if e.SetFixed {
+				if _, err := tx.Exec(`DELETE FROM source_paths WHERE drop_id = ? AND source = ? AND kind = 'fixed'`, dropID, e.Source); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE drop_sources SET fixed = ? WHERE drop_id = ? AND source = ?`, e.Fixed, dropID, e.Source); err != nil {
+					return err
+				}
+				if e.Fixed {
+					for _, rel := range e.FixedList {
+						if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(drop_id, source, kind, rel) VALUES(?, ?, 'fixed', ?)`, dropID, e.Source, rel); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			for _, rel := range e.Hide {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(drop_id, source, kind, rel) VALUES(?, ?, 'hidden', ?)`, dropID, e.Source, rel); err != nil {
+					return err
+				}
+			}
+			for _, rel := range e.Show {
+				if _, err := tx.Exec(`DELETE FROM source_paths WHERE drop_id = ? AND source = ? AND kind = 'hidden' AND rel = ?`, dropID, e.Source, rel); err != nil {
+					return err
+				}
+			}
+		}
+		n, err := filterSize(tx, dropID)
+		if err != nil {
+			return err
+		}
+		if n > MaxFilterPaths {
+			return ErrLinkedFilterTooBig
+		}
+		now := time.Now()
+		if err := touch(tx, dropID, now); err != nil {
+			return err
+		}
+		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+			return err
+		}
+		d, err = scanDrop(tx, dropID, 0)
+		return err
+	})
+	return
+}
+
+func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
+	if !dropid.ValidID(dropID) {
+		return nil, ErrNotFound
+	}
+	out = map[string]Filter{}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT source, fixed FROM drop_sources WHERE drop_id = ? ORDER BY position`, dropID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var s string
+			var fixed bool
+			if err := rows.Scan(&s, &fixed); err != nil {
+				rows.Close()
+				return err
+			}
+			f := Filter{}
+			if fixed {
+				empty := []string{}
+				f.Fixed = &empty
+			}
+			out[s] = f
+		}
+		rows.Close()
+		rows, err = tx.Query(`SELECT source, kind, rel FROM source_paths WHERE drop_id = ? ORDER BY source, kind, rel`, dropID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s, kind, rel string
+			if err := rows.Scan(&s, &kind, &rel); err != nil {
+				return err
+			}
+			f := out[s]
+			if kind == "fixed" && f.Fixed != nil {
+				*f.Fixed = append(*f.Fixed, rel)
+			} else if kind == "hidden" {
+				f.Hidden = append(f.Hidden, rel)
+			}
+			out[s] = f
+		}
+		return rows.Err()
+	})
+	return
+}
+
+// AssignSlugs returns the slug of every listed linked entry, minting and
+// storing one for each entry that has none, all in one transaction so two
+// concurrent listings cannot mint two slugs for one entry.
+func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, err error) {
+	out = make(map[string]string, len(rels))
+	err = db.write(func(tx *sql.Tx) error {
+		if !dropid.ValidID(dropID) {
+			return ErrNotFound
+		}
+		for _, rel := range rels {
+			var slug string
+			err := tx.QueryRow(`SELECT slug FROM linked_slugs WHERE drop_id = ? AND rel = ?`, dropID, rel).Scan(&slug)
+			if err == sql.ErrNoRows {
+				slug = newSlug()
+				if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
+					return err
+				}
+			} else if err != nil {
+				return err
+			}
+			out[rel] = slug
+		}
+		return nil
+	})
+	return
+}

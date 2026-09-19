@@ -121,18 +121,6 @@ func TestRemoveFilesUpdatesCountersAndRefusesUnknownPaths(t *testing.T) {
 	}
 }
 
-// seedFolder records an empty folder directly, ahead of the folder API.
-func seedFolder(t *testing.T, db *DB, id, rel string) {
-	t.Helper()
-	err := db.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO folders(drop_id, path) VALUES(?, ?)`, id, rel)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestReplaceEntryDonatesTheSlug(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
@@ -216,7 +204,9 @@ func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 	idx := commit(t, db, d.ID, "src/index.html", 1)
 	commit(t, db, d.ID, "src/css/a.css", 1)
 	commit(t, db, d.ID, "readme", 1)
-	seedFolder(t, db, d.ID, "src/empty")
+	if _, err := db.AddFolder(d.ID, "src/empty"); err != nil {
+		t.Fatal(err)
+	}
 	got, err := db.MoveEntries(d.ID, "src", "www")
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +235,9 @@ func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 	if _, err := db.MoveEntries(d.ID, "readme", "www/index.html/under"); !errors.Is(err, ErrPathTaken) {
 		t.Fatalf("beneath a file: %v", err)
 	}
-	seedFolder(t, db, d.ID, "taken")
+	if _, err := db.AddFolder(d.ID, "taken"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.MoveEntries(d.ID, "readme", "taken"); !errors.Is(err, ErrPathTaken) {
 		t.Fatalf("folder record at destination: %v", err)
 	}
