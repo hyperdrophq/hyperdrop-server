@@ -48,7 +48,7 @@ import (
 	"hyperdrop/server/internal/netprobe"
 )
 
-const version = "2.6.0"
+const version = "3.0.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
