@@ -55,3 +55,45 @@ func TestSourcesFiltersAndSlugsPersist(t *testing.T) {
 		t.Fatal("slugs of remaining sources survive a source edit")
 	}
 }
+
+// A linked entry's slug follows the NAME the drop lists it under: a drop
+// that starts listing its sources under their base names must keep the slug
+// every link already copied, or every one of those links dies.
+func TestRekeySlugsMovesTheWholeMapAndKeepsTheSlug(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
+	bare, err := db.AssignSlugs(d.ID, []string{"a.jpg", "b.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RekeySlugs(d.ID, func(rel string) string { return "photos/" + rel }); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := db.AssignSlugs(d.ID, []string{"photos/a.jpg", "photos/b.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved["photos/a.jpg"] != bare["a.jpg"] || moved["photos/b.jpg"] != bare["b.jpg"] {
+		t.Fatalf("slugs did not follow: %v, want %v", moved, bare)
+	}
+	// The old keys are gone, so nothing holds two names for one entry.
+	back, err := db.AssignSlugs(d.ID, []string{"a.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back["a.jpg"] == bare["a.jpg"] {
+		t.Fatal("the old key survived the move")
+	}
+	// A rekey that moves nothing leaves every slug where it is.
+	if err := db.RekeySlugs(d.ID, func(rel string) string { return rel }); err != nil {
+		t.Fatal(err)
+	}
+	same, _ := db.AssignSlugs(d.ID, []string{"photos/a.jpg"})
+	if same["photos/a.jpg"] != bare["a.jpg"] {
+		t.Fatalf("a no-op rekey changed a slug: %v", same)
+	}
+	if err := db.RekeySlugs("../etc", func(rel string) string { return rel }); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bad id: %v", err)
+	}
+}

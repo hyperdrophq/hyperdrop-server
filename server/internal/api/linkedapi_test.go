@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,22 +12,36 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
+// A server says it can serve linked drops only while it HAS a folder to
+// serve them from: the app shows its server picker on that answer alone.
+// A server says it can serve linked drops only while it HAS a folder to
+// serve them from: the app shows its server picker on that answer alone.
 func TestHealthReportsSourcesOnlyWithARoot(t *testing.T) {
-	h, st := newTestAPIStore(t)
-	var out map[string]any
-	unmarshal(t, doReq(t, h, "GET", "/api/health", "", ""), &out)
-	if _, has := out["sources"]; has {
-		t.Fatal("sources reported with no roots")
+	// A fresh map per read: decoding into one that already holds keys adds
+	// to it, so a reused map would carry sources from the answer before.
+	health := func(h http.Handler) map[string]any {
+		out := map[string]any{}
+		unmarshal(t, doReq(t, h, "GET", "/api/health", "", ""), &out)
+		return out
 	}
-	vol := t.TempDir()
-	os.Mkdir(filepath.Join(vol, "photo"), 0o755)
-	roots, _ := linked.NewRoots(nil, []string{vol})
-	st.SetLinkedRoots(roots)
-	unmarshal(t, doReq(t, h, "GET", "/api/health", "", ""), &out)
-	if out["sources"] != true {
+	bare := New(testBackend(t), "2.0.0", testDomain(t), nil)
+	if out := health(bare); out["sources"] != nil {
+		t.Fatalf("sources reported with no roots: %v", out)
+	}
+	// A volume that holds no folder yet is scanned and answers no root,
+	// which is the same answer as a server configured with none.
+	empty, err := linked.NewRoots(nil, []string{t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := New(testBackendWithRoots(t, empty), "2.0.0", testDomain(t), nil)
+	if out := health(none); out["sources"] != nil {
+		t.Fatalf("sources reported for a volume holding no folder: %v", out)
+	}
+	h, _, _ := linkedTestAPI(t)
+	if out := health(h); out["sources"] != true {
 		t.Fatalf("health = %v", out)
 	}
-	_ = json.Marshal
 }
 
 // userSourceRoots decodes rec into a FRESH struct so an omitted sourceRoots
@@ -71,27 +85,26 @@ func TestSourceRootsRoundTripOnUsers(t *testing.T) {
 }
 
 func TestDropViewCarriesSourceAndSourceMissing(t *testing.T) {
-	h, st, vol := linkedTestAPI(t)
-	sh := linkedDrop(t, st, "photo/2024")
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
 	var out struct {
 		Source        string                  `json:"source"`
 		SourceMissing bool                    `json:"sourceMissing"`
 		Files         []struct{ Path string } `json:"files"`
 	}
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+sh.ID, testToken, ""), &out)
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &out)
 	if out.Source != "photo/2024" || out.SourceMissing || len(out.Files) != 2 {
 		t.Fatalf("%+v", out)
 	}
 	os.RemoveAll(filepath.Join(vol, "photo"))
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+sh.ID, testToken, ""), &out)
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &out)
 	if !out.SourceMissing {
 		t.Fatalf("%+v", out)
 	}
 }
 
 func TestSourcesListsRootsPerAccount(t *testing.T) {
-	h, st, m := linkedTestAPIUsers(t)
-	_ = st
+	h, m := linkedTestAPIUsers(t)
 	var out struct {
 		Roots []struct{ Path, Name string } `json:"roots"`
 	}
@@ -120,7 +133,7 @@ func TestSourcesListsRootsPerAccount(t *testing.T) {
 }
 
 func TestBrowseListsOneLevelInsideAllowedRootsOnly(t *testing.T) {
-	h, _, m := linkedTestAPIUsers(t)
+	h, m := linkedTestAPIUsers(t)
 	var out struct {
 		Path  string                  `json:"path"`
 		Dirs  []struct{ Name string } `json:"dirs"`
@@ -257,9 +270,9 @@ func TestCreateLinkedGalleryGatesOnPlayability(t *testing.T) {
 }
 
 func TestLinkedDropCanBecomeAGalleryWhenItsFilesPlay(t *testing.T) {
-	h, st, vol := linkedTestAPI(t)
-	sh := linkedDrop(t, st, "photo/2024")
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+sh.ID, testToken, `{"media":true}`); rec.Code != 200 {
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`); rec.Code != 200 {
 		t.Fatalf("gallery: %d %s", rec.Code, rec.Body)
 	}
 	// A HEIC is bucketed as a photo by extension but is not in
@@ -267,10 +280,10 @@ func TestLinkedDropCanBecomeAGalleryWhenItsFilesPlay(t *testing.T) {
 	// TestCreateLinkedGalleryGatesOnPlayability: a plain document would not
 	// trip the gate, since it is never tiled.
 	os.WriteFile(filepath.Join(vol, "photo", "2024", "photo.heic"), []byte("heic"), 0o644)
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+sh.ID, testToken, `{"media":false}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":false}`); rec.Code != 200 {
 		t.Fatalf("leave: %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+sh.ID, testToken, `{"media":true}`); rec.Code != 400 {
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`); rec.Code != 400 {
 		t.Fatalf("a non-playable file in the folder must refuse the gallery: %d", rec.Code)
 	}
 }
@@ -279,7 +292,7 @@ func TestLinkedDropCanBecomeAGalleryWhenItsFilesPlay(t *testing.T) {
 // fetches its bytes through the same two boundaries browse applies, and the
 // answer is an attachment so a client never saves a page as the file.
 func TestSourceFileServesBytesInsideAllowedRootsOnly(t *testing.T) {
-	h, _, m := linkedTestAPIUsers(t)
+	h, m := linkedTestAPIUsers(t)
 	rec := doReq(t, h, "GET", "/api/sources/file?path=photo/2024/a.jpg", testToken, "")
 	if rec.Code != 200 || rec.Body.String() != "AAAA" {
 		t.Fatalf("file: %d %q", rec.Code, rec.Body.String())
@@ -653,5 +666,75 @@ func TestUploadsLandInsideALinkedFolder(t *testing.T) {
 		if rec := doReq(t, h, "POST", "/api/drops", testToken, body); rec.Code != code {
 			t.Errorf("%s: %d, want %d (%s)", body, rec.Code, code, rec.Body)
 		}
+	}
+}
+
+// A second source joining lists the first one's entries under its folder's
+// base name, and the last extra source leaving lists them bare again. The
+// SLUG has to follow the name, both ways: it is what every link already
+// copied names, and a re-minted slug is a dead link.
+func TestASourceJoiningAndLeavingKeepsEveryLinkedSlug(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var made struct {
+		ID string `json:"id"`
+	}
+	unmarshal(t, rec, &made)
+	bare := linkedEntry(t, h, made.ID, "a.jpg").Slug
+
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+		`{"sources":["photo/2024","public-drop/index.html"]}`); rec.Code != 200 {
+		t.Fatalf("join: %d %s", rec.Code, rec.Body)
+	}
+	if got := linkedEntry(t, h, made.ID, "2024/a.jpg").Slug; got != bare {
+		t.Fatalf("prefixed slug %s, want the bare one %s", got, bare)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+made.ID+"/"+bare, "", ""); rec.Code != 200 || rec.Body.String() != "AAAA" {
+		t.Fatalf("the link copied before the join: %d %q", rec.Code, rec.Body.String())
+	}
+
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+		`{"sources":["photo/2024"]}`); rec.Code != 200 {
+		t.Fatalf("leave: %d %s", rec.Code, rec.Body)
+	}
+	if got := linkedEntry(t, h, made.ID, "a.jpg").Slug; got != bare {
+		t.Fatalf("slug after the extra source left is %s, want %s", got, bare)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+made.ID+"/"+bare, "", ""); rec.Code != 200 || rec.Body.String() != "AAAA" {
+		t.Fatalf("the same link after the leave: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// The folder flag says how a listing page draws a drop, so it follows what
+// the drop points at: a drop of one file that is pointed at a folder reads
+// as a folder afterwards.
+func TestPointingADropAtAFolderMakesItAFolderDrop(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"public-drop/index.html","name":"page"}`)
+	var made struct {
+		ID     string `json:"id"`
+		Folder bool   `json:"folder"`
+	}
+	unmarshal(t, rec, &made)
+	if rec.Code != 201 || made.Folder {
+		t.Fatalf("a drop of one file: %d %+v", rec.Code, made)
+	}
+	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken, `{"sources":["photo/2024"]}`)
+	var edited struct {
+		Folder bool `json:"folder"`
+	}
+	unmarshal(t, rec, &edited)
+	if rec.Code != 200 || !edited.Folder {
+		t.Fatalf("pointed at a folder: %d %+v", rec.Code, edited)
+	}
+	var reread struct {
+		Folder bool `json:"folder"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &reread)
+	if !reread.Folder {
+		t.Fatalf("re-read: %+v", reread)
 	}
 }

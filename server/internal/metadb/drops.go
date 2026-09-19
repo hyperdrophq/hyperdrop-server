@@ -341,6 +341,8 @@ type UpdateOptions struct {
 	ExpiresAt    *time.Time // nil with SetExpiry = never
 	SetName      bool
 	Name         string // already validated by the API
+	SetFolder    bool
+	Folder       bool // whether the drop reads as a folder rather than one file
 	SetEntry     bool
 	Entry        string // "" = back to the listing
 	SetMedia     bool
@@ -362,7 +364,7 @@ func (o UpdateOptions) empty() bool { return !o.editsFields() && o.SeenAt == nil
 // drop is not an edit, so a SeenAt-only update leaves modified_at alone.
 func (o UpdateOptions) editsFields() bool {
 	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry || o.SetMedia || o.SetListing ||
-		o.SetClosed || o.SetNote || o.SetNotify
+		o.SetClosed || o.SetNote || o.SetNotify || o.SetFolder
 }
 
 // applyUpdate writes o onto the row inside tx. The opens-as CHECK constraint
@@ -395,6 +397,11 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM scheduled WHERE drop_id = ? AND kind = ?`, id, ScheduledExpiry); err != nil {
+			return err
+		}
+	}
+	if o.SetFolder {
+		if err := set("folder", o.Folder); err != nil {
 			return err
 		}
 	}

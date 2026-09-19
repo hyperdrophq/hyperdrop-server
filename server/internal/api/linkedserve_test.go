@@ -9,7 +9,6 @@ import (
 
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 )
 
 // seedLinkedVolume writes the fixture volume every linked-drop test reads:
@@ -29,91 +28,53 @@ func seedLinkedVolume(t *testing.T) string {
 
 // linkedTestAPI is a handler with the fixture volume scanned in as its
 // server roots.
-func linkedTestAPI(t *testing.T) (http.Handler, *store.Store, string) {
-	t.Helper()
-	h, st, _, vol := linkedTestAPIParts(t)
-	return h, st, vol
-}
-
-// linkedTestAPIUsers is linkedTestAPI plus the database, for a test that
-// seeds accounts beyond the admin against the source allowlist.
-func linkedTestAPIUsers(t *testing.T) (http.Handler, *store.Store, *metadb.DB) {
-	t.Helper()
-	h, st, db, _ := linkedTestAPIParts(t)
-	return h, st, db
-}
-
-func linkedTestAPIParts(t *testing.T) (http.Handler, *store.Store, *metadb.DB, string) {
+func linkedTestAPI(t *testing.T) (http.Handler, Backend, string) {
 	t.Helper()
 	vol := seedLinkedVolume(t)
 	roots, err := linked.NewRoots(nil, []string{vol})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := testBackend(t)
-	b.Roots = roots
-	st := legacyStore(t)
-	st.SetLinkedRoots(roots)
-	return New(b, "2.0.0", testDomain(t), nil), st, b.DB, vol
+	b := testBackendWithRoots(t, roots)
+	return New(b, "2.0.0", testDomain(t), nil), b, vol
 }
 
-func linkedDrop(t *testing.T, st *store.Store, source string) store.Drop {
+// linkedTestAPIUsers is linkedTestAPI plus the database, for a test that
+// seeds accounts beyond the admin against the source allowlist.
+func linkedTestAPIUsers(t *testing.T) (http.Handler, *metadb.DB) {
 	t.Helper()
-	sh, err := st.CreateDrop(store.CreateOptions{Name: "trip", Source: source, Folder: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sh, err = st.Get(sh.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sh
+	h, b, _ := linkedTestAPI(t)
+	return h, b.DB
 }
 
-func TestLinkedDropServesViewDownloadAndZipFromTheFolder(t *testing.T) {
-	h, st, vol := linkedTestAPI(t)
-	sh := linkedDrop(t, st, "photo/2024")
-	rec := doReq(t, h, "GET", "/download/"+sh.ID+"/"+sh.Files[0].Slug, "", "")
-	if rec.Code != 200 || rec.Body.String() != "AAAA" {
-		t.Fatalf("download: %d %q", rec.Code, rec.Body.String())
+// linkedDrop is one drop serving one source folder, owned by the admin every
+// test signs in as, and answers its id.
+func linkedDrop(t *testing.T, b Backend, source string) string {
+	t.Helper()
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+		Folder: true, Sources: []string{source}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "a.jpg") {
-		t.Fatalf("disposition = %q", cd)
-	}
-	rec = doReq(t, h, "GET", "/view/"+sh.ID+"/"+sh.Files[0].Slug, "", "")
-	if rec.Code != 200 {
-		t.Fatalf("view: %d", rec.Code)
-	}
-	os.WriteFile(filepath.Join(vol, "photo", "2024", "a.jpg"), []byte("AAAAAAAA"), 0o644)
-	rec = doReq(t, h, "GET", "/download/"+sh.ID+"/"+sh.Files[0].Slug, "", "")
-	if rec.Body.String() != "AAAAAAAA" {
-		t.Fatal("served stale bytes: the drop must read the file live")
-	}
-	rec = doReq(t, h, "GET", "/zip/"+sh.ID, "", "")
-	if rec.Code != 200 || rec.Header().Get("Content-Length") != "" {
-		t.Fatalf("zip: %d, Content-Length %q (a linked zip streams chunked)", rec.Code, rec.Header().Get("Content-Length"))
-	}
-	if !strings.Contains(rec.Body.String(), "b.jpg") {
-		t.Fatal("zip lacks b.jpg")
-	}
+	return d.ID
 }
 
 func TestLinkedListingIsLive(t *testing.T) {
-	h, st, vol := linkedTestAPI(t)
-	sh := linkedDrop(t, st, "photo/2024")
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
 	os.WriteFile(filepath.Join(vol, "photo", "2024", "c.jpg"), []byte("C"), 0o644)
-	rec := doReq(t, h, "GET", "/drop/"+sh.ID, "", "")
+	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "c.jpg") {
 		t.Fatalf("listing: %d, has c.jpg=%v", rec.Code, strings.Contains(rec.Body.String(), "c.jpg"))
 	}
 }
 
 func TestLinkedDropWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
-	h, st, vol := linkedTestAPI(t)
-	sh := linkedDrop(t, st, "photo/2024")
-	slug := sh.Files[0].Slug
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
+	slug := linkedEntry(t, h, id, "a.jpg").Slug
 	os.RemoveAll(filepath.Join(vol, "photo"))
-	for _, p := range []string{"/drop/" + sh.ID, "/download/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
+	for _, p := range []string{"/drop/" + id, "/download/" + id + "/" + slug, "/zip/" + id} {
 		rec := doReq(t, h, "GET", p, "", "")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "not available on this server") {
 			t.Errorf("%s: %d %q", p, rec.Code, rec.Body.String()[:min(80, rec.Body.Len())])
@@ -125,15 +86,15 @@ func TestLinkedDropWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
 // ERROR, never the unavailable page: `hyperdrop fetch` saves what it is
 // handed, so an HTML page answered with 200 would land on disk as the file.
 func TestLinkedBearerDownloadOfAGoneFolderIs404(t *testing.T) {
-	h, st, vol := linkedTestAPI(t)
-	sh := linkedDrop(t, st, "photo/2024")
-	slug := sh.Files[0].Slug
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
+	slug := linkedEntry(t, h, id, "a.jpg").Slug
 	os.RemoveAll(filepath.Join(vol, "photo"))
-	rec := doReq(t, h, "GET", "/download/"+sh.ID+"/"+slug, testToken, "")
+	rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, testToken, "")
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "source-missing") {
 		t.Fatalf("bearer download: %d %q", rec.Code, rec.Body.String())
 	}
-	rec = doReq(t, h, "GET", "/download/"+sh.ID+"/"+slug, "", "")
+	rec = doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "not available on this server") {
 		t.Fatalf("anonymous download: %d %q", rec.Code, rec.Body.String())
 	}
@@ -145,27 +106,17 @@ func TestLinkedBearerDownloadOfAGoneFolderIs404(t *testing.T) {
 // nothing for any of them, so this is the whole of what makes a linked drop
 // readable.
 func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
-	vol := seedLinkedVolume(t)
-	roots, err := linked.NewRoots(nil, []string{vol})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := testBackendWithRoots(t, roots)
-	h := New(b, "2.0.0", testDomain(t), nil)
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
-		Folder: true, Sources: []string{"photo/2024"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := linkedEntry(t, h, d.ID, "a.jpg")
-	rec := doReq(t, h, "GET", "/download/"+d.ID+"/"+a.Slug, "", "")
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
+	a := linkedEntry(t, h, id, "a.jpg")
+	rec := doReq(t, h, "GET", "/download/"+id+"/"+a.Slug, "", "")
 	if rec.Code != 200 || rec.Body.String() != "AAAA" {
 		t.Fatalf("download: %d %q", rec.Code, rec.Body.String())
 	}
 	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "a.jpg") {
 		t.Fatalf("disposition = %q", cd)
 	}
-	if rec := doReq(t, h, "GET", "/view/"+d.ID+"/"+a.Slug, "", ""); rec.Code != 200 {
+	if rec := doReq(t, h, "GET", "/view/"+id+"/"+a.Slug, "", ""); rec.Code != 200 {
 		t.Fatalf("view: %d", rec.Code)
 	}
 	// The bytes are read live, never copied: rewriting the file on the
@@ -173,10 +124,10 @@ func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vol, "photo", "2024", "a.jpg"), []byte("AAAAAAAA"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if rec := doReq(t, h, "GET", "/download/"+d.ID+"/"+a.Slug, "", ""); rec.Body.String() != "AAAAAAAA" {
+	if rec := doReq(t, h, "GET", "/download/"+id+"/"+a.Slug, "", ""); rec.Body.String() != "AAAAAAAA" {
 		t.Fatal("served stale bytes: the drop must read the file live")
 	}
-	rec = doReq(t, h, "GET", "/zip/"+d.ID, "", "")
+	rec = doReq(t, h, "GET", "/zip/"+id, "", "")
 	if rec.Code != 200 || rec.Header().Get("Content-Length") != "" {
 		t.Fatalf("zip: %d, Content-Length %q (a linked zip streams chunked)",
 			rec.Code, rec.Header().Get("Content-Length"))
@@ -224,13 +175,7 @@ func linkedEntry(t *testing.T, h http.Handler, id, rel string) struct {
 // source folder GONE, every route that walks it renders the unavailable
 // page, and the tile still comes back as itself.
 func TestALinkedDropsTileIsServedWithoutWalkingTheSource(t *testing.T) {
-	vol := seedLinkedVolume(t)
-	roots, err := linked.NewRoots(nil, []string{vol})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := testBackendWithRoots(t, roots)
-	h := New(b, "2.0.0", testDomain(t), nil)
+	h, b, vol := linkedTestAPI(t)
 	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
 		Folder: true, Media: true, Sources: []string{"photo/2024"}})
 	if err != nil {

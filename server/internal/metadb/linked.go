@@ -223,3 +223,66 @@ func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, 
 	})
 	return
 }
+
+// RekeySlugs rewrites every linked entry's key through rekey, so a slug
+// follows its file when the NAME the drop lists that file under changes. The
+// caller owns the naming rule (which source a path belongs to, and whether
+// the drop lists its sources under their base names); the database only
+// guarantees that the whole map moves in one transaction.
+//
+// Keys that do not move are written first and a moving key lands on top of
+// one, so an entry reachable under both names keeps the slug links were
+// copied with. A slug whose key is overwritten is dropped: two names cannot
+// share one entry.
+func (db *DB) RekeySlugs(dropID string, rekey func(rel string) string) error {
+	return db.write(func(tx *sql.Tx) error {
+		if !dropid.ValidID(dropID) {
+			return ErrNotFound
+		}
+		rows, err := tx.Query(`SELECT rel, slug FROM linked_slugs WHERE drop_id = ? ORDER BY rel`, dropID)
+		if err != nil {
+			return err
+		}
+		var rels, slugs []string
+		for rows.Next() {
+			var rel, slug string
+			if err := rows.Scan(&rel, &slug); err != nil {
+				rows.Close()
+				return err
+			}
+			rels = append(rels, rel)
+			slugs = append(slugs, slug)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		moved := make(map[string]string, len(rels))
+		changed := false
+		for i, rel := range rels {
+			if rekey(rel) == rel {
+				moved[rel] = slugs[i]
+			}
+		}
+		for i, rel := range rels {
+			key := rekey(rel)
+			if key == rel {
+				continue
+			}
+			changed = true
+			moved[key] = slugs[i]
+		}
+		if !changed {
+			return nil
+		}
+		if _, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ?`, dropID); err != nil {
+			return err
+		}
+		for rel, slug := range moved {
+			if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

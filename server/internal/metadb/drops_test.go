@@ -170,3 +170,25 @@ func TestCreateAndDeleteWakeSubscribers(t *testing.T) {
 		t.Fatal("no wake after delete")
 	}
 }
+
+// A drop that gains a folder reads as one: the flag says how a listing page
+// draws the drop, so an edit that changes what the drop points at can set it.
+func TestUpdateDropSetsTheFolderFlag(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "one", Owner: "alice", Sources: []string{"photos/a.jpg"}})
+	if d.Folder {
+		t.Fatalf("created as a folder: %+v", d)
+	}
+	got, err := db.UpdateDrop(d.ID, UpdateOptions{SetFolder: true, Folder: true})
+	if err != nil || !got.Folder {
+		t.Fatalf("set: %+v %v", got, err)
+	}
+	again, err := db.Drop(d.ID)
+	if err != nil || !again.Folder {
+		t.Fatalf("read back: %+v %v", again, err)
+	}
+	if got, err := db.UpdateDrop(d.ID, UpdateOptions{SetFolder: true, Folder: false}); err != nil || got.Folder {
+		t.Fatalf("clear: %+v %v", got, err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/linked"
@@ -229,6 +230,50 @@ func (h *handler) sourceListRefusal(u metadb.User, sources []string) (anyDir boo
 		names[base] = true
 	}
 	return anyDir, 0, "", ""
+}
+
+// realignSlugs moves a linked drop's slug map onto the names its NEW source
+// list produces. A drop of one folder lists that folder's entries bare; a
+// second source joining lists each source under its base name, and the last
+// extra source leaving un-prefixes the one that stays. The slug is keyed by
+// the name the drop LISTS an entry under, so without this every entry is
+// minted a fresh slug on the next read and every link copied before the edit
+// dies.
+//
+// Only a change in whether the drop prefixes moves anything: several sources
+// before and after list the same way, and so do one and one. A FILE source
+// lists as its own name either way, so nothing moves for it.
+func (h *handler) realignSlugs(id string, before, after []string) error {
+	prefixed := len(after) > 1
+	if len(before) > 1 == prefixed {
+		return nil
+	}
+	single := before
+	if len(after) == 1 {
+		single = after
+	}
+	if len(single) != 1 || h.roots == nil {
+		return nil
+	}
+	root, sub, err := h.roots.Open(single[0])
+	if err != nil {
+		return nil
+	}
+	st, err := root.Stat(sub)
+	root.Close()
+	if err != nil || !st.IsDir() {
+		return nil
+	}
+	base := path.Base(single[0]) + "/"
+	return h.db.RekeySlugs(id, func(rel string) string {
+		switch {
+		case prefixed && !strings.HasPrefix(rel, base):
+			return base + rel
+		case !prefixed && strings.HasPrefix(rel, base):
+			return strings.TrimPrefix(rel, base)
+		}
+		return rel
+	})
 }
 
 // sourceCollides answers whether an upload named rel would list on top of

@@ -508,7 +508,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	}
 	// Whether this server has at least one folder a linked drop may point
 	// at. The app shows its server picker only when this is true.
-	if h.st.LinkedRoots().Enabled() {
+	if h.roots.Enabled() {
 		out["sources"] = true
 	}
 	// The domain this server serves, so a client whose registry entry holds a

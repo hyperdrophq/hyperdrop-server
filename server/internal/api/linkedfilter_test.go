@@ -2,10 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 )
 
 type linkedView struct {
@@ -119,5 +123,129 @@ func TestLinkedEditRefusals(t *testing.T) {
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "source-exclusive") {
 		t.Fatalf("catch: %d %s", rec.Code, rec.Body)
 	}
-	_ = json.Marshal
+}
+
+// Removing a file from a folder that is already FIXED takes it off what the
+// drop shows, the same way it does on a live one, and the source stays fixed.
+func TestHidingOnAFixedSourceRemovesTheEntryAndKeepsItFixed(t *testing.T) {
+	h, _, vol := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	var made linkedView
+	unmarshal(t, rec, &made)
+	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+		`{"linked":{"photo/2024":{"fixed":true,"hide":["a.jpg"]}}}`)
+	var after linkedView
+	unmarshal(t, rec, &after)
+	if rec.Code != 200 {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	if len(after.Files) != 1 || after.Files[0].Path != "b.jpg" {
+		t.Fatalf("files = %+v, want b.jpg alone", after.Files)
+	}
+	if !after.Linked["photo/2024"].Fixed {
+		t.Fatalf("linked = %+v, want fixed", after.Linked)
+	}
+	// Fixed still means fixed: a file arriving in the folder afterwards is
+	// not in the list the drop was fixed with.
+	os.WriteFile(filepath.Join(vol, "photo/2024/c.jpg"), []byte("c"), 0o644)
+	var got linkedView
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	if len(got.Files) != 1 || got.Files[0].Path != "b.jpg" {
+		t.Fatalf("files = %+v, want b.jpg alone", got.Files)
+	}
+}
+
+// Each source of a drop shows its own walk minus its OWN filter: one fixed
+// and one live in the same drop stay that way.
+func TestTwoSourcesFilterIndependently(t *testing.T) {
+	h, _, vol := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
+		`{"sources":["photo/2024","public-drop"],"name":"two"}`)
+	var made linkedView
+	unmarshal(t, rec, &made)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+		`{"linked":{"public-drop":{"fixed":true},"photo/2024":{"hide":["a.jpg"]}}}`)
+	if rec.Code != 200 {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	os.WriteFile(filepath.Join(vol, "public-drop/late.html"), []byte("late"), 0o644)
+	os.WriteFile(filepath.Join(vol, "photo/2024/c.jpg"), []byte("c"), 0o644)
+	var got linkedView
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	want := map[string]bool{"2024/b.jpg": true, "2024/c.jpg": true, "public-drop/index.html": true}
+	if len(got.Files) != len(want) {
+		t.Fatalf("files = %+v, want %v", got.Files, want)
+	}
+	for _, f := range got.Files {
+		if !want[f.Path] {
+			t.Fatalf("files = %+v, want %v", got.Files, want)
+		}
+	}
+	if !got.Linked["public-drop"].Fixed || got.Linked["photo/2024"].Hidden != 1 {
+		t.Fatalf("linked = %+v", got.Linked)
+	}
+}
+
+// A source that leaves the drop takes its filter with it, so the same folder
+// added back later shows everything it holds.
+func TestReplacingSourcesForgetsTheirFilters(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	var made linkedView
+	unmarshal(t, rec, &made)
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+		`{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`); rec.Code != 200 {
+		t.Fatalf("hide: %d %s", rec.Code, rec.Body)
+	}
+	for _, sources := range []string{`["public-drop"]`, `["photo/2024"]`} {
+		if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+			`{"sources":`+sources+`}`); rec.Code != 200 {
+			t.Fatalf("sources %s: %d %s", sources, rec.Code, rec.Body)
+		}
+	}
+	var got linkedView
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	if len(got.Files) != 2 || len(got.Linked) != 0 {
+		t.Fatalf("got %+v, want the folder live again", got)
+	}
+}
+
+// A filter is refused rather than truncated, on both caps: a folder too big
+// to record cannot be fixed, and a hide list past the cap is turned away. A
+// truncated answer would claim to be the folder.
+func TestALinkedFilterIsRefusedRatherThanTruncated(t *testing.T) {
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
+	hide := make([]string, metadb.MaxFilterPaths+1)
+	for i := range hide {
+		hide[i] = fmt.Sprintf("gone/%d.txt", i)
+	}
+	body, err := json.Marshal(map[string]any{"linked": map[string]any{
+		"photo/2024": map[string]any{"hide": hide}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, string(body))
+	if rec.Code != 413 || errCode(t, rec.Body.String()) != "linked-filter-too-big" {
+		t.Fatalf("hide past the cap: %d %s", rec.Code, rec.Body)
+	}
+
+	big := filepath.Join(vol, "photo", "big")
+	if err := os.MkdirAll(big, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= linked.MaxWalk; i++ {
+		if err := os.WriteFile(filepath.Join(big, fmt.Sprintf("f%d.txt", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	huge := linkedDrop(t, b, "photo/big")
+	rec = doReq(t, h, "PATCH", "/api/drops/"+huge, testToken,
+		`{"linked":{"photo/big":{"fixed":true}}}`)
+	if rec.Code != 400 || errCode(t, rec.Body.String()) != "source-too-big-to-fix" {
+		t.Fatalf("fixing a folder the walk cannot hold: %d %s", rec.Code, rec.Body)
+	}
 }

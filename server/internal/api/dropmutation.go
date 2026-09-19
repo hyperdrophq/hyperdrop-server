@@ -103,7 +103,7 @@ func (h *handler) viewFrom(d metadb.Drop) dropView {
 // that only cancels or only schedules writes no row.
 func anyOption(o metadb.UpdateOptions) bool {
 	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry || o.SetMedia ||
-		o.SetListing || o.SetClosed || o.SetNote || o.SetNotify || o.SeenAt != nil
+		o.SetListing || o.SetClosed || o.SetNote || o.SetNotify || o.SetFolder || o.SeenAt != nil
 }
 
 // applyEdit validates one edit against the drop it names and applies it,
@@ -142,10 +142,15 @@ func (h *handler) applyEdit(v dropView, u metadb.User, req dropUpdate,
 	if v.Catch && (len(req.Linked) > 0 || req.Sources != nil) {
 		return refuse(http.StatusBadRequest, "source-exclusive", "a catch takes no sources")
 	}
+	// anyDir settles the folder flag below: a drop that points at a folder
+	// reads as one, whatever it was created from.
+	var sourcesHoldAFolder bool
 	if req.Sources != nil {
-		if _, status, code, msg := h.sourceListRefusal(u, *req.Sources); status != 0 {
+		anyDir, status, code, msg := h.sourceListRefusal(u, *req.Sources)
+		if status != 0 {
 			return refuse(status, code, msg)
 		}
+		sourcesHoldAFolder = anyDir
 	}
 	if v.Catch {
 		// A request's content is never published, so the publish-side fields
@@ -213,16 +218,28 @@ func (h *handler) applyEdit(v dropView, u metadb.User, req dropUpdate,
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	opts, actions := req.options(newName, passwordHash, ownerTTL, now)
+	// The flag says how a listing page draws the drop: a folder mark for a
+	// drop that holds a tree, a file mark for one file. Sources that hold a
+	// folder, several sources (each listing under its own name) and an
+	// upload beside them each make it a tree. It never goes back: a drop
+	// that has held several files is not one file again.
+	if req.Sources != nil {
+		folder := v.Folder || sourcesHoldAFolder || len(*req.Sources) > 1 || len(v.StoredFiles()) > 0
+		opts.SetFolder, opts.Folder = folder != v.Folder, folder
+	}
 	if req.CancelPending != "" {
 		if _, err := h.db.CancelScheduled(v.ID, req.CancelPending); err != nil {
 			return refuse(dbErrStatus(err))
 		}
 	}
 	// Sources first, so a source added in the same request is one the
-	// filters below can name. The drop's folder flag is settled at
-	// creation and stays as it was: it says how the listing page draws the
-	// drop, not what the drop currently points at.
+	// filters below can name, and the slug map is moved onto the names the
+	// new list produces BEFORE the rows change, so a link already copied
+	// keeps pointing at its file.
 	if req.Sources != nil {
+		if err := h.realignSlugs(v.ID, v.SourceList(), *req.Sources); err != nil {
+			return refuse(dbErrStatus(err))
+		}
 		if _, err := h.db.SetSources(v.ID, *req.Sources); err != nil {
 			return refuse(dbErrStatus(err))
 		}
@@ -288,7 +305,7 @@ func (h *handler) filterEdits(sources []string,
 // rather than pinned to a window of itself, which would hide the rest of it
 // without saying so.
 func (h *handler) walkSource(source string) ([]string, int, string, string) {
-	l, readable := linked.Compose(h.roots, []linked.SourceSpec{{Path: source}}, metadb.MaxFilterPaths)
+	l, readable := linked.Compose(h.roots, []linked.SourceSpec{{Path: source}}, linked.MaxWalk)
 	if !readable {
 		return nil, http.StatusNotFound, "not-found", "drop not found"
 	}
