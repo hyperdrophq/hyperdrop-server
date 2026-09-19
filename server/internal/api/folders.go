@@ -38,8 +38,8 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 	if h.refuseSourceName(w, v, rel) {
 		return
 	}
-	if folderExists(v, rel) {
-		writeErrorCode(w, http.StatusBadRequest, "path-taken", "folder "+rel+" exists")
+	if msg := folderTaken(v, rel); msg != "" {
+		writeErrorCode(w, http.StatusBadRequest, "path-taken", msg)
 		return
 	}
 	out, err := h.db.AddFolder(v.ID, rel)
@@ -50,24 +50,30 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out), u.IsAdmin()))
 }
 
-// folderExists reports whether the drop already holds the folder at rel,
-// through a record of its own or through an entry standing beneath it. The
-// rows take a second record over an existing tree without complaint; the
-// route does not, because a client creating a folder is asking for a NEW
-// one and a silent success would leave it believing it made the name it
-// typed. A file ABOVE rel is the rows' own refusal.
-func folderExists(v dropView, rel string) bool {
+// folderTaken answers why the drop cannot take a new folder at rel, or ""
+// when it can: a file STANDS there, or the folder already exists through a
+// record of its own or through an entry beneath it. The rows take a second
+// record over an existing tree without complaint; the route does not,
+// because a client creating a folder is asking for a NEW one and a silent
+// success would leave it believing it made the name it typed. A file ABOVE
+// rel is the rows' own refusal.
+func folderTaken(v dropView, rel string) string {
+	for _, f := range v.Files {
+		if f.Path == rel {
+			return rel + " is a file"
+		}
+	}
 	for _, f := range v.Files {
 		if linked.Under(f.Path, rel) {
-			return true
+			return "folder " + rel + " exists"
 		}
 	}
 	for _, d := range v.Folders {
 		if linked.Under(d, rel) {
-			return true
+			return "folder " + rel + " exists"
 		}
 	}
-	return false
+	return ""
 }
 
 // deleteFolder removes the explicit folder records at a path and beneath

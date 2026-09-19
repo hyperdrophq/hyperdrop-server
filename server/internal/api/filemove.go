@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
@@ -67,7 +68,10 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	// are still at the old one, and the next move of the same entry, or the
 	// stalled sweep, resolves it. Serving one path from the other's bytes
 	// would be worse than an error the caller can retry.
-	if err := h.fs.Rename(v.ID, from, to); err != nil {
+	//
+	// Nothing on disk at `from` is not a failure: a folder RECORD has no
+	// directory of its own, so a move of empty folders moves rows alone.
+	if err := h.fs.Rename(v.ID, from, to); err != nil && !errors.Is(err, dropfs.ErrNotFound) {
 		log.Printf("move %s %s to %s: %v", v.ID, from, to, err)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

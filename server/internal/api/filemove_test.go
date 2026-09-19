@@ -69,6 +69,23 @@ func TestMoveFolderCarriesTheEntryPage(t *testing.T) {
 	}
 }
 
+// A folder holding nothing but folder RECORDS has no directory of its own,
+// so the move is rows alone and must still answer 200.
+func TestMoveAFolderThatOnlyExistsAsARecord(t *testing.T) {
+	h := newTestAPI(t)
+	id := createDrop(t, h, "docs")
+	if code, body := mkdirReq(t, h, id, testToken, "empty"); code != 200 {
+		t.Fatalf("create folder = %d %s", code, body)
+	}
+	code, body := moveReq(t, h, id, testToken, "empty", "moved")
+	if code != 200 {
+		t.Fatalf("move = %d %s", code, body)
+	}
+	if !strings.Contains(body, `"folders":["moved"]`) {
+		t.Errorf("folders after the move: %s", body)
+	}
+}
+
 func TestMoveFileRefusals(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")

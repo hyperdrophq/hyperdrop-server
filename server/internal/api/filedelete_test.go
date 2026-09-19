@@ -89,6 +89,12 @@ func TestDeleteFileRefusals(t *testing.T) {
 	if rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/nope.txt", alice, ""); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown path = %d", rec.Code)
 	}
+	// ServeMux hands a wildcard its percent-DECODED value, so a route that
+	// believes it holds a clean relpath can be reached with a dot segment
+	// in it; the refusal comes before the rows are touched.
+	if rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/%2e%2e/a.txt", alice, ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("unclean path = %d, want 400", rec.Code)
+	}
 	rec := doReq(t, h, "GET", "/api/drops/"+id, alice, "")
 	if !strings.Contains(rec.Body.String(), "a.txt") {
 		t.Errorf("drop lost its file to a refused delete: %s", rec.Body)

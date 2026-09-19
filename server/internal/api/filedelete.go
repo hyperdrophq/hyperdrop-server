@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -18,6 +19,10 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := r.PathValue("path")
+	if !dropid.ValidRelPath(rel) {
+		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
+		return
+	}
 	// A linked entry lives on the server's own disk: the drop can drop
 	// the source, never the file. A stored file beside it deletes as ever.
 	if f, held := v.FileByPath(rel); held && f.Linked {
