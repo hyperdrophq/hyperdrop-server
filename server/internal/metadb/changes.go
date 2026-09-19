@@ -115,6 +115,9 @@ func (db *DB) Since(cursor, owner string, admin bool, limit int) (b Batch, err e
 			c.At = fromNS(at)
 			b.Changes = append(b.Changes, c)
 		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		if len(b.Changes) > limit {
 			b.Changes = b.Changes[:limit]
 			b.More = true

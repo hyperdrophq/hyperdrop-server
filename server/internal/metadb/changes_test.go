@@ -95,3 +95,29 @@ func TestSinceAnswersResetForGarbageAndPrunedCursors(t *testing.T) {
 		t.Fatalf("cursor is decimal seq: %q", mid)
 	}
 }
+
+func TestCursorAfterATotalPruneDoesNotReset(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	time.Sleep(20 * time.Millisecond)
+	cut := time.Now()
+	n, err := db.PruneChanges(cut)
+	if err != nil || n < 1 {
+		t.Fatalf("pruned %d, %v", n, err)
+	}
+	cursor, err := db.Cursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor == "0" {
+		t.Fatalf("cursor after a total prune must be the pruned watermark, not zero: %q", cursor)
+	}
+	if _, err := strconv.ParseInt(cursor, 10, 64); err != nil {
+		t.Fatalf("cursor is decimal seq: %q", cursor)
+	}
+	b, err := db.Since(cursor, "alice", false, 10)
+	if err != nil || b.Reset || len(b.Changes) != 0 {
+		t.Fatalf("since the watermark: %+v, %v", b, err)
+	}
+}
