@@ -9,7 +9,7 @@ import (
 
 // Brute-force lockout for the public password routes: an IP that guesses
 // wrong pwFailLimit times within pwFailWindow is refused further password
-// verification for pwBlockFor. In-memory by design — a restart clears it,
+// verification for pwBlockFor. In-memory by design: a restart clears it,
 // which is fine for this threat model (bcrypt + the compare cap already make
 // guessing slow; this adds the hard stop).
 const (
@@ -99,7 +99,7 @@ func (l *pwLimiter) fail(ip string, now time.Time) {
 	}
 }
 
-// success clears the IP's history — the legitimate owner typo-ing a few
+// success clears the IP's history: the legitimate owner typo-ing a few
 // times must not inch toward a block forever.
 func (l *pwLimiter) success(ip string) {
 	l.mu.Lock()

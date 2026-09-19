@@ -25,9 +25,9 @@ func manifestBody(t *testing.T, n int) string {
 	return string(body)
 }
 
-// A manifest past the entry limit is refused AS a manifest problem. It used to
-// be silently truncated by a LimitReader and reported as "invalid JSON", which
-// is how a 765k-file folder drop failed — with an error that pointed nowhere.
+// A manifest past the entry limit is refused AS a manifest problem: silent
+// truncation by a LimitReader, reported as "invalid JSON", is the error that
+// points nowhere, and a 765k-file folder drop is what walks into it.
 func TestCreateDropRejectsOversizedManifestClearly(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 
@@ -63,7 +63,7 @@ func TestCreateDropRejectsOversizedManifestClearly(t *testing.T) {
 	}
 }
 
-// A manifest at the limit still works — the cap is a guard rail, not a wall in
+// A manifest at the limit still works: the cap is a guard rail, not a wall in
 // front of ordinary folder drops.
 func TestCreateDropAcceptsManifestAtTheLimit(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)

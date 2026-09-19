@@ -6,7 +6,7 @@ import (
 )
 
 // Per-account throttle on drop CREATION. Uploads are deliberately not
-// throttled — they're bounded by the owner's quota, and a folder drop is one
+// throttled: they're bounded by the owner's quota, and a folder drop is one
 // PUT per file, so a rate limit there would break a legitimate 500-file
 // upload. Creating drops is the cheap operation that no quota bounds: an
 // empty drop costs a directory and a meta write, and empty drops are only
@@ -14,7 +14,7 @@ import (
 //
 // Token bucket per username: burst absorbs normal use (drop a batch of files
 // in a minute and nothing notices), the refill rate is what a script hits.
-// In-memory like the password lockout — a restart forgiving the counters is
+// In-memory like the password lockout: a restart forgiving the counters is
 // fine for this threat model.
 const (
 	createBurst      = 30
@@ -71,7 +71,7 @@ func (l *createLimiter) allow(user string, now time.Time) (retryAfter time.Durat
 	return 0, true
 }
 
-// pruneLocked drops buckets that have refilled completely — they carry no
+// pruneLocked drops buckets that have refilled completely: they carry no
 // information a fresh bucket wouldn't.
 func (l *createLimiter) pruneLocked(now time.Time) {
 	if len(l.byUser) <= createPruneAbove && now.Sub(l.lastPrune) < time.Hour {

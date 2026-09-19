@@ -4,7 +4,7 @@ import "testing"
 
 // Uploaded bytes are served from their own hostname, because a file a user
 // uploaded is untrusted content: an .html or .svg is served inline, and on
-// the app's own origin its script would run first-party — able to ride the
+// the app's own origin its script would run first-party, able to ride the
 // hd_ access cookies and to draw a pixel-perfect copy of the password form
 // under the real domain and certificate.
 
@@ -22,7 +22,7 @@ func TestFileOriginIsASubdomainOfTheAppOrigin(t *testing.T) {
 }
 
 // Without a domain (the development escape hatch) there is one host and
-// nothing to split — every route has to keep answering on it.
+// nothing to split: every route has to keep answering on it.
 func TestNoDomainMeansNoSplit(t *testing.T) {
 	o := OriginsFor("")
 	if o.Split() {
@@ -47,7 +47,7 @@ func TestPayloadRoutesBelongToTheFileOrigin(t *testing.T) {
 	}
 }
 
-// Our OWN HTML — the listing, the note decrypt page, the password form — is
+// Our OWN HTML (the listing, the note decrypt page, the password form) is
 // what an uploaded page would want to impersonate or read, so it is pinned to
 // the app origin. The status POLL is not a page and is deliberately not
 // pinned: the file-origin waiting page fetches it relatively, and a 308 is a
@@ -70,7 +70,7 @@ func TestOurOwnPagesBelongToTheAppOrigin(t *testing.T) {
 }
 
 // The API is Bearer-authenticated and reads no cookie, so an uploaded page
-// calling it has no more power than curl — while pinning it would break the
+// calling it has no more power than curl, while pinning it would break the
 // client dialling the bare IP before DNS resolves (post-install login,
 // migration import, the LAN shortcut).
 func TestAPIAnswersOnAnyHost(t *testing.T) {

@@ -33,7 +33,7 @@ func TestPWLimiterWindowExpiry(t *testing.T) {
 	ip := "203.0.113.9"
 
 	// pwFailLimit-1 old failures fall out of the 1 h window before the next
-	// one lands — a slow trickle never blocks.
+	// one lands, so a slow trickle never blocks.
 	for i := 0; i < pwFailLimit-1; i++ {
 		l.fail(ip, t0)
 	}

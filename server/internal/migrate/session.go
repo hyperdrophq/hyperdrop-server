@@ -21,8 +21,8 @@ var ErrSessionBusy = errors.New("another server is already migrating into this o
 // Its token deliberately does NOT live in users/: the import overwrites that
 // directory with the source's accounts, so a device token would be destroyed by
 // the very call that needs it and every request after it would 401
-// mid-migration. Keeping it here also makes it least-privilege — it grants
-// /api/migrate/* and nothing else — and short-lived, since Close ends it.
+// mid-migration. Keeping it here also makes it least-privilege (it grants
+// /api/migrate/* and nothing else) and short-lived, since Close ends it.
 type Session struct {
 	Token          string    `json:"token"`
 	SourceServerID string    `json:"sourceServerID"`
@@ -60,7 +60,7 @@ func (ss *SessionStore) Current() (Session, bool) {
 }
 
 // Open starts an import session, or resumes the existing one when the same
-// source comes back — which is what lets a source that restarted mid-migration
+// source comes back, which is what lets a source that restarted mid-migration
 // finish its own work. A DIFFERENT source is refused with ErrSessionBusy.
 func (ss *SessionStore) Open(sourceServerID string, bytesExpected, dropsExpected int64) (Session, error) {
 	ss.mu.Lock()
@@ -70,7 +70,7 @@ func (ss *SessionStore) Open(sourceServerID string, bytesExpected, dropsExpected
 	case ok && s.SourceServerID != sourceServerID:
 		return Session{}, ErrSessionBusy
 	case ok:
-		// Same source, refreshed totals — keep the token it is already using.
+		// Same source, refreshed totals: keep the token it is already using.
 	default:
 		buf := make([]byte, 32)
 		if _, err := rand.Read(buf); err != nil {
@@ -116,7 +116,7 @@ func (ss *SessionStore) Close() error {
 	return err
 }
 
-// writeSync is tmp + fsync + rename at 0600 — both files it serves hold bearer
+// writeSync is tmp + fsync + rename at 0600, and both files it serves hold bearer
 // tokens, so neither may be world-readable.
 func writeSync(path string, data []byte) error {
 	return fsatomic.Write(path, data, 0o600)

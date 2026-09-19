@@ -40,7 +40,7 @@ func zstdEncode(b *testing.B, data []byte) []byte {
 	return buf.Bytes()
 }
 
-// BenchmarkUploadDecode measures the upload path's zstd decode — the pooled
+// BenchmarkUploadDecode measures the upload path's zstd decode: the pooled
 // single-concurrency decoder from api.go, reading exactly as uploadFile does.
 // Reported b/s are ORIGINAL bytes per second, i.e. the rate at which a
 // compressed upload can be turned back into stored content.
@@ -50,16 +50,16 @@ func zstdEncode(b *testing.B, data []byte) []byte {
 //	text/8MiB            ~14.6 GB/s
 //	incompressible/8MiB  ~12.7 GB/s   (a stored frame is nearly a memcpy)
 //	text/64KiB            ~3.5 GB/s   (per-request overhead, not throughput)
-//	Parallel (18 procs)  ~116 GB/s aggregate — it scales linearly with cores
+//	Parallel (18 procs)  ~116 GB/s aggregate, and it scales linearly with cores
 //
 // Conclusion, which is why there is NO decoderSem next to bcryptSem/zipSem:
 // a 1 Gbit/s NIC delivers ~0.125 GB/s, so even after allowing an order of
-// magnitude for the 1–2 vCPU boxes this actually ships to, decode still runs
-// ~10–100× faster than bytes can arrive. Concurrent uploads contend for
+// magnitude for the 1 to 2 vCPU boxes this actually ships to, decode still
+// runs 10 to 100 times faster than bytes can arrive. Concurrent uploads contend for
 // bandwidth and disk long before CPU, and the parallel case shows no
 // contention to cap anyway (the sync.Pool already bounds allocation, and each
 // decoder is WithDecoderConcurrency(1), so N uploads cost N cores at worst).
-// Re-run this before adding a cap — the reason to add one would be numbers
+// Re-run this before adding a cap: the reason to add one would be numbers
 // that stopped looking like these, not a hunch.
 func BenchmarkUploadDecode(b *testing.B) {
 	cases := []struct {

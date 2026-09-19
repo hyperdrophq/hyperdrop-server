@@ -11,7 +11,7 @@ import (
 // straight out of the container's atoms.
 //
 // This decodes NOTHING. It walks the box tree to `moov/mvhd` (duration) and
-// `moov/trak/tkhd` (track dimensions) and reads a few integers — the same
+// `moov/trak/tkhd` (track dimensions) and reads a few integers, the same
 // class of information as the file's name and size, which cards already
 // carry. No frame is ever decoded, so no untrusted video data reaches a
 // decoder and the server keeps needing nothing but the Go standard library.
@@ -29,7 +29,7 @@ type mp4Info struct {
 // simply reports nothing rather than costing a long read.
 const mp4ScanLimit = 8 << 20
 
-// mp4MaxBoxes bounds the number of boxes visited — a malformed or hostile
+// mp4MaxBoxes bounds the number of boxes visited: a malformed or hostile
 // file must not be able to spin this walk.
 const mp4MaxBoxes = 4096
 
@@ -69,7 +69,7 @@ func walkMP4(r io.ReaderAt, off, size int64, visited *int, info *mp4Info) error 
 		body := off + 8
 		switch boxSize {
 		case 0:
-			// "to end of file" — only meaningful for the last box; treat the
+			// "to end of file", only meaningful for the last box; treat the
 			// remaining window as its body.
 			boxSize = end - off
 		case 1:
@@ -99,8 +99,8 @@ func walkMP4(r io.ReaderAt, off, size int64, visited *int, info *mp4Info) error 
 	return nil
 }
 
-// readMVHD takes the movie duration: version(1)+flags(3), then times —
-// 32-bit fields in version 0, 64-bit in version 1.
+// readMVHD takes the movie duration: version(1)+flags(3), then times, which
+// are 32-bit fields in version 0 and 64-bit in version 1.
 func readMVHD(r io.ReaderAt, off, size int64, info *mp4Info) {
 	if size < 20 {
 		return
@@ -133,7 +133,7 @@ func readMVHD(r io.ReaderAt, off, size int64, info *mp4Info) {
 }
 
 // readTKHD takes the DISPLAY dimensions of the first track that has any
-// (16.16 fixed point at the end of the box) — an audio track reports 0×0 and
+// (16.16 fixed point at the end of the box). An audio track reports 0×0 and
 // is skipped, and a second video track can't overwrite the first.
 func readTKHD(r io.ReaderAt, off, size int64, info *mp4Info) {
 	if info.Width > 0 || size < 84 {

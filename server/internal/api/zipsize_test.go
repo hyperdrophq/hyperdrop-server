@@ -15,7 +15,7 @@ import (
 )
 
 // The predictor must agree byte-for-byte with the writer zipDrop actually
-// uses — same headers, store mode, streaming data descriptors.
+// uses: same headers, store mode, streaming data descriptors.
 func TestZipTotalSizeMatchesRealWriter(t *testing.T) {
 	cases := [][]struct {
 		name string
@@ -54,7 +54,7 @@ func TestZipTotalSizeMatchesRealWriter(t *testing.T) {
 func TestZipTotalSizeBailsOnZip64(t *testing.T) {
 	now := time.Now()
 	if _, ok := zipTotalSize([]fileView{{File: metadb.File{Path: "huge.bin", Size: 5 << 30}}}, now); ok {
-		t.Fatal("a ≥4GiB file needs zip64 records — predictor must bail")
+		t.Fatal("a 4 GiB or larger file needs zip64 records: predictor must bail")
 	}
 	// Files individually fine, total over the 4 GiB offset boundary.
 	many := []fileView{
@@ -62,7 +62,7 @@ func TestZipTotalSizeBailsOnZip64(t *testing.T) {
 		{File: metadb.File{Path: "b.bin", Size: 2 << 30}},
 	}
 	if _, ok := zipTotalSize(many, now); ok {
-		t.Fatal("a ≥4GiB archive needs zip64 records — predictor must bail")
+		t.Fatal("a 4 GiB or larger archive needs zip64 records: predictor must bail")
 	}
 }
 

@@ -81,7 +81,7 @@ func TestCreateDropWithReservation(t *testing.T) {
 		t.Fatalf("fitting reservation: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Second upload of 200 no longer fits (only 100 usable) → 507 and NO drop left behind.
+	// Second upload of 200 does not fit (only 100 usable): 507 and NO drop left behind.
 	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"name":"b","reserveBytes":200}`)
 	if rec.Code != 507 {
 		t.Fatalf("overcommit must 507, got %d %s", rec.Code, rec.Body.String())

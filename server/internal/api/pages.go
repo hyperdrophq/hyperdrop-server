@@ -37,10 +37,9 @@ var pageFS embed.FS
 // rather than a refactor, so each page states its own and the difference is
 // visible where it is chosen.
 //
-// Byte-identical copies of "mark" used to sit in listing.go and waiting.go
-// while a third page could not reach either, and rendered a flat rectangle
-// where every other page has the gradient. One definition is what stops that
-// recurring.
+// Byte-identical copies of "mark" sitting in listing.go and waiting.go leave
+// a third page able to reach neither, rendering a flat rectangle where every
+// other page has the gradient. One definition is what stops that.
 const brandPartials = `
 {{define "brandTokens"}}--ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
   --indigo: #6B52F2; --sky: #1CADF8;{{end}}

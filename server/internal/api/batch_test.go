@@ -185,11 +185,11 @@ func TestBatchStopsAtQuotaAndReportsCommitted(t *testing.T) {
 		} `json:"files"`
 	}
 	unmarshal(t, rec, &out)
-	// The CODE is what clients branch on, never the prose. The batch route
-	// used to answer with prose only, so a quota stop here was indistinguishable
-	// from any other failure while the single-file route reported it properly.
+	// The CODE is what clients branch on, never the prose. A batch route that
+	// answers with prose alone makes a quota stop here indistinguishable from
+	// any other failure while the single-file route reports it properly.
 	if out.Code != "quota" {
-		t.Errorf("code = %q, want \"quota\" — same as the single-file route", out.Code)
+		t.Errorf("code = %q, want \"quota\": same as the single-file route", out.Code)
 	}
 	if out.Committed != 2 || len(out.Files) != 2 {
 		t.Fatalf("want the 2 files that fit reported as committed, got %d: %s", out.Committed, rec.Body)
@@ -251,7 +251,7 @@ func TestBatchRejectsNonRegularAndSkipsDirs(t *testing.T) {
 	}
 }
 
-// Escaping paths are refused by the store's own validation, exactly as for a PUT.
+// Escaping paths are refused by the server's own validation, exactly as for a PUT.
 func TestBatchRefusesEscapingPaths(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"evil"}`)

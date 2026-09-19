@@ -8,7 +8,7 @@ import (
 
 // A file somebody uploaded is untrusted content. `/view` serves it INLINE
 // with the type its extension implies, so an .html or an .svg is a live web
-// page — and on the app's own origin its script would be first-party: able to
+// page, and on the app's own origin its script would be first-party: able to
 // ride the hd_ access cookies of any drop the viewer had unlocked, and to
 // draw a pixel-perfect copy of the password form under the real domain and
 // the real certificate.
@@ -57,8 +57,8 @@ func OriginsFor(domain string) Origins {
 func (o Origins) Split() bool { return o.App != "" && o.File != "" }
 
 // CookieDomain is the Domain attribute for the drop access cookie. It has to
-// cover BOTH hosts — a viewer unlocks a protected drop on the app origin and
-// then downloads its files from the file origin — so the cookie is scoped to
+// cover BOTH hosts, because a viewer unlocks a protected drop on the app origin
+// and then downloads its files from the file origin, so the cookie is scoped to
 // the registrable domain rather than being host-only. Empty means host-only,
 // which is right when there is no split.
 func (o Origins) CookieDomain() string {

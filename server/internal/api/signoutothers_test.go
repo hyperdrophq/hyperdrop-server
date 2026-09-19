@@ -5,10 +5,11 @@ import (
 	"testing"
 )
 
-// Mass revocation used to be an unavoidable SIDE EFFECT of changing a password.
-// It is now a choice, and the choice defaults to revoking: the usual reason to
-// change a password is that it may have leaked, and an intruder who already
-// logged in holds a token that would otherwise outlive the change.
+// Mass revocation is a CHOICE alongside a password change rather than an
+// unavoidable side effect of one, and the choice defaults to revoking: the
+// usual reason to change a password is that it may have leaked, and an
+// intruder who already logged in holds a token that would otherwise outlive
+// the change.
 func TestAnUnstatedPasswordChangeStillSignsOtherDevicesOut(t *testing.T) {
 	h := newTestAPI(t)
 	other := loginWithLabel(t, h, "other-mac")

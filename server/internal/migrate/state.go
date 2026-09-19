@@ -16,9 +16,9 @@ const (
 	PhaseBulk      Phase = "bulk"
 	PhaseDelta     Phase = "delta"
 	// PhaseCopied: the copy has converged and the source is still live and
-	// writable. Deliberately NOT Active — leaving Run parked in "delta" made
+	// writable. Deliberately NOT Active: leaving Run parked in "delta" makes
 	// the migration look permanently in progress, so a second delta pass and
-	// the cutover were both refused with 409 "already running".
+	// the cutover are both refused with 409 "already running".
 	PhaseCopied    Phase = "copied"
 	PhaseCutover   Phase = "cutover"
 	PhaseDone      Phase = "done"
@@ -51,7 +51,7 @@ type State struct {
 	UpdatedAt  time.Time `json:"updatedAt,omitempty"`
 }
 
-// Active reports whether work is in flight — the guard that stops a second
+// Active reports whether work is in flight, the guard that stops a second
 // migration starting on top of a running one.
 func (st State) Active() bool {
 	switch st.Phase {
@@ -65,7 +65,7 @@ func (st State) Active() bool {
 // state rather than an error: a torn write must not wedge the server at boot,
 // and idle is the safe interpretation (the source simply serves normally).
 //
-// The one thing this must not lose is ReadOnly — which is why SaveState writes
+// The one thing this must not lose is ReadOnly, which is why SaveState writes
 // tmp + fsync + rename, so the file is never observed half-written.
 func LoadState(path string) (State, error) {
 	data, err := os.ReadFile(path)

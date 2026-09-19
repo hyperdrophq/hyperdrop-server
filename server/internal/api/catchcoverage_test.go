@@ -18,7 +18,7 @@ import (
 // through it: a route that reaches for `visibleDropAny` (or reads the drop
 // directly) still answers, it just answers with content that was never meant
 // to be public. That is the same open-and-silent shape the origin split has,
-// and it is answered the same way — by walking the mux rather than by keeping
+// and it is answered the same way: by walking the mux rather than by keeping
 // a hand-written list of paths in step with it.
 type catchExposure int
 

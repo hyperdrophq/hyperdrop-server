@@ -92,7 +92,7 @@ func TestFileDownloadsAreNotCompressed(t *testing.T) {
 		t.Fatalf("download → %d", rec.Code)
 	}
 	if enc := rec.Header().Get("Content-Encoding"); enc != "" {
-		t.Fatalf("download was encoded as %q — breaks Content-Length and Range", enc)
+		t.Fatalf("download was encoded as %q: breaks Content-Length and Range", enc)
 	}
 	if rec.Header().Get("Content-Length") == "" {
 		t.Error("download lost its Content-Length")

@@ -114,7 +114,7 @@ func newTestAPIParts(t *testing.T) (http.Handler, *handler) {
 	return hd.routes(), hd
 }
 
-// testDomain is the domain manager most handler tests pass to New — TLS
+// testDomain is the domain manager most handler tests pass to New: TLS
 // mode (a public IP) with no domain configured.
 func testDomain(t *testing.T) *domain.Manager {
 	t.Helper()
@@ -132,7 +132,7 @@ func testDomain(t *testing.T) *domain.Manager {
 // whatever name it was asked for, so a caller that goes through Take (a PUT
 // with no token) succeeds the same way a real, uncontested claim would. The
 // updater is stopped in cleanup: a run loop still ticking after the test
-// function returns races the store's own writes against the harness
+// function returns races the ddns state's own writes against the harness
 // removing the TempDir underneath it.
 func testDDNS(t *testing.T) (*ddns.Updater, *atomic.Int32) {
 	t.Helper()

@@ -19,12 +19,12 @@ import (
 )
 
 var (
-	ErrNoTLS     = errors.New("server has no public IP — a domain needs the HTTPS (public IPv4) mode")
+	ErrNoTLS     = errors.New("server has no public IP: a domain needs the HTTPS (public IPv4) mode")
 	ErrBadDomain = errors.New("invalid domain")
 )
 
 // ErrNotPointing: the domain's A records don't (yet) include the server's
-// public IP — DNS not created or not propagated.
+// public IP: DNS not created or not propagated.
 type ErrNotPointing struct {
 	Domain, IP string
 	Got        []string
@@ -35,15 +35,15 @@ func (e *ErrNotPointing) Error() string {
 	if len(e.Got) > 0 {
 		got = "resolves to " + strings.Join(e.Got, ", ")
 	}
-	return fmt.Sprintf("%s does not point at this server yet (%s, need %s) — check the DNS record and allow time to propagate", e.Domain, got, e.IP)
+	return fmt.Sprintf("%s does not point at this server yet (%s, need %s): check the DNS record and allow time to propagate", e.Domain, got, e.IP)
 }
 
-// Manager is the domain state machine. Zero value is not usable — construct
+// Manager is the domain state machine. Zero value is not usable: construct
 // with Load.
 type Manager struct {
 	Path string // persistence file, <dataDir>/domain
 	IP   string // server public IPv4; "" = plain-HTTP mode, domains refused
-	// BehindNAT: HTTPS mode with no LOCAL public IP — the router holds the
+	// BehindNAT: HTTPS mode with no LOCAL public IP, so the router holds the
 	// address and forwards 80/443 here (the Synology package). Adopt works
 	// without an IP then; Set cannot (its points-here check needs a
 	// reference address), so runtime domain changes go through adopt.
@@ -138,7 +138,7 @@ func (m *Manager) CertStatus() map[string]CertState {
 }
 
 // Load reads the persisted domain (missing file = none configured). An
-// invalid persisted value is dropped, not fatal — a corrupted file in the
+// invalid persisted value is dropped, not fatal: a corrupted file in the
 // data volume must never crash-loop the whole drop server at boot.
 func Load(path, ip string) (*Manager, error) {
 	m := &Manager{Path: path, IP: ip}
@@ -182,7 +182,7 @@ func (m *Manager) Current() string {
 // manage certificate → persist. An error at ANY stage leaves the
 // configured state unchanged (an error response never hides a committed
 // mutation); a synchronous Manage failure with a fsync'd file would be the
-// worse inconsistency, so persistence comes last — if the write itself
+// worse inconsistency, so persistence comes last: if the write itself
 // fails, the extra managed cert is inert and vanishes on restart.
 func (m *Manager) Set(ctx context.Context, d string) error {
 	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
@@ -209,13 +209,13 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 	return nil
 }
 
-// Adopt configures the domain WITHOUT the points-here pre-check — the
+// Adopt configures the domain WITHOUT the points-here pre-check, for the
 // migration handover, and the one case where that check is exactly backwards.
 //
 // Set's check exists so nobody can claim a domain they do not control. During a
-// cutover the DNS record still points at the SOURCE, and it is the source —
-// which does control the domain, and is handing over a certificate it already
-// holds for it — that asks this server to take it on. Requiring the record to
+// cutover the DNS record still points at the SOURCE, and it is the source,
+// which does control the domain and is handing over a certificate it already
+// holds for it, that asks this server to take it on. Requiring the record to
 // have moved first is a deadlock: the record cannot move until this server can
 // serve the domain, and it cannot serve it until the record moves.
 //

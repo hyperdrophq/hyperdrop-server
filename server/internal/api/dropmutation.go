@@ -14,9 +14,8 @@ import (
 )
 
 // The pieces every drop-mutating handler needs. createDrop, updateDrop and
-// patchLiveDrop each used to carry their own copy, which is how the opens
-// rule ended up spelled three times with three different levels of
-// completeness.
+// patchLiveDrop share one copy: three copies is how the opens rule ends up
+// spelled three times with three different levels of completeness.
 
 // linkOpens is the state of the ONE question a drop's View link answers: the
 // file itself, the file listing, a page in the drop, or a gallery. A catch

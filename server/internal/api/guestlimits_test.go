@@ -15,7 +15,7 @@ import (
 
 // Handing out an account with no quota is what lets a guest fill the disk (an
 // unset limit skips the per-owner admission check), so creation refuses to
-// guess — the admin must decide, including deliberately choosing "no limit".
+// guess: the admin must decide, including deliberately choosing "no limit".
 func TestCreateUserRequiresAQuotaDecision(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 
@@ -98,7 +98,7 @@ func TestDropCreateRateLimitPerUser(t *testing.T) {
 		t.Fatalf("Retry-After = %q", ra)
 	}
 
-	// One account's limit is its own — bob is unaffected…
+	// One account's limit is its own, so bob is unaffected…
 	if rec := doReq(t, h, "POST", "/api/drops", bobTok, `{}`); rec.Code != http.StatusCreated {
 		t.Fatalf("bob blocked by alice's limit: %d %s", rec.Code, rec.Body)
 	}
@@ -177,7 +177,7 @@ func TestFairSemPerOwnerCap(t *testing.T) {
 }
 
 // A guest can trigger a 507 at will, so its text must not report server-wide
-// free space — /api/usage is admin-only for the same reason.
+// free space: /api/usage is admin-only for the same reason.
 func TestNoSpaceMessageHidesServerNumbersFromGuests(t *testing.T) {
 	detail := dropfs.ErrNoSpace
 	if got := spaceMessage(detail, false); got == detail.Error() {

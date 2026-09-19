@@ -28,9 +28,8 @@ func TestDeleteFileRemovesEntryAndKillsItsLink(t *testing.T) {
 	}
 }
 
-// Content another drop hardlinks must survive one drop's file delete: the
-// store is content-addressed, and removing a hardlink is not removing the
-// blob.
+// The same content in another drop must survive one drop's file delete: each
+// drop holds its own copy, and a delete reaches only the drop it names.
 func TestDeleteFileKeepsContentSharedWithAnotherDrop(t *testing.T) {
 	h := newTestAPI(t)
 	one := createDrop(t, h, "one")
@@ -48,7 +47,7 @@ func TestDeleteFileKeepsContentSharedWithAnotherDrop(t *testing.T) {
 }
 
 // Removing the entry the drop's link opened drops the link back to the
-// file listing rather than pointing at a page that no longer exists.
+// file listing rather than pointing at a page that does not exist.
 func TestDeleteFileClearsADanglingEntry(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	id := createDrop(t, h, "site")

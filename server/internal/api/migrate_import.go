@@ -1,7 +1,8 @@
 // Destination side of a server-to-server migration: the routes that accept
 // another server's data. Every route but the session handshake is authorised by
-// the session token, never a device token — the users import overwrites users/,
-// so a device token would be destroyed by the very call that depends on it.
+// the session token, never a device token: the users import replaces every
+// account, so a device token would be destroyed by the very call that depends
+// on it.
 package api
 
 import (
@@ -334,7 +335,7 @@ func (m *migration) migrateState(w http.ResponseWriter, r *http.Request) {
 // challenge needs the DNS that needs a working box).
 func (m *migration) writeCertAssets(certs map[string]string) error {
 	for rel, b64 := range certs {
-		// filepath.IsLocal(".") is true — reject the dot segment explicitly.
+		// filepath.IsLocal(".") is true, so reject the dot segment explicitly.
 		if rel == "." || !filepath.IsLocal(rel) {
 			return fmt.Errorf("refusing cert asset path %q", rel)
 		}
@@ -354,7 +355,7 @@ func (m *migration) writeCertAssets(certs map[string]string) error {
 }
 
 // decodeBody returns the request body, transparently zstd-decoded, and reports
-// whether it was decoded — a decoded stream's Content-Length describes the WIRE
+// whether it was decoded: a decoded stream's Content-Length describes the WIRE
 // bytes, so callers that care about the original length must discard it. The
 // returned cleanup MUST be called; it returns the pooled decoder. On an error
 // it has already written the response.

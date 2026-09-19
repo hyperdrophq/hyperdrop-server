@@ -29,10 +29,10 @@ func TestPublicRoutesRejectAnEncodedSlashInTheDropID(t *testing.T) {
 	}
 }
 
-// The full attack: plant a meta.json inside your own drop's files/
-// directory naming somebody else's drop, then address `<yours>/files` as if
-// it were a drop. Downstream, setAccessCookie mints from the drop record's
-// OWN id, so a forged record used to yield a server-signed cookie unlocking
+// The full attack: plant a file named like a drop record inside your own
+// drop, naming somebody else's drop, then address `<yours>/files` as if it
+// were a drop. Downstream, setAccessCookie mints from the drop record's
+// OWN id, so a forged record would yield a server-signed cookie unlocking
 // the victim's password-protected drop.
 func TestForgedMetaCannotMintAnotherDropsAccessCookie(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
@@ -73,9 +73,9 @@ func TestForgedMetaCannotMintAnotherDropsAccessCookie(t *testing.T) {
 	}
 }
 
-// The same planted meta reached through an authenticated mutation: writeMeta
-// used to persist to the ID the FILE claimed, overwriting the victim's
-// meta.json — stripping its password and transferring ownership.
+// The same planted record reached through an authenticated mutation: a write
+// that trusted the ID the FILE claimed would overwrite the victim's record,
+// stripping its password and transferring ownership.
 func TestForgedMetaCannotOverwriteAnotherDrop(t *testing.T) {
 	h, um, st := newMultiUserAPI(t)
 	mallory := seedUser(t, um, "mallory")

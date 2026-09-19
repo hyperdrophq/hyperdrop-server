@@ -11,7 +11,7 @@ import (
 )
 
 // newTestWatchAPI builds the handler directly (rather than through New) so a
-// test can shorten the 50 s park — the tests here are about the blocking
+// test can shorten the 50 s park: the tests here are about the blocking
 // behaviour, and waiting out the real timeout would take minutes.
 func newTestWatchAPI(t *testing.T, timeout time.Duration) (http.Handler, *metadb.DB) {
 	t.Helper()
@@ -174,7 +174,7 @@ func TestWatchRefusesPastThePerOwnerCap(t *testing.T) {
 	}
 }
 
-// The route is a literal segment under /api/drops/{id} — Go's ServeMux must
+// The route is a literal segment under /api/drops/{id}, so Go's ServeMux must
 // prefer it, or "watch" would be read as a drop id and 404.
 func TestWatchIsNotSwallowedByTheDropIDRoute(t *testing.T) {
 	h, _ := newTestWatchAPI(t, time.Second)

@@ -23,7 +23,7 @@ func (h *handler) ddnsOut() map[string]any {
 			out["name"] = st.Name
 			out["enrollment"] = map[string]any{"approvalURL": st.Enrollment.ApprovalURL, "expiresAt": st.Enrollment.ExpiresAt}
 		}
-		// A refused claim leaves nothing on the store to attach a reason to,
+		// A refused claim leaves nothing in the ddns state to attach a reason to,
 		// so this is the only channel it has: on the Synology path the user
 		// reads this from Package Center, never from the app.
 		if reason := h.ddns.LastClaimError(); reason != "" {

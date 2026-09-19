@@ -8,7 +8,7 @@ import (
 
 // TestDropStatus creates a drop with a manifest of 2 files (sizes 5 and
 // 10), uploads only the first, and checks the poll endpoint reports partial
-// progress with per-file detail — then uploads the second and checks it
+// progress with per-file detail, then uploads the second and checks it
 // flips to complete.
 func TestDropStatus(t *testing.T) {
 	h := newTestAPI(t)
@@ -39,7 +39,7 @@ func TestDropStatus(t *testing.T) {
 		t.Fatalf("upload a.txt = %d %s", up.Code, up.Body)
 	}
 
-	// Public poll — no Authorization header.
+	// Public poll, with no Authorization header.
 	st := doReq(t, h, "GET", "/drop/"+cr.ID+"/status", "", "")
 	if st.Code != 200 {
 		t.Fatalf("status = %d %s", st.Code, st.Body)
@@ -79,7 +79,7 @@ func TestDropStatus(t *testing.T) {
 		t.Fatalf("files[1].slug = %q, want create-response slug %q", out.Files[1].Slug, slugB)
 	}
 
-	// Upload the second file — status should flip to complete.
+	// Upload the second file: status should flip to complete.
 	up2 := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/files/b.txt", testToken, "0123456789")
 	if up2.Code != 201 {
 		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)

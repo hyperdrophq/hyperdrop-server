@@ -20,7 +20,7 @@ import (
 // telegramUA is a real Telegram link-preview User-Agent.
 const telegramUA = "TelegramBot (like TwitterBot)"
 
-// chromeUA is an ordinary browser — the traffic that must NEVER see a card.
+// chromeUA is an ordinary browser: the traffic that must NEVER see a card.
 const chromeUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
 	"(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
@@ -228,7 +228,7 @@ func TestZipCardGeneratesNoArchive(t *testing.T) {
 	}
 }
 
-// A password-protected drop reveals nothing beyond "it is protected" — the
+// A password-protected drop reveals nothing beyond "it is protected": the
 // drop name and filenames must appear nowhere in the response.
 func TestProtectedDropCardHidesName(t *testing.T) {
 	h := newTestAPI(t)
@@ -258,7 +258,7 @@ func TestProtectedDropCardHidesName(t *testing.T) {
 }
 
 // Early links get pasted before the upload finishes. The card shows the
-// final size and never a progress figure — preview caches freeze whatever
+// final size and never a progress figure, because preview caches freeze whatever
 // they see first, so "uploading… 40%" would be permanent.
 func TestPendingFileCardShowsFinalSizeNotProgress(t *testing.T) {
 	h := newTestAPI(t)
@@ -321,8 +321,8 @@ func TestExpiredDropHasNoCard(t *testing.T) {
 	}
 }
 
-// og:url comes from the server's own identity, never from the request Host —
-// Host is attacker-controlled.
+// og:url comes from the server's own identity, never from the request Host,
+// which is attacker-controlled.
 func TestCardURLIgnoresSpoofedHost(t *testing.T) {
 	h := newTestAPI(t)
 	id, slugs := dropWithFiles(t, h, "x", map[string]string{"a.txt": "hi"})
@@ -445,7 +445,7 @@ func TestVideoCardIsPlayable(t *testing.T) {
 }
 
 // The card points og:video at its OWN url, which the chat app fetches with the
-// same bot User-Agent — without the escape hatch we would answer our own
+// same bot User-Agent, so without the escape hatch we would answer our own
 // preview with HTML and nothing would ever play.
 func TestOGMediaFetchGetsBytesNotCard(t *testing.T) {
 	h := newTestAPI(t)
@@ -497,7 +497,7 @@ func TestProtectedVideoRevealsNothing(t *testing.T) {
 	slug := uploadGetSlug(t, h, id, "screencast.mp4", mp4Fixture(23, 1920, 1200, 4096))
 	body := doReqUA(t, h, "/view/"+id+"/"+slug, telegramUA).Body.String()
 	if got := metaContent(body, "og:video"); got != "" {
-		t.Errorf("og:video = %q — a protected drop must reveal no content", got)
+		t.Errorf("og:video = %q: a protected drop must reveal no content", got)
 	}
 	if got := metaContent(body, "og:title"); got != "Password-protected" {
 		t.Errorf("og:title = %q", got)
@@ -521,7 +521,7 @@ func TestVideoCardFieldsGates(t *testing.T) {
 	if _, _, got := videoCardFields(pending, path); got {
 		t.Error("pending file must not be advertised as playable")
 	}
-	// Past the cap the chat app gives up anyway — and fetching it would cost a
+	// Past the cap the chat app gives up anyway, and fetching it would cost a
 	// full transfer of the file for nothing.
 	big := ok
 	big.Size = ogVideoMaxBytes + 1

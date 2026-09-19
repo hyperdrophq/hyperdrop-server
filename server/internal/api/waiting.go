@@ -15,7 +15,7 @@ type waitingData struct {
 	ID    string
 	Slug  string // "" = whole-drop mode (/zip)
 	Title string
-	// Waiting tells the visitor what happens when the upload finishes —
+	// Waiting tells the visitor what happens when the upload finishes:
 	// the file appearing right here (view) vs a download starting.
 	Waiting string
 	// Gone is shown when the drop 404s mid-wait: it existed when this page
@@ -24,7 +24,7 @@ type waitingData struct {
 }
 
 // renderWaiting serves the still-uploading page. f selects single-file mode
-// (progress for that slug; reload serves the file) — nil means whole-drop
+// (progress for that slug; reload serves the file); nil means whole-drop
 // (progress across all files; the reload of /drop opens whatever the
 // drop opens as, the reload of /zip starts the zip). willView says the
 // finished reload renders content in the browser (a /view of a viewable
@@ -33,18 +33,18 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v dropView, f *fileView, 
 	d := waitingData{ID: v.ID}
 	switch {
 	case f != nil && willView:
-		d.Waiting = "Still uploading — the file will appear right here the moment it's ready."
+		d.Waiting = "Still uploading: the file will appear right here the moment it's ready."
 	case f != nil:
-		d.Waiting = "Still uploading — your download will start automatically the moment it's ready."
+		d.Waiting = "Still uploading: your download will start automatically the moment it's ready."
 	case willView:
 		d.Waiting = "Still uploading: the drop will open right here the moment all files are ready."
 	default:
-		d.Waiting = "Still uploading — your download will start automatically when all files are ready."
+		d.Waiting = "Still uploading: your download will start automatically when all files are ready."
 	}
 	if f != nil {
-		d.Gone = "The upload was canceled or the drop was removed on the sender's side — the file isn't coming. Ask the sender to drop it again."
+		d.Gone = "The upload was canceled or the drop was removed on the sender's side, so the file isn't coming. Ask the sender to drop it again."
 	} else {
-		d.Gone = "The upload was canceled or the drop was removed on the sender's side — the files aren't coming. Ask the sender to drop them again."
+		d.Gone = "The upload was canceled or the drop was removed on the sender's side, so the files aren't coming. Ask the sender to drop them again."
 	}
 	if f != nil {
 		d.Slug = f.Slug

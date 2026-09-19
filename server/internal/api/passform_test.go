@@ -90,7 +90,7 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
 
-	// A protocol-relative "next" must NOT be honored — browsers treat
+	// A protocol-relative "next" must NOT be honored: browsers treat
 	// "//evil.com" as an absolute, cross-origin redirect (CWE-601).
 	body := url.Values{"password": {"hunter2"}, "next": {"//evil.com"}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
@@ -101,7 +101,7 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 		t.Fatalf("open redirect not closed: Location = %q, want /drop/%s", loc, cr.ID)
 	}
 
-	// A backslash-prefixed "next" must also be rejected — browsers normalize
+	// A backslash-prefixed "next" must also be rejected: browsers normalize
 	// "\" to "/", so "/\evil.com" would become "//evil.com" (CWE-601).
 	backslashBody := url.Values{"password": {"hunter2"}, "next": {"/\\evil.com"}}.Encode()
 	subBackslash := doReqForm(t, h, "POST", "/unlock/"+cr.ID, backslashBody)

@@ -54,7 +54,7 @@ func TestReadOnlySurvivesReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !got.ReadOnly {
-		t.Fatal("read-only did not survive a reload — a crashed source would accept writes")
+		t.Fatal("read-only did not survive a reload: a crashed source would accept writes")
 	}
 }
 
@@ -96,7 +96,7 @@ func TestSaveStateIsNotWorldReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v, want 0600 — this file holds a bearer token", fi.Mode().Perm())
+		t.Fatalf("mode = %v, want 0600: this file holds a bearer token", fi.Mode().Perm())
 	}
 }
 

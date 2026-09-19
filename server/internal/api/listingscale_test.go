@@ -41,7 +41,7 @@ func TestListingPageWeightScales(t *testing.T) {
 			unmarshal(t, rec, &out)
 			// The listing renders only once every file has landed (a drop
 			// still uploading is the waiting page), so commit each entry
-			// straight into the store: the measurement is of the rows, and
+			// straight into the database: the measurement is of the rows, and
 			// the bytes behind them are not what it weighs.
 			for _, f := range specs {
 				commitFile(t, b, out.ID, f.Path, "")

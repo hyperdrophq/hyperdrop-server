@@ -102,7 +102,7 @@ func TestLinkedBearerDownloadOfAGoneFolderIs404(t *testing.T) {
 
 // A linked drop serves its source folder live on every public byte route:
 // /view and /download open one entry through the source's own root, and
-// /zip streams the whole walk through it. The stored-blob layout holds
+// /zip streams the whole walk through it. The drop's own directory holds
 // nothing for any of them, so this is the whole of what makes a linked drop
 // readable.
 func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {

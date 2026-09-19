@@ -107,7 +107,7 @@ func TestDownloadResumeHeaders(t *testing.T) {
 		t.Errorf("Accept-Ranges = %q, want bytes", ar)
 	}
 	if lm := full.Header().Get("Last-Modified"); lm == "" {
-		t.Error("no Last-Modified — browsers can't send If-Range to resume safely")
+		t.Error("no Last-Modified: browsers can't send If-Range to resume safely")
 	}
 
 	part := doReqWithHeader(t, h, "GET", "/download/"+id+"/"+slugs["data.bin"], "Range", "bytes=4-")

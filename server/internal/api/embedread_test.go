@@ -121,7 +121,7 @@ func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {
 }
 
 // Sandboxing a plain download or an image would cost the file its own origin
-// for no gain — only content a browser can turn into a document can read
+// for no gain: only content a browser can turn into a document can read
 // anything.
 func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
 	h := withDomain(t, "drop.example.com")
@@ -139,7 +139,7 @@ func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
 	}
 }
 
-// A navigation is how a person actually opens a drop — the control for the
+// A navigation is how a person actually opens a drop, the control for the
 // tests above.
 func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
 	h := withDomain(t, "drop.example.com")
@@ -154,7 +154,7 @@ func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
 }
 
 // "Save Link As…", and any <a download>, is a NAVIGATION that carries an
-// empty destination — measured in Chrome 141:
+// empty destination, measured in Chrome 141:
 //
 //	dest="empty" mode="navigate" site="same-origin"
 //
@@ -174,7 +174,7 @@ func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
 }
 
 // A client with no Sec-Fetch headers at all (curl, an old browser, the app
-// itself) must keep working — the headers are a hint, not an authorisation.
+// itself) must keep working: the headers are a hint, not an authorisation.
 func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
 	h := withDomain(t, "drop.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
@@ -189,9 +189,9 @@ func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
 
 // The listing and waiting pages poll their own drop's status with fetch(),
 // which is `dest: empty, mode: cors`. That request is on the APP origin, where
-// nothing but our own pages is ever served — so refusing it as "scripted" only
-// broke the poll. It 401'd, the page reloaded on 401, and a protected drop
-// with an upload still running reloaded itself every 1.5 s.
+// nothing but our own pages is ever served, so refusing it as "scripted" only
+// breaks the poll: it 401s, the page reloads on 401, and a protected drop
+// with an upload still running reloads itself every 1.5 s.
 func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
 	h := withDomain(t, "drop.example.com")
 	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")

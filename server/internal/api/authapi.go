@@ -10,7 +10,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// userOut is the sanitized user view for API responses — the password hash
+// userOut is the sanitized user view for API responses: the password hash
 // and token hashes never leave the server.
 type userOut struct {
 	Username          string     `json:"username"`
@@ -47,13 +47,13 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 	}
 }
 
-// login exchanges username+password for a long-lived device token — the only
+// login exchanges username+password for a long-lived device token, the only
 // time the raw token exists in a response. Per-IP lockout like the drop
 // password form (10 wrong guesses / 1 h → 12 h block).
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	ip, now := clientIP(r), time.Now()
 	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-		writeError(w, http.StatusTooManyRequests, "too many failed logins from your address — try again later")
+		writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
 		return
 	}
 	var req struct {
@@ -70,7 +70,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "username and password are required")
 		return
 	}
-	// Under the bcrypt concurrency cap — login is unauthenticated CPU work.
+	// Under the bcrypt concurrency cap: login is unauthenticated CPU work.
 	bcryptSem <- struct{}{}
 	u, err := h.db.Authenticate(req.Username, req.Password)
 	<-bcryptSem
@@ -81,7 +81,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		h.limits.login.fail(ip, now)
 		if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-			writeError(w, http.StatusTooManyRequests, "too many failed logins from your address — try again later")
+			writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
 			return
 		}
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
@@ -191,8 +191,8 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// changeOwnPassword sets a new password — which revokes every token the user
-// has, including the calling one — and returns a freshly minted replacement
+// changeOwnPassword sets a new password, which revokes every token the user
+// has, including the calling one, and returns a freshly minted replacement
 // so the calling device stays signed in.
 func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)

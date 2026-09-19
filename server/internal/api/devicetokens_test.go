@@ -8,7 +8,7 @@ import (
 
 // Device tokens never expire and accumulate for the account's lifetime, so
 // "sign out the lost laptop" must exist as a first-class surface: list what
-// holds a token, revoke one by id. Self-scope only — a token can only see and
+// holds a token, revoke one by id. Self-scope only: a token can only see and
 // revoke its own user's tokens.
 
 func loginWithLabel(t *testing.T, h http.Handler, label string) string {

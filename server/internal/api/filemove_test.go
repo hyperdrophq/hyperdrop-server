@@ -173,7 +173,7 @@ func TestMoveFileRespectsTheSource(t *testing.T) {
 }
 
 // A gallery of a server folder tiles the folder's own entries, whose slugs
-// live in slugs.json rather than the entries log: the thumbnail route must
+// live in slugs.json rather than the drop's file rows: the thumbnail route must
 // recognise them, or the app's backfill of tiles answers 404 for every one.
 func TestThumbAcceptsALinkedEntry(t *testing.T) {
 	vol := seedLinkedVolume(t)

@@ -131,7 +131,7 @@ func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
 
 // Script on the file origin would read a drop the viewer had unlocked by
 // fetching it with the cookie attached. A person never reaches a drop's
-// BYTES that way — they navigate, or save the link.
+// BYTES that way: they navigate, or save the link.
 //
 // The rule is per-origin: our own pages live on the app origin and do fetch
 // their own JSON (the status poll), and no upload is ever served from there,
@@ -158,7 +158,7 @@ func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 	}
 	navRec := httptest.NewRecorder()
 	h.ServeHTTP(navRec, nav)
-	// A single-file drop redirects straight to its file — which IS the
+	// A single-file drop redirects straight to its file, which IS the
 	// unlocked answer; the locked answer is the password form.
 	if navRec.Code != http.StatusFound {
 		t.Fatalf("navigation with a valid cookie = %d, want the unlocked redirect", navRec.Code)
@@ -198,7 +198,7 @@ func TestStatusAnswersOnTheFileOrigin(t *testing.T) {
 		t.Fatalf("status on the file origin = %d, want 200 (Location %q)",
 			rec.Code, rec.Header().Get("Location"))
 	}
-	// The listing itself stays pinned — only the status sub-route travels.
+	// The listing itself stays pinned: only the status sub-route travels.
 	if rec := req(t, h, "GET", "files.drop.example.com", "/drop/"+id); rec.Code != http.StatusPermanentRedirect {
 		t.Fatalf("listing on the file origin = %d, want 308", rec.Code)
 	}
@@ -206,7 +206,7 @@ func TestStatusAnswersOnTheFileOrigin(t *testing.T) {
 
 // A PROTECTED drop's waiting page needs its poll to carry the access
 // cookie. The poll is a fetch (Sec-Fetch-Dest: empty), which the file origin
-// otherwise refuses — but this one comes from OUR OWN waiting page on the
+// otherwise refuses, but this one comes from OUR OWN waiting page on the
 // same origin (an uploaded page is sandboxed into an opaque origin, whose
 // fetches arrive Sec-Fetch-Site: cross-site), and status is progress
 // metadata, never payload bytes.
@@ -240,6 +240,6 @@ func TestProtectedStatusPollOnTheFileOriginHonoursTheCookie(t *testing.T) {
 		t.Errorf("same-origin waiting-page poll = %d, want 200", got)
 	}
 	if got := poll("cross-site"); got != http.StatusUnauthorized {
-		t.Errorf("cross-site poll = %d, want 401 — a sandboxed page's fetch must stay refused", got)
+		t.Errorf("cross-site poll = %d, want 401: a sandboxed page's fetch must stay refused", got)
 	}
 }

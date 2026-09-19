@@ -19,7 +19,7 @@ const (
 
 // mediaKind classifies one stored file for the gallery.
 //
-// The MIME the store sniffed at commit answers first, because it describes
+// The MIME sniffed at commit answers first, because it describes
 // what the browser will actually be handed. The extension is the fallback for
 // a PENDING manifest entry, whose bytes have not landed yet, and for the
 // container formats a bare Linux box's mime table does not know: heic, mov,

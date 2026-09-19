@@ -13,14 +13,14 @@ import (
 // Batched upload: many small files in ONE request, as a tar stream.
 //
 // The per-file PUT is bandwidth-bound for a big file and latency-bound for a
-// small one — and on a distant server latency wins by a mile. Measured against
+// small one, and on a distant server latency wins by a mile. Measured against
 // a VPS ~0.5 s away, 765k files through a 4-worker pool is ~26 hours of pure
 // round-trips no matter how fast the link is. One stream carrying 500 files
 // costs one round-trip instead of 500.
 //
 // Deliberately NOT a replacement for the per-file PUT: a large file still goes
 // on its own, because that path is resumable (offset mode) and a tar stream is
-// not. Resume granularity here is the batch — a client that loses one re-reads
+// not. Resume granularity here is the batch: a client that loses one re-reads
 // the drop's entries and re-sends only what's missing, which is cheap because
 // a batch is bounded.
 const (
@@ -55,7 +55,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if err != nil {
-			// A truncated stream (client died mid-batch) — report what landed
+			// A truncated stream (client died mid-batch): report what landed
 			// so the caller knows what not to resend.
 			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
 				"batch stream ended early: "+err.Error())
@@ -140,7 +140,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	h.writeBatchResult(w, http.StatusOK, committed, "", "")
 }
 
-// writeBatchResult always reports the files that DID commit — a partial batch
+// writeBatchResult always reports the files that DID commit, because a partial batch
 // must not look like nothing happened, or a retry would re-send everything.
 // code is the same machine-readable code the single-file route sends ("" when
 // the failure has none): without it a quota stop on the batch path arrived as

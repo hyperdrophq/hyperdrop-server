@@ -536,7 +536,7 @@ func main() {
 	}()
 
 	// The domain is persisted in the data volume and can be CHANGED at
-	// runtime via PUT /api/domain, but it can no longer be absent: see the
+	// runtime via PUT /api/domain, but it cannot be absent: see the
 	// HYPERDROP_DOMAIN check above.
 	dom, err := domain.Load(filepath.Join(dataDir, "domain"), publicIP)
 	if err != nil {
@@ -754,7 +754,7 @@ func main() {
 
 	// A free name outlives a domain change made before this boot: links
 	// already issued under it must keep answering, so a certificate for it
-	// stays managed even once it is no longer the server's current domain.
+	// stays managed even when it is not the server's current domain.
 	// Without this a server that changed domain would lose the free name's
 	// certificate at its next restart, and every link issued under that name
 	// would start failing a TLS handshake instead of just going unused.

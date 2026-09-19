@@ -15,7 +15,7 @@ import (
 	"hyperdrop/server/internal/dropid"
 )
 
-// zipSem caps concurrent zip streams — each one is a full-drop disk read,
+// zipSem caps concurrent zip streams: each one is a full-drop disk read,
 // and a burst of them saturates a small VPS's disk and starves uploads.
 // Waiters hold no resources and give up when their client disconnects.
 // The per-owner sub-cap of 1 keeps one account's drops (however popular, or
@@ -32,7 +32,7 @@ const zipNoZip64 = 1<<32 - 1
 // for entries by dry-running the very writer zipDrop uses with empty
 // bodies (headers, descriptors and central directory have data-independent
 // lengths) and adding the raw data lengths. ok=false when the archive
-// would need zip64 records or 65k+ entries — callers fall back to a
+// would need zip64 records or 65k+ entries; callers fall back to a
 // chunked stream with no declared length there.
 func zipTotalSize(entries []fileView, modified time.Time) (int64, bool) {
 	if len(entries) >= 0xFFFF {
@@ -109,8 +109,8 @@ func zipFolderEntries(files []fileView, dir string) ([]fileView, bool) {
 	return out, len(out) > 0
 }
 
-// zipDrop streams the whole drop as an uncompressed zip (Store method —
-// no point recompressing arbitrary user files; streaming stays CPU-cheap).
+// zipDrop streams the whole drop as an uncompressed zip (Store method: no
+// point recompressing arbitrary user files; streaming stays CPU-cheap).
 // When the archive fits without zip64 records the response carries an exact
 // Content-Length, so recipients get a real progress bar.
 func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {

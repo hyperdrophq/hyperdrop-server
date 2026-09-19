@@ -1,6 +1,6 @@
 // Source side of a server-to-server migration: the admin routes that start,
 // watch, cut over and cancel a migration. The work itself runs DETACHED in a
-// goroutine, exactly like provisioning — a client network cut must not be able
+// goroutine, exactly like provisioning: a client network cut must not be able
 // to kill a migration that is hours into someone's only copy of their data.
 package api
 
@@ -91,7 +91,7 @@ func (m *migration) controller() *migrate.Controller {
 // liveController returns the running controller, rebuilding one from the
 // persisted state when this process has none.
 //
-// A migration outlives the process that started it — the copy can run for
+// A migration outlives the process that started it: the copy can run for
 // hours, and a reboot, a deploy or an OOM in between is ordinary. Without this,
 // the cutover answered 409 "no migration is running" forever after any restart,
 // even though migration.json still held everything needed to finish: the
@@ -247,7 +247,7 @@ func (m *migration) migrateCancel(w http.ResponseWriter, r *http.Request) {
 //
 // The question the client cannot answer: it is often on the same LAN as the
 // destination, where reaching it proves nothing about whether the source can.
-// Returns only a verdict and a short reason — never the response body, so an
+// Returns only a verdict and a short reason, never the response body, so an
 // admin cannot turn their own server into a general-purpose fetcher.
 func (m *migration) migrateProbe(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -284,7 +284,7 @@ func (m *migration) migrateProbe(w http.ResponseWriter, r *http.Request) {
 }
 
 // migrateFinish retires this server: it stays read-only and stops being the one
-// people reach. Its data is untouched — the box is destroyed separately and
+// people reach. Its data is untouched: the box is destroyed separately and
 // deliberately, by the operator.
 func (m *migration) migrateFinish(w http.ResponseWriter, r *http.Request) {
 	m.fs.SetReadOnly(true)
@@ -293,7 +293,7 @@ func (m *migration) migrateFinish(w http.ResponseWriter, r *http.Request) {
 }
 
 // readCertAssets collects the CertMagic files for domain, so the destination can
-// serve it the instant DNS moves instead of racing ACME — whose challenge needs
+// serve it the instant DNS moves instead of racing ACME, whose challenge needs
 // the DNS record that needs a working box.
 func (m *migration) readCertAssets(domain string) (map[string][]byte, error) {
 	if domain == "" || m.dep.DataDir == "" {

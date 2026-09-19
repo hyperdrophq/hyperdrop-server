@@ -408,7 +408,8 @@ func TestMultiSourceLinkedDropListsEachUnderItsName(t *testing.T) {
 }
 
 // A drop holds uploads AND server sources at once. Stored files keep their
-// log, blobs and quota; linked entries come from the walk and cost nothing;
+// rows, their bytes and their quota; linked entries come from the walk and
+// cost nothing;
 // each file says which it is. Linked entries list under their source's name
 // whenever the drop holds anything else, and a drop that started as one
 // bare folder re-keys its slugs when it first gains an upload, so no link
@@ -577,7 +578,7 @@ func TestUploadsLandInsideALinkedFolder(t *testing.T) {
 	}
 
 	// One flat source: an upload inside its subfolder lists beside the
-	// folder's own files and is served from the blob.
+	// folder's own files and is served out of the drop's own directory.
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"sources":["photo/2024"],"name":"one"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)

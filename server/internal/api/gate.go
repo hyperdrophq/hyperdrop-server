@@ -26,7 +26,7 @@ var bcryptHashCost = bcrypt.DefaultCost
 // dropBcryptSem adds per-owner fairness to the drop-password compares: one
 // account's protected drops can hold at most one of the two slots, so a guest
 // (or a stranger hammering that guest's links) can't stall everyone else's
-// password checks. Login compares keep the plain global cap — their key would
+// password checks. Login compares keep the plain global cap: their key would
 // have to come from request input, and they already have the per-IP lockout.
 var dropBcryptSem = newFairSem(cap(bcryptSem), 1)
 
@@ -68,7 +68,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	// Only accept a genuinely-local path for `next`: no scheme, no host, not
 	// a protocol-relative "//evil.com" (which browsers treat as absolute and
 	// cross-origin), and no backslash (browsers normalize "\" to "/", so
-	// "/\evil.com" would become "//evil.com" too) — otherwise fall back to
+	// "/\evil.com" would become "//evil.com" too); otherwise fall back to
 	// the drop's own listing.
 	next := "/drop/" + id
 	if sh.Catch {
@@ -89,7 +89,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 			h.renderLockedOut(w, until, now)
 			return
 		}
-		h.renderPasswordForm(w, r, id, next, "Incorrect password — try again.", http.StatusUnauthorized)
+		h.renderPasswordForm(w, r, id, next, "Incorrect password. Try again.", http.StatusUnauthorized)
 		return
 	}
 	h.limits.pw.success(ip)

@@ -71,7 +71,7 @@ func TestTTLClampOnPatch(t *testing.T) {
 	rec := doReq(t, h, "PATCH", "/api/drops/"+id, alice, `{"expiresInSeconds":7200}`)
 	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "patch over cap")
 
-	// Removing the expiry is not allowed past the cap either — it becomes
+	// Removing the expiry is not allowed past the cap either: it becomes
 	// the cap.
 	rec = doReq(t, h, "PATCH", "/api/drops/"+id, alice, `{"expiresInSeconds":0}`)
 	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "patch remove")
@@ -166,10 +166,10 @@ func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 	}
 	unmarshal(t, rec, &up)
 
-	// /drop/{id}/status is in this list because it used to be the one public
-	// route that checked existence and expiry but not the OWNER, so a
-	// suspended account's file names and upload progress stayed readable
-	// while every other link for the same drop correctly 404'd.
+	// /drop/{id}/status is in this list because it is the public route most
+	// easily left checking existence and expiry but not the OWNER, which
+	// keeps a suspended account's file names and upload progress readable
+	// while every other link for the same drop correctly 404s.
 	paths := []string{"/drop/" + id, "/drop/" + id + "/status",
 		"/view/" + id + "/" + up.Slug, "/download/" + id + "/" + up.Slug, "/zip/" + id}
 	for _, p := range paths {

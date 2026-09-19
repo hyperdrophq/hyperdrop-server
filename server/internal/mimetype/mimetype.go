@@ -1,6 +1,6 @@
 // Package mimetype resolves stored files' MIME types (extension first,
 // content sniff fallback) and decides whether a browser renders a type
-// inline — the basis of the per-file "viewable" flag in API responses.
+// inline, the basis of the per-file "viewable" flag in API responses.
 package mimetype
 
 import (
@@ -29,7 +29,7 @@ func Detect(f io.ReadSeeker, name string) string {
 }
 
 // DetectPath opens fsPath and Detects with name (the drop-visible filename,
-// which carries the extension). Empty when the file can't be opened — empty
+// which carries the extension). Empty when the file can't be opened, and empty
 // reads as non-viewable downstream, never as an error.
 func DetectPath(fsPath, name string) string {
 	// The extension answers first, exactly as Detect does. Checking it here
@@ -46,7 +46,7 @@ func DetectPath(fsPath, name string) string {
 	return Detect(f, name)
 }
 
-// ByName guesses a MIME type from the filename's extension alone — for
+// ByName guesses a MIME type from the filename's extension alone, for
 // pending (declared-but-not-uploaded) manifest entries where no bytes
 // exist yet. Empty for unknown extensions; the commit-time Detect verdict
 // overwrites it either way.
@@ -136,7 +136,7 @@ func GalleryPlayable(mimeType string) bool {
 }
 
 // textish are the non-text/* types whose bytes are still markup, source or
-// data — an allowlist, deliberately: a denylist would compress every new
+// data. An allowlist, deliberately: a denylist would compress every new
 // binary type someone invents, and being wrong that way costs CPU on both
 // ends for nothing.
 var textish = map[string]bool{
@@ -159,7 +159,7 @@ var textish = map[string]bool{
 // them spends CPU on both ends to make the payload very slightly larger, and
 // it costs the exact Content-Length that download progress depends on.
 //
-// PDF is deliberately absent even though it is Viewable — its streams are
+// PDF is deliberately absent even though it is Viewable, because its streams are
 // already deflated.
 func Compressible(mimeType string) bool {
 	mt := baseType(mimeType)

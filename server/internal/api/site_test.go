@@ -112,7 +112,7 @@ func TestIndexMatchingIsCaseSensitive(t *testing.T) {
 
 // Matching against the drop's stored paths IS the traversal defence: a path
 // the drop does not hold cannot be served however it is spelled. A slug is
-// refused for the same reason — it is not a relpath the drop contains.
+// refused for the same reason: it is not a relpath the drop contains.
 func TestSiteRefusesAnythingTheDropDoesNotHold(t *testing.T) {
 	h := withDomain(t, "drop.example.com")
 	id := createDrop(t, h, "site")
@@ -184,7 +184,7 @@ func pageGet(t *testing.T, h http.Handler, path string) *httptest.ResponseRecord
 }
 
 // The drop link opens the page rather than the file list it is built from,
-// and ?files=1 is the listing's own address — the only way back, since the
+// and ?files=1 is the listing's own address, the only way back, since the
 // site page is the user's own HTML and nothing may be injected into it.
 func TestAnEntryPointRedirectsTheDropLink(t *testing.T) {
 	h := withDomain(t, "drop.example.com")

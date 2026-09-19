@@ -39,7 +39,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		// Adopt skips the "does it already point here" pre-check. Needed when
 		// the server sits behind NAT: the record resolves to the router's WAN
 		// IP while this box knows only its LAN address, so the check compares
-		// two things that are correctly different. ACME then proves it — the
+		// two things that are correctly different. ACME then proves it: the
 		// certificate issues, or it does not.
 		Adopt bool `json:"adopt,omitempty"`
 	}

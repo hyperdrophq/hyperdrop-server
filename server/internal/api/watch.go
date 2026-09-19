@@ -14,7 +14,7 @@ import (
 // to reason about in origins.go. Against SSE the deciding property is the
 // "?since=" cursor: a change that lands while the client is disconnected is
 // reported the instant it comes back, which an SSE reconnect only matches with
-// Last-Event-ID plumbing — and losing a change across a reconnect is exactly
+// Last-Event-ID plumbing, and losing a change across a reconnect is exactly
 // the bug this route exists to fix. The client's retry loop IS its reconnect
 // logic, which is what makes sleep, a Wi-Fi change and a server restart
 // uneventful.
@@ -25,7 +25,7 @@ const (
 	defaultWatchTimeout = 50 * time.Second
 	// watchMaxPerOwner bounds one account's held connections: a Mac may hold
 	// the app's watcher plus a stray CLI, and a person may own more than one
-	// Mac. Past it the server REFUSES rather than queues — a held connection
+	// Mac. Past it the server REFUSES rather than queues: a held connection
 	// is the point, so a queued caller would wait for a disconnect that may
 	// never come. Refusing lets the client fall back to polling instead.
 	watchMaxPerOwner = 4
@@ -40,7 +40,7 @@ const (
 // shape has no second place to drift.
 func (h *handler) watchDrops(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	// The key is the authenticated account, never request input — it keys a
+	// The key is the authenticated account, never request input: it keys a
 	// map, and a caller-controlled key grows it without bound (see fairSem).
 	owner := u.Username
 	if !h.watch.watchSem.tryAcquire(owner) {

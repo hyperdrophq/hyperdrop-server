@@ -89,7 +89,7 @@ func TestMigrateCutoverWithoutARunIsRefused(t *testing.T) {
 	}
 }
 
-// Cancel and rollback must lift the freeze even with no live controller — that
+// Cancel and rollback must lift the freeze even with no live controller, and that
 // is the escape hatch after a restart left the source frozen.
 func TestCancelLiftsReadOnlyWithoutAController(t *testing.T) {
 	h, b, _ := newMigrateAPI(t)
@@ -123,12 +123,12 @@ func TestFinishRetiresTheSource(t *testing.T) {
 // A migration outlives the process that started it: the copy runs for hours and
 // a reboot, a deploy or an OOM in between is ordinary. The cutover must pick up
 // from the persisted state rather than answering "no migration is running"
-// forever — which is what a restart between copy and cutover used to cause.
+// forever, which is what a restart between copy and cutover must not cause.
 func TestCutoverWorksAfterARestart(t *testing.T) {
 	h, _, dir := newMigrateAPI(t)
 
 	// A migration that got as far as a converged copy, with no live controller
-	// in this process — exactly the state a restart leaves behind.
+	// in this process: exactly the state a restart leaves behind.
 	if err := migrate.SaveState(filepath.Join(dir, "migration.json"), migrate.State{
 		Phase:       migrate.PhaseCopied,
 		DestBaseURL: "http://127.0.0.1:9", // unreachable is fine; it must not 409
@@ -139,7 +139,7 @@ func TestCutoverWorksAfterARestart(t *testing.T) {
 
 	rec := doReq(t, h, "POST", "/api/migrate/cutover", testToken, `{"domain":""}`)
 	if rec.Code == http.StatusConflict {
-		t.Fatalf("cutover after a restart = 409 %s — the persisted migration "+
+		t.Fatalf("cutover after a restart = 409 %s: the persisted migration "+
 			"can never be finished", rec.Body)
 	}
 	if rec.Code != http.StatusAccepted {
@@ -147,7 +147,7 @@ func TestCutoverWorksAfterARestart(t *testing.T) {
 	}
 
 	// The cutover it started is now retrying against an unreachable
-	// destination — correctly, and forever. Stop it, or the goroutine keeps
+	// destination, correctly and forever. Stop it, or the goroutine keeps
 	// rewriting migration.json while the temp dir is being removed.
 	doReq(t, h, "DELETE", "/api/migrate", testToken, "")
 	deadline := time.Now().Add(5 * time.Second)
@@ -188,7 +188,7 @@ func TestMigrateProbeReportsReachability(t *testing.T) {
 	if !out.Reachable {
 		t.Fatalf("reachable = false for a live server: %+v", out)
 	}
-	// It must never echo the body — otherwise an admin has turned their server
+	// It must never echo the body, or an admin has turned their server
 	// into a general-purpose fetcher.
 	if strings.Contains(rec.Body.String(), "serverID") {
 		t.Fatalf("the probe echoed the response body: %s", rec.Body)

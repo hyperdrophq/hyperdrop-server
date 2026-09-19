@@ -170,8 +170,8 @@ func TestClientPutIdentityAndUsers(t *testing.T) {
 	if err := c.PutUsers(ctx, list); err != nil {
 		t.Fatalf("PutUsers: %v", err)
 	}
-	// The session token must still work — that is the whole reason it is not a
-	// device token, since the import just replaced users/.
+	// The session token must still work, which is the whole reason it is not a
+	// device token: the import just replaced every account.
 	if _, err := c.State(ctx); err != nil {
 		t.Fatalf("session token died with the users import: %v", err)
 	}

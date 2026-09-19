@@ -225,7 +225,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// deleteUser removes the account AND all its drops (blob GC as usual).
+// deleteUser removes the account AND all its drops, bytes included.
 func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == reqUser(r).Username {

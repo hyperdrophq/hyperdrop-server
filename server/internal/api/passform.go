@@ -17,7 +17,7 @@ const accessTTL = 12 * time.Hour
 func (h *handler) cookieName(id string) string { return "hd_" + id }
 
 // signAccess returns "<expUnix>.<hexMAC>" binding the drop id to an expiry
-// and the drop's password generation — changing or removing the password
+// and the drop's password generation: changing or removing the password
 // bumps the generation, so cookies issued under the old password stop
 // verifying.
 func (h *handler) signAccess(id string, gen int, exp time.Time) string {
@@ -66,7 +66,7 @@ func (h *handler) accessValueValid(value, id string, gen int) bool {
 }
 
 // openDests are the Sec-Fetch-Dest values a browser sends when a PERSON is
-// opening the file — a plugin or a media element re-requesting what the tab
+// opening the file: a plugin or a media element re-requesting what the tab
 // already navigated to. They are honoured on the file origin; the ones left
 // out (iframe, frame, fencedframe, script, style, font, the worker family,
 // manifest, xslt) only ever come from a page pulling the response INTO itself
@@ -89,8 +89,8 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 	if dest == "" || dest == "document" {
 		return true
 	}
-	// The app origin serves our own pages and nothing else — no upload ever
-	// lands there — so script asking from it IS ours: the listing and waiting
+	// The app origin serves our own pages and nothing else (no upload ever
+	// lands there), so script asking from it IS ours: the listing and waiting
 	// pages poll /drop/{id}/status with fetch(), and the note page reads its
 	// own envelope. Without the split (a development server with no domain) an
 	// uploaded page WOULD be same-origin with these, so the rule stays tight.
@@ -101,7 +101,7 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 		// "Save Link As…" and any <a download> is a navigation that carries an
 		// empty destination (measured in Chrome 141: dest=empty,
 		// mode=navigate). A fetch()/XHR is never mode=navigate, so the pair
-		// separates a download from a script read — `empty` alone refused
+		// separates a download from a script read; `empty` alone refuses
 		// both.
 		if r.Header.Get("Sec-Fetch-Mode") == "navigate" {
 			return true
@@ -109,7 +109,7 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 		// The one scripted fetch the FILE origin honours: its own waiting
 		// page polling /drop/{id}/status. That page is OURS (a pending payload
 		// link renders it right there), the response is progress metadata,
-		// never payload bytes — and an uploaded page cannot forge the shape:
+		// never payload bytes, and an uploaded page cannot forge the shape:
 		// the sandbox (serve.go) puts it in an opaque origin, whose fetches
 		// arrive Sec-Fetch-Site: cross-site, not same-origin.
 		return isStatusPath(r.URL.Path) &&
@@ -143,7 +143,7 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 var passwordFormTmpl = page("pw", "password.html")
 
 // renderPasswordForm is also what a link unfurler sees for a protected
-// drop, so it carries the deliberately blank "Password-protected" card —
+// drop, so it carries the deliberately blank "Password-protected" card:
 // the drop's name stays behind the password.
 // passwordFormAction is where the password form POSTs.
 //

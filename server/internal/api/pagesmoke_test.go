@@ -32,7 +32,7 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 			t.Fatalf("%s: %v", f, err)
 		}
 		if !strings.Contains(string(b), `{{template "brandTokens"}}`) {
-			t.Errorf("%s no longer asks for the shared tokens", f)
+			t.Errorf("%s does not ask for the shared tokens", f)
 		}
 		if strings.Contains(string(b), `--indigo:#6B52F2`) ||
 			strings.Contains(string(b), `--indigo: #6B52F2`) {

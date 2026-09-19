@@ -173,8 +173,8 @@ func TestZipPendingShowsWaitingPage(t *testing.T) {
 }
 
 // TestWaitingPagePasswordGated: password drop + pending file, no cookie →
-// GET /view/{id}/{slug} renders the password form (same as today), NOT the
-// waiting page or file.
+// GET /view/{id}/{slug} renders the password form, NOT the waiting page or
+// the file.
 func TestWaitingPagePasswordGated(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/drops", testToken,

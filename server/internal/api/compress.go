@@ -10,7 +10,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// Response compression for the TEXT routes — the drop listing, the waiting
+// Response compression for the TEXT routes: the drop listing, the waiting
 // page's status poll, and the JSON reads. A big folder's listing is ~215 bytes
 // of HTML per file (2.1 MiB at 10k files) and the status poll repeats a
 // per-file JSON payload for the whole upload; both compress roughly 10:1, which
@@ -23,13 +23,13 @@ import (
 // keeps that hazard out of reach.
 //
 // zstd when the client advertises it (Chrome 123+, Firefox 126+), gzip
-// otherwise — Safari doesn't do zstd, and it's a first-class client here.
+// otherwise, since Safari doesn't do zstd and it's a first-class client here.
 
 var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
 var zstdPool = sync.Pool{New: func() any {
 	// SpeedFastest: these are one-shot responses on the request path, not
-	// archives — latency saved on the wire is the point, not the last 5%.
+	// archives: latency saved on the wire is the point, not the last 5%.
 	enc, _ := zstd.NewWriter(io.Discard, zstd.WithEncoderLevel(zstd.SpeedFastest))
 	return enc
 }}
@@ -78,8 +78,8 @@ func (c *compressingWriter) WriteHeader(code int) {
 	}
 	if c.encoding != "" {
 		c.Header().Set("Content-Encoding", c.encoding)
-		// The length no longer describes what's on the wire, and the body is
-		// now encoding-dependent.
+		// The length does not describe what's on the wire, and the body is
+		// encoding-dependent.
 		c.Header().Del("Content-Length")
 		// Nor can the client ask for a byte range of a stream whose framing it
 		// hasn't got: ServeContent advertises ranges on the file routes, and

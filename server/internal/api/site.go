@@ -55,7 +55,7 @@ func siteResolve(v dropView, sc siteCtx) resolution {
 	// two different files to this lookup.
 	rel := norm.NFC.String(sc.rel)
 
-	// A directory request — the drop root, or any path ending in a slash.
+	// A directory request: the drop root, or any path ending in a slash.
 	if rel == "" || strings.HasSuffix(rel, "/") {
 		if f, ok := fileByPath(v, rel+indexName); ok {
 			return resolution{file: f, ok: true, waitForAll: waitForAll}
@@ -130,8 +130,8 @@ func isHexDigit(c byte) bool {
 // fileByPath finds a committed-or-pending entry by its stored relative path.
 // Matching against the stored list IS the traversal defence: a path the drop
 // does not contain cannot be served however it was spelled, so "../etc/passwd"
-// simply fails to match. ValidRelPath is kept anyway so a planted meta.json
-// cannot introduce a path the rest of the store would refuse.
+// simply fails to match. ValidRelPath is kept anyway so a planted file name
+// cannot introduce a path the rest of the server would refuse.
 func fileByPath(v dropView, rel string) (fileView, bool) {
 	if !dropid.ValidRelPath(rel) {
 		return fileView{}, false

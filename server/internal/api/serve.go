@@ -62,7 +62,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v drop
 		if enc != "" {
 			// A content-coded response is a DIFFERENT representation and owes a
 			// different entity tag. Sharing one would let a cache holding the
-			// compressed body validate a Range request against it — and a Range
+			// compressed body validate a Range request against it, and a Range
 			// request is always answered with identity bytes, so the two would
 			// splice.
 			tag += "-" + enc
@@ -87,15 +87,15 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v drop
 }
 
 // sandboxCSP puts an uploaded page in an opaque origin. It keeps the things
-// a shared page legitimately does — running its own script, submitting a
-// form, opening a link — and drops the one thing that makes uploads dangerous
+// a shared page legitimately does (running its own script, submitting a
+// form, opening a link) and drops the one thing that makes uploads dangerous
 // to each other: being same-origin with files.<domain>. allow-same-origin
 // hands that straight back, and allow-popups-to-escape-sandbox launders it
 // through a new window, so neither may ever appear here.
 const sandboxCSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
 
 // documentTypes are the uploaded MIME types a browser will turn into a
-// scriptable document. Anything else — an image, a video, a PDF, a download —
+// scriptable document. Anything else (an image, a video, a PDF, a download)
 // has no way to read another response, so sandboxing it would cost it its own
 // origin for nothing.
 var documentTypes = map[string]bool{

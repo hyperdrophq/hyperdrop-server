@@ -374,9 +374,9 @@ func TestUnfurlerNeverCreatesAJob(t *testing.T) {
 // TestHeadNeverCreatesAJob is FINDING 1's regression test. Go's ServeMux
 // answers a HEAD request from a registered GET pattern, and http.ServeContent
 // already short-circuits HEAD for a stored file, but serveLiveDropFile's own
-// Range/job logic did not: a HEAD used to mint a job, pull the WHOLE file
-// over the sharer's uplink, and (with nobody polling) park the visitor for
-// the full claim wait. Every header a HEAD needs (type, length, ETag,
+// Range/job logic does not come free: unguarded, a HEAD mints a job, pulls
+// the WHOLE file over the sharer's uplink, and (with nobody polling) parks
+// the visitor for the full claim wait. Every header a HEAD needs (type, length, ETag,
 // Accept-Ranges, disposition) is pure manifest data, so it must be answered
 // without ever reaching NewJob.
 func TestHeadNeverCreatesAJob(t *testing.T) {
@@ -494,10 +494,10 @@ func TestHeadOnZipNeverCreatesAJob(t *testing.T) {
 }
 
 // TestLiveDropJobFailureCodeMapsToStatus is FINDING 4's regression test: a
-// sharer-reported failure used to always surface to the visitor as the
-// generic offline 503, even when the code named something the recipient
-// could actually be told. livedrop.FailedError's Code now drives the status and
-// wording, exercised through the real /download route end to end.
+// sharer-reported failure must not flatten into the generic offline 503 when
+// the code names something the recipient can actually be told.
+// livedrop.FailedError's Code drives the status and the wording, exercised
+// through the real /download route end to end.
 func TestLiveDropJobFailureCodeMapsToStatus(t *testing.T) {
 	cases := []struct {
 		name       string

@@ -187,15 +187,15 @@ func TestIsCurrent(t *testing.T) {
 //
 // During a migration cutover the domain still resolves to the SOURCE, and it
 // only moves once this server can answer for it. Requiring the move first is a
-// deadlock — which is exactly what a live cutover hit: "does not point at this
+// deadlock, which is exactly what a live cutover hits: "does not point at this
 // server yet (resolves to <source>, need <destination>)".
 func TestAdoptSkipsThePointsHereCheck(t *testing.T) {
 	m, managed := newTestManager(t, "203.0.113.7")
-	// Resolves somewhere else entirely — the source, mid-cutover.
+	// Resolves somewhere else entirely: the source, mid-cutover.
 	m.Lookup = lookupReturning("198.51.100.1")
 
 	if err := m.Set(context.Background(), "drop.example.com"); err == nil {
-		t.Fatal("Set accepted a domain pointing elsewhere — its check is the reason Adopt exists")
+		t.Fatal("Set accepted a domain pointing elsewhere: its check is the reason Adopt exists")
 	}
 	if err := m.Adopt("drop.example.com"); err != nil {
 		t.Fatalf("Adopt refused a handover: %v", err)
@@ -208,8 +208,8 @@ func TestAdoptSkipsThePointsHereCheck(t *testing.T) {
 	}
 }
 
-// Behind NAT there IS no local public IP — the router holds it and forwards
-// 80/443 here — yet HTTPS mode is exactly what is being configured. Adopt
+// Behind NAT there IS no local public IP (the router holds it and forwards
+// 80/443 here), yet HTTPS mode is exactly what is being configured. Adopt
 // must work with an empty IP when the manager knows it is behind NAT (the
 // Synology boot: HYPERDROP_BEHIND_NAT=1, found live on DSM 7.3 when boot
 // died on ErrNoTLS), while a plain-HTTP manager keeps refusing.
@@ -230,7 +230,7 @@ func TestAdoptWorksBehindNATWithNoIP(t *testing.T) {
 	}
 }
 
-// It still refuses nonsense — skipping the DNS check is not skipping validation.
+// It still refuses nonsense: skipping the DNS check is not skipping validation.
 func TestAdoptStillValidates(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
 	for _, bad := range []string{"", "example", "203.0.113.7", "http://drop.example.com"} {

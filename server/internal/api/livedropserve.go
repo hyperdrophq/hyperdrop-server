@@ -26,7 +26,7 @@ const liveDropClaimWait = 30 * time.Second
 
 // liveDropETag is strong despite being built from size and mtime, which would
 // normally only justify a weak tag: the sharer's own client refuses to keep
-// sending when either value no longer matches what it started with (the same
+// sending when either value stops matching what it started with (the same
 // source-changed rule the zip and staging paths enforce), so two different
 // bodies can never answer under one tag. That enforced rule is what makes
 // If-Range resume safe with no content hash to tag with, since a live file
@@ -133,7 +133,7 @@ func (h *handler) serveLiveDropFile(w http.ResponseWriter, r *http.Request, v dr
 	}
 	etag := liveDropETag(f)
 	start, end, partial, ok := parseLiveDropRange(r.Header.Get("Range"), f.Size)
-	// If-Range: a validator that no longer matches downgrades a resume
+	// If-Range: a validator that does not match downgrades a resume
 	// attempt to the full file, exactly as it would for a stored file.
 	ifRange := r.Header.Get("If-Range")
 	if !ok || (partial && ifRange != "" && ifRange != etag) {

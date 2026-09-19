@@ -3,7 +3,7 @@ package api
 import "net/http"
 
 // dropStatus is the JSON the waiting pages poll: per-file upload progress.
-// Unlike the HTML routes it never renders the password form — a missing or
+// Unlike the HTML routes it never renders the password form: a missing or
 // stale access cookie is a 401 the page script reacts to by reloading
 // (which then shows the form).
 func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +34,7 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 	complete := true
 	files := make([]fileStatus, 0, min(len(sh.Files), statusFileLimit))
 	var wanted *fileStatus
-	// In-flight partial sizes cost a stat each — worth it for a handful of
+	// In-flight partial sizes cost a stat each, worth it for a handful of
 	// files (where a smooth bar matters), pointless for thousands.
 	measurePartials := len(sh.Files) <= statusStatLimit
 	for _, f := range sh.Files {
@@ -43,7 +43,7 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 			complete = false
 			pending++
 			if measurePartials || f.Slug == wantSlug {
-				// Best-effort: a racing commit or fs error reads as 0 — the
+				// Best-effort: a racing commit or fs error reads as 0, and the
 				// next poll corrects it.
 				if n, err := h.fs.PartSize(sh.ID, f.Path); err == nil {
 					st.Bytes = n

@@ -111,8 +111,8 @@ func TestControllerCopiesEverything(t *testing.T) {
 		t.Fatalf("phase after Run = %q, want %q", st.Phase, migrate.PhaseCopied)
 	}
 	// A converged copy must NOT read as still-running, or a second delta pass
-	// and the cutover are both refused as "already migrating" — which is
-	// exactly what a live two-server run hit.
+	// and the cutover are both refused as "already migrating", which is
+	// exactly what a live two-server run hits.
 	if st.Active() {
 		t.Fatal("a converged copy still reports as Active")
 	}
@@ -195,7 +195,7 @@ func TestCancelStopsTheRun(t *testing.T) {
 }
 
 // Cutover freezes the source before it does anything else, and that freeze is
-// persisted — a crash mid-cutover must not come back writable.
+// persisted: a crash mid-cutover must not come back writable.
 func TestCutoverFreezesAndPersists(t *testing.T) {
 	src := sourceServer(t)
 	addDrop(t, src, "one", []byte("data"))
@@ -220,7 +220,7 @@ func TestCutoverFreezesAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reloaded.ReadOnly {
-		t.Fatal("read-only was not persisted — a crashed source would accept writes")
+		t.Fatal("read-only was not persisted: a crashed source would accept writes")
 	}
 }
 
@@ -352,7 +352,7 @@ func destFingerprints(t *testing.T, url, statePath string) map[string]metadb.Fin
 		t.Fatal(err)
 	}
 	if st.DestToken == "" {
-		t.Fatal("no session token was persisted — a resumed migration could not authenticate")
+		t.Fatal("no session token was persisted: a resumed migration could not authenticate")
 	}
 	c := migrate.NewClient(url, st.DestToken)
 	fps, err := c.State(context.Background())
@@ -365,7 +365,7 @@ func destFingerprints(t *testing.T, url, statePath string) map[string]metadb.Fin
 // The handshake works exactly ONCE per destination: the seed replaces the
 // destination's accounts with the source's, which permanently kills the admin
 // token the handshake is authenticated with. A resumed migration therefore has
-// to present the persisted session token — if it ever went back to the
+// to present the persisted session token: if it ever went back to the
 // handshake, every resume would 401 and the migration could never finish.
 func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 	src := sourceServer(t)
@@ -378,7 +378,7 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The destination's original admin token is now dead — prove it.
+	// The destination's original admin token is dead by now, so prove it.
 	dead := migrate.NewClient(url, adminToken)
 	if err := dead.OpenSession(context.Background(), src.ServerID(), testVersion, schema, 0, 0); err == nil {
 		t.Fatal("the destination's pre-import admin token still opens a session")
@@ -387,7 +387,7 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 	// A resumed run must nevertheless succeed, via the persisted session token.
 	if err := migrate.NewController(src, migrate.NewClient(url, adminToken), statePath, testVersion).
 		Run(context.Background()); err != nil {
-		t.Fatalf("resume failed — it fell back to the dead admin token: %v", err)
+		t.Fatalf("resume failed: it fell back to the dead admin token: %v", err)
 	}
 }
 
@@ -398,7 +398,7 @@ func TestResumeCannotRelyOnTheDestinationAdminToken(t *testing.T) {
 //
 // Asserted against the planner rather than a progress counter: FilesDone now
 // means "drops reconciled", which reads N-of-N whether this pass copied them
-// or found them already there — true, but useless for telling the two apart.
+// or found them already there: true, but useless for telling the two apart.
 func TestSecondRunCopiesNothing(t *testing.T) {
 	src := sourceServer(t)
 	for i := 0; i < 3; i++ {
@@ -425,17 +425,18 @@ func TestSecondRunCopiesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if actions := migrate.PlanDrops(srcFps, destFps); len(actions) != 0 {
-		t.Fatalf("an unchanged source still plans %d action(s) — the delta never "+
+		t.Fatalf("an unchanged source still plans %d action(s): the delta never "+
 			"converges and every pass re-copies everything: %+v", len(actions), actions)
 	}
 }
 
-// Progress must reach its own total, and dedup is exactly where it used not to.
+// Progress must reach its own total, and identical content across drops is
+// exactly where a meter slips.
 //
-// bytesTotal sums committed FILE sizes, so a blob shared by two drops counts
-// twice; the old meter counted blobs TRANSFERRED, which counts it once. A local
-// run of 4 drops over 1 blob therefore finished at 300 KB of 1.2 MB — 25% —
-// and only looked right when the content happened to be distinct.
+// bytesTotal sums committed FILE sizes, so content shared by two drops counts
+// twice; a meter counting what is TRANSFERRED counts it once. A local run of
+// 4 drops over one piece of content would then finish at 300 KB of 1.2 MB,
+// 25%, and only look right when the content happened to be distinct.
 func TestProgressReachesTotalWithDedup(t *testing.T) {
 	src := sourceServer(t)
 	shared := bytes.Repeat([]byte("identical"), 512)
@@ -454,8 +455,8 @@ func TestProgressReachesTotalWithDedup(t *testing.T) {
 		t.Fatal("no total to measure against")
 	}
 	if st.BytesDone != st.BytesTotal {
-		t.Fatalf("finished at %d of %d bytes (%d%%) — the meter cannot reach its own "+
-			"total when drops drop a blob", st.BytesDone, st.BytesTotal,
+		t.Fatalf("finished at %d of %d bytes (%d%%): the meter cannot reach its own "+
+			"total when two drops share content", st.BytesDone, st.BytesTotal,
 			st.BytesDone*100/st.BytesTotal)
 	}
 	if st.FilesDone != st.FilesTotal || st.FilesTotal != 4 {
@@ -463,8 +464,8 @@ func TestProgressReachesTotalWithDedup(t *testing.T) {
 	}
 }
 
-// A converged re-run has nothing to do, and must say so as "all of them done" —
-// not "none done". Accumulating across passes is what produced "140 of 14".
+// A converged re-run has nothing to do, and must say so as "all of them done",
+// not "none done". Accumulating across passes is what produces "140 of 14".
 func TestConvergedRunReportsEverythingDone(t *testing.T) {
 	src := sourceServer(t)
 	for i := 0; i < 3; i++ {
@@ -511,7 +512,7 @@ func TestProgressNeverExceedsTotal(t *testing.T) {
 }
 
 // flakyTransport fails the first `fail` requests whose path contains `on`,
-// then behaves normally — a destination that blinks, not one that is gone.
+// then behaves normally: a destination that blinks, not one that is gone.
 type flakyTransport struct {
 	base http.RoundTripper
 	on   string
@@ -531,7 +532,7 @@ func (f *flakyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // A blip on the DROP-RECORD PUT must stall and retry, exactly like a blip on a
-// blob upload — not abort the migration.
+// blob upload, not abort the migration.
 //
 // PutDrop was the one call in copyDrop that skipped the retry wrapper, so a
 // dropped connection there ended the whole run. The happy path cannot see it;
@@ -587,8 +588,8 @@ func (errReader) Read([]byte) (int, error) { return 0, fmt.Errorf("connection cu
 
 // A blob interrupted MID-UPLOAD must resume from what the destination staged.
 //
-// The destination keeps a partial on purpose — that is what makes resume
-// possible — so an attempt that restarts at offset 0 gets 409 "offset
+// The destination keeps a partial on purpose, which is what makes resume
+// possible, so an attempt that restarts at offset 0 gets 409 "offset
 // mismatch". That is a 4xx, which the retry wrapper treated as a refusal on the
 // merits, so the migration died permanently at exactly the moment resume is
 // supposed to save it. Only killing a destination mid-blob reveals this.
@@ -617,7 +618,7 @@ func TestBlobResumesFromTheDestinationsOffset(t *testing.T) {
 //
 // The delta pass compares DROPS; users are copied once. So a token minted, a
 // password changed or a user added while the copy ran never reached the
-// destination — and the owner found their own token rejected the moment the
+// destination, and the owner finds their own token rejected the moment the
 // domain moved. 
 func TestCutoverResyncsAccounts(t *testing.T) {
 	src := sourceServer(t)
@@ -630,7 +631,7 @@ func TestCutoverResyncsAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A credential minted AFTER the seed — exactly what a login or a setup
+	// A credential minted AFTER the seed, exactly what a login or a setup
 	// re-run does mid-migration.
 	late, err := src.db.MintToken(metadb.DefaultAdminName, "minted-after-the-seed")
 	if err != nil {
@@ -653,12 +654,12 @@ func TestCutoverResyncsAccounts(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("a token minted after the seed got %d from the destination — every "+
+		t.Fatalf("a token minted after the seed got %d from the destination: every "+
 			"credential change made during the copy is lost", resp.StatusCode)
 	}
 }
 
-// aTile is a real, decodable JPEG: the store refuses anything else under
+// aTile is a real, decodable JPEG: the server refuses anything else under
 // thumbs/.
 func aTile(t *testing.T) []byte {
 	t.Helper()

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// doReqFormFrom is doReqForm with a controllable client address — the lockout
+// doReqFormFrom is doReqForm with a controllable client address: the lockout
 // is per-IP, so tests need to speak as different clients.
 func doReqFormFrom(t *testing.T, h http.Handler, path, body, remoteAddr string) *httptest.ResponseRecorder {
 	t.Helper()

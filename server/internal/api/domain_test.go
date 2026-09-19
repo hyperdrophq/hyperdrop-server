@@ -122,7 +122,7 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Resolves somewhere other than this server — the NAT case.
+	// Resolves somewhere other than this server: the NAT case.
 	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
 		return []net.IP{net.ParseIP("198.51.100.1")}, nil
 	}
@@ -131,7 +131,7 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 
 	if rec := doReq(t, h, "PUT", "/api/domain", testToken,
 		`{"domain":"drop.example.com"}`); rec.Code == http.StatusOK {
-		t.Fatal("the normal path accepted a domain pointing elsewhere — " +
+		t.Fatal("the normal path accepted a domain pointing elsewhere: " +
 			"there is nothing for adopt to fix")
 	}
 	rec := doReq(t, h, "PUT", "/api/domain", testToken,

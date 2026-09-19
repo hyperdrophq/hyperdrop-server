@@ -1,5 +1,5 @@
 // Link previews: the Open Graph cards chat apps show when a drop link is
-// pasted. Cards carry metadata only — a name, a type, a size — and never a
+// pasted. Cards carry metadata only (a name, a type, a size) and never a
 // byte of file content, so no crawler ever decodes an untrusted file and no
 // unauthenticated endpoint serves one.
 //
@@ -27,9 +27,9 @@ import (
 
 // unfurlerUAs are substrings identifying link-preview crawlers, matched
 // case-insensitively. The list rots as apps rename their bots, and that
-// failure is deliberately mild: an unrecognized crawler gets exactly what it
-// gets today — the raw response, no preview. It can never leak anything and
-// never breaks a human's download.
+// failure is deliberately mild: an unrecognized crawler gets the raw
+// response and no preview. It can never leak anything and never breaks a
+// human's download.
 //
 // Spoofable, also deliberately: a forged bot User-Agent yields the card
 // instead of the file, which is strictly less than the honest request would
@@ -103,7 +103,7 @@ const ogVideoMaxBytes = 20 << 20
 //     video that isn't there yet would cache "broken" forever.
 //   - size-capped: see ogVideoMaxBytes.
 //
-// Password-protected drops never reach here — they get protectedCard, whose
+// Password-protected drops never reach here: they get protectedCard, whose
 // whole point is revealing nothing.
 func videoCardFields(f fileView, filePath string) (mime string, info mp4Info, ok bool) {
 	mt, _, _ := strings.Cut(f.Mime, ";")
@@ -138,8 +138,8 @@ func (c ogCard) tags() template.HTML {
 var cardTmpl = page("card", "card.html")
 
 // canonicalBase is the server's own public origin: the configured custom
-// domain, else the public IP, else — plain-HTTP LAN mode, where the server
-// has no canonical identity — the request Host. Preferring the server's own
+// domain, else the public IP, else the request Host (plain-HTTP LAN mode,
+// where the server has no canonical identity). Preferring the server's own
 // identity keeps the attacker-controlled Host header out of links we mint.
 func (h *handler) canonicalBase(r *http.Request) string {
 	if h.dom != nil {
@@ -190,7 +190,7 @@ func (h *handler) fileCard(r *http.Request, v dropView, f fileView) ogCard {
 	card := h.withImage(
 		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
 		r, v)
-	// A live drop has no local blob to read a frame or duration from, and a
+	// A live drop has no local file to read a frame or duration from, and a
 	// linked entry's bytes live under its source folder rather than in the
 	// drop, which is where entryPath can name a file. Reading a live drop's
 	// frame this way would also hand an anonymous bot a URL that pulls real
@@ -203,7 +203,7 @@ func (h *handler) fileCard(r *http.Request, v dropView, f fileView) ogCard {
 	}
 	// An MP4 gets a playable card: the clip plays inside the chat message
 	// instead of a static tile. The duration goes in the description whether
-	// or not the video qualifies for inline play — it is header metadata, the
+	// or not the video qualifies for inline play: it is header metadata, the
 	// same class of fact as the size.
 	filePath, err := h.entryPath(v, f)
 	if err != nil {
@@ -243,7 +243,7 @@ func twoDigits(n int) string {
 	return strconv.Itoa(n)
 }
 
-// dropCard describes a whole drop — the card for a folder listing or a
+// dropCard describes a whole drop: the card for a folder listing or a
 // zip link.
 func (h *handler) dropCard(r *http.Request, v dropView) ogCard {
 	n, total := v.Totals()
@@ -319,12 +319,12 @@ func (h *handler) ogImage(w http.ResponseWriter, r *http.Request) {
 }
 
 // ogPNG draws the card image once, on first use: the brand gradient with the
-// white HyperDrop mark centred. Drawn rather than embedded as a binary blob
-// — it is pure geometry (the same path as the inline SVG logo, scaled), and
+// white HyperDrop mark centred. Drawn rather than embedded as a binary blob:
+// it is pure geometry (the same path as the inline SVG logo, scaled), and
 // a reviewable diff beats an opaque PNG in git. No text, so no font.
 var ogPNG = sync.OnceValue(func() []byte {
 	const w, h = 1200, 630
-	// The mark in the 64-unit viewBox of the inline SVG logo: an arrow —
+	// The mark in the 64-unit viewBox of the inline SVG logo: an arrow, a
 	// triangle head over a rectangular stem.
 	const scale, cx, cy = 9.0, 600.0, 315.0
 	at := func(x, y float64) (float64, float64) {

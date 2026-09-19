@@ -324,7 +324,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/migrate/finish", h.admin(h.mig.migrateFinish))
 	mux.Handle("POST /api/migrate/probe", h.admin(h.mig.migrateProbe))
 	// Server-to-server migration. The import routes take the session token
-	// minted by the handshake, not a device token — see migrate.Session.
+	// minted by the handshake, not a device token: see migrate.Session.
 	mux.Handle("POST /api/migrate/session", h.admin(h.mig.migrateOpenSession))
 	mux.Handle("POST /api/migrate/blobs/missing", h.mig.migrateAuth(h.mig.migrateBlobsMissing))
 	mux.Handle("PUT /api/migrate/blobs/{hash}", h.mig.migrateAuth(h.mig.migratePutBlob))
@@ -487,7 +487,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// The read-only freeze is the ONE thing that unmasks a migrated-away
 	// source: the certificate and the serverID both deliberately survive a
 	// migration, so a client's LAN-shortcut probe reads this to know the box
-	// it can still reach is no longer where the server lives.
+	// it can still reach is not where the server lives.
 	if h.fs.ReadOnly() {
 		out["readOnly"] = true
 	}
@@ -528,12 +528,12 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// dropOut is the sanitized drop view for API responses — passwordHash
+// dropOut is the sanitized drop view for API responses: passwordHash
 // never appears here; hasPassword is the only signal a client gets.
 type dropOut struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Owner appears only in responses to admin callers — a user's own
+	// Owner appears only in responses to admin callers, because a user's own
 	// listing is always implicitly theirs.
 	Owner       string     `json:"owner,omitempty"`
 	Folder      bool       `json:"folder,omitempty"`
@@ -585,13 +585,13 @@ type dropOut struct {
 	// happen rather than only its result. Authed reads fill it (getDrop,
 	// the catch listing); it is never on any public surface.
 	Incoming []incomingOut `json:"incoming,omitempty"`
-	// Pending mirrors scheduled password/expiry changes — hashes stay
+	// Pending mirrors scheduled password/expiry changes: hashes stay
 	// server-only, clients see only kind/when/set-vs-clear.
 	Pending []pendingOut `json:"pending,omitempty"`
 	Files   []fileOut    `json:"files"`
 	// Folders are the drop's EXPLICIT folder records (an empty folder is
 	// one); folders a file path implies are read off Files. Never
-	// windowed: the store caps the list.
+	// windowed: the database caps the list.
 	Folders []string `json:"folders,omitempty"`
 	// FileCount and TotalSize describe the WHOLE drop, always. Files may be
 	// a window onto it in a listing, and then FilesTruncated says so: a
@@ -638,7 +638,7 @@ func (h *handler) incomingFor(v dropView) []incomingOut {
 	return out
 }
 
-// fileOut is a FileEntry as API responses show it — the stored mime stays
+// fileOut is a file row as API responses show it: the stored mime stays
 // internal; clients get the derived viewable verdict instead.
 type fileOut struct {
 	Path     string `json:"path"`
@@ -652,7 +652,7 @@ type fileOut struct {
 	// Linked: comes from the live walk of one of the drop's sources; no
 	// upload, no quota, no delete.
 	Linked bool `json:"linked,omitempty"`
-	// CommittedAt is when the bytes landed — the Finder mount's Date
+	// CommittedAt is when the bytes landed, which is the Finder mount's Date
 	// Modified. Absent on a pending entry and on anything committed before
 	// the field existed.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
@@ -768,7 +768,7 @@ func clampExpiry(ttlSeconds int64, requested *time.Time, now time.Time) *time.Ti
 	return requested
 }
 
-// updateDrop edits an existing drop's password/expiry — immediately, or
+// updateDrop edits an existing drop's password/expiry, immediately or
 // scheduled via applyInSeconds (the server applies it later; the client can
 // be offline). Editing an already-expired-but-unswept drop is allowed and
 // can rescue it by setting a new expiry.
@@ -963,11 +963,10 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.resolvedRow(edited, caller.IsAdmin()))
 }
 
-// Manifest bounds for drop creation. maxManifestFiles is what the per-drop
-// meta.json can carry sanely: every commit rewrites the WHOLE file, so entry
-// count is quadratic work over the life of a drop. createBodyLimit is sized
-// to hold that many entries with room to spare (~90 bytes each) plus the rest
-// of the request.
+// Manifest bounds for drop creation. maxManifestFiles is how many entries one
+// create request may declare: past it the request stops describing a drop
+// anybody is going to watch land. createBodyLimit is sized to hold that many
+// entries with room to spare (~90 bytes each) plus the rest of the request.
 const (
 	maxManifestFiles = 10000
 	createBodyLimit  = 4 << 20
@@ -1002,11 +1001,11 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		Entry            string `json:"entry"`
 		Password         string `json:"password"`
 		ExpiresInSeconds int64  `json:"expiresInSeconds"`
-		// ReserveBytes: the client's total upload size — admission-checked
+		// ReserveBytes: the client's total upload size, admission-checked
 		// against free space minus other uploads' live reservations, so two
 		// clients can't both start into space that fits only one.
 		ReserveBytes int64 `json:"reserveBytes"`
-		// Files: optional manifest — each entry becomes a pending FileEntry
+		// Files: optional manifest. Each entry becomes a pending file row
 		// with a pre-minted slug, so links exist before the upload starts.
 		Files []struct {
 			Path string `json:"path"`
@@ -1035,11 +1034,11 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		Sources []string `json:"sources"`
 	}
 	// A LimitReader would truncate an oversized manifest into invalid JSON and
-	// report it as a syntax error — which is exactly how a 765k-file folder
-	// drop used to fail. MaxBytesReader makes the size the error.
+	// report it as a syntax error, which is exactly how a 765k-file folder
+	// drop fails to explain itself. MaxBytesReader makes the size the error.
 	if body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit)); err != nil {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
-			fmt.Sprintf("drop request too large (limit %d bytes) — send at most %d files in the manifest",
+			fmt.Sprintf("drop request too large (limit %d bytes): send at most %d files in the manifest",
 				createBodyLimit, maxManifestFiles))
 		return
 	} else if len(body) > 0 {
@@ -1050,7 +1049,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Files) > maxManifestFiles {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
-			fmt.Sprintf("manifest has %d files, the limit is %d — create the drop without a manifest and upload into it",
+			fmt.Sprintf("manifest has %d files, the limit is %d: create the drop without a manifest and upload into it",
 				len(req.Files), maxManifestFiles))
 		return
 	}
@@ -1143,7 +1142,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		if retry, ok := h.limits.create.allow(u.Username, time.Now()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
 			writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
-				"too many drops created just now — wait a moment and try again")
+				"too many drops created just now, wait a moment and try again")
 			return
 		}
 	}
@@ -1225,7 +1224,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, h.resolvedRow(v, u.IsAdmin()))
 }
 
-// getDrop returns one drop by ID — the single-drop read the client uses
+// getDrop returns one drop by ID, the single-drop read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
 func (h *handler) getDrop(w http.ResponseWriter, r *http.Request) {
 	v, u, ok := h.ownedDrop(w, r)
@@ -1364,9 +1363,9 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
-	// oldpath's public slug and oldpath is removed — links keep working.
+	// oldpath's public slug and oldpath is removed, so links keep working.
 	// ?replaceAll=1: on commit the new file becomes the drop's ONLY file
-	// (slug inheritance per metadb.ReplaceAll) — whole-drop replacement.
+	// (slug inheritance per metadb.ReplaceAll): whole-drop replacement.
 	replaces := r.URL.Query().Get("replaces")
 	replaceAll := r.URL.Query().Get("replaceAll") == "1"
 	if replaces != "" && replaceAll {
@@ -1526,14 +1525,14 @@ func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string,
 
 // spaceMessage keeps the server-wide detail (how much room is left, how much
 // other uploads have promised) for the admin and gives a guest the bare fact.
-// /api/usage is admin-only for the same reason — a 507 a guest can trigger at
+// /api/usage is admin-only for the same reason: a 507 a guest can trigger at
 // will must not become a side channel for it. Quota messages are NOT routed
 // through here: those describe the caller's own account.
 func spaceMessage(err error, isAdmin bool) string {
 	if isAdmin {
 		return err.Error()
 	}
-	return "not enough space on the server right now — ask whoever runs it"
+	return "not enough space on the server right now, ask whoever runs it"
 }
 
 // writeUploadError answers an upload failure through the one error table.
@@ -1631,11 +1630,11 @@ func (h *handler) deleteDrop(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// zstdDecoders pools stream decoders across compressed PUTs — building one
+// zstdDecoders pools stream decoders across compressed PUTs: building one
 // per request is expensive; klauspost's documented reuse is Reset per stream.
 // Pooled decoders are never Closed.
 //
-// Deliberately UNCAPPED, unlike bcryptSem and zipSem: decode measures ~12–15
+// Deliberately UNCAPPED, unlike bcryptSem and zipSem: decode measures 12 to 15
 // GB/s per core and scales linearly across them, i.e. ~100× what a 1 Gbit/s
 // link can deliver, so it cannot be the resource that runs out. See
 // BenchmarkUploadDecode for the numbers and the reasoning.

@@ -41,7 +41,7 @@ const (
 	// costs few round trips, small enough to stay inside the body cap.
 	hashBatch = 1000
 	// stallRetry is how long to wait before re-trying an unreachable
-	// destination. Deliberately unbounded in count — abandoning a half-copied
+	// destination. Deliberately unbounded in count: abandoning a half-copied
 	// migration because a VPS rebooted would be the worse outcome.
 	stallRetry = 15 * time.Second
 	// maxDeltaPasses bounds convergence. Each pass copies what changed during
@@ -64,7 +64,7 @@ type Controller struct {
 	// does not take a quarter of a minute per attempt.
 	retryWait time.Duration
 
-	// baseDone is the reconciled byte total — drops the destination is
+	// baseDone is the reconciled byte total, the drops the destination is
 	// confirmed to hold. inFlight is what has been pushed for the drop
 	// currently being copied. Reported progress is the sum, so a single huge
 	// drop still moves the bar while the final figure stays exact.
@@ -94,7 +94,7 @@ func NewController(src Source, c *Client, statePath, version string) *Controller
 		state: st, retryWait: stallRetry}
 }
 
-// Snapshot returns the current state — what GET /api/migrate serves.
+// Snapshot returns the current state, which is what GET /api/migrate serves.
 func (ct *Controller) Snapshot() State {
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
@@ -111,7 +111,7 @@ func (ct *Controller) set(mutate func(*State)) {
 	}
 }
 
-// Cancel stops a running migration. Nothing on the source is altered by it —
+// Cancel stops a running migration. Nothing on the source is altered by it:
 // the source is never mutated except for its read-only flag, which this clears.
 func (ct *Controller) Cancel() {
 	ct.mu.Lock()
@@ -124,7 +124,7 @@ func (ct *Controller) Cancel() {
 	ct.set(func(s *State) { s.Phase = PhaseCancelled; s.ReadOnly = false })
 }
 
-// Rollback leaves read-only. The caller points DNS back at the source FIRST —
+// Rollback leaves read-only. The caller points DNS back at the source FIRST:
 // lifting the freeze while the world is still being sent elsewhere would accept
 // writes nobody can reach.
 func (ct *Controller) Rollback() {
@@ -133,7 +133,7 @@ func (ct *Controller) Rollback() {
 }
 
 // Run performs the seed, the bulk copy and delta passes until the two sides
-// agree. It does NOT cut over — that is a separate, user-confirmed step.
+// agree. It does NOT cut over: that is a separate, user-confirmed step.
 func (ct *Controller) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	ct.mu.Lock()
@@ -194,7 +194,7 @@ func (ct *Controller) Run(ctx context.Context) error {
 // already open.
 //
 // This has to prefer the stored token, and the reason is not an optimisation.
-// The handshake is authenticated with the DESTINATION's admin token — and the
+// The handshake is authenticated with the DESTINATION's admin token, and the
 // seed replaces the destination's accounts with the source's, which kills that
 // token permanently. So the handshake works exactly once per destination: any
 // resumed or re-run migration must present the session token it was given the
@@ -246,7 +246,7 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 	}
 
 	// Re-push the accounts. They are seeded once at the start, and the delta
-	// pass only ever compares DROPS — so every credential change made while the
+	// pass only ever compares DROPS, so every credential change made while the
 	// copy ran (a login on another device, a password change, a new user, a
 	// re-run of setup minting a fresh token) would be silently left behind, and
 	// the owner would find their own token rejected the moment the domain moved.
@@ -274,7 +274,7 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 }
 
 // onePass copies everything the destination is missing or holds stale, and
-// deletes what the source no longer has. Returns how many actions it took, so
+// deletes what the source does not have. Returns how many actions it took, so
 // the caller can loop until the two sides agree.
 func (ct *Controller) onePass(ctx context.Context) (int, error) {
 	totalDrops, totalBytes, err := ct.src.Totals()
@@ -578,7 +578,7 @@ func skip(r io.Reader, offset int64) error {
 // An unreachable destination is a STALL, not a failure: it is reported and
 // retried indefinitely, because abandoning a half-copied migration because a
 // VPS rebooted would be worse. Corruption and refusals-on-the-merits are the
-// exception — retrying those only hides them.
+// exception: retrying those only hides them.
 func (ct *Controller) retrying(ctx context.Context, fn func() error) error {
 	for attempt := 0; ; attempt++ {
 		err := fn()
@@ -595,8 +595,8 @@ func (ct *Controller) retrying(ctx context.Context, fn func() error) error {
 		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 429 &&
 			ae.Code != "offset" {
 			// Refused on the merits; retrying will not help. An offset 409 is
-			// the exception: it is a RESYNC — the destination telling us where
-			// its staged bytes end — and the caller has already adjusted.
+			// the exception: it is a RESYNC, the destination telling us where
+			// its staged bytes end, and the caller has already adjusted.
 			return err
 		}
 		ct.set(func(s *State) { s.StalledErr = err.Error() })

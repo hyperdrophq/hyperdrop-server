@@ -239,7 +239,7 @@ func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 
 // TestLiveDropDeleteEndsEveryLink: DELETE ends every public route for the drop,
 // including the ones Task 4 has not wired a live relay into yet, since they
-// 404 via visibleDrop finding nothing in either the store or the registry.
+// 404 via visibleDrop finding nothing in either the database or the registry.
 func TestLiveDropDeleteEndsEveryLink(t *testing.T) {
 	h := newTestAPI(t)
 	sh := createLiveDrop(t, h, testToken, liveDropCreateBodyOne)
@@ -263,8 +263,8 @@ func TestLiveDropDeleteEndsEveryLink(t *testing.T) {
 	}
 }
 
-// TestLiveDropIsInvisibleToTheListing: a live drop has no row anywhere in
-// the store, so both the paged listing and the by-id read must 404/omit it,
+// TestLiveDropIsInvisibleToTheListing: a live drop has no row in the
+// database, so both the paged listing and the by-id read must 404/omit it,
 // exactly as if it never existed on disk, because it never did.
 func TestLiveDropIsInvisibleToTheListing(t *testing.T) {
 	h := newTestAPI(t)
@@ -484,10 +484,10 @@ func TestLiveDropFailJobSurfacesAsVisitorError(t *testing.T) {
 }
 
 // TestLiveDropFailJobRefusesAnOversizedBody is FINDING 1's regression test:
-// liveDropFailJob used to decode the request body with no size cap at all, so
-// any authenticated account could POST an unbounded body at
-// /api/live-drop/jobs/{anything}/error and run the server out of memory. It must
-// now refuse a body past liveDropFailBodyLimit rather than trying to buffer it.
+// liveDropFailJob decoding the request body with no size cap at all lets any
+// authenticated account POST an unbounded body at
+// /api/live-drop/jobs/{anything}/error and run the server out of memory. It
+// refuses a body past liveDropFailBodyLimit rather than trying to buffer it.
 // decodeJSONBody's limit is enforced before any job lookup, so no drop or
 // job needs to exist for this to matter: an arbitrary path segment exercises
 // the same code path a real job id would.

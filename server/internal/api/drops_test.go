@@ -182,7 +182,7 @@ func TestDeleteDrop(t *testing.T) {
 }
 
 // The Finder mount's Date Modified rides the listing, so the API must carry
-// the store's commit time out to clients.
+// the row's commit time out to clients.
 func TestDropListingCarriesCommittedAt(t *testing.T) {
 	h, _ := newTestAPIBackend(t)
 	id := createDrop(t, h, "docs")

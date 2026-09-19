@@ -30,7 +30,7 @@ func TestAForeignSessionResumeAnswersOffsetZero(t *testing.T) {
 	if rec := doReqSession(t, h, put, "1234", "0", "10", "sess-a"); rec.Code != 202 {
 		t.Fatalf("setup status = %d; body %s", rec.Code, rec.Body)
 	}
-	// B adopts A's offset — refused with B's own resume point, 0.
+	// B adopts A's offset: refused with B's own resume point, 0.
 	rec := doReqSession(t, h, put, "5678", "4", "10", "sess-b")
 	if rec.Code != 409 {
 		t.Fatalf("status = %d, want 409; body %s", rec.Code, rec.Body)
@@ -61,7 +61,7 @@ func TestUploadStatusAnswersPerSession(t *testing.T) {
 	if st.Offset != 4 || st.Complete {
 		t.Fatalf("own status = %+v, want offset 4", st)
 	}
-	// Anyone else is told to start from scratch — a foreign partial is not
+	// Anyone else is told to start from scratch: a foreign partial is not
 	// their resume state.
 	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/a.bin?session=sess-b", testToken, "")
 	json.Unmarshal(rec.Body.Bytes(), &st)
@@ -125,7 +125,7 @@ func TestListingsDoNotExposeUploadSessions(t *testing.T) {
 
 // A drop 404 carries a machine code: to the device that just uploaded into
 // it (or has an edit sheet open on it), "drop not found" almost always means
-// "deleted or expired while you weren't looking — possibly from another
+// "deleted or expired while you weren't looking, possibly from another
 // device", and the client can only word that if the refusal is typed.
 func TestDropNotFoundCarriesACode(t *testing.T) {
 	h := newTestAPI(t)
@@ -142,7 +142,7 @@ func TestDropNotFoundCarriesACode(t *testing.T) {
 			t.Errorf("%s %s body = %s, want code not-found", req[0], req[1], rec.Body)
 		}
 	}
-	// The upload PUT too — that is the delete-mid-upload path.
+	// The upload PUT too: that is the delete-mid-upload path.
 	rec := doReqResume(t, h, "/api/drops/zzzzzzzzzz/files/a.bin", "x", "0", "1")
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), `"code":"not-found"`) {
 		t.Errorf("PUT = %d %s, want 404 with code not-found", rec.Code, rec.Body)

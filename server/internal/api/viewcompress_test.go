@@ -91,7 +91,7 @@ func TestViewNegotiatesCompressionForTextTypes(t *testing.T) {
 			t.Errorf("%s: wire body %d bytes, not smaller than the %d-byte original",
 				enc, rec.Body.Len(), len(viewBody))
 		}
-		// A compressed body is chunked: the stored length no longer describes it.
+		// A compressed body is chunked: the stored length does not describe it.
 		if got := rec.Header().Get("Content-Length"); got != "" {
 			t.Errorf("%s: Content-Length = %q, want it dropped", enc, got)
 		}
@@ -101,7 +101,7 @@ func TestViewNegotiatesCompressionForTextTypes(t *testing.T) {
 	}
 }
 
-// zstd wins when the client offers both — it is the better codec and every
+// zstd wins when the client offers both: it is the better codec and every
 // browser that advertises it is recent.
 func TestViewPrefersZstdOverGzip(t *testing.T) {
 	h, id, slug := serveShared(t, "notes.txt", viewBody)

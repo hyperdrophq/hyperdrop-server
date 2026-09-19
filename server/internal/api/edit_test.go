@@ -27,7 +27,7 @@ type patchResp struct {
 	} `json:"pending"`
 }
 
-// decodePatch decodes into a FRESH struct — omitempty fields would
+// decodePatch decodes into a FRESH struct: omitempty fields would
 // otherwise keep stale values when reusing one across responses.
 func decodePatch(t *testing.T, rec *httptest.ResponseRecorder) patchResp {
 	t.Helper()
