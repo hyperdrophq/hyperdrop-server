@@ -272,3 +272,29 @@ func TestRemoveDropTakesTheDirectoryAndAStaleCommitCannotResurrectIt(t *testing.
 		t.Fatal("reservation not released")
 	}
 }
+
+// The rows are gone before the directory is touched, so a removal that
+// fails still gives the hold back: nothing can upload into the drop, and a
+// hold nobody can consume keeps other drops off the disk.
+func TestRemoveDropReleasesTheHoldEvenWhenTheDirectoryStays(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "a", "x")
+	if err := f.Reserve(testID, 10); err != nil {
+		t.Fatal(err)
+	}
+	drops := filepath.Join(f.DataDir(), dropsDirName)
+	if err := os.Chmod(drops, 0o500); err != nil {
+		t.Skip("cannot make the drops directory unwritable here")
+	}
+	err := f.RemoveDrop(testID)
+	os.Chmod(drops, 0o755)
+	if err == nil {
+		t.Skip("the directory came away anyway, nothing to prove")
+	}
+	f.resMu.Lock()
+	_, held := f.reservations[testID]
+	f.resMu.Unlock()
+	if held {
+		t.Fatal("a failed removal kept the reservation")
+	}
+}

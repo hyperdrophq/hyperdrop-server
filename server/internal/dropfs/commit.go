@@ -200,7 +200,10 @@ func (f *FS) Rename(id, from, to string) error {
 
 // RemoveDrop removes the drop's directory, everything staged in it and its
 // reservation. It holds the drop exclusively, so no commit can recreate the
-// directory underneath it. The caller has already removed the rows.
+// directory underneath it. The caller has already removed the rows, so the
+// hold goes whether or not the directory did: nothing is left to upload
+// into it, and a hold nobody can consume would pin disk from other drops
+// until the idle sweep took it.
 func (f *FS) RemoveDrop(id string) error {
 	dir, err := f.DropDir(id)
 	if err != nil {
@@ -208,9 +211,7 @@ func (f *FS) RemoveDrop(id string) error {
 	}
 	release := f.lockDrop(id)
 	defer release()
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
+	err = os.RemoveAll(dir)
 	f.ReleaseReservation(id)
-	return nil
+	return err
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -102,5 +103,51 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	f.SetReadOnly(true)
 	if err := f.SetThumb(testID, slugA, pic); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("read-only: %v", err)
+	}
+}
+
+// One sidecar written twice at once lands as one of the two bodies whole:
+// the path lock keeps writeAtomic's temporary name from being shared.
+func TestConcurrentSidecarWritesNeverInterleave(t *testing.T) {
+	f := openTest(t)
+	small := jpegBytes(t)
+	var big bytes.Buffer
+	if err := jpeg.Encode(&big, image.NewGray(image.Rect(0, 0, 64, 64)), nil); err != nil {
+		t.Fatal(err)
+	}
+	large := big.Bytes()
+	if len(large) <= len(small) {
+		t.Fatal("the two bodies must differ in length for this to prove anything")
+	}
+	for _, tc := range []struct {
+		name  string
+		write func(data []byte) error
+		read  func() ([]byte, error)
+	}{
+		{"thumb",
+			func(data []byte) error { return f.SetThumb(testID, slugA, data) },
+			func() ([]byte, error) { return f.Thumb(testID, slugA) }},
+		{"poster",
+			func(data []byte) error { return f.SetPoster(testID, data) },
+			func() ([]byte, error) { return f.Poster(testID) }},
+	} {
+		var wg sync.WaitGroup
+		for _, data := range [][]byte{small, large} {
+			wg.Add(1)
+			go func(data []byte) {
+				defer wg.Done()
+				if err := tc.write(data); err != nil {
+					t.Errorf("%s: %v", tc.name, err)
+				}
+			}(data)
+		}
+		wg.Wait()
+		got, err := tc.read()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !bytes.Equal(got, small) && !bytes.Equal(got, large) {
+			t.Fatalf("%s stored %d bytes, neither body whole", tc.name, len(got))
+		}
 	}
 }

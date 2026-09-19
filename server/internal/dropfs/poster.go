@@ -16,6 +16,9 @@ func (f *FS) SetPoster(id string, data []byte) error {
 	if len(data) == 0 || len(data) > SidecarMaxBytes {
 		return ErrBadRequest
 	}
+	// Two writers of the poster would otherwise interleave through
+	// writeAtomic's deterministic temporary name.
+	defer f.lockPath(id, posterFileName)()
 	release := f.rlockDrop(id)
 	defer release()
 	root, err := f.ensureRoot(id)

@@ -82,6 +82,9 @@ func (f *FS) SetThumb(id, slug string, data []byte) error {
 	if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
 		return ErrBadRequest
 	}
+	// Two writers of one tile would otherwise interleave through
+	// writeAtomic's deterministic temporary name.
+	defer f.lockPath(id, thumbRel(slug))()
 	release := f.rlockDrop(id)
 	defer release()
 	root, err := f.ensureRoot(id)
