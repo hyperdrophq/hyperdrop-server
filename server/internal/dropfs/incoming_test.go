@@ -89,6 +89,14 @@ func TestAdoptCopiesIntoTheDropAndKeepsTheStagedCopy(t *testing.T) {
 	if !f.HasIncoming(KindRestore, "alice", h) {
 		t.Fatal("the staged copy stays for the sweep")
 	}
+	// The copy staged in parts/ and was renamed out of it, exactly as a
+	// commit does.
+	if entries, _ := os.ReadDir(filepath.Join(dropDir(f, testID), partsDirName)); len(entries) != 0 {
+		t.Fatalf("staging left behind: %v", entries)
+	}
+	if size, _ := f.PartSize(testID, "dir/a.bin"); size != 0 {
+		t.Fatal("the adopted path still reads as staging")
+	}
 	if _, err := f.Adopt(KindRestore, "alice", sha256Hex("absent"), testID, "c"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("absent hash: %v", err)
 	}

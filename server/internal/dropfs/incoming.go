@@ -186,9 +186,11 @@ func (f *FS) IncomingBytes(kind, owner string) int64 {
 }
 
 // Adopt copies the verified content for hash into the drop as rel, through
-// the drop's root, writing beside the target and renaming over it so a
-// reader never sees a half-copied file. The staged copy stays: another path
-// may name the same hash, and the age sweep reclaims it.
+// the drop's root, staging in parts/ and renaming into files/ exactly as a
+// commit does, so a reader never sees a half-copied file and a crash leaves
+// a part the stale-part pass reclaims rather than a stray name under
+// files/. The staged copy stays: another path may name the same hash, and
+// the age sweep reclaims it.
 func (f *FS) Adopt(kind, owner, hash, id, rel string) (int64, error) {
 	if f.ReadOnly() {
 		return 0, ErrReadOnly
@@ -217,25 +219,27 @@ func (f *FS) Adopt(kind, owner, hash, id, rel string) (int64, error) {
 		return 0, err
 	}
 	defer root.Close()
+	// Anything staged for rel is discarded first: the adoption replaces it,
+	// and its digest and session sidecars describe bytes that are going.
+	// None is written for the copy, because the content was verified
+	// against its hash on the way into staging.
+	removePart(root, rel)
+	dst, err := openPart(root, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return 0, err
+	}
+	n, err := f.copyToFile(dst, f.touching(id, src))
+	if err != nil {
+		removePart(root, rel)
+		return 0, err
+	}
 	final := fileRel(rel)
 	if err := root.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return 0, pathErr(err)
 	}
-	tmp := final + ".adopt"
-	dst, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
+	if err := root.Rename(partRel(rel), final); err != nil {
 		return 0, pathErr(err)
 	}
-	n, err := f.copyToFile(dst, f.touching(id, src))
-	if err != nil {
-		root.Remove(tmp)
-		return 0, err
-	}
-	if err := root.Rename(tmp, final); err != nil {
-		root.Remove(tmp)
-		return 0, pathErr(err)
-	}
-	removePart(root, rel)
 	return n, nil
 }
 

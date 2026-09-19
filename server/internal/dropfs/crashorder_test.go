@@ -106,4 +106,12 @@ func TestNothingButStoredFilesLivesUnderFiles(t *testing.T) {
 	if len(names) != 2 || strings.Contains(strings.Join(names, ","), ".") {
 		t.Fatalf("files/ holds %v", names)
 	}
+	// An adoption stages under parts/ like every other write, so no
+	// temporary name of its own survives anywhere in the drop.
+	filepath.WalkDir(dropDir(f, testID), func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.Contains(d.Name(), ".adopt") {
+			t.Errorf("an adoption temporary survived at %s", p)
+		}
+		return nil
+	})
 }
