@@ -2,10 +2,9 @@ package metadb
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -114,11 +113,7 @@ func TestEnsureAdminCreatesOnceAndResetAdminFollowsTheRules(t *testing.T) {
 	if err != nil || name != DefaultAdminName {
 		t.Fatalf("ResetAdmin single admin: %q, %v", name, err)
 	}
-	u, err := db.User(DefaultAdminName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("newpw")); err != nil {
+	if _, err := db.Authenticate(DefaultAdminName, "newpw"); err != nil {
 		t.Fatalf("new password rejected: %v", err)
 	}
 	if _, err := db.CreateUser("bob", "pw", RoleUser, Settings{}); err != nil {
@@ -133,5 +128,93 @@ func TestEnsureAdminCreatesOnceAndResetAdminFollowsTheRules(t *testing.T) {
 	}
 	if _, err = db.ResetAdmin("", "x"); err == nil {
 		t.Fatal("two admins and no name must be refused")
+	}
+}
+
+func TestAuthenticateAndPasswordChangeRevokesTokens(t *testing.T) {
+	db := openTest(t)
+	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Authenticate("alice", "wrong"); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	if _, err := db.Authenticate("nobody", "pw"); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("unknown user: %v", err)
+	}
+	raw, err := db.MintToken("alice", "mac")
+	if err != nil || !strings.HasPrefix(raw, "hd_u_") || len(raw) != 5+64 {
+		t.Fatalf("MintToken: %q, %v", raw, err)
+	}
+	u, err := db.UserByToken(raw)
+	if err != nil || u.Username != "alice" || len(u.Tokens) != 1 || u.Tokens[0].Label != "mac" || u.Tokens[0].SHA256 != TokenHash(raw) {
+		t.Fatalf("UserByToken: %+v, %v", u, err)
+	}
+	if _, err := db.UserByToken("hd_u_nope"); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("bad token: %v", err)
+	}
+	if err := db.SetPasswordKeepingTokens("alice", "pw2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UserByToken(raw); err != nil {
+		t.Fatal("SetPasswordKeepingTokens must keep the token")
+	}
+	if err := db.SetPassword("alice", "pw3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UserByToken(raw); !errors.Is(err, ErrBadCredentials) {
+		t.Fatal("SetPassword must revoke every token")
+	}
+	if _, err := db.Authenticate("alice", "pw3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpdateUser("alice", Settings{Disabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Authenticate("alice", "pw3"); !errors.Is(err, ErrInactive) {
+		t.Fatalf("disabled: %v", err)
+	}
+}
+
+func TestTokensRevokeIndividuallyAndRecordLastUse(t *testing.T) {
+	db := openTest(t)
+	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := db.MintToken("alice", "a")
+	b, _ := db.MintToken("alice", "b")
+	u, _ := db.User("alice")
+	if len(u.Tokens) != 2 {
+		t.Fatalf("tokens = %d", len(u.Tokens))
+	}
+	if _, err := db.UserByToken(a); err != nil {
+		t.Fatal(err)
+	}
+	u, _ = db.User("alice")
+	var used int
+	for _, tok := range u.Tokens {
+		if !tok.LastUsedAt.IsZero() {
+			used++
+		}
+	}
+	if used != 1 {
+		t.Fatalf("last-used stamped on %d tokens, want 1", used)
+	}
+	if err := db.RevokeToken("alice", u.Tokens[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	u, _ = db.User("alice")
+	if len(u.Tokens) != 1 {
+		t.Fatalf("after revoke: %d tokens", len(u.Tokens))
+	}
+	_ = b
+	if _, err := db.MintTokenIfPasswordIs("alice", "c", "stale-hash", "", at); !errors.Is(err, ErrBadCredentials) {
+		t.Fatalf("stale hash: %v", err)
+	}
+	if _, err := db.MintTokenIfPasswordIs("alice", "c", u.PasswordHash, "", at); err != nil {
+		t.Fatalf("current hash, no 2FA: %v", err)
+	}
+	if _, err := db.UserByToken(TokenHash("not-a-raw-token")); !errors.Is(err, ErrBadCredentials) {
+		t.Fatal("a hash passed as a raw token must not authenticate")
 	}
 }

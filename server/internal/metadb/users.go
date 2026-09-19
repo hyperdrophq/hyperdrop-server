@@ -420,3 +420,121 @@ func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
 	}
 	return err
 }
+
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("hyperdrop-timing-dummy"), bcrypt.DefaultCost)
+
+// Authenticate checks a password. An unknown name still costs one bcrypt
+// compare so timing does not reveal which names exist.
+func (db *DB) Authenticate(name, password string) (User, error) {
+	u, err := db.User(name)
+	if err != nil {
+		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		return User{}, ErrBadCredentials
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		return User{}, ErrBadCredentials
+	}
+	if !u.Active(time.Now()) {
+		return User{}, ErrInactive
+	}
+	return u, nil
+}
+
+func (db *DB) SetPassword(name, password string) error {
+	return db.write(func(tx *sql.Tx) error { return setPassword(tx, name, password, true) })
+}
+
+func (db *DB) SetPasswordKeepingTokens(name, password string) error {
+	return db.write(func(tx *sql.Tx) error { return setPassword(tx, name, password, false) })
+}
+
+func insertToken(tx *sql.Tx, name, label string, now time.Time) (string, error) {
+	raw := "hd_u_" + randomHex(32)
+	_, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
+		randomHex(4), name, TokenHash(raw), label, toNS(secs(now)))
+	return raw, err
+}
+
+func (db *DB) MintToken(name, label string) (raw string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := scanUser(tx, name); err != nil {
+			return err
+		}
+		raw, err = insertToken(tx, name, label, time.Now())
+		return err
+	})
+	return
+}
+
+// MintTokenIfPasswordIs mints a token only if the account's password hash
+// still equals the one the caller authenticated against moments ago, and the
+// second factor (if enrolled) accepts code. Login uses it so a password
+// change between Authenticate and the mint cannot be raced.
+func (db *DB) MintTokenIfPasswordIs(name, label, passwordHash, code string, now time.Time) (raw string, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		u, err := scanUser(tx, name)
+		if err != nil {
+			return err
+		}
+		if u.PasswordHash != passwordHash {
+			return ErrBadCredentials
+		}
+		if err := checkSecondFactor(tx, &u, code, now); err != nil {
+			return err
+		}
+		raw, err = insertToken(tx, name, label, now)
+		return err
+	})
+	return
+}
+
+// UserByToken resolves a bearer token. The token's last-used stamp moves at
+// most once an hour, so a busy client does not write on every request. The
+// token row and the user are read together in one transaction.
+func (db *DB) UserByToken(raw string) (User, error) {
+	h := TokenHash(raw)
+	var u User
+	var lastUsed sql.NullInt64
+	err := db.read(func(tx *sql.Tx) error {
+		var name string
+		if err := tx.QueryRow(`SELECT username, last_used_at FROM tokens WHERE sha256 = ?`, h).Scan(&name, &lastUsed); err != nil {
+			return err
+		}
+		var err error
+		u, err = scanUser(tx, name)
+		return err
+	})
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrUserNotFound) {
+		return User{}, ErrBadCredentials
+	}
+	if err != nil {
+		return User{}, err
+	}
+	now := time.Now()
+	if !u.Active(now) {
+		return User{}, ErrInactive
+	}
+	if !lastUsed.Valid || now.Sub(fromNS(lastUsed.Int64)) > lastUsedGranularity {
+		stamp := toNS(secs(now))
+		_ = db.write(func(tx *sql.Tx) error { // best-effort bookkeeping
+			_, err := tx.Exec(`UPDATE tokens SET last_used_at = ? WHERE sha256 = ?`, stamp, h)
+			return err
+		})
+		for i := range u.Tokens {
+			if u.Tokens[i].SHA256 == h {
+				u.Tokens[i].LastUsedAt = fromNS(stamp)
+			}
+		}
+	}
+	return u, nil
+}
+
+func (db *DB) RevokeToken(name, tokenID string) error {
+	return db.write(func(tx *sql.Tx) error {
+		if _, err := scanUser(tx, name); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM tokens WHERE username = ? AND id = ?`, name, tokenID)
+		return err
+	})
+}
