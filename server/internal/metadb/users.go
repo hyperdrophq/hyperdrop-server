@@ -1,0 +1,422 @@
+package metadb
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// Token is one device's bearer credential. The raw token is never stored,
+// only its SHA-256.
+type Token struct {
+	ID         string
+	SHA256     string
+	Label      string
+	CreatedAt  time.Time
+	LastUsedAt time.Time // zero when never used
+}
+
+// User is one account and everything it owns except its drops.
+type User struct {
+	Username, PasswordHash, Role                string
+	CreatedAt                                   time.Time
+	Disabled                                    bool
+	AccountExpiresAt                            *time.Time
+	QuotaBytes, MaxDropBytes, MaxDropTTLSeconds int64
+	NoEmbed                                     bool
+	SourceRoots                                 []string
+	Tokens                                      []Token
+	TOTPSecret                                  string     // "" = off
+	TOTPConfirmedAt                             *time.Time // nil while enrolment is unfinished
+	TOTPLastStep                                int64
+	RecoveryCodesLeft                           int
+}
+
+func (u User) IsAdmin() bool          { return u.Role == RoleAdmin }
+func (u User) TwoFactorEnabled() bool { return u.TOTPSecret != "" && u.TOTPConfirmedAt != nil }
+func (u User) Active(now time.Time) bool {
+	return !u.Disabled && (u.AccountExpiresAt == nil || now.Before(*u.AccountExpiresAt))
+}
+
+// Settings carries the fields an update may change. A nil pointer leaves the
+// field alone; a non-nil pointer sets it, matching users.Settings today.
+type Settings struct {
+	QuotaBytes, MaxDropBytes, MaxDropTTLSeconds *int64
+	NoEmbed, Disabled                           *bool
+	AccountExpiresAt                            *time.Time
+	ClearAccountExpiry                          bool
+	SourceRoots                                 *[]string
+	Role                                        *string
+}
+
+var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
+
+func ValidUsername(name string) bool { return nameRe.MatchString(name) }
+func ValidRole(role string) bool     { return role == RoleAdmin || role == RoleUser }
+
+const passwordAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+// GeneratePassword returns 16 random base58 characters.
+func GeneratePassword() string { return randomBase58(16) }
+
+func randomBase58(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = passwordAlphabet[int(b[i])%len(passwordAlphabet)]
+	}
+	return string(b)
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+// TokenHash is what the database keeps of a bearer token.
+func TokenHash(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+const userCols = `username, password_hash, role, created_at, disabled, account_expires_at,
+	quota_bytes, max_drop_bytes, max_drop_ttl_s, no_embed, totp_secret, totp_confirmed_at, totp_last_step`
+
+// scanUser reads one users row and its child rows. Runs inside the caller's tx.
+func scanUser(tx *sql.Tx, name string) (User, error) {
+	var u User
+	var created int64
+	var expires, confirmed sql.NullInt64
+	var secret sql.NullString
+	err := tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, name).Scan(
+		&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
+		&u.QuotaBytes, &u.MaxDropBytes, &u.MaxDropTTLSeconds, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrUserNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	u.CreatedAt = fromNS(created)
+	u.AccountExpiresAt = fromNSPtr(expires)
+	u.TOTPSecret = secret.String
+	u.TOTPConfirmedAt = fromNSPtr(confirmed)
+	rows, err := tx.Query(`SELECT root FROM user_source_roots WHERE username = ? ORDER BY root`, name)
+	if err != nil {
+		return User{}, err
+	}
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			rows.Close()
+			return User{}, err
+		}
+		u.SourceRoots = append(u.SourceRoots, r)
+	}
+	rows.Close()
+	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
+	if err != nil {
+		return User{}, err
+	}
+	for rows.Next() {
+		var tok Token
+		var c int64
+		var lu sql.NullInt64
+		if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu); err != nil {
+			rows.Close()
+			return User{}, err
+		}
+		tok.CreatedAt = fromNS(c)
+		if lu.Valid {
+			tok.LastUsedAt = fromNS(lu.Int64)
+		}
+		u.Tokens = append(u.Tokens, tok)
+	}
+	rows.Close()
+	if err := tx.QueryRow(`SELECT count(*) FROM recovery_codes WHERE username = ?`, name).Scan(&u.RecoveryCodesLeft); err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
+
+// applySettings writes the pointer fields of s onto the row. Runs inside tx.
+func applySettings(tx *sql.Tx, name string, s Settings) error {
+	set := func(col string, v any) error {
+		_, err := tx.Exec(`UPDATE users SET `+col+` = ? WHERE username = ?`, v, name)
+		return err
+	}
+	if s.Role != nil {
+		if !ValidRole(*s.Role) {
+			return fmt.Errorf("%w: role %q", ErrBadRequest, *s.Role)
+		}
+		if err := set("role", *s.Role); err != nil {
+			return err
+		}
+	}
+	if s.QuotaBytes != nil {
+		if err := set("quota_bytes", *s.QuotaBytes); err != nil {
+			return err
+		}
+	}
+	if s.MaxDropBytes != nil {
+		if err := set("max_drop_bytes", *s.MaxDropBytes); err != nil {
+			return err
+		}
+	}
+	if s.MaxDropTTLSeconds != nil {
+		if err := set("max_drop_ttl_s", *s.MaxDropTTLSeconds); err != nil {
+			return err
+		}
+	}
+	if s.NoEmbed != nil {
+		if err := set("no_embed", *s.NoEmbed); err != nil {
+			return err
+		}
+	}
+	if s.Disabled != nil {
+		if err := set("disabled", *s.Disabled); err != nil {
+			return err
+		}
+	}
+	if s.AccountExpiresAt != nil {
+		if err := set("account_expires_at", toNS(secs(*s.AccountExpiresAt))); err != nil {
+			return err
+		}
+	}
+	if s.ClearAccountExpiry {
+		if err := set("account_expires_at", nil); err != nil {
+			return err
+		}
+	}
+	if s.SourceRoots != nil {
+		if _, err := tx.Exec(`DELETE FROM user_source_roots WHERE username = ?`, name); err != nil {
+			return err
+		}
+		for _, r := range *s.SourceRoots {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO user_source_roots(username, root) VALUES(?, ?)`, name, r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, error) {
+	if !ValidUsername(name) {
+		return User{}, fmt.Errorf("%w (got %q)", ErrBadName, name)
+	}
+	if !ValidRole(role) {
+		return User{}, fmt.Errorf("%w: role %q", ErrBadRequest, role)
+	}
+	if _, err := scanUser(tx, name); err == nil {
+		return User{}, fmt.Errorf("%w: %s", ErrExists, name)
+	} else if !errors.Is(err, ErrUserNotFound) {
+		return User{}, err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return User{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO users(username, password_hash, role, created_at) VALUES(?, ?, ?, ?)`,
+		name, string(hash), role, toNS(secs(time.Now()))); err != nil {
+		return User{}, err
+	}
+	if err := applySettings(tx, name, s); err != nil {
+		return User{}, err
+	}
+	return scanUser(tx, name)
+}
+
+func (db *DB) CreateUser(name, password, role string, s Settings) (u User, err error) {
+	err = db.write(func(tx *sql.Tx) error { u, err = createUser(tx, name, password, role, s); return err })
+	return
+}
+
+func (db *DB) User(name string) (u User, err error) {
+	err = db.read(func(tx *sql.Tx) error { u, err = scanUser(tx, name); return err })
+	return
+}
+
+func (db *DB) Users() (out []User, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT username FROM users ORDER BY username`)
+		if err != nil {
+			return err
+		}
+		var names []string
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return err
+			}
+			names = append(names, n)
+		}
+		rows.Close()
+		for _, n := range names {
+			u, err := scanUser(tx, n)
+			if err != nil {
+				return err
+			}
+			out = append(out, u)
+		}
+		return nil
+	})
+	return
+}
+
+func (db *DB) UpdateUser(name string, s Settings) (u User, err error) {
+	err = db.write(func(tx *sql.Tx) error {
+		if _, err := scanUser(tx, name); err != nil {
+			return err
+		}
+		if err := applySettings(tx, name, s); err != nil {
+			return err
+		}
+		u, err = scanUser(tx, name)
+		return err
+	})
+	return
+}
+
+// DeleteUser removes an account and its tokens, roots and recovery codes.
+// An account that still owns drops answers ErrConflict: the caller deletes
+// the drops first, so an account can never vanish under its content.
+func (db *DB) DeleteUser(name string) error {
+	return db.write(func(tx *sql.Tx) error {
+		if _, err := scanUser(tx, name); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM drops WHERE owner = ?`, name).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %s still owns %d drop(s)", ErrConflict, name, n)
+		}
+		_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)
+		return err
+	})
+}
+
+func adminNames(tx *sql.Tx) ([]string, error) {
+	rows, err := tx.Query(`SELECT username FROM users WHERE role = ? ORDER BY username`, RoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) AdminNames() (out []string, err error) {
+	err = db.read(func(tx *sql.Tx) error { out, err = adminNames(tx); return err })
+	return
+}
+
+// EnsureAdmin creates the first administrator on a volume that has none.
+// Once any admin exists it does nothing, whatever the arguments.
+func (db *DB) EnsureAdmin(name, password string) error {
+	return db.write(func(tx *sql.Tx) error {
+		admins, err := adminNames(tx)
+		if err != nil {
+			return err
+		}
+		if len(admins) > 0 {
+			return nil
+		}
+		if name == "" {
+			name = DefaultAdminName
+		}
+		if !ValidUsername(name) {
+			return fmt.Errorf("HYPERDROP_ADMIN_USER: %w (got %q)", ErrBadName, name)
+		}
+		if password == "" {
+			return errors.New("no admin account exists and HYPERDROP_ADMIN_PASSWORD is not set")
+		}
+		_, err = createUser(tx, name, password, RoleAdmin, Settings{})
+		return err
+	})
+}
+
+// ResetAdmin sets an admin's password, revoking its tokens, or creates the
+// admin when the name is new. With no name it picks the only admin, or the
+// default name on an empty volume, and refuses to guess between several.
+func (db *DB) ResetAdmin(name, password string) (chosen string, err error) {
+	if password == "" {
+		return "", errors.New("HYPERDROP_ADMIN_PASSWORD is not set")
+	}
+	err = db.write(func(tx *sql.Tx) error {
+		admins, err := adminNames(tx)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			switch len(admins) {
+			case 0:
+				name = DefaultAdminName
+			case 1:
+				name = admins[0]
+			default:
+				return fmt.Errorf("several admin accounts exist (%s); set HYPERDROP_ADMIN_USER to the one to reset",
+					strings.Join(admins, ", "))
+			}
+		}
+		if !ValidUsername(name) {
+			return fmt.Errorf("HYPERDROP_ADMIN_USER: %w (got %q)", ErrBadName, name)
+		}
+		u, err := scanUser(tx, name)
+		if errors.Is(err, ErrUserNotFound) {
+			_, err = createUser(tx, name, password, RoleAdmin, Settings{})
+			chosen = name
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if !u.IsAdmin() {
+			return fmt.Errorf("%s is not an admin account; set HYPERDROP_ADMIN_USER to an admin or a new name", name)
+		}
+		chosen = name
+		return setPassword(tx, name, password, true)
+	})
+	return
+}
+
+func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	res, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, string(hash), name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	if revokeTokens {
+		_, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, name)
+	}
+	return err
+}
