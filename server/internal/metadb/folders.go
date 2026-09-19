@@ -25,6 +25,12 @@ func (db *DB) AddFolder(dropID, rel string) (d Drop, err error) {
 		if n > 0 {
 			return fmt.Errorf("%w: %s", ErrPathTaken, rel)
 		}
+		if err := tx.QueryRow(`SELECT count(*) FROM files WHERE drop_id = ? AND substr(?, 1, length(path) + 1) = path || '/'`, dropID, rel).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %s", ErrPathTaken, rel)
+		}
 		if err := tx.QueryRow(`SELECT count(*) FROM folders WHERE drop_id = ?`, dropID).Scan(&n); err != nil {
 			return err
 		}

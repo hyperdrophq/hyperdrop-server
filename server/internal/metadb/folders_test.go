@@ -20,6 +20,9 @@ func TestFoldersAreRecordsWithACapAndAnEmptinessRule(t *testing.T) {
 	if _, err := db.AddFolder(d.ID, "docs/a.txt"); !errors.Is(err, ErrPathTaken) {
 		t.Fatalf("folder at a file: %v", err)
 	}
+	if _, err := db.AddFolder(d.ID, "docs/a.txt/under"); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("folder beneath a file: %v", err)
+	}
 	if _, err := db.AddFolder(d.ID, "../x"); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("bad path: %v", err)
 	}
