@@ -19,7 +19,7 @@ func stage(t *testing.T, f *FS, id, rel, body string) {
 func TestCommitHashesSniffsAndRenamesIntoFiles(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "docs/note.txt", "hello world")
-	c, err := f.Commit(testID, "docs/note.txt")
+	c, err := f.Commit(testID, "docs/note.txt", 11)
 	if err != nil || c.Size != 11 || c.SHA256 != sha256Hex("hello world") || !strings.HasPrefix(c.Mime, "text/plain") {
 		t.Fatalf("Commit: %+v, %v", c, err)
 	}
@@ -31,18 +31,18 @@ func TestCommitHashesSniffsAndRenamesIntoFiles(t *testing.T) {
 	if entries, _ := os.ReadDir(parts); len(entries) != 0 {
 		t.Fatalf("staging left behind: %v", entries)
 	}
-	if _, err := f.Commit(testID, "docs/note.txt"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Commit(testID, "docs/note.txt", -1); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second commit with nothing staged: %v", err)
 	}
-	if _, err := f.Commit(testID, "../x"); !errors.Is(err, ErrBadPath) {
+	if _, err := f.Commit(testID, "../x", -1); !errors.Is(err, ErrBadPath) {
 		t.Fatalf("bad rel: %v", err)
 	}
 	stage(t, f, testID, "png", "\x89PNG\r\n\x1a\n0000000000000000")
-	if c, _ := f.Commit(testID, "png"); c.Mime != "image/png" {
+	if c, _ := f.Commit(testID, "png", -1); c.Mime != "image/png" {
 		t.Fatalf("an extensionless file is sniffed: %q", c.Mime)
 	}
 	stage(t, f, testID, "docs/note.txt", "v2")
-	if c, err := f.Commit(testID, "docs/note.txt"); err != nil || c.Size != 2 {
+	if c, err := f.Commit(testID, "docs/note.txt", 2); err != nil || c.Size != 2 {
 		t.Fatalf("re-upload replaces: %+v, %v", c, err)
 	}
 	if data, _ := os.ReadFile(final); string(data) != "v2" {
@@ -51,8 +51,29 @@ func TestCommitHashesSniffsAndRenamesIntoFiles(t *testing.T) {
 	f.SetReadOnly(true)
 	restage := func() { f.SetReadOnly(false); stage(t, f, testID, "ro", "x"); f.SetReadOnly(true) }
 	restage()
-	if _, err := f.Commit(testID, "ro"); !errors.Is(err, ErrReadOnly) {
+	if _, err := f.Commit(testID, "ro", -1); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("read-only: %v", err)
+	}
+}
+
+// A part that does not match the size the caller was promised is a
+// truncated transfer, not a file: it is refused and left staged, so the
+// client resumes from what landed.
+func TestCommitRefusesAPartThatIsNotTheDeclaredSize(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "a", "hello")
+	_, err := f.Commit(testID, "a", 9)
+	if !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "staged 5 bytes, expected 9") {
+		t.Fatalf("short part: %v", err)
+	}
+	if size, _ := f.PartSize(testID, "a"); size != 5 {
+		t.Fatal("a refused commit must leave the part staged")
+	}
+	if _, _, err := f.Open(testID, "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("a refused commit must store nothing")
+	}
+	if c, err := f.Commit(testID, "a", 5); err != nil || c.Size != 5 {
+		t.Fatalf("the matching size: %+v, %v", c, err)
 	}
 }
 
@@ -73,7 +94,7 @@ func TestCommitHashesFromTheSidecarOrTheDisk(t *testing.T) {
 	if !exists(side) {
 		t.Fatal("digest sidecar must carry across chunks")
 	}
-	if c, err := f.Commit(testID, "d"); err != nil || c.SHA256 != sha256Hex("abcdef") {
+	if c, err := f.Commit(testID, "d", -1); err != nil || c.SHA256 != sha256Hex("abcdef") {
 		t.Fatalf("hash from the sidecar: %+v, %v", c, err)
 	}
 	// A corrupt sidecar is dropped when the next chunk loads it, and Commit
@@ -91,7 +112,7 @@ func TestCommitHashesFromTheSidecarOrTheDisk(t *testing.T) {
 	if exists(side) {
 		t.Fatal("a corrupt sidecar must be dropped, not carried")
 	}
-	if c, err := f.Commit(testID, "e"); err != nil || c.SHA256 != sha256Hex("abcdef") {
+	if c, err := f.Commit(testID, "e", -1); err != nil || c.SHA256 != sha256Hex("abcdef") {
 		t.Fatalf("hash from the disk: %+v, %v", c, err)
 	}
 	// A sidecar that covers fewer bytes than the part is ignored too.
@@ -102,7 +123,7 @@ func TestCommitHashesFromTheSidecarOrTheDisk(t *testing.T) {
 	if err := os.WriteFile(part, []byte("abcdef"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := f.Commit(testID, "g"); err != nil || c.SHA256 != sha256Hex("abcdef") || c.Size != 6 {
+	if c, err := f.Commit(testID, "g", -1); err != nil || c.SHA256 != sha256Hex("abcdef") || c.Size != 6 {
 		t.Fatalf("stale sidecar ignored: %+v, %v", c, err)
 	}
 }
@@ -110,7 +131,7 @@ func TestCommitHashesFromTheSidecarOrTheDisk(t *testing.T) {
 func TestOpenServesRegularFilesOnlyAndNeverLeavesTheDrop(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a.txt", "abc")
-	if _, err := f.Commit(testID, "a.txt"); err != nil {
+	if _, err := f.Commit(testID, "a.txt", -1); err != nil {
 		t.Fatal(err)
 	}
 	fh, fi, err := f.Open(testID, "a.txt")
@@ -151,11 +172,11 @@ func TestOpenServesRegularFilesOnlyAndNeverLeavesTheDrop(t *testing.T) {
 func TestRemoveFilePrunesParentsAndIsIdempotent(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a/b/c.txt", "x")
-	if _, err := f.Commit(testID, "a/b/c.txt"); err != nil {
+	if _, err := f.Commit(testID, "a/b/c.txt", -1); err != nil {
 		t.Fatal(err)
 	}
 	stage(t, f, testID, "a/keep.txt", "y")
-	if _, err := f.Commit(testID, "a/keep.txt"); err != nil {
+	if _, err := f.Commit(testID, "a/keep.txt", -1); err != nil {
 		t.Fatal(err)
 	}
 	stage(t, f, testID, "a/b/c.txt", "staged again")
@@ -190,7 +211,7 @@ func TestRenameMovesFilesAndSubtrees(t *testing.T) {
 	f := openTest(t)
 	for _, p := range []string{"src/index.html", "src/css/a.css", "readme"} {
 		stage(t, f, testID, p, p)
-		if _, err := f.Commit(testID, p); err != nil {
+		if _, err := f.Commit(testID, p, -1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -232,7 +253,7 @@ func TestRemoveDropTakesTheDirectoryAndAStaleCommitCannotResurrectIt(t *testing.
 	if exists(dropDir(f, testID)) {
 		t.Fatal("directory still there")
 	}
-	if _, err := f.Commit(testID, "a"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Commit(testID, "a", -1); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("commit after delete: %v", err)
 	}
 	if exists(dropDir(f, testID)) {

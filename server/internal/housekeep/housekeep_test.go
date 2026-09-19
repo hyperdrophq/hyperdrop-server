@@ -58,7 +58,7 @@ func (x *fixture) upload(t *testing.T, id, rel, body string) {
 	if _, err := x.fs.Write(id, rel, strings.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}
-	c, err := x.fs.Commit(id, rel)
+	c, err := x.fs.Commit(id, rel, int64(len(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestAStalledRowLosesTheFileItNames(t *testing.T) {
 	if _, err := x.fs.Write(d.ID, "stray", strings.NewReader("bytes")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.fs.Commit(d.ID, "stray"); err != nil {
+	if _, err := x.fs.Commit(d.ID, "stray", 5); err != nil {
 		t.Fatal(err)
 	}
 	res := x.pass(x.now.Add(2 * window))

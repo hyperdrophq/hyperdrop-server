@@ -236,7 +236,7 @@ func TestRemoveDropDoesNotWaitBehindACopy(t *testing.T) {
 	if err := <-wrote; err != nil {
 		t.Logf("the copy into the deleted drop answered %v", err)
 	}
-	if _, err := f.Commit(testID, "a"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Commit(testID, "a", -1); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("commit after the delete: %v", err)
 	}
 	if exists(dropDir(f, testID)) {

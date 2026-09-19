@@ -44,7 +44,13 @@ func hashPart(r *os.Root, rel string) (string, error) {
 // at the same path atomically. The caller records the row afterwards; a
 // crash between leaves a pending row and a file nothing serves, which the
 // client's retry overwrites and the stalled sweep removes.
-func (f *FS) Commit(id, rel string) (Committed, error) {
+//
+// expect is the size the caller was promised, and a part that differs is
+// refused with ErrBadRequest and left staged, so a truncated transfer is
+// caught here rather than published as the whole file and resumes from what
+// landed. A negative expect skips the check, for the callers that have no
+// declared size to hold the part to.
+func (f *FS) Commit(id, rel string, expect int64) (Committed, error) {
 	if f.ReadOnly() {
 		return Committed{}, ErrReadOnly
 	}
@@ -69,6 +75,9 @@ func (f *FS) Commit(id, rel string) (Committed, error) {
 		return Committed{}, err
 	}
 	c := Committed{Size: fi.Size()}
+	if expect >= 0 && c.Size != expect {
+		return Committed{}, fmt.Errorf("%w: staged %d bytes, expected %d", ErrBadRequest, c.Size, expect)
+	}
 	if h := loadPartDigest(root, rel, c.Size); h != nil && c.Size > 0 {
 		c.SHA256 = hex.EncodeToString(h.Sum(nil))
 	} else if c.SHA256, err = hashPart(root, rel); err != nil {
