@@ -1,0 +1,114 @@
+package metadb
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+)
+
+func TestOpenStampsAFreshDirectoryAndReopensIt(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	var v int
+	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`PRAGMA user_version`).Scan(&v) }); err != nil {
+		t.Fatal(err)
+	}
+	if v != SchemaVersion {
+		t.Fatalf("user_version = %d, want %d", v, SchemaVersion)
+	}
+	db.Close()
+	if _, err := os.Stat(filepath.Join(dir, "hyperdrop.db")); err != nil {
+		t.Fatalf("database file: %v", err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("second Open: %v", err)
+	}
+	db.Close()
+}
+
+func TestOpenRefusesOtherStamps(t *testing.T) {
+	for _, tc := range []struct {
+		stamp int
+		want  error
+	}{{5, ErrSchemaTooNew}, {3, ErrSchemaTooOld}, {1, ErrSchemaTooOld}} {
+		dir := t.TempDir()
+		db, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		raw, err := sql.Open("sqlite", filepath.Join(dir, "hyperdrop.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`PRAGMA user_version = ` + itoa(tc.stamp)); err != nil {
+			t.Fatal(err)
+		}
+		raw.Close()
+		if _, err := Open(dir); !errors.Is(err, tc.want) {
+			t.Errorf("stamp %d: Open error = %v, want %v", tc.stamp, err, tc.want)
+		}
+	}
+}
+
+func TestOpenRefusesAnOldVolume(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "schema"), []byte("3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); !errors.Is(err, ErrOldVolume) {
+		t.Fatalf("Open error = %v, want ErrOldVolume", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hyperdrop.db")); !os.IsNotExist(err) {
+		t.Fatalf("a refused Open must not create the database file (stat err %v)", err)
+	}
+}
+
+func TestOpenSetsThePragmas(t *testing.T) {
+	db := openTest(t)
+	var mode string
+	var sync, fk int
+	err := db.read(func(tx *sql.Tx) error {
+		if err := tx.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(`PRAGMA synchronous`).Scan(&sync); err != nil {
+			return err
+		}
+		return tx.QueryRow(`PRAGMA foreign_keys`).Scan(&fk)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode != "wal" || sync != 2 || fk != 1 {
+		t.Fatalf("journal_mode=%s synchronous=%d foreign_keys=%d, want wal 2 1", mode, sync, fk)
+	}
+}
+
+func TestSubscribeWakesOnNotify(t *testing.T) {
+	db := openTest(t)
+	ch, cancel := db.Subscribe()
+	defer cancel()
+	db.notify()
+	select {
+	case <-ch:
+	default:
+		t.Fatal("no wake after notify")
+	}
+	db.notify()
+	db.notify() // coalesces: a slow subscriber sees one pending wake, never blocks the writer
+	select {
+	case <-ch:
+	default:
+		t.Fatal("no wake after repeated notify")
+	}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
