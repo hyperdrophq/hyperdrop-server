@@ -4,13 +4,13 @@
 //   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
 //     short-lived (160 h) Let's Encrypt IP certificates; :80 serves the ACME
 //     HTTP-01 challenge, /api/health, and a redirect to https.
-//   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80) — private/
-//     LAN installs, or behind a TLS-terminating proxy.
+//   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80): private
+//     or LAN installs, or behind a TLS-terminating proxy.
 //
-// Storage: self-hosted server — file-based user accounts (login-minted
-// bearer tokens; the first admin bootstrapped from HYPERDROP_ADMIN_USER and
-// HYPERDROP_ADMIN_PASSWORD), drops
-// on the local filesystem (HYPERDROP_DATA).
+// Storage: a SQLite database of rows beside the bytes on the local
+// filesystem (HYPERDROP_DATA). Accounts are rows too (login-minted bearer
+// tokens; the first admin bootstrapped from HYPERDROP_ADMIN_USER and
+// HYPERDROP_ADMIN_PASSWORD).
 package main
 
 import (
@@ -40,12 +40,11 @@ import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/netprobe"
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 const version = "2.6.0"
@@ -97,7 +96,7 @@ type bootConfig struct {
 
 // resolveBoot validates the whole environment in one place. A custom domain
 // is REQUIRED (two structural reasons: the files.<domain> origin split, and
-// links that survive a move — see the comment at the call site), and with a
+// links that survive a move, see the comment at the call site), and with a
 // domain there must be either a public HYPERDROP_IP or HYPERDROP_BEHIND_NAT=1.
 func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	bc := bootConfig{
@@ -354,22 +353,25 @@ func pairedCertificateOwed(names []string, fileOrigin string) bool {
 	return true
 }
 
-// runCheckSchema powers the `checkschema` subcommand. Exit codes:
+// runCheckSchema powers the `checkschema` subcommand the provisioner runs
+// against the data volume before replacing the running server. Exit codes:
 //
-//	0 — this binary can load the data (stamp == currentSchema, or fresh)
-//	3 — data is newer than this binary knows (the client app is out of date)
-//	1 — the data dir could not be read or needs a fresh pre-release volume
+//	0: this binary can open the data
+//	3: the data is newer than this binary knows (the client app is out of date)
+//	1: the data directory could not be opened, including a volume written
+//	   by a 2.x server, which needs a fresh directory
 func runCheckSchema(dataDir string) int {
-	st, err := store.New(dataDir)
+	db, err := metadb.Open(dataDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "checkschema: opening store at %s: %v\n", dataDir, err)
-		return 1
-	}
-	if err := st.CheckSchema(); err != nil {
 		fmt.Fprintf(os.Stderr, "checkschema: %v\n", err)
-		if errors.Is(err, store.ErrSchemaTooNew) {
+		if errors.Is(err, metadb.ErrSchemaTooNew) {
 			return 3
 		}
+		return 1
+	}
+	defer db.Close()
+	if err := db.Check(); err != nil {
+		fmt.Fprintf(os.Stderr, "checkschema: %v\n", err)
 		return 1
 	}
 	return 0
@@ -385,12 +387,13 @@ func runResetAdmin(dataDir, name, password string) int {
 		fmt.Fprintln(os.Stderr, "resetadmin: HYPERDROP_ADMIN_PASSWORD is not set")
 		return 2
 	}
-	um, err := users.Load(filepath.Join(dataDir, "users"))
+	db, err := metadb.Open(dataDir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "resetadmin:", err)
 		return 1
 	}
-	got, err := um.ResetAdmin(name, password)
+	defer db.Close()
+	got, err := db.ResetAdmin(name, password)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "resetadmin:", err)
 		return 1
@@ -458,27 +461,18 @@ func main() {
 	httpAddr := bc.HTTPAddr
 	domainName := bc.Domain
 
-	st, err := store.New(dataDir)
+	db, err := metadb.Open(dataDir)
 	if err != nil {
-		log.Fatalf("opening store at %s: %v", dataDir, err)
+		log.Fatalf("opening the database at %s: %v", dataDir, err)
 	}
-	// Validate or stamp the data layout before any other subsystem creates
-	// state on a fresh volume. An unstamped volume with records is refused.
-	if err := st.PrepareSchema(); err != nil {
-		log.Fatalf("data schema: %v", err)
+	defer db.Close()
+	fs, err := dropfs.Open(dataDir)
+	if err != nil {
+		log.Fatalf("opening the data directory at %s: %v", dataDir, err)
 	}
 	roots, err := linked.FromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("linked roots: %v", err)
-	}
-	st.SetLinkedRoots(roots)
-	db, err := metadb.Open(dataDir)
-	if err != nil {
-		log.Fatalf("opening the metadata database at %s: %v", dataDir, err)
-	}
-	fs, err := dropfs.Open(dataDir)
-	if err != nil {
-		log.Fatalf("opening the file layer at %s: %v", dataDir, err)
 	}
 	if roots.Enabled() {
 		names := []string{}
@@ -487,87 +481,57 @@ func main() {
 		}
 		log.Printf("linked roots: %s", strings.Join(names, ", "))
 	}
-	// Users live on the data volume next to the drops they own. The first
+	// Accounts live on the data volume beside the drops they own. The first
 	// administrator is bootstrapped from HYPERDROP_ADMIN_USER (empty: "admin")
 	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
 	// env values are ignored (renames and password changes win).
-	um, err := users.Load(filepath.Join(dataDir, "users"))
-	if err != nil {
-		log.Fatalf("loading users: %v", err)
-	}
-	if err := um.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
+	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
 	// A source that crashed mid-cutover must come back REFUSING writes: DNS may
 	// already point at its replacement, and a write accepted here would be
 	// silently lost. Reads are unaffected, so links keep working.
 	if ms, _ := migrate.LoadState(filepath.Join(dataDir, "migration.json")); ms.ReadOnly {
-		st.SetReadOnly(true)
+		fs.SetReadOnly(true)
 		log.Printf("migration state: read-only restored (phase %s)", ms.Phase)
 	}
-	st.ReservePercent = 10
+	fs.ReservePercent = 10
 	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
 		pct, err := strconv.Atoi(v)
 		if err != nil || pct < 0 || pct > 90 {
 			log.Fatalf("HYPERDROP_DISK_RESERVE: invalid value %q (want 0-90)", v)
 		}
-		st.ReservePercent = pct
+		fs.ReservePercent = pct
 	}
 
-	// The pass itself lives in the store (see store.Housekeep), which decides
-	// every step from the index and so reads nothing on a quiet volume. Here
-	// it is only reported, and only when it did something: a server with
-	// nothing to do stays silent in the journal as well as off the disk.
-	housekeep := func() {
-		res := st.Housekeep()
-		if res.Reservations > 0 {
-			log.Printf("reservation sweep: dropped %d idle hold(s)", res.Reservations)
-		}
-		if res.CommitCaches > 0 {
-			log.Printf("commit cache sweep: dropped %d idle cache(s)", res.CommitCaches)
-		}
-		if res.DuePending > 0 {
-			log.Printf("scheduled changes: applied %d due action(s)", res.DuePending)
-		}
-		if res.ExpiredErr != nil {
-			log.Printf("expiry sweep: %v", res.ExpiredErr)
-		} else if res.Expired > 0 {
-			log.Printf("expiry sweep: removed %d expired drop(s)", res.Expired)
-		}
-		if res.StalledParts > 0 || res.StalledEntries > 0 {
-			log.Printf("stalled uploads: dropped %d partial(s) and %d pending file(s)",
-				res.StalledParts, res.StalledEntries)
-		}
-		if res.EmptyErr != nil {
-			log.Printf("empty sweep: %v", res.EmptyErr)
-		} else if res.Empty > 0 {
-			log.Printf("empty sweep: removed %d abandoned drop(s)", res.Empty)
-		}
-		if res.RestoreStaging > 0 {
-			log.Printf("restore staging sweep: removed %d abandoned blob(s)", res.RestoreStaging)
-		}
-		if res.BlobsErr != nil {
-			log.Printf("blob gc: %v", res.BlobsErr)
-		} else if res.Blobs > 0 {
-			log.Printf("blob gc: removed %d orphaned blob(s)", res.Blobs)
-		}
-		if res.IndexRestored {
-			log.Printf("drop index: volume fits again, full listing restored (%d drops)",
-				st.CountDrops())
-		}
+	// The boot pass lists drops/ once and removes what no row names, then
+	// reclaims stale staging. Rows are the truth; a directory without one is a
+	// delete that crashed between its two halves.
+	ids, err := db.DropIDs()
+	if err != nil {
+		log.Fatalf("listing drops: %v", err)
 	}
-	if err := st.BuildIndexes(); err != nil {
-		log.Fatalf("building drop indexes: %v", err)
+	known := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		known[id] = true
 	}
-	// The startup pass runs in the background: its heavyweight member is the
-	// first blob-GC walk, which is advisory cleanup and already safe to run
-	// concurrently with serving (it takes the same locks as the 5-minute
-	// pass). Blocking the listener on it cost a minute of downtime per
-	// restart on a big volume.
+	if removed, err := fs.Orphans(func(id string) bool { return known[id] }); err != nil {
+		log.Printf("boot pass: %v", err)
+	} else if removed > 0 {
+		log.Printf("boot pass: orphan drop directories removed: %d", removed)
+	}
+	// The startup pass runs in the background rather than ahead of the
+	// listener: every step is advisory cleanup that takes the same locks as a
+	// scheduled pass, and blocking the listener on it costs a minute of
+	// downtime per restart on a big volume. A pass that finds nothing to do
+	// logs nothing, so an idle server stays silent in the journal.
+	pass := &housekeep.Pass{DB: db, FS: fs}
 	go func() {
-		housekeep()
-		for range time.Tick(5 * time.Minute) {
-			housekeep()
+		for {
+			for _, line := range pass.Run().Lines() {
+				log.Print(line)
+			}
+			time.Sleep(housekeep.Interval)
 		}
 	}()
 
@@ -597,13 +561,13 @@ func main() {
 	dom.BehindNAT = bc.BehindNAT
 	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
-	updater.ServerID = st.ServerID
+	updater.ServerID = fs.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
 	// and carried in GET /api/ddns: the server still boots and serves over
 	// its IP, it simply does not hold the name it was asked to.
 	if bc.DDNSName != "" && (dom.Current() == "" || domainName == ddns.FQDN(bc.DDNSName)) {
-		if err := updater.Take(context.Background(), bc.DDNSName, st.ServerID()); err != nil {
+		if err := updater.Take(context.Background(), bc.DDNSName, fs.ServerID()); err != nil {
 			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
 		}
 	}
@@ -644,7 +608,7 @@ func main() {
 	})
 
 	if domainName == "" {
-		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain — development mode)",
+		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
 			version, httpAddr)
 		srv := newServer(httpAddr, mux)
 		go bootSelfCheck(httpAddr)
@@ -815,14 +779,14 @@ func main() {
 		go dom.ReprobeNAT()
 	}
 
-	// :80 — ACME challenge + health + redirect to https.
+	// :80 serves the ACME challenge, health and the redirect to https.
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
 	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
 	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Host-aware: a request already addressed to one of our two names
 		// keeps it (so an http:// link to a file lands on the file origin);
-		// anything else — a bare IP, a stale domain — goes to the page origin.
+		// anything else, a bare IP or a stale domain, goes to the page origin.
 		host := r.Host
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			host = h
@@ -867,7 +831,7 @@ func bootSelfCheck(addr string) {
 	}
 }
 
-// newServer applies sane header timeouts while leaving body reads unlimited —
+// newServer applies sane header timeouts while leaving body reads unlimited:
 // uploads and downloads can legitimately run for many minutes. IdleTimeout
 // only reaps keep-alive connections between requests, so it is safe to set.
 func newServer(addr string, h http.Handler) *http.Server {

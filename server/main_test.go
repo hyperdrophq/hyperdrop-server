@@ -1,28 +1,93 @@
 package main
 
 import (
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/metadb"
+
+	_ "modernc.org/sqlite"
 )
 
 func TestRunCheckSchema(t *testing.T) {
-	// Fresh data dir (no stamp) → loadable.
+	// A fresh directory: the database is created and opens.
 	if code := runCheckSchema(t.TempDir()); code != 0 {
 		t.Fatalf("fresh dir exit = %d, want 0", code)
 	}
-	// Stamp newer than this binary → 3 (app out of date).
+	// A 2.x volume, recognised by its schema stamp file: 1, and the message
+	// names the fresh directory the operator has to install into.
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCheckSchema(old); code != 1 {
+		t.Fatalf("2.x volume exit = %d, want 1", code)
+	}
+	if msg := metadb.ErrOldVolume.Error(); !strings.Contains(msg, "fresh one") {
+		t.Errorf("the refusal does not name the fresh directory: %s", msg)
+	}
+	// A stamp newer than this binary knows: 3, so the provisioner refuses the
+	// downgrade while the running server is still serving.
 	newer := t.TempDir()
-	os.WriteFile(filepath.Join(newer, "schema"), []byte("999\n"), 0o644)
+	stampUserVersion(t, filepath.Join(newer, metadb.FileName), 99)
 	if code := runCheckSchema(newer); code != 3 {
 		t.Fatalf("newer stamp exit = %d, want 3", code)
 	}
-	// Corrupt stamp → 1 (unreadable).
-	bad := t.TempDir()
-	os.WriteFile(filepath.Join(bad, "schema"), []byte("not-a-number\n"), 0o644)
-	if code := runCheckSchema(bad); code != 1 {
-		t.Fatalf("corrupt stamp exit = %d, want 1", code)
+}
+
+// stampUserVersion writes a schema stamp straight into a new database file,
+// which is the only way to produce a volume this binary considers too new.
+func stampUserVersion(t *testing.T, path string, v int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, v)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunResetAdminSetsThePassword(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("root", "first-password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := runResetAdmin(dir, "", "second-password"); code != 0 {
+		t.Fatalf("resetadmin exit = %d, want 0", code)
+	}
+	db, err = metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// The sole admin is the one reset, under its own name rather than the
+	// default one, and the new password is what logs in.
+	if _, err := db.Authenticate("root", "second-password"); err != nil {
+		t.Fatalf("the reset password does not log in: %v", err)
+	}
+	if _, err := db.Authenticate("root", "first-password"); err == nil {
+		t.Fatal("the replaced password still logs in")
+	}
+}
+
+// An empty password is refused before the volume is opened at all, so a
+// mis-configured unit cannot blank an administrator.
+func TestRunResetAdminRefusesAnEmptyPassword(t *testing.T) {
+	if code := runResetAdmin(t.TempDir(), "", ""); code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
 	}
 }
 
