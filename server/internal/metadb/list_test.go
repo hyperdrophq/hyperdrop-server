@@ -1,0 +1,149 @@
+package metadb
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+func seedListing(t *testing.T, db *DB, n int) {
+	t.Helper()
+	mustUser(t, db, "alice")
+	mustUser(t, db, "bob")
+	for i := 0; i < n; i++ {
+		owner := "alice"
+		if i%5 == 0 {
+			owner = "bob"
+		}
+		name := fmt.Sprintf("quiet river %d", i)
+		if i%3 == 0 {
+			name = fmt.Sprintf("Loud Harbor %d", i)
+		}
+		d := mustDrop(t, db, CreateOptions{Name: name, Owner: owner, CreatedAt: at.Add(time.Duration(i) * time.Second), Catch: i%7 == 0})
+		commit(t, db, d.ID, "a", int64(i))
+	}
+}
+
+func TestListPagesNewestFirstWithinOwnerAndKind(t *testing.T) {
+	db := openTest(t)
+	seedListing(t, db, 40)
+	p, err := db.List(ListQuery{Owner: "alice", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Drops) != 10 || p.NextCursor == "" {
+		t.Fatalf("page: %d rows, cursor %q", len(p.Drops), p.NextCursor)
+	}
+	for i := 1; i < len(p.Drops); i++ {
+		if p.Drops[i].CreatedAt.After(p.Drops[i-1].CreatedAt) {
+			t.Fatal("not newest first")
+		}
+	}
+	for _, d := range p.Drops {
+		if d.Owner != "alice" || d.Catch {
+			t.Fatalf("row outside the filter: %+v", d)
+		}
+	}
+	wantTotal := 0
+	var wantBytes int64
+	for i := 0; i < 40; i++ {
+		if i%5 != 0 && i%7 != 0 {
+			wantTotal++
+			wantBytes += int64(i)
+		}
+	}
+	if p.Total != wantTotal || p.TotalBytes != wantBytes {
+		t.Fatalf("total=%d bytes=%d, want %d %d", p.Total, p.TotalBytes, wantTotal, wantBytes)
+	}
+	all, _ := db.List(ListQuery{Limit: 100})
+	catches, _ := db.List(ListQuery{Kind: "catch", Limit: 100})
+	if all.Total+catches.Total != 40 {
+		t.Fatalf("all %d + catches %d != 40", all.Total, catches.Total)
+	}
+}
+
+func TestListOffsetAndCursorWalksAgree(t *testing.T) {
+	db := openTest(t)
+	seedListing(t, db, 53)
+	var byOffset []string
+	for off := 0; ; off += 7 {
+		p, err := db.List(ListQuery{Owner: "alice", Offset: off, Limit: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range p.Drops {
+			byOffset = append(byOffset, d.ID)
+		}
+		if len(p.Drops) < 7 {
+			break
+		}
+	}
+	var byCursor []string
+	cursor := ""
+	for {
+		p, err := db.List(ListQuery{Owner: "alice", After: cursor, Limit: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range p.Drops {
+			byCursor = append(byCursor, d.ID)
+		}
+		if p.NextCursor == "" {
+			break
+		}
+		cursor = p.NextCursor
+	}
+	if len(byOffset) == 0 || fmt.Sprint(byOffset) != fmt.Sprint(byCursor) {
+		t.Fatalf("offset walk %v\ncursor walk %v", byOffset, byCursor)
+	}
+	if _, err := db.List(ListQuery{After: "garbage"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("bad cursor: %v", err)
+	}
+}
+
+func TestListSearchIsCaseInsensitiveSubstring(t *testing.T) {
+	db := openTest(t)
+	seedListing(t, db, 30)
+	p, _ := db.List(ListQuery{Owner: "alice", Name: "HARBOR", Limit: 100})
+	for _, d := range p.Drops {
+		if d.Name[:4] != "Loud" {
+			t.Fatalf("search returned %q", d.Name)
+		}
+	}
+	if p.Total != len(p.Drops) || p.Total == 0 {
+		t.Fatalf("total %d rows %d", p.Total, len(p.Drops))
+	}
+	if q, _ := db.List(ListQuery{Owner: "alice", Name: "d har", Limit: 100}); q.Total != p.Total {
+		t.Fatal("a substring across words must match the same rows")
+	}
+}
+
+func TestListCapsFilesPerRowAndPerPage(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	for i := 0; i < 3; i++ {
+		var files []PendingFile
+		for j := 0; j < 5; j++ {
+			files = append(files, PendingFile{Path: fmt.Sprintf("f%d", j), Size: 1})
+		}
+		mustDrop(t, db, CreateOptions{Name: fmt.Sprint(i), Owner: "alice", Files: files})
+	}
+	p, _ := db.List(ListQuery{Owner: "alice", MaxFiles: 2})
+	for _, d := range p.Drops {
+		if len(d.Files) != 2 || !d.Truncated || d.FileCount != 5 {
+			t.Fatalf("row cap: %+v", d)
+		}
+	}
+	p, _ = db.List(ListQuery{Owner: "alice", MaxFiles: 5, MaxPageFiles: 7})
+	total := 0
+	for _, d := range p.Drops {
+		total += len(d.Files)
+	}
+	if total > 7 || !p.Drops[2].Truncated {
+		t.Fatalf("page cap: %d files loaded, last truncated=%v", total, p.Drops[2].Truncated)
+	}
+	if _, err := db.List(ListQuery{Limit: 5000}); err != nil {
+		t.Fatal("an oversized limit is capped, not refused")
+	}
+}
