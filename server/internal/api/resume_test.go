@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -263,5 +264,112 @@ func TestAResumedUploadKeepsItsPart(t *testing.T) {
 	want := fmt.Sprintf("%x", sha256.Sum256([]byte("abcdef")))
 	if done.Size != 6 || done.SHA256 != want {
 		t.Fatalf("committed = %+v, want size 6 sha %s", done, want)
+	}
+}
+
+// dyingReader hands out a few bytes and then fails, the way a client that
+// goes away mid-body reads to the server.
+type dyingReader struct {
+	head string
+	n    int
+}
+
+func (d *dyingReader) Read(p []byte) (int, error) {
+	if d.n >= len(d.head) {
+		return 0, errors.New("connection lost")
+	}
+	n := copy(p, d.head[d.n:])
+	d.n += n
+	return n, nil
+}
+
+// putDying issues a PUT whose body dies partway through.
+func putDying(t *testing.T, h http.Handler, path, head string, total int) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("PUT", path, &dyingReader{head: head})
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Upload-Session", "test-session")
+	req.Header.Set("Upload-Offset", "0")
+	req.Header.Set("Upload-Total", strconv.Itoa(total))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// dropPaths is every path GET /api/drops/{id} lists.
+func dropPaths(t *testing.T, h http.Handler, id string) []string {
+	t.Helper()
+	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("get drop = %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	unmarshal(t, rec, &out)
+	paths := make([]string, 0, len(out.Files))
+	for _, f := range out.Files {
+		paths = append(paths, f.Path)
+	}
+	return paths
+}
+
+// An overwrite the row refuses takes the path with it. The rename has
+// already replaced the old bytes by then, so leaving the old row would
+// publish a link to a file that is not there.
+func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
+	h, db, b := newMultiUserAPI(t)
+	alice := seedUser(t, db, "alice")
+	id := createDropAs(t, h, alice, `{"name":"alices"}`)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", alice, "abc"); rec.Code != 201 {
+		t.Fatalf("seed upload = %d %s", rec.Code, rec.Body)
+	}
+	quota := int64(5)
+	if _, err := db.UpdateUser("alice", metadb.Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	// The admin may write into anyone's drop, and its own room is what the
+	// advisory check reads, so this overwrite is only refused by the row.
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", testToken, strings.Repeat("x", 10))
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
+		t.Fatalf("overwrite past the owner's quota = %d %s, want 507 quota", rec.Code, rec.Body)
+	}
+	if paths := dropPaths(t, h, id); len(paths) != 0 {
+		t.Errorf("drop still lists %v: the bytes behind a.txt are gone", paths)
+	}
+	if _, err := b.FS.Stat(id, "a.txt"); !errors.Is(err, dropfs.ErrNotFound) {
+		t.Errorf("bytes for the refused overwrite = %v, want ErrNotFound", err)
+	}
+}
+
+// A PUT that declares a path and then fails withdraws the row it declared,
+// so a lost connection leaves no entry nothing will ever fill. A row the
+// creation manifest declared is not this request's and stays.
+func TestAFailedPUTWithdrawsOnlyTheRowItDeclared(t *testing.T) {
+	h := newTestAPI(t)
+	id := createDrop(t, h, "mixed")
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
+		`{"name":"manifested","files":[{"path":"declared.bin","size":6}]}`)
+	if rec.Code != 201 {
+		t.Fatalf("create with manifest = %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	unmarshal(t, rec, &created)
+
+	if rec := putDying(t, h, "/api/drops/"+id+"/files/lost.bin", "ab", 6); rec.Code < 400 {
+		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
+	}
+	if paths := dropPaths(t, h, id); len(paths) != 0 {
+		t.Errorf("drop lists %v after a failed PUT of an undeclared path", paths)
+	}
+	if rec := putDying(t, h, "/api/drops/"+created.ID+"/files/declared.bin", "ab", 6); rec.Code < 400 {
+		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
+	}
+	if paths := dropPaths(t, h, created.ID); len(paths) != 1 || paths[0] != "declared.bin" {
+		t.Errorf("manifest entry = %v, want declared.bin still waiting for its bytes", paths)
 	}
 }

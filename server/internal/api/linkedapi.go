@@ -215,12 +215,22 @@ func (h *handler) checkSources(w http.ResponseWriter, u metadb.User, sources []s
 	return anyDir, true
 }
 
-// refuseSourceName answers 400 for an upload that would list on top of an
-// entry a source already serves, or beneath one of its files
-// (linked.Collides). A folder the source serves is open: an upload inside
-// it lists beside the folder's own files.
+// sourceCollides answers whether an upload named rel would list on top of
+// an entry one of the drop's sources already serves, or beneath one of its
+// files (linked.Collides). A folder the source serves is open: an upload
+// inside it lists beside the folder's own files. ONE rule, so the
+// single-file PUT and the batch refuse the same names.
+func (h *handler) sourceCollides(v dropView, rel string) bool {
+	return v.Linked() && h.roots != nil && linked.Collides(h.roots, h.dbSpecs(v.Drop), v.Prefixed(), rel)
+}
+
+// refuseSourceName writes sourceCollides's 400 and answers whether it did.
 func (h *handler) refuseSourceName(w http.ResponseWriter, v dropView, rel string) bool {
-	return h.refuseSourceSpecName(w, h.dbSpecs(v.Drop), v.Prefixed(), rel)
+	if !h.sourceCollides(v, rel) {
+		return false
+	}
+	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
+	return true
 }
 
 // refuseSourceSpecName is refuseSourceName over specs a caller composed
@@ -236,7 +246,7 @@ func (h *handler) refuseSourceSpecName(w http.ResponseWriter, specs []linked.Sou
 // prepareUpload is what every upload into a linked drop calls first: the
 // one refusal a source imposes on an upload's name (refuseSourceName).
 func (h *handler) prepareUpload(w http.ResponseWriter, v dropView, rel string) bool {
-	return !v.Linked() || !h.refuseSourceName(w, v, rel)
+	return !h.refuseSourceName(w, v, rel)
 }
 
 // refuseLinked answers 409 for a write that would put bytes into a linked

@@ -30,22 +30,27 @@ type dropView struct {
 
 // viewOf lifts a row into a view. A linked drop's walk is the handler's
 // (linkedView), because it needs the roots.
+//
+// TotalBytes covers every file the view holds, a pending entry at the size
+// it declared: a drop is as big as what it is going to hold, which is what
+// a client sizes a progress bar against while the bytes are still arriving.
 func viewOf(d metadb.Drop) dropView {
 	v := dropView{Drop: d, Files: make([]fileView, 0, len(d.Files))}
 	for _, f := range d.Files {
 		v.Files = append(v.Files, fileView{File: f})
-		if !f.Pending {
-			v.TotalBytes += f.Size
-		}
+		v.TotalBytes += f.Size
 	}
 	v.Drop.Files = nil
 	return v
 }
 
-// Totals describes the whole drop whether or not Files is a window: the
-// row's counters for a stored drop, the walk's figures for a linked one.
+// Totals describes the whole drop: the files the view holds and the bytes
+// they declare. A view whose file list is a WINDOW cannot count itself, so
+// a windowed stored drop answers the row's counters instead, which cover
+// committed bytes alone. A linked or live drop has no counters and always
+// answers its walk.
 func (v dropView) Totals() (count int, bytes int64) {
-	if v.Linked() || v.LiveDrop {
+	if v.Linked() || v.LiveDrop || !v.Truncated {
 		return len(v.Files), v.TotalBytes
 	}
 	return v.FileCount, v.Bytes

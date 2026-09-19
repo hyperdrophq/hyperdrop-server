@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -724,8 +725,15 @@ type fileOut struct {
 }
 
 func toFileOut(f fileView) fileOut {
+	// A file gets its type when its bytes land, so an entry still waiting
+	// for them is judged by its name: a client laying out a drop mid-upload
+	// needs to know which entries it will be able to open.
+	mime := f.Mime
+	if mime == "" && f.Pending {
+		mime = mimetype.ByName(path.Base(f.Path))
+	}
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
-		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending, Linked: f.Linked,
+		Viewable: mimetype.Viewable(mime), Pending: f.Pending, Linked: f.Linked,
 		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
@@ -1525,7 +1533,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.ReserveBytes > 0 {
-		err := h.ownerRoom(u, d.ID, req.ReserveBytes)
+		err := h.ownerRoom(u, d.ID, "", req.ReserveBytes)
 		if err == nil {
 			err = h.fs.Reserve(d.ID, req.ReserveBytes)
 		}
@@ -1655,6 +1663,21 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 	f, err := h.db.CommitFile(metadb.CommitInput{DropID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
 		Mime: c.Mime, UploadSession: session, Anonymous: anonymous})
 	if err != nil {
+		// The rename has already replaced whatever the path held, so the
+		// bytes the row refused go, and a COMMITTED row for that path goes
+		// with them: a link must never serve a path whose file is gone.
+		// The accepted race is the cost of that rule. The advisory check
+		// refuses the ordinary refusals before a byte is staged, but a
+		// quota lowered while an overwrite is in flight takes the path's
+		// previous bytes with the upload that was replacing them.
+		if d, readErr := h.db.Drop(id); readErr == nil {
+			for _, old := range d.Files {
+				if old.Path == rel && !old.Pending {
+					_, _ = h.db.RemoveFiles(id, []string{rel})
+					break
+				}
+			}
+		}
 		_ = h.fs.RemoveFile(id, rel)
 		return metadb.File{}, err
 	}
@@ -1734,13 +1757,20 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		h.writeUploadDone(w, entry)
 		return
 	}
+	// ours says the pending row below is this request's to withdraw when the
+	// request fails: a row the manifest declared outlives a failed chunk,
+	// and a windowed view cannot answer for a path past its window, so a
+	// truncated one leaves the row to the stalled sweep.
+	ours := false
 	if offset == 0 {
 		// A resume was admitted when it started; a fresh start is checked
 		// once, before a byte lands.
-		if err := h.admitBytes(u, id, total); err != nil {
+		if err := h.admitBytes(u, id, rel, total); err != nil {
 			writeDBError(w, err)
 			return
 		}
+		_, held := v.FileByPath(rel)
+		ours = !held && !v.Truncated
 		// The pending row first, so a drop whose only file is arriving is
 		// never seen empty by the sweep that removes empty drops. A path
 		// the manifest already declared keeps its row and its slug.
@@ -1749,18 +1779,26 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	withdraw := func() {
+		if ours {
+			_ = h.db.RemovePending(id, rel)
+		}
+	}
 	n, err := h.fs.Append(id, rel, body, offset, total, session)
 	var oe *dropfs.OffsetError
 	switch {
 	case errors.As(err, &oe):
+		withdraw()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
 	case err != nil:
+		withdraw()
 		h.writeUploadError(w, err)
 	case n < total:
 		writeJSON(w, http.StatusAccepted, map[string]any{"offset": n})
 	default:
 		entry, err := h.commitUpload(id, rel, total, session, false)
 		if err != nil {
+			withdraw()
 			h.writeUploadError(w, err)
 			return
 		}

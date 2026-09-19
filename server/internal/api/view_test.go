@@ -10,7 +10,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-func TestViewOfCopiesRowsAndSumsCommittedBytes(t *testing.T) {
+func TestViewOfCopiesRowsAndSumsDeclaredBytes(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Second)
 	d := metadb.Drop{ID: "abcdefghij", Owner: "admin", FileCount: 2, Committed: 1, Bytes: 5,
 		Files: []metadb.File{
@@ -24,12 +24,19 @@ func TestViewOfCopiesRowsAndSumsCommittedBytes(t *testing.T) {
 	if v.Drop.Files != nil {
 		t.Error("the row's own file list must be nil on a view, so nothing reads it twice")
 	}
-	if v.TotalBytes != 5 {
-		t.Errorf("TotalBytes = %d, want the committed file's 5", v.TotalBytes)
+	if v.TotalBytes != 14 {
+		t.Errorf("TotalBytes = %d, want 14: the landed 5 plus the 9 still arriving", v.TotalBytes)
 	}
 	count, bytes := v.Totals()
-	if count != 2 || bytes != 5 {
-		t.Errorf("Totals() = %d, %d; want the row's counters 2, 5", count, bytes)
+	if count != 2 || bytes != 14 {
+		t.Errorf("Totals() = %d, %d; want the whole drop 2, 14", count, bytes)
+	}
+	// A WINDOW onto a bigger drop cannot count itself, so it answers the
+	// row's counters, which cover what has landed.
+	windowed := viewOf(metadb.Drop{ID: "abcdefghij", Owner: "admin", FileCount: 40, Bytes: 5,
+		Truncated: true, Files: d.Files})
+	if count, bytes := windowed.Totals(); count != 40 || bytes != 5 {
+		t.Errorf("windowed Totals() = %d, %d; want the counters 40, 5", count, bytes)
 	}
 }
 

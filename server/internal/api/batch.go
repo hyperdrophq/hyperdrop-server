@@ -6,8 +6,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-
-	"hyperdrop/server/internal/linked"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -82,7 +80,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// A batched file takes the source's name rule exactly as a single
 		// PUT does: a name the source already serves is refused, and the
 		// files before it stay committed.
-		if v.Linked() && h.roots != nil && linked.Collides(h.roots, h.dbSpecs(v.Drop), v.Prefixed(), hdr.Name) {
+		if h.sourceCollides(v, hdr.Name) {
 			h.writeBatchResult(w, http.StatusBadRequest, committed, "path-taken",
 				hdr.Name+": a source already lists under the name "+hdr.Name)
 			return
@@ -91,7 +89,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// so a batched file is indistinguishable from an individually
 		// uploaded one. The entry is not resumable: one body, one part, one
 		// commit.
-		if err := h.admitBytes(u, v.ID, hdr.Size); err != nil {
+		if err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size); err != nil {
 			status, code, msg := dbErrStatus(err)
 			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
 			return
