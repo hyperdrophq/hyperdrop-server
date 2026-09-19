@@ -4,11 +4,12 @@ import "net/http"
 
 // The named gate combinations the route table is built from.
 //
-// The table used to compose the middleware by hand at every line, all of it
-// opt-in: `h.auth(refuseReadOnly(h.fs, h.upload))`. Nothing said which
-// combination a route ought to have, so the only thing stopping a new route
-// from accepting writes on a server frozen mid-cutover was the author
-// remembering to type `refuseReadOnly`. These names say what a route IS, and
+// One name per combination rather than the middleware composed by hand at
+// every line (`h.auth(refuseReadOnly(h.fs, h.upload))`), because hand
+// composition is all opt-in: nothing there says which combination a route
+// ought to have, so the only thing standing between a new route and a write
+// accepted on a server frozen mid-cutover is the author remembering to type
+// `refuseReadOnly`. These names say what a route IS, and
 // `routegates_test.go` walks the finished mux and refuses a mutating route
 // that never passed through the read-only gate, so forgetting is a red test
 // rather than a silent hole.

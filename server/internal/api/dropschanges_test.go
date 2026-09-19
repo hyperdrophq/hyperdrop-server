@@ -85,7 +85,7 @@ func TestChangesIsOwnerScoped(t *testing.T) {
 }
 
 // A cursor older than the rows the prune has removed cannot be honoured:
-// the journal no longer knows what happened in between, so the answer is
+// the journal does not know what happened in between, so the answer is
 // reset and the client re-walks GET /api/drops once.
 func TestChangesAnswersResetWhenTheCursorFellBehindThePrune(t *testing.T) {
 	h, b := newTestAPIBackend(t)

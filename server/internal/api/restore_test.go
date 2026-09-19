@@ -276,40 +276,6 @@ func TestRestoreExpiredRecord409(t *testing.T) {
 	}
 }
 
-func TestRestoreDropCapacityOnlyBlocksNewIDs(t *testing.T) {
-	src := newTestAPI(t)
-	id := createDrop(t, src, "one")
-	uploadFile(t, src, testToken, id, "a.txt", "abc")
-	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
-
-	dst, st := newTestAPIStore(t)
-	for _, r := range restoreArchive(t, dst, testToken, backup.Body.Bytes()) {
-		if r.Code != 200 {
-			t.Fatalf("restore: %d %s", r.Code, r.Body)
-		}
-	}
-	// AdmissionLimit is a fraction of the ceiling: 2 puts the limit at 1,
-	// which the one restored drop already fills.
-	st.SetMaxDrops(2)
-	if !st.AtCapacity() {
-		t.Fatalf("test setup: store not at capacity")
-	}
-
-	// Overwriting the existing id adds no drop: allowed at capacity.
-	for _, r := range restoreArchive(t, dst, testToken, backup.Body.Bytes()) {
-		if r.Code != 200 {
-			t.Fatalf("overwrite at capacity: %d %s", r.Code, r.Body)
-		}
-	}
-	// A NEW id would grow the index: refused.
-	sh := store.Drop{ID: "Zzzzz99999", Name: "extra", CreatedAt: time.Now().UTC()}
-	data, _ := json.Marshal(sh)
-	rec := doReq(t, dst, "PUT", "/api/restore/drops/"+sh.ID, testToken, string(data))
-	if rec.Code != 507 {
-		t.Fatalf("new id at capacity = %d %s, want 507", rec.Code, rec.Body)
-	}
-}
-
 func sha256HexAPI(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

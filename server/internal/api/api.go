@@ -540,7 +540,7 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 	}
 	drops, bytes, err := h.db.Totals()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeDBError(w, err)
 		return
 	}
 	out := map[string]any{
