@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -147,5 +148,40 @@ func TestSweepIncomingAsksMemoryFirstAndCollapsesEmptiedDirectories(t *testing.T
 	}
 	if !g.incomingDirty.Load() {
 		t.Fatal("staging on disk must re-arm the sweep after a restart")
+	}
+}
+
+func TestConcurrentStagesOfOneHashCannotCorruptVerifiedContent(t *testing.T) {
+	f := openTest(t)
+	body := "abc"
+	h := sha256Hex(body)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body), 0, 3)
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil && !errors.Is(err, ErrIncomingOffset) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if !f.HasIncoming(KindRestore, "alice", h) {
+		t.Fatal("content must end up staged and verified")
+	}
+	done, err := f.incomingPath(KindRestore, "alice", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != body {
+		t.Fatalf("content = %q, want %q", data, body)
 	}
 }

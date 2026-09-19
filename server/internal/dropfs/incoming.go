@@ -95,6 +95,11 @@ func (f *FS) StageIncoming(kind, owner, hash string, r io.Reader, offset, total 
 	if err != nil {
 		return false, err
 	}
+	// Staging for one hash is serialized, so a retry that races a verifying
+	// call cannot append its remaining bytes into a part already renamed
+	// to its final, verified name.
+	unlock := f.lockPath("incoming\x00"+kind+"\x00"+owner, hash)
+	defer unlock()
 	if total <= 0 || offset < 0 || offset > total {
 		return false, fmt.Errorf("%w: bad offset %d / total %d", ErrBadRequest, offset, total)
 	}
@@ -132,7 +137,10 @@ func (f *FS) StageIncoming(kind, owner, hash string, r io.Reader, offset, total 
 		os.Remove(part)
 		return false, ErrIncomingCorrupt
 	}
-	return true, os.Rename(part, done)
+	if err := os.Rename(part, done); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // hashFileAt reads a file once and returns its SHA-256.
