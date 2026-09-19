@@ -153,7 +153,7 @@ func TestLiveDropResumeRejectsChangedManifestAndAnotherOwner(t *testing.T) {
 		t.Fatalf("changed resume: %d %s", rec.Code, rec.Body)
 	}
 
-	bobToken := seedUser(t, h.um, "bob")
+	bobToken := seedUser(t, h.db, "bob")
 	unchanged := fmt.Sprintf(`{"resume":%q,"files":[`+
 		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`, sh.ID)
 	if rec := doReq(t, mux, "POST", "/api/live-drop", bobToken, unchanged); rec.Code != http.StatusNotFound {
@@ -172,7 +172,7 @@ func TestLiveDropResumeRejectsChangedManifestAndAnotherOwner(t *testing.T) {
 func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 	h := newTestLiveDropHandler(t)
 	mux := h.routes()
-	bobToken := seedUser(t, h.um, "bob")
+	bobToken := seedUser(t, h.db, "bob")
 
 	sh := createLiveDrop(t, mux, testToken, liveDropCreateBodyOne)
 
@@ -562,11 +562,7 @@ func TestNewLiveDropIDSkipsAStoreCollision(t *testing.T) {
 // giving tests access to h.liveDropReg for the simulated-visitor jobs above.
 func newTestLiveDropHandler(t *testing.T) *handler {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
+	return newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
 }
 
 // newTestHandlerLiveDrop is newTestLiveDropHandler with the caller's own

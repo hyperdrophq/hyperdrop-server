@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"hyperdrop/server/internal/store"
 )
 
 func TestDDNSReportsNothingConfiguredOnAFreshServer(t *testing.T) {
@@ -78,12 +76,8 @@ func TestPutDDNSWithNoTokenClaimsTheName(t *testing.T) {
 // validation is the front gate, so the hit count pins that the service was
 // never asked rather than only that the response happened to be 400.
 func TestPutDDNSStillRefusesAMalformedNameWithNoToken(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	upd, hits := testDDNS(t)
-	h := New(st, testUsers(t), "2.0.0", testDomain(t), upd)
+	h := New(testBackend(t), "2.0.0", testDomain(t), upd)
 	for _, name := range []string{"bob", "Alice", "al--ice", ""} {
 		rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"`+name+`"}`)
 		if rec.Code != http.StatusBadRequest {
@@ -258,12 +252,8 @@ func TestGetDDNSNeverLeaksTheMachineCredential(t *testing.T) {
 // links issued under it keep working until it lapses on its own.
 func TestDeleteDDNSDoesNotChangeTheDomain(t *testing.T) {
 	_, dom := newDomainAPI(t, "203.0.113.7")
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	upd, _ := testDDNS(t)
-	h := New(st, testUsers(t), "2.0.0", dom, upd)
+	h := New(testBackend(t), "2.0.0", dom, upd)
 
 	if rec := doReq(t, h, "PUT", "/api/ddns", testToken, `{"name":"alice"}`); rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d body %s", rec.Code, rec.Body)

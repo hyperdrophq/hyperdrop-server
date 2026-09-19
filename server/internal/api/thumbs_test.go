@@ -409,7 +409,7 @@ func TestALinkedTileOlderThanItsFileIsNotCurrent(t *testing.T) {
 		{"linked, no date", store.FileEntry{Slug: "s", Linked: true}, true},
 	}
 	for _, c := range cases {
-		if got := thumbCurrent(c.f, tiles); got != c.want {
+		if got := legacyThumbCurrent(c.f, tiles); got != c.want {
 			t.Errorf("%s: thumbCurrent = %v, want %v", c.name, got, c.want)
 		}
 	}

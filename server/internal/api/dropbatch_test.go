@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"hyperdrop/server/internal/store"
 )
 
 func TestBatchDeleteRemovesEveryOwnedDrop(t *testing.T) {
@@ -57,12 +55,9 @@ func TestBatchDeleteReportsMissingAndKeepsTheRest(t *testing.T) {
 }
 
 func TestBatchDeleteHidesAnotherAccountsDrop(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsers(t)
-	h := New(st, um, "2.0.0", testDomain(t), nil)
+	b := testBackend(t)
+	um := b.DB
+	h := New(b, "2.0.0", testDomain(t), nil)
 	adminID := createDrop(t, h, "admin-drop")
 	aliceTok := seedUser(t, um, "alice")
 	aliceRec := doReq(t, h, "POST", "/api/drops", aliceTok, `{"name":"alice-drop"}`)

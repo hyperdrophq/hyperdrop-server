@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
@@ -14,16 +15,12 @@ import (
 // newTestWatchAPI builds the handler directly (rather than through New) so a
 // test can shorten the 50 s park — the tests here are about the blocking
 // behaviour, and waiting out the real timeout would take minutes.
-func newTestWatchAPI(t *testing.T, timeout time.Duration) (http.Handler, *store.Store, *users.Manager) {
+func newTestWatchAPI(t *testing.T, timeout time.Duration) (http.Handler, *store.Store, *metadb.DB) {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsers(t)
-	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
+	b := testBackend(t)
+	h := newHandler(b, "2.0.0", testDomain(t), nil)
 	h.watch.watchTimeout = timeout
-	return h.routes(), st, um
+	return h.routes(), legacyStore(t), b.DB
 }
 
 type watchResp struct {

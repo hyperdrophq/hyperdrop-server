@@ -8,20 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"hyperdrop/server/internal/store"
 )
 
 // updateAPI is a handler whose update route is armed, plus the staging dir the
 // installer unit would watch.
 func updateAPI(t *testing.T) (http.Handler, string) {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	h := newHandler(st, testUsers(t), "9.9.9", testDomain(t), nil)
+	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil)
 	h.dep.UpdateDir = dir
 	return h.routes(), dir
 }
@@ -142,13 +136,10 @@ func TestUpdateIsRefusedWhenTheInstallerIsNotPresent(t *testing.T) {
 func TestANonAdminCannotUpdateTheServer(t *testing.T) {
 	_, dir := updateAPI(t)
 	// A second handler, because the first seeds only admin.
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsers(t)
+	b := testBackend(t)
+	um := b.DB
 	tok := seedUser(t, um, "alice")
-	h2 := newHandler(st, um, "9.9.9", testDomain(t), nil)
+	h2 := newHandler(b, "9.9.9", testDomain(t), nil)
 	h2.dep.UpdateDir = dir
 	if rec := postUpdate(t, h2.routes(), tok, "alice-pw", "123456", elfBody(64)); rec.Code != 403 {
 		t.Fatalf("non-admin = %d, want 403", rec.Code)

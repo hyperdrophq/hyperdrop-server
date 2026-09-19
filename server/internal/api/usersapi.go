@@ -27,7 +27,7 @@ func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]userOut, 0, len(list))
 	for _, u := range list {
-		out = append(out, h.toUserOut(u))
+		out = append(out, h.toUserOut(legacyUserRow(u)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
@@ -144,7 +144,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := map[string]any{"user": h.toUserOut(u)}
+	out := map[string]any{"user": h.toUserOut(legacyUserRow(u))}
 	if generated {
 		out["password"] = password
 	}
@@ -161,7 +161,7 @@ func (h *handler) getUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, h.toUserOut(u))
+	writeJSON(w, http.StatusOK, h.toUserOut(legacyUserRow(u)))
 }
 
 func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +207,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := map[string]any{"user": h.toUserOut(u)}
+	out := map[string]any{"user": h.toUserOut(legacyUserRow(u))}
 	if req.ResetPassword {
 		password := users.GeneratePassword()
 		if err := h.um.SetPassword(name, password); err != nil {

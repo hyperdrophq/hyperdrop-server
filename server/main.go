@@ -39,7 +39,9 @@ import (
 	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/store"
@@ -470,6 +472,14 @@ func main() {
 		log.Fatalf("linked roots: %v", err)
 	}
 	st.SetLinkedRoots(roots)
+	db, err := metadb.Open(dataDir)
+	if err != nil {
+		log.Fatalf("opening the metadata database at %s: %v", dataDir, err)
+	}
+	fs, err := dropfs.Open(dataDir)
+	if err != nil {
+		log.Fatalf("opening the file layer at %s: %v", dataDir, err)
+	}
 	if roots.Enabled() {
 		names := []string{}
 		for _, r := range roots.List() {
@@ -638,7 +648,7 @@ func main() {
 	if domainName == "" {
 		localPort = ""
 	}
-	mux := api.NewWithMigration(st, um, version, dom, updater, api.Deployment{
+	mux := api.NewWithMigration(api.Backend{DB: db, FS: fs, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:   dataDir,
 		UpdateDir: updateDir,
 		Channel:   os.Getenv("HYPERDROP_CHANNEL"),

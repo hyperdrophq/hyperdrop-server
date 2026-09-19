@@ -7,7 +7,6 @@ import (
 	"sync"
 	"testing"
 
-	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
@@ -124,12 +123,9 @@ func TestDropDownloadsRouteReportsIdle(t *testing.T) {
 // answers exactly like an id nobody is reading, so the total says nothing
 // about somebody else's drop.
 func TestDropDownloadsRouteIsOwnerScoped(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsers(t)
-	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
+	b := testBackend(t)
+	um := b.DB
+	h := newHandler(b, "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 	id, _ := dropWithFiles(t, routes, "s", map[string]string{"a.txt": "data"})
 	defer h.dl.begin(id, users.DefaultAdminName)()
@@ -146,11 +142,7 @@ func TestDropDownloadsRouteIsOwnerScoped(t *testing.T) {
 // One question covers a whole bulk delete: the ids are summed, and the ones
 // nobody is reading cost nothing to ask about.
 func TestDropDownloadsRouteTotalsTheIDsAsked(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
+	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 	first, _ := dropWithFiles(t, routes, "a", map[string]string{"a.txt": "data"})
 	second, _ := dropWithFiles(t, routes, "b", map[string]string{"b.txt": "data"})
@@ -178,11 +170,7 @@ func TestDropDownloadsRouteNeedsAnID(t *testing.T) {
 // A served file counts WHILE it is being written, which is the whole point:
 // the owner asks mid-download and gets a non-zero answer.
 func TestADownloadInFlightIsCounted(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := New(st, testUsers(t), "2.0.0", testDomain(t), nil)
+	h := New(testBackend(t), "2.0.0", testDomain(t), nil)
 	id, slugs := dropWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
 	slug := slugs["a.txt"]
 
@@ -220,11 +208,7 @@ func TestADownloadInFlightIsCounted(t *testing.T) {
 // with the owner's own token, and counting them makes the app warn the owner
 // about themselves the moment they go to delete what they just previewed.
 func TestTheOwnersOwnFetchIsNotCounted(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := New(st, testUsers(t), "2.0.0", testDomain(t), nil)
+	h := New(testBackend(t), "2.0.0", testDomain(t), nil)
 	id, slugs := dropWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
 
 	seen := make(chan int, 1)

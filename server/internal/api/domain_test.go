@@ -10,15 +10,10 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/store"
 )
 
 func newDomainAPI(t *testing.T, ip string) (http.Handler, *domain.Manager) {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), ip)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +21,7 @@ func newDomainAPI(t *testing.T, ip string) (http.Handler, *domain.Manager) {
 	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
 		return []net.IP{net.ParseIP(ip)}, nil
 	}
-	return New(st, testUsers(t), "2.0.0", dom, nil), dom
+	return New(testBackend(t), "2.0.0", dom, nil), dom
 }
 
 func TestDomainRequiresAuth(t *testing.T) {
@@ -123,10 +118,6 @@ func TestDomainPutNotPointing(t *testing.T) {
 // the LAN address, so the points-here check refuses a correct setup. adopt:true
 // skips that check and lets ACME be the arbiter.
 func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +127,7 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 		return []net.IP{net.ParseIP("198.51.100.1")}, nil
 	}
 	dom.Manage = func(string) error { return nil }
-	h := New(st, testUsers(t), "2.0.0", dom, nil)
+	h := New(testBackend(t), "2.0.0", dom, nil)
 
 	if rec := doReq(t, h, "PUT", "/api/domain", testToken,
 		`{"domain":"drop.example.com"}`); rec.Code == http.StatusOK {

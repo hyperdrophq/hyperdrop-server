@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 // seedLinkedVolume writes the fixture volume every linked-drop test reads:
@@ -27,25 +27,34 @@ func seedLinkedVolume(t *testing.T) string {
 	return vol
 }
 
-// linkedTestAPI is newTestAPIStore with the fixture volume scanned in.
+// linkedTestAPI is a handler with the fixture volume scanned in as its
+// server roots.
 func linkedTestAPI(t *testing.T) (http.Handler, *store.Store, string) {
 	t.Helper()
-	h, st := newTestAPIStore(t)
-	vol := seedLinkedVolume(t)
-	roots, _ := linked.NewRoots(nil, []string{vol})
-	st.SetLinkedRoots(roots)
+	h, st, _, vol := linkedTestAPIParts(t)
 	return h, st, vol
 }
 
-// linkedTestAPIUsers is linkedTestAPI plus the users.Manager, for a test
-// that seeds accounts beyond the admin against the source allowlist.
-func linkedTestAPIUsers(t *testing.T) (http.Handler, *store.Store, *users.Manager) {
+// linkedTestAPIUsers is linkedTestAPI plus the database, for a test that
+// seeds accounts beyond the admin against the source allowlist.
+func linkedTestAPIUsers(t *testing.T) (http.Handler, *store.Store, *metadb.DB) {
 	t.Helper()
-	h, st, m := newTestAPIStoreUsers(t)
+	h, st, db, _ := linkedTestAPIParts(t)
+	return h, st, db
+}
+
+func linkedTestAPIParts(t *testing.T) (http.Handler, *store.Store, *metadb.DB, string) {
+	t.Helper()
 	vol := seedLinkedVolume(t)
-	roots, _ := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackend(t)
+	b.Roots = roots
+	st := legacyStore(t)
 	st.SetLinkedRoots(roots)
-	return h, st, m
+	return New(b, "2.0.0", testDomain(t), nil), st, b.DB, vol
 }
 
 func linkedDrop(t *testing.T, st *store.Store, source string) store.Drop {

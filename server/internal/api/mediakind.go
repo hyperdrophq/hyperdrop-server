@@ -4,6 +4,7 @@ import (
 	"path"
 	"strings"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
 )
@@ -111,8 +112,8 @@ func set(items ...string) map[string]bool {
 // gallery would tile (photo, video, audio) has to be playable, while one that
 // lands in the gallery's own file list (a PDF, a README) is welcome and
 // unconstrained, exactly as it is when a gallery is created.
-func galleryRefusal(sh store.Drop) (code, msg string) {
-	for _, f := range sh.Files {
+func galleryRefusal(v dropView) (code, msg string) {
+	for _, f := range v.Files {
 		// A pending entry's bytes have not landed, so nothing has been
 		// sniffed and nothing can be said about it. Refusing beats guessing
 		// from the extension, which would turn a drop into a gallery on a
@@ -122,7 +123,7 @@ func galleryRefusal(sh store.Drop) (code, msg string) {
 		}
 	}
 	tiled := 0
-	for _, f := range sh.Files {
+	for _, f := range v.Files {
 		if !wouldBeTiled(f) {
 			continue
 		}
@@ -150,6 +151,16 @@ func galleryRefusal(sh store.Drop) (code, msg string) {
 // such a box a camera roll would convert "successfully" into a gallery with
 // no pictures in it and thirteen rows in its file list. Refusing names the
 // actual problem instead.
-func wouldBeTiled(f store.FileEntry) bool {
+func wouldBeTiled(f fileView) bool {
 	return mediaKind(f.Mime, f.Path) != kindFile || mediaKind("", f.Path) != kindFile
+}
+
+// legacyGalleryRefusal is galleryRefusal for a drop read through the store.
+func legacyGalleryRefusal(sh store.Drop) (code, msg string) {
+	var v dropView
+	for _, f := range sh.Files {
+		v.Files = append(v.Files, fileView{File: metadb.File{
+			Path: f.Path, Mime: f.Mime, Pending: f.Pending}})
+	}
+	return galleryRefusal(v)
 }

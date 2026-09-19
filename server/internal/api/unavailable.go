@@ -29,3 +29,8 @@ func (h *handler) renderUnavailable(w http.ResponseWriter, sh store.Drop) {
 		log.Printf("unavailable page %s: %v", sh.ID, err)
 	}
 }
+
+// renderUnavailableView is renderUnavailable for a drop read as a view.
+func (h *handler) renderUnavailableView(w http.ResponseWriter, v dropView) {
+	h.renderUnavailable(w, store.Drop{ID: v.ID, Name: v.Name})
+}

@@ -27,7 +27,7 @@ func withDomain(t *testing.T, name string) (http.Handler, *store.Store) {
 	if err := dom.Adopt(name); err != nil {
 		t.Fatalf("Adopt(%q): %v", name, err)
 	}
-	return New(st, testUsers(t), "2.0.0", dom, nil), st
+	return New(testBackend(t), "2.0.0", dom, nil), st
 }
 
 // createDropWithPassword makes a password-protected drop holding one file

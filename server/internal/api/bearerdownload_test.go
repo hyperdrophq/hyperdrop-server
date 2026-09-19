@@ -6,20 +6,15 @@ import (
 	"strings"
 	"testing"
 
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
-// newTestAPIWithUsers is newTestAPI, but hands back the users.Manager so a
+// newTestAPIWithUsers is newTestAPI, but hands back the database so a
 // test can mint a second (non-admin) user's token.
-func newTestAPIWithUsers(t *testing.T) (http.Handler, *users.Manager) {
+func newTestAPIWithUsers(t *testing.T) (http.Handler, *metadb.DB) {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsers(t)
-	return New(st, um, "2.0.0", testDomain(t), nil), um
+	b := testBackend(t)
+	return New(b, "2.0.0", testDomain(t), nil), b.DB
 }
 
 func protectedDropWithFile(t *testing.T, h http.Handler) (id, slug string) {

@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 func tarOf(t *testing.T, files map[string]string, order []string) []byte {
@@ -160,7 +160,7 @@ func TestBatchStopsAtQuotaAndReportsCommitted(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	aliceTok := seedUser(t, um, "alice")
 	quota := int64(120)
-	if _, err := um.Update("alice", users.Settings{QuotaBytes: &quota}); err != nil {
+	if _, err := um.UpdateUser("alice", metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	rec := doReq(t, h, "POST", "/api/drops", aliceTok, `{"name":"tight"}`)

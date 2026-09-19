@@ -1,0 +1,220 @@
+package api
+
+import (
+	"path"
+	"time"
+
+	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/mimetype"
+)
+
+// fileView is one file as the API sees it: a row, or a linked entry from a
+// source's walk.
+type fileView struct {
+	metadb.File
+	Linked bool
+}
+
+// dropView is one drop as the API sees it: the row plus the facts the rows
+// cannot hold. Files replaces the row's own list (linked entries join stored
+// ones); Drop.Files is always nil on a view.
+type dropView struct {
+	metadb.Drop
+	Files         []fileView
+	SourceMissing bool
+	LinkedState   map[string]linked.SourceState
+	LiveDrop      bool
+	TotalBytes    int64
+}
+
+// viewOf lifts a row into a view. A linked drop's walk is the handler's
+// (linkedView), because it needs the roots.
+func viewOf(d metadb.Drop) dropView {
+	v := dropView{Drop: d, Files: make([]fileView, 0, len(d.Files))}
+	for _, f := range d.Files {
+		v.Files = append(v.Files, fileView{File: f})
+		if !f.Pending {
+			v.TotalBytes += f.Size
+		}
+	}
+	v.Drop.Files = nil
+	return v
+}
+
+// Totals describes the whole drop whether or not Files is a window: the
+// row's counters for a stored drop, the walk's figures for a linked one.
+func (v dropView) Totals() (count int, bytes int64) {
+	if v.Linked() || v.LiveDrop {
+		return len(v.Files), v.TotalBytes
+	}
+	return v.FileCount, v.Bytes
+}
+
+func (v dropView) Expired() bool {
+	return v.ExpiresAt != nil && !time.Now().Before(*v.ExpiresAt)
+}
+
+func (v dropView) AnyPending() bool {
+	for _, f := range v.Files {
+		if f.Pending {
+			return true
+		}
+	}
+	return false
+}
+
+func (v dropView) HasCommitted() bool {
+	for _, f := range v.Files {
+		if !f.Pending {
+			return true
+		}
+	}
+	return false
+}
+
+// SourceList is every source path; nil for an ordinary drop.
+func (v dropView) SourceList() []string {
+	if len(v.Sources) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(v.Sources))
+	for _, s := range v.Sources {
+		out = append(out, s.Path)
+	}
+	return out
+}
+
+// Source is the first source's path, "" for an ordinary drop.
+func (v dropView) Source() string {
+	if len(v.Sources) == 0 {
+		return ""
+	}
+	return v.Sources[0].Path
+}
+
+// Prefixed reports whether linked entries list under their source's base
+// name, which a drop of several sources does.
+func (v dropView) Prefixed() bool { return len(v.Sources) > 1 }
+
+func (v dropView) StoredFiles() []fileView {
+	out := make([]fileView, 0, len(v.Files))
+	for _, f := range v.Files {
+		if !f.Linked {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (v dropView) FileByPath(rel string) (fileView, bool) {
+	for _, f := range v.Files {
+		if f.Path == rel {
+			return f, true
+		}
+	}
+	return fileView{}, false
+}
+
+func (v dropView) FileBySlug(slug string) (fileView, bool) {
+	if slug == "" {
+		return fileView{}, false
+	}
+	for _, f := range v.Files {
+		if f.Slug == slug {
+			return f, true
+		}
+	}
+	return fileView{}, false
+}
+
+// dbSpecs turns a drop's sources and filters into what the linked package
+// composes from. The filters are one read; a drop with no filter costs none.
+func (h *handler) dbSpecs(d metadb.Drop) []linked.SourceSpec {
+	specs := make([]linked.SourceSpec, 0, len(d.Sources))
+	var filters map[string]metadb.Filter
+	for _, s := range d.Sources {
+		if s.Fixed || s.Hidden > 0 {
+			if filters == nil {
+				filters, _ = h.db.Filters(d.ID)
+			}
+		}
+	}
+	for _, s := range d.Sources {
+		spec := linked.SourceSpec{Path: s.Path}
+		if f, ok := filters[s.Path]; ok {
+			spec.Fixed, spec.Hidden = f.Fixed, f.Hidden
+		}
+		specs = append(specs, spec)
+	}
+	return specs
+}
+
+// linkedView appends a linked drop's walk to v. A stored file shadows a
+// linked entry of its relpath, so the listing names the path once, as the
+// upload. Nothing readable marks the drop SourceMissing with the stored
+// files alone. Counts and sizes cover what the walk returned; Truncated
+// says more exist.
+func (h *handler) linkedView(d metadb.Drop, v *dropView) {
+	if !d.Linked() {
+		return
+	}
+	if h.roots == nil {
+		v.SourceMissing = true
+		return
+	}
+	specs := h.dbSpecs(d)
+	l, readable := linked.Compose(h.roots, specs, linked.MaxWalk)
+	if !readable {
+		v.SourceMissing = true
+		return
+	}
+	v.LinkedState = l.State
+	stored := make(map[string]bool, len(v.Files))
+	for _, f := range v.Files {
+		stored[f.Path] = true
+	}
+	rels := make([]string, 0, len(l.Entries))
+	entries := l.Entries[:0]
+	for _, e := range l.Entries {
+		if !stored[e.Rel] {
+			entries = append(entries, e)
+			rels = append(rels, e.Rel)
+		}
+	}
+	slugs, err := h.db.AssignSlugs(d.ID, rels)
+	if err != nil {
+		v.SourceMissing = true
+		return
+	}
+	for _, e := range entries {
+		at := e.ModTime.UTC().Truncate(time.Second)
+		v.Files = append(v.Files, fileView{Linked: true, File: metadb.File{
+			Path: e.Rel, Size: e.Size, Slug: slugs[e.Rel],
+			Mime: mimetype.ByName(path.Base(e.Rel)), CommittedAt: &at}})
+		v.TotalBytes += e.Size
+	}
+	v.Truncated = l.Truncated
+}
+
+// view reads one drop as a view: the full read, then the walk.
+func (h *handler) view(id string) (dropView, error) {
+	d, err := h.db.Drop(id)
+	if err != nil {
+		return dropView{}, err
+	}
+	v := viewOf(d)
+	h.linkedView(d, &v)
+	return v, nil
+}
+
+// viewCapped is view over the windowed read the listing and the feeds use.
+func (h *handler) viewCapped(id string) (dropView, error) {
+	d, err := h.db.DropCapped(id, listMaxFilesPerDrop)
+	if err != nil {
+		return dropView{}, err
+	}
+	v := viewOf(d)
+	h.linkedView(d, &v)
+	return v, nil
+}

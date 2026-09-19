@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 const browseLimit = 1000
@@ -29,7 +29,7 @@ func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusForbidden, "source-forbidden", "admin only")
 		return
 	}
-	roots := h.st.LinkedRoots().List()
+	roots := h.roots.List()
 	paths := linked.VisibleRoots(u.IsAdmin(), u.SourceRoots, roots)
 	out := make([]sourceRootOut, 0, len(paths))
 	for _, p := range paths {
@@ -41,7 +41,7 @@ func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
 // sourceAllowed applies both boundaries to a root-relative path and writes
 // the refusal itself: 400 for a malformed path, 403 when the account may
 // not reach it.
-func (h *handler) sourceAllowed(w http.ResponseWriter, u users.User, rel string) bool {
+func (h *handler) sourceAllowed(w http.ResponseWriter, u metadb.User, rel string) bool {
 	if !linked.ValidRel(rel) {
 		writeErrorCode(w, http.StatusBadRequest, "bad-source", "source must be a clean root-relative path")
 		return false
@@ -53,7 +53,7 @@ func (h *handler) sourceAllowed(w http.ResponseWriter, u users.User, rel string)
 		writeErrorCode(w, http.StatusBadRequest, "bad-source", "source names a hidden folder")
 		return false
 	}
-	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.st.LinkedRoots().List(), rel) {
+	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.roots.List(), rel) {
 		writeErrorCode(w, http.StatusForbidden, "source-forbidden", "this account may not drop from "+rel)
 		return false
 	}
@@ -80,7 +80,7 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 	if !h.sourceAllowed(w, reqUser(r), rel) {
 		return
 	}
-	root, sub, err := h.st.LinkedRoots().Open(rel)
+	root, sub, err := h.roots.Open(rel)
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such folder")
 		return
@@ -133,7 +133,7 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 	if !h.sourceAllowed(w, reqUser(r), rel) {
 		return
 	}
-	root, sub, err := h.st.LinkedRoots().Open(rel)
+	root, sub, err := h.roots.Open(rel)
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
 		return
@@ -180,13 +180,13 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 // something other than what was picked, so one failing source refuses the
 // whole list. Two sources of one base name would list on top of each other
 // once prefixed, so they are refused too. Answers whether any is a folder.
-func (h *handler) checkSources(w http.ResponseWriter, u users.User, sources []string) (anyDir bool, ok bool) {
+func (h *handler) checkSources(w http.ResponseWriter, u metadb.User, sources []string) (anyDir bool, ok bool) {
 	names := map[string]bool{}
 	for _, source := range sources {
 		if !h.sourceAllowed(w, u, source) {
 			return false, false
 		}
-		roots := h.st.LinkedRoots()
+		roots := h.roots
 		if roots == nil {
 			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
 			return false, false
@@ -221,6 +221,18 @@ func (h *handler) checkSources(w http.ResponseWriter, u users.User, sources []st
 // upload inside it lists beside the folder's own files.
 func (h *handler) refuseSourceName(w http.ResponseWriter, sh store.Drop, rel string) bool {
 	if !h.st.UploadCollidesWithSource(sh, rel) {
+		return false
+	}
+	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
+	return true
+}
+
+// refuseSourceSpecName answers 400 for an upload that would list on top of
+// an entry a source already serves, or beneath one of its files
+// (linked.Collides). A folder the source serves is open: an upload inside it
+// lists beside the folder's own files.
+func (h *handler) refuseSourceSpecName(w http.ResponseWriter, specs []linked.SourceSpec, prefixed bool, rel string) bool {
+	if h.roots == nil || !linked.Collides(h.roots, specs, prefixed, rel) {
 		return false
 	}
 	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)

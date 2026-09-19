@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/url"
 	"testing"
-
-	"hyperdrop/server/internal/store"
 )
 
 type changesResp struct {
@@ -63,12 +61,9 @@ func TestChangesRequiresAToken(t *testing.T) {
 }
 
 func TestChangesIsOwnerScoped(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsers(t)
-	h := New(st, um, "2.0.0", testDomain(t), nil)
+	b := testBackend(t)
+	um := b.DB
+	h := New(b, "2.0.0", testDomain(t), nil)
 	bobToken := seedUser(t, um, "bob")
 
 	rec := doReq(t, h, "GET", "/api/drops/changes", bobToken, "")
@@ -92,11 +87,7 @@ func TestChangesTombstonesADropTheJournalNamesButTheStoreLacks(t *testing.T) {
 	// The journal can name a drop the store no longer holds: it was deleted
 	// between the journal write and this read, and coalescing may have eaten
 	// the tombstone entry. The handler answers with a deletion either way.
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := newHandler(st, testUsers(t), "2.0.0", testDomain(t), nil)
+	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
 	routes := h.routes()
 
 	rec := doReq(t, routes, "GET", "/api/drops/changes", testToken, "")

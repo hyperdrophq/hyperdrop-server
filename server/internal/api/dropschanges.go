@@ -54,7 +54,7 @@ func (h *handler) dropChanges(w http.ResponseWriter, r *http.Request) {
 		if !u.IsAdmin() && sh.Owner != u.Username {
 			continue
 		}
-		so := h.resolvedRow(sh, u.IsAdmin())
+		so := h.legacyResolvedRow(sh, u.IsAdmin())
 		out = append(out, changeOut{Drop: &so})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

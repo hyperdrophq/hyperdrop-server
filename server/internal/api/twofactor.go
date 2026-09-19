@@ -90,14 +90,14 @@ func (h *handler) totpStatus(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	out := map[string]any{
 		"enabled":           u.TwoFactorEnabled(),
-		"recoveryCodesLeft": u.RecoveryCodesLeft(),
+		"recoveryCodesLeft": u.RecoveryCodesLeft,
 	}
 	if u.TwoFactorEnabled() {
-		out["confirmedAt"] = u.TwoFactor.ConfirmedAt
+		out["confirmedAt"] = u.TOTPConfirmedAt
 	}
 	// pending distinguishes "never started" from "started, never confirmed",
 	// which is what lets a client offer Resume rather than silently restarting.
-	out["pending"] = u.TwoFactor != nil && !u.TwoFactorEnabled()
+	out["pending"] = u.TOTPSecret != "" && !u.TwoFactorEnabled()
 	writeJSON(w, http.StatusOK, out)
 }
 

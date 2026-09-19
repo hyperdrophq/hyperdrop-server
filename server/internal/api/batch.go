@@ -100,7 +100,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		total += entry.Size
-		committed = append(committed, toFileOut(entry))
+		committed = append(committed, legacyFileOut(entry))
 	}
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.

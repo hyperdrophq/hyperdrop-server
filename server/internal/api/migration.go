@@ -3,6 +3,8 @@ package api
 import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
@@ -23,6 +25,8 @@ import (
 // having one: from in here the stream registry, the commit cache, the watch
 // state and the rate limiters are simply not reachable.
 type migration struct {
+	db      *metadb.DB
+	fs      *dropfs.FS
 	st      *store.Store
 	um      *users.Manager
 	dom     *domain.Manager

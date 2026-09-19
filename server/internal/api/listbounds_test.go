@@ -9,10 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
-
-	"hyperdrop/server/internal/store"
 )
 
 type listRow struct {
@@ -44,26 +41,24 @@ func getListing(t *testing.T, h http.Handler, query string) listResp {
 	return out
 }
 
-// addFiles commits n files straight through the store: the HTTP upload path
-// is exercised elsewhere and a round trip per file makes these tests slow.
-func addFiles(t *testing.T, st *store.Store, id string, n int) {
+// addFiles commits n files straight through the backend: the HTTP upload
+// path is exercised elsewhere and a round trip per file makes these tests
+// slow.
+func addFiles(t *testing.T, b Backend, id string, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
-		body := strings.NewReader(fmt.Sprintf("content %d", i))
-		if _, err := st.AddFile(id, fmt.Sprintf("f%04d.txt", i), body, int64(body.Len()), store.CommitMeta{}); err != nil {
-			t.Fatal(err)
-		}
+		commitFile(t, b, id, fmt.Sprintf("f%04d.txt", i), fmt.Sprintf("content %d", i))
 	}
 }
 
 func TestListingCapsFilesPerDrop(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	defer restoreListBounds(t)
 	listMaxFilesPerDrop = 10
 
 	id := createDrop(t, h, "fat")
 	const n = 25
-	addFiles(t, st, id, n)
+	addFiles(t, b, id, n)
 
 	out := getListing(t, h, "")
 	if len(out.Drops) != 1 {
@@ -90,9 +85,9 @@ func TestListingCapsFilesPerDrop(t *testing.T) {
 // A drop inside the cap is untouched: the normal case pays nothing and
 // reports no truncation.
 func TestListingLeavesSmallDropsWhole(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	id := createDrop(t, h, "small")
-	addFiles(t, st, id, 3)
+	addFiles(t, b, id, 3)
 
 	row := getListing(t, h, "").Drops[0]
 	if len(row.Files) != 3 || row.FilesTruncated || row.FileCount != 3 {
@@ -104,13 +99,13 @@ func TestListingLeavesSmallDropsWhole(t *testing.T) {
 // The single-drop read is never capped. That is what makes truncation
 // recoverable: a client meeting filesTruncated fetches the whole record.
 func TestSingleDropReadIsNeverCapped(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	defer restoreListBounds(t)
 	listMaxFilesPerDrop = 10
 
 	id := createDrop(t, h, "fat")
 	const n = 25
-	addFiles(t, st, id, n)
+	addFiles(t, b, id, n)
 
 	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
 	if rec.Code != http.StatusOK {
@@ -131,26 +126,38 @@ func TestSingleDropReadIsNeverCapped(t *testing.T) {
 
 // The per-drop cap alone does not bound a page: the max row limit times the
 // cap is still hundreds of thousands of entries. The page budget stops many
-// medium drops too.
+// medium drops too, by spending itself across the rows: once it is gone a
+// row carries no file entries at all and says so, while still reporting the
+// drop's real size.
 func TestListingBudgetsFilesAcrossThePage(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	defer restoreListBounds(t)
 	listMaxFilesPerPage = 50
 
-	// Four drops of 30 files each against a budget of 50: the page must
-	// stop once the budget is spent, rather than returning all four.
+	// Four drops of 30 files each against a budget of 50.
 	for i := 0; i < 4; i++ {
 		id := createDrop(t, h, fmt.Sprintf("s%d", i))
-		addFiles(t, st, id, 30)
+		addFiles(t, b, id, 30)
 	}
 
 	out := getListing(t, h, "")
 	if out.Total != 4 {
-		t.Errorf("total = %d, want 4 - the budget bounds the PAGE, not the count", out.Total)
+		t.Errorf("total = %d, want 4 - the budget bounds the FILES, not the count", out.Total)
 	}
-	if len(out.Drops) != 2 {
-		t.Fatalf("page has %d drops, want 2 (30 files, then 60 would exceed the budget of 50)",
-			len(out.Drops))
+	entries := 0
+	for _, row := range out.Drops {
+		entries += len(row.Files)
+		if row.FileCount != 30 {
+			t.Errorf("row %s reports %d files, want the drop's real 30", row.ID, row.FileCount)
+		}
+		if row.FilesTruncated == (len(row.Files) == 30) {
+			t.Errorf("row %s carries %d entries and says truncated=%v",
+				row.ID, len(row.Files), row.FilesTruncated)
+		}
+	}
+	if entries > listMaxFilesPerPage {
+		t.Errorf("the page carries %d file entries, over the budget of %d",
+			entries, listMaxFilesPerPage)
 	}
 	// Paging still reaches everything: offset picks up where the page stopped.
 	next := getListing(t, h, "?offset=2")
@@ -163,12 +170,12 @@ func TestListingBudgetsFilesAcrossThePage(t *testing.T) {
 // or a listing that begins with one comes back empty and nothing can page
 // past it.
 func TestADropBiggerThanTheBudgetStillAppears(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	defer restoreListBounds(t)
 	listMaxFilesPerPage = 5
 
 	id := createDrop(t, h, "enormous")
-	addFiles(t, st, id, 30)
+	addFiles(t, b, id, 30)
 
 	out := getListing(t, h, "")
 	if len(out.Drops) != 1 || out.Drops[0].ID != id {

@@ -13,7 +13,6 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/store"
 )
 
 func hasReason(v healthVerdict, code string) bool {
@@ -232,15 +231,11 @@ func TestPublicHealthLeaksNoState(t *testing.T) {
 // cannot read that route and most needs it, since links are composed
 // client-side from the registry entry.
 func TestHealthReportsTheDomainWhenOneIsSet(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(st, testUsers(t), "2.0.0", dom, nil)
+	h := New(testBackend(t), "2.0.0", dom, nil)
 
 	if got := healthField(t, h, "domain"); got != nil {
 		t.Fatalf("a server with no domain must omit it, got %v", got)
@@ -257,21 +252,17 @@ func TestHealthReportsTheDomainWhenOneIsSet(t *testing.T) {
 // Synology), so a client knows the API update path cannot apply. Absent on
 // a normal VPS install: absence IS the normal case, not a missing field.
 func TestHealthReportsTheInstallChannel(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(st, testUsers(t), "1.19.0", dom, nil,
+	h := NewWithMigration(testBackend(t), "1.19.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology"})
 	if got := healthField(t, h, "channel"); got != "synology" {
 		t.Fatalf("channel = %v, want synology", got)
 	}
 
-	plain := NewWithMigration(st, testUsers(t), "1.19.0", dom, nil, Deployment{DataDir: t.TempDir()})
+	plain := NewWithMigration(testBackend(t), "1.19.0", dom, nil, Deployment{DataDir: t.TempDir()})
 	if got := healthField(t, plain, "channel"); got != nil {
 		t.Fatalf("channel must be absent on a normal install, got %v", got)
 	}
@@ -281,15 +272,11 @@ func TestHealthReportsTheInstallChannel(t *testing.T) {
 // a client needs to link to the exact DSM package rather than a release picker.
 func TestHealthReportsTheDSMPlatform(t *testing.T) {
 	t.Setenv("HYPERDROP_PLATFORM", "dsm7")
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(st, testUsers(t), "1.46.0", dom, nil,
+	h := NewWithMigration(testBackend(t), "1.46.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology"})
 	if got := healthField(t, h, "platform"); got != "dsm7" {
 		t.Fatalf("platform = %v, want dsm7", got)
@@ -298,15 +285,11 @@ func TestHealthReportsTheDSMPlatform(t *testing.T) {
 
 func TestHealthOmitsUnknownPlatform(t *testing.T) {
 	t.Setenv("HYPERDROP_PLATFORM", "something-else")
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(st, testUsers(t), "1.46.0", dom, nil,
+	h := NewWithMigration(testBackend(t), "1.46.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology"})
 	if got := healthField(t, h, "platform"); got != nil {
 		t.Fatalf("unknown platform must be absent, got %v", got)
@@ -324,10 +307,6 @@ func healthField(t *testing.T, h http.Handler, key string) any {
 }
 
 func TestHealthDoesNotAdoptUnapprovedOrReleasedManagedDomain(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +316,7 @@ func TestHealthDoesNotAdoptUnapprovedOrReleasedManagedDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	upd := ddns.NewUpdater(ds, &ddns.Client{}, nil)
-	h := New(st, testUsers(t), "2.0.0", dom, upd)
+	h := New(testBackend(t), "2.0.0", dom, upd)
 	if err := dom.Adopt("alice.hyperdrop.link"); err != nil {
 		t.Fatal(err)
 	}

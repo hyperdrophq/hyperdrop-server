@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 // restoreArchive drives the restore routes from a backup tar, the way the
@@ -180,7 +180,7 @@ func TestRestorePreflightSchemaMismatch(t *testing.T) {
 func TestRestorePreflightQuota(t *testing.T) {
 	h, um := newTestAPIWithUsers(t)
 	quota := int64(10)
-	if _, err := um.Create("tiny", "tiny-pw", users.RoleUser, users.Settings{QuotaBytes: &quota}); err != nil {
+	if _, err := um.CreateUser("tiny", "tiny-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	tok, err := um.MintToken("tiny", "test")
@@ -220,7 +220,7 @@ func currentSchemaOf(t *testing.T, h http.Handler) int {
 func TestRestoreBlobQuotaAdmission507(t *testing.T) {
 	h, um := newTestAPIWithUsers(t)
 	quota := int64(10)
-	um.Create("tiny", "tiny-pw", users.RoleUser, users.Settings{QuotaBytes: &quota})
+	um.CreateUser("tiny", "tiny-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota})
 	tok, _ := um.MintToken("tiny", "test")
 
 	content := strings.Repeat("x", 64)

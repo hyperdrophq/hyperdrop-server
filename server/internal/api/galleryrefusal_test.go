@@ -47,7 +47,7 @@ func TestGalleryRefusalGatesOnlyWhatWouldBeTiled(t *testing.T) {
 		{"a website only", []store.FileEntry{
 			file("index.html", "text/html"), file("style.css", "text/css")}, "no-pictures"},
 	} {
-		code, msg := galleryRefusal(store.Drop{Files: tc.files})
+		code, msg := legacyGalleryRefusal(store.Drop{Files: tc.files})
 		if code != tc.code {
 			t.Errorf("%s: code = %q (%s), want %q", tc.name, code, msg, tc.code)
 		}
@@ -59,7 +59,7 @@ func TestGalleryRefusalWaitsForAnUploadToFinish(t *testing.T) {
 		{Path: "a.png", Mime: "image/png"},
 		{Path: "b.png", Pending: true},
 	}}
-	if code, _ := galleryRefusal(sh); code != "drop-incomplete" {
+	if code, _ := legacyGalleryRefusal(sh); code != "drop-incomplete" {
 		t.Fatalf("code = %q, want drop-incomplete", code)
 	}
 }

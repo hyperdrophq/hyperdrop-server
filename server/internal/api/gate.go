@@ -104,7 +104,7 @@ func (h *handler) visibleDropAnyVia(r *http.Request, read func(string) (store.Dr
 	}
 	// A suspended, expired, or deleted owner takes their public links with
 	// them — same 404 as an expired drop; re-enabling restores everything.
-	if u, err := h.um.Get(sh.Owner); err != nil || !u.Active(time.Now()) {
+	if u, err := h.db.User(sh.Owner); err != nil || !u.Active(time.Now()) {
 		return store.Drop{}, false
 	}
 	return sh, true
@@ -196,7 +196,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Any kind: this is how a password-protected CATCH's form
 	// submits too, so the kind rule cannot apply here.
-	sh, ok := h.visibleDropAny(r)
+	sh, ok := h.visibleViewAny(r)
 	if !ok || sh.PasswordHash == "" {
 		http.NotFound(w, r)
 		return

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
@@ -45,11 +47,26 @@ func destination(t *testing.T) (string, string, int) {
 	if err := um.EnsureAdmin("", "test-admin-password"); err != nil {
 		t.Fatal(err)
 	}
-	token, err := um.MintToken(users.DefaultAdminName, "test")
+	// The API authenticates against the metadata database, which a 2.x
+	// volume refuses, so it opens in a directory of its own.
+	backendDir := t.TempDir()
+	db, err := metadb.Open(backendDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(api.NewWithMigration(st, um, testVersion, nil, nil, api.Deployment{DataDir: dir}))
+	t.Cleanup(func() { db.Close() })
+	if err := db.EnsureAdmin("", "test-admin-password"); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := dropfs.Open(backendDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := db.MintToken(metadb.DefaultAdminName, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(api.NewWithMigration(api.Backend{DB: db, FS: fs}, testVersion, nil, nil, api.Deployment{DataDir: dir}))
 	t.Cleanup(srv.Close)
 	schema, err := st.SchemaVersion()
 	if err != nil {

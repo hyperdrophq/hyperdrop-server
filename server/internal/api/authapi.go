@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/users"
 )
 
@@ -32,7 +33,7 @@ type userOut struct {
 	DropCount        int   `json:"dropCount"`
 }
 
-func (h *handler) toUserOut(u users.User) userOut {
+func (h *handler) toUserOut(u metadb.User) userOut {
 	used, count := h.st.OwnerUsage(u.Username)
 	return userOut{
 		Username: u.Username, Role: u.Role, CreatedAt: u.CreatedAt,
@@ -120,7 +121,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	// password alone would let a caller holding a correct password reset the
 	// counter on every attempt and guess codes forever.
 	h.limits.login.success(ip)
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(legacyUserRow(u))})
 }
 
 // logout revokes the calling device token.
@@ -260,4 +261,23 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "signedOutOthers": true})
+}
+
+// legacyUserRow adapts an account read through the users manager to the row
+// the account DTO reads.
+func legacyUserRow(u users.User) metadb.User {
+	out := metadb.User{Username: u.Username, PasswordHash: u.PasswordHash, Role: u.Role,
+		CreatedAt: u.CreatedAt, Disabled: u.Disabled, AccountExpiresAt: u.AccountExpiresAt,
+		QuotaBytes: u.QuotaBytes, MaxDropBytes: u.MaxDropBytes,
+		MaxDropTTLSeconds: u.MaxDropTTLSeconds, NoEmbed: u.NoEmbed,
+		SourceRoots: u.SourceRoots, RecoveryCodesLeft: u.RecoveryCodesLeft()}
+	if u.TwoFactor != nil {
+		out.TOTPSecret = u.TwoFactor.Secret
+		out.TOTPLastStep = u.TwoFactor.LastStep
+		if !u.TwoFactor.ConfirmedAt.IsZero() {
+			at := u.TwoFactor.ConfirmedAt
+			out.TOTPConfirmedAt = &at
+		}
+	}
+	return out
 }

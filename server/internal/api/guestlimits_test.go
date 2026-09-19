@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 // Handing out an account with no quota is what lets a guest fill the disk (an
@@ -56,14 +56,14 @@ func TestUpdateUserCanStillClearTheQuota(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	seedUser(t, um, "alice")
 	quota := int64(1 << 20)
-	if _, err := um.Update("alice", users.Settings{QuotaBytes: &quota}); err != nil {
+	if _, err := um.UpdateUser("alice", metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"quotaBytes":0}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clear quota → %d: %s", rec.Code, rec.Body)
 	}
-	u, err := um.Get("alice")
+	u, err := um.User("alice")
 	if err != nil || u.QuotaBytes != 0 {
 		t.Fatalf("alice quota = %d (%v)", u.QuotaBytes, err)
 	}
@@ -194,7 +194,7 @@ func TestQuotaMessageStillNamesTheirOwnLimit(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	aliceTok := seedUser(t, um, "alice")
 	quota := int64(1 << 20)
-	if _, err := um.Update("alice", users.Settings{QuotaBytes: &quota}); err != nil {
+	if _, err := um.UpdateUser("alice", metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]any{"name": "big", "reserveBytes": 8 << 20})

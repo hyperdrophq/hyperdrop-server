@@ -87,7 +87,7 @@ func TestFinalizeGetsACertificateForTheFreeName(t *testing.T) {
 	var managed []string
 	dom.Manage = func(d string) error { managed = append(managed, d); return nil }
 	upd, _ := testDDNS(t)
-	h := NewWithMigration(st, testUsers(t), migrateTestVersion, dom, upd, Deployment{DataDir: dir})
+	h := NewWithMigration(testBackend(t), migrateTestVersion, dom, upd, Deployment{DataDir: dir})
 	tok := openSession(t, h)
 
 	body := `{"ddns":{"name":"alice","token":"tok-123"}}`

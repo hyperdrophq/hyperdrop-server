@@ -16,71 +16,84 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
-func init() { bcryptHashCost = bcrypt.MinCost }
+func init() {
+	bcryptHashCost = bcrypt.MinCost
+	metadb.BcryptCost = bcrypt.MinCost
+}
 
-// testAdminPassword is the seeded admin password (bcrypt.MinCost — this is a
+// testAdminPassword is the seeded admin password (bcrypt.MinCost - this is a
 // fixture, not a security boundary).
 const testAdminPassword = "admin-test-pw"
 
-// testUsers builds a users.Manager whose admin account already holds a
-// device token equal to testToken, so existing tests keep passing the same
-// constant bearer. The user file is written directly (MinCost bcrypt) —
-// EnsureAdmin's DefaultCost hash per test would slow the suite noticeably.
-func testUsers(t *testing.T) *users.Manager {
+// testBackend opens a fresh database and file layer in one temp dir and
+// seeds the admin holding the constant bearer every test passes.
+func testBackend(t *testing.T) Backend {
 	t.Helper()
-	return testUsersAt(t, t.TempDir())
+	return testBackendAt(t, t.TempDir())
 }
 
-// testUsersAt is testUsers rooted at a caller-chosen directory instead of a
-// throwaway one, for a test that needs the users store CO-LOCATED with
-// something else on disk: matching a real deployment's <dataDir>/users
-// layout, rather than a separate temp dir nothing else on that box drops.
-// Unlike t.TempDir(), a caller-chosen directory is not guaranteed to exist
-// yet, so this creates it itself rather than relying on the WriteFile below
-// to fail loudly if it doesn't.
-func testUsersAt(t *testing.T, dir string) *users.Manager {
+// testBackendAt is testBackend rooted at a caller-chosen directory, for a
+// test that needs the data laid out where something else on disk expects it.
+func testBackendAt(t *testing.T, dir string) Backend {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	fs, err := dropfs.Open(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(testAdminPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := users.User{Username: users.DefaultAdminName, PasswordHash: string(hash),
-		Role: users.RoleAdmin, CreatedAt: time.Now().UTC(),
-		Tokens: []users.Token{{ID: "seeded", SHA256: users.TokenHash(testToken),
-			CreatedAt: time.Now().UTC()}}}
-	data, err := json.Marshal(u)
-	if err != nil {
+	admin := metadb.UserRecord{User: metadb.User{Username: metadb.DefaultAdminName,
+		PasswordHash: string(hash), Role: metadb.RoleAdmin, CreatedAt: time.Now().UTC(),
+		Tokens: []metadb.Token{{ID: "seeded", SHA256: metadb.TokenHash(testToken),
+			CreatedAt: time.Now().UTC()}}}}
+	if err := db.ImportUsers([]metadb.UserRecord{admin}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, users.DefaultAdminName+".json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m, err := users.Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
+	return Backend{DB: db, FS: fs}
 }
 
 // seedUser creates a normal user with a known password and returns a device
 // token for them.
-func seedUser(t *testing.T, m *users.Manager, name string) string {
+func seedUser(t *testing.T, db *metadb.DB, name string) string {
 	t.Helper()
-	if _, err := m.Create(name, name+"-pw", users.RoleUser, users.Settings{}); err != nil {
+	if _, err := db.CreateUser(name, name+"-pw", metadb.RoleUser, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := m.MintToken(name, "test")
+	tok, err := db.MintToken(name, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tok
+}
+
+// commitFile stages and commits one file into a drop the way an upload does:
+// the bytes first, then the row.
+func commitFile(t *testing.T, b Backend, id, rel, content string) {
+	t.Helper()
+	if _, err := b.FS.Write(id, rel, strings.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := b.FS.Commit(id, rel, int64(len(content)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DB.CommitFile(metadb.CommitInput{DropID: id, Path: rel,
+		Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // testDomain is the domain manager most handler tests pass to New — TLS
@@ -139,10 +152,6 @@ func testDDNS(t *testing.T) (*ddns.Updater, *atomic.Int32) {
 // store, ddns state file and updater.
 func newTestAPIWithService(t *testing.T, service http.Handler) http.Handler {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	srv := httptest.NewServer(service)
 	t.Cleanup(srv.Close)
 	s, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
@@ -152,7 +161,7 @@ func newTestAPIWithService(t *testing.T, service http.Handler) http.Handler {
 	addr := func(context.Context) (string, bool) { return "203.0.113.7", true }
 	upd := ddns.NewUpdater(s, &ddns.Client{BaseURL: srv.URL}, addr)
 	t.Cleanup(upd.Stop)
-	return New(st, testUsers(t), "2.0.0", testDomain(t), upd)
+	return New(testBackend(t), "2.0.0", testDomain(t), upd)
 }
 
 // newTestAPIRefusingClaims builds a handler whose names service refuses
@@ -190,4 +199,62 @@ func unmarshal(t *testing.T, rec *httptest.ResponseRecorder, v any) {
 	if err := json.Unmarshal(rec.Body.Bytes(), v); err != nil {
 		t.Fatalf("bad JSON %s: %v", rec.Body, err)
 	}
+}
+
+// The fixtures below stand beside a handler whose routes for that area have
+// not moved onto the backend yet: a store and a users manager of their own,
+// in the shape those tests still read.
+
+func legacyStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func legacyUsers(t *testing.T) *users.Manager {
+	t.Helper()
+	return legacyUsersAt(t, t.TempDir())
+}
+
+// legacyUsersAt is legacyUsers rooted at a caller-chosen directory, for a
+// test that needs the users store CO-LOCATED with something else on disk.
+func legacyUsersAt(t *testing.T, dir string) *users.Manager {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(testAdminPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := users.User{Username: users.DefaultAdminName, PasswordHash: string(hash),
+		Role: users.RoleAdmin, CreatedAt: time.Now().UTC(),
+		Tokens: []users.Token{{ID: "seeded", SHA256: users.TokenHash(testToken),
+			CreatedAt: time.Now().UTC()}}}
+	data, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, users.DefaultAdminName+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := users.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {
+	t.Helper()
+	return New(testBackend(t), "2.0.0", testDomain(t), nil), legacyStore(t)
+}
+
+func newTestAPIStoreUsers(t *testing.T) (http.Handler, *store.Store, *users.Manager) {
+	t.Helper()
+	h, st := newTestAPIStore(t)
+	return h, st, legacyUsers(t)
 }

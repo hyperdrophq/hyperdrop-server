@@ -56,7 +56,7 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		writeJSON(w, http.StatusOK, h.resolvedRow(out, u.IsAdmin()))
+		writeJSON(w, http.StatusOK, h.legacyResolvedRow(out, u.IsAdmin()))
 	}
 }
 
@@ -88,6 +88,6 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		writeJSON(w, http.StatusOK, h.resolvedRow(out, u.IsAdmin()))
+		writeJSON(w, http.StatusOK, h.legacyResolvedRow(out, u.IsAdmin()))
 	}
 }

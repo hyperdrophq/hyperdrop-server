@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 func TestCreateUserGeneratedPassword(t *testing.T) {
@@ -226,10 +226,10 @@ func TestDeleteUserRemovesTheirDrops(t *testing.T) {
 	if rec := doReq(t, h, "DELETE", "/api/users/alice", testToken, ""); rec.Code != 204 {
 		t.Fatalf("delete user: %d %s", rec.Code, rec.Body)
 	}
-	if _, err := st.Get(aliceDrop); err == nil {
+	if _, err := st.DB.Drop(aliceDrop); err == nil {
 		t.Fatal("alice's drop survived her deletion")
 	}
-	if _, err := st.Get(adminDrop); err != nil {
+	if _, err := st.DB.Drop(adminDrop); err != nil {
 		t.Fatalf("admin's drop deleted too: %v", err)
 	}
 	if rec := doReq(t, h, "GET", "/api/users/alice", testToken, ""); rec.Code != 404 {
@@ -340,13 +340,13 @@ func TestAnAdminCannotLockThemselvesOut(t *testing.T) {
 
 func TestAnotherAdminCanBeDeleted(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
-	if _, err := um.Create("bob", "bob-pw", users.RoleAdmin, users.Settings{}); err != nil {
+	if _, err := um.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, h, "DELETE", "/api/users/bob", testToken, ""); rec.Code != 204 {
 		t.Fatalf("delete another admin: %d %s", rec.Code, rec.Body)
 	}
-	if _, err := um.Get("bob"); !errors.Is(err, users.ErrUserNotFound) {
+	if _, err := um.User("bob"); !errors.Is(err, metadb.ErrUserNotFound) {
 		t.Fatalf("bob survived: %v", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,7 +25,11 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/livedrop"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/store"
@@ -32,6 +37,11 @@ import (
 )
 
 type handler struct {
+	// db holds the rows, fs the bytes, roots the server folders a linked
+	// drop may point at (nil disables linked drops).
+	db      *metadb.DB
+	fs      *dropfs.FS
+	roots   *linked.Roots
 	st      *store.Store
 	um      *users.Manager
 	version string
@@ -71,11 +81,10 @@ type handler struct {
 	hevc hevcCache
 }
 
-// New returns the HTTP handler. um authenticates /api/* (except /api/health
-// and /api/auth/login) and is also wired in as the store's per-owner limits
-// source — here, so no caller can construct an API that skips quotas.
-func New(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
-	return newHandler(st, um, version, dom, upd).routes()
+// New returns the HTTP handler over b: the rows, the bytes and the server
+// folders every route reads and writes.
+func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
+	return newHandler(b, version, dom, upd).routes()
 }
 
 // NewWithMigration is New plus the server-to-server migration surface, which
@@ -139,47 +148,61 @@ type Deployment struct {
 	Platform string
 }
 
-func NewWithMigration(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
-	h := newHandler(st, um, version, dom, upd)
+func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
+	h := newHandler(b, version, dom, upd)
 	if dep.Platform == "" {
 		dep.Platform = os.Getenv("HYPERDROP_PLATFORM")
 	}
 	h.dep = dep
 	h.mig = migration{
-		st: st, um: um, dom: dom, ddns: upd, version: version, dep: dep,
+		db: b.DB, fs: b.FS, st: h.st, um: h.um, dom: dom, ddns: upd, version: version, dep: dep,
 		sessions: migrate.NewSessionStore(filepath.Join(dep.DataDir, "migrate-session.json")),
 	}
 	// A destination that restarted mid-import must not let its sweepers resume
 	// before the migration finishes: they would eat the half-imported drops.
 	if _, open := h.mig.sessions.Current(); open {
-		st.SetImporting(true)
+		b.FS.SetImporting(true)
 	}
 	return &Server{Handler: h.routes(), h: h}
 }
 
-func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.Manager, upd *ddns.Updater) *handler {
+// legacyBackend builds the store and users manager the unconverted routes
+// still call, in a throwaway directory. Removed with the last of those routes.
+func legacyBackend() (*store.Store, *users.Manager) {
+	dir, err := os.MkdirTemp("", "hyperdrop-legacy-*")
+	if err != nil {
+		panic(err)
+	}
+	st, err := store.New(dir)
+	if err != nil {
+		panic(err)
+	}
+	um, err := users.Load(filepath.Join(dir, "users"))
+	if err != nil {
+		panic(err)
+	}
+	return st, um
+}
+
+func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) *handler {
 	if upd != nil && dom != nil {
 		upd.Connected = dom.Adopt
 	}
-	st.Limits = func(owner string) (quota, maxDrop int64) {
-		u, err := um.Get(owner)
-		if err != nil {
-			return 0, 0
-		}
-		return u.QuotaBytes, u.MaxDropBytes
-	}
-	// A live drop and a stored drop mint IDs from the same store.NewID
+	// A live drop and a stored drop mint IDs from the same dropid.NewID
 	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
 	// but not impossible) would make the live drop unreachable forever:
-	// visibleDrop checks the store FIRST, so the id would always resolve to
-	// the pre-existing stored drop and the stream registry's own copy would
-	// never be consulted. newLiveDropID loops past any id the store already
-	// holds; see its doc comment (livedropapi.go) for the testable shape.
+	// visibleView checks the database FIRST, so the id would always resolve
+	// to the pre-existing stored drop and the relay registry's own copy would
+	// never be consulted. newLiveDropID loops past any id the database
+	// already holds; see its doc comment (livedropapi.go) for the testable
+	// shape.
 	liveDropIDExists := func(id string) bool {
-		_, err := st.Get(id)
+		_, err := b.DB.Drop(id)
 		return err == nil
 	}
-	h := &handler{st: st, um: um, version: version, dom: dom, ddns: upd,
+	st, um := legacyBackend()
+	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots, st: st, um: um,
+		version: version, dom: dom, ddns: upd,
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
 		},
@@ -189,22 +212,17 @@ func newHandler(st *store.Store, um *users.Manager, version string, dom *domain.
 			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
 		},
 		liveDropReg: livedrop.NewRegistry(livedrop.Config{
-			Grace: liveDropGraceFromEnv(), NewID: newLiveDropID(store.NewID, liveDropIDExists), NewSlug: store.NewUUID,
+			Grace: liveDropGraceFromEnv(), NewID: newLiveDropID(dropid.NewID, liveDropIDExists),
+			NewSlug: dropid.NewSlug,
 		}),
 	}
 	if upd != nil {
-		upd.ServerID = st.ServerID
-		upd.Enabled = func() bool { return !st.Importing() && !st.ReadOnly() }
+		upd.ServerID = b.FS.ServerID
+		upd.Enabled = func() bool { return !b.FS.Importing() && !b.FS.ReadOnly() }
 	}
 	// h.watch.changes.instance is 16 hex chars, so it holds no colon and the
 	// journal's cursor parse (split on the first colon) can never misread it.
 	h.watch.journal = newChangeJournal(h.watch.changes.instance)
-	// The journal records first, then the tracker wakes the watchers: a woken
-	// client's follow-up /changes read must already see the entry.
-	st.SetChangeHook(func(owner, id string, deleted bool) {
-		h.watch.journal.Record(owner, id, deleted)
-		h.watch.changes.Bump(owner)
-	})
 	return h
 }
 
@@ -397,8 +415,8 @@ type ctxKey int
 const userKey ctxKey = 0
 
 // reqUser returns the authenticated user an auth-wrapped handler runs as.
-func reqUser(r *http.Request) users.User {
-	u, _ := r.Context().Value(userKey).(users.User)
+func reqUser(r *http.Request) metadb.User {
+	u, _ := r.Context().Value(userKey).(metadb.User)
 	return u
 }
 
@@ -406,9 +424,9 @@ func reqUser(r *http.Request) users.User {
 // and stores it in the request context.
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, err := h.um.UserByToken(bearerToken(r))
+		u, err := h.db.UserByToken(bearerToken(r))
 		switch {
-		case errors.Is(err, users.ErrInactive):
+		case errors.Is(err, metadb.ErrInactive):
 			// Coded, because clients must tell THIS 403 apart from the admin
 			// gate's and the TOTP flows': a long-poll host treats a disabled
 			// account as permanent and stops respawning, and it must never do
@@ -574,7 +592,7 @@ type dropOut struct {
 	// it is fixed to what it held when it was picked, and how many paths
 	// it hides. Present only for sources that have a filter; the lists
 	// themselves never travel (docs/linked-drops.md).
-	Linked map[string]store.LinkedSourceState `json:"linked,omitempty"`
+	Linked map[string]linked.SourceState `json:"linked,omitempty"`
 	// Notify says whether arrivals announce themselves on the owner's
 	// clients. A POINTER because it is present on catches only and
 	// ALWAYS present there: a client must read a definite value rather than
@@ -620,9 +638,11 @@ type incomingOut struct {
 	By string `json:"by,omitempty"`
 }
 
-// incomingFor maps a request's in-flight uploads for the authed DTOs; nil
-// for an ordinary drop so the field stays absent.
-func (h *handler) incomingFor(sh store.Drop) []incomingOut {
+func (h *handler) incomingFor(v dropView) []incomingOut { return nil }
+
+// legacyIncomingFor maps a request's in-flight uploads for the authed DTOs;
+// nil for an ordinary drop so the field stays absent.
+func (h *handler) legacyIncomingFor(sh store.Drop) []incomingOut {
 	if !sh.Catch {
 		return nil
 	}
@@ -664,26 +684,46 @@ type fileOut struct {
 	HasThumb bool `json:"hasThumb,omitempty"`
 }
 
-func toFileOut(f store.FileEntry) fileOut {
+func toFileOut(f fileView) fileOut {
+	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
+		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending, Linked: f.Linked,
+		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
+}
+
+func legacyFileOut(f store.FileEntry) fileOut {
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
 		Viewable: mimetype.Viewable(f.Mime), Pending: f.Pending, Linked: f.Linked,
 		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
 // resolvedRow is a drop as the authed read routes answer it: the sanitized
-// DTO plus the two per-row store lookups toDropOut deliberately leaves out
-// so it stays a pure mapper. HasPoster costs one os.Stat per row, bounded by
-// the caller's page limit.
-func (h *handler) resolvedRow(sh store.Drop, withOwner bool) dropOut {
-	so := toDropOut(sh, withOwner)
-	so.HasPoster = h.st.HasPoster(sh.ID)
-	so.Incoming = h.incomingFor(sh)
-	if sh.Media {
+// DTO plus the two per-row file-layer lookups toDropOut deliberately leaves
+// out so it stays a pure mapper. HasPoster costs one os.Stat per row,
+// bounded by the caller's page limit.
+func (h *handler) resolvedRow(v dropView, withOwner bool) dropOut {
+	so := toDropOut(v, withOwner)
+	so.HasPoster = h.fs.HasPoster(v.ID)
+	so.Incoming = h.incomingFor(v)
+	if v.Media {
 		// One directory read per drop view, never per file, the way the
 		// gallery page reads its tiles.
+		if tiles, err := h.fs.ThumbTimes(v.ID); err == nil {
+			for i := range so.Files {
+				so.Files[i].HasThumb = thumbCurrent(v.Files[i], tiles)
+			}
+		}
+	}
+	return so
+}
+
+func (h *handler) legacyResolvedRow(sh store.Drop, withOwner bool) dropOut {
+	so := legacyDropOut(sh, withOwner)
+	so.HasPoster = h.st.HasPoster(sh.ID)
+	so.Incoming = h.legacyIncomingFor(sh)
+	if sh.Media {
 		if tiles, err := h.st.ThumbTimes(sh.ID); err == nil {
 			for i := range so.Files {
-				so.Files[i].HasThumb = thumbCurrent(sh.Files[i], tiles)
+				so.Files[i].HasThumb = legacyThumbCurrent(sh.Files[i], tiles)
 			}
 		}
 	}
@@ -696,7 +736,7 @@ func (h *handler) resolvedRow(sh store.Drop, withOwner bool) dropOut {
 // the NAS's own file and can be overwritten in place, so its tile counts
 // only while it is no older than the file's modification time, which the
 // walk reports as CommittedAt.
-func thumbCurrent(f store.FileEntry, tiles map[string]time.Time) bool {
+func thumbCurrent(f fileView, tiles map[string]time.Time) bool {
 	at, ok := tiles[f.Slug]
 	if !ok {
 		return false
@@ -707,10 +747,61 @@ func thumbCurrent(f store.FileEntry, tiles map[string]time.Time) bool {
 	return true
 }
 
-func toDropOut(sh store.Drop, withOwner bool) dropOut {
+func legacyThumbCurrent(f store.FileEntry, tiles map[string]time.Time) bool {
+	at, ok := tiles[f.Slug]
+	if !ok {
+		return false
+	}
+	if f.Linked && f.CommittedAt != nil && at.Before(*f.CommittedAt) {
+		return false
+	}
+	return true
+}
+
+func toDropOut(v dropView, withOwner bool) dropOut {
+	files := make([]fileOut, 0, len(v.Files))
+	for _, f := range v.Files {
+		out := toFileOut(f)
+		if v.Catch {
+			out.UploadedBy = f.UploadSession
+		}
+		files = append(files, out)
+	}
+	var pending []pendingOut
+	for _, p := range v.Scheduled {
+		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
+	}
+	// Totals describes the whole drop whether or not Files is a window, so
+	// a truncated listing row still reports real figures.
+	count, total := v.Totals()
+	out := dropOut{
+		ID: v.ID, Name: v.Name, Folder: v.Folder, Entry: v.Entry,
+		CreatedAt: v.CreatedAt, ModifiedAt: v.ModifiedAt,
+		ExpiresAt: v.ExpiresAt, HasPassword: v.PasswordHash != "",
+		Media:   v.Media,
+		Listing: v.Listing,
+		Catch:   v.Catch, Note: v.Note, Closed: v.Closed,
+		MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
+		Source: v.Source(), SourceMissing: v.SourceMissing, Sources: v.SourceList(),
+		Linked:  v.LinkedState,
+		Pending: pending, Files: files, Folders: v.Folders,
+		FileCount: count, FilesTruncated: v.Truncated, TotalSize: total,
+	}
+	if v.Catch {
+		notify := !v.NotifyOff
+		out.Notify = &notify
+		out.SeenAt = v.SeenAt
+	}
+	if withOwner {
+		out.Owner = v.Owner
+	}
+	return out
+}
+
+func legacyDropOut(sh store.Drop, withOwner bool) dropOut {
 	files := make([]fileOut, 0, len(sh.Files))
 	for _, f := range sh.Files {
-		out := toFileOut(f)
+		out := legacyFileOut(f)
 		if sh.Catch {
 			out.UploadedBy = f.UploadSession
 		}
@@ -720,9 +811,14 @@ func toDropOut(sh store.Drop, withOwner bool) dropOut {
 	for _, p := range sh.Pending {
 		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
 	}
-	// Totals describes the whole drop whether or not Files is a window, so
-	// a truncated listing row still reports real figures.
 	count, total := sh.Totals()
+	state := map[string]linked.SourceState{}
+	for k, v := range sh.LinkedState {
+		state[k] = linked.SourceState{Fixed: v.Fixed, Hidden: v.Hidden}
+	}
+	if len(state) == 0 {
+		state = nil
+	}
 	out := dropOut{
 		ID: sh.ID, Name: sh.Name, Folder: sh.Folder, Entry: sh.Entry,
 		CreatedAt: sh.CreatedAt, ModifiedAt: sh.ModifiedAt,
@@ -732,7 +828,7 @@ func toDropOut(sh store.Drop, withOwner bool) dropOut {
 		Catch:   sh.Catch, Note: sh.Note, Closed: sh.Closed,
 		MaxBytes: sh.MaxBytes, MaxFiles: sh.MaxFiles,
 		Source: sh.Source, SourceMissing: sh.SourceMissing, Sources: sh.SourceList(),
-		Linked:  sh.LinkedState,
+		Linked:  state,
 		Pending: pending, Files: files, Folders: sh.Folders,
 		FileCount: count, FilesTruncated: sh.Truncated, TotalSize: total,
 	}
@@ -751,18 +847,18 @@ func toDropOut(sh store.Drop, withOwner bool) dropOut {
 // ownership: non-admin callers only ever see their own drops — anything
 // else is a plain 404, indistinguishable from a drop that doesn't exist.
 // ok=false means the response has been written.
-func (h *handler) ownedDrop(w http.ResponseWriter, r *http.Request) (store.Drop, users.User, bool) {
+func (h *handler) ownedDrop(w http.ResponseWriter, r *http.Request) (store.Drop, metadb.User, bool) {
 	return h.ownedDropVia(w, r, h.st.Get)
 }
 
 // ownedDropMeta is ownedDrop for the routes that never touch the file
 // list (upload, encoded reuse, batch): a meta-only read, so the ownership gate on
 // the per-file hot path costs O(1) instead of a full entries replay.
-func (h *handler) ownedDropMeta(w http.ResponseWriter, r *http.Request) (store.Drop, users.User, bool) {
+func (h *handler) ownedDropMeta(w http.ResponseWriter, r *http.Request) (store.Drop, metadb.User, bool) {
 	return h.ownedDropVia(w, r, h.st.GetMeta)
 }
 
-func (h *handler) ownedDropVia(w http.ResponseWriter, r *http.Request, read func(string) (store.Drop, error)) (store.Drop, users.User, bool) {
+func (h *handler) ownedDropVia(w http.ResponseWriter, r *http.Request, read func(string) (store.Drop, error)) (store.Drop, metadb.User, bool) {
 	u := reqUser(r)
 	sh, err := read(r.PathValue("id"))
 	switch {
@@ -1011,7 +1107,7 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	// After the catch refusal above, so a catch is turned away for
 	// being one rather than for having no pictures to show.
 	if req.Media != nil && *req.Media && !owned.Media {
-		if code, msg := galleryRefusal(owned); code != "" {
+		if code, msg := legacyGalleryRefusal(owned); code != "" {
 			writeErrorCode(w, http.StatusBadRequest, code, msg)
 			return
 		}
@@ -1148,7 +1244,7 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	// The full resolved row, not the bare DTO: clients persist this response
 	// into their replicas as a whole-row overwrite, so a missing hasPoster or
 	// incoming here would erase state the listing had already delivered.
-	writeJSON(w, http.StatusOK, h.resolvedRow(sh, caller.IsAdmin()))
+	writeJSON(w, http.StatusOK, h.legacyResolvedRow(sh, caller.IsAdmin()))
 }
 
 // Manifest bounds for drop creation. maxManifestFiles is what the per-drop
@@ -1160,6 +1256,9 @@ const (
 	maxManifestFiles = 10000
 	createBodyLimit  = 4 << 20
 )
+
+// kindCatch is the ?kind= value that scopes a listing to catches.
+const kindCatch = "catch"
 
 // Bounds for a STREAM drop's manifest, which is the whole drop: every file
 // the relay will ever serve is described in the create (or addFiles) request,
@@ -1239,7 +1338,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 				len(req.Files), maxManifestFiles))
 		return
 	}
-	if req.Entry != "" && !store.ValidRelPath(req.Entry) {
+	if req.Entry != "" && !dropid.ValidRelPath(req.Entry) {
 		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the drop")
 		return
 	}
@@ -1281,9 +1380,12 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		// A drop of several sources, or of a source beside uploads, is a
 		// folder: it lists more than one thing.
 		req.Folder = req.Folder || anyDir || len(sources) > 1 || len(req.Files) > 0
-		created := store.Drop{Source: sources[0], Sources: sources}
+		specs := make([]linked.SourceSpec, 0, len(sources))
+		for _, src := range sources {
+			specs = append(specs, linked.SourceSpec{Path: src})
+		}
 		for _, f := range req.Files {
-			if h.refuseSourceName(w, created, f.Path) {
+			if h.refuseSourceSpecName(w, specs, len(sources) > 1, f.Path) {
 				return
 			}
 		}
@@ -1329,7 +1431,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	opts := store.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
+	opts := metadb.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
 		Entry:   req.Entry,
 		Media:   req.Media,
 		Listing: req.Listing,
@@ -1337,7 +1439,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
 		Sources: sources}
 	for _, f := range req.Files {
-		opts.Files = append(opts.Files, store.PendingFile{Path: f.Path, Size: f.Size})
+		opts.Files = append(opts.Files, metadb.PendingFile{Path: f.Path, Size: f.Size})
 	}
 	hash, ok := hashPassword(w, req.Password)
 	if !ok {
@@ -1349,8 +1451,8 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		opts.ExpiresAt = &exp
 	}
 	opts.ExpiresAt = clampExpiry(u.MaxDropTTLSeconds, opts.ExpiresAt, time.Now())
-	sh, err := h.st.CreateDrop(opts)
-	if errors.Is(err, store.ErrBadRequest) {
+	d, err := h.db.CreateDrop(opts)
+	if errors.Is(err, metadb.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1358,38 +1460,42 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if sh.Linked() {
+	v := viewOf(d)
+	h.linkedView(d, &v)
+	if d.Linked() {
 		// The create response carries the first walk of the source, the
 		// same as any later read: a client that lists what it just made
 		// must see the files without a second round trip. A drop the
 		// server just created but cannot read back is an error: a later
 		// GET would 500 the same way.
-		walked, err := h.st.Get(sh.ID)
-		if err != nil {
-			_ = h.st.Delete(sh.ID)
-			writeError(w, http.StatusInternalServerError, err.Error())
+		if v.SourceMissing {
+			_ = h.db.DeleteDrop(d.ID)
+			writeError(w, http.StatusInternalServerError, "source is unreadable")
 			return
 		}
-		sh = walked
 		// refuseOpens only checks the exclusivity of Entry/Listing/Gallery/
 		// Catch; a linked drop's files are only known after this walk,
 		// so gallery playability is gated here instead, exactly as PATCH
 		// gates it against an ordinary drop's already-uploaded files.
 		if req.Media {
-			if code, msg := galleryRefusal(sh); code != "" {
-				_ = h.st.Delete(sh.ID)
+			if code, msg := galleryRefusal(v); code != "" {
+				_ = h.db.DeleteDrop(d.ID)
 				writeErrorCode(w, http.StatusBadRequest, code, msg)
 				return
 			}
 		}
 	}
 	if req.ReserveBytes > 0 {
-		if err := h.st.Reserve(sh.ID, sh.Owner, req.ReserveBytes); err != nil {
-			_ = h.st.Delete(sh.ID)
+		err := h.ownerRoom(u, d.ID, req.ReserveBytes)
+		if err == nil {
+			err = h.fs.Reserve(d.ID, req.ReserveBytes)
+		}
+		if err != nil {
+			_ = h.db.DeleteDrop(d.ID)
 			switch {
-			case errors.Is(err, store.ErrQuota):
+			case errors.Is(err, metadb.ErrQuota):
 				writeErrorCode(w, http.StatusInsufficientStorage, "quota", err.Error())
-			case errors.Is(err, store.ErrDropTooBig):
+			case errors.Is(err, metadb.ErrDropTooBig):
 				writeErrorCode(w, http.StatusRequestEntityTooLarge, "drop-too-big", err.Error())
 			default:
 				// The one upload failure a server OWNER can act on, so it
@@ -1400,17 +1506,17 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, h.resolvedRow(sh, u.IsAdmin()))
+	writeJSON(w, http.StatusCreated, h.resolvedRow(v, u.IsAdmin()))
 }
 
 // getDrop returns one drop by ID — the single-drop read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
 func (h *handler) getDrop(w http.ResponseWriter, r *http.Request) {
-	sh, u, ok := h.ownedDrop(w, r)
+	v, u, ok := h.ownedView(w, r)
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(sh, u.IsAdmin()))
+	writeJSON(w, http.StatusOK, h.resolvedRow(v, u.IsAdmin()))
 }
 
 // Listing page bounds: an absent/invalid limit gets the default; nothing can
@@ -1451,12 +1557,13 @@ const (
 // committed byte total, independent of any name filter.
 func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	q := store.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit,
-		MaxFiles: listMaxFilesPerDrop, MaxPageFiles: listMaxFilesPerPage}
-	// The default listing is ordinary drops only; requests are their own
+	q := metadb.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit,
+		MaxFiles: listMaxFilesPerDrop, MaxPageFiles: listMaxFilesPerPage,
+		After: r.URL.Query().Get("after")}
+	// The default listing is ordinary drops only; catches are their own
 	// scope (?kind=catch), so no existing consumer ever sees them.
 	switch kind := r.URL.Query().Get("kind"); kind {
-	case "", store.KindCatch:
+	case "", kindCatch:
 		q.Kind = kind
 	default:
 		writeError(w, http.StatusBadRequest, "kind takes catch")
@@ -1471,24 +1578,28 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
 		q.Limit = min(v, listMaxLimit)
 	}
-	drops, total, err := h.st.ListPage(q)
+	page, err := h.db.List(q)
+	if errors.Is(err, metadb.ErrBadRequest) {
+		writeError(w, http.StatusBadRequest, "invalid cursor")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	var totalBytes int64
-	if u.IsAdmin() {
-		totalBytes, _ = h.st.TotalUsage()
-	} else {
-		totalBytes, _ = h.st.OwnerUsage(u.Username)
+	out := make([]dropOut, 0, len(page.Drops))
+	for _, d := range page.Drops {
+		v := viewOf(d)
+		h.linkedView(d, &v)
+		out = append(out, h.resolvedRow(v, u.IsAdmin()))
 	}
-	out := make([]dropOut, 0, len(drops))
-	for _, sh := range drops {
-		out = append(out, h.resolvedRow(sh, u.IsAdmin()))
+	resp := map[string]any{
+		"drops": out, "total": page.Total, "offset": q.Offset, "totalBytes": page.TotalBytes,
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"drops": out, "total": total, "offset": q.Offset, "totalBytes": totalBytes,
-	})
+	if page.NextCursor != "" {
+		resp["nextCursor"] = page.NextCursor
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
@@ -1792,16 +1903,22 @@ func validUploadSession(s string) bool {
 }
 
 func (h *handler) deleteDrop(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.ownedDrop(w, r); !ok {
+	if _, _, ok := h.ownedViewMeta(w, r); !ok {
 		return
 	}
-	err := h.st.Delete(r.PathValue("id"))
+	id := r.PathValue("id")
+	err := h.db.DeleteDrop(id)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, metadb.ErrNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
+		// The rows are gone, so the drop is gone; a directory left behind
+		// is the boot orphan pass's to remove.
+		if err := h.fs.RemoveDrop(id); err != nil {
+			log.Printf("delete %s: removing directory: %v", id, err)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

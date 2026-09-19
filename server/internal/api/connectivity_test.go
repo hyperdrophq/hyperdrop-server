@@ -17,7 +17,8 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	um := testUsers(t)
+	b := testBackend(t)
+	um := b.DB
 	guest := seedUser(t, um, "guest")
 	dom := testDomain(t)
 	s, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
@@ -30,7 +31,7 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 		return ddns.HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	t.Cleanup(u.Stop)
-	h := New(st, um, "test", dom, u)
+	h := New(b, "test", dom, u)
 	for _, token := range []string{"", guest} {
 		if rec := doReq(t, h, "GET", "/api/connectivity", token, ""); rec.Code == 200 {
 			t.Fatal("connectivity exposed to a non-admin")

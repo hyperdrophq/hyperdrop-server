@@ -69,15 +69,11 @@ type manifestOut struct {
 // host). A server with no domain omits the field, and restore has nothing
 // to compare.
 func TestBackupManifestCarriesDomain(t *testing.T) {
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	dom := testDomain(t)
 	if err := dom.Adopt("drop.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	h := New(st, testUsers(t), "2.0.0", dom, nil)
+	h := New(testBackend(t), "2.0.0", dom, nil)
 	got := doReq(t, h, "GET", "/api/backup", testToken, "")
 	if got.Code != 200 {
 		t.Fatalf("backup status = %d body %s", got.Code, got.Body)

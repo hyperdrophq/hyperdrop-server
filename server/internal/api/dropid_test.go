@@ -92,7 +92,7 @@ func TestForgedMetaCannotOverwriteAnotherDrop(t *testing.T) {
 		t.Fatalf("PATCH forged drop = %d, want 404", rec.Code)
 	}
 
-	sh, err := st.Get(victim)
+	sh, err := st.DB.Drop(victim)
 	if err != nil {
 		t.Fatalf("victim drop gone: %v", err)
 	}

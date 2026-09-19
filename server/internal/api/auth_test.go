@@ -6,20 +6,15 @@ import (
 	"strings"
 	"testing"
 
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 // newMultiUserAPI is the fixture for account-aware tests: handler + the
-// users manager (to tweak accounts directly) + the store.
-func newMultiUserAPI(t *testing.T) (http.Handler, *users.Manager, *store.Store) {
+// database (to tweak accounts directly) + the backend it serves from.
+func newMultiUserAPI(t *testing.T) (http.Handler, *metadb.DB, Backend) {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsers(t)
-	return New(st, um, "2.0.0", testDomain(t), nil), um, st
+	b := testBackend(t)
+	return New(b, "2.0.0", testDomain(t), nil), b.DB, b
 }
 
 func login(t *testing.T, h http.Handler, user, pw string) (string, int) {
@@ -82,7 +77,7 @@ func TestDisabledUserTokenRejected(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	tok := seedUser(t, um, "alice")
 	yes := true
-	if _, err := um.Update("alice", users.Settings{Disabled: &yes}); err != nil {
+	if _, err := um.UpdateUser("alice", metadb.Settings{Disabled: &yes}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, h, "GET", "/api/drops", tok, ""); rec.Code != 403 {

@@ -8,44 +8,22 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 const testToken = "test-token-123"
 
 func newTestAPI(t *testing.T) http.Handler {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	upd, _ := testDDNS(t)
-	return New(st, testUsers(t), "2.0.0", testDomain(t), upd)
+	return New(testBackend(t), "2.0.0", testDomain(t), upd)
 }
 
-func newTestAPIStore(t *testing.T) (http.Handler, *store.Store) {
+// newTestAPIBackend is newTestAPI plus the backend it serves from, for a
+// test that seeds rows or bytes directly instead of through the API.
+func newTestAPIBackend(t *testing.T) (http.Handler, Backend) {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return New(st, testUsers(t), "2.0.0", testDomain(t), nil), st
-}
-
-// newTestAPIStoreUsers is newTestAPIStore plus the users.Manager it built,
-// for a test that seeds accounts beyond the admin (POST /api/users cannot
-// hand a test the generated password back, so seedUser goes through the
-// manager directly).
-func newTestAPIStoreUsers(t *testing.T) (http.Handler, *store.Store, *users.Manager) {
-	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := testUsers(t)
-	return New(st, m, "2.0.0", testDomain(t), nil), st, m
+	b := testBackend(t)
+	return New(b, "2.0.0", testDomain(t), nil), b
 }
 
 func doReq(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
@@ -206,7 +184,7 @@ func TestDeleteDrop(t *testing.T) {
 // The Finder mount's Date Modified rides the listing, so the API must carry
 // the store's commit time out to clients.
 func TestDropListingCarriesCommittedAt(t *testing.T) {
-	h, _ := newTestAPIStore(t)
+	h, _ := newTestAPIBackend(t)
 	id := createDrop(t, h, "docs")
 	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", testToken, "hi"); rec.Code != 201 {
 		t.Fatalf("upload status = %d body %s", rec.Code, rec.Body)
@@ -245,7 +223,7 @@ func TestDropListingCarriesCommittedAt(t *testing.T) {
 // A pending manifest entry has committed nothing, so the field must be
 // absent rather than a zero date.
 func TestPendingFileHasNoCommittedAtInListing(t *testing.T) {
-	h, _ := newTestAPIStore(t)
+	h, _ := newTestAPIBackend(t)
 	rec := doReq(t, h, "POST", "/api/drops", testToken,
 		`{"name":"docs","files":[{"path":"later.txt","size":3}]}`)
 	if rec.Code != 201 {

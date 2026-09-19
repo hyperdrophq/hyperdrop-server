@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/livedrop"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
 )
 
@@ -79,6 +80,27 @@ func liveDropOf(rec livedrop.Record) store.Drop {
 		})
 	}
 	return sh
+}
+
+// liveDropView converts a live record into the view every public route
+// consumes. CommittedAt carries the manifest mtime: the strong ETag is built
+// from it, and "when the bytes landed" is the source file's own mtime for a
+// drop that stores nothing.
+func liveDropView(rec livedrop.Record) dropView {
+	v := dropView{Drop: metadb.Drop{
+		ID: rec.ID, Name: rec.Name, Owner: rec.Owner, Folder: rec.Folder,
+		CreatedAt: rec.CreatedAt, PasswordHash: rec.PasswordHash,
+		PasswordGen: 1, Listing: rec.Listing, Media: rec.Media,
+		Entry: rec.Entry, ExpiresAt: rec.ExpiresAt,
+	}, LiveDrop: true}
+	for _, f := range rec.Files {
+		mt := f.MTime
+		v.Files = append(v.Files, fileView{File: metadb.File{
+			Path: f.Path, Size: f.Size, Slug: f.Slug, Mime: f.Mime, CommittedAt: &mt}})
+		v.TotalBytes += f.Size
+	}
+	v.FileCount = len(v.Files)
+	return v
 }
 
 // createLiveDrop mints a relay-only drop: nothing is written to disk, and
@@ -158,7 +180,7 @@ func (h *handler) createLiveDrop(w http.ResponseWriter, r *http.Request) {
 		resumed, err := h.liveDropReg.Resume(req.Resume, rec)
 		switch err {
 		case nil:
-			writeJSON(w, http.StatusOK, toDropOut(liveDropOf(resumed), u.IsAdmin()))
+			writeJSON(w, http.StatusOK, legacyDropOut(liveDropOf(resumed), u.IsAdmin()))
 		case livedrop.ErrResumeMismatch:
 			writeErrorCode(w, http.StatusConflict, "live-drop-resume-mismatch",
 				"the local files changed since this live drop stopped")
@@ -183,7 +205,7 @@ func (h *handler) createLiveDrop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, toDropOut(liveDropOf(rec), u.IsAdmin()))
+	writeJSON(w, http.StatusCreated, legacyDropOut(liveDropOf(rec), u.IsAdmin()))
 }
 
 // liveDropPark is overridable in tests, like watchTimeout.
@@ -418,7 +440,7 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Media != nil && *req.Media {
-		if code, msg := galleryRefusal(liveDropOf(rec)); code != "" {
+		if code, msg := legacyGalleryRefusal(liveDropOf(rec)); code != "" {
 			writeErrorCode(w, http.StatusBadRequest, code, msg)
 			return
 		}
@@ -447,5 +469,5 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, toDropOut(liveDropOf(rec), u.IsAdmin()))
+	writeJSON(w, http.StatusOK, legacyDropOut(liveDropOf(rec), u.IsAdmin()))
 }

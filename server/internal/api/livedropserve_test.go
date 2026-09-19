@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/livedrop"
-	"hyperdrop/server/internal/store"
 	"hyperdrop/server/internal/users"
 )
 
@@ -618,12 +617,7 @@ func snapshotDir(t *testing.T, dir string) map[string]dirEntrySnapshot {
 // create and delete happen OUTSIDE the snapshotted window.
 func TestALiveDropNeverWritesToTheVolume(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	um := testUsersAt(t, filepath.Join(dir, "users"))
-	h := newHandler(st, um, "2.0.0", testDomain(t), nil)
+	h := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil)
 	h.liveDropPollPark = 50 * time.Millisecond
 	mux := h.routes()
 

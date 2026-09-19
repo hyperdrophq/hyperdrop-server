@@ -2,23 +2,19 @@ package api
 
 import (
 	"encoding/json"
+	"hyperdrop/server/internal/metadb"
 	"strings"
 	"testing"
-
-	"hyperdrop/server/internal/store"
 )
 
-// newTestAPIWithDisk builds a handler over a store with a fake
-// disk: 1000 bytes total, `free` bytes free, 10% reserve.
-func newTestAPIWithDisk(t *testing.T, free int64) *store.Store {
+// newTestAPIWithDisk builds a backend with a fake disk: 1000 bytes total,
+// `free` bytes free, 10% reserve.
+func newTestAPIWithDisk(t *testing.T, free int64) Backend {
 	t.Helper()
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.ReservePercent = 10
-	st.DiskSpace = func(string) (int64, int64, error) { return free, 1000, nil }
-	return st
+	b := testBackend(t)
+	b.FS.ReservePercent = 10
+	b.FS.DiskSpace = func(string) (int64, int64, error) { return free, 1000, nil }
+	return b
 }
 
 type usageResp struct {
@@ -31,7 +27,7 @@ type usageResp struct {
 }
 
 func TestUsageEndpointVPS(t *testing.T) {
-	h := New(newTestAPIWithDisk(t, 400), testUsers(t), "2.0.0", testDomain(t), nil)
+	h := New(newTestAPIWithDisk(t, 400), "2.0.0", testDomain(t), nil)
 
 	if rec := doReq(t, h, "GET", "/api/usage", "", ""); rec.Code != 401 {
 		t.Errorf("no token: status = %d, want 401", rec.Code)
@@ -57,7 +53,7 @@ func TestUsageEndpointVPS(t *testing.T) {
 
 func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 	// 50 free of 1000, reserve 100: a 10-byte upload leaves 40 < 100 → 413.
-	h := New(newTestAPIWithDisk(t, 50), testUsers(t), "2.0.0", testDomain(t), nil)
+	h := New(newTestAPIWithDisk(t, 50), "2.0.0", testDomain(t), nil)
 	id := createDrop(t, h, "big")
 
 	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/big.bin", testToken,
@@ -72,8 +68,8 @@ func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 
 func TestCreateDropWithReservation(t *testing.T) {
 	// 400 free of 1000, 10% reserve (100) → 300 usable.
-	st := newTestAPIWithDisk(t, 400)
-	h := New(st, testUsers(t), "1.0.0", testDomain(t), nil)
+	b := newTestAPIWithDisk(t, 400)
+	h := New(b, "1.0.0", testDomain(t), nil)
 
 	// Fits: drop created, reservation held.
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"a","reserveBytes":200}`)
@@ -89,9 +85,9 @@ func TestCreateDropWithReservation(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "not enough space") {
 		t.Fatalf("message: %s", rec.Body.String())
 	}
-	drops, _ := st.List()
-	if len(drops) != 1 {
-		t.Fatalf("rejected drop must be deleted, have %d", len(drops))
+	page, _ := b.DB.List(metadb.ListQuery{})
+	if len(page.Drops) != 1 {
+		t.Fatalf("rejected drop must be deleted, have %d", len(page.Drops))
 	}
 
 	// No reserveBytes → old-client behavior, always admitted.
@@ -102,7 +98,7 @@ func TestCreateDropWithReservation(t *testing.T) {
 }
 
 func TestUsageReportsReserveBytes(t *testing.T) {
-	h := New(newTestAPIWithDisk(t, 400), testUsers(t), "1.0.0", testDomain(t), nil)
+	h := New(newTestAPIWithDisk(t, 400), "1.0.0", testDomain(t), nil)
 	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
 	var out struct {
 		ReserveBytes int64 `json:"reserveBytes"`
@@ -117,7 +113,7 @@ func TestNoSpaceCarriesACode(t *testing.T) {
 	// Without a code the app can only show raw wire text, so the one upload
 	// failure a server owner can actually act on offered no action.
 	// 400 free of 1000, 10% reserve (100) -> 300 usable.
-	h := New(newTestAPIWithDisk(t, 400), testUsers(t), "1.0.0", testDomain(t), nil)
+	h := New(newTestAPIWithDisk(t, 400), "1.0.0", testDomain(t), nil)
 	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"big","reserveBytes":900}`)
 	if rec.Code != 507 {
 		t.Fatalf("status = %d body %s, want 507", rec.Code, rec.Body)

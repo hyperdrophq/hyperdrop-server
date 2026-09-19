@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
-func setTTL(t *testing.T, um *users.Manager, name string, seconds int64) {
+func setTTL(t *testing.T, um *metadb.DB, name string, seconds int64) {
 	t.Helper()
-	if _, err := um.Update(name, users.Settings{MaxDropTTLSeconds: &seconds}); err != nil {
+	if _, err := um.UpdateUser(name, metadb.Settings{MaxDropTTLSeconds: &seconds}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -83,11 +83,11 @@ func TestTTLClampOnPatch(t *testing.T) {
 
 // noEmbedFixture uploads a viewable file for a no-embed user and returns its
 // /view URL.
-func noEmbedFixture(t *testing.T, h http.Handler, um *users.Manager) string {
+func noEmbedFixture(t *testing.T, h http.Handler, um *metadb.DB) string {
 	t.Helper()
 	alice := seedUser(t, um, "alice")
 	yes := true
-	if _, err := um.Update("alice", users.Settings{NoEmbed: &yes}); err != nil {
+	if _, err := um.UpdateUser("alice", metadb.Settings{NoEmbed: &yes}); err != nil {
 		t.Fatal(err)
 	}
 	id := createDropAs(t, h, alice, `{"name":"pic"}`)
@@ -179,7 +179,7 @@ func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 	}
 
 	yes := true
-	um.Update("alice", users.Settings{Disabled: &yes})
+	um.UpdateUser("alice", metadb.Settings{Disabled: &yes})
 	for _, p := range paths {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code != 404 {
 			t.Errorf("%s while suspended: %d, want 404", p, rec.Code)
@@ -187,7 +187,7 @@ func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 	}
 
 	no := false
-	um.Update("alice", users.Settings{Disabled: &no})
+	um.UpdateUser("alice", metadb.Settings{Disabled: &no})
 	for _, p := range paths {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code == 404 {
 			t.Errorf("%s after resume: %d, want served again", p, rec.Code)

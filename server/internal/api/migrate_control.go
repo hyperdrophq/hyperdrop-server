@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/migrate"
-	"hyperdrop/server/internal/store"
 )
 
 // migrateCtl guards the single in-flight controller.
@@ -30,15 +30,15 @@ type migrateCtl struct {
 	ct *migrate.Controller
 }
 
-// refuseReadOnly blocks mutating routes while the store is read-only, which is
-// what a migration cutover switches on.
+// refuseReadOnly blocks mutating routes while the server is read-only, which
+// is what a migration cutover switches on.
 //
 // Reads are untouched on purpose: the source must keep serving downloads for as
 // long as DNS still points at it, or the cutover would be visible to every
 // recipient holding a link.
-func refuseReadOnly(st *store.Store, next http.HandlerFunc) http.HandlerFunc {
+func refuseReadOnly(fs *dropfs.FS, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if st.ReadOnly() {
+		if fs.ReadOnly() {
 			writeErrorCode(w, http.StatusConflict, "read-only",
 				"this server is moving to a new server and is not accepting changes")
 			return

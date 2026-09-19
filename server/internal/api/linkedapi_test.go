@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/users"
+	"hyperdrop/server/internal/metadb"
 )
 
 func TestHealthReportsSourcesOnlyWithARoot(t *testing.T) {
@@ -101,7 +101,7 @@ func TestSourcesListsRootsPerAccount(t *testing.T) {
 	}
 	bobRoots := []string{"photo/2024", "homes"}
 	bob := seedUser(t, m, "bob")
-	if _, err := m.Update("bob", users.Settings{SourceRoots: &bobRoots}); err != nil {
+	if _, err := m.UpdateUser("bob", metadb.Settings{SourceRoots: &bobRoots}); err != nil {
 		t.Fatal(err)
 	}
 	unmarshal(t, doReq(t, h, "GET", "/api/sources", bob, ""), &out)
@@ -150,7 +150,7 @@ func TestBrowseListsOneLevelInsideAllowedRootsOnly(t *testing.T) {
 	}
 	bobRoots := []string{"photo/2024"}
 	bob := seedUser(t, m, "bob")
-	if _, err := m.Update("bob", users.Settings{SourceRoots: &bobRoots}); err != nil {
+	if _, err := m.UpdateUser("bob", metadb.Settings{SourceRoots: &bobRoots}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, h, "GET", "/api/sources/browse?path=photo", bob, ""); rec.Code != 403 {
@@ -305,7 +305,7 @@ func TestSourceFileServesBytesInsideAllowedRootsOnly(t *testing.T) {
 	}
 	bobRoots := []string{"photo/2024"}
 	bob := seedUser(t, m, "bob")
-	if _, err := m.Update("bob", users.Settings{SourceRoots: &bobRoots}); err != nil {
+	if _, err := m.UpdateUser("bob", metadb.Settings{SourceRoots: &bobRoots}); err != nil {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, h, "GET", "/api/sources/file?path=photo/2024/a.jpg", bob, ""); rec.Code != 200 {

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/store"
-	"hyperdrop/server/internal/users"
 )
 
 // How many drop ids one batch request may name. Matches the downloads
@@ -93,7 +93,7 @@ func (h *handler) deleteDrops(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "failed": failed})
 }
 
-func (h *handler) deleteOwned(id string, u users.User) error {
+func (h *handler) deleteOwned(id string, u metadb.User) error {
 	if err := h.ensureOwned(id, u); err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func (h *handler) deleteOwned(id string, u users.User) error {
 
 // ensureOwned is ownedDrop without writing a response: a batch cannot
 // abort the whole request on one missing id.
-func (h *handler) ensureOwned(id string, u users.User) error {
+func (h *handler) ensureOwned(id string, u metadb.User) error {
 	if !store.ValidID(id) {
 		return store.ErrNotFound
 	}
@@ -191,7 +191,7 @@ func (h *handler) editDrops(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated, "failed": failed})
 }
 
-func (h *handler) editOwned(id string, u users.User, req editDropsReq, hash string, now time.Time) (any, error) {
+func (h *handler) editOwned(id string, u metadb.User, req editDropsReq, hash string, now time.Time) (any, error) {
 	if !store.ValidID(id) {
 		return nil, store.ErrNotFound
 	}
@@ -229,7 +229,7 @@ func (h *handler) editOwned(id string, u users.User, req editDropsReq, hash stri
 	if err != nil {
 		return nil, err
 	}
-	return h.resolvedRow(updated, u.IsAdmin()), nil
+	return h.legacyResolvedRow(updated, u.IsAdmin()), nil
 }
 
 // A catch takes no expiry: the same refusal PATCH uses, as an error

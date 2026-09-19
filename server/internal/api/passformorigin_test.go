@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/store"
 )
 
 // domainAPI is a handler whose server has a real domain, so the origin split
@@ -21,11 +20,7 @@ func domainAPI(t *testing.T, name string) http.Handler {
 	if err := dom.Adopt(name); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return New(st, testUsers(t), "9.9.9", dom, nil)
+	return New(testBackend(t), "9.9.9", dom, nil)
 }
 
 // The password form is rendered IN PLACE on whichever origin the visitor
