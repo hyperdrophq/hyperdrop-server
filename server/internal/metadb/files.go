@@ -262,6 +262,11 @@ func base(p string) string { return path.Base(p) }
 
 // ReplaceEntry commits newPath, gives it oldPath's slug and addedAt, and
 // deletes oldPath's row. oldPath == newPath is a no-op.
+//
+// The donated slug's gallery row goes with the old bytes: its width, height,
+// duration and date describe the file that just left the drop, and keeping it
+// would hand the new file's link the old one's measurements. The app re-sends
+// the new bytes' metadata through PUT /api/drops/{id}/gallery.
 func (db *DB) ReplaceEntry(dropID, newPath, oldPath string) (d Drop, err error) {
 	if !dropid.ValidRelPath(newPath) || !dropid.ValidRelPath(oldPath) {
 		return Drop{}, fmt.Errorf("%w: replace", ErrBadRequest)
@@ -285,7 +290,13 @@ func (db *DB) ReplaceEntry(dropID, newPath, oldPath string) (d Drop, err error) 
 		if _, err := tx.Exec(`DELETE FROM files WHERE drop_id = ? AND path = ?`, dropID, oldPath); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug = ?`, dropID, old.Slug); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE files SET slug = ?, added_at = ? WHERE drop_id = ? AND path = ?`, old.Slug, toNSPtr(old.AddedAt), dropID, newPath); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
 			return err
 		}
 		now := time.Now()
