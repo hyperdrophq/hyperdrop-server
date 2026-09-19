@@ -290,3 +290,10 @@ type reservation struct {
 	bytes        int64
 	lastActivity time.Time
 }
+
+// ReleaseReservation drops a drop's hold.
+func (f *FS) ReleaseReservation(dropID string) {
+	f.resMu.Lock()
+	delete(f.reservations, dropID)
+	f.resMu.Unlock()
+}

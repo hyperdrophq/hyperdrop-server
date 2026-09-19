@@ -1,0 +1,207 @@
+package dropfs
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"syscall"
+
+	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/mimetype"
+)
+
+// Committed is what a staged part turned out to be, for the row.
+type Committed struct {
+	Size   int64
+	SHA256 string
+	Mime   string
+}
+
+// hashPart reads the staged part once and returns its SHA-256, for a part
+// whose digest sidecar is missing or stale.
+func hashPart(r *os.Root, rel string) (string, error) {
+	src, err := r.Open(partRel(rel))
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	h := sha256.New()
+	if _, err := CopyBuffer(h, src); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Commit turns rel's staged part into its stored file: the hash comes from
+// the digest sidecar when it covers the whole part and from one read of the
+// part otherwise, the type is sniffed from the part, and the part is renamed
+// into files/ with its parents created. The rename replaces an earlier file
+// at the same path atomically. The caller records the row afterwards; a
+// crash between leaves a pending row and a file nothing serves, which the
+// client's retry overwrites and the stalled sweep removes.
+func (f *FS) Commit(id, rel string) (Committed, error) {
+	if f.ReadOnly() {
+		return Committed{}, ErrReadOnly
+	}
+	if !dropid.ValidRelPath(rel) {
+		return Committed{}, ErrBadPath
+	}
+	unlock := f.lockPath(id, rel)
+	defer unlock()
+	release := f.rlockDrop(id)
+	defer release()
+	root, err := f.root(id)
+	if err != nil {
+		return Committed{}, err
+	}
+	defer root.Close()
+	part := partRel(rel)
+	fi, err := root.Stat(part)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Committed{}, ErrNotFound
+	}
+	if err != nil {
+		return Committed{}, err
+	}
+	c := Committed{Size: fi.Size()}
+	if h := loadPartDigest(root, rel, c.Size); h != nil && c.Size > 0 {
+		c.SHA256 = hex.EncodeToString(h.Sum(nil))
+	} else if c.SHA256, err = hashPart(root, rel); err != nil {
+		return Committed{}, err
+	}
+	src, err := root.Open(part)
+	if err != nil {
+		return Committed{}, err
+	}
+	c.Mime = mimetype.Detect(src, path.Base(rel))
+	src.Close()
+	final := fileRel(rel)
+	if err := root.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return Committed{}, pathErr(err)
+	}
+	if err := root.Rename(part, final); err != nil {
+		return Committed{}, pathErr(err)
+	}
+	root.Remove(part + partHashExt)
+	root.Remove(part + partSessionExt)
+	return c, nil
+}
+
+// pathErr maps the errors a relpath can provoke against what is already on
+// disk (a file where a directory is needed, a directory where a file is)
+// to ErrBadPath, and passes everything else through.
+func pathErr(err error) error {
+	if errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return fmt.Errorf("%w: %v", ErrBadPath, err)
+	}
+	return err
+}
+
+// Open opens a stored file for serving. The type is settled before the
+// open, not after: opening a FIFO blocks until somebody writes to it.
+// Anything that is not a regular file, and any path that leaves the drop,
+// answers ErrNotFound.
+func (f *FS) Open(id, rel string) (*os.File, os.FileInfo, error) {
+	if !dropid.ValidRelPath(rel) {
+		return nil, nil, ErrNotFound
+	}
+	root, err := f.root(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	final := fileRel(rel)
+	fi, err := root.Stat(final)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, nil, ErrNotFound
+	}
+	fh, err := root.Open(final)
+	if err != nil {
+		return nil, nil, ErrNotFound
+	}
+	return fh, fi, nil
+}
+
+// pruneEmptyParents removes emptied directories above rel up to, never
+// including, files/.
+func pruneEmptyParents(r *os.Root, rel string) {
+	for d := filepath.Dir(fileRel(rel)); d != filesDirName && d != "." && d != "/"; d = filepath.Dir(d) {
+		if r.Remove(d) != nil {
+			return
+		}
+	}
+}
+
+// RemoveFile unlinks rel's stored file and any staged part for it, pruning
+// emptied parents. Absent is fine: rows are the truth, and the caller has
+// already removed the row.
+func (f *FS) RemoveFile(id, rel string) error {
+	if !dropid.ValidRelPath(rel) {
+		return ErrBadPath
+	}
+	unlock := f.lockPath(id, rel)
+	defer unlock()
+	root, err := f.root(id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(fileRel(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	removePart(root, rel)
+	pruneEmptyParents(root, rel)
+	return nil
+}
+
+// Rename moves a stored file or a whole subtree from one relpath to
+// another, creating the target's parents and pruning the source's. The
+// caller has already moved the rows and refused a taken target.
+func (f *FS) Rename(id, from, to string) error {
+	if !dropid.ValidRelPath(from) || !dropid.ValidRelPath(to) {
+		return ErrBadPath
+	}
+	release := f.rlockDrop(id)
+	defer release()
+	root, err := f.root(id)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Stat(fileRel(from)); err != nil {
+		return ErrNotFound
+	}
+	if err := root.MkdirAll(filepath.Dir(fileRel(to)), 0o755); err != nil {
+		return pathErr(err)
+	}
+	if err := root.Rename(fileRel(from), fileRel(to)); err != nil {
+		return pathErr(err)
+	}
+	pruneEmptyParents(root, from)
+	return nil
+}
+
+// RemoveDrop removes the drop's directory, everything staged in it and its
+// reservation. It holds the drop exclusively, so no commit can recreate the
+// directory underneath it. The caller has already removed the rows.
+func (f *FS) RemoveDrop(id string) error {
+	dir, err := f.DropDir(id)
+	if err != nil {
+		return err
+	}
+	release := f.lockDrop(id)
+	defer release()
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	f.ReleaseReservation(id)
+	return nil
+}

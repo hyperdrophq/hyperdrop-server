@@ -1,0 +1,254 @@
+package dropfs
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func stage(t *testing.T, f *FS, id, rel, body string) {
+	t.Helper()
+	if _, err := f.Write(id, rel, strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitHashesSniffsAndRenamesIntoFiles(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "docs/note.txt", "hello world")
+	c, err := f.Commit(testID, "docs/note.txt")
+	if err != nil || c.Size != 11 || c.SHA256 != sha256Hex("hello world") || !strings.HasPrefix(c.Mime, "text/plain") {
+		t.Fatalf("Commit: %+v, %v", c, err)
+	}
+	final := filepath.Join(dropDir(f, testID), filesDirName, "docs", "note.txt")
+	if data, err := os.ReadFile(final); err != nil || string(data) != "hello world" {
+		t.Fatalf("final file: %q, %v", data, err)
+	}
+	parts := filepath.Join(dropDir(f, testID), partsDirName)
+	if entries, _ := os.ReadDir(parts); len(entries) != 0 {
+		t.Fatalf("staging left behind: %v", entries)
+	}
+	if _, err := f.Commit(testID, "docs/note.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second commit with nothing staged: %v", err)
+	}
+	if _, err := f.Commit(testID, "../x"); !errors.Is(err, ErrBadPath) {
+		t.Fatalf("bad rel: %v", err)
+	}
+	stage(t, f, testID, "png", "\x89PNG\r\n\x1a\n0000000000000000")
+	if c, _ := f.Commit(testID, "png"); c.Mime != "image/png" {
+		t.Fatalf("an extensionless file is sniffed: %q", c.Mime)
+	}
+	stage(t, f, testID, "docs/note.txt", "v2")
+	if c, err := f.Commit(testID, "docs/note.txt"); err != nil || c.Size != 2 {
+		t.Fatalf("re-upload replaces: %+v, %v", c, err)
+	}
+	if data, _ := os.ReadFile(final); string(data) != "v2" {
+		t.Fatalf("replaced content: %q", data)
+	}
+	f.SetReadOnly(true)
+	restage := func() { f.SetReadOnly(false); stage(t, f, testID, "ro", "x"); f.SetReadOnly(true) }
+	restage()
+	if _, err := f.Commit(testID, "ro"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("read-only: %v", err)
+	}
+}
+
+func TestCommitHashesFromTheSidecarOrTheDisk(t *testing.T) {
+	f := openTest(t)
+	// Two clean chunks: the digest sidecar carries across them and Commit
+	// reads the hash from it.
+	if _, err := f.Append(testID, "d", strings.NewReader("abc"), 0, 6, "s"); err != nil {
+		t.Fatal(err)
+	}
+	side := filepath.Join(dropDir(f, testID), partRel("d")+partHashExt)
+	if !exists(side) {
+		t.Fatal("digest sidecar not saved after the first chunk")
+	}
+	if _, err := f.Append(testID, "d", strings.NewReader("def"), 3, 6, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(side) {
+		t.Fatal("digest sidecar must carry across chunks")
+	}
+	if c, err := f.Commit(testID, "d"); err != nil || c.SHA256 != sha256Hex("abcdef") {
+		t.Fatalf("hash from the sidecar: %+v, %v", c, err)
+	}
+	// A corrupt sidecar is dropped when the next chunk loads it, and Commit
+	// hashes the part from disk.
+	if _, err := f.Append(testID, "e", strings.NewReader("abc"), 0, 6, "s"); err != nil {
+		t.Fatal(err)
+	}
+	side = filepath.Join(dropDir(f, testID), partRel("e")+partHashExt)
+	if err := os.WriteFile(side, []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Append(testID, "e", strings.NewReader("def"), 3, 6, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(side) {
+		t.Fatal("a corrupt sidecar must be dropped, not carried")
+	}
+	if c, err := f.Commit(testID, "e"); err != nil || c.SHA256 != sha256Hex("abcdef") {
+		t.Fatalf("hash from the disk: %+v, %v", c, err)
+	}
+	// A sidecar that covers fewer bytes than the part is ignored too.
+	if _, err := f.Write(testID, "g", strings.NewReader("abcd")); err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(dropDir(f, testID), partRel("g"))
+	if err := os.WriteFile(part, []byte("abcdef"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := f.Commit(testID, "g"); err != nil || c.SHA256 != sha256Hex("abcdef") || c.Size != 6 {
+		t.Fatalf("stale sidecar ignored: %+v, %v", c, err)
+	}
+}
+
+func TestOpenServesRegularFilesOnlyAndNeverLeavesTheDrop(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "a.txt", "abc")
+	if _, err := f.Commit(testID, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	fh, fi, err := f.Open(testID, "a.txt")
+	if err != nil || fi.Size() != 3 {
+		t.Fatalf("Open: %v, %v", fi, err)
+	}
+	data, _ := io.ReadAll(fh)
+	fh.Close()
+	if string(data) != "abc" {
+		t.Fatalf("read %q", data)
+	}
+	if _, _, err := f.Open(testID, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	if _, _, err := f.Open("abcdefghjm", "a.txt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing drop: %v", err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("leak"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dropDir(f, testID), filesDirName, "link.txt")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skip("symlinks unsupported here")
+	}
+	if _, _, err := f.Open(testID, "link.txt"); err == nil {
+		t.Fatal("a symlink out of the drop must not open")
+	}
+	dir := filepath.Join(dropDir(f, testID), filesDirName, "sub")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.Open(testID, "sub"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a directory is not a file: %v", err)
+	}
+}
+
+func TestRemoveFilePrunesParentsAndIsIdempotent(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "a/b/c.txt", "x")
+	if _, err := f.Commit(testID, "a/b/c.txt"); err != nil {
+		t.Fatal(err)
+	}
+	stage(t, f, testID, "a/keep.txt", "y")
+	if _, err := f.Commit(testID, "a/keep.txt"); err != nil {
+		t.Fatal(err)
+	}
+	stage(t, f, testID, "a/b/c.txt", "staged again")
+	if err := f.RemoveFile(testID, "a/b/c.txt"); err != nil {
+		t.Fatal(err)
+	}
+	files := filepath.Join(dropDir(f, testID), filesDirName)
+	if exists(filepath.Join(files, "a", "b")) {
+		t.Fatal("emptied parent not pruned")
+	}
+	if !exists(filepath.Join(files, "a", "keep.txt")) {
+		t.Fatal("a sibling was removed")
+	}
+	if size, _ := f.PartSize(testID, "a/b/c.txt"); size != 0 {
+		t.Fatal("the staged part must go with the file")
+	}
+	if err := f.RemoveFile(testID, "a/b/c.txt"); err != nil {
+		t.Fatalf("absent: %v", err)
+	}
+	if err := f.RemoveFile("abcdefghjm", "x"); err != nil {
+		t.Fatalf("absent drop: %v", err)
+	}
+	if err := f.RemoveFile(testID, "../x"); !errors.Is(err, ErrBadPath) {
+		t.Fatalf("bad rel: %v", err)
+	}
+	if !exists(files) {
+		t.Fatal("files/ itself must never be pruned")
+	}
+}
+
+func TestRenameMovesFilesAndSubtrees(t *testing.T) {
+	f := openTest(t)
+	for _, p := range []string{"src/index.html", "src/css/a.css", "readme"} {
+		stage(t, f, testID, p, p)
+		if _, err := f.Commit(testID, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Rename(testID, "src", "www"); err != nil {
+		t.Fatal(err)
+	}
+	files := filepath.Join(dropDir(f, testID), filesDirName)
+	for _, p := range []string{"www/index.html", "www/css/a.css", "readme"} {
+		if data, err := os.ReadFile(filepath.Join(files, filepath.FromSlash(p))); err != nil || string(data) != strings.Replace(p, "www", "src", 1) {
+			t.Fatalf("%s after rename: %q, %v", p, data, err)
+		}
+	}
+	if exists(filepath.Join(files, "src")) {
+		t.Fatal("old subtree left behind")
+	}
+	if err := f.Rename(testID, "readme", "docs/deep/readme.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(files, "docs", "deep", "readme.txt")) {
+		t.Fatal("parents not created")
+	}
+	if err := f.Rename(testID, "nothing", "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing source: %v", err)
+	}
+	if err := f.Rename(testID, "www", "../x"); !errors.Is(err, ErrBadPath) {
+		t.Fatalf("bad target: %v", err)
+	}
+}
+
+func TestRemoveDropTakesTheDirectoryAndAStaleCommitCannotResurrectIt(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "a", "x")
+	f.resMu.Lock()
+	f.reservations[testID] = reservation{bytes: 10, lastActivity: time.Now()}
+	f.resMu.Unlock()
+	if err := f.RemoveDrop(testID); err != nil {
+		t.Fatal(err)
+	}
+	if exists(dropDir(f, testID)) {
+		t.Fatal("directory still there")
+	}
+	if _, err := f.Commit(testID, "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("commit after delete: %v", err)
+	}
+	if exists(dropDir(f, testID)) {
+		t.Fatal("a commit after delete recreated the directory")
+	}
+	if err := f.RemoveDrop(testID); err != nil {
+		t.Fatalf("second remove: %v", err)
+	}
+	if err := f.RemoveDrop("bad"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bad id: %v", err)
+	}
+	f.resMu.Lock()
+	_, held := f.reservations[testID]
+	f.resMu.Unlock()
+	if held {
+		t.Fatal("reservation not released")
+	}
+}
