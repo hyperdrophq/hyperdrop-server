@@ -10,8 +10,8 @@ import (
 )
 
 // scaleID mints a ten-character id from the base58 alphabet for an insert
-// loop index. "1"-"9" are all in the alphabet, unlike "0", so this stays
-// valid where fmt.Sprintf("s%09d", i) would not.
+// loop index. An id is ten base58 characters, and "0" is not one of them, so
+// the digits run "1" to "9" and every id ValidID accepts.
 func scaleID(i int) string {
 	const digits = "123456789"
 	b := []byte("aaaaaaaaaa")

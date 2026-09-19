@@ -3,6 +3,7 @@ package metadb
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -145,5 +146,82 @@ func TestListCapsFilesPerRowAndPerPage(t *testing.T) {
 	}
 	if _, err := db.List(ListQuery{Limit: 5000}); err != nil {
 		t.Fatal("an oversized limit is capped, not refused")
+	}
+}
+
+// TestListAttachesFoldersScheduledAndSourcesLikeDrop pins the batched page
+// against the single-drop read on the three child rows a listing page
+// carries beside its files.
+func TestListAttachesFoldersScheduledAndSourcesLikeDrop(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	rich := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", CreatedAt: at, Sources: []string{"photos", "docs"}})
+	commit(t, db, rich.ID, "a.jpg", 7)
+	if _, err := db.AddFolder(rich.ID, "empty"); err != nil {
+		t.Fatal(err)
+	}
+	exp := at.Add(72 * time.Hour)
+	if _, err := db.Schedule(rich.ID,
+		Scheduled{Kind: ScheduledExpiry, ApplyAt: at.Add(time.Hour), ExpiresAt: &exp},
+		Scheduled{Kind: ScheduledPassword, ApplyAt: at.Add(2 * time.Hour), PasswordHash: "hash"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EditFilter(rich.ID, []FilterEdit{{Source: "photos", Hide: []string{"private"}}}); err != nil {
+		t.Fatal(err)
+	}
+	plain := mustDrop(t, db, CreateOptions{Name: "plain", Owner: "alice", CreatedAt: at.Add(time.Minute)})
+
+	p, err := db.List(ListQuery{Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Drops) != 2 {
+		t.Fatalf("page holds %d drops, want 2", len(p.Drops))
+	}
+	byID := map[string]Drop{}
+	for _, got := range p.Drops {
+		byID[got.ID] = got
+		want, err := db.Drop(got.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Folders, want.Folders) {
+			t.Errorf("%s folders: page %v, Drop %v", got.ID, got.Folders, want.Folders)
+		}
+		if !reflect.DeepEqual(got.Scheduled, want.Scheduled) {
+			t.Errorf("%s scheduled: page %+v, Drop %+v", got.ID, got.Scheduled, want.Scheduled)
+		}
+		if !reflect.DeepEqual(got.Sources, want.Sources) {
+			t.Errorf("%s sources: page %+v, Drop %+v", got.ID, got.Sources, want.Sources)
+		}
+	}
+
+	got := byID[rich.ID]
+	if len(got.Folders) != 1 || got.Folders[0] != "empty" {
+		t.Fatalf("folders: %v", got.Folders)
+	}
+	if len(got.Scheduled) != 2 {
+		t.Fatalf("scheduled: %+v", got.Scheduled)
+	}
+	if s := got.Scheduled[0]; s.Kind != ScheduledExpiry || !s.ApplyAt.Equal(at.Add(time.Hour)) || s.Clear ||
+		s.PasswordHash != "" || s.ExpiresAt == nil || !s.ExpiresAt.Equal(exp) {
+		t.Fatalf("scheduled expiry: %+v", s)
+	}
+	if s := got.Scheduled[1]; s.Kind != ScheduledPassword || !s.ApplyAt.Equal(at.Add(2*time.Hour)) || s.Clear ||
+		s.PasswordHash != "hash" || s.ExpiresAt != nil {
+		t.Fatalf("scheduled password: %+v", s)
+	}
+	if len(got.Sources) != 2 {
+		t.Fatalf("sources: %+v", got.Sources)
+	}
+	if s := got.Sources[0]; s.Path != "photos" || s.Fixed || s.Hidden != 1 {
+		t.Fatalf("first source: %+v", s)
+	}
+	if s := got.Sources[1]; s.Path != "docs" || s.Fixed || s.Hidden != 0 {
+		t.Fatalf("second source: %+v", s)
+	}
+	if bare := byID[plain.ID]; len(bare.Folders) != 0 || len(bare.Scheduled) != 0 || len(bare.Sources) != 0 {
+		t.Fatalf("a plain drop carries no child rows: %+v", bare)
 	}
 }
