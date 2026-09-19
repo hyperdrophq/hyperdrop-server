@@ -1,0 +1,97 @@
+package metadb
+
+import (
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestSinceReportsOnlyTheNewestRowPerDropInOrder(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	mustUser(t, db, "bob")
+	start, _ := db.Cursor()
+	a := mustDrop(t, db, CreateOptions{Name: "a", Owner: "alice"})
+	b := mustDrop(t, db, CreateOptions{Name: "b", Owner: "bob"})
+	commit(t, db, a.ID, "x", 1) // a changed twice
+	batch, err := db.Since(start, "alice", false, 100)
+	if err != nil || batch.Reset || len(batch.Changes) != 1 || batch.Changes[0].DropID != a.ID || batch.More {
+		t.Fatalf("alice: %+v, %v", batch, err)
+	}
+	admin, _ := db.Since(start, "alice", true, 100)
+	if len(admin.Changes) != 2 || admin.Changes[0].DropID != b.ID || admin.Changes[1].DropID != a.ID {
+		t.Fatalf("admin sees both, newest row per drop, in seq order: %+v", admin.Changes)
+	}
+	again, _ := db.Since(batch.Next, "alice", false, 100)
+	if len(again.Changes) != 0 || again.Next != batch.Next {
+		t.Fatalf("nothing new: %+v", again)
+	}
+	db.DeleteDrop(a.ID)
+	del, _ := db.Since(batch.Next, "alice", false, 100)
+	if len(del.Changes) != 1 || !del.Changes[0].Deleted {
+		t.Fatalf("deletion: %+v", del.Changes)
+	}
+}
+
+func TestSincePagesWithMoreAndResumesExactly(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	start, _ := db.Cursor()
+	var ids []string
+	for i := 0; i < 5; i++ {
+		ids = append(ids, mustDrop(t, db, CreateOptions{Name: "d", Owner: "alice"}).ID)
+	}
+	var seen []string
+	cursor := start
+	for {
+		b, err := db.Since(cursor, "alice", false, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range b.Changes {
+			seen = append(seen, c.DropID)
+		}
+		cursor = b.Next
+		if !b.More {
+			break
+		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("saw %v", seen)
+	}
+	for i, id := range ids {
+		if seen[i] != id {
+			t.Fatalf("order: %v vs %v", seen, ids)
+		}
+	}
+}
+
+func TestSinceAnswersResetForGarbageAndPrunedCursors(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	for _, bad := range []string{"", "x", "inst:12"} {
+		b, err := db.Since(bad, "alice", false, 10)
+		if err != nil || !b.Reset || b.Next == "" {
+			t.Fatalf("%q: %+v, %v", bad, b, err)
+		}
+	}
+	early, _ := db.Cursor()
+	mustDrop(t, db, CreateOptions{Name: "old", Owner: "alice"})
+	mid, _ := db.Cursor()
+	time.Sleep(20 * time.Millisecond)
+	cut := time.Now()
+	mustDrop(t, db, CreateOptions{Name: "new", Owner: "alice"})
+	n, err := db.PruneChanges(cut)
+	if err != nil || n != 1 {
+		t.Fatalf("pruned %d, %v", n, err)
+	}
+	if b, _ := db.Since(early, "alice", false, 10); !b.Reset {
+		t.Fatal("a cursor below the pruned watermark must reset")
+	}
+	if b, _ := db.Since(mid, "alice", false, 10); b.Reset || len(b.Changes) != 1 {
+		t.Fatalf("a cursor at the watermark continues: %+v", b)
+	}
+	if _, err := strconv.ParseInt(mid, 10, 64); err != nil {
+		t.Fatalf("cursor is decimal seq: %q", mid)
+	}
+}
