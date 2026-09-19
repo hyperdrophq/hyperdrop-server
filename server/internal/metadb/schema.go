@@ -158,9 +158,9 @@ CREATE TABLE changes (
   at      INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX changes_owner ON changes(owner, seq);
+CREATE INDEX changes_drop ON changes(drop_id, seq);
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
-CREATE INDEX changes_drop ON changes(drop_id, seq);
 
 CREATE TRIGGER files_ai AFTER INSERT ON files BEGIN
   UPDATE drops SET files = files + 1,
