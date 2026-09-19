@@ -145,9 +145,11 @@ func (p *Pass) sweepExpired(now time.Time) (int, error) {
 
 // sweepStalled clears the staging of uploads that stopped: a pending row
 // declared more than the window ago whose part is missing or has not been
-// written for the window loses its part and its row, so the drop stops
-// telling visitors a file is still uploading when nothing is. A row whose
-// part is fresh is a live upload and stays.
+// written for the window loses the file it names, its part and its row, so
+// the drop stops telling visitors a file is still uploading when nothing
+// is. The file the row names goes too, because a commit that renamed into
+// files/ and then failed to record its row leaves bytes nothing serves. A
+// row whose part is fresh is a live upload and stays.
 func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	window := dropfs.AbandonedUploadWindow()
 	refs, err := p.DB.PendingFiles(now.Add(-window))
@@ -156,11 +158,21 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	}
 	var errs []error
 	for _, ref := range refs {
+		staged := false
 		if age, ok := p.FS.PartAge(ref.DropID, ref.Path); ok {
 			if age < window {
 				continue
 			}
-			p.FS.Discard(ref.DropID, ref.Path)
+			staged = true
+		}
+		// The file goes before the row: a removal that fails leaves the row
+		// for the next pass to try again, where dropping the row first would
+		// strand the bytes with nothing naming them.
+		if err := p.FS.RemoveFile(ref.DropID, ref.Path); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.DropID, ref.Path, err))
+			continue
+		}
+		if staged {
 			parts++
 		}
 		if err := p.DB.RemovePending(ref.DropID, ref.Path); err != nil {

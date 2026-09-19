@@ -159,6 +159,38 @@ func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 	}
 }
 
+// A pending row can name a file that already landed under files/: the
+// commit renamed the part and the row write never happened. The sweep that
+// gives up on the row removes that file with it.
+func TestAStalledRowLosesTheFileItNames(t *testing.T) {
+	x := setup(t)
+	window := dropfs.AbandonedUploadWindow()
+	d := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "stray", Size: 5}}})
+	// A committed file keeps the drop off the empty sweep, so what the
+	// stalled sweep did to the pending row stays readable on disk.
+	x.upload(t, d.ID, "kept", "bytes")
+	if _, err := x.fs.Write(d.ID, "stray", strings.NewReader("bytes")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.fs.Commit(d.ID, "stray"); err != nil {
+		t.Fatal(err)
+	}
+	res := x.pass(x.now.Add(2 * window))
+	if res.StalledErr != nil || res.StalledRows != 1 || res.StalledParts != 0 {
+		t.Fatalf("stalled: %+v (the row and its file go, no part was staged)", res)
+	}
+	if _, err := os.Stat(filepath.Join(x.dropDir(d.ID), "files", "stray")); err == nil {
+		t.Fatal("the file the pending row named survived the sweep")
+	}
+	if _, err := os.Stat(filepath.Join(x.dropDir(d.ID), "files", "kept")); err != nil {
+		t.Fatalf("the committed file was removed: %v", err)
+	}
+	got, err := x.db.Drop(d.ID)
+	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "kept" {
+		t.Fatalf("rows after sweep: %+v, %v", got.Files, err)
+	}
+}
+
 // backdatePart sets rel's staged part mtime; the part's name is the hash of
 // the relpath, which is the file layer's business, so the test finds it by
 // asking the layer for rel's staged size and matching that size on disk.
