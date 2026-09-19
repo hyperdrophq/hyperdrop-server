@@ -377,7 +377,7 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 			return fmt.Errorf("%w: entry %q", ErrBadRequest, o.Entry)
 		}
 		if err := set("entry", o.Entry); err != nil {
-			return err
+			return checkErr(err)
 		}
 	}
 	if o.SetMedia {
@@ -409,15 +409,6 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 		if _, err := tx.Exec(`UPDATE drops SET seen_at = ? WHERE id = ? AND (seen_at IS NULL OR seen_at < ?)`, toNS(*o.SeenAt), id, toNS(*o.SeenAt)); err != nil {
 			return err
 		}
-	}
-	// The CHECK fires on whichever statement completes the conflicting
-	// state; re-verify here so an entry set after media reports the same error.
-	var answers int
-	if err := tx.QueryRow(`SELECT (entry <> '') + media + listing FROM drops WHERE id = ?`, id).Scan(&answers); err != nil {
-		return err
-	}
-	if answers > 1 {
-		return fmt.Errorf("%w: entry, media and listing are mutually exclusive", ErrBadRequest)
 	}
 	return touch(tx, id, now)
 }

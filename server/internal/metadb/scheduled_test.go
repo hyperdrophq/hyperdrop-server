@@ -45,6 +45,10 @@ func TestUpdateDropEditsFieldsAndKeepsOneViewAnswer(t *testing.T) {
 	if ids, _ := db.Expired(at); len(ids) != 0 {
 		t.Fatalf("not yet expired: %v", ids)
 	}
+	g := mustDrop(t, db, CreateOptions{Name: "gallery", Owner: "alice", Media: true})
+	if _, err := db.UpdateDrop(g.ID, UpdateOptions{SetEntry: true, Entry: "index.html"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("entry beside media must be refused on the RESULTING state: %v", err)
+	}
 }
 
 func TestMarkSeenIsLaterWins(t *testing.T) {

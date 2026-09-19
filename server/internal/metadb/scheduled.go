@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -84,7 +85,10 @@ func (db *DB) CancelScheduled(id, kind string) (d Drop, err error) {
 
 // ApplyDue applies every scheduled change whose time has come, one
 // transaction per row so one bad row cannot hold the others back. A
-// scheduled password bumps password_gen like an immediate one.
+// scheduled password bumps password_gen like an immediate one. A row whose
+// drop was deleted since the read (its scheduled row went with it) is
+// skipped silently; any other row error is kept as the returned error, the
+// first one if several rows fail, while the remaining rows still apply.
 func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 	type due struct {
 		id, kind string
@@ -111,6 +115,7 @@ func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	var firstErr error
 	for _, r := range rows {
 		o := UpdateOptions{}
 		switch r.kind {
@@ -127,9 +132,12 @@ func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 		}
 		// applyUpdate deletes the scheduled row of the kind it applies.
 		if _, err := db.UpdateDrop(r.id, o); err != nil {
-			continue // a drop deleted since the read; the row went with it
+			if !errors.Is(err, ErrNotFound) && firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		applied++
 	}
-	return applied, nil
+	return applied, firstErr
 }
