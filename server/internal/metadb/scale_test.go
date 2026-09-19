@@ -100,6 +100,7 @@ func TestScaleLatencies(t *testing.T) {
 	median("search substring", 500*time.Millisecond, func() { db.List(ListQuery{Owner: "admin", Name: "river"}) })
 	median("usage", 5*time.Millisecond, func() { db.Usage("admin") })
 	median("expired", 5*time.Millisecond, func() { db.Expired(at) })
+	median("empty drops", 5*time.Millisecond, func() { db.EmptyDrops(at) })
 	median("get one drop", 5*time.Millisecond, func() { db.Drop(scaleID(150000)) })
 	median("resolve slug", 5*time.Millisecond, func() {
 		d, _ := db.Drop(scaleID(150001))

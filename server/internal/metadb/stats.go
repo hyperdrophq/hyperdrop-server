@@ -37,13 +37,16 @@ func (db *DB) Totals() (drops int, bytes int64, err error) {
 	return
 }
 
-// EmptyDrops lists stored drops that never received a byte and are past the
+// EmptyDrops reads through drops_empty, the partial index holding exactly the
+// drops that are still waiting for their first byte, so the sweep costs its
+// answer rather than the table. It lists stored drops that never received a byte and are past the
 // grace period. Catches wait for senders and linked drops hold no uploads by
 // design, so both are excluded, and so is a drop holding a folder record,
 // which is a drop being built folder first.
 func (db *DB) EmptyDrops(olderThan time.Time) (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id FROM drops d WHERE committed = 0 AND catch = 0 AND created_at < ?
+		rows, err := tx.Query(`SELECT id FROM drops d INDEXED BY drops_empty
+			WHERE committed = 0 AND catch = 0 AND created_at < ?
 			AND NOT EXISTS (SELECT 1 FROM drop_sources s WHERE s.drop_id = d.id)
 			AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.drop_id = d.id) ORDER BY created_at`, toNS(olderThan))
 		if err != nil {

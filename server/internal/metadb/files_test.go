@@ -288,3 +288,44 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 		t.Fatalf("kept entry: %q, %v", got.Entry, err)
 	}
 }
+
+// TestAMissingHashIsStoredAsNULL pins that a file committed without a hash
+// holds no hash at all, which is what keeps it out of the sha index and out
+// of the hash walks.
+func TestAMissingHashIsStoredAsNULL(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	if _, err := db.CommitFile(CommitInput{DropID: d.ID, Path: "a", Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, db, d.ID, "b", 1)
+	// A re-upload that loses the hash clears it too.
+	if _, err := db.CommitFile(CommitInput{DropID: d.ID, Path: "b", Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	isNull := func(path string) bool {
+		t.Helper()
+		var null bool
+		if err := db.read(func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT sha256 IS NULL FROM files WHERE drop_id = ? AND path = ?`, d.ID, path).Scan(&null)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return null
+	}
+	if !isNull("a") || !isNull("b") {
+		t.Fatalf("sha256 IS NULL: a=%v b=%v, want both", isNull("a"), isNull("b"))
+	}
+	commit(t, db, d.ID, "c", 1)
+	if isNull("c") {
+		t.Fatal("a hash the caller has must be stored")
+	}
+	var seen []HashRef
+	if err := db.ForEachHash("alice", func(r HashRef) error { seen = append(seen, r); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0].Path != "c" {
+		t.Fatalf("the hash walk visited %+v, want the hashed row alone", seen)
+	}
+}
