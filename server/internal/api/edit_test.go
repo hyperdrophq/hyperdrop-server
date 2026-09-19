@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/housekeep"
+	"hyperdrop/server/internal/metadb"
 )
 
 func patchDrop(t *testing.T, h http.Handler, id, body string) *httptest.ResponseRecorder {
@@ -73,7 +74,7 @@ func TestPatchSetAndRemoveExpiry(t *testing.T) {
 }
 
 func TestPatchScheduledChange(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	id := createDrop(t, h, "x")
 
 	rec := patchDrop(t, h, id, `{"password":"secret","applyInSeconds":3600}`)
@@ -88,35 +89,40 @@ func TestPatchScheduledChange(t *testing.T) {
 		t.Fatalf("pending = %+v", resp.Pending)
 	}
 
-	// Force the action due (the schedule-time hash is preserved), then read.
-	sh, _ := st.Get(id)
-	st.SchedulePending(id, store.PendingAction{Kind: store.PendingPassword,
-		ApplyAt: time.Now().Add(-time.Second), PasswordHash: mustPendingHash(t, st, id)})
-	_ = sh
+	// Force the action due (the schedule-time hash is preserved), then let
+	// housekeeping apply it and read the drop back.
+	if _, err := b.DB.Schedule(id, metadb.Scheduled{Kind: metadb.ScheduledPassword,
+		ApplyAt: time.Now().Add(-time.Second), PasswordHash: mustPendingHash(t, b, id)}); err != nil {
+		t.Fatal(err)
+	}
+	pass := housekeep.Pass{DB: b.DB, FS: b.FS}
+	if res := pass.Run(); res.Due != 1 {
+		t.Fatalf("housekeeping applied %d due changes, want 1", res.Due)
+	}
 	rec = doReq(t, h, "GET", "/api/drops", testToken, "")
 	var list struct {
 		Drops []patchResp `json:"drops"`
 	}
 	unmarshal(t, rec, &list)
 	if len(list.Drops) != 1 || !list.Drops[0].HasPassword || len(list.Drops[0].Pending) != 0 {
-		t.Fatalf("due schedule not applied on read: %+v", list.Drops)
+		t.Fatalf("due schedule not applied: %+v", list.Drops)
 	}
 }
 
 // mustPendingHash digs the scheduled bcrypt hash back out so the test can
 // re-schedule it in the past without knowing bcrypt internals.
-func mustPendingHash(t *testing.T, st *store.Store, id string) string {
+func mustPendingHash(t *testing.T, b Backend, id string) string {
 	t.Helper()
-	sh, err := st.Get(id)
+	d, err := b.DB.Drop(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range sh.Pending {
-		if p.Kind == store.PendingPassword {
+	for _, p := range d.Scheduled {
+		if p.Kind == metadb.ScheduledPassword {
 			return p.PasswordHash
 		}
 	}
-	t.Fatal("no pending password action")
+	t.Fatal("no scheduled password change")
 	return ""
 }
 
@@ -317,11 +323,11 @@ func TestARenameAppliesNowEvenAlongsideAScheduledChange(t *testing.T) {
 // what tells the Finder mount to re-read a listing. A rename that updated
 // neither would be invisible until a restart.
 func TestARenameIsVisibleToSearchAndWakesTheWatcher(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	id := createDrop(t, h, "3 files")
 
-	woken := make(chan string, 8)
-	st.SetChangeHook(func(owner, id string, deleted bool) { woken <- owner })
+	woken, stop := b.DB.Subscribe()
+	defer stop()
 
 	if rec := patchDrop(t, h, id, `{"name":"Zebra Financials"}`); rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
@@ -332,11 +338,11 @@ func TestARenameIsVisibleToSearchAndWakesTheWatcher(t *testing.T) {
 		t.Error("a rename did not wake the change watcher")
 	}
 
-	page, total, err := st.ListPage(store.ListQuery{Name: "zebra", Limit: 10})
+	page, err := b.DB.List(metadb.ListQuery{Name: "zebra", Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 1 || len(page) != 1 || page[0].ID != id {
-		t.Errorf("Name=zebra found %d rows (total %d), want the renamed drop", len(page), total)
+	if page.Total != 1 || len(page.Drops) != 1 || page.Drops[0].ID != id {
+		t.Errorf("Name=zebra found %d rows (total %d), want the renamed drop", len(page.Drops), page.Total)
 	}
 }

@@ -6,7 +6,9 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 )
 
 // createFolder records one explicit folder in a drop the caller owns:
@@ -14,7 +16,7 @@ import (
 // sanitized drop. A name the drop's source lists is refused exactly as an
 // upload there would be.
 func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
-	sh, u, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedView(w, r)
 	if !ok {
 		return
 	}
@@ -25,69 +27,73 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := norm.NFC.String(body.Path)
-	if !store.ValidRelPath(rel) {
+	if !dropid.ValidRelPath(rel) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
-	if sh.Catch {
+	if v.Catch {
 		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch holds no folders")
 		return
 	}
-	if sh.Linked() {
-		full, err := h.st.Get(sh.ID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if h.legacyRefuseSourceName(w, full, rel) {
-			return
+	if h.refuseSourceName(w, v, rel) {
+		return
+	}
+	if folderExists(v, rel) {
+		writeErrorCode(w, http.StatusBadRequest, "path-taken", "folder "+rel+" exists")
+		return
+	}
+	out, err := h.db.AddFolder(v.ID, rel)
+	if err != nil {
+		writeDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out), u.IsAdmin()))
+}
+
+// folderExists reports whether the drop already holds the folder at rel,
+// through a record of its own or through an entry standing beneath it. The
+// rows take a second record over an existing tree without complaint; the
+// route does not, because a client creating a folder is asking for a NEW
+// one and a silent success would leave it believing it made the name it
+// typed. A file ABOVE rel is the rows' own refusal.
+func folderExists(v dropView, rel string) bool {
+	for _, f := range v.Files {
+		if linked.Under(f.Path, rel) {
+			return true
 		}
 	}
-	out, err := h.st.AddFolder(sh.ID, rel)
-	switch {
-	case errors.Is(err, store.ErrTooManyFolders):
-		writeErrorCode(w, http.StatusBadRequest, "too-many-folders", "this drop holds as many folders as it can")
-	case errors.Is(err, store.ErrPathTaken):
-		writeErrorCode(w, http.StatusBadRequest, "path-taken", err.Error())
-	case errors.Is(err, store.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
-	case errors.Is(err, store.ErrBadPath):
-		writeError(w, http.StatusBadRequest, err.Error())
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
-	default:
-		writeJSON(w, http.StatusOK, h.legacyResolvedRow(out, u.IsAdmin()))
+	for _, d := range v.Folders {
+		if linked.Under(d, rel) {
+			return true
+		}
 	}
+	return false
 }
 
 // deleteFolder removes the explicit folder records at a path and beneath
 // it: DELETE /api/drops/{id}/folders/{path...}. Refused while a stored
 // file sits inside; nothing here deletes files.
 func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
-	sh, u, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedViewMeta(w, r)
 	if !ok {
 		return
 	}
 	rel := norm.NFC.String(r.PathValue("path"))
-	if !store.ValidRelPath(rel) {
+	if !dropid.ValidRelPath(rel) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
-	if sh.Catch {
+	if v.Catch {
 		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch holds no folders")
 		return
 	}
-	out, err := h.st.RemoveFolder(sh.ID, rel)
+	out, err := h.db.RemoveFolder(v.ID, rel)
 	switch {
-	case errors.Is(err, store.ErrFolderNotEmpty):
-		writeErrorCode(w, http.StatusConflict, "not-empty", "the folder still holds files")
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, metadb.ErrNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not-found", "folder not found")
-	case errors.Is(err, store.ErrBadPath):
-		writeError(w, http.StatusBadRequest, err.Error())
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeDBError(w, err)
 	default:
-		writeJSON(w, http.StatusOK, h.legacyResolvedRow(out, u.IsAdmin()))
+		writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out), u.IsAdmin()))
 	}
 }

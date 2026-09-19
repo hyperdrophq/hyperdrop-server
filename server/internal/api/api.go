@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -679,19 +678,6 @@ func (h *handler) incomingFor(v dropView) []incomingOut {
 	return out
 }
 
-// legacyIncomingFor maps a request's in-flight uploads for the authed DTOs;
-// nil for an ordinary drop so the field stays absent.
-func (h *handler) legacyIncomingFor(sh store.Drop) []incomingOut {
-	if !sh.Catch {
-		return nil
-	}
-	var out []incomingOut
-	for _, f := range h.st.IncomingCatch(sh.ID) {
-		out = append(out, incomingOut{Name: f.Name, Bytes: f.Bytes, Total: f.Total, By: f.By})
-	}
-	return out
-}
-
 // fileOut is a FileEntry as API responses show it — the stored mime stays
 // internal; clients get the derived viewable verdict instead.
 type fileOut struct {
@@ -752,20 +738,6 @@ func (h *handler) resolvedRow(v dropView, withOwner bool) dropOut {
 		if tiles, err := h.fs.ThumbTimes(v.ID); err == nil {
 			for i := range so.Files {
 				so.Files[i].HasThumb = thumbCurrent(v.Files[i], tiles)
-			}
-		}
-	}
-	return so
-}
-
-func (h *handler) legacyResolvedRow(sh store.Drop, withOwner bool) dropOut {
-	so := legacyDropOut(sh, withOwner)
-	so.HasPoster = h.st.HasPoster(sh.ID)
-	so.Incoming = h.legacyIncomingFor(sh)
-	if sh.Media {
-		if tiles, err := h.st.ThumbTimes(sh.ID); err == nil {
-			for i := range so.Files {
-				so.Files[i].HasThumb = legacyThumbCurrent(sh.Files[i], tiles)
 			}
 		}
 	}
@@ -885,17 +857,12 @@ func legacyDropOut(sh store.Drop, withOwner bool) dropOut {
 	return out
 }
 
-// ownedDrop loads a drop for an authenticated drop route and enforces
-// ownership: non-admin callers only ever see their own drops — anything
-// else is a plain 404, indistinguishable from a drop that doesn't exist.
-// ok=false means the response has been written.
-func (h *handler) ownedDrop(w http.ResponseWriter, r *http.Request) (store.Drop, metadb.User, bool) {
-	return h.ownedDropVia(w, r, h.st.Get)
-}
-
-// ownedDropMeta is ownedDrop for the routes that never touch the file
-// list: a meta-only read, so the ownership gate on the per-file hot path
-// costs O(1) instead of a full entries replay.
+// ownedDropMeta loads a drop for an authenticated route that never touches
+// the file list and enforces ownership: a meta-only read, so the gate on the
+// per-file hot path costs O(1) instead of a full entries replay. A non-admin
+// caller only ever sees their own drops, anything else being a plain 404
+// indistinguishable from a drop that does not exist. ok=false means the
+// response has been written.
 func (h *handler) ownedDropMeta(w http.ResponseWriter, r *http.Request) (store.Drop, metadb.User, bool) {
 	return h.ownedDropVia(w, r, h.st.GetMeta)
 }
@@ -991,8 +958,8 @@ type linkedSourceEdit struct {
 	Show  []string `json:"show"`
 }
 
-func (e linkedSourceEdit) edit(source string) store.LinkedFilterEdit {
-	out := store.LinkedFilterEdit{Source: source, Hide: e.Hide, Show: e.Show}
+func (e linkedSourceEdit) edit(source string) metadb.FilterEdit {
+	out := metadb.FilterEdit{Source: source, Hide: e.Hide, Show: e.Show}
 	if e.Fixed != nil {
 		out.SetFixed, out.Fixed = true, *e.Fixed
 	}
@@ -1023,16 +990,18 @@ func (u dropUpdate) publishOnly() bool {
 		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0
 }
 
-// options turns the request into the store patch.
+// options turns the request into the row edit, plus the changes it asks to
+// be applied later.
 //
 // A name ALWAYS applies immediately, even beside a scheduled password or
 // expiry change: scheduling exists because an access decision has a "let it
 // lapse later" story, and a name has none. The same goes for what the link
 // opens. Only the password and the expiry are schedulable, which is why they
-// are the only two read under ApplyInSeconds == 0 here and re-read as pending
-// actions when it is not.
-func (u dropUpdate) options(name, passwordHash string, ownerTTL int64, now time.Time) store.UpdateOptions {
-	var o store.UpdateOptions
+// are the only two read under ApplyInSeconds == 0 here and answered as
+// scheduled changes when it is not.
+func (u dropUpdate) options(name, passwordHash string, ownerTTL int64,
+	now time.Time) (metadb.UpdateOptions, []metadb.Scheduled) {
+	var o metadb.UpdateOptions
 	if u.Name != nil {
 		o.SetName, o.Name = true, name
 	}
@@ -1057,38 +1026,48 @@ func (u dropUpdate) options(name, passwordHash string, ownerTTL int64, now time.
 	if u.SeenAt != nil {
 		o.SeenAt = u.SeenAt
 	}
-	if u.ApplyInSeconds != 0 {
-		return o
+	if u.ApplyInSeconds <= 0 {
+		if u.Password != nil {
+			o.SetPassword, o.PasswordHash = true, passwordHash
+		}
+		if u.ExpiresInSeconds != nil {
+			o.SetExpiry = true
+			if *u.ExpiresInSeconds > 0 {
+				exp := now.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
+				o.ExpiresAt = &exp
+			}
+			o.ExpiresAt = clampExpiry(ownerTTL, o.ExpiresAt, now)
+		}
+		return o, nil
 	}
+	applyAt := now.Add(time.Duration(u.ApplyInSeconds) * time.Second)
+	var actions []metadb.Scheduled
 	if u.Password != nil {
-		o.SetPassword, o.PasswordHash = true, passwordHash
+		actions = append(actions, metadb.Scheduled{Kind: metadb.ScheduledPassword,
+			ApplyAt: applyAt, Clear: *u.Password == "", PasswordHash: passwordHash})
 	}
 	if u.ExpiresInSeconds != nil {
-		o.SetExpiry = true
+		a := metadb.Scheduled{Kind: metadb.ScheduledExpiry, ApplyAt: applyAt,
+			Clear: *u.ExpiresInSeconds == 0}
 		if *u.ExpiresInSeconds > 0 {
-			exp := now.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
-			o.ExpiresAt = &exp
+			exp := applyAt.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
+			a.ExpiresAt = &exp
 		}
-		o.ExpiresAt = clampExpiry(ownerTTL, o.ExpiresAt, now)
+		// The clamp is relative to when the change takes effect; a
+		// clamped "remove expiry" becomes a set-to-limit instead.
+		a.ExpiresAt = clampExpiry(ownerTTL, a.ExpiresAt, applyAt)
+		if a.ExpiresAt != nil {
+			a.Clear = false
+		}
+		actions = append(actions, a)
 	}
-	return o
+	return o, actions
 }
 
 func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	owned, caller, ok := h.ownedDrop(w, r)
+	v, caller, ok := h.ownedView(w, r)
 	if !ok {
 		return
-	}
-	// The max-lifetime clamp follows the drop OWNER's limit — an admin
-	// editing a user's drop cannot exceed what that user could set.
-	ownerTTL := caller.MaxDropTTLSeconds
-	if owned.Owner != caller.Username {
-		if ou, err := h.um.Get(owned.Owner); err == nil {
-			ownerTTL = ou.MaxDropTTLSeconds
-		} else {
-			ownerTTL = 0
-		}
 	}
 	var req dropUpdate
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -1096,197 +1075,21 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if !req.any() {
-		writeError(w, http.StatusBadRequest, "nothing to change")
-		return
-	}
-	// The gallery IS the landing page, so the two settings answer the same
-	// question. Asked of the RESULTING state rather than of what is stored,
-	// so one request can move a website straight to a gallery.
-	opens := linkOpens{Listing: owned.Listing, Entry: owned.Entry != "", Gallery: owned.Media}
-	if req.Media != nil {
-		opens.Gallery = *req.Media
-	}
-	if req.Entry != nil {
-		opens.Entry = *req.Entry != ""
-	}
-	if req.Listing != nil {
-		opens.Listing = *req.Listing
-	}
-	if refuseOpens(w, opens) {
-		return
-	}
-	sourcesFolder := false
-	if len(req.Linked) > 0 && owned.Catch {
-		writeErrorCode(w, http.StatusBadRequest, "source-exclusive", "a catch takes no sources")
-		return
-	}
-	if req.Sources != nil {
-		if owned.Catch {
-			writeErrorCode(w, http.StatusBadRequest, "source-exclusive", "a catch takes no sources")
-			return
-		}
-		anyDir, ok := h.checkSources(w, caller, *req.Sources)
-		if !ok {
-			return
-		}
-		sourcesFolder = anyDir
-	}
-	if owned.Catch {
-		// A request's content is never published, so the publish-side fields
-		// cannot apply: no entry page, no expiry, and nothing schedulable
-		// (open/closed takes effect the moment it is set).
-		if req.publishOnly() {
-			writeError(w, http.StatusBadRequest,
-				"a catch takes no entry, gallery, listing, expiry or scheduled change")
-			return
-		}
-	} else if req.catchOnly() {
-		writeError(w, http.StatusBadRequest,
-			"closed, note, notify and seenAt apply to catches only")
-		return
-	}
-	// After the catch refusal above, so a catch is turned away for
-	// being one rather than for having no pictures to show.
-	if req.Media != nil && *req.Media && !owned.Media {
-		if code, msg := legacyGalleryRefusal(owned); code != "" {
-			writeErrorCode(w, http.StatusBadRequest, code, msg)
-			return
-		}
-	}
-	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > catchNoteLimit {
-		writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
-		return
-	}
-	if req.Entry != nil && *req.Entry != "" && !store.ValidRelPath(*req.Entry) {
-		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the drop")
-		return
-	}
-	if req.ApplyInSeconds < 0 || (req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0) {
-		writeError(w, http.StatusBadRequest, "negative duration")
-		return
-	}
-	var newName string
-	if req.Name != nil {
-		var err error
-		if newName, err = cleanDropName(*req.Name); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
 	var hash string
 	if req.Password != nil {
-		var ok bool
 		if hash, ok = hashPassword(w, *req.Password); !ok {
 			return
 		}
 	}
-
-	var sh store.Drop
-	apply := func(f func() (store.Drop, error)) bool {
-		sh, err = f()
-		if errors.Is(err, store.ErrNotFound) {
-			writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
-			return false
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return false
-		}
-		return true
-	}
-
-	switch req.CancelPending {
-	case "":
-	case store.PendingPassword, store.PendingExpiry, "all":
-		if !apply(func() (store.Drop, error) { return h.st.CancelPending(id, req.CancelPending) }) {
-			return
-		}
-	default:
-		writeError(w, http.StatusBadRequest, "cancelPending must be password, expiry, or all")
+	edited, status, code, msg := h.applyEdit(v, caller, req, hash)
+	if status != 0 {
+		writeRefusal(w, status, code, msg)
 		return
-	}
-
-	now := time.Now().UTC().Truncate(time.Second)
-	// A name ALWAYS applies immediately, even beside a scheduled password or
-	// expiry change: scheduling exists because an access decision has a "let
-	// it lapse later" story, and a name has none.
-	opts := req.options(newName, hash, ownerTTL, now)
-	if req.Sources != nil {
-		opts.SetSources, opts.Sources, opts.SourcesFolder = true, *req.Sources, sourcesFolder
-	}
-	if opts.Any() {
-		if !apply(func() (store.Drop, error) { return h.st.UpdateDrop(id, opts) }) {
-			return
-		}
-	}
-	if len(req.Linked) > 0 {
-		edits := make([]store.LinkedFilterEdit, 0, len(req.Linked))
-		for source, e := range req.Linked {
-			edits = append(edits, e.edit(source))
-		}
-		// In source order, so two edits in one request apply the same way
-		// twice and a refusal names the same one.
-		sort.Slice(edits, func(i, j int) bool { return edits[i].Source < edits[j].Source })
-		sh, err = h.st.EditLinkedFilter(id, edits)
-		switch {
-		case errors.Is(err, store.ErrNotASource):
-			writeErrorCode(w, http.StatusBadRequest, "not-a-source", err.Error())
-			return
-		case errors.Is(err, store.ErrSourceTooBigToFix):
-			writeErrorCode(w, http.StatusBadRequest, "source-too-big-to-fix", err.Error())
-			return
-		case errors.Is(err, store.ErrLinkedFilterTooBig):
-			writeErrorCode(w, http.StatusRequestEntityTooLarge, "linked-filter-too-big", err.Error())
-			return
-		case errors.Is(err, store.ErrNotFound):
-			writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
-			return
-		case err != nil:
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
-	if req.ApplyInSeconds > 0 {
-		applyAt := now.Add(time.Duration(req.ApplyInSeconds) * time.Second)
-		var actions []store.PendingAction
-		if req.Password != nil {
-			actions = append(actions, store.PendingAction{Kind: store.PendingPassword,
-				ApplyAt: applyAt, Clear: *req.Password == "", PasswordHash: hash})
-		}
-		if req.ExpiresInSeconds != nil {
-			a := store.PendingAction{Kind: store.PendingExpiry, ApplyAt: applyAt,
-				Clear: *req.ExpiresInSeconds == 0}
-			if *req.ExpiresInSeconds > 0 {
-				exp := applyAt.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
-				a.ExpiresAt = &exp
-			}
-			// The clamp is relative to when the change takes effect; a
-			// clamped "remove expiry" becomes a set-to-limit instead.
-			a.ExpiresAt = clampExpiry(ownerTTL, a.ExpiresAt, applyAt)
-			if a.ExpiresAt != nil {
-				a.Clear = false
-			}
-			actions = append(actions, a)
-		}
-		// One atomic write so a combined password+expiry edit can't
-		// half-persist (client sees failure, one change silently lingers).
-		if len(actions) > 0 {
-			if !apply(func() (store.Drop, error) { return h.st.SchedulePendingActions(id, actions...) }) {
-				return
-			}
-		}
-	}
-
-	if sh.ID == "" { // only a cancel of nothing, or no-op combination
-		if !apply(func() (store.Drop, error) { return h.st.Get(id) }) {
-			return
-		}
 	}
 	// The full resolved row, not the bare DTO: clients persist this response
 	// into their replicas as a whole-row overwrite, so a missing hasPoster or
 	// incoming here would erase state the listing had already delivered.
-	writeJSON(w, http.StatusOK, h.legacyResolvedRow(sh, caller.IsAdmin()))
+	writeJSON(w, http.StatusOK, h.resolvedRow(edited, caller.IsAdmin()))
 }
 
 // Manifest bounds for drop creation. maxManifestFiles is what the per-drop

@@ -2,13 +2,15 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"path"
 
 	"golang.org/x/text/unicode/norm"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 func pathDir(p string) string { return path.Dir(p) }
@@ -23,7 +25,7 @@ func pathDir(p string) string { return path.Dir(p) }
 // the drop's, so it neither moves nor gets moved onto; a destination the
 // source already lists is refused exactly as an upload there would be.
 func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
-	sh, u, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedView(w, r)
 	if !ok {
 		return
 	}
@@ -37,41 +39,80 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	// Both halves take the wire rule (core/relpath): a Mac spells an
 	// accented name decomposed, and the stored path is NFC.
 	from, to := norm.NFC.String(body.From), norm.NFC.String(body.To)
-	if !store.ValidRelPath(from) || !store.ValidRelPath(to) {
+	if !dropid.ValidRelPath(from) || !dropid.ValidRelPath(to) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
 		return
 	}
-	if sh.Catch {
+	if v.Catch {
 		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch's files cannot be moved")
 		return
 	}
-	if sh.Linked() {
-		full, err := h.st.Get(sh.ID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if !h.moveAllowedInLinked(w, full, from, to) {
-			return
-		}
+	if v.Linked() && !h.moveAllowedInLinked(w, v, from, to) {
+		return
 	}
-	out, err := h.st.MoveEntries(sh.ID, from, to)
+	if dest, taken := moveDestinationTaken(v, from, to); taken {
+		writeErrorCode(w, http.StatusBadRequest, "path-taken", "a file or folder already stands at "+dest)
+		return
+	}
+	out, err := h.db.MoveEntries(v.ID, from, to)
 	switch {
-	case errors.Is(err, store.ErrIntoItself):
-		writeErrorCode(w, http.StatusBadRequest, "into-itself", "a folder cannot move into itself")
-	case errors.Is(err, store.ErrPathTaken):
-		writeErrorCode(w, http.StatusBadRequest, "path-taken", err.Error())
-	case errors.Is(err, store.ErrMovePending):
-		writeErrorCode(w, http.StatusConflict, "drop-incomplete", "a file still uploading cannot be moved")
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, metadb.ErrNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not-found", "file not found")
-	case errors.Is(err, store.ErrBadPath):
-		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
-	default:
-		writeJSON(w, http.StatusOK, h.legacyResolvedRow(out, u.IsAdmin()))
+		writeDBError(w, err)
+		return
 	}
+	// Rows first, bytes after: the rows name the new path while the bytes
+	// are still at the old one, and the next move of the same entry, or the
+	// stalled sweep, resolves it. Serving one path from the other's bytes
+	// would be worse than an error the caller can retry.
+	if err := h.fs.Rename(v.ID, from, to); err != nil {
+		log.Printf("move %s %s to %s: %v", v.ID, from, to, err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out), u.IsAdmin()))
+}
+
+// moveDestinationTaken reports whether an entry that STAYS already stands
+// where the move would land: a folder is never merged into another, and a
+// file cannot hold the folder a destination needs above it. The rows refuse
+// a destination that IS a file or lies beneath one; this is the other half
+// of that rule, which the route owns because merging is a decision about
+// what a drop's listing means rather than a constraint on a row.
+func moveDestinationTaken(v dropView, from, to string) (string, bool) {
+	moving := map[string]bool{}
+	// Every folder a destination sits in, so a staying FILE at one of those
+	// paths is found by one lookup rather than a scan of the moves.
+	needFolder := map[string]bool{}
+	for _, f := range v.Files {
+		if !linked.Under(f.Path, from) {
+			continue
+		}
+		moving[f.Path] = true
+		dest := to + f.Path[len(from):]
+		for dir := pathDir(dest); dir != "." && dir != "/"; dir = pathDir(dir) {
+			needFolder[dir] = true
+		}
+	}
+	for _, f := range v.Files {
+		if moving[f.Path] {
+			continue
+		}
+		if linked.Under(f.Path, to) {
+			return to, true
+		}
+		if needFolder[f.Path] {
+			return f.Path, true
+		}
+	}
+	for _, d := range v.Folders {
+		if !linked.Under(d, from) && linked.Under(d, to) {
+			return to, true
+		}
+	}
+	return "", false
 }
 
 // moveAllowedInLinked refuses a move that touches what the drop's sources
@@ -80,10 +121,10 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 // destination the source lists under that name (400 path-taken, the upload
 // rule, asked of `to` itself: every destination sits beneath it, and the
 // walked entries answer for those). Writes the refusal and answers false.
-func (h *handler) moveAllowedInLinked(w http.ResponseWriter, full store.Drop, from, to string) bool {
+func (h *handler) moveAllowedInLinked(w http.ResponseWriter, v dropView, from, to string) bool {
 	var dests []string
 	linkedPaths := make(map[string]bool)
-	for _, f := range full.Files {
+	for _, f := range v.Files {
 		if f.Linked {
 			linkedPaths[f.Path] = true
 		}
@@ -91,7 +132,7 @@ func (h *handler) moveAllowedInLinked(w http.ResponseWriter, full store.Drop, fr
 			continue
 		}
 		if f.Linked {
-			h.legacyRefuseLinked(w, full)
+			h.refuseLinked(w, v)
 			return false
 		}
 		dests = append(dests, to+f.Path[len(from):])
@@ -114,5 +155,5 @@ func (h *handler) moveAllowedInLinked(w http.ResponseWriter, full store.Drop, fr
 			return taken(to)
 		}
 	}
-	return !h.legacyRefuseSourceName(w, full, to)
+	return !h.refuseSourceName(w, v, to)
 }

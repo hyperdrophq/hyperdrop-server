@@ -23,6 +23,18 @@ func dbErrStatus(err error) (status int, code, msg string) {
 		return http.StatusRequestEntityTooLarge, "catch-full", err.Error()
 	case errors.Is(err, metadb.ErrPathTaken):
 		return http.StatusBadRequest, "path-taken", err.Error()
+	case errors.Is(err, metadb.ErrTooManyFolders):
+		return http.StatusBadRequest, "too-many-folders", "this drop holds as many folders as it can"
+	case errors.Is(err, metadb.ErrFolderNotEmpty):
+		return http.StatusConflict, "not-empty", "the folder still holds files"
+	case errors.Is(err, metadb.ErrIntoItself):
+		return http.StatusBadRequest, "into-itself", "a folder cannot move into itself"
+	case errors.Is(err, metadb.ErrMovePending):
+		return http.StatusConflict, "drop-incomplete", "a file still uploading cannot be moved"
+	case errors.Is(err, metadb.ErrNotASource):
+		return http.StatusBadRequest, "not-a-source", err.Error()
+	case errors.Is(err, metadb.ErrLinkedFilterTooBig):
+		return http.StatusRequestEntityTooLarge, "linked-filter-too-big", err.Error()
 	case errors.Is(err, metadb.ErrConflict):
 		return http.StatusConflict, "conflict", err.Error()
 	case errors.Is(err, metadb.ErrBadRequest), errors.Is(err, dropfs.ErrBadRequest):
@@ -39,6 +51,12 @@ func dbErrStatus(err error) (status int, code, msg string) {
 // writeDBError answers a metadb or dropfs error through dbErrStatus.
 func writeDBError(w http.ResponseWriter, err error) {
 	status, code, msg := dbErrStatus(err)
+	writeRefusal(w, status, code, msg)
+}
+
+// writeRefusal answers a status, a machine-readable code and a message a
+// handler has already worked out, with or without the code.
+func writeRefusal(w http.ResponseWriter, status int, code, msg string) {
 	if code != "" {
 		writeErrorCode(w, status, code, msg)
 		return

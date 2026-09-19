@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"hyperdrop/server/internal/store"
+	"hyperdrop/server/internal/metadb"
 )
 
 // deleteFile removes ONE file entry from a drop the caller owns:
@@ -13,31 +13,24 @@ import (
 // the removed entry was the drop's entry page the link falls back to the
 // file listing. Responds with the updated sanitized drop.
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
-	sh, u, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedViewMeta(w, r)
 	if !ok {
 		return
 	}
+	rel := r.PathValue("path")
 	// A linked entry lives on the server's own disk: the drop can drop
 	// the source, never the file. A stored file beside it deletes as ever.
-	if sh.Linked() {
-		if full, err := h.st.Get(sh.ID); err == nil {
-			for _, f := range full.Files {
-				if f.Path == r.PathValue("path") && f.Linked {
-					h.legacyRefuseLinked(w, sh)
-					return
-				}
-			}
-		}
+	if f, held := v.FileByPath(rel); held && f.Linked {
+		h.refuseLinked(w, v)
+		return
 	}
-	out, err := h.st.RemoveFiles(sh.ID, []string{r.PathValue("path")})
+	out, err := h.removeFiles(v.ID, []string{rel})
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, metadb.ErrNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not-found", "file not found")
-	case errors.Is(err, store.ErrBadPath):
-		writeError(w, http.StatusBadRequest, err.Error())
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeDBError(w, err)
 	default:
-		writeJSON(w, http.StatusOK, h.legacyResolvedRow(out, u.IsAdmin()))
+		writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out), u.IsAdmin()))
 	}
 }

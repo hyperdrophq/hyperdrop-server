@@ -10,7 +10,6 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
-	"hyperdrop/server/internal/store"
 )
 
 const browseLimit = 1000
@@ -42,22 +41,31 @@ func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
 // the refusal itself: 400 for a malformed path, 403 when the account may
 // not reach it.
 func (h *handler) sourceAllowed(w http.ResponseWriter, u metadb.User, rel string) bool {
+	status, code, msg := h.sourceRefusal(u, rel)
+	if status == 0 {
+		return true
+	}
+	writeErrorCode(w, status, code, msg)
+	return false
+}
+
+// sourceRefusal is sourceAllowed for a caller that answers the refusal
+// itself: the status, the machine-readable code and the message one source
+// is turned away with, or a zero status when the account may drop from it.
+func (h *handler) sourceRefusal(u metadb.User, rel string) (int, string, string) {
 	if !linked.ValidRel(rel) {
-		writeErrorCode(w, http.StatusBadRequest, "bad-source", "source must be a clean root-relative path")
-		return false
+		return http.StatusBadRequest, "bad-source", "source must be a clean root-relative path"
 	}
 	// A hidden segment is refused at the SOURCE too, not only inside a walk:
 	// a drop pointed straight at #recycle or .git would otherwise publish
 	// what the listing rule exists to keep out of every drop.
 	if linked.Hidden(rel) {
-		writeErrorCode(w, http.StatusBadRequest, "bad-source", "source names a hidden folder")
-		return false
+		return http.StatusBadRequest, "bad-source", "source names a hidden folder"
 	}
 	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.roots.List(), rel) {
-		writeErrorCode(w, http.StatusForbidden, "source-forbidden", "this account may not drop from "+rel)
-		return false
+		return http.StatusForbidden, "source-forbidden", "this account may not drop from " + rel
 	}
-	return true
+	return 0, "", ""
 }
 
 type browseDir struct {
@@ -181,38 +189,46 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 // whole list. Two sources of one base name would list on top of each other
 // once prefixed, so they are refused too. Answers whether any is a folder.
 func (h *handler) checkSources(w http.ResponseWriter, u metadb.User, sources []string) (anyDir bool, ok bool) {
+	anyDir, status, code, msg := h.sourceListRefusal(u, sources)
+	if status != 0 {
+		writeErrorCode(w, status, code, msg)
+		return false, false
+	}
+	return anyDir, true
+}
+
+// sourceListRefusal is checkSources for a caller that answers the refusal
+// itself; the status is zero when every source resolves.
+func (h *handler) sourceListRefusal(u metadb.User, sources []string) (anyDir bool, status int, code, msg string) {
+	const missing = "no such file or folder on the server"
 	names := map[string]bool{}
 	for _, source := range sources {
-		if !h.sourceAllowed(w, u, source) {
-			return false, false
+		if status, code, msg := h.sourceRefusal(u, source); status != 0 {
+			return false, status, code, msg
 		}
 		roots := h.roots
 		if roots == nil {
-			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
-			return false, false
+			return false, http.StatusNotFound, "source-missing", missing
 		}
 		root, sub, err := roots.Open(source)
 		if err != nil {
-			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
-			return false, false
+			return false, http.StatusNotFound, "source-missing", missing
 		}
 		info, err := root.Stat(sub)
 		root.Close()
 		if err != nil {
-			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file or folder on the server")
-			return false, false
+			return false, http.StatusNotFound, "source-missing", missing
 		}
 		if info.IsDir() {
 			anyDir = true
 		}
 		base := path.Base(source)
 		if names[base] {
-			writeErrorCode(w, http.StatusBadRequest, "bad-source", "two sources drop the name "+base)
-			return false, false
+			return false, http.StatusBadRequest, "bad-source", "two sources drop the name " + base
 		}
 		names[base] = true
 	}
-	return anyDir, true
+	return anyDir, 0, "", ""
 }
 
 // sourceCollides answers whether an upload named rel would list on top of
@@ -253,24 +269,6 @@ func (h *handler) prepareUpload(w http.ResponseWriter, v dropView, rel string) b
 // drop: its content is the folder's, never uploaded.
 func (h *handler) refuseLinked(w http.ResponseWriter, v dropView) bool {
 	if !v.Linked() {
-		return false
-	}
-	writeErrorCode(w, http.StatusConflict, "drop-linked", "this drop serves a server folder; add files there instead")
-	return true
-}
-
-// The two below stand beside the routes whose drop is still the store's.
-
-func (h *handler) legacyRefuseSourceName(w http.ResponseWriter, sh store.Drop, rel string) bool {
-	if !h.st.UploadCollidesWithSource(sh, rel) {
-		return false
-	}
-	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
-	return true
-}
-
-func (h *handler) legacyRefuseLinked(w http.ResponseWriter, sh store.Drop) bool {
-	if !sh.Linked() {
 		return false
 	}
 	writeErrorCode(w, http.StatusConflict, "drop-linked", "this drop serves a server folder; add files there instead")

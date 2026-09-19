@@ -50,7 +50,7 @@ func TestDeleteFileKeepsContentSharedWithAnotherDrop(t *testing.T) {
 // Removing the entry the drop's link opened drops the link back to the
 // file listing rather than pointing at a page that no longer exists.
 func TestDeleteFileClearsADanglingEntry(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	id := createDrop(t, h, "site")
 	uploadGetSlug(t, h, id, "index.html", "<html></html>")
 	uploadGetSlug(t, h, id, "other.txt", "x")
@@ -61,12 +61,12 @@ func TestDeleteFileClearsADanglingEntry(t *testing.T) {
 	if rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/files/index.html", testToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("delete = %d", rec.Code)
 	}
-	sh, err := st.Get(id)
+	d, err := b.DB.Drop(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sh.Entry != "" {
-		t.Errorf("entry = %q after its file was removed, want empty", sh.Entry)
+	if d.Entry != "" {
+		t.Errorf("entry = %q after its file was removed, want empty", d.Entry)
 	}
 }
 

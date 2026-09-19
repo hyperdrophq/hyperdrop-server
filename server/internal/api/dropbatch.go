@@ -2,13 +2,12 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
+	"log"
 	"net/http"
-	"time"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/store"
 )
 
 // How many drop ids one batch request may name. Matches the downloads
@@ -22,15 +21,12 @@ type batchFail struct {
 	Code  string `json:"code,omitempty"`
 }
 
-func failNotFound(id string) batchFail {
-	return batchFail{ID: id, Error: "drop not found", Code: "not-found"}
-}
-
+// failErr reports one id's failure the way the single-drop routes report
+// theirs: the same machine-readable code and the same wording, so a bulk
+// pane need not know which route it came from.
 func failErr(id string, err error) batchFail {
-	if errors.Is(err, store.ErrNotFound) {
-		return failNotFound(id)
-	}
-	return batchFail{ID: id, Error: err.Error()}
+	_, code, msg := dbErrStatus(err)
+	return batchFail{ID: id, Error: msg, Code: code}
 }
 
 // readDropIDs parses {"ids":[...]} from the body: non-empty, capped,
@@ -94,26 +90,52 @@ func (h *handler) deleteDrops(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) deleteOwned(id string, u metadb.User) error {
-	if err := h.ensureOwned(id, u); err != nil {
+	if err := h.ownsDrop(id, u); err != nil {
 		return err
 	}
-	return h.st.Delete(id)
+	if err := h.db.DeleteDrop(id); err != nil {
+		return err
+	}
+	// The rows are gone, so the drop is gone; a directory left behind is
+	// the boot orphan pass's to remove.
+	if err := h.fs.RemoveDrop(id); err != nil {
+		log.Printf("delete %s: removing directory: %v", id, err)
+	}
+	return nil
 }
 
-// ensureOwned is ownedDrop without writing a response: a batch cannot
-// abort the whole request on one missing id.
-func (h *handler) ensureOwned(id string, u metadb.User) error {
-	if !store.ValidID(id) {
-		return store.ErrNotFound
+// ownsDrop is the ownership gate without a response and without a source
+// walk: a batch cannot abort the whole request on one missing id, and a
+// delete has no use for what the drop holds. A drop of another account
+// answers ErrNotFound, indistinguishable from one that does not exist.
+func (h *handler) ownsDrop(id string, u metadb.User) error {
+	if !dropid.ValidID(id) {
+		return metadb.ErrNotFound
 	}
-	sh, err := h.st.GetMeta(id)
+	d, err := h.db.DropCapped(id, 1)
 	if err != nil {
 		return err
 	}
-	if sh.Owner != u.Username && !u.IsAdmin() {
-		return store.ErrNotFound
+	if d.Owner != u.Username && !u.IsAdmin() {
+		return metadb.ErrNotFound
 	}
 	return nil
+}
+
+// ownedRow is ownsDrop for the batch edit, which answers the row it wrote
+// and so needs the view the single-drop routes gate on.
+func (h *handler) ownedRow(id string, u metadb.User) (dropView, error) {
+	if !dropid.ValidID(id) {
+		return dropView{}, metadb.ErrNotFound
+	}
+	v, err := h.viewCapped(id)
+	if err != nil {
+		return dropView{}, err
+	}
+	if v.Owner != u.Username && !u.IsAdmin() {
+		return dropView{}, metadb.ErrNotFound
+	}
+	return v, nil
 }
 
 type editDropsReq struct {
@@ -177,13 +199,13 @@ func (h *handler) editDrops(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u := reqUser(r)
-	now := time.Now().UTC().Truncate(time.Second)
 	updated := make([]any, 0, len(ids))
 	failed := make([]batchFail, 0)
 	for _, id := range ids {
-		row, err := h.editOwned(id, u, req, hash, now)
-		if err != nil {
-			failed = append(failed, failErr(id, err))
+		row, fail := h.editOwned(id, u, req, hash)
+		if fail != nil {
+			fail.ID = id
+			failed = append(failed, *fail)
 			continue
 		}
 		updated = append(updated, row)
@@ -191,47 +213,18 @@ func (h *handler) editDrops(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"updated": updated, "failed": failed})
 }
 
-func (h *handler) editOwned(id string, u metadb.User, req editDropsReq, hash string, now time.Time) (any, error) {
-	if !store.ValidID(id) {
-		return nil, store.ErrNotFound
-	}
-	sh, err := h.st.GetMeta(id)
+// editOwned applies one batch row's change through the shared edit, so a
+// bulk pane and a single PATCH refuse the same things in the same words.
+func (h *handler) editOwned(id string, u metadb.User, req editDropsReq, hash string) (any, *batchFail) {
+	v, err := h.ownedRow(id, u)
 	if err != nil {
-		return nil, err
+		fail := failErr(id, err)
+		return nil, &fail
 	}
-	if sh.Owner != u.Username && !u.IsAdmin() {
-		return nil, store.ErrNotFound
+	edit := dropUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds}
+	edited, status, code, msg := h.applyEdit(v, u, edit, hash)
+	if status != 0 {
+		return nil, &batchFail{ID: id, Error: msg, Code: code}
 	}
-	if sh.Catch && req.ExpiresInSeconds != nil {
-		return nil, errCatchExpiry
-	}
-	ownerTTL := u.MaxDropTTLSeconds
-	if sh.Owner != u.Username {
-		if ou, err := h.um.Get(sh.Owner); err == nil {
-			ownerTTL = ou.MaxDropTTLSeconds
-		} else {
-			ownerTTL = 0
-		}
-	}
-	opts := store.UpdateOptions{}
-	if req.Password != nil {
-		opts.SetPassword, opts.PasswordHash = true, hash
-	}
-	if req.ExpiresInSeconds != nil {
-		opts.SetExpiry = true
-		if *req.ExpiresInSeconds > 0 {
-			exp := now.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
-			opts.ExpiresAt = &exp
-		}
-		opts.ExpiresAt = clampExpiry(ownerTTL, opts.ExpiresAt, now)
-	}
-	updated, err := h.st.UpdateDrop(id, opts)
-	if err != nil {
-		return nil, err
-	}
-	return h.legacyResolvedRow(updated, u.IsAdmin()), nil
+	return h.resolvedRow(edited, u.IsAdmin()), nil
 }
-
-// A catch takes no expiry: the same refusal PATCH uses, as an error
-// value so a batch can fail that one id and still edit the rest.
-var errCatchExpiry = errors.New("a catch takes no expiry")

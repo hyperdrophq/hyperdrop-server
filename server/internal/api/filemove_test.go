@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 )
 
 func moveReq(t *testing.T, h http.Handler, id, token, from, to string) (int, string) {
@@ -40,7 +43,7 @@ func TestMoveFileKeepsItsLink(t *testing.T) {
 // A folder moves as one: its entries re-root, and the entry page follows,
 // so the drop link keeps opening the page at its new place.
 func TestMoveFolderCarriesTheEntryPage(t *testing.T) {
-	h, st := newTestAPIStore(t)
+	h, b := newTestAPIBackend(t)
 	id := createDrop(t, h, "site")
 	uploadGetSlug(t, h, id, "site/index.html", "<html></html>")
 	uploadGetSlug(t, h, id, "site/style.css", "body{}")
@@ -50,12 +53,12 @@ func TestMoveFolderCarriesTheEntryPage(t *testing.T) {
 	if code, body := moveReq(t, h, id, testToken, "site", "www/site"); code != 200 {
 		t.Fatalf("move = %d %s", code, body)
 	}
-	sh, err := st.Get(id)
+	d, err := b.DB.Drop(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sh.Entry != "www/site/index.html" {
-		t.Errorf("entry = %q, want www/site/index.html", sh.Entry)
+	if d.Entry != "www/site/index.html" {
+		t.Errorf("entry = %q, want www/site/index.html", d.Entry)
 	}
 	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
 	if rec.Code != http.StatusFound && rec.Code != http.StatusSeeOther && rec.Code != http.StatusTemporaryRedirect {
@@ -156,14 +159,28 @@ func TestMoveFileRespectsTheSource(t *testing.T) {
 // live in slugs.json rather than the entries log: the thumbnail route must
 // recognise them, or the app's backfill of tiles answers 404 for every one.
 func TestThumbAcceptsALinkedEntry(t *testing.T) {
-	h, st, _ := linkedTestAPI(t)
-	sh := linkedDrop(t, st, "photo/2024")
-	slug := sh.Files[0].Slug
-	rec := doReq(t, h, "PUT", "/api/drops/"+sh.ID+"/thumbs/"+slug, testToken, string(aJPEG(t, 32, 24)))
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	h := New(b, "2.0.0", testDomain(t), nil)
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+		Folder: true, Sources: []string{"photo/2024"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slugs, err := b.DB.AssignSlugs(d.ID, []string{"a.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := slugs["a.jpg"]
+	rec := doReq(t, h, "PUT", "/api/drops/"+d.ID+"/thumbs/"+slug, testToken, string(aJPEG(t, 32, 24)))
 	if rec.Code != 204 {
 		t.Fatalf("put thumb for a linked entry = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "GET", "/thumb/"+sh.ID+"/"+slug, "", ""); rec.Code != 200 {
+	if rec := doReq(t, h, "GET", "/thumb/"+d.ID+"/"+slug, "", ""); rec.Code != 200 {
 		t.Fatalf("get thumb = %d", rec.Code)
 	}
 }
