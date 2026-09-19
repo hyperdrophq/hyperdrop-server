@@ -183,11 +183,12 @@ func qualify(alias, cols string) string {
 	return strings.Join(parts, ", ")
 }
 
-// fetchPage reads a whole listing page in five queries, whatever the page
-// size: the drop rows, the files window, the folders, the scheduled rows and
-// the sources. Each one drives json_each() over the id set and seeks the
-// child table's primary key, so the work is the page's rows and no more.
-// Drops come back in the order the index handed the ids over.
+// fetchPage reads a whole listing page in four batched queries (the drop
+// rows, the folders, the scheduled rows and the sources), each driving
+// json_each() over the id set and seeking the child table's primary key, plus
+// one bounded read per drop that shows files. Every read is limited to the
+// rows the page displays, so a drop of 100,000 files costs its window and not
+// its file count. Drops come back in the order the index handed the ids over.
 func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -221,46 +222,47 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 	// budget has left, and the files counter says how much of it the drop
 	// fills, so the whole page's windows are known before a file is read.
 	budget := pageFiles
-	windows := make([][2]any, 0, len(order))
+	type window struct {
+		d *Drop
+		n int
+	}
+	windows := make([]window, 0, len(order))
 	for _, d := range order {
-		window := maxFiles
-		if budget < window {
-			window = budget
+		n := maxFiles
+		if budget < n {
+			n = budget
 		}
-		take := min(window, d.FileCount)
+		take := min(n, d.FileCount)
 		budget -= take
 		if take > 0 {
-			windows = append(windows, [2]any{d.ID, window})
+			windows = append(windows, window{d: d, n: n})
 		}
 	}
 	if len(windows) > 0 {
-		spec, err := json.Marshal(windows)
+		// One prepared seek per drop down the (drop_id, path) primary key,
+		// stopped at the window: the drop's own file count never enters it.
+		stmt, err := tx.Prepare(`SELECT ` + fileCols + ` FROM files WHERE drop_id = ? ORDER BY path LIMIT ?`)
 		if err != nil {
 			return nil, err
 		}
-		rows, err = tx.Query(`SELECT `+fileCols+`, drop_id FROM (
-			SELECT `+qualify("f", fileCols)+`, f.drop_id, w.n AS n,
-				row_number() OVER (PARTITION BY f.drop_id ORDER BY f.path) AS rn
-			FROM (SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS n FROM json_each(?)) w
-			JOIN files f ON f.drop_id = w.id)
-			WHERE rn <= n ORDER BY drop_id, path`, string(spec))
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id string
-			f, err := scanFileRow(rows, &id)
+		defer stmt.Close()
+		for _, w := range windows {
+			rows, err := stmt.Query(w.d.ID, w.n)
 			if err != nil {
-				rows.Close()
 				return nil, err
 			}
-			if d := byID[id]; d != nil {
-				d.Files = append(d.Files, f)
+			for rows.Next() {
+				f, err := scanFileRow(rows)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+				w.d.Files = append(w.d.Files, f)
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
 		}
 	}
 

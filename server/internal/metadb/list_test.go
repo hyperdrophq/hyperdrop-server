@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -223,5 +224,73 @@ func TestListAttachesFoldersScheduledAndSourcesLikeDrop(t *testing.T) {
 	}
 	if bare := byID[plain.ID]; len(bare.Folders) != 0 || len(bare.Scheduled) != 0 || len(bare.Sources) != 0 {
 		t.Fatalf("a plain drop carries no child rows: %+v", bare)
+	}
+}
+
+// TestListWindowCostDoesNotScaleWithADropsFileCount pins that a page holding
+// one enormous drop pays for the window it shows, not for the drop's files.
+func TestListWindowCostDoesNotScaleWithADropsFileCount(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	small := mustDrop(t, db, CreateOptions{Name: "small", Owner: "alice", CreatedAt: at})
+	commit(t, db, small.ID, "a", 1)
+	middling := mustDrop(t, db, CreateOptions{Name: "middling", Owner: "alice", CreatedAt: at.Add(time.Second)})
+	commit(t, db, middling.ID, "b", 2)
+	big := mustDrop(t, db, CreateOptions{Name: "big", Owner: "alice", CreatedAt: at.Add(2 * time.Second)})
+	if err := db.write(func(tx *sql.Tx) error {
+		ins, err := tx.Prepare(`INSERT INTO files(drop_id, path, slug, size, pending) VALUES(?, ?, ?, 1, 1)`)
+		if err != nil {
+			return err
+		}
+		defer ins.Close()
+		for i := 0; i < 50000; i++ {
+			if _, err := ins.Exec(big.ID, fmt.Sprintf("f%06d.bin", i), newSlug()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := db.List(ListQuery{Owner: "alice", MaxFiles: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Drops) != 3 {
+		t.Fatalf("page holds %d drops, want 3", len(p.Drops))
+	}
+	got := p.Drops[0]
+	if got.ID != big.ID || len(got.Files) != 100 || !got.Truncated || got.FileCount != 50000 {
+		t.Fatalf("big row: id=%s files=%d truncated=%v count=%d", got.ID, len(got.Files), got.Truncated, got.FileCount)
+	}
+	want, err := db.DropCapped(big.ID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the page's window differs from DropCapped's:\npage %+v\ndrop %+v", got.Files[:3], want.Files[:3])
+	}
+	if len(p.Drops[1].Files) != 1 || len(p.Drops[2].Files) != 1 {
+		t.Fatalf("the ordinary rows kept their files: %d %d", len(p.Drops[1].Files), len(p.Drops[2].Files))
+	}
+
+	var ds []time.Duration
+	for i := 0; i < 5; i++ {
+		s := time.Now()
+		if _, err := db.List(ListQuery{Owner: "alice", MaxFiles: 100}); err != nil {
+			t.Fatal(err)
+		}
+		ds = append(ds, time.Since(s))
+	}
+	for i := 1; i < len(ds); i++ {
+		for j := i; j > 0 && ds[j] < ds[j-1]; j-- {
+			ds[j], ds[j-1] = ds[j-1], ds[j]
+		}
+	}
+	m := ds[len(ds)/2]
+	t.Logf("a page over a 50,000-file drop: median %v", m.Round(time.Microsecond))
+	if m > 50*time.Millisecond {
+		t.Errorf("median %v exceeds 50ms", m)
 	}
 }
