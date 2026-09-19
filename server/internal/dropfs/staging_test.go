@@ -192,3 +192,54 @@ func stagedHash(t *testing.T, f *FS, id, rel string) (size int64, sha string) {
 	sum := sha256.Sum256(data)
 	return int64(len(data)), hex.EncodeToString(sum[:])
 }
+
+// blockingReader yields one chunk and then blocks until it is released, so
+// a test can hold a copy open while another goroutine deletes the drop.
+type blockingReader struct {
+	chunk   []byte
+	started chan struct{}
+	release chan struct{}
+	done    bool
+}
+
+func (b *blockingReader) Read(p []byte) (int, error) {
+	if b.done {
+		return 0, io.EOF
+	}
+	n := copy(p, b.chunk)
+	close(b.started)
+	<-b.release
+	b.done = true
+	return n, nil
+}
+
+// The shared drop lock covers the steps that can recreate the directory
+// tree, not the copy, so a delete never waits behind a body that may stream
+// for hours.
+func TestRemoveDropDoesNotWaitBehindACopy(t *testing.T) {
+	f := openTest(t)
+	r := &blockingReader{chunk: []byte("head"), started: make(chan struct{}), release: make(chan struct{})}
+	wrote := make(chan error, 1)
+	go func() { _, err := f.Write(testID, "a", r); wrote <- err }()
+	<-r.started
+	removed := make(chan error, 1)
+	go func() { removed <- f.RemoveDrop(testID) }()
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatalf("RemoveDrop: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RemoveDrop waited for the copy to finish")
+	}
+	close(r.release)
+	if err := <-wrote; err != nil {
+		t.Logf("the copy into the deleted drop answered %v", err)
+	}
+	if _, err := f.Commit(testID, "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("commit after the delete: %v", err)
+	}
+	if exists(dropDir(f, testID)) {
+		t.Fatal("the copy recreated the drop directory")
+	}
+}

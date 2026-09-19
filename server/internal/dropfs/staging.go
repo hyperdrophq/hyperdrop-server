@@ -33,6 +33,27 @@ func removePart(r *os.Root, rel string) {
 	r.Remove(p + partSessionExt)
 }
 
+// stagePart takes the drop shared for exactly the steps that can recreate
+// its directory tree, the root and the part's open, and hands both back
+// with the lock already released: the copy that follows holds nothing, so a
+// RemoveDrop never waits behind a multi-GB body. Anything staged for rel
+// goes first, the fresh body replacing it.
+func (f *FS) stagePart(id, rel string) (*os.Root, *os.File, error) {
+	release := f.rlockDrop(id)
+	defer release()
+	root, err := f.ensureRoot(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	removePart(root, rel)
+	dst, err := openPart(root, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		root.Close()
+		return nil, nil, err
+	}
+	return root, dst, nil
+}
+
 // copyToFile copies src into f, then syncs and closes it, mapping ENOSPC to
 // ErrDiskFull. Callers decide the part's fate on error.
 func (f *FS) copyToFile(dst *os.File, src io.Reader) (int64, error) {
@@ -62,6 +83,12 @@ func (f *FS) diskFullErr() error {
 // sidecars, hashing as it copies so Commit needs no second read. Returns the
 // bytes written. A failed copy discards the part: a one-shot body has no
 // resume state worth keeping.
+//
+// The drop is held shared only while the part opens, never across the copy,
+// so a delete of the drop does not wait for the body. A RemoveDrop that
+// wins that race unlinks the part, the copy finishes into an unlinked
+// inode, the digest sidecar's write fails harmlessly and the Commit that
+// follows answers ErrNotFound through root.
 func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 	if f.ReadOnly() {
 		return 0, ErrReadOnly
@@ -71,18 +98,11 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
-	release := f.rlockDrop(id)
-	defer release()
-	root, err := f.ensureRoot(id)
+	root, dst, err := f.stagePart(id, rel)
 	if err != nil {
 		return 0, err
 	}
 	defer root.Close()
-	removePart(root, rel)
-	dst, err := openPart(root, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if err != nil {
-		return 0, err
-	}
 	h := sha256.New()
 	n, err := f.copyToFile(dst, io.TeeReader(f.touching(id, r), h))
 	if err != nil {
@@ -106,6 +126,12 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 // making the commit hash cover exactly those mixed bytes, so a foreign
 // resume is told its OWN resume point, 0, and a foreign fresh start takes
 // the path over, whole-file last-writer-wins.
+//
+// The drop is held shared only while the part opens, never across the copy,
+// so a delete of the drop does not wait for the chunk. A RemoveDrop that
+// wins that race unlinks the part, the copy finishes into an unlinked
+// inode, the digest sidecar's write fails harmlessly and the Commit that
+// follows answers ErrNotFound through root.
 func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session string) (int64, error) {
 	if f.ReadOnly() {
 		return 0, ErrReadOnly
@@ -118,36 +144,46 @@ func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session st
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
-	release := f.rlockDrop(id)
-	defer release()
-	root, err := f.ensureRoot(id)
+	var root *os.Root
+	var dst *os.File
+	err := func() error {
+		release := f.rlockDrop(id)
+		defer release()
+		var err error
+		if root, err = f.ensureRoot(id); err != nil {
+			return err
+		}
+		var cur int64
+		if fi, err := root.Stat(partRel(rel)); err == nil {
+			cur = fi.Size()
+		}
+		if cur > 0 && readPartSession(root, rel) != session {
+			if offset > 0 {
+				return &OffsetError{Offset: 0}
+			}
+			removePart(root, rel)
+			cur = 0
+		}
+		if offset != cur {
+			return &OffsetError{Offset: cur}
+		}
+		if dst, err = openPart(root, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND); err != nil {
+			return err
+		}
+		if offset == 0 {
+			// Stamp ownership before any byte lands, so a crash mid-copy can
+			// never leave an unowned partial a sessionless writer could adopt.
+			writePartSession(root, rel, session)
+		}
+		return nil
+	}()
 	if err != nil {
+		if root != nil {
+			root.Close()
+		}
 		return 0, err
 	}
 	defer root.Close()
-	var cur int64
-	if fi, err := root.Stat(partRel(rel)); err == nil {
-		cur = fi.Size()
-	}
-	if cur > 0 && readPartSession(root, rel) != session {
-		if offset > 0 {
-			return 0, &OffsetError{Offset: 0}
-		}
-		removePart(root, rel)
-		cur = 0
-	}
-	if offset != cur {
-		return 0, &OffsetError{Offset: cur}
-	}
-	dst, err := openPart(root, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
-	if err != nil {
-		return 0, err
-	}
-	if offset == 0 {
-		// Stamp ownership before any byte lands, so a crash mid-copy can
-		// never leave an unowned partial a sessionless writer could adopt.
-		writePartSession(root, rel, session)
-	}
 	h := loadPartDigest(root, rel, offset)
 	remaining := total - offset
 	// One byte past the declared remainder detects an oversized body.

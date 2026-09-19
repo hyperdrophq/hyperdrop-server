@@ -191,6 +191,12 @@ func (f *FS) IncomingBytes(kind, owner string) int64 {
 // a part the stale-part pass reclaims rather than a stray name under
 // files/. The staged copy stays: another path may name the same hash, and
 // the age sweep reclaims it.
+//
+// The drop is held shared only while the part opens and while the finish
+// creates the parent under files/, never across the copy, so a delete of
+// the drop does not wait for it. A RemoveDrop that wins that race unlinks
+// the part, the copy finishes into an unlinked inode and the finish fails
+// against a directory that is gone.
 func (f *FS) Adopt(kind, owner, hash, id, rel string) (int64, error) {
 	if f.ReadOnly() {
 		return 0, ErrReadOnly
@@ -212,27 +218,22 @@ func (f *FS) Adopt(kind, owner, hash, id, rel string) (int64, error) {
 	defer src.Close()
 	unlock := f.lockPath(id, rel)
 	defer unlock()
-	release := f.rlockDrop(id)
-	defer release()
-	root, err := f.ensureRoot(id)
+	// Anything staged for rel is discarded with the part's open: the
+	// adoption replaces it, and its digest and session sidecars describe
+	// bytes that are going. None is written for the copy, because the
+	// content was verified against its hash on the way into staging.
+	root, dst, err := f.stagePart(id, rel)
 	if err != nil {
 		return 0, err
 	}
 	defer root.Close()
-	// Anything staged for rel is discarded first: the adoption replaces it,
-	// and its digest and session sidecars describe bytes that are going.
-	// None is written for the copy, because the content was verified
-	// against its hash on the way into staging.
-	removePart(root, rel)
-	dst, err := openPart(root, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if err != nil {
-		return 0, err
-	}
 	n, err := f.copyToFile(dst, f.touching(id, src))
 	if err != nil {
 		removePart(root, rel)
 		return 0, err
 	}
+	release := f.rlockDrop(id)
+	defer release()
 	final := fileRel(rel)
 	if err := root.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return 0, pathErr(err)
