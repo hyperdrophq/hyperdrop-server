@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // thumbsDirName holds a media drop's gallery thumbnails, one JPEG per file
@@ -115,6 +116,39 @@ func (s *Store) Thumb(id, slug string) ([]byte, error) {
 		return nil, ErrNoThumb
 	}
 	return data, err
+}
+
+// ThumbTimes reports which of a drop's files have a thumbnail and when each
+// tile was written, so a caller can tell a tile older than the file it stands
+// for (a linked file overwritten on the NAS) from a current one. A drop that
+// never held one answers an empty map and no error.
+func (s *Store) ThumbTimes(id string) (map[string]time.Time, error) {
+	if !ValidID(id) {
+		return nil, ErrNotFound
+	}
+	entries, err := os.ReadDir(filepath.Join(s.dropDir(id), thumbsDirName))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]time.Time{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		slug, ok := strings.CutSuffix(e.Name(), ".jpg")
+		if !ok || !ValidSlug(slug) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out[slug] = info.ModTime()
+	}
+	return out, nil
 }
 
 // ThumbSlugs reports which of a drop's files have a thumbnail. A drop that

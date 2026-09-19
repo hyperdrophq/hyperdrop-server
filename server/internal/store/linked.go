@@ -171,6 +171,13 @@ func (s *Store) alignLinkedSlugs(id string, sh Drop, prefixed bool) error {
 	}
 	moved := map[string]string{}
 	changed := false
+	// Entries that stay first, then the ones that move over them: a key
+	// present in both forms keeps the slug links were copied with.
+	for rel, slug := range m.Slugs {
+		if (prefixed && strings.HasPrefix(rel, base)) || (!prefixed && !strings.HasPrefix(rel, base)) {
+			moved[rel] = slug
+		}
+	}
 	for rel, slug := range m.Slugs {
 		key := rel
 		if prefixed && !strings.HasPrefix(rel, base) {
@@ -180,8 +187,8 @@ func (s *Store) alignLinkedSlugs(id string, sh Drop, prefixed bool) error {
 		}
 		if key != rel {
 			changed = true
+			moved[key] = slug
 		}
-		moved[key] = slug
 	}
 	if !changed {
 		return nil

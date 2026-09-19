@@ -2,8 +2,11 @@ package api
 
 import (
 	"archive/tar"
+	"time"
+
 	"bytes"
 	"encoding/json"
+	"hyperdrop/server/internal/store"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -337,5 +340,77 @@ func TestAProtectedThumbLoadsAsAnImageAndNotAsAScriptRead(t *testing.T) {
 	h.ServeHTTP(rec2, fileReq(path, "empty", "cors", cookies))
 	if bytes.Equal(rec2.Body.Bytes(), jpg) {
 		t.Error("a scripted fetch() was handed the protected tile")
+	}
+}
+
+// The owner's drop view says which files already have a tile, so the client
+// that derives tiles plans only the files still wanting one instead of
+// reading a whole NAS gallery back on every launch.
+func TestTheOwnerViewSaysWhichFilesHaveATile(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := mediaDropWithFile(t, h, "a.jpg", "pretend-photo")
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/b.jpg", testToken, "another")
+	if rec.Code != 201 && rec.Code != 200 {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	flags := func() map[string]bool {
+		rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+		if rec.Code != 200 {
+			t.Fatalf("get = %d %s", rec.Code, rec.Body)
+		}
+		var sh struct {
+			Files []struct {
+				Path     string `json:"path"`
+				HasThumb bool   `json:"hasThumb"`
+			} `json:"files"`
+		}
+		json.Unmarshal(rec.Body.Bytes(), &sh)
+		out := map[string]bool{}
+		for _, f := range sh.Files {
+			out[f.Path] = f.HasThumb
+		}
+		return out
+	}
+	if got := flags(); got["a.jpg"] || got["b.jpg"] {
+		t.Fatalf("before any tile: %v", got)
+	}
+	rec = doReq(t, h, "PUT", "/api/drops/"+id+"/thumbs/"+slug, testToken, string(aJPEG(t, 8, 8)))
+	if rec.Code != 204 {
+		t.Fatalf("put thumb = %d %s", rec.Code, rec.Body)
+	}
+	if got := flags(); !got["a.jpg"] || got["b.jpg"] {
+		t.Fatalf("after tiling a.jpg: %v", got)
+	}
+	// The flag is omitted, never written false: the row stays as small as
+	// it was for every file without a tile.
+	rec = doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	if strings.Contains(rec.Body.String(), `"hasThumb":false`) {
+		t.Fatal("a file without a tile carries hasThumb:false")
+	}
+}
+
+// A stored file's bytes never change under their slug, so any tile is
+// current; a linked file is overwritten in place on the NAS, so a tile older
+// than the file's modification time is stale and the file wants a new one.
+func TestALinkedTileOlderThanItsFileIsNotCurrent(t *testing.T) {
+	tileAt := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
+	older := tileAt.Add(-time.Hour)
+	newer := tileAt.Add(time.Hour)
+	tiles := map[string]time.Time{"s": tileAt}
+	cases := []struct {
+		name string
+		f    store.FileEntry
+		want bool
+	}{
+		{"no tile", store.FileEntry{Slug: "x"}, false},
+		{"stored, any age", store.FileEntry{Slug: "s", CommittedAt: &newer}, true},
+		{"linked, file older than tile", store.FileEntry{Slug: "s", Linked: true, CommittedAt: &older}, true},
+		{"linked, file rewritten after the tile", store.FileEntry{Slug: "s", Linked: true, CommittedAt: &newer}, false},
+		{"linked, no date", store.FileEntry{Slug: "s", Linked: true}, true},
+	}
+	for _, c := range cases {
+		if got := thumbCurrent(c.f, tiles); got != c.want {
+			t.Errorf("%s: thumbCurrent = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

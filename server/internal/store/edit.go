@@ -242,7 +242,16 @@ func (s *Store) UpdateDrop(id string, opts UpdateOptions) (Drop, error) {
 			return Drop{}, err
 		}
 		next.Files = stored
-		if err := s.alignLinkedSlugs(id, sh, next.LinkedPrefixed()); err != nil {
+		// The map is keyed under ONE source's base name or bare: the side of
+		// the change that has exactly one source names it (a second source
+		// joining prefixes the first one's entries, the last extra leaving
+		// un-prefixes the one that stays). With one source on neither side
+		// nothing moves.
+		single := sh
+		if len(next.SourceList()) == 1 {
+			single = next
+		}
+		if err := s.alignLinkedSlugs(id, single, next.LinkedPrefixed()); err != nil {
 			return Drop{}, err
 		}
 		sh.Sources, sh.Source = next.Sources, next.Source

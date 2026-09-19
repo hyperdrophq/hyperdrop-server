@@ -656,6 +656,12 @@ type fileOut struct {
 	// Filled on CATCHES only, by toDropOut: an owner's own upload
 	// session is theirs and has no business on the wire.
 	UploadedBy string `json:"uploadedBy,omitempty"`
+	// HasThumb says a gallery tile (thumbs/<slug>.jpg) stands for this file
+	// and is at least as new as the file: the client derives tiles and
+	// needs to know which files still want one, without reading the drop
+	// back. Filled by resolvedRow on a MEDIA drop's owner view only; public
+	// pages read the tiles themselves.
+	HasThumb bool `json:"hasThumb,omitempty"`
 }
 
 func toFileOut(f store.FileEntry) fileOut {
@@ -672,7 +678,33 @@ func (h *handler) resolvedRow(sh store.Drop, withOwner bool) dropOut {
 	so := toDropOut(sh, withOwner)
 	so.HasPoster = h.st.HasPoster(sh.ID)
 	so.Incoming = h.incomingFor(sh)
+	if sh.Media {
+		// One directory read per drop view, never per file, the way the
+		// gallery page reads its tiles.
+		if tiles, err := h.st.ThumbTimes(sh.ID); err == nil {
+			for i := range so.Files {
+				so.Files[i].HasThumb = thumbCurrent(sh.Files[i], tiles)
+			}
+		}
+	}
 	return so
+}
+
+// thumbCurrent answers whether the tile written for f still stands for it.
+// A stored file's bytes never change under its slug (a replace prunes the
+// tile with the row it hands on), so any tile is current; a linked file is
+// the NAS's own file and can be overwritten in place, so its tile counts
+// only while it is no older than the file's modification time, which the
+// walk reports as CommittedAt.
+func thumbCurrent(f store.FileEntry, tiles map[string]time.Time) bool {
+	at, ok := tiles[f.Slug]
+	if !ok {
+		return false
+	}
+	if f.Linked && f.CommittedAt != nil && at.Before(*f.CommittedAt) {
+		return false
+	}
+	return true
 }
 
 func toDropOut(sh store.Drop, withOwner bool) dropOut {

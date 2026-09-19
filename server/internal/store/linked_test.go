@@ -444,3 +444,43 @@ func TestAStoredFileShadowsALinkedEntryOfItsName(t *testing.T) {
 		t.Fatalf("served %q, want the upload", b)
 	}
 }
+
+// A second source prefixes the first one's entries under its base name and
+// the slug map follows; the extra source leaving un-prefixes them, and the
+// map has to follow back, or every entry is minted a new slug and every
+// link copied while the drop had one source dies.
+func TestRemovingTheExtraSourceKeepsTheFirstSourcesSlugs(t *testing.T) {
+	s, _ := linkedFixture(t)
+	sh, err := s.CreateDrop(CreateOptions{Name: "trip", Source: "photo/2024", Folder: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slugOf := func(path string) string {
+		got, err := s.Get(sh.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range got.Files {
+			if f.Path == path {
+				return f.Slug
+			}
+		}
+		t.Fatalf("%s is not listed in %v", path, linkedPaths(got))
+		return ""
+	}
+	bare := slugOf("a.jpg")
+	if _, err := s.UpdateDrop(sh.ID, UpdateOptions{SetSources: true,
+		Sources: []string{"photo/2024", "photo/one.txt"}, SourcesFolder: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := slugOf("2024/a.jpg"); got != bare {
+		t.Fatalf("prefixed slug %s, want the bare one %s", got, bare)
+	}
+	if _, err := s.UpdateDrop(sh.ID, UpdateOptions{SetSources: true,
+		Sources: []string{"photo/2024"}, SourcesFolder: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := slugOf("a.jpg"); got != bare {
+		t.Fatalf("slug after the extra source left is %s, want %s", got, bare)
+	}
+}
