@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func stage(t *testing.T, f *FS, id, rel, body string) {
@@ -224,9 +223,9 @@ func TestRenameMovesFilesAndSubtrees(t *testing.T) {
 func TestRemoveDropTakesTheDirectoryAndAStaleCommitCannotResurrectIt(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a", "x")
-	f.resMu.Lock()
-	f.reservations[testID] = reservation{bytes: 10, lastActivity: time.Now()}
-	f.resMu.Unlock()
+	if err := f.Reserve(testID, 10); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.RemoveDrop(testID); err != nil {
 		t.Fatal(err)
 	}

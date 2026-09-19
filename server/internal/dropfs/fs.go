@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"hyperdrop/server/internal/dropid"
@@ -273,27 +272,4 @@ func CopyBuffer(dst io.Writer, src io.Reader) (int64, error) {
 	bp := copyBufs.Get().(*[]byte)
 	defer copyBufs.Put(bp)
 	return io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, *bp)
-}
-
-// statfsSpace reads the filesystem stats for dir. Field widths differ
-// between darwin and Linux, hence the explicit conversions.
-func statfsSpace(dir string) (free, total int64, err error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0, 0, err
-	}
-	bsize := int64(st.Bsize)
-	return int64(st.Bavail) * bsize, int64(st.Blocks) * bsize, nil
-}
-
-type reservation struct {
-	bytes        int64
-	lastActivity time.Time
-}
-
-// ReleaseReservation drops a drop's hold.
-func (f *FS) ReleaseReservation(dropID string) {
-	f.resMu.Lock()
-	delete(f.reservations, dropID)
-	f.resMu.Unlock()
 }

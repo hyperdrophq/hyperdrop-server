@@ -1,0 +1,197 @@
+package dropfs
+
+import (
+	"fmt"
+	"syscall"
+	"time"
+
+	"hyperdrop/server/internal/bytefmt"
+)
+
+const (
+	// reservationIdle: a hold with no upload activity this long is dropped
+	// by the housekeeping sweep, so a crashed client cannot pin space.
+	reservationIdle = 15 * time.Minute
+	// reserveFloorBytes: on real disks the percentage reserve gets an
+	// absolute floor, because logs, package caches and journal growth do
+	// not scale with disk size. Applied only above 4 GiB, so small test
+	// filesystems keep the pure percentage.
+	reserveFloorBytes int64 = 1 << 30
+)
+
+type reservation struct {
+	bytes        int64
+	lastActivity time.Time
+}
+
+// statfsSpace reads the filesystem stats for dir. Field widths differ
+// between darwin and Linux, hence the explicit conversions.
+func statfsSpace(dir string) (free, total int64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, 0, err
+	}
+	bsize := int64(st.Bsize)
+	return int64(st.Bavail) * bsize, int64(st.Blocks) * bsize, nil
+}
+
+// Space is the disk holding the data directory.
+type Space struct {
+	Total, Used, Free int64
+	// Reserve is the bytes kept free for the system: the larger of the
+	// percentage and, on real disks, the 1 GiB floor.
+	Reserve int64
+}
+
+// Space reports the disk. The caller adds what the drops hold from the
+// database's counters.
+func (f *FS) Space() (Space, error) {
+	free, total, err := f.DiskSpace(f.dataDir)
+	if err != nil {
+		return Space{}, err
+	}
+	return Space{Total: total, Used: total - free, Free: free, Reserve: f.systemReserve(total)}, nil
+}
+
+// systemReserve is the bytes kept free for the system.
+func (f *FS) systemReserve(total int64) int64 {
+	if f.ReservePercent <= 0 {
+		return 0
+	}
+	r := total * int64(f.ReservePercent) / 100
+	if total > 4*reserveFloorBytes && r < reserveFloorBytes {
+		r = reserveFloorBytes
+	}
+	return r
+}
+
+// reservedByOthers sums live holds except the given drop's own.
+func (f *FS) reservedByOthers(dropID string) int64 {
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	var sum int64
+	for id, r := range f.reservations {
+		if id != dropID && time.Since(r.lastActivity) <= reservationIdle {
+			sum += r.bytes
+		}
+	}
+	return sum
+}
+
+// Reserve admits an upload of bytes for the drop against the disk: free
+// space minus what other uploads in progress were promised minus the
+// system reserve. Re-reserving replaces the drop's existing hold. A failing
+// probe never blocks; the write itself fails if the disk is truly full.
+//
+// The sum of other holds and the recording of this one happen under ONE
+// resMu hold: as separate steps, two creations racing into the last usable
+// bytes each sum "nothing promised yet" and are both admitted. The disk
+// probe stays outside the lock; a syscall's answer does not change with it.
+func (f *FS) Reserve(dropID string, bytes int64) error {
+	if bytes <= 0 {
+		return nil
+	}
+	haveProbe := false
+	var free, total int64
+	if f.DiskSpace != nil {
+		if fr, tot, err := f.DiskSpace(f.dataDir); err == nil {
+			free, total, haveProbe = fr, tot, true
+		}
+	}
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	if haveProbe {
+		var promised int64
+		for id, r := range f.reservations {
+			if id != dropID && time.Since(r.lastActivity) <= reservationIdle {
+				promised += r.bytes
+			}
+		}
+		usable := free - promised - f.systemReserve(total)
+		if bytes > usable {
+			if promised > 0 {
+				return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
+					ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(promised), fmtBytes(bytes))
+			}
+			return fmt.Errorf("%w: it has %s usable and this upload needs %s. Free up space, or move to a bigger server",
+				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
+		}
+	}
+	f.reservations[dropID] = reservation{bytes: bytes, lastActivity: time.Now()}
+	return nil
+}
+
+// CheckSpace rejects a write of a known size that would push free disk
+// below the reserve, counting other drops' holds. A negative size means
+// unknown and skips the check; a failing probe never blocks.
+func (f *FS) CheckSpace(dropID string, bytes int64) error {
+	if f.ReservePercent <= 0 || bytes < 0 || f.DiskSpace == nil {
+		return nil
+	}
+	free, total, err := f.DiskSpace(f.dataDir)
+	if err != nil {
+		return nil
+	}
+	if free-bytes-f.reservedByOthers(dropID) < f.systemReserve(total) {
+		return f.diskFullErr()
+	}
+	return nil
+}
+
+// TouchReservation marks upload activity so a live upload's hold never
+// expires under it.
+func (f *FS) TouchReservation(dropID string) {
+	f.resMu.Lock()
+	if r, ok := f.reservations[dropID]; ok {
+		r.lastActivity = time.Now()
+		f.reservations[dropID] = r
+	}
+	f.resMu.Unlock()
+}
+
+// ConsumeReservation shrinks a drop's hold by bytes that have landed on
+// disk, so committed files are not double-counted, on disk and in the hold,
+// against other uploads' admission. The hold is deleted at 0.
+func (f *FS) ConsumeReservation(dropID string, bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	r, ok := f.reservations[dropID]
+	if !ok {
+		return
+	}
+	if r.bytes -= bytes; r.bytes <= 0 {
+		delete(f.reservations, dropID)
+		return
+	}
+	r.lastActivity = time.Now()
+	f.reservations[dropID] = r
+}
+
+// ReleaseReservation drops a drop's hold.
+func (f *FS) ReleaseReservation(dropID string) {
+	f.resMu.Lock()
+	delete(f.reservations, dropID)
+	f.resMu.Unlock()
+}
+
+// SweepReservations drops idle holds and reports how many went.
+func (f *FS) SweepReservations() int {
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	n := 0
+	for id, r := range f.reservations {
+		if time.Since(r.lastActivity) > reservationIdle {
+			delete(f.reservations, id)
+			n++
+		}
+	}
+	return n
+}
+
+// fmtBytes renders a size the way a person reads one: decimal units,
+// matching the app's own formatter, so a refusal and the app agree on the
+// number.
+func fmtBytes(b int64) string { return bytefmt.Decimal(b) }
