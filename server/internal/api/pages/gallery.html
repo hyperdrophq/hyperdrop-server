@@ -55,7 +55,11 @@ h1{font-size:19px;margin:0;letter-spacing:-.01em;overflow-wrap:anywhere}
 select{min-height:34px;padding:0 9px;font:inherit;font-size:13.5px;
   color:inherit;background:var(--chip);border:1px solid transparent;border-radius:9px}
 select:focus{outline:2px solid var(--sky);outline-offset:1px}
-.ghead{font-size:14px;font-weight:600;margin:22px 0 9px;color:var(--muted)}
+/* A section title, not a caption: at the muted grey the bar's own subtitle
+   uses it read as a label on the grid rather than a break in it, which a
+   gallery of ninety months is mostly made of. */
+.ghead{font-size:17px;font-weight:700;letter-spacing:-.01em;
+       margin:28px 0 10px;color:var(--ink)}
 .ghead:first-child{margin-top:0}
 .grid{display:flex;flex-wrap:wrap;gap:var(--gap)}
 .grid::after{content:"";flex-grow:999999}
