@@ -15,7 +15,7 @@ var (
 	ErrCatchFull          = errors.New("catch is full")
 	ErrConflict           = errors.New("conflict")
 	ErrSchemaTooNew       = errors.New("data schema is newer than this server: deploy the current server version")
-	ErrSchemaTooOld       = errors.New("data schema predates this server: use a fresh data directory")
+	ErrSchemaTooOld       = errors.New("data schema predates this server and has no upgrade step: install onto a fresh data directory")
 	ErrOldVolume          = errors.New("this data directory was written by a 2.x server: stop the service, move the directory aside and install 3.0.0 into a fresh one")
 	ErrUserNotFound       = errors.New("user not found")
 	ErrExists             = errors.New("user already exists")
@@ -37,7 +37,7 @@ var (
 )
 
 const (
-	SchemaVersion       = 4
+	SchemaVersion       = 5
 	RoleAdmin           = "admin"
 	RoleUser            = "user"
 	DefaultAdminName    = "admin"

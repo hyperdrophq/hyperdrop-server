@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/metadb/metadbtest"
 	"hyperdrop/server/internal/totp"
 
 	_ "modernc.org/sqlite"
@@ -486,5 +487,33 @@ func TestAFreeNameNeedingIPNamesItselfNotDomain(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "HYPERDROP_DOMAIN=") {
 		t.Errorf("error names HYPERDROP_DOMAIN, which this operator never set: %v", err)
+	}
+}
+
+// checkschema answers 0 for a volume this binary can UPGRADE, and leaves the
+// stamp where it is: it runs while the previous server is still serving the
+// volume, and a rollback restarts that server against whatever stamp it finds.
+func TestRunCheckSchemaAcceptsAnUpgradableVolumeWithoutUpgradingIt(t *testing.T) {
+	dir := t.TempDir()
+	if err := metadbtest.WriteStamp4Volume(dir); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCheckSchema(dir); code != 0 {
+		t.Fatalf("stamp-4 volume exit = %d, want 0", code)
+	}
+	if code := runCheckDB(dir); code != 0 {
+		t.Fatalf("checkdb on a stamp-4 volume exit = %d, want 0", code)
+	}
+	raw, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var v int
+	if err := raw.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v != 4 {
+		t.Fatalf("checkschema moved the stamp to %d", v)
 	}
 }

@@ -2,8 +2,9 @@ package metadb
 
 // schemaSQL is the whole schema for a fresh database: every table, its
 // indexes, and the triggers that keep owner_stats and the drops row totals
-// in O(1). Applied once, inside the same transaction that stamps
-// PRAGMA user_version.
+// in O(1). Applied once, inside the same transaction that stamps PRAGMA
+// user_version. A volume at an older stamp is carried forward by
+// schemaSteps instead.
 const schemaSQL = `
 CREATE TABLE users (
   username           TEXT PRIMARY KEY,
@@ -52,6 +53,7 @@ CREATE TABLE drops (
   media         INTEGER NOT NULL DEFAULT 0,      -- opens: gallery
   listing       INTEGER NOT NULL DEFAULT 0,      -- opens: listing
   catch         INTEGER NOT NULL DEFAULT 0,
+  text          INTEGER NOT NULL DEFAULT 0,      -- a text drop: one text file, opened as that file
   note          TEXT NOT NULL DEFAULT '',        -- catch only
   closed        INTEGER NOT NULL DEFAULT 0,
   max_bytes     INTEGER NOT NULL DEFAULT 0,
@@ -66,7 +68,10 @@ CREATE TABLE drops (
   bytes         INTEGER NOT NULL DEFAULT 0,      -- committed bytes, kept by the files triggers
   committed     INTEGER NOT NULL DEFAULT 0,      -- committed file count
   files         INTEGER NOT NULL DEFAULT 0,      -- including pending
-  CHECK ((entry <> '') + media + listing <= 1)   -- one View answer, enforced by the database
+  visitors      INTEGER NOT NULL DEFAULT 0,      -- distinct visitor tokens, kept by the visitors triggers
+  CHECK ((entry <> '') + media + listing <= 1),  -- one View answer, enforced by the database
+  CHECK (text + catch <= 1),                     -- a text drop is never a catch
+  CHECK (text = 0 OR (entry = '' AND media = 0 AND listing = 0))  -- a text drop opens as its file
 ) STRICT, WITHOUT ROWID;
 
 -- catch sits beside owner because every listing filters on it: without it an
@@ -197,5 +202,46 @@ CREATE TRIGGER drops_ad AFTER DELETE ON drops BEGIN
 END;
 CREATE TRIGGER drops_au AFTER UPDATE OF bytes, committed ON drops BEGIN
   UPDATE owner_stats SET bytes = bytes - old.bytes + new.bytes, committed = committed - old.committed + new.committed WHERE owner = new.owner;
+END;
+
+CREATE TABLE visitors (                          -- one row per distinct visitor token, per drop
+  drop_id TEXT NOT NULL REFERENCES drops ON DELETE CASCADE,
+  token   BLOB NOT NULL,                         -- HMAC of the visitor cookie or of address plus User-Agent
+  PRIMARY KEY (drop_id, token)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER visitors_ai AFTER INSERT ON visitors BEGIN
+  UPDATE drops SET visitors = visitors + 1 WHERE id = new.drop_id;
+END;
+CREATE TRIGGER visitors_ad AFTER DELETE ON visitors BEGIN
+  UPDATE drops SET visitors = visitors - 1 WHERE id = old.drop_id;
+END;
+`
+
+// schemaSteps holds, for each stamp it knows, the SQL that carries a
+// database from that stamp to the next one. ensureSchema runs the steps from
+// the volume's stamp up to SchemaVersion inside the one transaction that
+// restamps it, so a crash mid-upgrade leaves the old stamp and the old
+// schema. SQLite cannot add a CHECK constraint to an existing table, so the
+// two text CHECKs above exist on fresh volumes only; the rules they state are
+// enforced in Go (validateCreate, applyUpdate) for every volume.
+var schemaSteps = map[int]string{
+	4: schemaStep4to5,
+}
+
+// schemaStep4to5 adds the visitors table and its counter, and the text kind.
+const schemaStep4to5 = `
+CREATE TABLE visitors (
+  drop_id TEXT NOT NULL REFERENCES drops ON DELETE CASCADE,
+  token   BLOB NOT NULL,
+  PRIMARY KEY (drop_id, token)
+) STRICT, WITHOUT ROWID;
+ALTER TABLE drops ADD COLUMN visitors INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE drops ADD COLUMN text INTEGER NOT NULL DEFAULT 0;
+CREATE TRIGGER visitors_ai AFTER INSERT ON visitors BEGIN
+  UPDATE drops SET visitors = visitors + 1 WHERE id = new.drop_id;
+END;
+CREATE TRIGGER visitors_ad AFTER DELETE ON visitors BEGIN
+  UPDATE drops SET visitors = visitors - 1 WHERE id = old.drop_id;
 END;
 `

@@ -355,14 +355,17 @@ func pairedCertificateOwed(names []string, fileOrigin string) bool {
 }
 
 // runCheckSchema powers the `checkschema` subcommand the provisioner runs
-// against the data volume before replacing the running server. Exit codes:
+// against the data volume before replacing the running server. It opens the
+// volume as it is: a stamp the serving process can upgrade answers 0 and is
+// left at its stamp, because the previous server is still serving it and a
+// rollback restarts that server. Exit codes:
 //
-//	0: this binary can open the data
+//	0: this binary can serve the data, upgrading it at its first start where needed
 //	3: the data is newer than this binary knows (the client app is out of date)
 //	1: the data directory could not be opened, including a volume written
 //	   by a 2.x server, which needs a fresh directory
 func runCheckSchema(dataDir string) int {
-	db, err := metadb.Open(dataDir)
+	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "checkschema: %v\n", err)
 		if errors.Is(err, metadb.ErrSchemaTooNew) {
@@ -388,7 +391,7 @@ func runResetAdmin(dataDir, name, password string) int {
 		fmt.Fprintln(os.Stderr, "resetadmin: HYPERDROP_ADMIN_PASSWORD is not set")
 		return 2
 	}
-	db, err := metadb.Open(dataDir)
+	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "resetadmin:", err)
 		return 1
@@ -426,7 +429,7 @@ func runAdmins(dataDir string) int {
 		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
 		return 1
 	}
-	db, err := metadb.Open(dataDir)
+	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
 		return 1
@@ -453,7 +456,7 @@ func runReset2FA(dataDir, account string) int {
 		fmt.Fprintln(os.Stderr, "reset2fa: usage: hyperdrop-server reset2fa <account>")
 		return 2
 	}
-	db, err := metadb.Open(dataDir)
+	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
 		return 1
@@ -484,7 +487,7 @@ func runReset2FA(dataDir, account string) int {
 // operator who suspects the volume. Exit 3 keeps checkschema's meaning for a
 // database newer than this binary.
 func runCheckDB(dataDir string) int {
-	db, err := metadb.Open(dataDir)
+	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "checkdb: %v\n", err)
 		if errors.Is(err, metadb.ErrSchemaTooNew) {

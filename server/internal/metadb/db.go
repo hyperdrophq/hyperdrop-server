@@ -40,9 +40,23 @@ func dsn(path string, immediate bool) string {
 	return s
 }
 
-// Open opens or creates <dataDir>/hyperdrop.db. A directory holding a 2.x
-// `schema` file is refused before anything is created.
-func Open(dataDir string) (*DB, error) {
+// Open opens or creates <dataDir>/hyperdrop.db and carries an older stamp
+// forward through schemaSteps. It is what the serving process calls. A
+// directory holding a 2.x `schema` file is refused before anything is
+// created.
+func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
+
+// OpenAsIs opens the database without changing its stamp: a stamp the ladder
+// knows is accepted and left for the serving process to upgrade. The operator
+// subcommands (checkschema, checkdb, admins, resetadmin, reset2fa) use it
+// because the provisioner runs them while the previous server still serves
+// the volume, and a rollback restarts that server against whatever stamp it
+// finds. A *DB opened this way answers the account tables, whose shape every
+// stamp the ladder knows shares; a drops read against an unupgraded volume
+// fails on the columns it lacks.
+func OpenAsIs(dataDir string) (*DB, error) { return open(dataDir, false) }
+
+func open(dataDir string, upgrade bool) (*DB, error) {
 	if _, err := os.Stat(filepath.Join(dataDir, "schema")); err == nil {
 		return nil, ErrOldVolume
 	}
@@ -63,14 +77,19 @@ func Open(dataDir string) (*DB, error) {
 	}
 	r.SetMaxOpenConns(8)
 	db := &DB{w: w, r: r, subs: map[chan struct{}]struct{}{}}
-	if err := db.ensureSchema(); err != nil {
+	if err := db.ensureSchema(upgrade); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
 }
 
-func (db *DB) ensureSchema() error {
+// ensureSchema brings the stamp to SchemaVersion: a fresh database gets the
+// whole schema, an older stamp runs each step in order, both inside the one
+// transaction that restamps. With upgrade false an older stamp the ladder
+// knows is accepted untouched. A stamp above SchemaVersion, and one below it
+// with no step, are refused.
+func (db *DB) ensureSchema(upgrade bool) error {
 	return db.write(func(tx *sql.Tx) error {
 		var v int
 		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
@@ -83,14 +102,30 @@ func (db *DB) ensureSchema() error {
 			if _, err := tx.Exec(schemaSQL); err != nil {
 				return fmt.Errorf("apply schema: %w", err)
 			}
-			_, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion))
-			return err
+			return stamp(tx, SchemaVersion)
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)
-		default:
-			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooOld, v)
 		}
+		for from := v; from < SchemaVersion; from++ {
+			if _, ok := schemaSteps[from]; !ok {
+				return fmt.Errorf("%w (stamp %d)", ErrSchemaTooOld, v)
+			}
+		}
+		if !upgrade {
+			return nil
+		}
+		for from := v; from < SchemaVersion; from++ {
+			if _, err := tx.Exec(schemaSteps[from]); err != nil {
+				return fmt.Errorf("upgrade schema from stamp %d to %d: %w", from, from+1, err)
+			}
+		}
+		return stamp(tx, SchemaVersion)
 	})
+}
+
+func stamp(tx *sql.Tx, v int) error {
+	_, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, v))
+	return err
 }
 
 // Close closes both handles. The last connection to close checkpoints the WAL.
