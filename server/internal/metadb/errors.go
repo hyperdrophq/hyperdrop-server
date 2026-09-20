@@ -46,3 +46,7 @@ const (
 	ChangesRetention    = 30 * 24 * time.Hour
 	lastUsedGranularity = time.Hour
 )
+
+// MaxVisitorsPerDrop bounds the visitors rows one drop accumulates; past it a
+// new token writes nothing. A variable so a test can lower it.
+var MaxVisitorsPerDrop = 100000

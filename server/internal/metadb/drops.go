@@ -54,6 +54,7 @@ type Drop struct {
 	ModifiedAt, ExpiresAt *time.Time
 	Bytes                 int64
 	Committed, FileCount  int // the counters, always filled
+	Visitors              int // distinct visitor tokens, kept by the visitors triggers
 	Files                 []File
 	Truncated             bool // Files may be a window; then Truncated is true
 	Folders               []string
@@ -91,7 +92,7 @@ type CreateOptions struct {
 func newSlug() string { return dropid.NewSlug() }
 
 const dropCols = `id, owner, name, folder, entry, media, listing, catch, note, closed, max_bytes, max_files,
-	notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files`
+	notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files, visitors`
 
 // rowScanner is what *sql.Row and *sql.Rows have in common, so one column
 // mapping serves a single-row read and a batched one.
@@ -107,7 +108,7 @@ func scanDropRow(sc rowScanner) (Drop, error) {
 	if err := sc.Scan(
 		&d.ID, &d.Owner, &d.Name, &d.Folder, &d.Entry, &d.Media, &d.Listing, &d.Catch, &d.Note, &d.Closed,
 		&d.MaxBytes, &d.MaxFiles, &d.NotifyOff, &seen, &pw, &d.PasswordGen, &created, &modified, &expires,
-		&d.Bytes, &d.Committed, &d.FileCount); err != nil {
+		&d.Bytes, &d.Committed, &d.FileCount, &d.Visitors); err != nil {
 		return Drop{}, err
 	}
 	d.SeenAt, d.ModifiedAt, d.ExpiresAt = fromNSPtr(seen), fromNSPtr(modified), fromNSPtr(expires)
