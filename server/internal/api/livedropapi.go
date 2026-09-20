@@ -70,7 +70,7 @@ func liveDropView(rec livedrop.Record) dropView {
 		ID: rec.ID, Name: rec.Name, Owner: rec.Owner, Folder: rec.Folder,
 		CreatedAt: rec.CreatedAt, PasswordHash: rec.PasswordHash,
 		PasswordGen: 1, Listing: rec.Listing, Media: rec.Media,
-		Entry: rec.Entry, ExpiresAt: rec.ExpiresAt,
+		Entry: rec.Entry, ExpiresAt: rec.ExpiresAt, Visitors: rec.Visitors,
 	}, LiveDrop: true}
 	for _, f := range rec.Files {
 		mt := f.MTime
@@ -215,7 +215,7 @@ func (h *handler) liveDropPollJobs(w http.ResponseWriter, r *http.Request) {
 	if offers == nil {
 		offers = []livedrop.Offer{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": offers})
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": offers, "visitors": h.liveDropReg.Visitors(id)})
 }
 
 // liveDropSendJob streams the sharer's PUT/POST body straight into the waiting

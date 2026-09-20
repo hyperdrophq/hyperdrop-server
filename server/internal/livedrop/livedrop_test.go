@@ -127,3 +127,33 @@ func TestDeleteChecksOwner(t *testing.T) {
 		t.Fatal("drop still there after delete")
 	}
 }
+
+func TestVisitCountsDistinctTokensUpToTheCap(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	g.cfg.MaxVisitors = 2
+	rec, err := g.Create(Record{Owner: "amy", Files: []File{{Path: "a.txt", Size: 3}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b, c [32]byte
+	a[0], b[0], c[0] = 1, 2, 3
+	g.Visit(rec.ID, a)
+	g.Visit(rec.ID, a)
+	if g.Visitors(rec.ID) != 1 {
+		t.Fatalf("one token twice = %d visitors", g.Visitors(rec.ID))
+	}
+	g.Visit(rec.ID, b)
+	g.Visit(rec.ID, c)
+	if g.Visitors(rec.ID) != 2 {
+		t.Fatalf("past the cap = %d visitors, want 2", g.Visitors(rec.ID))
+	}
+	got, _ := g.Get(rec.ID)
+	if got.Visitors != 2 {
+		t.Fatalf("Record.Visitors = %d, want 2", got.Visitors)
+	}
+	g.Visit("nope", a) // an unknown drop is ignored
+	if g.Visitors("nope") != 0 {
+		t.Fatal("an unknown drop reports visitors")
+	}
+}

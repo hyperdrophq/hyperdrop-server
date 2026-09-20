@@ -582,3 +582,29 @@ func newTestHandlerLiveDrop(t *testing.T, cfg livedrop.Config) *handler {
 	h.liveDropReg = livedrop.NewRegistry(cfg)
 	return h
 }
+
+// The jobs poll carries the visitor count beside the offers, so the sharer's
+// client learns it without a second route.
+func TestLiveDropPollCarriesVisitors(t *testing.T) {
+	h := newTestLiveDropHandler(t)
+	mux := h.routes()
+	sh := createLiveDrop(t, mux, testToken, liveDropCreateBody)
+	var tok [32]byte
+	tok[0] = 7
+	h.liveDropReg.Visit(sh.ID, tok)
+	rec := doReq(t, mux, "GET", "/api/live-drop/"+sh.ID+"/jobs", testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("poll = %d %s", rec.Code, rec.Body)
+	}
+	var poll struct {
+		Jobs     []struct{} `json:"jobs"`
+		Visitors int        `json:"visitors"`
+	}
+	unmarshal(t, rec, &poll)
+	if poll.Visitors != 1 {
+		t.Fatalf("visitors = %d, want 1: %s", poll.Visitors, rec.Body)
+	}
+	if poll.Jobs == nil {
+		t.Fatalf("jobs must be an array, never null: %s", rec.Body)
+	}
+}

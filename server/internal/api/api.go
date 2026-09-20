@@ -197,7 +197,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		claims: newCatchClaims(),
 		liveDropReg: livedrop.NewRegistry(livedrop.Config{
 			Grace: liveDropGraceFromEnv(), NewID: newLiveDropID(dropid.NewID, liveDropIDExists),
-			NewSlug: dropid.NewSlug,
+			NewSlug: dropid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerDrop,
 		}),
 	}
 	if upd != nil {

@@ -52,12 +52,17 @@ type Record struct {
 	// ExpiresAt is when public links 404, the same clock a stored drop
 	// uses. Nil means the drop lasts until the relay stops.
 	ExpiresAt *time.Time
+	// Visitors is how many distinct visitor tokens have read the drop. The
+	// tokens live on the registry's own state, never on a row: a live drop
+	// writes nothing to the volume.
+	Visitors int
 }
 
 type Config struct {
 	Grace        time.Duration    // 0 = 5 * time.Minute
 	OfflineAfter time.Duration    // 0 = 10 * time.Second
 	MaxPerOwner  int              // 0 = 3
+	MaxVisitors  int              // 0 = 100000; tokens past it are not kept
 	NewID        func() string    // dropid.NewID
 	NewSlug      func() string    // dropid.NewSlug
 	Now          func() time.Time // tests inject a fake clock
@@ -83,6 +88,8 @@ type liveDrop struct {
 	// jobs holds the offers visitors have minted and the sharer has not
 	// claimed yet.
 	jobs *jobSet
+	// visitors is the set of distinct visitor tokens Visit has recorded.
+	visitors map[[32]byte]struct{}
 }
 
 func NewRegistry(cfg Config) *Registry {
@@ -94,6 +101,9 @@ func NewRegistry(cfg Config) *Registry {
 	}
 	if cfg.MaxPerOwner <= 0 {
 		cfg.MaxPerOwner = defaultMaxPerOwner
+	}
+	if cfg.MaxVisitors <= 0 {
+		cfg.MaxVisitors = 100000
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -180,6 +190,36 @@ func (g *Registry) Get(id string) (Record, bool) {
 		return Record{}, false
 	}
 	return s.rec, true
+}
+
+// Visit records one visitor token on the drop, once per token, up to
+// cfg.MaxVisitors. An id the registry does not hold is ignored: the visitor
+// was answered 404 and there is nothing to count.
+func (g *Registry) Visit(id string, token [32]byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s, ok := g.drops[id]
+	if !ok {
+		return
+	}
+	if _, seen := s.visitors[token]; seen || len(s.visitors) >= g.cfg.MaxVisitors {
+		return
+	}
+	if s.visitors == nil {
+		s.visitors = map[[32]byte]struct{}{}
+	}
+	s.visitors[token] = struct{}{}
+	s.rec.Visitors = len(s.visitors)
+}
+
+// Visitors answers the count Visit keeps, 0 for an id the registry does not hold.
+func (g *Registry) Visitors(id string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s, ok := g.drops[id]; ok {
+		return s.rec.Visitors
+	}
+	return 0
 }
 
 func (g *Registry) Online(id string) bool {
