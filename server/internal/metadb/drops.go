@@ -268,6 +268,8 @@ func validateCreate(o CreateOptions) error {
 			return fmt.Errorf("%w: a text drop opens as its file and takes no entry, gallery or listing", ErrBadRequest)
 		case len(o.Sources) > 0:
 			return fmt.Errorf("%w: a text drop holds one uploaded file, never a server folder", ErrBadRequest)
+		case len(o.Files) > 1:
+			return fmt.Errorf("%w: a text drop's manifest declares at most one file, not %d", ErrBadRequest, len(o.Files))
 		}
 	}
 	seen := map[string]bool{}

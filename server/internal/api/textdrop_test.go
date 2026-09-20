@@ -27,17 +27,28 @@ func createTextDrop(t *testing.T, h http.Handler) string {
 }
 
 func TestATextDropIsCreatedAloneOrNotAtAll(t *testing.T) {
-	h := newTestAPI(t)
+	// linkedTestAPI, not newTestAPI: the source case needs a folder that
+	// actually resolves, so its refusal exercises the text+source rule
+	// rather than a 404 for a source that was never there.
+	h, _, _ := linkedTestAPI(t)
 	createTextDrop(t, h)
 	for name, body := range map[string]string{
 		"catch":   `{"name":"n","text":true,"catch":true}`,
 		"media":   `{"name":"n","text":true,"media":true}`,
 		"listing": `{"name":"n","text":true,"listing":true}`,
 		"entry":   `{"name":"n","text":true,"entry":"index.html"}`,
+		"source":  `{"name":"n","text":true,"source":"photo"}`,
+		"files":   `{"name":"n","text":true,"files":[{"path":"a.txt","size":1},{"path":"b.txt","size":1}]}`,
 	} {
 		if rec := doReq(t, h, "POST", "/api/drops", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: create = %d %s, want 400", name, rec.Code, rec.Body)
 		}
+	}
+	// One declared file is the ordinary way to create a text drop with its
+	// content already named.
+	if rec := doReq(t, h, "POST", "/api/drops", testToken,
+		`{"name":"n","text":true,"files":[{"path":"a.txt","size":1}]}`); rec.Code != 201 {
+		t.Fatalf("one file = %d %s, want 201", rec.Code, rec.Body)
 	}
 	// An ordinary drop reports no text field at all.
 	id := createDrop(t, h, "plain")
@@ -127,5 +138,63 @@ func TestABatchCannotWidenATextDrop(t *testing.T) {
 	}
 	if rec.Code != 409 || out.Code != "text-drop" || out.Committed != 0 {
 		t.Fatalf("batch = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A tar of two distinct paths against a text drop that holds NO file yet
+// must refuse the second entry exactly as it would against one that already
+// holds its first file: the view a batch starts from is a snapshot taken
+// once, before the loop, so the rule has to see what THIS batch already
+// committed, not only what was on disk when the request began. The first
+// entry stays committed: a batch is not atomic, and every other refusal in
+// this handler keeps the files that landed before the one that didn't.
+func TestABatchCannotAddTwoFilesToAnEmptyTextDrop(t *testing.T) {
+	h := newTestAPI(t)
+	id := createTextDrop(t, h)
+	body := tarOf(t, map[string]string{"a.txt": "a", "b.txt": "b"}, []string{"a.txt", "b.txt"})
+	req := httptest.NewRequest("POST", "/api/drops/"+id+"/batch", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Content-Type", "application/x-tar")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out struct {
+		Code      string `json:"code"`
+		Committed int    `json:"committed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != 409 || out.Code != "text-drop" || out.Committed != 1 {
+		t.Fatalf("batch = %d %s, want 409 text-drop committed=1", rec.Code, rec.Body)
+	}
+	var row struct {
+		Files []struct{ Path string } `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &row)
+	if len(row.Files) != 1 || row.Files[0].Path != "a.txt" {
+		t.Fatalf("after refusal: %+v, want only a.txt", row.Files)
+	}
+}
+
+// A text drop's one allowed content change is a replace: a folder record and
+// a rename are both something else.
+func TestATextDropRefusesAFolder(t *testing.T) {
+	h := newTestAPI(t)
+	id := createTextDrop(t, h)
+	rec := doReq(t, h, "POST", "/api/drops/"+id+"/folders", testToken, `{"path":"sub"}`)
+	if rec.Code != 409 || errCode(t, rec.Body.String()) != "text-drop" {
+		t.Fatalf("mkdir = %d %s, want 409 text-drop", rec.Code, rec.Body)
+	}
+}
+
+func TestATextDropRefusesAMove(t *testing.T) {
+	h := newTestAPI(t)
+	id := createTextDrop(t, h)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/note.txt", testToken, "hello"); rec.Code != 201 {
+		t.Fatalf("first file = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "POST", "/api/drops/"+id+"/move", testToken, `{"from":"note.txt","to":"renamed.txt"}`)
+	if rec.Code != 409 || errCode(t, rec.Body.String()) != "text-drop" {
+		t.Fatalf("move = %d %s, want 409 text-drop", rec.Code, rec.Body)
 	}
 }

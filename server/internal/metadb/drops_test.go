@@ -259,6 +259,8 @@ func TestATextDropIsOneAnswerAndKeepsIt(t *testing.T) {
 		"text+listing": {Name: "n", Owner: "alice", Text: true, Listing: true},
 		"text+entry":   {Name: "n", Owner: "alice", Text: true, Entry: "index.html"},
 		"text+source":  {Name: "n", Owner: "alice", Text: true, Sources: []string{"docs"}},
+		"text+2files": {Name: "n", Owner: "alice", Text: true, Files: []PendingFile{
+			{Path: "a.txt", Size: 1}, {Path: "b.txt", Size: 1}}},
 	} {
 		if _, err := db.CreateDrop(o); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%s: err = %v, want ErrBadRequest", name, err)

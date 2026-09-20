@@ -35,6 +35,10 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch holds no folders")
 		return
 	}
+	if v.Text {
+		writeErrorCode(w, http.StatusConflict, "text-drop", "a text drop holds one file and takes no folders")
+		return
+	}
 	if h.refuseSourceName(w, v, rel) {
 		return
 	}

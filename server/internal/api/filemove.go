@@ -48,6 +48,10 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch's files cannot be moved")
 		return
 	}
+	if v.Text {
+		writeErrorCode(w, http.StatusConflict, "text-drop", "a text drop's one file cannot be moved: replace it under the new name instead")
+		return
+	}
 	if v.Linked() && !h.moveAllowedInLinked(w, v, from, to) {
 		return
 	}

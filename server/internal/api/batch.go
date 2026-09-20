@@ -137,6 +137,15 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		total += f.Size
 		committed = append(committed, toFileOut(fileView{File: f}))
+		// v.Files is a snapshot taken before the loop started: a text drop
+		// holding no file yet would otherwise pass textDropRefusal on every
+		// entry, this batch's own earlier commits never being reflected in
+		// it. Folding each commit back in is what makes a second, distinct
+		// path in the SAME batch refuse against the one this batch already
+		// gave the drop.
+		if v.Text {
+			v.Files = []fileView{{File: f}}
+		}
 	}
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.

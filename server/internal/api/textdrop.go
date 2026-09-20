@@ -12,14 +12,17 @@ import "net/http"
 // being a second file of a text drop. replacing is true when the request
 // carries ?replaces= or ?replaceAll=1, which hands the old file's place to
 // the new one. An empty code means the upload may proceed.
+//
+// v.Files holds at most one entry for a text drop (every admission path
+// enforces it); the condition names that invariant directly rather than
+// looping to discover it: more than one file already means the drop is
+// wider than it should be, and exactly one means rel must be that file.
 func textDropRefusal(v dropView, rel string, replacing bool) (code, msg string) {
 	if !v.Text || replacing {
 		return "", ""
 	}
-	for _, f := range v.Files {
-		if f.Path != rel {
-			return "text-drop", "a text drop holds one file: replace it rather than adding " + rel
-		}
+	if len(v.Files) > 1 || (len(v.Files) == 1 && v.Files[0].Path != rel) {
+		return "text-drop", "a text drop holds one file: replace it rather than adding " + rel
 	}
 	return "", ""
 }
