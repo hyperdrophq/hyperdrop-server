@@ -37,11 +37,14 @@ func TestBrowserFormFlow(t *testing.T) {
 		t.Fatalf("with cookie: %d %q", authed.Code, authed.Body)
 	}
 
-	// Wrong password → form again, no cookie
+	// Wrong password → form again, no access cookie (the form still mints a
+	// visitor cookie, since it is shown again regardless of the password).
 	badBody := url.Values{"password": {"nope"}}.Encode()
 	bad := doReqForm(t, h, "POST", "/unlock/"+cr.ID, badBody)
-	if bad.Header().Get("Set-Cookie") != "" {
-		t.Fatal("wrong password set a cookie")
+	for _, c := range bad.Result().Cookies() {
+		if c.Name == "hd_"+cr.ID {
+			t.Fatal("wrong password set an access cookie")
+		}
 	}
 }
 

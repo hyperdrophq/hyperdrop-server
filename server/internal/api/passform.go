@@ -170,6 +170,9 @@ func (h *handler) passwordFormAction(r *http.Request, id string) string {
 func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id, next, errMsg string, code int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
+	// The form is a page response: the browser that answers it carries the
+	// cookie onto the page it unlocks.
+	h.mintVisitor(w, r)
 	w.WriteHeader(code)
 	if err := passwordFormTmpl.Execute(w, map[string]any{
 		"ID": id, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, id).tags(),

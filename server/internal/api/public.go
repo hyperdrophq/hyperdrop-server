@@ -201,6 +201,11 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// stranger pulling their drop.
 	if !h.ownersOwnRead(r, v) {
 		defer h.dl.begin(v.ID, v.Owner)()
+		// A live drop whose sharer is offline answers 503 below, which is a
+		// refusal rather than a read.
+		if !v.LiveDrop || h.liveDropReg.Online(v.ID) {
+			h.recordVisit(v, h.visitorToken(r))
+		}
 	}
 	if v.LiveDrop {
 		h.serveLiveDropFile(w, r, v, f, inline)

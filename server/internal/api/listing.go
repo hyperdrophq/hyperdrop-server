@@ -106,6 +106,12 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 		h.renderWaiting(w, v, nil, true)
 		return
 	}
+	// One visitor, counted here for every answer the page gives: the gallery,
+	// the site redirect, the single-file redirect and the listing. The page
+	// mints the cookie and counts under it, so the payload request a redirect
+	// leads to is the same visitor. After the unfurler card and the waiting
+	// page, which are not reads of the drop.
+	h.recordVisit(v, h.mintVisitor(w, r))
 	// A media drop IS a gallery: the link opens the pictures rather than the
 	// file list they are built from. ?files=1 is the listing's own address and
 	// the way back, the same escape hatch a site entry uses.

@@ -374,5 +374,8 @@ func (h *handler) siteRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The redirect mints the cookie so the page it leads to counts under it;
+	// it resolves no drop and counts nothing itself.
+	h.mintVisitor(w, r)
 	http.Redirect(w, r, sitePath(id, ""), http.StatusMovedPermanently)
 }

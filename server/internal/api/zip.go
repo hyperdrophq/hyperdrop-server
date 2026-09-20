@@ -141,6 +141,9 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 		defer h.dl.begin(v.ID, v.Owner)()
 	}
 	if v.LiveDrop {
+		if !h.ownersOwnRead(r, v) && h.liveDropReg.Online(v.ID) {
+			h.recordVisit(v, h.visitorToken(r))
+		}
 		h.serveLiveDropZip(w, r, v, dir)
 		return
 	}
@@ -149,6 +152,9 @@ func (h *handler) zipDrop(w http.ResponseWriter, r *http.Request) {
 		// real zip once every file has committed.
 		h.renderWaiting(w, v, nil, false)
 		return
+	}
+	if !h.ownersOwnRead(r, v) {
+		h.recordVisit(v, h.visitorToken(r))
 	}
 	if !zipSem.acquire(r.Context(), v.Owner) {
 		return // client gave up while waiting for a stream slot

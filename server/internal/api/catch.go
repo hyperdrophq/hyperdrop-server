@@ -113,6 +113,7 @@ func (h *handler) catchPage(w http.ResponseWriter, r *http.Request) {
 	// The sender's grouping token rides the uploads below automatically, so
 	// the page's JS never handles an identity of its own.
 	_ = h.visitorSession(w, r, v.ID)
+	h.recordVisit(v, h.mintVisitor(w, r))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = catchTmpl.Execute(w, catchData{ID: v.ID, Name: v.Name,
 		Note: v.Note, Closed: v.Closed})

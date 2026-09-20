@@ -79,6 +79,8 @@ type handler struct {
 	// colliding name is renamed rather than overwriting the first
 	// (catchclaims.go).
 	claims *catchClaims
+	// visits holds the public reads not yet written as visitor rows (visits.go).
+	visits *visitTracker
 }
 
 // New returns the HTTP handler over b: the rows, the bytes and the server
@@ -109,10 +111,12 @@ type Server struct {
 }
 
 // Drain releases every parked long-poll (the drop watch and the stream job
-// polls) and makes later ones answer immediately.
+// polls) and makes later ones answer immediately. It also writes every visit
+// still pending, so a shutdown loses none.
 func (s *Server) Drain() {
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveDropReg.Drain()
+	s.h.visits.close()
 }
 
 // Deployment is where this server is INSTALLED, as distinct from what it
@@ -165,6 +169,7 @@ func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.
 	if _, open := h.mig.sessions.Current(); open {
 		b.FS.SetImporting(true)
 	}
+	go h.visits.run(visitFlushInterval)
 	return &Server{Handler: h.routes(), h: h}
 }
 
@@ -199,6 +204,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			Grace: liveDropGraceFromEnv(), NewID: newLiveDropID(dropid.NewID, liveDropIDExists),
 			NewSlug: dropid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerDrop,
 		}),
+		visits: newVisitTracker(b.DB),
 	}
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
@@ -603,6 +609,10 @@ type dropOut struct {
 	FileCount      int   `json:"fileCount"`
 	FilesTruncated bool  `json:"filesTruncated,omitempty"`
 	TotalSize      int64 `json:"totalSize"`
+	// Visitors is how many distinct visitors have read the drop: one per
+	// hd_visitor cookie, or per address and User-Agent for a request without
+	// one. Never windowed and never the owner's own bearer reads.
+	Visitors int `json:"visitors"`
 }
 
 type pendingOut struct {
@@ -746,6 +756,7 @@ func toDropOut(v dropView, withOwner bool) dropOut {
 		Linked:  v.LinkedState,
 		Pending: pending, Files: files, Folders: v.Folders,
 		FileCount: count, FilesTruncated: v.Truncated, TotalSize: total,
+		Visitors: v.Visitors,
 	}
 	if v.Catch {
 		notify := !v.NotifyOff
