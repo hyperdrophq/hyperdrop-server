@@ -356,6 +356,36 @@ func TestListingIsRefusedAlongsideTheOtherAnswers(t *testing.T) {
 	}
 }
 
+// Every client states all three fields when it changes what the View link
+// opens (api.SetOpens), so every swap between the four answers has to be
+// accepted on the state it leaves behind, in either direction.
+func TestTheViewAnswerCanBeSwappedInEitherDirection(t *testing.T) {
+	answers := map[string]string{
+		"file":    `{"entry":"","media":false,"listing":false}`,
+		"listing": `{"entry":"","media":false,"listing":true}`,
+		"gallery": `{"entry":"","media":true,"listing":false}`,
+		"page":    `{"entry":"index.html","media":false,"listing":false}`,
+	}
+	for from, first := range answers {
+		for to, second := range answers {
+			if from == to {
+				continue
+			}
+			t.Run(from+" to "+to, func(t *testing.T) {
+				h := newTestAPI(t)
+				id, _ := dropWithFiles(t, h, "trip",
+					map[string]string{"index.html": "<b>hi", "beach.jpg": "photo-bytes"})
+				if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, first); rec.Code != 200 {
+					t.Fatalf("setting up %s: %d %s", from, rec.Code, rec.Body.String())
+				}
+				if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, second); rec.Code != 200 {
+					t.Fatalf("%d %s", rec.Code, rec.Body.String())
+				}
+			})
+		}
+	}
+}
+
 // Creation refuses the same pairs, before anything exists to fix.
 func TestCreateRefusesListingWithAnotherAnswer(t *testing.T) {
 	h := newTestAPI(t)

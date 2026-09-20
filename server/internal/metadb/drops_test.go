@@ -192,3 +192,60 @@ func TestUpdateDropSetsTheFolderFlag(t *testing.T) {
 		t.Fatalf("clear: %+v %v", got, err)
 	}
 }
+
+// A View answer is one question with four answers, and every surface sends
+// all three fields together, so an update that swaps the answer must be
+// judged on the state it leaves behind rather than on the order the columns
+// happen to be written in.
+func TestUpdateDropSwapsTheViewAnswerInEitherDirection(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	answers := map[string]UpdateOptions{
+		"file":    {},
+		"listing": {Listing: true},
+		"media":   {Media: true},
+		"page":    {Entry: "index.html"},
+	}
+	for from, a := range answers {
+		for to, b := range answers {
+			if from == to {
+				continue
+			}
+			d := mustDrop(t, db, CreateOptions{Name: from, Owner: "alice",
+				Entry: a.Entry, Media: a.Media, Listing: a.Listing})
+			o := UpdateOptions{
+				SetEntry: true, Entry: b.Entry,
+				SetMedia: true, Media: b.Media,
+				SetListing: true, Listing: b.Listing,
+			}
+			got, err := db.UpdateDrop(d.ID, o)
+			if err != nil {
+				t.Errorf("%s to %s: %v", from, to, err)
+				continue
+			}
+			if got.Entry != b.Entry || got.Media != b.Media || got.Listing != b.Listing {
+				t.Errorf("%s to %s: entry=%q media=%v listing=%v", from, to, got.Entry, got.Media, got.Listing)
+			}
+		}
+	}
+}
+
+// Two answers at once are still refused, on the resulting state.
+func TestUpdateDropRefusesTwoViewAnswers(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice", Listing: true})
+	for name, o := range map[string]UpdateOptions{
+		"media beside the stored listing": {SetMedia: true, Media: true},
+		"entry beside the stored listing": {SetEntry: true, Entry: "index.html"},
+		"media and entry at once":         {SetListing: true, Listing: false, SetMedia: true, Media: true, SetEntry: true, Entry: "index.html"},
+	} {
+		if _, err := db.UpdateDrop(d.ID, o); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	got, err := db.Drop(d.ID)
+	if err != nil || !got.Listing || got.Media || got.Entry != "" {
+		t.Fatalf("refused updates changed the drop: %+v %v", got, err)
+	}
+}

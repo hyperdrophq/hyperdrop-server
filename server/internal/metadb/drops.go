@@ -405,23 +405,11 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 			return err
 		}
 	}
-	if o.SetEntry {
-		if o.Entry != "" && !dropid.ValidRelPath(o.Entry) {
-			return fmt.Errorf("%w: entry %q", ErrBadRequest, o.Entry)
-		}
-		if err := set("entry", o.Entry); err != nil {
-			return checkErr(err)
-		}
+	if o.SetEntry && o.Entry != "" && !dropid.ValidRelPath(o.Entry) {
+		return fmt.Errorf("%w: entry %q", ErrBadRequest, o.Entry)
 	}
-	if o.SetMedia {
-		if err := set("media", o.Media); err != nil {
-			return checkErr(err)
-		}
-	}
-	if o.SetListing {
-		if err := set("listing", o.Listing); err != nil {
-			return checkErr(err)
-		}
+	if err := setOpens(tx, id, o); err != nil {
+		return checkErr(err)
 	}
 	if o.SetClosed {
 		if err := set("closed", o.Closed); err != nil {
@@ -447,6 +435,31 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 		return nil
 	}
 	return touch(tx, id, now)
+}
+
+// setOpens writes whichever of entry, media and listing o carries, in ONE
+// statement. The CHECK constraint is evaluated per statement, so writing them
+// one at a time would refuse a swap of the View answer (listing to gallery,
+// say) on the half-written row, although the state it asks for holds a single
+// answer. Fields o leaves alone keep their stored value and are judged
+// alongside the ones it sets.
+func setOpens(tx *sql.Tx, id string, o UpdateOptions) error {
+	var cols []string
+	var args []any
+	if o.SetEntry {
+		cols, args = append(cols, "entry = ?"), append(args, o.Entry)
+	}
+	if o.SetMedia {
+		cols, args = append(cols, "media = ?"), append(args, o.Media)
+	}
+	if o.SetListing {
+		cols, args = append(cols, "listing = ?"), append(args, o.Listing)
+	}
+	if len(cols) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(`UPDATE drops SET `+strings.Join(cols, ", ")+` WHERE id = ?`, append(args, id)...)
+	return err
 }
 
 // checkErr maps a CHECK constraint failure to ErrBadRequest.
