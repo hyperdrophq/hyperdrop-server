@@ -23,6 +23,10 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
+	if v.Text {
+		writeErrorCode(w, http.StatusConflict, "text-drop", "a text drop keeps its one file: replace it instead of removing it")
+		return
+	}
 	// A linked entry lives on the server's own disk: the drop can drop
 	// the source, never the file. A stored file beside it deletes as ever.
 	if f, held := v.FileByPath(rel); held && f.Linked {

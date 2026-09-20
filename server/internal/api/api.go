@@ -555,7 +555,10 @@ type dropOut struct {
 	// Catch marks a CATCH (a container strangers fill through the public
 	// /catch/{id} page); Note, Closed and the caps travel with it. The default
 	// listing excludes requests: clients ask for them with ?kind=catch.
-	Catch    bool   `json:"catch,omitempty"`
+	Catch bool `json:"catch,omitempty"`
+	// Text marks a TEXT drop: one text file the link opens as that file. It
+	// takes no other View answer, no second file and no delete (409 text-drop).
+	Text     bool   `json:"text,omitempty"`
 	Note     string `json:"note,omitempty"`
 	Closed   bool   `json:"closed,omitempty"`
 	MaxBytes int64  `json:"maxBytes,omitempty"`
@@ -737,7 +740,7 @@ func toDropOut(v dropView, withOwner bool) dropOut {
 		ExpiresAt: v.ExpiresAt, HasPassword: v.PasswordHash != "",
 		Media:   v.Media,
 		Listing: v.Listing,
-		Catch:   v.Catch, Note: v.Note, Closed: v.Closed,
+		Catch:   v.Catch, Text: v.Text, Note: v.Note, Closed: v.Closed,
 		MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
 		Source: v.Source(), SourceMissing: v.SourceMissing, Sources: v.SourceList(),
 		Linked:  v.LinkedState,
@@ -1023,7 +1026,9 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		// Catch creates a CATCH: a container strangers fill through the
 		// public /catch/{id} page. Note is the page's message; the caps bound
 		// what the request accepts in total (defaults when 0).
-		Catch    bool   `json:"catch"`
+		Catch bool `json:"catch"`
+		// Text creates a TEXT drop: one text file, opened as that file.
+		Text     bool   `json:"text"`
 		Note     string `json:"note"`
 		MaxBytes int64  `json:"maxBytes"`
 		MaxFiles int    `json:"maxFiles"`
@@ -1073,7 +1078,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 	// question it does: a catch is never served publicly at all, and
 	// an entry names some other page as the landing one.
 	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != "",
-		Gallery: req.Media, Catch: req.Catch}) {
+		Gallery: req.Media, Catch: req.Catch, Text: req.Text}) {
 		return
 	}
 	if req.Source != "" && len(req.Sources) > 0 {
@@ -1152,7 +1157,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		Entry:   req.Entry,
 		Media:   req.Media,
 		Listing: req.Listing,
-		Catch:   req.Catch, Note: req.Note,
+		Catch:   req.Catch, Text: req.Text, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
 		Sources: sources}
 	for _, f := range req.Files {
@@ -1372,6 +1377,9 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	replaceAll := r.URL.Query().Get("replaceAll") == "1"
 	if replaces != "" && replaceAll {
 		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
+		return
+	}
+	if refuseTextDrop(w, v, rel, replaces != "" || replaceAll) {
 		return
 	}
 

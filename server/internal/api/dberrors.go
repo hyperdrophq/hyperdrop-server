@@ -35,6 +35,8 @@ func dbErrStatus(err error) (status int, code, msg string) {
 		return http.StatusBadRequest, "not-a-source", err.Error()
 	case errors.Is(err, metadb.ErrLinkedFilterTooBig):
 		return http.StatusRequestEntityTooLarge, "linked-filter-too-big", err.Error()
+	case errors.Is(err, metadb.ErrTextDrop):
+		return http.StatusConflict, "text-drop", err.Error()
 	case errors.Is(err, metadb.ErrConflict):
 		return http.StatusConflict, "conflict", err.Error()
 	case errors.Is(err, metadb.ErrBadRequest), errors.Is(err, dropfs.ErrBadRequest):

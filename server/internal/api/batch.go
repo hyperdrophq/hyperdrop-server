@@ -87,6 +87,10 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 				hdr.Name+": a source already lists under the name "+hdr.Name)
 			return
 		}
+		if code, msg := textDropRefusal(v, hdr.Name, false); code != "" {
+			h.writeBatchResult(w, http.StatusConflict, committed, code, hdr.Name+": "+msg)
+			return
+		}
 		// The same admission, staging and commit the single-file PUT makes,
 		// so a batched file is indistinguishable from an individually
 		// uploaded one. The entry is not resumable: one body, one part, one

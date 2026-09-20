@@ -30,6 +30,8 @@ type linkOpens struct {
 	// Catch applies at creation only: a drop never becomes a catch
 	// afterwards.
 	Catch bool
+	// Text applies at creation only, like Catch: a drop never becomes a text drop afterwards.
+	Text bool
 }
 
 // refuse names the pair of answers that cannot both be given, or "" when at
@@ -40,6 +42,10 @@ type linkOpens struct {
 // would leave them to work out which.
 func (o linkOpens) refuse() string {
 	switch {
+	case o.Text && o.Catch:
+		return "a drop is a text drop or a catch, never both"
+	case o.Text && (o.Gallery || o.Entry || o.Listing):
+		return "a text drop opens as its file and takes no entry, gallery or listing"
 	case o.Gallery && o.Catch:
 		return "a drop is a gallery or a catch, never both"
 	case o.Listing && o.Catch:
@@ -121,6 +127,11 @@ func (h *handler) applyEdit(v dropView, u metadb.User, req dropUpdate,
 	}
 	if !req.any() {
 		return refuse(http.StatusBadRequest, "", "nothing to change")
+	}
+	// A text drop's View answer is its file. Asked before the opens rule, so
+	// the caller learns the kind that refused rather than a pair that did.
+	if v.Text && (req.Entry != nil || req.Media != nil || req.Listing != nil) {
+		return refuse(http.StatusConflict, "text-drop", "a text drop opens as its file: entry, media and listing cannot change")
 	}
 	// The gallery IS the landing page, so the two settings answer the same
 	// question. Asked of the RESULTING state rather than of what is stored,
