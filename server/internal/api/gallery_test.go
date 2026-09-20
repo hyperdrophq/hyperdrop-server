@@ -342,6 +342,32 @@ func TestTheViewerCarriesAFilmstrip(t *testing.T) {
 	}
 }
 
+// A tile whose thumbnail has not been derived yet falls back to the file
+// itself, which works for a photo and cannot work for a clip: an MP4 is not
+// an <img>. Pointing one at it costs a few MB off the server per tile
+// scrolled past before the decoder gives up, and then draws the generic
+// document glyph the error handler keeps for genuinely broken pictures. A
+// clip with no tile is drawn as a clip instead, and fetches nothing. The
+// filmstrip already follows this rule (`it.t || (it.k === "photo" ...)`),
+// so the grid is the odd one out.
+func TestAnUntiledClipIsDrawnAsAClipRatherThanFetched(t *testing.T) {
+	h := newTestAPI(t)
+	id := newMediaDrop(t, h, map[string]string{"a.mp4": "x"})
+	body := doReq(t, h, "GET", "/drop/"+id, "", "").Body.String()
+	for _, want := range []string{
+		"var FILM_SVG = ",
+		`var src = it.t || (it.k === "photo" ? it.v : "");`,
+		`'<div class="glyph">' + FILM_SVG + '</div>'`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("gallery page misses %q", want)
+		}
+	}
+	if strings.Contains(body, "esc(it.t || it.v)") {
+		t.Fatal("the grid still points an img at whatever the file is")
+	}
+}
+
 // An item is sized before its bytes arrive, and a clip's box is the FITTED
 // one: a replaced element handed both a width and a height clamps each
 // against its own maximum, which would fill the stage and letterbox the
