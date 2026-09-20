@@ -238,7 +238,7 @@ func (db *DB) RemoveFiles(dropID string, paths []string) (d Drop, err error) {
 			if n, _ := res.RowsAffected(); n == 0 {
 				return fmt.Errorf("%w: %s", ErrNotFound, p)
 			}
-			if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
+			if err := pruneGalleryRows(tx, dropID); err != nil {
 				return err
 			}
 		}
@@ -296,7 +296,7 @@ func (db *DB) ReplaceEntry(dropID, newPath, oldPath string) (d Drop, err error) 
 		if _, err := tx.Exec(`UPDATE files SET slug = ?, added_at = ? WHERE drop_id = ? AND path = ?`, old.Slug, toNSPtr(old.AddedAt), dropID, newPath); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
+		if err := pruneGalleryRows(tx, dropID); err != nil {
 			return err
 		}
 		now := time.Now()
@@ -370,7 +370,7 @@ func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)`, dropID, dropID); err != nil {
+		if err := pruneGalleryRows(tx, dropID); err != nil {
 			return err
 		}
 		if err := clearDanglingEntry(tx, dropID); err != nil {

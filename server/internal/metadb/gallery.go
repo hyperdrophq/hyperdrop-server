@@ -34,15 +34,29 @@ func (db *DB) SetGallery(dropID string, items map[string]GalleryItem) error {
 				ms = it.DurationMS
 			}
 			if _, err := tx.Exec(`INSERT INTO gallery(drop_id, slug, width, height, duration_ms, taken_at)
-				SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM files WHERE drop_id = ? AND slug = ?)
+				SELECT ?, ?, ?, ?, ?, ?
+				WHERE EXISTS (SELECT 1 FROM files WHERE drop_id = ? AND slug = ?)
+				   OR EXISTS (SELECT 1 FROM linked_slugs WHERE drop_id = ? AND slug = ?)
 				ON CONFLICT(drop_id, slug) DO UPDATE SET width = excluded.width, height = excluded.height,
 				duration_ms = excluded.duration_ms, taken_at = excluded.taken_at`,
-				dropID, slug, w, hh, ms, toNSPtr(it.TakenAt), dropID, slug); err != nil {
+				dropID, slug, w, hh, ms, toNSPtr(it.TakenAt), dropID, slug, dropID, slug); err != nil {
 				return err
 			}
 		}
 		return recordChange(tx, h.owner, dropID, false, time.Now())
 	})
+}
+
+// pruneGalleryRows drops every gallery row whose slug names nothing the drop
+// holds any more. A drop holds two kinds of slug: its own files', and its
+// linked entries', which are minted beside the walk and live in linked_slugs.
+// A prune that read `files` alone would take a NAS gallery's rows with it the
+// first time any file left the drop.
+func pruneGalleryRows(tx *sql.Tx, dropID string) error {
+	_, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ?
+		AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)
+		AND slug NOT IN (SELECT slug FROM linked_slugs WHERE drop_id = ?)`, dropID, dropID, dropID)
+	return err
 }
 
 func (db *DB) Gallery(dropID string) (items map[string]GalleryItem, err error) {
