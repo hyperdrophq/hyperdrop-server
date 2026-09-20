@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -44,6 +45,11 @@ type visitTracker struct {
 	pending map[metadb.Visit]struct{}
 	stop    chan struct{}
 	done    chan struct{}
+	// started is set by run's first line. close reads it to decide whether
+	// done is a channel anything will ever close: a tracker New built for a
+	// test never has run called on it, and done would otherwise sit unclosed
+	// forever.
+	started atomic.Bool
 }
 
 func newVisitTracker(db *metadb.DB) *visitTracker {
@@ -86,6 +92,7 @@ func (t *visitTracker) flush() error {
 // and Drain stops it. A handler built by New for a test never runs it and
 // flushes on demand.
 func (t *visitTracker) run(interval time.Duration) {
+	t.started.Store(true)
 	defer close(t.done)
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -100,14 +107,18 @@ func (t *visitTracker) run(interval time.Duration) {
 }
 
 // close stops run and writes what is pending, so a shutdown loses no visit
-// that was already answered.
+// that was already answered. A tracker run was never called on (the test
+// constructor New) has no goroutine to wait for, so close skips the wait
+// rather than blocking on a done channel nothing will ever close.
 func (t *visitTracker) close() {
 	select {
 	case <-t.stop:
 	default:
 		close(t.stop)
 	}
-	<-t.done
+	if t.started.Load() {
+		<-t.done
+	}
 	_ = t.flush()
 }
 

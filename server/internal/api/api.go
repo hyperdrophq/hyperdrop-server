@@ -84,7 +84,12 @@ type handler struct {
 }
 
 // New returns the HTTP handler over b: the rows, the bytes and the server
-// folders every route reads and writes.
+// folders every route reads and writes. It is the test constructor: every
+// caller in this tree but main.go is a test, so it starts no visit-flusher
+// goroutine and leaves the pending set to flush on demand (t.visits.flush())
+// or never at all, which a test that never calls Drain can live with. A
+// server the app or a client actually reaches is built with
+// NewWithMigration instead, which starts that goroutine.
 func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
 	return newHandler(b, version, dom, upd).routes()
 }
@@ -1390,7 +1395,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
 		return
 	}
-	if refuseTextDrop(w, v, rel, replaces != "" || replaceAll) {
+	if refuseTextDrop(w, v, rel, textDropReplacing(v, replaces, replaceAll)) {
 		return
 	}
 

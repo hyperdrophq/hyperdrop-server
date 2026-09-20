@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // visitorsOf reads the count the owner's client reads, after a flush.
@@ -156,6 +157,25 @@ func TestCatchPageCountsAndSiteRootOnlyMints(t *testing.T) {
 	get(mux, "/site/"+id+"/", "Mozilla/5.0", "10.0.0.4:2", []*http.Cookie{visitorCookieOf(t, root)})
 	if n := visitorsOf(t, h, mux, id); n != 1 {
 		t.Fatalf("the site page = %d visitors, want 1", n)
+	}
+}
+
+// close must not block when run was never started: newTestAPIParts, like
+// every other test constructor, never starts the flusher goroutine, so
+// close has to write what is pending without waiting on a done channel
+// nothing will ever close.
+func TestVisitTrackerCloseWithoutRunDoesNotDeadlock(t *testing.T) {
+	_, h := newTestAPIParts(t)
+	h.visits.note("drop1", [32]byte{1})
+	done := make(chan struct{})
+	go func() {
+		h.visits.close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close blocked forever with run never started")
 	}
 }
 

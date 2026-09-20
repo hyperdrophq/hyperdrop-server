@@ -1,5 +1,5 @@
 // Package metadbtest writes data volumes at stamps a test needs and the
-// server no longer creates: the schema ladder is tested against what a
+// server does not create: the schema ladder is tested against what a
 // volume holds, not against what the current schema text says it should.
 // It imports nothing from metadb, so metadb's own tests can use it.
 package metadbtest

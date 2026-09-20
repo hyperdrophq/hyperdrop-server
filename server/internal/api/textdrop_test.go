@@ -111,6 +111,50 @@ func TestATextDropHoldsOneFileAndKeepsWhatItOpensAs(t *testing.T) {
 	}
 }
 
+// A ?replaces= naming a path the drop does not hold names nothing to
+// replace, so it must not exempt the upload from the one-file rule: without
+// this check the upload would commit as a second file and the ReplaceEntry
+// that follows would fail to place it, orphaning a file no delete can
+// remove because a text drop's delete route is itself refused.
+func TestATextDropRefusesAReplacesOfAPathItDoesNotHold(t *testing.T) {
+	h := newTestAPI(t)
+	id := createTextDrop(t, h)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/note.txt", testToken, "hello"); rec.Code != 201 {
+		t.Fatalf("first file = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/other.txt?replaces=nope.txt", testToken, "x")
+	if rec.Code != 409 || errCode(t, rec.Body.String()) != "text-drop" {
+		t.Fatalf("bogus replaces = %d %s, want 409 text-drop", rec.Code, rec.Body)
+	}
+	var row struct {
+		Files []struct{ Path string } `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &row)
+	if len(row.Files) != 1 || row.Files[0].Path != "note.txt" {
+		t.Fatalf("after bogus replaces: %+v, want only note.txt", row.Files)
+	}
+}
+
+// ?replaces= naming the file the drop actually holds is the one content
+// change a text drop takes, even under a brand new name.
+func TestATextDropAcceptsAReplacesOfItsOwnFile(t *testing.T) {
+	h := newTestAPI(t)
+	id := createTextDrop(t, h)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/note.txt", testToken, "hello"); rec.Code != 201 {
+		t.Fatalf("first file = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/renamed.txt?replaces=note.txt", testToken, "new"); rec.Code != 201 {
+		t.Fatalf("replaces = %d %s", rec.Code, rec.Body)
+	}
+	var row struct {
+		Files []struct{ Path string } `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &row)
+	if len(row.Files) != 1 || row.Files[0].Path != "renamed.txt" {
+		t.Fatalf("after replaces: %+v, want only renamed.txt", row.Files)
+	}
+}
+
 func TestABatchCannotWidenATextDrop(t *testing.T) {
 	h := newTestAPI(t)
 	id := createTextDrop(t, h)

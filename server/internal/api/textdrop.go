@@ -36,3 +36,24 @@ func refuseTextDrop(w http.ResponseWriter, v dropView, rel string, replacing boo
 	writeErrorCode(w, http.StatusConflict, code, msg)
 	return true
 }
+
+// textDropReplacing reports whether ?replaces=/?replaceAll=1 actually
+// replaces content already in v, which is the only way either one earns an
+// exemption from the one-file rule above. replaceAll always qualifies: it
+// collapses the drop to whatever this upload commits, which is a valid
+// answer whether the drop already held a file or not. replaces qualifies
+// only when the drop currently holds that exact path; a replaces naming a
+// path the drop does not hold names nothing to replace, so the caller must
+// weigh the upload against the ordinary one-file rule instead of skipping
+// it, or the upload commits as a second file that ReplaceEntry then fails
+// to place, orphaned because a text drop's delete route is itself refused.
+func textDropReplacing(v dropView, replaces string, replaceAll bool) bool {
+	if replaceAll {
+		return true
+	}
+	if replaces == "" {
+		return false
+	}
+	_, ok := v.FileByPath(replaces)
+	return ok
+}

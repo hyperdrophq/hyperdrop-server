@@ -191,6 +191,26 @@ func TestOpenUpgradesAStamp4VolumeInPlace(t *testing.T) {
 	}
 }
 
+// TestATextDropRefusalHoldsOnAnUpgradedVolume proves the Go-enforced text
+// drop rules hold on a volume that reached the current stamp through the
+// upgrade ladder, not only on one Open created fresh: a stamp-4 table has
+// no way to gain a CHECK constraint, so nothing in the schema itself tells
+// the two volumes apart and only running the same refusal table against
+// both catches a rule that quietly depended on a freshly created table.
+func TestATextDropRefusalHoldsOnAnUpgradedVolume(t *testing.T) {
+	dir := t.TempDir()
+	if err := metadbtest.WriteStamp4Volume(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	seedUser(t, db, "alice")
+	textDropRefusalCases(t, db, "alice")
+}
+
 func TestOpenAsIsLeavesAnUpgradableStampAlone(t *testing.T) {
 	dir := t.TempDir()
 	if err := metadbtest.WriteStamp4Volume(dir); err != nil {

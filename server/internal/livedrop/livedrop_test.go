@@ -60,6 +60,27 @@ func TestGraceExpiryDropsTheDrop(t *testing.T) {
 	}
 }
 
+// Visit and Visitors sweep like every other public method: an id past its
+// own ExpiresAt is gone before either one looks at g.drops, so a visitor
+// arriving after expiry counts on nothing and reads back nothing.
+func TestVisitAndVisitorsSweepAnExpiredDrop(t *testing.T) {
+	now := time.Now()
+	g := testRegistry(&now)
+	exp := now.Add(time.Minute)
+	rec, err := g.Create(Record{Owner: "amy", ExpiresAt: &exp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute) // past ExpiresAt
+	g.Visit(rec.ID, [32]byte{1})
+	if n := g.Visitors(rec.ID); n != 0 {
+		t.Fatalf("Visitors after expiry = %d, want 0", n)
+	}
+	if _, ok := g.Get(rec.ID); ok {
+		t.Fatal("Visit or Visitors resurrected an expired drop")
+	}
+}
+
 func TestMarkSeenResetsGrace(t *testing.T) {
 	now := time.Now()
 	g := testRegistry(&now)

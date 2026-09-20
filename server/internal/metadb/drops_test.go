@@ -253,20 +253,34 @@ func TestUpdateDropRefusesTwoViewAnswers(t *testing.T) {
 func TestATextDropIsOneAnswerAndKeepsIt(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
+	textDropRefusalCases(t, db, "alice")
+}
+
+// textDropRefusalCases drives the same refusal table against db, whose
+// owner is already seeded: every combination that would widen a text drop
+// past one answer or one file is refused with ErrBadRequest at creation or
+// ErrTextDrop on update, and name, password and expiry stay editable. Go
+// enforces this rather than a CHECK constraint because SQLite cannot add
+// one to a table an earlier stamp already created, so the rule has to hold
+// whether the drops table was created fresh at this stamp or upgraded into
+// it from an older volume; both callers run this same table for that
+// reason.
+func textDropRefusalCases(t *testing.T, db *DB, owner string) {
+	t.Helper()
 	for name, o := range map[string]CreateOptions{
-		"text+catch":   {Name: "n", Owner: "alice", Text: true, Catch: true},
-		"text+media":   {Name: "n", Owner: "alice", Text: true, Media: true},
-		"text+listing": {Name: "n", Owner: "alice", Text: true, Listing: true},
-		"text+entry":   {Name: "n", Owner: "alice", Text: true, Entry: "index.html"},
-		"text+source":  {Name: "n", Owner: "alice", Text: true, Sources: []string{"docs"}},
-		"text+2files": {Name: "n", Owner: "alice", Text: true, Files: []PendingFile{
+		"text+catch":   {Name: "n", Owner: owner, Text: true, Catch: true},
+		"text+media":   {Name: "n", Owner: owner, Text: true, Media: true},
+		"text+listing": {Name: "n", Owner: owner, Text: true, Listing: true},
+		"text+entry":   {Name: "n", Owner: owner, Text: true, Entry: "index.html"},
+		"text+source":  {Name: "n", Owner: owner, Text: true, Sources: []string{"docs"}},
+		"text+2files": {Name: "n", Owner: owner, Text: true, Files: []PendingFile{
 			{Path: "a.txt", Size: 1}, {Path: "b.txt", Size: 1}}},
 	} {
 		if _, err := db.CreateDrop(o); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%s: err = %v, want ErrBadRequest", name, err)
 		}
 	}
-	d := mustDrop(t, db, CreateOptions{Name: "Note", Owner: "alice", Text: true})
+	d := mustDrop(t, db, CreateOptions{Name: "Note", Owner: owner, Text: true})
 	if !d.Text {
 		t.Fatal("Text not stored")
 	}

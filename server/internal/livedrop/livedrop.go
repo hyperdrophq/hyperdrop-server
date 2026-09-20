@@ -198,6 +198,7 @@ func (g *Registry) Get(id string) (Record, bool) {
 func (g *Registry) Visit(id string, token [32]byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.sweepLocked()
 	s, ok := g.drops[id]
 	if !ok {
 		return
@@ -216,6 +217,7 @@ func (g *Registry) Visit(id string, token [32]byte) {
 func (g *Registry) Visitors(id string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.sweepLocked()
 	if s, ok := g.drops[id]; ok {
 		return s.rec.Visitors
 	}
