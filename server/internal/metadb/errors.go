@@ -34,6 +34,7 @@ var (
 	ErrMovePending        = fmt.Errorf("%w: file still uploading", ErrBadRequest)
 	ErrNotASource         = errors.New("not one of this drop's sources")
 	ErrLinkedFilterTooBig = errors.New("the linked filter would hold too many paths")
+	ErrTextDrop           = errors.New("a text drop is one text file: it opens as that file and holds nothing else")
 )
 
 const (

@@ -42,6 +42,7 @@ type Drop struct {
 	Folder                bool
 	Entry                 string
 	Media, Listing, Catch bool
+	Text                  bool // one text file, opened as that file; never a catch, never another View answer
 	Note                  string
 	Closed                bool
 	MaxBytes              int64
@@ -80,6 +81,7 @@ type CreateOptions struct {
 	PasswordHash          string
 	ExpiresAt             *time.Time
 	Media, Listing, Catch bool
+	Text                  bool
 	Note                  string
 	MaxBytes              int64
 	MaxFiles              int
@@ -92,7 +94,7 @@ type CreateOptions struct {
 func newSlug() string { return dropid.NewSlug() }
 
 const dropCols = `id, owner, name, folder, entry, media, listing, catch, note, closed, max_bytes, max_files,
-	notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files, visitors`
+	notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files, visitors, text`
 
 // rowScanner is what *sql.Row and *sql.Rows have in common, so one column
 // mapping serves a single-row read and a batched one.
@@ -108,7 +110,7 @@ func scanDropRow(sc rowScanner) (Drop, error) {
 	if err := sc.Scan(
 		&d.ID, &d.Owner, &d.Name, &d.Folder, &d.Entry, &d.Media, &d.Listing, &d.Catch, &d.Note, &d.Closed,
 		&d.MaxBytes, &d.MaxFiles, &d.NotifyOff, &seen, &pw, &d.PasswordGen, &created, &modified, &expires,
-		&d.Bytes, &d.Committed, &d.FileCount, &d.Visitors); err != nil {
+		&d.Bytes, &d.Committed, &d.FileCount, &d.Visitors, &d.Text); err != nil {
 		return Drop{}, err
 	}
 	d.SeenAt, d.ModifiedAt, d.ExpiresAt = fromNSPtr(seen), fromNSPtr(modified), fromNSPtr(expires)
@@ -258,6 +260,16 @@ func validateCreate(o CreateOptions) error {
 	if answers > 1 {
 		return fmt.Errorf("%w: entry, media and listing are mutually exclusive", ErrBadRequest)
 	}
+	if o.Text {
+		switch {
+		case o.Catch:
+			return fmt.Errorf("%w: a drop is a text drop or a catch, never both", ErrBadRequest)
+		case answers > 0:
+			return fmt.Errorf("%w: a text drop opens as its file and takes no entry, gallery or listing", ErrBadRequest)
+		case len(o.Sources) > 0:
+			return fmt.Errorf("%w: a text drop holds one uploaded file, never a server folder", ErrBadRequest)
+		}
+	}
 	seen := map[string]bool{}
 	for _, f := range o.Files {
 		if !dropid.ValidRelPath(f.Path) {
@@ -306,10 +318,10 @@ func (db *DB) CreateDrop(o CreateOptions) (d Drop, err error) {
 		if o.PasswordHash != "" {
 			pw = o.PasswordHash
 		}
-		if _, err := tx.Exec(`INSERT INTO drops(id, owner, name, name_lower, folder, entry, media, listing, catch, note,
+		if _, err := tx.Exec(`INSERT INTO drops(id, owner, name, name_lower, folder, entry, media, listing, catch, text, note,
 			max_bytes, max_files, password_hash, created_at, expires_at)
-			VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, o.Owner, o.Name, o.Name, o.Folder, o.Entry, o.Media, o.Listing, o.Catch, o.Note,
+			VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, o.Owner, o.Name, o.Name, o.Folder, o.Entry, o.Media, o.Listing, o.Catch, o.Text, o.Note,
 			o.MaxBytes, o.MaxFiles, pw, toNS(created), toNSPtr(o.ExpiresAt)); err != nil {
 			return err
 		}
@@ -408,6 +420,15 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 	}
 	if o.SetEntry && o.Entry != "" && !dropid.ValidRelPath(o.Entry) {
 		return fmt.Errorf("%w: entry %q", ErrBadRequest, o.Entry)
+	}
+	if o.SetEntry || o.SetMedia || o.SetListing {
+		var text bool
+		if err := tx.QueryRow(`SELECT text FROM drops WHERE id = ?`, id).Scan(&text); err != nil {
+			return err
+		}
+		if text {
+			return ErrTextDrop
+		}
 	}
 	if err := setOpens(tx, id, o); err != nil {
 		return checkErr(err)

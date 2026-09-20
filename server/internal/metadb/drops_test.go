@@ -249,3 +249,45 @@ func TestUpdateDropRefusesTwoViewAnswers(t *testing.T) {
 		t.Fatalf("refused updates changed the drop: %+v %v", got, err)
 	}
 }
+
+func TestATextDropIsOneAnswerAndKeepsIt(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	for name, o := range map[string]CreateOptions{
+		"text+catch":   {Name: "n", Owner: "alice", Text: true, Catch: true},
+		"text+media":   {Name: "n", Owner: "alice", Text: true, Media: true},
+		"text+listing": {Name: "n", Owner: "alice", Text: true, Listing: true},
+		"text+entry":   {Name: "n", Owner: "alice", Text: true, Entry: "index.html"},
+		"text+source":  {Name: "n", Owner: "alice", Text: true, Sources: []string{"docs"}},
+	} {
+		if _, err := db.CreateDrop(o); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%s: err = %v, want ErrBadRequest", name, err)
+		}
+	}
+	d := mustDrop(t, db, CreateOptions{Name: "Note", Owner: "alice", Text: true})
+	if !d.Text {
+		t.Fatal("Text not stored")
+	}
+	got, err := db.Drop(d.ID)
+	if err != nil || !got.Text {
+		t.Fatalf("read back: %v text=%v", err, got.Text)
+	}
+	for name, o := range map[string]UpdateOptions{
+		"listing": {SetListing: true, Listing: true},
+		"media":   {SetMedia: true, Media: true},
+		"entry":   {SetEntry: true, Entry: "a.txt"},
+	} {
+		if _, err := db.UpdateDrop(d.ID, o); !errors.Is(err, ErrTextDrop) {
+			t.Errorf("%s on a text drop: err = %v, want ErrTextDrop", name, err)
+		}
+	}
+	// Name, password and expiry stay editable.
+	if _, err := db.UpdateDrop(d.ID, UpdateOptions{SetName: true, Name: "Renamed"}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	// A backup record carries the kind.
+	rec, err := db.Export(d.ID)
+	if err != nil || !rec.Text {
+		t.Fatalf("Export: %v text=%v", err, rec.Text)
+	}
+}

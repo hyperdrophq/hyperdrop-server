@@ -27,6 +27,7 @@ type DropRecord struct {
 	Media        bool                   `json:"media,omitempty"`
 	Listing      bool                   `json:"listing,omitempty"`
 	Catch        bool                   `json:"catch,omitempty"`
+	Text         bool                   `json:"text,omitempty"`
 	Note         string                 `json:"note,omitempty"`
 	Closed       bool                   `json:"closed,omitempty"`
 	MaxBytes     int64                  `json:"maxBytes,omitempty"`
@@ -83,7 +84,7 @@ func (db *DB) Export(id string) (rec DropRecord, err error) {
 		}
 		rec = DropRecord{
 			ID: d.ID, Name: d.Name, Owner: d.Owner, Folder: d.Folder, Entry: d.Entry,
-			Media: d.Media, Listing: d.Listing, Catch: d.Catch, Note: d.Note, Closed: d.Closed,
+			Media: d.Media, Listing: d.Listing, Catch: d.Catch, Text: d.Text, Note: d.Note, Closed: d.Closed,
 			MaxBytes: d.MaxBytes, MaxFiles: d.MaxFiles, NotifyOff: d.NotifyOff, SeenAt: d.SeenAt,
 			PasswordHash: d.PasswordHash, PasswordGen: d.PasswordGen, CreatedAt: d.CreatedAt,
 			ModifiedAt: d.ModifiedAt, ExpiresAt: d.ExpiresAt, Folders: d.Folders,
@@ -272,10 +273,10 @@ func insertDropRecord(tx *sql.Tx, rec DropRecord) error {
 	if rec.PasswordHash != "" {
 		pw = rec.PasswordHash
 	}
-	if _, err := tx.Exec(`INSERT INTO drops(id, owner, name, name_lower, folder, entry, media, listing, catch, note,
+	if _, err := tx.Exec(`INSERT INTO drops(id, owner, name, name_lower, folder, entry, media, listing, catch, text, note,
 		closed, max_bytes, max_files, notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at)
-		VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.ID, rec.Owner, rec.Name, rec.Name, rec.Folder, rec.Entry, rec.Media, rec.Listing, rec.Catch, rec.Note,
+		VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Owner, rec.Name, rec.Name, rec.Folder, rec.Entry, rec.Media, rec.Listing, rec.Catch, rec.Text, rec.Note,
 		rec.Closed, rec.MaxBytes, rec.MaxFiles, rec.NotifyOff, toNSPtr(rec.SeenAt), pw, rec.PasswordGen,
 		toNS(rec.CreatedAt), toNSPtr(rec.ModifiedAt), toNSPtr(rec.ExpiresAt)); err != nil {
 		if strings.Contains(err.Error(), "FOREIGN KEY") {

@@ -26,6 +26,7 @@ type CommitInput struct {
 type dropHead struct {
 	owner    string
 	catch    bool
+	text     bool
 	closed   bool
 	maxBytes int64
 	maxFiles int
@@ -38,8 +39,8 @@ func readHead(tx *sql.Tx, id string) (dropHead, error) {
 		return dropHead{}, ErrNotFound
 	}
 	var h dropHead
-	err := tx.QueryRow(`SELECT owner, catch, closed, max_bytes, max_files, bytes, files FROM drops WHERE id = ?`, id).
-		Scan(&h.owner, &h.catch, &h.closed, &h.maxBytes, &h.maxFiles, &h.bytes, &h.files)
+	err := tx.QueryRow(`SELECT owner, catch, text, closed, max_bytes, max_files, bytes, files FROM drops WHERE id = ?`, id).
+		Scan(&h.owner, &h.catch, &h.text, &h.closed, &h.maxBytes, &h.maxFiles, &h.bytes, &h.files)
 	if errors.Is(err, sql.ErrNoRows) {
 		return dropHead{}, ErrNotFound
 	}
