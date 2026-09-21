@@ -16,7 +16,7 @@ var (
 	ErrConflict           = errors.New("conflict")
 	ErrSchemaTooNew       = errors.New("data schema is newer than this server: deploy the current server version")
 	ErrSchemaTooOld       = errors.New("data schema predates this server and has no upgrade step: install onto a fresh data directory")
-	ErrOldVolume          = errors.New("this data directory was written by a 2.x server: stop the service, move the directory aside and install 3.0.0 into a fresh one")
+	ErrOldVolume          = errors.New("this data directory was written by an older major version of the server: stop the service, move the directory aside and install this version into a fresh one")
 	ErrUserNotFound       = errors.New("user not found")
 	ErrExists             = errors.New("user already exists")
 	ErrBadName            = errors.New("invalid username: use 3-32 of a-z, 0-9, dot, dash, underscore")
