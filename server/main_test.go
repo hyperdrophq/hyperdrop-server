@@ -190,8 +190,8 @@ func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
 	if exit != 1 || out != "" {
 		t.Fatalf("2.x volume: exit %d, stdout %q", exit, out)
 	}
-	if !strings.Contains(errOut, "2.x") {
-		t.Errorf("stderr does not name the 2.x volume: %q", errOut)
+	if !strings.Contains(errOut, "older major version") {
+		t.Errorf("stderr does not name the older volume: %q", errOut)
 	}
 }
 
