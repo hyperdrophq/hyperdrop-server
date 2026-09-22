@@ -116,7 +116,8 @@ func (h *handler) catchPage(w http.ResponseWriter, r *http.Request) {
 	h.recordVisit(v, h.mintVisitor(w, r))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = catchTmpl.Execute(w, catchData{ID: v.ID, Name: v.Name,
-		Note: v.Note, Closed: v.Closed})
+		Note: v.Note, Closed: v.Closed, MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
+		Limits: catchLimits(v.MaxFiles, v.MaxBytes)})
 }
 
 // catchUpload serves PUT /catch/{id}/files/{name}: the anonymous upload.

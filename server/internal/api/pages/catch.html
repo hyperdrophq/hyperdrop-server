@@ -59,6 +59,8 @@ footer a:hover { text-decoration:underline; }
 <script>
 "use strict";
 var REQ = "{{.ID}}";
+var MAX_BYTES = {{.MaxBytes}};
+var LIMITS = "{{.Limits}}";
 var zone = document.getElementById("zone");
 var pick = document.getElementById("pick");
 var rows = document.getElementById("rows");
@@ -84,6 +86,13 @@ function addFiles(list) {
     var st = document.createElement("span"); st.className = "st"; st.textContent = "waiting";
     row.appendChild(fn); row.appendChild(bar); row.appendChild(st);
     rows.appendChild(row);
+    if (MAX_BYTES > 0 && f.size > MAX_BYTES) {
+      // Refused here, before a byte moves: the server would refuse it too,
+      // after the browser had sent it.
+      var over = "too big: " + Math.ceil(f.size / 1048576) + " MB, this inbox takes " + LIMITS;
+      st.textContent = over; st.className = "st bad"; st.title = over;
+      continue;
+    }
     queue.push({ file: f, fill: fill, st: st });
   }
   pump();
@@ -121,7 +130,11 @@ function pump() {
     busy = false; pump();
   };
   xhr.onerror = function () {
-    job.st.textContent = "failed"; job.st.className = "st bad";
+    // A body the server refused before reading it all ends as a network
+    // error in the browser, with no status to show; the limits are the
+    // usual reason.
+    var why = LIMITS ? "failed: this inbox takes " + LIMITS : "failed";
+    job.st.textContent = why; job.st.className = "st bad"; job.st.title = why;
     busy = false; pump();
   };
   job.st.textContent = "0%";
