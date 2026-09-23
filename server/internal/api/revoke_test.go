@@ -292,3 +292,32 @@ func TestAnAdminsBearerUnlocksNoOtherAccountsDownload(t *testing.T) {
 		t.Fatalf("owner bearer on the catch = %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// Only an edit to the allowlist or the role decides a revoke. An account
+// holding a linked drop its list does not cover (a drop made before the list
+// existed, or imported) can still be suspended and have its password reset,
+// and neither edit touches that drop.
+func TestAnEditLeavingTheAllowlistAloneRevokesNothing(t *testing.T) {
+	h, b, _ := linkedTestAPI(t)
+	grantedUser(t, h, "bob")
+	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "old", Owner: "bob", Folder: true, Sources: []string{"photo/2024"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"disabled":true}`, `{"resetPassword":true}`, `{"quotaBytes":5}`} {
+		if rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, body); rec.Code != 200 {
+			t.Fatalf("%s: %d %s, want 200", body, rec.Code, rec.Body)
+		}
+	}
+	drops, err := b.DB.LinkedDropsOf("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drops) != 1 || drops[0].ID != d.ID || len(drops[0].Sources) != 1 || drops[0].Sources[0].Revoked() {
+		t.Fatalf("bob's linked drops = %+v, want %s's source untouched", drops, d.ID)
+	}
+	rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"sourceRoots":["public-drop"]}`)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"code":"revokes-drops"`) {
+		t.Fatalf("an allowlist edit still decides the revoke: %d %s", rec.Code, rec.Body)
+	}
+}

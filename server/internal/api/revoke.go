@@ -21,7 +21,15 @@ type revokedLoss struct {
 // among the flips, with the drop and its owner's view of how many entries
 // the source lists right now; it is what a refused edit reports and what
 // confirming it accepts.
+//
+// Only an edit that sets the allowlist or the role flips anything. An edit
+// of anything else (a suspension, a password reset, a quota) leaves every
+// source as it stands, even one the current list does not cover, so an
+// account holding such a drop can still be suspended.
 func (h *handler) sourceAccessChanges(u metadb.User, s metadb.Settings) ([]metadb.SourceAccess, []revokedLoss, error) {
+	if s.SourceRoots == nil && s.Role == nil {
+		return nil, nil, nil
+	}
 	isAdmin := u.IsAdmin()
 	if s.Role != nil {
 		isAdmin = *s.Role == metadb.RoleAdmin
