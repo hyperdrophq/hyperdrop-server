@@ -177,7 +177,9 @@ func TestAMissingRootDoesNotRevoke(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("login bob: %d", code)
 	}
-	rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"quotaBytes":5}`)
+	// The list is SENT, so the revoke verdict runs, against a server with no
+	// roots at all.
+	rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"sourceRoots":["photo/2024"]}`)
 	if rec.Code != 200 {
 		t.Fatalf("an edit that keeps the list: %d %s", rec.Code, rec.Body)
 	}
@@ -208,7 +210,11 @@ func TestAnAdminSeesAndTouchesOnlyTheirOwnDrops(t *testing.T) {
 			Owner *string `json:"owner"`
 		} `json:"drops"`
 	}
-	unmarshal(t, doReq(t, h, "GET", "/api/drops", testToken, ""), &list)
+	listRec := doReq(t, h, "GET", "/api/drops", testToken, "")
+	if listRec.Code != 200 {
+		t.Fatalf("admin list = %d %s, want 200", listRec.Code, listRec.Body)
+	}
+	unmarshal(t, listRec, &list)
 	for _, d := range list.Drops {
 		if d.ID == made.ID {
 			t.Fatal("the admin's list holds another account's drop")
@@ -231,7 +237,11 @@ func TestAnAdminSeesAndTouchesOnlyTheirOwnDrops(t *testing.T) {
 			Drop *struct{ ID string } `json:"drop"`
 		} `json:"changes"`
 	}
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/changes?since=0", testToken, ""), &changes)
+	changesRec := doReq(t, h, "GET", "/api/drops/changes?since=0", testToken, "")
+	if changesRec.Code != 200 {
+		t.Fatalf("admin changes = %d %s, want 200", changesRec.Code, changesRec.Body)
+	}
+	unmarshal(t, changesRec, &changes)
 	for _, c := range changes.Changes {
 		if c.Drop != nil && c.Drop.ID == made.ID {
 			t.Fatal("the admin's change feed carries another account's drop")

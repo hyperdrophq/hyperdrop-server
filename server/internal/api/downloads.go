@@ -92,9 +92,10 @@ const maxDownloadQueryIDs = 1000
 // `hyperdrop fetch`. Those reads are not counted, or a client warns an owner
 // about themselves the moment they go to delete what they just previewed.
 //
-// An admin's fetch of somebody else's drop IS counted: the question the
-// count answers is "is anyone pulling this right now", and an admin is
-// somebody else to the owner reading the answer.
+// Any other bearer counts like an anonymous visitor: the question the count
+// answers is "is anyone pulling this right now", and no token but the
+// owner's is the owner. An admin's token unlocks no other account's
+// protected drop, so it reaches only what any visitor reaches.
 func (h *handler) ownersOwnRead(r *http.Request, v dropView) bool {
 	tok := bearerToken(r)
 	if tok == "" {
