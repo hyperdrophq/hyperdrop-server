@@ -16,6 +16,13 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}
+	// A drop whose source cannot be read answers the same unavailable page
+	// every other public read does, rather than a status body describing a
+	// drop with nothing in it.
+	if sh.SourceMissing {
+		h.renderUnavailable(w, sh)
+		return
+	}
 	type fileStatus struct {
 		Slug     string `json:"slug"`
 		Path     string `json:"path"`
