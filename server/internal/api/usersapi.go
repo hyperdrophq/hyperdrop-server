@@ -47,10 +47,17 @@ type userSettingsReq struct {
 	// Role is "admin" or "user"; absent leaves it unchanged (create reads
 	// absent as "user").
 	Role *string `json:"role"`
+	// ConfirmRevoke accepts the revoke a narrower allowlist (or a demotion)
+	// causes on the account's existing linked drops; without it such an
+	// edit is refused 409 revokes-drops with the list of what would be lost.
+	ConfirmRevoke bool `json:"confirmRevoke"`
 }
 
 // errBadRole is the 400 a role outside the two known ones earns.
 var errBadRole = errors.New("role must be \"admin\" or \"user\"")
+
+// errHiddenGrant is the 400 an allowlist entry naming a hidden folder earns.
+var errHiddenGrant = errors.New("sourceRoots entry names a hidden folder")
 
 func (r userSettingsReq) settings() (metadb.Settings, error) {
 	if r.Role != nil && !metadb.ValidRole(*r.Role) {
@@ -66,6 +73,9 @@ func (r userSettingsReq) settings() (metadb.Settings, error) {
 		for _, rel := range *r.SourceRoots {
 			if !linked.ValidRel(rel) {
 				return metadb.Settings{}, errors.New("sourceRoots entry " + strconv.Quote(rel) + " is not a root-relative path")
+			}
+			if linked.Hidden(rel) {
+				return metadb.Settings{}, errHiddenGrant
 			}
 		}
 	}
@@ -124,6 +134,10 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := req.settings()
+	if errors.Is(err, errHiddenGrant) {
+		writeErrorCode(w, http.StatusBadRequest, "bad-source", err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -191,6 +205,10 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "bad-role", err.Error())
 		return
 	}
+	if errors.Is(err, errHiddenGrant) {
+		writeErrorCode(w, http.StatusBadRequest, "bad-source", err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -199,7 +217,27 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeSelfTarget(w)
 		return
 	}
-	u, err := h.db.UpdateUser(name, s)
+	current, err := h.db.User(name)
+	if errors.Is(err, metadb.ErrUserNotFound) {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	flips, losses, err := h.sourceAccessChanges(current, s)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(losses) > 0 && !req.ConfirmRevoke {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "this change takes folders away that the account has already shared; confirm to unpublish them",
+			"code":  "revokes-drops", "drops": losses})
+		return
+	}
+	u, err := h.db.UpdateUserAccess(name, s, flips)
 	if errors.Is(err, metadb.ErrUserNotFound) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return

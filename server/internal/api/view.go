@@ -172,6 +172,7 @@ func (h *handler) dbSpecs(d metadb.Drop) []linked.SourceSpec {
 	}
 	for _, s := range d.Sources {
 		spec := linked.SourceSpec{Path: s.Path}
+		spec.Revoked = s.Revoked()
 		if f, ok := filters[s.Path]; ok {
 			spec.Fixed, spec.Hidden = f.Fixed, f.Hidden
 		}
@@ -190,6 +191,15 @@ func (h *handler) linkedView(d metadb.Drop, v *dropView) {
 	if !d.Linked() {
 		return
 	}
+	for _, s := range d.Sources {
+		if !s.Revoked() {
+			continue
+		}
+		if v.LinkedState == nil {
+			v.LinkedState = map[string]linked.SourceState{}
+		}
+		v.LinkedState[s.Path] = linked.SourceState{Revoked: &linked.RevokedState{At: *s.RevokedAt, Files: s.RevokedFiles}}
+	}
 	if h.roots == nil {
 		v.SourceMissing = true
 		return
@@ -200,7 +210,13 @@ func (h *handler) linkedView(d metadb.Drop, v *dropView) {
 		v.SourceMissing = true
 		return
 	}
-	v.LinkedState = l.State
+	for path, st := range l.State {
+		if v.LinkedState == nil {
+			v.LinkedState = map[string]linked.SourceState{}
+		}
+		st.Revoked = v.LinkedState[path].Revoked
+		v.LinkedState[path] = st
+	}
 	stored := make(map[string]bool, len(v.Files))
 	for _, f := range v.Files {
 		stored[f.Path] = true
