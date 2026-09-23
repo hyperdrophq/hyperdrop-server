@@ -54,6 +54,20 @@ func (h *handler) sourceAllowed(w http.ResponseWriter, u metadb.User, rel string
 // itself: the status, the machine-readable code and the message one source
 // is turned away with, or a zero status when the account may drop from it.
 func (h *handler) sourceRefusal(u metadb.User, rel string) (int, string, string) {
+	if status, code, msg := h.sourcePathRefusal(rel); status != 0 {
+		return status, code, msg
+	}
+	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.roots.List(), rel) {
+		return http.StatusForbidden, "source-forbidden", "this account may not drop from " + rel
+	}
+	return 0, "", ""
+}
+
+// sourcePathRefusal is the half of sourceRefusal that asks nothing of the
+// account: the path's shape, its hidden segments, and whether a server root
+// lists it. A restore applies this half alone, because it decides the
+// account's grant by revoking rather than refusing.
+func (h *handler) sourcePathRefusal(rel string) (int, string, string) {
 	if !linked.ValidRel(rel) {
 		return http.StatusBadRequest, "bad-source", "source must be a clean root-relative path"
 	}
@@ -63,8 +77,8 @@ func (h *handler) sourceRefusal(u metadb.User, rel string) (int, string, string)
 	if linked.Hidden(rel) {
 		return http.StatusBadRequest, "bad-source", "source names a hidden folder"
 	}
-	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.roots.List(), rel) {
-		return http.StatusForbidden, "source-forbidden", "this account may not drop from " + rel
+	if !linked.Allowed(true, nil, h.roots.List(), rel) {
+		return http.StatusForbidden, "source-forbidden", "no folder this server shares holds " + rel
 	}
 	return 0, "", ""
 }

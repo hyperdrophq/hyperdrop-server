@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
 )
 
@@ -184,22 +185,43 @@ func TestACatchIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	// longer covers its source, so every hidden route must serve none of
 	// its bytes, whether it answers 404, the unavailable page, or (the
 	// status route alone) its own JSON unavailable body.
-	revokedID, revokedSlug := publicProbeRevokedDrop(t, h)
-	for key, exposure := range routeExposure {
-		if exposure != hidden {
-			continue
-		}
-		method, pattern, _ := strings.Cut(key, " ")
-		path := catchPath(pattern, revokedID, revokedSlug)
-		rec := doReq(t, h, method, path, "", "")
-		if strings.Contains(rec.Body.String(), "<h1>hi</h1>") {
-			t.Errorf("%s %s served a revoked source's bytes", method, path)
-		}
-		if rec.Code != 404 && !strings.Contains(rec.Body.String(), "not available on this server") &&
-			!strings.Contains(rec.Body.String(), `"unavailable":true`) {
-			t.Errorf("%s %s = %d for a REVOKED drop: neither 404, the unavailable page, nor a JSON unavailable body", method, path, rec.Code)
+	// A drop revoked by an allowlist edit and one a restore landed revoked
+	// are both walked: they reach the revoked state by different writes.
+	editedID, editedSlug := publicProbeRevokedDrop(t, h)
+	restoredID, restoredSlug := publicProbeRestoredRevokedDrop(t, h)
+	for _, probe := range []struct{ id, slug string }{{editedID, editedSlug}, {restoredID, restoredSlug}} {
+		for key, exposure := range routeExposure {
+			if exposure != hidden {
+				continue
+			}
+			method, pattern, _ := strings.Cut(key, " ")
+			path := catchPath(pattern, probe.id, probe.slug)
+			rec := doReq(t, h, method, path, "", "")
+			if strings.Contains(rec.Body.String(), "<h1>hi</h1>") {
+				t.Errorf("%s %s served a revoked source's bytes", method, path)
+			}
+			if rec.Code != 404 && !strings.Contains(rec.Body.String(), "not available on this server") &&
+				!strings.Contains(rec.Body.String(), `"unavailable":true`) {
+				t.Errorf("%s %s = %d for a REVOKED drop: neither 404, the unavailable page, nor a JSON unavailable body", method, path, rec.Code)
+			}
 		}
 	}
+}
+
+// publicProbeRestoredRevokedDrop restores a linked drop of a folder the
+// restoring account is not granted, which the server lands revoked. Answers
+// the drop id and the slug the record handed its one entry.
+func publicProbeRestoredRevokedDrop(t *testing.T, h http.Handler) (string, string) {
+	t.Helper()
+	token := grantedUser(t, h, "restoree")
+	const id = "RRRRRRRRRR"
+	slug := dropid.NewSlug()
+	rec := doReq(t, h, "PUT", "/api/restore/drops/"+id, token,
+		linkedRecord(t, id, "public-drop", probeFileName, slug, nil))
+	if rec.Code != 201 {
+		t.Fatalf("restored revoked probe = %d %s", rec.Code, rec.Body)
+	}
+	return id, slug
 }
 
 // probeFileName is a PAGE, because /site and /view answer for one; naming the

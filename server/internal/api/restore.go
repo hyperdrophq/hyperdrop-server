@@ -19,6 +19,7 @@ import (
 
 	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -216,6 +217,9 @@ func (h *handler) restorePutDrop(w http.ResponseWriter, r *http.Request) {
 	// A restore creates the CALLER's drops, whatever account name the archive
 	// was taken under.
 	rec.Owner = u.Username
+	if !h.restoreSources(w, u, &rec) {
+		return
+	}
 	// A record that expired since the backup was taken would be sweep food
 	// the moment it landed; refusing names the reason instead.
 	if rec.ExpiresAt != nil && !rec.ExpiresAt.After(time.Now()) {
@@ -245,6 +249,30 @@ func (h *handler) restorePutDrop(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusCreated, h.resolvedRow(v))
 	})
+}
+
+// restoreSources applies create's path rules to every linked source a
+// restored record names and settles each source's revoke on the server's
+// terms, writing any refusal itself. A malformed or hidden source, or one no
+// server root lists, is refused exactly as create refuses it. A source the
+// restoring account's allowlist does not grant is not refused, so a backup
+// taken before the allowlist narrowed still comes back, but it lands
+// revoked whatever the record says: it keeps the record's revoke moment when
+// it carries one, and takes this one otherwise. A granted source keeps the
+// revoke the record carries, or none.
+func (h *handler) restoreSources(w http.ResponseWriter, u metadb.User, rec *metadb.DropRecord) bool {
+	now := time.Now().UTC()
+	for i := range rec.Sources {
+		src := &rec.Sources[i]
+		if status, code, msg := h.sourcePathRefusal(src.Path); status != 0 {
+			writeErrorCode(w, status, code, msg)
+			return false
+		}
+		if src.RevokedAt == nil && !linked.Granted(u.IsAdmin(), u.SourceRoots, src.Path) {
+			src.RevokedAt = &now
+		}
+	}
+	return true
 }
 
 // importRecord lands one record and the files it names, then calls done.
