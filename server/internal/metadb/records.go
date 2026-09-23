@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,11 +69,14 @@ type ScheduledRecord struct {
 	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
 }
 
-// SourceRecord is one linked source with its filter.
+// SourceRecord is one linked source with its filter and, when the owner's
+// allowlist no longer covers it, its revoke.
 type SourceRecord struct {
-	Path   string    `json:"path"`
-	Fixed  *[]string `json:"fixed,omitempty"`
-	Hidden []string  `json:"hidden,omitempty"`
+	Path         string     `json:"path"`
+	Fixed        *[]string  `json:"fixed,omitempty"`
+	Hidden       []string   `json:"hidden,omitempty"`
+	RevokedAt    *time.Time `json:"revokedAt,omitempty"`
+	RevokedFiles *int       `json:"revokedFiles,omitempty"`
 }
 
 // Export reads one drop into a record.
@@ -121,7 +125,7 @@ func exportSources(tx *sql.Tx, id string, sources []Source) ([]SourceRecord, err
 	out := make([]SourceRecord, 0, len(sources))
 	at := make(map[string]int, len(sources))
 	for _, s := range sources {
-		r := SourceRecord{Path: s.Path}
+		r := SourceRecord{Path: s.Path, RevokedAt: s.RevokedAt, RevokedFiles: s.RevokedFiles}
 		if s.Fixed {
 			r.Fixed = &[]string{}
 		}
@@ -312,8 +316,12 @@ func insertDropRecord(tx *sql.Tx, rec DropRecord) error {
 		}
 	}
 	for i, s := range rec.Sources {
-		if _, err := tx.Exec(`INSERT INTO drop_sources(drop_id, source, position, fixed) VALUES(?, ?, ?, ?)`,
-			rec.ID, s.Path, i, s.Fixed != nil); err != nil {
+		var files any
+		if s.RevokedFiles != nil {
+			files = *s.RevokedFiles
+		}
+		if _, err := tx.Exec(`INSERT INTO drop_sources(drop_id, source, position, fixed, revoked_at, revoked_files)
+			VALUES(?, ?, ?, ?, ?, ?)`, rec.ID, s.Path, i, s.Fixed != nil, toNSPtr(s.RevokedAt), files); err != nil {
 			return err
 		}
 		if s.Fixed != nil {
@@ -441,18 +449,23 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		rows, err = tx.Query(`SELECT drop_id, source FROM drop_sources ORDER BY drop_id, position`)
+		rows, err = tx.Query(`SELECT drop_id, source, revoked_at FROM drop_sources ORDER BY drop_id, position`)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var id, source string
-			if err := rows.Scan(&id, &source); err != nil {
+			var revoked sql.NullInt64
+			if err := rows.Scan(&id, &source, &revoked); err != nil {
 				rows.Close()
 				return err
 			}
 			if w := writers[id]; w != nil {
-				w.source(source)
+				if revoked.Valid {
+					w.source(source + "\x00" + strconv.FormatInt(revoked.Int64, 10))
+				} else {
+					w.source(source)
+				}
 			}
 		}
 		rows.Close()

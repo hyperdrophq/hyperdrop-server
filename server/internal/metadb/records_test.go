@@ -131,3 +131,37 @@ func TestHashLocationFindsOneCommittedFilePerOwner(t *testing.T) {
 		t.Fatalf("excluding the first holder: %s %s %v", id, p, err)
 	}
 }
+
+func TestARevokedSourceRoundTripsThroughTheRecordAndMovesTheFingerprint(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	d := linkedDropFor(t, db, "alice", "photo/2024")
+	live, err := db.Fingerprints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	three := 3
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024", Revoke: true, Files: &three}}); err != nil {
+		t.Fatal(err)
+	}
+	revoked, _ := db.Fingerprints()
+	if live[d.ID] == revoked[d.ID] {
+		t.Fatal("the fingerprint ignores the revoke, so a destination would think it already holds this drop")
+	}
+	rec, err := db.Export(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Sources[0].RevokedAt == nil || rec.Sources[0].RevokedFiles == nil || *rec.Sources[0].RevokedFiles != 3 {
+		t.Fatalf("exported source = %+v", rec.Sources[0])
+	}
+	other := openTest(t)
+	seedUser(t, other, "alice")
+	if err := other.Import(rec); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := other.Drop(d.ID)
+	if !got.Sources[0].Revoked() || *got.Sources[0].RevokedFiles != 3 {
+		t.Fatalf("imported source = %+v", got.Sources[0])
+	}
+}
