@@ -238,3 +238,57 @@ func TestAnAdminSeesAndTouchesOnlyTheirOwnDrops(t *testing.T) {
 		}
 	}
 }
+
+// A bearer proves ownership of the drop it belongs to, never another
+// account's: putting the admin bypass back into bearerOwns would pass every
+// other suite, so this drives it directly against both gates it used to
+// cross, with the owner's own bearer as the control that the fixture is
+// otherwise reachable.
+func TestAnAdminsBearerUnlocksNoOtherAccountsDownload(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	bob := seedUser(t, um, "bob")
+
+	var protected revokedView
+	unmarshal(t, doReq(t, h, "POST", "/api/drops", bob, `{"name":"p","password":"hunter2"}`), &protected)
+	if rec := doReq(t, h, "PUT", "/api/drops/"+protected.ID+"/files/a.txt", bob, "secret"); rec.Code != 201 {
+		t.Fatalf("upload to protected drop: %d %s", rec.Code, rec.Body)
+	}
+	var withFile revokedView
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+protected.ID, bob, ""), &withFile)
+	pSlug := slugOf(t, withFile, "a.txt")
+
+	var caught revokedView
+	unmarshal(t, doReq(t, h, "POST", "/api/drops", bob, `{"name":"inbox","catch":true}`), &caught)
+	if rec := doReq(t, h, "PUT", "/catch/"+caught.ID+"/files/received.txt", "", "sent"); rec.Code != 201 {
+		t.Fatalf("catch upload: %d %s", rec.Code, rec.Body)
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+caught.ID, bob, ""), &caught)
+	cSlug := slugOf(t, caught, "received.txt")
+
+	protectedURL := "/download/" + protected.ID + "/" + pSlug
+	catchURL := "/download/" + caught.ID + "/" + cSlug
+
+	// The admin's bearer is a stranger to both, so it gets exactly the
+	// anonymous answer: the password form on the protected drop, 404 on
+	// the invisible catch.
+	anon := doReq(t, h, "GET", protectedURL, "", "")
+	admin := doReq(t, h, "GET", protectedURL, testToken, "")
+	if admin.Code != anon.Code || admin.Body.String() != anon.Body.String() {
+		t.Fatalf("admin bearer on the protected drop = %d %q, want the anonymous answer %d %q",
+			admin.Code, admin.Body.String(), anon.Code, anon.Body.String())
+	}
+	if admin.Code != 200 || !strings.Contains(admin.Body.String(), "password") {
+		t.Fatalf("anonymous/admin answer is not the password form: %d %q", admin.Code, admin.Body.String())
+	}
+	if rec := doReq(t, h, "GET", catchURL, testToken, ""); rec.Code != 404 {
+		t.Fatalf("admin bearer on another account's catch = %d, want 404", rec.Code)
+	}
+
+	// Control: the owner's own bearer succeeds on both of the same URLs.
+	if rec := doReq(t, h, "GET", protectedURL, bob, ""); rec.Code != 200 || rec.Body.String() != "secret" {
+		t.Fatalf("owner bearer on the protected drop = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, h, "GET", catchURL, bob, ""); rec.Code != 200 || rec.Body.String() != "sent" {
+		t.Fatalf("owner bearer on the catch = %d %q", rec.Code, rec.Body.String())
+	}
+}
