@@ -203,6 +203,20 @@ func doReqWithHeader(t *testing.T, h http.Handler, method, path, header, value s
 	return rec
 }
 
+// doReqWithBearerAndHeader is doReqWithHeader plus an Authorization bearer,
+// for a route that needs both the caller's identity and an extra header.
+func doReqWithBearerAndHeader(t *testing.T, h http.Handler, method, path, token, header, value string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set(header, value)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
 func doReqForm(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))

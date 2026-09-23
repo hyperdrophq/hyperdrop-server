@@ -28,13 +28,23 @@ type userOut struct {
 	TwoFactorEnabled bool  `json:"twoFactorEnabled,omitempty"`
 	UsedBytes        int64 `json:"usedBytes"`
 	DropCount        int   `json:"dropCount"`
+	// LatestClient is the newest app version any of this account's tokens
+	// reported itself as; nil when none has reported one yet.
+	LatestClient *clientOut `json:"latestClient,omitempty"`
+}
+
+// clientOut is the newest client an account was seen from.
+type clientOut struct {
+	Version    string    `json:"version"`
+	Platform   string    `json:"platform,omitempty"`
+	LastUsedAt time.Time `json:"lastUsedAt,omitzero"`
 }
 
 func (h *handler) toUserOut(u metadb.User) userOut {
 	// The counters are decoration on an account row: a read that fails
 	// reports zeroes rather than failing the account response.
 	usage, _ := h.db.Usage(u.Username)
-	return userOut{
+	out := userOut{
 		Username: u.Username, Role: u.Role, CreatedAt: u.CreatedAt,
 		Disabled: u.Disabled, AccountExpiresAt: u.AccountExpiresAt,
 		QuotaBytes: u.QuotaBytes, NoEmbed: u.NoEmbed,
@@ -42,6 +52,10 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 		TwoFactorEnabled: u.TwoFactorEnabled(),
 		UsedBytes:        usage.Bytes, DropCount: usage.Drops,
 	}
+	if tok, ok := u.LatestClient(); ok {
+		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}
+	}
+	return out
 }
 
 // login exchanges username+password for a long-lived device token, the only
@@ -157,6 +171,10 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 		}
 		if tok.SHA256 == cur {
 			row["current"] = true
+		}
+		if tok.ClientVersion != "" {
+			row["clientVersion"] = tok.ClientVersion
+			row["clientPlatform"] = tok.ClientPlatform
 		}
 		rows = append(rows, row)
 	}

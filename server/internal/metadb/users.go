@@ -17,11 +17,13 @@ import (
 // Token is one device's bearer credential. The raw token is never stored,
 // only its SHA-256.
 type Token struct {
-	ID         string    `json:"id"`
-	SHA256     string    `json:"sha256"`
-	Label      string    `json:"label,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
-	LastUsedAt time.Time `json:"lastUsedAt,omitzero"` // zero when never used
+	ID             string    `json:"id"`
+	SHA256         string    `json:"sha256"`
+	Label          string    `json:"label,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	LastUsedAt     time.Time `json:"lastUsedAt,omitzero"` // zero when never used
+	ClientVersion  string    `json:"clientVersion,omitempty"`
+	ClientPlatform string    `json:"clientPlatform,omitempty"`
 }
 
 // User is one account and everything it owns except its drops.
@@ -123,7 +125,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	if u.SourceRoots, err = scanStrings(rows); err != nil {
 		return User{}, err
 	}
-	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
+	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
 	if err != nil {
 		return User{}, err
 	}
@@ -131,7 +133,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 		var tok Token
 		var c int64
 		var lu sql.NullInt64
-		if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu); err != nil {
+		if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform); err != nil {
 			rows.Close()
 			return User{}, err
 		}
@@ -457,14 +459,18 @@ func (db *DB) MintTokenIfPasswordIs(name, label, passwordHash, code string, now 
 
 // UserByToken resolves a bearer token. The token's last-used stamp moves at
 // most once an hour, so a busy client does not write on every request. The
-// token row and the user are read together in one transaction.
-func (db *DB) UserByToken(raw string) (User, error) {
+// token row and the user are read together in one transaction. client is
+// this request's X-HyperDrop-Client header, parsed; a non-empty value that
+// differs from the row is written onto the token.
+func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	h := TokenHash(raw)
 	var u User
 	var lastUsed sql.NullInt64
+	var storedVersion string
 	err := db.read(func(tx *sql.Tx) error {
 		var name string
-		if err := tx.QueryRow(`SELECT username, last_used_at FROM tokens WHERE sha256 = ?`, h).Scan(&name, &lastUsed); err != nil {
+		if err := tx.QueryRow(`SELECT username, last_used_at, client_version FROM tokens WHERE sha256 = ?`, h).
+			Scan(&name, &lastUsed, &storedVersion); err != nil {
 			return err
 		}
 		var err error
@@ -490,6 +496,18 @@ func (db *DB) UserByToken(raw string) (User, error) {
 		for i := range u.Tokens {
 			if u.Tokens[i].SHA256 == h {
 				u.Tokens[i].LastUsedAt = fromNS(stamp)
+			}
+		}
+	}
+	if !client.Empty() && client.Version != storedVersion {
+		_ = db.write(func(tx *sql.Tx) error { // best-effort bookkeeping
+			_, err := tx.Exec(`UPDATE tokens SET client_version = ?, client_platform = ? WHERE sha256 = ?`,
+				client.Version, client.Platform, h)
+			return err
+		})
+		for i := range u.Tokens {
+			if u.Tokens[i].SHA256 == h {
+				u.Tokens[i].ClientVersion, u.Tokens[i].ClientPlatform = client.Version, client.Platform
 			}
 		}
 	}

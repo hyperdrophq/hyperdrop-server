@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"sync"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // downloads counts the byte-serving requests in flight per drop, so an owner
@@ -98,7 +100,7 @@ func (h *handler) ownersOwnRead(r *http.Request, v dropView) bool {
 	if tok == "" {
 		return false
 	}
-	u, err := h.db.UserByToken(tok)
+	u, err := h.db.UserByToken(tok, metadb.ClientInfo{})
 	return err == nil && u.Username == v.Owner
 }
 

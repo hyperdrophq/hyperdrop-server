@@ -148,23 +148,23 @@ func TestAuthenticateAndPasswordChangeRevokesTokens(t *testing.T) {
 	if err != nil || !strings.HasPrefix(raw, "hd_u_") || len(raw) != 5+64 {
 		t.Fatalf("MintToken: %q, %v", raw, err)
 	}
-	u, err := db.UserByToken(raw)
+	u, err := db.UserByToken(raw, ClientInfo{})
 	if err != nil || u.Username != "alice" || len(u.Tokens) != 1 || u.Tokens[0].Label != "mac" || u.Tokens[0].SHA256 != TokenHash(raw) {
 		t.Fatalf("UserByToken: %+v, %v", u, err)
 	}
-	if _, err := db.UserByToken("hd_u_nope"); !errors.Is(err, ErrBadCredentials) {
+	if _, err := db.UserByToken("hd_u_nope", ClientInfo{}); !errors.Is(err, ErrBadCredentials) {
 		t.Fatalf("bad token: %v", err)
 	}
 	if err := db.SetPasswordKeepingTokens("alice", "pw2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UserByToken(raw); err != nil {
+	if _, err := db.UserByToken(raw, ClientInfo{}); err != nil {
 		t.Fatal("SetPasswordKeepingTokens must keep the token")
 	}
 	if err := db.SetPassword("alice", "pw3"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UserByToken(raw); !errors.Is(err, ErrBadCredentials) {
+	if _, err := db.UserByToken(raw, ClientInfo{}); !errors.Is(err, ErrBadCredentials) {
 		t.Fatal("SetPassword must revoke every token")
 	}
 	if _, err := db.Authenticate("alice", "pw3"); err != nil {
@@ -189,7 +189,7 @@ func TestTokensRevokeIndividuallyAndRecordLastUse(t *testing.T) {
 	if len(u.Tokens) != 2 {
 		t.Fatalf("tokens = %d", len(u.Tokens))
 	}
-	if _, err := db.UserByToken(a); err != nil {
+	if _, err := db.UserByToken(a, ClientInfo{}); err != nil {
 		t.Fatal(err)
 	}
 	u, _ = db.User("alice")
@@ -216,7 +216,7 @@ func TestTokensRevokeIndividuallyAndRecordLastUse(t *testing.T) {
 	if _, err := db.MintTokenIfPasswordIs("alice", "c", u.PasswordHash, "", at); err != nil {
 		t.Fatalf("current hash, no 2FA: %v", err)
 	}
-	if _, err := db.UserByToken(TokenHash("not-a-raw-token")); !errors.Is(err, ErrBadCredentials) {
+	if _, err := db.UserByToken(TokenHash("not-a-raw-token"), ClientInfo{}); !errors.Is(err, ErrBadCredentials) {
 		t.Fatal("a hash passed as a raw token must not authenticate")
 	}
 }

@@ -414,7 +414,7 @@ func reqUser(r *http.Request) metadb.User {
 // and stores it in the request context.
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, err := h.db.UserByToken(bearerToken(r))
+		u, err := h.db.UserByToken(bearerToken(r), metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client")))
 		switch {
 		case errors.Is(err, metadb.ErrInactive):
 			// Coded, because clients must tell THIS 403 apart from the admin

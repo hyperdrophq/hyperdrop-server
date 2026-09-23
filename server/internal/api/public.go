@@ -7,6 +7,7 @@ import (
 
 	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 )
 
@@ -249,7 +250,7 @@ func (h *handler) bearerOwns(r *http.Request, v dropView) bool {
 	if tok == "" {
 		return false
 	}
-	u, err := h.db.UserByToken(tok)
+	u, err := h.db.UserByToken(tok, metadb.ClientInfo{})
 	return err == nil && u.Username == v.Owner
 }
 
