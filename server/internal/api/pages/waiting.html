@@ -70,6 +70,7 @@ async function tick() {
     }
     if (res.status === 401) { location.reload(); return; } // password gate re-renders
     const st = await res.json();
+    if (st.unavailable === true) { location.reload(); return; } // source gone: reload shows the unavailable page
     // The server returns just this slug's entry (a big drop sends no
     // per-file array at all).
     const f = slug ? (st.file || (st.files || []).find(x => x.slug === slug)) : null;

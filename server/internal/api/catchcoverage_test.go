@@ -182,7 +182,8 @@ func TestACatchIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 
 	// A REVOKED linked drop is the fourth kind: its owner's allowlist no
 	// longer covers its source, so every hidden route must serve none of
-	// its bytes, whether it answers 404 or the unavailable page.
+	// its bytes, whether it answers 404, the unavailable page, or (the
+	// status route alone) its own JSON unavailable body.
 	revokedID, revokedSlug := publicProbeRevokedDrop(t, h)
 	for key, exposure := range routeExposure {
 		if exposure != hidden {
@@ -194,8 +195,9 @@ func TestACatchIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "<h1>hi</h1>") {
 			t.Errorf("%s %s served a revoked source's bytes", method, path)
 		}
-		if rec.Code != 404 && !strings.Contains(rec.Body.String(), "not available on this server") {
-			t.Errorf("%s %s = %d for a REVOKED drop: neither 404 nor the unavailable page", method, path, rec.Code)
+		if rec.Code != 404 && !strings.Contains(rec.Body.String(), "not available on this server") &&
+			!strings.Contains(rec.Body.String(), `"unavailable":true`) {
+			t.Errorf("%s %s = %d for a REVOKED drop: neither 404, the unavailable page, nor a JSON unavailable body", method, path, rec.Code)
 		}
 	}
 }

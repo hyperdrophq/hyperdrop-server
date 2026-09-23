@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -176,5 +178,28 @@ func TestDropStatusGone(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+}
+
+// TestDropStatusUnavailableSource checks a linked drop whose source folder
+// is gone answers a plain JSON unavailable body on the poll route, 200 with
+// {"unavailable":true}, not the HTML unavailable page: the waiting page's
+// fetch() calls res.json() on every answer, and an HTML body would throw
+// there instead of ever reaching the page that would show the visitor what
+// happened.
+func TestDropStatusUnavailableSource(t *testing.T) {
+	h, b, vol := linkedTestAPI(t)
+	id := linkedDrop(t, b, "photo/2024")
+	os.RemoveAll(filepath.Join(vol, "photo"))
+
+	rec := doReq(t, h, "GET", "/drop/"+id+"/status", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+	if body := strings.TrimSpace(rec.Body.String()); body != `{"unavailable":true}` {
+		t.Fatalf("body = %s, want {\"unavailable\":true}", body)
 	}
 }

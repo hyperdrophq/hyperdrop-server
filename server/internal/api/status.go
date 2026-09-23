@@ -3,9 +3,11 @@ package api
 import "net/http"
 
 // dropStatus is the JSON the waiting pages poll: per-file upload progress.
-// Unlike the HTML routes it never renders the password form: a missing or
-// stale access cookie is a 401 the page script reacts to by reloading
-// (which then shows the form).
+// Unlike the HTML routes it never renders the password form or the
+// unavailable page: a missing or stale access cookie is a 401 and a missing
+// source is a 200 body of {"unavailable":true}, both left for the page
+// script to react to, because res.json() runs unconditionally and an HTML
+// answer would throw there.
 func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 	sh, ok := h.visibleDrop(r)
 	if !ok {
@@ -16,11 +18,13 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}
-	// A drop whose source cannot be read answers the same unavailable page
-	// every other public read does, rather than a status body describing a
-	// drop with nothing in it.
+	// A drop whose source cannot be read gets the same outcome as every
+	// other public read, an unavailable answer, but stays JSON: the waiting
+	// page's poll treats {"unavailable":true} like a completed upload and
+	// reloads onto the drop page, which renders the HTML unavailable page.
 	if sh.SourceMissing {
-		h.renderUnavailable(w, sh)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]bool{"unavailable": true})
 		return
 	}
 	type fileStatus struct {
