@@ -40,9 +40,11 @@ func filterSize(tx *sql.Tx, dropID string) (int, error) {
 
 // SetSources replaces the source list, in one transaction. Filters and slugs
 // belonging to a source that stays are kept. A removed source's filter rows
-// cascade away with its row, and its linked_slugs rows are deleted here, so a
-// link copied before the removal does not revive when the source is added
-// back.
+// cascade away with its row, and its linked_slugs rows and the gallery rows
+// keyed by them are deleted here, so a link copied before the removal does
+// not revive when the source is added back. removed names the deleted slugs,
+// whose thumbs/<slug>.jpg sidecars the caller removes after the commit (rows
+// first, files after).
 //
 // A slug is keyed by the name the drop LISTED the entry under before the
 // edit: under the source's base name (the name itself for a file, a path
@@ -51,7 +53,7 @@ func filterSize(tx *sql.Tx, dropID string) (int, error) {
 // keys go first, and only then does rekey (nil for none) move the staying
 // entries onto the names the new list produces, so a staying entry whose new
 // bare name reads like a removed source's prefix keeps its slug.
-func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string) string) (d Drop, err error) {
+func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string) string) (d Drop, removed []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, dropID)
 		if err != nil {
@@ -75,11 +77,19 @@ func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string)
 				gone = append(gone, s)
 			}
 		}
+		removed = nil
 		for _, s := range gone {
 			if _, err := tx.Exec(`DELETE FROM drop_sources WHERE drop_id = ? AND source = ?`, dropID, s); err != nil {
 				return err
 			}
-			if err := deleteSourceSlugs(tx, dropID, s, len(had) > 1); err != nil {
+			slugs, err := deleteSourceSlugs(tx, dropID, s, len(had) > 1)
+			if err != nil {
+				return err
+			}
+			removed = append(removed, slugs...)
+		}
+		if len(removed) > 0 {
+			if err := pruneGalleryRows(tx, dropID); err != nil {
 				return err
 			}
 		}
@@ -109,18 +119,24 @@ func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string)
 
 // deleteSourceSlugs deletes the linked_slugs rows of one source: every row
 // of an unprefixed drop, or the rows keyed at or below the source's base name
-// (prefix-matched on a segment boundary) of a prefixed one.
-func deleteSourceSlugs(tx *sql.Tx, dropID, source string, prefixed bool) error {
+// (prefix-matched on a segment boundary) of a prefixed one. It answers the
+// slugs it deleted.
+func deleteSourceSlugs(tx *sql.Tx, dropID, source string, prefixed bool) ([]string, error) {
+	var rows *sql.Rows
+	var err error
 	if !prefixed {
-		_, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ?`, dropID)
-		return err
+		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE drop_id = ? RETURNING slug`, dropID)
+	} else {
+		// Under BINARY collation the keys beginning name+"/" are exactly those
+		// at or above it and below name+"0", '0' being the byte after '/'.
+		name := path.Base(source)
+		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE drop_id = ? AND (rel = ? OR (rel >= ? AND rel < ?)) RETURNING slug`,
+			dropID, name, name+"/", name+"0")
 	}
-	// Under BINARY collation the keys beginning name+"/" are exactly those
-	// at or above it and below name+"0", '0' being the byte after '/'.
-	name := path.Base(source)
-	_, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ? AND (rel = ? OR (rel >= ? AND rel < ?))`,
-		dropID, name, name+"/", name+"0")
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return scanStrings(rows)
 }
 
 func (db *DB) EditFilter(dropID string, edits []FilterEdit) (d Drop, err error) {

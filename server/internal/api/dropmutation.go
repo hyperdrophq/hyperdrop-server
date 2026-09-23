@@ -236,11 +236,17 @@ func (h *handler) applyEdit(v dropView, u metadb.User, req dropUpdate,
 	// Sources first, so a source added in the same request is one the
 	// filters below can name. The slug map moves onto the names the new
 	// list produces in the same transaction that changes the rows, so a link
-	// already copied keeps pointing at its file.
+	// already copied keeps pointing at its file. A removed source's tiles go
+	// after the commit, rows first: a crash between leaves a stray tile no
+	// slug names, the documented worst case.
 	if req.Sources != nil {
 		rekey := h.realignSlugs(v.SourceList(), *req.Sources)
-		if _, err := h.db.SetSources(v.ID, *req.Sources, rekey); err != nil {
+		_, removed, err := h.db.SetSources(v.ID, *req.Sources, rekey)
+		if err != nil {
 			return refuse(dbErrStatus(err))
+		}
+		for _, slug := range removed {
+			h.fs.RemoveThumb(v.ID, slug)
 		}
 	}
 	if anyOption(opts) {

@@ -189,6 +189,58 @@ func TestTwoSourcesFilterIndependently(t *testing.T) {
 	}
 }
 
+// A source that leaves the drop takes its gallery tiles with it: the rows
+// in the sources transaction, the thumbs/<slug>.jpg sidecars after it. The
+// staying source keeps its tile.
+func TestARemovedSourceTakesItsTiles(t *testing.T) {
+	h, b, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/drops", testToken,
+		`{"sources":["photo/2024","public-drop"],"name":"two"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var made linkedView
+	unmarshal(t, rec, &made)
+	var got linkedView
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	slugs := map[string]string{}
+	for _, f := range got.Files {
+		slugs[f.Path] = f.Slug
+	}
+	stay, gone := slugs["2024/b.jpg"], slugs["public-drop/index.html"]
+	if stay == "" || gone == "" {
+		t.Fatalf("files = %+v", got.Files)
+	}
+	for _, slug := range []string{stay, gone} {
+		if rec := doReq(t, h, "PUT", "/api/drops/"+made.ID+"/thumbs/"+slug, testToken,
+			string(aJPEG(t, 8, 6))); rec.Code != 204 {
+			t.Fatalf("thumb %s: %d %s", slug, rec.Code, rec.Body)
+		}
+	}
+	if err := b.DB.SetGallery(made.ID, map[string]metadb.GalleryItem{
+		stay: {Width: 8, Height: 6}, gone: {Width: 8, Height: 6}}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+		`{"sources":["photo/2024"]}`); rec.Code != 200 {
+		t.Fatalf("sources: %d %s", rec.Code, rec.Body)
+	}
+	tiles, err := b.FS.ThumbSlugs(made.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tiles[gone] || !tiles[stay] {
+		t.Fatalf("tiles = %v, want %s alone", tiles, stay)
+	}
+	items, err := b.DB.Gallery(made.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := items[gone]; ok {
+		t.Fatalf("gallery rows = %v, the removed source's row stayed", items)
+	}
+}
+
 // A source that leaves the drop takes its filter with it, so the same folder
 // added back later shows everything it holds.
 func TestReplacingSourcesForgetsTheirFilters(t *testing.T) {

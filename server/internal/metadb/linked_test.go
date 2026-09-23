@@ -43,7 +43,7 @@ func TestSourcesFiltersAndSlugsPersist(t *testing.T) {
 	if _, err := db.EditFilter(d.ID, []FilterEdit{{Source: "photos", Hide: big}}); !errors.Is(err, ErrLinkedFilterTooBig) {
 		t.Fatalf("cap: %v", err)
 	}
-	got, err = db.SetSources(d.ID, []string{"docs", "music"}, nil)
+	got, _, err = db.SetSources(d.ID, []string{"docs", "music"}, nil)
 	if err != nil || len(got.Sources) != 2 || got.Sources[0].Path != "docs" || got.Sources[1].Path != "music" {
 		t.Fatalf("set sources: %+v, %v", got.Sources, err)
 	}
@@ -68,7 +68,7 @@ func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b"}, nil); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	left, err := db.Slugs(d.ID, rels)
@@ -83,7 +83,7 @@ func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
 			t.Fatalf("%s lost its slug: %v, want %v", rel, left, before)
 		}
 	}
-	if _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b", "vol/c"}, nil); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b", "vol/c"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	again, err := db.AssignSlugs(d.ID, []string{"c/z.jpg"})
@@ -92,6 +92,42 @@ func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
 	}
 	if again["c/z.jpg"] == "" || again["c/z.jpg"] == before["c/z.jpg"] {
 		t.Fatalf("re-added source's slug = %q, want a fresh one (was %q)", again["c/z.jpg"], before["c/z.jpg"])
+	}
+}
+
+// A removed source's gallery rows leave with its slugs, in the same
+// transaction, and SetSources names those slugs so their tiles can go too;
+// the staying source keeps its rows.
+func TestARemovedSourcesGalleryRowsLeaveWithIt(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"vol/a", "vol/b"}})
+	slugs, err := db.AssignSlugs(d.ID, []string{"a/x.jpg", "b/y.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetGallery(d.ID, map[string]GalleryItem{
+		slugs["a/x.jpg"]: {Width: 4, Height: 3},
+		slugs["b/y.jpg"]: {Width: 4, Height: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, removed, err := db.SetSources(d.ID, []string{"vol/a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != slugs["b/y.jpg"] {
+		t.Fatalf("removed = %v, want only %s", removed, slugs["b/y.jpg"])
+	}
+	items, err := db.Gallery(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := items[slugs["b/y.jpg"]]; ok {
+		t.Fatalf("the removed source's gallery row stayed: %v", items)
+	}
+	if _, ok := items[slugs["a/x.jpg"]]; !ok {
+		t.Fatalf("the staying source lost its gallery row: %v", items)
 	}
 }
 
@@ -107,7 +143,7 @@ func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
 	if _, err := db.AssignSlugs(one.ID, []string{"x.jpg", "sub/y.jpg"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetSources(one.ID, []string{"vol/b"}, nil); err != nil {
+	if _, _, err := db.SetSources(one.ID, []string{"vol/b"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if left, _ := db.Slugs(one.ID, []string{"x.jpg", "sub/y.jpg"}); len(left) != 0 {
@@ -125,7 +161,7 @@ func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
 		}
 		return rel
 	}
-	if _, err := db.SetSources(two.ID, []string{"vol/a"}, unprefix); err != nil {
+	if _, _, err := db.SetSources(two.ID, []string{"vol/a"}, unprefix); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.Slugs(two.ID, []string{"b/k.jpg", "a/b/k.jpg"})
@@ -148,7 +184,7 @@ func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return "photos/" + rel }); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return "photos/" + rel }); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := db.AssignSlugs(d.ID, []string{"photos/a.jpg", "photos/b.jpg"})
@@ -167,14 +203,14 @@ func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 		t.Fatal("the old key survived the move")
 	}
 	// A rekey that moves nothing leaves every slug where it is.
-	if _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return rel }); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return rel }); err != nil {
 		t.Fatal(err)
 	}
 	same, _ := db.AssignSlugs(d.ID, []string{"photos/a.jpg"})
 	if same["photos/a.jpg"] != bare["a.jpg"] {
 		t.Fatalf("a no-op rekey changed a slug: %v", same)
 	}
-	if _, err := db.SetSources("../etc", []string{"photos"}, func(rel string) string { return rel }); !errors.Is(err, ErrNotFound) {
+	if _, _, err := db.SetSources("../etc", []string{"photos"}, func(rel string) string { return rel }); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
 }
