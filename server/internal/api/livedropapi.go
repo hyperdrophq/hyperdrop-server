@@ -436,9 +436,8 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 	if req.ExpiresInSeconds != nil {
 		meta.SetExpiry = true
 		if *req.ExpiresInSeconds > 0 {
-			now := time.Now()
-			exp := now.Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
-			meta.ExpiresAt = clampExpiry(u.MaxDropTTLSeconds, &exp, now)
+			exp := time.Now().Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
+			meta.ExpiresAt = &exp
 		}
 	}
 	if req.Listing != nil || req.Media != nil || req.Entry != nil || req.Name != nil || req.Password != nil || req.ExpiresInSeconds != nil {

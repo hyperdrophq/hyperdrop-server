@@ -4,85 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"hyperdrop/server/internal/metadb"
 )
-
-func setTTL(t *testing.T, um *metadb.DB, name string, seconds int64) {
-	t.Helper()
-	if _, err := um.UpdateUser(name, metadb.Settings{MaxDropTTLSeconds: &seconds}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func dropExpiry(t *testing.T, rec *httptest.ResponseRecorder) *time.Time {
-	t.Helper()
-	var out struct {
-		ID        string     `json:"id"`
-		ExpiresAt *time.Time `json:"expiresAt"`
-	}
-	unmarshal(t, rec, &out)
-	return out.ExpiresAt
-}
-
-// wantExpiryNear asserts exp is within a minute of now+want.
-func wantExpiryNear(t *testing.T, exp *time.Time, want time.Duration, label string) {
-	t.Helper()
-	if exp == nil {
-		t.Fatalf("%s: no expiry set", label)
-	}
-	d := time.Until(*exp)
-	if d > want+time.Minute || d < want-time.Minute {
-		t.Fatalf("%s: expiry in %s, want ~%s", label, d, want)
-	}
-}
-
-func TestTTLClampOnCreate(t *testing.T) {
-	h, um, _ := newMultiUserAPI(t)
-	alice := seedUser(t, um, "alice")
-	setTTL(t, um, "alice", 3600)
-
-	// No expiry requested → exactly the cap.
-	rec := doReq(t, h, "POST", "/api/drops", alice, `{"name":"a"}`)
-	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "no expiry")
-
-	// Longer than the cap → clamped.
-	rec = doReq(t, h, "POST", "/api/drops", alice, `{"name":"b","expiresInSeconds":7200}`)
-	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "over cap")
-
-	// Shorter stays as requested.
-	rec = doReq(t, h, "POST", "/api/drops", alice, `{"name":"c","expiresInSeconds":600}`)
-	wantExpiryNear(t, dropExpiry(t, rec), 10*time.Minute, "under cap")
-
-	// Unlimited users (admin) are untouched.
-	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"name":"d"}`)
-	if exp := dropExpiry(t, rec); exp != nil {
-		t.Fatalf("admin drop got an expiry: %v", exp)
-	}
-}
-
-func TestTTLClampOnPatch(t *testing.T) {
-	h, um, _ := newMultiUserAPI(t)
-	alice := seedUser(t, um, "alice")
-	setTTL(t, um, "alice", 3600)
-	id := createDropAs(t, h, alice, `{"name":"a"}`)
-
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, alice, `{"expiresInSeconds":7200}`)
-	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "patch over cap")
-
-	// Removing the expiry is not allowed past the cap either: it becomes
-	// the cap.
-	rec = doReq(t, h, "PATCH", "/api/drops/"+id, alice, `{"expiresInSeconds":0}`)
-	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "patch remove")
-
-	// Admin cannot reach alice's drop at all: it is refused like every
-	// other account's PATCH of another account's drop.
-	rec = doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"expiresInSeconds":7200}`)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("admin patch of another account's drop = %d, want 404", rec.Code)
-	}
-}
 
 // noEmbedFixture uploads a viewable file for a no-embed user and returns its
 // /view URL.

@@ -127,9 +127,9 @@ func (db *DB) DeclareFile(dropID, path string, size int64) (f File, err error) {
 	return
 }
 
-// checkLimits applies the owner's per-drop cap and quota, and for an
-// anonymous catch upload the link's own caps, given the drop's counters
-// before the commit and the size the path held before (0 for a new path).
+// checkLimits applies the owner's quota, and for an anonymous catch upload
+// the link's own caps, given the drop's counters before the commit and the
+// size the path held before (0 for a new path).
 func checkLimits(tx *sql.Tx, h dropHead, in CommitInput, oldSize int64, newPath bool) error {
 	if in.Anonymous {
 		if !h.catch {
@@ -145,13 +145,9 @@ func checkLimits(tx *sql.Tx, h dropHead, in CommitInput, oldSize int64, newPath 
 			return fmt.Errorf("%w: this link accepts %d files", ErrCatchFull, h.maxFiles)
 		}
 	}
-	var quota, maxDrop int64
-	if err := tx.QueryRow(`SELECT quota_bytes, max_drop_bytes FROM users WHERE username = ?`, h.owner).Scan(&quota, &maxDrop); err != nil {
+	var quota int64
+	if err := tx.QueryRow(`SELECT quota_bytes FROM users WHERE username = ?`, h.owner).Scan(&quota); err != nil {
 		return err
-	}
-	newTotal := h.bytes - oldSize + in.Size
-	if maxDrop > 0 && newTotal > maxDrop {
-		return fmt.Errorf("%w: this drop would be %d bytes and the limit for the account is %d per drop", ErrDropTooBig, newTotal, maxDrop)
 	}
 	if quota > 0 {
 		var used int64

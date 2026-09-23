@@ -11,7 +11,6 @@ var (
 	ErrNotFound           = errors.New("drop not found")
 	ErrBadRequest         = errors.New("bad request")
 	ErrQuota              = errors.New("storage quota exceeded")
-	ErrDropTooBig         = errors.New("drop exceeds the per-drop size limit")
 	ErrCatchFull          = errors.New("catch is full")
 	ErrConflict           = errors.New("conflict")
 	ErrSchemaTooNew       = errors.New("data schema is newer than this server: deploy the current server version")

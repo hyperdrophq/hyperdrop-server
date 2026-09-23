@@ -217,17 +217,8 @@ func (h *handler) applyEdit(v dropView, u metadb.User, req dropUpdate,
 			return refuse(status, code, msg)
 		}
 	}
-	// The max-lifetime clamp follows the drop OWNER's limit: an admin
-	// editing a user's drop cannot exceed what that user could set.
-	ownerTTL := u.MaxDropTTLSeconds
-	if v.Owner != u.Username {
-		ownerTTL = 0
-		if owner, err := h.db.User(v.Owner); err == nil {
-			ownerTTL = owner.MaxDropTTLSeconds
-		}
-	}
 	now := time.Now().UTC().Truncate(time.Second)
-	opts, actions := req.options(newName, passwordHash, ownerTTL, now)
+	opts, actions := req.options(newName, passwordHash, now)
 	// The flag says how a listing page draws the drop: a folder mark for a
 	// drop that holds a tree, a file mark for one file. Sources that hold a
 	// folder, several sources (each listing under its own name) and an

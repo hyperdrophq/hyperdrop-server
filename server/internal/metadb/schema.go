@@ -14,8 +14,6 @@ CREATE TABLE users (
   disabled           INTEGER NOT NULL DEFAULT 0,
   account_expires_at INTEGER,
   quota_bytes        INTEGER NOT NULL DEFAULT 0, -- 0 = unlimited
-  max_drop_bytes     INTEGER NOT NULL DEFAULT 0,
-  max_drop_ttl_s     INTEGER NOT NULL DEFAULT 0,
   no_embed           INTEGER NOT NULL DEFAULT 0,
   totp_secret        TEXT,                       -- NULL = 2FA off
   totp_confirmed_at  INTEGER,                    -- NULL = enrolment unfinished, reads as off
@@ -251,11 +249,14 @@ CREATE TRIGGER visitors_ad AFTER DELETE ON visitors BEGIN
 END;
 `
 
-// schemaStep5to6 adds the revoke columns to drop_sources and the client
-// columns to tokens.
+// schemaStep5to6 adds the revoke columns to drop_sources, the client
+// columns to tokens, and drops the per-drop size and lifetime columns: an
+// account's one storage limit is its quota.
 const schemaStep5to6 = `
 ALTER TABLE drop_sources ADD COLUMN revoked_at INTEGER;
 ALTER TABLE drop_sources ADD COLUMN revoked_files INTEGER;
 ALTER TABLE tokens ADD COLUMN client_version TEXT NOT NULL DEFAULT '';
 ALTER TABLE tokens ADD COLUMN client_platform TEXT NOT NULL DEFAULT '';
+ALTER TABLE users DROP COLUMN max_drop_bytes;
+ALTER TABLE users DROP COLUMN max_drop_ttl_s;
 `

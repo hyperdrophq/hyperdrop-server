@@ -768,19 +768,6 @@ func toDropOut(v dropView) dropOut {
 	return out
 }
 
-// clampExpiry enforces a max drop lifetime (0 = unlimited): the effective
-// expiry never exceeds now+TTL, and "no expiry" becomes exactly now+TTL.
-func clampExpiry(ttlSeconds int64, requested *time.Time, now time.Time) *time.Time {
-	if ttlSeconds <= 0 {
-		return requested
-	}
-	limit := now.Add(time.Duration(ttlSeconds) * time.Second).UTC().Truncate(time.Second)
-	if requested == nil || requested.After(limit) {
-		return &limit
-	}
-	return requested
-}
-
 // updateDrop edits an existing drop's password/expiry, immediately or
 // scheduled via applyInSeconds (the server applies it later; the client can
 // be offline). Editing an already-expired-but-unswept drop is allowed and
@@ -883,7 +870,7 @@ func (u dropUpdate) publishOnly() bool {
 // opens. Only the password and the expiry are schedulable, which is why they
 // are the only two read under ApplyInSeconds == 0 here and answered as
 // scheduled changes when it is not.
-func (u dropUpdate) options(name, passwordHash string, ownerTTL int64,
+func (u dropUpdate) options(name, passwordHash string,
 	now time.Time) (metadb.UpdateOptions, []metadb.Scheduled) {
 	var o metadb.UpdateOptions
 	if u.Name != nil {
@@ -920,7 +907,6 @@ func (u dropUpdate) options(name, passwordHash string, ownerTTL int64,
 				exp := now.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
 				o.ExpiresAt = &exp
 			}
-			o.ExpiresAt = clampExpiry(ownerTTL, o.ExpiresAt, now)
 		}
 		return o, nil
 	}
@@ -936,12 +922,6 @@ func (u dropUpdate) options(name, passwordHash string, ownerTTL int64,
 		if *u.ExpiresInSeconds > 0 {
 			exp := applyAt.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
 			a.ExpiresAt = &exp
-		}
-		// The clamp is relative to when the change takes effect; a
-		// clamped "remove expiry" becomes a set-to-limit instead.
-		a.ExpiresAt = clampExpiry(ownerTTL, a.ExpiresAt, applyAt)
-		if a.ExpiresAt != nil {
-			a.Clear = false
 		}
 		actions = append(actions, a)
 	}
@@ -1182,7 +1162,6 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		exp := time.Now().Add(time.Duration(req.ExpiresInSeconds) * time.Second).UTC().Truncate(time.Second)
 		opts.ExpiresAt = &exp
 	}
-	opts.ExpiresAt = clampExpiry(u.MaxDropTTLSeconds, opts.ExpiresAt, time.Now())
 	d, err := h.db.CreateDrop(opts)
 	if errors.Is(err, metadb.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1227,8 +1206,6 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case errors.Is(err, metadb.ErrQuota):
 				writeErrorCode(w, http.StatusInsufficientStorage, "quota", err.Error())
-			case errors.Is(err, metadb.ErrDropTooBig):
-				writeErrorCode(w, http.StatusRequestEntityTooLarge, "drop-too-big", err.Error())
 			default:
 				// The one upload failure a server OWNER can act on, so it
 				// carries a code: the app turns it into a migration action.

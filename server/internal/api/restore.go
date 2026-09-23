@@ -98,21 +98,17 @@ func (h *handler) restoreAdmission(u metadb.User, addBytes int64) error {
 
 // restoreCapacity refuses a record the account has no room for: the bytes
 // the record names, crediting whatever the id it replaces already holds for
-// this owner, against the quota and the per-drop ceiling.
+// this owner, against the quota.
 //
 // The staged content was admitted as it arrived, but a record can name
 // content this account already holds and upload nothing at all, so the row
-// is where the two ceilings are finally enforced. Migration enforces
-// neither: it reproduces a volume that was already within its own limits,
-// and it carries the accounts those limits belong to.
+// is where the quota is finally enforced. Migration enforces none: it
+// reproduces a volume that was already within its own limit, and it carries
+// the account that limit belongs to.
 func (h *handler) restoreCapacity(u metadb.User, rec, prev metadb.DropRecord) error {
 	var size int64
 	for _, f := range rec.Files {
 		size += f.Size
-	}
-	if u.MaxDropBytes > 0 && size > u.MaxDropBytes {
-		return fmt.Errorf("%w: this drop would be %s and the limit for the account is %s per drop",
-			metadb.ErrDropTooBig, byteText(size), byteText(u.MaxDropBytes))
 	}
 	if u.QuotaBytes <= 0 {
 		return nil

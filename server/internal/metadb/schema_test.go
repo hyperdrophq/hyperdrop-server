@@ -174,4 +174,11 @@ func TestTheLadderReachesStampSixWithTheRevokeAndClientColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("columns missing after the ladder: %v", err)
 	}
+	err = db.read(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`SELECT max_drop_bytes FROM users LIMIT 0`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("max_drop_bytes still exists after the ladder: an account has one storage limit, its quota")
+	}
 }

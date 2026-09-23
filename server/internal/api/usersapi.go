@@ -37,8 +37,6 @@ func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 // fields: absent = leave unchanged (create treats absent as zero/off).
 type userSettingsReq struct {
 	QuotaBytes         *int64     `json:"quotaBytes"`
-	MaxDropBytes       *int64     `json:"maxDropBytes"`
-	MaxDropTTLSeconds  *int64     `json:"maxDropTTLSeconds"`
 	NoEmbed            *bool      `json:"noEmbed"`
 	Disabled           *bool      `json:"disabled"`
 	AccountExpiresAt   *time.Time `json:"accountExpiresAt"`
@@ -63,11 +61,8 @@ func (r userSettingsReq) settings() (metadb.Settings, error) {
 	if r.Role != nil && !metadb.ValidRole(*r.Role) {
 		return metadb.Settings{}, errBadRole
 	}
-	for name, v := range map[string]*int64{"quotaBytes": r.QuotaBytes,
-		"maxDropBytes": r.MaxDropBytes, "maxDropTTLSeconds": r.MaxDropTTLSeconds} {
-		if v != nil && *v < 0 {
-			return metadb.Settings{}, errors.New("negative " + name)
-		}
+	if r.QuotaBytes != nil && *r.QuotaBytes < 0 {
+		return metadb.Settings{}, errors.New("negative quotaBytes")
 	}
 	if r.SourceRoots != nil {
 		for _, rel := range *r.SourceRoots {
@@ -79,8 +74,7 @@ func (r userSettingsReq) settings() (metadb.Settings, error) {
 			}
 		}
 	}
-	return metadb.Settings{QuotaBytes: r.QuotaBytes, MaxDropBytes: r.MaxDropBytes,
-		MaxDropTTLSeconds: r.MaxDropTTLSeconds, NoEmbed: r.NoEmbed, Disabled: r.Disabled,
+	return metadb.Settings{QuotaBytes: r.QuotaBytes, NoEmbed: r.NoEmbed, Disabled: r.Disabled,
 		AccountExpiresAt: r.AccountExpiresAt, ClearAccountExpiry: r.ClearAccountExpiry,
 		SourceRoots: r.SourceRoots, Role: r.Role}, nil
 }

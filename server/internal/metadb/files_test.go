@@ -51,17 +51,14 @@ func TestCommitFileUpsertsAndKeepsTheSlugOfAPendingEntry(t *testing.T) {
 	}
 }
 
-func TestCommitFileEnforcesOwnerLimitsInsideTheTransaction(t *testing.T) {
+func TestCommitFileEnforcesTheOwnerQuotaInsideTheTransaction(t *testing.T) {
 	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100)), MaxDropBytes: ptr(int64(60))}); err != nil {
+	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
 		t.Fatal(err)
 	}
 	a := mustDrop(t, db, CreateOptions{Name: "a", Owner: "alice"})
 	b := mustDrop(t, db, CreateOptions{Name: "b", Owner: "alice"})
 	commit(t, db, a.ID, "one", 50)
-	if _, err := db.CommitFile(CommitInput{DropID: a.ID, Path: "two", Size: 11}); !errors.Is(err, ErrDropTooBig) {
-		t.Fatalf("per-drop cap: %v", err)
-	}
 	commit(t, db, b.ID, "one", 45)
 	if _, err := db.CommitFile(CommitInput{DropID: b.ID, Path: "two", Size: 6}); !errors.Is(err, ErrQuota) {
 		t.Fatalf("quota: %v", err)

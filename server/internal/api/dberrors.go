@@ -17,8 +17,6 @@ func dbErrStatus(err error) (status int, code, msg string) {
 		return http.StatusNotFound, "not-found", "drop not found"
 	case errors.Is(err, metadb.ErrQuota):
 		return http.StatusInsufficientStorage, "quota", err.Error()
-	case errors.Is(err, metadb.ErrDropTooBig):
-		return http.StatusRequestEntityTooLarge, "drop-too-big", err.Error()
 	case errors.Is(err, metadb.ErrCatchFull):
 		return http.StatusRequestEntityTooLarge, "catch-full", err.Error()
 	case errors.Is(err, metadb.ErrPathTaken):

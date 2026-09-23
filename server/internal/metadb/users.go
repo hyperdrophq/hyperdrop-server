@@ -33,8 +33,6 @@ type User struct {
 	Disabled          bool       `json:"disabled,omitempty"`
 	AccountExpiresAt  *time.Time `json:"accountExpiresAt,omitempty"`
 	QuotaBytes        int64      `json:"quotaBytes,omitempty"`
-	MaxDropBytes      int64      `json:"maxDropBytes,omitempty"`
-	MaxDropTTLSeconds int64      `json:"maxDropTTLSeconds,omitempty"`
 	NoEmbed           bool       `json:"noEmbed,omitempty"`
 	SourceRoots       []string   `json:"sourceRoots,omitempty"`
 	Tokens            []Token    `json:"tokens,omitempty"`
@@ -53,12 +51,12 @@ func (u User) Active(now time.Time) bool {
 // Settings carries the fields an update may change. A pointer field is
 // applied; nil leaves that setting alone.
 type Settings struct {
-	QuotaBytes, MaxDropBytes, MaxDropTTLSeconds *int64
-	NoEmbed, Disabled                           *bool
-	AccountExpiresAt                            *time.Time
-	ClearAccountExpiry                          bool
-	SourceRoots                                 *[]string
-	Role                                        *string
+	QuotaBytes         *int64
+	NoEmbed, Disabled  *bool
+	AccountExpiresAt   *time.Time
+	ClearAccountExpiry bool
+	SourceRoots        *[]string
+	Role               *string
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
@@ -97,7 +95,7 @@ func TokenHash(raw string) string {
 }
 
 const userCols = `username, password_hash, role, created_at, disabled, account_expires_at,
-	quota_bytes, max_drop_bytes, max_drop_ttl_s, no_embed, totp_secret, totp_confirmed_at, totp_last_step`
+	quota_bytes, no_embed, totp_secret, totp_confirmed_at, totp_last_step`
 
 // scanUser reads one users row and its child rows. Runs inside the caller's tx.
 func scanUser(tx *sql.Tx, name string) (User, error) {
@@ -107,7 +105,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	var secret sql.NullString
 	err := tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username = ?`, name).Scan(
 		&u.Username, &u.PasswordHash, &u.Role, &created, &u.Disabled, &expires,
-		&u.QuotaBytes, &u.MaxDropBytes, &u.MaxDropTTLSeconds, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep)
+		&u.QuotaBytes, &u.NoEmbed, &secret, &confirmed, &u.TOTPLastStep)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrUserNotFound
 	}
@@ -169,16 +167,6 @@ func applySettings(tx *sql.Tx, name string, s Settings) error {
 	}
 	if s.QuotaBytes != nil {
 		if err := set("quota_bytes", *s.QuotaBytes); err != nil {
-			return err
-		}
-	}
-	if s.MaxDropBytes != nil {
-		if err := set("max_drop_bytes", *s.MaxDropBytes); err != nil {
-			return err
-		}
-	}
-	if s.MaxDropTTLSeconds != nil {
-		if err := set("max_drop_ttl_s", *s.MaxDropTTLSeconds); err != nil {
 			return err
 		}
 	}
@@ -622,10 +610,10 @@ func insertUserRecord(tx *sql.Tx, r UserRecord) error {
 		secret = r.TOTPSecret
 	}
 	if _, err := tx.Exec(`INSERT INTO users(username, password_hash, role, created_at, disabled, account_expires_at,
-		quota_bytes, max_drop_bytes, max_drop_ttl_s, no_embed, totp_secret, totp_confirmed_at, totp_last_step)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		quota_bytes, no_embed, totp_secret, totp_confirmed_at, totp_last_step)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Username, r.PasswordHash, r.Role, toNS(r.CreatedAt), r.Disabled, toNSPtr(r.AccountExpiresAt),
-		r.QuotaBytes, r.MaxDropBytes, r.MaxDropTTLSeconds, r.NoEmbed, secret, toNSPtr(r.TOTPConfirmedAt),
+		r.QuotaBytes, r.NoEmbed, secret, toNSPtr(r.TOTPConfirmedAt),
 		r.TOTPLastStep); err != nil {
 		return err
 	}
