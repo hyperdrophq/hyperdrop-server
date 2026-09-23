@@ -196,3 +196,45 @@ func TestAHiddenGrantIsRefused(t *testing.T) {
 		t.Fatalf("hidden grant: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestAnAdminSeesAndTouchesOnlyTheirOwnDrops(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	bob := grantedUser(t, h, "bob", "photo/2024")
+	var made revokedView
+	unmarshal(t, doReq(t, h, "POST", "/api/drops", bob, `{"source":"photo/2024","name":"bobs"}`), &made)
+	var list struct {
+		Drops []struct {
+			ID    string  `json:"id"`
+			Owner *string `json:"owner"`
+		} `json:"drops"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops", testToken, ""), &list)
+	for _, d := range list.Drops {
+		if d.ID == made.ID {
+			t.Fatal("the admin's list holds another account's drop")
+		}
+		if d.Owner != nil {
+			t.Fatal("owner travels on a drop view")
+		}
+	}
+	for _, probe := range []struct{ method, path, body string }{
+		{"GET", "/api/drops/" + made.ID, ""},
+		{"PATCH", "/api/drops/" + made.ID, `{"name":"taken"}`},
+		{"DELETE", "/api/drops/" + made.ID, ""},
+	} {
+		if rec := doReq(t, h, probe.method, probe.path, testToken, probe.body); rec.Code != 404 {
+			t.Fatalf("%s %s as admin = %d, want 404", probe.method, probe.path, rec.Code)
+		}
+	}
+	var changes struct {
+		Changes []struct {
+			Drop *struct{ ID string } `json:"drop"`
+		} `json:"changes"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/drops/changes?since=0", testToken, ""), &changes)
+	for _, c := range changes.Changes {
+		if c.Drop != nil && c.Drop.ID == made.ID {
+			t.Fatal("the admin's change feed carries another account's drop")
+		}
+	}
+}

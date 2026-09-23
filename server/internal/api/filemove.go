@@ -26,7 +26,7 @@ func pathDir(p string) string { return path.Dir(p) }
 // the drop's, so it neither moves nor gets moved onto; a destination the
 // source already lists is refused exactly as an upload there would be.
 func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedDrop(w, r)
+	v, _, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
@@ -85,7 +85,7 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out), u.IsAdmin()))
+	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
 }
 
 // moveDestinationTaken reports whether an entry that STAYS already stands

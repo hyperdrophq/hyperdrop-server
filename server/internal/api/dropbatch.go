@@ -116,7 +116,7 @@ func (h *handler) ownsDrop(id string, u metadb.User) error {
 	if err != nil {
 		return err
 	}
-	if d.Owner != u.Username && !u.IsAdmin() {
+	if d.Owner != u.Username {
 		return metadb.ErrNotFound
 	}
 	return nil
@@ -132,7 +132,7 @@ func (h *handler) ownedRow(id string, u metadb.User) (dropView, error) {
 	if err != nil {
 		return dropView{}, err
 	}
-	if v.Owner != u.Username && !u.IsAdmin() {
+	if v.Owner != u.Username {
 		return dropView{}, metadb.ErrNotFound
 	}
 	return v, nil
@@ -226,5 +226,5 @@ func (h *handler) editOwned(id string, u metadb.User, req editDropsReq, hash str
 	if status != 0 {
 		return nil, &batchFail{ID: id, Error: msg, Code: code}
 	}
-	return h.resolvedRow(edited, u.IsAdmin()), nil
+	return h.resolvedRow(edited), nil
 }

@@ -7,9 +7,9 @@ import (
 
 type pagedListing struct {
 	Drops []struct {
-		ID    string `json:"id"`
-		Name  string `json:"name"`
-		Owner string `json:"owner"`
+		ID    string  `json:"id"`
+		Name  string  `json:"name"`
+		Owner *string `json:"owner"`
 	} `json:"drops"`
 	Total      int   `json:"total"`
 	Offset     int   `json:"offset"`
@@ -106,16 +106,15 @@ func TestListDropsScopedTotals(t *testing.T) {
 	if page.Total != 1 || page.TotalBytes != 5 {
 		t.Fatalf("alice: total %d, totalBytes %d; want 1, 5", page.Total, page.TotalBytes)
 	}
-	// Admin: everything, with owners.
+	// An admin's page is scoped the same way: neither alice's nor bob's
+	// drops or bytes count toward it until the admin makes its own.
 	page = listPage(t, h, testToken, "")
-	if page.Total != 2 || page.TotalBytes != 5 {
-		t.Fatalf("admin: total %d, totalBytes %d; want 2, 5", page.Total, page.TotalBytes)
+	if page.Total != 0 || page.TotalBytes != 0 {
+		t.Fatalf("admin: total %d, totalBytes %d; want 0, 0", page.Total, page.TotalBytes)
 	}
-	owners := map[string]bool{}
 	for _, sh := range page.Drops {
-		owners[sh.Owner] = true
-	}
-	if !owners["alice"] || !owners["bob"] {
-		t.Fatalf("admin rows lost owners: %+v", page.Drops)
+		if sh.Owner != nil {
+			t.Fatalf("owner travels on a drop view: %+v", sh)
+		}
 	}
 }

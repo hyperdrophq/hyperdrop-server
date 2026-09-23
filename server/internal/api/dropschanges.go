@@ -25,7 +25,7 @@ func (h *handler) dropChanges(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
 		limit = min(v, changesMaxLimit)
 	}
-	batch, err := h.db.Since(r.URL.Query().Get("since"), u.Username, u.IsAdmin(), limit)
+	batch, err := h.db.Since(r.URL.Query().Get("since"), u.Username, limit)
 	if err != nil {
 		writeDBError(w, err)
 		return
@@ -42,7 +42,7 @@ func (h *handler) dropChanges(w http.ResponseWriter, r *http.Request) {
 	for _, c := range batch.Changes {
 		// Since already scopes to the owner; the same check here so a row
 		// reaching this loop can never be another account's.
-		if !u.IsAdmin() && c.Owner != u.Username {
+		if c.Owner != u.Username {
 			continue
 		}
 		if c.Deleted {
@@ -60,7 +60,7 @@ func (h *handler) dropChanges(w http.ResponseWriter, r *http.Request) {
 			writeDBError(w, err)
 			return
 		}
-		so := h.resolvedRow(v, u.IsAdmin())
+		so := h.resolvedRow(v)
 		out = append(out, changeOut{Drop: &so})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

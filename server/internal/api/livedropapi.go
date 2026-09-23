@@ -159,7 +159,7 @@ func (h *handler) createLiveDrop(w http.ResponseWriter, r *http.Request) {
 		resumed, err := h.liveDropReg.Resume(req.Resume, rec)
 		switch err {
 		case nil:
-			writeJSON(w, http.StatusOK, toDropOut(liveDropView(resumed), u.IsAdmin()))
+			writeJSON(w, http.StatusOK, toDropOut(liveDropView(resumed)))
 		case livedrop.ErrResumeMismatch:
 			writeErrorCode(w, http.StatusConflict, "live-drop-resume-mismatch",
 				"the local files changed since this live drop stopped")
@@ -184,7 +184,7 @@ func (h *handler) createLiveDrop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, toDropOut(liveDropView(rec), u.IsAdmin()))
+	writeJSON(w, http.StatusCreated, toDropOut(liveDropView(rec)))
 }
 
 // liveDropPark is overridable in tests, like watchTimeout.
@@ -448,5 +448,5 @@ func (h *handler) patchLiveDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, toDropOut(liveDropView(rec), u.IsAdmin()))
+	writeJSON(w, http.StatusOK, toDropOut(liveDropView(rec)))
 }

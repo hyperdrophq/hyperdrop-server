@@ -27,7 +27,7 @@ func TestRecordVisitsCountsDistinctTokensAndJournalsOncePerDrop(t *testing.T) {
 	if got.ModifiedAt != nil {
 		t.Fatal("a visit moved modified_at; a read is not an edit")
 	}
-	b, err := db.Since(before, "alice", false, 10)
+	b, err := db.Since(before, "alice", 10)
 	if err != nil {
 		t.Fatal(err)
 	}

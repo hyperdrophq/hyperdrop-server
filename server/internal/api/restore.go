@@ -247,7 +247,7 @@ func (h *handler) restorePutDrop(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusCreated, h.resolvedRow(v, u.IsAdmin()))
+		writeJSON(w, http.StatusCreated, h.resolvedRow(v))
 	})
 }
 

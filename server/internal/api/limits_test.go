@@ -76,9 +76,12 @@ func TestTTLClampOnPatch(t *testing.T) {
 	rec = doReq(t, h, "PATCH", "/api/drops/"+id, alice, `{"expiresInSeconds":0}`)
 	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "patch remove")
 
-	// Admin editing alice's drop is bound by ALICE's limit.
+	// Admin cannot reach alice's drop at all: it is refused like every
+	// other account's PATCH of another account's drop.
 	rec = doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"expiresInSeconds":7200}`)
-	wantExpiryNear(t, dropExpiry(t, rec), time.Hour, "admin edit of limited user")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("admin patch of another account's drop = %d, want 404", rec.Code)
+	}
 }
 
 // noEmbedFixture uploads a viewable file for a no-embed user and returns its

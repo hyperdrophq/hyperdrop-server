@@ -37,8 +37,8 @@ type resolution struct {
 type fileRoute struct {
 	// inline serves the bytes for the browser to render rather than save.
 	inline bool
-	// allowBearer lets the drop's owner (or an admin) past the password
-	// gate with a token. The DOWNLOAD route only.
+	// allowBearer lets the drop's owner past the password gate with a
+	// token. The DOWNLOAD route only.
 	allowBearer bool
 	// gate, when set, decides a protected drop's access in place of the
 	// cookie gate below. /site takes it (siteGate): page addresses stay
@@ -241,16 +241,16 @@ func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, dropID st
 }
 
 // bearerOwns reports whether the request carries a bearer token for the
-// drop's owner or an admin: the authenticated client fetching its own
-// bytes (the Finder mount, `hyperdrop fetch`). A missing or invalid token
-// is simply "no": the request then walks the ordinary anonymous path.
+// drop's owner: the authenticated client fetching its own bytes (the
+// Finder mount, `hyperdrop fetch`). A missing or invalid token is simply
+// "no": the request then walks the ordinary anonymous path.
 func (h *handler) bearerOwns(r *http.Request, v dropView) bool {
 	tok := bearerToken(r)
 	if tok == "" {
 		return false
 	}
 	u, err := h.db.UserByToken(tok)
-	return err == nil && (u.Username == v.Owner || u.IsAdmin())
+	return err == nil && u.Username == v.Owner
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {

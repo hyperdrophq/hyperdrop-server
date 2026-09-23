@@ -18,8 +18,14 @@ import (
 // doReqResume issues a PUT with Upload-Offset/Upload-Total headers.
 func doReqResume(t *testing.T, h http.Handler, path, body, offset, total string) *httptest.ResponseRecorder {
 	t.Helper()
+	return doReqResumeAs(t, h, path, testToken, body, offset, total)
+}
+
+// doReqResumeAs is doReqResume for a caller other than the admin.
+func doReqResumeAs(t *testing.T, h http.Handler, path, token, body, offset, total string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest("PUT", path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Upload-Session", "test-session")
 	if offset != "" {
 		req.Header.Set("Upload-Offset", offset)
@@ -297,9 +303,9 @@ func putDying(t *testing.T, h http.Handler, path, head string, total int) *httpt
 }
 
 // dropPaths is every path GET /api/drops/{id} lists.
-func dropPaths(t *testing.T, h http.Handler, id string) []string {
+func dropPaths(t *testing.T, h http.Handler, token, id string) []string {
 	t.Helper()
-	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/drops/"+id, token, "")
 	if rec.Code != 200 {
 		t.Fatalf("get drop = %d %s", rec.Code, rec.Body)
 	}
@@ -318,7 +324,10 @@ func dropPaths(t *testing.T, h http.Handler, id string) []string {
 
 // An overwrite the row refuses takes the path with it. The rename has
 // already replaced the old bytes by then, so leaving the old row would
-// publish a link to a file that is not there.
+// publish a link to a file that is not there. The advisory check runs once,
+// on the first chunk of a resumable upload; lowering the account's own
+// quota before the last chunk lands is what reproduces the race the
+// commit-time check exists for.
 func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 	h, db, b := newMultiUserAPI(t)
 	alice := seedUser(t, db, "alice")
@@ -326,17 +335,19 @@ func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", alice, "abc"); rec.Code != 201 {
 		t.Fatalf("seed upload = %d %s", rec.Code, rec.Body)
 	}
+	put := "/api/drops/" + id + "/files/a.txt"
+	if rec := doReqResumeAs(t, h, put, alice, strings.Repeat("x", 5), "0", "10"); rec.Code != 202 {
+		t.Fatalf("partial overwrite = %d %s", rec.Code, rec.Body)
+	}
 	quota := int64(5)
 	if _, err := db.UpdateUser("alice", metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
-	// The admin may write into anyone's drop, and its own room is what the
-	// advisory check reads, so this overwrite is only refused by the row.
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", testToken, strings.Repeat("x", 10))
+	rec := doReqResumeAs(t, h, put, alice, strings.Repeat("x", 5), "5", "10")
 	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
 		t.Fatalf("overwrite past the owner's quota = %d %s, want 507 quota", rec.Code, rec.Body)
 	}
-	if paths := dropPaths(t, h, id); len(paths) != 0 {
+	if paths := dropPaths(t, h, alice, id); len(paths) != 0 {
 		t.Errorf("drop still lists %v: the bytes behind a.txt are gone", paths)
 	}
 	if _, err := b.FS.Stat(id, "a.txt"); !errors.Is(err, dropfs.ErrNotFound) {
@@ -363,13 +374,13 @@ func TestAFailedPUTWithdrawsOnlyTheRowItDeclared(t *testing.T) {
 	if rec := putDying(t, h, "/api/drops/"+id+"/files/lost.bin", "ab", 6); rec.Code < 400 {
 		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
 	}
-	if paths := dropPaths(t, h, id); len(paths) != 0 {
+	if paths := dropPaths(t, h, testToken, id); len(paths) != 0 {
 		t.Errorf("drop lists %v after a failed PUT of an undeclared path", paths)
 	}
 	if rec := putDying(t, h, "/api/drops/"+created.ID+"/files/declared.bin", "ab", 6); rec.Code < 400 {
 		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
 	}
-	if paths := dropPaths(t, h, created.ID); len(paths) != 1 || paths[0] != "declared.bin" {
+	if paths := dropPaths(t, h, testToken, created.ID); len(paths) != 1 || paths[0] != "declared.bin" {
 		t.Errorf("manifest entry = %v, want declared.bin still waiting for its bytes", paths)
 	}
 }

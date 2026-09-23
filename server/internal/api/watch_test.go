@@ -130,9 +130,10 @@ func TestWatchIsOwnerScoped(t *testing.T) {
 	}
 }
 
-// Admin's listing is every owner's, so a guest's drop must wake it.
-func TestWatchWakesAdminForAnotherOwnersDrop(t *testing.T) {
-	h, db := newTestWatchAPI(t, 10*time.Second)
+// Admin's watch is owner-scoped like everyone's, so a guest's drop must not
+// wake it.
+func TestWatchDoesNotWakeAdminForAnotherOwnersDrop(t *testing.T) {
+	h, db := newTestWatchAPI(t, 900*time.Millisecond)
 	seedUser(t, db, "guest")
 	_, first := getWatch(t, h, testToken, "")
 
@@ -141,18 +142,18 @@ func TestWatchWakesAdminForAnotherOwnersDrop(t *testing.T) {
 		_, b := getWatch(t, h, testToken, first.Cursor)
 		done <- b
 	}()
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "guest's", Owner: "guest"}); err != nil {
 		t.Fatal(err)
 	}
 
 	select {
 	case b := <-done:
-		if !b.Changed {
-			t.Fatal("admin sees every drop, so a guest's new drop is a change for admin")
+		if b.Changed {
+			t.Fatal("another account's drop must not wake the admin's watcher")
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("admin watcher never woke")
+		t.Fatal("admin watcher never returned")
 	}
 }
 

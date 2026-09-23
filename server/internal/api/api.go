@@ -542,11 +542,8 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 // dropOut is the sanitized drop view for API responses: passwordHash
 // never appears here; hasPassword is the only signal a client gets.
 type dropOut struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	// Owner appears only in responses to admin callers, because a user's own
-	// listing is always implicitly theirs.
-	Owner       string     `json:"owner,omitempty"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
 	Folder      bool       `json:"folder,omitempty"`
 	Entry       string     `json:"entry,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
@@ -700,8 +697,8 @@ func toFileOut(f fileView) fileOut {
 // DTO plus the two per-row file-layer lookups toDropOut deliberately leaves
 // out so it stays a pure mapper. HasPoster costs one os.Stat per row,
 // bounded by the caller's page limit.
-func (h *handler) resolvedRow(v dropView, withOwner bool) dropOut {
-	so := toDropOut(v, withOwner)
+func (h *handler) resolvedRow(v dropView) dropOut {
+	so := toDropOut(v)
 	so.HasPoster = h.fs.HasPoster(v.ID)
 	so.Incoming = h.incomingFor(v)
 	if v.Media {
@@ -733,7 +730,7 @@ func thumbCurrent(f fileView, tiles map[string]time.Time) bool {
 	return true
 }
 
-func toDropOut(v dropView, withOwner bool) dropOut {
+func toDropOut(v dropView) dropOut {
 	files := make([]fileOut, 0, len(v.Files))
 	for _, f := range v.Files {
 		out := toFileOut(f)
@@ -767,9 +764,6 @@ func toDropOut(v dropView, withOwner bool) dropOut {
 		notify := !v.NotifyOff
 		out.Notify = &notify
 		out.SeenAt = v.SeenAt
-	}
-	if withOwner {
-		out.Owner = v.Owner
 	}
 	return out
 }
@@ -979,7 +973,7 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	// The full resolved row, not the bare DTO: clients persist this response
 	// into their replicas as a whole-row overwrite, so a missing hasPoster or
 	// incoming here would erase state the listing had already delivered.
-	writeJSON(w, http.StatusOK, h.resolvedRow(edited, caller.IsAdmin()))
+	writeJSON(w, http.StatusOK, h.resolvedRow(edited))
 }
 
 // Manifest bounds for drop creation. maxManifestFiles is how many entries
@@ -1244,17 +1238,17 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, h.resolvedRow(v, u.IsAdmin()))
+	writeJSON(w, http.StatusCreated, h.resolvedRow(v))
 }
 
 // getDrop returns one drop by ID, the single-drop read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
 func (h *handler) getDrop(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedDrop(w, r)
+	v, _, ok := h.ownedDrop(w, r)
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(v, u.IsAdmin()))
+	writeJSON(w, http.StatusOK, h.resolvedRow(v))
 }
 
 // Listing page bounds: an absent/invalid limit gets the default; nothing can
@@ -1288,8 +1282,8 @@ const (
 	defaultMaxFilesPerPage = 50_000
 )
 
-// listDrops returns one page of the caller's drops, newest first; admin
-// sees everyone's, with the owner on each entry. Response: {drops, total,
+// listDrops returns one page of the caller's own drops, newest first, every
+// role scoped the same way, an admin included. Response: {drops, total,
 // offset, totalBytes} - total counts everything the query matches (so
 // clients know how far the pages go), totalBytes is the account-scope
 // committed byte total, independent of any name filter.
@@ -1307,9 +1301,7 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "kind takes catch")
 		return
 	}
-	if !u.IsAdmin() {
-		q.Owner = u.Username
-	}
+	q.Owner = u.Username
 	if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
 		q.Offset = v
 	}
@@ -1329,7 +1321,7 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 	for _, d := range page.Drops {
 		v := viewOf(d)
 		h.linkedView(d, &v)
-		out = append(out, h.resolvedRow(v, u.IsAdmin()))
+		out = append(out, h.resolvedRow(v))
 	}
 	resp := map[string]any{
 		"drops": out, "total": page.Total, "offset": q.Offset, "totalBytes": page.TotalBytes,

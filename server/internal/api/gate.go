@@ -244,9 +244,9 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v dropVi
 }
 
 // ownedDrop loads a drop for an authenticated drop route and enforces
-// ownership: a non-admin only ever sees their own drops, anything else is a
-// plain 404 indistinguishable from a drop that does not exist. ok=false
-// means the response has been written.
+// ownership: every role, an admin included, only ever sees their own drops,
+// anything else is a plain 404 indistinguishable from a drop that does not
+// exist. ok=false means the response has been written.
 func (h *handler) ownedDrop(w http.ResponseWriter, r *http.Request) (dropView, metadb.User, bool) {
 	return h.ownedDropVia(w, r, h.view)
 }
@@ -268,7 +268,7 @@ func (h *handler) ownedDropVia(w http.ResponseWriter, r *http.Request,
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return dropView{}, u, false
-	case v.Owner != u.Username && !u.IsAdmin():
+	case v.Owner != u.Username:
 		writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
 		return dropView{}, u, false
 	}

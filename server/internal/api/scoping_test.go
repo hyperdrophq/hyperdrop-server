@@ -29,8 +29,8 @@ func TestListingIsOwnerScoped(t *testing.T) {
 
 	var listing struct {
 		Drops []struct {
-			ID    string `json:"id"`
-			Owner string `json:"owner"`
+			ID    string  `json:"id"`
+			Owner *string `json:"owner"`
 		} `json:"drops"`
 	}
 	rec := doReq(t, h, "GET", "/api/drops", alice, "")
@@ -38,21 +38,25 @@ func TestListingIsOwnerScoped(t *testing.T) {
 	if len(listing.Drops) != 1 || listing.Drops[0].ID != aliceID {
 		t.Fatalf("alice's listing: %+v", listing.Drops)
 	}
-	if listing.Drops[0].Owner != "" {
-		t.Fatalf("owner leaked to non-admin: %+v", listing.Drops[0])
+	if listing.Drops[0].Owner != nil {
+		t.Fatalf("owner travels on a drop view: %+v", listing.Drops[0])
 	}
 
+	// An admin's own listing is empty until it makes its own drops: it is
+	// owner-scoped exactly like alice and bob, never a view of everyone's.
 	rec = doReq(t, h, "GET", "/api/drops", testToken, "")
 	unmarshal(t, rec, &listing)
-	if len(listing.Drops) != 2 {
-		t.Fatalf("admin listing: %+v", listing.Drops)
+	if len(listing.Drops) != 0 {
+		t.Fatalf("admin listing before any admin drop: %+v", listing.Drops)
 	}
-	owners := map[string]bool{}
-	for _, sh := range listing.Drops {
-		owners[sh.Owner] = true
+	adminID := createDropAs(t, h, testToken, `{"name":"admins"}`)
+	rec = doReq(t, h, "GET", "/api/drops", testToken, "")
+	unmarshal(t, rec, &listing)
+	if len(listing.Drops) != 1 || listing.Drops[0].ID != adminID {
+		t.Fatalf("admin listing: %+v, want only %s", listing.Drops, adminID)
 	}
-	if !owners["alice"] || !owners["bob"] {
-		t.Fatalf("admin listing owners: %+v", listing.Drops)
+	if listing.Drops[0].Owner != nil {
+		t.Fatalf("owner travels on a drop view: %+v", listing.Drops[0])
 	}
 }
 
@@ -70,20 +74,19 @@ func TestCrossUserAccessIs404(t *testing.T) {
 		{"PUT", "/api/drops/" + id + "/files/evil.txt", "boo"},
 		{"GET", "/api/drops/" + id + "/uploads/a.txt", ""},
 	}
-	for _, c := range cases {
-		if rec := doReq(t, h, c.method, c.path, bob, c.body); rec.Code != 404 {
-			t.Errorf("%s %s as bob = %d, want 404", c.method, c.path, rec.Code)
+	// Every account but the owner is refused the same way, an admin
+	// included: none of these mutate anything, so alice's drop survives
+	// intact for the check below.
+	for _, caller := range []string{bob, testToken} {
+		for _, c := range cases {
+			if rec := doReq(t, h, c.method, c.path, caller, c.body); rec.Code != 404 {
+				t.Errorf("%s %s as %s = %d, want 404", c.method, c.path, caller, rec.Code)
+			}
 		}
 	}
-	// The drop is untouched and admin can reach it.
-	if rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, ""); rec.Code != 200 {
-		t.Fatalf("admin get: %d", rec.Code)
-	}
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"expiresInSeconds":60}`); rec.Code != 200 {
-		t.Fatalf("admin patch: %d %s", rec.Code, rec.Body)
-	}
-	if rec := doReq(t, h, "DELETE", "/api/drops/"+id, testToken, ""); rec.Code != 204 {
-		t.Fatalf("admin delete: %d", rec.Code)
+	// The drop is untouched: its owner can still reach it.
+	if rec := doReq(t, h, "GET", "/api/drops/"+id, alice, ""); rec.Code != 200 {
+		t.Fatalf("owner get: %d", rec.Code)
 	}
 }
 

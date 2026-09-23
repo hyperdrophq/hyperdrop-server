@@ -85,7 +85,7 @@ func (db *DB) Cursor() (c string, err error) {
 	return
 }
 
-func (db *DB) Since(cursor, owner string, admin bool, limit int) (b Batch, err error) {
+func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 	if limit <= 0 {
 		limit = 500
 	}
@@ -106,10 +106,10 @@ func (db *DB) Since(cursor, owner string, admin bool, limit int) (b Batch, err e
 		// Rows newer than the cursor, newest-per-drop only, in seq order,
 		// plus one to learn whether more remain.
 		q := `SELECT c.seq, c.owner, c.drop_id, c.deleted, c.at FROM changes c
-			WHERE c.seq > ? AND (? OR c.owner = ?)
+			WHERE c.seq > ? AND c.owner = ?
 			AND NOT EXISTS (SELECT 1 FROM changes n WHERE n.drop_id = c.drop_id AND n.seq > c.seq)
 			ORDER BY c.seq LIMIT ?`
-		rows, err := tx.Query(q, since, admin, owner, limit+1)
+		rows, err := tx.Query(q, since, owner, limit+1)
 		if err != nil {
 			return err
 		}

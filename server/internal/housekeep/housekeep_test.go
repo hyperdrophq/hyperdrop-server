@@ -329,7 +329,7 @@ func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
 	if res.Incoming != 1 || res.Changes < 1 || res.ChangesErr != nil || res.OptimizeErr != nil {
 		t.Fatalf("aging: %+v", res)
 	}
-	if b, _ := x.db.Since("0", "alice", false, 10); !b.Reset {
+	if b, _ := x.db.Since("0", "alice", 10); !b.Reset {
 		t.Fatal("a cursor from before the prune must reset")
 	}
 }

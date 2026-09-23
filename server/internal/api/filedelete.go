@@ -14,7 +14,7 @@ import (
 // the removed entry was the drop's entry page the link falls back to the
 // file listing. Responds with the updated sanitized drop.
 func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedDropMeta(w, r)
+	v, _, ok := h.ownedDropMeta(w, r)
 	if !ok {
 		return
 	}
@@ -40,6 +40,6 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeDBError(w, err)
 	default:
-		writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out), u.IsAdmin()))
+		writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
 	}
 }

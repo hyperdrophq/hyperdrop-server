@@ -51,8 +51,7 @@ func (h *handler) watchDrops(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.watch.watchSem.release(owner)
 
-	cursor, changed, err := h.waitForChange(r.Context(), r.URL.Query().Get("since"),
-		owner, u.IsAdmin())
+	cursor, changed, err := h.waitForChange(r.Context(), r.URL.Query().Get("since"), owner)
 	if err != nil {
 		writeDBError(w, err)
 		return
@@ -65,7 +64,7 @@ func (h *handler) watchDrops(w http.ResponseWriter, r *http.Request) {
 // cursor is the journal's own (metadb.Cursor); a client that holds no
 // cursor is answered at once with the current one, so it can start
 // watching without a first re-walk.
-func (h *handler) waitForChange(ctx context.Context, since, owner string, admin bool) (cursor string, changed bool, err error) {
+func (h *handler) waitForChange(ctx context.Context, since, owner string) (cursor string, changed bool, err error) {
 	if since == "" {
 		cursor, err = h.db.Cursor()
 		return cursor, false, err
@@ -75,7 +74,7 @@ func (h *handler) waitForChange(ctx context.Context, since, owner string, admin 
 	wake, cancel := h.db.Subscribe()
 	defer cancel()
 	changedSince := func() (string, bool, error) {
-		b, err := h.db.Since(since, owner, admin, 1)
+		b, err := h.db.Since(since, owner, 1)
 		if err != nil {
 			return "", false, err
 		}

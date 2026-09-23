@@ -17,20 +17,21 @@ func TestSinceReportsOnlyTheNewestRowPerDropInOrder(t *testing.T) {
 	a := mustDrop(t, db, CreateOptions{Name: "a", Owner: "alice"})
 	b := mustDrop(t, db, CreateOptions{Name: "b", Owner: "bob"})
 	commit(t, db, a.ID, "x", 1) // a changed twice
-	batch, err := db.Since(start, "alice", false, 100)
+	batch, err := db.Since(start, "alice", 100)
 	if err != nil || batch.Reset || len(batch.Changes) != 1 || batch.Changes[0].DropID != a.ID || batch.More {
 		t.Fatalf("alice: %+v, %v", batch, err)
 	}
-	admin, _ := db.Since(start, "alice", true, 100)
-	if len(admin.Changes) != 2 || admin.Changes[0].DropID != b.ID || admin.Changes[1].DropID != a.ID {
-		t.Fatalf("admin sees both, newest row per drop, in seq order: %+v", admin.Changes)
+	// Every owner is scoped the same way: bob's own read never carries a's row.
+	bobs, _ := db.Since(start, "bob", 100)
+	if len(bobs.Changes) != 1 || bobs.Changes[0].DropID != b.ID {
+		t.Fatalf("bob sees only bob's row: %+v", bobs.Changes)
 	}
-	again, _ := db.Since(batch.Next, "alice", false, 100)
+	again, _ := db.Since(batch.Next, "alice", 100)
 	if len(again.Changes) != 0 || again.Next != batch.Next {
 		t.Fatalf("nothing new: %+v", again)
 	}
 	db.DeleteDrop(a.ID)
-	del, _ := db.Since(batch.Next, "alice", false, 100)
+	del, _ := db.Since(batch.Next, "alice", 100)
 	if len(del.Changes) != 1 || !del.Changes[0].Deleted {
 		t.Fatalf("deletion: %+v", del.Changes)
 	}
@@ -47,7 +48,7 @@ func TestSincePagesWithMoreAndResumesExactly(t *testing.T) {
 	var seen []string
 	cursor := start
 	for {
-		b, err := db.Since(cursor, "alice", false, 2)
+		b, err := db.Since(cursor, "alice", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +74,7 @@ func TestSinceAnswersResetForGarbageAndPrunedCursors(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	for _, bad := range []string{"", "x", "inst:12"} {
-		b, err := db.Since(bad, "alice", false, 10)
+		b, err := db.Since(bad, "alice", 10)
 		if err != nil || !b.Reset || b.Next == "" {
 			t.Fatalf("%q: %+v, %v", bad, b, err)
 		}
@@ -88,10 +89,10 @@ func TestSinceAnswersResetForGarbageAndPrunedCursors(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("pruned %d, %v", n, err)
 	}
-	if b, _ := db.Since(early, "alice", false, 10); !b.Reset {
+	if b, _ := db.Since(early, "alice", 10); !b.Reset {
 		t.Fatal("a cursor below the pruned watermark must reset")
 	}
-	if b, _ := db.Since(mid, "alice", false, 10); b.Reset || len(b.Changes) != 1 {
+	if b, _ := db.Since(mid, "alice", 10); b.Reset || len(b.Changes) != 1 {
 		t.Fatalf("a cursor at the watermark continues: %+v", b)
 	}
 	if _, err := strconv.ParseInt(mid, 10, 64); err != nil {
@@ -119,7 +120,7 @@ func TestCursorAfterATotalPruneDoesNotReset(t *testing.T) {
 	if _, err := strconv.ParseInt(cursor, 10, 64); err != nil {
 		t.Fatalf("cursor is decimal seq: %q", cursor)
 	}
-	b, err := db.Since(cursor, "alice", false, 10)
+	b, err := db.Since(cursor, "alice", 10)
 	if err != nil || b.Reset || len(b.Changes) != 0 {
 		t.Fatalf("since the watermark: %+v, %v", b, err)
 	}
@@ -139,7 +140,7 @@ func TestConsecutiveChangesToOneDropCoalesce(t *testing.T) {
 	if _, err := db.DeclareFile(a.ID, "later", 1); err != nil {
 		t.Fatal(err)
 	}
-	batch, err := db.Since(start, "alice", false, 100)
+	batch, err := db.Since(start, "alice", 100)
 	if err != nil {
 		t.Fatal(err)
 	}

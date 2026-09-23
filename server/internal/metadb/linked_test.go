@@ -115,7 +115,7 @@ func TestAssignSlugsWritesOnlyForEntriesWithNoSlug(t *testing.T) {
 	if minted != before+1 {
 		t.Fatalf("minting took %d write transactions, want 1", minted-before)
 	}
-	b, err := db.Since("0", "alice", false, 10)
+	b, err := db.Since("0", "alice", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestAssignSlugsWritesOnlyForEntriesWithNoSlug(t *testing.T) {
 	if err != nil || mixed["photos/a.jpg"] != first["photos/a.jpg"] || mixed["photos/c.jpg"] == "" {
 		t.Fatalf("mixed assign: %v, %v", mixed, err)
 	}
-	after, err := db.Since(seq, "alice", false, 10)
+	after, err := db.Since(seq, "alice", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
