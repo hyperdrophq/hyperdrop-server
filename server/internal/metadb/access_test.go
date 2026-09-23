@@ -1,8 +1,8 @@
 package metadb
 
 import (
+	"errors"
 	"testing"
-	"time"
 )
 
 func linkedDropFor(t *testing.T, db *DB, owner string, sources ...string) Drop {
@@ -89,5 +89,39 @@ func TestLinkedDropsOfListsOnlyThatOwnersLinkedDrops(t *testing.T) {
 	if len(got) != 1 || got[0].ID != mine.ID || len(got[0].Sources) != 1 {
 		t.Fatalf("LinkedDropsOf = %+v", got)
 	}
-	_ = time.Now
+}
+
+func TestUpdateUserAccessRefusesAnotherOwnersDrop(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	seedUser(t, db, "bob")
+	bobsDrop := linkedDropFor(t, db, "bob", "photo/2024")
+	if _, err := db.UpdateUserAccess("alice", Settings{},
+		[]SourceAccess{{DropID: bobsDrop.ID, Source: "photo/2024", Revoke: true}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	after, err := db.Drop(bobsDrop.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Sources[0].Revoked() {
+		t.Fatalf("bob's source was revoked by alice's call: %+v", after.Sources[0])
+	}
+}
+
+func TestUpdateUserAccessRefusesAnUnknownSource(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	d := linkedDropFor(t, db, "alice", "photo/2024")
+	if _, err := db.UpdateUserAccess("alice", Settings{},
+		[]SourceAccess{{DropID: d.ID, Source: "nope", Revoke: true}}); !errors.Is(err, ErrNotASource) {
+		t.Fatalf("err = %v, want ErrNotASource", err)
+	}
+	after, err := db.Drop(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Sources[0].Revoked() {
+		t.Fatalf("the real source was touched by a call naming an unknown one: %+v", after.Sources[0])
+	}
 }

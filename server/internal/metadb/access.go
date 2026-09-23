@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -18,8 +19,12 @@ type SourceAccess struct {
 // UpdateUserAccess writes an account's settings and the source flips those
 // settings cause, in ONE transaction: a revoke that landed without its
 // allowlist edit, or the reverse, would be a drop and an account that
-// disagree. Every flipped drop is touched and journaled so the owner's
-// clients wake, and subscribers are woken only when something flipped.
+// disagree. Every entry in access must name a source of one of name's own
+// drops; anything else (an unknown or another owner's drop id, a source that
+// drop does not have) fails the whole transaction rather than journal under
+// the wrong owner or mutate a drop name does not own. Every flipped drop is
+// touched and journaled so the owner's clients wake, and subscribers are
+// woken only when something flipped.
 func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess) (u User, err error) {
 	fn := func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
@@ -30,6 +35,20 @@ func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess) (
 		}
 		now := time.Now()
 		for _, a := range access {
+			h, err := readHead(tx, a.DropID)
+			if err != nil {
+				return err
+			}
+			if h.owner != name {
+				return fmt.Errorf("%w: drop %s is not owned by %s", ErrNotFound, a.DropID, name)
+			}
+			known, err := sourceKnown(tx, a.DropID, a.Source)
+			if err != nil {
+				return err
+			}
+			if !known {
+				return ErrNotASource
+			}
 			var at, files any
 			if a.Revoke {
 				at = toNS(now)
@@ -44,7 +63,7 @@ func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess) (
 			if err := touch(tx, a.DropID, now); err != nil {
 				return err
 			}
-			if err := recordChange(tx, name, a.DropID, false, now); err != nil {
+			if err := recordChange(tx, h.owner, a.DropID, false, now); err != nil {
 				return err
 			}
 		}
