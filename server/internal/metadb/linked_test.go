@@ -43,7 +43,7 @@ func TestSourcesFiltersAndSlugsPersist(t *testing.T) {
 	if _, err := db.EditFilter(d.ID, []FilterEdit{{Source: "photos", Hide: big}}); !errors.Is(err, ErrLinkedFilterTooBig) {
 		t.Fatalf("cap: %v", err)
 	}
-	got, err = db.SetSources(d.ID, []string{"docs", "music"})
+	got, err = db.SetSources(d.ID, []string{"docs", "music"}, nil)
 	if err != nil || len(got.Sources) != 2 || got.Sources[0].Path != "docs" || got.Sources[1].Path != "music" {
 		t.Fatalf("set sources: %+v, %v", got.Sources, err)
 	}
@@ -56,10 +56,91 @@ func TestSourcesFiltersAndSlugsPersist(t *testing.T) {
 	}
 }
 
+// A source that leaves a drop takes its slugs with it: added back later, its
+// entries are minted fresh slugs, so a link copied before the removal does
+// not revive. The sources that stay keep theirs.
+func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"vol/a", "vol/b", "vol/c"}})
+	rels := []string{"a/x.jpg", "b/y.jpg", "c/z.jpg", "c", "cc/q.jpg"}
+	before, err := db.AssignSlugs(d.ID, rels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	left, err := db.Slugs(d.ID, rels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left["c/z.jpg"] != "" || left["c"] != "" {
+		t.Fatalf("the removed source's slugs stayed: %v", left)
+	}
+	for _, rel := range []string{"a/x.jpg", "b/y.jpg", "cc/q.jpg"} {
+		if left[rel] != before[rel] {
+			t.Fatalf("%s lost its slug: %v, want %v", rel, left, before)
+		}
+	}
+	if _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b", "vol/c"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	again, err := db.AssignSlugs(d.ID, []string{"c/z.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again["c/z.jpg"] == "" || again["c/z.jpg"] == before["c/z.jpg"] {
+		t.Fatalf("re-added source's slug = %q, want a fresh one (was %q)", again["c/z.jpg"], before["c/z.jpg"])
+	}
+}
+
+// Leaving a drop of ONE source clears that source's whole map, because an
+// unprefixed drop lists every entry bare. Going from several to one deletes
+// by the names the drop listed BEFORE the edit, and only then moves the one
+// that stays onto its bare names, so an entry of the staying source whose
+// bare name reads like the removed source's prefix keeps its slug.
+func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	one := mustDrop(t, db, CreateOptions{Name: "one", Owner: "alice", Sources: []string{"vol/a"}})
+	if _, err := db.AssignSlugs(one.ID, []string{"x.jpg", "sub/y.jpg"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetSources(one.ID, []string{"vol/b"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := db.Slugs(one.ID, []string{"x.jpg", "sub/y.jpg"}); len(left) != 0 {
+		t.Fatalf("a replaced single source kept slugs: %v", left)
+	}
+
+	two := mustDrop(t, db, CreateOptions{Name: "two", Owner: "alice", Sources: []string{"vol/a", "vol/b"}})
+	before, err := db.AssignSlugs(two.ID, []string{"a/b/k.jpg", "b/k.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unprefix := func(rel string) string {
+		if len(rel) > 2 && rel[:2] == "a/" {
+			return rel[2:]
+		}
+		return rel
+	}
+	if _, err := db.SetSources(two.ID, []string{"vol/a"}, unprefix); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.Slugs(two.ID, []string{"b/k.jpg", "a/b/k.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["b/k.jpg"] != before["a/b/k.jpg"] || got["a/b/k.jpg"] != "" {
+		t.Fatalf("slugs after several to one = %v, want b/k.jpg to carry %q", got, before["a/b/k.jpg"])
+	}
+}
+
 // A linked entry's slug follows the NAME the drop lists it under: a drop
 // that starts listing its sources under their base names must keep the slug
 // every link already copied, or every one of those links dies.
-func TestRekeySlugsMovesTheWholeMapAndKeepsTheSlug(t *testing.T) {
+func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
@@ -67,7 +148,7 @@ func TestRekeySlugsMovesTheWholeMapAndKeepsTheSlug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RekeySlugs(d.ID, func(rel string) string { return "photos/" + rel }); err != nil {
+	if _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return "photos/" + rel }); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := db.AssignSlugs(d.ID, []string{"photos/a.jpg", "photos/b.jpg"})
@@ -86,14 +167,14 @@ func TestRekeySlugsMovesTheWholeMapAndKeepsTheSlug(t *testing.T) {
 		t.Fatal("the old key survived the move")
 	}
 	// A rekey that moves nothing leaves every slug where it is.
-	if err := db.RekeySlugs(d.ID, func(rel string) string { return rel }); err != nil {
+	if _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return rel }); err != nil {
 		t.Fatal(err)
 	}
 	same, _ := db.AssignSlugs(d.ID, []string{"photos/a.jpg"})
 	if same["photos/a.jpg"] != bare["a.jpg"] {
 		t.Fatalf("a no-op rekey changed a slug: %v", same)
 	}
-	if err := db.RekeySlugs("../etc", func(rel string) string { return rel }); !errors.Is(err, ErrNotFound) {
+	if _, err := db.SetSources("../etc", []string{"photos"}, func(rel string) string { return rel }); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
 }

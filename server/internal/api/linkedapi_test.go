@@ -739,3 +739,41 @@ func TestPointingADropAtAFolderMakesItAFolderDrop(t *testing.T) {
 		t.Fatalf("re-read: %+v", reread)
 	}
 }
+
+// A source removed from a drop takes its links with it: added back later,
+// its entries serve under fresh slugs and a link copied before the removal
+// stays dead. The source that stayed keeps its links through both edits.
+func TestARemovedSourceDoesNotReviveItsLinksWhenAddedBack(t *testing.T) {
+	h, _, vol := linkedTestAPI(t)
+	if err := os.MkdirAll(filepath.Join(vol, "extra"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vol, "extra", "n.txt"), []byte("N"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"sources":["photo/2024","public-drop","extra"],"name":"three"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var made struct {
+		ID string `json:"id"`
+	}
+	unmarshal(t, rec, &made)
+	oldIndex := linkedEntry(t, h, made.ID, "public-drop/index.html").Slug
+	photo := linkedEntry(t, h, made.ID, "2024/a.jpg").Slug
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken, `{"sources":["photo/2024","extra"]}`); rec.Code != 200 {
+		t.Fatalf("remove: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken, `{"sources":["photo/2024","extra","public-drop"]}`); rec.Code != 200 {
+		t.Fatalf("add back: %d %s", rec.Code, rec.Body)
+	}
+	if got := linkedEntry(t, h, made.ID, "public-drop/index.html").Slug; got == oldIndex {
+		t.Fatalf("the re-added source's entry kept its old slug %s", got)
+	}
+	if rec := doReq(t, h, "GET", "/download/"+made.ID+"/"+oldIndex, "", ""); rec.Code != 404 {
+		t.Fatalf("a link copied before the removal: %d, want 404", rec.Code)
+	}
+	if got := linkedEntry(t, h, made.ID, "2024/a.jpg").Slug; got != photo {
+		t.Fatalf("the staying source's slug moved: %s, want %s", got, photo)
+	}
+}

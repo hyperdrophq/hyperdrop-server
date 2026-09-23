@@ -234,14 +234,12 @@ func (h *handler) applyEdit(v dropView, u metadb.User, req dropUpdate,
 		}
 	}
 	// Sources first, so a source added in the same request is one the
-	// filters below can name, and the slug map is moved onto the names the
-	// new list produces BEFORE the rows change, so a link already copied
-	// keeps pointing at its file.
+	// filters below can name. The slug map moves onto the names the new
+	// list produces in the same transaction that changes the rows, so a link
+	// already copied keeps pointing at its file.
 	if req.Sources != nil {
-		if err := h.realignSlugs(v.ID, v.SourceList(), *req.Sources); err != nil {
-			return refuse(dbErrStatus(err))
-		}
-		if _, err := h.db.SetSources(v.ID, *req.Sources); err != nil {
+		rekey := h.realignSlugs(v.SourceList(), *req.Sources)
+		if _, err := h.db.SetSources(v.ID, *req.Sources, rekey); err != nil {
 			return refuse(dbErrStatus(err))
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
 	"time"
 
 	"hyperdrop/server/internal/dropid"
@@ -37,9 +38,20 @@ func filterSize(tx *sql.Tx, dropID string) (int, error) {
 	return n, err
 }
 
-// SetSources replaces the source list. Filters and slugs belonging to a
-// source that stays are kept; those of a removed source cascade away.
-func (db *DB) SetSources(dropID string, sources []string) (d Drop, err error) {
+// SetSources replaces the source list, in one transaction. Filters and slugs
+// belonging to a source that stays are kept. A removed source's filter rows
+// cascade away with its row, and its linked_slugs rows are deleted here, so a
+// link copied before the removal does not revive when the source is added
+// back.
+//
+// A slug is keyed by the name the drop LISTED the entry under before the
+// edit: under the source's base name (the name itself for a file, a path
+// beneath it for a folder) when the drop held several sources, bare when it
+// held one, in which case every key is that source's. The removed sources'
+// keys go first, and only then does rekey (nil for none) move the staying
+// entries onto the names the new list produces, so a staying entry whose new
+// bare name reads like a removed source's prefix keeps its slug.
+func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string) string) (d Drop, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, dropID)
 		if err != nil {
@@ -67,6 +79,14 @@ func (db *DB) SetSources(dropID string, sources []string) (d Drop, err error) {
 			if _, err := tx.Exec(`DELETE FROM drop_sources WHERE drop_id = ? AND source = ?`, dropID, s); err != nil {
 				return err
 			}
+			if err := deleteSourceSlugs(tx, dropID, s, len(had) > 1); err != nil {
+				return err
+			}
+		}
+		if rekey != nil {
+			if err := rekeySlugs(tx, dropID, rekey); err != nil {
+				return err
+			}
 		}
 		for i, s := range sources {
 			if _, err := tx.Exec(`INSERT INTO drop_sources(drop_id, source, position) VALUES(?, ?, ?)
@@ -85,6 +105,22 @@ func (db *DB) SetSources(dropID string, sources []string) (d Drop, err error) {
 		return err
 	})
 	return
+}
+
+// deleteSourceSlugs deletes the linked_slugs rows of one source: every row
+// of an unprefixed drop, or the rows keyed at or below the source's base name
+// (prefix-matched on a segment boundary) of a prefixed one.
+func deleteSourceSlugs(tx *sql.Tx, dropID, source string, prefixed bool) error {
+	if !prefixed {
+		_, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ?`, dropID)
+		return err
+	}
+	// Under BINARY collation the keys beginning name+"/" are exactly those
+	// at or above it and below name+"0", '0' being the byte after '/'.
+	name := path.Base(source)
+	_, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ? AND (rel = ? OR (rel >= ? AND rel < ?))`,
+		dropID, name, name+"/", name+"0")
+	return err
 }
 
 func (db *DB) EditFilter(dropID string, edits []FilterEdit) (d Drop, err error) {
@@ -281,65 +317,60 @@ func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, 
 	return out, nil
 }
 
-// RekeySlugs rewrites every linked entry's key through rekey, so a slug
+// rekeySlugs rewrites every linked entry's key through rekey, so a slug
 // follows its file when the NAME the drop lists that file under changes. The
 // caller owns the naming rule (which source a path belongs to, and whether
-// the drop lists its sources under their base names); the database only
-// guarantees that the whole map moves in one transaction.
+// the drop lists its sources under their base names) and the transaction;
+// the whole map moves inside it.
 //
 // Keys that do not move are written first and a moving key lands on top of
 // one, so an entry reachable under both names keeps the slug links were
 // copied with. A slug whose key is overwritten is dropped: two names cannot
 // share one entry.
-func (db *DB) RekeySlugs(dropID string, rekey func(rel string) string) error {
-	return db.write(func(tx *sql.Tx) error {
-		if !dropid.ValidID(dropID) {
-			return ErrNotFound
-		}
-		rows, err := tx.Query(`SELECT rel, slug FROM linked_slugs WHERE drop_id = ? ORDER BY rel`, dropID)
-		if err != nil {
+func rekeySlugs(tx *sql.Tx, dropID string, rekey func(rel string) string) error {
+	rows, err := tx.Query(`SELECT rel, slug FROM linked_slugs WHERE drop_id = ? ORDER BY rel`, dropID)
+	if err != nil {
+		return err
+	}
+	var rels, slugs []string
+	for rows.Next() {
+		var rel, slug string
+		if err := rows.Scan(&rel, &slug); err != nil {
+			rows.Close()
 			return err
 		}
-		var rels, slugs []string
-		for rows.Next() {
-			var rel, slug string
-			if err := rows.Scan(&rel, &slug); err != nil {
-				rows.Close()
-				return err
-			}
-			rels = append(rels, rel)
-			slugs = append(slugs, slug)
+		rels = append(rels, rel)
+		slugs = append(slugs, slug)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	moved := make(map[string]string, len(rels))
+	changed := false
+	for i, rel := range rels {
+		if rekey(rel) == rel {
+			moved[rel] = slugs[i]
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+	}
+	for i, rel := range rels {
+		key := rekey(rel)
+		if key == rel {
+			continue
 		}
-		moved := make(map[string]string, len(rels))
-		changed := false
-		for i, rel := range rels {
-			if rekey(rel) == rel {
-				moved[rel] = slugs[i]
-			}
-		}
-		for i, rel := range rels {
-			key := rekey(rel)
-			if key == rel {
-				continue
-			}
-			changed = true
-			moved[key] = slugs[i]
-		}
-		if !changed {
-			return nil
-		}
-		if _, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ?`, dropID); err != nil {
-			return err
-		}
-		for rel, slug := range moved {
-			if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
-				return err
-			}
-		}
+		changed = true
+		moved[key] = slugs[i]
+	}
+	if !changed {
 		return nil
-	})
+	}
+	if _, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ?`, dropID); err != nil {
+		return err
+	}
+	for rel, slug := range moved {
+		if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
+			return err
+		}
+	}
+	return nil
 }

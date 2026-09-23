@@ -246,8 +246,8 @@ func (h *handler) sourceListRefusal(u metadb.User, sources []string) (anyDir boo
 	return anyDir, 0, "", ""
 }
 
-// realignSlugs moves a linked drop's slug map onto the names its NEW source
-// list produces. A drop of one folder lists that folder's entries bare; a
+// realignSlugs answers how a linked drop's slug map moves onto the names its
+// NEW source list produces. A drop of one folder lists that folder's entries bare; a
 // second source joining lists each source under its base name, and the last
 // extra source leaving un-prefixes the one that stays. The slug is keyed by
 // the name the drop LISTS an entry under, so without this every entry is
@@ -257,7 +257,10 @@ func (h *handler) sourceListRefusal(u metadb.User, sources []string) (anyDir boo
 // Only a change in whether the drop prefixes moves anything: several sources
 // before and after list the same way, and so do one and one. A FILE source
 // lists as its own name either way, so nothing moves for it.
-func (h *handler) realignSlugs(id string, before, after []string) error {
+//
+// The answer is the rekey metadb.SetSources applies inside the transaction
+// that changes the rows, or nil when nothing moves.
+func (h *handler) realignSlugs(before, after []string) func(rel string) string {
 	prefixed := len(after) > 1
 	if len(before) > 1 == prefixed {
 		return nil
@@ -279,7 +282,7 @@ func (h *handler) realignSlugs(id string, before, after []string) error {
 		return nil
 	}
 	base := path.Base(single[0]) + "/"
-	return h.db.RekeySlugs(id, func(rel string) string {
+	return func(rel string) string {
 		switch {
 		case prefixed && !strings.HasPrefix(rel, base):
 			return base + rel
@@ -287,7 +290,7 @@ func (h *handler) realignSlugs(id string, before, after []string) error {
 			return strings.TrimPrefix(rel, base)
 		}
 		return rel
-	})
+	}
 }
 
 // sourceCollides answers whether an upload named rel would list on top of
