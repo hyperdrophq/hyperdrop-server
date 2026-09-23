@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 )
 
 // Composing a linked drop's listing: a drop whose content is a folder or a
@@ -21,14 +22,27 @@ type SourceSpec struct {
 	Path   string
 	Fixed  *[]string
 	Hidden []string
+	// Revoked marks a source the owner's allowlist no longer covers: it is
+	// walked, collided against and opened as if it were not there, while
+	// still counting toward how many sources the drop lists under.
+	Revoked bool
 }
 
 func (s SourceSpec) filtered() bool { return s.Fixed != nil || len(s.Hidden) > 0 }
 
-// SourceState is what a source's filter did on one read.
+// RevokedState is when a source was revoked and how many entries it
+// listed then (nil when the folder was unreadable at that moment).
+type RevokedState struct {
+	At    time.Time `json:"at"`
+	Files *int      `json:"files,omitempty"`
+}
+
+// SourceState is what a source's filter did on one read, and whether the
+// source is revoked.
 type SourceState struct {
-	Fixed  bool `json:"fixed,omitempty"`
-	Hidden int  `json:"hidden,omitempty"`
+	Fixed   bool          `json:"fixed,omitempty"`
+	Hidden  int           `json:"hidden,omitempty"`
+	Revoked *RevokedState `json:"revoked,omitempty"`
 }
 
 // Listing is the composed walk of every source.
@@ -49,6 +63,9 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 		if len(l.Entries) >= max {
 			l.Truncated = true
 			break
+		}
+		if spec.Revoked {
+			continue
 		}
 		root, sub, err := roots.Open(spec.Path)
 		if err != nil {
@@ -125,6 +142,9 @@ func Collides(roots *Roots, specs []SourceSpec, prefixed bool, rel string) bool 
 	if !ok {
 		return false
 	}
+	if spec.Revoked {
+		return false
+	}
 	if prefixed && inner == "" {
 		return true // the source's own listing name, folder or file
 	}
@@ -171,6 +191,9 @@ func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os
 	}
 	spec, inner, ok := resolve(specs, prefixed, rel)
 	if !ok {
+		return nil, nil, nil, os.ErrNotExist
+	}
+	if spec.Revoked {
 		return nil, nil, nil, os.ErrNotExist
 	}
 	root, sub, err := roots.Open(spec.Path)

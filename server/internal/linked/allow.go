@@ -39,6 +39,23 @@ func Allowed(isAdmin bool, allow []string, roots []Root, rel string) bool {
 	return false
 }
 
+// Granted answers the allowlist rule alone: an admin is granted every
+// path, a user the paths at or below a valid entry. Unlike Allowed it does
+// not ask whether the server lists the root right now, which is what lets
+// an allowlist EDIT decide a revoke without an unmounted volume revoking
+// every drop on the box.
+func Granted(isAdmin bool, allow []string, rel string) bool {
+	if isAdmin {
+		return true
+	}
+	for _, a := range allow {
+		if ValidRel(a) && Under(rel, a) {
+			return true
+		}
+	}
+	return false
+}
+
 // VisibleRoots answers the roots an account may browse: every root for an
 // admin, else the allow entries that resolve to a listed root.
 func VisibleRoots(isAdmin bool, allow []string, roots []Root) []string {
