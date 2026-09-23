@@ -179,6 +179,25 @@ func TestACatchIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 				"like an ordinary drop", method, path)
 		}
 	}
+
+	// A REVOKED linked drop is the fourth kind: its owner's allowlist no
+	// longer covers its source, so every hidden route must serve none of
+	// its bytes, whether it answers 404 or the unavailable page.
+	revokedID, revokedSlug := publicProbeRevokedDrop(t, h)
+	for key, exposure := range routeExposure {
+		if exposure != hidden {
+			continue
+		}
+		method, pattern, _ := strings.Cut(key, " ")
+		path := catchPath(pattern, revokedID, revokedSlug)
+		rec := doReq(t, h, method, path, "", "")
+		if strings.Contains(rec.Body.String(), "<h1>hi</h1>") {
+			t.Errorf("%s %s served a revoked source's bytes", method, path)
+		}
+		if rec.Code != 404 && !strings.Contains(rec.Body.String(), "not available on this server") {
+			t.Errorf("%s %s = %d for a REVOKED drop: neither 404 nor the unavailable page", method, path, rec.Code)
+		}
+	}
 }
 
 // probeFileName is a PAGE, because /site and /view answer for one; naming the
@@ -261,6 +280,25 @@ func publicProbeLinkedDrop(t *testing.T, h http.Handler) (string, string) {
 		t.Fatalf("linked thumbnail write = %d %s", rec.Code, rec.Body)
 	}
 	return id, slug
+}
+
+// publicProbeRevokedDrop builds a linked drop owned by a granted user, then
+// takes the grant away with the confirmed users PATCH. Answers the drop id
+// and the slug its one entry had while it was live.
+func publicProbeRevokedDrop(t *testing.T, h http.Handler) (string, string) {
+	t.Helper()
+	token := grantedUser(t, h, "revokee", "public-drop")
+	rec := doReq(t, h, "POST", "/api/drops", token, `{"source":"public-drop"}`)
+	if rec.Code != 201 {
+		t.Fatalf("revoked probe create = %d %s", rec.Code, rec.Body)
+	}
+	var made revokedView
+	unmarshal(t, rec, &made)
+	slug := slugOf(t, made, "index.html")
+	if rec := doReq(t, h, "PATCH", "/api/users/revokee", testToken, `{"sourceRoots":[],"confirmRevoke":true}`); rec.Code != 200 {
+		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
+	}
+	return made.ID, slug
 }
 
 // catchPath fills a mux pattern with this drop's own id, slug and relpath.
