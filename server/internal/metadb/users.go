@@ -273,18 +273,8 @@ func (db *DB) Users() (out []User, err error) {
 	return
 }
 
-func (db *DB) UpdateUser(name string, s Settings) (u User, err error) {
-	err = db.write(func(tx *sql.Tx) error {
-		if _, err := scanUser(tx, name); err != nil {
-			return err
-		}
-		if err := applySettings(tx, name, s); err != nil {
-			return err
-		}
-		u, err = scanUser(tx, name)
-		return err
-	})
-	return
+func (db *DB) UpdateUser(name string, s Settings) (User, error) {
+	return db.UpdateUserAccess(name, s, nil)
 }
 
 // DeleteUser removes an account and its tokens, roots and recovery codes.
