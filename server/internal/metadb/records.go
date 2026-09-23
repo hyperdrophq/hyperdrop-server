@@ -406,7 +406,11 @@ func FingerprintOf(rec DropRecord) Fingerprint {
 	w.head(rec.ID, rec.Name, rec.Owner, rec.Folder, rec.Entry, rec.PasswordHash, rec.PasswordGen,
 		rec.CreatedAt, rec.ExpiresAt)
 	for _, s := range rec.Sources {
-		w.source(s.Path)
+		if s.RevokedAt != nil {
+			w.source(s.Path + "\x00" + strconv.FormatInt(toNS(*s.RevokedAt), 10))
+		} else {
+			w.source(s.Path)
+		}
 	}
 	files := append([]FileRecord(nil), rec.Files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })

@@ -165,3 +165,38 @@ func TestARevokedSourceRoundTripsThroughTheRecordAndMovesTheFingerprint(t *testi
 		t.Fatalf("imported source = %+v", got.Sources[0])
 	}
 }
+
+func TestTheRecordFingerprintMatchesTheTableFingerprintForARevokedSource(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	d := linkedDropFor(t, db, "alice", "photo/2024")
+	three := 3
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024", Revoke: true, Files: &three}}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := db.Export(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fps, err := db.Fingerprints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if FingerprintOf(rec) != fps[d.ID] {
+		t.Fatalf("revoked: record fingerprint %q, table fingerprint %q", FingerprintOf(rec), fps[d.ID])
+	}
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = db.Export(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fps, err = db.Fingerprints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if FingerprintOf(rec) != fps[d.ID] {
+		t.Fatalf("restored: record fingerprint %q, table fingerprint %q", FingerprintOf(rec), fps[d.ID])
+	}
+}
