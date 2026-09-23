@@ -29,12 +29,14 @@ CREATE TABLE user_source_roots (                 -- admin-set linked-drop allowl
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE tokens (                            -- device tokens; the raw token is never stored
-  id           TEXT PRIMARY KEY,
-  username     TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-  sha256       TEXT NOT NULL UNIQUE,             -- bearer lookup
-  label        TEXT NOT NULL DEFAULT '',
-  created_at   INTEGER NOT NULL,
-  last_used_at INTEGER
+  id              TEXT PRIMARY KEY,
+  username        TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  sha256          TEXT NOT NULL UNIQUE,          -- bearer lookup
+  label           TEXT NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL,
+  last_used_at    INTEGER,
+  client_version  TEXT NOT NULL DEFAULT '',      -- the newest client this token was last used from
+  client_platform TEXT NOT NULL DEFAULT ''       -- macos | windows | linux | ios | android | cli
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE recovery_codes (                    -- SHA-256 of each unused code
@@ -128,10 +130,12 @@ CREATE TABLE scheduled (                         -- one scheduled change per fie
 CREATE INDEX scheduled_due ON scheduled(apply_at);
 
 CREATE TABLE drop_sources (
-  drop_id  TEXT NOT NULL REFERENCES drops ON DELETE CASCADE,
-  source   TEXT NOT NULL,                        -- root-relative server path
-  position INTEGER NOT NULL,                     -- order as added
-  fixed    INTEGER NOT NULL DEFAULT 0,           -- 1 = shows only the 'fixed' source_paths rows
+  drop_id       TEXT NOT NULL REFERENCES drops ON DELETE CASCADE,
+  source        TEXT NOT NULL,                   -- root-relative server path
+  position      INTEGER NOT NULL,                -- order as added
+  fixed         INTEGER NOT NULL DEFAULT 0,      -- 1 = shows only the 'fixed' source_paths rows
+  revoked_at    INTEGER,                         -- set while the owner's allowlist no longer covers the source
+  revoked_files INTEGER,                         -- entries the source listed when it was revoked; NULL = unreadable then
   PRIMARY KEY (drop_id, source)
 ) STRICT, WITHOUT ROWID;
 
@@ -227,6 +231,7 @@ END;
 // enforced in Go (validateCreate, applyUpdate) for every volume.
 var schemaSteps = map[int]string{
 	4: schemaStep4to5,
+	5: schemaStep5to6,
 }
 
 // schemaStep4to5 adds the visitors table and its counter, and the text kind.
@@ -244,4 +249,13 @@ END;
 CREATE TRIGGER visitors_ad AFTER DELETE ON visitors BEGIN
   UPDATE drops SET visitors = visitors - 1 WHERE id = old.drop_id;
 END;
+`
+
+// schemaStep5to6 adds the revoke columns to drop_sources and the client
+// columns to tokens.
+const schemaStep5to6 = `
+ALTER TABLE drop_sources ADD COLUMN revoked_at INTEGER;
+ALTER TABLE drop_sources ADD COLUMN revoked_files INTEGER;
+ALTER TABLE tokens ADD COLUMN client_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN client_platform TEXT NOT NULL DEFAULT '';
 `

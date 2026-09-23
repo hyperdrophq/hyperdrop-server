@@ -29,12 +29,19 @@ type Scheduled struct {
 	ExpiresAt    *time.Time
 }
 
-// Source is a linked drop's source and its filter state.
+// Source is a linked drop's source and its filter state. RevokedAt is set
+// while the owner's allowlist no longer covers the source: the drop then
+// lists and serves nothing from it, and RevokedFiles is how many entries it
+// listed at that moment (nil when the folder could not be read then).
 type Source struct {
-	Path   string
-	Fixed  bool
-	Hidden int
+	Path         string
+	Fixed        bool
+	Hidden       int
+	RevokedAt    *time.Time
+	RevokedFiles *int
 }
+
+func (s Source) Revoked() bool { return s.RevokedAt != nil }
 
 // Drop is one drop and everything the metadata store knows about it.
 type Drop struct {
@@ -138,13 +145,23 @@ func scanScheduledRow(sc rowScanner, extra ...any) (Scheduled, error) {
 // sourceCols selects one source of the drop_sources rows aliased s, with the
 // count of paths hidden under it; scanSourceRow maps it.
 const sourceCols = `s.source, s.fixed,
-	(SELECT count(*) FROM source_paths p WHERE p.drop_id = s.drop_id AND p.source = s.source AND p.kind = 'hidden')`
+	(SELECT count(*) FROM source_paths p WHERE p.drop_id = s.drop_id AND p.source = s.source AND p.kind = 'hidden'),
+	s.revoked_at, s.revoked_files`
 
 func scanSourceRow(sc rowScanner, extra ...any) (Source, error) {
 	var src Source
-	dest := append([]any{&src.Path, &src.Fixed, &src.Hidden}, extra...)
+	var revokedAt, revokedFiles sql.NullInt64
+	dest := append([]any{&src.Path, &src.Fixed, &src.Hidden, &revokedAt, &revokedFiles}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return Source{}, err
+	}
+	if revokedAt.Valid {
+		at := fromNS(revokedAt.Int64)
+		src.RevokedAt = &at
+	}
+	if revokedFiles.Valid {
+		n := int(revokedFiles.Int64)
+		src.RevokedFiles = &n
 	}
 	return src, nil
 }

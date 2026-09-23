@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/metadb/metadbtest"
 )
 
 func seedUser(t *testing.T, db *DB, name string) {
@@ -140,5 +142,36 @@ func TestDeletingAUserWithDropsIsRefused(t *testing.T) {
 	err := db.write(func(tx *sql.Tx) error { _, err := tx.Exec(`DELETE FROM users WHERE username='alice'`); return err })
 	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY") {
 		t.Fatalf("err = %v, want a foreign key failure", err)
+	}
+}
+
+// A stamp-4 volume climbs to the current stamp and gains the columns the
+// revoke and the client version are kept in.
+func TestTheLadderReachesStampSixWithTheRevokeAndClientColumns(t *testing.T) {
+	dir := t.TempDir()
+	if err := metadbtest.WriteStamp4Volume(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if got := stampOf(t, db); got != 6 {
+		t.Fatalf("stamp = %d, want 6", got)
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`SELECT revoked_at, revoked_files FROM drop_sources LIMIT 0`,
+			`SELECT client_version, client_platform FROM tokens LIMIT 0`,
+		} {
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("columns missing after the ladder: %v", err)
 	}
 }

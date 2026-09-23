@@ -38,7 +38,7 @@ var (
 )
 
 const (
-	SchemaVersion       = 5
+	SchemaVersion       = 6
 	RoleAdmin           = "admin"
 	RoleUser            = "user"
 	DefaultAdminName    = "admin"
