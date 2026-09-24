@@ -55,9 +55,6 @@ func TestGraceExpiryDropsTheDrop(t *testing.T) {
 	if _, ok := g.Get(rec.ID); ok {
 		t.Fatal("drop survived past grace")
 	}
-	if n := g.CountFor("amy"); n != 0 {
-		t.Fatalf("owner count %d after expiry", n)
-	}
 }
 
 // Visit and Visitors sweep like every other public method: an id past its

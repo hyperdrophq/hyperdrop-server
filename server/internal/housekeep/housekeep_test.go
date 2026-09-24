@@ -87,11 +87,11 @@ func TestExpiredDropsLoseRowsThenDirectory(t *testing.T) {
 	keep := x.drop(t, metadb.CreateOptions{})
 	x.upload(t, keep.ID, "a", "bytes")
 	res := x.pass(x.now)
-	if res.Expired != 0 || res.Err() != nil {
+	if res.Expired != 0 || res.ExpiredErr != nil {
 		t.Fatalf("not yet: %+v", res)
 	}
 	res = x.pass(x.now.Add(2 * time.Hour))
-	if res.Expired != 1 || res.Err() != nil || !res.Worked() {
+	if res.Expired != 1 || res.ExpiredErr != nil {
 		t.Fatalf("expired: %+v", res)
 	}
 	gone(t, x, d.ID)
@@ -295,7 +295,7 @@ func TestEmptyDropsAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) {
 	window := dropfs.AbandonedUploadWindow()
 	backdatePart(t, x, empty.ID, "p", time.Now().Add(-2*window))
 	res := x.pass(x.now.Add(2 * window))
-	if res.Err() != nil || res.Empty != 1 {
+	if res.EmptyErr != nil || res.Empty != 1 {
 		t.Fatalf("empty sweep: %+v", res)
 	}
 	gone(t, x, empty.ID)

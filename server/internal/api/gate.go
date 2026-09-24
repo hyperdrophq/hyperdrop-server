@@ -48,8 +48,9 @@ func passwordMatchesForOwner(ctx context.Context, owner, hash, password string) 
 func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Any kind: this is how a password-protected CATCH's form
-	// submits too, so the kind rule cannot apply here.
-	sh, ok := h.visibleDropAny(r)
+	// submits too, so the kind rule cannot apply here. Every question the
+	// form asks is a column of the row, so the row is all it reads.
+	sh, ok := h.visibleDropAnyVia(r, h.viewMeta)
 	if !ok || sh.PasswordHash == "" {
 		http.NotFound(w, r)
 		return

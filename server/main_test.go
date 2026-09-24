@@ -21,7 +21,7 @@ import (
 
 func TestRunCheckSchema(t *testing.T) {
 	// A fresh directory: the database is created and opens.
-	if code := runCheckSchema(t.TempDir()); code != 0 {
+	if code := runCheck("checkschema", t.TempDir(), false); code != 0 {
 		t.Fatalf("fresh dir exit = %d, want 0", code)
 	}
 	// A 2.x volume, recognised by its schema stamp file: 1, and the message
@@ -30,7 +30,7 @@ func TestRunCheckSchema(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCheckSchema(old); code != 1 {
+	if code := runCheck("checkschema", old, false); code != 1 {
 		t.Fatalf("2.x volume exit = %d, want 1", code)
 	}
 	if msg := metadb.ErrOldVolume.Error(); !strings.Contains(msg, "fresh one") {
@@ -40,7 +40,7 @@ func TestRunCheckSchema(t *testing.T) {
 	// downgrade while the running server is still serving.
 	newer := t.TempDir()
 	stampUserVersion(t, filepath.Join(newer, metadb.FileName), 99)
-	if code := runCheckSchema(newer); code != 3 {
+	if code := runCheck("checkschema", newer, false); code != 3 {
 		t.Fatalf("newer stamp exit = %d, want 3", code)
 	}
 }
@@ -280,7 +280,7 @@ func TestRunReset2FADisablesAFactorAndReportsAlreadyOff(t *testing.T) {
 
 func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
 	exit := -1
-	out, errOut := captureOutput(t, func() { exit = runCheckDB(t.TempDir()) })
+	out, errOut := captureOutput(t, func() { exit = runCheck("checkdb", t.TempDir(), true) })
 	if exit != 0 || out != "ok\n" || errOut != "" {
 		t.Fatalf("fresh dir: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
@@ -298,7 +298,7 @@ func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, metadb.FileName), make([]byte, 4096), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, errOut = captureOutput(t, func() { exit = runCheckDB(dir) })
+	out, errOut = captureOutput(t, func() { exit = runCheck("checkdb", dir, true) })
 	if exit != 1 || out != "" {
 		t.Fatalf("corrupt file: exit %d, stdout %q", exit, out)
 	}
@@ -311,7 +311,7 @@ func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, errOut = captureOutput(t, func() { exit = runCheckDB(old) })
+	out, errOut = captureOutput(t, func() { exit = runCheck("checkdb", old, true) })
 	if exit != 1 || out != "" {
 		t.Fatalf("2.x volume: exit %d, stdout %q", exit, out)
 	}
@@ -498,10 +498,10 @@ func TestRunCheckSchemaAcceptsAnUpgradableVolumeWithoutUpgradingIt(t *testing.T)
 	if err := metadbtest.WriteStamp4Volume(dir); err != nil {
 		t.Fatal(err)
 	}
-	if code := runCheckSchema(dir); code != 0 {
+	if code := runCheck("checkschema", dir, false); code != 0 {
 		t.Fatalf("stamp-4 volume exit = %d, want 0", code)
 	}
-	if code := runCheckDB(dir); code != 0 {
+	if code := runCheck("checkdb", dir, true); code != 0 {
 		t.Fatalf("checkdb on a stamp-4 volume exit = %d, want 0", code)
 	}
 	raw, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))

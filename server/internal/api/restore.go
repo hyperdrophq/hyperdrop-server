@@ -440,41 +440,18 @@ func missingHashes(db *metadb.DB, fs *dropfs.FS, kind, owner string, hashes []st
 	if len(offered) == 0 {
 		return nil, nil
 	}
+	// A hash the rows report is only here if one of the files those rows
+	// name still has its bytes: the probe answers what the client must send,
+	// so a location that cannot be read is a hash to ask for. An empty owner
+	// looks across every account.
 	var absent []string
-	if owner != "" {
-		gone, err := db.MissingHashes(owner, offered)
+	for _, hash := range offered {
+		_, held, err := heldLocation(db, fs, owner, hash)
 		if err != nil {
 			return nil, err
 		}
-		rowless := make(map[string]bool, len(gone))
-		for _, hash := range gone {
-			rowless[hash] = true
-		}
-		// A hash the rows report is only here if one of the files those
-		// rows name still has its bytes: the probe answers what the client
-		// must send, so a location that cannot be read is a hash to ask for.
-		for _, hash := range offered {
-			if rowless[hash] {
-				absent = append(absent, hash)
-				continue
-			}
-			_, held, err := heldLocation(db, fs, owner, hash)
-			if err != nil {
-				return nil, err
-			}
-			if !held {
-				absent = append(absent, hash)
-			}
-		}
-	} else {
-		for _, hash := range offered {
-			_, held, err := heldLocation(db, fs, "", hash)
-			if err != nil {
-				return nil, err
-			}
-			if !held {
-				absent = append(absent, hash)
-			}
+		if !held {
+			absent = append(absent, hash)
 		}
 	}
 	var missing []string

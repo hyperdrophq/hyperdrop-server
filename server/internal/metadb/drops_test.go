@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -149,6 +150,36 @@ func TestDropCappedWindowsFilesAndReportsTrueTotals(t *testing.T) {
 	got, _ = db.DropCapped(d.ID, 7)
 	if got.Truncated || len(got.Files) != 7 {
 		t.Fatal("exact cap must not mark truncation")
+	}
+}
+
+// TestDropsByIDMatchesDropCapped pins that the batched read gives every drop
+// the window DropCapped gives it alone, skips ids naming no drop and answers
+// each id once, in the order first asked.
+func TestDropsByIDMatchesDropCapped(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	var files []PendingFile
+	for i := 0; i < 7; i++ {
+		files = append(files, PendingFile{Path: string(rune('a' + i)), Size: 1})
+	}
+	a := mustDrop(t, db, CreateOptions{Name: "a", Owner: "alice", Files: files})
+	b := mustDrop(t, db, CreateOptions{Name: "b", Owner: "alice", Files: files})
+	got, err := db.DropsByID([]string{b.ID, dropid.NewID(), a.ID, b.ID, "../x"}, 3)
+	if err != nil || len(got) != 2 || got[0].ID != b.ID || got[1].ID != a.ID {
+		t.Fatalf("drops: %+v, %v", got, err)
+	}
+	for _, d := range got {
+		want, _ := db.DropCapped(d.ID, 3)
+		if len(d.Files) != len(want.Files) || d.Truncated != want.Truncated || d.FileCount != want.FileCount {
+			t.Fatalf("%s: files=%d truncated=%v, DropCapped files=%d truncated=%v",
+				d.Name, len(d.Files), d.Truncated, len(want.Files), want.Truncated)
+		}
+		for i := range d.Files {
+			if d.Files[i].Path != want.Files[i].Path || d.Files[i].Slug != want.Files[i].Slug {
+				t.Fatalf("%s: file %d = %+v, want %+v", d.Name, i, d.Files[i], want.Files[i])
+			}
+		}
 	}
 }
 
@@ -305,5 +336,137 @@ func textDropRefusalCases(t *testing.T, db *DB, owner string) {
 	rec, err := db.Export(d.ID)
 	if err != nil || !rec.Text {
 		t.Fatalf("Export: %v text=%v", err, rec.Text)
+	}
+}
+
+// perTableDrop reads one drop the plain way, one query per table with no
+// counter shortcut, as the oracle scanDrop is held to. maxFiles <= 0 reads
+// every file.
+func perTableDrop(t *testing.T, db *DB, id string, maxFiles int) Drop {
+	t.Helper()
+	var d Drop
+	err := db.read(func(tx *sql.Tx) error {
+		var err error
+		if d, err = scanDropRow(tx.QueryRow(`SELECT `+dropCols+` FROM drops WHERE id = ?`, id)); err != nil {
+			return err
+		}
+		var stored int
+		if err := tx.QueryRow(`SELECT count(*) FROM files WHERE drop_id = ?`, id).Scan(&stored); err != nil {
+			return err
+		}
+		if stored != d.FileCount {
+			t.Errorf("drop %s: files counter %d, rows %d", id, d.FileCount, stored)
+		}
+		limit := -1
+		if maxFiles > 0 {
+			limit = maxFiles
+		}
+		rows, err := tx.Query(`SELECT `+fileCols+` FROM files WHERE drop_id = ? ORDER BY path LIMIT ?`, id, limit)
+		if err != nil {
+			return err
+		}
+		if err := eachRow(rows, func() error {
+			f, err := scanFileRow(rows)
+			d.Files = append(d.Files, f)
+			return err
+		}); err != nil {
+			return err
+		}
+		d.Truncated = maxFiles > 0 && stored > len(d.Files)
+		if rows, err = tx.Query(`SELECT path FROM folders WHERE drop_id = ? ORDER BY path`, id); err != nil {
+			return err
+		}
+		if d.Folders, err = scanStrings(rows); err != nil {
+			return err
+		}
+		if rows, err = tx.Query(`SELECT `+scheduledCols+` FROM scheduled WHERE drop_id = ? ORDER BY kind`, id); err != nil {
+			return err
+		}
+		if err := eachRow(rows, func() error {
+			s, err := scanScheduledRow(rows)
+			d.Scheduled = append(d.Scheduled, s)
+			return err
+		}); err != nil {
+			return err
+		}
+		if rows, err = tx.Query(`SELECT `+sourceCols+` FROM drop_sources s WHERE s.drop_id = ? ORDER BY s.position`, id); err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			src, err := scanSourceRow(rows)
+			d.Sources = append(d.Sources, src)
+			return err
+		})
+	})
+	if err != nil {
+		t.Fatalf("per-table read of %s: %v", id, err)
+	}
+	return d
+}
+
+// TestScanDropMatchesAPerTableRead pins that a drop read through fetchPage is
+// exactly what one query per table reads: every file or the capped window in
+// path order, Truncated only on a capped read, and the folders, scheduled
+// rows and sources in their own orders, with nothing of a neighbouring drop.
+func TestScanDropMatchesAPerTableRead(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	full := mustDrop(t, db, CreateOptions{Name: "full", Owner: "alice", Sources: []string{"photos/b", "photos/a"},
+		Files: []PendingFile{{Path: "z/late.bin", Size: 9}, {Path: "m.txt", Size: 4}}})
+	for _, p := range []string{"c.txt", "a.txt", "b/inner.txt"} {
+		commit(t, db, full.ID, p, 3)
+	}
+	for _, f := range []string{"zeta", "alpha", "b/empty"} {
+		if _, err := db.AddFolder(full.ID, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := at.Add(time.Hour)
+	if _, err := db.Schedule(full.ID,
+		Scheduled{Kind: ScheduledPassword, ApplyAt: at, PasswordHash: "hash"},
+		Scheduled{Kind: ScheduledExpiry, ApplyAt: at, ExpiresAt: &later}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EditFilter(full.ID, []FilterEdit{{Source: "photos/a", Hide: []string{"x.jpg", "y"}}}); err != nil {
+		t.Fatal(err)
+	}
+	n := 4
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: full.ID, Source: "photos/b", Revoke: true, Files: &n}}); err != nil {
+		t.Fatal(err)
+	}
+	neighbour := mustDrop(t, db, CreateOptions{Name: "neighbour", Owner: "alice", Files: []PendingFile{{Path: "a.txt", Size: 1}}})
+	if _, err := db.AddFolder(neighbour.ID, "other"); err != nil {
+		t.Fatal(err)
+	}
+	empty := mustDrop(t, db, CreateOptions{Name: "empty", Owner: "alice"})
+
+	for _, id := range []string{full.ID, neighbour.ID, empty.ID} {
+		for _, maxFiles := range []int{0, -1, 1, 2, 5, 6, 100} {
+			var got Drop
+			err := db.read(func(tx *sql.Tx) error {
+				var err error
+				got, err = scanDrop(tx, id, maxFiles)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("scanDrop(%s, %d): %v", id, maxFiles, err)
+			}
+			if want := perTableDrop(t, db, id, maxFiles); !reflect.DeepEqual(got, want) {
+				t.Fatalf("scanDrop(%s, %d)\n got %+v\nwant %+v", id, maxFiles, got, want)
+			}
+		}
+	}
+	d, _ := db.Drop(full.ID)
+	if len(d.Files) != 5 || len(d.Folders) != 3 || len(d.Scheduled) != 2 || len(d.Sources) != 2 ||
+		d.Sources[0].Path != "photos/b" || !d.Sources[0].Revoked() || d.Sources[1].Hidden != 2 {
+		t.Fatalf("the fixture did not land: %+v", d)
+	}
+	if c, _ := db.DropCapped(full.ID, 2); !c.Truncated || len(c.Files) != 2 || c.FileCount != 5 {
+		t.Fatalf("capped: files=%d truncated=%v count=%d", len(c.Files), c.Truncated, c.FileCount)
+	}
+	for _, id := range []string{dropid.NewID(), "../escape"} {
+		if _, err := db.Drop(id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Drop(%q) = %v, want ErrNotFound", id, err)
+		}
 	}
 }

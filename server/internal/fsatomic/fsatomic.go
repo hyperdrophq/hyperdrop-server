@@ -1,12 +1,7 @@
-// Package fsatomic holds the one durable file-replace the server uses.
-//
-// It exists because the tmp + write + fsync + rename sequence was written out
-// three times (drop meta, user records, the migration session), each with its
-// own copy of the comment explaining the fsync. That is the primitive under
-// every drop's meta.json, every password and token hash, and the migration
-// session token, so a hardening applied to it has to land in one place rather
-// than three, and the one that was inlined inside a method was the copy a
-// search for the helper name would never have found.
+// Package fsatomic holds the one durable file-replace the server uses for the
+// files it keeps outside the database: the per-volume cookie secret (dropfs)
+// and the migration session files (migrate). Each holds a key or a bearer
+// token, so a write must never leave a truncated or empty file in its place.
 package fsatomic
 
 import "os"
@@ -18,9 +13,8 @@ import "os"
 // disk before the bytes do. A failed write removes the tmp rather than leaving
 // it to be mistaken for a partial record.
 //
-// perm is the caller's, not a constant: drop metadata is world-readable 0644
-// while user records and migration sessions are 0600, holding password hashes
-// and bearer tokens.
+// perm is the caller's: every current caller passes 0600, since each file
+// holds a key or a bearer token.
 func Write(path string, data []byte, perm os.FileMode) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)

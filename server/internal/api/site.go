@@ -47,8 +47,8 @@ type siteCtx struct {
 
 // siteResolve addresses a file by its relative path, with directory requests
 // resolving to their index.
-func siteResolve(v dropView, sc siteCtx) resolution {
-	waitForAll := v.Entry != "" && v.AnyPending()
+func siteResolve(files fileLookup, sc siteCtx) resolution {
+	waitForAll := files.v.Entry != "" && files.anyPending()
 	// The client mints every relpath as NFC (core/relpath), but a browser
 	// sends whatever the page's author typed, and a Mac very often stores an
 	// accented name decomposed. Two spellings of café.css would otherwise be
@@ -57,22 +57,22 @@ func siteResolve(v dropView, sc siteCtx) resolution {
 
 	// A directory request: the drop root, or any path ending in a slash.
 	if rel == "" || strings.HasSuffix(rel, "/") {
-		if f, ok := fileByPath(v, rel+indexName); ok {
+		if f, ok := files.byPath(rel + indexName); ok {
 			return resolution{file: f, ok: true, waitForAll: waitForAll}
 		}
-		return siteRescue(v, sc.base, rel, waitForAll)
+		return siteRescue(files, sc.base, rel, waitForAll)
 	}
-	if f, ok := fileByPath(v, rel); ok {
+	if f, ok := files.byPath(rel); ok {
 		return resolution{file: f, ok: true, waitForAll: waitForAll}
 	}
 	// Not a file, but a directory that holds an index. Send the browser to
 	// the trailing-slash form rather than serving it here: without the slash,
 	// a relative href inside that page resolves against its PARENT, so every
 	// asset would be looked up one directory too high.
-	if _, ok := fileByPath(v, rel+"/"+indexName); ok {
+	if _, ok := files.byPath(rel + "/" + indexName); ok {
 		return resolution{redirect: siteAddr(sc.base, rel+"/"), waitForAll: waitForAll}
 	}
-	return siteRescue(v, sc.base, rel, waitForAll)
+	return siteRescue(files, sc.base, rel, waitForAll)
 }
 
 // siteRescue answers an address whose percent-encoding was applied twice.
@@ -88,7 +88,7 @@ func siteResolve(v dropView, sc siteCtx) resolution {
 // redirects to the canonical address (a directory to its trailing-slash form),
 // so the visitor's address bar, and every relative href resolved against it,
 // hold the address the drop's own links use.
-func siteRescue(v dropView, base, rel string, waitForAll bool) resolution {
+func siteRescue(files fileLookup, base, rel string, waitForAll bool) resolution {
 	if !hasPercentEscape(rel) {
 		return resolution{}
 	}
@@ -98,15 +98,15 @@ func siteRescue(v dropView, base, rel string, waitForAll bool) resolution {
 	}
 	dec = norm.NFC.String(dec)
 	if strings.HasSuffix(dec, "/") {
-		if _, ok := fileByPath(v, dec+indexName); ok {
+		if _, ok := files.byPath(dec + indexName); ok {
 			return resolution{redirect: siteAddr(base, dec), waitForAll: waitForAll}
 		}
 		return resolution{}
 	}
-	if _, ok := fileByPath(v, dec); ok {
+	if _, ok := files.byPath(dec); ok {
 		return resolution{redirect: siteAddr(base, dec), waitForAll: waitForAll}
 	}
-	if _, ok := fileByPath(v, dec+"/"+indexName); ok {
+	if _, ok := files.byPath(dec + "/" + indexName); ok {
 		return resolution{redirect: siteAddr(base, dec+"/"), waitForAll: waitForAll}
 	}
 	return resolution{}
@@ -361,7 +361,7 @@ func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 			sc, proven, done = h.siteGate(w, r, v)
 			return proven, done
 		},
-		resolve: func(_ *http.Request, v dropView) resolution { return siteResolve(v, sc) },
+		resolve: func(_ *http.Request, files fileLookup) resolution { return siteResolve(files, sc) },
 	})
 }
 

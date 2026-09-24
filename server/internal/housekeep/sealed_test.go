@@ -44,13 +44,9 @@ func TestAnIdlePassNeverTouchesTheDropsTree(t *testing.T) {
 	x := setup(t)
 	quietVolume(t, x)
 	seal(t, x)
+	// Lines reports every count and every failure, so an empty one means the
+	// pass neither did work nor reached drops/.
 	res := x.pass(x.now.Add(time.Hour))
-	if err := res.Err(); err != nil {
-		t.Fatalf("an idle pass reached drops/: %v", err)
-	}
-	if res.Worked() {
-		t.Fatalf("an idle pass did work: %+v", res)
-	}
 	if len(res.Lines()) != 0 {
 		t.Fatalf("an idle pass has nothing to log: %v", res.Lines())
 	}

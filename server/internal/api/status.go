@@ -8,8 +8,15 @@ import "net/http"
 // source is a 200 body of {"unavailable":true}, both left for the page
 // script to react to, because res.json() runs unconditionally and an HTML
 // answer would throw there.
+//
+// The gate reads the drop's row alone (viewMeta), and the answer comes from
+// the drop's fileLookup, so a poll of a stored drop costs its counters, the
+// first statusFileLimit rows and the one file ?slug= names, whatever the
+// drop holds. A linked drop is composed through its walk, because its
+// linked entries are counted, listed and sized in the answer and the walk is
+// what says whether a source can be read at all.
 func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleDrop(r)
+	sh, ok := h.visibleDropVia(r, h.viewMeta)
 	if !ok {
 		writeError(w, http.StatusNotFound, "drop not found")
 		return
@@ -18,21 +25,19 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}
+	lookup, err := h.lookupFor(sh)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "drop not found")
+		return
+	}
 	// A drop whose source cannot be read gets the same outcome as every
 	// other public read, an unavailable answer, but stays JSON: the waiting
 	// page's poll treats {"unavailable":true} like a completed upload and
 	// reloads onto the drop page, which renders the HTML unavailable page.
-	if sh.SourceMissing {
+	if lookup.v.SourceMissing {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]bool{"unavailable": true})
 		return
-	}
-	type fileStatus struct {
-		Slug     string `json:"slug"`
-		Path     string `json:"path"`
-		Size     int64  `json:"size"`
-		Bytes    int64  `json:"bytes"`
-		Complete bool   `json:"complete"`
 	}
 	// A big drop must not turn a POLL LOOP into a per-file payload plus a
 	// stat storm: 10k pending files meant ~1 MiB of JSON and 10k filesystem
@@ -40,55 +45,123 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 	// needs detail for the ONE file it's waiting on (it passes ?slug=), plus
 	// the aggregate; everything else is counts.
 	wantSlug := r.URL.Query().Get("slug")
-	var uploaded, total int64
-	var pending, completed int
-	complete := true
-	files := make([]fileStatus, 0, min(len(sh.Files), statusFileLimit))
-	var wanted *fileStatus
+	p, err := lookup.progress(statusFileLimit, wantSlug)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "drop not found")
+		return
+	}
 	// In-flight partial sizes cost a stat each, worth it for a handful of
 	// files (where a smooth bar matters), pointless for thousands.
-	measurePartials := len(sh.Files) <= statusStatLimit
-	for _, f := range sh.Files {
+	measurePartials := p.files <= statusStatLimit
+	// uploaded is every landed byte plus the partials measured below, each
+	// counted once: the wanted file's entry is the window's when the window
+	// holds it.
+	uploaded := p.committedBytes
+	status := func(f fileView, measure bool) fileStatus {
 		st := fileStatus{Slug: f.Slug, Path: f.Path, Size: f.Size, Complete: !f.Pending}
-		if f.Pending {
-			complete = false
-			pending++
-			if measurePartials || f.Slug == wantSlug {
-				// Best-effort: a racing commit or fs error reads as 0, and the
-				// next poll corrects it.
-				if n, err := h.fs.PartSize(sh.ID, f.Path); err == nil {
-					st.Bytes = n
-				}
-			}
-		} else {
-			completed++
+		if !f.Pending {
 			st.Bytes = f.Size
+			return st
 		}
-		uploaded += st.Bytes
-		total += f.Size
-		if f.Slug == wantSlug {
+		if measure {
+			// Best-effort: a racing commit or fs error reads as 0, and the
+			// next poll corrects it.
+			if n, err := h.fs.PartSize(sh.ID, f.Path); err == nil {
+				st.Bytes = n
+				uploaded += n
+			}
+		}
+		return st
+	}
+	files := make([]fileStatus, 0, len(p.window))
+	var wanted *fileStatus
+	for _, f := range p.window {
+		st := status(f, measurePartials || f.Slug == wantSlug)
+		if p.wanted != nil && wanted == nil && f.Slug == p.wanted.Slug && f.Path == p.wanted.Path {
 			e := st
 			wanted = &e
 		}
-		if len(files) < statusFileLimit {
-			files = append(files, st)
-		}
+		files = append(files, st)
+	}
+	if p.wanted != nil && wanted == nil {
+		st := status(*p.wanted, true)
+		wanted = &st
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	out := map[string]any{
-		"complete": complete, "uploadedBytes": uploaded, "totalBytes": total,
-		"counts": map[string]int{"total": len(sh.Files), "completed": completed, "pending": pending},
+		"complete": p.committed == p.files, "uploadedBytes": uploaded, "totalBytes": p.committedBytes + p.pendingBytes,
+		"counts": map[string]int{"total": p.files, "completed": p.committed, "pending": p.files - p.committed},
 	}
 	// The per-file array stays for drops small enough that a client may want
 	// it; past the cap it's truncated and callers use `file`/counts instead.
 	out["files"] = files
-	if len(sh.Files) > statusFileLimit {
+	if p.files > statusFileLimit {
 		out["truncated"] = true
 	}
 	if wanted != nil {
 		out["file"] = wanted
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// fileStatus is one file's entry in the status answer.
+type fileStatus struct {
+	Slug     string `json:"slug"`
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	Bytes    int64  `json:"bytes"`
+	Complete bool   `json:"complete"`
+}
+
+// uploadProgress is what the status answer is composed from: the drop's
+// file and byte totals, the first window files in the order the answer
+// lists them, and the file a slug names.
+type uploadProgress struct {
+	files, committed             int
+	committedBytes, pendingBytes int64 // pendingBytes is what the pending files declared
+	window                       []fileView
+	wanted                       *fileView
+}
+
+// progress answers the drop's upload state with at most window files
+// listed. A lookup answering from rows reads it in one snapshot
+// (metadb.UploadProgress): the counters, the first files by path and the
+// slug's one row. A composed view already holds every file, in the order its
+// listing gives them, and is counted as it stands; the last file carrying
+// the slug is the wanted one.
+func (l fileLookup) progress(window int, slug string) (uploadProgress, error) {
+	if l.db == nil {
+		p := uploadProgress{files: len(l.v.Files)}
+		for i, f := range l.v.Files {
+			if f.Pending {
+				p.pendingBytes += f.Size
+			} else {
+				p.committed++
+				p.committedBytes += f.Size
+			}
+			if i < window {
+				p.window = append(p.window, f)
+			}
+			if f.Slug == slug {
+				e := f
+				p.wanted = &e
+			}
+		}
+		return p, nil
+	}
+	mp, err := l.db.UploadProgress(l.v.ID, window, slug)
+	if err != nil {
+		return uploadProgress{}, err
+	}
+	p := uploadProgress{files: mp.Files, committed: mp.Committed, committedBytes: mp.Bytes,
+		pendingBytes: mp.PendingBytes, window: make([]fileView, 0, len(mp.Window))}
+	for _, f := range mp.Window {
+		p.window = append(p.window, fileView{File: f})
+	}
+	if mp.Wanted != nil {
+		p.wanted = &fileView{File: *mp.Wanted}
+	}
+	return p, nil
 }
 
 // Bounds for the waiting page's poll: how many per-file entries a status

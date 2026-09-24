@@ -220,24 +220,28 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 }
 
 // RemoveFiles deletes rows; the caller removes the bytes afterwards. Every
-// path must exist, or nothing is removed.
-func (db *DB) RemoveFiles(dropID string, paths []string) (d Drop, err error) {
+// path must exist, or nothing is removed. slugs holds the removed rows'
+// slugs in paths order, for the caller to remove the tiles they named.
+func (db *DB) RemoveFiles(dropID string, paths []string) (d Drop, slugs []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
+		slugs = slugs[:0]
 		h, err := readHead(tx, dropID)
 		if err != nil {
 			return err
 		}
 		for _, p := range paths {
-			res, err := tx.Exec(`DELETE FROM files WHERE drop_id = ? AND path = ?`, dropID, p)
+			var slug string
+			err := tx.QueryRow(`DELETE FROM files WHERE drop_id = ? AND path = ? RETURNING slug`, dropID, p).Scan(&slug)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNotFound, p)
+			}
 			if err != nil {
 				return err
 			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return fmt.Errorf("%w: %s", ErrNotFound, p)
-			}
-			if err := pruneGalleryRows(tx, dropID); err != nil {
-				return err
-			}
+			slugs = append(slugs, slug)
+		}
+		if err := pruneGalleryRows(tx, dropID); err != nil {
+			return err
 		}
 		if err := clearDanglingEntry(tx, dropID); err != nil {
 			return err
@@ -481,21 +485,97 @@ func (db *DB) MoveEntries(dropID, from, to string) (d Drop, err error) {
 	return
 }
 
-// ResolveSlug answers the public routes: which stored file a slug names.
+// ResolveSlug answers the public routes: which stored file a slug names, in
+// one seek down files_slug whatever the drop holds. ErrNotFound when no
+// stored file of the drop carries it.
 func (db *DB) ResolveSlug(dropID, slug string) (f File, err error) {
 	if !dropid.ValidID(dropID) {
 		return File{}, ErrNotFound
 	}
+	err = db.read(func(tx *sql.Tx) error { f, err = scanSlug(tx, dropID, slug); return err })
+	return
+}
+
+func scanSlug(tx *sql.Tx, dropID, slug string) (File, error) {
+	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE drop_id = ? AND slug = ?`, dropID, slug))
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
+	return f, err
+}
+
+// Progress is a drop's upload state as one snapshot: the counters, the
+// declared size of the files still pending, the first files by path and,
+// when asked for, the one file a slug names.
+type Progress struct {
+	Files, Committed int
+	Bytes            int64  // committed bytes
+	PendingBytes     int64  // what the pending files declared
+	Window           []File // the first files by path, at most the window asked for
+	Wanted           *File  // the file the slug names, nil when none does
+}
+
+// UploadProgress reads Progress for the waiting page's poll without reading
+// the drop's whole file table: the counters come from the drop row, the
+// window is one seek down the primary key stopped at window rows, and the
+// slug is one seek down files_slug. PendingBytes is summed from the window
+// when the window holds every file and otherwise by SQLite over the drop's
+// rows, and only while a file is pending at all. An empty slug names no
+// file. ErrNotFound when the drop does not exist.
+func (db *DB) UploadProgress(dropID string, window int, slug string) (p Progress, err error) {
+	if !dropid.ValidID(dropID) {
+		return Progress{}, ErrNotFound
+	}
 	err = db.read(func(tx *sql.Tx) error {
-		var path string
-		err := tx.QueryRow(`SELECT path FROM files WHERE drop_id = ? AND slug = ?`, dropID, slug).Scan(&path)
+		p = Progress{}
+		err := tx.QueryRow(`SELECT files, committed, bytes FROM drops WHERE id = ?`, dropID).
+			Scan(&p.Files, &p.Committed, &p.Bytes)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		f, err = scanFile(tx, dropID, path)
+		rows, err := tx.Query(`SELECT `+fileCols+` FROM files WHERE drop_id = ? ORDER BY path LIMIT ?`, dropID, window)
+		if err != nil {
+			return err
+		}
+		err = eachRow(rows, func() error {
+			f, err := scanFileRow(rows)
+			if err != nil {
+				return err
+			}
+			p.Window = append(p.Window, f)
+			if f.Pending {
+				p.PendingBytes += f.Size
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(p.Window) < p.Files && p.Committed < p.Files {
+			if err := tx.QueryRow(`SELECT coalesce(sum(size), 0) FROM files WHERE drop_id = ? AND pending = 1`,
+				dropID).Scan(&p.PendingBytes); err != nil {
+				return err
+			}
+		}
+		if slug == "" {
+			return nil
+		}
+		for i := range p.Window {
+			if p.Window[i].Slug == slug {
+				p.Wanted = &p.Window[i]
+				return nil
+			}
+		}
+		f, err := scanSlug(tx, dropID, slug)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err == nil {
+			p.Wanted = &f
+		}
 		return err
 	})
 	return

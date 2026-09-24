@@ -94,16 +94,6 @@ func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http
 	return newHandler(b, version, dom, upd).routes()
 }
 
-// NewWithMigration is New plus the server-to-server migration surface, which
-// needs the data dir for its session and state files.
-// updateDir is where POST /api/server/update stages a replacement binary for
-// the root-owned installer unit. Empty disables the route and makes
-// /api/health report no updateOverAPI, which is what a server provisioned
-// before the installer existed must say.
-// channel names the install manager that owns the binary ("synology" =
-// Package Center); empty on a normal VPS install.
-// localPort is the HTTPS listen port for /api/local-addresses candidates;
-// empty (plain-HTTP mode) reports none.
 // Server is the api surface plus Drain, the shutdown hook: main calls it on
 // SIGTERM so parked long-polls release before the graceful Shutdown starts,
 // instead of holding the old process open for the watch timeout.
@@ -159,6 +149,10 @@ type Deployment struct {
 	Platform string
 }
 
+// NewWithMigration is New plus the server-to-server migration surface, which
+// keeps its session and state files under dep.DataDir, and the install-side
+// settings dep carries. It starts the visit-flusher goroutine, so it is the
+// constructor for a server a client actually reaches.
 func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd)
 	if dep.Platform == "" {
@@ -191,7 +185,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	// already holds; see its doc comment (livedropapi.go) for the testable
 	// shape.
 	liveDropIDExists := func(id string) bool {
-		_, err := b.DB.Drop(id)
+		_, err := b.DB.DropCapped(id, 1)
 		return err == nil
 	}
 	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
@@ -1171,8 +1165,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	v := viewOf(d)
-	h.linkedView(d, &v)
+	v := h.viewFrom(d)
 	if d.Linked() {
 		// The create response carries the first walk of the source, the
 		// same as any later read: a client that lists what it just made
@@ -1232,14 +1225,14 @@ func (h *handler) getDrop(w http.ResponseWriter, r *http.Request) {
 // ask for more than listMaxLimit rows in one response. Clients page with
 // offset until they have total.
 const (
-	listDefaultLimit = 500
-	listMaxLimit     = 2000
+	listDefaultLimit = metadb.DefaultListLimit
+	listMaxLimit     = metadb.MaxListLimit
 )
 
 // File bounds on a listing. Rows bound the page in DROPS; these bound it in
-// FILES, which nothing did: 500 rows over 20,000-file drops builds ten
-// million file entries for one response, about 4 GB, and it is reachable from
-// the app's ordinary Drops screen.
+// FILES. Without them, 500 rows over 20,000-file drops would build ten
+// million file entries for one response, about 4 GB, reachable from the
+// app's ordinary Drops screen.
 //
 // Two ceilings, because neither covers the other. The per-drop cap stops one
 // fat drop; the page budget stops many medium ones (listMaxLimit rows at the
@@ -1255,8 +1248,8 @@ var (
 )
 
 const (
-	defaultMaxFilesPerDrop = 100
-	defaultMaxFilesPerPage = 50_000
+	defaultMaxFilesPerDrop = metadb.DefaultMaxFilesPerDrop
+	defaultMaxFilesPerPage = metadb.DefaultMaxFilesPerPage
 )
 
 // listDrops returns one page of the caller's own drops, newest first, every
@@ -1296,9 +1289,7 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]dropOut, 0, len(page.Drops))
 	for _, d := range page.Drops {
-		v := viewOf(d)
-		h.linkedView(d, &v)
-		out = append(out, h.resolvedRow(v))
+		out = append(out, h.resolvedRow(h.viewFrom(d)))
 	}
 	resp := map[string]any{
 		"drops": out, "total": page.Total, "offset": q.Offset, "totalBytes": page.TotalBytes,
@@ -1335,7 +1326,7 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 		// quota lowered while an overwrite is in flight takes the path's
 		// previous bytes with the upload that was replacing them.
 		if beforeErr == nil && !before.Pending {
-			_, _ = h.db.RemoveFiles(id, []string{rel})
+			_, _, _ = h.db.RemoveFiles(id, []string{rel})
 		}
 		_ = h.fs.RemoveFile(id, rel)
 		return metadb.File{}, err

@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"os"
 	"path"
 	"strings"
 )
@@ -26,24 +25,6 @@ func Detect(f io.ReadSeeker, name string) string {
 		return "text/plain; charset=utf-8"
 	}
 	return ct
-}
-
-// DetectPath opens fsPath and Detects with name (the drop-visible filename,
-// which carries the extension). Empty when the file can't be opened, and empty
-// reads as non-viewable downstream, never as an error.
-func DetectPath(fsPath, name string) string {
-	// The extension answers first, exactly as Detect does. Checking it here
-	// too skips the open/close entirely for the common case, and this runs
-	// once per committed file (2,000 times in one batch).
-	if ct := ByName(name); ct != "" {
-		return ct
-	}
-	f, err := os.Open(fsPath)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	return Detect(f, name)
 }
 
 // ByName guesses a MIME type from the filename's extension alone, for

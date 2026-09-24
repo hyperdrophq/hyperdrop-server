@@ -2,7 +2,6 @@ package metadb
 
 import (
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -166,82 +165,20 @@ func scanSourceRow(sc rowScanner, extra ...any) (Source, error) {
 	return src, nil
 }
 
-// scanDrop reads a drop and its child rows. maxFiles <= 0 reads every file.
+// scanDrop reads one drop and its child rows through fetchPage, the read a
+// listing page makes. maxFiles <= 0 reads every file.
 func scanDrop(tx *sql.Tx, id string, maxFiles int) (Drop, error) {
 	if !dropid.ValidID(id) {
 		return Drop{}, ErrNotFound
 	}
-	d, err := scanDropRow(tx.QueryRow(`SELECT `+dropCols+` FROM drops WHERE id = ?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
+	drops, err := fetchPage(tx, []string{id}, maxFiles, maxFiles)
+	if err != nil {
+		return Drop{}, err
+	}
+	if len(drops) == 0 {
 		return Drop{}, ErrNotFound
 	}
-	if err != nil {
-		return Drop{}, err
-	}
-
-	q := `SELECT ` + fileCols + ` FROM files WHERE drop_id = ? ORDER BY path`
-	args := []any{id}
-	if maxFiles > 0 {
-		q += ` LIMIT ?`
-		args = append(args, maxFiles)
-	}
-	rows, err := tx.Query(q, args...)
-	if err != nil {
-		return Drop{}, err
-	}
-	for rows.Next() {
-		f, err := scanFileRow(rows)
-		if err != nil {
-			rows.Close()
-			return Drop{}, err
-		}
-		d.Files = append(d.Files, f)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return Drop{}, err
-	}
-	d.Truncated = maxFiles > 0 && d.FileCount > len(d.Files)
-
-	rows, err = tx.Query(`SELECT path FROM folders WHERE drop_id = ? ORDER BY path`, id)
-	if err != nil {
-		return Drop{}, err
-	}
-	if d.Folders, err = scanStrings(rows); err != nil {
-		return Drop{}, err
-	}
-
-	rows, err = tx.Query(`SELECT `+scheduledCols+` FROM scheduled WHERE drop_id = ? ORDER BY kind`, id)
-	if err != nil {
-		return Drop{}, err
-	}
-	for rows.Next() {
-		s, err := scanScheduledRow(rows)
-		if err != nil {
-			rows.Close()
-			return Drop{}, err
-		}
-		d.Scheduled = append(d.Scheduled, s)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return Drop{}, err
-	}
-
-	rows, err = tx.Query(`SELECT `+sourceCols+` FROM drop_sources s WHERE s.drop_id = ? ORDER BY s.position`, id)
-	if err != nil {
-		return Drop{}, err
-	}
-	for rows.Next() {
-		src, err := scanSourceRow(rows)
-		if err != nil {
-			rows.Close()
-			return Drop{}, err
-		}
-		d.Sources = append(d.Sources, src)
-	}
-	rows.Close()
-	return d, rows.Err()
+	return drops[0], nil
 }
 
 func (db *DB) Drop(id string) (d Drop, err error) {
@@ -251,6 +188,31 @@ func (db *DB) Drop(id string) (d Drop, err error) {
 
 func (db *DB) DropCapped(id string, maxFiles int) (d Drop, err error) {
 	err = db.read(func(tx *sql.Tx) error { d, err = scanDrop(tx, id, maxFiles); return err })
+	return
+}
+
+// DropsByID reads several drops in one read transaction, each with the same
+// files window DropCapped gives it (maxFiles <= 0 means
+// DefaultMaxFilesPerDrop). The page budget is the window times the number of
+// drops, so no drop's window shrinks for sharing the read. An id that names
+// no drop is absent from the result, which is in first-seen id order with
+// each id once.
+func (db *DB) DropsByID(ids []string, maxFiles int) (drops []Drop, err error) {
+	if maxFiles <= 0 {
+		maxFiles = DefaultMaxFilesPerDrop
+	}
+	seen := make(map[string]bool, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if dropid.ValidID(id) && !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		drops, err = fetchPage(tx, unique, maxFiles, maxFiles*len(unique))
+		return err
+	})
 	return
 }
 
@@ -390,7 +352,9 @@ type UpdateOptions struct {
 	SeenAt       *time.Time // kept only when later than the stored one
 }
 
-func (o UpdateOptions) empty() bool { return !o.editsFields() && o.SeenAt == nil }
+// Empty reports whether o carries no field at all, so a request that only
+// cancels or only schedules writes no row.
+func (o UpdateOptions) Empty() bool { return !o.editsFields() && o.SeenAt == nil }
 
 // editsFields reports whether o carries a field other than SeenAt. Reading a
 // drop is not an edit, so a SeenAt-only update leaves modified_at alone.
@@ -529,7 +493,7 @@ func updateDrop(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Drop, er
 }
 
 func (db *DB) UpdateDrop(id string, o UpdateOptions) (d Drop, err error) {
-	if o.empty() {
+	if o.Empty() {
 		return Drop{}, fmt.Errorf("%w: nothing to update", ErrBadRequest)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
@@ -563,22 +527,11 @@ func (db *DB) Expired(now time.Time) (ids []string, err error) {
 
 // DeleteDrop removes the drop and everything under it in one statement and
 // records the deletion. The caller removes the directory afterwards.
+// ErrNotFound when there is no such drop.
 func (db *DB) DeleteDrop(id string) error {
-	if !dropid.ValidID(id) {
+	deleted, err := db.deleteDropIf(id, `1`)
+	if err == nil && !deleted {
 		return ErrNotFound
 	}
-	return db.commit(func(tx *sql.Tx) error {
-		var owner string
-		err := tx.QueryRow(`SELECT owner FROM drops WHERE id = ?`, id).Scan(&owner)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM drops WHERE id = ?`, id); err != nil {
-			return err
-		}
-		return recordChange(tx, owner, id, true, time.Now())
-	})
+	return err
 }

@@ -19,7 +19,7 @@ func TestGalleryMergesBySlugAndFollowsTheFile(t *testing.T) {
 	if err != nil || len(g) != 2 || g[a.Slug].Width != 10 || !g[a.Slug].TakenAt.Equal(at) || g[b.Slug].DurationMS != 3000 {
 		t.Fatalf("gallery: %+v, %v", g, err)
 	}
-	if _, err := db.RemoveFiles(d.ID, []string{"a.jpg"}); err != nil {
+	if _, _, err := db.RemoveFiles(d.ID, []string{"a.jpg"}); err != nil {
 		t.Fatal(err)
 	}
 	if g, _ = db.Gallery(d.ID); len(g) != 1 {
@@ -104,7 +104,7 @@ func TestGalleryHoldsALinkedEntrysRow(t *testing.T) {
 	// A drop holds uploads beside its sources, and removing one prunes the
 	// rows that name no file. The linked entry is not one of them.
 	commit(t, db, d.ID, "note.jpg", 1)
-	if _, err := db.RemoveFiles(d.ID, []string{"note.jpg"}); err != nil {
+	if _, _, err := db.RemoveFiles(d.ID, []string{"note.jpg"}); err != nil {
 		t.Fatal(err)
 	}
 	if g, _ = db.Gallery(d.ID); len(g) != 1 || g[linked].Width != 2688 {

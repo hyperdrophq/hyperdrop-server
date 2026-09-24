@@ -182,7 +182,11 @@ func qualify(alias, cols string) string {
 // json_each() over the id set and seeking the child table's primary key, plus
 // one bounded read per drop that shows files. Every read is limited to the
 // rows the page displays, so a drop of 100,000 files costs its window and not
-// its file count. Drops come back in the order the index handed the ids over.
+// its file count. maxFiles <= 0 reads every file of every drop and ignores
+// pageFiles. Drops come back in the order the index handed the ids over, and
+// an id naming no drop is absent. A drop's files are skipped outright when its
+// files counter is zero: files_ai and files_ad keep that counter in the same
+// statement as every insert and delete of a files row.
 func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -193,16 +197,15 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		d, err := scanDropRow(rows)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
 		byID[d.ID] = &d
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	order := make([]*Drop, 0, len(ids))
@@ -215,6 +218,8 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 	// The per-drop window is what the row cap allows within what the page
 	// budget has left, and the files counter says how much of it the drop
 	// fills, so the whole page's windows are known before a file is read.
+	// An uncapped read has no budget: its window is a LIMIT of -1, which
+	// SQLite reads as no limit at all.
 	budget := pageFiles
 	type window struct {
 		d *Drop
@@ -222,10 +227,13 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 	}
 	windows := make([]window, 0, len(order))
 	for _, d := range order {
-		n := maxFiles
-		if budget < n {
-			n = budget
+		if maxFiles <= 0 {
+			if d.FileCount > 0 {
+				windows = append(windows, window{d: d, n: -1})
+			}
+			continue
 		}
+		n := min(maxFiles, budget)
 		take := min(n, d.FileCount)
 		budget -= take
 		if take > 0 {
@@ -245,16 +253,15 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 			if err != nil {
 				return nil, err
 			}
-			for rows.Next() {
+			err = eachRow(rows, func() error {
 				f, err := scanFileRow(rows)
 				if err != nil {
-					rows.Close()
-					return nil, err
+					return err
 				}
 				w.d.Files = append(w.d.Files, f)
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
+				return nil
+			})
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -265,18 +272,17 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var id, folder string
 		if err := rows.Scan(&id, &folder); err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
 		if d := byID[id]; d != nil {
 			d.Folders = append(d.Folders, folder)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -285,19 +291,18 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var id string
 		sc, err := scanScheduledRow(rows, &id)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
 		if d := byID[id]; d != nil {
 			d.Scheduled = append(d.Scheduled, sc)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -306,25 +311,24 @@ func fetchPage(tx *sql.Tx, ids []string, maxFiles, pageFiles int) ([]Drop, error
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var id string
 		src, err := scanSourceRow(rows, &id)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
 		if d := byID[id]; d != nil {
 			d.Sources = append(d.Sources, src)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
 	out := make([]Drop, 0, len(order))
 	for _, d := range order {
-		d.Truncated = d.FileCount > len(d.Files)
+		d.Truncated = maxFiles > 0 && d.FileCount > len(d.Files)
 		out = append(out, *d)
 	}
 	return out, nil

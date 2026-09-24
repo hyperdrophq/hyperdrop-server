@@ -56,13 +56,3 @@ func (f *FS) HasPoster(id string) bool {
 	fi, err := root.Stat(posterFileName)
 	return err == nil && fi.Size() > 0
 }
-
-// RemovePoster forgets the preview image, best effort.
-func (f *FS) RemovePoster(id string) {
-	root, err := f.root(id)
-	if err != nil {
-		return
-	}
-	defer root.Close()
-	root.Remove(posterFileName)
-}

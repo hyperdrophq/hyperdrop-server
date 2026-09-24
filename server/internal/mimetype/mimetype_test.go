@@ -71,17 +71,6 @@ func TestDetectSniffsExtensionless(t *testing.T) {
 	}
 }
 
-func TestDetectPath(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "a.txt")
-	os.WriteFile(p, []byte("hi"), 0o644)
-	if got := DetectPath(p, "a.txt"); got != "text/plain; charset=utf-8" {
-		t.Fatalf("DetectPath = %q", got)
-	}
-	if got := DetectPath(filepath.Join(t.TempDir(), "missing"), "missing"); got != "" {
-		t.Fatalf("DetectPath(missing) = %q, want empty", got)
-	}
-}
-
 func TestCompressible(t *testing.T) {
 	cases := []struct {
 		mime string

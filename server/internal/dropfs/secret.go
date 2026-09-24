@@ -27,7 +27,7 @@ func loadOrCreateSecret(dataDir string) ([]byte, error) {
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	if err := fsatomic.Write(path, b, 0o600); err != nil {
 		return nil, err
 	}
 	return b, nil

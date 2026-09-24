@@ -165,8 +165,8 @@ func TestDropViewHelpers(t *testing.T) {
 		{File: metadb.File{Path: "b.txt", Slug: "sb"}, Linked: true},
 		{File: metadb.File{Path: "c.txt", Slug: "sc", Pending: true}},
 	}}
-	if !v.AnyPending() || !v.HasCommitted() {
-		t.Error("a drop holding one pending and two landed files reports both")
+	if !v.AnyPending() {
+		t.Error("a drop holding one pending file reports it")
 	}
 	if len(v.StoredFiles()) != 2 {
 		t.Errorf("StoredFiles = %d, want the two that are not linked", len(v.StoredFiles()))
@@ -184,7 +184,7 @@ func TestDropViewHelpers(t *testing.T) {
 		t.Error("the empty slug must never resolve")
 	}
 	landed := dropView{Files: []fileView{{File: metadb.File{Path: "a.txt"}}}}
-	if landed.AnyPending() || !landed.HasCommitted() {
+	if landed.AnyPending() {
 		t.Error("a fully uploaded drop has nothing pending")
 	}
 }

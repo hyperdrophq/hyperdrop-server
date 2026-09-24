@@ -96,21 +96,6 @@ func hashPassword(w http.ResponseWriter, password string) (string, bool) {
 	return hash, true
 }
 
-// viewFrom lifts the row a write just returned into the view its answer is
-// composed from, so an edit reports what it wrote without reading it back.
-func (h *handler) viewFrom(d metadb.Drop) dropView {
-	v := viewOf(d)
-	h.linkedView(d, &v)
-	return v
-}
-
-// anyOption reports whether an edit carries a field at all, so a request
-// that only cancels or only schedules writes no row.
-func anyOption(o metadb.UpdateOptions) bool {
-	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry || o.SetMedia ||
-		o.SetListing || o.SetClosed || o.SetNote || o.SetNotify || o.SetFolder || o.SeenAt != nil
-}
-
 // applyEdit validates one edit against the drop it names and applies it,
 // answering the drop as it stands afterwards. A refusal answers the status,
 // the machine-readable code ("" when the refusal has none) and the message;
@@ -249,7 +234,7 @@ func (h *handler) applyEdit(v dropView, u metadb.User, req dropUpdate,
 			h.fs.RemoveThumb(v.ID, slug)
 		}
 	}
-	if anyOption(opts) {
+	if !opts.Empty() {
 		if _, err := h.db.UpdateDrop(v.ID, opts); err != nil {
 			return refuse(dbErrStatus(err))
 		}
@@ -330,21 +315,13 @@ func (h *handler) walkSource(source string) ([]string, int, string, string) {
 // walk for; that is the documented worst case, and the alternative order
 // would serve rows whose bytes are gone.
 func (h *handler) removeFiles(id string, paths []string) (metadb.Drop, error) {
-	before, err := h.db.Drop(id)
+	d, slugs, err := h.db.RemoveFiles(id, paths)
 	if err != nil {
 		return metadb.Drop{}, err
 	}
-	slugs := map[string]string{}
-	for _, f := range before.Files {
-		slugs[f.Path] = f.Slug
-	}
-	d, err := h.db.RemoveFiles(id, paths)
-	if err != nil {
-		return metadb.Drop{}, err
-	}
-	for _, p := range paths {
+	for i, p := range paths {
 		_ = h.fs.RemoveFile(id, p)
-		if s := slugs[p]; s != "" {
+		if s := slugs[i]; s != "" {
 			h.fs.RemoveThumb(id, s)
 		}
 	}

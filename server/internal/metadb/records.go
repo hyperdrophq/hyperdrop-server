@@ -136,25 +136,28 @@ func exportSources(tx *sql.Tx, id string, sources []Source) ([]SourceRecord, err
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var source, kind, rel string
 		if err := rows.Scan(&source, &kind, &rel); err != nil {
-			return nil, err
+			return err
 		}
 		i, ok := at[source]
 		if !ok {
-			continue
+			return nil
 		}
 		if kind == "fixed" {
 			if out[i].Fixed != nil {
 				*out[i].Fixed = append(*out[i].Fixed, rel)
 			}
-			continue
+			return nil
 		}
 		out[i].Hidden = append(out[i].Hidden, rel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // exportSlugs answers the drop's linked-entry slugs, or nil when it has none.
@@ -163,19 +166,22 @@ func exportSlugs(tx *sql.Tx, id string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out map[string]string
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var rel, slug string
 		if err := rows.Scan(&rel, &slug); err != nil {
-			return nil, err
+			return err
 		}
 		if out == nil {
 			out = map[string]string{}
 		}
 		out[rel] = slug
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // exportGallery answers the drop's gallery metadata, or nil when it has none.
@@ -184,20 +190,23 @@ func exportGallery(tx *sql.Tx, id string) (map[string]GalleryItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out map[string]GalleryItem
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var slug string
 		var w, h, ms, taken sql.NullInt64
 		if err := rows.Scan(&slug, &w, &h, &ms, &taken); err != nil {
-			return nil, err
+			return err
 		}
 		if out == nil {
 			out = map[string]GalleryItem{}
 		}
 		out[slug] = GalleryItem{Width: int(w.Int64), Height: int(h.Int64), DurationMS: int(ms.Int64), TakenAt: fromNSPtr(taken)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // validateRecord applies the rules CreateDrop and CommitFile apply, so a
@@ -433,7 +442,7 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
+		err = eachRow(rows, func() error {
 			var id, name, owner, entry string
 			var folder bool
 			var pw sql.NullString
@@ -441,27 +450,25 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 			var created int64
 			var expires sql.NullInt64
 			if err := rows.Scan(&id, &name, &owner, &folder, &entry, &pw, &gen, &created, &expires); err != nil {
-				rows.Close()
 				return err
 			}
 			w := newFingerprintWriter()
 			w.head(id, name, owner, folder, entry, pw.String, gen, fromNS(created), fromNSPtr(expires))
 			writers[id] = w
 			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		rows, err = tx.Query(`SELECT drop_id, source, revoked_at FROM drop_sources ORDER BY drop_id, position`)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
+		err = eachRow(rows, func() error {
 			var id, source string
 			var revoked sql.NullInt64
 			if err := rows.Scan(&id, &source, &revoked); err != nil {
-				rows.Close()
 				return err
 			}
 			if w := writers[id]; w != nil {
@@ -471,9 +478,9 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 					w.source(source)
 				}
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		rows, err = tx.Query(`SELECT drop_id, path, size, slug, sha256, committed_at FROM files
@@ -481,8 +488,7 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		err = eachRow(rows, func() error {
 			var id, path, slug string
 			var size int64
 			var sha sql.NullString
@@ -493,8 +499,9 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 			if w := writers[id]; w != nil {
 				w.file(path, size, slug, sha.String, fromNSPtr(committed))
 			}
-		}
-		if err := rows.Err(); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		for _, id := range ids {

@@ -69,8 +69,7 @@ func (db *DB) Gallery(dropID string) (items map[string]GalleryItem, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		return eachRow(rows, func() error {
 			var slug string
 			var w, h, ms sql.NullInt64
 			var taken sql.NullInt64
@@ -78,8 +77,8 @@ func (db *DB) Gallery(dropID string) (items map[string]GalleryItem, err error) {
 				return err
 			}
 			items[slug] = GalleryItem{Width: int(w.Int64), Height: int(h.Int64), DurationMS: int(ms.Int64), TakenAt: fromNSPtr(taken)}
-		}
-		return rows.Err()
+			return nil
+		})
 	})
 	return
 }

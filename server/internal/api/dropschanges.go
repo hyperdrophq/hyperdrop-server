@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 
@@ -38,29 +37,36 @@ func (h *handler) dropChanges(w http.ResponseWriter, r *http.Request) {
 		Drop    *dropOut `json:"drop,omitempty"`
 		Deleted string   `json:"deleted,omitempty"`
 	}
+	// Since already scopes to the owner; the same check here so a row
+	// reaching the output can never be another account's.
+	ids := make([]string, 0, len(batch.Changes))
+	for _, c := range batch.Changes {
+		if c.Owner == u.Username && !c.Deleted {
+			ids = append(ids, c.DropID)
+		}
+	}
+	drops, err := h.db.DropsByID(ids, listMaxFilesPerDrop)
+	if err != nil {
+		writeDBError(w, err)
+		return
+	}
+	byID := make(map[string]metadb.Drop, len(drops))
+	for _, d := range drops {
+		byID[d.ID] = d
+	}
 	out := make([]changeOut, 0, len(batch.Changes))
 	for _, c := range batch.Changes {
-		// Since already scopes to the owner; the same check here so a row
-		// reaching this loop can never be another account's.
 		if c.Owner != u.Username {
 			continue
 		}
-		if c.Deleted {
+		d, ok := byID[c.DropID]
+		if c.Deleted || !ok {
+			// A drop the read did not find was deleted between the journal
+			// read and this one. Absence is the truth either way.
 			out = append(out, changeOut{Deleted: c.DropID})
 			continue
 		}
-		v, err := h.viewCapped(c.DropID)
-		if errors.Is(err, metadb.ErrNotFound) {
-			// Deleted between the journal read and this one. Absence is the
-			// truth either way.
-			out = append(out, changeOut{Deleted: c.DropID})
-			continue
-		}
-		if err != nil {
-			writeDBError(w, err)
-			return
-		}
-		so := h.resolvedRow(v)
+		so := h.resolvedRow(h.viewFrom(d))
 		out = append(out, changeOut{Drop: &so})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

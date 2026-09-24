@@ -354,20 +354,22 @@ func pairedCertificateOwed(names []string, fileOrigin string) bool {
 	return true
 }
 
-// runCheckSchema powers the `checkschema` subcommand the provisioner runs
-// against the data volume before replacing the running server. It opens the
-// volume as it is: a stamp the serving process can upgrade answers 0 and is
-// left at its stamp, because the previous server is still serving it and a
-// rollback restarts that server. Exit codes:
+// runCheck opens the data volume as it is and runs the database's integrity
+// check, for two subcommands. `checkschema` is the pre-flight the provisioner
+// runs before replacing the running server: a stamp the serving process can
+// upgrade answers 0 and is left at its stamp, because the previous server is
+// still serving it and a rollback restarts that server. `checkdb` is the same
+// check for an operator who suspects the volume, and reportOK prints "ok" on
+// success for it. cmd prefixes every error line. Exit codes:
 //
 //	0: this binary can serve the data, upgrading it at its first start where needed
 //	3: the data is newer than this binary knows (the client app is out of date)
-//	1: the data directory could not be opened, including a volume written
-//	   by a 2.x server, which needs a fresh directory
-func runCheckSchema(dataDir string) int {
+//	1: the data directory could not be opened or failed the check, including
+//	   a volume written by a 2.x server, which needs a fresh directory
+func runCheck(cmd, dataDir string, reportOK bool) int {
 	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "checkschema: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", cmd, err)
 		if errors.Is(err, metadb.ErrSchemaTooNew) {
 			return 3
 		}
@@ -375,8 +377,11 @@ func runCheckSchema(dataDir string) int {
 	}
 	defer db.Close()
 	if err := db.Check(); err != nil {
-		fmt.Fprintf(os.Stderr, "checkschema: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", cmd, err)
 		return 1
+	}
+	if reportOK {
+		fmt.Println("ok")
 	}
 	return 0
 }
@@ -406,11 +411,6 @@ func runResetAdmin(dataDir, name, password string) int {
 	return 0
 }
 
-// oldVolumeStamp is the schema stamp file a 2.x volume holds. metadb.Open
-// refuses a directory holding it, and `admins` reads it directly because it
-// answers before opening anything.
-const oldVolumeStamp = "schema"
-
 // runAdmins powers the `admins` subcommand the provisioner, the installer's
 // preflight and the app's arch probe run to learn whether a volume already
 // holds an administrator: one username per line, nothing when there is no
@@ -418,7 +418,7 @@ const oldVolumeStamp = "schema"
 // install then abandons must leave nothing behind. A volume written by a
 // 2.x server answers nothing on stdout and the reinstall message on stderr.
 func runAdmins(dataDir string) int {
-	if _, err := os.Stat(filepath.Join(dataDir, oldVolumeStamp)); err == nil {
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.OldVolumeFileName)); err == nil {
 		fmt.Fprintf(os.Stderr, "admins: %v\n", metadb.ErrOldVolume)
 		return 1
 	}
@@ -483,33 +483,12 @@ func runReset2FA(dataDir, account string) int {
 	return 0
 }
 
-// runCheckDB powers `checkdb`: an integrity check of the database, for an
-// operator who suspects the volume. Exit 3 keeps checkschema's meaning for a
-// database newer than this binary.
-func runCheckDB(dataDir string) int {
-	db, err := metadb.OpenAsIs(dataDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "checkdb: %v\n", err)
-		if errors.Is(err, metadb.ErrSchemaTooNew) {
-			return 3
-		}
-		return 1
-	}
-	defer db.Close()
-	if err := db.Check(); err != nil {
-		fmt.Fprintf(os.Stderr, "checkdb: %v\n", err)
-		return 1
-	}
-	fmt.Println("ok")
-	return 0
-}
-
 func main() {
 	// checkschema: a read-only pre-flight the provisioner runs against the
 	// data volume BEFORE replacing the running container, so a downgrade is
 	// refused while the old server is still serving. Exits without serving.
 	if len(os.Args) > 1 && os.Args[1] == "checkschema" {
-		os.Exit(runCheckSchema(envOr("HYPERDROP_DATA", "/data")))
+		os.Exit(runCheck("checkschema", orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), false))
 	}
 
 	// resetadmin: sets the admin account's password from
@@ -523,7 +502,7 @@ func main() {
 	// admin account it resets, so it grants nothing new. It deliberately keeps
 	// every drop: only the password changes.
 	if len(os.Args) > 1 && os.Args[1] == "resetadmin" {
-		os.Exit(runResetAdmin(envOr("HYPERDROP_DATA", "/data"), os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
+		os.Exit(runResetAdmin(orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
 	}
 
 	// admins: prints the username of every administrator on the data volume,
@@ -531,7 +510,7 @@ func main() {
 	// the app's arch probe read it to learn whether the volume already holds
 	// an administrator; empty output means it does not.
 	if len(os.Args) > 1 && os.Args[1] == "admins" {
-		os.Exit(runAdmins(envOr("HYPERDROP_DATA", "/data")))
+		os.Exit(runAdmins(orDefault(os.Getenv("HYPERDROP_DATA"), "/data")))
 	}
 
 	// reset2fa <account>: clears one account's second factor and recovery
@@ -543,13 +522,13 @@ func main() {
 		if len(os.Args) > 2 {
 			account = os.Args[2]
 		}
-		os.Exit(runReset2FA(envOr("HYPERDROP_DATA", "/data"), account))
+		os.Exit(runReset2FA(orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), account))
 	}
 
 	// checkdb: an integrity check of the data volume's database, printed and
 	// exited, serving nothing.
 	if len(os.Args) > 1 && os.Args[1] == "checkdb" {
-		os.Exit(runCheckDB(envOr("HYPERDROP_DATA", "/data")))
+		os.Exit(runCheck("checkdb", orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), true))
 	}
 
 	// version: prints and exits, serving nothing. The over-the-air update
@@ -567,7 +546,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dataDir := envOr("HYPERDROP_DATA", "/data")
+	dataDir := orDefault(os.Getenv("HYPERDROP_DATA"), "/data")
 	// A custom domain is REQUIRED. Two reasons, both structural:
 	//
 	//   1. Uploaded bytes are served from files.<domain>, a separate origin,
@@ -681,7 +660,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading ddns state: %v", err)
 	}
-	namesClient := &ddns.Client{BaseURL: envOr("HYPERDROP_NAMES_URL", ddns.DefaultBaseURL)}
+	namesClient := &ddns.Client{BaseURL: orDefault(os.Getenv("HYPERDROP_NAMES_URL"), ddns.DefaultBaseURL)}
 	updater := ddns.NewUpdater(dstore, namesClient, func(ctx context.Context) (string, bool) {
 		ip, err := namesClient.PublicIPv4(ctx)
 		return ip, err == nil
@@ -1002,11 +981,4 @@ func serveUntilShutdown(ctx context.Context, drain func(), servers ...serverRun)
 		}()
 	}
 	wg.Wait()
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
 }

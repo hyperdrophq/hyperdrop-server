@@ -48,10 +48,6 @@ func TestEmptyDropsAndPendingSweepQueries(t *testing.T) {
 	if err != nil || len(ids) != 1 || ids[0] != old.ID {
 		t.Fatalf("EmptyDrops = %v (fresh %s linked %s catch %s), %v", ids, fresh.ID, linked.ID, catch.ID, err)
 	}
-	paths, _ := db.PendingPaths(old.ID)
-	if len(paths) != 1 || paths[0] != "never" {
-		t.Fatalf("pending: %v", paths)
-	}
 	if err := db.RemovePending(old.ID, "never"); err != nil {
 		t.Fatal(err)
 	}
@@ -109,10 +105,6 @@ func TestHashHelpersServeBackupAndMigration(t *testing.T) {
 	})
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("the hash walk visited\n%+v\nwant\n%+v", seen, want)
-	}
-	missing, err := db.MissingHashes("alice", []string{"h1", "h2", "h3", "h9"})
-	if err != nil || len(missing) != 2 || missing[0] != "h3" || missing[1] != "h9" {
-		t.Fatalf("missing: %v, %v (h3 is bob's, so alice lacks it)", missing, err)
 	}
 	if err := db.Check(); err != nil {
 		t.Fatalf("Check: %v", err)

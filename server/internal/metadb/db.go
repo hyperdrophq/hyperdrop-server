@@ -16,6 +16,11 @@ import (
 // FileName is the database's name inside the data directory.
 const FileName = "hyperdrop.db"
 
+// OldVolumeFileName is the schema stamp file a 2.x volume holds. Open and
+// OpenAsIs refuse a directory holding it, and a caller that answers before
+// opening anything reads it directly.
+const OldVolumeFileName = "schema"
+
 // DB is an open metadata store.
 type DB struct {
 	w *sql.DB // one connection; every write transaction starts BEGIN IMMEDIATE
@@ -57,7 +62,7 @@ func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 func OpenAsIs(dataDir string) (*DB, error) { return open(dataDir, false) }
 
 func open(dataDir string, upgrade bool) (*DB, error) {
-	if _, err := os.Stat(filepath.Join(dataDir, "schema")); err == nil {
+	if _, err := os.Stat(filepath.Join(dataDir, OldVolumeFileName)); err == nil {
 		return nil, ErrOldVolume
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -158,19 +163,34 @@ func (db *DB) read(fn func(tx *sql.Tx) error) error {
 	return fn(tx)
 }
 
-// scanStrings drains a one-column string result, closes it whatever happens
-// and reports the error the iteration itself may have left behind.
-func scanStrings(rows *sql.Rows) ([]string, error) {
+// eachRow calls fn once per row of rows, fn scanning the current row itself,
+// and closes rows whatever happens. It answers fn's first error, which stops
+// the iteration, or else the error the iteration itself left behind.
+func eachRow(rows *sql.Rows, fn func() error) error {
 	defer rows.Close()
-	var out []string
 	for rows.Next() {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// scanStrings drains a one-column string result.
+func scanStrings(rows *sql.Rows) ([]string, error) {
+	var out []string
+	err := eachRow(rows, func() error {
 		var s string
 		if err := rows.Scan(&s); err != nil {
-			return nil, err
+			return err
 		}
 		out = append(out, s)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // Subscribe returns a channel that receives one value after any commit that

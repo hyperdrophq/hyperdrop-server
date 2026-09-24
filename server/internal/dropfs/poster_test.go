@@ -34,10 +34,6 @@ func TestPosterRoundTrip(t *testing.T) {
 	if err := f.SetPoster("bad", pic); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
-	f.RemovePoster(testID)
-	if f.HasPoster(testID) {
-		t.Fatal("poster not removed")
-	}
 	if f.HasPoster("abcdefghjm") {
 		t.Fatal("a drop with no directory has no poster")
 	}

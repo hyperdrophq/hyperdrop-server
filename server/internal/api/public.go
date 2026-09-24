@@ -11,11 +11,79 @@ import (
 	"hyperdrop/server/internal/mimetype"
 )
 
-// resolveSlug maps a public URL slug to its file entry. Public links carry
-// only the slug (UUIDv4), never the original filename; the name comes back
-// via Content-Disposition when the file is served.
-func resolveSlug(v dropView, slug string) (fileView, bool) {
-	return v.FileBySlug(slug)
+// fileLookup finds one file of a drop that passed a public gate, at the cost
+// of the file asked about rather than of the drop. A stored drop's files are
+// rows, so a lookup is one indexed read and its view never carries the file
+// list. A linked or live drop's files exist only in its composed view (the
+// walk of its sources, the relay's manifest), so a lookup searches that view.
+type fileLookup struct {
+	v  dropView
+	db *metadb.DB // set when the drop's files are rows
+}
+
+// lookupFor answers the lookup for v, the row-only view a gate read
+// (viewMeta). A linked drop is composed first: its entries exist nowhere
+// but the walk, which is also what says whether any source can be read at
+// all, so the view the lookup answers carries SourceMissing. err means the
+// drop could not be read again.
+func (h *handler) lookupFor(v dropView) (fileLookup, error) {
+	switch {
+	case v.LiveDrop:
+		return fileLookup{v: v}, nil
+	case v.Linked():
+		full, err := h.view(v.ID)
+		return fileLookup{v: full}, err
+	}
+	return fileLookup{v: v, db: h.db}, nil
+}
+
+// bySlug maps a public URL slug to its file entry. Public links carry only
+// the slug (UUIDv4), never the original filename; the name comes back via
+// Content-Disposition when the file is served. The empty slug names nothing.
+func (l fileLookup) bySlug(slug string) (fileView, bool) {
+	if l.db == nil {
+		return l.v.FileBySlug(slug)
+	}
+	if slug == "" {
+		return fileView{}, false
+	}
+	f, err := l.db.ResolveSlug(l.v.ID, slug)
+	return fileView{File: f}, err == nil
+}
+
+// byPath finds an entry by its relative path, refusing what fileByPath
+// refuses (metadb.File applies the same ValidRelPath).
+func (l fileLookup) byPath(rel string) (fileView, bool) {
+	if l.db == nil {
+		return fileByPath(l.v, rel)
+	}
+	f, err := l.db.File(l.v.ID, rel)
+	return fileView{File: f}, err == nil
+}
+
+// anyPending reports whether a file of the drop is still uploading. A stored
+// drop answers from its counters: files counts every row and committed the
+// landed ones, both kept by the files triggers in the statement that writes
+// the row.
+func (l fileLookup) anyPending() bool {
+	if l.db == nil {
+		return l.v.AnyPending()
+	}
+	return l.v.FileCount > l.v.Committed
+}
+
+// whole is the drop with every file it holds, for an answer about the whole
+// drop rather than one file of it: an unfurler's card, whose picture says
+// whether the drop holds a video anywhere. A lookup answering from rows reads
+// them all here; the others already hold them.
+func (l fileLookup) whole() dropView {
+	if l.db == nil {
+		return l.v
+	}
+	if d, err := l.db.Drop(l.v.ID); err == nil {
+		return viewOf(d)
+	}
+	return l.v
 }
 
 // resolution is what a route's resolver made of the request path: a file, a
@@ -48,12 +116,12 @@ type fileRoute struct {
 	// when the request already holds that proof, and done when it wrote the
 	// response itself.
 	gate    func(w http.ResponseWriter, r *http.Request, v dropView) (proven, done bool)
-	resolve func(*http.Request, dropView) resolution
+	resolve func(*http.Request, fileLookup) resolution
 }
 
 // slugResolve addresses a file by its public slug: /view and /download.
-func slugResolve(r *http.Request, v dropView) resolution {
-	f, ok := resolveSlug(v, r.PathValue("path"))
+func slugResolve(r *http.Request, files fileLookup) resolution {
+	f, ok := files.bySlug(r.PathValue("path"))
 	return resolution{file: f, ok: ok}
 }
 
@@ -105,10 +173,16 @@ func (h *handler) entryPath(v dropView, f fileView) (string, error) {
 // the browser render what it can; types a browser can't render are served as
 // attachment outright: clients don't offer View links for them, but stale or
 // hand-built /view URLs still degrade into a clean download.
+//
+// The gate reads the drop's row alone (viewMeta): existence, expiry, the
+// owner, the kind and the password are all columns, so a refused request
+// costs no file list and no source walk. What the admitted request then
+// asks of the files goes through fileLookup, bounded by the one file it
+// names.
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
 	inline := rt.inline
-	v, ok := h.visibleDropAny(r)
+	v, ok := h.visibleDropAnyVia(r, h.viewMeta)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -137,6 +211,12 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 			return
 		}
 	}
+	files, err := h.lookupFor(v)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	v = files.v
 	if v.SourceMissing {
 		// The owner's own client gets an ERROR, never the page: a bearer
 		// fetch saves what it is handed, so an HTML page answered with 200
@@ -148,7 +228,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		h.renderUnavailable(w, v)
 		return
 	}
-	res := rt.resolve(r, v)
+	res := rt.resolve(r, files)
 	if res.waitForAll {
 		h.renderWaiting(w, v, nil, true)
 		return
@@ -180,7 +260,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// sharer's own uplink and cause a job, the exact thing this whole branch
 	// exists to prevent.
 	if isUnfurler(r.UserAgent()) && (v.LiveDrop || r.URL.Query().Get(ogMediaParam) != "1") {
-		h.renderCard(w, h.fileCard(r, v, f))
+		h.renderCard(w, h.fileCard(r, files.whole(), f))
 		return
 	}
 	if f.Pending {

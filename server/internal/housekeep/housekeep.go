@@ -50,16 +50,6 @@ type Result struct {
 	OptimizeErr  error
 }
 
-// Worked reports whether the pass changed anything.
-func (r Result) Worked() bool {
-	return r.Reservations+r.Due+r.Expired+r.StalledParts+r.StalledRows+r.Empty+r.Incoming+r.Changes > 0
-}
-
-// Err joins the pass's failures; nil when it ran clean.
-func (r Result) Err() error {
-	return errors.Join(r.DueErr, r.ExpiredErr, r.StalledErr, r.EmptyErr, r.ChangesErr, r.OptimizeErr)
-}
-
 // Lines is what the caller logs: one line per thing that happened or
 // failed, nothing on a quiet pass.
 func (r Result) Lines() []string {
@@ -123,10 +113,18 @@ func (p *Pass) sweepExpired(now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return p.removeDrops(ids, func(id string) (bool, error) { return p.DB.DeleteExpiredDrop(id, now) })
+}
+
+// removeDrops deletes each drop's rows through del, which re-tests the
+// sweep's condition inside its write transaction and answers false when it no
+// longer holds, and only then removes the drop's directory. It answers how
+// many drops went.
+func (p *Pass) removeDrops(ids []string, del func(id string) (bool, error)) (int, error) {
 	n := 0
 	var errs []error
 	for _, id := range ids {
-		ok, err := p.DB.DeleteExpiredDrop(id, now)
+		ok, err := del(id)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -207,25 +205,10 @@ func (p *Pass) sweepEmpty(now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	n := 0
-	var errs []error
-	for _, id := range ids {
+	return p.removeDrops(ids, func(id string) (bool, error) {
 		if p.FS.HasRecentPart(id, dropfs.AbandonedUploadWindow()) {
-			continue
+			return false, nil
 		}
-		ok, err := p.DB.DeleteEmptyDrop(id, cutoff)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if !ok {
-			continue
-		}
-		if err := p.FS.RemoveDrop(id); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", id, err))
-			continue
-		}
-		n++
-	}
-	return n, errors.Join(errs...)
+		return p.DB.DeleteEmptyDrop(id, cutoff)
+	})
 }

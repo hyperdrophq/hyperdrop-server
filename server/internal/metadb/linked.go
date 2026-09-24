@@ -209,11 +209,10 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
+		err = eachRow(rows, func() error {
 			var s string
 			var fixed bool
 			if err := rows.Scan(&s, &fixed); err != nil {
-				rows.Close()
 				return err
 			}
 			f := Filter{}
@@ -222,17 +221,16 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 				f.Fixed = &empty
 			}
 			out[s] = f
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		rows, err = tx.Query(`SELECT source, kind, rel FROM source_paths WHERE drop_id = ? ORDER BY source, kind, rel`, dropID)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		return eachRow(rows, func() error {
 			var s, kind, rel string
 			if err := rows.Scan(&s, &kind, &rel); err != nil {
 				return err
@@ -244,8 +242,8 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 				f.Hidden = append(f.Hidden, rel)
 			}
 			out[s] = f
-		}
-		return rows.Err()
+			return nil
+		})
 	})
 	return
 }
@@ -349,17 +347,16 @@ func rekeySlugs(tx *sql.Tx, dropID string, rekey func(rel string) string) error 
 		return err
 	}
 	var rels, slugs []string
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var rel, slug string
 		if err := rows.Scan(&rel, &slug); err != nil {
-			rows.Close()
 			return err
 		}
 		rels = append(rels, rel)
 		slugs = append(slugs, slug)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	moved := make(map[string]string, len(rels))

@@ -37,6 +37,15 @@ func (db *DB) Totals() (drops int, bytes int64, err error) {
 	return
 }
 
+// emptyDropCond is the WHERE fragment, over the drops row aliased d, that
+// holds for a stored drop still waiting for its first byte past the grace
+// period; its one argument is the cutoff in nanoseconds. Its first two terms
+// are drops_empty's own condition, which is what lets a query read through
+// that index.
+const emptyDropCond = `d.committed = 0 AND d.catch = 0 AND d.created_at < ?
+	AND NOT EXISTS (SELECT 1 FROM drop_sources s WHERE s.drop_id = d.id)
+	AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.drop_id = d.id)`
+
 // EmptyDrops reads through drops_empty, the partial index holding exactly the
 // drops that are still waiting for their first byte, so the sweep costs its
 // answer rather than the table. It lists stored drops that never received a byte and are past the
@@ -46,30 +55,11 @@ func (db *DB) Totals() (drops int, bytes int64, err error) {
 func (db *DB) EmptyDrops(olderThan time.Time) (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT id FROM drops d INDEXED BY drops_empty
-			WHERE committed = 0 AND catch = 0 AND created_at < ?
-			AND NOT EXISTS (SELECT 1 FROM drop_sources s WHERE s.drop_id = d.id)
-			AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.drop_id = d.id) ORDER BY created_at`, toNS(olderThan))
+			WHERE `+emptyDropCond+` ORDER BY created_at`, toNS(olderThan))
 		if err != nil {
 			return err
 		}
 		ids, err = scanStrings(rows)
-		return err
-	})
-	return
-}
-
-// PendingPaths lists the paths of a drop still waiting on bytes, for the
-// stalled-upload sweep.
-func (db *DB) PendingPaths(dropID string) (paths []string, err error) {
-	if !dropid.ValidID(dropID) {
-		return nil, ErrNotFound
-	}
-	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT path FROM files WHERE drop_id = ? AND pending = 1 ORDER BY path`, dropID)
-		if err != nil {
-			return err
-		}
-		paths, err = scanStrings(rows)
 		return err
 	})
 	return
@@ -126,43 +116,14 @@ func (db *DB) Hashes(owner, afterDrop, afterPath string, limit int) (out []HashR
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		return eachRow(rows, func() error {
 			var r HashRef
 			if err := rows.Scan(&r.DropID, &r.Path, &r.SHA256, &r.Size); err != nil {
 				return err
 			}
 			out = append(out, r)
-		}
-		return rows.Err()
-	})
-	return
-}
-
-// MissingHashes answers a restore or migration preflight: which of the
-// offered hashes the owner holds in no committed file. Order is preserved.
-func (db *DB) MissingHashes(owner string, hashes []string) (missing []string, err error) {
-	if len(hashes) == 0 {
-		return nil, nil
-	}
-	err = db.read(func(tx *sql.Tx) error {
-		stmt, err := tx.Prepare(`SELECT 1 FROM files f JOIN drops d ON d.id = f.drop_id WHERE d.owner = ? AND f.pending = 0 AND f.sha256 = ? LIMIT 1`)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, h := range hashes {
-			var one int
-			err := stmt.QueryRow(owner, h).Scan(&one)
-			if errors.Is(err, sql.ErrNoRows) {
-				missing = append(missing, h)
-				continue
-			}
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+			return nil
+		})
 	})
 	return
 }
@@ -223,8 +184,7 @@ func (db *DB) PendingFiles(olderThan time.Time) (refs []PendingRef, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		return eachRow(rows, func() error {
 			var r PendingRef
 			var ns int64
 			if err := rows.Scan(&r.DropID, &r.Path, &ns); err != nil {
@@ -232,8 +192,8 @@ func (db *DB) PendingFiles(olderThan time.Time) (refs []PendingRef, err error) {
 			}
 			r.DeclaredAt = fromNS(ns)
 			refs = append(refs, r)
-		}
-		return rows.Err()
+			return nil
+		})
 	})
 	return
 }
@@ -284,7 +244,5 @@ func (db *DB) DeleteExpiredDrop(id string, now time.Time) (bool, error) {
 // has already removed the dead ones, and the caller keeps a drop whose
 // staging is still fresh before asking.
 func (db *DB) DeleteEmptyDrop(id string, olderThan time.Time) (bool, error) {
-	return db.deleteDropIf(id, `d.committed = 0 AND d.catch = 0 AND d.created_at < ?
-		AND NOT EXISTS (SELECT 1 FROM drop_sources s WHERE s.drop_id = d.id)
-		AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.drop_id = d.id)`, toNS(olderThan))
+	return db.deleteDropIf(id, emptyDropCond, toNS(olderThan))
 }

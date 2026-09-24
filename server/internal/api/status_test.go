@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -201,5 +202,106 @@ func TestDropStatusUnavailableSource(t *testing.T) {
 	}
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"unavailable":true}` {
 		t.Fatalf("body = %s, want {\"unavailable\":true}", body)
+	}
+}
+
+// A stored drop past the file cap answers its totals for the WHOLE drop from
+// the lookup: the counters and the declared size of every pending file,
+// though the listed window stops at statusFileLimit, and the file ?slug=
+// names is found and measured outside that window.
+func TestDropStatusOfAStoredDropPastTheCap(t *testing.T) {
+	h := newTestAPI(t)
+	var m strings.Builder
+	m.WriteString(`{"name":"big","files":[`)
+	for i := range statusFileLimit {
+		fmt.Fprintf(&m, `{"path":"f%03d.txt","size":2},`, i)
+	}
+	m.WriteString(`{"path":"z-landed.bin","size":5},{"path":"z-partial.bin","size":10}]}`)
+	id := createCatch(t, h, m.String())
+	uploadGetSlug(t, h, id, "f000.txt", "ff")
+	uploadGetSlug(t, h, id, "z-landed.bin", "lllll")
+	if rec := doReqResume(t, h, "/api/drops/"+id+"/files/z-partial.bin", "ppp", "0", "10"); rec.Code != 202 {
+		t.Fatalf("partial = %d %s", rec.Code, rec.Body)
+	}
+	slugs := slugsOf(t, h, id)
+	type entry struct {
+		Slug, Path  string
+		Size, Bytes int64
+		Complete    bool
+	}
+	var out struct {
+		Complete      bool
+		UploadedBytes int64
+		TotalBytes    int64
+		Counts        struct{ Total, Completed, Pending int }
+		Files         []entry
+		Truncated     bool
+		File          *entry
+	}
+	unmarshal(t, doReq(t, h, "GET", "/drop/"+id+"/status?slug="+slugs["z-partial.bin"], "", ""), &out)
+	if out.Complete || !out.Truncated || len(out.Files) != statusFileLimit || out.Files[0].Path != "f000.txt" ||
+		out.Files[statusFileLimit-1].Path != fmt.Sprintf("f%03d.txt", statusFileLimit-1) {
+		t.Fatalf("complete=%v truncated=%v files=%d first=%+v", out.Complete, out.Truncated, len(out.Files), out.Files[0])
+	}
+	if out.Counts.Total != statusFileLimit+2 || out.Counts.Completed != 2 || out.Counts.Pending != statusFileLimit {
+		t.Fatalf("counts = %+v", out.Counts)
+	}
+	if want := int64(2*statusFileLimit + 5 + 10); out.TotalBytes != want {
+		t.Fatalf("totalBytes = %d, want %d", out.TotalBytes, want)
+	}
+	// Past the stat limit only the wanted partial is measured: two landed
+	// files and its three bytes.
+	if out.UploadedBytes != 2+5+3 {
+		t.Fatalf("uploadedBytes = %d, want 10", out.UploadedBytes)
+	}
+	if f := out.File; f == nil || f.Path != "z-partial.bin" || f.Bytes != 3 || f.Size != 10 || f.Complete {
+		t.Fatalf("file = %+v", out.File)
+	}
+	out.File = nil
+	unmarshal(t, doReq(t, h, "GET", "/drop/"+id+"/status?slug="+slugs["z-landed.bin"], "", ""), &out)
+	if f := out.File; f == nil || f.Bytes != 5 || !f.Complete || out.UploadedBytes != 7 {
+		t.Fatalf("landed outside the window: file=%+v uploaded=%d", out.File, out.UploadedBytes)
+	}
+}
+
+// The status answer comes from the drop's lookup: a stored drop's from its
+// rows in a window, whatever the gate's one-file view held, and a linked
+// drop's from its composed view, linked entries counted beside the uploads.
+func TestStatusProgressComesFromTheLookup(t *testing.T) {
+	h, hd, _ := lookupTestAPI(t)
+	id := createCatch(t, h, `{"name":"rows","files":[{"path":"a.txt","size":1},{"path":"b.txt","size":2},{"path":"c.txt","size":4}]}`)
+	uploadGetSlug(t, h, id, "a.txt", "a")
+	slugs := slugsOf(t, h, id)
+	meta, err := hd.viewMeta(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := hd.lookupFor(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := files.progress(1, slugs["c.txt"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.files != 3 || p.committed != 1 || p.committedBytes != 1 || p.pendingBytes != 6 || len(p.window) != 1 ||
+		p.window[0].Path != "a.txt" || p.wanted == nil || p.wanted.Path != "c.txt" {
+		t.Fatalf("stored progress = %+v", p)
+	}
+
+	linkedID := createCatch(t, h, `{"source":"photo/2024"}`)
+	uploadGetSlug(t, h, linkedID, "note.txt", "note")
+	ls := slugsOf(t, h, linkedID)
+	meta, _ = hd.viewMeta(linkedID)
+	if files, err = hd.lookupFor(meta); err != nil {
+		t.Fatal(err)
+	}
+	p, err = files.progress(statusFileLimit, ls["b.jpg"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.files != 3 || p.committed != 3 || p.committedBytes != 4+4+2 || p.pendingBytes != 0 || len(p.window) != 3 ||
+		p.wanted == nil || !p.wanted.Linked || p.wanted.Path != "b.jpg" {
+		t.Fatalf("linked progress = %+v", p)
 	}
 }

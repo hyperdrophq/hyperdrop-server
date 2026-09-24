@@ -254,16 +254,3 @@ func (g *Registry) Delete(id, owner string) bool {
 	delete(g.drops, id)
 	return true
 }
-
-func (g *Registry) CountFor(owner string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.sweepLocked()
-	n := 0
-	for _, s := range g.drops {
-		if s.rec.Owner == owner {
-			n++
-		}
-	}
-	return n
-}

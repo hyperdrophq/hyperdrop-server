@@ -94,15 +94,6 @@ func (v dropView) AnyPending() bool {
 	return false
 }
 
-func (v dropView) HasCommitted() bool {
-	for _, f := range v.Files {
-		if !f.Pending {
-			return true
-		}
-	}
-	return false
-}
-
 // SourceList is every source path; nil for an ordinary drop.
 func (v dropView) SourceList() []string {
 	if len(v.Sources) == 0 {
@@ -270,23 +261,31 @@ func (h *handler) linkedSlugs(dropID string, rels []string) (map[string]string, 
 	return slugs, nil
 }
 
+// viewFrom lifts a row already read into its view: the row, then the walk.
+// An edit composes its answer from the row its write returned, so it reports
+// what it wrote without reading it back.
+func (h *handler) viewFrom(d metadb.Drop) dropView {
+	v := viewOf(d)
+	h.linkedView(d, &v)
+	return v
+}
+
 // view reads one drop as a view: the full read, then the walk.
 func (h *handler) view(id string) (dropView, error) {
 	d, err := h.db.Drop(id)
 	if err != nil {
 		return dropView{}, err
 	}
-	v := viewOf(d)
-	h.linkedView(d, &v)
-	return v, nil
+	return h.viewFrom(d), nil
 }
 
 // viewMeta reads a drop's IDENTITY and nothing else: the row's own fields
 // with at most one file entry and NO source walk. It is the read for a route
-// that needs only the id, the owner, the password, the kind and the expiry,
-// which is what the two sidecar images (a gallery tile, a card poster) need:
-// their bytes are named by a slug and bounded by dropfs.ValidSlug, never by
-// the drop's file list.
+// that needs only the id, the owner, the password, the kind and the expiry:
+// the two sidecar images (a gallery tile, a card poster), whose bytes are
+// named by a slug and bounded by dropfs.ValidSlug, never by the drop's file
+// list; the password form's submit; and serveFile's gate, which asks for the
+// one file it serves through fileLookup afterwards.
 //
 // The walk is the whole point of leaving it out. A gallery fires one tile
 // request per picture, and composing a LINKED drop costs a full source walk
@@ -310,7 +309,5 @@ func (h *handler) viewCapped(id string) (dropView, error) {
 	if err != nil {
 		return dropView{}, err
 	}
-	v := viewOf(d)
-	h.linkedView(d, &v)
-	return v, nil
+	return h.viewFrom(d), nil
 }

@@ -113,8 +113,7 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		err = eachRow(rows, func() error {
 			var c Change
 			var at int64
 			if err := rows.Scan(&c.Seq, &c.Owner, &c.DropID, &c.Deleted, &at); err != nil {
@@ -122,8 +121,9 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 			}
 			c.At = fromNS(at)
 			b.Changes = append(b.Changes, c)
-		}
-		if err := rows.Err(); err != nil {
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		if len(b.Changes) > limit {

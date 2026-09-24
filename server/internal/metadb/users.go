@@ -129,22 +129,21 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	if err != nil {
 		return User{}, err
 	}
-	for rows.Next() {
+	err = eachRow(rows, func() error {
 		var tok Token
 		var c int64
 		var lu sql.NullInt64
 		if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform); err != nil {
-			rows.Close()
-			return User{}, err
+			return err
 		}
 		tok.CreatedAt = fromNS(c)
 		if lu.Valid {
 			tok.LastUsedAt = fromNS(lu.Int64)
 		}
 		u.Tokens = append(u.Tokens, tok)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return User{}, err
 	}
 	if err := tx.QueryRow(`SELECT count(*) FROM recovery_codes WHERE username = ?`, name).Scan(&u.RecoveryCodesLeft); err != nil {
@@ -549,15 +548,14 @@ func (db *DB) ExportUsers() (out []UserRecord, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		return eachRow(rows, func() error {
 			var name, hash string
 			if err := rows.Scan(&name, &hash); err != nil {
 				return err
 			}
 			codes[name] = append(codes[name], hash)
-		}
-		return rows.Err()
+			return nil
+		})
 	}); err != nil {
 		return nil, err
 	}

@@ -104,13 +104,16 @@ func TestRemoveFilesUpdatesCountersAndRefusesUnknownPaths(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
-	commit(t, db, d.ID, "a", 1)
+	a := commit(t, db, d.ID, "a", 1)
 	commit(t, db, d.ID, "b", 2)
-	got, err := db.RemoveFiles(d.ID, []string{"a"})
+	got, slugs, err := db.RemoveFiles(d.ID, []string{"a"})
 	if err != nil || len(got.Files) != 1 || got.Bytes != 2 || got.Committed != 1 {
 		t.Fatalf("remove: %+v, %v", got, err)
 	}
-	if _, err := db.RemoveFiles(d.ID, []string{"zzz"}); !errors.Is(err, ErrNotFound) {
+	if len(slugs) != 1 || slugs[0] != a.Slug {
+		t.Fatalf("removed slugs = %v, want [%s]", slugs, a.Slug)
+	}
+	if _, _, err := db.RemoveFiles(d.ID, []string{"zzz"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown path: %v", err)
 	}
 	// Create, two commits and the remove all touch one drop back to back,
@@ -259,7 +262,7 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 	d := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
 	commit(t, db, d.ID, "index.html", 1)
 	commit(t, db, d.ID, "other.html", 1)
-	got, err := db.RemoveFiles(d.ID, []string{"index.html"})
+	got, _, err := db.RemoveFiles(d.ID, []string{"index.html"})
 	if err != nil || got.Entry != "" {
 		t.Fatalf("remove: entry = %q, %v", got.Entry, err)
 	}
@@ -285,7 +288,7 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 	g := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
 	commit(t, db, g.ID, "index.html", 1)
 	commit(t, db, g.ID, "spare.html", 1)
-	got, err = db.RemoveFiles(g.ID, []string{"spare.html"})
+	got, _, err = db.RemoveFiles(g.ID, []string{"spare.html"})
 	if err != nil || got.Entry != "index.html" {
 		t.Fatalf("kept entry: %q, %v", got.Entry, err)
 	}
@@ -361,5 +364,57 @@ func TestFileAnswersOneRow(t *testing.T) {
 	// A path no relpath check would pass never reaches the query.
 	if _, err := db.File(d.ID, "../escape"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a traversal = %v, want ErrNotFound", err)
+	}
+}
+
+// UploadProgress answers the waiting page's poll from one snapshot: the
+// counters, a window of the first files by path, the declared size of every
+// pending file whether or not the window holds it, and the file a slug names
+// inside or outside the window.
+func TestUploadProgressAnswersTheWholeDropFromAWindow(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{
+		{Path: "a", Size: 1}, {Path: "b", Size: 2}, {Path: "c", Size: 4}, {Path: "d", Size: 8}, {Path: "e", Size: 16}}})
+	commit(t, db, d.ID, "a", 1)
+	commit(t, db, d.ID, "d", 8)
+	slug := func(p string) string { return fileSlug(t, db, d.ID, p) }
+
+	p, err := db.UploadProgress(d.ID, 2, slug("e"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Files != 5 || p.Committed != 2 || p.Bytes != 9 || p.PendingBytes != 22 {
+		t.Fatalf("totals: files=%d committed=%d bytes=%d pending=%d, want 5 2 9 22",
+			p.Files, p.Committed, p.Bytes, p.PendingBytes)
+	}
+	if len(p.Window) != 2 || p.Window[0].Path != "a" || p.Window[1].Path != "b" || !p.Window[1].Pending {
+		t.Fatalf("window: %+v", p.Window)
+	}
+	if p.Wanted == nil || p.Wanted.Path != "e" || !p.Wanted.Pending || p.Wanted.Size != 16 {
+		t.Fatalf("the slug outside the window: %+v", p.Wanted)
+	}
+	if p, _ := db.UploadProgress(d.ID, 2, slug("b")); p.Wanted == nil || p.Wanted.Path != "b" {
+		t.Fatalf("the slug inside the window: %+v", p.Wanted)
+	}
+	// A window holding every file sums the pending sizes itself.
+	if p, _ := db.UploadProgress(d.ID, 10, ""); len(p.Window) != 5 || p.PendingBytes != 22 || p.Wanted != nil {
+		t.Fatalf("whole window: %d files, pending=%d, wanted=%+v", len(p.Window), p.PendingBytes, p.Wanted)
+	}
+	for _, s := range []string{"", "nope", slug("a") + "x"} {
+		if p, err := db.UploadProgress(d.ID, 2, s); err != nil || p.Wanted != nil {
+			t.Errorf("slug %q: wanted=%+v err=%v", s, p.Wanted, err)
+		}
+	}
+	for _, p := range []string{"b", "c", "e"} {
+		commit(t, db, d.ID, p, 3)
+	}
+	if p, _ := db.UploadProgress(d.ID, 2, ""); p.Committed != 5 || p.Bytes != 18 || p.PendingBytes != 0 {
+		t.Fatalf("every file landed: committed=%d bytes=%d pending=%d", p.Committed, p.Bytes, p.PendingBytes)
+	}
+	for _, id := range []string{"abcdefghjk", "../x", ""} {
+		if _, err := db.UploadProgress(id, 2, ""); !errors.Is(err, ErrNotFound) {
+			t.Errorf("UploadProgress(%q) = %v, want ErrNotFound", id, err)
+		}
 	}
 }
