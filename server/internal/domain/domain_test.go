@@ -11,8 +11,8 @@ import (
 )
 
 func TestValid(t *testing.T) {
-	good := []string{"drop.example.com", "example.co.uk", "xn--bcher-kva.example",
-		"a.b.c.example.com", "1drop.example.com"}
+	good := []string{"share.example.com", "example.co.uk", "xn--bcher-kva.example",
+		"a.b.c.example.com", "1share.example.com"}
 	for _, d := range good {
 		if !Valid(d) {
 			t.Errorf("Valid(%q) = false, want true", d)
@@ -24,7 +24,7 @@ func TestValid(t *testing.T) {
 	}
 	bad := []string{"", "example", ".example.com", "example.com.", "example..com",
 		"203.0.113.7", "-bad.example.com", "bad-.example.com", "un_der.example.com",
-		long + ".example.com", "drop.example.com:443", "http://drop.example.com"}
+		long + ".example.com", "share.example.com:443", "http://share.example.com"}
 	for _, d := range bad {
 		if Valid(d) {
 			t.Errorf("Valid(%q) = true, want false", d)
@@ -63,30 +63,30 @@ func TestLoadMissingFile(t *testing.T) {
 
 func TestLoadExistingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "domain")
-	os.WriteFile(path, []byte("drop.example.com\n"), 0o600)
+	os.WriteFile(path, []byte("share.example.com\n"), 0o600)
 	m, err := Load(path, "203.0.113.7")
-	if err != nil || m.Current() != "drop.example.com" {
+	if err != nil || m.Current() != "share.example.com" {
 		t.Fatalf("Load existing: err=%v current=%q", err, m.Current())
 	}
 }
 
 func TestSetPersistsAndManages(t *testing.T) {
 	m, managed := newTestManager(t, "203.0.113.7")
-	if err := m.Set(context.Background(), "Drop.Example.com."); err != nil {
+	if err := m.Set(context.Background(), "Share.Example.com."); err != nil {
 		t.Fatal(err)
 	}
-	if m.Current() != "drop.example.com" {
-		t.Fatalf("current = %q, want normalized drop.example.com", m.Current())
+	if m.Current() != "share.example.com" {
+		t.Fatalf("current = %q, want normalized share.example.com", m.Current())
 	}
 	data, err := os.ReadFile(m.Path)
-	if err != nil || string(data) != "drop.example.com\n" {
+	if err != nil || string(data) != "share.example.com\n" {
 		t.Fatalf("persisted %q err=%v", data, err)
 	}
-	if len(*managed) != 1 || (*managed)[0] != "drop.example.com" {
+	if len(*managed) != 1 || (*managed)[0] != "share.example.com" {
 		t.Fatalf("managed = %v", *managed)
 	}
 	// Idempotent re-set.
-	if err := m.Set(context.Background(), "drop.example.com"); err != nil {
+	if err := m.Set(context.Background(), "share.example.com"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -100,7 +100,7 @@ func TestSetRejectsBadDomain(t *testing.T) {
 
 func TestSetRequiresPublicIP(t *testing.T) {
 	m, _ := newTestManager(t, "")
-	if err := m.Set(context.Background(), "drop.example.com"); !errors.Is(err, ErrNoTLS) {
+	if err := m.Set(context.Background(), "share.example.com"); !errors.Is(err, ErrNoTLS) {
 		t.Fatalf("err = %v, want ErrNoTLS", err)
 	}
 }
@@ -108,12 +108,12 @@ func TestSetRequiresPublicIP(t *testing.T) {
 func TestSetChecksDNSPointsHere(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
 	m.Lookup = lookupReturning("198.51.100.1")
-	err := m.Set(context.Background(), "drop.example.com")
+	err := m.Set(context.Background(), "share.example.com")
 	var np *ErrNotPointing
 	if !errors.As(err, &np) {
 		t.Fatalf("err = %v, want ErrNotPointing", err)
 	}
-	if np.Domain != "drop.example.com" || np.IP != "203.0.113.7" {
+	if np.Domain != "share.example.com" || np.IP != "203.0.113.7" {
 		t.Fatalf("ErrNotPointing = %+v", np)
 	}
 	if m.Current() != "" {
@@ -124,7 +124,7 @@ func TestSetChecksDNSPointsHere(t *testing.T) {
 func TestSetAcceptsMultipleARecordsContainingIP(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
 	m.Lookup = lookupReturning("198.51.100.1", "203.0.113.7")
-	if err := m.Set(context.Background(), "drop.example.com"); err != nil {
+	if err := m.Set(context.Background(), "share.example.com"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -134,7 +134,7 @@ func TestSetLookupError(t *testing.T) {
 	m.Lookup = func(context.Context, string) ([]net.IP, error) {
 		return nil, errors.New("SERVFAIL")
 	}
-	err := m.Set(context.Background(), "drop.example.com")
+	err := m.Set(context.Background(), "share.example.com")
 	var np *ErrNotPointing
 	if !errors.As(err, &np) {
 		t.Fatalf("lookup failure should read as not-pointing, got %v", err)
@@ -144,7 +144,7 @@ func TestSetLookupError(t *testing.T) {
 func TestManageErrorLeavesStateUnset(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
 	m.Manage = func(string) error { return errors.New("acme down") }
-	err := m.Set(context.Background(), "drop.example.com")
+	err := m.Set(context.Background(), "share.example.com")
 	if err == nil {
 		t.Fatal("want error from Manage")
 	}
@@ -157,7 +157,7 @@ func TestManageErrorLeavesStateUnset(t *testing.T) {
 	}
 }
 
-func TestLoadDropsInvalidPersistedDomain(t *testing.T) {
+func TestLoadSharesInvalidPersistedDomain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "domain")
 	os.WriteFile(path, []byte("not a domain!!\n"), 0o600)
 	m, err := Load(path, "203.0.113.7")
@@ -168,10 +168,10 @@ func TestLoadDropsInvalidPersistedDomain(t *testing.T) {
 
 func TestIsCurrent(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
-	if err := m.Set(context.Background(), "drop.example.com"); err != nil {
+	if err := m.Set(context.Background(), "share.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	for _, host := range []string{"drop.example.com", "Drop.Example.COM", "drop.example.com."} {
+	for _, host := range []string{"share.example.com", "Share.Example.COM", "share.example.com."} {
 		if !m.IsCurrent(host) {
 			t.Errorf("IsCurrent(%q) = false, want true", host)
 		}
@@ -194,16 +194,16 @@ func TestAdoptSkipsThePointsHereCheck(t *testing.T) {
 	// Resolves somewhere else entirely: the source, mid-cutover.
 	m.Lookup = lookupReturning("198.51.100.1")
 
-	if err := m.Set(context.Background(), "drop.example.com"); err == nil {
+	if err := m.Set(context.Background(), "share.example.com"); err == nil {
 		t.Fatal("Set accepted a domain pointing elsewhere: its check is the reason Adopt exists")
 	}
-	if err := m.Adopt("drop.example.com"); err != nil {
+	if err := m.Adopt("share.example.com"); err != nil {
 		t.Fatalf("Adopt refused a handover: %v", err)
 	}
-	if m.Current() != "drop.example.com" {
+	if m.Current() != "share.example.com" {
 		t.Fatalf("Current() = %q after Adopt", m.Current())
 	}
-	if len(*managed) != 1 || (*managed)[0] != "drop.example.com" {
+	if len(*managed) != 1 || (*managed)[0] != "share.example.com" {
 		t.Fatalf("certificate not managed after Adopt: %v", *managed)
 	}
 }
@@ -215,17 +215,17 @@ func TestAdoptSkipsThePointsHereCheck(t *testing.T) {
 // died on ErrNoTLS), while a plain-HTTP manager keeps refusing.
 func TestAdoptWorksBehindNATWithNoIP(t *testing.T) {
 	m, managed := newTestManager(t, "")
-	if err := m.Adopt("drop.example.com"); !errors.Is(err, ErrNoTLS) {
+	if err := m.Adopt("share.example.com"); !errors.Is(err, ErrNoTLS) {
 		t.Fatalf("plain-HTTP adopt: err = %v, want ErrNoTLS", err)
 	}
 	m.BehindNAT = true
-	if err := m.Adopt("drop.example.com"); err != nil {
+	if err := m.Adopt("share.example.com"); err != nil {
 		t.Fatalf("behind-NAT adopt refused: %v", err)
 	}
-	if m.Current() != "drop.example.com" {
+	if m.Current() != "share.example.com" {
 		t.Fatalf("Current() = %q after behind-NAT adopt", m.Current())
 	}
-	if len(*managed) != 1 || (*managed)[0] != "drop.example.com" {
+	if len(*managed) != 1 || (*managed)[0] != "share.example.com" {
 		t.Fatalf("certificate not managed: %v", *managed)
 	}
 }
@@ -233,7 +233,7 @@ func TestAdoptWorksBehindNATWithNoIP(t *testing.T) {
 // It still refuses nonsense: skipping the DNS check is not skipping validation.
 func TestAdoptStillValidates(t *testing.T) {
 	m, _ := newTestManager(t, "203.0.113.7")
-	for _, bad := range []string{"", "example", "203.0.113.7", "http://drop.example.com"} {
+	for _, bad := range []string{"", "example", "203.0.113.7", "http://share.example.com"} {
 		if err := m.Adopt(bad); err == nil {
 			t.Fatalf("Adopt accepted %q", bad)
 		}
@@ -248,7 +248,7 @@ func TestANilManagerHasNoDomain(t *testing.T) {
 	if got := m.Current(); got != "" {
 		t.Fatalf("Current() on a nil Manager = %q, want empty", got)
 	}
-	if m.IsCurrent("drop.example.com") {
+	if m.IsCurrent("share.example.com") {
 		t.Fatal("a nil Manager must not claim any host")
 	}
 }
@@ -258,31 +258,31 @@ func TestCertEventsFoldIntoStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.RecordCertEvent("cert_obtaining", map[string]any{"identifier": "drop.example.com"})
-	if got := m.CertStatus()["drop.example.com"].State; got != "pending" {
+	m.RecordCertEvent("cert_obtaining", map[string]any{"identifier": "share.example.com"})
+	if got := m.CertStatus()["share.example.com"].State; got != "pending" {
 		t.Fatalf("after obtaining: %q, want pending", got)
 	}
 	m.RecordCertEvent("cert_failed", map[string]any{
-		"identifier": "drop.example.com", "error": errors.New("acme: dial tcp: i/o timeout")})
-	st := m.CertStatus()["drop.example.com"]
+		"identifier": "share.example.com", "error": errors.New("acme: dial tcp: i/o timeout")})
+	st := m.CertStatus()["share.example.com"]
 	if st.State != "failed" || !strings.Contains(st.LastError, "timeout") || st.LastAttempt.IsZero() {
 		t.Fatalf("after failure: %+v", st)
 	}
-	m.RecordCertEvent("cert_obtained", map[string]any{"identifier": "drop.example.com"})
-	if got := m.CertStatus()["drop.example.com"].State; got != "issued" {
+	m.RecordCertEvent("cert_obtained", map[string]any{"identifier": "share.example.com"})
+	if got := m.CertStatus()["share.example.com"].State; got != "issued" {
 		t.Fatalf("after obtained: %q, want issued", got)
 	}
 	// A failure after issuance is a renewal failure: the served cert still
 	// works, so the state stays issued and only the error is carried.
 	m.RecordCertEvent("cert_failed", map[string]any{
-		"identifier": "drop.example.com", "error": errors.New("renewal refused")})
-	st = m.CertStatus()["drop.example.com"]
+		"identifier": "share.example.com", "error": errors.New("renewal refused")})
+	st = m.CertStatus()["share.example.com"]
 	if st.State != "issued" || st.LastError != "renewal refused" {
 		t.Fatalf("renewal failure: %+v", st)
 	}
 	// A renewal starting must not un-issue the subject either.
-	m.RecordCertEvent("cert_obtaining", map[string]any{"identifier": "drop.example.com"})
-	if got := m.CertStatus()["drop.example.com"].State; got != "issued" {
+	m.RecordCertEvent("cert_obtaining", map[string]any{"identifier": "share.example.com"})
+	if got := m.CertStatus()["share.example.com"].State; got != "issued" {
 		t.Fatalf("renewal start: %q, want issued", got)
 	}
 	// Certs loaded from storage at boot arrive as one event listing all SANs.

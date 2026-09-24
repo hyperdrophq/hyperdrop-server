@@ -6,46 +6,46 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-func videoDrop(pw string) dropView {
-	return dropView{
-		Drop:  metadb.Drop{ID: "abc", PasswordHash: pw},
+func videoShare(pw string) shareView {
+	return shareView{
+		Share: metadb.Share{ID: "abc", PasswordHash: pw},
 		Files: []fileView{{File: metadb.File{Path: "clip.mp4", Mime: "video/mp4"}}},
 	}
 }
 
-// A protected drop must NEVER put a frame of its own video in a link preview.
+// A protected share must NEVER put a frame of its own video in a link preview.
 // og:image is fetched by anonymous bots that carry no cookies and cannot be
 // gated, and chat providers cache what they fetch, so one leak outlives
-// deleting the drop.
-func TestAProtectedDropNeverShowsAFrame(t *testing.T) {
-	got := pickCardImage(videoDrop("$2a$hash"), true, true)
+// deleting the share.
+func TestAProtectedShareNeverShowsAFrame(t *testing.T) {
+	got := pickCardImage(videoShare("$2a$hash"), true, true)
 	if got == CardPoster {
-		t.Fatal("a protected drop leaked a frame of its video into the card")
+		t.Fatal("a protected share leaked a frame of its video into the card")
 	}
 	if got != CardVideoGeneric {
 		t.Errorf("pickCardImage = %v, want CardVideoGeneric", got)
 	}
-	// …and the URL it resolves to is static, carrying no drop id at all.
+	// …and the URL it resolves to is static, carrying no share id at all.
 	if p := got.path("abc"); p != "/card-video.png" {
 		t.Errorf("path = %q, want the static tile", p)
 	}
 }
 
-// Even with a poster stored and the drop otherwise ordinary, protection wins.
+// Even with a poster stored and the share otherwise ordinary, protection wins.
 func TestProtectionOutranksAStoredPoster(t *testing.T) {
 	for _, hasVideo := range []bool{true, false} {
-		sh := videoDrop("$2a$hash")
+		sh := videoShare("$2a$hash")
 		if !hasVideo {
 			sh.Files = []fileView{{File: metadb.File{Path: "notes.pdf", Mime: "application/pdf"}}}
 		}
 		if got := pickCardImage(sh, hasVideo, true); got == CardPoster {
-			t.Errorf("hasVideo=%v: protected drop chose the poster", hasVideo)
+			t.Errorf("hasVideo=%v: protected share chose the poster", hasVideo)
 		}
 	}
 }
 
 func TestAnOpenVideoWithAPosterShowsIt(t *testing.T) {
-	got := pickCardImage(videoDrop(""), true, true)
+	got := pickCardImage(videoShare(""), true, true)
 	if got != CardPoster {
 		t.Fatalf("pickCardImage = %v, want CardPoster", got)
 	}
@@ -57,20 +57,20 @@ func TestAnOpenVideoWithAPosterShowsIt(t *testing.T) {
 // Before the poster lands (or if extraction failed) an open video still says
 // it is a video rather than falling back to the plain brand tile.
 func TestAnOpenVideoWithoutAPosterGetsThePlayTile(t *testing.T) {
-	if got := pickCardImage(videoDrop(""), true, false); got != CardVideoGeneric {
+	if got := pickCardImage(videoShare(""), true, false); got != CardVideoGeneric {
 		t.Errorf("pickCardImage = %v, want CardVideoGeneric", got)
 	}
 }
 
-func TestNonVideoDropsKeepTheBrandImage(t *testing.T) {
-	sh := dropView{Drop: metadb.Drop{ID: "abc"},
+func TestNonVideoSharesKeepTheBrandImage(t *testing.T) {
+	sh := shareView{Share: metadb.Share{ID: "abc"},
 		Files: []fileView{{File: metadb.File{Path: "a.pdf", Mime: "application/pdf"}}}}
 	if got := pickCardImage(sh, false, false); got != CardBrand {
 		t.Errorf("pickCardImage = %v, want CardBrand", got)
 	}
 }
 
-func TestDropHasVideoByMimeAndByExtension(t *testing.T) {
+func TestShareHasVideoByMimeAndByExtension(t *testing.T) {
 	cases := []struct {
 		name string
 		f    fileView
@@ -89,9 +89,9 @@ func TestDropHasVideoByMimeAndByExtension(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			sh := dropView{Files: []fileView{c.f}}
-			if got := dropHasVideo(sh); got != c.want {
-				t.Errorf("dropHasVideo = %v, want %v", got, c.want)
+			sh := shareView{Files: []fileView{c.f}}
+			if got := shareHasVideo(sh); got != c.want {
+				t.Errorf("shareHasVideo = %v, want %v", got, c.want)
 			}
 		})
 	}

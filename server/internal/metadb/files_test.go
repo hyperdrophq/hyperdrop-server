@@ -8,7 +8,7 @@ import (
 
 func commit(t *testing.T, db *DB, id, path string, size int64) File {
 	t.Helper()
-	f, err := db.CommitFile(CommitInput{DropID: id, Path: path, Size: size, SHA256: "abc", Mime: "text/plain"})
+	f, err := db.CommitFile(CommitInput{ShareID: id, Path: path, Size: size, SHA256: "abc", Mime: "text/plain"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,13 +18,13 @@ func commit(t *testing.T, db *DB, id, path string, size int64) File {
 func TestCommitFileUpsertsAndKeepsTheSlugOfAPendingEntry(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "a.txt", Size: 5}}})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "a.txt", Size: 5}}})
 	pending := d.Files[0]
 	f := commit(t, db, d.ID, "a.txt", 7)
 	if f.Slug != pending.Slug || f.Pending || f.Size != 7 || f.SHA256 != "abc" || f.Mime != "text/plain" || f.CommittedAt == nil || f.AddedAt == nil {
 		t.Fatalf("committed: %+v (pending slug %s)", f, pending.Slug)
 	}
-	got, _ := db.Drop(d.ID)
+	got, _ := db.Share(d.ID)
 	if got.Committed != 1 || got.Bytes != 7 || got.FileCount != 1 || got.ModifiedAt == nil {
 		t.Fatalf("counters: %+v", got)
 	}
@@ -36,7 +36,7 @@ func TestCommitFileUpsertsAndKeepsTheSlugOfAPendingEntry(t *testing.T) {
 	if again.Slug != f.Slug || !again.AddedAt.Equal(*f.AddedAt) {
 		t.Fatal("a re-upload keeps slug and addedAt")
 	}
-	got, _ = db.Drop(d.ID)
+	got, _ = db.Share(d.ID)
 	if got.Committed != 2 || got.Bytes != 12 {
 		t.Fatalf("after re-upload: committed=%d bytes=%d", got.Committed, got.Bytes)
 	}
@@ -46,7 +46,7 @@ func TestCommitFileUpsertsAndKeepsTheSlugOfAPendingEntry(t *testing.T) {
 	if _, err := db.ResolveSlug(d.ID, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatal("unknown slug must be ErrNotFound")
 	}
-	if _, err := db.CommitFile(CommitInput{DropID: d.ID, Path: "../x", Size: 1}); !errors.Is(err, ErrBadRequest) {
+	if _, err := db.CommitFile(CommitInput{ShareID: d.ID, Path: "../x", Size: 1}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("bad path: %v", err)
 	}
 }
@@ -56,54 +56,54 @@ func TestCommitFileEnforcesTheOwnerQuotaInsideTheTransaction(t *testing.T) {
 	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{QuotaBytes: ptr(int64(100))}); err != nil {
 		t.Fatal(err)
 	}
-	a := mustDrop(t, db, CreateOptions{Name: "a", Owner: "alice"})
-	b := mustDrop(t, db, CreateOptions{Name: "b", Owner: "alice"})
+	a := mustShare(t, db, CreateOptions{Name: "a", Owner: "alice"})
+	b := mustShare(t, db, CreateOptions{Name: "b", Owner: "alice"})
 	commit(t, db, a.ID, "one", 50)
 	commit(t, db, b.ID, "one", 45)
-	if _, err := db.CommitFile(CommitInput{DropID: b.ID, Path: "two", Size: 6}); !errors.Is(err, ErrQuota) {
+	if _, err := db.CommitFile(CommitInput{ShareID: b.ID, Path: "two", Size: 6}); !errors.Is(err, ErrQuota) {
 		t.Fatalf("quota: %v", err)
 	}
 	commit(t, db, a.ID, "one", 40) // a re-upload that shrinks frees quota
 	commit(t, db, b.ID, "two", 6)
 }
 
-func TestCommitFileEnforcesCatchCapsForAnonymousSenders(t *testing.T) {
+func TestCommitFileEnforcesInboxCapsForAnonymousSenders(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	c := mustDrop(t, db, CreateOptions{Name: "inbox", Owner: "alice", Catch: true, MaxBytes: 10, MaxFiles: 2})
+	c := mustShare(t, db, CreateOptions{Name: "inbox", Owner: "alice", Inbox: true, MaxBytes: 10, MaxFiles: 2})
 	anon := func(path string, size int64) error {
-		_, err := db.CommitFile(CommitInput{DropID: c.ID, Path: path, Size: size, Anonymous: true, UploadSession: "v1"})
+		_, err := db.CommitFile(CommitInput{ShareID: c.ID, Path: path, Size: size, Anonymous: true, UploadSession: "v1"})
 		return err
 	}
 	if err := anon("a", 6); err != nil {
 		t.Fatal(err)
 	}
-	if err := anon("b", 5); !errors.Is(err, ErrCatchFull) {
+	if err := anon("b", 5); !errors.Is(err, ErrInboxFull) {
 		t.Fatalf("bytes cap: %v", err)
 	}
 	if err := anon("b", 4); err != nil {
 		t.Fatal(err)
 	}
-	if err := anon("c", 0); !errors.Is(err, ErrCatchFull) {
+	if err := anon("c", 0); !errors.Is(err, ErrInboxFull) {
 		t.Fatalf("files cap: %v", err)
 	}
 	commit(t, db, c.ID, "owner-file", 100) // the owner is not capped by the link's limits
-	got, _ := db.Drop(c.ID)
+	got, _ := db.Share(c.ID)
 	if got.Files[0].UploadSession != "v1" {
 		t.Fatalf("upload session not recorded: %+v", got.Files[0])
 	}
-	if _, err := db.UpdateDrop(c.ID, UpdateOptions{SetClosed: true, Closed: true}); err != nil {
+	if _, err := db.UpdateShare(c.ID, UpdateOptions{SetClosed: true, Closed: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := anon("d", 0); !errors.Is(err, ErrConflict) {
-		t.Fatalf("closed catch: %v", err)
+		t.Fatalf("closed inbox: %v", err)
 	}
 }
 
 func TestRemoveFilesUpdatesCountersAndRefusesUnknownPaths(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	a := commit(t, db, d.ID, "a", 1)
 	commit(t, db, d.ID, "b", 2)
 	got, slugs, err := db.RemoveFiles(d.ID, []string{"a"})
@@ -116,7 +116,7 @@ func TestRemoveFilesUpdatesCountersAndRefusesUnknownPaths(t *testing.T) {
 	if _, _, err := db.RemoveFiles(d.ID, []string{"zzz"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown path: %v", err)
 	}
-	// Create, two commits and the remove all touch one drop back to back,
+	// Create, two commits and the remove all touch one share back to back,
 	// so the journal coalesces them into a single row.
 	if n, _ := changeRows(t, db); n != 1 {
 		t.Fatalf("changes = %d, want one coalesced row", n)
@@ -126,7 +126,7 @@ func TestRemoveFilesUpdatesCountersAndRefusesUnknownPaths(t *testing.T) {
 func TestReplaceEntryDonatesTheSlug(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	old := commit(t, db, d.ID, "v1.pdf", 10)
 	commit(t, db, d.ID, "v2.pdf", 12)
 	got, err := db.ReplaceEntry(d.ID, "v2.pdf", "v1.pdf")
@@ -145,12 +145,12 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	// One removed file with the same base name donates.
-	d := mustDrop(t, db, CreateOptions{Name: "report.pdf", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "report.pdf", Owner: "alice"})
 	old := commit(t, db, d.ID, "old/report.pdf", 1)
 	commit(t, db, d.ID, "other.txt", 1)
 	commit(t, db, d.ID, "new/report.pdf", 5)
 	if err := db.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO gallery(drop_id, slug, width) VALUES(?, ?, 10)`, d.ID, old.Slug)
+		_, err := tx.Exec(`INSERT INTO gallery(share_id, slug, width) VALUES(?, ?, 10)`, d.ID, old.Slug)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	}
 	var gallerySlugs []string
 	if err := db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT slug FROM gallery WHERE drop_id = ?`, d.ID)
+		rows, err := tx.Query(`SELECT slug FROM gallery WHERE share_id = ?`, d.ID)
 		if err != nil {
 			return err
 		}
@@ -183,8 +183,8 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	if len(gallerySlugs) != 0 {
 		t.Fatalf("gallery row must go with the donated slug: %v", gallerySlugs)
 	}
-	// A sole removed file donates and the drop named after it is renamed.
-	e := mustDrop(t, db, CreateOptions{Name: "a.txt", Owner: "alice"})
+	// A sole removed file donates and the share named after it is renamed.
+	e := mustShare(t, db, CreateOptions{Name: "a.txt", Owner: "alice"})
 	sole := commit(t, db, e.ID, "a.txt", 1)
 	fresh := commit(t, db, e.ID, "b.txt", 1)
 	got, err = db.ReplaceAll(e.ID, "b.txt")
@@ -192,7 +192,7 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 		t.Fatalf("sole donation: %+v, %v", got, err)
 	}
 	// Several removed files, none matching: the fresh slug stands.
-	g := mustDrop(t, db, CreateOptions{Name: "many", Owner: "alice"})
+	g := mustShare(t, db, CreateOptions{Name: "many", Owner: "alice"})
 	commit(t, db, g.ID, "p", 1)
 	commit(t, db, g.ID, "q", 1)
 	n := commit(t, db, g.ID, "r", 1)
@@ -205,7 +205,7 @@ func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "src/index.html"})
+	d := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "src/index.html"})
 	idx := commit(t, db, d.ID, "src/index.html", 1)
 	commit(t, db, d.ID, "src/css/a.css", 1)
 	commit(t, db, d.ID, "readme", 1)
@@ -259,7 +259,7 @@ func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	d := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
 	commit(t, db, d.ID, "index.html", 1)
 	commit(t, db, d.ID, "other.html", 1)
 	got, _, err := db.RemoveFiles(d.ID, []string{"index.html"})
@@ -267,7 +267,7 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 		t.Fatalf("remove: entry = %q, %v", got.Entry, err)
 	}
 
-	e := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	e := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
 	commit(t, db, e.ID, "index.html", 1)
 	commit(t, db, e.ID, "next.html", 1)
 	got, err = db.ReplaceAll(e.ID, "next.html")
@@ -275,17 +275,17 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 		t.Fatalf("replace all: entry = %q, %v", got.Entry, err)
 	}
 
-	f := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html",
+	f := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html",
 		Files: []PendingFile{{Path: "index.html", Size: 1}}})
 	if err := db.RemovePending(f.ID, "index.html"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = db.Drop(f.ID); got.Entry != "" {
+	if got, _ = db.Share(f.ID); got.Entry != "" {
 		t.Fatalf("remove pending: entry = %q", got.Entry)
 	}
 
-	// An entry the drop still holds is left alone.
-	g := mustDrop(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	// An entry the share still holds is left alone.
+	g := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
 	commit(t, db, g.ID, "index.html", 1)
 	commit(t, db, g.ID, "spare.html", 1)
 	got, _, err = db.RemoveFiles(g.ID, []string{"spare.html"})
@@ -300,20 +300,20 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
-	if _, err := db.CommitFile(CommitInput{DropID: d.ID, Path: "a", Size: 1}); err != nil {
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	if _, err := db.CommitFile(CommitInput{ShareID: d.ID, Path: "a", Size: 1}); err != nil {
 		t.Fatal(err)
 	}
 	commit(t, db, d.ID, "b", 1)
 	// A re-upload that loses the hash clears it too.
-	if _, err := db.CommitFile(CommitInput{DropID: d.ID, Path: "b", Size: 2}); err != nil {
+	if _, err := db.CommitFile(CommitInput{ShareID: d.ID, Path: "b", Size: 2}); err != nil {
 		t.Fatal(err)
 	}
 	isNull := func(path string) bool {
 		t.Helper()
 		var null bool
 		if err := db.read(func(tx *sql.Tx) error {
-			return tx.QueryRow(`SELECT sha256 IS NULL FROM files WHERE drop_id = ? AND path = ?`, d.ID, path).Scan(&null)
+			return tx.QueryRow(`SELECT sha256 IS NULL FROM files WHERE share_id = ? AND path = ?`, d.ID, path).Scan(&null)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -338,7 +338,7 @@ func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 func TestFileAnswersOneRow(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "waiting.bin", Size: 9}}})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{{Path: "waiting.bin", Size: 9}}})
 	landed := commit(t, db, d.ID, "a.txt", 7)
 
 	got, err := db.File(d.ID, "a.txt")
@@ -356,10 +356,10 @@ func TestFileAnswersOneRow(t *testing.T) {
 		t.Fatalf("pending row = %+v", waiting)
 	}
 	if _, err := db.File(d.ID, "nothing.txt"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("a path the drop does not hold = %v, want ErrNotFound", err)
+		t.Errorf("a path the share does not hold = %v, want ErrNotFound", err)
 	}
 	if _, err := db.File("no-such-id", "a.txt"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("an unknown drop = %v, want ErrNotFound", err)
+		t.Errorf("an unknown share = %v, want ErrNotFound", err)
 	}
 	// A path no relpath check would pass never reaches the query.
 	if _, err := db.File(d.ID, "../escape"); !errors.Is(err, ErrNotFound) {
@@ -371,10 +371,10 @@ func TestFileAnswersOneRow(t *testing.T) {
 // counters, a window of the first files by path, the declared size of every
 // pending file whether or not the window holds it, and the file a slug names
 // inside or outside the window.
-func TestUploadProgressAnswersTheWholeDropFromAWindow(t *testing.T) {
+func TestUploadProgressAnswersTheWholeShareFromAWindow(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Files: []PendingFile{
 		{Path: "a", Size: 1}, {Path: "b", Size: 2}, {Path: "c", Size: 4}, {Path: "d", Size: 8}, {Path: "e", Size: 16}}})
 	commit(t, db, d.ID, "a", 1)
 	commit(t, db, d.ID, "d", 8)

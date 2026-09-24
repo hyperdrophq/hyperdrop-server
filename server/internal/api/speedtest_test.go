@@ -34,10 +34,10 @@ func (zeros) Read(p []byte) (int, error) {
 }
 
 // The probe measures the wire and nothing else: the body is counted and
-// discarded, no drop appears, and the answer says how much arrived.
+// discarded, no share appears, and the answer says how much arrived.
 func TestSpeedTestCountsAndDiscardsTheBody(t *testing.T) {
 	h := newTestAPI(t)
-	before := doReq(t, h, "GET", "/api/drops", testToken, "").Body.String()
+	before := doReq(t, h, "GET", "/api/shares", testToken, "").Body.String()
 	payload := make([]byte, 3<<20)
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatal(err)
@@ -57,8 +57,8 @@ func TestSpeedTestCountsAndDiscardsTheBody(t *testing.T) {
 	if out.Seconds < 0 {
 		t.Fatalf("seconds = %v", out.Seconds)
 	}
-	if after := doReq(t, h, "GET", "/api/drops", testToken, "").Body.String(); after != before {
-		t.Fatalf("the probe changed the drop list:\n%s\n%s", before, after)
+	if after := doReq(t, h, "GET", "/api/shares", testToken, "").Body.String(); after != before {
+		t.Fatalf("the probe changed the share list:\n%s\n%s", before, after)
 	}
 }
 

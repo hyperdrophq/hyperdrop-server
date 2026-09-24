@@ -11,19 +11,19 @@ import (
 // cannot be spelled that way.
 func uploadPath(t *testing.T, h http.Handler, id, rel string) {
 	t.Helper()
-	u := url.URL{Path: "/api/drops/" + id + "/files/" + rel}
+	u := url.URL{Path: "/api/shares/" + id + "/files/" + rel}
 	rec := doReq(t, h, "PUT", u.String(), testToken, "body of "+rel)
 	if rec.Code != 201 {
 		t.Fatalf("upload %q: %d %s", rel, rec.Code, rec.Body)
 	}
 }
 
-// rescueDrop holds one file of every shape the rescue has to cover: a
+// rescueShare holds one file of every shape the rescue has to cover: a
 // pre-encoded reserved character next to Cyrillic, a space, a #, a name that
 // literally contains %24, and a directory whose own name holds a #.
-func rescueDrop(t *testing.T, h http.Handler) string {
+func rescueShare(t *testing.T, h http.Handler) string {
 	t.Helper()
-	id := createDrop(t, h, "site")
+	id := createShare(t, h, "site")
 	for _, rel := range []string{
 		"posts/до-$10k.html",
 		"sp ace.html",
@@ -43,8 +43,8 @@ func rescueDrop(t *testing.T, h http.Handler) string {
 // names no file, so the request is rescued by decoding once more and answered
 // with a redirect to the canonical address.
 func TestSiteRescuesADoubleEncodedAddress(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
-	id := rescueDrop(t, h)
+	h := withDomain(t, "share.example.com")
+	id := rescueShare(t, h)
 
 	for _, tc := range []struct{ req, rel string }{
 		{"/site/" + id + "/posts/%D0%B4%D0%BE-%252410k.html", "posts/до-$10k.html"},
@@ -78,11 +78,11 @@ func TestSiteRescuesADoubleEncodedAddress(t *testing.T) {
 
 // A file whose NAME contains a literal %24 is found by exact match, because
 // the exact lookup runs before any rescue. The single-encoded spelling of the
-// same address decodes to lit$.html, which the drop does not hold and which a
+// same address decodes to lit$.html, which the share does not hold and which a
 // second decoding cannot change, so it is a plain 404.
 func TestSiteExactMatchBeatsTheRescue(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
-	id := rescueDrop(t, h)
+	h := withDomain(t, "share.example.com")
+	id := rescueShare(t, h)
 
 	rec := fileGet(t, h, "/site/"+id+"/lit%2524.html")
 	if rec.Code != 200 {
@@ -100,8 +100,8 @@ func TestSiteExactMatchBeatsTheRescue(t *testing.T) {
 // branch it borrows: without the slash a relative href inside the index would
 // resolve against the parent.
 func TestSiteRescuesADirectory(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
-	id := rescueDrop(t, h)
+	h := withDomain(t, "share.example.com")
+	id := rescueShare(t, h)
 
 	want := sitePath(id, "d#ir/")
 	for _, from := range []string{"/site/" + id + "/d%2523ir/", "/site/" + id + "/d%2523ir"} {
@@ -121,8 +121,8 @@ func TestSiteRescuesADirectory(t *testing.T) {
 // The rescue decodes ONCE. A triply-encoded address, and a path that names
 // nothing however it is decoded, both answer the ordinary 404.
 func TestSiteRescuesOnlyOnce(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
-	id := rescueDrop(t, h)
+	h := withDomain(t, "share.example.com")
+	id := rescueShare(t, h)
 
 	for _, p := range []string{
 		"/site/" + id + "/posts/%2525%2524.html",

@@ -7,28 +7,28 @@ import (
 	"time"
 )
 
-// Change is one journal row: which drop changed, for whom, and whether the
+// Change is one journal row: which share changed, for whom, and whether the
 // change was its deletion.
 type Change struct {
 	Seq     int64
 	Owner   string
-	DropID  string
+	ShareID string
 	Deleted bool
 	At      time.Time
 }
 
 // recordChange appends the journal row every mutation owes, inside the
-// mutation's own transaction. Consecutive changes to one drop coalesce into
-// the newest row, so a burst of commits into one drop is one row rather
+// mutation's own transaction. Consecutive changes to one share coalesce into
+// the newest row, so a burst of commits into one share is one row rather
 // than one per file: only the newest row of the whole table is a
-// candidate, which keeps the order between drops intact, and a reader
-// whose cursor sat on the replaced row re-reads that drop once.
+// candidate, which keeps the order between shares intact, and a reader
+// whose cursor sat on the replaced row re-reads that share once.
 func recordChange(tx *sql.Tx, owner, id string, deleted bool, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM changes WHERE seq = (SELECT max(seq) FROM changes)
-		AND owner = ? AND drop_id = ? AND deleted = ?`, owner, id, deleted); err != nil {
+		AND owner = ? AND share_id = ? AND deleted = ?`, owner, id, deleted); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO changes(owner, drop_id, deleted, at) VALUES(?, ?, ?, ?)`, owner, id, deleted, toNS(now))
+	_, err := tx.Exec(`INSERT INTO changes(owner, share_id, deleted, at) VALUES(?, ?, ?, ?)`, owner, id, deleted, toNS(now))
 	return err
 }
 
@@ -103,11 +103,11 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 			b = Batch{Reset: true, Next: strconv.FormatInt(head, 10)}
 			return nil
 		}
-		// Rows newer than the cursor, newest-per-drop only, in seq order,
+		// Rows newer than the cursor, newest-per-share only, in seq order,
 		// plus one to learn whether more remain.
-		q := `SELECT c.seq, c.owner, c.drop_id, c.deleted, c.at FROM changes c
+		q := `SELECT c.seq, c.owner, c.share_id, c.deleted, c.at FROM changes c
 			WHERE c.seq > ? AND c.owner = ?
-			AND NOT EXISTS (SELECT 1 FROM changes n WHERE n.drop_id = c.drop_id AND n.seq > c.seq)
+			AND NOT EXISTS (SELECT 1 FROM changes n WHERE n.share_id = c.share_id AND n.seq > c.seq)
 			ORDER BY c.seq LIMIT ?`
 		rows, err := tx.Query(q, since, owner, limit+1)
 		if err != nil {
@@ -116,7 +116,7 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 		err = eachRow(rows, func() error {
 			var c Change
 			var at int64
-			if err := rows.Scan(&c.Seq, &c.Owner, &c.DropID, &c.Deleted, &at); err != nil {
+			if err := rows.Scan(&c.Seq, &c.Owner, &c.ShareID, &c.Deleted, &at); err != nil {
 				return err
 			}
 			c.At = fromNS(at)

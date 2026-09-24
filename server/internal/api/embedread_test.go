@@ -8,11 +8,11 @@ import (
 )
 
 // unlockCookies returns the access cookies a viewer holds after entering the
-// password for a protected drop.
+// password for a protected share.
 func unlockCookies(t *testing.T, h http.Handler, id, pw string) []*http.Cookie {
 	t.Helper()
-	r := httptest.NewRequest("GET", "/drop/"+id+"?pw="+pw, nil)
-	r.Host = "drop.example.com"
+	r := httptest.NewRequest("GET", "/share/"+id+"?pw="+pw, nil)
+	r.Host = "share.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
 	cookies := rec.Result().Cookies()
@@ -22,11 +22,11 @@ func unlockCookies(t *testing.T, h http.Handler, id, pw string) []*http.Cookie {
 	return cookies
 }
 
-// createProtectedFile makes a password-protected drop holding one file and
+// createProtectedFile makes a password-protected share holding one file and
 // returns its id and the file's slug.
 func createProtectedFile(t *testing.T, h http.Handler, pw, name, content string) (string, string) {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"secret","password":"`+pw+`"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"`+pw+`"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
@@ -35,11 +35,11 @@ func createProtectedFile(t *testing.T, h http.Handler, pw, name, content string)
 	return cr.ID, uploadGetSlug(t, h, cr.ID, name, content)
 }
 
-// fileReq builds a GET for a drop's file on the FILE origin with the given
+// fileReq builds a GET for a share's file on the FILE origin with the given
 // fetch metadata and access cookies.
 func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 	r := httptest.NewRequest("GET", path, nil)
-	r.Host = "files.drop.example.com"
+	r.Host = "files.share.example.com"
 	if dest != "" {
 		r.Header.Set("Sec-Fetch-Dest", dest)
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -54,15 +54,15 @@ func fileReq(path, dest, mode string, cookies []*http.Cookie) *http.Request {
 }
 
 // Every user's uploads are served from ONE origin, files.<domain>. So an
-// uploaded .html is same-origin with every other drop's payload, and the
+// uploaded .html is same-origin with every other share's payload, and the
 // viewer's access cookie rides along on the subresource loads that page can
 // make. An <iframe> (or a <script>) is a document context the embedding page
 // reads directly, so those request shapes never get a protected file's bytes.
 //
 // The other half of the answer is the sandbox below, which takes away the
 // same-origin privilege that makes any of these readable at all.
-func TestUploadedPageCannotReadAnUnlockedDropAsADocumentSubresource(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+func TestUploadedPageCannotReadAnUnlockedShareAsADocumentSubresource(t *testing.T) {
+	h := withDomain(t, "share.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -76,10 +76,10 @@ func TestUploadedPageCannotReadAnUnlockedDropAsADocumentSubresource(t *testing.T
 	}
 }
 
-// A fetch()/XHR is not how a person opens a drop, and it is the most direct
+// A fetch()/XHR is not how a person opens a share, and it is the most direct
 // read an uploaded page can attempt.
 func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -93,14 +93,14 @@ func TestScriptedFetchOnTheFileOriginIsRefused(t *testing.T) {
 }
 
 // An uploaded page runs on the file origin, so its script is same-origin with
-// every other drop's bytes. The sandbox puts it in an OPAQUE origin instead:
+// every other share's bytes. The sandbox puts it in an OPAQUE origin instead:
 // it can still render and run its own script, but it cannot read a response
 // from files.<domain> through any channel: not an iframe's document, not a
 // canvas, not a credentialed fetch. allow-same-origin would hand that
 // privilege straight back and must never appear.
 func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"pages"}`)
+	h := withDomain(t, "share.example.com")
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"pages"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 
@@ -124,8 +124,8 @@ func TestUploadedDocumentTypesAreSandboxed(t *testing.T) {
 // for no gain: only content a browser can turn into a document can read
 // anything.
 func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"files"}`)
+	h := withDomain(t, "share.example.com")
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"files"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 
@@ -139,10 +139,10 @@ func TestOrdinaryFilesAreNotSandboxed(t *testing.T) {
 	}
 }
 
-// A navigation is how a person actually opens a drop, the control for the
+// A navigation is how a person actually opens a share, the control for the
 // tests above.
 func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -162,7 +162,7 @@ func TestNavigationWithAValidCookieStillGetsTheFile(t *testing.T) {
 // an ordinary download of a protected file. A fetch()/XHR is never
 // mode=navigate, so the pair separates them.
 func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -176,7 +176,7 @@ func TestSavingAProtectedLinkToDiskKeepsTheCookie(t *testing.T) {
 // A client with no Sec-Fetch headers at all (curl, an old browser, the app
 // itself) must keep working: the headers are a hint, not an authorisation.
 func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id, slug := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
@@ -187,18 +187,18 @@ func TestPlainClientWithNoSecFetchHeadersStillGetsTheFile(t *testing.T) {
 	}
 }
 
-// The listing and waiting pages poll their own drop's status with fetch(),
+// The listing and waiting pages poll their own share's status with fetch(),
 // which is `dest: empty, mode: cors`. That request is on the APP origin, where
 // nothing but our own pages is ever served, so refusing it as "scripted" only
-// breaks the poll: it 401s, the page reloads on 401, and a protected drop
+// breaks the poll: it 401s, the page reloads on 401, and a protected share
 // with an upload still running reloads itself every 1.5 s.
 func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 	cookies := unlockCookies(t, h, id, "pw123")
 
-	r := httptest.NewRequest("GET", "/drop/"+id+"/status", nil)
-	r.Host = "drop.example.com"
+	r := httptest.NewRequest("GET", "/share/"+id+"/status", nil)
+	r.Host = "share.example.com"
 	r.Header.Set("Sec-Fetch-Dest", "empty")
 	r.Header.Set("Sec-Fetch-Mode", "cors")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -215,11 +215,11 @@ func TestStatusPollFromOurOwnPageKeepsTheCookie(t *testing.T) {
 // …and without the cookie it still refuses, or the password would be
 // bypassable by asking for the JSON instead of the page.
 func TestStatusPollWithoutACookieIsStillRefused(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id, _ := createProtectedFile(t, h, "pw123", "a.txt", "TOP-SECRET-PAYLOAD")
 
-	r := httptest.NewRequest("GET", "/drop/"+id+"/status", nil)
-	r.Host = "drop.example.com"
+	r := httptest.NewRequest("GET", "/share/"+id+"/status", nil)
+	r.Host = "share.example.com"
 	r.Header.Set("Sec-Fetch-Dest", "empty")
 	r.Header.Set("Sec-Fetch-Mode", "cors")
 	rec := httptest.NewRecorder()

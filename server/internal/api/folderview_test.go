@@ -107,26 +107,26 @@ func TestFolderViewExplicitFolders(t *testing.T) {
 	}
 }
 
-// Folder links keep the drop's immutable address and carry the folder in
-// the query only; files=1 rides along so a gallery or site drop keeps
+// Folder links keep the share's immutable address and carry the folder in
+// the query only; files=1 rides along so a gallery or site share keeps
 // listing.
 func TestFolderHrefAndCrumbs(t *testing.T) {
-	if got := folderHref("abc", "", false); got != "/drop/abc" {
+	if got := folderHref("abc", "", false); got != "/share/abc" {
 		t.Errorf("root href = %q", got)
 	}
-	if got := folderHref("abc", "a b/c&d", false); got != "/drop/abc?dir=a+b%2Fc%26d" {
+	if got := folderHref("abc", "a b/c&d", false); got != "/share/abc?dir=a+b%2Fc%26d" {
 		t.Errorf("escaped href = %q", got)
 	}
-	if got := folderHref("abc", "", true); got != "/drop/abc?files=1" {
+	if got := folderHref("abc", "", true); got != "/share/abc?files=1" {
 		t.Errorf("root href with files = %q", got)
 	}
-	if got := folderHref("abc", "a", true); got != "/drop/abc?dir=a&files=1" {
+	if got := folderHref("abc", "a", true); got != "/share/abc?dir=a&files=1" {
 		t.Errorf("folder href with files = %q", got)
 	}
 	crumbs := crumbsFor("abc", "vacation", "2024/beach", true)
 	want := []crumb{
-		{Name: "vacation", Href: "/drop/abc?files=1"},
-		{Name: "2024", Href: "/drop/abc?dir=2024&files=1"},
+		{Name: "vacation", Href: "/share/abc?files=1"},
+		{Name: "2024", Href: "/share/abc?dir=2024&files=1"},
 		{Name: "beach", Href: ""},
 	}
 	if !reflect.DeepEqual(crumbs, want) {

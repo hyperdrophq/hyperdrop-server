@@ -3,14 +3,14 @@ package api
 import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // migration is the server-to-server migration surface: the SOURCE's control
 // endpoints (start, cutover, rollback, finish) and the DESTINATION's import
-// ones (blobs, drops, users, identity, finalize).
+// ones (blobs, shares, users, identity, finalize).
 //
 // Its own type because its state is its own. A destination's open import
 // session and a source's single in-flight controller mean nothing to any other
@@ -24,7 +24,7 @@ import (
 // state and the rate limiters are simply not reachable.
 type migration struct {
 	db      *metadb.DB
-	fs      *dropfs.FS
+	fs      *sharefs.FS
 	dom     *domain.Manager
 	ddns    *ddns.Updater
 	version string

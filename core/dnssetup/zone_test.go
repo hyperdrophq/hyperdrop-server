@@ -6,9 +6,9 @@ func TestSplitZone(t *testing.T) {
 	cases := []struct {
 		fqdn, zone, host string
 	}{
-		{"drop.example.com", "example.com.", "drop"},
+		{"share.example.com", "example.com.", "share"},
 		{"example.com", "example.com.", "@"},
-		{"Drop.Example.COM.", "example.com.", "drop"},
+		{"Share.Example.COM.", "example.com.", "share"},
 		{"a.b.example.co.uk", "example.co.uk.", "a.b"},
 		{"bücher.example.com", "example.com.", "xn--bcher-kva"},
 	}

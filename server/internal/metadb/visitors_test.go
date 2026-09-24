@@ -6,10 +6,10 @@ import (
 
 func tok(b byte) [32]byte { var t [32]byte; t[0] = b; return t }
 
-func TestRecordVisitsCountsDistinctTokensAndJournalsOncePerDrop(t *testing.T) {
+func TestRecordVisitsCountsDistinctTokensAndJournalsOncePerShare(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	before, err := db.Cursor()
 	if err != nil {
 		t.Fatal(err)
@@ -17,7 +17,7 @@ func TestRecordVisitsCountsDistinctTokensAndJournalsOncePerDrop(t *testing.T) {
 	if err := db.RecordVisits([]Visit{{d.ID, tok(1)}, {d.ID, tok(1)}, {d.ID, tok(2)}}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.Drop(d.ID)
+	got, err := db.Share(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestRecordVisitsCountsDistinctTokensAndJournalsOncePerDrop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b.Changes) != 1 || b.Changes[0].DropID != d.ID {
+	if len(b.Changes) != 1 || b.Changes[0].ShareID != d.ID {
 		t.Fatalf("journal after one flush = %+v, want one row for %s", b.Changes, d.ID)
 	}
 	// A token already counted writes nothing and journals nothing.
@@ -44,21 +44,21 @@ func TestRecordVisitsCountsDistinctTokensAndJournalsOncePerDrop(t *testing.T) {
 	}
 }
 
-func TestRecordVisitsSkipsAGoneDropAndStopsAtTheCap(t *testing.T) {
+func TestRecordVisitsSkipsAGoneShareAndStopsAtTheCap(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
-	// A drop deleted between the note and the flush must not fail the batch.
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	// A share deleted between the note and the flush must not fail the batch.
 	if err := db.RecordVisits([]Visit{{"zzzzzzzzzz", tok(9)}, {d.ID, tok(1)}}); err != nil {
-		t.Fatalf("a gone drop in the batch: %v", err)
+		t.Fatalf("a gone share in the batch: %v", err)
 	}
-	old := MaxVisitorsPerDrop
-	MaxVisitorsPerDrop = 2
-	t.Cleanup(func() { MaxVisitorsPerDrop = old })
+	old := MaxVisitorsPerShare
+	MaxVisitorsPerShare = 2
+	t.Cleanup(func() { MaxVisitorsPerShare = old })
 	if err := db.RecordVisits([]Visit{{d.ID, tok(2)}, {d.ID, tok(3)}, {d.ID, tok(4)}}); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := db.Drop(d.ID)
+	got, _ := db.Share(d.ID)
 	if got.Visitors != 2 {
 		t.Fatalf("Visitors past the cap = %d, want 2", got.Visitors)
 	}

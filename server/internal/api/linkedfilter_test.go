@@ -24,11 +24,11 @@ type linkedView struct {
 	} `json:"linked"`
 }
 
-// Removing one file of a shared folder hides it from the drop and kills its
+// Removing one file of a shared folder hides it from the share and kills its
 // link, touches nothing on disk, and can be undone by showing it again.
 func TestHidingALinkedFileThroughPatch(t *testing.T) {
 	h, _, vol := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024","name":"trip"}`)
 	var made linkedView
 	unmarshal(t, rec, &made)
 	slugA := ""
@@ -44,7 +44,7 @@ func TestHidingALinkedFileThroughPatch(t *testing.T) {
 		t.Fatalf("download before: %d", rec.Code)
 	}
 
-	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`)
 	if rec.Code != 200 {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
@@ -64,7 +64,7 @@ func TestHidingALinkedFileThroughPatch(t *testing.T) {
 		t.Fatal("the file on disk was touched")
 	}
 
-	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"linked":{"photo/2024":{"show":["a.jpg"]}}}`)
 	// A fresh struct: linked is omitempty, and decoding into `after` would
 	// keep its stale map when the key is absent.
@@ -82,21 +82,21 @@ func TestHidingALinkedFileThroughPatch(t *testing.T) {
 // says it is fixed.
 func TestFixingALinkedFolderThroughPatch(t *testing.T) {
 	h, _, vol := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024","name":"trip"}`)
 	var made linkedView
 	unmarshal(t, rec, &made)
-	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"linked":{"photo/2024":{"fixed":true}}}`)
 	if rec.Code != 200 {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
 	}
 	os.WriteFile(filepath.Join(vol, "photo/2024/c.jpg"), []byte("c"), 0o644)
 	var got linkedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &got)
 	if len(got.Files) != 2 || !got.Linked["photo/2024"].Fixed {
 		t.Fatalf("got %+v, want two files and fixed", got)
 	}
-	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"linked":{"photo/2024":{"fixed":false}}}`)
 	var live linkedView
 	unmarshal(t, rec, &live)
@@ -107,32 +107,32 @@ func TestFixingALinkedFolderThroughPatch(t *testing.T) {
 
 func TestLinkedEditRefusals(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024","name":"trip"}`)
 	var made linkedView
 	unmarshal(t, rec, &made)
-	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"linked":{"photo/2099":{"hide":["x"]}}}`)
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "not-a-source") {
 		t.Fatalf("unknown source: %d %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"catch":true,"name":"in"}`)
-	var catch struct{ ID string }
-	unmarshal(t, rec, &catch)
-	rec = doReq(t, h, "PATCH", "/api/drops/"+catch.ID, testToken,
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"receive":true,"name":"in"}`)
+	var inbox struct{ ID string }
+	unmarshal(t, rec, &inbox)
+	rec = doReq(t, h, "PATCH", "/api/shares/"+inbox.ID, testToken,
 		`{"linked":{"photo/2024":{"hide":["x"]}}}`)
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "source-exclusive") {
-		t.Fatalf("catch: %d %s", rec.Code, rec.Body)
+		t.Fatalf("inbox: %d %s", rec.Code, rec.Body)
 	}
 }
 
 // Removing a file from a folder that is already FIXED takes it off what the
-// drop shows, the same way it does on a live one, and the source stays fixed.
+// share shows, the same way it does on a live one, and the source stays fixed.
 func TestHidingOnAFixedSourceRemovesTheEntryAndKeepsItFixed(t *testing.T) {
 	h, _, vol := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024","name":"trip"}`)
 	var made linkedView
 	unmarshal(t, rec, &made)
-	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"linked":{"photo/2024":{"fixed":true,"hide":["a.jpg"]}}}`)
 	var after linkedView
 	unmarshal(t, rec, &after)
@@ -146,36 +146,36 @@ func TestHidingOnAFixedSourceRemovesTheEntryAndKeepsItFixed(t *testing.T) {
 		t.Fatalf("linked = %+v, want fixed", after.Linked)
 	}
 	// Fixed still means fixed: a file arriving in the folder afterwards is
-	// not in the list the drop was fixed with.
+	// not in the list the share was fixed with.
 	os.WriteFile(filepath.Join(vol, "photo/2024/c.jpg"), []byte("c"), 0o644)
 	var got linkedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &got)
 	if len(got.Files) != 1 || got.Files[0].Path != "b.jpg" {
 		t.Fatalf("files = %+v, want b.jpg alone", got.Files)
 	}
 }
 
-// Each source of a drop shows its own walk minus its OWN filter: one fixed
-// and one live in the same drop stay that way.
+// Each source of a share shows its own walk minus its OWN filter: one fixed
+// and one live in the same share stay that way.
 func TestTwoSourcesFilterIndependently(t *testing.T) {
 	h, _, vol := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
-		`{"sources":["photo/2024","public-drop"],"name":"two"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"sources":["photo/2024","public-share"],"name":"two"}`)
 	var made linkedView
 	unmarshal(t, rec, &made)
 	if rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
-		`{"linked":{"public-drop":{"fixed":true},"photo/2024":{"hide":["a.jpg"]}}}`)
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
+		`{"linked":{"public-share":{"fixed":true},"photo/2024":{"hide":["a.jpg"]}}}`)
 	if rec.Code != 200 {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
 	}
-	os.WriteFile(filepath.Join(vol, "public-drop/late.html"), []byte("late"), 0o644)
+	os.WriteFile(filepath.Join(vol, "public-share/late.html"), []byte("late"), 0o644)
 	os.WriteFile(filepath.Join(vol, "photo/2024/c.jpg"), []byte("c"), 0o644)
 	var got linkedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
-	want := map[string]bool{"2024/b.jpg": true, "2024/c.jpg": true, "public-drop/index.html": true}
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &got)
+	want := map[string]bool{"2024/b.jpg": true, "2024/c.jpg": true, "public-share/index.html": true}
 	if len(got.Files) != len(want) {
 		t.Fatalf("files = %+v, want %v", got.Files, want)
 	}
@@ -184,35 +184,35 @@ func TestTwoSourcesFilterIndependently(t *testing.T) {
 			t.Fatalf("files = %+v, want %v", got.Files, want)
 		}
 	}
-	if !got.Linked["public-drop"].Fixed || got.Linked["photo/2024"].Hidden != 1 {
+	if !got.Linked["public-share"].Fixed || got.Linked["photo/2024"].Hidden != 1 {
 		t.Fatalf("linked = %+v", got.Linked)
 	}
 }
 
-// A source that leaves the drop takes its gallery tiles with it: the rows
+// A source that leaves the share takes its gallery tiles with it: the rows
 // in the sources transaction, the thumbs/<slug>.jpg sidecars after it. The
 // staying source keeps its tile.
 func TestARemovedSourceTakesItsTiles(t *testing.T) {
 	h, b, _ := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
-		`{"sources":["photo/2024","public-drop"],"name":"two"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
+		`{"sources":["photo/2024","public-share"],"name":"two"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
 	var made linkedView
 	unmarshal(t, rec, &made)
 	var got linkedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &got)
 	slugs := map[string]string{}
 	for _, f := range got.Files {
 		slugs[f.Path] = f.Slug
 	}
-	stay, gone := slugs["2024/b.jpg"], slugs["public-drop/index.html"]
+	stay, gone := slugs["2024/b.jpg"], slugs["public-share/index.html"]
 	if stay == "" || gone == "" {
 		t.Fatalf("files = %+v", got.Files)
 	}
 	for _, slug := range []string{stay, gone} {
-		if rec := doReq(t, h, "PUT", "/api/drops/"+made.ID+"/thumbs/"+slug, testToken,
+		if rec := doReq(t, h, "PUT", "/api/shares/"+made.ID+"/thumbs/"+slug, testToken,
 			string(aJPEG(t, 8, 6))); rec.Code != 204 {
 			t.Fatalf("thumb %s: %d %s", slug, rec.Code, rec.Body)
 		}
@@ -221,7 +221,7 @@ func TestARemovedSourceTakesItsTiles(t *testing.T) {
 		stay: {Width: 8, Height: 6}, gone: {Width: 8, Height: 6}}); err != nil {
 		t.Fatal(err)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"sources":["photo/2024"]}`); rec.Code != 200 {
 		t.Fatalf("sources: %d %s", rec.Code, rec.Body)
 	}
@@ -241,25 +241,25 @@ func TestARemovedSourceTakesItsTiles(t *testing.T) {
 	}
 }
 
-// A source that leaves the drop takes its filter with it, so the same folder
+// A source that leaves the share takes its filter with it, so the same folder
 // added back later shows everything it holds.
 func TestReplacingSourcesForgetsTheirFilters(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"source":"photo/2024","name":"trip"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"source":"photo/2024","name":"trip"}`)
 	var made linkedView
 	unmarshal(t, rec, &made)
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 		`{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`); rec.Code != 200 {
 		t.Fatalf("hide: %d %s", rec.Code, rec.Body)
 	}
-	for _, sources := range []string{`["public-drop"]`, `["photo/2024"]`} {
-		if rec := doReq(t, h, "PATCH", "/api/drops/"+made.ID, testToken,
+	for _, sources := range []string{`["public-share"]`, `["photo/2024"]`} {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
 			`{"sources":`+sources+`}`); rec.Code != 200 {
 			t.Fatalf("sources %s: %d %s", sources, rec.Code, rec.Body)
 		}
 	}
 	var got linkedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, testToken, ""), &got)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &got)
 	if len(got.Files) != 2 || len(got.Linked) != 0 {
 		t.Fatalf("got %+v, want the folder live again", got)
 	}
@@ -270,7 +270,7 @@ func TestReplacingSourcesForgetsTheirFilters(t *testing.T) {
 // truncated answer would claim to be the folder.
 func TestALinkedFilterIsRefusedRatherThanTruncated(t *testing.T) {
 	h, b, vol := linkedTestAPI(t)
-	id := linkedDrop(t, b, "photo/2024")
+	id := linkedShare(t, b, "photo/2024")
 	hide := make([]string, metadb.MaxFilterPaths+1)
 	for i := range hide {
 		hide[i] = fmt.Sprintf("gone/%d.txt", i)
@@ -280,7 +280,7 @@ func TestALinkedFilterIsRefusedRatherThanTruncated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, string(body))
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, string(body))
 	if rec.Code != 413 || errCode(t, rec.Body.String()) != "linked-filter-too-big" {
 		t.Fatalf("hide past the cap: %d %s", rec.Code, rec.Body)
 	}
@@ -294,8 +294,8 @@ func TestALinkedFilterIsRefusedRatherThanTruncated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	huge := linkedDrop(t, b, "photo/big")
-	rec = doReq(t, h, "PATCH", "/api/drops/"+huge, testToken,
+	huge := linkedShare(t, b, "photo/big")
+	rec = doReq(t, h, "PATCH", "/api/shares/"+huge, testToken,
 		`{"linked":{"photo/big":{"fixed":true}}}`)
 	if rec.Code != 400 || errCode(t, rec.Body.String()) != "source-too-big-to-fix" {
 		t.Fatalf("fixing a folder the walk cannot hold: %d %s", rec.Code, rec.Body)

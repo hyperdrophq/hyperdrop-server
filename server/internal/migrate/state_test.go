@@ -22,10 +22,10 @@ func TestLoadStateMissingFileIsIdle(t *testing.T) {
 func TestSaveLoadStateRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "migration.json")
 	want := State{
-		Phase: PhaseBulk, DestBaseURL: "https://drop.example.com",
+		Phase: PhaseBulk, DestBaseURL: "https://share.example.com",
 		DestToken: "hd_m_secret", DestServerID: "977cef5092ebdaa5",
 		ReadOnly: true, BytesDone: 5, BytesTotal: 10, FilesDone: 1, FilesTotal: 4,
-		CurrentDrop: "aB3kD9xQm2",
+		CurrentShare: "aB3kD9xQm2",
 	}
 	if err := SaveState(path, want); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestSaveLoadStateRoundTrip(t *testing.T) {
 	if got.Phase != want.Phase || got.DestBaseURL != want.DestBaseURL ||
 		got.DestToken != want.DestToken || got.DestServerID != want.DestServerID ||
 		!got.ReadOnly || got.BytesDone != 5 || got.FilesTotal != 4 ||
-		got.CurrentDrop != want.CurrentDrop {
+		got.CurrentShare != want.CurrentShare {
 		t.Fatalf("round trip lost fields: %+v", got)
 	}
 }

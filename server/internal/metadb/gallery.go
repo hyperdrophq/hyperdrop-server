@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"time"
 
-	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/shareid"
 )
 
 // GalleryItem is one file's poster-side metadata, keyed by slug.
@@ -13,12 +13,12 @@ type GalleryItem struct {
 	TakenAt                   *time.Time
 }
 
-// SetGallery merges items into the drop's gallery metadata. A slug that
+// SetGallery merges items into the share's gallery metadata. A slug that
 // names no file is ignored rather than refused: the app backfills tiles for
 // files that may have been replaced meanwhile.
-func (db *DB) SetGallery(dropID string, items map[string]GalleryItem) error {
+func (db *DB) SetGallery(shareID string, items map[string]GalleryItem) error {
 	return db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
@@ -33,39 +33,39 @@ func (db *DB) SetGallery(dropID string, items map[string]GalleryItem) error {
 			if it.DurationMS > 0 {
 				ms = it.DurationMS
 			}
-			if _, err := tx.Exec(`INSERT INTO gallery(drop_id, slug, width, height, duration_ms, taken_at)
+			if _, err := tx.Exec(`INSERT INTO gallery(share_id, slug, width, height, duration_ms, taken_at)
 				SELECT ?, ?, ?, ?, ?, ?
-				WHERE EXISTS (SELECT 1 FROM files WHERE drop_id = ? AND slug = ?)
-				   OR EXISTS (SELECT 1 FROM linked_slugs WHERE drop_id = ? AND slug = ?)
-				ON CONFLICT(drop_id, slug) DO UPDATE SET width = excluded.width, height = excluded.height,
+				WHERE EXISTS (SELECT 1 FROM files WHERE share_id = ? AND slug = ?)
+				   OR EXISTS (SELECT 1 FROM linked_slugs WHERE share_id = ? AND slug = ?)
+				ON CONFLICT(share_id, slug) DO UPDATE SET width = excluded.width, height = excluded.height,
 				duration_ms = excluded.duration_ms, taken_at = excluded.taken_at`,
-				dropID, slug, w, hh, ms, toNSPtr(it.TakenAt), dropID, slug, dropID, slug); err != nil {
+				shareID, slug, w, hh, ms, toNSPtr(it.TakenAt), shareID, slug, shareID, slug); err != nil {
 				return err
 			}
 		}
-		return recordChange(tx, h.owner, dropID, false, time.Now())
+		return recordChange(tx, h.owner, shareID, false, time.Now())
 	})
 }
 
-// pruneGalleryRows drops every gallery row whose slug names nothing the drop
-// holds any more. A drop holds two kinds of slug: its own files', and its
+// pruneGalleryRows removes every gallery row whose slug names nothing the share
+// holds any more. A share holds two kinds of slug: its own files', and its
 // linked entries', which are minted beside the walk and live in linked_slugs.
 // A prune that read `files` alone would take a NAS gallery's rows with it the
-// first time any file left the drop.
-func pruneGalleryRows(tx *sql.Tx, dropID string) error {
-	_, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ?
-		AND slug NOT IN (SELECT slug FROM files WHERE drop_id = ?)
-		AND slug NOT IN (SELECT slug FROM linked_slugs WHERE drop_id = ?)`, dropID, dropID, dropID)
+// first time any file left the share.
+func pruneGalleryRows(tx *sql.Tx, shareID string) error {
+	_, err := tx.Exec(`DELETE FROM gallery WHERE share_id = ?
+		AND slug NOT IN (SELECT slug FROM files WHERE share_id = ?)
+		AND slug NOT IN (SELECT slug FROM linked_slugs WHERE share_id = ?)`, shareID, shareID, shareID)
 	return err
 }
 
-func (db *DB) Gallery(dropID string) (items map[string]GalleryItem, err error) {
-	if !dropid.ValidID(dropID) {
+func (db *DB) Gallery(shareID string) (items map[string]GalleryItem, err error) {
+	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
 	items = map[string]GalleryItem{}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT slug, width, height, duration_ms, taken_at FROM gallery WHERE drop_id = ?`, dropID)
+		rows, err := tx.Query(`SELECT slug, width, height, duration_ms, taken_at FROM gallery WHERE share_id = ?`, shareID)
 		if err != nil {
 			return err
 		}

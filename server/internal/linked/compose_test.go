@@ -96,7 +96,7 @@ func TestComposeSkipsAnUnreadableSourceAndIsUnreadableOnlyWhenAllAre(t *testing.
 
 	l, readable := Compose(roots, []SourceSpec{{Path: "share/photos"}, {Path: "share/missing"}}, MaxWalk)
 	if !readable {
-		t.Fatal("one unreadable source made the whole drop unreadable")
+		t.Fatal("one unreadable source made the whole share unreadable")
 	}
 	if got := rels(l.Entries); got != "photos/a.jpg,photos/b.jpg,photos/sub/c.jpg" {
 		t.Errorf("entries = %q", got)
@@ -145,7 +145,7 @@ func TestCollidesFollowsTheUploadRule(t *testing.T) {
 	}
 
 	if Collides(roots, nil, false, "a.jpg") {
-		t.Error("a drop with no source collided with something")
+		t.Error("a share with no source collided with something")
 	}
 }
 

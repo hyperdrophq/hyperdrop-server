@@ -13,7 +13,7 @@ import (
 
 func moveReq(t *testing.T, h http.Handler, id, token, from, to string) (int, string) {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/drops/"+id+"/move", token,
+	rec := doReq(t, h, "POST", "/api/shares/"+id+"/move", token,
 		`{"from":"`+from+`","to":"`+to+`"}`)
 	return rec.Code, rec.Body.String()
 }
@@ -22,7 +22,7 @@ func moveReq(t *testing.T, h http.Handler, id, token, from, to string) (int, str
 // same bytes, and the listing shows the new path only.
 func TestMoveFileKeepsItsLink(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "docs")
+	id := createShare(t, h, "docs")
 	slug := uploadGetSlug(t, h, id, "a.txt", "aaa")
 	uploadGetSlug(t, h, id, "docs/b.txt", "bbb")
 
@@ -43,31 +43,31 @@ func TestMoveFileKeepsItsLink(t *testing.T) {
 }
 
 // A folder moves as one: its entries re-root, and the entry page follows,
-// so the drop link keeps opening the page at its new place.
+// so the share link keeps opening the page at its new place.
 func TestMoveFolderCarriesTheEntryPage(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createDrop(t, h, "site")
+	id := createShare(t, h, "site")
 	uploadGetSlug(t, h, id, "site/index.html", "<html></html>")
 	uploadGetSlug(t, h, id, "site/style.css", "body{}")
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"entry":"site/index.html"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"entry":"site/index.html"}`); rec.Code != 200 {
 		t.Fatalf("set entry = %d %s", rec.Code, rec.Body)
 	}
 	if code, body := moveReq(t, h, id, testToken, "site", "www/site"); code != 200 {
 		t.Fatalf("move = %d %s", code, body)
 	}
-	d, err := b.DB.Drop(id)
+	d, err := b.DB.Share(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d.Entry != "www/site/index.html" {
 		t.Errorf("entry = %q, want www/site/index.html", d.Entry)
 	}
-	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if rec.Code != http.StatusFound && rec.Code != http.StatusSeeOther && rec.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("drop link = %d, want a redirect to the page", rec.Code)
+		t.Fatalf("share link = %d, want a redirect to the page", rec.Code)
 	}
 	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "www/site/index.html") {
-		t.Errorf("drop link redirects to %q", loc)
+		t.Errorf("share link redirects to %q", loc)
 	}
 }
 
@@ -75,7 +75,7 @@ func TestMoveFolderCarriesTheEntryPage(t *testing.T) {
 // so the move is rows alone and must still answer 200.
 func TestMoveAFolderThatOnlyExistsAsARecord(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "docs")
+	id := createShare(t, h, "docs")
 	if code, body := mkdirReq(t, h, id, testToken, "empty"); code != 200 {
 		t.Fatalf("create folder = %d %s", code, body)
 	}
@@ -92,9 +92,9 @@ func TestMoveFileRefusals(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
 	bob := seedUser(t, um, "bob")
-	id := createDropAs(t, h, alice, `{"name":"docs","files":[{"path":"later.bin","size":3}]}`)
+	id := createShareAs(t, h, alice, `{"name":"docs","files":[{"path":"later.bin","size":3}]}`)
 	for _, rel := range []string{"a.txt", "docs/a.txt", "docs/sub/c.txt"} {
-		if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+rel, alice, "x"); rec.Code != 201 {
+		if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+rel, alice, "x"); rec.Code != 201 {
 			t.Fatalf("upload %s = %d", rel, rec.Code)
 		}
 	}
@@ -103,12 +103,12 @@ func TestMoveFileRefusals(t *testing.T) {
 		code                  int
 		want                  string
 	}{
-		{"someone else's drop", bob, "a.txt", "docs/x.txt", 404, "not-found"},
+		{"someone else's share", bob, "a.txt", "docs/x.txt", 404, "not-found"},
 		{"unknown file", alice, "nope.txt", "docs/nope.txt", 404, "not-found"},
 		{"into itself", alice, "docs", "docs/sub", 400, "into-itself"},
 		{"onto an existing file", alice, "a.txt", "docs/a.txt", 400, "path-taken"},
 		{"onto an existing folder", alice, "docs/sub", "docs", 400, "path-taken"},
-		{"still uploading", alice, "later.bin", "docs/later.bin", 409, "drop-incomplete"},
+		{"still uploading", alice, "later.bin", "docs/later.bin", 409, "share-incomplete"},
 		{"unclean path", alice, "a.txt", "../a.txt", 400, "clean relative"},
 		{"empty destination", alice, "a.txt", "", 400, "clean relative"},
 	} {
@@ -118,7 +118,7 @@ func TestMoveFileRefusals(t *testing.T) {
 		}
 	}
 	// Bad JSON is a 400 too.
-	if rec := doReq(t, h, "POST", "/api/drops/"+id+"/move", alice, "{"); rec.Code != 400 {
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/move", alice, "{"); rec.Code != 400 {
 		t.Errorf("bad json = %d", rec.Code)
 	}
 }
@@ -126,7 +126,7 @@ func TestMoveFileRefusals(t *testing.T) {
 // The wire rule: a decomposed spelling names the same stored file.
 func TestMoveFileNormalizesBothPaths(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "docs")
+	id := createShare(t, h, "docs")
 	slug := uploadGetSlug(t, h, id, "café.txt", "c")
 	uploadGetSlug(t, h, id, "docs/keep.txt", "k")
 	code, body := moveReq(t, h, id, testToken, "café.txt", "docs/café.txt")
@@ -139,7 +139,7 @@ func TestMoveFileNormalizesBothPaths(t *testing.T) {
 // them, and a destination the source names is refused like an upload.
 func TestMoveFileRespectsTheSource(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"sources":["photo/2024"],"files":[{"path":"notes.txt","size":5},{"path":"docs/more.txt","size":1}],"name":"mix"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
@@ -149,7 +149,7 @@ func TestMoveFileRespectsTheSource(t *testing.T) {
 	}
 	unmarshal(t, rec, &out)
 	for rel, body := range map[string]string{"notes.txt": "hello", "docs/more.txt": "m"} {
-		if rec := doReq(t, h, "PUT", "/api/drops/"+out.ID+"/files/"+rel, testToken, body); rec.Code/100 != 2 {
+		if rec := doReq(t, h, "PUT", "/api/shares/"+out.ID+"/files/"+rel, testToken, body); rec.Code/100 != 2 {
 			t.Fatalf("put %s: %d %s", rel, rec.Code, rec.Body)
 		}
 	}
@@ -158,7 +158,7 @@ func TestMoveFileRespectsTheSource(t *testing.T) {
 		code           int
 		want           string
 	}{
-		{"a linked file", "a.jpg", "docs/a.jpg", 409, "drop-linked"},
+		{"a linked file", "a.jpg", "docs/a.jpg", 409, "share-linked"},
 		{"onto a linked file", "notes.txt", "a.jpg", 400, "path-taken"},
 		{"a folder holding the linked files", "docs", "photo", 200, ""},
 	} {
@@ -175,7 +175,7 @@ func TestMoveFileRespectsTheSource(t *testing.T) {
 }
 
 // A gallery of a server folder tiles the folder's own entries, whose slugs
-// live in slugs.json rather than the drop's file rows: the thumbnail route must
+// live in slugs.json rather than the share's file rows: the thumbnail route must
 // recognise them, or the app's backfill of tiles answers 404 for every one.
 func TestThumbAcceptsALinkedEntry(t *testing.T) {
 	vol := seedLinkedVolume(t)
@@ -185,7 +185,7 @@ func TestThumbAcceptsALinkedEntry(t *testing.T) {
 	}
 	b := testBackendWithRoots(t, roots)
 	h := New(b, "2.0.0", testDomain(t), nil)
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{"photo/2024"}})
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestThumbAcceptsALinkedEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	slug := slugs["a.jpg"]
-	rec := doReq(t, h, "PUT", "/api/drops/"+d.ID+"/thumbs/"+slug, testToken, string(aJPEG(t, 32, 24)))
+	rec := doReq(t, h, "PUT", "/api/shares/"+d.ID+"/thumbs/"+slug, testToken, string(aJPEG(t, 32, 24)))
 	if rec.Code != 204 {
 		t.Fatalf("put thumb for a linked entry = %d %s", rec.Code, rec.Body)
 	}
@@ -204,14 +204,14 @@ func TestThumbAcceptsALinkedEntry(t *testing.T) {
 	}
 }
 
-// The rows move first, so a rename that fails must put them back: a drop
+// The rows move first, so a rename that fails must put them back: a share
 // whose bytes stayed where they were goes on listing them there, and the
 // link the caller already sent keeps serving.
 func TestAFailedRenameReturnsTheRowsToTheOldPath(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createDrop(t, h, "docs")
+	id := createShare(t, h, "docs")
 	slug := uploadGetSlug(t, h, id, "a.txt", "aaa")
-	dir, err := b.FS.DropDir(id)
+	dir, err := b.FS.ShareDir(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestAFailedRenameReturnsTheRowsToTheOldPath(t *testing.T) {
 	if code != http.StatusInternalServerError {
 		t.Fatalf("move onto a planted directory = %d %s, want 500", code, body)
 	}
-	d, err := b.DB.Drop(id)
+	d, err := b.DB.Share(id)
 	if err != nil {
 		t.Fatal(err)
 	}

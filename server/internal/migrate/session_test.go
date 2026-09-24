@@ -45,7 +45,7 @@ func TestReopenSameSourceKeepsToken(t *testing.T) {
 	if again.Token != first.Token {
 		t.Fatal("re-opening for the same source minted a new token")
 	}
-	if again.BytesExpected != 2000 || again.DropsExpected != 5 {
+	if again.BytesExpected != 2000 || again.SharesExpected != 5 {
 		t.Fatalf("totals not refreshed: %+v", again)
 	}
 }

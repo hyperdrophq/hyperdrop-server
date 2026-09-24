@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-// TestDropStatus creates a drop with a manifest of 2 files (sizes 5 and
+// TestShareStatus creates a share with a manifest of 2 files (sizes 5 and
 // 10), uploads only the first, and checks the poll endpoint reports partial
 // progress with per-file detail, then uploads the second and checks it
 // flips to complete.
-func TestDropStatus(t *testing.T) {
+func TestShareStatus(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"s","files":[{"path":"a.txt","size":5},{"path":"b.txt","size":10}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
@@ -37,13 +37,13 @@ func TestDropStatus(t *testing.T) {
 	}
 
 	// Upload the first file (5 bytes) only.
-	up := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/files/a.txt", testToken, "aaaaa")
+	up := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/a.txt", testToken, "aaaaa")
 	if up.Code != 201 {
 		t.Fatalf("upload a.txt = %d %s", up.Code, up.Body)
 	}
 
 	// Public poll, with no Authorization header.
-	st := doReq(t, h, "GET", "/drop/"+cr.ID+"/status", "", "")
+	st := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	if st.Code != 200 {
 		t.Fatalf("status = %d %s", st.Code, st.Body)
 	}
@@ -83,11 +83,11 @@ func TestDropStatus(t *testing.T) {
 	}
 
 	// Upload the second file: status should flip to complete.
-	up2 := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/files/b.txt", testToken, "0123456789")
+	up2 := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/b.txt", testToken, "0123456789")
 	if up2.Code != 201 {
 		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)
 	}
-	st2 := doReq(t, h, "GET", "/drop/"+cr.ID+"/status", "", "")
+	st2 := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	var out2 struct {
 		Complete      bool  `json:"complete"`
 		UploadedBytes int64 `json:"uploadedBytes"`
@@ -98,21 +98,21 @@ func TestDropStatus(t *testing.T) {
 	}
 }
 
-// TestDropStatusMidUpload starts a resumable (offset-mode) upload partway
+// TestShareStatusMidUpload starts a resumable (offset-mode) upload partway
 // and checks the poll endpoint reports the on-disk .part bytes.
-func TestDropStatusMidUpload(t *testing.T) {
+func TestShareStatusMidUpload(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"s","files":[{"path":"a.txt","size":10}]}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 
-	req := doReqResume(t, h, "/api/drops/"+cr.ID+"/files/a.txt", "aaaa", "0", "10")
+	req := doReqResume(t, h, "/api/shares/"+cr.ID+"/files/a.txt", "aaaa", "0", "10")
 	if req.Code != 202 {
 		t.Fatalf("partial upload = %d %s", req.Code, req.Body)
 	}
 
-	st := doReq(t, h, "GET", "/drop/"+cr.ID+"/status", "", "")
+	st := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	if st.Code != 200 {
 		t.Fatalf("status = %d %s", st.Code, st.Body)
 	}
@@ -132,17 +132,17 @@ func TestDropStatusMidUpload(t *testing.T) {
 	}
 }
 
-// TestDropStatusPassword checks the 401 is JSON (never the HTML password
+// TestShareStatusPassword checks the 401 is JSON (never the HTML password
 // form) without a valid access cookie, and that the endpoint serves normally
 // once the cookie is set via POST /unlock/{id} (gate_test.go's flow).
-func TestDropStatusPassword(t *testing.T) {
+func TestShareStatusPassword(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 
 	// No cookie → 401 JSON, not the HTML form.
-	bare := doReq(t, h, "GET", "/drop/"+cr.ID+"/status", "", "")
+	bare := doReq(t, h, "GET", "/share/"+cr.ID+"/status", "", "")
 	if bare.Code != 401 {
 		t.Fatalf("status without cookie = %d, want 401", bare.Code)
 	}
@@ -154,7 +154,7 @@ func TestDropStatusPassword(t *testing.T) {
 	}
 
 	// Obtain the access cookie the same way gate_test.go does.
-	body := url.Values{"password": {"hunter2"}, "next": {"/drop/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	if sub.Code != 303 {
 		t.Fatalf("password submit = %d, want 303", sub.Code)
@@ -164,16 +164,16 @@ func TestDropStatusPassword(t *testing.T) {
 		t.Fatal("no access cookie set")
 	}
 
-	authed := doReqWithHeader(t, h, "GET", "/drop/"+cr.ID+"/status", "Cookie", strings.SplitN(cookie, ";", 2)[0])
+	authed := doReqWithHeader(t, h, "GET", "/share/"+cr.ID+"/status", "Cookie", strings.SplitN(cookie, ";", 2)[0])
 	if authed.Code != 200 {
 		t.Fatalf("status with cookie = %d %s", authed.Code, authed.Body)
 	}
 }
 
-// TestDropStatusGone checks an unknown drop id 404s with a JSON body.
-func TestDropStatusGone(t *testing.T) {
+// TestShareStatusGone checks an unknown share id 404s with a JSON body.
+func TestShareStatusGone(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/drop/doesnotexist/status", "", "")
+	rec := doReq(t, h, "GET", "/share/doesnotexist/status", "", "")
 	if rec.Code != 404 {
 		t.Fatalf("status for unknown id = %d, want 404", rec.Code)
 	}
@@ -182,18 +182,18 @@ func TestDropStatusGone(t *testing.T) {
 	}
 }
 
-// TestDropStatusUnavailableSource checks a linked drop whose source folder
+// TestShareStatusUnavailableSource checks a linked share whose source folder
 // is gone answers a plain JSON unavailable body on the poll route, 200 with
 // {"unavailable":true}, not the HTML unavailable page: the waiting page's
 // fetch() calls res.json() on every answer, and an HTML body would throw
 // there instead of ever reaching the page that would show the visitor what
 // happened.
-func TestDropStatusUnavailableSource(t *testing.T) {
+func TestShareStatusUnavailableSource(t *testing.T) {
 	h, b, vol := linkedTestAPI(t)
-	id := linkedDrop(t, b, "photo/2024")
+	id := linkedShare(t, b, "photo/2024")
 	os.RemoveAll(filepath.Join(vol, "photo"))
 
-	rec := doReq(t, h, "GET", "/drop/"+id+"/status", "", "")
+	rec := doReq(t, h, "GET", "/share/"+id+"/status", "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body)
 	}
@@ -205,11 +205,11 @@ func TestDropStatusUnavailableSource(t *testing.T) {
 	}
 }
 
-// A stored drop past the file cap answers its totals for the WHOLE drop from
+// A stored share past the file cap answers its totals for the WHOLE share from
 // the lookup: the counters and the declared size of every pending file,
 // though the listed window stops at statusFileLimit, and the file ?slug=
 // names is found and measured outside that window.
-func TestDropStatusOfAStoredDropPastTheCap(t *testing.T) {
+func TestShareStatusOfAStoredSharePastTheCap(t *testing.T) {
 	h := newTestAPI(t)
 	var m strings.Builder
 	m.WriteString(`{"name":"big","files":[`)
@@ -217,10 +217,10 @@ func TestDropStatusOfAStoredDropPastTheCap(t *testing.T) {
 		fmt.Fprintf(&m, `{"path":"f%03d.txt","size":2},`, i)
 	}
 	m.WriteString(`{"path":"z-landed.bin","size":5},{"path":"z-partial.bin","size":10}]}`)
-	id := createCatch(t, h, m.String())
+	id := createInbox(t, h, m.String())
 	uploadGetSlug(t, h, id, "f000.txt", "ff")
 	uploadGetSlug(t, h, id, "z-landed.bin", "lllll")
-	if rec := doReqResume(t, h, "/api/drops/"+id+"/files/z-partial.bin", "ppp", "0", "10"); rec.Code != 202 {
+	if rec := doReqResume(t, h, "/api/shares/"+id+"/files/z-partial.bin", "ppp", "0", "10"); rec.Code != 202 {
 		t.Fatalf("partial = %d %s", rec.Code, rec.Body)
 	}
 	slugs := slugsOf(t, h, id)
@@ -238,7 +238,7 @@ func TestDropStatusOfAStoredDropPastTheCap(t *testing.T) {
 		Truncated     bool
 		File          *entry
 	}
-	unmarshal(t, doReq(t, h, "GET", "/drop/"+id+"/status?slug="+slugs["z-partial.bin"], "", ""), &out)
+	unmarshal(t, doReq(t, h, "GET", "/share/"+id+"/status?slug="+slugs["z-partial.bin"], "", ""), &out)
 	if out.Complete || !out.Truncated || len(out.Files) != statusFileLimit || out.Files[0].Path != "f000.txt" ||
 		out.Files[statusFileLimit-1].Path != fmt.Sprintf("f%03d.txt", statusFileLimit-1) {
 		t.Fatalf("complete=%v truncated=%v files=%d first=%+v", out.Complete, out.Truncated, len(out.Files), out.Files[0])
@@ -258,18 +258,18 @@ func TestDropStatusOfAStoredDropPastTheCap(t *testing.T) {
 		t.Fatalf("file = %+v", out.File)
 	}
 	out.File = nil
-	unmarshal(t, doReq(t, h, "GET", "/drop/"+id+"/status?slug="+slugs["z-landed.bin"], "", ""), &out)
+	unmarshal(t, doReq(t, h, "GET", "/share/"+id+"/status?slug="+slugs["z-landed.bin"], "", ""), &out)
 	if f := out.File; f == nil || f.Bytes != 5 || !f.Complete || out.UploadedBytes != 7 {
 		t.Fatalf("landed outside the window: file=%+v uploaded=%d", out.File, out.UploadedBytes)
 	}
 }
 
-// The status answer comes from the drop's lookup: a stored drop's from its
+// The status answer comes from the share's lookup: a stored share's from its
 // rows in a window, whatever the gate's one-file view held, and a linked
-// drop's from its composed view, linked entries counted beside the uploads.
+// share's from its composed view, linked entries counted beside the uploads.
 func TestStatusProgressComesFromTheLookup(t *testing.T) {
 	h, hd, _ := lookupTestAPI(t)
-	id := createCatch(t, h, `{"name":"rows","files":[{"path":"a.txt","size":1},{"path":"b.txt","size":2},{"path":"c.txt","size":4}]}`)
+	id := createInbox(t, h, `{"name":"rows","files":[{"path":"a.txt","size":1},{"path":"b.txt","size":2},{"path":"c.txt","size":4}]}`)
 	uploadGetSlug(t, h, id, "a.txt", "a")
 	slugs := slugsOf(t, h, id)
 	meta, err := hd.viewMeta(id)
@@ -289,7 +289,7 @@ func TestStatusProgressComesFromTheLookup(t *testing.T) {
 		t.Fatalf("stored progress = %+v", p)
 	}
 
-	linkedID := createCatch(t, h, `{"source":"photo/2024"}`)
+	linkedID := createInbox(t, h, `{"source":"photo/2024"}`)
 	uploadGetSlug(t, h, linkedID, "note.txt", "note")
 	ls := slugsOf(t, h, linkedID)
 	meta, _ = hd.viewMeta(linkedID)

@@ -21,7 +21,7 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := ddns.NewUpdater(s, &ddns.Client{}, func(context.Context) (string, bool) { return "8.8.8.8", true })
-	u.Domain = func() string { return "drop.example.com" }
+	u.Domain = func() string { return "share.example.com" }
 	u.ProbeHost = func(_ context.Context, host, ip string) ddns.HostStatus {
 		return ddns.HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
@@ -32,7 +32,7 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 			t.Fatal("connectivity exposed to a non-admin")
 		}
 	}
-	config := map[string]any{"mode": "external", "domain": "drop.example.com", "secrets": map[string]string{"token": "sensitive-provider-token"}}
+	config := map[string]any{"mode": "external", "domain": "share.example.com", "secrets": map[string]string{"token": "sensitive-provider-token"}}
 	request := map[string]any{"config": config, "currentPassword": "wrong"}
 	data, _ := json.Marshal(request)
 	if rec := doReq(t, h, "PUT", "/api/connectivity", testToken, string(data)); rec.Code == 200 {
@@ -62,7 +62,7 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 func TestFinalizeTransfersCustomConfiguration(t *testing.T) {
 	h, u, _ := migrateAPIWithDDNS(t)
 	tok := openSession(t, h)
-	body := `{"domain":"drop.example.com","customDNS":{"mode":"external","domain":"drop.example.com","secrets":{"token":"private"}}}`
+	body := `{"domain":"share.example.com","customDNS":{"mode":"external","domain":"share.example.com","secrets":{"token":"private"}}}`
 	rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, body)
 	if rec.Code != 200 {
 		t.Fatalf("finalize: %d %s", rec.Code, rec.Body)
@@ -79,7 +79,7 @@ func TestFinalizeTransfersCustomConfiguration(t *testing.T) {
 func TestFinalizeRefusesMismatchedCustomDomainBeforeSavingCredentials(t *testing.T) {
 	h, u, _ := migrateAPIWithDDNS(t)
 	tok := openSession(t, h)
-	body := `{"domain":"drop.example.com","customDNS":{"mode":"external","domain":"other.example.com","secrets":{"token":"private"}}}`
+	body := `{"domain":"share.example.com","customDNS":{"mode":"external","domain":"other.example.com","secrets":{"token":"private"}}}`
 	if rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, body); rec.Code != 400 {
 		t.Fatalf("mismatched domain accepted: %d", rec.Code)
 	}

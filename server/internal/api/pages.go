@@ -17,7 +17,7 @@ import (
 // requesting nothing from a THIRD PARTY: a public page that fetched a
 // stylesheet would tell somebody else who opened which link. The one request
 // a page does make is for this server's own tab icon, at a path carrying no
-// drop id, so it reaches only the operator who served the page already.
+// share id, so it reaches only the operator who served the page already.
 //
 //go:embed pages/*.html
 var pageFS embed.FS

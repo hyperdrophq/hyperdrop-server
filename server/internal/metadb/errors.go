@@ -8,10 +8,10 @@ import (
 
 // Sentinels. The API maps them to HTTP status codes.
 var (
-	ErrNotFound           = errors.New("drop not found")
+	ErrNotFound           = errors.New("share not found")
 	ErrBadRequest         = errors.New("bad request")
 	ErrQuota              = errors.New("storage quota exceeded")
-	ErrCatchFull          = errors.New("catch is full")
+	ErrInboxFull          = errors.New("inbox is full")
 	ErrConflict           = errors.New("conflict")
 	ErrSchemaTooNew       = errors.New("data schema is newer than this server: deploy the current server version")
 	ErrSchemaTooOld       = errors.New("data schema predates this server and has no upgrade step: install onto a fresh data directory")
@@ -31,13 +31,13 @@ var (
 	ErrIntoItself         = fmt.Errorf("%w: a folder cannot move into itself", ErrBadRequest)
 	ErrPathTaken          = fmt.Errorf("%w: path taken", ErrBadRequest)
 	ErrMovePending        = fmt.Errorf("%w: file still uploading", ErrBadRequest)
-	ErrNotASource         = errors.New("not one of this drop's sources")
+	ErrNotASource         = errors.New("not one of this share's sources")
 	ErrLinkedFilterTooBig = errors.New("the linked filter would hold too many paths")
-	ErrTextDrop           = errors.New("a text drop is one text file: it opens as that file and holds nothing else")
+	ErrTextShare          = errors.New("a text share is one text file: it opens as that file and holds nothing else")
 )
 
 const (
-	SchemaVersion       = 6
+	SchemaVersion       = 7
 	RoleAdmin           = "admin"
 	RoleUser            = "user"
 	DefaultAdminName    = "admin"
@@ -47,6 +47,6 @@ const (
 	lastUsedGranularity = time.Hour
 )
 
-// MaxVisitorsPerDrop bounds the visitors rows one drop accumulates; past it a
+// MaxVisitorsPerShare bounds the visitors rows one share accumulates; past it a
 // new token writes nothing. A variable so a test can lower it.
-var MaxVisitorsPerDrop = 100000
+var MaxVisitorsPerShare = 100000

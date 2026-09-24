@@ -8,10 +8,10 @@ import (
 // --public-address is the server's public IPv4 — the reference point for
 // "does your DNS point here". The NAME people use is --domain, and the two
 // are different things: a NAS is installed over 192.168.1.50, serves links at
-// drop.example.com, and that name resolves to the router's public IP.
+// share.example.com, and that name resolves to the router's public IP.
 // See domainrequired_test.go for the domain half.
 
-const testDomain = "drop.example.com"
+const testDomain = "share.example.com"
 
 func TestPublicSSHHostNeedsNoPublicAddress(t *testing.T) {
 	v := ClassifyAddress("203.0.113.9", "", testDomain, false)

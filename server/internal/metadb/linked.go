@@ -7,7 +7,7 @@ import (
 	"path"
 	"time"
 
-	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/shareid"
 )
 
 // FilterEdit is one PATCH `linked` entry for one source, source-relative paths.
@@ -26,15 +26,15 @@ type Filter struct {
 	Hidden []string
 }
 
-func sourceKnown(tx *sql.Tx, dropID, source string) (bool, error) {
+func sourceKnown(tx *sql.Tx, shareID, source string) (bool, error) {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM drop_sources WHERE drop_id = ? AND source = ?`, dropID, source).Scan(&n)
+	err := tx.QueryRow(`SELECT count(*) FROM share_sources WHERE share_id = ? AND source = ?`, shareID, source).Scan(&n)
 	return n > 0, err
 }
 
-func filterSize(tx *sql.Tx, dropID string) (int, error) {
+func filterSize(tx *sql.Tx, shareID string) (int, error) {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM source_paths WHERE drop_id = ?`, dropID).Scan(&n)
+	err := tx.QueryRow(`SELECT count(*) FROM source_paths WHERE share_id = ?`, shareID).Scan(&n)
 	return n, err
 }
 
@@ -46,16 +46,16 @@ func filterSize(tx *sql.Tx, dropID string) (int, error) {
 // whose thumbs/<slug>.jpg sidecars the caller removes after the commit (rows
 // first, files after).
 //
-// A slug is keyed by the name the drop LISTED the entry under before the
+// A slug is keyed by the name the share LISTED the entry under before the
 // edit: under the source's base name (the name itself for a file, a path
-// beneath it for a folder) when the drop held several sources, bare when it
+// beneath it for a folder) when the share held several sources, bare when it
 // held one, in which case every key is that source's. The removed sources'
 // keys go first, and only then does rekey (nil for none) move the staying
 // entries onto the names the new list produces, so a staying entry whose new
 // bare name reads like a removed source's prefix keeps its slug.
-func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string) string) (d Drop, removed []string, err error) {
+func (db *DB) SetSources(shareID string, sources []string, rekey func(rel string) string) (d Share, removed []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
@@ -63,7 +63,7 @@ func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string)
 		for _, s := range sources {
 			keep[s] = true
 		}
-		rows, err := tx.Query(`SELECT source FROM drop_sources WHERE drop_id = ?`, dropID)
+		rows, err := tx.Query(`SELECT source FROM share_sources WHERE share_id = ?`, shareID)
 		if err != nil {
 			return err
 		}
@@ -79,59 +79,59 @@ func (db *DB) SetSources(dropID string, sources []string, rekey func(rel string)
 		}
 		removed = nil
 		for _, s := range gone {
-			if _, err := tx.Exec(`DELETE FROM drop_sources WHERE drop_id = ? AND source = ?`, dropID, s); err != nil {
+			if _, err := tx.Exec(`DELETE FROM share_sources WHERE share_id = ? AND source = ?`, shareID, s); err != nil {
 				return err
 			}
-			slugs, err := deleteSourceSlugs(tx, dropID, s, len(had) > 1)
+			slugs, err := deleteSourceSlugs(tx, shareID, s, len(had) > 1)
 			if err != nil {
 				return err
 			}
 			removed = append(removed, slugs...)
 		}
 		if len(removed) > 0 {
-			if err := pruneGalleryRows(tx, dropID); err != nil {
+			if err := pruneGalleryRows(tx, shareID); err != nil {
 				return err
 			}
 		}
 		if rekey != nil {
-			if err := rekeySlugs(tx, dropID, rekey); err != nil {
+			if err := rekeySlugs(tx, shareID, rekey); err != nil {
 				return err
 			}
 		}
 		for i, s := range sources {
-			if _, err := tx.Exec(`INSERT INTO drop_sources(drop_id, source, position) VALUES(?, ?, ?)
-				ON CONFLICT(drop_id, source) DO UPDATE SET position = excluded.position`, dropID, s, i); err != nil {
+			if _, err := tx.Exec(`INSERT INTO share_sources(share_id, source, position) VALUES(?, ?, ?)
+				ON CONFLICT(share_id, source) DO UPDATE SET position = excluded.position`, shareID, s, i); err != nil {
 				return err
 			}
 		}
 		now := time.Now()
-		if err := touch(tx, dropID, now); err != nil {
+		if err := touch(tx, shareID, now); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, dropID, 0)
+		d, err = scanShare(tx, shareID, 0)
 		return err
 	})
 	return
 }
 
 // deleteSourceSlugs deletes the linked_slugs rows of one source: every row
-// of an unprefixed drop, or the rows keyed at or below the source's base name
+// of an unprefixed share, or the rows keyed at or below the source's base name
 // (prefix-matched on a segment boundary) of a prefixed one. It answers the
 // slugs it deleted.
-func deleteSourceSlugs(tx *sql.Tx, dropID, source string, prefixed bool) ([]string, error) {
+func deleteSourceSlugs(tx *sql.Tx, shareID, source string, prefixed bool) ([]string, error) {
 	var rows *sql.Rows
 	var err error
 	if !prefixed {
-		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE drop_id = ? RETURNING slug`, dropID)
+		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE share_id = ? RETURNING slug`, shareID)
 	} else {
 		// Under BINARY collation the keys beginning name+"/" are exactly those
 		// at or above it and below name+"0", '0' being the byte after '/'.
 		name := path.Base(source)
-		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE drop_id = ? AND (rel = ? OR (rel >= ? AND rel < ?)) RETURNING slug`,
-			dropID, name, name+"/", name+"0")
+		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE share_id = ? AND (rel = ? OR (rel >= ? AND rel < ?)) RETURNING slug`,
+			shareID, name, name+"/", name+"0")
 	}
 	if err != nil {
 		return nil, err
@@ -139,14 +139,14 @@ func deleteSourceSlugs(tx *sql.Tx, dropID, source string, prefixed bool) ([]stri
 	return scanStrings(rows)
 }
 
-func (db *DB) EditFilter(dropID string, edits []FilterEdit) (d Drop, err error) {
+func (db *DB) EditFilter(shareID string, edits []FilterEdit) (d Share, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
 		for _, e := range edits {
-			known, err := sourceKnown(tx, dropID, e.Source)
+			known, err := sourceKnown(tx, shareID, e.Source)
 			if err != nil {
 				return err
 			}
@@ -154,32 +154,32 @@ func (db *DB) EditFilter(dropID string, edits []FilterEdit) (d Drop, err error) 
 				return fmt.Errorf("%w: %s", ErrNotASource, e.Source)
 			}
 			if e.SetFixed {
-				if _, err := tx.Exec(`DELETE FROM source_paths WHERE drop_id = ? AND source = ? AND kind = 'fixed'`, dropID, e.Source); err != nil {
+				if _, err := tx.Exec(`DELETE FROM source_paths WHERE share_id = ? AND source = ? AND kind = 'fixed'`, shareID, e.Source); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(`UPDATE drop_sources SET fixed = ? WHERE drop_id = ? AND source = ?`, e.Fixed, dropID, e.Source); err != nil {
+				if _, err := tx.Exec(`UPDATE share_sources SET fixed = ? WHERE share_id = ? AND source = ?`, e.Fixed, shareID, e.Source); err != nil {
 					return err
 				}
 				if e.Fixed {
 					for _, rel := range e.FixedList {
-						if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(drop_id, source, kind, rel) VALUES(?, ?, 'fixed', ?)`, dropID, e.Source, rel); err != nil {
+						if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(share_id, source, kind, rel) VALUES(?, ?, 'fixed', ?)`, shareID, e.Source, rel); err != nil {
 							return err
 						}
 					}
 				}
 			}
 			for _, rel := range e.Hide {
-				if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(drop_id, source, kind, rel) VALUES(?, ?, 'hidden', ?)`, dropID, e.Source, rel); err != nil {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(share_id, source, kind, rel) VALUES(?, ?, 'hidden', ?)`, shareID, e.Source, rel); err != nil {
 					return err
 				}
 			}
 			for _, rel := range e.Show {
-				if _, err := tx.Exec(`DELETE FROM source_paths WHERE drop_id = ? AND source = ? AND kind = 'hidden' AND rel = ?`, dropID, e.Source, rel); err != nil {
+				if _, err := tx.Exec(`DELETE FROM source_paths WHERE share_id = ? AND source = ? AND kind = 'hidden' AND rel = ?`, shareID, e.Source, rel); err != nil {
 					return err
 				}
 			}
 		}
-		n, err := filterSize(tx, dropID)
+		n, err := filterSize(tx, shareID)
 		if err != nil {
 			return err
 		}
@@ -187,25 +187,25 @@ func (db *DB) EditFilter(dropID string, edits []FilterEdit) (d Drop, err error) 
 			return ErrLinkedFilterTooBig
 		}
 		now := time.Now()
-		if err := touch(tx, dropID, now); err != nil {
+		if err := touch(tx, shareID, now); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, dropID, 0)
+		d, err = scanShare(tx, shareID, 0)
 		return err
 	})
 	return
 }
 
-func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
-	if !dropid.ValidID(dropID) {
+func (db *DB) Filters(shareID string) (out map[string]Filter, err error) {
+	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
 	out = map[string]Filter{}
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT source, fixed FROM drop_sources WHERE drop_id = ? ORDER BY position`, dropID)
+		rows, err := tx.Query(`SELECT source, fixed FROM share_sources WHERE share_id = ? ORDER BY position`, shareID)
 		if err != nil {
 			return err
 		}
@@ -226,7 +226,7 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(`SELECT source, kind, rel FROM source_paths WHERE drop_id = ? ORDER BY source, kind, rel`, dropID)
+		rows, err = tx.Query(`SELECT source, kind, rel FROM source_paths WHERE share_id = ? ORDER BY source, kind, rel`, shareID)
 		if err != nil {
 			return err
 		}
@@ -253,14 +253,14 @@ func (db *DB) Filters(dropID string) (out map[string]Filter, err error) {
 // server needs: a slug minted while the source is frozen would exist on the
 // source alone, and a link handed out from it dies the moment the destination
 // takes over.
-func (db *DB) Slugs(dropID string, rels []string) (out map[string]string, err error) {
+func (db *DB) Slugs(shareID string, rels []string) (out map[string]string, err error) {
 	out = make(map[string]string, len(rels))
-	if !dropid.ValidID(dropID) {
+	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
 	err = db.read(func(tx *sql.Tx) error {
 		for _, rel := range rels {
-			slug, ok, err := storedSlug(tx, dropID, rel)
+			slug, ok, err := storedSlug(tx, shareID, rel)
 			if err != nil {
 				return err
 			}
@@ -278,9 +278,9 @@ func (db *DB) Slugs(dropID string, rels []string) (out map[string]string, err er
 
 // storedSlug reads one linked entry's stored slug, reporting whether the row
 // exists at all.
-func storedSlug(tx *sql.Tx, dropID, rel string) (string, bool, error) {
+func storedSlug(tx *sql.Tx, shareID, rel string) (string, bool, error) {
 	var slug string
-	err := tx.QueryRow(`SELECT slug FROM linked_slugs WHERE drop_id = ? AND rel = ?`, dropID, rel).Scan(&slug)
+	err := tx.QueryRow(`SELECT slug FROM linked_slugs WHERE share_id = ? AND rel = ?`, shareID, rel).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -291,13 +291,13 @@ func storedSlug(tx *sql.Tx, dropID, rel string) (string, bool, error) {
 // storing one for each entry that has none.
 //
 // The slugs already stored are read first, and the write transaction opens
-// only for the rels that have none: every public read of a linked drop
+// only for the rels that have none: every public read of a linked share
 // passes through here, so taking the write lock for a source whose entries
 // all have slugs would serialize a gallery's tile requests behind one
 // another. Each of those rels is read again INSIDE the write, so two
 // listings racing on a new entry still mint one slug for it.
-func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, err error) {
-	out, err = db.Slugs(dropID, rels)
+func (db *DB) AssignSlugs(shareID string, rels []string) (out map[string]string, err error) {
+	out, err = db.Slugs(shareID, rels)
 	if err != nil {
 		return nil, err
 	}
@@ -312,13 +312,13 @@ func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, 
 	}
 	if err = db.write(func(tx *sql.Tx) error {
 		for _, rel := range fresh {
-			slug, ok, err := storedSlug(tx, dropID, rel)
+			slug, ok, err := storedSlug(tx, shareID, rel)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				slug = newSlug()
-				if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
+				if _, err := tx.Exec(`INSERT INTO linked_slugs(share_id, rel, slug) VALUES(?, ?, ?)`, shareID, rel, slug); err != nil {
 					return err
 				}
 			}
@@ -332,17 +332,17 @@ func (db *DB) AssignSlugs(dropID string, rels []string) (out map[string]string, 
 }
 
 // rekeySlugs rewrites every linked entry's key through rekey, so a slug
-// follows its file when the NAME the drop lists that file under changes. The
+// follows its file when the NAME the share lists that file under changes. The
 // caller owns the naming rule (which source a path belongs to, and whether
-// the drop lists its sources under their base names) and the transaction;
+// the share lists its sources under their base names) and the transaction;
 // the whole map moves inside it.
 //
 // Keys that do not move are written first and a moving key lands on top of
 // one, so an entry reachable under both names keeps the slug links were
 // copied with. A slug whose key is overwritten is dropped: two names cannot
 // share one entry.
-func rekeySlugs(tx *sql.Tx, dropID string, rekey func(rel string) string) error {
-	rows, err := tx.Query(`SELECT rel, slug FROM linked_slugs WHERE drop_id = ? ORDER BY rel`, dropID)
+func rekeySlugs(tx *sql.Tx, shareID string, rekey func(rel string) string) error {
+	rows, err := tx.Query(`SELECT rel, slug FROM linked_slugs WHERE share_id = ? ORDER BY rel`, shareID)
 	if err != nil {
 		return err
 	}
@@ -377,11 +377,11 @@ func rekeySlugs(tx *sql.Tx, dropID string, rekey func(rel string) string) error 
 	if !changed {
 		return nil
 	}
-	if _, err := tx.Exec(`DELETE FROM linked_slugs WHERE drop_id = ?`, dropID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM linked_slugs WHERE share_id = ?`, shareID); err != nil {
 		return err
 	}
 	for rel, slug := range moved {
-		if _, err := tx.Exec(`INSERT INTO linked_slugs(drop_id, rel, slug) VALUES(?, ?, ?)`, dropID, rel, slug); err != nil {
+		if _, err := tx.Exec(`INSERT INTO linked_slugs(share_id, rel, slug) VALUES(?, ?, ?)`, shareID, rel, slug); err != nil {
 			return err
 		}
 	}

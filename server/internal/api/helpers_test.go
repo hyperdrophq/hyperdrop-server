@@ -15,9 +15,9 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 func init() {
@@ -45,7 +45,7 @@ func testBackendAt(t *testing.T, dir string) Backend {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	fs, err := dropfs.Open(dir)
+	fs, err := sharefs.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func testBackendAt(t *testing.T, dir string) Backend {
 	return Backend{DB: db, FS: fs}
 }
 
-// testBackendWithRoots is testBackend with the server folders a linked drop
+// testBackendWithRoots is testBackend with the server folders a linked share
 // may serve from, which the handler needs before it is built: the roots gate
 // every serve, so a test that links a fixture volume has to name it here
 // rather than after the fact.
@@ -88,7 +88,7 @@ func seedUser(t *testing.T, db *metadb.DB, name string) string {
 	return tok
 }
 
-// commitFile stages and commits one file into a drop the way an upload does:
+// commitFile stages and commits one file into a share the way an upload does:
 // the bytes first, then the row.
 func commitFile(t *testing.T, b Backend, id, rel, content string) {
 	t.Helper()
@@ -99,7 +99,7 @@ func commitFile(t *testing.T, b Backend, id, rel, content string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.DB.CommitFile(metadb.CommitInput{DropID: id, Path: rel,
+	if _, err := b.DB.CommitFile(metadb.CommitInput{ShareID: id, Path: rel,
 		Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func commitFile(t *testing.T, b Backend, id, rel, content string) {
 
 // newTestAPIParts is a handler plus the struct behind it, for a test that
 // needs the request state a route keeps rather than only its routes (the
-// catch name claims in flight).
+// inbox name claims in flight).
 func newTestAPIParts(t *testing.T) (http.Handler, *handler) {
 	t.Helper()
 	hd := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)

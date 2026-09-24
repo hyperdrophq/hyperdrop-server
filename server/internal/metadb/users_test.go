@@ -64,7 +64,7 @@ func TestUpdateUserAppliesOnlyPointersAndClearsExpiry(t *testing.T) {
 	}
 }
 
-func TestUsersAreSortedAndDeleteIsRefusedWhileDropsExist(t *testing.T) {
+func TestUsersAreSortedAndDeleteIsRefusedWhileSharesExist(t *testing.T) {
 	db := openTest(t)
 	for _, n := range []string{"carol", "alice", "bob"} {
 		if _, err := db.CreateUser(n, "pw", RoleUser, Settings{}); err != nil {
@@ -75,9 +75,9 @@ func TestUsersAreSortedAndDeleteIsRefusedWhileDropsExist(t *testing.T) {
 	if err != nil || len(list) != 3 || list[0].Username != "alice" || list[2].Username != "carol" {
 		t.Fatalf("Users() = %v, %v", list, err)
 	}
-	seedDrop(t, db, "abcdefghjk", "bob")
+	seedShare(t, db, "abcdefghjk", "bob")
 	if err := db.DeleteUser("bob"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("delete owner of drops: err = %v, want ErrConflict", err)
+		t.Fatalf("delete owner of shares: err = %v, want ErrConflict", err)
 	}
 	if err := db.DeleteUser("carol"); err != nil {
 		t.Fatal(err)
@@ -259,10 +259,10 @@ func TestExportAndImportUsersRoundTrip(t *testing.T) {
 	}
 }
 
-func TestImportUsersRefusesToOrphanADrop(t *testing.T) {
+func TestImportUsersRefusesToOrphanAShare(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	mustDrop(t, db, CreateOptions{Owner: "alice", Name: "a"})
+	mustShare(t, db, CreateOptions{Owner: "alice", Name: "a"})
 	bob := UserRecord{User: User{Username: "bob", PasswordHash: "x", Role: RoleUser, CreatedAt: time.Now()}}
 	if err := db.ImportUsers([]UserRecord{bob}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("import: %v", err)

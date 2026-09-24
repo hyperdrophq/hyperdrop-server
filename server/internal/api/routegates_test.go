@@ -17,7 +17,7 @@ import (
 // `refuseReadOnly` into a line that already had other wrappers on it.
 //
 // This walks the finished route table and forces a DECISION per mutating
-// route, the same shape as origincoverage_test.go and catchcoverage_test.go.
+// route, the same shape as origincoverage_test.go and inboxcoverage_test.go.
 // A new POST/PUT/PATCH/DELETE that nobody classified fails the build.
 type freezePolicy int
 
@@ -43,29 +43,29 @@ var freezePolicies = map[string]freezePolicy{
 	"POST /api/migrate/session":  servesWhenFrozen,
 	// The DESTINATION side of a migration. The destination is not the frozen
 	// one; these are how it receives the source's data.
-	"POST /api/migrate/blobs/missing":      servesWhenFrozen,
-	"PUT /api/migrate/blobs/{hash}":        servesWhenFrozen,
-	"PUT /api/migrate/drops/{id}":          servesWhenFrozen,
-	"PUT /api/migrate/drops/{id}/sidecars": servesWhenFrozen,
-	"DELETE /api/migrate/drops/{id}":       servesWhenFrozen,
-	"PUT /api/migrate/users":               servesWhenFrozen,
-	"PUT /api/migrate/identity":            servesWhenFrozen,
-	"POST /api/migrate/finalize":           servesWhenFrozen,
-	// A live drop relays off the sharer's disk; nothing lands on the volume,
+	"POST /api/migrate/blobs/missing":       servesWhenFrozen,
+	"PUT /api/migrate/blobs/{hash}":         servesWhenFrozen,
+	"PUT /api/migrate/shares/{id}":          servesWhenFrozen,
+	"PUT /api/migrate/shares/{id}/sidecars": servesWhenFrozen,
+	"DELETE /api/migrate/shares/{id}":       servesWhenFrozen,
+	"PUT /api/migrate/users":                servesWhenFrozen,
+	"PUT /api/migrate/identity":             servesWhenFrozen,
+	"POST /api/migrate/finalize":            servesWhenFrozen,
+	// A live share relays off the sharer's disk; nothing lands on the volume,
 	// so an in-flight one keeps serving (and can still be stopped) while the
 	// source is frozen for cutover.
-	"POST /api/live-drop/jobs/{job}":       servesWhenFrozen,
-	"POST /api/live-drop/jobs/{job}/error": servesWhenFrozen,
-	"DELETE /api/live-drop/{id}":           servesWhenFrozen,
+	"POST /api/live-share/jobs/{job}":       servesWhenFrozen,
+	"POST /api/live-share/jobs/{job}/error": servesWhenFrozen,
+	"DELETE /api/live-share/{id}":           servesWhenFrozen,
 	// The upload speed probe counts and discards its body: it writes nothing.
 	"POST /api/speedtest": servesWhenFrozen,
-	// Reading a drop's bytes behind a password is a READ; the POST is only
+	// Reading a share's bytes behind a password is a READ; the POST is only
 	// how the form is submitted.
 	"POST /unlock/{id}": servesWhenFrozen,
 	// The blob probe is a read, answerable while frozen so a backup or a
 	// restore can be planned against a frozen box.
 	"POST /api/restore/blobs/missing": servesWhenFrozen,
-	// Sign-out revokes this device's own token, which is not drop state.
+	// Sign-out revokes this device's own token, which is not share state.
 	"DELETE /api/auth/token": servesWhenFrozen,
 	"POST /api/auth/login":   servesWhenFrozen,
 }
@@ -126,9 +126,9 @@ func TestEveryMutatingRouteIsGatedOrWaived(t *testing.T) {
 // to close.
 func TestEveryWriteGateRefusesWhileFrozen(t *testing.T) {
 	for _, tc := range []struct{ gate, method, path, body string }{
-		{"write", "DELETE", "/api/drops/Qx7mK2pR9v", ""},
+		{"write", "DELETE", "/api/shares/Qx7mK2pR9v", ""},
 		{"adminWrite", "DELETE", "/api/ddns", ""},
-		{"anonWrite", "PUT", "/catch/Qx7mK2pR9v/files/a.txt", "hello"},
+		{"anonWrite", "PUT", "/receive/Qx7mK2pR9v/files/a.txt", "hello"},
 	} {
 		b := testBackend(t)
 		api := New(b, "2.0.0", testDomain(t), nil)

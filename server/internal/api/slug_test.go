@@ -12,7 +12,7 @@ var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-
 
 func uploadGetSlug(t *testing.T, h http.Handler, id, path, content string) string {
 	t.Helper()
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+path, testToken, content)
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+path, testToken, content)
 	if rec.Code != 201 {
 		t.Fatalf("upload %s: %d %s", path, rec.Code, rec.Body)
 	}
@@ -25,7 +25,7 @@ func uploadGetSlug(t *testing.T, h http.Handler, id, path, content string) strin
 
 func TestUploadReturnsUUIDSlug(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "s")
+	id := createShare(t, h, "s")
 	slug := uploadGetSlug(t, h, id, "secret-report.pdf", "pdfbytes")
 	if !uuidRe.MatchString(slug) {
 		t.Fatalf("slug = %q, want uuidv4", slug)
@@ -34,7 +34,7 @@ func TestUploadReturnsUUIDSlug(t *testing.T) {
 
 func TestSlugStableAcrossOverwrite(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "s")
+	id := createShare(t, h, "s")
 	first := uploadGetSlug(t, h, id, "a.txt", "one")
 	second := uploadGetSlug(t, h, id, "a.txt", "twotwo")
 	if first != second {
@@ -42,13 +42,13 @@ func TestSlugStableAcrossOverwrite(t *testing.T) {
 	}
 	other := uploadGetSlug(t, h, id, "b.txt", "x")
 	if other == first {
-		t.Fatalf("distinct files drop a slug")
+		t.Fatalf("distinct files share a slug")
 	}
 }
 
 func TestServeBySlugRestoresOriginalName(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "s")
+	id := createShare(t, h, "s")
 	slug := uploadGetSlug(t, h, id, "dir/secret%20report.pdf", "%PDF fake")
 
 	rec := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
@@ -71,22 +71,22 @@ func TestServeBySlugRestoresOriginalName(t *testing.T) {
 
 func TestListingAndRedirectUseSlugs(t *testing.T) {
 	h := newTestAPI(t)
-	// Single file: /drop/{id} redirects to the slug URL, not the name.
-	id := createDrop(t, h, "one")
+	// Single file: /share/{id} redirects to the slug URL, not the name.
+	id := createShare(t, h, "one")
 	slug := uploadGetSlug(t, h, id, "private-name.txt", "x")
-	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if rec.Code != 302 {
-		t.Fatalf("single-file /drop = %d, want 302", rec.Code)
+		t.Fatalf("single-file /share = %d, want 302", rec.Code)
 	}
 	if loc := rec.Header().Get("Location"); loc != "/view/"+id+"/"+slug {
 		t.Errorf("redirect = %q, want slug URL", loc)
 	}
 
 	// Folder: listing hrefs use slugs; display text keeps the original names.
-	fid := createDrop(t, h, "folder")
+	fid := createShare(t, h, "folder")
 	s1 := uploadGetSlug(t, h, fid, "aaa.txt", "1")
 	uploadGetSlug(t, h, fid, "bbb.txt", "2")
-	rec = doReq(t, h, "GET", "/drop/"+fid, "", "")
+	rec = doReq(t, h, "GET", "/share/"+fid, "", "")
 	body := rec.Body.String()
 	if !strings.Contains(body, "/view/"+fid+"/"+s1) {
 		t.Errorf("listing lacks slug href: %s", body)
@@ -103,7 +103,7 @@ func TestFilenameURLsAreNotRoutable(t *testing.T) {
 	// Backward compatibility deliberately broken (user call, 2026-07-13):
 	// public URLs are slug-only; the original name never routes.
 	h := newTestAPI(t)
-	id := createDrop(t, h, "legacy")
+	id := createShare(t, h, "legacy")
 	uploadGetSlug(t, h, id, "old.txt", "legacy content")
 	rec := doReq(t, h, "GET", "/view/"+id+"/old.txt", "", "")
 	if rec.Code != 404 {

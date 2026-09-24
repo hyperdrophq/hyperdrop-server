@@ -12,7 +12,7 @@ import (
 
 func TestViewOfCopiesRowsAndSumsDeclaredBytes(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Second)
-	d := metadb.Drop{ID: "abcdefghij", Owner: "admin", FileCount: 2, Committed: 1, Bytes: 5,
+	d := metadb.Share{ID: "abcdefghij", Owner: "admin", FileCount: 2, Committed: 1, Bytes: 5,
 		Files: []metadb.File{
 			{Path: "a.txt", Size: 5, Slug: "slug-a", CommittedAt: &at},
 			{Path: "b.txt", Size: 9, Slug: "slug-b", Pending: true},
@@ -21,7 +21,7 @@ func TestViewOfCopiesRowsAndSumsDeclaredBytes(t *testing.T) {
 	if len(v.Files) != 2 {
 		t.Fatalf("view holds %d files, want both", len(v.Files))
 	}
-	if v.Drop.Files != nil {
+	if v.Share.Files != nil {
 		t.Error("the row's own file list must be nil on a view, so nothing reads it twice")
 	}
 	if v.TotalBytes != 14 {
@@ -29,24 +29,24 @@ func TestViewOfCopiesRowsAndSumsDeclaredBytes(t *testing.T) {
 	}
 	count, bytes := v.Totals()
 	if count != 2 || bytes != 14 {
-		t.Errorf("Totals() = %d, %d; want the whole drop 2, 14", count, bytes)
+		t.Errorf("Totals() = %d, %d; want the whole share 2, 14", count, bytes)
 	}
-	// A WINDOW onto a bigger drop cannot count itself, so it answers the
+	// A WINDOW onto a bigger share cannot count itself, so it answers the
 	// row's counters, which cover what has landed.
-	windowed := viewOf(metadb.Drop{ID: "abcdefghij", Owner: "admin", FileCount: 40, Bytes: 5,
+	windowed := viewOf(metadb.Share{ID: "abcdefghij", Owner: "admin", FileCount: 40, Bytes: 5,
 		Truncated: true, Files: d.Files})
 	if count, bytes := windowed.Totals(); count != 40 || bytes != 5 {
 		t.Errorf("windowed Totals() = %d, %d; want the counters 40, 5", count, bytes)
 	}
-	// A LINKED drop is counted from both halves: the counters answer for
+	// A LINKED share is counted from both halves: the counters answer for
 	// the stored files and the walk for the linked entries beside them,
 	// because neither half knows the other's size.
 	at2 := at
-	linkedDrop := viewOf(metadb.Drop{ID: "abcdefghij", Owner: "admin", FileCount: 40, Bytes: 5,
+	linkedShare := viewOf(metadb.Share{ID: "abcdefghij", Owner: "admin", FileCount: 40, Bytes: 5,
 		Truncated: true, Sources: []metadb.Source{{Path: "vol/photo"}}, Files: d.Files})
-	linkedDrop.Files = append(linkedDrop.Files,
+	linkedShare.Files = append(linkedShare.Files,
 		fileView{Linked: true, File: metadb.File{Path: "c.txt", Size: 7, CommittedAt: &at2}})
-	if count, bytes := linkedDrop.Totals(); count != 41 || bytes != 12 {
+	if count, bytes := linkedShare.Totals(); count != 41 || bytes != 12 {
 		t.Errorf("windowed linked Totals() = %d, %d; want the counters 40, 5 plus the one "+
 			"linked entry: 41, 12", count, bytes)
 	}
@@ -68,7 +68,7 @@ func TestLinkedViewShadowsStoredPathsAndAssignsSlugs(t *testing.T) {
 	b.Roots = roots
 	h := newHandler(b, "2.0.0", testDomain(t), nil)
 
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{filepath.Base(vol)}})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestLinkedViewMarksAMissingSourceUnavailable(t *testing.T) {
 	b.Roots = roots
 	h := newHandler(b, "2.0.0", testDomain(t), nil)
 
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "gone", Owner: metadb.DefaultAdminName,
+	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "gone", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{"no-such-folder"}})
 	if err != nil {
 		t.Fatal(err)
@@ -130,43 +130,43 @@ func TestLinkedViewMarksAMissingSourceUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !v.SourceMissing {
-		t.Error("a source that cannot be read must mark the drop unavailable")
+		t.Error("a source that cannot be read must mark the share unavailable")
 	}
 }
 
-func TestDropViewHelpers(t *testing.T) {
+func TestShareViewHelpers(t *testing.T) {
 	past := time.Now().Add(-time.Minute)
 	future := time.Now().Add(time.Hour)
-	if (dropView{Drop: metadb.Drop{ExpiresAt: &past}}).Expired() != true {
-		t.Error("a drop past its expiry is expired")
+	if (shareView{Share: metadb.Share{ExpiresAt: &past}}).Expired() != true {
+		t.Error("a share past its expiry is expired")
 	}
-	if (dropView{Drop: metadb.Drop{ExpiresAt: &future}}).Expired() != false {
-		t.Error("a drop before its expiry is not expired")
+	if (shareView{Share: metadb.Share{ExpiresAt: &future}}).Expired() != false {
+		t.Error("a share before its expiry is not expired")
 	}
-	if (dropView{}).Expired() != false {
-		t.Error("a drop with no expiry never expires")
+	if (shareView{}).Expired() != false {
+		t.Error("a share with no expiry never expires")
 	}
 
-	one := dropView{Drop: metadb.Drop{Sources: []metadb.Source{{Path: "vol/photo"}}}}
+	one := shareView{Share: metadb.Share{Sources: []metadb.Source{{Path: "vol/photo"}}}}
 	if one.Source() != "vol/photo" || len(one.SourceList()) != 1 || one.Prefixed() {
 		t.Errorf("one source: %q %v %v", one.Source(), one.SourceList(), one.Prefixed())
 	}
-	two := dropView{Drop: metadb.Drop{Sources: []metadb.Source{{Path: "vol/a"}, {Path: "vol/b"}}}}
+	two := shareView{Share: metadb.Share{Sources: []metadb.Source{{Path: "vol/a"}, {Path: "vol/b"}}}}
 	if two.Source() != "vol/a" || len(two.SourceList()) != 2 || !two.Prefixed() {
 		t.Errorf("two sources: %q %v %v", two.Source(), two.SourceList(), two.Prefixed())
 	}
-	none := dropView{}
+	none := shareView{}
 	if none.Source() != "" || none.SourceList() != nil || none.Prefixed() {
-		t.Error("an ordinary drop names no source")
+		t.Error("an ordinary share names no source")
 	}
 
-	v := dropView{Files: []fileView{
+	v := shareView{Files: []fileView{
 		{File: metadb.File{Path: "a.txt", Slug: "sa"}},
 		{File: metadb.File{Path: "b.txt", Slug: "sb"}, Linked: true},
 		{File: metadb.File{Path: "c.txt", Slug: "sc", Pending: true}},
 	}}
 	if !v.AnyPending() {
-		t.Error("a drop holding one pending file reports it")
+		t.Error("a share holding one pending file reports it")
 	}
 	if len(v.StoredFiles()) != 2 {
 		t.Errorf("StoredFiles = %d, want the two that are not linked", len(v.StoredFiles()))
@@ -175,7 +175,7 @@ func TestDropViewHelpers(t *testing.T) {
 		t.Error("FileByPath misses the linked entry")
 	}
 	if _, ok := v.FileByPath("nope.txt"); ok {
-		t.Error("FileByPath answered for a path the drop does not hold")
+		t.Error("FileByPath answered for a path the share does not hold")
 	}
 	if f, ok := v.FileBySlug("sc"); !ok || f.Path != "c.txt" {
 		t.Error("FileBySlug misses the pending entry")
@@ -183,8 +183,8 @@ func TestDropViewHelpers(t *testing.T) {
 	if _, ok := v.FileBySlug(""); ok {
 		t.Error("the empty slug must never resolve")
 	}
-	landed := dropView{Files: []fileView{{File: metadb.File{Path: "a.txt"}}}}
+	landed := shareView{Files: []fileView{{File: metadb.File{Path: "a.txt"}}}}
 	if landed.AnyPending() {
-		t.Error("a fully uploaded drop has nothing pending")
+		t.Error("a fully uploaded share has nothing pending")
 	}
 }

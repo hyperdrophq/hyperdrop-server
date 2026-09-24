@@ -7,14 +7,14 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 type fixture struct {
 	dir string
 	db  *metadb.DB
-	fs  *dropfs.FS
+	fs  *sharefs.FS
 	now time.Time
 }
 
@@ -26,7 +26,7 @@ func setup(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	fs, err := dropfs.Open(dir)
+	fs, err := sharefs.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,13 +40,13 @@ func (x *fixture) pass(at time.Time) Result {
 	return (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }}).Run()
 }
 
-func (x *fixture) drop(t *testing.T, o metadb.CreateOptions) metadb.Drop {
+func (x *fixture) share(t *testing.T, o metadb.CreateOptions) metadb.Share {
 	t.Helper()
 	o.Owner = "alice"
 	if o.Name == "" {
 		o.Name = "d"
 	}
-	d, err := x.db.CreateDrop(o)
+	d, err := x.db.CreateShare(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,29 +62,29 @@ func (x *fixture) upload(t *testing.T, id, rel, body string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.db.CommitFile(metadb.CommitInput{DropID: id, Path: rel, Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
+	if _, err := x.db.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: c.Size, SHA256: c.SHA256, Mime: c.Mime}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (x *fixture) dropDir(id string) string { return filepath.Join(x.dir, "drops", id) }
+func (x *fixture) shareDir(id string) string { return filepath.Join(x.dir, "shares", id) }
 
 func gone(t *testing.T, x *fixture, id string) {
 	t.Helper()
-	if _, err := x.db.Drop(id); err == nil {
+	if _, err := x.db.Share(id); err == nil {
 		t.Fatalf("%s rows still there", id)
 	}
-	if _, err := os.Stat(x.dropDir(id)); err == nil {
+	if _, err := os.Stat(x.shareDir(id)); err == nil {
 		t.Fatalf("%s directory still there", id)
 	}
 }
 
-func TestExpiredDropsLoseRowsThenDirectory(t *testing.T) {
+func TestExpiredSharesLoseRowsThenDirectory(t *testing.T) {
 	x := setup(t)
 	soon := x.now.Add(time.Hour)
-	d := x.drop(t, metadb.CreateOptions{ExpiresAt: &soon})
+	d := x.share(t, metadb.CreateOptions{ExpiresAt: &soon})
 	x.upload(t, d.ID, "a", "bytes")
-	keep := x.drop(t, metadb.CreateOptions{})
+	keep := x.share(t, metadb.CreateOptions{})
 	x.upload(t, keep.ID, "a", "bytes")
 	res := x.pass(x.now)
 	if res.Expired != 0 || res.ExpiredErr != nil {
@@ -95,8 +95,8 @@ func TestExpiredDropsLoseRowsThenDirectory(t *testing.T) {
 		t.Fatalf("expired: %+v", res)
 	}
 	gone(t, x, d.ID)
-	if _, err := x.db.Drop(keep.ID); err != nil {
-		t.Fatal("an unexpired drop was removed")
+	if _, err := x.db.Share(keep.ID); err != nil {
+		t.Fatal("an unexpired share was removed")
 	}
 	if len(res.Lines()) != 1 || !strings.Contains(res.Lines()[0], "expired") {
 		t.Fatalf("Lines = %v", res.Lines())
@@ -105,7 +105,7 @@ func TestExpiredDropsLoseRowsThenDirectory(t *testing.T) {
 
 func TestDueScheduledChangesAreApplied(t *testing.T) {
 	x := setup(t)
-	d := x.drop(t, metadb.CreateOptions{})
+	d := x.share(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "a", "b")
 	if _, err := x.db.Schedule(d.ID, metadb.Scheduled{Kind: metadb.ScheduledPassword, ApplyAt: x.now.Add(time.Hour), PasswordHash: "h"}); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestDueScheduledChangesAreApplied(t *testing.T) {
 	if res.Due != 1 || res.DueErr != nil {
 		t.Fatalf("due: %+v", res)
 	}
-	got, _ := x.db.Drop(d.ID)
+	got, _ := x.db.Share(d.ID)
 	if !got.HasPassword() || len(got.Scheduled) != 0 {
 		t.Fatalf("after apply: %+v", got)
 	}
@@ -125,8 +125,8 @@ func TestDueScheduledChangesAreApplied(t *testing.T) {
 
 func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 	x := setup(t)
-	window := dropfs.AbandonedUploadWindow()
-	d := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "dead", Size: 4}, {Path: "live", Size: 4}, {Path: "never", Size: 4}}})
+	window := sharefs.AbandonedUploadWindow()
+	d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "dead", Size: 4}, {Path: "live", Size: 4}, {Path: "never", Size: 4}}})
 	if _, err := x.fs.Append(d.ID, "dead", strings.NewReader("ab"), 0, 4, "s"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 	if res.StalledErr != nil || res.StalledParts != 1 || res.StalledRows != 1 {
 		t.Fatalf("stalled: %+v (dead part and row gone, live and never kept)", res)
 	}
-	got, err := x.db.Drop(d.ID)
+	got, err := x.db.Share(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 		t.Fatal("the dead part survived")
 	}
 	if res.Empty != 0 {
-		t.Fatal("a drop with a live upload is not empty")
+		t.Fatal("a share with a live upload is not empty")
 	}
 }
 
@@ -171,9 +171,9 @@ func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 // gives up on the row removes that file with it.
 func TestAStalledRowLosesTheFileItNames(t *testing.T) {
 	x := setup(t)
-	window := dropfs.AbandonedUploadWindow()
-	d := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "stray", Size: 5}}})
-	// A committed file keeps the drop off the empty sweep, so what the
+	window := sharefs.AbandonedUploadWindow()
+	d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "stray", Size: 5}}})
+	// A committed file keeps the share off the empty sweep, so what the
 	// stalled sweep did to the pending row stays readable on disk.
 	x.upload(t, d.ID, "kept", "bytes")
 	if _, err := x.fs.Write(d.ID, "stray", strings.NewReader("bytes")); err != nil {
@@ -186,13 +186,13 @@ func TestAStalledRowLosesTheFileItNames(t *testing.T) {
 	if res.StalledErr != nil || res.StalledRows != 1 || res.StalledParts != 0 {
 		t.Fatalf("stalled: %+v (the row and its file go, no part was staged)", res)
 	}
-	if _, err := os.Stat(filepath.Join(x.dropDir(d.ID), "files", "stray")); err == nil {
+	if _, err := os.Stat(filepath.Join(x.shareDir(d.ID), "files", "stray")); err == nil {
 		t.Fatal("the file the pending row named survived the sweep")
 	}
-	if _, err := os.Stat(filepath.Join(x.dropDir(d.ID), "files", "kept")); err != nil {
+	if _, err := os.Stat(filepath.Join(x.shareDir(d.ID), "files", "kept")); err != nil {
 		t.Fatalf("the committed file was removed: %v", err)
 	}
-	got, err := x.db.Drop(d.ID)
+	got, err := x.db.Share(d.ID)
 	if err != nil || len(got.Files) != 1 || got.Files[0].Path != "kept" {
 		t.Fatalf("rows after sweep: %+v, %v", got.Files, err)
 	}
@@ -203,11 +203,11 @@ func TestAStalledRowLosesTheFileItNames(t *testing.T) {
 // a link a client is holding, and expiry and the empty sweep own it.
 func TestAManifestRowWithNothingStagedKeepsItsRowAndSlug(t *testing.T) {
 	x := setup(t)
-	d := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "later", Size: 4}}})
-	// A committed file keeps the drop off the empty sweep, so the pending
+	d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "later", Size: 4}}})
+	// A committed file keeps the share off the empty sweep, so the pending
 	// row is the only thing a pass could take.
 	x.upload(t, d.ID, "kept", "bytes")
-	before, err := x.db.Drop(d.ID)
+	before, err := x.db.Share(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAManifestRowWithNothingStagedKeepsItsRowAndSlug(t *testing.T) {
 	if res.StalledErr != nil || res.StalledRows != 0 || res.StalledParts != 0 {
 		t.Fatalf("stalled: %+v (nothing was ever staged for the row)", res)
 	}
-	got, err := x.db.Drop(d.ID)
+	got, err := x.db.Share(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestAManifestRowWithNothingStagedKeepsItsRowAndSlug(t *testing.T) {
 // asking the layer for rel's staged size and matching that size on disk.
 func backdatePart(t *testing.T, x *fixture, id, rel string, to time.Time) {
 	t.Helper()
-	dir := filepath.Join(x.dropDir(id), "parts")
+	dir := filepath.Join(x.shareDir(id), "parts")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -272,35 +272,35 @@ func backdatePart(t *testing.T, x *fixture, id, rel string, to time.Time) {
 	t.Fatalf("no part for %s", rel)
 }
 
-func TestEmptyDropsAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) {
+func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) {
 	x := setup(t)
-	empty := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "p", Size: 1}}})
+	empty := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "p", Size: 1}}})
 	if _, err := x.fs.Write(empty.ID, "p", strings.NewReader("x")); err != nil {
 		t.Fatal(err)
 	}
-	catch := x.drop(t, metadb.CreateOptions{Catch: true})
-	full := x.drop(t, metadb.CreateOptions{})
+	inbox := x.share(t, metadb.CreateOptions{Inbox: true})
+	full := x.share(t, metadb.CreateOptions{})
 	x.upload(t, full.ID, "a", "b")
-	uploading := x.drop(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "u", Size: 4}}})
+	uploading := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "u", Size: 4}}})
 	if _, err := x.fs.Append(uploading.ID, "u", strings.NewReader("ab"), 0, 4, "s"); err != nil {
 		t.Fatal(err)
 	}
-	folderFirst := x.drop(t, metadb.CreateOptions{})
+	folderFirst := x.share(t, metadb.CreateOptions{})
 	if _, err := x.db.AddFolder(folderFirst.ID, "docs"); err != nil {
 		t.Fatal(err)
 	}
 	if res := x.pass(x.now); res.Empty != 0 {
 		t.Fatalf("inside the grace: %+v", res)
 	}
-	window := dropfs.AbandonedUploadWindow()
+	window := sharefs.AbandonedUploadWindow()
 	backdatePart(t, x, empty.ID, "p", time.Now().Add(-2*window))
 	res := x.pass(x.now.Add(2 * window))
 	if res.EmptyErr != nil || res.Empty != 1 {
 		t.Fatalf("empty sweep: %+v", res)
 	}
 	gone(t, x, empty.ID)
-	for name, id := range map[string]string{"catch": catch.ID, "full": full.ID, "uploading": uploading.ID, "folderFirst": folderFirst.ID} {
-		if _, err := x.db.Drop(id); err != nil {
+	for name, id := range map[string]string{"receive": inbox.ID, "full": full.ID, "uploading": uploading.ID, "folderFirst": folderFirst.ID} {
+		if _, err := x.db.Share(id); err != nil {
 			t.Fatalf("%s was swept", name)
 		}
 	}
@@ -312,18 +312,18 @@ func TestEmptyDropsAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) {
 
 func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
 	x := setup(t)
-	if _, err := x.fs.StageIncoming(dropfs.KindRestore, "alice", strings.Repeat("a", 64), strings.NewReader("ab"), 0, 4); err != nil {
+	if _, err := x.fs.StageIncoming(sharefs.KindRestore, "alice", strings.Repeat("a", 64), strings.NewReader("ab"), 0, 4); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(x.dir, dropfs.KindRestore, "alice", "aa", strings.Repeat("a", 64)+".part")
+	p := filepath.Join(x.dir, sharefs.KindRestore, "alice", "aa", strings.Repeat("a", 64)+".part")
 	old := time.Now().Add(-2 * IncomingMaxAge)
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)
 	}
-	d := x.drop(t, metadb.CreateOptions{})
+	d := x.share(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "a", "b")
 	time.Sleep(20 * time.Millisecond)
-	// The create and the upload touch one drop back to back, so the
+	// The create and the upload touch one share back to back, so the
 	// journal holds the single row they coalesced into.
 	res := x.pass(time.Now().Add(metadb.ChangesRetention + time.Hour))
 	if res.Incoming != 1 || res.Changes < 1 || res.ChangesErr != nil || res.OptimizeErr != nil {

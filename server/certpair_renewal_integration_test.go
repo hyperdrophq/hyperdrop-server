@@ -51,7 +51,7 @@ const renewalDomain = "zeta.example.com"
 //	cd ../test/pebble && docker compose down
 func TestMaintenanceRenewsAPairWhoseFirstNameIsTheFileOrigin(t *testing.T) {
 	domain := renewalDomain
-	fileOrigin := api.DropHost(domain)
+	fileOrigin := api.ShareHost(domain)
 
 	root := fetchPebbleTrustRoot(t)
 	hostIP := hostGatewayIPv4(t)
@@ -75,7 +75,7 @@ func TestMaintenanceRenewsAPairWhoseFirstNameIsTheFileOrigin(t *testing.T) {
 	// certmagic.Default because the default cache builds maintenance configs
 	// out of it; a cache whose GetConfigForCert answers this config hands
 	// maintenance the same values without touching package state.
-	managed := certpair.NewSubjects(api.DropHost)
+	managed := certpair.NewSubjects(api.ShareHost)
 	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
 	storage := certpair.NewFileOriginAlias(
 		&certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}, managed)
@@ -113,7 +113,7 @@ func TestMaintenanceRenewsAPairWhoseFirstNameIsTheFileOrigin(t *testing.T) {
 		Logger:                  certmagic.Default.Logger,
 	})
 	cfg.Issuers = []certmagic.Issuer{
-		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, keys, api.DropHost),
+		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, keys, api.ShareHost),
 	}
 
 	managed.Add(domain)

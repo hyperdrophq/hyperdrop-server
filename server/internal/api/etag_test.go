@@ -10,7 +10,7 @@ import (
 
 func TestServeFileETagFromContentHash(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "etag")
+	id := createShare(t, h, "etag")
 	body := "etag body bytes"
 	sum := sha256.Sum256([]byte(body))
 	want := `"` + hex.EncodeToString(sum[:]) + `"`

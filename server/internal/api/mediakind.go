@@ -71,8 +71,8 @@ func kindOfBaseType(mt string) string {
 
 // The extension fallbacks. Deliberately generous on the photo side: a camera
 // raw is a picture even though no browser opens one, and the app converts it
-// to JPEG on the way into a media drop, so what lands here IS viewable. A
-// raw that reached the server untouched (a terminal drop) tiles as a broken
+// to JPEG on the way into a media share, so what lands here IS viewable. A
+// raw that reached the server untouched (a terminal share) tiles as a broken
 // image, which still reads better than hiding it among the PDFs.
 var (
 	photoExtensions = set(
@@ -99,7 +99,7 @@ func set(items ...string) map[string]bool {
 	return m
 }
 
-// galleryRefusal answers whether this drop can BECOME a gallery, returning
+// galleryRefusal answers whether this share can BECOME a gallery, returning
 // an error code and message when it cannot and "" when it can.
 //
 // Only the entering direction is gated. A file listing renders anything, so
@@ -110,14 +110,14 @@ func set(items ...string) map[string]bool {
 // gallery would tile (photo, video, audio) has to be playable, while one that
 // lands in the gallery's own file list (a PDF, a README) is welcome and
 // unconstrained, exactly as it is when a gallery is created.
-func galleryRefusal(v dropView) (code, msg string) {
+func galleryRefusal(v shareView) (code, msg string) {
 	for _, f := range v.Files {
 		// A pending entry's bytes have not landed, so nothing has been
 		// sniffed and nothing can be said about it. Refusing beats guessing
-		// from the extension, which would turn a drop into a gallery on a
+		// from the extension, which would turn a share into a gallery on a
 		// promise the upload might not keep.
 		if f.Pending {
-			return "drop-incomplete", "this drop is still uploading"
+			return "share-incomplete", "this share is still uploading"
 		}
 	}
 	tiled := 0
@@ -132,10 +132,10 @@ func galleryRefusal(v dropView) (code, msg string) {
 		}
 	}
 	// A gallery with nothing to lay out is a page of file rows under a grid
-	// that never appears. An empty drop and a drop of documents are the
+	// that never appears. An empty share and a share of documents are the
 	// same refusal: there are no pictures.
 	if tiled == 0 {
-		return "no-pictures", "this drop has no pictures, video or audio to show"
+		return "no-pictures", "this share has no pictures, video or audio to show"
 	}
 	return "", ""
 }

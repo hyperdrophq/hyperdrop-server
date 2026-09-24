@@ -124,7 +124,7 @@ type Request struct {
 	// ResetAdmin overwrites the admin password on a volume that ALREADY has an
 	// admin account. Without it the script refuses such a volume in preflight,
 	// because EnsureAdmin cannot re-seed one and the install would otherwise
-	// succeed and then fail at login with a password nobody holds. Drops are
+	// succeed and then fail at login with a password nobody holds. Shares are
 	// kept either way; only the password changes.
 	ResetAdmin bool
 	// OnExistingAdmin is asked when the target already holds an admin account
@@ -141,15 +141,15 @@ type Request struct {
 	// account the new password belongs to.
 	OnExisting func(ExistingInstall)
 	// PublicAddress is what the outside world uses to reach this server: what
-	// goes in drop links and what ACME is asked to certify.
+	// goes in share links and what ACME is asked to certify.
 	//
 	// Deliberately separate from Host, which is only how this Mac reached the
 	// box to install it. A NAT'd NAS is installed over 192.168.1.50 and serves
-	// at drop.example.com; deriving one from the other asks for a certificate
+	// at share.example.com; deriving one from the other asks for a certificate
 	// that can never be issued. Empty = no public identity (plain HTTP).
 	PublicAddress string
 	// Domain is the custom domain the server serves on. REQUIRED unless
-	// AllowPrivate: drop pages are served on it and uploaded files on
+	// AllowPrivate: share pages are served on it and uploaded files on
 	// files.<domain>, which is what keeps an uploaded page off the origin
 	// holding the listings and the password form. It also needs its own DNS
 	// A record alongside the apex one.
@@ -270,7 +270,7 @@ const AdminMarker = "HYPERDROP-ADMIN:"
 // DomainMarker prefixes the domain the box currently serves, when it has one.
 //
 // It rides the same probe because the answer changes the same decision: every
-// drop link EMBEDS the host, so replacing a domain kills every link already
+// share link EMBEDS the host, so replacing a domain kills every link already
 // handed out, and the owner cannot judge that without being told which domain
 // is already there.
 const DomainMarker = "HYPERDROP-DOMAIN:"

@@ -16,10 +16,10 @@ func validKind(k string) bool { return k == ScheduledPassword || k == ScheduledE
 
 // Schedule stores one pending change per kind, replacing any earlier one of
 // the same kind. The password is already hashed by the caller.
-func (db *DB) Schedule(id string, actions ...Scheduled) (d Drop, err error) {
+func (db *DB) Schedule(id string, actions ...Scheduled) (d Share, err error) {
 	for _, a := range actions {
 		if !validKind(a.Kind) {
-			return Drop{}, fmt.Errorf("%w: scheduled kind %q", ErrBadRequest, a.Kind)
+			return Share{}, fmt.Errorf("%w: scheduled kind %q", ErrBadRequest, a.Kind)
 		}
 	}
 	err = db.commit(func(tx *sql.Tx) error {
@@ -32,8 +32,8 @@ func (db *DB) Schedule(id string, actions ...Scheduled) (d Drop, err error) {
 			if a.PasswordHash != "" {
 				hash = a.PasswordHash
 			}
-			if _, err := tx.Exec(`INSERT INTO scheduled(drop_id, kind, apply_at, clear, password_hash, expires_at) VALUES(?, ?, ?, ?, ?, ?)
-				ON CONFLICT(drop_id, kind) DO UPDATE SET apply_at = excluded.apply_at, clear = excluded.clear,
+			if _, err := tx.Exec(`INSERT INTO scheduled(share_id, kind, apply_at, clear, password_hash, expires_at) VALUES(?, ?, ?, ?, ?, ?)
+				ON CONFLICT(share_id, kind) DO UPDATE SET apply_at = excluded.apply_at, clear = excluded.clear,
 				password_hash = excluded.password_hash, expires_at = excluded.expires_at`,
 				id, a.Kind, toNS(a.ApplyAt), a.Clear, hash, toNSPtr(a.ExpiresAt)); err != nil {
 				return err
@@ -46,16 +46,16 @@ func (db *DB) Schedule(id string, actions ...Scheduled) (d Drop, err error) {
 		if err := recordChange(tx, h.owner, id, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, id, 0)
+		d, err = scanShare(tx, id, 0)
 		return err
 	})
 	return
 }
 
 // CancelScheduled discards the pending change of one kind, or both for "all".
-func (db *DB) CancelScheduled(id, kind string) (d Drop, err error) {
+func (db *DB) CancelScheduled(id, kind string) (d Share, err error) {
 	if kind != "all" && !validKind(kind) {
-		return Drop{}, fmt.Errorf("%w: cancel kind %q", ErrBadRequest, kind)
+		return Share{}, fmt.Errorf("%w: cancel kind %q", ErrBadRequest, kind)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, id)
@@ -63,9 +63,9 @@ func (db *DB) CancelScheduled(id, kind string) (d Drop, err error) {
 			return err
 		}
 		if kind == "all" {
-			_, err = tx.Exec(`DELETE FROM scheduled WHERE drop_id = ?`, id)
+			_, err = tx.Exec(`DELETE FROM scheduled WHERE share_id = ?`, id)
 		} else {
-			_, err = tx.Exec(`DELETE FROM scheduled WHERE drop_id = ? AND kind = ?`, id, kind)
+			_, err = tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ?`, id, kind)
 		}
 		if err != nil {
 			return err
@@ -77,7 +77,7 @@ func (db *DB) CancelScheduled(id, kind string) (d Drop, err error) {
 		if err := recordChange(tx, h.owner, id, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, id, 0)
+		d, err = scanShare(tx, id, 0)
 		return err
 	})
 	return
@@ -93,7 +93,7 @@ var errScheduleGone = errors.New("scheduled change is gone")
 // apply_at, and applies the change only when that delete found it: a row the
 // owner cancelled or rescheduled meanwhile is skipped and not counted. A
 // scheduled password bumps password_gen like an immediate one. A row whose
-// drop was deleted since the read is skipped silently; any other row error is
+// share was deleted since the read is skipped silently; any other row error is
 // kept as the returned error, the first one if several rows fail, while the
 // remaining rows still apply.
 func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
@@ -106,7 +106,7 @@ func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 	}
 	var rows []due
 	err = db.read(func(tx *sql.Tx) error {
-		rs, err := tx.Query(`SELECT drop_id, kind, apply_at, clear, password_hash, expires_at FROM scheduled WHERE apply_at <= ? ORDER BY apply_at`, toNS(now))
+		rs, err := tx.Query(`SELECT share_id, kind, apply_at, clear, password_hash, expires_at FROM scheduled WHERE apply_at <= ? ORDER BY apply_at`, toNS(now))
 		if err != nil {
 			return err
 		}
@@ -139,14 +139,14 @@ func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 			}
 		}
 		err := db.commit(func(tx *sql.Tx) error {
-			res, err := tx.Exec(`DELETE FROM scheduled WHERE drop_id = ? AND kind = ? AND apply_at = ?`, r.id, r.kind, r.applyAt)
+			res, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ? AND apply_at = ?`, r.id, r.kind, r.applyAt)
 			if err != nil {
 				return err
 			}
 			if n, _ := res.RowsAffected(); n != 1 {
 				return errScheduleGone
 			}
-			_, err = updateDrop(tx, r.id, o, time.Now())
+			_, err = updateShare(tx, r.id, o, time.Now())
 			return err
 		})
 		if err != nil {

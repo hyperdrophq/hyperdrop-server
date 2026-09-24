@@ -83,7 +83,7 @@ const startupSettleWindow = 90 * time.Second
 //	cd ../test/pebble && docker compose down
 func TestTheRealServerRenewsThePairThroughBackgroundMaintenance(t *testing.T) {
 	domain := maintenanceDomain
-	fileOrigin := api.DropHost(domain)
+	fileOrigin := api.ShareHost(domain)
 
 	// Built before anything is issued: a compile is minutes the seeded
 	// certificate would otherwise spend aging before the server adopts it.
@@ -225,7 +225,7 @@ func TestTheRealServerRenewsThePairThroughBackgroundMaintenance(t *testing.T) {
 // in the same storage, so the server reuses it.
 func seedFileOriginFirstCertificate(t *testing.T, dataDir, pebbleRoot string) *x509.Certificate {
 	t.Helper()
-	fileOrigin := api.DropHost(maintenanceDomain)
+	fileOrigin := api.ShareHost(maintenanceDomain)
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM([]byte(pebbleRoot)) {
@@ -235,7 +235,7 @@ func seedFileOriginFirstCertificate(t *testing.T, dataDir, pebbleRoot string) *x
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	managed := certpair.NewSubjects(api.DropHost)
+	managed := certpair.NewSubjects(api.ShareHost)
 	keys := certpair.NewKeyRecorder(certmagic.DefaultKeyGenerator)
 	storage := certpair.NewFileOriginAlias(
 		&certmagic.FileStorage{Path: filepath.Join(dataDir, "certmagic")}, managed)
@@ -269,7 +269,7 @@ func seedFileOriginFirstCertificate(t *testing.T, dataDir, pebbleRoot string) *x
 		Logger:                  certmagic.Default.Logger,
 	})
 	cfg.Issuers = []certmagic.Issuer{
-		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, keys, api.DropHost),
+		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, keys, api.ShareHost),
 	}
 
 	managed.Add(maintenanceDomain)

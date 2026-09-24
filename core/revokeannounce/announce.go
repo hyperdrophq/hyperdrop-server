@@ -1,5 +1,5 @@
 // Package revokeannounce decides which revoked server folders a client
-// should tell its user about. Pure, like catchannounce: every client reads
+// should tell its user about. Pure, like inboxannounce: every client reads
 // the same rows its replica holds and reaches the same verdict.
 package revokeannounce
 
@@ -7,26 +7,26 @@ import (
 	"sort"
 	"time"
 
-	"hyperdrop/core/catchannounce"
+	"hyperdrop/core/inboxannounce"
 )
 
 // ReplayWindow bounds how far back a device with no state announces: a Mac
 // set up next month must not replay last quarter's revokes.
 const ReplayWindow = 30 * 24 * time.Hour
 
-// Source is one revoked source of one drop, as the replica row reports it.
+// Source is one revoked source of one share, as the replica row reports it.
 type Source struct {
-	DropID, DropName, Source string
-	At                       time.Time
-	Files                    *int
+	ShareID, ShareName, Source string
+	At                         time.Time
+	Files                      *int
 }
 
 // Key identifies one revoke: the same source revoked again later is a
 // different key.
 type Key struct {
-	DropID string    `json:"drop"`
-	Source string    `json:"source"`
-	At     time.Time `json:"at"`
+	ShareID string    `json:"share"`
+	Source  string    `json:"source"`
+	At      time.Time `json:"at"`
 }
 
 // State is what one device remembers between evaluations.
@@ -34,7 +34,7 @@ type State struct {
 	Announced []Key `json:"announced"`
 }
 
-// Loss is one drop's share of an announcement.
+// Loss is one share's part of an announcement.
 type Loss struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
@@ -43,15 +43,15 @@ type Loss struct {
 }
 
 // Announcement is one admin action: every source revoked at one instant,
-// and every drop that lost one of them.
+// and every share that lost one of them.
 type Announcement struct {
 	At      time.Time `json:"at"`
 	Sources []string  `json:"sources"`
-	Drops   []Loss    `json:"drops"`
+	Shares  []Loss    `json:"shares"`
 }
 
 func keyOf(s Source) Key {
-	return Key{DropID: s.DropID, Source: s.Source, At: s.At.Truncate(time.Second)}
+	return Key{ShareID: s.ShareID, Source: s.Source, At: s.At.Truncate(time.Second)}
 }
 
 // Evaluate folds the revoked sources and this device's activity into the
@@ -59,7 +59,7 @@ func keyOf(s Source) Key {
 // nothing remembered, on a device nobody is at; a revoke older than
 // ReplayWindow is remembered without being said; a key that is no longer
 // revoked is forgotten.
-func Evaluate(st State, revoked []Source, act catchannounce.Activity, now time.Time) (State, []Announcement) {
+func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.Time) (State, []Announcement) {
 	if !act.Usable() {
 		return st, nil
 	}
@@ -86,14 +86,14 @@ func Evaluate(st State, revoked []Source, act catchannounce.Activity, now time.T
 			groups[k.At] = g
 			order = append(order, k.At)
 		}
-		g.Drops = append(g.Drops, Loss{ID: s.DropID, Name: s.DropName, Source: s.Source, Files: s.Files})
+		g.Shares = append(g.Shares, Loss{ID: s.ShareID, Name: s.ShareName, Source: s.Source, Files: s.Files})
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i].Before(order[j]) })
 	var out []Announcement
 	for _, at := range order {
 		g := groups[at]
 		names := map[string]bool{}
-		for _, d := range g.Drops {
+		for _, d := range g.Shares {
 			names[d.Source] = true
 		}
 		for n := range names {
@@ -113,7 +113,7 @@ func Evaluate(st State, revoked []Source, act catchannounce.Activity, now time.T
 		if a.At != b.At {
 			return a.At.Before(b.At)
 		}
-		return a.DropID+a.Source < b.DropID+b.Source
+		return a.ShareID+a.Source < b.ShareID+b.Source
 	})
 	return next, out
 }

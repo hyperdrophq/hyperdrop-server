@@ -9,28 +9,28 @@ import (
 	"time"
 )
 
-func TestSinceReportsOnlyTheNewestRowPerDropInOrder(t *testing.T) {
+func TestSinceReportsOnlyTheNewestRowPerShareInOrder(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	mustUser(t, db, "bob")
 	start, _ := db.Cursor()
-	a := mustDrop(t, db, CreateOptions{Name: "a", Owner: "alice"})
-	b := mustDrop(t, db, CreateOptions{Name: "b", Owner: "bob"})
+	a := mustShare(t, db, CreateOptions{Name: "a", Owner: "alice"})
+	b := mustShare(t, db, CreateOptions{Name: "b", Owner: "bob"})
 	commit(t, db, a.ID, "x", 1) // a changed twice
 	batch, err := db.Since(start, "alice", 100)
-	if err != nil || batch.Reset || len(batch.Changes) != 1 || batch.Changes[0].DropID != a.ID || batch.More {
+	if err != nil || batch.Reset || len(batch.Changes) != 1 || batch.Changes[0].ShareID != a.ID || batch.More {
 		t.Fatalf("alice: %+v, %v", batch, err)
 	}
 	// Every owner is scoped the same way: bob's own read never carries a's row.
 	bobs, _ := db.Since(start, "bob", 100)
-	if len(bobs.Changes) != 1 || bobs.Changes[0].DropID != b.ID {
+	if len(bobs.Changes) != 1 || bobs.Changes[0].ShareID != b.ID {
 		t.Fatalf("bob sees only bob's row: %+v", bobs.Changes)
 	}
 	again, _ := db.Since(batch.Next, "alice", 100)
 	if len(again.Changes) != 0 || again.Next != batch.Next {
 		t.Fatalf("nothing new: %+v", again)
 	}
-	db.DeleteDrop(a.ID)
+	db.DeleteShare(a.ID)
 	del, _ := db.Since(batch.Next, "alice", 100)
 	if len(del.Changes) != 1 || !del.Changes[0].Deleted {
 		t.Fatalf("deletion: %+v", del.Changes)
@@ -43,7 +43,7 @@ func TestSincePagesWithMoreAndResumesExactly(t *testing.T) {
 	start, _ := db.Cursor()
 	var ids []string
 	for i := 0; i < 5; i++ {
-		ids = append(ids, mustDrop(t, db, CreateOptions{Name: "d", Owner: "alice"}).ID)
+		ids = append(ids, mustShare(t, db, CreateOptions{Name: "d", Owner: "alice"}).ID)
 	}
 	var seen []string
 	cursor := start
@@ -53,7 +53,7 @@ func TestSincePagesWithMoreAndResumesExactly(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, c := range b.Changes {
-			seen = append(seen, c.DropID)
+			seen = append(seen, c.ShareID)
 		}
 		cursor = b.Next
 		if !b.More {
@@ -80,11 +80,11 @@ func TestSinceAnswersResetForGarbageAndPrunedCursors(t *testing.T) {
 		}
 	}
 	early, _ := db.Cursor()
-	mustDrop(t, db, CreateOptions{Name: "old", Owner: "alice"})
+	mustShare(t, db, CreateOptions{Name: "old", Owner: "alice"})
 	mid, _ := db.Cursor()
 	time.Sleep(20 * time.Millisecond)
 	cut := time.Now()
-	mustDrop(t, db, CreateOptions{Name: "new", Owner: "alice"})
+	mustShare(t, db, CreateOptions{Name: "new", Owner: "alice"})
 	n, err := db.PruneChanges(cut)
 	if err != nil || n != 1 {
 		t.Fatalf("pruned %d, %v", n, err)
@@ -103,7 +103,7 @@ func TestSinceAnswersResetForGarbageAndPrunedCursors(t *testing.T) {
 func TestCursorAfterATotalPruneDoesNotReset(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	time.Sleep(20 * time.Millisecond)
 	cut := time.Now()
 	n, err := db.PruneChanges(cut)
@@ -126,17 +126,17 @@ func TestCursorAfterATotalPruneDoesNotReset(t *testing.T) {
 	}
 }
 
-func TestConsecutiveChangesToOneDropCoalesce(t *testing.T) {
+func TestConsecutiveChangesToOneShareCoalesce(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	start, _ := db.Cursor()
-	a := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "a"})
+	a := mustShare(t, db, CreateOptions{Owner: "alice", Name: "a"})
 	for i := 0; i < 5; i++ {
 		if _, err := db.DeclareFile(a.ID, fmt.Sprintf("f%d", i), 1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	b := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "b"})
+	b := mustShare(t, db, CreateOptions{Owner: "alice", Name: "b"})
 	if _, err := db.DeclareFile(a.ID, "later", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -145,10 +145,10 @@ func TestConsecutiveChangesToOneDropCoalesce(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The table holds one row for a's burst, one for b and one for a
-	// again; Since reports the newest row per drop, so it answers b then a.
+	// again; Since reports the newest row per share, so it answers b then a.
 	var ids []string
 	for _, c := range batch.Changes {
-		ids = append(ids, c.DropID)
+		ids = append(ids, c.ShareID)
 	}
 	if strings.Join(ids, ",") != b.ID+","+a.ID {
 		t.Fatalf("rows %v", ids)

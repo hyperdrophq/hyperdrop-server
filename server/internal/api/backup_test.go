@@ -38,7 +38,7 @@ func tarEntries(t *testing.T, r io.Reader) (names []string, bodies map[string][]
 
 func uploadFile(t *testing.T, h http.Handler, token, id, relpath, content string) {
 	t.Helper()
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+relpath, token, content)
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+relpath, token, content)
 	if rec.Code != 201 {
 		t.Fatalf("upload %s: status %d body %s", relpath, rec.Code, rec.Body)
 	}
@@ -53,13 +53,13 @@ type manifestOut struct {
 		SHA256 string `json:"sha256"`
 		Size   int64  `json:"size"`
 	} `json:"blobs"`
-	Drops []struct {
+	Shares []struct {
 		ID         string   `json:"id"`
 		Name       string   `json:"name"`
 		TotalBytes int64    `json:"totalBytes"`
 		Files      int      `json:"files"`
 		Hashes     []string `json:"hashes"`
-	} `json:"drops"`
+	} `json:"shares"`
 	TotalBytes int64  `json:"totalBytes"`
 	Domain     string `json:"domain"`
 }
@@ -70,7 +70,7 @@ type manifestOut struct {
 // to compare.
 func TestBackupManifestCarriesDomain(t *testing.T) {
 	dom := testDomain(t)
-	if err := dom.Adopt("drop.example.com"); err != nil {
+	if err := dom.Adopt("share.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	h := New(testBackend(t), "2.0.0", dom, nil)
@@ -83,8 +83,8 @@ func TestBackupManifestCarriesDomain(t *testing.T) {
 	if err := json.Unmarshal(bodies["manifest.json"], &m); err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
-	if m.Domain != "drop.example.com" {
-		t.Fatalf("manifest domain = %q, want drop.example.com", m.Domain)
+	if m.Domain != "share.example.com" {
+		t.Fatalf("manifest domain = %q, want share.example.com", m.Domain)
 	}
 
 	noDomain := newTestAPI(t)
@@ -95,12 +95,12 @@ func TestBackupManifestCarriesDomain(t *testing.T) {
 	}
 }
 
-func TestBackupLiveDropsManifestBlobsAndRecords(t *testing.T) {
+func TestBackupLiveSharesManifestBlobsAndRecords(t *testing.T) {
 	h := newTestAPI(t)
-	// Two drops; the same content in both, so its blob must appear ONCE.
-	plain := createDrop(t, h, "plain")
+	// Two shares; the same content in both, so its blob must appear ONCE.
+	plain := createShare(t, h, "plain")
 	uploadFile(t, h, testToken, plain, "a.txt", "same bytes")
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"locked","password":"pw"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"locked","password":"pw"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create locked: %d %s", rec.Code, rec.Body)
 	}
@@ -118,8 +118,8 @@ func TestBackupLiveDropsManifestBlobsAndRecords(t *testing.T) {
 	if ct := got.Header().Get("Content-Type"); ct != "application/x-tar" {
 		t.Fatalf("Content-Type = %q", ct)
 	}
-	if got.Header().Get("X-Backup-Drops") != "2" {
-		t.Fatalf("X-Backup-Drops = %q, want 2", got.Header().Get("X-Backup-Drops"))
+	if got.Header().Get("X-Backup-Shares") != "2" {
+		t.Fatalf("X-Backup-Shares = %q, want 2", got.Header().Get("X-Backup-Shares"))
 	}
 	names, bodies := tarEntries(t, bytes.NewReader(got.Body.Bytes()))
 	if len(names) == 0 || names[0] != "manifest.json" {
@@ -129,7 +129,7 @@ func TestBackupLiveDropsManifestBlobsAndRecords(t *testing.T) {
 	if err := json.Unmarshal(bodies["manifest.json"], &m); err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
-	if m.FormatVersion != backupFormatVersion || m.Account != "admin" || len(m.Drops) != 2 {
+	if m.FormatVersion != backupFormatVersion || m.Account != "admin" || len(m.Shares) != 2 {
 		t.Fatalf("manifest = %+v", m)
 	}
 	if len(m.Blobs) != 2 {
@@ -140,15 +140,15 @@ func TestBackupLiveDropsManifestBlobsAndRecords(t *testing.T) {
 		if strings.HasPrefix(name, "blobs/") {
 			blobCount++
 		}
-		if strings.HasPrefix(name, "drops/") {
+		if strings.HasPrefix(name, "shares/") {
 			recordCount++
 		}
 	}
 	if blobCount != 2 || recordCount != 2 {
 		t.Fatalf("entries: %d blobs, %d records; want 2 and 2 (%v)", blobCount, recordCount, names)
 	}
-	var lockedRec metadb.DropRecord
-	if err := json.Unmarshal(bodies["drops/"+locked.ID+".json"], &lockedRec); err != nil {
+	var lockedRec metadb.ShareRecord
+	if err := json.Unmarshal(bodies["shares/"+locked.ID+".json"], &lockedRec); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	if lockedRec.PasswordHash == "" {
@@ -173,7 +173,7 @@ func TestBackupLiveDropsManifestBlobsAndRecords(t *testing.T) {
 func TestBackupIsOwnerScoped(t *testing.T) {
 	h, db := newTestAPIWithUsers(t)
 	bobToken := seedUser(t, db, "bob")
-	rec := doReq(t, h, "POST", "/api/drops", bobToken, `{"name":"bobs"}`)
+	rec := doReq(t, h, "POST", "/api/shares", bobToken, `{"name":"bobs"}`)
 	if rec.Code != 201 {
 		t.Fatalf("bob create: %d %s", rec.Code, rec.Body)
 	}
@@ -181,12 +181,12 @@ func TestBackupIsOwnerScoped(t *testing.T) {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &bobs)
-	createDrop(t, h, "admins")
+	createShare(t, h, "admins")
 
 	adminBackup := doReq(t, h, "GET", "/api/backup", testToken, "")
 	_, adminBodies := tarEntries(t, bytes.NewReader(adminBackup.Body.Bytes()))
-	if _, leaked := adminBodies["drops/"+bobs.ID+".json"]; leaked {
-		t.Fatalf("admin backup carries bob's drop")
+	if _, leaked := adminBodies["shares/"+bobs.ID+".json"]; leaked {
+		t.Fatalf("admin backup carries bob's share")
 	}
 
 	bobBackup := doReq(t, h, "GET", "/api/backup", bobToken, "")
@@ -198,7 +198,7 @@ func TestBackupIsOwnerScoped(t *testing.T) {
 	if err := json.Unmarshal(bobBodies["manifest.json"], &m); err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
-	if m.Account != "bob" || len(m.Drops) != 1 || m.Drops[0].ID != bobs.ID {
+	if m.Account != "bob" || len(m.Shares) != 1 || m.Shares[0].ID != bobs.ID {
 		t.Fatalf("bob manifest = %+v", m)
 	}
 }
@@ -206,27 +206,27 @@ func TestBackupIsOwnerScoped(t *testing.T) {
 func TestBackupSkipsExpired(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	past := time.Now().Add(-time.Hour)
-	dead, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "dead", Owner: "admin", ExpiresAt: &past})
+	dead, err := b.DB.CreateShare(metadb.CreateOptions{Name: "dead", Owner: "admin", ExpiresAt: &past})
 	if err != nil {
 		t.Fatal(err)
 	}
-	createDrop(t, h, "alive")
+	createShare(t, h, "alive")
 
 	rec := doReq(t, h, "GET", "/api/backup", testToken, "")
 	_, bodies := tarEntries(t, bytes.NewReader(rec.Body.Bytes()))
-	if _, has := bodies["drops/"+dead.ID+".json"]; has {
-		t.Fatalf("expired drop rode the backup")
+	if _, has := bodies["shares/"+dead.ID+".json"]; has {
+		t.Fatalf("expired share rode the backup")
 	}
 	var m manifestOut
 	json.Unmarshal(bodies["manifest.json"], &m)
-	if len(m.Drops) != 1 {
-		t.Fatalf("manifest drops = %+v", m.Drops)
+	if len(m.Shares) != 1 {
+		t.Fatalf("manifest shares = %+v", m.Shares)
 	}
 }
 
 func TestBackupAllowedInReadOnly(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	createDrop(t, h, "kept")
+	createShare(t, h, "kept")
 	b.FS.SetReadOnly(true)
 	rec := doReq(t, h, "GET", "/api/backup", testToken, "")
 	if rec.Code != 200 {
@@ -250,20 +250,20 @@ func TestBackupRequiresAuth(t *testing.T) {
 // A tile is the only shape a sidecar takes here: a poster is decoration the
 // app regenerates, and the linked slugs, the source filters and the gallery
 // metadata are fields of the record.
-func TestBackupCarriesADropTiles(t *testing.T) {
+func TestBackupCarriesAShareTiles(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Trip","media":true}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "a.jpg", "photo bytes")
 	tile := aJPEG(t, 16, 12)
-	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/poster", testToken, "poster-bytes"); rec.Code != 204 {
+	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/poster", testToken, "poster-bytes"); rec.Code != 204 {
 		t.Fatalf("poster = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/thumbs/"+slug, testToken, string(tile)); rec.Code != 204 {
+	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/thumbs/"+slug, testToken, string(tile)); rec.Code != 204 {
 		t.Fatalf("thumb = %d", rec.Code)
 	}
-	if rec := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/gallery", testToken,
+	if rec := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/gallery", testToken,
 		`{"items":[{"slug":"`+slug+`","w":40,"h":30}]}`); rec.Code != 200 {
 		t.Fatalf("gallery = %d", rec.Code)
 	}
@@ -283,8 +283,8 @@ func TestBackupCarriesADropTiles(t *testing.T) {
 		}
 	}
 	// The gallery metadata rides the RECORD instead.
-	var record metadb.DropRecord
-	if err := json.Unmarshal(bodies["drops/"+cr.ID+".json"], &record); err != nil {
+	var record metadb.ShareRecord
+	if err := json.Unmarshal(bodies["shares/"+cr.ID+".json"], &record); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	if item, ok := record.Gallery[slug]; !ok || item.Width != 40 || item.Height != 30 {
@@ -293,7 +293,7 @@ func TestBackupCarriesADropTiles(t *testing.T) {
 
 	// And the tiles go back in through the restore route, which is what makes
 	// the round trip real rather than a well-formed archive nothing reads.
-	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"name":"Copy","media":true}`)
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Copy","media":true}`)
 	var copyID struct{ ID string }
 	unmarshal(t, rec, &copyID)
 	copySlug := uploadGetSlug(t, h, copyID.ID, "a.jpg", "photo bytes")
@@ -301,7 +301,7 @@ func TestBackupCarriesADropTiles(t *testing.T) {
 		{"thumbs/" + copySlug + ".jpg", bodies[want]},
 		{"poster.jpg", []byte("poster-bytes")}, // refused, and named, never fatal
 	}
-	rec = doReq(t, h, "PUT", "/api/restore/drops/"+copyID.ID+"/sidecars", testToken,
+	rec = doReq(t, h, "PUT", "/api/restore/shares/"+copyID.ID+"/sidecars", testToken,
 		thumbTar(t, entries))
 	if rec.Code != 200 {
 		t.Fatalf("restore sidecars = %d %s", rec.Code, rec.Body)
@@ -319,20 +319,20 @@ func TestBackupCarriesADropTiles(t *testing.T) {
 	}
 }
 
-// A linked drop's record is the whole of it: it holds no stored file, so no
+// A linked share's record is the whole of it: it holds no stored file, so no
 // content rides the archive for it, and its sources, their filters and the
 // slugs its entries were handed are fields of the record.
-func TestBackupCarriesALinkedDropsSourcesAndSlugs(t *testing.T) {
+func TestBackupCarriesALinkedSharesSourcesAndSlugs(t *testing.T) {
 	h, b, _ := linkedTestAPI(t)
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "linked", Owner: metadb.DefaultAdminName,
+	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "linked", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{"photo/2024"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := d.ID
-	// Reading the drop assigns the walk's slugs, which is what the record
+	// Reading the share assigns the walk's slugs, which is what the record
 	// then carries.
-	if rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, ""); rec.Code != 200 {
+	if rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, ""); rec.Code != 200 {
 		t.Fatalf("read = %d %s", rec.Code, rec.Body)
 	}
 
@@ -341,8 +341,8 @@ func TestBackupCarriesALinkedDropsSourcesAndSlugs(t *testing.T) {
 		t.Fatalf("backup = %d", got.Code)
 	}
 	_, bodies := tarEntries(t, bytes.NewReader(got.Body.Bytes()))
-	var record metadb.DropRecord
-	if err := json.Unmarshal(bodies["drops/"+id+".json"], &record); err != nil {
+	var record metadb.ShareRecord
+	if err := json.Unmarshal(bodies["shares/"+id+".json"], &record); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	if len(record.Sources) != 1 || record.Sources[0].Path != "photo/2024" {
@@ -352,6 +352,6 @@ func TestBackupCarriesALinkedDropsSourcesAndSlugs(t *testing.T) {
 		t.Fatalf("record carries no linked slugs: %+v", record)
 	}
 	if len(record.Files) != 0 {
-		t.Fatalf("a linked drop's record names stored files: %+v", record.Files)
+		t.Fatalf("a linked share's record names stored files: %+v", record.Files)
 	}
 }

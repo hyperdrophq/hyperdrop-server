@@ -70,7 +70,7 @@ func TestCustomUpdateSurvivesRestartHonorsRetryAndVerifiesBothHosts(t *testing.T
 	}
 	makeUpdater := func(s *Store) *Updater {
 		u := NewUpdater(s, &Client{}, func(context.Context) (string, bool) { return ip, true })
-		u.Domain = func() string { return "drop.example.com" }
+		u.Domain = func() string { return "share.example.com" }
 		u.Now = func() time.Time { return now }
 		u.RecipeHTTP = srv.Client()
 		u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
@@ -79,7 +79,7 @@ func TestCustomUpdateSurvivesRestartHonorsRetryAndVerifiesBothHosts(t *testing.T
 		return u
 	}
 	u := makeUpdater(s)
-	cfg := HTTPConfig{Mode: "custom", Domain: "drop.example.com", Secrets: map[string]string{"token": "secret-token"}, Requests: []HTTPRequest{{Method: "PUT", URL: srv.URL + "/main", SuccessJSON: map[string]any{"success": true}}, {Method: "PUT", URL: srv.URL + "/files", SuccessJSON: map[string]any{"success": true}}}}
+	cfg := HTTPConfig{Mode: "custom", Domain: "share.example.com", Secrets: map[string]string{"token": "secret-token"}, Requests: []HTTPRequest{{Method: "PUT", URL: srv.URL + "/main", SuccessJSON: map[string]any{"success": true}}, {Method: "PUT", URL: srv.URL + "/files", SuccessJSON: map[string]any{"success": true}}}}
 	if err := u.ConfigureHTTP(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestRequestRedirectsCannotForwardSecrets(t *testing.T) {
 }
 
 func TestRecipeValidationRejectsUnsafeAndUnboundedConfiguration(t *testing.T) {
-	good := HTTPConfig{Mode: "custom", Domain: "drop.example.com", Requests: []HTTPRequest{{Method: "PUT", URL: "https://api.example.com/update?ip={{.ipv4}}"}}}
+	good := HTTPConfig{Mode: "custom", Domain: "share.example.com", Requests: []HTTPRequest{{Method: "PUT", URL: "https://api.example.com/update?ip={{.ipv4}}"}}}
 	if err := good.Validate(); err != nil {
 		t.Fatal(err)
 	}

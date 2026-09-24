@@ -21,7 +21,7 @@ func Under(rel, dir string) bool {
 	return rel == dir || strings.HasPrefix(rel, dir+"/")
 }
 
-// Allowed answers whether an account may drop from rel: admins may use any
+// Allowed answers whether an account may share from rel: admins may use any
 // listed root; a user may use rel when it equals or lies below one of their
 // allow entries whose root is listed.
 func Allowed(isAdmin bool, allow []string, roots []Root, rel string) bool {
@@ -43,7 +43,7 @@ func Allowed(isAdmin bool, allow []string, roots []Root, rel string) bool {
 // path, a user the paths at or below a valid entry. Unlike Allowed it does
 // not ask whether the server lists the root right now, which is what lets
 // an allowlist EDIT decide a revoke without an unmounted volume revoking
-// every drop on the box.
+// every share on the box.
 func Granted(isAdmin bool, allow []string, rel string) bool {
 	if isAdmin {
 		return true

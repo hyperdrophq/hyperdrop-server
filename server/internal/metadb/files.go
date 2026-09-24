@@ -8,24 +8,24 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/shareid"
 )
 
-// CommitInput is what dropfs.Commit learned about the staged bytes plus who
-// is committing. Anonymous marks the public catch PUT, which is capped by
-// the drop's own limits as well as the owner's.
+// CommitInput is what sharefs.Commit learned about the staged bytes plus who
+// is committing. Anonymous marks the public inbox PUT, which is capped by
+// the share's own limits as well as the owner's.
 type CommitInput struct {
-	DropID, Path  string
+	ShareID, Path string
 	Size          int64
 	SHA256, Mime  string
 	UploadSession string
 	Anonymous     bool
 }
 
-// dropHead is the part of a drop the write paths consult before touching files.
-type dropHead struct {
+// shareHead is the part of a share the write paths consult before touching files.
+type shareHead struct {
 	owner    string
-	catch    bool
+	inbox    bool
 	text     bool
 	closed   bool
 	maxBytes int64
@@ -34,29 +34,29 @@ type dropHead struct {
 	files    int
 }
 
-func readHead(tx *sql.Tx, id string) (dropHead, error) {
-	if !dropid.ValidID(id) {
-		return dropHead{}, ErrNotFound
+func readHead(tx *sql.Tx, id string) (shareHead, error) {
+	if !shareid.ValidID(id) {
+		return shareHead{}, ErrNotFound
 	}
-	var h dropHead
-	err := tx.QueryRow(`SELECT owner, catch, text, closed, max_bytes, max_files, bytes, files FROM drops WHERE id = ?`, id).
-		Scan(&h.owner, &h.catch, &h.text, &h.closed, &h.maxBytes, &h.maxFiles, &h.bytes, &h.files)
+	var h shareHead
+	err := tx.QueryRow(`SELECT owner, inbox, text, closed, max_bytes, max_files, bytes, files FROM shares WHERE id = ?`, id).
+		Scan(&h.owner, &h.inbox, &h.text, &h.closed, &h.maxBytes, &h.maxFiles, &h.bytes, &h.files)
 	if errors.Is(err, sql.ErrNoRows) {
-		return dropHead{}, ErrNotFound
+		return shareHead{}, ErrNotFound
 	}
 	return h, err
 }
 
-// clearDanglingEntry clears an entry naming a path the drop no longer holds,
-// so a drop cannot go on claiming it opens a page that is not there.
-func clearDanglingEntry(tx *sql.Tx, dropID string) error {
-	_, err := tx.Exec(`UPDATE drops SET entry = '' WHERE id = ? AND entry <> ''
-		AND entry NOT IN (SELECT path FROM files WHERE drop_id = ?)`, dropID, dropID)
+// clearDanglingEntry clears an entry naming a path the share no longer holds,
+// so a share cannot go on claiming it opens a page that is not there.
+func clearDanglingEntry(tx *sql.Tx, shareID string) error {
+	_, err := tx.Exec(`UPDATE shares SET entry = '' WHERE id = ? AND entry <> ''
+		AND entry NOT IN (SELECT path FROM files WHERE share_id = ?)`, shareID, shareID)
 	return err
 }
 
 func touch(tx *sql.Tx, id string, now time.Time) error {
-	_, err := tx.Exec(`UPDATE drops SET modified_at = ? WHERE id = ?`, toNS(now), id)
+	_, err := tx.Exec(`UPDATE shares SET modified_at = ? WHERE id = ?`, toNS(now), id)
 	return err
 }
 
@@ -77,72 +77,72 @@ func scanFileRow(sc rowScanner, extra ...any) (File, error) {
 	return f, nil
 }
 
-func scanFile(tx *sql.Tx, dropID, path string) (File, error) {
-	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE drop_id = ? AND path = ?`, dropID, path))
+func scanFile(tx *sql.Tx, shareID, path string) (File, error) {
+	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE share_id = ? AND path = ?`, shareID, path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, ErrNotFound
 	}
 	return f, err
 }
 
-// File answers one manifest entry, ErrNotFound when the drop does not hold
+// File answers one manifest entry, ErrNotFound when the share does not hold
 // that path. The bounded read the upload path wants: an admission check and
 // a refused commit each need one row's size and state, and reading the
 // whole file table for it would undo the windowed read they gate.
-func (db *DB) File(dropID, path string) (f File, err error) {
-	if !dropid.ValidID(dropID) || !dropid.ValidRelPath(path) {
+func (db *DB) File(shareID, path string) (f File, err error) {
+	if !shareid.ValidID(shareID) || !shareid.ValidRelPath(path) {
 		return File{}, ErrNotFound
 	}
-	err = db.read(func(tx *sql.Tx) error { f, err = scanFile(tx, dropID, path); return err })
+	err = db.read(func(tx *sql.Tx) error { f, err = scanFile(tx, shareID, path); return err })
 	return
 }
 
-// DeclareFile adds a pending entry (an early link) to an existing drop. A
+// DeclareFile adds a pending entry (an early link) to an existing share. A
 // path that already exists keeps its slug and its bytes; only a missing path
 // gets a row.
-func (db *DB) DeclareFile(dropID, path string, size int64) (f File, err error) {
-	if !dropid.ValidRelPath(path) || size < 0 {
+func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) {
+	if !shareid.ValidRelPath(path) || size < 0 {
 		return File{}, fmt.Errorf("%w: declare %q", ErrBadRequest, path)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
-		if f, err = scanFile(tx, dropID, path); err == nil {
+		if f, err = scanFile(tx, shareID, path); err == nil {
 			return nil
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		now := time.Now()
-		if _, err := tx.Exec(`INSERT INTO files(drop_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`, dropID, path, newSlug(), size, toNS(now)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`, shareID, path, newSlug(), size, toNS(now)); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		f, err = scanFile(tx, dropID, path)
+		f, err = scanFile(tx, shareID, path)
 		return err
 	})
 	return
 }
 
-// checkLimits applies the owner's quota, and for an anonymous catch upload
-// the link's own caps, given the drop's counters before the commit and the
+// checkLimits applies the owner's quota, and for an anonymous inbox upload
+// the link's own caps, given the share's counters before the commit and the
 // size the path held before (0 for a new path).
-func checkLimits(tx *sql.Tx, h dropHead, in CommitInput, oldSize int64, newPath bool) error {
+func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, newPath bool) error {
 	if in.Anonymous {
-		if !h.catch {
-			return fmt.Errorf("%w: not a catch", ErrBadRequest)
+		if !h.inbox {
+			return fmt.Errorf("%w: not an inbox", ErrBadRequest)
 		}
 		if h.closed {
-			return fmt.Errorf("%w: catch is closed", ErrConflict)
+			return fmt.Errorf("%w: inbox is closed", ErrConflict)
 		}
 		if h.maxBytes > 0 && h.bytes-oldSize+in.Size > h.maxBytes {
-			return fmt.Errorf("%w: this link accepts %d bytes in total", ErrCatchFull, h.maxBytes)
+			return fmt.Errorf("%w: this link accepts %d bytes in total", ErrInboxFull, h.maxBytes)
 		}
 		if newPath && h.maxFiles > 0 && h.files+1 > h.maxFiles {
-			return fmt.Errorf("%w: this link accepts %d files", ErrCatchFull, h.maxFiles)
+			return fmt.Errorf("%w: this link accepts %d files", ErrInboxFull, h.maxFiles)
 		}
 	}
 	var quota int64
@@ -165,15 +165,15 @@ func checkLimits(tx *sql.Tx, h dropHead, in CommitInput, oldSize int64, newPath 
 // row (pending or committed) keeps its slug and addedAt; a new path gets
 // both. The caller has already renamed the staged part into files/.
 func (db *DB) CommitFile(in CommitInput) (f File, err error) {
-	if !dropid.ValidRelPath(in.Path) || in.Size < 0 {
+	if !shareid.ValidRelPath(in.Path) || in.Size < 0 {
 		return File{}, fmt.Errorf("%w: commit %q", ErrBadRequest, in.Path)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, in.DropID)
+		h, err := readHead(tx, in.ShareID)
 		if err != nil {
 			return err
 		}
-		old, err := scanFile(tx, in.DropID, in.Path)
+		old, err := scanFile(tx, in.ShareID, in.Path)
 		newPath := errors.Is(err, ErrNotFound)
 		if err != nil && !newPath {
 			return err
@@ -194,26 +194,26 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 			sha = in.SHA256
 		}
 		if newPath {
-			_, err = tx.Exec(`INSERT INTO files(drop_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session)
-				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`, in.DropID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession)
+			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session)
+				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`, in.ShareID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession)
 		} else {
 			added := toNSPtr(old.AddedAt)
 			if added == nil {
 				added = ns
 			}
 			_, err = tx.Exec(`UPDATE files SET size = ?, sha256 = ?, mime = ?, pending = 0, committed_at = ?, added_at = ?, upload_session = ?
-				WHERE drop_id = ? AND path = ?`, in.Size, sha, in.Mime, ns, added, in.UploadSession, in.DropID, in.Path)
+				WHERE share_id = ? AND path = ?`, in.Size, sha, in.Mime, ns, added, in.UploadSession, in.ShareID, in.Path)
 		}
 		if err != nil {
 			return err
 		}
-		if err := touch(tx, in.DropID, now); err != nil {
+		if err := touch(tx, in.ShareID, now); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, in.DropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, in.ShareID, false, now); err != nil {
 			return err
 		}
-		f, err = scanFile(tx, in.DropID, in.Path)
+		f, err = scanFile(tx, in.ShareID, in.Path)
 		return err
 	})
 	return
@@ -222,16 +222,16 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 // RemoveFiles deletes rows; the caller removes the bytes afterwards. Every
 // path must exist, or nothing is removed. slugs holds the removed rows'
 // slugs in paths order, for the caller to remove the tiles they named.
-func (db *DB) RemoveFiles(dropID string, paths []string) (d Drop, slugs []string, err error) {
+func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		slugs = slugs[:0]
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
 		for _, p := range paths {
 			var slug string
-			err := tx.QueryRow(`DELETE FROM files WHERE drop_id = ? AND path = ? RETURNING slug`, dropID, p).Scan(&slug)
+			err := tx.QueryRow(`DELETE FROM files WHERE share_id = ? AND path = ? RETURNING slug`, shareID, p).Scan(&slug)
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("%w: %s", ErrNotFound, p)
 			}
@@ -240,20 +240,20 @@ func (db *DB) RemoveFiles(dropID string, paths []string) (d Drop, slugs []string
 			}
 			slugs = append(slugs, slug)
 		}
-		if err := pruneGalleryRows(tx, dropID); err != nil {
+		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return err
 		}
-		if err := clearDanglingEntry(tx, dropID); err != nil {
+		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
 		now := time.Now()
-		if err := touch(tx, dropID, now); err != nil {
+		if err := touch(tx, shareID, now); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, dropID, 0)
+		d, err = scanShare(tx, shareID, 0)
 		return err
 	})
 	return
@@ -265,49 +265,49 @@ func base(p string) string { return path.Base(p) }
 // deletes oldPath's row. oldPath == newPath is a no-op.
 //
 // The donated slug's gallery row goes with the old bytes: its width, height,
-// duration and date describe the file that just left the drop, and keeping it
+// duration and date describe the file that just left the share, and keeping it
 // would hand the new file's link the old one's measurements. The app re-sends
-// the new bytes' metadata through PUT /api/drops/{id}/gallery.
-func (db *DB) ReplaceEntry(dropID, newPath, oldPath string) (d Drop, err error) {
-	if !dropid.ValidRelPath(newPath) || !dropid.ValidRelPath(oldPath) {
-		return Drop{}, fmt.Errorf("%w: replace", ErrBadRequest)
+// the new bytes' metadata through PUT /api/shares/{id}/gallery.
+func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error) {
+	if !shareid.ValidRelPath(newPath) || !shareid.ValidRelPath(oldPath) {
+		return Share{}, fmt.Errorf("%w: replace", ErrBadRequest)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
 		if newPath == oldPath {
-			d, err = scanDrop(tx, dropID, 0)
+			d, err = scanShare(tx, shareID, 0)
 			return err
 		}
-		old, err := scanFile(tx, dropID, oldPath)
+		old, err := scanFile(tx, shareID, oldPath)
 		if err != nil {
 			return err
 		}
-		if _, err := scanFile(tx, dropID, newPath); err != nil {
+		if _, err := scanFile(tx, shareID, newPath); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM files WHERE drop_id = ? AND path = ?`, dropID, oldPath); err != nil {
+		if _, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND path = ?`, shareID, oldPath); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug = ?`, dropID, old.Slug); err != nil {
+		if _, err := tx.Exec(`DELETE FROM gallery WHERE share_id = ? AND slug = ?`, shareID, old.Slug); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE files SET slug = ?, added_at = ? WHERE drop_id = ? AND path = ?`, old.Slug, toNSPtr(old.AddedAt), dropID, newPath); err != nil {
+		if _, err := tx.Exec(`UPDATE files SET slug = ?, added_at = ? WHERE share_id = ? AND path = ?`, old.Slug, toNSPtr(old.AddedAt), shareID, newPath); err != nil {
 			return err
 		}
-		if err := pruneGalleryRows(tx, dropID); err != nil {
+		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return err
 		}
 		now := time.Now()
-		if err := touch(tx, dropID, now); err != nil {
+		if err := touch(tx, shareID, now); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, dropID, 0)
+		d, err = scanShare(tx, shareID, 0)
 		return err
 	})
 	return
@@ -317,21 +317,21 @@ func (db *DB) ReplaceEntry(dropID, newPath, oldPath string) (d Drop, err error) 
 // removed file sharing newPath's base name donates its slug to newPath;
 // failing that, a sole removed file donates; otherwise newPath keeps its
 // fresh slug. A donated slug's gallery row goes with the bytes that left,
-// the same way ReplaceEntry prunes one. If the drop's name equalled its single removed file's base
-// name, the drop is renamed to newPath's base name.
-func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
-	if !dropid.ValidRelPath(newPath) {
-		return Drop{}, fmt.Errorf("%w: replace-all", ErrBadRequest)
+// the same way ReplaceEntry prunes one. If the share's name equalled its single removed file's base
+// name, the share is renamed to newPath's base name.
+func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
+	if !shareid.ValidRelPath(newPath) {
+		return Share{}, fmt.Errorf("%w: replace-all", ErrBadRequest)
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
-		if _, err := scanFile(tx, dropID, newPath); err != nil {
+		if _, err := scanFile(tx, shareID, newPath); err != nil {
 			return err
 		}
-		cur, err := scanDrop(tx, dropID, 0)
+		cur, err := scanShare(tx, shareID, 0)
 		if err != nil {
 			return err
 		}
@@ -354,42 +354,42 @@ func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
 		case len(removed) == 1:
 			donor = removed[0].Slug
 		}
-		if _, err := tx.Exec(`DELETE FROM files WHERE drop_id = ? AND path <> ?`, dropID, newPath); err != nil {
+		if _, err := tx.Exec(`DELETE FROM files WHERE share_id = ? AND path <> ?`, shareID, newPath); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM folders WHERE drop_id = ?`, dropID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM folders WHERE share_id = ?`, shareID); err != nil {
 			return err
 		}
 		if donor != "" {
 			// The donated slug now carries newPath's link, so the row measuring
 			// the donor's own bytes goes before the UPDATE holds that slug and
 			// the dangling prune below stops seeing it.
-			if _, err := tx.Exec(`DELETE FROM gallery WHERE drop_id = ? AND slug = ?`, dropID, donor); err != nil {
+			if _, err := tx.Exec(`DELETE FROM gallery WHERE share_id = ? AND slug = ?`, shareID, donor); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE files SET slug = ? WHERE drop_id = ? AND path = ?`, donor, dropID, newPath); err != nil {
+			if _, err := tx.Exec(`UPDATE files SET slug = ? WHERE share_id = ? AND path = ?`, donor, shareID, newPath); err != nil {
 				return err
 			}
 		}
-		if err := pruneGalleryRows(tx, dropID); err != nil {
+		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return err
 		}
-		if err := clearDanglingEntry(tx, dropID); err != nil {
+		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
 		if len(removed) == 1 && cur.Name == base(removed[0].Path) {
-			if _, err := tx.Exec(`UPDATE drops SET name = ?, name_lower = lower(?) WHERE id = ?`, base(newPath), base(newPath), dropID); err != nil {
+			if _, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = lower(?) WHERE id = ?`, base(newPath), base(newPath), shareID); err != nil {
 				return err
 			}
 		}
 		now := time.Now()
-		if err := touch(tx, dropID, now); err != nil {
+		if err := touch(tx, shareID, now); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, dropID, 0)
+		d, err = scanShare(tx, shareID, 0)
 		return err
 	})
 	return
@@ -399,21 +399,21 @@ func (db *DB) ReplaceAll(dropID, newPath string) (d Drop, err error) {
 func under(p, rel string) bool { return p == rel || strings.HasPrefix(p, rel+"/") }
 
 // MoveEntries renames every file and folder record at or beneath from to
-// the same relative path under to, and moves the drop's entry along with
+// the same relative path under to, and moves the share's entry along with
 // it when the entry lay under from.
-func (db *DB) MoveEntries(dropID, from, to string) (d Drop, err error) {
-	if !dropid.ValidRelPath(from) || !dropid.ValidRelPath(to) {
-		return Drop{}, fmt.Errorf("%w: move", ErrBadRequest)
+func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
+	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
+		return Share{}, fmt.Errorf("%w: move", ErrBadRequest)
 	}
 	if under(to, from) {
-		return Drop{}, ErrIntoItself
+		return Share{}, ErrIntoItself
 	}
 	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, dropID)
+		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
 		}
-		cur, err := scanDrop(tx, dropID, 0)
+		cur, err := scanShare(tx, shareID, 0)
 		if err != nil {
 			return err
 		}
@@ -458,53 +458,53 @@ func (db *DB) MoveEntries(dropID, from, to string) (d Drop, err error) {
 			}
 		}
 		for _, m := range moving {
-			if _, err := tx.Exec(`UPDATE files SET path = ? WHERE drop_id = ? AND path = ?`, rename(m.Path), dropID, m.Path); err != nil {
+			if _, err := tx.Exec(`UPDATE files SET path = ? WHERE share_id = ? AND path = ?`, rename(m.Path), shareID, m.Path); err != nil {
 				return err
 			}
 		}
 		for _, p := range movingFolders {
-			if _, err := tx.Exec(`UPDATE folders SET path = ? WHERE drop_id = ? AND path = ?`, rename(p), dropID, p); err != nil {
+			if _, err := tx.Exec(`UPDATE folders SET path = ? WHERE share_id = ? AND path = ?`, rename(p), shareID, p); err != nil {
 				return err
 			}
 		}
 		if cur.Entry != "" && under(cur.Entry, from) {
-			if _, err := tx.Exec(`UPDATE drops SET entry = ? WHERE id = ?`, rename(cur.Entry), dropID); err != nil {
+			if _, err := tx.Exec(`UPDATE shares SET entry = ? WHERE id = ?`, rename(cur.Entry), shareID); err != nil {
 				return err
 			}
 		}
 		now := time.Now()
-		if err := touch(tx, dropID, now); err != nil {
+		if err := touch(tx, shareID, now); err != nil {
 			return err
 		}
-		if err := recordChange(tx, h.owner, dropID, false, now); err != nil {
+		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
 			return err
 		}
-		d, err = scanDrop(tx, dropID, 0)
+		d, err = scanShare(tx, shareID, 0)
 		return err
 	})
 	return
 }
 
 // ResolveSlug answers the public routes: which stored file a slug names, in
-// one seek down files_slug whatever the drop holds. ErrNotFound when no
-// stored file of the drop carries it.
-func (db *DB) ResolveSlug(dropID, slug string) (f File, err error) {
-	if !dropid.ValidID(dropID) {
+// one seek down files_slug whatever the share holds. ErrNotFound when no
+// stored file of the share carries it.
+func (db *DB) ResolveSlug(shareID, slug string) (f File, err error) {
+	if !shareid.ValidID(shareID) {
 		return File{}, ErrNotFound
 	}
-	err = db.read(func(tx *sql.Tx) error { f, err = scanSlug(tx, dropID, slug); return err })
+	err = db.read(func(tx *sql.Tx) error { f, err = scanSlug(tx, shareID, slug); return err })
 	return
 }
 
-func scanSlug(tx *sql.Tx, dropID, slug string) (File, error) {
-	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE drop_id = ? AND slug = ?`, dropID, slug))
+func scanSlug(tx *sql.Tx, shareID, slug string) (File, error) {
+	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE share_id = ? AND slug = ?`, shareID, slug))
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, ErrNotFound
 	}
 	return f, err
 }
 
-// Progress is a drop's upload state as one snapshot: the counters, the
+// Progress is a share's upload state as one snapshot: the counters, the
 // declared size of the files still pending, the first files by path and,
 // when asked for, the one file a slug names.
 type Progress struct {
@@ -516,19 +516,19 @@ type Progress struct {
 }
 
 // UploadProgress reads Progress for the waiting page's poll without reading
-// the drop's whole file table: the counters come from the drop row, the
+// the share's whole file table: the counters come from the share row, the
 // window is one seek down the primary key stopped at window rows, and the
 // slug is one seek down files_slug. PendingBytes is summed from the window
-// when the window holds every file and otherwise by SQLite over the drop's
+// when the window holds every file and otherwise by SQLite over the share's
 // rows, and only while a file is pending at all. An empty slug names no
-// file. ErrNotFound when the drop does not exist.
-func (db *DB) UploadProgress(dropID string, window int, slug string) (p Progress, err error) {
-	if !dropid.ValidID(dropID) {
+// file. ErrNotFound when the share does not exist.
+func (db *DB) UploadProgress(shareID string, window int, slug string) (p Progress, err error) {
+	if !shareid.ValidID(shareID) {
 		return Progress{}, ErrNotFound
 	}
 	err = db.read(func(tx *sql.Tx) error {
 		p = Progress{}
-		err := tx.QueryRow(`SELECT files, committed, bytes FROM drops WHERE id = ?`, dropID).
+		err := tx.QueryRow(`SELECT files, committed, bytes FROM shares WHERE id = ?`, shareID).
 			Scan(&p.Files, &p.Committed, &p.Bytes)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -536,7 +536,7 @@ func (db *DB) UploadProgress(dropID string, window int, slug string) (p Progress
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(`SELECT `+fileCols+` FROM files WHERE drop_id = ? ORDER BY path LIMIT ?`, dropID, window)
+		rows, err := tx.Query(`SELECT `+fileCols+` FROM files WHERE share_id = ? ORDER BY path LIMIT ?`, shareID, window)
 		if err != nil {
 			return err
 		}
@@ -555,8 +555,8 @@ func (db *DB) UploadProgress(dropID string, window int, slug string) (p Progress
 			return err
 		}
 		if len(p.Window) < p.Files && p.Committed < p.Files {
-			if err := tx.QueryRow(`SELECT coalesce(sum(size), 0) FROM files WHERE drop_id = ? AND pending = 1`,
-				dropID).Scan(&p.PendingBytes); err != nil {
+			if err := tx.QueryRow(`SELECT coalesce(sum(size), 0) FROM files WHERE share_id = ? AND pending = 1`,
+				shareID).Scan(&p.PendingBytes); err != nil {
 				return err
 			}
 		}
@@ -569,7 +569,7 @@ func (db *DB) UploadProgress(dropID string, window int, slug string) (p Progress
 				return nil
 			}
 		}
-		f, err := scanSlug(tx, dropID, slug)
+		f, err := scanSlug(tx, shareID, slug)
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}

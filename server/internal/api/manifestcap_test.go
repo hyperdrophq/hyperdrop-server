@@ -9,7 +9,7 @@ import (
 
 // A big folder's manifest is bigger than the create body cap: 765k files in
 // /Applications serialize to ~96 MiB, and the handler reads at most 1 MiB.
-func TestCreateDropHugeManifest(t *testing.T) {
+func TestCreateShareHugeManifest(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	type spec struct {
 		Path string `json:"path"`
@@ -21,7 +21,7 @@ func TestCreateDropHugeManifest(t *testing.T) {
 	}
 	body, _ := json.Marshal(map[string]any{"name": "big", "files": specs})
 	t.Logf("manifest body: %d bytes", len(body))
-	rec := doReq(t, h, "POST", "/api/drops", testToken, string(body))
+	rec := doReq(t, h, "POST", "/api/shares", testToken, string(body))
 	t.Logf("→ %d %s", rec.Code, rec.Body.String())
 	if rec.Code == http.StatusCreated {
 		t.Log("accepted (no cap problem)")

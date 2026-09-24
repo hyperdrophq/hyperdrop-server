@@ -7,35 +7,35 @@ import (
 	"time"
 )
 
-func TestUpdateDropEditsFieldsAndKeepsOneViewAnswer(t *testing.T) {
+func TestUpdateShareEditsFieldsAndKeepsOneViewAnswer(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "old", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "old", Owner: "alice"})
 	commit(t, db, d.ID, "index.html", 1)
-	got, err := db.UpdateDrop(d.ID, UpdateOptions{SetName: true, Name: "new", SetPassword: true, PasswordHash: "h1"})
+	got, err := db.UpdateShare(d.ID, UpdateOptions{SetName: true, Name: "new", SetPassword: true, PasswordHash: "h1"})
 	if err != nil || got.Name != "new" || got.PasswordHash != "h1" || got.PasswordGen != 1 {
 		t.Fatalf("name+password: %+v, %v", got, err)
 	}
-	got, _ = db.UpdateDrop(d.ID, UpdateOptions{SetPassword: true, PasswordHash: ""})
+	got, _ = db.UpdateShare(d.ID, UpdateOptions{SetPassword: true, PasswordHash: ""})
 	if got.HasPassword() || got.PasswordGen != 2 {
 		t.Fatalf("remove password: %+v", got)
 	}
-	got, err = db.UpdateDrop(d.ID, UpdateOptions{SetEntry: true, Entry: "index.html"})
+	got, err = db.UpdateShare(d.ID, UpdateOptions{SetEntry: true, Entry: "index.html"})
 	if err != nil || got.Entry != "index.html" {
 		t.Fatalf("entry: %+v, %v", got, err)
 	}
-	if _, err := db.UpdateDrop(d.ID, UpdateOptions{SetMedia: true, Media: true}); !errors.Is(err, ErrBadRequest) {
+	if _, err := db.UpdateShare(d.ID, UpdateOptions{SetMedia: true, Media: true}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("media beside entry must be refused on the RESULTING state: %v", err)
 	}
-	got, err = db.UpdateDrop(d.ID, UpdateOptions{SetMedia: true, Media: true, SetEntry: true, Entry: ""})
+	got, err = db.UpdateShare(d.ID, UpdateOptions{SetMedia: true, Media: true, SetEntry: true, Entry: ""})
 	if err != nil || !got.Media || got.Entry != "" {
 		t.Fatalf("entry to gallery in one request: %+v, %v", got, err)
 	}
-	if _, err := db.UpdateDrop(d.ID, UpdateOptions{}); !errors.Is(err, ErrBadRequest) {
+	if _, err := db.UpdateShare(d.ID, UpdateOptions{}); !errors.Is(err, ErrBadRequest) {
 		t.Fatal("nothing to do must be ErrBadRequest")
 	}
 	exp := at.Add(time.Hour)
-	got, _ = db.UpdateDrop(d.ID, UpdateOptions{SetExpiry: true, ExpiresAt: &exp})
+	got, _ = db.UpdateShare(d.ID, UpdateOptions{SetExpiry: true, ExpiresAt: &exp})
 	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) {
 		t.Fatalf("expiry: %+v", got.ExpiresAt)
 	}
@@ -46,8 +46,8 @@ func TestUpdateDropEditsFieldsAndKeepsOneViewAnswer(t *testing.T) {
 	if ids, _ := db.Expired(at); len(ids) != 0 {
 		t.Fatalf("not yet expired: %v", ids)
 	}
-	g := mustDrop(t, db, CreateOptions{Name: "gallery", Owner: "alice", Media: true})
-	if _, err := db.UpdateDrop(g.ID, UpdateOptions{SetEntry: true, Entry: "index.html"}); !errors.Is(err, ErrBadRequest) {
+	g := mustShare(t, db, CreateOptions{Name: "gallery", Owner: "alice", Media: true})
+	if _, err := db.UpdateShare(g.ID, UpdateOptions{SetEntry: true, Entry: "index.html"}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("entry beside media must be refused on the RESULTING state: %v", err)
 	}
 }
@@ -55,14 +55,14 @@ func TestUpdateDropEditsFieldsAndKeepsOneViewAnswer(t *testing.T) {
 func TestMarkSeenIsLaterWins(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	c := mustDrop(t, db, CreateOptions{Name: "inbox", Owner: "alice", Catch: true})
+	c := mustShare(t, db, CreateOptions{Name: "inbox", Owner: "alice", Inbox: true})
 	if err := db.MarkSeen(c.ID, at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.MarkSeen(c.ID, at); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := db.Drop(c.ID)
+	got, _ := db.Share(c.ID)
 	if got.SeenAt == nil || !got.SeenAt.Equal(at.Add(time.Hour)) {
 		t.Fatalf("SeenAt = %v, want the later stamp kept", got.SeenAt)
 	}
@@ -71,7 +71,7 @@ func TestMarkSeenIsLaterWins(t *testing.T) {
 func TestScheduledChangesApplyWhenDueAndAreCancelledByImmediateEdits(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	exp := at.Add(48 * time.Hour)
 	got, err := db.Schedule(d.ID,
 		Scheduled{Kind: ScheduledPassword, ApplyAt: at.Add(time.Hour), PasswordHash: "later"},
@@ -90,18 +90,18 @@ func TestScheduledChangesApplyWhenDueAndAreCancelledByImmediateEdits(t *testing.
 	if err != nil || n != 1 {
 		t.Fatalf("expiry due: applied %d, %v", n, err)
 	}
-	got, _ = db.Drop(d.ID)
+	got, _ = db.Share(d.ID)
 	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) || len(got.Scheduled) != 1 || got.Scheduled[0].Kind != ScheduledPassword {
 		t.Fatalf("after expiry applied: %+v", got)
 	}
 	// An immediate password edit cancels the scheduled password change.
-	got, _ = db.UpdateDrop(d.ID, UpdateOptions{SetPassword: true, PasswordHash: "now"})
+	got, _ = db.UpdateShare(d.ID, UpdateOptions{SetPassword: true, PasswordHash: "now"})
 	if len(got.Scheduled) != 0 {
 		t.Fatalf("immediate edit must cancel the scheduled one: %+v", got.Scheduled)
 	}
 	got, _ = db.Schedule(d.ID, Scheduled{Kind: ScheduledPassword, ApplyAt: at.Add(3 * time.Hour), Clear: true})
 	n, _ = db.ApplyDue(at.Add(4 * time.Hour))
-	got, _ = db.Drop(d.ID)
+	got, _ = db.Share(d.ID)
 	if n != 1 || got.HasPassword() || got.PasswordGen != 2 {
 		t.Fatalf("clear applied: n=%d %+v", n, got)
 	}
@@ -119,30 +119,30 @@ func TestScheduledChangesApplyWhenDueAndAreCancelledByImmediateEdits(t *testing.
 
 // TestApplyDueSkipsAChangeTheOwnerOvertook pins the guard the per-row apply
 // takes: the snapshot read before the write is applied only while the row it
-// came from is still the row the drop carries.
+// came from is still the row the share carries.
 func TestApplyDueSkipsAChangeTheOwnerOvertook(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 
 	// An immediate edit between the schedule and the apply wins.
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	if _, err := db.Schedule(d.ID, Scheduled{Kind: ScheduledPassword, ApplyAt: at.Add(time.Hour), PasswordHash: "later"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpdateDrop(d.ID, UpdateOptions{SetPassword: true, PasswordHash: "immediate"}); err != nil {
+	if _, err := db.UpdateShare(d.ID, UpdateOptions{SetPassword: true, PasswordHash: "immediate"}); err != nil {
 		t.Fatal(err)
 	}
 	n, err := db.ApplyDue(at.Add(2 * time.Hour))
 	if err != nil || n != 0 {
 		t.Fatalf("cancelled schedule: applied %d, %v", n, err)
 	}
-	got, _ := db.Drop(d.ID)
+	got, _ := db.Share(d.ID)
 	if got.PasswordHash != "immediate" {
 		t.Fatalf("password = %q, want the immediate edit kept", got.PasswordHash)
 	}
 
 	// Rescheduling the same kind later moves the row out of the old window.
-	e := mustDrop(t, db, CreateOptions{Name: "y", Owner: "alice"})
+	e := mustShare(t, db, CreateOptions{Name: "y", Owner: "alice"})
 	if _, err := db.Schedule(e.ID, Scheduled{Kind: ScheduledExpiry, ApplyAt: at.Add(time.Hour), Clear: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -153,21 +153,21 @@ func TestApplyDueSkipsAChangeTheOwnerOvertook(t *testing.T) {
 	if n, err := db.ApplyDue(at.Add(2 * time.Hour)); err != nil || n != 0 {
 		t.Fatalf("replaced schedule: applied %d, %v", n, err)
 	}
-	got, _ = db.Drop(e.ID)
+	got, _ = db.Share(e.ID)
 	if len(got.Scheduled) != 1 || !got.Scheduled[0].ApplyAt.Equal(at.Add(3*time.Hour)) {
 		t.Fatalf("the replacement must survive: %+v", got.Scheduled)
 	}
 	if n, err := db.ApplyDue(at.Add(4 * time.Hour)); err != nil || n != 1 {
 		t.Fatalf("replacement due: applied %d, %v", n, err)
 	}
-	got, _ = db.Drop(e.ID)
+	got, _ = db.Share(e.ID)
 	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) {
 		t.Fatalf("expiry = %v, want %v", got.ExpiresAt, exp)
 	}
 
 	// Several sweeps running at once read the same due row; the guard is
 	// what makes exactly one of them apply it.
-	f := mustDrop(t, db, CreateOptions{Name: "z", Owner: "alice"})
+	f := mustShare(t, db, CreateOptions{Name: "z", Owner: "alice"})
 	if _, err := db.Schedule(f.ID, Scheduled{Kind: ScheduledPassword, ApplyAt: at.Add(time.Hour), PasswordHash: "once"}); err != nil {
 		t.Fatal(err)
 	}
@@ -188,24 +188,24 @@ func TestApplyDueSkipsAChangeTheOwnerOvertook(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	got, _ = db.Drop(f.ID)
+	got, _ = db.Share(f.ID)
 	if total != 1 || got.PasswordGen != 1 {
 		t.Fatalf("concurrent sweeps applied %d times, password_gen = %d, want 1 and 1", total, got.PasswordGen)
 	}
 }
 
-// TestMarkSeenIsNotAnEdit pins that reading a catch records its change row
-// without moving the drop's modified stamp.
+// TestMarkSeenIsNotAnEdit pins that reading an inbox records its change row
+// without moving the share's modified stamp.
 func TestMarkSeenIsNotAnEdit(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	c := mustDrop(t, db, CreateOptions{Name: "inbox", Owner: "alice", Catch: true})
+	c := mustShare(t, db, CreateOptions{Name: "inbox", Owner: "alice", Inbox: true})
 	before, _ := changeRows(t, db)
 	beforeSeq, _ := db.Cursor()
 	if err := db.MarkSeen(c.ID, at); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := db.Drop(c.ID)
+	got, _ := db.Share(c.ID)
 	if got.ModifiedAt != nil {
 		t.Fatalf("ModifiedAt = %v, want nil after a seen-only update", got.ModifiedAt)
 	}
@@ -215,10 +215,10 @@ func TestMarkSeenIsNotAnEdit(t *testing.T) {
 	if after, _ := changeRows(t, db); after != before || afterSeq == beforeSeq {
 		t.Fatalf("changes went %d to %d, head %s to %s, want one coalesced row at a newer seq", before, after, beforeSeq, afterSeq)
 	}
-	if _, err := db.UpdateDrop(c.ID, UpdateOptions{SetName: true, Name: "read"}); err != nil {
+	if _, err := db.UpdateShare(c.ID, UpdateOptions{SetName: true, Name: "read"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = db.Drop(c.ID); got.ModifiedAt == nil {
+	if got, _ = db.Share(c.ID); got.ModifiedAt == nil {
 		t.Fatal("a real edit must set ModifiedAt")
 	}
 }

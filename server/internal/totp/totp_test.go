@@ -152,9 +152,9 @@ func TestGeneratedSecretsAreUsableAndDistinct(t *testing.T) {
 // The URI is what the QR encodes; an app that cannot read the issuer shows
 // a bare account name in a list of every other service.
 func TestURICarriesTheParametersAppsRead(t *testing.T) {
-	got := URI("ABC234", "HyperDrop", "alice@drop.example.com")
+	got := URI("ABC234", "HyperDrop", "alice@share.example.com")
 	for _, want := range []string{
-		"otpauth://totp/HyperDrop:alice@drop.example.com?",
+		"otpauth://totp/HyperDrop:alice@share.example.com?",
 		"secret=ABC234", "issuer=HyperDrop", "algorithm=SHA1",
 		"digits=6", "period=30",
 	} {

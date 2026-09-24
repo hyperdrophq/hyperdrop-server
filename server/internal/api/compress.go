@@ -10,7 +10,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// Response compression for the TEXT routes: the drop listing, the waiting
+// Response compression for the TEXT routes: the share listing, the waiting
 // page's status poll, and the JSON reads. A big folder's listing is ~215 bytes
 // of HTML per file (2.1 MiB at 10k files) and the status poll repeats a
 // per-file JSON payload for the whole upload; both compress roughly 10:1, which

@@ -100,7 +100,7 @@ func TestAStoredFileOriginCertificateIsCarriedOverOnlyWhenItCanServe(t *testing.
 func TestTheCarriedOverCertificateIsReadPastTheAlias(t *testing.T) {
 	ctx := context.Background()
 	appDomain := "alice.hyperdrop.link"
-	fileOrigin := api.DropHost(appDomain)
+	fileOrigin := api.ShareHost(appDomain)
 	raw := &certmagic.FileStorage{Path: t.TempDir()}
 	issuerKey := "acme-v02.api.letsencrypt.org-directory"
 
@@ -114,7 +114,7 @@ func TestTheCarriedOverCertificateIsReadPastTheAlias(t *testing.T) {
 		}
 	}
 
-	managed := certpair.NewSubjects(api.DropHost)
+	managed := certpair.NewSubjects(api.ShareHost)
 	managed.Add(appDomain)
 	alias := certpair.NewFileOriginAlias(raw, managed)
 
@@ -142,7 +142,7 @@ func TestTheCarriedOverCertificateIsReadPastTheAlias(t *testing.T) {
 func TestTheCarriedOverCertificateServesTheFileOrigin(t *testing.T) {
 	ctx := context.Background()
 	appDomain := "alice.hyperdrop.link"
-	fileOrigin := api.DropHost(appDomain)
+	fileOrigin := api.ShareHost(appDomain)
 	certDir := t.TempDir()
 	raw := &certmagic.FileStorage{Path: certDir}
 	certPEM, keyPEM := testLeafPEM(t, "", []string{fileOrigin}, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
@@ -154,7 +154,7 @@ func TestTheCarriedOverCertificateServesTheFileOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	managed := certpair.NewSubjects(api.DropHost)
+	managed := certpair.NewSubjects(api.ShareHost)
 	managed.Add(appDomain)
 	var magic *certmagic.Config
 	cache := certmagic.NewCache(certmagic.CacheOptions{

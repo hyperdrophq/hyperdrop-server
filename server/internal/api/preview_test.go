@@ -69,7 +69,7 @@ func TestIsUnfurler(t *testing.T) {
 		"redditbot/1.0",
 		"Mozilla/5.0 (compatible; Bluesky Cardyb/1.1)",
 		"http.rb/5.1.1 (Mastodon/4.2.1; +https://mastodon.social/)",
-		"vkDrop; +http://vk.com/dev/Drop",
+		"vkShare; +http://vk.com/dev/Share",
 	}
 	for _, ua := range bots {
 		if !isUnfurler(ua) {
@@ -99,7 +99,7 @@ func TestIsUnfurler(t *testing.T) {
 // matters most: bot detection must never intercept human traffic.
 func TestBrowserGetsBytesNotCard(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "pics", map[string]string{"a.png": "\x89PNG fake"})
+	id, slugs := shareWithFiles(t, h, "pics", map[string]string{"a.png": "\x89PNG fake"})
 	rec := doReqUA(t, h, "/view/"+id+"/"+slugs["a.png"], chromeUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
@@ -117,7 +117,7 @@ func TestBrowserGetsBytesNotCard(t *testing.T) {
 
 func TestSingleFileCard(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "report",
+	id, slugs := shareWithFiles(t, h, "report",
 		map[string]string{"severance-agreement.pdf": strings.Repeat("x", 2048)})
 	rec := doReqUA(t, h, "/view/"+id+"/"+slugs["severance-agreement.pdf"], telegramUA)
 	if rec.Code != 200 {
@@ -154,7 +154,7 @@ func TestSingleFileCard(t *testing.T) {
 func TestDownloadLinkCardServesNoBytes(t *testing.T) {
 	h := newTestAPI(t)
 	big := strings.Repeat("A", 5000)
-	id, slugs := dropWithFiles(t, h, "dl", map[string]string{"movie.mp4": big})
+	id, slugs := shareWithFiles(t, h, "dl", map[string]string{"movie.mp4": big})
 	rec := doReqUA(t, h, "/download/"+id+"/"+slugs["movie.mp4"], telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
@@ -172,19 +172,19 @@ func TestDownloadLinkCardServesNoBytes(t *testing.T) {
 
 func TestFolderCard(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "vacation-photos", map[string]string{
+	id, _ := shareWithFiles(t, h, "vacation-photos", map[string]string{
 		"a.jpg": strings.Repeat("x", 1024),
 		"b.jpg": strings.Repeat("y", 1024),
 		"c.jpg": strings.Repeat("z", 1024),
 	})
 	// The listing page carries the tags for everyone, bot or not.
-	rec := doReqUA(t, h, "/drop/"+id, telegramUA)
+	rec := doReqUA(t, h, "/share/"+id, telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	body := rec.Body.String()
 	if got := metaContent(body, "og:title"); got != "vacation-photos" {
-		t.Errorf("og:title = %q, want the drop name", got)
+		t.Errorf("og:title = %q, want the share name", got)
 	}
 	desc := metaContent(body, "og:description")
 	for _, want := range []string{"3 files", "3.0 KB", "Shared via HyperDrop"} {
@@ -192,17 +192,17 @@ func TestFolderCard(t *testing.T) {
 			t.Errorf("og:description = %q, want it to contain %q", desc, want)
 		}
 	}
-	if got := metaContent(body, "og:url"); got != "https://203.0.113.7/drop/"+id {
+	if got := metaContent(body, "og:url"); got != "https://203.0.113.7/share/"+id {
 		t.Errorf("og:url = %q", got)
 	}
 }
 
-// An unnamed multi-file drop falls back to a file count, never to a blank
-// title or the drop ID.
+// An unnamed multi-file share falls back to a file count, never to a blank
+// title or the share ID.
 func TestFolderCardUnnamedFallsBackToCount(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "", map[string]string{"a.txt": "1", "b.txt": "2"})
-	rec := doReqUA(t, h, "/drop/"+id, telegramUA)
+	id, _ := shareWithFiles(t, h, "", map[string]string{"a.txt": "1", "b.txt": "2"})
+	rec := doReqUA(t, h, "/share/"+id, telegramUA)
 	if got := metaContent(rec.Body.String(), "og:title"); got != "2 files" {
 		t.Errorf("og:title = %q, want %q", got, "2 files")
 	}
@@ -211,7 +211,7 @@ func TestFolderCardUnnamedFallsBackToCount(t *testing.T) {
 // A zip link handed to a bot returns the card, not a generated archive.
 func TestZipCardGeneratesNoArchive(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"a.txt": strings.Repeat("a", 4096), "b.txt": strings.Repeat("b", 4096)})
 	rec := doReqUA(t, h, "/zip/"+id, telegramUA)
 	if rec.Code != 200 {
@@ -228,11 +228,11 @@ func TestZipCardGeneratesNoArchive(t *testing.T) {
 	}
 }
 
-// A password-protected drop reveals nothing beyond "it is protected": the
-// drop name and filenames must appear nowhere in the response.
-func TestProtectedDropCardHidesName(t *testing.T) {
+// A password-protected share reveals nothing beyond "it is protected": the
+// share name and filenames must appear nowhere in the response.
+func TestProtectedShareCardHidesName(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"secret-merger-docs","password":"hunter2"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
@@ -243,7 +243,7 @@ func TestProtectedDropCardHidesName(t *testing.T) {
 	unmarshal(t, rec, &created)
 	slug := uploadGetSlug(t, h, created.ID, "acquisition-terms.pdf", "confidential")
 
-	for _, path := range []string{"/drop/" + created.ID, "/view/" + created.ID + "/" + slug, "/zip/" + created.ID} {
+	for _, path := range []string{"/share/" + created.ID, "/view/" + created.ID + "/" + slug, "/zip/" + created.ID} {
 		w := doReqUA(t, h, path, telegramUA)
 		body := w.Body.String()
 		if got := metaContent(body, "og:title"); got != "Password-protected" {
@@ -262,12 +262,12 @@ func TestProtectedDropCardHidesName(t *testing.T) {
 // they see first, so "uploading… 40%" would be permanent.
 func TestPendingFileCardShowsFinalSizeNotProgress(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"docs","files":[{"path":"report.pdf","size":2048}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
 	}
-	var resp dropResp
+	var resp shareResp
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -294,29 +294,29 @@ func TestPendingFileCardShowsFinalSizeNotProgress(t *testing.T) {
 	}
 }
 
-func TestExpiredDropHasNoCard(t *testing.T) {
+func TestExpiredShareHasNoCard(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	past := time.Now().Add(-time.Hour).UTC()
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "gone", Owner: metadb.DefaultAdminName,
+	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "gone", Owner: metadb.DefaultAdminName,
 		ExpiresAt: &past})
 	if err != nil {
 		t.Fatal(err)
 	}
 	commitFile(t, b, d.ID, "a.txt", "bye")
-	got, err := b.DB.Drop(d.ID)
+	got, err := b.DB.Share(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sh := got
 	slug := got.Files[0].Slug
 
-	for _, path := range []string{"/drop/" + sh.ID, "/view/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
+	for _, path := range []string{"/share/" + sh.ID, "/view/" + sh.ID + "/" + slug, "/zip/" + sh.ID} {
 		w := doReqUA(t, h, path, telegramUA)
 		if w.Code != 404 {
 			t.Errorf("%s: status = %d, want 404", path, w.Code)
 		}
 		if strings.Contains(w.Body.String(), "og:title") {
-			t.Errorf("%s: expired drop still emits a card", path)
+			t.Errorf("%s: expired share still emits a card", path)
 		}
 	}
 }
@@ -325,7 +325,7 @@ func TestExpiredDropHasNoCard(t *testing.T) {
 // which is attacker-controlled.
 func TestCardURLIgnoresSpoofedHost(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "x", map[string]string{"a.txt": "hi"})
+	id, slugs := shareWithFiles(t, h, "x", map[string]string{"a.txt": "hi"})
 	req := httptest.NewRequest("GET", "/view/"+id+"/"+slugs["a.txt"], nil)
 	req.Header.Set("User-Agent", telegramUA)
 	req.Host = "evil.example.com"
@@ -363,7 +363,7 @@ func TestOGImageIsAPNG(t *testing.T) {
 
 func TestPublicRoutesAreNoIndex(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "s", map[string]string{"a.txt": "hi", "b.txt": "yo"})
+	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.txt": "hi", "b.txt": "yo"})
 	for _, path := range []string{"/view/" + id + "/" + slugs["a.txt"], "/download/" + id + "/" + slugs["a.txt"], "/zip/" + id} {
 		rec := doReqUA(t, h, path, chromeUA)
 		if got := rec.Header().Get("X-Robots-Tag"); got != "noindex" {
@@ -371,7 +371,7 @@ func TestPublicRoutesAreNoIndex(t *testing.T) {
 		}
 	}
 	// HTML pages carry the meta tag too.
-	rec := doReqUA(t, h, "/drop/"+id, chromeUA)
+	rec := doReqUA(t, h, "/share/"+id, chromeUA)
 	if !strings.Contains(rec.Body.String(), `name="robots" content="noindex"`) {
 		t.Error("listing page has no robots noindex meta")
 	}
@@ -411,7 +411,7 @@ func mp4Fixture(durationSec, width, height, fillerBytes int) string {
 
 func TestVideoCardIsPlayable(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "demo",
+	id, slugs := shareWithFiles(t, h, "demo",
 		map[string]string{"screencast.mp4": mp4Fixture(23, 1920, 1200, 4096)})
 	body := doReqUA(t, h, "/view/"+id+"/"+slugs["screencast.mp4"], telegramUA).Body.String()
 
@@ -450,7 +450,7 @@ func TestVideoCardIsPlayable(t *testing.T) {
 func TestOGMediaFetchGetsBytesNotCard(t *testing.T) {
 	h := newTestAPI(t)
 	content := mp4Fixture(5, 640, 480, 2048)
-	id, slugs := dropWithFiles(t, h, "demo", map[string]string{"clip.mp4": content})
+	id, slugs := shareWithFiles(t, h, "demo", map[string]string{"clip.mp4": content})
 	rec := doReqUA(t, h, "/view/"+id+"/"+slugs["clip.mp4"]+"?ogmedia=1", telegramUA)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
@@ -472,7 +472,7 @@ func TestOGMediaFetchGetsBytesNotCard(t *testing.T) {
 // be downloaded by the chat app and then fail to play.
 func TestNonMP4GetsNoPlayableCard(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "raw",
+	id, slugs := shareWithFiles(t, h, "raw",
 		map[string]string{"recording.mov": mp4Fixture(10, 1280, 720, 1024)})
 	body := doReqUA(t, h, "/view/"+id+"/"+slugs["recording.mov"], telegramUA).Body.String()
 	if got := metaContent(body, "og:video"); got != "" {
@@ -485,7 +485,7 @@ func TestNonMP4GetsNoPlayableCard(t *testing.T) {
 
 func TestProtectedVideoRevealsNothing(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"demo","password":"s3cret"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"demo","password":"s3cret"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create status = %d body %s", rec.Code, rec.Body)
 	}
@@ -497,7 +497,7 @@ func TestProtectedVideoRevealsNothing(t *testing.T) {
 	slug := uploadGetSlug(t, h, id, "screencast.mp4", mp4Fixture(23, 1920, 1200, 4096))
 	body := doReqUA(t, h, "/view/"+id+"/"+slug, telegramUA).Body.String()
 	if got := metaContent(body, "og:video"); got != "" {
-		t.Errorf("og:video = %q: a protected drop must reveal no content", got)
+		t.Errorf("og:video = %q: a protected share must reveal no content", got)
 	}
 	if got := metaContent(body, "og:title"); got != "Password-protected" {
 		t.Errorf("og:title = %q", got)

@@ -1,7 +1,7 @@
 // GET /api/backup: the caller's whole account as one tar stream, the source
 // half of backup-and-restore (docs/api.md). The archive is laid out the way
 // it is restored: manifest.json first, each referenced hash's content once,
-// then each drop's record, then its gallery tiles. The record carries the
+// then each share's record, then its gallery tiles. The record carries the
 // bcrypt passwordHash, the ONE deliberate exception to "the hash is never
 // sent to any client": restore cannot preserve a password the server never
 // saw in plaintext without it, and the archive is the owner exporting their
@@ -18,8 +18,8 @@ import (
 	"strconv"
 	"time"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // backupSem caps concurrent backup streams like zipSem caps zips: each one is
@@ -30,12 +30,12 @@ var backupSem = newFairSem(2, 1)
 // backupFormatVersion versions the tar LAYOUT (entry names, manifest shape).
 // The record format inside it is versioned separately by the data schema.
 //
-// 4 carries one record per drop exported from its rows, which folds the
+// 4 carries one record per share exported from its rows, which folds the
 // linked sources, their filters, the linked slugs and the gallery metadata
 // into the record and leaves the sidecar member carrying gallery tiles
 // alone.
 //
-// 3 renamed the manifest collection and record paths to drops. Older
+// 3 renamed the manifest collection and record paths to shares. Older
 // layouts are refused rather than interpreted as an empty backup.
 const backupFormatVersion = 4
 
@@ -44,7 +44,7 @@ type backupBlob struct {
 	Size   int64  `json:"size"`
 }
 
-type backupDropInfo struct {
+type backupShareInfo struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name"`
 	TotalBytes int64    `json:"totalBytes"`
@@ -53,14 +53,14 @@ type backupDropInfo struct {
 }
 
 type backupManifest struct {
-	FormatVersion int              `json:"formatVersion"`
-	Schema        int              `json:"schema"`
-	ServerVersion string           `json:"serverVersion"`
-	Account       string           `json:"account"`
-	CreatedAt     time.Time        `json:"createdAt"`
-	Blobs         []backupBlob     `json:"blobs"`
-	Drops         []backupDropInfo `json:"drops"`
-	TotalBytes    int64            `json:"totalBytes"`
+	FormatVersion int               `json:"formatVersion"`
+	Schema        int               `json:"schema"`
+	ServerVersion string            `json:"serverVersion"`
+	Account       string            `json:"account"`
+	CreatedAt     time.Time         `json:"createdAt"`
+	Blobs         []backupBlob      `json:"blobs"`
+	Shares        []backupShareInfo `json:"shares"`
+	TotalBytes    int64             `json:"totalBytes"`
 	// Domain is the name this server serves, empty when it has none. Links
 	// are composed from the serving host, so restore uses it to warn when the
 	// target serves a different name: every restored link changes host. It is
@@ -71,19 +71,19 @@ type backupManifest struct {
 // blobRef is where one distinct hash's bytes are read from, and how many of
 // them the tar header promises.
 type blobRef struct {
-	dropID, path string
-	size         int64
+	shareID, path string
+	size          int64
 }
 
-// backupArchive streams the caller's drops as a tar. Deliberately NOT
+// backupArchive streams the caller's shares as a tar. Deliberately NOT
 // wrapped in refuseReadOnly: a source frozen for a migration cutover is
 // exactly a box someone still wants a backup of.
 func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 
-	// The caller's live drops only: an expired one is a dead link, so neither
+	// The caller's live shares only: an expired one is a dead link, so neither
 	// its record nor its content rides the archive.
-	ids, names, err := h.backupDrops(u.Username)
+	ids, names, err := h.backupShares(u.Username)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -100,15 +100,15 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 		Domain:    h.dom.Current(),
 	}
 	// One walk of the owner's committed files settles both halves of the
-	// manifest: what each drop holds, and which distinct hashes the stream
+	// manifest: what each share holds, and which distinct hashes the stream
 	// carries. A hash is named once, at its first appearance, and the file
 	// it is read from is remembered with it.
 	blobs := map[string]blobRef{}
 	var blobOrder []string
-	info := map[string]*backupDropInfo{}
-	var afterDrop, afterPath string
+	info := map[string]*backupShareInfo{}
+	var afterShare, afterPath string
 	for {
-		page, err := h.db.Hashes(u.Username, afterDrop, afterPath, metadb.DefaultHashPage)
+		page, err := h.db.Hashes(u.Username, afterShare, afterPath, metadb.DefaultHashPage)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -117,14 +117,14 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		for _, ref := range page {
-			afterDrop, afterPath = ref.DropID, ref.Path
-			if !keep[ref.DropID] {
+			afterShare, afterPath = ref.ShareID, ref.Path
+			if !keep[ref.ShareID] {
 				continue
 			}
-			d := info[ref.DropID]
+			d := info[ref.ShareID]
 			if d == nil {
-				d = &backupDropInfo{ID: ref.DropID, Name: names[ref.DropID]}
-				info[ref.DropID] = d
+				d = &backupShareInfo{ID: ref.ShareID, Name: names[ref.ShareID]}
+				info[ref.ShareID] = d
 			}
 			d.Files++
 			d.TotalBytes += ref.Size
@@ -132,19 +132,19 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 			if _, seen := blobs[ref.SHA256]; seen {
 				continue
 			}
-			blobs[ref.SHA256] = blobRef{dropID: ref.DropID, path: ref.Path, size: ref.Size}
+			blobs[ref.SHA256] = blobRef{shareID: ref.ShareID, path: ref.Path, size: ref.Size}
 			blobOrder = append(blobOrder, ref.SHA256)
 			m.TotalBytes += ref.Size
 		}
 	}
 	for _, id := range ids {
 		if d := info[id]; d != nil {
-			m.Drops = append(m.Drops, *d)
+			m.Shares = append(m.Shares, *d)
 			continue
 		}
-		// A drop holding no stored file at all: an empty one, or a linked
-		// drop, whose record is the whole of it.
-		m.Drops = append(m.Drops, backupDropInfo{ID: id, Name: names[id]})
+		// A share holding no stored file at all: an empty one, or a linked
+		// share, whose record is the whole of it.
+		m.Shares = append(m.Shares, backupShareInfo{ID: id, Name: names[id]})
 	}
 	for _, hash := range blobOrder {
 		m.Blobs = append(m.Blobs, backupBlob{SHA256: hash, Size: blobs[hash].size})
@@ -157,7 +157,7 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.Header().Set("Content-Disposition", dispositionHeader(false, "hyperdrop-backup.tar"))
-	w.Header().Set("X-Backup-Drops", strconv.Itoa(len(m.Drops)))
+	w.Header().Set("X-Backup-Shares", strconv.Itoa(len(m.Shares)))
 	w.Header().Set("X-Backup-Bytes", strconv.FormatInt(m.TotalBytes, 10))
 
 	tw := tar.NewWriter(w)
@@ -202,7 +202,7 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 			log.Printf("backup %s: record %s: %v", u.Username, id, err)
 			return
 		}
-		if err := writeEntry("drops/"+id+".json", record); err != nil {
+		if err := writeEntry("shares/"+id+".json", record); err != nil {
 			return
 		}
 	}
@@ -228,7 +228,7 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			if err := writeEntry("sidecars/"+id+"/"+dropfs.ThumbSidecarName(slug), data); err != nil {
+			if err := writeEntry("sidecars/"+id+"/"+sharefs.ThumbSidecarName(slug), data); err != nil {
 				return
 			}
 		}
@@ -236,11 +236,11 @@ func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 	tw.Close()
 }
 
-// backupDrops pages the owner's live drops, newest first, and answers their
-// ids in that order plus each one's name. Both kinds are asked for: a catch
-// is the owner's drop like any other, and a backup that skipped it would
+// backupShares pages the owner's live shares, newest first, and answers their
+// ids in that order plus each one's name. Both kinds are asked for: an inbox
+// is the owner's share like any other, and a backup that skipped it would
 // silently lose everything strangers sent them.
-func (h *handler) backupDrops(owner string) ([]string, map[string]string, error) {
+func (h *handler) backupShares(owner string) ([]string, map[string]string, error) {
 	var ids []string
 	names := map[string]string{}
 	type row struct {
@@ -248,7 +248,7 @@ func (h *handler) backupDrops(owner string) ([]string, map[string]string, error)
 		created  time.Time
 	}
 	var rows []row
-	for _, kind := range []string{"", kindCatch} {
+	for _, kind := range []string{"", kindInbox} {
 		cursor := ""
 		for {
 			page, err := h.db.List(metadb.ListQuery{Owner: owner, Kind: kind,
@@ -256,7 +256,7 @@ func (h *handler) backupDrops(owner string) ([]string, map[string]string, error)
 			if err != nil {
 				return nil, nil, err
 			}
-			for _, d := range page.Drops {
+			for _, d := range page.Shares {
 				if d.ExpiresAt != nil && !d.ExpiresAt.After(time.Now()) {
 					continue
 				}
@@ -284,10 +284,10 @@ func (h *handler) backupDrops(owner string) ([]string, map[string]string, error)
 // streamBlobPadded copies a stored file into the tar, zero-filling whatever
 // it cannot read: the header already promised size bytes, so padding keeps
 // the STREAM valid and restore's hash verification catches the damage.
-func streamBlobPadded(tw *tar.Writer, fs *dropfs.FS, ref blobRef) error {
+func streamBlobPadded(tw *tar.Writer, fs *sharefs.FS, ref blobRef) error {
 	var copied int64
-	if src, _, err := fs.Open(ref.dropID, ref.path); err == nil {
-		n, copyErr := dropfs.CopyBuffer(tw, io.LimitReader(src, ref.size))
+	if src, _, err := fs.Open(ref.shareID, ref.path); err == nil {
+		n, copyErr := sharefs.CopyBuffer(tw, io.LimitReader(src, ref.size))
 		src.Close()
 		copied = n
 		if copyErr != nil && copied >= ref.size {

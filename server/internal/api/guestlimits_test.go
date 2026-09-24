@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // Handing out an account with no quota is what lets a guest fill the disk (an
@@ -69,21 +69,21 @@ func TestUpdateUserCanStillClearTheQuota(t *testing.T) {
 	}
 }
 
-// Drop CREATION is rate-limited per account: quotas bound how much a guest
-// can store, this bounds how fast they can make drops (an empty drop costs
+// Share CREATION is rate-limited per account: quotas bound how much a guest
+// can store, this bounds how fast they can make shares (an empty share costs
 // a directory and a meta write, and isn't swept for an hour).
-func TestDropCreateRateLimitPerUser(t *testing.T) {
+func TestShareCreateRateLimitPerUser(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	aliceTok := seedUser(t, um, "alice")
 	bobTok := seedUser(t, um, "bob")
 
 	// Burn alice's burst.
 	for i := 0; i < createBurst; i++ {
-		if rec := doReq(t, h, "POST", "/api/drops", aliceTok, `{}`); rec.Code != http.StatusCreated {
-			t.Fatalf("drop %d → %d: %s", i, rec.Code, rec.Body)
+		if rec := doReq(t, h, "POST", "/api/shares", aliceTok, `{}`); rec.Code != http.StatusCreated {
+			t.Fatalf("share %d → %d: %s", i, rec.Code, rec.Body)
 		}
 	}
-	rec := doReq(t, h, "POST", "/api/drops", aliceTok, `{}`)
+	rec := doReq(t, h, "POST", "/api/shares", aliceTok, `{}`)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("over the burst → %d, want 429 (%s)", rec.Code, rec.Body)
 	}
@@ -99,13 +99,13 @@ func TestDropCreateRateLimitPerUser(t *testing.T) {
 	}
 
 	// One account's limit is its own, so bob is unaffected…
-	if rec := doReq(t, h, "POST", "/api/drops", bobTok, `{}`); rec.Code != http.StatusCreated {
+	if rec := doReq(t, h, "POST", "/api/shares", bobTok, `{}`); rec.Code != http.StatusCreated {
 		t.Fatalf("bob blocked by alice's limit: %d %s", rec.Code, rec.Body)
 	}
 	// …and the admin is exempt (they own the box).
 	for i := 0; i < createBurst+5; i++ {
-		if rec := doReq(t, h, "POST", "/api/drops", testToken, `{}`); rec.Code != http.StatusCreated {
-			t.Fatalf("admin drop %d → %d: %s", i, rec.Code, rec.Body)
+		if rec := doReq(t, h, "POST", "/api/shares", testToken, `{}`); rec.Code != http.StatusCreated {
+			t.Fatalf("admin share %d → %d: %s", i, rec.Code, rec.Body)
 		}
 	}
 }
@@ -179,7 +179,7 @@ func TestFairSemPerOwnerCap(t *testing.T) {
 // A guest can trigger a 507 at will, so its text must not report server-wide
 // free space: /api/usage is admin-only for the same reason.
 func TestNoSpaceMessageHidesServerNumbersFromGuests(t *testing.T) {
-	detail := dropfs.ErrNoSpace
+	detail := sharefs.ErrNoSpace
 	if got := spaceMessage(detail, false); got == detail.Error() {
 		t.Fatal("guest got the detailed message")
 	}
@@ -198,7 +198,7 @@ func TestQuotaMessageStillNamesTheirOwnLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]any{"name": "big", "reserveBytes": 8 << 20})
-	rec := doReq(t, h, "POST", "/api/drops", aliceTok, string(body))
+	rec := doReq(t, h, "POST", "/api/shares", aliceTok, string(body))
 	if rec.Code != http.StatusInsufficientStorage {
 		t.Fatalf("over quota → %d: %s", rec.Code, rec.Body)
 	}

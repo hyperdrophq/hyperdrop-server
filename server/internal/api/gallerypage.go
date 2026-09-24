@@ -1,6 +1,6 @@
 package api
 
-// galleryTmpl is a media drop's public page: a justified thumbnail grid, a
+// galleryTmpl is a media share's public page: a justified thumbnail grid, a
 // lightbox, sorting, filtering, search and a slideshow.
 //
 // Self-contained like every other public page here: inline CSS, inline

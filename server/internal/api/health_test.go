@@ -121,7 +121,7 @@ func TestByteText(t *testing.T) {
 // failing is not something a guest account gets to read.
 func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 	h := New(newTestAPIWithDisk(t, 400), "2.0.0", testDomain(t), nil)
-	createDrop(t, h, "one")
+	createShare(t, h, "one")
 
 	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
 	if rec.Code != 200 {
@@ -129,9 +129,9 @@ func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 	}
 	var out struct {
 		Health healthVerdict `json:"health"`
-		Drops  struct {
+		Shares struct {
 			Count int `json:"count"`
-		} `json:"drops"`
+		} `json:"shares"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
@@ -139,8 +139,8 @@ func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 	if out.Health.Level == "" {
 		t.Error("usage carries no health verdict")
 	}
-	if out.Drops.Count != 1 {
-		t.Errorf("drops.count = %d, want 1", out.Drops.Count)
+	if out.Shares.Count != 1 {
+		t.Errorf("shares.count = %d, want 1", out.Shares.Count)
 	}
 }
 
@@ -149,14 +149,14 @@ func TestUsageCarriesTheHealthVerdict(t *testing.T) {
 func TestPublicHealthLeaksNoState(t *testing.T) {
 	h := New(newTestAPIWithDisk(t, 400), "2.0.0", testDomain(t), nil)
 	for i := 0; i < 3; i++ {
-		createDrop(t, h, "s")
+		createShare(t, h, "s")
 	}
 	rec := doReq(t, h, "GET", "/api/health", "", "")
 	if rec.Code != 200 {
 		t.Fatalf("health = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, leak := range []string{"health", "drops", "usedBytes", "freeBytes"} {
+	for _, leak := range []string{"health", "shares", "usedBytes", "freeBytes"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("public health exposes %q: %s", leak, body)
 		}
@@ -177,11 +177,11 @@ func TestHealthReportsTheDomainWhenOneIsSet(t *testing.T) {
 	if got := healthField(t, h, "domain"); got != nil {
 		t.Fatalf("a server with no domain must omit it, got %v", got)
 	}
-	if err := dom.Adopt("drop.example.com"); err != nil {
+	if err := dom.Adopt("share.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if got := healthField(t, h, "domain"); got != "drop.example.com" {
-		t.Fatalf("domain = %v, want drop.example.com", got)
+	if got := healthField(t, h, "domain"); got != "share.example.com" {
+		t.Fatalf("domain = %v, want share.example.com", got)
 	}
 }
 

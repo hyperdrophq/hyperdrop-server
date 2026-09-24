@@ -11,9 +11,9 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-func patchDrop(t *testing.T, h http.Handler, id, body string) *httptest.ResponseRecorder {
+func patchShare(t *testing.T, h http.Handler, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return doReq(t, h, "PATCH", "/api/drops/"+id, testToken, body)
+	return doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body)
 }
 
 type patchResp struct {
@@ -38,9 +38,9 @@ func decodePatch(t *testing.T, rec *httptest.ResponseRecorder) patchResp {
 
 func TestPatchSetAndRemovePassword(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
+	id := createShare(t, h, "x")
 
-	rec := patchDrop(t, h, id, `{"password":"secret"}`)
+	rec := patchShare(t, h, id, `{"password":"secret"}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -49,7 +49,7 @@ func TestPatchSetAndRemovePassword(t *testing.T) {
 		t.Fatal("hasPassword should be true after set")
 	}
 
-	rec = patchDrop(t, h, id, `{"password":""}`)
+	rec = patchShare(t, h, id, `{"password":""}`)
 	resp = decodePatch(t, rec)
 	if resp.HasPassword {
 		t.Fatal("hasPassword should be false after removal")
@@ -58,15 +58,15 @@ func TestPatchSetAndRemovePassword(t *testing.T) {
 
 func TestPatchSetAndRemoveExpiry(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
+	id := createShare(t, h, "x")
 
-	rec := patchDrop(t, h, id, `{"expiresInSeconds":3600}`)
+	rec := patchShare(t, h, id, `{"expiresInSeconds":3600}`)
 	resp := decodePatch(t, rec)
 	if resp.ExpiresAt == nil {
 		t.Fatal("expiresAt not set")
 	}
 
-	rec = patchDrop(t, h, id, `{"expiresInSeconds":0}`)
+	rec = patchShare(t, h, id, `{"expiresInSeconds":0}`)
 	resp = decodePatch(t, rec)
 	if resp.ExpiresAt != nil {
 		t.Fatalf("expiresAt = %v, want cleared", resp.ExpiresAt)
@@ -75,9 +75,9 @@ func TestPatchSetAndRemoveExpiry(t *testing.T) {
 
 func TestPatchScheduledChange(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createDrop(t, h, "x")
+	id := createShare(t, h, "x")
 
-	rec := patchDrop(t, h, id, `{"password":"secret","applyInSeconds":3600}`)
+	rec := patchShare(t, h, id, `{"password":"secret","applyInSeconds":3600}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -90,7 +90,7 @@ func TestPatchScheduledChange(t *testing.T) {
 	}
 
 	// Force the action due (the schedule-time hash is preserved), then let
-	// housekeeping apply it and read the drop back.
+	// housekeeping apply it and read the share back.
 	if _, err := b.DB.Schedule(id, metadb.Scheduled{Kind: metadb.ScheduledPassword,
 		ApplyAt: time.Now().Add(-time.Second), PasswordHash: mustPendingHash(t, b, id)}); err != nil {
 		t.Fatal(err)
@@ -99,13 +99,13 @@ func TestPatchScheduledChange(t *testing.T) {
 	if res := pass.Run(); res.Due != 1 {
 		t.Fatalf("housekeeping applied %d due changes, want 1", res.Due)
 	}
-	rec = doReq(t, h, "GET", "/api/drops", testToken, "")
+	rec = doReq(t, h, "GET", "/api/shares", testToken, "")
 	var list struct {
-		Drops []patchResp `json:"drops"`
+		Shares []patchResp `json:"shares"`
 	}
 	unmarshal(t, rec, &list)
-	if len(list.Drops) != 1 || !list.Drops[0].HasPassword || len(list.Drops[0].Pending) != 0 {
-		t.Fatalf("due schedule not applied: %+v", list.Drops)
+	if len(list.Shares) != 1 || !list.Shares[0].HasPassword || len(list.Shares[0].Pending) != 0 {
+		t.Fatalf("due schedule not applied: %+v", list.Shares)
 	}
 }
 
@@ -113,7 +113,7 @@ func TestPatchScheduledChange(t *testing.T) {
 // re-schedule it in the past without knowing bcrypt internals.
 func mustPendingHash(t *testing.T, b Backend, id string) string {
 	t.Helper()
-	d, err := b.DB.Drop(id)
+	d, err := b.DB.Share(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,9 +128,9 @@ func mustPendingHash(t *testing.T, b Backend, id string) string {
 
 func TestPatchScheduledExpiryStartsAtApply(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
+	id := createShare(t, h, "x")
 
-	rec := patchDrop(t, h, id, `{"expiresInSeconds":3600,"applyInSeconds":600}`)
+	rec := patchShare(t, h, id, `{"expiresInSeconds":3600,"applyInSeconds":600}`)
 	resp := decodePatch(t, rec)
 	if resp.ExpiresAt != nil {
 		t.Fatal("expiry must not be live yet")
@@ -147,17 +147,17 @@ func TestPatchScheduledExpiryStartsAtApply(t *testing.T) {
 
 func TestPatchCancelPending(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	patchDrop(t, h, id, `{"password":"p","applyInSeconds":3600}`)
-	patchDrop(t, h, id, `{"expiresInSeconds":60,"applyInSeconds":3600}`)
+	id := createShare(t, h, "x")
+	patchShare(t, h, id, `{"password":"p","applyInSeconds":3600}`)
+	patchShare(t, h, id, `{"expiresInSeconds":60,"applyInSeconds":3600}`)
 
-	rec := patchDrop(t, h, id, `{"cancelPending":"password"}`)
+	rec := patchShare(t, h, id, `{"cancelPending":"password"}`)
 	resp := decodePatch(t, rec)
 	if len(resp.Pending) != 1 || resp.Pending[0].Kind != "expiry" {
 		t.Fatalf("pending = %+v, want only expiry", resp.Pending)
 	}
 
-	rec = patchDrop(t, h, id, `{"cancelPending":"all"}`)
+	rec = patchShare(t, h, id, `{"cancelPending":"all"}`)
 	resp = decodePatch(t, rec)
 	if len(resp.Pending) != 0 {
 		t.Fatalf("pending = %+v, want none", resp.Pending)
@@ -166,7 +166,7 @@ func TestPatchCancelPending(t *testing.T) {
 
 func TestPatchValidation(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
+	id := createShare(t, h, "x")
 	for body, want := range map[string]int{
 		``:                                     400,
 		`{}`:                                   400,
@@ -174,30 +174,30 @@ func TestPatchValidation(t *testing.T) {
 		`{"expiresInSeconds":-5}`:              400,
 		`{"password":"x","applyInSeconds":-1}`: 400,
 	} {
-		if rec := patchDrop(t, h, id, body); rec.Code != want {
+		if rec := patchShare(t, h, id, body); rec.Code != want {
 			t.Errorf("body %q: status = %d, want %d (%s)", body, rec.Code, want, rec.Body)
 		}
 	}
-	if rec := patchDrop(t, h, "missing123", `{"password":"x"}`); rec.Code != 404 {
-		t.Errorf("missing drop: status = %d, want 404", rec.Code)
+	if rec := patchShare(t, h, "missing123", `{"password":"x"}`); rec.Code != 404 {
+		t.Errorf("missing share: status = %d, want 404", rec.Code)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, "", `{"password":"x"}`); rec.Code != 401 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, "", `{"password":"x"}`); rec.Code != 401 {
 		t.Errorf("no token: status = %d, want 401", rec.Code)
 	}
 }
 
 func TestPasswordChangeRevokesCookies(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"x","password":"first"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"x","password":"first"}`)
 	var created struct {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &created)
 	id := created.ID
-	doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", testToken, "hello")
+	doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", testToken, "hello")
 
 	// Unlock with the password → cookie.
-	rec = doReqForm(t, h, "POST", "/unlock/"+id, "password=first&next=/drop/"+id)
+	rec = doReqForm(t, h, "POST", "/unlock/"+id, "password=first&next=/share/"+id)
 	if rec.Code != 303 {
 		t.Fatalf("unlock status = %d", rec.Code)
 	}
@@ -207,7 +207,7 @@ func TestPasswordChangeRevokesCookies(t *testing.T) {
 	}
 
 	withCookie := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", "/drop/"+id, nil)
+		req := httptest.NewRequest("GET", "/share/"+id, nil)
 		for _, c := range cookies {
 			req.AddCookie(c)
 		}
@@ -215,13 +215,13 @@ func TestPasswordChangeRevokesCookies(t *testing.T) {
 		h.ServeHTTP(w, req)
 		return w
 	}
-	// A single-file drop listing 302s to the file when access is granted.
+	// A single-file share listing 302s to the file when access is granted.
 	if w := withCookie(); w.Code != 302 {
 		t.Fatalf("cookie should grant access (302 to the file): %d %s", w.Code, w.Body)
 	}
 
 	// Change the password → old cookie must stop working.
-	patchDrop(t, h, id, `{"password":"second"}`)
+	patchShare(t, h, id, `{"password":"second"}`)
 	if w := withCookie(); w.Code != 200 || !strings.Contains(w.Body.String(), "password-protected") {
 		t.Fatalf("old cookie survived a password change: %d", w.Code)
 	}
@@ -229,15 +229,15 @@ func TestPasswordChangeRevokesCookies(t *testing.T) {
 
 func TestUploadReplaces(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/report-v1.pdf", testToken, "old bytes")
+	id := createShare(t, h, "x")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/report-v1.pdf", testToken, "old bytes")
 	var up struct {
 		Slug string `json:"slug"`
 	}
 	unmarshal(t, rec, &up)
 	oldSlug := up.Slug
 
-	rec = doReq(t, h, "PUT", "/api/drops/"+id+"/files/report-final.pdf?replaces=report-v1.pdf", testToken, "new bytes")
+	rec = doReq(t, h, "PUT", "/api/shares/"+id+"/files/report-final.pdf?replaces=report-v1.pdf", testToken, "new bytes")
 	if rec.Code != 201 {
 		t.Fatalf("replace upload status = %d body %s", rec.Code, rec.Body)
 	}
@@ -256,17 +256,17 @@ func TestUploadReplaces(t *testing.T) {
 	}
 
 	// Ghost target → 400.
-	rec = doReq(t, h, "PUT", "/api/drops/"+id+"/files/other.txt?replaces=ghost.txt", testToken, "x")
+	rec = doReq(t, h, "PUT", "/api/shares/"+id+"/files/other.txt?replaces=ghost.txt", testToken, "x")
 	if rec.Code != 400 {
 		t.Fatalf("ghost replaces: status = %d, want 400", rec.Code)
 	}
 }
 
-func TestPatchRenamesTheDrop(t *testing.T) {
+func TestPatchRenamesTheShare(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "3 files")
+	id := createShare(t, h, "3 files")
 
-	rec := patchDrop(t, h, id, `{"name":"Q3 Financials"}`)
+	rec := patchShare(t, h, id, `{"name":"Q3 Financials"}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -281,14 +281,14 @@ func TestPatchRenamesTheDrop(t *testing.T) {
 
 func TestPatchRefusesANameThatWouldBreakAMountFolder(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "3 files")
+	id := createShare(t, h, "3 files")
 
 	for _, body := range []string{
 		`{"name":""}`,
 		`{"name":"   "}`,
 		`{"name":"a/b"}`,
 	} {
-		if rec := patchDrop(t, h, id, body); rec.Code != 400 {
+		if rec := patchShare(t, h, id, body); rec.Code != 400 {
 			t.Errorf("PATCH %s = %d, want 400", body, rec.Code)
 		}
 	}
@@ -298,9 +298,9 @@ func TestPatchRefusesANameThatWouldBreakAMountFolder(t *testing.T) {
 // lands now even when the password change beside it is scheduled for later.
 func TestARenameAppliesNowEvenAlongsideAScheduledChange(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "3 files")
+	id := createShare(t, h, "3 files")
 
-	rec := patchDrop(t, h, id, `{"name":"Q3 Financials","password":"secret","applyInSeconds":3600}`)
+	rec := patchShare(t, h, id, `{"name":"Q3 Financials","password":"secret","applyInSeconds":3600}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
@@ -324,12 +324,12 @@ func TestARenameAppliesNowEvenAlongsideAScheduledChange(t *testing.T) {
 // neither would be invisible until a restart.
 func TestARenameIsVisibleToSearchAndWakesTheWatcher(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createDrop(t, h, "3 files")
+	id := createShare(t, h, "3 files")
 
 	woken, stop := b.DB.Subscribe()
 	defer stop()
 
-	if rec := patchDrop(t, h, id, `{"name":"Zebra Financials"}`); rec.Code != 200 {
+	if rec := patchShare(t, h, id, `{"name":"Zebra Financials"}`); rec.Code != 200 {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
 	}
 	select {
@@ -342,7 +342,7 @@ func TestARenameIsVisibleToSearchAndWakesTheWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Total != 1 || len(page.Drops) != 1 || page.Drops[0].ID != id {
-		t.Errorf("Name=zebra found %d rows (total %d), want the renamed drop", len(page.Drops), page.Total)
+	if page.Total != 1 || len(page.Shares) != 1 || page.Shares[0].ID != id {
+		t.Errorf("Name=zebra found %d rows (total %d), want the renamed share", len(page.Shares), page.Total)
 	}
 }

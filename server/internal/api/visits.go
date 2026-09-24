@@ -13,15 +13,15 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// Who has read a drop, counted once per browser. The hd_visitor cookie is
+// Who has read a share, counted once per browser. The hd_visitor cookie is
 // one token per browser for the whole server; a request without one in the
 // minted shape counts once per peer address and User-Agent. What reaches
 // the rows is HMAC(volume secret, token), never the token, and no gate reads
-// the cookie: like the catch's hdv_ cookie it groups requests and grants
+// the cookie: like the inbox's hdv_ cookie it groups requests and grants
 // nothing.
 
-// visitorCookie is minted on page responses (the drop page, the site root
-// redirect, the catch page, the password form) and read on every counted
+// visitorCookie is minted on page responses (the share page, the site root
+// redirect, the inbox page, the password form) and read on every counted
 // route. Path=/ and Domain=<registrable domain> so it rides the hop to
 // files.<domain>; host-only when there is no split.
 const visitorCookie = "hd_visitor"
@@ -30,12 +30,12 @@ const visitorCookie = "hd_visitor"
 // same link next month is not a second visitor.
 const visitorCookieTTL = 365 * 24 * time.Hour
 
-// visitFlushInterval is how often pending visits become rows. A popular drop
+// visitFlushInterval is how often pending visits become rows. A popular share
 // costs one write and one coalesced journal row per interval rather than
 // one per hit.
 const visitFlushInterval = 15 * time.Second
 
-// visitTracker holds the (drop, token) pairs seen since the last flush and
+// visitTracker holds the (share, token) pairs seen since the last flush and
 // writes them in one transaction. It has no view of the rows, so a token
 // already stored is written again as an INSERT OR IGNORE; the pending set
 // is what dedupes a burst within one interval.
@@ -58,9 +58,9 @@ func newVisitTracker(db *metadb.DB) *visitTracker {
 }
 
 // note records one visit for the next flush.
-func (t *visitTracker) note(dropID string, token [32]byte) {
+func (t *visitTracker) note(shareID string, token [32]byte) {
 	t.mu.Lock()
-	t.pending[metadb.Visit{DropID: dropID, Token: token}] = struct{}{}
+	t.pending[metadb.Visit{ShareID: shareID, Token: token}] = struct{}{}
 	t.mu.Unlock()
 }
 
@@ -175,12 +175,12 @@ func (h *handler) mintVisitor(w http.ResponseWriter, r *http.Request) [32]byte {
 }
 
 // recordVisit counts one successful public read of v under token. A live
-// drop keeps its set in the registry; a stored drop's visit waits for the
+// share keeps its set in the registry; a stored share's visit waits for the
 // next flush. The caller decides what a read is: after the unfurler card,
 // after the waiting page, never for the owner's own bearer fetch.
-func (h *handler) recordVisit(v dropView, token [32]byte) {
-	if v.LiveDrop {
-		h.liveDropReg.Visit(v.ID, token)
+func (h *handler) recordVisit(v shareView, token [32]byte) {
+	if v.LiveShare {
+		h.liveShareReg.Visit(v.ID, token)
 		return
 	}
 	h.visits.note(v.ID, token)

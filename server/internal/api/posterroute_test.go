@@ -8,12 +8,12 @@ import (
 
 func putPoster(t *testing.T, h http.Handler, id, body string) int {
 	t.Helper()
-	return doReq(t, h, "PUT", "/api/drops/"+id+"/poster", testToken, body).Code
+	return doReq(t, h, "PUT", "/api/shares/"+id+"/poster", testToken, body).Code
 }
 
 func TestPosterUploadAndServe(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "clip")
+	id := createShare(t, h, "clip")
 	uploadGetSlug(t, h, id, "clip.mp4", "not really video")
 
 	if code := putPoster(t, h, id, "\xff\xd8\xff\xe0 jpeg"); code != http.StatusNoContent {
@@ -36,10 +36,10 @@ func TestPosterUploadAndServe(t *testing.T) {
 
 // THE security case. og:image is fetched by anonymous bots with no cookies, so
 // the route cannot be gated by the password; it must refuse outright. Chat
-// providers cache what they fetch, so one leak outlives deleting the drop.
-func TestAProtectedDropsPosterIs404(t *testing.T) {
+// providers cache what they fetch, so one leak outlives deleting the share.
+func TestAProtectedSharesPosterIs404(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropWithPassword(t, h, "secret", "hunter2")
+	id := createShareWithPassword(t, h, "secret", "hunter2")
 	if code := putPoster(t, h, id, "\xff\xd8 frame"); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
@@ -52,13 +52,13 @@ func TestAProtectedDropsPosterIs404(t *testing.T) {
 	}
 }
 
-// The card for a locked drop points at the STATIC tile, whose URL carries no
-// drop id, so nothing about the drop is disclosed by the URL either.
+// The card for a locked share points at the STATIC tile, whose URL carries no
+// share id, so nothing about the share is disclosed by the URL either.
 func TestAProtectedVideoCardUsesTheStaticTile(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropWithPassword(t, h, "secret", "hunter2")
+	id := createShareWithPassword(t, h, "secret", "hunter2")
 	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
-	rec := doReqWithHeader(t, h, "GET", "/drop/"+id, "User-Agent", "Twitterbot/1.0")
+	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
 	body := rec.Body.String()
 	if !strings.Contains(body, "/card-video.png") {
 		t.Errorf("protected video card image, want the static tile:\n%s", body)
@@ -70,10 +70,10 @@ func TestAProtectedVideoCardUsesTheStaticTile(t *testing.T) {
 
 func TestAnOpenVideoCardPointsAtThePoster(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "clip")
+	id := createShare(t, h, "clip")
 	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
 	putPoster(t, h, id, "\xff\xd8 frame")
-	rec := doReqWithHeader(t, h, "GET", "/drop/"+id, "User-Agent", "Twitterbot/1.0")
+	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
 	if !strings.Contains(rec.Body.String(), "/card/"+id+"/poster.jpg") {
 		t.Errorf("open video card did not use its poster:\n%s", rec.Body.String())
 	}
@@ -82,9 +82,9 @@ func TestAnOpenVideoCardPointsAtThePoster(t *testing.T) {
 // Without a poster an open video still says it is a video.
 func TestAnOpenVideoWithoutPosterUsesTheTile(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "clip")
+	id := createShare(t, h, "clip")
 	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
-	rec := doReqWithHeader(t, h, "GET", "/drop/"+id, "User-Agent", "Twitterbot/1.0")
+	rec := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0")
 	if !strings.Contains(rec.Body.String(), "/card-video.png") {
 		t.Errorf("open video without a poster did not use the tile")
 	}
@@ -92,11 +92,11 @@ func TestAnOpenVideoWithoutPosterUsesTheTile(t *testing.T) {
 
 func TestPosterRouteRefusesUnknownAndUnauthorised(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/card/nosuchdrop/poster.jpg", "", ""); rec.Code != http.StatusNotFound {
-		t.Errorf("unknown drop = %d", rec.Code)
+	if rec := doReq(t, h, "GET", "/card/nosuchshare/poster.jpg", "", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown share = %d", rec.Code)
 	}
-	id := createDrop(t, h, "clip")
-	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/poster", "", "x"); rec.Code == http.StatusNoContent {
+	id := createShare(t, h, "clip")
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", "", "x"); rec.Code == http.StatusNoContent {
 		t.Error("PUT poster accepted without a token")
 	}
 }

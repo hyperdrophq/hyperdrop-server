@@ -104,7 +104,7 @@ func goldenUpdater(t *testing.T, stub *cloudflareStub, now time.Time) *Updater {
 		t.Fatal(err)
 	}
 	u := NewUpdater(store, &Client{}, func(context.Context) (string, bool) { return "203.0.113.9", true })
-	u.Domain = func() string { return "drop.example.com" }
+	u.Domain = func() string { return "share.example.com" }
 	u.Now = func() time.Time { return now }
 	u.RecipeHTTP = stub.client()
 	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
@@ -126,8 +126,8 @@ func TestGeneratedCloudflareRecipeRuns(t *testing.T) {
 	// The id captured by each lookup is the one its update addresses, which
 	// is what keeps a record recreated in the dashboard working.
 	want := map[string]string{
-		"id-for-drop.example.com":       "203.0.113.9",
-		"id-for-files.drop.example.com": "203.0.113.9",
+		"id-for-share.example.com":       "203.0.113.9",
+		"id-for-files.share.example.com": "203.0.113.9",
 	}
 	for id, content := range want {
 		if stub.updates[id] != content {

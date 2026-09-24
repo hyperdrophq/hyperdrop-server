@@ -47,7 +47,7 @@ func TestGalleryRefusalGatesOnlyWhatWouldBeTiled(t *testing.T) {
 		{"a website only", []fileView{
 			file("index.html", "text/html"), file("style.css", "text/css")}, "no-pictures"},
 	} {
-		code, msg := galleryRefusal(dropView{Files: tc.files})
+		code, msg := galleryRefusal(shareView{Files: tc.files})
 		if code != tc.code {
 			t.Errorf("%s: code = %q (%s), want %q", tc.name, code, msg, tc.code)
 		}
@@ -55,11 +55,11 @@ func TestGalleryRefusalGatesOnlyWhatWouldBeTiled(t *testing.T) {
 }
 
 func TestGalleryRefusalWaitsForAnUploadToFinish(t *testing.T) {
-	sh := dropView{Files: []fileView{
+	sh := shareView{Files: []fileView{
 		{File: metadb.File{Path: "a.png", Mime: "image/png"}},
 		{File: metadb.File{Path: "b.png", Pending: true}},
 	}}
-	if code, _ := galleryRefusal(sh); code != "drop-incomplete" {
-		t.Fatalf("code = %q, want drop-incomplete", code)
+	if code, _ := galleryRefusal(sh); code != "share-incomplete" {
+		t.Fatalf("code = %q, want share-incomplete", code)
 	}
 }

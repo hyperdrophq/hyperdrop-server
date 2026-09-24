@@ -29,19 +29,19 @@ func testRoots(t *testing.T, files map[string]string) *Roots {
 
 func TestARevokedSourceComposesNothingAndCountsForPrefixing(t *testing.T) {
 	roots := testRoots(t, map[string]string{
-		"photo/2024/a.jpg":       "A",
-		"public-drop/index.html": "<h1>hi</h1>",
+		"photo/2024/a.jpg":        "A",
+		"public-share/index.html": "<h1>hi</h1>",
 	})
-	specs := []SourceSpec{{Path: "photo/2024", Revoked: true}, {Path: "public-drop"}}
+	specs := []SourceSpec{{Path: "photo/2024", Revoked: true}, {Path: "public-share"}}
 	l, readable := Compose(roots, specs, MaxWalk)
 	if !readable {
-		t.Fatal("the live source makes the drop readable")
+		t.Fatal("the live source makes the share readable")
 	}
-	if len(l.Entries) != 1 || l.Entries[0].Rel != "public-drop/index.html" {
+	if len(l.Entries) != 1 || l.Entries[0].Rel != "public-share/index.html" {
 		t.Fatalf("entries = %+v, want the live source alone, still prefixed", l.Entries)
 	}
 	if _, readable := Compose(roots, []SourceSpec{{Path: "photo/2024", Revoked: true}}, MaxWalk); readable {
-		t.Fatal("a drop whose only source is revoked reads as unavailable")
+		t.Fatal("a share whose only source is revoked reads as unavailable")
 	}
 }
 

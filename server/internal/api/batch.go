@@ -21,7 +21,7 @@ import (
 // Deliberately NOT a replacement for the per-file PUT: a large file still goes
 // on its own, because that path is resumable (offset mode) and a tar stream is
 // not. Resume granularity here is the batch: a client that loses one re-reads
-// the drop's entries and re-sends only what's missing, which is cheap because
+// the share's entries and re-sends only what's missing, which is cheap because
 // a batch is bounded.
 const (
 	// batchMaxFiles bounds entries per request, so one caller can't hold a
@@ -32,11 +32,11 @@ const (
 	batchMaxBytes = 512 << 20
 )
 
-// uploadBatch unpacks a tar stream into the drop, committing each entry
+// uploadBatch unpacks a tar stream into the share, committing each entry
 // exactly as a single-file PUT would (same staging and commit path → same
 // hashing, dedup, slug minting, quota re-check).
 func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
-	v, u, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}
@@ -87,7 +87,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 				hdr.Name+": a source already lists under the name "+hdr.Name)
 			return
 		}
-		if code, msg := textDropRefusal(v, hdr.Name, false); code != "" {
+		if code, msg := textShareRefusal(v, hdr.Name, false); code != "" {
 			h.writeBatchResult(w, http.StatusConflict, committed, code, hdr.Name+": "+msg)
 			return
 		}
@@ -137,19 +137,19 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		total += f.Size
 		committed = append(committed, toFileOut(fileView{File: f}))
-		// v.Files is a snapshot taken before the loop started: a text drop
-		// holding no file yet would otherwise pass textDropRefusal on every
+		// v.Files is a snapshot taken before the loop started: a text share
+		// holding no file yet would otherwise pass textShareRefusal on every
 		// entry, this batch's own earlier commits never being reflected in
 		// it. Folding each commit back in is what makes a second, distinct
 		// path in the SAME batch refuse against the one this batch already
-		// gave the drop.
+		// gave the share.
 		if v.Text {
 			v.Files = []fileView{{File: f}}
 		}
 	}
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.
-	log.Printf("batch: drop %s committed %d files, %d bytes", v.ID, len(committed), total)
+	log.Printf("batch: share %s committed %d files, %d bytes", v.ID, len(committed), total)
 	h.writeBatchResult(w, http.StatusOK, committed, "", "")
 }
 

@@ -26,7 +26,7 @@ body{margin:0;background:var(--paper);color:var(--ink);
      -webkit-text-size-adjust:100%}
 a{color:inherit;text-decoration:none}
 .wrap{max-width:1600px;margin:0 auto;padding:0 14px 60px}
-/* ONE bar: the drop's name, the kind chips and the sort menu share a row
+/* ONE bar: the share's name, the kind chips and the sort menu share a row
    with Download all, and the row stays at the top as the grid scrolls. A
    second row for the controls cost the height of a tile row on every
    screen for two controls that fit beside the title. */
@@ -121,7 +121,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
           font-size:14px}
 .lb .top .name{flex:0 1 auto;max-width:30%}
 /* The filmstrip sits in the middle of the top bar, which is otherwise empty:
-   where you are in the drop, in pictures, without a row of its own. The slots
+   where you are in the share, in pictures, without a row of its own. The slots
    are fixed width and the ends of the strip carry BLANK ones, so the current
    item sits in the centre at every index and the eye does not chase it along
    the bar. The strip is as wide as its visible slots and the REEL inside it
@@ -272,7 +272,7 @@ html.lbopen,html.lbopen body{overflow:hidden}
   <div class="flash" id="lbflash"></div>
 </div>
 
-<script type="application/json" id="data" data-drop="{{.ID}}">{{.Items}}</script>
+<script type="application/json" id="data" data-share="{{.ID}}">{{.Items}}</script>
 <script>
 (function(){
 "use strict";
@@ -858,7 +858,7 @@ function enterStage(el, dir){
 
 /* The window of items either side of the one on screen. The strip shows 2R+1
    slots and pads past the ends with blank ones, so the current item is
-   centred at index 0 exactly as it is in the middle of the drop. The reel
+   centred at index 0 exactly as it is in the middle of the share. The reel
    holds one more slot at each end, hidden past the strip's edge, which is
    where the slot a step brings in starts from. */
 var STRIP_R = 7;

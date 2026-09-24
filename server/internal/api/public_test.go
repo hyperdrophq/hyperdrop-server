@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// dropWithFiles creates a drop, uploads the files, and returns the drop
+// shareWithFiles creates a share, uploads the files, and returns the share
 // id plus each file's public slug (public URLs carry ONLY slugs).
-func dropWithFiles(t *testing.T, h http.Handler, name string, files map[string]string) (string, map[string]string) {
+func shareWithFiles(t *testing.T, h http.Handler, name string, files map[string]string) (string, map[string]string) {
 	t.Helper()
-	id := createDrop(t, h, name)
+	id := createShare(t, h, name)
 	slugs := map[string]string{}
 	for path, content := range files {
 		slugs[path] = uploadGetSlug(t, h, id, path, content)
@@ -22,7 +22,7 @@ func dropWithFiles(t *testing.T, h http.Handler, name string, files map[string]s
 
 func TestViewKnownExtension(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "pics", map[string]string{"a.png": "\x89PNG fake"})
+	id, slugs := shareWithFiles(t, h, "pics", map[string]string{"a.png": "\x89PNG fake"})
 	rec := doReq(t, h, "GET", "/view/"+id+"/"+slugs["a.png"], "", "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
@@ -37,7 +37,7 @@ func TestViewKnownExtension(t *testing.T) {
 
 func TestViewUnknownExtensionSniffsText(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "logs", map[string]string{"file.xyz123": "plain text content here"})
+	id, slugs := shareWithFiles(t, h, "logs", map[string]string{"file.xyz123": "plain text content here"})
 	rec := doReq(t, h, "GET", "/view/"+id+"/"+slugs["file.xyz123"], "", "")
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
 		t.Errorf("Content-Type = %q, want text/plain*", ct)
@@ -47,7 +47,7 @@ func TestViewUnknownExtensionSniffsText(t *testing.T) {
 func TestViewUnknownBinaryIsOctetStream(t *testing.T) {
 	h := newTestAPI(t)
 	bin := string([]byte{0x00, 0x01, 0x02, 0xff, 0xfe, 0x00, 0x10})
-	id, slugs := dropWithFiles(t, h, "bin", map[string]string{"blob.qqq": bin})
+	id, slugs := shareWithFiles(t, h, "bin", map[string]string{"blob.qqq": bin})
 	rec := doReq(t, h, "GET", "/view/"+id+"/"+slugs["blob.qqq"], "", "")
 	if ct := rec.Header().Get("Content-Type"); ct != "application/octet-stream" {
 		t.Errorf("Content-Type = %q, want application/octet-stream", ct)
@@ -56,7 +56,7 @@ func TestViewUnknownBinaryIsOctetStream(t *testing.T) {
 
 func TestDownloadIsAttachment(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "dl", map[string]string{"a.png": "x"})
+	id, slugs := shareWithFiles(t, h, "dl", map[string]string{"a.png": "x"})
 	rec := doReq(t, h, "GET", "/download/"+id+"/"+slugs["a.png"], "", "")
 	if cd := rec.Header().Get("Content-Disposition"); cd != `attachment; filename=a.png` {
 		t.Errorf("Content-Disposition = %q", cd)
@@ -65,12 +65,12 @@ func TestDownloadIsAttachment(t *testing.T) {
 
 func TestNonASCIIFilenameEncoded(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "ru")
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/%D0%BE%D1%82%D1%87%D1%91%D1%82.txt", testToken, "данные")
+	id := createShare(t, h, "ru")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/%D0%BE%D1%82%D1%87%D1%91%D1%82.txt", testToken, "данные")
 	if rec.Code != 201 {
 		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
 	}
-	sh := doReq(t, h, "GET", "/drop/"+id, "", "")
+	sh := doReq(t, h, "GET", "/share/"+id, "", "")
 	slug := strings.TrimPrefix(sh.Header().Get("Location"), "/view/"+id+"/")
 	rec = doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
 	if rec.Code != 200 {
@@ -84,7 +84,7 @@ func TestNonASCIIFilenameEncoded(t *testing.T) {
 
 func TestRangeRequest(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "range", map[string]string{"data.bin": "0123456789"})
+	id, slugs := shareWithFiles(t, h, "range", map[string]string{"data.bin": "0123456789"})
 	req := doReqWithHeader(t, h, "GET", "/view/"+id+"/"+slugs["data.bin"], "Range", "bytes=0-1")
 	if req.Code != 206 {
 		t.Fatalf("status = %d, want 206", req.Code)
@@ -100,7 +100,7 @@ func TestRangeRequest(t *testing.T) {
 // Content-Range slice.
 func TestDownloadResumeHeaders(t *testing.T) {
 	h := newTestAPI(t)
-	id, slugs := dropWithFiles(t, h, "resume", map[string]string{"data.bin": "0123456789"})
+	id, slugs := shareWithFiles(t, h, "resume", map[string]string{"data.bin": "0123456789"})
 
 	full := doReq(t, h, "GET", "/download/"+id+"/"+slugs["data.bin"], "", "")
 	if ar := full.Header().Get("Accept-Ranges"); ar != "bytes" {
@@ -125,12 +125,12 @@ func TestDownloadResumeHeaders(t *testing.T) {
 // Range also works through the password gate once the access cookie is set.
 func TestDownloadResumeThroughPasswordGate(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"secret","password":"hunter2"}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
 	var cr struct{ ID string }
 	unmarshal(t, rec, &cr)
 	slug := uploadGetSlug(t, h, cr.ID, "data.bin", "0123456789")
 
-	body := url.Values{"password": {"hunter2"}, "next": {"/drop/" + cr.ID}}.Encode()
+	body := url.Values{"password": {"hunter2"}, "next": {"/share/" + cr.ID}}.Encode()
 	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
 	cookie := strings.SplitN(sub.Header().Get("Set-Cookie"), ";", 2)[0]
 
@@ -146,7 +146,7 @@ func TestDownloadResumeThroughPasswordGate(t *testing.T) {
 
 func TestPublicRoutes404(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "x", map[string]string{"a.txt": "x"})
+	id, _ := shareWithFiles(t, h, "x", map[string]string{"a.txt": "x"})
 	for _, p := range []string{
 		"/view/zzzzzzzzzz/00000000-0000-4000-8000-000000000000",
 		"/view/" + id + "/00000000-0000-4000-8000-000000000000", // unknown slug

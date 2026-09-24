@@ -622,8 +622,8 @@ func TestTheArchProbeReportsAdminsAndDomain(t *testing.T) {
 		wantBin    string
 	}{
 		{"a box with two admins and a domain",
-			"x86_64\nHYPERDROP-ADMIN:dana\nHYPERDROP-ADMIN:ops\nHYPERDROP-DOMAIN:drops.example\n",
-			[]string{"dana", "ops"}, "drops.example", "gz:amd64"},
+			"x86_64\nHYPERDROP-ADMIN:dana\nHYPERDROP-ADMIN:ops\nHYPERDROP-DOMAIN:shares.example\n",
+			[]string{"dana", "ops"}, "shares.example", "gz:amd64"},
 		{"a fresh box that answers the architecture alone",
 			"aarch64\n", nil, "", "gz:arm64"},
 	}
@@ -697,7 +697,7 @@ func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
 
 // The unit carries a computed soft Go memory ceiling: 60% of the box's
 // MemTotal with a 128 MiB floor. Without it, default GC headroom (~2x the
-// live set - measured ~270 MB RSS at 300k drops) is what stands between a
+// live set - measured ~270 MB RSS at 300k shares) is what stands between a
 // 0.5 GB host and the kernel OOM-killing the server mid-upload.
 func TestScriptSizesGOMEMLIMITToTheBox(t *testing.T) {
 	if !strings.Contains(Script, "Environment=GOMEMLIMIT=${gomemlimit_mib}MiB") {
@@ -853,12 +853,12 @@ func TestScriptInstallsBinaryWhereSELinuxLabelsItExecutable(t *testing.T) {
 
 // The server must ask ACME for a certificate for the address people USE, not
 // the one we installed over. A NAT'd NAS is installed at 192.168.1.50 and
-// serves links at drop.example.com; asking for a cert for the LAN address
+// serves links at share.example.com; asking for a cert for the LAN address
 // would never succeed.
 func TestEnvUsesThePublicAddressNotTheSSHHost(t *testing.T) {
 	run := Command(Request{Host: "192.168.1.50", AdminPassword: "t",
-		PublicAddress: "drop.example.com"})
-	if !strings.Contains(run, "HYPERDROP_IP='drop.example.com'") {
+		PublicAddress: "share.example.com"})
+	if !strings.Contains(run, "HYPERDROP_IP='share.example.com'") {
 		t.Fatalf("HYPERDROP_IP should be the public address:\n%s", run)
 	}
 	if strings.Contains(run, "192.168.1.50") {

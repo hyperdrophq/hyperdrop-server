@@ -11,9 +11,9 @@ func TestExportImportRoundTripsEverythingTheRowsHold(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	exp := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	d := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "n", Folder: true, PasswordHash: "h", ExpiresAt: &exp,
+	d := mustShare(t, db, CreateOptions{Owner: "alice", Name: "n", Folder: true, PasswordHash: "h", ExpiresAt: &exp,
 		Files: []PendingFile{{Path: "a/x.txt", Size: 3}, {Path: "b.txt", Size: 1}}})
-	if _, err := db.CommitFile(CommitInput{DropID: d.ID, Path: "a/x.txt", Size: 3, SHA256: hashOf("abc"), Mime: "text/plain"}); err != nil {
+	if _, err := db.CommitFile(CommitInput{ShareID: d.ID, Path: "a/x.txt", Size: 3, SHA256: hashOf("abc"), Mime: "text/plain"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.AddFolder(d.ID, "empty"); err != nil {
@@ -46,22 +46,22 @@ func TestExportImportRoundTripsEverythingTheRowsHold(t *testing.T) {
 		t.Fatalf("fingerprint: %v %v", fps, err)
 	}
 	// The pending file was left behind on purpose, and the counters agree.
-	got, _ := other.Drop(d.ID)
+	got, _ := other.Share(d.ID)
 	if got.FileCount != 1 || got.Bytes != 3 || got.PasswordGen != rec.PasswordGen {
-		t.Fatalf("imported drop: %+v", got)
+		t.Fatalf("imported share: %+v", got)
 	}
 }
 
-func TestImportReplacesAnExistingDropAndRefusesAnUnknownOwner(t *testing.T) {
+func TestImportReplacesAnExistingShareAndRefusesAnUnknownOwner(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "old"})
+	d := mustShare(t, db, CreateOptions{Owner: "alice", Name: "old"})
 	rec, _ := db.Export(d.ID)
 	rec.Name = "new"
 	if err := db.Import(rec); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := db.Drop(d.ID); got.Name != "new" {
+	if got, _ := db.Share(d.ID); got.Name != "new" {
 		t.Fatalf("name %q", got.Name)
 	}
 	rec.Owner = "nobody"
@@ -70,10 +70,10 @@ func TestImportReplacesAnExistingDropAndRefusesAnUnknownOwner(t *testing.T) {
 	}
 }
 
-func TestImportRoundTripsALinkedDropsSourcesFiltersAndSlugs(t *testing.T) {
+func TestImportRoundTripsALinkedSharesSourcesFiltersAndSlugs(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "l", Sources: []string{"share/a", "share/b"}})
+	d := mustShare(t, db, CreateOptions{Owner: "alice", Name: "l", Sources: []string{"share/a", "share/b"}})
 	fixed := []string{"x", "y"}
 	if _, err := db.EditFilter(d.ID, []FilterEdit{{Source: "share/a", SetFixed: true, Fixed: true, FixedList: fixed, Hide: []string{"x"}}}); err != nil {
 		t.Fatal(err)
@@ -104,9 +104,9 @@ func TestHashLocationFindsOneCommittedFilePerOwner(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	mustUser(t, db, "bob")
-	a := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "a", Files: []PendingFile{{Path: "f", Size: 1}}})
+	a := mustShare(t, db, CreateOptions{Owner: "alice", Name: "a", Files: []PendingFile{{Path: "f", Size: 1}}})
 	h := hashOf("x")
-	if _, err := db.CommitFile(CommitInput{DropID: a.ID, Path: "f", Size: 1, SHA256: h}); err != nil {
+	if _, err := db.CommitFile(CommitInput{ShareID: a.ID, Path: "f", Size: 1, SHA256: h}); err != nil {
 		t.Fatal(err)
 	}
 	if id, p, err := db.HashLocation("alice", h, ""); err != nil || id != a.ID || p != "f" {
@@ -118,13 +118,13 @@ func TestHashLocationFindsOneCommittedFilePerOwner(t *testing.T) {
 	if id, _, err := db.HashLocation("", h, ""); err != nil || id != a.ID {
 		t.Fatalf("any: %s %v", id, err)
 	}
-	// An excluded drop's own rows do not answer, and a second drop holding
+	// An excluded share's own rows do not answer, and a second share holding
 	// the same content does.
 	if _, _, err := db.HashLocation("alice", h, a.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("excluding the only holder: %v", err)
 	}
-	b := mustDrop(t, db, CreateOptions{Owner: "alice", Name: "b", Files: []PendingFile{{Path: "g", Size: 1}}})
-	if _, err := db.CommitFile(CommitInput{DropID: b.ID, Path: "g", Size: 1, SHA256: h}); err != nil {
+	b := mustShare(t, db, CreateOptions{Owner: "alice", Name: "b", Files: []PendingFile{{Path: "g", Size: 1}}})
+	if _, err := db.CommitFile(CommitInput{ShareID: b.ID, Path: "g", Size: 1, SHA256: h}); err != nil {
 		t.Fatal(err)
 	}
 	if id, p, err := db.HashLocation("alice", h, a.ID); err != nil || id != b.ID || p != "g" {
@@ -135,18 +135,18 @@ func TestHashLocationFindsOneCommittedFilePerOwner(t *testing.T) {
 func TestARevokedSourceRoundTripsThroughTheRecordAndMovesTheFingerprint(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
-	d := linkedDropFor(t, db, "alice", "photo/2024")
+	d := linkedShareFor(t, db, "alice", "photo/2024")
 	live, err := db.Fingerprints()
 	if err != nil {
 		t.Fatal(err)
 	}
 	three := 3
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024", Revoke: true, Files: &three}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true, Files: &three}}); err != nil {
 		t.Fatal(err)
 	}
 	revoked, _ := db.Fingerprints()
 	if live[d.ID] == revoked[d.ID] {
-		t.Fatal("the fingerprint ignores the revoke, so a destination would think it already holds this drop")
+		t.Fatal("the fingerprint ignores the revoke, so a destination would think it already holds this share")
 	}
 	rec, err := db.Export(d.ID)
 	if err != nil {
@@ -160,7 +160,7 @@ func TestARevokedSourceRoundTripsThroughTheRecordAndMovesTheFingerprint(t *testi
 	if err := other.Import(rec); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := other.Drop(d.ID)
+	got, _ := other.Share(d.ID)
 	if !got.Sources[0].Revoked() || *got.Sources[0].RevokedFiles != 3 {
 		t.Fatalf("imported source = %+v", got.Sources[0])
 	}
@@ -169,9 +169,9 @@ func TestARevokedSourceRoundTripsThroughTheRecordAndMovesTheFingerprint(t *testi
 func TestTheRecordFingerprintMatchesTheTableFingerprintForARevokedSource(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
-	d := linkedDropFor(t, db, "alice", "photo/2024")
+	d := linkedShareFor(t, db, "alice", "photo/2024")
 	three := 3
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024", Revoke: true, Files: &three}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true, Files: &three}}); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := db.Export(d.ID)
@@ -185,7 +185,7 @@ func TestTheRecordFingerprintMatchesTheTableFingerprintForARevokedSource(t *test
 	if FingerprintOf(rec) != fps[d.ID] {
 		t.Fatalf("revoked: record fingerprint %q, table fingerprint %q", FingerprintOf(rec), fps[d.ID])
 	}
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024"}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024"}}); err != nil {
 		t.Fatal(err)
 	}
 	rec, err = db.Export(d.ID)

@@ -26,7 +26,7 @@ type Token struct {
 	ClientPlatform string    `json:"clientPlatform,omitempty"`
 }
 
-// User is one account and everything it owns except its drops.
+// User is one account and everything it owns except its shares.
 type User struct {
 	Username          string     `json:"username"`
 	PasswordHash      string     `json:"passwordHash"`
@@ -267,19 +267,19 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 }
 
 // DeleteUser removes an account and its tokens, roots and recovery codes.
-// An account that still owns drops answers ErrConflict: the caller deletes
-// the drops first, so an account can never vanish under its content.
+// An account that still owns shares answers ErrConflict: the caller deletes
+// the shares first, so an account can never vanish under its content.
 func (db *DB) DeleteUser(name string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM drops WHERE owner = ?`, name).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM shares WHERE owner = ?`, name).Scan(&n); err != nil {
 			return err
 		}
 		if n > 0 {
-			return fmt.Errorf("%w: %s still owns %d drop(s)", ErrConflict, name, n)
+			return fmt.Errorf("%w: %s still owns %d share(s)", ErrConflict, name, n)
 		}
 		_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)
 		return err
@@ -568,7 +568,7 @@ func (db *DB) ExportUsers() (out []UserRecord, err error) {
 // ImportUsers replaces every account with recs in one transaction: the
 // existing accounts, tokens, allowlists and recovery codes are deleted and
 // the records inserted as given (hashes, tokens and dates verbatim). Foreign
-// keys are deferred to the commit, so a drop whose owner is not among recs
+// keys are deferred to the commit, so a share whose owner is not among recs
 // makes the whole import fail with ErrConflict naming the owner, and
 // nothing changes. Every username and role is validated first.
 func (db *DB) ImportUsers(recs []UserRecord) error {
@@ -581,7 +581,7 @@ func (db *DB) ImportUsers(recs []UserRecord) error {
 		}
 	}
 	err := db.write(func(tx *sql.Tx) error {
-		// Deferring holds the drops reference until the commit, so the
+		// Deferring holds the shares reference until the commit, so the
 		// accounts can go and come back inside one transaction.
 		if _, err := tx.Exec(`PRAGMA defer_foreign_keys = ON`); err != nil {
 			return err
@@ -598,15 +598,15 @@ func (db *DB) ImportUsers(recs []UserRecord) error {
 			}
 		}
 		// Deleting the accounts cascaded their owner_stats away; the totals
-		// the drops rows already carry are summed back onto them.
-		if _, err := tx.Exec(`INSERT INTO owner_stats(owner, drops, bytes, committed)
-			SELECT owner, count(*), sum(bytes), sum(committed) FROM drops GROUP BY owner`); err != nil {
+		// the shares rows already carry are summed back onto them.
+		if _, err := tx.Exec(`INSERT INTO owner_stats(owner, shares, bytes, committed)
+			SELECT owner, count(*), sum(bytes), sum(committed) FROM shares GROUP BY owner`); err != nil {
 			return err
 		}
 		var orphan string
-		err := tx.QueryRow(`SELECT owner FROM drops WHERE owner NOT IN (SELECT username FROM users) ORDER BY owner LIMIT 1`).Scan(&orphan)
+		err := tx.QueryRow(`SELECT owner FROM shares WHERE owner NOT IN (SELECT username FROM users) ORDER BY owner LIMIT 1`).Scan(&orphan)
 		if err == nil {
-			return fmt.Errorf("%w: a drop is owned by %q, an account the import does not carry", ErrConflict, orphan)
+			return fmt.Errorf("%w: a share is owned by %q, an account the import does not carry", ErrConflict, orphan)
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -614,7 +614,7 @@ func (db *DB) ImportUsers(recs []UserRecord) error {
 		return nil
 	})
 	if err != nil && strings.Contains(err.Error(), "FOREIGN KEY") {
-		return fmt.Errorf("%w: a drop is owned by an account the import does not carry", ErrConflict)
+		return fmt.Errorf("%w: a share is owned by an account the import does not carry", ErrConflict)
 	}
 	return err
 }

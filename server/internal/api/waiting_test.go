@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-// TestViewPendingShowsWaitingPage: manifest drop, nothing uploaded.
+// TestViewPendingShowsWaitingPage: manifest share, nothing uploaded.
 // GET /view/{id}/{slug} → 200, Content-Type text/html, body contains the
-// file name, "uploading", and "/drop/<id>/status" (the poll URL).
+// file name, "uploading", and "/share/<id>/status" (the poll URL).
 // GET /download/{id}/{slug} → same waiting page (a download can't start yet).
 func TestViewPendingShowsWaitingPage(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"s","files":[{"path":"report.pdf","size":100}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
@@ -44,14 +44,14 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 		if !strings.Contains(strings.ToLower(body), "uploading") {
 			t.Fatalf("GET %s body missing 'uploading': %s", path, body)
 		}
-		// The poll URL is assembled client-side as "/drop/" + dropID + "/status";
-		// check the literal fetch pattern and that dropID is set to this
-		// drop's ID (the two together are the actual poll URL contract).
-		if !strings.Contains(body, `fetch("/drop/" + dropID + "/status"`) {
-			t.Fatalf("GET %s body missing the /drop/{id}/status poll fetch: %s", path, body)
+		// The poll URL is assembled client-side as "/share/" + shareID + "/status";
+		// check the literal fetch pattern and that shareID is set to this
+		// share's ID (the two together are the actual poll URL contract).
+		if !strings.Contains(body, `fetch("/share/" + shareID + "/status"`) {
+			t.Fatalf("GET %s body missing the /share/{id}/status poll fetch: %s", path, body)
 		}
-		if !strings.Contains(body, `const dropID = "`+cr.ID+`"`) {
-			t.Fatalf("GET %s body missing dropID = %q: %s", path, cr.ID, body)
+		if !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
+			t.Fatalf("GET %s body missing shareID = %q: %s", path, cr.ID, body)
 		}
 		// The status line tells the visitor what to expect when the upload
 		// finishes: /view of a viewable file shows it in place, /download downloads.
@@ -64,7 +64,7 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 		}
 		// The mid-wait 404 message explains WHY (sender canceled/removed),
 		// embedded for the poller to show.
-		if !strings.Contains(body, "canceled or the drop was removed") {
+		if !strings.Contains(body, "canceled or the share was removed") {
 			t.Fatalf("GET %s body missing the cancel explanation: %s", path, body)
 		}
 	}
@@ -74,7 +74,7 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 // visitor a download will start: /view degrades to attachment for it anyway.
 func TestWaitingCopyNonViewableFile(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"s","files":[{"path":"setup.exe","size":100}]}`)
 	var cr struct {
 		ID    string `json:"id"`
@@ -93,7 +93,7 @@ func TestWaitingCopyNonViewableFile(t *testing.T) {
 // serves the file bytes with the real Content-Type (existing behavior).
 func TestViewCommittedUnaffected(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"s","files":[{"path":"note.txt","size":5}]}`)
 	var cr struct {
 		ID    string `json:"id"`
@@ -105,7 +105,7 @@ func TestViewCommittedUnaffected(t *testing.T) {
 	unmarshal(t, rec, &cr)
 	slug := cr.Files[0].Slug
 
-	up := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/files/note.txt", testToken, "hello")
+	up := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/note.txt", testToken, "hello")
 	if up.Code != 201 {
 		t.Fatalf("upload = %d %s", up.Code, up.Body)
 	}
@@ -122,24 +122,24 @@ func TestViewCommittedUnaffected(t *testing.T) {
 	}
 }
 
-// TestZipPendingShowsWaitingPage: manifest drop (2 files), 1 committed → GET
-// /zip/{id} → 200 text/html containing "/drop/<id>/status" (waiting page),
+// TestZipPendingShowsWaitingPage: manifest share (2 files), 1 committed → GET
+// /zip/{id} → 200 text/html containing "/share/<id>/status" (waiting page),
 // NOT a zip (Content-Type not application/zip). After both commit → GET
 // /zip/{id} streams a zip (existing behavior).
 func TestZipPendingShowsWaitingPage(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"bundle","files":[{"path":"a.txt","size":5},{"path":"b.txt","size":5}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
-	var cr dropResp
+	var cr shareResp
 	unmarshal(t, rec, &cr)
 	if len(cr.Files) != 2 {
 		t.Fatalf("expected 2 pending files: %+v", cr.Files)
 	}
 
-	up := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/files/a.txt", testToken, "hello")
+	up := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/a.txt", testToken, "hello")
 	if up.Code != 201 {
 		t.Fatalf("upload a.txt = %d %s", up.Code, up.Body)
 	}
@@ -155,11 +155,11 @@ func TestZipPendingShowsWaitingPage(t *testing.T) {
 		t.Fatalf("GET /zip (pending) Content-Type = %q, want text/html", got.Header().Get("Content-Type"))
 	}
 	body := got.Body.String()
-	if !strings.Contains(body, "/drop/"+cr.ID+"/status") && !strings.Contains(body, `const dropID = "`+cr.ID+`"`) {
-		t.Fatalf("GET /zip (pending) body missing the /drop/{id}/status poll wiring: %s", body)
+	if !strings.Contains(body, "/share/"+cr.ID+"/status") && !strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
+		t.Fatalf("GET /zip (pending) body missing the /share/{id}/status poll wiring: %s", body)
 	}
 
-	up2 := doReq(t, h, "PUT", "/api/drops/"+cr.ID+"/files/b.txt", testToken, "world")
+	up2 := doReq(t, h, "PUT", "/api/shares/"+cr.ID+"/files/b.txt", testToken, "world")
 	if up2.Code != 201 {
 		t.Fatalf("upload b.txt = %d %s", up2.Code, up2.Body)
 	}
@@ -172,12 +172,12 @@ func TestZipPendingShowsWaitingPage(t *testing.T) {
 	}
 }
 
-// TestWaitingPagePasswordGated: password drop + pending file, no cookie →
+// TestWaitingPagePasswordGated: password share + pending file, no cookie →
 // GET /view/{id}/{slug} renders the password form, NOT the waiting page or
 // the file.
 func TestWaitingPagePasswordGated(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"secret","password":"hunter2","files":[{"path":"a.txt","size":5}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)

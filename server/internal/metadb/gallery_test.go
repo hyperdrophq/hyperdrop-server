@@ -5,7 +5,7 @@ import "testing"
 func TestGalleryMergesBySlugAndFollowsTheFile(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "pics", Owner: "alice", Media: true})
+	d := mustShare(t, db, CreateOptions{Name: "pics", Owner: "alice", Media: true})
 	a := commit(t, db, d.ID, "a.jpg", 1)
 	b := commit(t, db, d.ID, "b.mp4", 1)
 	taken := at
@@ -32,7 +32,7 @@ func TestGalleryMergesBySlugAndFollowsTheFile(t *testing.T) {
 func TestGalleryRowGoesWithADonatedSlug(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "pics", Owner: "alice", Media: true})
+	d := mustShare(t, db, CreateOptions{Name: "pics", Owner: "alice", Media: true})
 	a := commit(t, db, d.ID, "a.jpg", 1)
 	commit(t, db, d.ID, "b.jpg", 1)
 	taken := at
@@ -56,7 +56,7 @@ func TestGalleryRowGoesWithADonatedSlug(t *testing.T) {
 
 	// Replace All donates too, and its trailing dangling prune cannot see the
 	// donated slug: the UPDATE has already put it on the surviving file.
-	d2 := mustDrop(t, db, CreateOptions{Name: "clips", Owner: "alice", Media: true})
+	d2 := mustShare(t, db, CreateOptions{Name: "clips", Owner: "alice", Media: true})
 	c := commit(t, db, d2.ID, "c.mp4", 1)
 	commit(t, db, d2.ID, "d.mp4", 1)
 	if err := db.SetGallery(d2.ID, map[string]GalleryItem{c.Slug: {Width: 640, Height: 480, DurationMS: 3000}}); err != nil {
@@ -77,13 +77,13 @@ func TestGalleryRowGoesWithADonatedSlug(t *testing.T) {
 
 // A linked entry's slug is minted beside the walk and lives in linked_slugs,
 // never in files. A gallery row keyed on one must be stored and must survive
-// the prunes that follow a file leaving the drop: without it a NAS folder
+// the prunes that follow a file leaving the share: without it a NAS folder
 // shared as a gallery lays every tile out square in name order, because
 // nothing the app measured about it can be kept.
 func TestGalleryHoldsALinkedEntrysRow(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Media: true,
+	d := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Media: true,
 		Sources: []string{"clips"}})
 	slugs, err := db.AssignSlugs(d.ID, []string{"a.mp4"})
 	if err != nil {
@@ -101,7 +101,7 @@ func TestGalleryHoldsALinkedEntrysRow(t *testing.T) {
 		t.Fatalf("a linked entry's gallery row: %+v, %v", g, err)
 	}
 
-	// A drop holds uploads beside its sources, and removing one prunes the
+	// A share holds uploads beside its sources, and removing one prunes the
 	// rows that name no file. The linked entry is not one of them.
 	commit(t, db, d.ID, "note.jpg", 1)
 	if _, _, err := db.RemoveFiles(d.ID, []string{"note.jpg"}); err != nil {

@@ -10,7 +10,7 @@ import (
 
 func TestValidRel(t *testing.T) {
 	for rel, want := range map[string]bool{
-		"photo": true, "photo/2024/trip": true, "public-drop/report.pdf": true,
+		"photo": true, "photo/2024/trip": true, "public-share/report.pdf": true,
 		"": false, ".": false, "/photo": false, "photo/../homes": false, "photo/./x": false,
 		"photo//x": false, "photo\x00": false, "photo\\x": false, "photo/": false,
 	} {
@@ -22,7 +22,7 @@ func TestValidRel(t *testing.T) {
 
 func TestScanListsReadableTopLevelDirsWithoutSystemNames(t *testing.T) {
 	vol := t.TempDir()
-	for _, d := range []string{"photo", "public-drop", "@appdata", "#recycle", ".hidden"} {
+	for _, d := range []string{"photo", "public-share", "@appdata", "#recycle", ".hidden"} {
 		os.Mkdir(filepath.Join(vol, d), 0o755)
 	}
 	os.WriteFile(filepath.Join(vol, "vdsm_repo.conf"), []byte("x"), 0o644)
@@ -31,7 +31,7 @@ func TestScanListsReadableTopLevelDirsWithoutSystemNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := r.List()
-	if len(got) != 2 || got[0].Name != "photo" || got[1].Name != "public-drop" {
+	if len(got) != 2 || got[0].Name != "photo" || got[1].Name != "public-share" {
 		t.Fatalf("List = %+v", got)
 	}
 	if got[0].Dir != filepath.Join(vol, "photo") {

@@ -133,7 +133,7 @@ func TestExpiredApprovalDoesNotServeAChallenge(t *testing.T) {
 
 func TestPendingApprovalRetainsCustomDNSUntilConnected(t *testing.T) {
 	s, _ := tempStore(t)
-	custom := &HTTPConfig{Mode: "external", Domain: "drop.example.com"}
+	custom := &HTTPConfig{Mode: "external", Domain: "share.example.com"}
 	_ = s.change(func(st *State) { st.Custom = custom })
 	if err := s.BeginClaim("alice", "machine", "server"); err != nil {
 		t.Fatal(err)
@@ -209,13 +209,13 @@ func TestReviewPendingApprovalKeepsCustomDNSUpdating(t *testing.T) {
 	u, st := emptyUpdaterFor(t, srv)
 	now := time.Unix(2000000000, 0)
 	u.Now = func() time.Time { return now }
-	u.Domain = func() string { return "drop.example.com" }
+	u.Domain = func() string { return "share.example.com" }
 	u.RecipeHTTP = provider.Client()
 	u.ProbeHost = func(_ context.Context, host, ip string) HostStatus {
 		return HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	if err := st.change(func(s *State) {
-		s.Custom = &HTTPConfig{Mode: "custom", Domain: "drop.example.com", Requests: []HTTPRequest{{Method: "PUT", URL: provider.URL}}}
+		s.Custom = &HTTPConfig{Mode: "custom", Domain: "share.example.com", Requests: []HTTPRequest{{Method: "PUT", URL: provider.URL}}}
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/api"
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
+	"hyperdrop/server/internal/sharefs"
 )
 
 const testVersion = "1.1.0"
@@ -50,21 +50,21 @@ func destination(t *testing.T) (string, string, int) {
 }
 
 // backend opens the rows and the bytes of one server on a temp volume.
-func backend(t *testing.T, dir string) (*metadb.DB, *dropfs.FS) {
+func backend(t *testing.T, dir string) (*metadb.DB, *sharefs.FS) {
 	t.Helper()
 	db, err := metadb.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	fs, err := dropfs.Open(dir)
+	fs, err := sharefs.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return db, fs
 }
 
-func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
+func TestClientRoundTripsBlobsAndShares(t *testing.T) {
 	url, adminToken, schema := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
@@ -87,11 +87,11 @@ func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
 		t.Fatalf("after PutBlob, MissingBlobs = %v, %v", missing, err)
 	}
 
-	rec := metadb.DropRecord{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
+	rec := metadb.ShareRecord{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
 		Files: []metadb.FileRecord{{Path: "a.bin", Size: int64(len(payload)), Slug: aSlug(1), SHA256: h}}}
-	stillMissing, err := c.PutDrop(ctx, rec)
+	stillMissing, err := c.PutShare(ctx, rec)
 	if err != nil || len(stillMissing) != 0 {
-		t.Fatalf("PutDrop = %v, %v", stillMissing, err)
+		t.Fatalf("PutShare = %v, %v", stillMissing, err)
 	}
 
 	fps, err := c.State(ctx)
@@ -99,11 +99,11 @@ func TestClientRoundTripsBlobsAndDrops(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := fps["aB3kD9xQm2"]; !ok {
-		t.Fatalf("destination state missing the drop: %v", fps)
+		t.Fatalf("destination state missing the share: %v", fps)
 	}
 }
 
-func TestClientSurfacesMissingHashesFromPutDrop(t *testing.T) {
+func TestClientSurfacesMissingHashesFromPutShare(t *testing.T) {
 	url, adminToken, schema := destination(t)
 	c := migrate.NewClient(url, adminToken)
 	ctx := context.Background()
@@ -111,12 +111,12 @@ func TestClientSurfacesMissingHashesFromPutDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := hashOf([]byte("never uploaded"))
-	rec := metadb.DropRecord{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
+	rec := metadb.ShareRecord{ID: "aB3kD9xQm2", Name: "n", Owner: "admin", CreatedAt: time.Now(),
 		Files: []metadb.FileRecord{{Path: "a.bin", Size: 4, Slug: aSlug(1), SHA256: h}}}
 
-	missing, err := c.PutDrop(ctx, rec)
+	missing, err := c.PutShare(ctx, rec)
 	if err != nil {
-		t.Fatalf("PutDrop returned an error instead of the missing list: %v", err)
+		t.Fatalf("PutShare returned an error instead of the missing list: %v", err)
 	}
 	if len(missing) != 1 || missing[0] != h {
 		t.Fatalf("missing = %v, want [%s]", missing, h)

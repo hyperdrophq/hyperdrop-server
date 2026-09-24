@@ -5,30 +5,30 @@ import (
 	"net/http"
 	"os"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/sharefs"
 )
 
-// fileLookup finds one file of a drop that passed a public gate, at the cost
-// of the file asked about rather than of the drop. A stored drop's files are
+// fileLookup finds one file of a share that passed a public gate, at the cost
+// of the file asked about rather than of the share. A stored share's files are
 // rows, so a lookup is one indexed read and its view never carries the file
-// list. A linked or live drop's files exist only in its composed view (the
+// list. A linked or live share's files exist only in its composed view (the
 // walk of its sources, the relay's manifest), so a lookup searches that view.
 type fileLookup struct {
-	v  dropView
-	db *metadb.DB // set when the drop's files are rows
+	v  shareView
+	db *metadb.DB // set when the share's files are rows
 }
 
 // lookupFor answers the lookup for v, the row-only view a gate read
-// (viewMeta). A linked drop is composed first: its entries exist nowhere
+// (viewMeta). A linked share is composed first: its entries exist nowhere
 // but the walk, which is also what says whether any source can be read at
 // all, so the view the lookup answers carries SourceMissing. err means the
-// drop could not be read again.
-func (h *handler) lookupFor(v dropView) (fileLookup, error) {
+// share could not be read again.
+func (h *handler) lookupFor(v shareView) (fileLookup, error) {
 	switch {
-	case v.LiveDrop:
+	case v.LiveShare:
 		return fileLookup{v: v}, nil
 	case v.Linked():
 		full, err := h.view(v.ID)
@@ -61,8 +61,8 @@ func (l fileLookup) byPath(rel string) (fileView, bool) {
 	return fileView{File: f}, err == nil
 }
 
-// anyPending reports whether a file of the drop is still uploading. A stored
-// drop answers from its counters: files counts every row and committed the
+// anyPending reports whether a file of the share is still uploading. A stored
+// share answers from its counters: files counts every row and committed the
 // landed ones, both kept by the files triggers in the statement that writes
 // the row.
 func (l fileLookup) anyPending() bool {
@@ -72,15 +72,15 @@ func (l fileLookup) anyPending() bool {
 	return l.v.FileCount > l.v.Committed
 }
 
-// whole is the drop with every file it holds, for an answer about the whole
-// drop rather than one file of it: an unfurler's card, whose picture says
-// whether the drop holds a video anywhere. A lookup answering from rows reads
+// whole is the share with every file it holds, for an answer about the whole
+// share rather than one file of it: an unfurler's card, whose picture says
+// whether the share holds a video anywhere. A lookup answering from rows reads
 // them all here; the others already hold them.
-func (l fileLookup) whole() dropView {
+func (l fileLookup) whole() shareView {
 	if l.db == nil {
 		return l.v
 	}
-	if d, err := l.db.Drop(l.v.ID); err == nil {
+	if d, err := l.db.Share(l.v.ID); err == nil {
 		return viewOf(d)
 	}
 	return l.v
@@ -92,7 +92,7 @@ type resolution struct {
 	file     fileView
 	ok       bool
 	redirect string
-	// waitForAll gates a website file on the complete drop. An index.html
+	// waitForAll gates a website file on the complete share. An index.html
 	// that landed first must not open a broken site while its assets are still
 	// uploading.
 	waitForAll bool
@@ -106,16 +106,16 @@ type resolution struct {
 type fileRoute struct {
 	// inline serves the bytes for the browser to render rather than save.
 	inline bool
-	// allowBearer lets the drop's owner past the password gate with a
+	// allowBearer lets the share's owner past the password gate with a
 	// token. The DOWNLOAD route only.
 	allowBearer bool
-	// gate, when set, decides a protected drop's access in place of the
+	// gate, when set, decides a protected share's access in place of the
 	// cookie gate below. /site takes it (siteGate): page addresses stay
 	// copyable, and sandboxed stylesheet, script and font requests prove
-	// access with the cookie plus a same-drop Referer. It answers proven
+	// access with the cookie plus a same-share Referer. It answers proven
 	// when the request already holds that proof, and done when it wrote the
 	// response itself.
-	gate    func(w http.ResponseWriter, r *http.Request, v dropView) (proven, done bool)
+	gate    func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool)
 	resolve func(*http.Request, fileLookup) resolution
 }
 
@@ -125,9 +125,9 @@ func slugResolve(r *http.Request, files fileLookup) resolution {
 	return resolution{file: f, ok: ok}
 }
 
-// openEntry opens one file's bytes: a stored file through the drop's root,
+// openEntry opens one file's bytes: a stored file through the share's root,
 // a linked entry through its source's root. The closer closes both.
-func (h *handler) openEntry(v dropView, f fileView) (io.ReadSeekCloser, os.FileInfo, error) {
+func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.FileInfo, error) {
 	if !f.Linked {
 		file, fi, err := h.fs.Open(v.ID, f.Path)
 		if err != nil {
@@ -136,9 +136,9 @@ func (h *handler) openEntry(v dropView, f fileView) (io.ReadSeekCloser, os.FileI
 		return file, fi, nil
 	}
 	if h.roots == nil {
-		return nil, nil, dropfs.ErrNotFound
+		return nil, nil, sharefs.ErrNotFound
 	}
-	root, file, fi, err := linked.OpenEntry(h.roots, h.dbSpecs(v.Drop), v.Prefixed(), f.Path)
+	root, file, fi, err := linked.OpenEntry(h.roots, h.dbSpecs(v.Share), v.Prefixed(), f.Path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -158,23 +158,23 @@ func (r rootedFile) Close() error {
 	return err
 }
 
-// entryPath is where one file's bytes live on disk: under the drop for a
+// entryPath is where one file's bytes live on disk: under the share for a
 // stored file, under its source's root for a linked entry. Only the mp4
 // header probe needs a path rather than a reader.
-func (h *handler) entryPath(v dropView, f fileView) (string, error) {
+func (h *handler) entryPath(v shareView, f fileView) (string, error) {
 	if !f.Linked {
 		return h.fs.FilePath(v.ID, f.Path)
 	}
 	return "", os.ErrNotExist
 }
 
-// serveFile resolves the request path against the drop metadata, then
+// serveFile resolves the request path against the share metadata, then
 // streams the file from disk (with Range support). View (inline=true) lets
 // the browser render what it can; types a browser can't render are served as
 // attachment outright: clients don't offer View links for them, but stale or
 // hand-built /view URLs still degrade into a clean download.
 //
-// The gate reads the drop's row alone (viewMeta): existence, expiry, the
+// The gate reads the share's row alone (viewMeta): existence, expiry, the
 // owner, the kind and the password are all columns, so a refused request
 // costs no file list and no source walk. What the admitted request then
 // asks of the files goes through fileLookup, bounded by the one file it
@@ -182,16 +182,16 @@ func (h *handler) entryPath(v dropView, f fileView) (string, error) {
 func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute) {
 	noIndex(w)
 	inline := rt.inline
-	v, ok := h.visibleDropAnyVia(r, h.viewMeta)
+	v, ok := h.visibleShareAnyVia(r, h.viewMeta)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	// A catch is invisible on every public read. The ONE exception
+	// An inbox is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
 	// `hyperdrop fetch`): that read is authenticated, not public, and without
-	// it the owner could catch files they can never open.
-	if v.Catch && !(rt.allowBearer && h.bearerOwns(r, v)) {
+	// it the owner could receive files they can never open.
+	if v.Inbox && !(rt.allowBearer && h.bearerOwns(r, v)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -222,7 +222,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		// fetch saves what it is handed, so an HTML page answered with 200
 		// would land on their disk under the file's own name.
 		if rt.allowBearer && h.bearerOwns(r, v) {
-			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this drop is not available")
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this share is not available")
 			return
 		}
 		h.renderUnavailable(w, v)
@@ -253,13 +253,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// own preview with HTML and the video would never play. The parameter
 	// grants nothing a human with the link doesn't already have.
 	//
-	// A live drop never honors it, whatever the query string says: fileCard
-	// (preview.go) never emits og:video for a live drop, so no legitimate
+	// A live share never honors it, whatever the query string says: fileCard
+	// (preview.go) never emits og:video for a live share, so no legitimate
 	// fetch of this parameter can exist for one, and letting it through here
 	// would be the one way a bot UA could still pull real bytes off the
 	// sharer's own uplink and cause a job, the exact thing this whole branch
 	// exists to prevent.
-	if isUnfurler(r.UserAgent()) && (v.LiveDrop || r.URL.Query().Get(ogMediaParam) != "1") {
+	if isUnfurler(r.UserAgent()) && (v.LiveShare || r.URL.Query().Get(ogMediaParam) != "1") {
 		h.renderCard(w, h.fileCard(r, files.whole(), f))
 		return
 	}
@@ -275,27 +275,27 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
-	// Bytes are about to move for this drop: count the request while it runs,
+	// Bytes are about to move for this share: count the request while it runs,
 	// so its owner can be told someone is pulling it right now. Counted here
 	// rather than at the top of the route, because a refusal, a redirect and
 	// the waiting page are not downloads, and the owner's own fetch is not a
-	// stranger pulling their drop.
+	// stranger pulling their share.
 	if !h.ownersOwnRead(r, v) {
 		defer h.dl.begin(v.ID, v.Owner)()
-		// A live drop whose sharer is offline answers 503 below, which is a
+		// A live share whose sharer is offline answers 503 below, which is a
 		// refusal rather than a read.
-		if !v.LiveDrop || h.liveDropReg.Online(v.ID) {
+		if !v.LiveShare || h.liveShareReg.Online(v.ID) {
 			h.recordVisit(v, h.visitorToken(r))
 		}
 	}
-	if v.LiveDrop {
-		h.serveLiveDropFile(w, r, v, f, inline)
+	if v.LiveShare {
+		h.serveLiveShareFile(w, r, v, f, inline)
 		return
 	}
 	h.serveStoredFile(w, r, v, f, inline)
 }
 
-// ownerNoEmbed reports whether the drop owner has embedding blocked.
+// ownerNoEmbed reports whether the share owner has embedding blocked.
 func (h *handler) ownerNoEmbed(owner string) bool {
 	u, err := h.db.User(owner)
 	return err == nil && u.NoEmbed
@@ -309,23 +309,23 @@ var embedDests = map[string]bool{"image": true, "video": true, "audio": true,
 // applyNoEmbed enforces the owner's no-embed setting on a file response:
 // Cross-Origin-Resource-Policy makes compliant browsers refuse the bytes as
 // another origin's subresource, and an explicitly cross-site embed fetch is
-// redirected to the drop page instead of served. Direct opens (navigations,
+// redirected to the share page instead of served. Direct opens (navigations,
 // same-origin previews, curl) are untouched. Returns false when it wrote the
 // redirect.
-func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, dropID string) bool {
+func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, shareID string) bool {
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && embedDests[r.Header.Get("Sec-Fetch-Dest")] {
-		http.Redirect(w, r, "/drop/"+dropID, http.StatusFound)
+		http.Redirect(w, r, "/share/"+shareID, http.StatusFound)
 		return false
 	}
 	return true
 }
 
 // bearerOwns reports whether the request carries a bearer token for the
-// drop's owner: the authenticated client fetching its own bytes (the
+// share's owner: the authenticated client fetching its own bytes (the
 // Finder mount, `hyperdrop fetch`). A missing or invalid token is simply
 // "no": the request then walks the ordinary anonymous path.
-func (h *handler) bearerOwns(r *http.Request, v dropView) bool {
+func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
 	tok := bearerToken(r)
 	if tok == "" {
 		return false

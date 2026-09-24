@@ -21,13 +21,13 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/dropfs"
-	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
+	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/shareid"
 )
 
-// migrateBodyLimit caps the JSON bodies (drop records, user sets, hash lists).
+// migrateBodyLimit caps the JSON bodies (share records, user sets, hash lists).
 // Blob bodies are streamed and are NOT subject to it.
 const migrateBodyLimit = 32 << 20
 
@@ -52,7 +52,7 @@ func (m *migration) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 		Version        string `json:"version"`
 		Schema         int    `json:"schema"`
 		BytesExpected  int64  `json:"bytesExpected"`
-		DropsExpected  int64  `json:"dropsExpected"`
+		SharesExpected int64  `json:"sharesExpected"`
 	}
 	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
@@ -75,21 +75,21 @@ func (m *migration) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The destination must be empty, or a mis-aimed migration would bury a
-	// live server under someone else's drops.
+	// live server under someone else's shares.
 	if _, open := m.sessions.Current(); !open {
-		drops, _, err := m.db.Totals()
+		shares, _, err := m.db.Totals()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if drops > 0 {
+		if shares > 0 {
 			writeErrorCode(w, http.StatusConflict, "not-empty",
-				"this server already holds drops; migration targets must be empty")
+				"this server already holds shares; migration targets must be empty")
 			return
 		}
 	}
 
-	s, err := m.sessions.Open(in.SourceServerID, in.BytesExpected, in.DropsExpected)
+	s, err := m.sessions.Open(in.SourceServerID, in.BytesExpected, in.SharesExpected)
 	if errors.Is(err, migrate.ErrSessionBusy) {
 		writeErrorCode(w, http.StatusConflict, "session-busy", err.Error())
 		return
@@ -99,7 +99,7 @@ func (m *migration) migrateOpenSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The sweeps stay off until finalize, or they would mistake a
-	// half-imported drop for an abandoned one.
+	// half-imported share for an abandoned one.
 	m.fs.SetImporting(true)
 	log.Printf("migrate: import session open for source %s", in.SourceServerID)
 	writeJSON(w, http.StatusOK, map[string]any{"token": s.Token, "openedAt": s.OpenedAt})
@@ -112,7 +112,7 @@ func (m *migration) migrateBlobsMissing(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSONBody(w, r, migrateBodyLimit, &in) {
 		return
 	}
-	missing, err := missingHashes(m.db, m.fs, dropfs.KindMigrate, "", in.Hashes)
+	missing, err := missingHashes(m.db, m.fs, sharefs.KindMigrate, "", in.Hashes)
 	if err != nil {
 		writeDBError(w, err)
 		return
@@ -136,7 +136,7 @@ func (m *migration) migratePutBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	writeStagedResult(w, m.fs, dropfs.KindMigrate, "", hash, body, offset, total)
+	writeStagedResult(w, m.fs, sharefs.KindMigrate, "", hash, body, offset, total)
 }
 
 // headerInt reads an optional non-negative integer header. Absent = 0.
@@ -153,33 +153,33 @@ func headerInt(w http.ResponseWriter, r *http.Request, name string) (int64, bool
 	return n, true
 }
 
-// migratePutDrop lands one record verbatim: same id, same slugs, same owner.
+// migratePutShare lands one record verbatim: same id, same slugs, same owner.
 // Unlike the restore route there is no ownership rewrite and no quota, and
 // the accounts were seeded first, so an owner this destination does not hold
 // is the source and destination disagreeing about who exists.
-func (m *migration) migratePutDrop(w http.ResponseWriter, r *http.Request) {
-	var rec metadb.DropRecord
+func (m *migration) migratePutShare(w http.ResponseWriter, r *http.Request) {
+	var rec metadb.ShareRecord
 	if !decodeJSONBody(w, r, migrateBodyLimit, &rec) {
 		return
 	}
-	if rec.ID != r.PathValue("id") || !dropid.ValidID(rec.ID) {
-		writeError(w, http.StatusBadRequest, "drop id in the body does not match the path")
+	if rec.ID != r.PathValue("id") || !shareid.ValidID(rec.ID) {
+		writeError(w, http.StatusBadRequest, "share id in the body does not match the path")
 		return
 	}
-	importRecord(m.db, m.fs, w, dropfs.KindMigrate, "", rec, nil, func() {
+	importRecord(m.db, m.fs, w, sharefs.KindMigrate, "", rec, nil, func() {
 		writeJSON(w, http.StatusOK, map[string]any{"id": rec.ID, "files": len(rec.Files)})
 	})
 }
 
-func (m *migration) migrateDeleteDrop(w http.ResponseWriter, r *http.Request) {
-	// Idempotent: a drop already absent is a success, so a retried delete does
+func (m *migration) migrateDeleteShare(w http.ResponseWriter, r *http.Request) {
+	// Idempotent: a share already absent is a success, so a retried delete does
 	// not fail the delta pass.
 	id := r.PathValue("id")
-	if err := m.db.DeleteDrop(id); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+	if err := m.db.DeleteShare(id); err != nil && !errors.Is(err, metadb.ErrNotFound) {
 		writeDBError(w, err)
 		return
 	}
-	if err := m.fs.RemoveDrop(id); err != nil {
+	if err := m.fs.RemoveShare(id); err != nil {
 		writeDBError(w, err)
 		return
 	}
@@ -326,7 +326,7 @@ func (m *migration) migrateState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"drops": len(fps), "fingerprints": fps, "serverID": m.fs.ServerID(),
+		"shares": len(fps), "fingerprints": fps, "serverID": m.fs.ServerID(),
 	})
 }
 
@@ -385,16 +385,16 @@ func decodeBody(w http.ResponseWriter, r *http.Request) (body io.Reader, cleanup
 	}
 }
 
-// migratePutSidecars puts back one drop's gallery tiles during a migration.
+// migratePutSidecars puts back one share's gallery tiles during a migration.
 // Same tar and same rules as the restore route; they differ only in how the
 // caller proved it may write here, a migration session token rather than an
 // owner's bearer.
 //
-// The drop must already exist, so the controller sends this after the record.
+// The share must already exist, so the controller sends this after the record.
 func (m *migration) migratePutSidecars(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := m.db.DropCapped(id, 1); err != nil {
-		writeError(w, http.StatusNotFound, "drop not found")
+	if _, err := m.db.ShareCapped(id, 1); err != nil {
+		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
 	holds := func(slug string) bool {

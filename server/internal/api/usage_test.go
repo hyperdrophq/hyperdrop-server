@@ -33,8 +33,8 @@ func TestUsageEndpointVPS(t *testing.T) {
 		t.Errorf("no token: status = %d, want 401", rec.Code)
 	}
 
-	id := createDrop(t, h, "u")
-	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.bin", testToken, "12345"); rec.Code != 201 {
+	id := createShare(t, h, "u")
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.bin", testToken, "12345"); rec.Code != 201 {
 		t.Fatalf("upload = %d body %s", rec.Code, rec.Body)
 	}
 
@@ -55,9 +55,9 @@ func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 	// 50 free of 1000, reserve 100: a 10-byte upload leaves 40 < 100, which
 	// is the reserve floor, so it is refused before a byte is staged.
 	h := New(newTestAPIWithDisk(t, 50), "2.0.0", testDomain(t), nil)
-	id := createDrop(t, h, "big")
+	id := createShare(t, h, "big")
 
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/big.bin", testToken,
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/big.bin", testToken,
 		strings.Repeat("x", 10))
 	if rec.Code != 507 {
 		t.Fatalf("status = %d body %s, want 507", rec.Code, rec.Body)
@@ -70,19 +70,19 @@ func TestUploadRejectedWhenDiskAlmostFull(t *testing.T) {
 	}
 }
 
-func TestCreateDropWithReservation(t *testing.T) {
+func TestCreateShareWithReservation(t *testing.T) {
 	// 400 free of 1000, 10% reserve (100) → 300 usable.
 	b := newTestAPIWithDisk(t, 400)
 	h := New(b, "1.0.0", testDomain(t), nil)
 
-	// Fits: drop created, reservation held.
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"a","reserveBytes":200}`)
+	// Fits: share created, reservation held.
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"a","reserveBytes":200}`)
 	if rec.Code != 201 {
 		t.Fatalf("fitting reservation: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Second upload of 200 does not fit (only 100 usable): 507 and NO drop left behind.
-	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"name":"b","reserveBytes":200}`)
+	// Second upload of 200 does not fit (only 100 usable): 507 and NO share left behind.
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"name":"b","reserveBytes":200}`)
 	if rec.Code != 507 {
 		t.Fatalf("overcommit must 507, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -90,12 +90,12 @@ func TestCreateDropWithReservation(t *testing.T) {
 		t.Fatalf("message: %s", rec.Body.String())
 	}
 	page, _ := b.DB.List(metadb.ListQuery{})
-	if len(page.Drops) != 1 {
-		t.Fatalf("rejected drop must be deleted, have %d", len(page.Drops))
+	if len(page.Shares) != 1 {
+		t.Fatalf("rejected share must be deleted, have %d", len(page.Shares))
 	}
 
 	// No reserveBytes → old-client behavior, always admitted.
-	rec = doReq(t, h, "POST", "/api/drops", testToken, `{"name":"c"}`)
+	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"name":"c"}`)
 	if rec.Code != 201 {
 		t.Fatalf("plain create: %d", rec.Code)
 	}
@@ -118,7 +118,7 @@ func TestNoSpaceCarriesACode(t *testing.T) {
 	// failure a server owner can actually act on offered no action.
 	// 400 free of 1000, 10% reserve (100) -> 300 usable.
 	h := New(newTestAPIWithDisk(t, 400), "1.0.0", testDomain(t), nil)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"big","reserveBytes":900}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"big","reserveBytes":900}`)
 	if rec.Code != 507 {
 		t.Fatalf("status = %d body %s, want 507", rec.Code, rec.Body)
 	}

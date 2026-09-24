@@ -20,7 +20,7 @@ type sourceRootOut struct {
 	Name string `json:"name"`
 }
 
-// listSources answers the folders the caller may drop from: every root for
+// listSources answers the folders the caller may share from: every root for
 // an admin, the allowlist entries that currently resolve for a user. ?all=1
 // (admin only) lists every server root regardless, for the users editor.
 func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
@@ -52,13 +52,13 @@ func (h *handler) sourceAllowed(w http.ResponseWriter, u metadb.User, rel string
 
 // sourceRefusal is sourceAllowed for a caller that answers the refusal
 // itself: the status, the machine-readable code and the message one source
-// is turned away with, or a zero status when the account may drop from it.
+// is turned away with, or a zero status when the account may share from it.
 func (h *handler) sourceRefusal(u metadb.User, rel string) (int, string, string) {
 	if status, code, msg := h.sourcePathRefusal(rel); status != 0 {
 		return status, code, msg
 	}
 	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.roots.List(), rel) {
-		return http.StatusForbidden, "source-forbidden", "this account may not drop from " + rel
+		return http.StatusForbidden, "source-forbidden", "this account may not share from " + rel
 	}
 	return 0, "", ""
 }
@@ -72,8 +72,8 @@ func (h *handler) sourcePathRefusal(rel string) (int, string, string) {
 		return http.StatusBadRequest, "bad-source", "source must be a clean root-relative path"
 	}
 	// A hidden segment is refused at the SOURCE too, not only inside a walk:
-	// a drop pointed straight at #recycle or .git would otherwise publish
-	// what the listing rule exists to keep out of every drop.
+	// a share pointed straight at #recycle or .git would otherwise publish
+	// what the listing rule exists to keep out of every share.
 	if linked.Hidden(rel) {
 		return http.StatusBadRequest, "bad-source", "source names a hidden folder"
 	}
@@ -96,7 +96,7 @@ type browseFile struct {
 }
 
 // browseSource lists ONE level below path: the folders and files an admin,
-// or a user's allowlisted root, can turn into a linked drop right there,
+// or a user's allowlisted root, can turn into a linked share right there,
 // not a recursive walk.
 func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
@@ -134,7 +134,7 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 		if info.IsDir() {
 			if e.Type()&fs.ModeSymlink != 0 {
 				// A symlinked directory is never entered, the same rule Walk
-				// applies when turning this folder into a drop's live listing.
+				// applies when turning this folder into a share's live listing.
 				continue
 			}
 			dirs = append(dirs, browseDir{Name: name, MTime: info.ModTime().UTC()})
@@ -146,8 +146,8 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "dirs": dirs, "files": files, "truncated": truncated})
 }
 
-// serveSource streams ONE file's bytes to the account that may drop it, so
-// a client can look at a pick before it becomes a drop. The same two
+// serveSource streams ONE file's bytes to the account that may share it, so
+// a client can look at a pick before it becomes a share. The same two
 // boundaries as browse gate it, and the answer is always an attachment, so a
 // client that asked for bytes never saves a page under the file's name. A
 // folder is refused rather than zipped: browse is what a folder has.
@@ -199,7 +199,7 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkSources applies both boundaries to every source and resolves each,
-// writing the refusal itself: a drop of "what could be read" would list
+// writing the refusal itself: a share of "what could be read" would list
 // something other than what was picked, so one failing source refuses the
 // whole list. Two sources of one base name would list on top of each other
 // once prefixed, so they are refused too. Answers whether any is a folder.
@@ -239,22 +239,22 @@ func (h *handler) sourceListRefusal(u metadb.User, sources []string) (anyDir boo
 		}
 		base := path.Base(source)
 		if names[base] {
-			return false, http.StatusBadRequest, "bad-source", "two sources drop the name " + base
+			return false, http.StatusBadRequest, "bad-source", "two sources share the name " + base
 		}
 		names[base] = true
 	}
 	return anyDir, 0, "", ""
 }
 
-// realignSlugs answers how a linked drop's slug map moves onto the names its
-// NEW source list produces. A drop of one folder lists that folder's entries bare; a
+// realignSlugs answers how a linked share's slug map moves onto the names its
+// NEW source list produces. A share of one folder lists that folder's entries bare; a
 // second source joining lists each source under its base name, and the last
 // extra source leaving un-prefixes the one that stays. The slug is keyed by
-// the name the drop LISTS an entry under, so without this every entry is
+// the name the share LISTS an entry under, so without this every entry is
 // minted a fresh slug on the next read and every link copied before the edit
 // dies.
 //
-// Only a change in whether the drop prefixes moves anything: several sources
+// Only a change in whether the share prefixes moves anything: several sources
 // before and after list the same way, and so do one and one. A FILE source
 // lists as its own name either way, so nothing moves for it.
 //
@@ -294,16 +294,16 @@ func (h *handler) realignSlugs(before, after []string) func(rel string) string {
 }
 
 // sourceCollides answers whether an upload named rel would list on top of
-// an entry one of the drop's sources already serves, or beneath one of its
+// an entry one of the share's sources already serves, or beneath one of its
 // files (linked.Collides). A folder the source serves is open: an upload
 // inside it lists beside the folder's own files. ONE rule, so the
 // single-file PUT and the batch refuse the same names.
-func (h *handler) sourceCollides(v dropView, rel string) bool {
-	return v.Linked() && h.roots != nil && linked.Collides(h.roots, h.dbSpecs(v.Drop), v.Prefixed(), rel)
+func (h *handler) sourceCollides(v shareView, rel string) bool {
+	return v.Linked() && h.roots != nil && linked.Collides(h.roots, h.dbSpecs(v.Share), v.Prefixed(), rel)
 }
 
 // refuseSourceName writes sourceCollides's 400 and answers whether it did.
-func (h *handler) refuseSourceName(w http.ResponseWriter, v dropView, rel string) bool {
+func (h *handler) refuseSourceName(w http.ResponseWriter, v shareView, rel string) bool {
 	if !h.sourceCollides(v, rel) {
 		return false
 	}
@@ -312,7 +312,7 @@ func (h *handler) refuseSourceName(w http.ResponseWriter, v dropView, rel string
 }
 
 // refuseSourceSpecName is refuseSourceName over specs a caller composed
-// itself, for the create path, which has no drop to read them off yet.
+// itself, for the create path, which has no share to read them off yet.
 func (h *handler) refuseSourceSpecName(w http.ResponseWriter, specs []linked.SourceSpec, prefixed bool, rel string) bool {
 	if h.roots == nil || !linked.Collides(h.roots, specs, prefixed, rel) {
 		return false
@@ -321,18 +321,18 @@ func (h *handler) refuseSourceSpecName(w http.ResponseWriter, specs []linked.Sou
 	return true
 }
 
-// prepareUpload is what every upload into a linked drop calls first: the
+// prepareUpload is what every upload into a linked share calls first: the
 // one refusal a source imposes on an upload's name (refuseSourceName).
-func (h *handler) prepareUpload(w http.ResponseWriter, v dropView, rel string) bool {
+func (h *handler) prepareUpload(w http.ResponseWriter, v shareView, rel string) bool {
 	return !h.refuseSourceName(w, v, rel)
 }
 
 // refuseLinked answers 409 for a write that would put bytes into a linked
-// drop: its content is the folder's, never uploaded.
-func (h *handler) refuseLinked(w http.ResponseWriter, v dropView) bool {
+// share: its content is the folder's, never uploaded.
+func (h *handler) refuseLinked(w http.ResponseWriter, v shareView) bool {
 	if !v.Linked() {
 		return false
 	}
-	writeErrorCode(w, http.StatusConflict, "drop-linked", "this drop serves a server folder; add files there instead")
+	writeErrorCode(w, http.StatusConflict, "share-linked", "this share serves a server folder; add files there instead")
 	return true
 }

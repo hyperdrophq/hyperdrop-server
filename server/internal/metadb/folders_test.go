@@ -8,7 +8,7 @@ import (
 func TestFoldersAreRecordsWithACapAndAnEmptinessRule(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	commit(t, db, d.ID, "docs/a.txt", 1)
 	got, err := db.AddFolder(d.ID, "empty")
 	if err != nil || len(got.Folders) != 1 {
@@ -53,7 +53,7 @@ func TestFoldersAreRecordsWithACapAndAnEmptinessRule(t *testing.T) {
 func TestRemoveFolderTakesTheWholeSubtree(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
 	if _, err := db.AddFolder(d.ID, "a/b"); err != nil {
 		t.Fatal(err)
 	}

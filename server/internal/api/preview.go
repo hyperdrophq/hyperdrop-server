@@ -1,4 +1,4 @@
-// Link previews: the Open Graph cards chat apps show when a drop link is
+// Link previews: the Open Graph cards chat apps show when a share link is
 // pasted. Cards carry metadata only (a name, a type, a size) and never a
 // byte of file content, so no crawler ever decodes an untrusted file and no
 // unauthenticated endpoint serves one.
@@ -37,7 +37,7 @@ import (
 var unfurlerUAs = []string{
 	"telegrambot", "slackbot", "discordbot", "facebookexternalhit", "twitterbot",
 	"whatsapp", "linkedinbot", "skypeuripreview", "iframely", "redditbot",
-	"vkdrop", "mastodon", "bluesky", "cardyb", "embedly", "pinterest",
+	"vkshare", "mastodon", "bluesky", "cardyb", "embedly", "pinterest",
 	"google-pagerenderer", "applebot", "signal-desktop", "nuzzel", "quora link preview",
 }
 
@@ -67,7 +67,7 @@ type ogCard struct {
 	// metadata, so it is deliberately narrow: see videoCardFields for every
 	// condition, and docs/previews.md for the trade-off. The
 	// unfurler downloads the whole clip and caches a copy that outlives
-	// deleting the drop.
+	// deleting the share.
 	Video       string
 	VideoType   string
 	VideoWidth  int
@@ -103,7 +103,7 @@ const ogVideoMaxBytes = 20 << 20
 //     video that isn't there yet would cache "broken" forever.
 //   - size-capped: see ogVideoMaxBytes.
 //
-// Password-protected drops never reach here: they get protectedCard, whose
+// Password-protected shares never reach here: they get protectedCard, whose
 // whole point is revealing nothing.
 func videoCardFields(f fileView, filePath string) (mime string, info mp4Info, ok bool) {
 	mt, _, _ := strings.Cut(f.Mime, ";")
@@ -162,11 +162,11 @@ func (h *handler) newCard(r *http.Request, title, desc, urlPath string) ogCard {
 	return ogCard{Title: title, Description: desc, URL: base + urlPath, Image: base + "/card.png"}
 }
 
-// withImage picks the card picture for a drop: a real frame when there is one
-// and the drop is open, a generic play tile when it is video, the brand mark
-// otherwise. See pickCardImage for why a protected drop never gets a frame.
-func (h *handler) withImage(c ogCard, r *http.Request, v dropView) ogCard {
-	img := pickCardImage(v, dropHasVideo(v), h.fs.HasPoster(v.ID))
+// withImage picks the card picture for a share: a real frame when there is one
+// and the share is open, a generic play tile when it is video, the brand mark
+// otherwise. See pickCardImage for why a protected share never gets a frame.
+func (h *handler) withImage(c ogCard, r *http.Request, v shareView) ogCard {
+	img := pickCardImage(v, shareHasVideo(v), h.fs.HasPoster(v.ID))
 	c.Image = h.canonicalBase(r) + img.path(v.ID)
 	return c
 }
@@ -184,21 +184,21 @@ func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
 // fileCard describes one file: its name, what kind of thing it is, and how
 // big. Pending (declared-but-not-uploaded) files use their manifest size, so
 // an early link previews correctly from the moment it is created.
-func (h *handler) fileCard(r *http.Request, v dropView, f fileView) ogCard {
+func (h *handler) fileCard(r *http.Request, v shareView, f fileView) ogCard {
 	name := path.Base(f.Path)
 	view := "/view/" + v.ID + "/" + f.Slug
 	card := h.withImage(
 		h.newCard(r, name, typeLabel(f.Mime, f.Path)+" · "+humanSize(f.Size)+" · "+cardFooter, view),
 		r, v)
-	// A live drop has no local file to read a frame or duration from, and a
+	// A live share has no local file to read a frame or duration from, and a
 	// linked entry's bytes live under its source folder rather than in the
-	// drop, which is where entryPath can name a file. Reading a live drop's
+	// share, which is where entryPath can name a file. Reading a live share's
 	// frame this way would also hand an anonymous bot a URL that pulls real
 	// bytes off the sharer's own uplink and caches them: the same
 	// job-creation an unfurler must never cause anywhere else. The static
 	// tile stands in for both, exactly as it does for an oversized or
 	// still-pending video.
-	if v.LiveDrop || f.Linked {
+	if v.LiveShare || f.Linked {
 		return card
 	}
 	// An MP4 gets a playable card: the clip plays inside the chat message
@@ -243,9 +243,9 @@ func twoDigits(n int) string {
 	return strconv.Itoa(n)
 }
 
-// dropCard describes a whole drop: the card for a folder listing or a
+// shareCard describes a whole share: the card for a folder listing or a
 // zip link.
-func (h *handler) dropCard(r *http.Request, v dropView) ogCard {
+func (h *handler) shareCard(r *http.Request, v shareView) ogCard {
 	n, total := v.Totals()
 	count := strconv.Itoa(n) + " file"
 	if n != 1 {
@@ -255,22 +255,22 @@ func (h *handler) dropCard(r *http.Request, v dropView) ogCard {
 	if title == "" {
 		title = count
 	}
-	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/drop/"+v.ID),
+	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/share/"+v.ID),
 		r, v)
 }
 
-// protectedCard is what a password-protected drop reveals: that it exists
+// protectedCard is what a password-protected share reveals: that it exists
 // and needs a password. The name stays behind the password, where the
 // sharer put it.
 func (h *handler) protectedCard(r *http.Request, id string) ogCard {
-	card := h.newCard(r, "Password-protected", cardFooter, "/drop/"+id)
+	card := h.newCard(r, "Password-protected", cardFooter, "/share/"+id)
 	// A locked VIDEO gets the generic play tile, so the link unfurls as
 	// something rather than a blank card. Never a real frame: pickCardImage
-	// refuses one for a protected drop, and this reads the drop only to
+	// refuses one for a protected share, and this reads the share only to
 	// learn whether it holds video at all, which the windowed read answers
-	// without walking a 200,000-file drop for a tile nobody sees.
+	// without walking a 200,000-file share for a tile nobody sees.
 	if v, err := h.viewCapped(id); err == nil {
-		img := pickCardImage(v, dropHasVideo(v), h.fs.HasPoster(v.ID))
+		img := pickCardImage(v, shareHasVideo(v), h.fs.HasPoster(v.ID))
 		card.Image = h.canonicalBase(r) + img.path(v.ID)
 	}
 	return card
@@ -311,7 +311,7 @@ func isAlnum(s string) bool {
 func noIndex(w http.ResponseWriter) { w.Header().Set("X-Robots-Tag", "noindex") }
 
 // ogImage serves the card image: one static picture, identical on every
-// server and for every drop, so it carries no drop information and is safe
+// server and for every share, so it carries no share information and is safe
 // to serve unauthenticated.
 func (h *handler) ogImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
@@ -392,10 +392,10 @@ func inTriangle(px, py, ax, ay, bx, by, cx, cy float64) bool {
 }
 
 // ogVideoImage serves the generic video tile: the brand card with a play
-// button over it. Static and identical for every drop, like /card.png, so it
-// carries no drop information and is safe to serve unauthenticated.
+// button over it. Static and identical for every share, like /card.png, so it
+// carries no share information and is safe to serve unauthenticated.
 //
-// It exists for PROTECTED video drops, which must never expose a real frame
+// It exists for PROTECTED video shares, which must never expose a real frame
 // (see pickCardImage), and for open ones whose poster has not landed yet.
 func (h *handler) ogVideoImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")

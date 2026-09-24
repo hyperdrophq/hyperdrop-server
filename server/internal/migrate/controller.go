@@ -13,18 +13,18 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // Source is the half of a server the controller reads: an interface, so the
 // controller can be reasoned about (and stood up) without a whole server.
 type Source interface {
 	Fingerprints() (map[string]metadb.Fingerprint, error)
-	Export(id string) (metadb.DropRecord, error)
+	Export(id string) (metadb.ShareRecord, error)
 	ExportUsers() ([]metadb.UserRecord, error)
 	OpenFile(id, rel string) (io.ReadCloser, int64, error)
-	// ThumbSlugs and Thumb carry a drop's gallery tiles. A tile is not a
+	// ThumbSlugs and Thumb carry a share's gallery tiles. A tile is not a
 	// file entry, so none of them rides the blob stream, and a migration
 	// without them lands a gallery with an empty grid.
 	ThumbSlugs(id string) (map[string]bool, error)
@@ -33,11 +33,11 @@ type Source interface {
 	SetReadOnly(bool)
 	ServerID() string
 	SchemaVersion() int
-	Totals() (drops int, bytes int64, err error)
+	Totals() (shares int, bytes int64, err error)
 }
 
 const (
-	// hashBatch bounds one /blobs/missing probe: large enough that a big drop
+	// hashBatch bounds one /blobs/missing probe: large enough that a big share
 	// costs few round trips, small enough to stay inside the body cap.
 	hashBatch = 1000
 	// stallRetry is how long to wait before re-trying an unreachable
@@ -64,10 +64,10 @@ type Controller struct {
 	// does not take a quarter of a minute per attempt.
 	retryWait time.Duration
 
-	// baseDone is the reconciled byte total, the drops the destination is
-	// confirmed to hold. inFlight is what has been pushed for the drop
+	// baseDone is the reconciled byte total, the shares the destination is
+	// confirmed to hold. inFlight is what has been pushed for the share
 	// currently being copied. Reported progress is the sum, so a single huge
-	// drop still moves the bar while the final figure stays exact.
+	// share still moves the bar while the final figure stays exact.
 	baseDone int64
 	inFlight int64
 
@@ -141,13 +141,13 @@ func (ct *Controller) Run(ctx context.Context) error {
 	ct.mu.Unlock()
 	defer cancel()
 
-	drops, bytes, err := ct.src.Totals()
+	shares, bytes, err := ct.src.Totals()
 	if err != nil {
 		return ct.fail(err)
 	}
 	ct.set(func(s *State) {
 		s.Phase = PhasePreflight
-		s.BytesTotal, s.FilesTotal = bytes, int64(drops)
+		s.BytesTotal, s.FilesTotal = bytes, int64(shares)
 		s.BytesDone, s.FilesDone = 0, 0
 		s.StartedAt, s.Err, s.StalledErr = time.Now(), "", ""
 	})
@@ -156,12 +156,12 @@ func (ct *Controller) Run(ctx context.Context) error {
 		return err
 	}
 
-	if err := ct.ensureSession(ctx, bytes, int64(drops)); err != nil {
+	if err := ct.ensureSession(ctx, bytes, int64(shares)); err != nil {
 		return ct.fail(err)
 	}
 
 	// Seed: identity first, then accounts. Both are tiny and both must land
-	// before any drop, so the destination is already "this server" by the time
+	// before any share, so the destination is already "this server" by the time
 	// the first link could resolve against it.
 	ct.set(func(s *State) { s.Phase = PhaseSeed })
 	if err := ct.retrying(ctx, func() error { return ct.c.PutIdentity(ctx, ct.src.Secret()) }); err != nil {
@@ -186,7 +186,7 @@ func (ct *Controller) Run(ctx context.Context) error {
 		}
 		ct.set(func(s *State) { s.Phase = PhaseDelta })
 	}
-	ct.set(func(s *State) { s.Phase = PhaseCopied; s.CurrentDrop = "" })
+	ct.set(func(s *State) { s.Phase = PhaseCopied; s.CurrentShare = "" })
 	return nil
 }
 
@@ -200,7 +200,7 @@ func (ct *Controller) Run(ctx context.Context) error {
 // resumed or re-run migration must present the session token it was given the
 // first time. That token is persisted in migration.json for this purpose, and
 // the destination keeps the session open until finalize.
-func (ct *Controller) ensureSession(ctx context.Context, bytesExpected, dropsExpected int64) error {
+func (ct *Controller) ensureSession(ctx context.Context, bytesExpected, sharesExpected int64) error {
 	schema := ct.src.SchemaVersion()
 	admin := ct.c.Token
 	if tok := ct.Snapshot().DestToken; tok != "" {
@@ -211,7 +211,7 @@ func (ct *Controller) ensureSession(ctx context.Context, bytesExpected, dropsExp
 		ct.c.Token = admin // stale session; fall back to the handshake
 	}
 	if err := ct.retrying(ctx, func() error {
-		return ct.c.OpenSession(ctx, ct.src.ServerID(), ct.version, schema, bytesExpected, dropsExpected)
+		return ct.c.OpenSession(ctx, ct.src.ServerID(), ct.version, schema, bytesExpected, sharesExpected)
 	}); err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 	}
 
 	// Re-push the accounts. They are seeded once at the start, and the delta
-	// pass only ever compares DROPS, so every credential change made while the
+	// pass only ever compares SHARES, so every credential change made while the
 	// copy ran (a login on another device, a password change, a new user, a
 	// re-run of setup minting a fresh token) would be silently left behind, and
 	// the owner would find their own token rejected the moment the domain moved.
@@ -269,7 +269,7 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 	if finalizeErr != nil {
 		return ct.fail(finalizeErr)
 	}
-	ct.set(func(s *State) { s.Phase = PhaseDone; s.CurrentDrop = "" })
+	ct.set(func(s *State) { s.Phase = PhaseDone; s.CurrentShare = "" })
 	return nil
 }
 
@@ -277,7 +277,7 @@ func (ct *Controller) Cutover(ctx context.Context, domain string, certs map[stri
 // deletes what the source does not have. Returns how many actions it took, so
 // the caller can loop until the two sides agree.
 func (ct *Controller) onePass(ctx context.Context) (int, error) {
-	totalDrops, totalBytes, err := ct.src.Totals()
+	totalShares, totalBytes, err := ct.src.Totals()
 	if err != nil {
 		return 0, err
 	}
@@ -294,15 +294,15 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	actions := PlanDrops(srcFps, destFps)
+	actions := PlanShares(srcFps, destFps)
 
 	// Progress is measured against what is RECONCILED, not against what has
-	// been pushed: every drop the destination already matches counts as done
+	// been pushed: every share the destination already matches counts as done
 	// before this pass sends anything. Without that, a converged re-run would
 	// report 0 of N and a deduped migration could never reach 100%.
 	//
-	// One record read per drop to copy settles what this pass owes, which is
-	// what the reconciled figure is the complement of. A drop deleted between
+	// One record read per share to copy settles what this pass owes, which is
+	// what the reconciled figure is the complement of. A share deleted between
 	// the plan and now simply has no weight.
 	sizes := make(map[string]int64, len(actions))
 	var owed int64
@@ -310,24 +310,24 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 		if a.Delete {
 			continue
 		}
-		rec, err := ct.src.Export(a.DropID)
+		rec, err := ct.src.Export(a.ShareID)
 		if errors.Is(err, metadb.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return 0, err
 		}
-		sizes[a.DropID] = recordBytes(rec)
-		owed += sizes[a.DropID]
+		sizes[a.ShareID] = recordBytes(rec)
+		owed += sizes[a.ShareID]
 	}
 	doneBytes := max(totalBytes-owed, 0)
-	doneCount := int64(max(totalDrops-len(sizes), 0))
+	doneCount := int64(max(totalShares-len(sizes), 0))
 	ct.mu.Lock()
 	ct.baseDone, ct.inFlight = doneBytes, 0
 	ct.mu.Unlock()
 	ct.set(func(s *State) {
 		s.BytesDone, s.FilesDone = doneBytes, doneCount
-		s.BytesTotal, s.FilesTotal = totalBytes, int64(totalDrops)
+		s.BytesTotal, s.FilesTotal = totalBytes, int64(totalShares)
 	})
 
 	for _, a := range actions {
@@ -335,22 +335,22 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 			ct.set(func(s *State) { s.Phase = PhaseCancelled })
 			return 0, err
 		}
-		ct.set(func(s *State) { s.CurrentDrop = a.DropID })
+		ct.set(func(s *State) { s.CurrentShare = a.ShareID })
 		if a.Delete {
-			// A drop deleted on the source during the copy must not survive
+			// A share deleted on the source during the copy must not survive
 			// here: its links would still resolve. Privacy, not tidiness.
-			if err := ct.retrying(ctx, func() error { return ct.c.DeleteDrop(ctx, a.DropID) }); err != nil {
+			if err := ct.retrying(ctx, func() error { return ct.c.DeleteShare(ctx, a.ShareID) }); err != nil {
 				return 0, err
 			}
 			continue
 		}
-		if err := ct.copyDrop(ctx, a.DropID); err != nil {
+		if err := ct.copyShare(ctx, a.ShareID); err != nil {
 			return 0, err
 		}
-		// Fold this drop's weight into the reconciled total and drop the
+		// Fold this share's weight into the reconciled total and drop the
 		// provisional in-flight figure, so the two can never drift.
 		ct.mu.Lock()
-		ct.baseDone += sizes[a.DropID]
+		ct.baseDone += sizes[a.ShareID]
 		ct.inFlight = 0
 		done := ct.baseDone
 		ct.mu.Unlock()
@@ -359,9 +359,9 @@ func (ct *Controller) onePass(ctx context.Context) (int, error) {
 	return len(actions), nil
 }
 
-// recordBytes is one drop's weight in the meter: its committed file sizes,
+// recordBytes is one share's weight in the meter: its committed file sizes,
 // the same basis the database's own byte counters use.
-func recordBytes(rec metadb.DropRecord) int64 {
+func recordBytes(rec metadb.ShareRecord) int64 {
 	var n int64
 	for _, f := range rec.Files {
 		n += f.Size
@@ -369,8 +369,8 @@ func recordBytes(rec metadb.DropRecord) int64 {
 	return n
 }
 
-// copyDrop uploads whatever content the destination lacks, then the record.
-func (ct *Controller) copyDrop(ctx context.Context, id string) error {
+// copyShare uploads whatever content the destination lacks, then the record.
+func (ct *Controller) copyShare(ctx context.Context, id string) error {
 	rec, err := ct.src.Export(id)
 	if errors.Is(err, metadb.ErrNotFound) {
 		return nil // deleted between the plan and now; the next pass tidies up
@@ -403,15 +403,15 @@ func (ct *Controller) copyDrop(ctx context.Context, id string) error {
 	}
 
 	// Through retrying, like every other call to the destination. Calling
-	// PutDrop directly made a transient network failure here ABORT the whole
+	// PutShare directly made a transient network failure here ABORT the whole
 	// migration instead of stalling it: the one call that skipped the retry
 	// wrapper, and the exact opposite of what the rest of this file promises.
 	// Only interrupting a copy mid-flight reveals it; the happy path never does.
-	putDrop := func() ([]string, error) {
+	putShare := func() ([]string, error) {
 		var missing []string
 		err := ct.retrying(ctx, func() error {
 			var e error
-			missing, e = ct.c.PutDrop(ctx, rec)
+			missing, e = ct.c.PutShare(ctx, rec)
 			return e
 		})
 		return missing, err
@@ -419,7 +419,7 @@ func (ct *Controller) copyDrop(ctx context.Context, id string) error {
 
 	// A 409 naming hashes means one arrived between the probe and now (or a
 	// pass raced); send those and retry once.
-	missing, err := putDrop()
+	missing, err := putShare()
 	if err != nil {
 		return err
 	}
@@ -431,18 +431,18 @@ func (ct *Controller) copyDrop(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	if missing, err = putDrop(); err != nil {
+	if missing, err = putShare(); err != nil {
 		return err
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("drop %s: destination still missing %d hash(es) after upload", id, len(missing))
+		return fmt.Errorf("share %s: destination still missing %d hash(es) after upload", id, len(missing))
 	}
 	return ct.sendSidecars(ctx, id)
 }
 
-// sendSidecars copies a drop's gallery tiles once its record has landed.
+// sendSidecars copies a share's gallery tiles once its record has landed.
 //
-// Best effort, unlike everything above it. A migrated drop whose tiles did
+// Best effort, unlike everything above it. A migrated share whose tiles did
 // not make it renders its gallery from the originals, which is slower and
 // entirely correct, and failing a cutover over a thumbnail would be the wrong
 // trade. What it cannot do it logs.
@@ -481,25 +481,25 @@ func (ct *Controller) sendSidecars(ctx context.Context, id string) error {
 		}
 		if entries >= sidecarsPerRequest || int64(buf.Len()+len(data)) > sidecarBytesPerRequest {
 			if err := flush(); err != nil {
-				log.Printf("migrate: drop %s: sidecars: %v", id, err)
+				log.Printf("migrate: share %s: sidecars: %v", id, err)
 				return nil
 			}
 			entries = 0
 		}
 		if err := tw.WriteHeader(&tar.Header{
-			Name: dropfs.ThumbSidecarName(slug), Mode: 0o644,
+			Name: sharefs.ThumbSidecarName(slug), Mode: 0o644,
 			Size: int64(len(data)), Typeflag: tar.TypeReg,
 		}); err == nil {
 			_, err = tw.Write(data)
 		}
 		if err != nil {
-			log.Printf("migrate: drop %s: tile %s: %v", id, slug, err)
+			log.Printf("migrate: share %s: tile %s: %v", id, slug, err)
 			return nil
 		}
 		entries++
 	}
 	if err := flush(); err != nil {
-		log.Printf("migrate: drop %s: sidecars: %v", id, err)
+		log.Printf("migrate: share %s: sidecars: %v", id, err)
 	}
 	return nil
 }
@@ -512,7 +512,7 @@ const (
 
 // sendBlob streams one hash's bytes from the first file of the record that
 // names it.
-func (ct *Controller) sendBlob(ctx context.Context, rec metadb.DropRecord, hash string) error {
+func (ct *Controller) sendBlob(ctx context.Context, rec metadb.ShareRecord, hash string) error {
 	var rel string
 	var size int64
 	for _, f := range rec.Files {
@@ -522,7 +522,7 @@ func (ct *Controller) sendBlob(ctx context.Context, rec metadb.DropRecord, hash 
 		}
 	}
 	if rel == "" {
-		return fmt.Errorf("drop %s: no file for hash %s", rec.ID, hash)
+		return fmt.Errorf("share %s: no file for hash %s", rec.ID, hash)
 	}
 
 	// offset survives across attempts. A destination killed mid-transfer KEEPS
@@ -549,9 +549,9 @@ func (ct *Controller) sendBlob(ctx context.Context, rec metadb.DropRecord, hash 
 			}
 			return err
 		}
-		// Provisional: a big drop should visibly advance the bar while it
+		// Provisional: a big share should visibly advance the bar while it
 		// copies. onePass replaces this with the reconciled figure the moment
-		// the drop lands, so the two never drift.
+		// the share lands, so the two never drift.
 		ct.mu.Lock()
 		ct.inFlight += size
 		done := ct.baseDone + ct.inFlight

@@ -4,16 +4,16 @@ import (
 	"fmt"
 	"html/template"
 	"hyperdrop/server/internal/bytefmt"
-	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/shareid"
 	"net/http"
 	"sort"
 	"strings"
 )
 
-// The drop listing page: branded, fully self-contained (inline CSS + SVG,
+// The share listing page: branded, fully self-contained (inline CSS + SVG,
 // no JavaScript except the pending-upload poller on the waiting page). It
 // shows ONE folder at a time with breadcrumbs, so a visitor never downloads
-// the whole file list and the server never builds a whole-drop tree per
+// the whole file list and the server never builds a whole-share tree per
 // request (folderview.go).
 var listingTmpl = page("listing", "listing.html")
 
@@ -56,7 +56,7 @@ type listingData struct {
 	// Page is the one folder this response shows: its breadcrumbs, its
 	// subfolder rows and the files directly in it.
 	Page folderPage
-	// Site is the /site URL of this drop's entry point, when it has one that
+	// Site is the /site URL of this share's entry point, when it has one that
 	// resolves. Non-empty only on ?files=1, since otherwise the page would
 	// have redirected there.
 	Site string
@@ -64,14 +64,14 @@ type listingData struct {
 	// (Download all already is that archive) and empty for a folder holding
 	// no files.
 	FolderZip string
-	// Gallery is /drop/{id} when this drop is a media drop, whose plain
+	// Gallery is /share/{id} when this share is a media share, whose plain
 	// address renders the gallery. Non-empty only on ?files=1, for the same
 	// reason as Site, and never alongside it: media with entry is refused.
 	// Rendered as the footer's "View as a gallery" link, the mirror of the
 	// gallery page's own "View as a file list", so the two ways across read
 	// as the same control.
 	Gallery string
-	// Offline marks a live drop whose owner's client is not connected right
+	// Offline marks a live share whose owner's client is not connected right
 	// now: the listing itself still renders (its metadata never lived on
 	// disk in the first place), but every link on it would 503 until the
 	// owner reconnects, so the page says so instead of leaving that to be
@@ -80,8 +80,8 @@ type listingData struct {
 	OG      template.HTML
 }
 
-func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
-	v, ok := h.loadPublicDrop(w, r)
+func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
+	v, ok := h.loadPublicShare(w, r)
 	if !ok {
 		return
 	}
@@ -92,16 +92,16 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 		if len(v.Files) == 1 {
 			h.renderCard(w, h.fileCard(r, v, v.Files[0]))
 		} else {
-			h.renderCard(w, h.dropCard(r, v))
+			h.renderCard(w, h.shareCard(r, v))
 		}
 		return
 	}
 	id := v.ID
-	// A drop still uploading is the waiting page, whatever it will open as:
-	// the visitor watches the whole drop's progress and is reloaded into
+	// A share still uploading is the waiting page, whatever it will open as:
+	// the visitor watches the whole share's progress and is reloaded into
 	// the gallery, the site, the file or the listing the moment the last
 	// file lands. Ahead of every other branch, and of ?files=1, so no page
-	// ever renders a half-uploaded drop.
+	// ever renders a half-uploaded share.
 	if v.AnyPending() {
 		h.renderWaiting(w, v, nil, true)
 		return
@@ -110,9 +110,9 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 	// the site redirect, the single-file redirect and the listing. The page
 	// mints the cookie and counts under it, so the payload request a redirect
 	// leads to is the same visitor. After the unfurler card and the waiting
-	// page, which are not reads of the drop.
+	// page, which are not reads of the share.
 	h.recordVisit(v, h.mintVisitor(w, r))
-	// A media drop IS a gallery: the link opens the pictures rather than the
+	// A media share IS a gallery: the link opens the pictures rather than the
 	// file list they are built from. ?files=1 is the listing's own address and
 	// the way back, the same escape hatch a site entry uses.
 	//
@@ -123,19 +123,19 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 		h.galleryPage(w, r, v)
 		return
 	}
-	// A drop with an entry point IS a site: the link opens the page rather
+	// A share with an entry point IS a site: the link opens the page rather
 	// than the file list it is built from. ?files=1 is the listing's own
 	// address and the only way back, since the site page is the user's own
 	// HTML and injecting a way back into it would corrupt their document.
 	//
-	// Ahead of the single-file redirect so a one-page drop with an entry
+	// Ahead of the single-file redirect so a one-page share with an entry
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
 	if site := siteEntryURL(v, ""); site != "" && r.URL.Query().Get("files") != "1" {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
-	// A drop of one file hands out that file, which is what a link to a
+	// A share of one file hands out that file, which is what a link to a
 	// single document should do. Listing opts out: the owner asked for the
 	// page, and for a file no browser renders it is the only View link there
 	// is. After the gallery and site branches, which answer the same question
@@ -150,10 +150,10 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 		title = fmt.Sprintf("%d files", len(v.Files))
 	}
 	// The folder shown: the root, or the dir query parameter, which must be
-	// a clean relpath naming a folder of the drop. Anything else is the
+	// a clean relpath naming a folder of the share. Anything else is the
 	// same 404 an unknown slug gets.
 	dir := r.URL.Query().Get("dir")
-	if dir != "" && !dropid.ValidRelPath(dir) {
+	if dir != "" && !shareid.ValidRelPath(dir) {
 		h.notFoundPage(w, r)
 		return
 	}
@@ -203,17 +203,17 @@ func (h *handler) dropPage(w http.ResponseWriter, r *http.Request) {
 		TotalSize: humanSize(total), Page: page, FolderZip: folderZip,
 		Site:    siteEntryURL(v, ""),
 		Gallery: galleryBackURL(v),
-		Offline: v.LiveDrop && !h.liveDropReg.Online(v.ID),
-		OG:      h.dropCard(r, v).tags()}
+		Offline: v.LiveShare && !h.liveShareReg.Online(v.ID),
+		OG:      h.shareCard(r, v).tags()}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
 	listingTmpl.Execute(w, data)
 }
 
 // humanSize renders a size in binary units (1024): the listing page and the
-// preview cards. byteText (health.go) is the decimal twin; both drop
+// preview cards. byteText (health.go) is the decimal twin; both share
 // formatBytes so the loop is maintained once.
 // humanSize renders a file's size on the public listing page. Binary, unlike
-// everything the DROPR reads: this is the page a recipient opens, and the
+// everything the SHARER reads: this is the page a recipient opens, and the
 // figure beside a filename is the one a file manager shows them.
 func humanSize(n int64) string { return bytefmt.Binary(n) }

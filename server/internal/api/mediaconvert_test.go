@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-// Turning a drop into a gallery and back is ONE question with one answer,
+// Turning a share into a gallery and back is ONE question with one answer,
 // but the two directions are not symmetrical, and that asymmetry is the whole
 // rule: a file listing renders anything, so leaving a gallery is always safe,
 // while entering one publishes a grid of tiles that have to be playable.
 
-func createDropBody(t *testing.T, h http.Handler, body string) string {
+func createShareBody(t *testing.T, h http.Handler, body string) string {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/drops", testToken, body)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, body)
 	if rec.Code != 201 {
 		t.Fatalf("create: status %d body %s", rec.Code, rec.Body)
 	}
@@ -24,9 +24,9 @@ func createDropBody(t *testing.T, h http.Handler, body string) string {
 	return out.ID
 }
 
-func readDrop(t *testing.T, h http.Handler, id string) (media bool, entry string) {
+func readShare(t *testing.T, h http.Handler, id string) (media bool, entry string) {
 	t.Helper()
-	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("read %s: status %d", id, rec.Code)
 	}
@@ -40,30 +40,30 @@ func readDrop(t *testing.T, h http.Handler, id string) (media bool, entry string
 
 func TestAGalleryCanAlwaysBecomeAListing(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Holiday","media":true}`)
+	id := createShareBody(t, h, `{"name":"Holiday","media":true}`)
 	// Content a browser cannot play. Leaving is still allowed: a listing
 	// renders anything, which is exactly why this direction has no gate.
 	uploadFile(t, h, testToken, id, "clip.mov", "not really a movie")
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":false}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":false}`)
 	if rec.Code != 200 {
 		t.Fatalf("leaving a gallery: status %d body %s", rec.Code, rec.Body)
 	}
-	if media, _ := readDrop(t, h, id); media {
-		t.Fatal("drop is still a gallery after media:false")
+	if media, _ := readShare(t, h, id); media {
+		t.Fatal("share is still a gallery after media:false")
 	}
 }
 
-func TestADropOfPlayableFilesCanBecomeAGallery(t *testing.T) {
+func TestAShareOfPlayableFilesCanBecomeAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Screenshots"}`)
+	id := createShareBody(t, h, `{"name":"Screenshots"}`)
 	uploadFile(t, h, testToken, id, "a.png", "\x89PNG\r\n\x1a\n pretend")
 	uploadFile(t, h, testToken, id, "b.jpg", "\xff\xd8\xff pretend")
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
 	if rec.Code != 200 {
 		t.Fatalf("becoming a gallery: status %d body %s", rec.Code, rec.Body)
 	}
-	if media, _ := readDrop(t, h, id); !media {
-		t.Fatal("drop is not a gallery after media:true")
+	if media, _ := readShare(t, h, id); !media {
+		t.Fatal("share is not a gallery after media:true")
 	}
 }
 
@@ -71,52 +71,52 @@ func TestADropOfPlayableFilesCanBecomeAGallery(t *testing.T) {
 // gallery's own file list does not, exactly as at creation.
 func TestANonMediaFileDoesNotBlockAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Trip"}`)
+	id := createShareBody(t, h, `{"name":"Trip"}`)
 	uploadFile(t, h, testToken, id, "a.png", "\x89PNG\r\n\x1a\n pretend")
 	uploadFile(t, h, testToken, id, "notes.pdf", "%PDF-1.4 pretend")
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
 	if rec.Code != 200 {
 		t.Fatalf("a PDF beside the photos blocked the gallery: %d %s", rec.Code, rec.Body)
 	}
 }
 
-func TestADropOfUnplayableMediaIsRefusedAGallery(t *testing.T) {
+func TestAShareOfUnplayableMediaIsRefusedAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Camera roll"}`)
+	id := createShareBody(t, h, `{"name":"Camera roll"}`)
 	uploadFile(t, h, testToken, id, "a.png", "\x89PNG\r\n\x1a\n pretend")
 	uploadFile(t, h, testToken, id, "clip.mov", "pretend movie")
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}
 	if code := errCode(t, rec.Body.String()); code != "not-gallery-playable" {
 		t.Fatalf("code = %q, want not-gallery-playable: %s", code, rec.Body)
 	}
-	if media, _ := readDrop(t, h, id); media {
-		t.Fatal("a refused conversion still flipped the drop")
+	if media, _ := readShare(t, h, id); media {
+		t.Fatal("a refused conversion still flipped the share")
 	}
 }
 
 // A pending entry has no sniffed MIME, so nothing can be said about it yet.
 // Refusing is the honest answer; guessing from the extension would let a
-// drop turn into a gallery on a promise.
-func TestADropStillUploadingIsRefusedAGallery(t *testing.T) {
+// share turn into a gallery on a promise.
+func TestAShareStillUploadingIsRefusedAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h,
+	id := createShareBody(t, h,
 		`{"name":"Uploading","files":[{"path":"a.png","size":10},{"path":"b.png","size":10}]}`)
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}
-	if code := errCode(t, rec.Body.String()); code != "drop-incomplete" {
-		t.Fatalf("code = %q, want drop-incomplete: %s", code, rec.Body)
+	if code := errCode(t, rec.Body.String()); code != "share-incomplete" {
+		t.Fatalf("code = %q, want share-incomplete: %s", code, rec.Body)
 	}
 }
 
-func TestAnEmptyDropIsRefusedAGallery(t *testing.T) {
+func TestAnEmptyShareIsRefusedAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Nothing"}`)
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
+	id := createShareBody(t, h, `{"name":"Nothing"}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}
@@ -127,14 +127,14 @@ func TestAnEmptyDropIsRefusedAGallery(t *testing.T) {
 // one request can move a website straight to a gallery.
 func TestAWebsiteBecomesAGalleryInOneRequest(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Site","entry":"index.html"}`)
+	id := createShareBody(t, h, `{"name":"Site","entry":"index.html"}`)
 	uploadFile(t, h, testToken, id, "index.html", "<h1>hi</h1>")
 	uploadFile(t, h, testToken, id, "a.png", "\x89PNG\r\n\x1a\n pretend")
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true,"entry":""}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true,"entry":""}`)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
-	media, entry := readDrop(t, h, id)
+	media, entry := readShare(t, h, id)
 	if !media || entry != "" {
 		t.Fatalf("media = %v entry = %q, want true and empty", media, entry)
 	}
@@ -142,39 +142,39 @@ func TestAWebsiteBecomesAGalleryInOneRequest(t *testing.T) {
 
 func TestAGalleryStillRefusesAnEntryPage(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Holiday","media":true}`)
+	id := createShareBody(t, h, `{"name":"Holiday","media":true}`)
 	uploadFile(t, h, testToken, id, "index.html", "<h1>hi</h1>")
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"entry":"index.html"}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"entry":"index.html"}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}
 }
 
-// A catch's content is never served publicly, so it has no page to
+// An inbox's content is never served publicly, so it has no page to
 // render and nothing to choose between.
 //
 // The link HOLDS a playable picture on purpose. Probing an empty one proves
-// nothing: it is refused for having no pictures, whatever the catch rule
+// nothing: it is refused for having no pictures, whatever the inbox rule
 // says, which is how the gap this pins stayed invisible.
-func TestACatchIsRefusedAGallery(t *testing.T) {
+func TestAnInboxIsRefusedAGallery(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Send me","catch":true}`)
+	id := createShareBody(t, h, `{"name":"Send me","receive":true}`)
 	uploadFile(t, h, testToken, id, "a.png", "\x89PNG\r\n\x1a\n pretend")
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":true}`)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
 	}
-	sh := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	sh := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if strings.Contains(sh.Body.String(), `"media":true`) {
-		t.Fatalf("the catch became a gallery: %s", sh.Body)
+		t.Fatalf("the inbox became a gallery: %s", sh.Body)
 	}
 }
 
 // media alone is a change; it must not read as "nothing to change".
 func TestMediaAloneIsAChange(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDropBody(t, h, `{"name":"Holiday","media":true}`)
-	rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"media":false}`)
+	id := createShareBody(t, h, `{"name":"Holiday","media":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"media":false}`)
 	if rec.Code == 400 {
 		t.Fatalf("media:false read as nothing to change: %s", rec.Body)
 	}

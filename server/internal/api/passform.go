@@ -16,12 +16,12 @@ const accessTTL = 12 * time.Hour
 
 func (h *handler) cookieName(id string) string { return "hd_" + id }
 
-// signAccess returns "<expUnix>.<hexMAC>" binding the drop id to an expiry
-// and the drop's password generation: changing or removing the password
+// signAccess returns "<expUnix>.<hexMAC>" binding the share id to an expiry
+// and the share's password generation: changing or removing the password
 // bumps the generation, so cookies issued under the old password stop
 // verifying.
 func (h *handler) signAccess(id string, gen int, exp time.Time) string {
-	// "|" is a safe delimiter here because drop IDs are 10-char base58
+	// "|" is a safe delimiter here because share IDs are 10-char base58
 	// (crypto/rand) and never contain it.
 	msg := id + "|" + strconv.FormatInt(exp.Unix(), 10) + "|" + strconv.Itoa(gen)
 	mac := hmac.New(sha256.New, h.fs.Secret())
@@ -30,12 +30,12 @@ func (h *handler) signAccess(id string, gen int, exp time.Time) string {
 }
 
 // validAccess reports whether the request carries a valid, unexpired access
-// cookie for the drop at its current password generation.
+// cookie for the share at its current password generation.
 func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 	if !h.cookieHonoured(r) {
 		return false
 	}
-	// EVERY cookie of this name is tried, not the first. A drop's own name
+	// EVERY cookie of this name is tried, not the first. A share's own name
 	// sits beside other people's servers under one parent, and a browser
 	// sends a cookie set with Domain=<parent> to all of them, so a request
 	// can carry a same-named cookie this server never issued. Such a cookie
@@ -51,7 +51,7 @@ func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 }
 
 // accessValueValid reports whether one cookie value is a signature this
-// server issued for this drop at this password generation, and is unexpired.
+// server issued for this share at this password generation, and is unexpired.
 func (h *handler) accessValueValid(value, id string, gen int) bool {
 	dot := strings.IndexByte(value, '.')
 	if dot < 0 {
@@ -78,7 +78,7 @@ var openDests = map[string]bool{
 
 // cookieHonoured reports whether an access cookie may be honoured for this
 // request's shape. Uploaded bytes all share one origin, so script in an
-// uploaded .html is same-origin with every other drop's payload, and the
+// uploaded .html is same-origin with every other share's payload, and the
 // viewer's cookie rides along on anything that page fetches. The sandbox in
 // serve.go takes that origin away; this is the second lock on the same door.
 //
@@ -91,7 +91,7 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 	}
 	// The app origin serves our own pages and nothing else (no upload ever
 	// lands there), so script asking from it IS ours: the listing and waiting
-	// pages poll /drop/{id}/status with fetch(), and the note page reads its
+	// pages poll /share/{id}/status with fetch(), and the note page reads its
 	// own envelope. Without the split (a development server with no domain) an
 	// uploaded page WOULD be same-origin with these, so the rule stays tight.
 	if o := h.origins(); o.Split() && hostOnly(r.Host) == o.App {
@@ -107,7 +107,7 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 			return true
 		}
 		// The one scripted fetch the FILE origin honours: its own waiting
-		// page polling /drop/{id}/status. That page is OURS (a pending payload
+		// page polling /share/{id}/status. That page is OURS (a pending payload
 		// link renders it right there), the response is progress metadata,
 		// never payload bytes, and an uploaded page cannot forge the shape:
 		// the sandbox (serve.go) puts it in an opaque origin, whose fetches
@@ -143,12 +143,12 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 var passwordFormTmpl = page("pw", "password.html")
 
 // renderPasswordForm is also what a link unfurler sees for a protected
-// drop, so it carries the deliberately blank "Password-protected" card:
-// the drop's name stays behind the password.
+// share, so it carries the deliberately blank "Password-protected" card:
+// the share's name stays behind the password.
 // passwordFormAction is where the password form POSTs.
 //
 // It must be ABSOLUTE whenever this form is rendered on the FILE origin,
-// which is the common case: a single-file drop's links are /view and
+// which is the common case: a single-file share's links are /view and
 // /download, both served from files.<domain>, and the gate renders the form in
 // place there. A relative action resolved against that origin, where /unlock
 // is pinned away, and Misrouted 404s anything that is not a GET, so entering

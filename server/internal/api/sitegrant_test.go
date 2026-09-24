@@ -12,31 +12,31 @@ import (
 // use that shape: it is not a shareable key.
 var grantRe = regexp.MustCompile(`^/site/([A-Za-z0-9]+)/(\d+\.[0-9a-f]{64})/(.*)$`)
 
-// protectedSite makes a site drop (an index and a stylesheet beside it)
+// protectedSite makes a site share (an index and a stylesheet beside it)
 // and then locks it with a password through PATCH, the order in which a
 // person turns a working site into a protected one.
 func protectedSite(t *testing.T, h http.Handler, pw string) string {
 	t.Helper()
-	id := siteDrop(t, h, "index.html", "assets/style.css", "docs/index.html")
+	id := siteShare(t, h, "index.html", "assets/style.css", "docs/index.html")
 	if rec := setEntry(t, h, id, "index.html"); rec.Code != 200 {
 		t.Fatalf("set entry = %d %s", rec.Code, rec.Body)
 	}
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"`+pw+`"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"`+pw+`"}`); rec.Code != 200 {
 		t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 	}
 	return id
 }
 
-// unlockSite unlocks the drop link and returns the copyable /site address
+// unlockSite unlocks the share link and returns the copyable /site address
 // it redirects to, plus the access cookies.
 func unlockSite(t *testing.T, h http.Handler, id, pw string) (location string, cookies []*http.Cookie) {
 	t.Helper()
-	r := httptest.NewRequest("GET", "/drop/"+id+"?pw="+pw, nil)
-	r.Host = "drop.example.com"
+	r := httptest.NewRequest("GET", "/share/"+id+"?pw="+pw, nil)
+	r.Host = "share.example.com"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
 	if rec.Code != 302 {
-		t.Fatalf("/drop unlocked = %d, want 302 to the site; body %s", rec.Code, rec.Body)
+		t.Fatalf("/share unlocked = %d, want 302 to the site; body %s", rec.Code, rec.Body)
 	}
 	loc := rec.Header().Get("Location")
 	if grantRe.MatchString(loc) || loc != "/site/"+id+"/index.html" {
@@ -86,7 +86,7 @@ var subresource = map[string]string{
 func fileGetWith(t *testing.T, h http.Handler, path string, headers map[string]string, cookies []*http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest("GET", path, nil)
-	r.Host = "files.drop.example.com"
+	r.Host = "files.share.example.com"
 	for k, v := range headers {
 		r.Header.Set(k, v)
 	}
@@ -98,16 +98,16 @@ func fileGetWith(t *testing.T, h http.Handler, path string, headers map[string]s
 	return rec
 }
 
-// What a drop's link opens is decided by entry, listing and media alone.
+// What a share's link opens is decided by entry, listing and media alone.
 // Adding a password changes who may open it, never what opens: a site is a
 // site behind the password form too.
 func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 	t.Run("site", func(t *testing.T) {
-		h := withDomain(t, "drop.example.com")
+		h := withDomain(t, "share.example.com")
 		id := protectedSite(t, h, "hunter2")
 
 		var sh struct{ Entry string }
-		unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &sh)
+		unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &sh)
 		if sh.Entry != "index.html" {
 			t.Fatalf("entry after the password = %q, want index.html", sh.Entry)
 		}
@@ -131,25 +131,25 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		}
 	})
 	t.Run("gallery", func(t *testing.T) {
-		h := withDomain(t, "drop.example.com")
-		id := createDropBody(t, h, `{"name":"Trip","media":true}`)
+		h := withDomain(t, "share.example.com")
+		id := createShareBody(t, h, `{"name":"Trip","media":true}`)
 		uploadGetSlug(t, h, id, "a.jpg", "x")
-		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
 			t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 		}
-		rec := pageGet(t, h, "/drop/"+id+"?pw=hunter2")
+		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="lb"`) {
 			t.Fatalf("protected gallery = %d, want the gallery page", rec.Code)
 		}
 	})
 	t.Run("listing", func(t *testing.T) {
-		h := withDomain(t, "drop.example.com")
-		id := createDropBody(t, h, `{"name":"Docs","listing":true}`)
+		h := withDomain(t, "share.example.com")
+		id := createShareBody(t, h, `{"name":"Docs","listing":true}`)
 		uploadGetSlug(t, h, id, "only.pdf", "x")
-		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != 200 {
 			t.Fatalf("set password = %d %s", rec.Code, rec.Body)
 		}
-		rec := pageGet(t, h, "/drop/"+id+"?pw=hunter2")
+		rec := pageGet(t, h, "/share/"+id+"?pw=hunter2")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "only.pdf") {
 			t.Fatalf("protected listing = %d, want the listing", rec.Code)
 		}
@@ -161,47 +161,47 @@ func TestAPasswordDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 	expire := func(t *testing.T, h http.Handler, id string) {
 		t.Helper()
-		if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"expiresInSeconds":3600}`); rec.Code != 200 {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"expiresInSeconds":3600}`); rec.Code != 200 {
 			t.Fatalf("set expiry = %d %s", rec.Code, rec.Body)
 		}
 	}
 	t.Run("site", func(t *testing.T) {
-		h := withDomain(t, "drop.example.com")
-		id := siteDrop(t, h, "index.html", "assets/style.css")
+		h := withDomain(t, "share.example.com")
+		id := siteShare(t, h, "index.html", "assets/style.css")
 		setEntry(t, h, id, "index.html")
 		expire(t, h, id)
-		rec := pageGet(t, h, "/drop/"+id)
+		rec := pageGet(t, h, "/share/"+id)
 		if rec.Code != 302 || rec.Header().Get("Location") != "/site/"+id+"/index.html" {
 			t.Fatalf("expiring site = %d %q, want 302 to /site/%s/index.html", rec.Code, rec.Header().Get("Location"), id)
 		}
 	})
 	t.Run("gallery", func(t *testing.T) {
-		h := withDomain(t, "drop.example.com")
-		id := createDropBody(t, h, `{"name":"Trip","media":true}`)
+		h := withDomain(t, "share.example.com")
+		id := createShareBody(t, h, `{"name":"Trip","media":true}`)
 		uploadGetSlug(t, h, id, "a.jpg", "x")
 		expire(t, h, id)
-		rec := pageGet(t, h, "/drop/"+id)
+		rec := pageGet(t, h, "/share/"+id)
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="lb"`) {
 			t.Fatalf("expiring gallery = %d, want the gallery page", rec.Code)
 		}
 	})
 	t.Run("listing", func(t *testing.T) {
-		h := withDomain(t, "drop.example.com")
-		id := createDropBody(t, h, `{"name":"Docs","listing":true}`)
+		h := withDomain(t, "share.example.com")
+		id := createShareBody(t, h, `{"name":"Docs","listing":true}`)
 		uploadGetSlug(t, h, id, "only.pdf", "x")
 		expire(t, h, id)
-		rec := pageGet(t, h, "/drop/"+id)
+		rec := pageGet(t, h, "/share/"+id)
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "only.pdf") {
 			t.Fatalf("expiring listing = %d, want the listing", rec.Code)
 		}
 	})
 }
 
-// A /site link copied while the drop was open keeps working after a
+// A /site link copied while the share was open keeps working after a
 // password is added: it asks for the password like every other link, and
 // once unlocked serves that same copyable address.
-func TestAPlainSiteLinkOnAProtectedDropAsksForThePassword(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	plain := "/site/" + id + "/docs/index.html"
 
@@ -223,7 +223,7 @@ func TestAPlainSiteLinkOnAProtectedDropAsksForThePassword(t *testing.T) {
 	}
 
 	r := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=hunter2&next="+plain))
-	r.Host = "drop.example.com"
+	r.Host = "share.example.com"
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	post := httptest.NewRecorder()
 	h.ServeHTTP(post, r)
@@ -236,7 +236,7 @@ func TestAPlainSiteLinkOnAProtectedDropAsksForThePassword(t *testing.T) {
 // Another person opening it as a top-level navigation must enter the
 // password, the same as the public View link.
 func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	copied := "/site/" + id + "/" + accessCookieValue(t, cookies, id) + "/docs/index.html"
@@ -253,10 +253,10 @@ func TestACopiedSitePageURLAsksForThePassword(t *testing.T) {
 	}
 }
 
-// A grant only this server could have signed opens the drop; anything
+// A grant only this server could have signed opens the share; anything
 // else is a visitor without the password.
 func TestAForgedGrantIsRefused(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	forged := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/index.html"
 	rec := fileGet(t, h, forged)
@@ -272,7 +272,7 @@ func TestAForgedGrantIsRefused(t *testing.T) {
 // a stale address: they are reissued a live grant for the same page rather
 // than sent to the form.
 func TestAnInvalidGrantWithAValidCookieIsReissued(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	stale := "/site/" + id + "/9999999999." + strings.Repeat("0", 64) + "/docs/index.html"
@@ -290,11 +290,11 @@ func TestAnInvalidGrantWithAValidCookieIsReissued(t *testing.T) {
 // Changing the password revokes every granted address at once, the way it
 // already revokes every cookie.
 func TestChangingThePasswordRevokesAGrant(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	old := "/site/" + id + "/" + accessCookieValue(t, cookies, id) + "/index.html"
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":"changed"}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"changed"}`); rec.Code != 200 {
 		t.Fatalf("change password = %d %s", rec.Code, rec.Body)
 	}
 	rec := fileGet(t, h, old)
@@ -303,17 +303,17 @@ func TestChangingThePasswordRevokesAGrant(t *testing.T) {
 	}
 }
 
-// A grant names one drop. Two drops behind the same password do not
-// drop it.
-func TestAGrantIsBoundToItsDrop(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+// A grant names one share. Two shares behind the same password do not
+// share one.
+func TestAGrantIsBoundToItsShare(t *testing.T) {
+	h := withDomain(t, "share.example.com")
 	a := protectedSite(t, h, "hunter2")
 	b := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, a, "hunter2")
 	grant := accessCookieValue(t, cookies, a)
 	rec := fileGet(t, h, "/site/"+b+"/"+grant+"/index.html")
 	if rec.Code == 200 && rec.Body.String() == "body of index.html" {
-		t.Fatal("drop A's grant opened drop B")
+		t.Fatal("share A's grant opened share B")
 	}
 }
 
@@ -322,7 +322,7 @@ func TestAGrantIsBoundToItsDrop(t *testing.T) {
 // directory too high, and dropping the grant on the way would refuse every
 // one of them.
 func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	granted := grantedPage(t, h, "/site/"+id+"/docs", cookies)
@@ -338,18 +338,18 @@ func TestADirectoryRedirectKeepsTheGrant(t *testing.T) {
 
 // Once the password is removed the grant means nothing, so an address
 // still carrying one is sent to the plain form of the same page instead of
-// answering 404 for a file the drop plainly holds.
-func TestAnOldGrantOnAnOpenDropRedirectsToThePlainPath(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+// answering 404 for a file the share plainly holds.
+func TestAnOldGrantOnAnOpenShareRedirectsToThePlainPath(t *testing.T) {
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	old := "/site/" + id + "/" + accessCookieValue(t, cookies, id) + "/index.html"
-	if rec := doReq(t, h, "PATCH", "/api/drops/"+id, testToken, `{"password":""}`); rec.Code != 200 {
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":""}`); rec.Code != 200 {
 		t.Fatalf("remove password = %d %s", rec.Code, rec.Body)
 	}
 	rec := fileGet(t, h, old)
 	if rec.Code != 301 || rec.Header().Get("Location") != "/site/"+id+"/index.html" {
-		t.Fatalf("old grant on an open drop = %d %q, want 301 to the plain path", rec.Code, rec.Header().Get("Location"))
+		t.Fatalf("old grant on an open share = %d %q, want 301 to the plain path", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
@@ -358,7 +358,7 @@ func TestAnOldGrantOnAnOpenDropRedirectsToThePlainPath(t *testing.T) {
 // sandbox strips the Referer of a page's own subresources anyway, which is
 // why they need the grant at all.)
 func TestAGrantedSiteResponseSendsNoReferrer(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	loc, cookies := unlockSite(t, h, id, "hunter2")
 	granted := grantedPage(t, h, loc, cookies)
@@ -367,12 +367,12 @@ func TestAGrantedSiteResponseSendsNoReferrer(t *testing.T) {
 	}
 }
 
-// The listing of a protected drop links its pages by relpath, so a copied
+// The listing of a protected share links its pages by relpath, so a copied
 // file-list URL still asks the next visitor for the password.
 func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
-	rec := pageGet(t, h, "/drop/"+id+"?files=1&pw=hunter2")
+	rec := pageGet(t, h, "/share/"+id+"?files=1&pw=hunter2")
 	if rec.Code != 200 {
 		t.Fatalf("listing = %d", rec.Code)
 	}
@@ -393,10 +393,10 @@ func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
 
 // The grant in the address is the ONLY thing that opens a protected page's
 // stylesheet. Neither the access cookie nor a Referer naming a page of this
-// drop stands in for it: a browser sends neither from a sandboxed page, so
+// share stands in for it: a browser sends neither from a sandboxed page, so
 // honouring them would only ever admit something that is not that browser.
 func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	cookies := unlockCookies(t, h, id, "hunter2")
 	plain := "/site/" + id + "/assets/style.css"
@@ -410,10 +410,10 @@ func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
 	}
 	withReferer := fileGetWith(t, h, plain, map[string]string{
 		"Sec-Fetch-Dest": "style", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Site": "cross-site",
-		"Referer": "https://files.drop.example.com/site/" + id + "/index.html",
+		"Referer": "https://files.share.example.com/site/" + id + "/index.html",
 	}, cookies)
 	if withReferer.Body.String() == "body of assets/style.css" {
-		t.Fatal("a same-drop Referer opened a stylesheet on the file origin")
+		t.Fatal("a same-share Referer opened a stylesheet on the file origin")
 	}
 }
 
@@ -423,7 +423,7 @@ func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
 // the page can set), so any gate that wants one of those refuses the whole
 // site's CSS, scripts and pictures while the page itself loads.
 func TestASandboxedPagesOwnAssetsLoadWithNothingButTheGrant(t *testing.T) {
-	h := withDomain(t, "drop.example.com")
+	h := withDomain(t, "share.example.com")
 	id := protectedSite(t, h, "hunter2")
 	loc, cookies := unlockSite(t, h, id, "hunter2")
 	granted := grantedPage(t, h, loc, cookies)

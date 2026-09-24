@@ -27,12 +27,12 @@ func manifestBody(t *testing.T, n int) string {
 
 // A manifest past the entry limit is refused AS a manifest problem: silent
 // truncation by a LimitReader, reported as "invalid JSON", is the error that
-// points nowhere, and a 765k-file folder drop is what walks into it.
-func TestCreateDropRejectsOversizedManifestClearly(t *testing.T) {
+// points nowhere, and a 765k-file folder share is what walks into it.
+func TestCreateShareRejectsOversizedManifestClearly(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 
 	// Past the entry cap but inside the body cap → manifest-too-big.
-	rec := doReq(t, h, "POST", "/api/drops", testToken, manifestBody(t, maxManifestFiles+1))
+	rec := doReq(t, h, "POST", "/api/shares", testToken, manifestBody(t, maxManifestFiles+1))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("over the entry cap → %d, want 413: %s", rec.Code, rec.Body)
 	}
@@ -50,7 +50,7 @@ func TestCreateDropRejectsOversizedManifestClearly(t *testing.T) {
 	if len(huge) <= createBodyLimit {
 		t.Fatalf("fixture is only %d bytes, expected past the %d limit", len(huge), createBodyLimit)
 	}
-	rec = doReq(t, h, "POST", "/api/drops", testToken, huge)
+	rec = doReq(t, h, "POST", "/api/shares", testToken, huge)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("over the body cap → %d, want 413: %s", rec.Code, rec.Body)
 	}
@@ -64,10 +64,10 @@ func TestCreateDropRejectsOversizedManifestClearly(t *testing.T) {
 }
 
 // A manifest at the limit still works: the cap is a guard rail, not a wall in
-// front of ordinary folder drops.
-func TestCreateDropAcceptsManifestAtTheLimit(t *testing.T) {
+// front of ordinary folder shares.
+func TestCreateShareAcceptsManifestAtTheLimit(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, manifestBody(t, maxManifestFiles))
+	rec := doReq(t, h, "POST", "/api/shares", testToken, manifestBody(t, maxManifestFiles))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("manifest of %d → %d: %.300s", maxManifestFiles, rec.Code, rec.Body)
 	}

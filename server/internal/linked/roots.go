@@ -1,10 +1,10 @@
-// Package linked resolves the server-side folders a linked drop may point at.
+// Package linked resolves the server-side folders a linked share may point at.
 //
-// Two boundaries decide what a linked drop can serve. This package owns the
+// Two boundaries decide what a linked share can serve. This package owns the
 // first: the roots the SERVER process may read, configured by the operator
 // (fixed directories) or discovered (every readable top-level directory of a
 // scanned volume, which on Synology is every shared folder the package user
-// was granted). The second, which account may drop from which root, is the
+// was granted). The second, which account may share from which root, is the
 // per-user allowlist in allow.go. Bytes always open through os.Root, so a
 // symlink planted inside a root cannot reach outside it.
 package linked
@@ -166,7 +166,7 @@ func (r *Roots) Resolve(rel string) (Root, string, error) {
 }
 
 // Open opens the root that holds rel and answers the sub-path to use inside
-// it. Every read of a linked drop goes through the *os.Root this returns.
+// it. Every read of a linked share goes through the *os.Root this returns.
 func (r *Roots) Open(rel string) (*os.Root, string, error) {
 	root, sub, err := r.Resolve(rel)
 	if err != nil {

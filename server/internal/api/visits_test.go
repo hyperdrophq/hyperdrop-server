@@ -16,7 +16,7 @@ func visitorsOf(t *testing.T, h *handler, mux http.Handler, id string) int {
 	var row struct {
 		Visitors int `json:"visitors"`
 	}
-	unmarshal(t, doReq(t, mux, "GET", "/api/drops/"+id, testToken, ""), &row)
+	unmarshal(t, doReq(t, mux, "GET", "/api/shares/"+id, testToken, ""), &row)
 	return row.Visitors
 }
 
@@ -45,16 +45,16 @@ func visitorCookieOf(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie 
 	return nil
 }
 
-func TestTheDropPageMintsTheVisitorCookieAndCountsOnce(t *testing.T) {
+func TestTheSharePageMintsTheVisitorCookieAndCountsOnce(t *testing.T) {
 	mux, h := newTestAPIParts(t)
-	id, slugs := dropWithFiles(t, mux, "s", map[string]string{"a.txt": "data"})
-	first := get(mux, "/drop/"+id, "Mozilla/5.0", "10.0.0.1:1", nil)
+	id, slugs := shareWithFiles(t, mux, "s", map[string]string{"a.txt": "data"})
+	first := get(mux, "/share/"+id, "Mozilla/5.0", "10.0.0.1:1", nil)
 	if first.Code != 302 {
-		t.Fatalf("single-file drop page = %d, want the redirect", first.Code)
+		t.Fatalf("single-file share page = %d, want the redirect", first.Code)
 	}
 	c := visitorCookieOf(t, first)
 	if c == nil {
-		t.Fatal("the drop page minted no hd_visitor cookie")
+		t.Fatal("the share page minted no hd_visitor cookie")
 	}
 	if c.Path != "/" || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 365*24*3600 || !validVisitor(c.Value) {
 		t.Fatalf("cookie shape: %+v", c)
@@ -67,21 +67,21 @@ func TestTheDropPageMintsTheVisitorCookieAndCountsOnce(t *testing.T) {
 		t.Fatalf("one browser = %d visitors, want 1", n)
 	}
 	// A second browser is a second visitor; the same cookie again is not.
-	second := get(mux, "/drop/"+id, "Mozilla/5.0", "10.0.0.2:1", nil)
+	second := get(mux, "/share/"+id, "Mozilla/5.0", "10.0.0.2:1", nil)
 	get(mux, "/view/"+id+"/"+slugs["a.txt"], "Mozilla/5.0", "10.0.0.2:2", []*http.Cookie{visitorCookieOf(t, second)})
 	get(mux, "/view/"+id+"/"+slugs["a.txt"], "Mozilla/5.0", "10.0.0.1:3", []*http.Cookie{c})
 	if n := visitorsOf(t, h, mux, id); n != 2 {
 		t.Fatalf("two browsers = %d visitors, want 2", n)
 	}
 	// A page carrying a valid cookie mints none.
-	if again := get(mux, "/drop/"+id, "Mozilla/5.0", "10.0.0.1:4", []*http.Cookie{c}); visitorCookieOf(t, again) != nil {
+	if again := get(mux, "/share/"+id, "Mozilla/5.0", "10.0.0.1:4", []*http.Cookie{c}); visitorCookieOf(t, again) != nil {
 		t.Fatal("re-minted a cookie the browser already carries")
 	}
 }
 
 func TestCookielessReadsCountOncePerAddressAndAgent(t *testing.T) {
 	mux, h := newTestAPIParts(t)
-	id, slugs := dropWithFiles(t, mux, "s", map[string]string{"a.txt": "data"})
+	id, slugs := shareWithFiles(t, mux, "s", map[string]string{"a.txt": "data"})
 	path := "/download/" + id + "/" + slugs["a.txt"]
 	get(mux, path, "curl/8.0", "203.0.113.5:40000", nil)
 	get(mux, path, "curl/8.0", "203.0.113.5:40001", nil)
@@ -103,7 +103,7 @@ func TestCookielessReadsCountOncePerAddressAndAgent(t *testing.T) {
 
 func TestOwnersAndUnfurlersAreNotVisitors(t *testing.T) {
 	mux, h := newTestAPIParts(t)
-	id, slugs := dropWithFiles(t, mux, "s", map[string]string{"a.txt": "data"})
+	id, slugs := shareWithFiles(t, mux, "s", map[string]string{"a.txt": "data"})
 	req := httptest.NewRequest("GET", "/download/"+id+"/"+slugs["a.txt"], nil)
 	req.Header.Set("Authorization", "Bearer "+testToken)
 	rec := httptest.NewRecorder()
@@ -111,7 +111,7 @@ func TestOwnersAndUnfurlersAreNotVisitors(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("owner fetch = %d", rec.Code)
 	}
-	get(mux, "/drop/"+id, "Slackbot-LinkExpanding 1.0", "198.51.100.1:1", nil)
+	get(mux, "/share/"+id, "Slackbot-LinkExpanding 1.0", "198.51.100.1:1", nil)
 	get(mux, "/view/"+id+"/"+slugs["a.txt"], "Twitterbot/1.0", "198.51.100.2:1", nil)
 	if n := visitorsOf(t, h, mux, id); n != 0 {
 		t.Fatalf("owner and bots = %d visitors, want 0", n)
@@ -120,17 +120,17 @@ func TestOwnersAndUnfurlersAreNotVisitors(t *testing.T) {
 
 func TestTheWaitingPageAndTheZipCount(t *testing.T) {
 	mux, h := newTestAPIParts(t)
-	rec := doReq(t, mux, "POST", "/api/drops", testToken, `{"name":"p","files":[{"path":"a.txt","size":4},{"path":"b.txt","size":4}]}`)
+	rec := doReq(t, mux, "POST", "/api/shares", testToken, `{"name":"p","files":[{"path":"a.txt","size":4},{"path":"b.txt","size":4}]}`)
 	var out struct {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &out)
-	get(mux, "/drop/"+out.ID, "Mozilla/5.0", "10.0.0.9:1", nil) // waiting page: nothing landed yet
+	get(mux, "/share/"+out.ID, "Mozilla/5.0", "10.0.0.9:1", nil) // waiting page: nothing landed yet
 	if n := visitorsOf(t, h, mux, out.ID); n != 0 {
 		t.Fatalf("the waiting page counted %d", n)
 	}
-	doReq(t, mux, "PUT", "/api/drops/"+out.ID+"/files/a.txt", testToken, "data")
-	doReq(t, mux, "PUT", "/api/drops/"+out.ID+"/files/b.txt", testToken, "data")
+	doReq(t, mux, "PUT", "/api/shares/"+out.ID+"/files/a.txt", testToken, "data")
+	doReq(t, mux, "PUT", "/api/shares/"+out.ID+"/files/b.txt", testToken, "data")
 	if z := get(mux, "/zip/"+out.ID, "Mozilla/5.0", "10.0.0.9:2", nil); z.Code != 200 {
 		t.Fatalf("zip = %d", z.Code)
 	}
@@ -139,14 +139,14 @@ func TestTheWaitingPageAndTheZipCount(t *testing.T) {
 	}
 }
 
-func TestCatchPageCountsAndSiteRootOnlyMints(t *testing.T) {
+func TestInboxPageCountsAndSiteRootOnlyMints(t *testing.T) {
 	mux, h := newTestAPIParts(t)
-	catch := createCatch(t, mux, `{"name":"inbox","catch":true}`)
-	get(mux, "/catch/"+catch, "Mozilla/5.0", "10.0.0.3:1", nil)
-	if n := visitorsOf(t, h, mux, catch); n != 1 {
-		t.Fatalf("catch page = %d visitors, want 1", n)
+	inbox := createInbox(t, mux, `{"name":"inbox","receive":true}`)
+	get(mux, "/receive/"+inbox, "Mozilla/5.0", "10.0.0.3:1", nil)
+	if n := visitorsOf(t, h, mux, inbox); n != 1 {
+		t.Fatalf("inbox page = %d visitors, want 1", n)
 	}
-	id, _ := dropWithFiles(t, mux, "site", map[string]string{"index.html": "<html>hi</html>"})
+	id, _ := shareWithFiles(t, mux, "site", map[string]string{"index.html": "<html>hi</html>"})
 	root := get(mux, "/site/"+id, "Mozilla/5.0", "10.0.0.4:1", nil)
 	if root.Code != 301 || visitorCookieOf(t, root) == nil {
 		t.Fatalf("site root = %d, cookie %v; want a 301 carrying hd_visitor", root.Code, visitorCookieOf(t, root))
@@ -166,7 +166,7 @@ func TestCatchPageCountsAndSiteRootOnlyMints(t *testing.T) {
 // nothing will ever close.
 func TestVisitTrackerCloseWithoutRunDoesNotDeadlock(t *testing.T) {
 	_, h := newTestAPIParts(t)
-	h.visits.note("drop1", [32]byte{1})
+	h.visits.note("share1", [32]byte{1})
 	done := make(chan struct{})
 	go func() {
 		h.visits.close()
@@ -182,10 +182,10 @@ func TestVisitTrackerCloseWithoutRunDoesNotDeadlock(t *testing.T) {
 func TestPendingVisitsFlushOnDrain(t *testing.T) {
 	b := testBackend(t)
 	srv := NewWithMigration(b, "2.0.0", testDomain(t), nil, Deployment{DataDir: t.TempDir()})
-	id, slugs := dropWithFiles(t, srv, "s", map[string]string{"a.txt": "data"})
+	id, slugs := shareWithFiles(t, srv, "s", map[string]string{"a.txt": "data"})
 	get(srv, "/download/"+id+"/"+slugs["a.txt"], "curl/8.0", "203.0.113.9:1", nil)
 	srv.Drain()
-	d, err := b.DB.Drop(id)
+	d, err := b.DB.Share(id)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,7 +22,7 @@ func TestWaitForAEventuallySucceeds(t *testing.T) {
 		},
 	}
 	var progress int
-	err := w.WaitForA(context.Background(), "drop.example.com", ip, func(int) { progress++ })
+	err := w.WaitForA(context.Background(), "share.example.com", ip, func(int) { progress++ })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestWaitForARespectsContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	err := w.WaitForA(ctx, "drop.example.com", netip.MustParseAddr("203.0.113.7"), nil)
+	err := w.WaitForA(ctx, "share.example.com", netip.MustParseAddr("203.0.113.7"), nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want deadline", err)
 	}
@@ -59,7 +59,7 @@ func TestLookupAFallsBackToSecondResolver(t *testing.T) {
 			return []netip.Addr{ip}, nil
 		},
 	}
-	got, err := w.LookupA(context.Background(), "drop.example.com")
+	got, err := w.LookupA(context.Background(), "share.example.com")
 	if err != nil || len(got) != 1 || got[0] != ip {
 		t.Fatalf("got %v err %v", got, err)
 	}

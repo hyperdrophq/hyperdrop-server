@@ -37,7 +37,7 @@ func TestLoginMintsWorkingToken(t *testing.T) {
 	if code != 200 || !strings.HasPrefix(token, "hd_u_") {
 		t.Fatalf("login: code=%d token=%q", code, token)
 	}
-	if rec := doReq(t, h, "GET", "/api/drops", token, ""); rec.Code != 200 {
+	if rec := doReq(t, h, "GET", "/api/shares", token, ""); rec.Code != 200 {
 		t.Fatalf("minted token rejected: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -65,10 +65,10 @@ func TestLoginLockout(t *testing.T) {
 
 func TestBadTokenRejected(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	if rec := doReq(t, h, "GET", "/api/drops", "hd_u_bogus", ""); rec.Code != 401 {
+	if rec := doReq(t, h, "GET", "/api/shares", "hd_u_bogus", ""); rec.Code != 401 {
 		t.Fatalf("bogus token: %d, want 401", rec.Code)
 	}
-	if rec := doReq(t, h, "GET", "/api/drops", "", ""); rec.Code != 401 {
+	if rec := doReq(t, h, "GET", "/api/shares", "", ""); rec.Code != 401 {
 		t.Fatalf("no token: %d, want 401", rec.Code)
 	}
 }
@@ -80,7 +80,7 @@ func TestDisabledUserTokenRejected(t *testing.T) {
 	if _, err := um.UpdateUser("alice", metadb.Settings{Disabled: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	if rec := doReq(t, h, "GET", "/api/drops", tok, ""); rec.Code != 403 {
+	if rec := doReq(t, h, "GET", "/api/shares", tok, ""); rec.Code != 403 {
 		t.Fatalf("disabled user's token: %d, want 403", rec.Code)
 	}
 	if _, code := login(t, h, "alice", "alice-pw"); code != 403 {
@@ -91,25 +91,25 @@ func TestDisabledUserTokenRejected(t *testing.T) {
 func TestMeReportsUsage(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	tok := seedUser(t, um, "alice")
-	rec := doReq(t, h, "POST", "/api/drops", tok, `{"name":"mine"}`)
+	rec := doReq(t, h, "POST", "/api/shares", tok, `{"name":"mine"}`)
 	var created struct {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &created)
-	doReq(t, h, "PUT", "/api/drops/"+created.ID+"/files/a.txt", tok, "12345")
+	doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/a.txt", tok, "12345")
 
 	rec = doReq(t, h, "GET", "/api/me", tok, "")
 	if rec.Code != 200 {
 		t.Fatalf("me: %d %s", rec.Code, rec.Body)
 	}
 	var me struct {
-		Username  string `json:"username"`
-		Role      string `json:"role"`
-		UsedBytes int64  `json:"usedBytes"`
-		DropCount int    `json:"dropCount"`
+		Username   string `json:"username"`
+		Role       string `json:"role"`
+		UsedBytes  int64  `json:"usedBytes"`
+		ShareCount int    `json:"shareCount"`
 	}
 	unmarshal(t, rec, &me)
-	if me.Username != "alice" || me.Role != "user" || me.UsedBytes != 5 || me.DropCount != 1 {
+	if me.Username != "alice" || me.Role != "user" || me.UsedBytes != 5 || me.ShareCount != 1 {
 		t.Fatalf("me = %+v", me)
 	}
 }

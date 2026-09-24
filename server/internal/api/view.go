@@ -4,10 +4,10 @@ import (
 	"path"
 	"time"
 
-	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/shareid"
 )
 
 // fileView is one file as the API sees it: a row, or a linked entry from a
@@ -17,47 +17,47 @@ type fileView struct {
 	Linked bool
 }
 
-// dropView is one drop as the API sees it: the row plus the facts the rows
+// shareView is one share as the API sees it: the row plus the facts the rows
 // cannot hold. Files replaces the row's own list (linked entries join stored
-// ones); Drop.Files is always nil on a view.
-type dropView struct {
-	metadb.Drop
+// ones); Share.Files is always nil on a view.
+type shareView struct {
+	metadb.Share
 	Files         []fileView
 	SourceMissing bool
 	LinkedState   map[string]linked.SourceState
-	LiveDrop      bool
+	LiveShare     bool
 	TotalBytes    int64
 }
 
-// viewOf lifts a row into a view. A linked drop's walk is the handler's
+// viewOf lifts a row into a view. A linked share's walk is the handler's
 // (linkedView), because it needs the roots.
 //
 // TotalBytes covers every file the view holds, a pending entry at the size
-// it declared: a drop is as big as what it is going to hold, which is what
+// it declared: a share is as big as what it is going to hold, which is what
 // a client sizes a progress bar against while the bytes are still arriving.
-func viewOf(d metadb.Drop) dropView {
-	v := dropView{Drop: d, Files: make([]fileView, 0, len(d.Files))}
+func viewOf(d metadb.Share) shareView {
+	v := shareView{Share: d, Files: make([]fileView, 0, len(d.Files))}
 	for _, f := range d.Files {
 		v.Files = append(v.Files, fileView{File: f})
 		v.TotalBytes += f.Size
 	}
-	v.Drop.Files = nil
+	v.Share.Files = nil
 	return v
 }
 
-// Totals describes the whole drop: the files the view holds and the bytes
+// Totals describes the whole share: the files the view holds and the bytes
 // they declare. A view whose file list is a WINDOW cannot count itself, so
 // it answers the row's counters instead, which cover committed bytes alone.
-// A live drop has no counters and always answers its walk.
+// A live share has no counters and always answers its walk.
 //
-// A linked drop is counted from both halves, because neither knows the
+// A linked share is counted from both halves, because neither knows the
 // other: the counters are the STORED files, exactly as they are for an
-// ordinary drop, and the walk is the only thing that can count the linked
+// ordinary share, and the walk is the only thing that can count the linked
 // entries beside them. The walk is never windowed by the file cap, so a
-// truncated linked drop is one whose SOURCE held more than linked.MaxWalk,
+// truncated linked share is one whose SOURCE held more than linked.MaxWalk,
 // and there is nothing better to report for it than what the walk returned.
-func (v dropView) Totals() (count int, bytes int64) {
-	if v.LiveDrop || !v.Truncated {
+func (v shareView) Totals() (count int, bytes int64) {
+	if v.LiveShare || !v.Truncated {
 		return len(v.Files), v.TotalBytes
 	}
 	count, bytes = v.FileCount, v.Bytes
@@ -73,7 +73,7 @@ func (v dropView) Totals() (count int, bytes int64) {
 // MimeOrGuess is the entry's type, or an extension guess while its bytes
 // have not landed. Nothing is sniffed until a file commits, so a surface
 // that has to say what the finished file will open as (the waiting page's
-// copy, a client laying out a drop mid-upload) reads the name instead.
+// copy, a client laying out a share mid-upload) reads the name instead.
 func (f fileView) MimeOrGuess() string {
 	if f.Mime == "" && f.Pending {
 		return mimetype.ByName(path.Base(f.Path))
@@ -81,11 +81,11 @@ func (f fileView) MimeOrGuess() string {
 	return f.Mime
 }
 
-func (v dropView) Expired() bool {
+func (v shareView) Expired() bool {
 	return v.ExpiresAt != nil && !time.Now().Before(*v.ExpiresAt)
 }
 
-func (v dropView) AnyPending() bool {
+func (v shareView) AnyPending() bool {
 	for _, f := range v.Files {
 		if f.Pending {
 			return true
@@ -94,8 +94,8 @@ func (v dropView) AnyPending() bool {
 	return false
 }
 
-// SourceList is every source path; nil for an ordinary drop.
-func (v dropView) SourceList() []string {
+// SourceList is every source path; nil for an ordinary share.
+func (v shareView) SourceList() []string {
 	if len(v.Sources) == 0 {
 		return nil
 	}
@@ -106,8 +106,8 @@ func (v dropView) SourceList() []string {
 	return out
 }
 
-// Source is the first source's path, "" for an ordinary drop.
-func (v dropView) Source() string {
+// Source is the first source's path, "" for an ordinary share.
+func (v shareView) Source() string {
 	if len(v.Sources) == 0 {
 		return ""
 	}
@@ -115,10 +115,10 @@ func (v dropView) Source() string {
 }
 
 // Prefixed reports whether linked entries list under their source's base
-// name, which a drop of several sources does.
-func (v dropView) Prefixed() bool { return len(v.Sources) > 1 }
+// name, which a share of several sources does.
+func (v shareView) Prefixed() bool { return len(v.Sources) > 1 }
 
-func (v dropView) StoredFiles() []fileView {
+func (v shareView) StoredFiles() []fileView {
 	out := make([]fileView, 0, len(v.Files))
 	for _, f := range v.Files {
 		if !f.Linked {
@@ -128,7 +128,7 @@ func (v dropView) StoredFiles() []fileView {
 	return out
 }
 
-func (v dropView) FileByPath(rel string) (fileView, bool) {
+func (v shareView) FileByPath(rel string) (fileView, bool) {
 	for _, f := range v.Files {
 		if f.Path == rel {
 			return f, true
@@ -137,7 +137,7 @@ func (v dropView) FileByPath(rel string) (fileView, bool) {
 	return fileView{}, false
 }
 
-func (v dropView) FileBySlug(slug string) (fileView, bool) {
+func (v shareView) FileBySlug(slug string) (fileView, bool) {
 	if slug == "" {
 		return fileView{}, false
 	}
@@ -149,9 +149,9 @@ func (v dropView) FileBySlug(slug string) (fileView, bool) {
 	return fileView{}, false
 }
 
-// dbSpecs turns a drop's sources and filters into what the linked package
-// composes from. The filters are one read; a drop with no filter costs none.
-func (h *handler) dbSpecs(d metadb.Drop) []linked.SourceSpec {
+// dbSpecs turns a share's sources and filters into what the linked package
+// composes from. The filters are one read; a share with no filter costs none.
+func (h *handler) dbSpecs(d metadb.Share) []linked.SourceSpec {
 	specs := make([]linked.SourceSpec, 0, len(d.Sources))
 	var filters map[string]metadb.Filter
 	for _, s := range d.Sources {
@@ -172,13 +172,13 @@ func (h *handler) dbSpecs(d metadb.Drop) []linked.SourceSpec {
 	return specs
 }
 
-// linkedView appends a linked drop's walk to v. A stored file shadows a
+// linkedView appends a linked share's walk to v. A stored file shadows a
 // linked entry of its relpath, so the listing names the path once, as the
-// upload. Nothing readable marks the drop SourceMissing with the stored
+// upload. Nothing readable marks the share SourceMissing with the stored
 // files alone. Counts and sizes cover what the walk returned; Truncated
 // says more exist, and it is ORed with the row's own so a windowed stored
 // half is not forgotten when the walk fits.
-func (h *handler) linkedView(d metadb.Drop, v *dropView) {
+func (h *handler) linkedView(d metadb.Share, v *shareView) {
 	if !d.Linked() {
 		return
 	}
@@ -245,17 +245,17 @@ func (h *handler) linkedView(d metadb.Drop, v *dropView) {
 // missing slugs are filled for this response alone, which keeps the listing
 // and the page renderable; the entry gets its LASTING link once the freeze
 // lifts, which is the rule a linked entry has always followed.
-func (h *handler) linkedSlugs(dropID string, rels []string) (map[string]string, error) {
+func (h *handler) linkedSlugs(shareID string, rels []string) (map[string]string, error) {
 	if !h.fs.ReadOnly() {
-		return h.db.AssignSlugs(dropID, rels)
+		return h.db.AssignSlugs(shareID, rels)
 	}
-	slugs, err := h.db.Slugs(dropID, rels)
+	slugs, err := h.db.Slugs(shareID, rels)
 	if err != nil {
 		return nil, err
 	}
 	for _, rel := range rels {
 		if _, ok := slugs[rel]; !ok {
-			slugs[rel] = dropid.NewSlug()
+			slugs[rel] = shareid.NewSlug()
 		}
 	}
 	return slugs, nil
@@ -264,50 +264,50 @@ func (h *handler) linkedSlugs(dropID string, rels []string) (map[string]string, 
 // viewFrom lifts a row already read into its view: the row, then the walk.
 // An edit composes its answer from the row its write returned, so it reports
 // what it wrote without reading it back.
-func (h *handler) viewFrom(d metadb.Drop) dropView {
+func (h *handler) viewFrom(d metadb.Share) shareView {
 	v := viewOf(d)
 	h.linkedView(d, &v)
 	return v
 }
 
-// view reads one drop as a view: the full read, then the walk.
-func (h *handler) view(id string) (dropView, error) {
-	d, err := h.db.Drop(id)
+// view reads one share as a view: the full read, then the walk.
+func (h *handler) view(id string) (shareView, error) {
+	d, err := h.db.Share(id)
 	if err != nil {
-		return dropView{}, err
+		return shareView{}, err
 	}
 	return h.viewFrom(d), nil
 }
 
-// viewMeta reads a drop's IDENTITY and nothing else: the row's own fields
+// viewMeta reads a share's IDENTITY and nothing else: the row's own fields
 // with at most one file entry and NO source walk. It is the read for a route
 // that needs only the id, the owner, the password, the kind and the expiry:
 // the two sidecar images (a gallery tile, a card poster), whose bytes are
-// named by a slug and bounded by dropfs.ValidSlug, never by the drop's file
+// named by a slug and bounded by sharefs.ValidSlug, never by the share's file
 // list; the password form's submit; and serveFile's gate, which asks for the
 // one file it serves through fileLookup afterwards.
 //
 // The walk is the whole point of leaving it out. A gallery fires one tile
-// request per picture, and composing a LINKED drop costs a full source walk
+// request per picture, and composing a LINKED share costs a full source walk
 // plus a slug-assigning WRITE transaction, so gating tiles through it made a
 // 200-picture linked gallery 200 walks and 200 writes for every fresh viewer.
 //
 // SourceMissing stays false on such a view, which is what the gate wants
-// here: neither route serves a file of the drop, so an unreadable source has
+// here: neither route serves a file of the share, so an unreadable source has
 // nothing to say about whether a sidecar can be answered.
-func (h *handler) viewMeta(id string) (dropView, error) {
-	d, err := h.db.DropCapped(id, 1)
+func (h *handler) viewMeta(id string) (shareView, error) {
+	d, err := h.db.ShareCapped(id, 1)
 	if err != nil {
-		return dropView{}, err
+		return shareView{}, err
 	}
 	return viewOf(d), nil
 }
 
 // viewCapped is view over the windowed read the listing and the feeds use.
-func (h *handler) viewCapped(id string) (dropView, error) {
-	d, err := h.db.DropCapped(id, listMaxFilesPerDrop)
+func (h *handler) viewCapped(id string) (shareView, error) {
+	d, err := h.db.ShareCapped(id, listMaxFilesPerShare)
 	if err != nil {
-		return dropView{}, err
+		return shareView{}, err
 	}
 	return h.viewFrom(d), nil
 }

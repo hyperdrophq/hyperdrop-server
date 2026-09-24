@@ -27,14 +27,14 @@ func TestDomainMustBeANameNotAnAddress(t *testing.T) {
 }
 
 func TestPublicIPComesFromTheSSHHostByDefault(t *testing.T) {
-	v := ClassifyAddress("203.0.113.9", "", "drop.example.com", false)
+	v := ClassifyAddress("203.0.113.9", "", "share.example.com", false)
 	if !v.OK {
 		t.Fatalf("ClassifyAddress = %+v, want OK", v)
 	}
 	if v.PublicAddress != "203.0.113.9" {
 		t.Errorf("PublicAddress = %q, want the SSH host", v.PublicAddress)
 	}
-	if v.Domain != "drop.example.com" {
+	if v.Domain != "share.example.com" {
 		t.Errorf("Domain = %q", v.Domain)
 	}
 }
@@ -42,11 +42,11 @@ func TestPublicIPComesFromTheSSHHostByDefault(t *testing.T) {
 // The NAS case: installed over a LAN address, reachable from outside at a
 // public IP that the domain resolves to.
 func TestPrivateSSHHostNeedsAnExplicitPublicIP(t *testing.T) {
-	v := ClassifyAddress("192.168.1.50", "", "drop.example.com", false)
+	v := ClassifyAddress("192.168.1.50", "", "share.example.com", false)
 	if v.OK {
 		t.Fatalf("private SSH host with no public IP = %+v, want a refusal", v)
 	}
-	ok := ClassifyAddress("192.168.1.50", "203.0.113.9", "drop.example.com", false)
+	ok := ClassifyAddress("192.168.1.50", "203.0.113.9", "share.example.com", false)
 	if !ok.OK || ok.PublicAddress != "203.0.113.9" {
 		t.Fatalf("ClassifyAddress = %+v, want OK on the given public IP", ok)
 	}
@@ -55,7 +55,7 @@ func TestPrivateSSHHostNeedsAnExplicitPublicIP(t *testing.T) {
 // A public address that is itself private cannot be what the outside world
 // uses, whatever the domain says.
 func TestPublicAddressMustBePublic(t *testing.T) {
-	v := ClassifyAddress("192.168.1.50", "10.0.0.5", "drop.example.com", false)
+	v := ClassifyAddress("192.168.1.50", "10.0.0.5", "share.example.com", false)
 	if v.OK || v.Code != "public-address-private" {
 		t.Fatalf("ClassifyAddress = %+v, want public-address-private", v)
 	}

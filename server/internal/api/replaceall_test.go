@@ -6,18 +6,18 @@ import (
 	"testing"
 )
 
-func TestReplaceAllCollapsesDropToNewFile(t *testing.T) {
+func TestReplaceAllCollapsesShareToNewFile(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "batch")
+	id := createShare(t, h, "batch")
 	uploadGetSlug(t, h, id, "a.txt", "aaa")
 	uploadGetSlug(t, h, id, "b.txt", "bbb")
 
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/fresh.png?replaceAll=1", testToken, "img-bytes")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/fresh.png?replaceAll=1", testToken, "img-bytes")
 	if rec.Code != 201 {
 		t.Fatalf("replaceAll upload = %d %s", rec.Code, rec.Body)
 	}
 
-	get := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	get := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	var sh struct {
 		Files []struct {
 			Path string `json:"path"`
@@ -28,7 +28,7 @@ func TestReplaceAllCollapsesDropToNewFile(t *testing.T) {
 	if len(sh.Files) != 1 || sh.Files[0].Path != "fresh.png" {
 		t.Fatalf("files = %+v, want just fresh.png", sh.Files)
 	}
-	// The collapsed drop serves the new bytes publicly.
+	// The collapsed share serves the new bytes publicly.
 	dl := doReq(t, h, "GET", "/download/"+id+"/"+sh.Files[0].Slug, "", "")
 	if dl.Code != 200 || dl.Body.String() != "img-bytes" {
 		t.Fatalf("download = %d %q", dl.Code, dl.Body)
@@ -37,10 +37,10 @@ func TestReplaceAllCollapsesDropToNewFile(t *testing.T) {
 
 func TestReplaceAllSingleFileKeepsLink(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "one")
+	id := createShare(t, h, "one")
 	oldSlug := uploadGetSlug(t, h, id, "old.txt", "old bytes")
 
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/new.txt?replaceAll=1", testToken, "new bytes")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/new.txt?replaceAll=1", testToken, "new bytes")
 	if rec.Code != 201 {
 		t.Fatalf("replaceAll upload = %d %s", rec.Code, rec.Body)
 	}
@@ -65,11 +65,11 @@ func TestReplaceAllSingleFileKeepsLink(t *testing.T) {
 
 func TestReplaceAllResumableUpload(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "one")
+	id := createShare(t, h, "one")
 	oldSlug := uploadGetSlug(t, h, id, "old.txt", "old")
 
 	// Two offset-mode chunks; replaceAll must apply on the committing PUT.
-	put := "/api/drops/" + id + "/files/big.bin?replaceAll=1"
+	put := "/api/shares/" + id + "/files/big.bin?replaceAll=1"
 	c1 := doReqResume(t, h, put, "AAAA", "0", "8")
 	if c1.Code != 202 {
 		t.Fatalf("chunk1 = %d %s", c1.Code, c1.Body)
@@ -93,10 +93,10 @@ func TestReplaceAllResumableUpload(t *testing.T) {
 
 func TestReplaceAllRejectsCombinedWithReplaces(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
+	id := createShare(t, h, "x")
 	uploadGetSlug(t, h, id, "a.txt", "a")
 
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/b.txt?replaceAll=1&replaces=a.txt", testToken, "b")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/b.txt?replaceAll=1&replaces=a.txt", testToken, "b")
 	if rec.Code != 400 {
 		t.Fatalf("replaceAll+replaces = %d, want 400", rec.Code)
 	}

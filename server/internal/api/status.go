@@ -2,23 +2,23 @@ package api
 
 import "net/http"
 
-// dropStatus is the JSON the waiting pages poll: per-file upload progress.
+// shareStatus is the JSON the waiting pages poll: per-file upload progress.
 // Unlike the HTML routes it never renders the password form or the
 // unavailable page: a missing or stale access cookie is a 401 and a missing
 // source is a 200 body of {"unavailable":true}, both left for the page
 // script to react to, because res.json() runs unconditionally and an HTML
 // answer would throw there.
 //
-// The gate reads the drop's row alone (viewMeta), and the answer comes from
-// the drop's fileLookup, so a poll of a stored drop costs its counters, the
+// The gate reads the share's row alone (viewMeta), and the answer comes from
+// the share's fileLookup, so a poll of a stored share costs its counters, the
 // first statusFileLimit rows and the one file ?slug= names, whatever the
-// drop holds. A linked drop is composed through its walk, because its
+// share holds. A linked share is composed through its walk, because its
 // linked entries are counted, listed and sized in the answer and the walk is
 // what says whether a source can be read at all.
-func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
-	sh, ok := h.visibleDropVia(r, h.viewMeta)
+func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
+	sh, ok := h.visibleShareVia(r, h.viewMeta)
 	if !ok {
-		writeError(w, http.StatusNotFound, "drop not found")
+		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
 	if sh.PasswordHash != "" && !h.validAccess(r, sh.ID, sh.PasswordGen) {
@@ -27,19 +27,19 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	lookup, err := h.lookupFor(sh)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "drop not found")
+		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
-	// A drop whose source cannot be read gets the same outcome as every
+	// A share whose source cannot be read gets the same outcome as every
 	// other public read, an unavailable answer, but stays JSON: the waiting
 	// page's poll treats {"unavailable":true} like a completed upload and
-	// reloads onto the drop page, which renders the HTML unavailable page.
+	// reloads onto the share page, which renders the HTML unavailable page.
 	if lookup.v.SourceMissing {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]bool{"unavailable": true})
 		return
 	}
-	// A big drop must not turn a POLL LOOP into a per-file payload plus a
+	// A big share must not turn a POLL LOOP into a per-file payload plus a
 	// stat storm: 10k pending files meant ~1 MiB of JSON and 10k filesystem
 	// stats on every tick, for the whole upload. The waiting page only ever
 	// needs detail for the ONE file it's waiting on (it passes ?slug=), plus
@@ -47,7 +47,7 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 	wantSlug := r.URL.Query().Get("slug")
 	p, err := lookup.progress(statusFileLimit, wantSlug)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "drop not found")
+		writeError(w, http.StatusNotFound, "share not found")
 		return
 	}
 	// In-flight partial sizes cost a stat each, worth it for a handful of
@@ -92,7 +92,7 @@ func (h *handler) dropStatus(w http.ResponseWriter, r *http.Request) {
 		"complete": p.committed == p.files, "uploadedBytes": uploaded, "totalBytes": p.committedBytes + p.pendingBytes,
 		"counts": map[string]int{"total": p.files, "completed": p.committed, "pending": p.files - p.committed},
 	}
-	// The per-file array stays for drops small enough that a client may want
+	// The per-file array stays for shares small enough that a client may want
 	// it; past the cap it's truncated and callers use `file`/counts instead.
 	out["files"] = files
 	if p.files > statusFileLimit {
@@ -113,7 +113,7 @@ type fileStatus struct {
 	Complete bool   `json:"complete"`
 }
 
-// uploadProgress is what the status answer is composed from: the drop's
+// uploadProgress is what the status answer is composed from: the share's
 // file and byte totals, the first window files in the order the answer
 // lists them, and the file a slug names.
 type uploadProgress struct {
@@ -123,7 +123,7 @@ type uploadProgress struct {
 	wanted                       *fileView
 }
 
-// progress answers the drop's upload state with at most window files
+// progress answers the share's upload state with at most window files
 // listed. A lookup answering from rows reads it in one snapshot
 // (metadb.UploadProgress): the counters, the first files by path and the
 // slug's one row. A composed view already holds every file, in the order its

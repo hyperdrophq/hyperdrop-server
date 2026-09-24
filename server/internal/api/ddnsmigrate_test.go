@@ -158,7 +158,7 @@ func TestChangingTheDomainKeepsTheFreeName(t *testing.T) {
 	// Adopt is the behind-NAT arm, which skips the points-here check the
 	// test environment cannot satisfy.
 	rec := doReq(t, h, "PUT", "/api/domain", testToken,
-		`{"domain":"drop.example.com","adopt":true}`)
+		`{"domain":"share.example.com","adopt":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/domain = %d %s", rec.Code, rec.Body)
 	}

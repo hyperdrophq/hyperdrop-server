@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
 
-// linkedRecord is a restore body for one linked drop of one source, its
+// linkedRecord is a restore body for one linked share of one source, its
 // single entry already handed slug.
 func linkedRecord(t *testing.T, id, source, rel, slug string, revokedAt *time.Time) string {
 	t.Helper()
-	rec := metadb.DropRecord{ID: id, Name: "restored", Folder: true,
+	rec := metadb.ShareRecord{ID: id, Name: "restored", Folder: true,
 		CreatedAt: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC),
 		Sources:   []metadb.SourceRecord{{Path: source, RevokedAt: revokedAt}},
 		Slugs:     map[string]string{rel: slug}}
@@ -31,21 +31,21 @@ func linkedRecord(t *testing.T, id, source, rel, slug string, revokedAt *time.Ti
 func TestARestoredSourceTheAccountIsNotGrantedLandsRevoked(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
 	bob := grantedUser(t, h, "bob", "photo/2024")
-	slug := dropid.NewSlug()
-	rec := doReq(t, h, "PUT", "/api/restore/drops/ZZZZZZZZZZ", bob,
-		linkedRecord(t, "ZZZZZZZZZZ", "public-drop", "index.html", slug, nil))
+	slug := shareid.NewSlug()
+	rec := doReq(t, h, "PUT", "/api/restore/shares/ZZZZZZZZZZ", bob,
+		linkedRecord(t, "ZZZZZZZZZZ", "public-share", "index.html", slug, nil))
 	if rec.Code != 201 {
 		t.Fatalf("restore = %d %s, want 201", rec.Code, rec.Body)
 	}
 	var got revokedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/ZZZZZZZZZZ", bob, ""), &got)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/ZZZZZZZZZZ", bob, ""), &got)
 	if len(got.Files) != 0 || !got.SourceMissing {
-		t.Fatalf("restored drop = %+v, want no files and sourceMissing", got)
+		t.Fatalf("restored share = %+v, want no files and sourceMissing", got)
 	}
-	if st := got.Linked["public-drop"].Revoked; st == nil || st.At == "" {
-		t.Fatalf("linked state = %+v, want public-drop revoked", got.Linked)
+	if st := got.Linked["public-share"].Revoked; st == nil || st.At == "" {
+		t.Fatalf("linked state = %+v, want public-share revoked", got.Linked)
 	}
-	for _, p := range []string{"/download/ZZZZZZZZZZ/" + slug, "/drop/ZZZZZZZZZZ", "/zip/ZZZZZZZZZZ"} {
+	for _, p := range []string{"/download/ZZZZZZZZZZ/" + slug, "/share/ZZZZZZZZZZ", "/zip/ZZZZZZZZZZ"} {
 		r := doReq(t, h, "GET", p, "", "")
 		if strings.Contains(r.Body.String(), "<h1>hi</h1>") {
 			t.Fatalf("%s served an ungranted source's bytes", p)
@@ -56,29 +56,29 @@ func TestARestoredSourceTheAccountIsNotGrantedLandsRevoked(t *testing.T) {
 	}
 }
 
-// A drop revoked by an allowlist edit stays revoked when its record comes
+// A share revoked by an allowlist edit stays revoked when its record comes
 // back without the revoke on it.
-func TestARevokedDropRestoredWithoutItsRevokeStaysRevoked(t *testing.T) {
+func TestARevokedShareRestoredWithoutItsRevokeStaysRevoked(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
 	bob := grantedUser(t, h, "bob", "photo/2024")
 	var made revokedView
-	unmarshal(t, doReq(t, h, "POST", "/api/drops", bob, `{"source":"photo/2024","name":"trip"}`), &made)
+	unmarshal(t, doReq(t, h, "POST", "/api/shares", bob, `{"source":"photo/2024","name":"trip"}`), &made)
 	slugA := slugOf(t, made, "a.jpg")
 	if rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"sourceRoots":[],"confirmRevoke":true}`); rec.Code != 200 {
 		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
 	}
-	rec := doReq(t, h, "PUT", "/api/restore/drops/"+made.ID, bob,
+	rec := doReq(t, h, "PUT", "/api/restore/shares/"+made.ID, bob,
 		linkedRecord(t, made.ID, "photo/2024", "a.jpg", slugA, nil))
 	if rec.Code != 201 {
 		t.Fatalf("restore = %d %s, want 201", rec.Code, rec.Body)
 	}
 	var got revokedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+made.ID, bob, ""), &got)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, bob, ""), &got)
 	if st := got.Linked["photo/2024"].Revoked; st == nil || len(got.Files) != 0 {
-		t.Fatalf("restored drop = %+v, want photo/2024 still revoked", got)
+		t.Fatalf("restored share = %+v, want photo/2024 still revoked", got)
 	}
 	if r := doReq(t, h, "GET", "/download/"+made.ID+"/"+slugA, "", ""); r.Body.String() == "AAAA" {
-		t.Fatalf("a re-restored revoked drop served its bytes: %d", r.Code)
+		t.Fatalf("a re-restored revoked share served its bytes: %d", r.Code)
 	}
 }
 
@@ -88,8 +88,8 @@ func TestARevokedDropRestoredWithoutItsRevokeStaysRevoked(t *testing.T) {
 func TestAGrantedSourceRestoresAsTheRecordCarriesIt(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
 	bob := grantedUser(t, h, "bob", "photo/2024")
-	slug := dropid.NewSlug()
-	rec := doReq(t, h, "PUT", "/api/restore/drops/YYYYYYYYYY", bob,
+	slug := shareid.NewSlug()
+	rec := doReq(t, h, "PUT", "/api/restore/shares/YYYYYYYYYY", bob,
 		linkedRecord(t, "YYYYYYYYYY", "photo/2024", "a.jpg", slug, nil))
 	if rec.Code != 201 {
 		t.Fatalf("restore = %d %s, want 201", rec.Code, rec.Body)
@@ -99,13 +99,13 @@ func TestAGrantedSourceRestoresAsTheRecordCarriesIt(t *testing.T) {
 	}
 
 	at := time.Date(2026, 9, 2, 3, 4, 5, 0, time.UTC)
-	rec = doReq(t, h, "PUT", "/api/restore/drops/XXXXXXXXXX", bob,
-		linkedRecord(t, "XXXXXXXXXX", "photo/2024", "a.jpg", dropid.NewSlug(), &at))
+	rec = doReq(t, h, "PUT", "/api/restore/shares/XXXXXXXXXX", bob,
+		linkedRecord(t, "XXXXXXXXXX", "photo/2024", "a.jpg", shareid.NewSlug(), &at))
 	if rec.Code != 201 {
 		t.Fatalf("restore revoked = %d %s, want 201", rec.Code, rec.Body)
 	}
 	var got revokedView
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/XXXXXXXXXX", bob, ""), &got)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/XXXXXXXXXX", bob, ""), &got)
 	st := got.Linked["photo/2024"].Revoked
 	if st == nil {
 		t.Fatalf("linked state = %+v, want the record's revoke kept", got.Linked)
@@ -128,13 +128,13 @@ func TestARestoredSourceOutsideTheServerRootsIsRefused(t *testing.T) {
 		{"photo/.git", "bad-source", 400},
 		{"nowhere/at-all", "source-forbidden", 403},
 	} {
-		rec := doReq(t, h, "PUT", "/api/restore/drops/WWWWWWWWWW", bob,
-			linkedRecord(t, "WWWWWWWWWW", c.source, "a.jpg", dropid.NewSlug(), nil))
+		rec := doReq(t, h, "PUT", "/api/restore/shares/WWWWWWWWWW", bob,
+			linkedRecord(t, "WWWWWWWWWW", c.source, "a.jpg", shareid.NewSlug(), nil))
 		if rec.Code != c.status || !strings.Contains(rec.Body.String(), `"code":"`+c.code+`"`) {
 			t.Errorf("%s: %d %s, want %d %s", c.source, rec.Code, rec.Body, c.status, c.code)
 		}
 	}
-	if r := doReq(t, h, "GET", "/api/drops/WWWWWWWWWW", bob, ""); r.Code != 404 {
-		t.Fatalf("a refused record left a drop: %d", r.Code)
+	if r := doReq(t, h, "GET", "/api/shares/WWWWWWWWWW", bob, ""); r.Code != 404 {
+		t.Fatalf("a refused record left a share: %d", r.Code)
 	}
 }

@@ -8,7 +8,7 @@ import (
 func TestSourcesFiltersAndSlugsPersist(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos", "docs"}})
+	d := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos", "docs"}})
 	slugs, err := db.AssignSlugs(d.ID, []string{"photos/a.jpg", "docs/b.pdf"})
 	if err != nil || len(slugs) != 2 || slugs["photos/a.jpg"] == "" {
 		t.Fatalf("assign: %v, %v", slugs, err)
@@ -56,13 +56,13 @@ func TestSourcesFiltersAndSlugsPersist(t *testing.T) {
 	}
 }
 
-// A source that leaves a drop takes its slugs with it: added back later, its
+// A source that leaves a share takes its slugs with it: added back later, its
 // entries are minted fresh slugs, so a link copied before the removal does
 // not revive. The sources that stay keep theirs.
 func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"vol/a", "vol/b", "vol/c"}})
+	d := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"vol/a", "vol/b", "vol/c"}})
 	rels := []string{"a/x.jpg", "b/y.jpg", "c/z.jpg", "c", "cc/q.jpg"}
 	before, err := db.AssignSlugs(d.ID, rels)
 	if err != nil {
@@ -101,7 +101,7 @@ func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
 func TestARemovedSourcesGalleryRowsLeaveWithIt(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"vol/a", "vol/b"}})
+	d := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"vol/a", "vol/b"}})
 	slugs, err := db.AssignSlugs(d.ID, []string{"a/x.jpg", "b/y.jpg"})
 	if err != nil {
 		t.Fatal(err)
@@ -131,15 +131,15 @@ func TestARemovedSourcesGalleryRowsLeaveWithIt(t *testing.T) {
 	}
 }
 
-// Leaving a drop of ONE source clears that source's whole map, because an
-// unprefixed drop lists every entry bare. Going from several to one deletes
-// by the names the drop listed BEFORE the edit, and only then moves the one
+// Leaving a share of ONE source clears that source's whole map, because an
+// unprefixed share lists every entry bare. Going from several to one deletes
+// by the names the share listed BEFORE the edit, and only then moves the one
 // that stays onto its bare names, so an entry of the staying source whose
 // bare name reads like the removed source's prefix keeps its slug.
 func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	one := mustDrop(t, db, CreateOptions{Name: "one", Owner: "alice", Sources: []string{"vol/a"}})
+	one := mustShare(t, db, CreateOptions{Name: "one", Owner: "alice", Sources: []string{"vol/a"}})
 	if _, err := db.AssignSlugs(one.ID, []string{"x.jpg", "sub/y.jpg"}); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
 		t.Fatalf("a replaced single source kept slugs: %v", left)
 	}
 
-	two := mustDrop(t, db, CreateOptions{Name: "two", Owner: "alice", Sources: []string{"vol/a", "vol/b"}})
+	two := mustShare(t, db, CreateOptions{Name: "two", Owner: "alice", Sources: []string{"vol/a", "vol/b"}})
 	before, err := db.AssignSlugs(two.ID, []string{"a/b/k.jpg", "b/k.jpg"})
 	if err != nil {
 		t.Fatal(err)
@@ -173,13 +173,13 @@ func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
 	}
 }
 
-// A linked entry's slug follows the NAME the drop lists it under: a drop
+// A linked entry's slug follows the NAME the share lists it under: a share
 // that starts listing its sources under their base names must keep the slug
 // every link already copied, or every one of those links dies.
 func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
+	d := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
 	bare, err := db.AssignSlugs(d.ID, []string{"a.jpg", "b.jpg"})
 	if err != nil {
 		t.Fatal(err)
@@ -215,13 +215,13 @@ func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 	}
 }
 
-// Every public read of a linked drop assigns slugs, so a listing whose
+// Every public read of a linked share assigns slugs, so a listing whose
 // entries all have one must not take the write lock, and neither call
-// touches the change journal: a slug is not a change to the drop.
+// touches the change journal: a slug is not a change to the share.
 func TestAssignSlugsWritesOnlyForEntriesWithNoSlug(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	d := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
+	d := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"photos"}})
 	rels := []string{"photos/a.jpg", "photos/b.jpg"}
 	before := db.writeCount()
 	first, err := db.AssignSlugs(d.ID, rels)

@@ -26,10 +26,10 @@ type hevcCache struct {
 
 // hevcOffsets answers where this file's `hev1` sample entries are, nil when
 // it holds none. Keyed by CONTENT where the file has a content hash, so every
-// drop holding the same content asks once; a linked file (no hash of its own)
+// share holding the same content asks once; a linked file (no hash of its own)
 // is keyed by where it lives and what the filesystem last said about it, so
 // editing the file on the server re-scans it.
-func (h *handler) hevcOffsets(v dropView, rel, sha256 string, fi os.FileInfo, rs io.ReadSeeker) []int64 {
+func (h *handler) hevcOffsets(v shareView, rel, sha256 string, fi os.FileInfo, rs io.ReadSeeker) []int64 {
 	key := sha256
 	if key == "" {
 		key = v.ID + "\x00" + rel + "\x00" +

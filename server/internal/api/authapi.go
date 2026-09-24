@@ -21,13 +21,13 @@ type userOut struct {
 	QuotaBytes       int64      `json:"quotaBytes,omitempty"`
 	NoEmbed          bool       `json:"noEmbed,omitempty"`
 	// SourceRoots is this account's allowlist of server folders it may
-	// create linked drops from; absent means the account carries none.
+	// create linked shares from; absent means the account carries none.
 	SourceRoots []string `json:"sourceRoots,omitempty"`
 	// TwoFactorEnabled reports a CONFIRMED second factor; an enrollment the
 	// user never finished reads as off, like everywhere else.
 	TwoFactorEnabled bool  `json:"twoFactorEnabled,omitempty"`
 	UsedBytes        int64 `json:"usedBytes"`
-	DropCount        int   `json:"dropCount"`
+	ShareCount       int   `json:"shareCount"`
 	// LatestClient is the newest app version any of this account's tokens
 	// reported itself as; nil when none has reported one yet.
 	LatestClient *clientOut `json:"latestClient,omitempty"`
@@ -50,7 +50,7 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 		QuotaBytes: u.QuotaBytes, NoEmbed: u.NoEmbed,
 		SourceRoots:      u.SourceRoots,
 		TwoFactorEnabled: u.TwoFactorEnabled(),
-		UsedBytes:        usage.Bytes, DropCount: usage.Drops,
+		UsedBytes:        usage.Bytes, ShareCount: usage.Shares,
 	}
 	if tok, ok := u.LatestClient(); ok {
 		out.LatestClient = &clientOut{Version: tok.ClientVersion, Platform: tok.ClientPlatform, LastUsedAt: tok.LastUsedAt}
@@ -59,7 +59,7 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 }
 
 // login exchanges username+password for a long-lived device token, the only
-// time the raw token exists in a response. Per-IP lockout like the drop
+// time the raw token exists in a response. Per-IP lockout like the share
 // password form (10 wrong guesses / 1 h → 12 h block).
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	ip, now := clientIP(r), time.Now()

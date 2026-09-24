@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 const migrateTestVersion = "2.0.0"
@@ -119,7 +119,7 @@ func TestSessionRefusesAVersionMismatch(t *testing.T) {
 
 func TestSessionRefusesANonEmptyDestination(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
-	createDrop(t, h, "already here")
+	createShare(t, h, "already here")
 	rec := doReq(t, h, "POST", "/api/migrate/session", testToken,
 		fmt.Sprintf(`{"sourceServerID":"srcserverid01","version":%q,"schema":%d}`,
 			migrateTestVersion, metadb.SchemaVersion))
@@ -168,13 +168,13 @@ func TestBlobPutResumesAndRejectsCorruption(t *testing.T) {
 	if rec := putBlob(t, h, tok, hash, payload[:40], 0, 100); rec.Code != http.StatusAccepted {
 		t.Fatalf("first chunk: %d %s", rec.Code, rec.Body)
 	}
-	if b.FS.HasIncoming(dropfs.KindMigrate, "", hash) {
+	if b.FS.HasIncoming(sharefs.KindMigrate, "", hash) {
 		t.Fatal("a partial transfer was marked complete")
 	}
 	if rec := putBlob(t, h, tok, hash, payload[40:], 40, 100); rec.Code != http.StatusCreated {
 		t.Fatalf("second chunk: %d %s", rec.Code, rec.Body)
 	}
-	if !b.FS.HasIncoming(dropfs.KindMigrate, "", hash) {
+	if !b.FS.HasIncoming(sharefs.KindMigrate, "", hash) {
 		t.Fatal("content missing after a resumed write")
 	}
 
@@ -205,7 +205,7 @@ func TestBlobPutReportsTheOffsetOnMismatch(t *testing.T) {
 	}
 }
 
-func TestDropImportReports409WithMissingHashes(t *testing.T) {
+func TestShareImportReports409WithMissingHashes(t *testing.T) {
 	h, _, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
@@ -213,7 +213,7 @@ func TestDropImportReports409WithMissingHashes(t *testing.T) {
 	body := fmt.Sprintf(`{"id":"aB3kD9xQm2","name":"n","owner":"admin",
 		"createdAt":"2026-01-01T00:00:00Z",
 		"files":[{"path":"a.bin","size":10,"slug":%q,"sha256":%q}]}`, migrateTestSlug, absent)
-	rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body)
+	rec := doReq(t, h, "PUT", "/api/migrate/shares/aB3kD9xQm2", tok, body)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body)
 	}
@@ -227,21 +227,21 @@ func TestDropImportReports409WithMissingHashes(t *testing.T) {
 	}
 }
 
-func TestDropImportLandsAndDeleteIsIdempotent(t *testing.T) {
+func TestShareImportLandsAndDeleteIsIdempotent(t *testing.T) {
 	h, b, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
-	payload := []byte("drop content")
+	payload := []byte("share content")
 	hash := sha(payload)
 	putBlob(t, h, tok, hash, payload, 0, 0)
 
-	body := migrateDropBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
-	if rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body); rec.Code != http.StatusOK {
+	body := migrateShareBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
+	if rec := doReq(t, h, "PUT", "/api/migrate/shares/aB3kD9xQm2", tok, body); rec.Code != http.StatusOK {
 		t.Fatalf("import: %d %s", rec.Code, rec.Body)
 	}
-	d, err := b.DB.Drop("aB3kD9xQm2")
+	d, err := b.DB.Share("aB3kD9xQm2")
 	if err != nil {
-		t.Fatalf("drop not stored: %v", err)
+		t.Fatalf("share not stored: %v", err)
 	}
 	if len(d.Files) != 1 || d.Files[0].SHA256 != hash {
 		t.Fatalf("row = %+v", d.Files)
@@ -252,15 +252,15 @@ func TestDropImportLandsAndDeleteIsIdempotent(t *testing.T) {
 	}
 
 	for i := 0; i < 2; i++ {
-		rec := doReq(t, h, "DELETE", "/api/migrate/drops/aB3kD9xQm2", tok, "")
+		rec := doReq(t, h, "DELETE", "/api/migrate/shares/aB3kD9xQm2", tok, "")
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("delete %d = %d, want 204", i, rec.Code)
 		}
 	}
 }
 
-// migrateDropBody is one record on the wire, the shape the source sends.
-func migrateDropBody(id, owner, path, slug, hash string, size int) string {
+// migrateShareBody is one record on the wire, the shape the source sends.
+func migrateShareBody(id, owner, path, slug, hash string, size int) string {
 	return fmt.Sprintf(`{"id":%q,"name":"n","owner":%q,
 		"createdAt":"2026-01-01T00:00:00Z",
 		"files":[{"path":%q,"size":%d,"slug":%q,"sha256":%q}]}`,
@@ -272,19 +272,19 @@ func migrateDropBody(id, owner, path, slug, hash string, size int) string {
 // from one source, so content already here under any account is content this
 // record can be given: it is copied into the new path rather than refused and
 // re-uploaded.
-func TestDropImportCopiesContentHeldUnderAnotherOwner(t *testing.T) {
+func TestShareImportCopiesContentHeldUnderAnotherOwner(t *testing.T) {
 	h, b, _ := newMigrateAPI(t)
 	tok := openSession(t, h)
 
 	payload := []byte("shared across accounts")
 	hash := sha(payload)
 	putBlob(t, h, tok, hash, payload, 0, 0)
-	first := migrateDropBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
-	if rec := doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, first); rec.Code != http.StatusOK {
+	first := migrateShareBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
+	if rec := doReq(t, h, "PUT", "/api/migrate/shares/aB3kD9xQm2", tok, first); rec.Code != http.StatusOK {
 		t.Fatalf("first import: %d %s", rec.Code, rec.Body)
 	}
 
-	// A second account, and a drop of theirs naming the same content. The
+	// A second account, and a share of theirs naming the same content. The
 	// staged copy is still there, so this also proves the copy path by
 	// sweeping it first.
 	users := `{"users":[` + migrateUserJSON("admin", metadb.RoleAdmin) + `,` +
@@ -296,8 +296,8 @@ func TestDropImportCopiesContentHeldUnderAnotherOwner(t *testing.T) {
 		t.Fatal("nothing was staged, so the copy path is not what this exercises")
 	}
 
-	second := migrateDropBody("bB3kD9xQm3", "bob", "b.bin", migrateTestSlug2, hash, len(payload))
-	rec := doReq(t, h, "PUT", "/api/migrate/drops/bB3kD9xQm3", tok, second)
+	second := migrateShareBody("bB3kD9xQm3", "bob", "b.bin", migrateTestSlug2, hash, len(payload))
+	rec := doReq(t, h, "PUT", "/api/migrate/shares/bB3kD9xQm3", tok, second)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("second import = %d %s, want it copied rather than refused", rec.Code, rec.Body)
 	}
@@ -353,20 +353,20 @@ func TestMigrateStateReportsFingerprints(t *testing.T) {
 	payload := []byte("state content")
 	hash := sha(payload)
 	putBlob(t, h, tok, hash, payload, 0, 0)
-	body := migrateDropBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
-	doReq(t, h, "PUT", "/api/migrate/drops/aB3kD9xQm2", tok, body)
+	body := migrateShareBody("aB3kD9xQm2", "admin", "a.bin", migrateTestSlug, hash, len(payload))
+	doReq(t, h, "PUT", "/api/migrate/shares/aB3kD9xQm2", tok, body)
 
 	rec := doReq(t, h, "GET", "/api/migrate/state", tok, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("state: %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
-		Drops        int                           `json:"drops"`
+		Shares       int                           `json:"shares"`
 		Fingerprints map[string]metadb.Fingerprint `json:"fingerprints"`
 	}
 	unmarshal(t, rec, &out)
-	if out.Drops != 1 {
-		t.Fatalf("drops = %d, want 1", out.Drops)
+	if out.Shares != 1 {
+		t.Fatalf("shares = %d, want 1", out.Shares)
 	}
 	// The destination answers exactly what the source would fingerprint the
 	// same record as, or the delta pass never converges.

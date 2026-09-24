@@ -10,7 +10,7 @@ import (
 // app; Message is what a person reads.
 type AddressVerdict struct {
 	OK bool
-	// PublicAddress is what goes in drop links and what the server asks ACME
+	// PublicAddress is what goes in share links and what the server asks ACME
 	// for. Empty only under the escape hatch, where there is no public identity
 	// and the server serves plain HTTP.
 	PublicAddress string
@@ -28,7 +28,7 @@ type AddressVerdict struct {
 //
 // sshHost is how this Mac reaches the box to install it; publicAddress is what
 // the rest of the world uses. They are DIFFERENT things — a NAS is installed
-// over 192.168.1.50 and serves links at drop.example.com — and conflating them
+// over 192.168.1.50 and serves links at share.example.com — and conflating them
 // would reject exactly the case this exists for.
 // RequireDomain is the domain half of ClassifyAddress on its own, for the
 // paths that have no SSH host to judge yet: `--create` and `--adopt` learn the
@@ -85,10 +85,10 @@ func classifyDomain(domain string, allowPrivate bool) AddressVerdict {
 			return AddressVerdict{OK: true, AllowPrivate: true}
 		}
 		return AddressVerdict{Code: "no-domain",
-			Message: "HyperDrop needs a domain name — pass --domain drop.example.com.\n\n" +
+			Message: "HyperDrop needs a domain name — pass --domain share.example.com.\n\n" +
 				"Two things depend on it. Uploaded files are served from " +
 				"files.<domain>, a separate origin, so a file someone uploads " +
-				"cannot run as a script on the page that holds your drop " +
+				"cannot run as a script on the page that holds your share " +
 				"listings and password form; an IP address cannot be split that " +
 				"way. And every link embeds the host, so with a domain your " +
 				"server can move and the links you already sent keep working."}
@@ -96,7 +96,7 @@ func classifyDomain(domain string, allowPrivate bool) AddressVerdict {
 	if !isDomainName(domain) {
 		return AddressVerdict{Code: "bad-domain",
 			Message: fmt.Sprintf("%q is not a domain name. Pass the name people will use, "+
-				"like drop.example.com — an IP address cannot serve the separate "+
+				"like share.example.com — an IP address cannot serve the separate "+
 				"origin uploaded files need.", domain)}
 	}
 	return AddressVerdict{OK: true, Domain: domain}

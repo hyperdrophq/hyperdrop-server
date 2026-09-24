@@ -1,4 +1,4 @@
-// hyperdrop-server: minimal self-hosted file drop server.
+// hyperdrop-server: minimal self-hosted file share server.
 //
 // TLS modes:
 //   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
@@ -40,15 +40,15 @@ import (
 	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/netprobe"
+	"hyperdrop/server/internal/sharefs"
 )
 
-const version = "3.2.1"
+const version = "4.0.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN now, never
@@ -124,7 +124,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		bc.Domain = ddns.FQDN(name)
 	}
 	if bc.Domain == "" && !bc.AllowPrivate {
-		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves drop pages on it and " +
+		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
 			"uploaded files on files.<domain>, which is what keeps an uploaded page off " +
 			"the origin that holds your listings and password form. " +
 			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
@@ -203,7 +203,7 @@ func certSubjects(domainName, publicIP string) []string {
 // The IP certificate is a separate subject with no file origin and is skipped.
 func ensurePairedCertificates(ctx context.Context, magic *certmagic.Config, subjects []string) {
 	for _, subject := range subjects {
-		fileOrigin := api.DropHost(subject)
+		fileOrigin := api.ShareHost(subject)
 		if fileOrigin == "" || net.ParseIP(subject) != nil {
 			continue
 		}
@@ -253,7 +253,7 @@ func ensurePairedCertificates(ctx context.Context, magic *certmagic.Config, subj
 func carryOverFileOriginCertificates(ctx context.Context, magic *certmagic.Config, certPath string, subjects []string) {
 	raw := &certmagic.FileStorage{Path: certPath}
 	for _, subject := range subjects {
-		fileOrigin := api.DropHost(subject)
+		fileOrigin := api.ShareHost(subject)
 		if fileOrigin == "" || net.ParseIP(subject) != nil {
 			continue
 		}
@@ -500,7 +500,7 @@ func main() {
 	// succeeds while the login that follows bounces. Whoever runs this already
 	// has root on the box over SSH, which is strictly more authority than the
 	// admin account it resets, so it grants nothing new. It deliberately keeps
-	// every drop: only the password changes.
+	// every share: only the password changes.
 	if len(os.Args) > 1 && os.Args[1] == "resetadmin" {
 		os.Exit(runResetAdmin(orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
 	}
@@ -573,7 +573,7 @@ func main() {
 		log.Fatalf("opening the database at %s: %v", dataDir, err)
 	}
 	defer db.Close()
-	fs, err := dropfs.Open(dataDir)
+	fs, err := sharefs.Open(dataDir)
 	if err != nil {
 		log.Fatalf("opening the data directory at %s: %v", dataDir, err)
 	}
@@ -588,7 +588,7 @@ func main() {
 		}
 		log.Printf("linked roots: %s", strings.Join(names, ", "))
 	}
-	// Accounts live on the data volume beside the drops they own. The first
+	// Accounts live on the data volume beside the shares they own. The first
 	// administrator is bootstrapped from HYPERDROP_ADMIN_USER (empty: "admin")
 	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
 	// env values are ignored (renames and password changes win).
@@ -611,12 +611,12 @@ func main() {
 		fs.ReservePercent = pct
 	}
 
-	// The boot pass lists drops/ once and removes what no row names, then
+	// The boot pass lists shares/ once and removes what no row names, then
 	// reclaims stale staging. Rows are the truth; a directory without one is a
 	// delete that crashed between its two halves.
-	ids, err := db.DropIDs()
+	ids, err := db.ShareIDs()
 	if err != nil {
-		log.Fatalf("listing drops: %v", err)
+		log.Fatalf("listing shares: %v", err)
 	}
 	known := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -625,7 +625,7 @@ func main() {
 	if removed, err := fs.Orphans(func(id string) bool { return known[id] }); err != nil {
 		log.Printf("boot pass: %v", err)
 	} else if removed > 0 {
-		log.Printf("boot pass: orphan drop directories removed: %d", removed)
+		log.Printf("boot pass: orphan share directories removed: %d", removed)
 	}
 	// The startup pass runs in the background rather than ahead of the
 	// listener: every step is advisory cleanup that takes the same locks as a
@@ -727,7 +727,7 @@ func main() {
 	// managed is the live set of domains under certificate management, which
 	// both the storage alias and the subject transformer below consult. It is
 	// filled by the manage closure, the one way a domain enters management.
-	managed := certpair.NewSubjects(api.DropHost)
+	managed := certpair.NewSubjects(api.ShareHost)
 	certPath := filepath.Join(dataDir, "certmagic")
 	certmagic.Default.Storage = certpair.NewFileOriginAlias(
 		&certmagic.FileStorage{Path: certPath}, managed)
@@ -775,7 +775,7 @@ func main() {
 	// this process manages, not only the one it booted with.
 	certmagic.Default.OnEvent = func(_ context.Context, event string, data map[string]any) error {
 		dom.RecordCertEvent(event, data)
-		if paired, ok := certpair.PairedCertEvent(api.DropHost, data); ok {
+		if paired, ok := certpair.PairedCertEvent(api.ShareHost, data); ok {
 			dom.RecordCertEvent(event, paired)
 		}
 		updater.CertificateEvent(event, data)
@@ -791,7 +791,7 @@ func main() {
 	// One PairIssuer instance serves every domain this process ever manages:
 	// the boot domain, a free name claimed at runtime, a domain set through
 	// the API, and a domain adopted during migration all widen through it.
-	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, api.DropHost)}
+	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, api.ShareHost)}
 	magic.Issuers = certmagic.Default.Issuers
 
 	// manage is the one way a domain enters certificate management, so it is
@@ -899,7 +899,7 @@ func main() {
 			host = h
 		}
 		target := subject
-		if cur := dom.Current(); cur != "" && (host == cur || host == api.DropHost(cur)) {
+		if cur := dom.Current(); cur != "" && (host == cur || host == api.ShareHost(cur)) {
 			target = host
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)

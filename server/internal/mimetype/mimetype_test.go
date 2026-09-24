@@ -106,7 +106,7 @@ func TestCompressible(t *testing.T) {
 	}
 }
 
-// GalleryPlayable is the gate on turning an existing drop into a gallery,
+// GalleryPlayable is the gate on turning an existing share into a gallery,
 // and it exists because neither of the two rules that already classify a file
 // can answer the question.
 //

@@ -52,7 +52,7 @@ func hevcTagAt(file []byte) int {
 // that exists to SAVE it hands over the owner's file, byte for byte.
 func TestViewServesAnHEV1MovieAsHVC1AndDownloadDoesNot(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "camera")
+	id := createShare(t, h, "camera")
 	file := hevcMovie("hev1")
 	slug := uploadGetSlug(t, h, id, "clip.mp4", string(file))
 
@@ -86,7 +86,7 @@ func TestViewServesAnHEV1MovieAsHVC1AndDownloadDoesNot(t *testing.T) {
 // against each other's cached copy.
 func TestViewAndDownloadOfARetaggedMovieCarryDifferentETags(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "camera")
+	id := createShare(t, h, "camera")
 	slug := uploadGetSlug(t, h, id, "clip.mp4", string(hevcMovie("hev1")))
 
 	view := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
@@ -103,7 +103,7 @@ func TestViewAndDownloadOfARetaggedMovieCarryDifferentETags(t *testing.T) {
 // A player asks for windows, and the tag lands wherever it lands inside one.
 func TestARangeOfAViewedMovieIsRewrittenAtTheRightOffset(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "camera")
+	id := createShare(t, h, "camera")
 	file := hevcMovie("hev1")
 	slug := uploadGetSlug(t, h, id, "clip.mp4", string(file))
 	at := hevcTagAt(file)
@@ -122,7 +122,7 @@ func TestARangeOfAViewedMovieIsRewrittenAtTheRightOffset(t *testing.T) {
 // must reach the viewer exactly as it was stored.
 func TestViewServesAnHVC1MovieUnchanged(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "camera")
+	id := createShare(t, h, "camera")
 	file := hevcMovie("hvc1")
 	slug := uploadGetSlug(t, h, id, "clip.mp4", string(file))
 
@@ -140,7 +140,7 @@ func TestViewServesAnHVC1MovieUnchanged(t *testing.T) {
 // rather than having four bytes rewritten somewhere in the middle of it.
 func TestAFileThatIsNotAMovieIsServedUnchanged(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "camera")
+	id := createShare(t, h, "camera")
 	body := "hev1 hev1 hev1 not a movie at all"
 	slug := uploadGetSlug(t, h, id, "notes.mp4", body)
 	view := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")

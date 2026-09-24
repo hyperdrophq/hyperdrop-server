@@ -29,7 +29,7 @@ type watchResp struct {
 
 func getWatch(t *testing.T, h http.Handler, token, since string) (int, watchResp) {
 	t.Helper()
-	rec := doReq(t, h, "GET", "/api/drops/watch?since="+since, token, "")
+	rec := doReq(t, h, "GET", "/api/shares/watch?since="+since, token, "")
 	var body watchResp
 	if rec.Body.Len() > 0 {
 		_ = json.Unmarshal(rec.Body.Bytes(), &body)
@@ -62,7 +62,7 @@ func TestWatchRequiresAToken(t *testing.T) {
 	}
 }
 
-func TestWatchWakesWhenADropIsCreated(t *testing.T) {
+func TestWatchWakesWhenAShareIsCreated(t *testing.T) {
 	h, db := newTestWatchAPI(t, 10*time.Second)
 	_, first := getWatch(t, h, testToken, "")
 
@@ -72,14 +72,14 @@ func TestWatchWakesWhenADropIsCreated(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(200 * time.Millisecond) // let the request park
-	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "woken", Owner: metadb.DefaultAdminName}); err != nil {
+	if _, err := db.CreateShare(metadb.CreateOptions{Name: "woken", Owner: metadb.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 
 	select {
 	case b := <-done:
 		if !b.Changed {
-			t.Fatal("creating a drop must wake the watcher")
+			t.Fatal("creating a share must wake the watcher")
 		}
 		if b.Cursor == first.Cursor {
 			t.Fatal("the cursor must move so the next poll does not re-fire")
@@ -115,24 +115,24 @@ func TestWatchIsOwnerScoped(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(150 * time.Millisecond)
-	// The ADMIN's drop, not the guest's.
-	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "not yours", Owner: metadb.DefaultAdminName}); err != nil {
+	// The ADMIN's share, not the guest's.
+	if _, err := db.CreateShare(metadb.CreateOptions{Name: "not yours", Owner: metadb.DefaultAdminName}); err != nil {
 		t.Fatal(err)
 	}
 
 	select {
 	case b := <-done:
 		if b.Changed {
-			t.Fatal("another account's drop must not wake this watcher")
+			t.Fatal("another account's share must not wake this watcher")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("watcher never returned")
 	}
 }
 
-// Admin's watch is owner-scoped like everyone's, so a guest's drop must not
+// Admin's watch is owner-scoped like everyone's, so a guest's share must not
 // wake it.
-func TestWatchDoesNotWakeAdminForAnotherOwnersDrop(t *testing.T) {
+func TestWatchDoesNotWakeAdminForAnotherOwnersShare(t *testing.T) {
 	h, db := newTestWatchAPI(t, 900*time.Millisecond)
 	seedUser(t, db, "guest")
 	_, first := getWatch(t, h, testToken, "")
@@ -143,14 +143,14 @@ func TestWatchDoesNotWakeAdminForAnotherOwnersDrop(t *testing.T) {
 		done <- b
 	}()
 	time.Sleep(150 * time.Millisecond)
-	if _, err := db.CreateDrop(metadb.CreateOptions{Name: "guest's", Owner: "guest"}); err != nil {
+	if _, err := db.CreateShare(metadb.CreateOptions{Name: "guest's", Owner: "guest"}); err != nil {
 		t.Fatal(err)
 	}
 
 	select {
 	case b := <-done:
 		if b.Changed {
-			t.Fatal("another account's drop must not wake the admin's watcher")
+			t.Fatal("another account's share must not wake the admin's watcher")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("admin watcher never returned")
@@ -175,13 +175,13 @@ func TestWatchRefusesPastThePerOwnerCap(t *testing.T) {
 	}
 }
 
-// The route is a literal segment under /api/drops/{id}, so Go's ServeMux must
-// prefer it, or "watch" would be read as a drop id and 404.
-func TestWatchIsNotSwallowedByTheDropIDRoute(t *testing.T) {
+// The route is a literal segment under /api/shares/{id}, so Go's ServeMux must
+// prefer it, or "watch" would be read as a share id and 404.
+func TestWatchIsNotSwallowedByTheShareIDRoute(t *testing.T) {
 	h, _ := newTestWatchAPI(t, time.Second)
-	rec := doReq(t, h, "GET", "/api/drops/watch", testToken, "")
+	rec := doReq(t, h, "GET", "/api/shares/watch", testToken, "")
 	if rec.Code == http.StatusNotFound {
-		t.Fatal("GET /api/drops/{id} matched \"watch\" as an id")
+		t.Fatal("GET /api/shares/{id} matched \"watch\" as an id")
 	}
 	if !strings.Contains(rec.Body.String(), "cursor") {
 		t.Fatalf("not the watch response: %s", rec.Body.String())

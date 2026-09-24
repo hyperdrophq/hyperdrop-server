@@ -9,7 +9,7 @@ import (
 // A file somebody uploaded is untrusted content. `/view` serves it INLINE
 // with the type its extension implies, so an .html or an .svg is a live web
 // page, and on the app's own origin its script would be first-party: able to
-// ride the hd_ access cookies of any drop the viewer had unlocked, and to
+// ride the hd_ access cookies of any share the viewer had unlocked, and to
 // draw a pixel-perfect copy of the password form under the real domain and
 // the real certificate.
 //
@@ -26,10 +26,10 @@ import (
 // the two together.
 const fileLabel = "files."
 
-// DropHost is the hostname uploaded bytes are served from. Exported because
+// ShareHost is the hostname uploaded bytes are served from. Exported because
 // the certificate order, the DNS records and the client's link building all
 // have to agree on it.
-func DropHost(domain string) string {
+func ShareHost(domain string) string {
 	if domain == "" {
 		return ""
 	}
@@ -50,14 +50,14 @@ func OriginsFor(domain string) Origins {
 	if domain == "" {
 		return Origins{}
 	}
-	return Origins{App: domain, File: DropHost(domain)}
+	return Origins{App: domain, File: ShareHost(domain)}
 }
 
 // Split reports whether payloads are served from a separate hostname.
 func (o Origins) Split() bool { return o.App != "" && o.File != "" }
 
-// CookieDomain is the Domain attribute for the drop access cookie. It has to
-// cover BOTH hosts, because a viewer unlocks a protected drop on the app origin
+// CookieDomain is the Domain attribute for the share access cookie. It has to
+// cover BOTH hosts, because a viewer unlocks a protected share on the app origin
 // and then downloads its files from the file origin, so the cookie is scoped to
 // the registrable domain rather than being host-only. Empty means host-only,
 // which is right when there is no split.
@@ -83,7 +83,7 @@ func isPayloadPath(path string) bool {
 	return path == "/zip"
 }
 
-// isStatusPath matches exactly GET /drop/{id}/status, the one /drop
+// isStatusPath matches exactly GET /share/{id}/status, the one /share
 // sub-route the FILE origin must also answer. The waiting page for a pending
 // /view|/download|/zip link renders on the file origin and polls this route
 // with a relative fetch(). Pinned to the app origin it answers 308, which a
@@ -91,7 +91,7 @@ func isPayloadPath(path string) bool {
 // "waiting for the first bytes…" through the whole upload and past the
 // commit.
 func isStatusPath(path string) bool {
-	rest, ok := strings.CutPrefix(path, "/drop/")
+	rest, ok := strings.CutPrefix(path, "/share/")
 	if !ok {
 		return false
 	}
@@ -107,13 +107,13 @@ func isPagePath(path string) bool {
 	if isStatusPath(path) {
 		return false
 	}
-	// /catch/ covers the catch upload page AND its PUT endpoint: the PUT is
+	// /receive/ covers the inbox upload page AND its PUT endpoint: the PUT is
 	// cookie-gated (the unlock cookie proves the sender passed the password
 	// form), so it must live where the cookie policy already pins pages.
 	// The page's own JS PUTs same-origin, so the no-redirect-for-non-GET
 	// rule in originRouter never bites it.
-	return strings.HasPrefix(path, "/drop/") || path == "/drop" ||
-		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/catch/")
+	return strings.HasPrefix(path, "/share/") || path == "/share" ||
+		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/receive/")
 }
 
 // Misrouted reports whether a request for path arriving with this Host

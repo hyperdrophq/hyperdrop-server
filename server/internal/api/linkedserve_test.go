@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/shareid"
 )
 
-// seedLinkedVolume writes the fixture volume every linked-drop test reads:
-// photo/2024/{a.jpg,b.jpg} and public-drop/index.html.
+// seedLinkedVolume writes the fixture volume every linked-share test reads:
+// photo/2024/{a.jpg,b.jpg} and public-share/index.html.
 func seedLinkedVolume(t *testing.T) string {
 	t.Helper()
 	vol := t.TempDir()
@@ -23,7 +23,7 @@ func seedLinkedVolume(t *testing.T) string {
 	}
 	mk("photo/2024/a.jpg", "AAAA")
 	mk("photo/2024/b.jpg", "BB")
-	mk("public-drop/index.html", "<h1>hi</h1>")
+	mk("public-share/index.html", "<h1>hi</h1>")
 	return vol
 }
 
@@ -48,11 +48,11 @@ func linkedTestAPIUsers(t *testing.T) (http.Handler, *metadb.DB) {
 	return h, b.DB
 }
 
-// linkedDrop is one drop serving one source folder, owned by the admin every
+// linkedShare is one share serving one source folder, owned by the admin every
 // test signs in as, and answers its id.
-func linkedDrop(t *testing.T, b Backend, source string) string {
+func linkedShare(t *testing.T, b Backend, source string) string {
 	t.Helper()
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{source}})
 	if err != nil {
 		t.Fatal(err)
@@ -62,20 +62,20 @@ func linkedDrop(t *testing.T, b Backend, source string) string {
 
 func TestLinkedListingIsLive(t *testing.T) {
 	h, b, vol := linkedTestAPI(t)
-	id := linkedDrop(t, b, "photo/2024")
+	id := linkedShare(t, b, "photo/2024")
 	os.WriteFile(filepath.Join(vol, "photo", "2024", "c.jpg"), []byte("C"), 0o644)
-	rec := doReq(t, h, "GET", "/drop/"+id, "", "")
+	rec := doReq(t, h, "GET", "/share/"+id, "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "c.jpg") {
 		t.Fatalf("listing: %d, has c.jpg=%v", rec.Code, strings.Contains(rec.Body.String(), "c.jpg"))
 	}
 }
 
-func TestLinkedDropWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
+func TestLinkedShareWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
 	h, b, vol := linkedTestAPI(t)
-	id := linkedDrop(t, b, "photo/2024")
+	id := linkedShare(t, b, "photo/2024")
 	slug := linkedEntry(t, h, id, "a.jpg").Slug
 	os.RemoveAll(filepath.Join(vol, "photo"))
-	for _, p := range []string{"/drop/" + id, "/download/" + id + "/" + slug, "/zip/" + id} {
+	for _, p := range []string{"/share/" + id, "/download/" + id + "/" + slug, "/zip/" + id} {
 		rec := doReq(t, h, "GET", p, "", "")
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "not available on this server") {
 			t.Errorf("%s: %d %q", p, rec.Code, rec.Body.String()[:min(80, rec.Body.Len())])
@@ -83,12 +83,12 @@ func TestLinkedDropWhoseFolderIsGoneRendersTheUnavailablePage(t *testing.T) {
 	}
 }
 
-// The owner's own bearer fetch of a drop whose folder is gone gets an
+// The owner's own bearer fetch of a share whose folder is gone gets an
 // ERROR, never the unavailable page: `hyperdrop fetch` saves what it is
 // handed, so an HTML page answered with 200 would land on disk as the file.
 func TestLinkedBearerDownloadOfAGoneFolderIs404(t *testing.T) {
 	h, b, vol := linkedTestAPI(t)
-	id := linkedDrop(t, b, "photo/2024")
+	id := linkedShare(t, b, "photo/2024")
 	slug := linkedEntry(t, h, id, "a.jpg").Slug
 	os.RemoveAll(filepath.Join(vol, "photo"))
 	rec := doReq(t, h, "GET", "/download/"+id+"/"+slug, testToken, "")
@@ -101,14 +101,14 @@ func TestLinkedBearerDownloadOfAGoneFolderIs404(t *testing.T) {
 	}
 }
 
-// A linked drop serves its source folder live on every public byte route:
+// A linked share serves its source folder live on every public byte route:
 // /view and /download open one entry through the source's own root, and
-// /zip streams the whole walk through it. The drop's own directory holds
-// nothing for any of them, so this is the whole of what makes a linked drop
+// /zip streams the whole walk through it. The share's own directory holds
+// nothing for any of them, so this is the whole of what makes a linked share
 // readable.
 func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
 	h, b, vol := linkedTestAPI(t)
-	id := linkedDrop(t, b, "photo/2024")
+	id := linkedShare(t, b, "photo/2024")
 	a := linkedEntry(t, h, id, "a.jpg")
 	rec := doReq(t, h, "GET", "/download/"+id+"/"+a.Slug, "", "")
 	if rec.Code != 200 || rec.Body.String() != "AAAA" {
@@ -126,7 +126,7 @@ func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec := doReq(t, h, "GET", "/download/"+id+"/"+a.Slug, "", ""); rec.Body.String() != "AAAAAAAA" {
-		t.Fatal("served stale bytes: the drop must read the file live")
+		t.Fatal("served stale bytes: the share must read the file live")
 	}
 	rec = doReq(t, h, "GET", "/zip/"+id, "", "")
 	if rec.Code != 200 || rec.Header().Get("Content-Length") != "" {
@@ -140,8 +140,8 @@ func TestALinkedEntryServesThroughItsSourceRoot(t *testing.T) {
 	}
 }
 
-// linkedEntry reads one of a linked drop's entries back through the owner's
-// own drop route, which is where a linked entry's slug is minted. It asserts
+// linkedEntry reads one of a linked share's entries back through the owner's
+// own share route, which is where a linked entry's slug is minted. It asserts
 // the entry really is linked, so a test built on it cannot pass against an
 // upload of the same name.
 func linkedEntry(t *testing.T, h http.Handler, id, rel string) struct {
@@ -157,7 +157,7 @@ func linkedEntry(t *testing.T, h http.Handler, id, rel string) struct {
 			Linked bool   `json:"linked"`
 		} `json:"files"`
 	}
-	unmarshal(t, doReq(t, h, "GET", "/api/drops/"+id, testToken, ""), &d)
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+id, testToken, ""), &d)
 	for _, f := range d.Files {
 		if f.Path == rel {
 			if !f.Linked {
@@ -166,25 +166,25 @@ func linkedEntry(t *testing.T, h http.Handler, id, rel string) struct {
 			return f
 		}
 	}
-	t.Fatalf("drop %s holds no %s: %+v", id, rel, d.Files)
+	t.Fatalf("share %s holds no %s: %+v", id, rel, d.Files)
 	panic("unreachable")
 }
 
-// A gallery fires one tile request per picture, and composing a linked drop
+// A gallery fires one tile request per picture, and composing a linked share
 // costs a source walk plus a slug-assigning write, so the tile route must
-// not resolve the drop through the walk. Proven from the outside: with the
+// not resolve the share through the walk. Proven from the outside: with the
 // source folder GONE, every route that walks it renders the unavailable
 // page, and the tile still comes back as itself.
-func TestALinkedDropsTileIsServedWithoutWalkingTheSource(t *testing.T) {
+func TestALinkedSharesTileIsServedWithoutWalkingTheSource(t *testing.T) {
 	h, b, vol := linkedTestAPI(t)
-	d, err := b.DB.CreateDrop(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
+	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
 		Folder: true, Media: true, Sources: []string{"photo/2024"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	slug := linkedEntry(t, h, d.ID, "a.jpg").Slug
 	tile := aJPEG(t, 24, 18)
-	if rec := doReq(t, h, "PUT", "/api/drops/"+d.ID+"/thumbs/"+slug, testToken,
+	if rec := doReq(t, h, "PUT", "/api/shares/"+d.ID+"/thumbs/"+slug, testToken,
 		string(tile)); rec.Code != 204 {
 		t.Fatalf("put tile = %d %s", rec.Code, rec.Body)
 	}
@@ -193,7 +193,7 @@ func TestALinkedDropsTileIsServedWithoutWalkingTheSource(t *testing.T) {
 	}
 	// The source really is gone, so the assertion below cannot pass by
 	// accident: the listing, which does walk it, says so.
-	if rec := doReq(t, h, "GET", "/drop/"+d.ID, "", ""); !strings.Contains(rec.Body.String(),
+	if rec := doReq(t, h, "GET", "/share/"+d.ID, "", ""); !strings.Contains(rec.Body.String(),
 		"not available on this server") {
 		t.Fatalf("listing still resolves the source: %d", rec.Code)
 	}
@@ -212,16 +212,16 @@ func TestALinkedDropsTileIsServedWithoutWalkingTheSource(t *testing.T) {
 // entry gets its lasting link once the freeze lifts.
 func TestAFrozenServerPersistsNoLinkedSlug(t *testing.T) {
 	h, b, _ := linkedTestAPI(t)
-	id := linkedDrop(t, b, "photo/2024")
+	id := linkedShare(t, b, "photo/2024")
 	rels := []string{"a.jpg", "b.jpg"}
 	b.FS.SetReadOnly(true)
 	for i := range 2 {
 		for _, rel := range rels {
-			if s := linkedEntry(t, h, id, rel).Slug; !dropid.ValidSlug(s) {
+			if s := linkedEntry(t, h, id, rel).Slug; !shareid.ValidSlug(s) {
 				t.Fatalf("read %d: %s has slug %q", i, rel, s)
 			}
 		}
-		if rec := doReq(t, h, "GET", "/drop/"+id, "", ""); rec.Code != 200 {
+		if rec := doReq(t, h, "GET", "/share/"+id, "", ""); rec.Code != 200 {
 			t.Fatalf("read %d: listing %d", i, rec.Code)
 		}
 		stored, err := b.DB.Slugs(id, rels)

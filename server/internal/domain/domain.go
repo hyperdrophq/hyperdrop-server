@@ -139,7 +139,7 @@ func (m *Manager) CertStatus() map[string]CertState {
 
 // Load reads the persisted domain (missing file = none configured). An
 // invalid persisted value is dropped, not fatal: a corrupted file in the
-// data volume must never crash-loop the whole drop server at boot.
+// data volume must never crash-loop the whole share server at boot.
 func Load(path, ip string) (*Manager, error) {
 	m := &Manager{Path: path, IP: ip}
 	data, err := os.ReadFile(path)

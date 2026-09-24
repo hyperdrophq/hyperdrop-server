@@ -10,7 +10,7 @@ import (
 
 // Which origin a route must answer on. The split is a security boundary, not
 // tidiness: a payload route that answers on the APP origin serves uploaded
-// HTML first-party, able to ride the hd_ access cookie of any drop the
+// HTML first-party, able to ride the hd_ access cookie of any share the
 // viewer has unlocked and to repaint the password form under the real domain
 // and the real certificate.
 //
@@ -60,8 +60,8 @@ var routeOrigins = map[string]originClass{
 	"/card.png":                    anyHost,
 	"/card-video.png":              anyHost,
 	"/card/{id}/poster.jpg":        anyHost,
-	"/drop/{id}":                   onApp,
-	"/drop/{id}/status":            anyHost,
+	"/share/{id}":                  onApp,
+	"/share/{id}/status":           anyHost,
 	"/unlock/{id}":                 onApp,
 	"/thumb/{id}/{slug}":           onFile,
 	"/view/{id}/{path...}":         onFile,
@@ -69,8 +69,8 @@ var routeOrigins = map[string]originClass{
 	"/site/{id}/{path...}":         onFile,
 	"/download/{id}/{path...}":     onFile,
 	"/zip/{id}":                    onFile,
-	"/catch/{id}":                  onApp,
-	"/catch/{id}/files/{name}":     onApp,
+	"/receive/{id}":                onApp,
+	"/receive/{id}/files/{name}":   onApp,
 }
 
 // muxPatternRE pulls the method and the path out of every mux registration in
@@ -79,7 +79,7 @@ var routeOrigins = map[string]originClass{
 // and TestFileOriginLabelMatchesServerSource read theirs.
 //
 // ONE reader, because two coverage rules now hang off it (the origin split
-// here and the catch containment in catchcoverage_test.go), and a
+// here and the inbox containment in inboxcoverage_test.go), and a
 // second regex is a second thing to drift from the source.
 var muxPatternRE = regexp.MustCompile(`mux\.(?:Handle|HandleFunc)\("([A-Z]+) (/[^"]*)"`)
 
@@ -130,8 +130,8 @@ func samplePath(pattern string) string {
 }
 
 const (
-	guardApp  = "drop.example.com"
-	guardFile = "files.drop.example.com"
+	guardApp  = "share.example.com"
+	guardFile = "files.share.example.com"
 )
 
 // Every registered route is classified, and every classification is a route

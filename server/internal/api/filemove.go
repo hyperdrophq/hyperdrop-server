@@ -8,25 +8,25 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"hyperdrop/server/internal/dropfs"
-	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/shareid"
 )
 
 func pathDir(p string) string { return path.Dir(p) }
 
 // moveFile relocates ONE stored file, or every stored entry beneath one
-// folder, within a drop the caller owns: POST /api/drops/{id}/move
+// folder, within a share the caller owns: POST /api/shares/{id}/move
 // {"from","to"}. Every moved entry keeps its slug, so the links already sent
 // keep working; only the listing changes. Responds with the updated
-// sanitized drop.
+// sanitized share.
 //
 // A linked entry (served live from a server folder) is the folder's, not
-// the drop's, so it neither moves nor gets moved onto; a destination the
+// the share's, so it neither moves nor gets moved onto; a destination the
 // source already lists is refused exactly as an upload there would be.
 func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedDrop(w, r)
+	v, _, ok := h.ownedShare(w, r)
 	if !ok {
 		return
 	}
@@ -40,16 +40,16 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	// Both halves take the wire rule (core/relpath): a Mac spells an
 	// accented name decomposed, and the stored path is NFC.
 	from, to := norm.NFC.String(body.From), norm.NFC.String(body.To)
-	if !dropid.ValidRelPath(from) || !dropid.ValidRelPath(to) {
+	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
 		return
 	}
-	if v.Catch {
-		writeErrorCode(w, http.StatusBadRequest, "catch", "a catch's files cannot be moved")
+	if v.Inbox {
+		writeErrorCode(w, http.StatusBadRequest, "receive", "an inbox's files cannot be moved")
 		return
 	}
 	if v.Text {
-		writeErrorCode(w, http.StatusConflict, "text-drop", "a text drop's one file cannot be moved: replace it under the new name instead")
+		writeErrorCode(w, http.StatusConflict, "text-share", "a text share's one file cannot be moved: replace it under the new name instead")
 		return
 	}
 	if v.Linked() && !h.moveAllowedInLinked(w, v, from, to) {
@@ -72,12 +72,12 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	// while the bytes are still at the old one, and serving one path from
 	// the other's bytes would be worse than an error the caller can retry.
 	// When the bytes refuse to move the rows follow them back, so a failed
-	// move leaves the drop exactly as it stood rather than listing a name
+	// move leaves the share exactly as it stood rather than listing a name
 	// nothing can serve.
 	//
 	// Nothing on disk at `from` is not a failure: a folder RECORD has no
 	// directory of its own, so a move of empty folders moves rows alone.
-	if err := h.fs.Rename(v.ID, from, to); err != nil && !errors.Is(err, dropfs.ErrNotFound) {
+	if err := h.fs.Rename(v.ID, from, to); err != nil && !errors.Is(err, sharefs.ErrNotFound) {
 		log.Printf("move %s %s to %s: %v", v.ID, from, to, err)
 		if _, back := h.db.MoveEntries(v.ID, to, from); back != nil {
 			log.Printf("move %s: returning the rows from %s to %s: %v", v.ID, to, from, back)
@@ -93,8 +93,8 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 // file cannot hold the folder a destination needs above it. The rows refuse
 // a destination that IS a file or lies beneath one; this is the other half
 // of that rule, which the route owns because merging is a decision about
-// what a drop's listing means rather than a constraint on a row.
-func moveDestinationTaken(v dropView, from, to string) (string, bool) {
+// what a share's listing means rather than a constraint on a row.
+func moveDestinationTaken(v shareView, from, to string) (string, bool) {
 	moving := map[string]bool{}
 	// Every folder a destination sits in, so a staying FILE at one of those
 	// paths is found by one lookup rather than a scan of the moves.
@@ -128,13 +128,13 @@ func moveDestinationTaken(v dropView, from, to string) (string, bool) {
 	return "", false
 }
 
-// moveAllowedInLinked refuses a move that touches what the drop's sources
-// serve: a linked entry at or beneath `from` (409 drop-linked), a linked
+// moveAllowedInLinked refuses a move that touches what the share's sources
+// serve: a linked entry at or beneath `from` (409 share-linked), a linked
 // entry standing at, beneath or above a destination (400 path-taken), and a
 // destination the source lists under that name (400 path-taken, the upload
 // rule, asked of `to` itself: every destination sits beneath it, and the
 // walked entries answer for those). Writes the refusal and answers false.
-func (h *handler) moveAllowedInLinked(w http.ResponseWriter, v dropView, from, to string) bool {
+func (h *handler) moveAllowedInLinked(w http.ResponseWriter, v shareView, from, to string) bool {
 	var dests []string
 	linkedPaths := make(map[string]bool)
 	for _, f := range v.Files {

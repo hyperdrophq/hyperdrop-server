@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"time"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 const (
 	// Interval is how often a pass runs.
 	Interval = 5 * time.Minute
-	// EmptyGrace is how long a drop with no committed file is left alone
+	// EmptyGrace is how long a share with no committed file is left alone
 	// before the sweep takes it as abandoned: long enough that a slow first
-	// upload, or a client that went offline mid-drop, is never mistaken for
+	// upload, or a client that went offline mid-share, is never mistaken for
 	// a crash.
 	EmptyGrace = time.Hour
 	// IncomingMaxAge is how long abandoned incoming staging survives: long
@@ -26,7 +26,7 @@ const (
 // Pass is one housekeeping run over a database and its file layer.
 type Pass struct {
 	DB  *metadb.DB
-	FS  *dropfs.FS
+	FS  *sharefs.FS
 	Now func() time.Time
 }
 
@@ -63,13 +63,13 @@ func (r Result) Lines() []string {
 	}
 	add(r.Reservations, nil, "dropped idle holds:", "reservation sweep")
 	add(r.Due, r.DueErr, "applied due changes:", "scheduled changes")
-	add(r.Expired, r.ExpiredErr, "removed expired drops:", "expiry sweep")
+	add(r.Expired, r.ExpiredErr, "removed expired shares:", "expiry sweep")
 	if r.StalledErr != nil {
 		out = append(out, fmt.Sprintf("stalled uploads: %v", r.StalledErr))
 	} else if r.StalledParts > 0 || r.StalledRows > 0 {
 		out = append(out, fmt.Sprintf("stalled uploads: dropped %d partial(s) and %d pending file(s)", r.StalledParts, r.StalledRows))
 	}
-	add(r.Empty, r.EmptyErr, "removed abandoned drops:", "empty sweep")
+	add(r.Empty, r.EmptyErr, "removed abandoned shares:", "empty sweep")
 	add(r.Incoming, nil, "removed abandoned staged files:", "incoming staging sweep")
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	if r.OptimizeErr != nil {
@@ -86,11 +86,11 @@ func (p *Pass) now() time.Time {
 }
 
 // Run performs one pass. Every step asks the database or memory whether it
-// has work and reads the disk only for the drops a query named, so a
-// volume with nothing due costs no syscalls under drops/ and a NAS disk
+// has work and reads the disk only for the shares a query named, so a
+// volume with nothing due costs no syscalls under shares/ and a NAS disk
 // can stay spun down between requests. Stalled uploads are swept before
-// empty drops, deliberately: removing a dead pending row is what leaves a
-// stalled upload's drop with nothing, and the empty sweep then removes it
+// empty shares, deliberately: removing a dead pending row is what leaves a
+// stalled upload's share with nothing, and the empty sweep then removes it
 // in the same pass rather than an hour later.
 func (p *Pass) Run() Result {
 	var r Result
@@ -106,21 +106,21 @@ func (p *Pass) Run() Result {
 	return r
 }
 
-// sweepExpired removes drops whose expiry has passed: rows first, under a
+// sweepExpired removes shares whose expiry has passed: rows first, under a
 // re-check inside the write transaction, then the directory.
 func (p *Pass) sweepExpired(now time.Time) (int, error) {
 	ids, err := p.DB.Expired(now)
 	if err != nil {
 		return 0, err
 	}
-	return p.removeDrops(ids, func(id string) (bool, error) { return p.DB.DeleteExpiredDrop(id, now) })
+	return p.removeShares(ids, func(id string) (bool, error) { return p.DB.DeleteExpiredShare(id, now) })
 }
 
-// removeDrops deletes each drop's rows through del, which re-tests the
+// removeShares deletes each share's rows through del, which re-tests the
 // sweep's condition inside its write transaction and answers false when it no
-// longer holds, and only then removes the drop's directory. It answers how
-// many drops went.
-func (p *Pass) removeDrops(ids []string, del func(id string) (bool, error)) (int, error) {
+// longer holds, and only then removes the share's directory. It answers how
+// many shares went.
+func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (int, error) {
 	n := 0
 	var errs []error
 	for _, id := range ids {
@@ -132,7 +132,7 @@ func (p *Pass) removeDrops(ids []string, del func(id string) (bool, error)) (int
 		if !ok {
 			continue
 		}
-		if err := p.FS.RemoveDrop(id); err != nil {
+		if err := p.FS.RemoveShare(id); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 			continue
 		}
@@ -146,7 +146,7 @@ func (p *Pass) removeDrops(ids []string, del func(id string) (bool, error)) (int
 // its row when its part has not been written for the window, or when a
 // final file already stands under files/ for it, which is a commit that
 // renamed the part in and then failed to record its row and so leaves
-// bytes nothing serves. The drop then stops telling visitors a file is
+// bytes nothing serves. The share then stops telling visitors a file is
 // still uploading when nothing is.
 //
 // Two rows stay. One whose part is fresh is a live upload. One with
@@ -154,7 +154,7 @@ func (p *Pass) removeDrops(ids []string, del func(id string) (bool, error)) (int
 // declared it may not have sent a byte yet, its slug may already be in a
 // link, and expiry and the empty sweep own it.
 func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
-	window := dropfs.AbandonedUploadWindow()
+	window := sharefs.AbandonedUploadWindow()
 	refs, err := p.DB.PendingFiles(now.Add(-window))
 	if err != nil {
 		return 0, 0, err
@@ -162,26 +162,26 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	var errs []error
 	for _, ref := range refs {
 		staged := false
-		if age, ok := p.FS.PartAge(ref.DropID, ref.Path); ok {
+		if age, ok := p.FS.PartAge(ref.ShareID, ref.Path); ok {
 			if age < window {
 				continue
 			}
 			staged = true
-		} else if _, err := p.FS.Stat(ref.DropID, ref.Path); err != nil {
+		} else if _, err := p.FS.Stat(ref.ShareID, ref.Path); err != nil {
 			continue
 		}
 		// The file goes before the row: a removal that fails leaves the row
 		// for the next pass to try again, where dropping the row first would
 		// strand the bytes with nothing naming them.
-		if err := p.FS.RemoveFile(ref.DropID, ref.Path); err != nil {
-			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.DropID, ref.Path, err))
+		if err := p.FS.RemoveFile(ref.ShareID, ref.Path); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
 			continue
 		}
 		if staged {
 			parts++
 		}
-		if err := p.DB.RemovePending(ref.DropID, ref.Path); err != nil {
-			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.DropID, ref.Path, err))
+		if err := p.DB.RemovePending(ref.ShareID, ref.Path); err != nil {
+			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
 			continue
 		}
 		rows++
@@ -189,26 +189,26 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	return parts, rows, errors.Join(errs...)
 }
 
-// sweepEmpty removes drops that never received a file, past the grace: a
-// catch waits empty by design, a linked drop holds no uploads by
-// construction, a drop with folder records is being built, and a drop with
+// sweepEmpty removes shares that never received a file, past the grace: an
+// inbox waits empty by design, a linked share holds no uploads by
+// construction, a share with folder records is being built, and a share with
 // fresh staging is a transfer that may still resume. The database re-tests
 // the first three inside the delete; the file layer answers the last.
 func (p *Pass) sweepEmpty(now time.Time) (int, error) {
-	// A migration import lands drop records before all their files, so an
-	// in-flight import looks exactly like a pile of abandoned empty drops.
+	// A migration import lands share records before all their files, so an
+	// in-flight import looks exactly like a pile of abandoned empty shares.
 	if p.FS.Importing() {
 		return 0, nil
 	}
 	cutoff := now.Add(-EmptyGrace)
-	ids, err := p.DB.EmptyDrops(cutoff)
+	ids, err := p.DB.EmptyShares(cutoff)
 	if err != nil {
 		return 0, err
 	}
-	return p.removeDrops(ids, func(id string) (bool, error) {
-		if p.FS.HasRecentPart(id, dropfs.AbandonedUploadWindow()) {
+	return p.removeShares(ids, func(id string) (bool, error) {
+		if p.FS.HasRecentPart(id, sharefs.AbandonedUploadWindow()) {
 			return false, nil
 		}
-		return p.DB.DeleteEmptyDrop(id, cutoff)
+		return p.DB.DeleteEmptyShare(id, cutoff)
 	})
 }

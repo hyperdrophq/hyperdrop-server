@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // thumbMaxBytes caps one gallery thumbnail. A 512 px JPEG at q0.72 is around
@@ -26,17 +26,17 @@ const thumbMaxBytes = 512 << 10
 const galleryMetaMaxBytes = 4 << 20
 
 // setThumb stores one file's gallery thumbnail:
-// PUT /api/drops/{id}/thumbs/{slug} with the raw JPEG as the body.
+// PUT /api/shares/{id}/thumbs/{slug} with the raw JPEG as the body.
 //
-// The slug must name a file this drop actually holds, which is what bounds
-// the number of thumbnails a drop can accumulate: without it a client could
+// The slug must name a file this share actually holds, which is what bounds
+// the number of thumbnails a share can accumulate: without it a client could
 // mint slugs forever and fill the directory with bytes no quota counts.
 //
 // The body must DECODE as a JPEG. The file layer is handed client-supplied
 // bytes it will later serve to strangers, and "it is a JPEG because the route
 // says so" is not a check.
 func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedDropMeta(w, r)
+	v, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}
@@ -46,17 +46,17 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 			"thumbnail too large (limit 512 KB)")
 		return
 	}
-	if !h.dropHoldsSlug(v, r.PathValue("slug")) {
-		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this drop")
+	if !h.shareHoldsSlug(v, r.PathValue("slug")) {
+		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
 		return
 	}
 	// The file layer checks the slug's shape and that the bytes decode as a
 	// JPEG, because three writers reach the same file and a check in a route
 	// body is a check the other two skip.
 	switch err := h.fs.SetThumb(v.ID, r.PathValue("slug"), data); {
-	case errors.Is(err, dropfs.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this drop")
-	case errors.Is(err, dropfs.ErrBadRequest):
+	case errors.Is(err, sharefs.ErrNotFound):
+		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
+	case errors.Is(err, sharefs.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, "a thumbnail must be a non-empty JPEG")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -65,11 +65,11 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// dropHoldsSlug reports whether a slug names one of this drop's files. The
-// file rows answer first and answer for a drop of any size, the view's own
+// shareHoldsSlug reports whether a slug names one of this share's files. The
+// file rows answer first and answer for a share of any size, the view's own
 // list second: a LINKED entry's slug is minted beside the walk rather than
 // stored as a file row, so the walk is the only place that names it.
-func (h *handler) dropHoldsSlug(v dropView, slug string) bool {
+func (h *handler) shareHoldsSlug(v shareView, slug string) bool {
 	if _, err := h.db.ResolveSlug(v.ID, slug); err == nil {
 		return true
 	}
@@ -88,21 +88,21 @@ type galleryMetaIn struct {
 	TakenAt    *time.Time `json:"takenAt"`
 }
 
-// setGallery records a drop's gallery metadata: PUT /api/drops/{id}/gallery.
+// setGallery records a share's gallery metadata: PUT /api/shares/{id}/gallery.
 //
 // The write MERGES by slug (metadb.SetGallery): files join a gallery a batch at
 // a time, and a client knows only the batch it just measured, so a wholesale
 // write would erase the dimensions and dates of everything already there. A
-// row is pruned where its entry leaves the drop or hands its slug on, never
+// row is pruned where its entry leaves the share or hands its slug on, never
 // here.
 //
-// Items naming a slug this drop does not hold are DROPPED rather than
+// Items naming a slug this share does not hold are DROPPED rather than
 // refused, and the response reports how many: a client that uploads metadata
 // for a file whose upload failed should not lose the metadata for every file
 // that worked. Nothing the client sent is stored verbatim; the map is rebuilt
 // from validated fields, because the gallery page renders it.
 func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedDrop(w, r)
+	v, _, ok := h.ownedShare(w, r)
 	if !ok {
 		return
 	}
@@ -126,7 +126,7 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 	items := make(map[string]metadb.GalleryItem, len(req.Items))
 	dropped := 0
 	for _, in := range req.Items {
-		if !dropfs.ValidSlug(in.Slug) || !held[in.Slug] {
+		if !sharefs.ValidSlug(in.Slug) || !held[in.Slug] {
 			dropped++
 			continue
 		}
@@ -139,7 +139,7 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.db.SetGallery(v.ID, items); err != nil {
 		if errors.Is(err, metadb.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "drop not found")
+			writeError(w, http.StatusNotFound, "share not found")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -173,17 +173,17 @@ func clampDuration(v int) int {
 
 // thumbImage serves one gallery thumbnail: GET /thumb/{id}/{slug}.
 //
-// The gate is /view's, not /card's: a thumbnail is a view of the drop's
-// CONTENT, so a protected drop's thumbnails are behind its password, and
-// visibleDrop keeps an expired drop, a suspended owner and a catch
+// The gate is /view's, not /card's: a thumbnail is a view of the share's
+// CONTENT, so a protected share's thumbnails are behind its password, and
+// visibleShare keeps an expired share, a suspended owner and an inbox
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
-	// The META read, not the whole drop: a gallery fires one of these per
-	// file, and nothing here needs the file list or a linked drop's walk.
-	// dropfs.ValidSlug (inside Thumb) is what bounds the path, and a tile
+	// The META read, not the whole share: a gallery fires one of these per
+	// file, and nothing here needs the file list or a linked share's walk.
+	// sharefs.ValidSlug (inside Thumb) is what bounds the path, and a tile
 	// whose file was deleted is deleted with it, so the slug does not have to
-	// be re-checked against the drop on every read.
-	v, ok := h.loadPublicDropVia(w, r, h.viewMeta)
+	// be re-checked against the share on every read.
+	v, ok := h.loadPublicShareVia(w, r, h.viewMeta)
 	if !ok {
 		return
 	}
@@ -195,7 +195,7 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	noIndex(w)
-	// A protected drop's picture must never sit in a shared cache, where the
+	// A protected share's picture must never sit in a shared cache, where the
 	// next request for the same URL would be answered without the cookie.
 	if v.PasswordHash != "" {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -208,8 +208,8 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 // Batched sidecars: a whole gallery's tiles in ONE request as a tar.
 //
 // One request per tile costs a request, a meta read and a notification each,
-// which a 1,500-photo gallery pays 1,500 times over after the drop has
-// already committed. Reading the drop ONCE and writing N tiles pays it once.
+// which a 1,500-photo gallery pays 1,500 times over after the share has
+// already committed. Reading the share ONCE and writing N tiles pays it once.
 //
 // It is the same trade `/batch` makes for small files, and deliberately not a
 // replacement for the per-slug PUT: adding one file to an existing gallery
@@ -224,7 +224,7 @@ const (
 )
 
 // sidecarBatchResult reports what landed. Refused entries (a name that is
-// not a tile's, a tile naming no file in this drop, bytes that are not a
+// not a tile's, a tile naming no file in this share, bytes that are not a
 // JPEG) are SKIPPED and named rather than failing the request: a
 // gallery's tiles are decoration, and losing every good one because of a
 // single bad entry would be the wrong trade.
@@ -234,19 +234,19 @@ type sidecarBatchResult struct {
 	Error   string   `json:"error,omitempty"`
 }
 
-// readSidecarTar unpacks a tar of gallery tiles into one drop, naming each
+// readSidecarTar unpacks a tar of gallery tiles into one share, naming each
 // entry's slug with `slug`, which is what lets the thumbnail route speak
 // bare slugs while the restore and migration routes speak archive names.
 // An entry whose name yields no slug is skipped, so a caller that sends a
 // name this route does not understand loses that entry and nothing else.
 //
-// `holds` decides whether a slug names one of this drop's files, which is
-// what bounds the number of tiles a drop can accumulate: without it a client
+// `holds` decides whether a slug names one of this share's files, which is
+// what bounds the number of tiles a share can accumulate: without it a client
 // could mint slugs forever and fill the directory with bytes no quota counts.
 // A free function taking the file layer rather than a handler method: the
 // three callers (thumbs, restore, migration import) live on different types,
 // and the file layer is all it ever needed.
-func readSidecarTar(fs *dropfs.FS, w http.ResponseWriter, r *http.Request, dropID string,
+func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shareID string,
 	holds func(slug string) bool, slug func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
@@ -298,7 +298,7 @@ func readSidecarTar(fs *dropfs.FS, w http.ResponseWriter, r *http.Request, dropI
 		}
 		name := slug(hdr)
 		if name == "" || int64(entry.Len()) > thumbMaxBytes || !holds(name) ||
-			fs.SetThumb(dropID, name, entry.Bytes()) != nil {
+			fs.SetThumb(shareID, name, entry.Bytes()) != nil {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}
@@ -309,10 +309,10 @@ func readSidecarTar(fs *dropfs.FS, w http.ResponseWriter, r *http.Request, dropI
 
 // setThumbBatch takes a tar of <slug>.jpg entries.
 func (h *handler) setThumbBatch(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedDropMeta(w, r)
+	v, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}
-	readSidecarTar(h.fs, w, r, v.ID, func(slug string) bool { return h.dropHoldsSlug(v, slug) },
+	readSidecarTar(h.fs, w, r, v.ID, func(slug string) bool { return h.shareHoldsSlug(v, slug) },
 		func(hdr *tar.Header) string { return strings.TrimSuffix(path.Base(hdr.Name), ".jpg") })
 }

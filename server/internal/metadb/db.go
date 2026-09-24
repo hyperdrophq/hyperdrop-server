@@ -56,8 +56,8 @@ func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 // subcommands (checkschema, checkdb, admins, resetadmin, reset2fa) use it
 // because the provisioner runs them while the previous server still serves
 // the volume, and a rollback restarts that server against whatever stamp it
-// finds. A *DB opened this way answers the account tables, whose shape every
-// stamp the ladder knows shares; a drops read against an unupgraded volume
+// finds. A *DB opened this way answers the account tables, whose shape is the
+// same at every stamp the ladder knows; a shares-table read against an unupgraded volume
 // fails on the columns it lacks.
 func OpenAsIs(dataDir string) (*DB, error) { return open(dataDir, false) }
 
@@ -194,7 +194,7 @@ func scanStrings(rows *sql.Rows) ([]string, error) {
 }
 
 // Subscribe returns a channel that receives one value after any commit that
-// changed drops, and a cancel func. Wakes coalesce: a subscriber that has not
+// changed shares, and a cancel func. Wakes coalesce: a subscriber that has not
 // drained its channel gets one pending wake, and the writer never blocks.
 func (db *DB) Subscribe() (<-chan struct{}, func()) {
 	ch := make(chan struct{}, 1)

@@ -65,8 +65,8 @@ func TestCreateUserValidation(t *testing.T) {
 func TestListUsersIncludesUsage(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
-	id := createDropAs(t, h, alice, `{"name":"x"}`)
-	doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", alice, "1234")
+	id := createShareAs(t, h, alice, `{"name":"x"}`)
+	doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", alice, "1234")
 
 	rec := doReq(t, h, "GET", "/api/users", testToken, "")
 	var out struct {
@@ -217,20 +217,20 @@ func TestAnEmptyPasswordFieldChangesNothing(t *testing.T) {
 	}
 }
 
-func TestDeleteUserRemovesTheirDrops(t *testing.T) {
+func TestDeleteUserRemovesTheirShares(t *testing.T) {
 	h, um, st := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
-	aliceDrop := createDropAs(t, h, alice, `{"name":"hers"}`)
-	adminDrop := createDropAs(t, h, testToken, `{"name":"mine"}`)
+	aliceShare := createShareAs(t, h, alice, `{"name":"hers"}`)
+	adminShare := createShareAs(t, h, testToken, `{"name":"mine"}`)
 
 	if rec := doReq(t, h, "DELETE", "/api/users/alice", testToken, ""); rec.Code != 204 {
 		t.Fatalf("delete user: %d %s", rec.Code, rec.Body)
 	}
-	if _, err := st.DB.Drop(aliceDrop); err == nil {
-		t.Fatal("alice's drop survived her deletion")
+	if _, err := st.DB.Share(aliceShare); err == nil {
+		t.Fatal("alice's share survived her deletion")
 	}
-	if _, err := st.DB.Drop(adminDrop); err != nil {
-		t.Fatalf("admin's drop deleted too: %v", err)
+	if _, err := st.DB.Share(adminShare); err != nil {
+		t.Fatalf("admin's share deleted too: %v", err)
 	}
 	if rec := doReq(t, h, "GET", "/api/users/alice", testToken, ""); rec.Code != 404 {
 		t.Fatalf("deleted user still listed: %d", rec.Code)

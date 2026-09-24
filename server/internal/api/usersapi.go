@@ -46,8 +46,8 @@ type userSettingsReq struct {
 	// absent as "user").
 	Role *string `json:"role"`
 	// ConfirmRevoke accepts the revoke a narrower allowlist (or a demotion)
-	// causes on the account's existing linked drops; without it such an
-	// edit is refused 409 revokes-drops with the list of what would be lost.
+	// causes on the account's existing linked shares; without it such an
+	// edit is refused 409 revokes-shares with the list of what would be lost.
 	ConfirmRevoke bool `json:"confirmRevoke"`
 }
 
@@ -228,7 +228,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if len(losses) > 0 && !req.ConfirmRevoke {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error": "this change takes folders away that the account has already shared; confirm to unpublish them",
-			"code":  "revokes-drops", "drops": losses})
+			"code":  "revokes-shares", "shares": losses})
 		return
 	}
 	u, err := h.db.UpdateUserAccess(name, s, flips)
@@ -257,7 +257,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// deleteUser removes the account AND all its drops, bytes included.
+// deleteUser removes the account AND all its shares, bytes included.
 func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == reqUser(r).Username {
@@ -271,15 +271,15 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// The drops go first: an account that still owns one cannot be
+	// The shares go first: an account that still owns one cannot be
 	// deleted at all.
-	if err := h.deleteUserDrops(name); err != nil {
+	if err := h.deleteUserShares(name); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := h.db.DeleteUser(name); errors.Is(err, metadb.ErrConflict) {
-		writeErrorCode(w, http.StatusConflict, "user-has-drops",
-			"this account still owns drops")
+		writeErrorCode(w, http.StatusConflict, "user-has-shares",
+			"this account still owns shares")
 		return
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -288,27 +288,27 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// deleteUserDrops removes every drop the account owns, ordinary ones and
-// catches alike, rows before bytes. Each pass re-reads the first page, so
+// deleteUserShares removes every share the account owns, ordinary ones and
+// inboxes alike, rows before bytes. Each pass re-reads the first page, so
 // the loop shortens by a page per round and needs no cursor.
-func (h *handler) deleteUserDrops(name string) error {
-	for _, kind := range []string{"", kindCatch} {
+func (h *handler) deleteUserShares(name string) error {
+	for _, kind := range []string{"", kindInbox} {
 		for {
 			page, err := h.db.List(metadb.ListQuery{Owner: name, Kind: kind, MaxFiles: 1})
 			if err != nil {
 				return err
 			}
-			if len(page.Drops) == 0 {
+			if len(page.Shares) == 0 {
 				break
 			}
-			for _, d := range page.Drops {
-				if err := h.db.DeleteDrop(d.ID); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+			for _, d := range page.Shares {
+				if err := h.db.DeleteShare(d.ID); err != nil && !errors.Is(err, metadb.ErrNotFound) {
 					return err
 				}
-				// The rows are gone, so the drop is gone; a directory left
+				// The rows are gone, so the share is gone; a directory left
 				// behind is the boot orphan pass's to remove.
-				if err := h.fs.RemoveDrop(d.ID); err != nil {
-					log.Printf("delete user %s: removing drop %s: %v", name, d.ID, err)
+				if err := h.fs.RemoveShare(d.ID); err != nil {
+					log.Printf("delete user %s: removing share %s: %v", name, d.ID, err)
 				}
 			}
 		}

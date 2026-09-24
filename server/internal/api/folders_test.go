@@ -8,31 +8,31 @@ import (
 
 func mkdirReq(t *testing.T, h http.Handler, id, token, rel string) (int, string) {
 	t.Helper()
-	rec := doReq(t, h, "POST", "/api/drops/"+id+"/folders", token, `{"path":"`+rel+`"}`)
+	rec := doReq(t, h, "POST", "/api/shares/"+id+"/folders", token, `{"path":"`+rel+`"}`)
 	return rec.Code, rec.Body.String()
 }
 
 func rmdirReq(t *testing.T, h http.Handler, id, token, rel string) (int, string) {
 	t.Helper()
-	rec := doReq(t, h, "DELETE", "/api/drops/"+id+"/folders/"+rel, token, "")
+	rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/folders/"+rel, token, "")
 	return rec.Code, rec.Body.String()
 }
 
-// A created folder appears in the drop view, in every read of the drop,
+// A created folder appears in the share view, in every read of the share,
 // and a delete takes it out again.
 func TestCreateAndDeleteFolder(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "docs")
+	id := createShare(t, h, "docs")
 	uploadGetSlug(t, h, id, "a.txt", "aaa")
 	code, body := mkdirReq(t, h, id, testToken, "drafts")
 	if code != http.StatusOK || !strings.Contains(body, `"folders":["drafts"]`) {
 		t.Fatalf("create = %d %s", code, body)
 	}
-	rec := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), `"folders":["drafts"]`) {
-		t.Errorf("drop read lacks the folder: %s", rec.Body.String())
+		t.Errorf("share read lacks the folder: %s", rec.Body.String())
 	}
-	rec = doReq(t, h, "GET", "/api/drops", testToken, "")
+	rec = doReq(t, h, "GET", "/api/shares", testToken, "")
 	if !strings.Contains(rec.Body.String(), `"folders":["drafts"]`) {
 		t.Errorf("listing row lacks the folder: %s", rec.Body.String())
 	}
@@ -46,9 +46,9 @@ func TestFolderRouteRefusals(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
 	bob := seedUser(t, um, "bob")
-	id := createDropAs(t, h, alice, `{"name":"docs","files":[]}`)
+	id := createShareAs(t, h, alice, `{"name":"docs","files":[]}`)
 	for _, rel := range []string{"a.txt", "docs/b.txt"} {
-		if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/"+rel, alice, "x"); rec.Code != 201 {
+		if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+rel, alice, "x"); rec.Code != 201 {
 			t.Fatalf("upload %s = %d", rel, rec.Code)
 		}
 	}
@@ -60,7 +60,7 @@ func TestFolderRouteRefusals(t *testing.T) {
 		code             int
 		want             string
 	}{
-		{"someone else's drop", bob, "x", 404, "not-found"},
+		{"someone else's share", bob, "x", 404, "not-found"},
 		{"a file's path", alice, "a.txt", 400, "path-taken"},
 		{"beneath a file", alice, "a.txt/x", 400, "path-taken"},
 		{"a folder files imply", alice, "docs", 400, "path-taken"},
@@ -78,7 +78,7 @@ func TestFolderRouteRefusals(t *testing.T) {
 		code             int
 		want             string
 	}{
-		{"someone else's drop", bob, "drafts", 404, "not-found"},
+		{"someone else's share", bob, "drafts", 404, "not-found"},
 		{"a folder holding a file", alice, "docs", 409, "not-empty"},
 		{"no record", alice, "never", 404, "not-found"},
 	} {
@@ -87,31 +87,31 @@ func TestFolderRouteRefusals(t *testing.T) {
 			t.Errorf("delete %s: %d %s, want %d %s", tc.name, code, body, tc.code, tc.want)
 		}
 	}
-	if rec := doReq(t, h, "POST", "/api/drops/"+id+"/folders", alice, "{"); rec.Code != 400 {
+	if rec := doReq(t, h, "POST", "/api/shares/"+id+"/folders", alice, "{"); rec.Code != 400 {
 		t.Errorf("bad json = %d", rec.Code)
 	}
 }
 
-// A catch holds no folders.
-func TestCatchRefusesFolders(t *testing.T) {
+// An inbox holds no folders.
+func TestInboxRefusesFolders(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken, `{"name":"inbox","catch":true}`)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"inbox","receive":true}`)
 	if rec.Code != 201 {
-		t.Fatalf("create catch = %d %s", rec.Code, rec.Body)
+		t.Fatalf("create inbox = %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &out)
-	if code, body := mkdirReq(t, h, out.ID, testToken, "x"); code != 400 || !strings.Contains(body, "catch") {
-		t.Errorf("create on a catch = %d %s", code, body)
+	if code, body := mkdirReq(t, h, out.ID, testToken, "x"); code != 400 || !strings.Contains(body, "receive") {
+		t.Errorf("create on an inbox = %d %s", code, body)
 	}
 }
 
 // The wire rule: a decomposed spelling creates the NFC folder.
 func TestCreateFolderNormalizesThePath(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "docs")
+	id := createShare(t, h, "docs")
 	uploadGetSlug(t, h, id, "a.txt", "a")
 	code, body := mkdirReq(t, h, id, testToken, "café")
 	if code != 200 || !strings.Contains(body, `"folders":["café"]`) {
@@ -122,10 +122,10 @@ func TestCreateFolderNormalizesThePath(t *testing.T) {
 	}
 }
 
-// A name the drop's source already lists is the source's.
+// A name the share's source already lists is the source's.
 func TestCreateFolderRespectsTheSource(t *testing.T) {
 	h, _, _ := linkedTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"sources":["photo/2024"],"files":[],"name":"mix"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)

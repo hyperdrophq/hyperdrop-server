@@ -7,14 +7,14 @@ import (
 	"time"
 )
 
-// Composing a linked drop's listing: a drop whose content is a folder or a
+// Composing a linked share's listing: a share whose content is a folder or a
 // file already on the server's own disk stores no bytes and keeps no entries
 // log, so its file list is a walk of its sources taken on every read, minus
 // what each source is set to show. This file holds that composition, the one
 // refusal a source imposes on an upload's name, and the open of a single
 // entry's bytes, all of them reading the sources through the roots alone.
 
-// SourceSpec is one source of a linked drop and what it shows of its walk:
+// SourceSpec is one source of a linked share and what it shows of its walk:
 // Fixed nil is live (whatever the folder holds), non-nil is only those
 // paths; Hidden applies either way, prefix-matched on a segment boundary.
 // Paths are source-relative.
@@ -24,7 +24,7 @@ type SourceSpec struct {
 	Hidden []string
 	// Revoked marks a source the owner's allowlist no longer covers: it is
 	// walked, collided against and opened as if it were not there, while
-	// still counting toward how many sources the drop lists under.
+	// still counting toward how many sources the share lists under.
 	Revoked bool
 }
 
@@ -57,7 +57,7 @@ type Listing struct {
 // folder's entries list under the folder's base name and a file source
 // lists as itself; one source lists bare. A source that cannot be read is
 // skipped like an unreadable subfolder; readable is false only when no
-// source could be read, which is what marks a drop unavailable.
+// source could be read, which is what marks a share unavailable.
 func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable bool) {
 	for _, spec := range specs {
 		if len(l.Entries) >= max {
@@ -85,7 +85,7 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 		l.Truncated = l.Truncated || more
 		// What this source SHOWS of what it holds, applied on the
 		// source-relative names the filter is written in, before a
-		// several-source drop prefixes them.
+		// several-source share prefixes them.
 		if spec.filtered() {
 			shown := Filtered(spec, entries)
 			if l.State == nil {
@@ -106,7 +106,7 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 }
 
 // resolve answers the spec rel belongs to and the path inside that source.
-// A drop of one source is the whole of rel; prefixed, rel's first segment
+// A share of one source is the whole of rel; prefixed, rel's first segment
 // names the source by its base name and the rest is the path inside it, so
 // an empty inner names the source's own listing entry.
 func resolve(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, bool) {
@@ -129,7 +129,7 @@ func resolve(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string,
 // beneath, something a source serves live: rel names an entry the source
 // holds exactly, or a proper prefix of rel is a FILE the source holds. A
 // folder the source holds is open: an upload inside it lists beside the
-// folder's own files. prefixed says the drop lists each source under its
+// folder's own files. prefixed says the share lists each source under its
 // base name; then rel's first segment picks the source and the rest is the
 // path inside it, a name no source has is free, and a file source's own
 // name and anything below it are taken. A hidden segment collides with
@@ -208,8 +208,8 @@ func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os
 	target := path.Join(sub, inner)
 	if !st.IsDir() {
 		// A source that is one FILE lists under its base name, which is the
-		// only relpath it can serve: naming it is what the drop is for. A
-		// prefixed drop spent that name on the first segment.
+		// only relpath it can serve: naming it is what the share is for. A
+		// prefixed share spent that name on the first segment.
 		want := path.Base(sub)
 		if prefixed {
 			want = ""

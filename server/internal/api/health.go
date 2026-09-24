@@ -13,7 +13,7 @@ import (
 	"fmt"
 
 	"hyperdrop/server/internal/bytefmt"
-	"hyperdrop/server/internal/dropfs"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // Health levels, ordered: a verdict takes the worst of its signals.
@@ -81,11 +81,11 @@ func evaluateHealth(in healthInputs) healthVerdict {
 		switch {
 		case in.FreeBytes < in.ReserveBytes:
 			add(healthCritical, reasonDiskLow, fmt.Sprintf(
-				"only %s of disk left, below the %s this server keeps free: new drops are being refused",
+				"only %s of disk left, below the %s this server keeps free: new shares are being refused",
 				byteText(in.FreeBytes), byteText(in.ReserveBytes)))
 		case float64(in.FreeBytes) < float64(in.ReserveBytes)*diskWarnReserveMultiple:
 			add(healthWarn, reasonDiskLow, fmt.Sprintf(
-				"%s of disk left. Below %s, this server stops accepting drops",
+				"%s of disk left. Below %s, this server stops accepting shares",
 				byteText(in.FreeBytes), byteText(in.ReserveBytes)))
 		}
 	}
@@ -109,11 +109,11 @@ func evaluateHealth(in healthInputs) healthVerdict {
 // byteText renders a size the way a person reads one: decimal units (1000).
 // Kept here rather than borrowed from the client so a server message never
 // depends on which client is asking. humanSize (listing.go) is the binary
-// twin; both drop formatBytes.
+// twin; both share formatBytes.
 func byteText(n int64) string { return bytefmt.Decimal(n) }
 
 // health gathers the live numbers and evaluates them.
-func (h *handler) healthVerdict(sp dropfs.Space, memTotal, memAvail int64) healthVerdict {
+func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) healthVerdict {
 	return evaluateHealth(healthInputs{
 		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,
 		MemTotal: memTotal, MemAvailable: memAvail,

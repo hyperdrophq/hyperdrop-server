@@ -1,6 +1,6 @@
 // Package api wires the HyperDrop server's HTTP routes: the /api surface
 // used by client apps (login-minted per-user bearer tokens) and the public
-// drop routes. Self-hosted VPS only: the rows live in a local database and
+// share routes. Self-hosted VPS only: the rows live in a local database and
 // the bytes on the local filesystem.
 package api
 
@@ -25,20 +25,20 @@ import (
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
-	"hyperdrop/server/internal/dropfs"
-	"hyperdrop/server/internal/dropid"
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/livedrop"
+	"hyperdrop/server/internal/liveshare"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/shareid"
 )
 
 type handler struct {
 	// db holds the rows, fs the bytes, roots the server folders a linked
-	// drop may point at (nil disables linked drops).
+	// share may point at (nil disables linked shares).
 	db      *metadb.DB
-	fs      *dropfs.FS
+	fs      *sharefs.FS
 	roots   *linked.Roots
 	version string
 	dom     *domain.Manager
@@ -55,30 +55,30 @@ type handler struct {
 	// from the box. Held as the struct it arrived in, so the fields cannot
 	// drift apart from Deployment's.
 	dep Deployment
-	// dl counts the byte-serving requests in flight per drop, so an owner
-	// about to change a drop can be told someone is pulling it right now.
+	// dl counts the byte-serving requests in flight per share, so an owner
+	// about to change a share can be told someone is pulling it right now.
 	dl *downloads
 	// speedTestBusy holds the one upload-probe slot (speedtest.go): two
 	// probes at once would measure each other.
 	speedTestBusy atomic.Bool
-	// watch is the long-poll surface behind the app's live drop list: what
+	// watch is the long-poll surface behind the app's live share list: what
 	// woke, what changed, and how many connections one account may park. Four
 	// fields that only ever move together, and only watch.go and
-	// dropschanges.go read them.
+	// shareschanges.go read them.
 	watch watchState
-	// liveDropReg holds relay-only drops (server/internal/livedrop): visibleDrop
-	// falls back to it, so a live drop answers every public route with no
-	// second implementation. liveDropPollPark overrides the 20 s job-poll park
+	// liveShareReg holds relay-only shares (server/internal/liveshare): visibleShare
+	// falls back to it, so a live share answers every public route with no
+	// second implementation. liveSharePollPark overrides the 20 s job-poll park
 	// in tests.
-	liveDropReg      *livedrop.Registry
-	liveDropPollPark time.Duration
+	liveShareReg      *liveshare.Registry
+	liveSharePollPark time.Duration
 	// hevc remembers where each movie's `hev1` sample entries are, so the
 	// public view route scans a header once rather than per visitor.
 	hevc hevcCache
-	// claims holds the catch uploads in flight, so a second sender's
+	// claims holds the inbox uploads in flight, so a second sender's
 	// colliding name is renamed rather than overwriting the first
-	// (catchclaims.go).
-	claims *catchClaims
+	// (inboxclaims.go).
+	claims *inboxClaims
 	// visits holds the public reads not yet written as visitor rows (visits.go).
 	visits *visitTracker
 }
@@ -105,12 +105,12 @@ type Server struct {
 	drainOnce sync.Once
 }
 
-// Drain releases every parked long-poll (the drop watch and the stream job
+// Drain releases every parked long-poll (the share watch and the stream job
 // polls) and makes later ones answer immediately. It also writes every visit
 // still pending, so a shutdown loses none.
 func (s *Server) Drain() {
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
-	s.h.liveDropReg.Drain()
+	s.h.liveShareReg.Drain()
 	s.h.visits.close()
 }
 
@@ -164,7 +164,7 @@ func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.
 		sessions: migrate.NewSessionStore(filepath.Join(dep.DataDir, "migrate-session.json")),
 	}
 	// A destination that restarted mid-import must not let its sweepers resume
-	// before the migration finishes: they would eat the half-imported drops.
+	// before the migration finishes: they would eat the half-imported shares.
 	if _, open := h.mig.sessions.Current(); open {
 		b.FS.SetImporting(true)
 	}
@@ -176,16 +176,16 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	if upd != nil && dom != nil {
 		upd.Connected = dom.Adopt
 	}
-	// A live drop and a stored drop mint IDs from the same dropid.NewID
+	// A live share and a stored share mint IDs from the same shareid.NewID
 	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
-	// but not impossible) would make the live drop unreachable forever:
-	// visibleDrop checks the database FIRST, so the id would always resolve
-	// to the pre-existing stored drop and the relay registry's own copy would
-	// never be consulted. newLiveDropID loops past any id the database
-	// already holds; see its doc comment (livedropapi.go) for the testable
+	// but not impossible) would make the live share unreachable forever:
+	// visibleShare checks the database FIRST, so the id would always resolve
+	// to the pre-existing stored share and the relay registry's own copy would
+	// never be consulted. newLiveShareID loops past any id the database
+	// already holds; see its doc comment (liveshareapi.go) for the testable
 	// shape.
-	liveDropIDExists := func(id string) bool {
-		_, err := b.DB.DropCapped(id, 1)
+	liveShareIDExists := func(id string) bool {
+		_, err := b.DB.ShareCapped(id, 1)
 		return err == nil
 	}
 	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
@@ -198,10 +198,10 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
 			drain:    make(chan struct{}),
 		},
-		claims: newCatchClaims(),
-		liveDropReg: livedrop.NewRegistry(livedrop.Config{
-			Grace: liveDropGraceFromEnv(), NewID: newLiveDropID(dropid.NewID, liveDropIDExists),
-			NewSlug: dropid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerDrop,
+		claims: newInboxClaims(),
+		liveShareReg: liveshare.NewRegistry(liveshare.Config{
+			Grace: liveShareGraceFromEnv(), NewID: newLiveShareID(shareid.NewID, liveShareIDExists),
+			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,
 		}),
 		visits: newVisitTracker(b.DB),
 	}
@@ -222,7 +222,7 @@ func (h *handler) routes() http.Handler {
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the
 	// way a password change does. Literal segment before the {id} wildcard,
-	// same ServeMux rule as /api/drops/watch. The revoke is wrapped in
+	// same ServeMux rule as /api/shares/watch. The revoke is wrapped in
 	// refuseReadOnly like the password change: a revocation accepted during
 	// a migration freeze would be silently undone by the cutover's account
 	// re-sync, and a revocation that comes back is worse than a 409.
@@ -249,17 +249,17 @@ func (h *handler) routes() http.Handler {
 	// inside the handler (password + a second factor), because it grants root
 	// on the box and a bearer token alone must not.
 	mux.Handle("POST /api/server/update", h.adminWrite(h.updateServer))
-	mux.Handle("POST /api/drops", h.write(h.createDrop))
-	mux.Handle("GET /api/drops", h.read(h.listDrops))
+	mux.Handle("POST /api/shares", h.write(h.createShare))
+	mux.Handle("GET /api/shares", h.read(h.listShares))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
 	// regardless of registration order (pinned by a test).
-	mux.Handle("GET /api/drops/watch", h.auth(h.watchDrops))
-	mux.Handle("GET /api/drops/changes", h.read(h.dropChanges))
-	// Literal segments, same ServeMux rule as /watch: POST /api/drops/{id}
+	mux.Handle("GET /api/shares/watch", h.auth(h.watchShares))
+	mux.Handle("GET /api/shares/changes", h.read(h.shareChanges))
+	// Literal segments, same ServeMux rule as /watch: POST /api/shares/{id}
 	// does not exist, but a future one must not swallow these.
-	mux.Handle("POST /api/drops/delete", h.write(h.deleteDrops))
-	mux.Handle("POST /api/drops/edit", h.write(h.editDrops))
-	mux.Handle("GET /api/drops/{id}", h.read(h.getDrop))
+	mux.Handle("POST /api/shares/delete", h.write(h.deleteShares))
+	mux.Handle("POST /api/shares/edit", h.write(h.editShares))
+	mux.Handle("GET /api/shares/{id}", h.read(h.getShare))
 	mux.Handle("GET /api/sources", h.read(h.listSources))
 	mux.Handle("GET /api/sources/browse", h.read(h.browseSource))
 	mux.Handle("GET /api/sources/file", h.read(h.serveSource))
@@ -271,36 +271,36 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/restore/preflight", h.write(h.restorePreflight))
 	mux.Handle("POST /api/restore/blobs/missing", h.auth(h.restoreBlobsMissing))
 	mux.Handle("PUT /api/restore/blobs/{hash}", h.write(h.restorePutBlob))
-	mux.Handle("PUT /api/restore/drops/{id}", h.write(h.restorePutDrop))
-	mux.Handle("PUT /api/restore/drops/{id}/sidecars", h.write(h.restorePutSidecars))
-	mux.Handle("PUT /api/drops/{id}/files/{path...}", h.write(h.uploadFile))
-	mux.Handle("DELETE /api/drops/{id}/files/{path...}", h.write(h.deleteFile))
-	mux.Handle("POST /api/drops/{id}/move", h.write(h.moveFile))
-	mux.Handle("POST /api/drops/{id}/folders", h.write(h.createFolder))
-	mux.Handle("DELETE /api/drops/{id}/folders/{path...}", h.write(h.deleteFolder))
-	mux.Handle("POST /api/drops/{id}/batch", h.write(h.uploadBatch))
-	mux.Handle("PUT /api/drops/{id}/poster", h.write(h.setPoster))
-	// A media drop's gallery sidecars. Neither is a file entry, so both
+	mux.Handle("PUT /api/restore/shares/{id}", h.write(h.restorePutShare))
+	mux.Handle("PUT /api/restore/shares/{id}/sidecars", h.write(h.restorePutSidecars))
+	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.write(h.uploadFile))
+	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.write(h.deleteFile))
+	mux.Handle("POST /api/shares/{id}/move", h.write(h.moveFile))
+	mux.Handle("POST /api/shares/{id}/folders", h.write(h.createFolder))
+	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.write(h.deleteFolder))
+	mux.Handle("POST /api/shares/{id}/batch", h.write(h.uploadBatch))
+	mux.Handle("PUT /api/shares/{id}/poster", h.write(h.setPoster))
+	// A media share's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
-	mux.Handle("POST /api/drops/{id}/thumbs", h.write(h.setThumbBatch))
-	mux.Handle("PUT /api/drops/{id}/thumbs/{slug}", h.write(h.setThumb))
-	mux.Handle("PUT /api/drops/{id}/gallery", h.write(h.setGallery))
-	mux.Handle("GET /api/downloads", h.auth(h.dropDownloads))
-	mux.Handle("GET /api/drops/{id}/poster", h.auth(h.posterForOwner))
-	mux.Handle("GET /api/drops/{id}/uploads/{path...}", h.auth(h.uploadStatus))
-	mux.Handle("PATCH /api/drops/{id}", h.write(h.updateDrop))
-	mux.Handle("DELETE /api/drops/{id}", h.write(h.deleteDrop))
-	// Live Drops (server/internal/livedrop): relay-only, nothing lands on disk.
-	// Creation is wrapped in refuseReadOnly like every other drop mint: a
+	mux.Handle("POST /api/shares/{id}/thumbs", h.write(h.setThumbBatch))
+	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.write(h.setThumb))
+	mux.Handle("PUT /api/shares/{id}/gallery", h.write(h.setGallery))
+	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
+	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
+	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
+	mux.Handle("PATCH /api/shares/{id}", h.write(h.updateShare))
+	mux.Handle("DELETE /api/shares/{id}", h.write(h.deleteShare))
+	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
+	// Creation is wrapped in refuseReadOnly like every other share mint: a
 	// migrating source must not hand out links about to move. The job routes
-	// and DELETE are NOT wrapped: an in-flight live drop keeps serving (and
+	// and DELETE are NOT wrapped: an in-flight live share keeps serving (and
 	// can still be stopped) while the source is frozen for cutover.
-	mux.Handle("POST /api/live-drop", h.write(h.createLiveDrop))
-	mux.Handle("GET /api/live-drop/{id}/jobs", h.auth(h.liveDropPollJobs))
-	mux.Handle("POST /api/live-drop/jobs/{job}", h.auth(h.liveDropSendJob))
-	mux.Handle("POST /api/live-drop/jobs/{job}/error", h.auth(h.liveDropFailJob))
-	mux.Handle("PATCH /api/live-drop/{id}", h.write(h.patchLiveDrop))
-	mux.Handle("DELETE /api/live-drop/{id}", h.auth(h.deleteLiveDrop))
+	mux.Handle("POST /api/live-share", h.write(h.createLiveShare))
+	mux.Handle("GET /api/live-share/{id}/jobs", h.auth(h.liveSharePollJobs))
+	mux.Handle("POST /api/live-share/jobs/{job}", h.auth(h.liveShareSendJob))
+	mux.Handle("POST /api/live-share/jobs/{job}/error", h.auth(h.liveShareFailJob))
+	mux.Handle("PATCH /api/live-share/{id}", h.write(h.patchLiveShare))
+	mux.Handle("DELETE /api/live-share/{id}", h.auth(h.deleteLiveShare))
 	mux.Handle("GET /api/users", h.adminRead(h.listUsers))
 	mux.Handle("POST /api/users", h.adminWrite(h.createUser))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
@@ -333,9 +333,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("POST /api/migrate/session", h.admin(h.mig.migrateOpenSession))
 	mux.Handle("POST /api/migrate/blobs/missing", h.mig.migrateAuth(h.mig.migrateBlobsMissing))
 	mux.Handle("PUT /api/migrate/blobs/{hash}", h.mig.migrateAuth(h.mig.migratePutBlob))
-	mux.Handle("PUT /api/migrate/drops/{id}", h.mig.migrateAuth(h.mig.migratePutDrop))
-	mux.Handle("PUT /api/migrate/drops/{id}/sidecars", h.mig.migrateAuth(h.mig.migratePutSidecars))
-	mux.Handle("DELETE /api/migrate/drops/{id}", h.mig.migrateAuth(h.mig.migrateDeleteDrop))
+	mux.Handle("PUT /api/migrate/shares/{id}", h.mig.migrateAuth(h.mig.migratePutShare))
+	mux.Handle("PUT /api/migrate/shares/{id}/sidecars", h.mig.migrateAuth(h.mig.migratePutSidecars))
+	mux.Handle("DELETE /api/migrate/shares/{id}", h.mig.migrateAuth(h.mig.migrateDeleteShare))
 	mux.Handle("PUT /api/migrate/users", h.mig.migrateAuth(h.mig.migratePutUsers))
 	mux.Handle("PUT /api/migrate/identity", h.mig.migrateAuth(h.mig.migratePutIdentity))
 	mux.Handle("POST /api/migrate/finalize", h.mig.migrateAuth(h.mig.migrateFinalize))
@@ -350,21 +350,21 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /card.png", h.ogImage)
 	mux.HandleFunc("GET /card-video.png", h.ogVideoImage)
 	mux.HandleFunc("GET /card/{id}/poster.jpg", h.posterImage)
-	mux.HandleFunc("GET /drop/{id}", compressText(h.brandedNotFound(h.dropPage)))
-	mux.HandleFunc("GET /drop/{id}/status", compressText(h.dropStatus))
+	mux.HandleFunc("GET /share/{id}", compressText(h.brandedNotFound(h.sharePage)))
+	mux.HandleFunc("GET /share/{id}/status", compressText(h.shareStatus))
 	mux.HandleFunc("GET /thumb/{id}/{slug}", h.thumbImage)
 	mux.HandleFunc("GET /view/{id}/{path...}", h.brandedNotFound(h.viewFile))
 	mux.HandleFunc("GET /site/{id}", h.brandedNotFound(h.siteRoot))
 	mux.HandleFunc("GET /site/{id}/{path...}", h.brandedNotFound(h.siteFile))
 	mux.HandleFunc("GET /download/{id}/{path...}", h.brandedNotFound(h.downloadFile))
-	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipDrop))
+	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipShare))
 	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
-	// The catch surface: the upload page and the one ANONYMOUS
+	// The inbox surface: the upload page and the one ANONYMOUS
 	// write path the server has. The PUT wears the same write gates as
 	// every authed write; auth itself is the request id plus the password
 	// cookie when the request is protected.
-	mux.HandleFunc("GET /catch/{id}", compressText(h.brandedNotFound(h.catchPage)))
-	mux.HandleFunc("PUT /catch/{id}/files/{name}", h.anonWrite(h.catchUpload))
+	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
+	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.anonWrite(h.inboxUpload))
 	// The browser-facing fallback. The root pattern is least specific, so every
 	// route above keeps precedence while an unknown GET on either the free or
 	// custom domain gets a real page instead of net/http's plain-text default.
@@ -456,7 +456,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 		"arch": runtime.GOARCH,
 	}
 	// Whether this server can be updated over its own API, which needs the
-	// root-owned installer unit that provisioning drops in. A server installed
+	// root-owned installer unit that provisioning installs. A server installed
 	// before that existed reports false, and the client keeps to SSH rather
 	// than staging a binary nothing will ever pick up.
 	if h.dep.UpdateDir != "" {
@@ -471,7 +471,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if h.dep.Platform == "dsm7" {
 		out["platform"] = h.dep.Platform
 	}
-	// Whether this server has at least one folder a linked drop may point
+	// Whether this server has at least one folder a linked share may point
 	// at. The app shows its server picker only when this is true.
 	if h.roots.Enabled() {
 		out["sources"] = true
@@ -505,7 +505,7 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	drops, bytes, err := h.db.Totals()
+	shares, bytes, err := h.db.Totals()
 	if err != nil {
 		writeDBError(w, err)
 		return
@@ -529,13 +529,13 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 	// Admin-only, like the rest of /api/usage - a guest reading how close the
 	// box is to failing is a disclosure, not a feature.
 	out["health"] = h.healthVerdict(sp, memTotal, memAvail)
-	out["drops"] = map[string]any{"count": drops}
+	out["shares"] = map[string]any{"count": shares}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// dropOut is the sanitized drop view for API responses: passwordHash
+// shareOut is the sanitized share view for API responses: passwordHash
 // never appears here; hasPassword is the only signal a client gets.
-type dropOut struct {
+type shareOut struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	Folder      bool       `json:"folder,omitempty"`
@@ -545,41 +545,41 @@ type dropOut struct {
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
 	// HasPoster reports a stored preview sidecar, so a client can fetch the
-	// thumbnail without probing and 404ing per drop.
+	// thumbnail without probing and 404ing per share.
 	HasPoster bool `json:"hasPoster,omitempty"`
 	// Media marks a GALLERY: its public link opens the pictures instead of
-	// the file listing. Unlike a catch it is NOT excluded from the
-	// default listing, being an ordinary drop you hand out.
+	// the file listing. Unlike an inbox it is NOT excluded from the
+	// default listing, being an ordinary share you hand out.
 	Media bool `json:"media,omitempty"`
-	// Listing forces the file listing on a drop of ONE file, which
-	// /drop/{id} otherwise redirects straight to.
+	// Listing forces the file listing on a share of ONE file, which
+	// /share/{id} otherwise redirects straight to.
 	Listing bool `json:"listing,omitempty"`
-	// Catch marks a CATCH (a container strangers fill through the public
-	// /catch/{id} page); Note, Closed and the caps travel with it. The default
-	// listing excludes requests: clients ask for them with ?kind=catch.
-	Catch bool `json:"catch,omitempty"`
-	// Text marks a TEXT drop: one text file the link opens as that file. It
-	// takes no other View answer, no second file and no delete (409 text-drop).
+	// Inbox marks an INBOX (a container strangers fill through the public
+	// /receive/{id} page); Note, Closed and the caps travel with it. The default
+	// listing excludes inboxes: clients ask for them with ?kind=receive.
+	Inbox bool `json:"receive,omitempty"`
+	// Text marks a TEXT share: one text file the link opens as that file. It
+	// takes no other View answer, no second file and no delete (409 text-share).
 	Text     bool   `json:"text,omitempty"`
 	Note     string `json:"note,omitempty"`
 	Closed   bool   `json:"closed,omitempty"`
 	MaxBytes int64  `json:"maxBytes,omitempty"`
 	MaxFiles int    `json:"maxFiles,omitempty"`
-	// Source names the server folder a LINKED drop serves live; SourceMissing
+	// Source names the server folder a LINKED share serves live; SourceMissing
 	// says that folder cannot be read right now.
 	Source        string `json:"source,omitempty"`
 	SourceMissing bool   `json:"sourceMissing,omitempty"`
-	// Sources is every source of a linked drop (one entry for a
-	// one-source drop); with several, each file lists under its
+	// Sources is every source of a linked share (one entry for a
+	// one-source share); with several, each file lists under its
 	// source's base name.
 	Sources []string `json:"sources,omitempty"`
 	// Linked is what each source's filter does, keyed by source: whether
 	// it is fixed to what it held when it was picked, and how many paths
 	// it hides. Present only for sources that have a filter; the lists
-	// themselves never travel (docs/linked-drops.md).
+	// themselves never travel (docs/linked-shares.md).
 	Linked map[string]linked.SourceState `json:"linked,omitempty"`
 	// Notify says whether arrivals announce themselves on the owner's
-	// clients. A POINTER because it is present on catches only and
+	// clients. A POINTER because it is present on inboxes only and
 	// ALWAYS present there: a client must read a definite value rather than
 	// infer one from an absent omitempty field.
 	Notify *bool `json:"notify,omitempty"`
@@ -587,25 +587,25 @@ type dropOut struct {
 	SeenAt *time.Time `json:"seenAt,omitempty"`
 	// Incoming lists a request's uploads IN FLIGHT (claimed name, staged
 	// bytes, sender's declared total), so the owner watches an upload
-	// happen rather than only its result. Authed reads fill it (getDrop,
-	// the catch listing); it is never on any public surface.
+	// happen rather than only its result. Authed reads fill it (getShare,
+	// the inbox listing); it is never on any public surface.
 	Incoming []incomingOut `json:"incoming,omitempty"`
 	// Pending mirrors scheduled password/expiry changes: hashes stay
 	// server-only, clients see only kind/when/set-vs-clear.
 	Pending []pendingOut `json:"pending,omitempty"`
 	Files   []fileOut    `json:"files"`
-	// Folders are the drop's EXPLICIT folder records (an empty folder is
+	// Folders are the share's EXPLICIT folder records (an empty folder is
 	// one); folders a file path implies are read off Files. Never
 	// windowed: the database caps the list.
 	Folders []string `json:"folders,omitempty"`
-	// FileCount and TotalSize describe the WHOLE drop, always. Files may be
+	// FileCount and TotalSize describe the WHOLE share, always. Files may be
 	// a window onto it in a listing, and then FilesTruncated says so: a
 	// client showing "20,000 files" reads it from here, and one that needs
-	// the paths fetches GET /api/drops/{id}, which is never capped.
+	// the paths fetches GET /api/shares/{id}, which is never capped.
 	FileCount      int   `json:"fileCount"`
 	FilesTruncated bool  `json:"filesTruncated,omitempty"`
 	TotalSize      int64 `json:"totalSize"`
-	// Visitors is how many distinct visitors have read the drop: one per
+	// Visitors is how many distinct visitors have read the share: one per
 	// hd_visitor cookie, or per address and User-Agent for a request without
 	// one. Never windowed and never the owner's own bearer reads.
 	Visitors int `json:"visitors"`
@@ -621,18 +621,18 @@ type incomingOut struct {
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
 	Total int64  `json:"total"`
-	// By groups this upload with the rest of one sender's drop, so a client
-	// can say "2 senders" and announce each one's drop once. Empty for a
+	// By groups this upload with the rest of one sender's share, so a client
+	// can say "2 senders" and announce each one's share once. Empty for a
 	// sender that carried no visitor cookie.
 	By string `json:"by,omitempty"`
 }
 
-// incomingFor maps a catch's in-flight uploads for the authed DTOs: the
+// incomingFor maps an inbox's in-flight uploads for the authed DTOs: the
 // claimed names with each staged part measured. Best effort by nature (a
-// racing commit reads 0 for one poll); nil for an ordinary drop so the
+// racing commit reads 0 for one poll); nil for an ordinary share so the
 // field stays absent.
-func (h *handler) incomingFor(v dropView) []incomingOut {
-	if !v.Catch {
+func (h *handler) incomingFor(v shareView) []incomingOut {
+	if !v.Inbox {
 		return nil
 	}
 	out := h.claims.incoming(v.ID)
@@ -656,9 +656,9 @@ type fileOut struct {
 	SHA256   string `json:"sha256,omitempty"`
 	Viewable bool   `json:"viewable"`
 	// Pending: declared in the creation manifest, bytes not yet uploaded.
-	// (Distinct from the drop-level pending scheduled-actions array.)
+	// (Distinct from the share-level pending scheduled-actions array.)
 	Pending bool `json:"pending,omitempty"`
-	// Linked: comes from the live walk of one of the drop's sources; no
+	// Linked: comes from the live walk of one of the share's sources; no
 	// upload, no quota, no delete.
 	Linked bool `json:"linked,omitempty"`
 	// CommittedAt is when the bytes landed, which is the Finder mount's Date
@@ -666,37 +666,37 @@ type fileOut struct {
 	// the field existed.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
 	AddedAt     *time.Time `json:"addedAt,omitempty"`
-	// UploadedBy groups a received file with the rest of one sender's drop.
-	// Filled on CATCHES only, by toDropOut: an owner's own upload
+	// UploadedBy groups a received file with the rest of one sender's upload.
+	// Filled on INBOXES only, by toShareOut: an owner's own upload
 	// session is theirs and has no business on the wire.
 	UploadedBy string `json:"uploadedBy,omitempty"`
 	// HasThumb says a gallery tile (thumbs/<slug>.jpg) stands for this file
 	// and is at least as new as the file: the client derives tiles and
-	// needs to know which files still want one, without reading the drop
-	// back. Filled by resolvedRow on a MEDIA drop's owner view only; public
+	// needs to know which files still want one, without reading the share
+	// back. Filled by resolvedRow on a MEDIA share's owner view only; public
 	// pages read the tiles themselves.
 	HasThumb bool `json:"hasThumb,omitempty"`
 }
 
 func toFileOut(f fileView) fileOut {
 	// A file gets its type when its bytes land, so an entry still waiting
-	// for them is judged by its name: a client laying out a drop mid-upload
+	// for them is judged by its name: a client laying out a share mid-upload
 	// needs to know which entries it will be able to open.
 	return fileOut{Path: f.Path, Size: f.Size, Slug: f.Slug, SHA256: f.SHA256,
 		Viewable: mimetype.Viewable(f.MimeOrGuess()), Pending: f.Pending, Linked: f.Linked,
 		CommittedAt: f.CommittedAt, AddedAt: f.AddedAt}
 }
 
-// resolvedRow is a drop as the authed read routes answer it: the sanitized
-// DTO plus the two per-row file-layer lookups toDropOut deliberately leaves
+// resolvedRow is a share as the authed read routes answer it: the sanitized
+// DTO plus the two per-row file-layer lookups toShareOut deliberately leaves
 // out so it stays a pure mapper. HasPoster costs one os.Stat per row,
 // bounded by the caller's page limit.
-func (h *handler) resolvedRow(v dropView) dropOut {
-	so := toDropOut(v)
+func (h *handler) resolvedRow(v shareView) shareOut {
+	so := toShareOut(v)
 	so.HasPoster = h.fs.HasPoster(v.ID)
 	so.Incoming = h.incomingFor(v)
 	if v.Media {
-		// One directory read per drop view, never per file, the way the
+		// One directory read per share view, never per file, the way the
 		// gallery page reads its tiles.
 		if tiles, err := h.fs.ThumbTimes(v.ID); err == nil {
 			for i := range so.Files {
@@ -724,11 +724,11 @@ func thumbCurrent(f fileView, tiles map[string]time.Time) bool {
 	return true
 }
 
-func toDropOut(v dropView) dropOut {
+func toShareOut(v shareView) shareOut {
 	files := make([]fileOut, 0, len(v.Files))
 	for _, f := range v.Files {
 		out := toFileOut(f)
-		if v.Catch {
+		if v.Inbox {
 			out.UploadedBy = f.UploadSession
 		}
 		files = append(files, out)
@@ -737,16 +737,16 @@ func toDropOut(v dropView) dropOut {
 	for _, p := range v.Scheduled {
 		pending = append(pending, pendingOut{Kind: p.Kind, ApplyAt: p.ApplyAt, Clear: p.Clear})
 	}
-	// Totals describes the whole drop whether or not Files is a window, so
+	// Totals describes the whole share whether or not Files is a window, so
 	// a truncated listing row still reports real figures.
 	count, total := v.Totals()
-	out := dropOut{
+	out := shareOut{
 		ID: v.ID, Name: v.Name, Folder: v.Folder, Entry: v.Entry,
 		CreatedAt: v.CreatedAt, ModifiedAt: v.ModifiedAt,
 		ExpiresAt: v.ExpiresAt, HasPassword: v.PasswordHash != "",
 		Media:   v.Media,
 		Listing: v.Listing,
-		Catch:   v.Catch, Text: v.Text, Note: v.Note, Closed: v.Closed,
+		Inbox:   v.Inbox, Text: v.Text, Note: v.Note, Closed: v.Closed,
 		MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
 		Source: v.Source(), SourceMissing: v.SourceMissing, Sources: v.SourceList(),
 		Linked:  v.LinkedState,
@@ -754,7 +754,7 @@ func toDropOut(v dropView) dropOut {
 		FileCount: count, FilesTruncated: v.Truncated, TotalSize: total,
 		Visitors: v.Visitors,
 	}
-	if v.Catch {
+	if v.Inbox {
 		notify := !v.NotifyOff
 		out.Notify = &notify
 		out.SeenAt = v.SeenAt
@@ -762,15 +762,15 @@ func toDropOut(v dropView) dropOut {
 	return out
 }
 
-// updateDrop edits an existing drop's password/expiry, immediately or
+// updateShare edits an existing share's password/expiry, immediately or
 // scheduled via applyInSeconds (the server applies it later; the client can
-// be offline). Editing an already-expired-but-unswept drop is allowed and
+// be offline). Editing an already-expired-but-unswept share is allowed and
 // can rescue it by setting a new expiry.
-// dropUpdate is the PATCH /api/drops/{id} body. A named type rather than an
+// shareUpdate is the PATCH /api/shares/{id} body. A named type rather than an
 // anonymous struct so the questions asked of it (is anything set? which fields
-// belong to a catch?) can be methods beside the fields they read,
+// belong to an inbox?) can be methods beside the fields they read,
 // instead of three long conjunctions inside the handler.
-type dropUpdate struct {
+type shareUpdate struct {
 	// Pointer semantics: absent = leave unchanged. "" removes the
 	// password; expiresInSeconds 0 removes the expiry.
 	Password         *string `json:"password"`
@@ -780,40 +780,40 @@ type dropUpdate struct {
 	// CancelPending: "password" | "expiry" | "all".
 	CancelPending string `json:"cancelPending"`
 	// Name: absent = unchanged. Unlike Password, "" is NOT "remove": a
-	// drop has to have a name, so an empty one is a 400.
+	// share has to have a name, so an empty one is a 400.
 	Name *string `json:"name"`
 	// Entry: absent = unchanged, "" = back to the file listing, a relpath
-	// = the page /drop opens. Not checked against the file list, which may
-	// legitimately be empty when this is set: /drop resolves it at serve time.
+	// = the page /share opens. Not checked against the file list, which may
+	// legitimately be empty when this is set: /share resolves it at serve time.
 	Entry *string `json:"entry"`
-	// Closed/Note mutate a catch (refused on ordinary drops):
-	// closed stops the /catch page accepting uploads, note is its message.
+	// Closed/Note mutate an inbox (refused on ordinary shares):
+	// closed stops the /receive page accepting uploads, note is its message.
 	Closed *bool   `json:"closed"`
 	Note   *string `json:"note"`
-	// Notify/SeenAt are catch fields like Closed and Note.
+	// Notify/SeenAt are inbox fields like Closed and Note.
 	Notify *bool      `json:"notify"`
 	SeenAt *time.Time `json:"seenAt"`
-	// Sources replaces the drop's sources, validated exactly like create.
-	// Refused on a catch. An empty list is a drop with no sources.
+	// Sources replaces the share's sources, validated exactly like create.
+	// Refused on an inbox. An empty list is a share with no sources.
 	Sources *[]string `json:"sources"`
 	// Linked edits what each named source SHOWS of what its walk finds,
-	// applied per source and merged with what the drop holds: a client that
+	// applied per source and merged with what the share holds: a client that
 	// knows one source's change need not know the others'. Applied after
 	// Sources, so a source added in the same request can be fixed in it.
-	// Refused on a catch, like Sources.
+	// Refused on an inbox, like Sources.
 	Linked map[string]linkedSourceEdit `json:"linked"`
-	// Media turns the drop into a GALLERY, or back into a file listing.
+	// Media turns the share into a GALLERY, or back into a file listing.
 	// Asymmetric on purpose: false is always allowed, because a listing
 	// renders anything, while true is gated on every file that would be
 	// TILED being one a browser plays (see galleryRefusal).
 	Media *bool `json:"media"`
-	// Listing makes a one-file drop open its file listing rather than
+	// Listing makes a one-file share open its file listing rather than
 	// the file. Symmetric, unlike Media: a listing renders anything, so
 	// both directions are always allowed.
 	Listing *bool `json:"listing"`
 }
 
-// linkedSourceEdit is one source's instruction under dropUpdate.Linked.
+// linkedSourceEdit is one source's instruction under shareUpdate.Linked.
 // Fixed true snapshots the source now (the server walks it and records what
 // it found), false returns it to live, absent leaves that alone. Hide takes
 // relpaths (source-relative) out of what the source shows; Show is the undo.
@@ -834,23 +834,23 @@ func (e linkedSourceEdit) edit(source string) metadb.FilterEdit {
 // any reports whether the request asks for anything at all. Every field is a
 // pointer or a zero-meaning-absent scalar, so "nothing to change" is a real
 // state a client can send by accident.
-func (u dropUpdate) any() bool {
+func (u shareUpdate) any() bool {
 	return u.Password != nil || u.ExpiresInSeconds != nil || u.CancelPending != "" ||
 		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
 		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil ||
 		u.Sources != nil || len(u.Linked) > 0
 }
 
-// catchOnly reports whether the request touches a field that exists only on
-// a catch.
-func (u dropUpdate) catchOnly() bool {
+// inboxOnly reports whether the request touches a field that exists only on
+// an inbox.
+func (u shareUpdate) inboxOnly() bool {
 	return u.Closed != nil || u.Note != nil || u.Notify != nil || u.SeenAt != nil
 }
 
 // publishOnly reports whether the request touches a field that only a
-// PUBLISHED drop has. A catch's content is never served, so none of
+// PUBLISHED share has. An inbox's content is never served, so none of
 // these can apply to one.
-func (u dropUpdate) publishOnly() bool {
+func (u shareUpdate) publishOnly() bool {
 	return u.Entry != nil || u.Media != nil || u.Listing != nil ||
 		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0
 }
@@ -864,7 +864,7 @@ func (u dropUpdate) publishOnly() bool {
 // opens. Only the password and the expiry are schedulable, which is why they
 // are the only two read under ApplyInSeconds == 0 here and answered as
 // scheduled changes when it is not.
-func (u dropUpdate) options(name, passwordHash string,
+func (u shareUpdate) options(name, passwordHash string,
 	now time.Time) (metadb.UpdateOptions, []metadb.Scheduled) {
 	var o metadb.UpdateOptions
 	if u.Name != nil {
@@ -922,12 +922,12 @@ func (u dropUpdate) options(name, passwordHash string,
 	return o, actions
 }
 
-func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
-	v, caller, ok := h.ownedDrop(w, r)
+func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
+	v, caller, ok := h.ownedShare(w, r)
 	if !ok {
 		return
 	}
-	var req dropUpdate
+	var req shareUpdate
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -950,40 +950,40 @@ func (h *handler) updateDrop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.resolvedRow(edited))
 }
 
-// Manifest bounds for drop creation. maxManifestFiles is how many entries
+// Manifest bounds for share creation. maxManifestFiles is how many entries
 // one create request may declare, and createBodyLimit is the budget it is
 // sized against: an entry costs about 90 bytes on the wire, so 10,000 of
 // them is under a megabyte and the 4 MB body holds a full manifest with
 // room for the rest of the request. Past that count a create stops
-// describing a drop anybody is going to watch land.
+// describing a share anybody is going to watch land.
 const (
 	maxManifestFiles = 10000
 	createBodyLimit  = 4 << 20
 )
 
-// kindCatch is the ?kind= value that scopes a listing to catches.
-const kindCatch = "catch"
+// kindInbox is the ?kind= value that scopes a listing to inboxes.
+const kindInbox = "receive"
 
-// Bounds for a STREAM drop's manifest, which is the whole drop: every file
+// Bounds for a STREAM share's manifest, which is the whole share: every file
 // the relay will ever serve is described in the create (or addFiles) request,
 // with mime and mtime beside path and size, and nothing arrives later. The
 // stored caps above size an OPTIONAL early-links manifest a client skips for
 // a big folder; a stream client cannot skip it, and an ordinary project
 // folder (node_modules, .git) runs to tens of thousands of files. What bounds
 // a stream manifest is the registry's memory (about 250 B an entry for the
-// life of the relay, so ~25 MB at the cap, times the per-owner drop cap) and
+// life of the relay, so ~25 MB at the cap, times the per-owner share cap) and
 // the listing page rendered from it (about 330 B a row); the byte bound
 // leaves room for the long paths a dependency tree has.
 const (
-	liveDropManifestMaxFiles = 100000
-	liveDropBodyLimit        = 64 << 20
+	liveShareManifestMaxFiles = 100000
+	liveShareBodyLimit        = 64 << 20
 )
 
-func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
+func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name   string `json:"name"`
 		Folder bool   `json:"folder"`
-		// Entry: the relpath /drop/{id} opens instead of the listing. Set at
+		// Entry: the relpath /share/{id} opens instead of the listing. Set at
 		// creation, when the manifest's files are all still pending, so it
 		// is validated as a path and resolved against the files at serve
 		// time.
@@ -1000,36 +1000,36 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			Path string `json:"path"`
 			Size int64  `json:"size"`
 		} `json:"files"`
-		// Media creates a GALLERY: /drop/{id} renders the pictures instead
+		// Media creates a GALLERY: /share/{id} renders the pictures instead
 		// of the file listing. Declared here and nowhere else, because the
 		// client acts on it before the first byte is uploaded.
 		Media bool `json:"media"`
-		// Listing forces the file listing on a drop of ONE file, which
-		// /drop/{id} otherwise redirects straight to.
+		// Listing forces the file listing on a share of ONE file, which
+		// /share/{id} otherwise redirects straight to.
 		Listing bool `json:"listing"`
-		// Catch creates a CATCH: a container strangers fill through the
-		// public /catch/{id} page. Note is the page's message; the caps bound
+		// Inbox creates an INBOX: a container strangers fill through the
+		// public /receive/{id} page. Note is the page's message; the caps bound
 		// what the request accepts in total (defaults when 0).
-		Catch bool `json:"catch"`
-		// Text creates a TEXT drop: one text file, opened as that file.
+		Inbox bool `json:"receive"`
+		// Text creates a TEXT share: one text file, opened as that file.
 		Text     bool   `json:"text"`
 		Note     string `json:"note"`
 		MaxBytes int64  `json:"maxBytes"`
 		MaxFiles int    `json:"maxFiles"`
-		// Source creates a LINKED drop of a folder or file already on the
-		// server's disk: no manifest, no catch flag and no reservation,
+		// Source creates a LINKED share of a folder or file already on the
+		// server's disk: no manifest, no receive flag and no reservation,
 		// because there is nothing to upload.
 		Source string `json:"source"`
-		// Sources makes ONE linked drop of several picks at once; each
+		// Sources makes ONE linked share of several picks at once; each
 		// lists under its own name. Exclusive with Source.
 		Sources []string `json:"sources"`
 	}
 	// A LimitReader would truncate an oversized manifest into invalid JSON and
 	// report it as a syntax error, which is exactly how a 765k-file folder
-	// drop fails to explain itself. MaxBytesReader makes the size the error.
+	// share fails to explain itself. MaxBytesReader makes the size the error.
 	if body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, createBodyLimit)); err != nil {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
-			fmt.Sprintf("drop request too large (limit %d bytes): send at most %d files in the manifest",
+			fmt.Sprintf("share request too large (limit %d bytes): send at most %d files in the manifest",
 				createBodyLimit, maxManifestFiles))
 		return
 	} else if len(body) > 0 {
@@ -1040,18 +1040,18 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Files) > maxManifestFiles {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
-			fmt.Sprintf("manifest has %d files, the limit is %d: create the drop without a manifest and upload into it",
+			fmt.Sprintf("manifest has %d files, the limit is %d: create the share without a manifest and upload into it",
 				len(req.Files), maxManifestFiles))
 		return
 	}
-	if req.Entry != "" && !dropid.ValidRelPath(req.Entry) {
-		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the drop")
+	if req.Entry != "" && !shareid.ValidRelPath(req.Entry) {
+		writeError(w, http.StatusBadRequest, "entry must be a relative path inside the share")
 		return
 	}
 	// A name is optional at creation (a client may simply not send one), but
 	// one that arrives must be usable: the same rule the rename path applies.
 	if req.Name != "" {
-		clean, err := cleanDropName(req.Name)
+		clean, err := cleanShareName(req.Name)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -1059,10 +1059,10 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		req.Name = clean
 	}
 	// A gallery is a published page, and both of these answer the same
-	// question it does: a catch is never served publicly at all, and
+	// question it does: an inbox is never served publicly at all, and
 	// an entry names some other page as the landing one.
 	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != "",
-		Gallery: req.Media, Catch: req.Catch, Text: req.Text}) {
+		Gallery: req.Media, Inbox: req.Inbox, Text: req.Text}) {
 		return
 	}
 	if req.Source != "" && len(req.Sources) > 0 {
@@ -1074,16 +1074,16 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		sources = []string{req.Source}
 	}
 	if len(sources) > 0 {
-		if req.Catch {
+		if req.Inbox {
 			writeErrorCode(w, http.StatusBadRequest, "source-exclusive",
-				"a catch takes no sources")
+				"an inbox takes no sources")
 			return
 		}
 		anyDir, ok := h.checkSources(w, reqUser(r), sources)
 		if !ok {
 			return
 		}
-		// A drop of several sources, or of a source beside uploads, is a
+		// A share of several sources, or of a source beside uploads, is a
 		// folder: it lists more than one thing.
 		req.Folder = req.Folder || anyDir || len(sources) > 1 || len(req.Files) > 0
 		specs := make([]linked.SourceSpec, 0, len(sources))
@@ -1096,23 +1096,23 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if req.Catch {
-		// A request carries none of a drop's publish-side machinery: no
+	if req.Inbox {
+		// A request carries none of a share's publish-side machinery: no
 		// manifest (nothing is known up front), no entry page (its content
 		// is never served publicly), no expiry (close is the off switch),
 		// and no reservation (the owner is not about to upload).
 		if len(req.Files) > 0 || req.Entry != "" || req.ExpiresInSeconds != 0 || req.ReserveBytes != 0 {
-			writeError(w, http.StatusBadRequest, "a catch takes no manifest, entry, expiry or reservation")
+			writeError(w, http.StatusBadRequest, "an inbox takes no manifest, entry, expiry or reservation")
 			return
 		}
-		// The name titles the upload page, so unlike a drop there is no
+		// The name titles the upload page, so unlike a share there is no
 		// filename to fall back on.
 		if req.Name == "" {
-			writeError(w, http.StatusBadRequest, "a catch needs a name")
+			writeError(w, http.StatusBadRequest, "an inbox needs a name")
 			return
 		}
 		req.Note = strings.TrimSpace(req.Note)
-		if len(req.Note) > catchNoteLimit {
+		if len(req.Note) > inboxNoteLimit {
 			writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
 			return
 		}
@@ -1123,7 +1123,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if req.Note != "" || req.MaxBytes != 0 || req.MaxFiles != 0 {
-		writeError(w, http.StatusBadRequest, "note and caps apply to catches only")
+		writeError(w, http.StatusBadRequest, "note and caps apply to Receive Inboxes only")
 		return
 	}
 	u := reqUser(r)
@@ -1133,7 +1133,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		if retry, ok := h.limits.create.allow(u.Username, time.Now()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
 			writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
-				"too many drops created just now, wait a moment and try again")
+				"too many shares created just now, wait a moment and try again")
 			return
 		}
 	}
@@ -1141,7 +1141,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		Entry:   req.Entry,
 		Media:   req.Media,
 		Listing: req.Listing,
-		Catch:   req.Catch, Text: req.Text, Note: req.Note,
+		Inbox:   req.Inbox, Text: req.Text, Note: req.Note,
 		MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles,
 		Sources: sources}
 	for _, f := range req.Files {
@@ -1156,7 +1156,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 		exp := time.Now().Add(time.Duration(req.ExpiresInSeconds) * time.Second).UTC().Truncate(time.Second)
 		opts.ExpiresAt = &exp
 	}
-	d, err := h.db.CreateDrop(opts)
+	d, err := h.db.CreateShare(opts)
 	if errors.Is(err, metadb.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1169,21 +1169,21 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 	if d.Linked() {
 		// The create response carries the first walk of the source, the
 		// same as any later read: a client that lists what it just made
-		// must see the files without a second round trip. A drop the
+		// must see the files without a second round trip. A share the
 		// server just created but cannot read back is an error: a later
 		// GET would 500 the same way.
 		if v.SourceMissing {
-			_ = h.db.DeleteDrop(d.ID)
+			_ = h.db.DeleteShare(d.ID)
 			writeError(w, http.StatusInternalServerError, "source is unreadable")
 			return
 		}
 		// refuseOpens only checks the exclusivity of Entry/Listing/Gallery/
-		// Catch; a linked drop's files are only known after this walk,
+		// Inbox; a linked share's files are only known after this walk,
 		// so gallery playability is gated here instead, exactly as PATCH
-		// gates it against an ordinary drop's already-uploaded files.
+		// gates it against an ordinary share's already-uploaded files.
 		if req.Media {
 			if code, msg := galleryRefusal(v); code != "" {
-				_ = h.db.DeleteDrop(d.ID)
+				_ = h.db.DeleteShare(d.ID)
 				writeErrorCode(w, http.StatusBadRequest, code, msg)
 				return
 			}
@@ -1195,7 +1195,7 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 			err = h.fs.Reserve(d.ID, req.ReserveBytes)
 		}
 		if err != nil {
-			_ = h.db.DeleteDrop(d.ID)
+			_ = h.db.DeleteShare(d.ID)
 			switch {
 			case errors.Is(err, metadb.ErrQuota):
 				writeErrorCode(w, http.StatusInsufficientStorage, "quota", err.Error())
@@ -1211,10 +1211,10 @@ func (h *handler) createDrop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, h.resolvedRow(v))
 }
 
-// getDrop returns one drop by ID, the single-drop read the client uses
+// getShare returns one share by ID, the single-share read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
-func (h *handler) getDrop(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedDrop(w, r)
+func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
+	v, _, ok := h.ownedShare(w, r)
 	if !ok {
 		return
 	}
@@ -1229,46 +1229,46 @@ const (
 	listMaxLimit     = metadb.MaxListLimit
 )
 
-// File bounds on a listing. Rows bound the page in DROPS; these bound it in
-// FILES. Without them, 500 rows over 20,000-file drops would build ten
+// File bounds on a listing. Rows bound the page in SHARES; these bound it in
+// FILES. Without them, 500 rows over 20,000-file shares would build ten
 // million file entries for one response, about 4 GB, reachable from the
-// app's ordinary Drops screen.
+// app's ordinary Shares screen.
 //
-// Two ceilings, because neither covers the other. The per-drop cap stops one
-// fat drop; the page budget stops many medium ones (listMaxLimit rows at the
-// per-drop cap is still 200,000 entries). A row past the cap reports its true
+// Two ceilings, because neither covers the other. The per-share cap stops one
+// fat share; the page budget stops many medium ones (listMaxLimit rows at the
+// per-share cap is still 200,000 entries). A row past the cap reports its true
 // fileCount and totalSize with filesTruncated set, and clients fetch the whole
-// record with GET /api/drops/{id}, which is never capped.
+// record with GET /api/shares/{id}, which is never capped.
 //
 // Vars, not consts, only so tests can shrink them; nothing on the request path
 // writes them.
 var (
-	listMaxFilesPerDrop = defaultMaxFilesPerDrop
-	listMaxFilesPerPage = defaultMaxFilesPerPage
+	listMaxFilesPerShare = defaultMaxFilesPerShare
+	listMaxFilesPerPage  = defaultMaxFilesPerPage
 )
 
 const (
-	defaultMaxFilesPerDrop = metadb.DefaultMaxFilesPerDrop
-	defaultMaxFilesPerPage = metadb.DefaultMaxFilesPerPage
+	defaultMaxFilesPerShare = metadb.DefaultMaxFilesPerShare
+	defaultMaxFilesPerPage  = metadb.DefaultMaxFilesPerPage
 )
 
-// listDrops returns one page of the caller's own drops, newest first, every
-// role scoped the same way, an admin included. Response: {drops, total,
+// listShares returns one page of the caller's own shares, newest first, every
+// role scoped the same way, an admin included. Response: {shares, total,
 // offset, totalBytes} - total counts everything the query matches (so
 // clients know how far the pages go), totalBytes is the account-scope
 // committed byte total, independent of any name filter.
-func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
+func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	q := metadb.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit,
-		MaxFiles: listMaxFilesPerDrop, MaxPageFiles: listMaxFilesPerPage,
+		MaxFiles: listMaxFilesPerShare, MaxPageFiles: listMaxFilesPerPage,
 		After: r.URL.Query().Get("after")}
-	// The default listing is ordinary drops only; catches are their own
-	// scope (?kind=catch), so no existing consumer ever sees them.
+	// The default listing is ordinary shares only; inboxes are their own
+	// scope (?kind=receive), so no existing consumer ever sees them.
 	switch kind := r.URL.Query().Get("kind"); kind {
-	case "", kindCatch:
+	case "", kindInbox:
 		q.Kind = kind
 	default:
-		writeError(w, http.StatusBadRequest, "kind takes catch")
+		writeError(w, http.StatusBadRequest, "kind takes receive")
 		return
 	}
 	q.Owner = u.Username
@@ -1287,12 +1287,12 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]dropOut, 0, len(page.Drops))
-	for _, d := range page.Drops {
+	out := make([]shareOut, 0, len(page.Shares))
+	for _, d := range page.Shares {
 		out = append(out, h.resolvedRow(h.viewFrom(d)))
 	}
 	resp := map[string]any{
-		"drops": out, "total": page.Total, "offset": q.Offset, "totalBytes": page.TotalBytes,
+		"shares": out, "total": page.Total, "offset": q.Offset, "totalBytes": page.TotalBytes,
 	}
 	if page.NextCursor != "" {
 		resp["nextCursor"] = page.NextCursor
@@ -1305,7 +1305,7 @@ func (h *handler) listDrops(w http.ResponseWriter, r *http.Request) {
 // crash between leaves a pending row and a file nothing serves, which the
 // client's retry overwrites and the stalled sweep removes; the other order
 // would leave a committed row naming bytes that are not there. A row the
-// database refuses (quota, cap, a closed catch) takes its bytes with it.
+// database refuses (quota, cap, a closed inbox) takes its bytes with it.
 func (h *handler) commitUpload(id, rel string, size int64, session string, anonymous bool) (metadb.File, error) {
 	// What the path held before the rename replaces it. The row does not
 	// change until CommitFile, so reading it here or after is the same
@@ -1315,7 +1315,7 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 	if err != nil {
 		return metadb.File{}, err
 	}
-	f, err := h.db.CommitFile(metadb.CommitInput{DropID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
+	f, err := h.db.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
 		Mime: c.Mime, UploadSession: session, Anonymous: anonymous})
 	if err != nil {
 		// The rename has already replaced whatever the path held, so the
@@ -1338,7 +1338,7 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	v, u, ok := h.ownedDropMeta(w, r)
+	v, u, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}
@@ -1347,15 +1347,15 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
 	// oldpath's public slug and oldpath is removed, so links keep working.
-	// ?replaceAll=1: on commit the new file becomes the drop's ONLY file
-	// (slug inheritance per metadb.ReplaceAll): whole-drop replacement.
+	// ?replaceAll=1: on commit the new file becomes the share's ONLY file
+	// (slug inheritance per metadb.ReplaceAll): whole-share replacement.
 	replaces := r.URL.Query().Get("replaces")
 	replaceAll := r.URL.Query().Get("replaceAll") == "1"
 	if replaces != "" && replaceAll {
 		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
 		return
 	}
-	if refuseTextDrop(w, v, rel, textDropReplacing(v, replaces, replaceAll)) {
+	if refuseTextShare(w, v, rel, textShareReplacing(v, replaces, replaceAll)) {
 		return
 	}
 
@@ -1424,8 +1424,8 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		}
 		_, held := v.FileByPath(rel)
 		ours = !held && !v.Truncated
-		// The pending row first, so a drop whose only file is arriving is
-		// never seen empty by the sweep that removes empty drops. A path
+		// The pending row first, so a share whose only file is arriving is
+		// never seen empty by the sweep that removes empty shares. A path
 		// the manifest already declared keeps its row and its slug.
 		if _, err := h.db.DeclareFile(id, rel, total); err != nil {
 			writeDBError(w, err)
@@ -1438,7 +1438,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	n, err := h.fs.Append(id, rel, body, offset, total, session)
-	var oe *dropfs.OffsetError
+	var oe *sharefs.OffsetError
 	switch {
 	case errors.As(err, &oe):
 		withdraw()
@@ -1464,7 +1464,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
-// whole-drop collapse) after a committed upload, returning the entry with
+// whole-share collapse) after a committed upload, returning the entry with
 // its final (inherited) slug and removing the bytes and tiles of what it
 // replaced. ok=false means it already wrote an error response.
 func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string, replaceAll bool, entry metadb.File) (metadb.File, bool) {
@@ -1473,12 +1473,12 @@ func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string,
 	}
 	// The paths and slugs the rows are about to lose, read before the write:
 	// afterwards there is nothing left to name the bytes and the tiles.
-	before, err := h.db.Drop(id)
+	before, err := h.db.Share(id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return entry, false
 	}
-	var d metadb.Drop
+	var d metadb.Share
 	if replaceAll {
 		d, err = h.db.ReplaceAll(id, rel)
 	} else {
@@ -1540,7 +1540,7 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	v, _, ok := h.ownedDrop(w, r)
+	v, _, ok := h.ownedShare(w, r)
 	if !ok {
 		return
 	}
@@ -1550,7 +1550,7 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pending, err := h.fs.PartSize(id, rel)
-	if errors.Is(err, dropfs.ErrBadRequest) {
+	if errors.Is(err, sharefs.ErrBadRequest) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1595,21 +1595,21 @@ func validUploadSession(s string) bool {
 	return true
 }
 
-func (h *handler) deleteDrop(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.ownedDropMeta(w, r); !ok {
+func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := h.ownedShareMeta(w, r); !ok {
 		return
 	}
 	id := r.PathValue("id")
-	err := h.db.DeleteDrop(id)
+	err := h.db.DeleteShare(id)
 	switch {
 	case errors.Is(err, metadb.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "drop not found")
+		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	default:
-		// The rows are gone, so the drop is gone; a directory left behind
+		// The rows are gone, so the share is gone; a directory left behind
 		// is the boot orphan pass's to remove.
-		if err := h.fs.RemoveDrop(id); err != nil {
+		if err := h.fs.RemoveShare(id); err != nil {
 			log.Printf("delete %s: removing directory: %v", id, err)
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -1639,7 +1639,7 @@ func (z zstdBody) Read(p []byte) (int, error) {
 	if err != nil && err != io.EOF {
 		if errors.Is(err, zstd.ErrMagicMismatch) || errors.Is(err, zstd.ErrCRCMismatch) ||
 			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
-			err = fmt.Errorf("%w: corrupt zstd body: %v", dropfs.ErrBadRequest, err)
+			err = fmt.Errorf("%w: corrupt zstd body: %v", sharefs.ErrBadRequest, err)
 		}
 	}
 	return n, err

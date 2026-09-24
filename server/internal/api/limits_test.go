@@ -17,8 +17,8 @@ func noEmbedFixture(t *testing.T, h http.Handler, um *metadb.DB) string {
 	if _, err := um.UpdateUser("alice", metadb.Settings{NoEmbed: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	id := createDropAs(t, h, alice, `{"name":"pic"}`)
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/pic.png", alice, "pngbytes")
+	id := createShareAs(t, h, alice, `{"name":"pic"}`)
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/pic.png", alice, "pngbytes")
 	var up struct {
 		Slug string `json:"slug"`
 	}
@@ -40,7 +40,7 @@ func TestNoEmbedHeadersAndRedirect(t *testing.T) {
 		t.Fatalf("CORP header: %q", got)
 	}
 
-	// Explicit cross-site embed fetch → redirected to the drop page.
+	// Explicit cross-site embed fetch → redirected to the share page.
 	req := httptest.NewRequest("GET", url, nil)
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Sec-Fetch-Dest", "image")
@@ -64,8 +64,8 @@ func TestNoEmbedHeadersAndRedirect(t *testing.T) {
 func TestEmbedAllowedByDefault(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
-	id := createDropAs(t, h, alice, `{"name":"pic"}`)
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/pic.png", alice, "png")
+	id := createShareAs(t, h, alice, `{"name":"pic"}`)
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/pic.png", alice, "png")
 	var up struct {
 		Slug string `json:"slug"`
 	}
@@ -86,18 +86,18 @@ func TestEmbedAllowedByDefault(t *testing.T) {
 func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	alice := seedUser(t, um, "alice")
-	id := createDropAs(t, h, alice, `{"name":"s"}`)
-	rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", alice, "hello")
+	id := createShareAs(t, h, alice, `{"name":"s"}`)
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", alice, "hello")
 	var up struct {
 		Slug string `json:"slug"`
 	}
 	unmarshal(t, rec, &up)
 
-	// /drop/{id}/status is in this list because it is the public route most
+	// /share/{id}/status is in this list because it is the public route most
 	// easily left checking existence and expiry but not the OWNER, which
 	// keeps a suspended account's file names and upload progress readable
-	// while every other link for the same drop correctly 404s.
-	paths := []string{"/drop/" + id, "/drop/" + id + "/status",
+	// while every other link for the same share correctly 404s.
+	paths := []string{"/share/" + id, "/share/" + id + "/status",
 		"/view/" + id + "/" + up.Slug, "/download/" + id + "/" + up.Slug, "/zip/" + id}
 	for _, p := range paths {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code == 404 {

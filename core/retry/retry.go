@@ -14,7 +14,7 @@ import "time"
 //
 // The tail is deliberately flat and unbounded. There is no give-up budget:
 // the user decides when to stop, not a timer, so an hours-long outage still
-// resumes rather than failing a drop that was going to succeed.
+// resumes rather than failing a share that was going to succeed.
 func Backoff(n int) time.Duration {
 	steps := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 	if n >= 1 && n <= len(steps) {

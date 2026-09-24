@@ -11,16 +11,16 @@ import (
 )
 
 // serveStoredFile streams from disk with correct MIME + disposition and full
-// Range support. The caller has already resolved the entry against the drop,
+// Range support. The caller has already resolved the entry against the share,
 // and the entry carries its commit-time mime, the same one the viewable
 // verdict came from; sniffing is only the fallback for an entry with none.
 // The content hash becomes a strong ETag so a Range-resumed download
 // can't splice old and new bytes across a content replacement (If-Range).
 //
-// A linked entry opens through its source's root rather than the drop's
+// A linked entry opens through its source's root rather than the share's
 // (openEntry), which is the only difference between serving a folder the
 // server already held and serving uploaded bytes.
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v dropView, f fileView, inline bool) {
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool) {
 	rs, fi, err := h.openEntry(v, f)
 	if err != nil {
 		http.NotFound(w, r)
@@ -106,7 +106,7 @@ var documentTypes = map[string]bool{
 // sandboxDocument applies the sandbox to uploaded content that could run as a
 // page. The origin split (origins.go) already keeps that page off the app's
 // hostname; this keeps it away from every OTHER upload, which the split alone
-// does not, since all uploads drop the one file origin. It is set on
+// does not, since all uploads share the one file origin. It is set on
 // /download as well as /view: a disposition is a request, not a guarantee.
 func sandboxDocument(w http.ResponseWriter, mimeType string) {
 	mt, _, err := mime.ParseMediaType(mimeType)

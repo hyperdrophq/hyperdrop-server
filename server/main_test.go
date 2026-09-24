@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/metadb/metadbtest"
 	"hyperdrop/server/internal/totp"
 
 	_ "modernc.org/sqlite"
@@ -326,7 +325,7 @@ func TestResolveBoot(t *testing.T) {
 	}
 	t.Run("defaults", func(t *testing.T) {
 		bc, err := resolveBoot(env(map[string]string{
-			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_IP": "203.0.113.7"}))
+			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,7 +335,7 @@ func TestResolveBoot(t *testing.T) {
 	})
 	t.Run("alternate ports", func(t *testing.T) {
 		bc, err := resolveBoot(env(map[string]string{
-			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_IP": "203.0.113.7",
+			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7",
 			"HYPERDROP_HTTP_ADDR": ":5080", "HYPERDROP_HTTPS_ADDR": ":5443"}))
 		if err != nil {
 			t.Fatal(err)
@@ -347,17 +346,17 @@ func TestResolveBoot(t *testing.T) {
 	})
 	t.Run("behind NAT needs no IP", func(t *testing.T) {
 		bc, err := resolveBoot(env(map[string]string{
-			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_BEHIND_NAT": "1"}))
+			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_BEHIND_NAT": "1"}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bc.PublicIP != "" || bc.Domain != "drop.example.com" {
+		if bc.PublicIP != "" || bc.Domain != "share.example.com" {
 			t.Fatalf("bc = %+v", bc)
 		}
 	})
 	t.Run("domain without IP and without NAT flag is refused", func(t *testing.T) {
 		if _, err := resolveBoot(env(map[string]string{
-			"HYPERDROP_DOMAIN": "drop.example.com"})); err == nil {
+			"HYPERDROP_DOMAIN": "share.example.com"})); err == nil {
 			t.Fatal("want error")
 		}
 	})
@@ -374,19 +373,19 @@ func TestResolveBoot(t *testing.T) {
 	})
 	t.Run("a private HYPERDROP_IP is refused with a domain", func(t *testing.T) {
 		if _, err := resolveBoot(env(map[string]string{
-			"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_IP": "192.168.1.5"})); err == nil {
+			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "192.168.1.5"})); err == nil {
 			t.Fatal("want error")
 		}
 	})
 }
 
 func TestCertSubjects(t *testing.T) {
-	got := certSubjects("drop.example.com", "203.0.113.7")
-	want := []string{"drop.example.com", "203.0.113.7"}
+	got := certSubjects("share.example.com", "203.0.113.7")
+	want := []string{"share.example.com", "203.0.113.7"}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("got %v", got)
 	}
-	got = certSubjects("drop.example.com", "")
+	got = certSubjects("share.example.com", "")
 	if len(got) != 1 {
 		t.Fatalf("behind NAT: got %v, want the domain alone", got)
 	}
@@ -440,7 +439,7 @@ func TestAFreeNameSuppliesTheDomain(t *testing.T) {
 func TestAFreeNameAndADomainTogetherAreRefused(t *testing.T) {
 	env := map[string]string{
 		"HYPERDROP_DDNS_NAME":  "alice",
-		"HYPERDROP_DOMAIN":     "drop.example.com",
+		"HYPERDROP_DOMAIN":     "share.example.com",
 		"HYPERDROP_BEHIND_NAT": "1",
 	}
 	_, err := resolveBoot(func(k string) string { return env[k] })
@@ -463,12 +462,12 @@ func TestAMalformedFreeNameIsRefusedAtBoot(t *testing.T) {
 }
 
 func TestNoFreeNameLeavesTheDomainAlone(t *testing.T) {
-	env := map[string]string{"HYPERDROP_DOMAIN": "drop.example.com", "HYPERDROP_BEHIND_NAT": "1"}
+	env := map[string]string{"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_BEHIND_NAT": "1"}
 	bc, err := resolveBoot(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("resolveBoot: %v", err)
 	}
-	if bc.DDNSName != "" || bc.Domain != "drop.example.com" {
+	if bc.DDNSName != "" || bc.Domain != "share.example.com" {
 		t.Fatalf("got DDNSName=%q Domain=%q", bc.DDNSName, bc.Domain)
 	}
 }
@@ -490,30 +489,25 @@ func TestAFreeNameNeedingIPNamesItselfNotDomain(t *testing.T) {
 	}
 }
 
-// checkschema answers 0 for a volume this binary can UPGRADE, and leaves the
-// stamp where it is: it runs while the previous server is still serving the
-// volume, and a rollback restarts that server against whatever stamp it finds.
-func TestRunCheckSchemaAcceptsAnUpgradableVolumeWithoutUpgradingIt(t *testing.T) {
+// checkschema refuses a volume stamped by an older major version: the
+// provisioner stops an update there instead of starting a server that cannot
+// open the data.
+func TestRunCheckSchemaRefusesAnOlderMajorVolume(t *testing.T) {
 	dir := t.TempDir()
-	if err := metadbtest.WriteStamp4Volume(dir); err != nil {
+	db, err := metadb.Open(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if code := runCheck("checkschema", dir, false); code != 0 {
-		t.Fatalf("stamp-4 volume exit = %d, want 0", code)
-	}
-	if code := runCheck("checkdb", dir, true); code != 0 {
-		t.Fatalf("checkdb on a stamp-4 volume exit = %d, want 0", code)
-	}
+	db.Close()
 	raw, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	var v int
-	if err := raw.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+	if _, err := raw.Exec(`PRAGMA user_version = 6`); err != nil {
 		t.Fatal(err)
 	}
-	if v != 4 {
-		t.Fatalf("checkschema moved the stamp to %d", v)
+	if code := runCheck("checkschema", dir, false); code == 0 {
+		t.Fatal("checkschema accepted a stamp-6 volume")
 	}
 }

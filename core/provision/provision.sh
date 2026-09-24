@@ -19,7 +19,7 @@
 #                             reset (or to create beside the existing ones);
 #                             empty then targets the sole admin.
 #   HYPERDROP_BIN_SHA256  optional — sha256 of the uploaded .gz; verified
-#   HYPERDROP_DOMAIN      required — the custom domain; drop pages serve on it
+#   HYPERDROP_DOMAIN      required — the custom domain; share pages serve on it
 #                             and uploaded files on file.<domain>. Both need
 #                             an A record. (HYPERDROP_ALLOW_PRIVATE=1 waives it
 #                             for a development server: plain HTTP, one origin.)
@@ -138,7 +138,7 @@ command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
 #
 # HYPERDROP_RESET_ADMIN=1 is the fix rather than the refusal: whoever runs this
 # already has root over SSH, which is strictly more authority than the account
-# being reset, and every drop on the volume is kept.
+# being reset, and every share on the volume is kept.
 #
 # An admin is whatever the server's own `admins` subcommand lists. The
 # binary is the previous install's on a redeploy and absent on a first
@@ -231,7 +231,7 @@ HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema || rc=$?
 if [ "$rc" != "0" ]; then
     # Restore the previous binary before bailing: the box keeps what worked.
     if [ -f "$BIN.old" ]; then mv -f "$BIN.old" "$BIN"; fi
-    # A volume written by a 2.x server holds a schema file the 3.x server
+    # A volume written by a 2.x server holds a schema file this server
     # refuses; the way forward is a fresh directory, not an update.
     [ -f "$DATA_DIR/schema" ] && fail "data-old"
     [ "$rc" = "3" ] && fail "app-outdated"
@@ -296,7 +296,7 @@ chown -R "$svc_user" "$DATA_DIR" 2>/dev/null || true
 # Soft Go memory ceiling, sized to the box: 60% of MemTotal with a 128 MiB
 # floor. On the 0.5 GB hosts this app actually runs on, default GC headroom
 # (heap grows to ~2x the live set) is the difference between fitting and the
-# kernel OOM-killing the server mid-upload; measured at 300k drops the
+# kernel OOM-killing the server mid-upload; measured at 300k shares the
 # server sits at ~270 MB RSS without a limit and the index itself needs
 # ~100-150 MB. A soft limit trades headroom for GC cycles, so the floor
 # keeps it comfortably above any real live set on a small volume. Missing
@@ -312,7 +312,7 @@ fi
 
 cat > "$UNIT" <<EOF
 [Unit]
-Description=HyperDrop file drop server
+Description=HyperDrop file share server
 Documentation=https://github.com/hyperdrophq/hyperdrop-server
 After=network-online.target
 Wants=network-online.target

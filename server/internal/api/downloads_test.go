@@ -10,12 +10,12 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// The count answers "is anyone pulling this drop right now", which an owner
+// The count answers "is anyone pulling this share right now", which an owner
 // about to delete or change it needs.
 func TestDownloadsCountsWhatIsInFlight(t *testing.T) {
 	d := newDownloads()
 	if got := d.active("a"); got != 0 {
-		t.Fatalf("idle drop = %d", got)
+		t.Fatalf("idle share = %d", got)
 	}
 	end := d.begin("a", "u")
 	if got := d.active("a"); got != 1 {
@@ -27,16 +27,16 @@ func TestDownloadsCountsWhatIsInFlight(t *testing.T) {
 	}
 }
 
-func TestDownloadsAreCountedPerDrop(t *testing.T) {
+func TestDownloadsAreCountedPerShare(t *testing.T) {
 	d := newDownloads()
 	endA := d.begin("a", "u")
 	defer endA()
 	if got := d.active("b"); got != 0 {
-		t.Errorf("other drop = %d, want 0", got)
+		t.Errorf("other share = %d, want 0", got)
 	}
 }
 
-func TestDownloadsCountConcurrentReadersOfOneDrop(t *testing.T) {
+func TestDownloadsCountConcurrentReadersOfOneShare(t *testing.T) {
 	d := newDownloads()
 	first, second := d.begin("a", "u"), d.begin("a", "u")
 	if got := d.active("a"); got != 2 {
@@ -69,8 +69,8 @@ func TestDownloadsEndIsIdempotent(t *testing.T) {
 	}
 }
 
-// The map must not grow forever: a drop nobody is reading holds no entry.
-func TestDownloadsForgetsIdleDrops(t *testing.T) {
+// The map must not grow forever: a share nobody is reading holds no entry.
+func TestDownloadsForgetsIdleShares(t *testing.T) {
 	d := newDownloads()
 	end := d.begin("a", "u")
 	end()
@@ -78,7 +78,7 @@ func TestDownloadsForgetsIdleDrops(t *testing.T) {
 	n := len(d.n)
 	d.mu.Unlock()
 	if n != 0 {
-		t.Fatalf("tracked drops after everyone left = %d, want 0", n)
+		t.Fatalf("tracked shares after everyone left = %d, want 0", n)
 	}
 }
 
@@ -102,10 +102,10 @@ func TestDownloadsIsSafeUnderConcurrency(t *testing.T) {
 
 // The route is what a client actually reads, so it is tested end to end:
 // idle answers zero, a download in flight answers one, and another account
-// cannot ask about a drop it does not own.
-func TestDropDownloadsRouteReportsIdle(t *testing.T) {
+// cannot ask about a share it does not own.
+func TestShareDownloadsRouteReportsIdle(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
+	id, _ := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
 	rec := doReq(t, h, "GET", "/api/downloads?id="+id, testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("code = %d %s", rec.Code, rec.Body)
@@ -115,19 +115,19 @@ func TestDropDownloadsRouteReportsIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Active != 0 {
-		t.Errorf("idle drop = %d, want 0", got.Active)
+		t.Errorf("idle share = %d, want 0", got.Active)
 	}
 }
 
 // Another account's reads are none of your business: an id you do not own
 // answers exactly like an id nobody is reading, so the total says nothing
-// about somebody else's drop.
-func TestDropDownloadsRouteIsOwnerScoped(t *testing.T) {
+// about somebody else's share.
+func TestShareDownloadsRouteIsOwnerScoped(t *testing.T) {
 	b := testBackend(t)
 	um := b.DB
 	h := newHandler(b, "2.0.0", testDomain(t), nil)
 	routes := h.routes()
-	id, _ := dropWithFiles(t, routes, "s", map[string]string{"a.txt": "data"})
+	id, _ := shareWithFiles(t, routes, "s", map[string]string{"a.txt": "data"})
 	defer h.dl.begin(id, metadb.DefaultAdminName)()
 
 	if n := activeDownloadsVia(t, routes, testToken, id); n != 1 {
@@ -141,25 +141,25 @@ func TestDropDownloadsRouteIsOwnerScoped(t *testing.T) {
 
 // One question covers a whole bulk delete: the ids are summed, and the ones
 // nobody is reading cost nothing to ask about.
-func TestDropDownloadsRouteTotalsTheIDsAsked(t *testing.T) {
+func TestShareDownloadsRouteTotalsTheIDsAsked(t *testing.T) {
 	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
 	routes := h.routes()
-	first, _ := dropWithFiles(t, routes, "a", map[string]string{"a.txt": "data"})
-	second, _ := dropWithFiles(t, routes, "b", map[string]string{"b.txt": "data"})
-	third, _ := dropWithFiles(t, routes, "c", map[string]string{"c.txt": "data"})
+	first, _ := shareWithFiles(t, routes, "a", map[string]string{"a.txt": "data"})
+	second, _ := shareWithFiles(t, routes, "b", map[string]string{"b.txt": "data"})
+	third, _ := shareWithFiles(t, routes, "c", map[string]string{"c.txt": "data"})
 	defer h.dl.begin(first, metadb.DefaultAdminName)()
 	defer h.dl.begin(second, metadb.DefaultAdminName)()
 	defer h.dl.begin(second, metadb.DefaultAdminName)()
 
 	if n := activeDownloadsVia(t, routes, testToken, first, second, third); n != 3 {
-		t.Errorf("total across three drops = %d, want 3", n)
+		t.Errorf("total across three shares = %d, want 3", n)
 	}
 	if n := activeDownloadsVia(t, routes, testToken, third); n != 0 {
-		t.Errorf("the idle drop alone = %d, want 0", n)
+		t.Errorf("the idle share alone = %d, want 0", n)
 	}
 }
 
-func TestDropDownloadsRouteNeedsAnID(t *testing.T) {
+func TestShareDownloadsRouteNeedsAnID(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "GET", "/api/downloads", testToken, "")
 	if rec.Code != 400 {
@@ -171,7 +171,7 @@ func TestDropDownloadsRouteNeedsAnID(t *testing.T) {
 // the owner asks mid-download and gets a non-zero answer.
 func TestADownloadInFlightIsCounted(t *testing.T) {
 	h := New(testBackend(t), "2.0.0", testDomain(t), nil)
-	id, slugs := dropWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
+	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
 	slug := slugs["a.txt"]
 
 	seen := make(chan int, 1)
@@ -209,7 +209,7 @@ func TestADownloadInFlightIsCounted(t *testing.T) {
 // about themselves the moment they go to delete what they just previewed.
 func TestTheOwnersOwnFetchIsNotCounted(t *testing.T) {
 	h := New(testBackend(t), "2.0.0", testDomain(t), nil)
-	id, slugs := dropWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
+	id, slugs := shareWithFiles(t, h, "s", map[string]string{"a.txt": "data"})
 
 	seen := make(chan int, 1)
 	req := httptest.NewRequest("GET", "/download/"+id+"/"+slugs["a.txt"], nil)
@@ -227,7 +227,7 @@ func TestTheOwnersOwnFetchIsNotCounted(t *testing.T) {
 	select {
 	case n := <-seen:
 		if n != 0 {
-			t.Fatalf("count while the owner reads their own drop = %d, want 0", n)
+			t.Fatalf("count while the owner reads their own share = %d, want 0", n)
 		}
 	default:
 		t.Fatal("the response wrote no body, so nothing was measured")

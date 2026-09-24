@@ -22,7 +22,7 @@ func scaleID(i int) string {
 	return string(b)
 }
 
-// TestScaleLatencies inserts 300k drops and 500k files straight through SQL
+// TestScaleLatencies inserts 300k shares and 500k files straight through SQL
 // and pins the latencies the 2026-09-19 spike measured, with headroom. Run
 // with HYPERDROP_SCALE_TEST=1.
 func TestScaleLatencies(t *testing.T) {
@@ -35,11 +35,11 @@ func TestScaleLatencies(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
 	nouns := []string{"river", "harbor", "invoice", "photo", "budget", "design", "trip"}
 	err := db.write(func(tx *sql.Tx) error {
-		ins, err := tx.Prepare(`INSERT INTO drops(id, owner, name, name_lower, created_at, expires_at) VALUES(?, ?, ?, lower(?), ?, ?)`)
+		ins, err := tx.Prepare(`INSERT INTO shares(id, owner, name, name_lower, created_at, expires_at) VALUES(?, ?, ?, lower(?), ?, ?)`)
 		if err != nil {
 			return err
 		}
-		insF, err := tx.Prepare(`INSERT INTO files(drop_id, path, slug, size, sha256, mime, committed_at, added_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
+		insF, err := tx.Prepare(`INSERT INTO files(share_id, path, slug, size, sha256, mime, committed_at, added_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
@@ -100,17 +100,17 @@ func TestScaleLatencies(t *testing.T) {
 	median("search substring", 500*time.Millisecond, func() { db.List(ListQuery{Owner: "admin", Name: "river"}) })
 	median("usage", 5*time.Millisecond, func() { db.Usage("admin") })
 	median("expired", 5*time.Millisecond, func() { db.Expired(at) })
-	median("empty drops", 5*time.Millisecond, func() { db.EmptyDrops(at) })
-	median("get one drop", 5*time.Millisecond, func() { db.Drop(scaleID(150000)) })
+	median("empty shares", 5*time.Millisecond, func() { db.EmptyShares(at) })
+	median("get one share", 5*time.Millisecond, func() { db.Share(scaleID(150000)) })
 	median("resolve slug", 5*time.Millisecond, func() {
-		d, _ := db.Drop(scaleID(150001))
+		d, _ := db.Share(scaleID(150001))
 		db.ResolveSlug(d.ID, d.Files[0].Slug)
 	})
 	median("commit one file", 20*time.Millisecond, func() {
-		db.CommitFile(CommitInput{DropID: scaleID(1), Path: fmt.Sprintf("new%d", r.Int()), Size: 1, SHA256: "x", Mime: "text/plain"})
+		db.CommitFile(CommitInput{ShareID: scaleID(1), Path: fmt.Sprintf("new%d", r.Int()), Size: 1, SHA256: "x", Mime: "text/plain"})
 	})
 	median("pending files", 5*time.Millisecond, func() { db.PendingFiles(at) })
-	median("drop ids", 500*time.Millisecond, func() { db.DropIDs() })
+	median("share ids", 500*time.Millisecond, func() { db.ShareIDs() })
 	walk := time.Now()
 	cursor := ""
 	pages := 0
@@ -125,7 +125,7 @@ func TestScaleLatencies(t *testing.T) {
 		}
 		cursor = p.NextCursor
 	}
-	t.Logf("cursor walk of 270k drops: %d pages in %v", pages, time.Since(walk).Round(time.Millisecond))
+	t.Logf("cursor walk of 270k shares: %d pages in %v", pages, time.Since(walk).Round(time.Millisecond))
 	if time.Since(walk) > 15*time.Second {
 		t.Errorf("cursor walk took %v", time.Since(walk))
 	}

@@ -49,7 +49,7 @@ func (r *ariRecordingIssuer) GetRenewalInfo(_ context.Context, cert certmagic.Ce
 	return r.info, r.err
 }
 
-// filesOrigin stands in for api.DropHost: the file origin is "files." plus
+// filesOrigin stands in for api.ShareHost: the file origin is "files." plus
 // the domain, empty for an empty domain.
 func filesOrigin(domain string) string {
 	if domain == "" {

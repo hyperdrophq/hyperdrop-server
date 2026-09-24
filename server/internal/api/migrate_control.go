@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/migrate"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // backendSource is the half of this server a migration reads: its rows and
@@ -30,14 +30,14 @@ import (
 // be stood up without a whole server.
 type backendSource struct {
 	db *metadb.DB
-	fs *dropfs.FS
+	fs *sharefs.FS
 }
 
 func (s backendSource) Fingerprints() (map[string]metadb.Fingerprint, error) {
 	return s.db.Fingerprints()
 }
-func (s backendSource) Export(id string) (metadb.DropRecord, error) { return s.db.Export(id) }
-func (s backendSource) ExportUsers() ([]metadb.UserRecord, error)   { return s.db.ExportUsers() }
+func (s backendSource) Export(id string) (metadb.ShareRecord, error) { return s.db.Export(id) }
+func (s backendSource) ExportUsers() ([]metadb.UserRecord, error)    { return s.db.ExportUsers() }
 
 func (s backendSource) OpenFile(id, rel string) (io.ReadCloser, int64, error) {
 	f, fi, err := s.fs.Open(id, rel)
@@ -67,7 +67,7 @@ type migrateCtl struct {
 // Reads are untouched on purpose: the source must keep serving downloads for as
 // long as DNS still points at it, or the cutover would be visible to every
 // recipient holding a link.
-func refuseReadOnly(fs *dropfs.FS, next http.HandlerFunc) http.HandlerFunc {
+func refuseReadOnly(fs *sharefs.FS, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if fs.ReadOnly() {
 			writeErrorCode(w, http.StatusConflict, "read-only",

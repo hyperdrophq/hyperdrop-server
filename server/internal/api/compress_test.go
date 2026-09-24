@@ -33,11 +33,11 @@ func TestNegotiateEncodingPrefersZstdThenGzip(t *testing.T) {
 // as an uncompressed response.
 func TestListingIsCompressedOnTheWire(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"a/one.txt": "alpha", "a/two.txt": "beta", "b/three.txt": "gamma",
 	})
 
-	plain := doReq(t, h, "GET", "/drop/"+id+"?dir=a", "", "")
+	plain := doReq(t, h, "GET", "/share/"+id+"?dir=a", "", "")
 	if enc := plain.Header().Get("Content-Encoding"); enc != "" {
 		t.Fatalf("no Accept-Encoding but got Content-Encoding %q", enc)
 	}
@@ -49,7 +49,7 @@ func TestListingIsCompressedOnTheWire(t *testing.T) {
 		{"gzip", "gzip", func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) }},
 		{"zstd", "zstd", func(r io.Reader) (io.Reader, error) { d, e := zstd.NewReader(r); return d.IOReadCloser(), e }},
 	} {
-		req := httptest.NewRequest("GET", "/drop/"+id+"?dir=a", nil)
+		req := httptest.NewRequest("GET", "/share/"+id+"?dir=a", nil)
 		req.Header.Set("Accept-Encoding", tc.accept)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -83,7 +83,7 @@ func TestListingIsCompressedOnTheWire(t *testing.T) {
 // supports Range, both of which a content encoding would break.
 func TestFileDownloadsAreNotCompressed(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
-	id, slugs := dropWithFiles(t, h, "one", map[string]string{"a.txt": strings.Repeat("compressible ", 500)})
+	id, slugs := shareWithFiles(t, h, "one", map[string]string{"a.txt": strings.Repeat("compressible ", 500)})
 	req := httptest.NewRequest("GET", "/download/"+id+"/"+slugs["a.txt"], nil)
 	req.Header.Set("Accept-Encoding", "gzip, zstd")
 	rec := httptest.NewRecorder()

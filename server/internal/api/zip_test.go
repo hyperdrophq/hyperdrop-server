@@ -12,7 +12,7 @@ import (
 
 func TestZipDownload(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"a.txt":        "alpha",
 		"sub/b.txt":    "bravo",
 		"sub/c%20d.md": "charlie delta",
@@ -54,28 +54,28 @@ func TestZipDownload(t *testing.T) {
 	}
 }
 
-func TestZipUnknownDrop404(t *testing.T) {
+func TestZipUnknownShare404(t *testing.T) {
 	h := newTestAPI(t)
 	if rec := doReq(t, h, "GET", "/zip/zzzzzzzzzz", "", ""); rec.Code != 404 {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
 
-func TestZipUnnamedDropUsesID(t *testing.T) {
+func TestZipUnnamedShareUsesID(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "", map[string]string{"a.txt": "x", "b.txt": "y"})
+	id, _ := shareWithFiles(t, h, "", map[string]string{"a.txt": "x", "b.txt": "y"})
 	rec := doReq(t, h, "GET", "/zip/"+id, "", "")
 	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, id+".zip") {
 		t.Errorf("Content-Disposition = %q, want %s.zip", cd, id)
 	}
 }
 
-// A folder of a drop downloads on its own, holding what is IN it at the
-// archive's root: the relation the whole-drop zip has to the drop, whose name
+// A folder of a share downloads on its own, holding what is IN it at the
+// archive's root: the relation the whole-share zip has to the share, whose name
 // is not a folder inside it either.
-func TestZipOneFolderOfADrop(t *testing.T) {
+func TestZipOneFolderOfAShare(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"a.txt":          "alpha",
 		"sub/b.txt":      "bravo",
 		"sub/deep/c.txt": "charlie",
@@ -111,11 +111,11 @@ func TestZipOneFolderOfADrop(t *testing.T) {
 	}
 }
 
-// A folder zip declares its own length, not the whole drop's: the figure is
+// A folder zip declares its own length, not the whole share's: the figure is
 // what a recipient's progress bar counts against.
 func TestZipOneFolderDeclaresItsOwnLength(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"sub/b.txt": "bravo",
 		"big.txt":   strings.Repeat("x", 4096),
 	})
@@ -132,7 +132,7 @@ func TestZipOneFolderDeclaresItsOwnLength(t *testing.T) {
 // gets.
 func TestZipRefusesADirThatNamesNoFolder(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "bundle", map[string]string{"sub/b.txt": "bravo"})
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{"sub/b.txt": "bravo"})
 	for _, dir := range []string{"nope", "../etc", "sub/..", ".", "/sub", "su"} {
 		rec := doReq(t, h, "GET", "/zip/"+id+"?dir="+url.QueryEscape(dir), "", "")
 		if rec.Code != 404 {
@@ -141,11 +141,11 @@ func TestZipRefusesADirThatNamesNoFolder(t *testing.T) {
 	}
 }
 
-// A file of the drop is not a folder of it: the prefix match is on the
+// A file of the share is not a folder of it: the prefix match is on the
 // separator, so "sub" never matches "subtitle.txt".
 func TestZipFolderPrefixIsWholeSegments(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := dropWithFiles(t, h, "bundle", map[string]string{
+	id, _ := shareWithFiles(t, h, "bundle", map[string]string{
 		"sub/b.txt":    "bravo",
 		"subtitle.txt": "not in sub",
 	})

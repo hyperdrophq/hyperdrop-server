@@ -32,12 +32,12 @@ func TestEveryBrandLineLinksToTheSite(t *testing.T) {
 		}
 	}
 	if seen < 5 {
-		t.Fatalf("only %d pages carry a brand line; the listing, gallery, waiting, unavailable, catch and 404 pages all do", seen)
+		t.Fatalf("only %d pages carry a brand line; the listing, gallery, waiting, unavailable, inbox and 404 pages all do", seen)
 	}
 	// Rendered, not only in the template: the 404 page is the one a visitor
 	// with a stale link lands on.
 	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/drop/nosuchdrop", "", "")
+	rec := doReq(t, h, "GET", "/share/nosuchshare", "", "")
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), site) {
 		t.Fatalf("404 page: %d, link present: %v", rec.Code, strings.Contains(rec.Body.String(), site))
 	}

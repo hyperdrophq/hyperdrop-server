@@ -59,19 +59,19 @@ func TestDomainGetEmpty(t *testing.T) {
 
 func TestDomainPutThenGet(t *testing.T) {
 	h, _ := newDomainAPI(t, "203.0.113.7")
-	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"Drop.Example.com"}`)
+	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"Share.Example.com"}`)
 	if rec.Code != 200 {
 		t.Fatalf("PUT = %d body %s", rec.Code, rec.Body)
 	}
 	var out struct{ Domain, IP string }
 	unmarshal(t, rec, &out)
-	if out.Domain != "drop.example.com" || out.IP != "203.0.113.7" {
+	if out.Domain != "share.example.com" || out.IP != "203.0.113.7" {
 		t.Fatalf("PUT response %+v", out)
 	}
 
 	rec = doReq(t, h, "GET", "/api/domain", testToken, "")
 	unmarshal(t, rec, &out)
-	if out.Domain != "drop.example.com" {
+	if out.Domain != "share.example.com" {
 		t.Fatalf("GET after PUT %+v", out)
 	}
 }
@@ -87,7 +87,7 @@ func TestDomainPutBadRequests(t *testing.T) {
 
 func TestDomainPutPlainHTTPMode(t *testing.T) {
 	h, _ := newDomainAPI(t, "")
-	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"drop.example.com"}`)
+	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"share.example.com"}`)
 	if rec.Code != 409 {
 		t.Fatalf("PUT in plain mode = %d, want 409", rec.Code)
 	}
@@ -103,7 +103,7 @@ func TestDomainPutNotPointing(t *testing.T) {
 	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
 		return []net.IP{net.ParseIP("198.51.100.9")}, nil
 	}
-	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"drop.example.com"}`)
+	rec := doReq(t, h, "PUT", "/api/domain", testToken, `{"domain":"share.example.com"}`)
 	if rec.Code != 409 {
 		t.Fatalf("PUT not-pointing = %d, want 409", rec.Code)
 	}
@@ -130,16 +130,16 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 	h := New(testBackend(t), "2.0.0", dom, nil)
 
 	if rec := doReq(t, h, "PUT", "/api/domain", testToken,
-		`{"domain":"drop.example.com"}`); rec.Code == http.StatusOK {
+		`{"domain":"share.example.com"}`); rec.Code == http.StatusOK {
 		t.Fatal("the normal path accepted a domain pointing elsewhere: " +
 			"there is nothing for adopt to fix")
 	}
 	rec := doReq(t, h, "PUT", "/api/domain", testToken,
-		`{"domain":"drop.example.com","adopt":true}`)
+		`{"domain":"share.example.com","adopt":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("adopt = %d, want 200 (%s)", rec.Code, rec.Body)
 	}
-	if dom.Current() != "drop.example.com" {
+	if dom.Current() != "share.example.com" {
 		t.Fatalf("Current() = %q after adopt", dom.Current())
 	}
 }
@@ -148,7 +148,7 @@ func TestDomainStatusCarriesCertAndNAT(t *testing.T) {
 	h, dom := newDomainAPI(t, "")
 	dom.BehindNAT = true
 	dom.RecordCertEvent("cert_failed", map[string]any{
-		"identifier": "files.drop.example.com", "error": errors.New("dial tcp: i/o timeout")})
+		"identifier": "files.share.example.com", "error": errors.New("dial tcp: i/o timeout")})
 	dom.SetNAT("cgnat")
 	rec := doReq(t, h, "GET", "/api/domain", testToken, "")
 	if rec.Code != 200 {
@@ -165,7 +165,7 @@ func TestDomainStatusCarriesCertAndNAT(t *testing.T) {
 	if out.NAT != "cgnat" {
 		t.Fatalf("nat = %q", out.NAT)
 	}
-	st := out.CertStatus["files.drop.example.com"]
+	st := out.CertStatus["files.share.example.com"]
 	if st.State != "failed" || !strings.Contains(st.LastError, "timeout") {
 		t.Fatalf("certStatus = %+v", out.CertStatus)
 	}

@@ -25,8 +25,8 @@ func doReqSession(t *testing.T, h http.Handler, path, body, offset, total, sessi
 
 func TestAForeignSessionResumeAnswersOffsetZero(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	if rec := doReqSession(t, h, put, "1234", "0", "10", "sess-a"); rec.Code != 202 {
 		t.Fatalf("setup status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -46,8 +46,8 @@ func TestAForeignSessionResumeAnswersOffsetZero(t *testing.T) {
 
 func TestUploadStatusAnswersPerSession(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	if rec := doReqSession(t, h, put, "1234", "0", "10", "sess-a"); rec.Code != 202 {
 		t.Fatalf("setup status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -56,14 +56,14 @@ func TestUploadStatusAnswersPerSession(t *testing.T) {
 		Complete bool  `json:"complete"`
 	}
 	// The owner sees its partial.
-	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/a.bin?session=sess-a", testToken, "")
+	rec := doReq(t, h, "GET", "/api/shares/"+id+"/uploads/a.bin?session=sess-a", testToken, "")
 	json.Unmarshal(rec.Body.Bytes(), &st)
 	if st.Offset != 4 || st.Complete {
 		t.Fatalf("own status = %+v, want offset 4", st)
 	}
 	// Anyone else is told to start from scratch: a foreign partial is not
 	// their resume state.
-	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/a.bin?session=sess-b", testToken, "")
+	rec = doReq(t, h, "GET", "/api/shares/"+id+"/uploads/a.bin?session=sess-b", testToken, "")
 	json.Unmarshal(rec.Body.Bytes(), &st)
 	if st.Offset != 0 || st.Complete {
 		t.Errorf("foreign status = %+v, want offset 0", st)
@@ -72,8 +72,8 @@ func TestUploadStatusAnswersPerSession(t *testing.T) {
 
 func TestUploadStatusEchoesTheCommitSession(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	if rec := doReqSession(t, h, put, "full body!", "0", "10", "sess-a"); rec.Code != 201 {
 		t.Fatalf("commit status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -82,7 +82,7 @@ func TestUploadStatusEchoesTheCommitSession(t *testing.T) {
 		Complete bool   `json:"complete"`
 		Session  string `json:"session"`
 	}
-	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/a.bin?session=sess-b", testToken, "")
+	rec := doReq(t, h, "GET", "/api/shares/"+id+"/uploads/a.bin?session=sess-b", testToken, "")
 	json.Unmarshal(rec.Body.Bytes(), &st)
 	if !st.Complete || st.Session != "sess-a" {
 		t.Errorf("status = %+v, want complete with session sess-a (so sess-b knows the commit is not its own)", st)
@@ -91,8 +91,8 @@ func TestUploadStatusEchoesTheCommitSession(t *testing.T) {
 
 func TestUploadSessionHeaderValidation(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	for _, bad := range []string{
 		"",
 		strings.Repeat("x", 65),
@@ -107,12 +107,12 @@ func TestUploadSessionHeaderValidation(t *testing.T) {
 
 func TestListingsDoNotExposeUploadSessions(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	if rec := doReqSession(t, h, put, "full body!", "0", "10", "sess-a"); rec.Code != 201 {
 		t.Fatalf("commit status = %d; body %s", rec.Code, rec.Body)
 	}
-	for _, path := range []string{"/api/drops", "/api/drops/" + id} {
+	for _, path := range []string{"/api/shares", "/api/shares/" + id} {
 		rec := doReq(t, h, "GET", path, testToken, "")
 		if rec.Code != 200 {
 			t.Fatalf("%s status = %d", path, rec.Code)
@@ -123,16 +123,16 @@ func TestListingsDoNotExposeUploadSessions(t *testing.T) {
 	}
 }
 
-// A drop 404 carries a machine code: to the device that just uploaded into
-// it (or has an edit sheet open on it), "drop not found" almost always means
+// A share 404 carries a machine code: to the device that just uploaded into
+// it (or has an edit sheet open on it), "share not found" almost always means
 // "deleted or expired while you weren't looking, possibly from another
 // device", and the client can only word that if the refusal is typed.
-func TestDropNotFoundCarriesACode(t *testing.T) {
+func TestShareNotFoundCarriesACode(t *testing.T) {
 	h := newTestAPI(t)
 	for _, req := range [][2]string{
-		{"GET", "/api/drops/zzzzzzzzzz"},
-		{"DELETE", "/api/drops/zzzzzzzzzz"},
-		{"PATCH", "/api/drops/zzzzzzzzzz"},
+		{"GET", "/api/shares/zzzzzzzzzz"},
+		{"DELETE", "/api/shares/zzzzzzzzzz"},
+		{"PATCH", "/api/shares/zzzzzzzzzz"},
 	} {
 		rec := doReq(t, h, req[0], req[1], testToken, "{}")
 		if rec.Code != 404 {
@@ -143,7 +143,7 @@ func TestDropNotFoundCarriesACode(t *testing.T) {
 		}
 	}
 	// The upload PUT too: that is the delete-mid-upload path.
-	rec := doReqResume(t, h, "/api/drops/zzzzzzzzzz/files/a.bin", "x", "0", "1")
+	rec := doReqResume(t, h, "/api/shares/zzzzzzzzzz/files/a.bin", "x", "0", "1")
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), `"code":"not-found"`) {
 		t.Errorf("PUT = %d %s, want 404 with code not-found", rec.Code, rec.Body)
 	}

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // doReqResume issues a PUT with Upload-Offset/Upload-Total headers.
@@ -40,8 +40,8 @@ func doReqResumeAs(t *testing.T, h http.Handler, path, token, body, offset, tota
 
 func TestResumableUploadPartialThenCommit(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "big")
-	put := "/api/drops/" + id + "/files/big.bin"
+	id := createShare(t, h, "big")
+	put := "/api/shares/" + id + "/files/big.bin"
 
 	// First chunk short of total → 202 with the new offset.
 	rec := doReqResume(t, h, put, "hello ", "0", "11")
@@ -57,7 +57,7 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 	}
 
 	// Status while pending.
-	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin?session=test-session", testToken, "")
+	rec = doReq(t, h, "GET", "/api/shares/"+id+"/uploads/big.bin?session=test-session", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -87,7 +87,7 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 	}
 
 	// Status after commit reports complete with size + slug.
-	rec = doReq(t, h, "GET", "/api/drops/"+id+"/uploads/big.bin?session=test-session", testToken, "")
+	rec = doReq(t, h, "GET", "/api/shares/"+id+"/uploads/big.bin?session=test-session", testToken, "")
 	json.Unmarshal(rec.Body.Bytes(), &st)
 	if !st.Complete || st.Offset != 11 || st.Slug != done.Slug {
 		t.Fatalf("complete status = %+v, want offset 11 complete true slug %s", st, done.Slug)
@@ -96,8 +96,8 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 
 func TestZeroByteUploadUsesTheSameRequiredProtocol(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "empty")
-	rec := doReqResume(t, h, "/api/drops/"+id+"/files/empty.txt", "", "0", "0")
+	id := createShare(t, h, "empty")
+	rec := doReqResume(t, h, "/api/shares/"+id+"/files/empty.txt", "", "0", "0")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body %s", rec.Code, rec.Body)
 	}
@@ -105,8 +105,8 @@ func TestZeroByteUploadUsesTheSameRequiredProtocol(t *testing.T) {
 
 func TestResumableUploadOffsetMismatch409(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	if rec := doReqResume(t, h, put, "1234", "0", "10"); rec.Code != 202 {
 		t.Fatalf("setup status = %d", rec.Code)
 	}
@@ -125,8 +125,8 @@ func TestResumableUploadOffsetMismatch409(t *testing.T) {
 
 func TestResumableUploadHeaderValidation(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	for _, tc := range []struct{ name, offset, total string }{
 		{"offset only", "0", ""},
 		{"total only", "", "10"},
@@ -141,17 +141,17 @@ func TestResumableUploadHeaderValidation(t *testing.T) {
 	}
 }
 
-func TestUploadStatusUnknownDrop404(t *testing.T) {
+func TestUploadStatusUnknownShare404(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/api/drops/zzzzzzzzzz/uploads/a.bin?session=test-session", testToken, ""); rec.Code != 404 {
+	if rec := doReq(t, h, "GET", "/api/shares/zzzzzzzzzz/uploads/a.bin?session=test-session", testToken, ""); rec.Code != 404 {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
 
 func TestUploadStatusNoPending(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/never.bin?session=test-session", testToken, "")
+	id := createShare(t, h, "x")
+	rec := doReq(t, h, "GET", "/api/shares/"+id+"/uploads/never.bin?session=test-session", testToken, "")
 	if rec.Code != 200 {
 		t.Fatalf("status = %d; body %s", rec.Code, rec.Body)
 	}
@@ -167,15 +167,15 @@ func TestUploadStatusNoPending(t *testing.T) {
 
 func TestUploadStatusRequiresAuth(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "GET", "/api/drops/x/uploads/a.bin", "", ""); rec.Code != 401 {
+	if rec := doReq(t, h, "GET", "/api/shares/x/uploads/a.bin", "", ""); rec.Code != 401 {
 		t.Errorf("status = %d, want 401", rec.Code)
 	}
 }
 
 func TestUploadRequiresOffsetTotalAndSession(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "x")
-	put := "/api/drops/" + id + "/files/a.bin"
+	id := createShare(t, h, "x")
+	put := "/api/shares/" + id + "/files/a.bin"
 	for _, tc := range []struct {
 		name    string
 		headers map[string]string
@@ -198,7 +198,7 @@ func TestUploadRequiresOffsetTotalAndSession(t *testing.T) {
 
 // A row the database refuses takes its bytes with it: nothing is left in
 // files/ for a path no entry names, and nothing is left staged either. The
-// anonymous catch PUT is where this matters most, because it skips the
+// anonymous inbox PUT is where this matters most, because it skips the
 // advisory admission check (it has no user row to read) and the commit is
 // the only gate the owner's quota has.
 func TestACommitRefusedByTheRowTakesItsBytesWithIt(t *testing.T) {
@@ -207,31 +207,31 @@ func TestACommitRefusedByTheRowTakesItsBytesWithIt(t *testing.T) {
 	if _, err := b.DB.UpdateUser(metadb.DefaultAdminName, metadb.Settings{QuotaBytes: &quota}); err != nil {
 		t.Fatal(err)
 	}
-	id := createDrop(t, h, "tight")
-	rec := doReqResume(t, h, "/api/drops/"+id+"/files/big.bin", strings.Repeat("x", 10), "0", "10")
+	id := createShare(t, h, "tight")
+	rec := doReqResume(t, h, "/api/shares/"+id+"/files/big.bin", strings.Repeat("x", 10), "0", "10")
 	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
 		t.Fatalf("over quota = %d %s, want 507 quota", rec.Code, rec.Body)
 	}
-	if _, err := b.FS.Stat(id, "big.bin"); !errors.Is(err, dropfs.ErrNotFound) {
+	if _, err := b.FS.Stat(id, "big.bin"); !errors.Is(err, sharefs.ErrNotFound) {
 		t.Fatalf("bytes for a refused commit = %v, want ErrNotFound", err)
 	}
 
-	catch := createCatch(t, h, `{"name":"inbox","catch":true}`)
-	rec = doReq(t, h, "PUT", "/catch/"+catch+"/files/big.bin", "", strings.Repeat("x", 10))
+	inbox := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	rec = doReq(t, h, "PUT", "/receive/"+inbox+"/files/big.bin", "", strings.Repeat("x", 10))
 	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
-		t.Fatalf("catch over quota = %d %s, want 507 quota", rec.Code, rec.Body)
+		t.Fatalf("inbox over quota = %d %s, want 507 quota", rec.Code, rec.Body)
 	}
-	if _, err := b.FS.Stat(catch, "big.bin"); !errors.Is(err, dropfs.ErrNotFound) {
-		t.Fatalf("catch bytes for a refused commit = %v, want ErrNotFound", err)
+	if _, err := b.FS.Stat(inbox, "big.bin"); !errors.Is(err, sharefs.ErrNotFound) {
+		t.Fatalf("inbox bytes for a refused commit = %v, want ErrNotFound", err)
 	}
-	d, err := b.DB.Drop(catch)
+	d, err := b.DB.Share(inbox)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(d.Files) != 0 {
-		t.Fatalf("a refused catch upload left rows behind: %+v", d.Files)
+		t.Fatalf("a refused inbox upload left rows behind: %+v", d.Files)
 	}
-	if n, err := b.FS.PartSize(catch, "big.bin"); err != nil || n != 0 {
+	if n, err := b.FS.PartSize(inbox, "big.bin"); err != nil || n != 0 {
 		t.Fatalf("staged part after a refused commit = %d (%v), want 0", n, err)
 	}
 }
@@ -241,15 +241,15 @@ func TestACommitRefusedByTheRowTakesItsBytesWithIt(t *testing.T) {
 // hash covers both halves.
 func TestAResumedUploadKeepsItsPart(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createDrop(t, h, "resumed")
-	put := "/api/drops/" + id + "/files/six.bin"
+	id := createShare(t, h, "resumed")
+	put := "/api/shares/" + id + "/files/six.bin"
 	if rec := doReqResume(t, h, put, "abc", "0", "6"); rec.Code != 202 {
 		t.Fatalf("first chunk = %d %s, want 202", rec.Code, rec.Body)
 	}
 	if n, err := b.FS.PartSize(id, "six.bin"); err != nil || n != 3 {
 		t.Fatalf("staged part = %d (%v), want 3", n, err)
 	}
-	rec := doReq(t, h, "GET", "/api/drops/"+id+"/uploads/six.bin?session=test-session", testToken, "")
+	rec := doReq(t, h, "GET", "/api/shares/"+id+"/uploads/six.bin?session=test-session", testToken, "")
 	var st struct {
 		Offset   int64 `json:"offset"`
 		Complete bool  `json:"complete"`
@@ -302,12 +302,12 @@ func putDying(t *testing.T, h http.Handler, path, head string, total int) *httpt
 	return rec
 }
 
-// dropPaths is every path GET /api/drops/{id} lists.
-func dropPaths(t *testing.T, h http.Handler, token, id string) []string {
+// sharePaths is every path GET /api/shares/{id} lists.
+func sharePaths(t *testing.T, h http.Handler, token, id string) []string {
 	t.Helper()
-	rec := doReq(t, h, "GET", "/api/drops/"+id, token, "")
+	rec := doReq(t, h, "GET", "/api/shares/"+id, token, "")
 	if rec.Code != 200 {
-		t.Fatalf("get drop = %d %s", rec.Code, rec.Body)
+		t.Fatalf("get share = %d %s", rec.Code, rec.Body)
 	}
 	var out struct {
 		Files []struct {
@@ -331,11 +331,11 @@ func dropPaths(t *testing.T, h http.Handler, token, id string) []string {
 func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 	h, db, b := newMultiUserAPI(t)
 	alice := seedUser(t, db, "alice")
-	id := createDropAs(t, h, alice, `{"name":"alices"}`)
-	if rec := doReq(t, h, "PUT", "/api/drops/"+id+"/files/a.txt", alice, "abc"); rec.Code != 201 {
+	id := createShareAs(t, h, alice, `{"name":"alices"}`)
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", alice, "abc"); rec.Code != 201 {
 		t.Fatalf("seed upload = %d %s", rec.Code, rec.Body)
 	}
-	put := "/api/drops/" + id + "/files/a.txt"
+	put := "/api/shares/" + id + "/files/a.txt"
 	if rec := doReqResumeAs(t, h, put, alice, strings.Repeat("x", 5), "0", "10"); rec.Code != 202 {
 		t.Fatalf("partial overwrite = %d %s", rec.Code, rec.Body)
 	}
@@ -347,10 +347,10 @@ func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
 		t.Fatalf("overwrite past the owner's quota = %d %s, want 507 quota", rec.Code, rec.Body)
 	}
-	if paths := dropPaths(t, h, alice, id); len(paths) != 0 {
-		t.Errorf("drop still lists %v: the bytes behind a.txt are gone", paths)
+	if paths := sharePaths(t, h, alice, id); len(paths) != 0 {
+		t.Errorf("share still lists %v: the bytes behind a.txt are gone", paths)
 	}
-	if _, err := b.FS.Stat(id, "a.txt"); !errors.Is(err, dropfs.ErrNotFound) {
+	if _, err := b.FS.Stat(id, "a.txt"); !errors.Is(err, sharefs.ErrNotFound) {
 		t.Errorf("bytes for the refused overwrite = %v, want ErrNotFound", err)
 	}
 }
@@ -360,8 +360,8 @@ func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 // creation manifest declared is not this request's and stays.
 func TestAFailedPUTWithdrawsOnlyTheRowItDeclared(t *testing.T) {
 	h := newTestAPI(t)
-	id := createDrop(t, h, "mixed")
-	rec := doReq(t, h, "POST", "/api/drops", testToken,
+	id := createShare(t, h, "mixed")
+	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"manifested","files":[{"path":"declared.bin","size":6}]}`)
 	if rec.Code != 201 {
 		t.Fatalf("create with manifest = %d %s", rec.Code, rec.Body)
@@ -371,16 +371,16 @@ func TestAFailedPUTWithdrawsOnlyTheRowItDeclared(t *testing.T) {
 	}
 	unmarshal(t, rec, &created)
 
-	if rec := putDying(t, h, "/api/drops/"+id+"/files/lost.bin", "ab", 6); rec.Code < 400 {
+	if rec := putDying(t, h, "/api/shares/"+id+"/files/lost.bin", "ab", 6); rec.Code < 400 {
 		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
 	}
-	if paths := dropPaths(t, h, testToken, id); len(paths) != 0 {
-		t.Errorf("drop lists %v after a failed PUT of an undeclared path", paths)
+	if paths := sharePaths(t, h, testToken, id); len(paths) != 0 {
+		t.Errorf("share lists %v after a failed PUT of an undeclared path", paths)
 	}
-	if rec := putDying(t, h, "/api/drops/"+created.ID+"/files/declared.bin", "ab", 6); rec.Code < 400 {
+	if rec := putDying(t, h, "/api/shares/"+created.ID+"/files/declared.bin", "ab", 6); rec.Code < 400 {
 		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
 	}
-	if paths := dropPaths(t, h, testToken, created.ID); len(paths) != 1 || paths[0] != "declared.bin" {
+	if paths := sharePaths(t, h, testToken, created.ID); len(paths) != 1 || paths[0] != "declared.bin" {
 		t.Errorf("manifest entry = %v, want declared.bin still waiting for its bytes", paths)
 	}
 }

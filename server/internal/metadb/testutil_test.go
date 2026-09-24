@@ -28,10 +28,10 @@ func hashOf(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// fileSlug answers the slug a drop minted for one of its paths.
+// fileSlug answers the slug a share minted for one of its paths.
 func fileSlug(t *testing.T, db *DB, id, path string) string {
 	t.Helper()
-	d, err := db.Drop(id)
+	d, err := db.Share(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +40,6 @@ func fileSlug(t *testing.T, db *DB, id, path string) string {
 			return f.Slug
 		}
 	}
-	t.Fatalf("drop %s holds no %q", id, path)
+	t.Fatalf("share %s holds no %q", id, path)
 	return ""
 }

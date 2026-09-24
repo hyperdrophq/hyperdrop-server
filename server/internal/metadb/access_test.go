@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func linkedDropFor(t *testing.T, db *DB, owner string, sources ...string) Drop {
+func linkedShareFor(t *testing.T, db *DB, owner string, sources ...string) Share {
 	t.Helper()
-	d, err := db.CreateDrop(CreateOptions{Name: "trip", Owner: owner, Folder: true, Sources: sources})
+	d, err := db.CreateShare(CreateOptions{Name: "trip", Owner: owner, Folder: true, Sources: sources})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,15 +17,15 @@ func linkedDropFor(t *testing.T, db *DB, owner string, sources ...string) Drop {
 func TestUpdateUserAccessRevokesAndRestoresASource(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
-	d := linkedDropFor(t, db, "alice", "photo/2024")
-	before, _ := db.Drop(d.ID)
+	d := linkedShareFor(t, db, "alice", "photo/2024")
+	before, _ := db.Share(d.ID)
 	two := 2
 	roots := []string{}
 	if _, err := db.UpdateUserAccess("alice", Settings{SourceRoots: &roots},
-		[]SourceAccess{{DropID: d.ID, Source: "photo/2024", Revoke: true, Files: &two}}); err != nil {
+		[]SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true, Files: &two}}); err != nil {
 		t.Fatal(err)
 	}
-	after, err := db.Drop(d.ID)
+	after, err := db.Share(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestUpdateUserAccessRevokesAndRestoresASource(t *testing.T) {
 		t.Fatalf("source after revoke = %+v", src)
 	}
 	if after.ModifiedAt == nil || (before.ModifiedAt != nil && !after.ModifiedAt.After(*before.ModifiedAt)) {
-		t.Fatalf("revoke did not touch the drop: %v then %v", before.ModifiedAt, after.ModifiedAt)
+		t.Fatalf("revoke did not touch the share: %v then %v", before.ModifiedAt, after.ModifiedAt)
 	}
 	u, _ := db.User("alice")
 	if len(u.SourceRoots) != 0 {
@@ -42,10 +42,10 @@ func TestUpdateUserAccessRevokesAndRestoresASource(t *testing.T) {
 	}
 	roots = []string{"photo"}
 	if _, err := db.UpdateUserAccess("alice", Settings{SourceRoots: &roots},
-		[]SourceAccess{{DropID: d.ID, Source: "photo/2024"}}); err != nil {
+		[]SourceAccess{{ShareID: d.ID, Source: "photo/2024"}}); err != nil {
 		t.Fatal(err)
 	}
-	restored, _ := db.Drop(d.ID)
+	restored, _ := db.Share(d.ID)
 	if restored.Sources[0].Revoked() || restored.Sources[0].RevokedFiles != nil {
 		t.Fatalf("source after restore = %+v", restored.Sources[0])
 	}
@@ -54,14 +54,14 @@ func TestUpdateUserAccessRevokesAndRestoresASource(t *testing.T) {
 func TestRestoringASourceKeepsItsFilter(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
-	d := linkedDropFor(t, db, "alice", "photo/2024")
+	d := linkedShareFor(t, db, "alice", "photo/2024")
 	if _, err := db.EditFilter(d.ID, []FilterEdit{{Source: "photo/2024", Hide: []string{"a.jpg"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024", Revoke: true}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024", Revoke: true}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{DropID: d.ID, Source: "photo/2024"}}); err != nil {
+	if _, err := db.UpdateUserAccess("alice", Settings{}, []SourceAccess{{ShareID: d.ID, Source: "photo/2024"}}); err != nil {
 		t.Fatal(err)
 	}
 	f, err := db.Filters(d.ID)
@@ -73,34 +73,34 @@ func TestRestoringASourceKeepsItsFilter(t *testing.T) {
 	}
 }
 
-func TestLinkedDropsOfListsOnlyThatOwnersLinkedDrops(t *testing.T) {
+func TestLinkedSharesOfListsOnlyThatOwnersLinkedShares(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
 	seedUser(t, db, "bob")
-	mine := linkedDropFor(t, db, "alice", "photo/2024")
-	linkedDropFor(t, db, "bob", "photo/2024")
-	if _, err := db.CreateDrop(CreateOptions{Name: "plain", Owner: "alice"}); err != nil {
+	mine := linkedShareFor(t, db, "alice", "photo/2024")
+	linkedShareFor(t, db, "bob", "photo/2024")
+	if _, err := db.CreateShare(CreateOptions{Name: "plain", Owner: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.LinkedDropsOf("alice")
+	got, err := db.LinkedSharesOf("alice")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].ID != mine.ID || len(got[0].Sources) != 1 {
-		t.Fatalf("LinkedDropsOf = %+v", got)
+		t.Fatalf("LinkedSharesOf = %+v", got)
 	}
 }
 
-func TestUpdateUserAccessRefusesAnotherOwnersDrop(t *testing.T) {
+func TestUpdateUserAccessRefusesAnotherOwnersShare(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
 	seedUser(t, db, "bob")
-	bobsDrop := linkedDropFor(t, db, "bob", "photo/2024")
+	bobsShare := linkedShareFor(t, db, "bob", "photo/2024")
 	if _, err := db.UpdateUserAccess("alice", Settings{},
-		[]SourceAccess{{DropID: bobsDrop.ID, Source: "photo/2024", Revoke: true}}); !errors.Is(err, ErrNotFound) {
+		[]SourceAccess{{ShareID: bobsShare.ID, Source: "photo/2024", Revoke: true}}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
-	after, err := db.Drop(bobsDrop.ID)
+	after, err := db.Share(bobsShare.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,12 +112,12 @@ func TestUpdateUserAccessRefusesAnotherOwnersDrop(t *testing.T) {
 func TestUpdateUserAccessRefusesAnUnknownSource(t *testing.T) {
 	db := openTest(t)
 	seedUser(t, db, "alice")
-	d := linkedDropFor(t, db, "alice", "photo/2024")
+	d := linkedShareFor(t, db, "alice", "photo/2024")
 	if _, err := db.UpdateUserAccess("alice", Settings{},
-		[]SourceAccess{{DropID: d.ID, Source: "nope", Revoke: true}}); !errors.Is(err, ErrNotASource) {
+		[]SourceAccess{{ShareID: d.ID, Source: "nope", Revoke: true}}); !errors.Is(err, ErrNotASource) {
 		t.Fatalf("err = %v, want ErrNotASource", err)
 	}
-	after, err := db.Drop(d.ID)
+	after, err := db.Share(d.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

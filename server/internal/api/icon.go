@@ -20,7 +20,7 @@ var (
 	iconICO []byte
 )
 
-// serveIcon answers with a static asset that never varies by drop, viewer or
+// serveIcon answers with a static asset that never varies by share, viewer or
 // origin. Both routes are deliberately unpinned (routeOrigins calls them
 // anyHost): our pages render on BOTH hostnames, the listing and the password
 // form on the app origin and the waiting page on the file origin, and a tab

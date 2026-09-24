@@ -162,11 +162,11 @@ explain() {
     case "$1" in
         no-systemd) say "This box has no systemd; HyperDrop Server runs as a systemd service." ;;
         systemd-readonly) say "The systemd unit directory is read-only here (NixOS, an appliance image), so a unit cannot be added." ;;
-        admin-exists) say "This box already runs HyperDrop Server. Update it from the HyperDrop app (Update Server), or re-run with HYPERDROP_RESET_ADMIN=1 to reinstall and reset the admin password; drops are kept." ;;
+        admin-exists) say "This box already runs HyperDrop Server. Update it from the HyperDrop app (Update Server), or re-run with HYPERDROP_RESET_ADMIN=1 to reinstall and reset the admin password; shares are kept." ;;
         binary-corrupt) say "The downloaded server binary did not match its checksum; nothing was installed. Run the installer again." ;;
         health-rollback) say "The new server never became healthy, so the previous binary was put back. journalctl -u hyperdrop says why." ;;
         app-outdated) say "The data on this box was written by a newer HyperDrop Server than this installer carries. Install the newest version." ;;
-        data-old) say "This box holds data written by an older HyperDrop Server that this version cannot read, and its drops, links and backups do not carry over. Stop the service, move /var/lib/hyperdrop aside, and run this installer again; the fresh install starts empty." ;;
+        data-old) say "This box holds data written by an older HyperDrop Server that this version cannot read, and its shares, links and backups do not carry over. Stop the service, move /var/lib/hyperdrop aside, and run this installer again; the fresh install starts empty." ;;
         schema-check) say "The server could not read its data directory; journalctl -u hyperdrop says why." ;;
         arch-unsupported) say "HyperDrop Server is built for x86_64 and ARM64 only." ;;
     esac
@@ -256,7 +256,7 @@ fi
 if [ -z "$HYPERDROP_DDNS_NAME" ] && [ -z "$HYPERDROP_DOMAIN" ] && [ "${HYPERDROP_ALLOW_PRIVATE:-}" != "1" ]; then
     say ""
     say "Your server needs an address: a free HyperDrop address (a name, yours as"
-    say "<name>.hyperdrop.link) or a domain you own, such as drop.example.com."
+    say "<name>.hyperdrop.link) or a domain you own, such as share.example.com."
     address=""
     ask address "Free name or domain:" "HYPERDROP_DDNS_NAME or HYPERDROP_DOMAIN"
     [ -n "$address" ] || die "an address is required: set HYPERDROP_DDNS_NAME or HYPERDROP_DOMAIN"
@@ -295,7 +295,7 @@ fi
 
 if [ -n "$HYPERDROP_DOMAIN" ]; then
     printf '%s' "$HYPERDROP_DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$' \
-        || die "$HYPERDROP_DOMAIN does not look like a domain name (lowercase, like drop.example.com)"
+        || die "$HYPERDROP_DOMAIN does not look like a domain name (lowercase, like share.example.com)"
     address_fqdn="$HYPERDROP_DOMAIN"
 fi
 

@@ -22,7 +22,7 @@ func seedListing(t *testing.T, db *DB, n int) {
 		if i%3 == 0 {
 			name = fmt.Sprintf("Loud Harbor %d", i)
 		}
-		d := mustDrop(t, db, CreateOptions{Name: name, Owner: owner, CreatedAt: at.Add(time.Duration(i) * time.Second), Catch: i%7 == 0})
+		d := mustShare(t, db, CreateOptions{Name: name, Owner: owner, CreatedAt: at.Add(time.Duration(i) * time.Second), Inbox: i%7 == 0})
 		commit(t, db, d.ID, "a", int64(i))
 	}
 }
@@ -34,16 +34,16 @@ func TestListPagesNewestFirstWithinOwnerAndKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Drops) != 10 || p.NextCursor == "" {
-		t.Fatalf("page: %d rows, cursor %q", len(p.Drops), p.NextCursor)
+	if len(p.Shares) != 10 || p.NextCursor == "" {
+		t.Fatalf("page: %d rows, cursor %q", len(p.Shares), p.NextCursor)
 	}
-	for i := 1; i < len(p.Drops); i++ {
-		if p.Drops[i].CreatedAt.After(p.Drops[i-1].CreatedAt) {
+	for i := 1; i < len(p.Shares); i++ {
+		if p.Shares[i].CreatedAt.After(p.Shares[i-1].CreatedAt) {
 			t.Fatal("not newest first")
 		}
 	}
-	for _, d := range p.Drops {
-		if d.Owner != "alice" || d.Catch {
+	for _, d := range p.Shares {
+		if d.Owner != "alice" || d.Inbox {
 			t.Fatalf("row outside the filter: %+v", d)
 		}
 	}
@@ -59,9 +59,9 @@ func TestListPagesNewestFirstWithinOwnerAndKind(t *testing.T) {
 		t.Fatalf("total=%d bytes=%d, want %d %d", p.Total, p.TotalBytes, wantTotal, wantBytes)
 	}
 	all, _ := db.List(ListQuery{Limit: 100})
-	catches, _ := db.List(ListQuery{Kind: "catch", Limit: 100})
-	if all.Total+catches.Total != 40 {
-		t.Fatalf("all %d + catches %d != 40", all.Total, catches.Total)
+	inboxes, _ := db.List(ListQuery{Kind: "receive", Limit: 100})
+	if all.Total+inboxes.Total != 40 {
+		t.Fatalf("all %d + inboxes %d != 40", all.Total, inboxes.Total)
 	}
 }
 
@@ -74,10 +74,10 @@ func TestListOffsetAndCursorWalksAgree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, d := range p.Drops {
+		for _, d := range p.Shares {
 			byOffset = append(byOffset, d.ID)
 		}
-		if len(p.Drops) < 7 {
+		if len(p.Shares) < 7 {
 			break
 		}
 	}
@@ -88,7 +88,7 @@ func TestListOffsetAndCursorWalksAgree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, d := range p.Drops {
+		for _, d := range p.Shares {
 			byCursor = append(byCursor, d.ID)
 		}
 		if p.NextCursor == "" {
@@ -108,13 +108,13 @@ func TestListSearchIsCaseInsensitiveSubstring(t *testing.T) {
 	db := openTest(t)
 	seedListing(t, db, 30)
 	p, _ := db.List(ListQuery{Owner: "alice", Name: "HARBOR", Limit: 100})
-	for _, d := range p.Drops {
+	for _, d := range p.Shares {
 		if d.Name[:4] != "Loud" {
 			t.Fatalf("search returned %q", d.Name)
 		}
 	}
-	if p.Total != len(p.Drops) || p.Total == 0 {
-		t.Fatalf("total %d rows %d", p.Total, len(p.Drops))
+	if p.Total != len(p.Shares) || p.Total == 0 {
+		t.Fatalf("total %d rows %d", p.Total, len(p.Shares))
 	}
 	if q, _ := db.List(ListQuery{Owner: "alice", Name: "d har", Limit: 100}); q.Total != p.Total {
 		t.Fatal("a substring across words must match the same rows")
@@ -129,34 +129,34 @@ func TestListCapsFilesPerRowAndPerPage(t *testing.T) {
 		for j := 0; j < 5; j++ {
 			files = append(files, PendingFile{Path: fmt.Sprintf("f%d", j), Size: 1})
 		}
-		mustDrop(t, db, CreateOptions{Name: fmt.Sprint(i), Owner: "alice", Files: files})
+		mustShare(t, db, CreateOptions{Name: fmt.Sprint(i), Owner: "alice", Files: files})
 	}
 	p, _ := db.List(ListQuery{Owner: "alice", MaxFiles: 2})
-	for _, d := range p.Drops {
+	for _, d := range p.Shares {
 		if len(d.Files) != 2 || !d.Truncated || d.FileCount != 5 {
 			t.Fatalf("row cap: %+v", d)
 		}
 	}
 	p, _ = db.List(ListQuery{Owner: "alice", MaxFiles: 5, MaxPageFiles: 7})
 	total := 0
-	for _, d := range p.Drops {
+	for _, d := range p.Shares {
 		total += len(d.Files)
 	}
-	if total > 7 || !p.Drops[2].Truncated {
-		t.Fatalf("page cap: %d files loaded, last truncated=%v", total, p.Drops[2].Truncated)
+	if total > 7 || !p.Shares[2].Truncated {
+		t.Fatalf("page cap: %d files loaded, last truncated=%v", total, p.Shares[2].Truncated)
 	}
 	if _, err := db.List(ListQuery{Limit: 5000}); err != nil {
 		t.Fatal("an oversized limit is capped, not refused")
 	}
 }
 
-// TestListAttachesFoldersScheduledAndSourcesLikeDrop pins the batched page
-// against the single-drop read on the three child rows a listing page
+// TestListAttachesFoldersScheduledAndSourcesLikeShare pins the batched page
+// against the single-share read on the three child rows a listing page
 // carries beside its files.
-func TestListAttachesFoldersScheduledAndSourcesLikeDrop(t *testing.T) {
+func TestListAttachesFoldersScheduledAndSourcesLikeShare(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	rich := mustDrop(t, db, CreateOptions{Name: "nas", Owner: "alice", CreatedAt: at, Sources: []string{"photos", "docs"}})
+	rich := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", CreatedAt: at, Sources: []string{"photos", "docs"}})
 	commit(t, db, rich.ID, "a.jpg", 7)
 	if _, err := db.AddFolder(rich.ID, "empty"); err != nil {
 		t.Fatal(err)
@@ -171,30 +171,30 @@ func TestListAttachesFoldersScheduledAndSourcesLikeDrop(t *testing.T) {
 	if _, err := db.EditFilter(rich.ID, []FilterEdit{{Source: "photos", Hide: []string{"private"}}}); err != nil {
 		t.Fatal(err)
 	}
-	plain := mustDrop(t, db, CreateOptions{Name: "plain", Owner: "alice", CreatedAt: at.Add(time.Minute)})
+	plain := mustShare(t, db, CreateOptions{Name: "plain", Owner: "alice", CreatedAt: at.Add(time.Minute)})
 
 	p, err := db.List(ListQuery{Owner: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Drops) != 2 {
-		t.Fatalf("page holds %d drops, want 2", len(p.Drops))
+	if len(p.Shares) != 2 {
+		t.Fatalf("page holds %d shares, want 2", len(p.Shares))
 	}
-	byID := map[string]Drop{}
-	for _, got := range p.Drops {
+	byID := map[string]Share{}
+	for _, got := range p.Shares {
 		byID[got.ID] = got
-		want, err := db.Drop(got.ID)
+		want, err := db.Share(got.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(got.Folders, want.Folders) {
-			t.Errorf("%s folders: page %v, Drop %v", got.ID, got.Folders, want.Folders)
+			t.Errorf("%s folders: page %v, Share %v", got.ID, got.Folders, want.Folders)
 		}
 		if !reflect.DeepEqual(got.Scheduled, want.Scheduled) {
-			t.Errorf("%s scheduled: page %+v, Drop %+v", got.ID, got.Scheduled, want.Scheduled)
+			t.Errorf("%s scheduled: page %+v, Share %+v", got.ID, got.Scheduled, want.Scheduled)
 		}
 		if !reflect.DeepEqual(got.Sources, want.Sources) {
-			t.Errorf("%s sources: page %+v, Drop %+v", got.ID, got.Sources, want.Sources)
+			t.Errorf("%s sources: page %+v, Share %+v", got.ID, got.Sources, want.Sources)
 		}
 	}
 
@@ -223,22 +223,22 @@ func TestListAttachesFoldersScheduledAndSourcesLikeDrop(t *testing.T) {
 		t.Fatalf("second source: %+v", s)
 	}
 	if bare := byID[plain.ID]; len(bare.Folders) != 0 || len(bare.Scheduled) != 0 || len(bare.Sources) != 0 {
-		t.Fatalf("a plain drop carries no child rows: %+v", bare)
+		t.Fatalf("a plain share carries no child rows: %+v", bare)
 	}
 }
 
-// TestListWindowCostDoesNotScaleWithADropsFileCount pins that a page holding
-// one enormous drop pays for the window it shows, not for the drop's files.
-func TestListWindowCostDoesNotScaleWithADropsFileCount(t *testing.T) {
+// TestListWindowCostDoesNotScaleWithASharesFileCount pins that a page holding
+// one enormous share pays for the window it shows, not for the share's files.
+func TestListWindowCostDoesNotScaleWithASharesFileCount(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	small := mustDrop(t, db, CreateOptions{Name: "small", Owner: "alice", CreatedAt: at})
+	small := mustShare(t, db, CreateOptions{Name: "small", Owner: "alice", CreatedAt: at})
 	commit(t, db, small.ID, "a", 1)
-	middling := mustDrop(t, db, CreateOptions{Name: "middling", Owner: "alice", CreatedAt: at.Add(time.Second)})
+	middling := mustShare(t, db, CreateOptions{Name: "middling", Owner: "alice", CreatedAt: at.Add(time.Second)})
 	commit(t, db, middling.ID, "b", 2)
-	big := mustDrop(t, db, CreateOptions{Name: "big", Owner: "alice", CreatedAt: at.Add(2 * time.Second)})
+	big := mustShare(t, db, CreateOptions{Name: "big", Owner: "alice", CreatedAt: at.Add(2 * time.Second)})
 	if err := db.write(func(tx *sql.Tx) error {
-		ins, err := tx.Prepare(`INSERT INTO files(drop_id, path, slug, size, pending) VALUES(?, ?, ?, 1, 1)`)
+		ins, err := tx.Prepare(`INSERT INTO files(share_id, path, slug, size, pending) VALUES(?, ?, ?, 1, 1)`)
 		if err != nil {
 			return err
 		}
@@ -257,22 +257,22 @@ func TestListWindowCostDoesNotScaleWithADropsFileCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Drops) != 3 {
-		t.Fatalf("page holds %d drops, want 3", len(p.Drops))
+	if len(p.Shares) != 3 {
+		t.Fatalf("page holds %d shares, want 3", len(p.Shares))
 	}
-	got := p.Drops[0]
+	got := p.Shares[0]
 	if got.ID != big.ID || len(got.Files) != 100 || !got.Truncated || got.FileCount != 50000 {
 		t.Fatalf("big row: id=%s files=%d truncated=%v count=%d", got.ID, len(got.Files), got.Truncated, got.FileCount)
 	}
-	want, err := db.DropCapped(big.ID, 100)
+	want, err := db.ShareCapped(big.ID, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the page's window differs from DropCapped's:\npage %+v\ndrop %+v", got.Files[:3], want.Files[:3])
+		t.Fatalf("the page's window differs from ShareCapped's:\npage %+v\nshare %+v", got.Files[:3], want.Files[:3])
 	}
-	if len(p.Drops[1].Files) != 1 || len(p.Drops[2].Files) != 1 {
-		t.Fatalf("the ordinary rows kept their files: %d %d", len(p.Drops[1].Files), len(p.Drops[2].Files))
+	if len(p.Shares[1].Files) != 1 || len(p.Shares[2].Files) != 1 {
+		t.Fatalf("the ordinary rows kept their files: %d %d", len(p.Shares[1].Files), len(p.Shares[2].Files))
 	}
 
 	var ds []time.Duration
@@ -289,7 +289,7 @@ func TestListWindowCostDoesNotScaleWithADropsFileCount(t *testing.T) {
 		}
 	}
 	m := ds[len(ds)/2]
-	t.Logf("a page over a 50,000-file drop: median %v", m.Round(time.Microsecond))
+	t.Logf("a page over a 50,000-file share: median %v", m.Round(time.Microsecond))
 	if m > 50*time.Millisecond {
 		t.Errorf("median %v exceeds 50ms", m)
 	}

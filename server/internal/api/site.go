@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"hyperdrop/server/internal/dropid"
+	"hyperdrop/server/internal/shareid"
 )
 
 // A public file link is /view/{id}/{slug}, and a slug is a UUIDv4. So a
@@ -24,11 +24,11 @@ import (
 // uses, so a file reached this way is indistinguishable from the same file
 // reached by slug.
 //
-// It is NOT gated on Drop.Entry. That value decides what /drop opens; this
-// route has to answer for any drop, because it cannot know which of a
-// drop's files a visitor will click View on. The cost is that a drop's
+// It is NOT gated on Share.Entry. That value decides what /share opens; this
+// route has to answer for any share, because it cannot know which of a
+// share's files a visitor will click View on. The cost is that a share's
 // filenames are routable once its ID is known, which gives away nothing:
-// /drop already lists every filename in plain text to anyone holding the
+// /share already lists every filename in plain text to anyone holding the
 // link.
 
 // indexName is the file a directory request resolves to. The comparison is
@@ -55,7 +55,7 @@ func siteResolve(files fileLookup, sc siteCtx) resolution {
 	// two different files to this lookup.
 	rel := norm.NFC.String(sc.rel)
 
-	// A directory request: the drop root, or any path ending in a slash.
+	// A directory request: the share root, or any path ending in a slash.
 	if rel == "" || strings.HasSuffix(rel, "/") {
 		if f, ok := files.byPath(rel + indexName); ok {
 			return resolution{file: f, ok: true, waitForAll: waitForAll}
@@ -80,14 +80,14 @@ func siteResolve(files fileLookup, sc siteCtx) resolution {
 // built with encodeURIComponent writes $ as %24) encoded in the address bar
 // while it shows Unicode decoded; pasting that mixed address into a chat
 // client encodes the % again, so %24 arrives as %2524 and the one decoding the
-// server does leaves a name no drop holds.
+// server does leaves a name no share holds.
 //
 // It runs only after the exact lookup above has failed, so a file whose NAME
 // contains a literal %XX always wins, and it decodes exactly ONCE: a third
 // layer is not rescued. A rescued request is never served in place. It
 // redirects to the canonical address (a directory to its trailing-slash form),
 // so the visitor's address bar, and every relative href resolved against it,
-// hold the address the drop's own links use.
+// hold the address the share's own links use.
 func siteRescue(files fileLookup, base, rel string, waitForAll bool) resolution {
 	if !hasPercentEscape(rel) {
 		return resolution{}
@@ -128,12 +128,12 @@ func isHexDigit(c byte) bool {
 }
 
 // fileByPath finds a committed-or-pending entry by its stored relative path.
-// Matching against the stored list IS the traversal defence: a path the drop
+// Matching against the stored list IS the traversal defence: a path the share
 // does not contain cannot be served however it was spelled, so "../etc/passwd"
 // simply fails to match. ValidRelPath is kept anyway so a planted file name
 // cannot introduce a path the rest of the server would refuse.
-func fileByPath(v dropView, rel string) (fileView, bool) {
-	if !dropid.ValidRelPath(rel) {
+func fileByPath(v shareView, rel string) (fileView, bool) {
+	if !shareid.ValidRelPath(rel) {
 		return fileView{}, false
 	}
 	return v.FileByPath(rel)
@@ -145,8 +145,8 @@ func sitePath(id, rel string) string {
 	return siteAddr(siteBase(id, ""), rel)
 }
 
-// siteBase is the prefix a drop's /site addresses drop: with a grant once
-// the visitor of a protected drop has proven access, so every relative
+// siteBase is the prefix a share's /site addresses share: with a grant once
+// the visitor of a protected share has proven access, so every relative
 // reference inside a page resolves to a granted address, and bare
 // otherwise.
 func siteBase(id, grant string) string {
@@ -180,7 +180,7 @@ func siteRedirect(id, grant, rest, rawQuery string) string {
 }
 
 // A grant is the access cookie's value carried in the address instead of in
-// a cookie: "<expUnix>.<hex HMAC>", bound to the drop, its password
+// a cookie: "<expUnix>.<hex HMAC>", bound to the share, its password
 // generation and an expiry by signAccess. A protected site needs it because
 // its pages run in the sandbox's opaque origin, and a subresource request
 // from such a page arrives with NEITHER the cookie NOR a Referer to stand
@@ -199,7 +199,7 @@ func siteRedirect(id, grant, rest, rawQuery string) string {
 
 // splitGrant separates a leading grant segment from the rest of a /site
 // path. Recognition is by shape alone; whether it VERIFIES is the gate's
-// question. A drop file whose top-level folder is spelled like a grant is
+// question. A share file whose top-level folder is spelled like a grant is
 // not addressable through /site, which nothing real is named.
 func splitGrant(path string) (grant, rest string) {
 	seg, tail, found := strings.Cut(path, "/")
@@ -232,9 +232,9 @@ func isGrantShaped(seg string) bool {
 	return true
 }
 
-// grantFor mints a fresh grant for a protected drop, or "" for an open
+// grantFor mints a fresh grant for a protected share, or "" for an open
 // one, whose site addresses carry none.
-func (h *handler) grantFor(v dropView) string {
+func (h *handler) grantFor(v shareView) string {
 	if v.PasswordHash == "" {
 		return ""
 	}
@@ -246,14 +246,14 @@ func (h *handler) grantFor(v dropView) string {
 // whether access is already proven (a verified grant), and whether it wrote
 // the response itself.
 //
-//   - An open drop resolves the path as given. A grant-shaped segment on it
+//   - An open share resolves the path as given. A grant-shaped segment on it
 //     is a stale address from before the password was removed, redirected to
 //     the plain form of the same page.
-//   - A protected drop's SUBRESOURCES (stylesheet, script, font, picture,
+//   - A protected share's SUBRESOURCES (stylesheet, script, font, picture,
 //     media) are proven by a verified grant in the path, which is the only
 //     proof they can carry: the page asking for them is sandboxed into an
 //     opaque origin, whose requests bring no cookie and no Referer.
-//   - A protected drop's PAGE is never opened by a grant alone: a document
+//   - A protected share's PAGE is never opened by a grant alone: a document
 //     goes through the cookie gate (enforceAccess: cookie, ?pw=, or the
 //     password form), which is what keeps a copied /site address asking the
 //     next visitor for the password.
@@ -261,7 +261,7 @@ func (h *handler) grantFor(v dropView) string {
 //     carries a live grant, and redirected to a freshly granted address
 //     otherwise, since a page's relative references resolve against its own
 //     address and that is where their proof has to be.
-func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v dropView) (sc siteCtx, proven, done bool) {
+func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v shareView) (sc siteCtx, proven, done bool) {
 	grant, rest := splitGrant(r.PathValue("path"))
 	if v.PasswordHash == "" {
 		if grant != "" {
@@ -297,21 +297,21 @@ func siteGrantDest(dest string) bool {
 	return siteAssetDest(dest) || openDests[dest]
 }
 
-// siteEntryURL is the /site URL /drop/{id} opens instead of its listing, or
-// "" when this drop has no site to open. Two conditions, each for its own
+// siteEntryURL is the /site URL /share/{id} opens instead of its listing, or
+// "" when this share has no site to open. Two conditions, each for its own
 // reason:
 //
-//   - Entry is set. Empty is every drop that never asked for anything else.
-//   - It names a file the drop actually holds. The value is stored without
+//   - Entry is set. Empty is every share that never asked for anything else.
+//   - It names a file the share actually holds. The value is stored without
 //     being checked against the file list (it is set at creation, when a
 //     manifest's files are all still pending), so this is where it is
-//     resolved. Pending counts, but the site stays on the whole-drop waiting
+//     resolved. Pending counts, but the site stays on the whole-share waiting
 //     page until every asset is committed.
 //
 // A password is not a condition: it decides who may open the link, never
 // what it opens. grant is empty for copyable page addresses; a leftover
 // granted bookmark is accepted only as a subresource.
-func siteEntryURL(v dropView, grant string) string {
+func siteEntryURL(v shareView, grant string) string {
 	if v.Entry == "" {
 		return ""
 	}
@@ -327,7 +327,7 @@ func siteEntryURL(v dropView, grant string) string {
 // content replacement donates. Protected pages use the same copyable
 // relpath address as open ones: the access cookie, not a grant in the path,
 // is what lets the owner open them.
-func viewURL(v dropView, f fileView, grant string) string {
+func viewURL(v shareView, f fileView, grant string) string {
 	if isHTML(f.Mime) {
 		return siteAddr(siteBase(v.ID, grant), f.Path)
 	}
@@ -346,18 +346,18 @@ func isHTML(mimeType string) bool {
 	return mt == "text/html" || mt == "application/xhtml+xml"
 }
 
-// siteFile serves a drop's file by relative path. A protected drop is
+// siteFile serves a share's file by relative path. A protected share is
 // gated by siteGate rather than by serveFile's cookie gate: page addresses
 // stay copyable, and stylesheet, script and font requests of a sandboxed
-// page prove access with the cookie plus a same-drop Referer.
+// page prove access with the cookie plus a same-share Referer.
 //
-// A live drop's pages come the same way, relayed off the sharer's Mac
+// A live share's pages come the same way, relayed off the sharer's Mac
 // through serveFile's stream twin: the sandbox, the origin split and the
 // access cookie are the route's, whatever holds the bytes.
 func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 	var sc siteCtx
 	h.serveFile(w, r, fileRoute{inline: true,
-		gate: func(w http.ResponseWriter, r *http.Request, v dropView) (proven, done bool) {
+		gate: func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool) {
 			sc, proven, done = h.siteGate(w, r, v)
 			return proven, done
 		},
@@ -367,15 +367,15 @@ func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 
 // siteRoot redirects /site/{id} to /site/{id}/. Same reason as the directory
 // redirect above: relative references in the index need the trailing slash to
-// resolve inside the drop rather than beside it.
+// resolve inside the share rather than beside it.
 func (h *handler) siteRoot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !dropid.ValidID(id) {
+	if !shareid.ValidID(id) {
 		http.NotFound(w, r)
 		return
 	}
 	// The redirect mints the cookie so the page it leads to counts under it;
-	// it resolves no drop and counts nothing itself.
+	// it resolves no share and counts nothing itself.
 	h.mintVisitor(w, r)
 	http.Redirect(w, r, sitePath(id, ""), http.StatusMovedPermanently)
 }

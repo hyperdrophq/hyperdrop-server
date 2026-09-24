@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/dropfs"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // restoreArchive drives the restore routes from a backup tar, the way the
@@ -21,7 +21,7 @@ import (
 // still to come, blob PUTs, then record PUTs. The probe comes first because
 // the preflight answers about what is ABOUT TO UPLOAD, so a re-run whose
 // content all landed asks about zero.
-// Returns the per-record response recorders keyed by drop id.
+// Returns the per-record response recorders keyed by share id.
 func restoreArchive(t *testing.T, h http.Handler, token string, archive []byte) map[string]*httptest.ResponseRecorder {
 	t.Helper()
 	_, bodies := tarEntries(t, bytes.NewReader(archive))
@@ -51,7 +51,7 @@ func restoreArchive(t *testing.T, h http.Handler, token string, archive []byte) 
 		missingBytes += size[hash]
 	}
 	pf := doReq(t, h, "POST", "/api/restore/preflight", token,
-		fmt.Sprintf(`{"schema":%d,"drops":%d,"totalBytes":%d}`, m.Schema, len(m.Drops), missingBytes))
+		fmt.Sprintf(`{"schema":%d,"shares":%d,"totalBytes":%d}`, m.Schema, len(m.Shares), missingBytes))
 	if pf.Code != 200 {
 		t.Fatalf("preflight: %d %s", pf.Code, pf.Body)
 	}
@@ -74,20 +74,20 @@ func restoreArchive(t *testing.T, h http.Handler, token string, archive []byte) 
 
 	out := map[string]*httptest.ResponseRecorder{}
 	for name, data := range bodies {
-		if !strings.HasPrefix(name, "drops/") {
+		if !strings.HasPrefix(name, "shares/") {
 			continue
 		}
-		id := strings.TrimSuffix(strings.TrimPrefix(name, "drops/"), ".json")
-		out[id] = doReq(t, h, "PUT", "/api/restore/drops/"+id, token, string(data))
+		id := strings.TrimSuffix(strings.TrimPrefix(name, "shares/"), ".json")
+		out[id] = doReq(t, h, "PUT", "/api/restore/shares/"+id, token, string(data))
 	}
 	return out
 }
 
 func TestRestoreRoundTripOverHTTP(t *testing.T) {
 	src := newTestAPI(t)
-	plain := createDrop(t, src, "plain")
+	plain := createShare(t, src, "plain")
 	uploadFile(t, src, testToken, plain, "docs/a.txt", "carried bytes")
-	rec := doReq(t, src, "POST", "/api/drops", testToken, `{"name":"locked","password":"pw"}`)
+	rec := doReq(t, src, "POST", "/api/shares", testToken, `{"name":"locked","password":"pw"}`)
 	var locked struct {
 		ID string `json:"id"`
 	}
@@ -105,10 +105,10 @@ func TestRestoreRoundTripOverHTTP(t *testing.T) {
 	}
 
 	// Same ID answers, owned by carol now, slugs preserved.
-	srcDrop := doReq(t, src, "GET", "/api/drops/"+plain, testToken, "")
-	dstDrop := doReq(t, dst, "GET", "/api/drops/"+plain, carolToken, "")
-	if dstDrop.Code != 200 {
-		t.Fatalf("restored drop read: %d %s", dstDrop.Code, dstDrop.Body)
+	srcShare := doReq(t, src, "GET", "/api/shares/"+plain, testToken, "")
+	dstShare := doReq(t, dst, "GET", "/api/shares/"+plain, carolToken, "")
+	if dstShare.Code != 200 {
+		t.Fatalf("restored share read: %d %s", dstShare.Code, dstShare.Body)
 	}
 	var a, b struct {
 		Files []struct {
@@ -116,8 +116,8 @@ func TestRestoreRoundTripOverHTTP(t *testing.T) {
 			Slug string `json:"slug"`
 		} `json:"files"`
 	}
-	unmarshal(t, srcDrop, &a)
-	unmarshal(t, dstDrop, &b)
+	unmarshal(t, srcShare, &a)
+	unmarshal(t, dstShare, &b)
 	if len(a.Files) != 1 || len(b.Files) != 1 || a.Files[0].Slug != b.Files[0].Slug {
 		t.Fatalf("slug not preserved: %+v vs %+v", a, b)
 	}
@@ -128,7 +128,7 @@ func TestRestoreRoundTripOverHTTP(t *testing.T) {
 		t.Fatalf("restored download: %d %q", dl.Code, dl.Body)
 	}
 
-	// The passworded drop still gates: its public page asks for the password.
+	// The passworded share still gates: its public page asks for the password.
 	if pw := doReq(t, dst, "GET", "/download/"+locked.ID+"/anything", "", ""); pw.Code == 200 &&
 		strings.Contains(pw.Body.String(), "carried bytes") {
 		t.Fatalf("restored password gate lost")
@@ -143,9 +143,9 @@ func TestRestoreRoundTripOverHTTP(t *testing.T) {
 	}
 }
 
-func TestRestoreDropOwnedElsewhere409(t *testing.T) {
+func TestRestoreShareOwnedElsewhere409(t *testing.T) {
 	src := newTestAPI(t)
-	id := createDrop(t, src, "contested")
+	id := createShare(t, src, "contested")
 	uploadFile(t, src, testToken, id, "a.txt", "abc")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
 
@@ -173,7 +173,7 @@ func TestRestoreDropOwnedElsewhere409(t *testing.T) {
 
 func TestRestorePreflightSchemaMismatch(t *testing.T) {
 	h := newTestAPI(t)
-	rec := doReq(t, h, "POST", "/api/restore/preflight", testToken, `{"schema":99,"drops":1,"totalBytes":1}`)
+	rec := doReq(t, h, "POST", "/api/restore/preflight", testToken, `{"schema":99,"shares":1,"totalBytes":1}`)
 	if rec.Code != 409 {
 		t.Fatalf("preflight = %d %s, want 409", rec.Code, rec.Body)
 	}
@@ -197,7 +197,7 @@ func TestRestorePreflightQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := doReq(t, h, "POST", "/api/restore/preflight", tok,
-		fmt.Sprintf(`{"schema":%d,"drops":1,"totalBytes":100}`, metadb.SchemaVersion))
+		fmt.Sprintf(`{"schema":%d,"shares":1,"totalBytes":100}`, metadb.SchemaVersion))
 	if rec.Code != 507 {
 		t.Fatalf("preflight = %d %s, want 507", rec.Code, rec.Body)
 	}
@@ -240,9 +240,9 @@ func TestRestoreRefusedInReadOnly(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	b.FS.SetReadOnly(true)
 	for _, tc := range []struct{ method, path, body string }{
-		{"POST", "/api/restore/preflight", `{"schema":1,"drops":0,"totalBytes":0}`},
+		{"POST", "/api/restore/preflight", `{"schema":1,"shares":0,"totalBytes":0}`},
 		{"PUT", "/api/restore/blobs/" + strings.Repeat("a", 64), "x"},
-		{"PUT", "/api/restore/drops/abcde12345", `{"id":"abcde12345"}`},
+		{"PUT", "/api/restore/shares/abcde12345", `{"id":"abcde12345"}`},
 	} {
 		rec := doReq(t, h, tc.method, tc.path, testToken, tc.body)
 		if rec.Code != 409 {
@@ -254,10 +254,10 @@ func TestRestoreRefusedInReadOnly(t *testing.T) {
 func TestRestoreExpiredRecord409(t *testing.T) {
 	h := newTestAPI(t)
 	past := time.Now().Add(-time.Hour).UTC()
-	rec0 := metadb.DropRecord{ID: "Abcde12345", Name: "dead", Owner: "admin",
+	rec0 := metadb.ShareRecord{ID: "Abcde12345", Name: "dead", Owner: "admin",
 		CreatedAt: time.Now().UTC(), ExpiresAt: &past}
 	data, _ := json.Marshal(rec0)
-	rec := doReq(t, h, "PUT", "/api/restore/drops/"+rec0.ID, testToken, string(data))
+	rec := doReq(t, h, "PUT", "/api/restore/shares/"+rec0.ID, testToken, string(data))
 	if rec.Code != 409 {
 		t.Fatalf("expired record = %d %s, want 409", rec.Code, rec.Body)
 	}
@@ -279,7 +279,7 @@ func sha256HexAPI(b []byte) string {
 // the content once and each file the record names is given its own copy.
 func TestRestoreAdoptsOneStagedHashIntoEveryPath(t *testing.T) {
 	src := newTestAPI(t)
-	id := createDrop(t, src, "twins")
+	id := createShare(t, src, "twins")
 	uploadFile(t, src, testToken, id, "one.txt", "identical bytes")
 	uploadFile(t, src, testToken, id, "two.txt", "identical bytes")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
@@ -301,9 +301,9 @@ func TestRestoreAdoptsOneStagedHashIntoEveryPath(t *testing.T) {
 			t.Fatalf("%s was never given its bytes: %v", rel, err)
 		}
 	}
-	// The staged copy is not a file of the drop, and the record's own paths
+	// The staged copy is not a file of the share, and the record's own paths
 	// are what the owner reads.
-	if !b.FS.HasIncoming(dropfs.KindRestore, "admin", m.Blobs[0].SHA256) {
+	if !b.FS.HasIncoming(sharefs.KindRestore, "admin", m.Blobs[0].SHA256) {
 		t.Fatal("the staged copy was consumed rather than kept for the next path")
 	}
 }
@@ -318,11 +318,11 @@ func unmarshalBytes(t *testing.T, data []byte, v any) {
 
 // A second record under the same id REPLACES the first: its rows take the
 // old ones away, so the content the new paths name has to be located while
-// the old rows still stand, and the paths the new record drops must not be
+// the old rows still stand, and the paths the new record shares must not be
 // left on disk with no row pointing at them.
 func TestRestoreReplacesARecordAndMovesItsContent(t *testing.T) {
 	src := newTestAPI(t)
-	first := createDrop(t, src, "first")
+	first := createShare(t, src, "first")
 	uploadFile(t, src, testToken, first, "a.txt", "moving bytes")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
 
@@ -343,7 +343,7 @@ func TestRestoreReplacesARecordAndMovesItsContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := doReq(t, dst, "PUT", "/api/restore/drops/"+first, testToken, string(body)); got.Code != 201 {
+	if got := doReq(t, dst, "PUT", "/api/restore/shares/"+first, testToken, string(body)); got.Code != 201 {
 		t.Fatalf("replacing record: %d %s", got.Code, got.Body)
 	}
 	if _, err := b.FS.Stat(first, "moved/b.txt"); err != nil {
@@ -363,11 +363,11 @@ func TestRestoreReplacesARecordAndMovesItsContent(t *testing.T) {
 // account already holds and upload nothing at all.
 func TestRestoreRecordRefusedOverQuota(t *testing.T) {
 	src := newTestAPI(t)
-	id := createDrop(t, src, "fat")
+	id := createShare(t, src, "fat")
 	uploadFile(t, src, testToken, id, "a.txt", "ten bytes!")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
 	_, bodies := tarEntries(t, bytes.NewReader(backup.Body.Bytes()))
-	record := bodies["drops/"+id+".json"]
+	record := bodies["shares/"+id+".json"]
 
 	dst, b := newTestAPIBackend(t)
 	quota := int64(5)
@@ -381,16 +381,16 @@ func TestRestoreRecordRefusedOverQuota(t *testing.T) {
 	}
 	// The content is staged by hand: the blob PUT's own admission would
 	// refuse it first, and the ceiling this pins is the RECORD's.
-	if _, err := b.FS.StageIncoming(dropfs.KindRestore, "tiny", sha256HexAPI([]byte("ten bytes!")),
+	if _, err := b.FS.StageIncoming(sharefs.KindRestore, "tiny", sha256HexAPI([]byte("ten bytes!")),
 		strings.NewReader("ten bytes!"), 0, 10); err != nil {
 		t.Fatal(err)
 	}
 
-	rec := doReq(t, dst, "PUT", "/api/restore/drops/"+id, tok, string(record))
+	rec := doReq(t, dst, "PUT", "/api/restore/shares/"+id, tok, string(record))
 	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
 		t.Fatalf("over-quota record = %d %s, want 507 quota", rec.Code, rec.Body)
 	}
-	if _, err := b.DB.Drop(id); err == nil {
+	if _, err := b.DB.Share(id); err == nil {
 		t.Fatal("the refused record landed a row")
 	}
 	if _, err := b.FS.Stat(id, "a.txt"); err == nil {
@@ -402,7 +402,7 @@ func TestRestoreRecordRefusedOverQuota(t *testing.T) {
 // re-run fails on an account that exactly fits.
 func TestRestoreRecordCreditsTheIdItReplaces(t *testing.T) {
 	src := newTestAPI(t)
-	id := createDrop(t, src, "exact")
+	id := createShare(t, src, "exact")
 	uploadFile(t, src, testToken, id, "a.txt", "ten bytes!")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
 
@@ -433,13 +433,13 @@ func TestRestoreRecordCreditsTheIdItReplaces(t *testing.T) {
 // trip.
 func TestRestoreRecordNamesWhatIsNotStagedYet(t *testing.T) {
 	src := newTestAPI(t)
-	id := createDrop(t, src, "unsent")
+	id := createShare(t, src, "unsent")
 	uploadFile(t, src, testToken, id, "a.txt", "never uploaded to the target")
 	backup := doReq(t, src, "GET", "/api/backup", testToken, "")
 	_, bodies := tarEntries(t, bytes.NewReader(backup.Body.Bytes()))
 
 	dst, b := newTestAPIBackend(t)
-	rec := doReq(t, dst, "PUT", "/api/restore/drops/"+id, testToken, string(bodies["drops/"+id+".json"]))
+	rec := doReq(t, dst, "PUT", "/api/restore/shares/"+id, testToken, string(bodies["shares/"+id+".json"]))
 	if rec.Code != 409 || errCode(t, rec.Body.String()) != "missing-blobs" {
 		t.Fatalf("record with nothing staged = %d %s, want 409 missing-blobs", rec.Code, rec.Body)
 	}
@@ -451,7 +451,7 @@ func TestRestoreRecordNamesWhatIsNotStagedYet(t *testing.T) {
 	if len(out.Missing) != 1 || out.Missing[0] != want {
 		t.Fatalf("missing = %v, want [%s]", out.Missing, want)
 	}
-	if _, err := b.DB.Drop(id); err == nil {
+	if _, err := b.DB.Share(id); err == nil {
 		t.Fatal("the refused record landed a row")
 	}
 }
@@ -459,10 +459,10 @@ func TestRestoreRecordNamesWhatIsNotStagedYet(t *testing.T) {
 // A file row can outlive the bytes it names, and a restore is what puts
 // them back: the probe asks for the hash again rather than trusting the
 // row, and the record that follows lands the content behind the link the
-// drop already has.
+// share already has.
 func TestRestoreAsksAgainForAHashWhoseFileIsGone(t *testing.T) {
 	h, b := newTestAPIBackend(t)
-	id := createDrop(t, h, "lost")
+	id := createShare(t, h, "lost")
 	uploadFile(t, h, testToken, id, "a.txt", "the only copy")
 	backup := doReq(t, h, "GET", "/api/backup", testToken, "")
 	if err := b.FS.RemoveFile(id, "a.txt"); err != nil {
@@ -486,14 +486,14 @@ func TestRestoreAsksAgainForAHashWhoseFileIsGone(t *testing.T) {
 			t.Fatalf("record PUT %s: %d %s", did, r.Code, r.Body)
 		}
 	}
-	drop := doReq(t, h, "GET", "/api/drops/"+id, testToken, "")
+	share := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	var v struct {
 		Files []struct {
 			Path string `json:"path"`
 			Slug string `json:"slug"`
 		} `json:"files"`
 	}
-	unmarshal(t, drop, &v)
+	unmarshal(t, share, &v)
 	if len(v.Files) != 1 {
 		t.Fatalf("files after the restore: %+v", v.Files)
 	}

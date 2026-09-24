@@ -9,17 +9,17 @@ import (
 // ownerRoom is the advisory quota check before bytes are staged: the
 // account's quota against the usage, less what the path this upload writes
 // already holds, since an overwrite costs the difference rather than the
-// whole file. rel is "" for a check that names no path (a drop's
+// whole file. rel is "" for a check that names no path (a share's
 // reservation). CommitFile enforces the quota inside the writing
 // transaction; this only spares a client an upload that would be refused
 // at the end.
-func (h *handler) ownerRoom(u metadb.User, dropID, rel string, bytes int64) error {
+func (h *handler) ownerRoom(u metadb.User, shareID, rel string, bytes int64) error {
 	if u.QuotaBytes <= 0 {
 		return nil
 	}
 	var old int64
 	if rel != "" {
-		if f, err := h.db.File(dropID, rel); err == nil && !f.Pending {
+		if f, err := h.db.File(shareID, rel); err == nil && !f.Pending {
 			old = f.Size
 		}
 	}
@@ -31,11 +31,11 @@ func (h *handler) ownerRoom(u metadb.User, dropID, rel string, bytes int64) erro
 }
 
 // admitBytes is what every upload runs before it stages: the owner's room
-// for rel, then the disk's (dropfs.CheckSpace, which counts the drop's own
+// for rel, then the disk's (sharefs.CheckSpace, which counts the share's own
 // reservation as already paid for).
-func (h *handler) admitBytes(u metadb.User, dropID, rel string, bytes int64) error {
-	if err := h.ownerRoom(u, dropID, rel, bytes); err != nil {
+func (h *handler) admitBytes(u metadb.User, shareID, rel string, bytes int64) error {
+	if err := h.ownerRoom(u, shareID, rel, bytes); err != nil {
 		return err
 	}
-	return h.fs.CheckSpace(dropID, bytes)
+	return h.fs.CheckSpace(shareID, bytes)
 }
