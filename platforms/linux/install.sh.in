@@ -114,6 +114,11 @@ json_true() {
     printf '%s' "$1" | grep -Eq "\"$2\"[[:space:]]*:[[:space:]]*true"
 }
 
+# json_number JSON KEY: the first integer value under KEY, empty when absent.
+json_number() {
+    printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" | head -1
+}
+
 # json_string JSON KEY: the first string value under KEY, empty when absent.
 json_string() {
     printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -1
@@ -270,7 +275,20 @@ if [ -n "$HYPERDROP_DDNS_NAME" ]; then
         die "the name $HYPERDROP_DDNS_NAME is not available: $(json_string "$answer" reason)"
     fi
     if ! json_true "$answer" ok; then
-        die "the name $HYPERDROP_DDNS_NAME is free but the registry cannot admit a claim right now ($(json_string "$answer" reason)); try again later, or use your own domain"
+        # A shared limit holds the first publication back; it refuses nothing.
+        # The server keeps the approval and publishes the name on its own.
+        wait_reason=$(json_string "$answer" reason)
+        wait_until=$(json_number "$answer" retryAfter)
+        wait_when=""
+        if [ -n "$wait_until" ]; then
+            wait_when=$(date -u -d "@$wait_until" '+%b %e, %H:%M UTC' 2>/dev/null || true)
+        fi
+        case "$wait_reason" in
+            certificates) say "Note: free addresses share a weekly HTTPS certificate quota and this week's is used up${wait_when:+ until about $wait_when}. The server keeps retrying and publishes $HYPERDROP_DDNS_NAME.hyperdrop.link on its own." ;;
+            pool) say "Note: the free-address pool is full right now. The server keeps retrying and publishes $HYPERDROP_DDNS_NAME.hyperdrop.link on its own once room is made." ;;
+            blocked) die "the registry does not accept free names from this internet connection; use your own domain" ;;
+            *) say "Note: the registry cannot publish $HYPERDROP_DDNS_NAME.hyperdrop.link right now ($wait_reason). The server keeps retrying on its own." ;;
+        esac
     fi
     address_fqdn="$HYPERDROP_DDNS_NAME.hyperdrop.link"
 fi
@@ -383,7 +401,7 @@ if [ -n "$HYPERDROP_DDNS_NAME" ]; then
         address="https://$address_fqdn"
         say "Your address is $address. The certificate is issued within a minute or two."
     else
-        say "The name $HYPERDROP_DDNS_NAME was not claimed (taken since the check, or the registry declined)."
+        say "$address_fqdn is not published yet. If the registry is holding it back for a shared limit, the server keeps retrying on its own; your account page (https://gethyperdrop.com/account/) says why and when. If it was taken since the check, choose another name."
         say "The server answers on $served meanwhile; the HyperDrop app's Domain card can choose another name."
     fi
 elif [ -n "$HYPERDROP_DOMAIN" ]; then
