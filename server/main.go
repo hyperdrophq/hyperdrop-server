@@ -65,7 +65,7 @@ func isPublicIPv4(s string) bool {
 	}
 	// Ranges the stdlib predicates miss: 0.0.0.0/8 (this-network), class E
 	// 240.0.0.0/4 incl. broadcast, and CGNAT 100.64.0.0/10. Keep in agreement
-	// with the client-side PublicIPv4.isPublic (HyperDropProvision).
+	// with core/provision's IsPublicIPv4.
 	v4 := ip.To4()
 	if v4[0] == 0 || v4[0] >= 240 {
 		return false

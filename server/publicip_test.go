@@ -7,10 +7,9 @@ import (
 	"testing"
 )
 
-// The public-IPv4 predicate exists three times (here, core/provision,
-// PublicIPv4.swift) and can't share code — each copy runs the shared
-// vectors in testdata/public-ipv4.json so a divergent edit fails its
-// module's tests.
+// The public-IPv4 predicate exists twice (here and core/provision) and
+// can't share code: each copy runs the shared vectors in
+// testdata/public-ipv4.json so a divergent edit fails its module's tests.
 func TestIsPublicIPv4SharedVectors(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "testdata", "public-ipv4.json"))
 	if err != nil {
