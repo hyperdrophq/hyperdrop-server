@@ -38,6 +38,14 @@ func newHostKeys(t *testing.T) *HostKeys {
 	return &HostKeys{Path: filepath.Join(t.TempDir(), "known_hosts")}
 }
 
+func TestKnownHostsFollowsTheConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HYPERDROP_CONFIG_DIR", dir)
+	if got := DefaultKnownHostsPath(); got != filepath.Join(dir, "known_hosts") {
+		t.Fatalf("known_hosts at %q", got)
+	}
+}
+
 // First contact with a brand-new VPS has nothing to compare against, so it is
 // recorded rather than refused — and the fingerprint is reported so the
 // operator can check it against their provider's console.

@@ -73,8 +73,11 @@ type HostKeys struct {
 }
 
 // DefaultKnownHostsPath is where host keys are recorded, beside the rest of
-// the client's state.
+// the client's state; HYPERDROP_CONFIG_DIR moves it with the registry.
 func DefaultKnownHostsPath() string {
+	if d := strings.TrimSpace(os.Getenv("HYPERDROP_CONFIG_DIR")); d != "" {
+		return filepath.Join(d, "known_hosts")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "known_hosts"
