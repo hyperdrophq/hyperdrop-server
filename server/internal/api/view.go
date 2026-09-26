@@ -238,10 +238,8 @@ func (h *handler) linkedView(d metadb.Share, v *shareView) {
 // linkedSlugs answers a slug for every listed linked entry, minting and
 // STORING one for each entry that has none.
 //
-// A read-only server stores nothing. The freeze exists so that nothing the
-// source changes after the last delta pass is lost when the destination takes
-// over, and a slug minted here is exactly such a change: it would live on the
-// source alone, so a link copied off a frozen listing dies at cutover. The
+// A read-only server stores nothing. The freeze exists so that a frozen
+// volume does not change, and a slug minted here is exactly such a change. The
 // missing slugs are filled for this response alone, which keeps the listing
 // and the page renderable; the entry gets its LASTING link once the freeze
 // lifts, which is the rule a linked entry has always followed.

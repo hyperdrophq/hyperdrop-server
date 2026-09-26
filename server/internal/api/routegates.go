@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"hyperdrop/server/internal/sharefs"
+)
 
 // The named gate combinations the route table is built from.
 //
@@ -8,7 +12,7 @@ import "net/http"
 // every line (`h.auth(refuseReadOnly(h.fs, h.upload))`), because hand
 // composition is all opt-in: nothing there says which combination a route
 // ought to have, so the only thing standing between a new route and a write
-// accepted on a server frozen mid-cutover is the author remembering to type
+// accepted on a frozen server is the author remembering to type
 // `refuseReadOnly`. These names say what a route IS, and
 // `routegates_test.go` walks the finished mux and refuses a mutating route
 // that never passed through the read-only gate, so forgetting is a red test
@@ -16,9 +20,8 @@ import "net/http"
 //
 // The axes:
 //   - auth/admin: who may call it.
-//   - refuseReadOnly: refused while the file layer is frozen for a migration
-//     cutover, because a write accepted then is silently undone by the
-//     cutover's re-sync.
+//   - refuseReadOnly: refused while the file layer is frozen, because a
+//     frozen volume must not change under the operation that froze it.
 //   - compressText: negotiated gzip on a JSON answer.
 
 // read is a signed-in GET whose JSON body is worth compressing.
@@ -48,4 +51,18 @@ func (h *handler) adminWrite(next http.HandlerFunc) http.Handler {
 // and this route's absence of auth is a named thing rather than a bare call.
 func (h *handler) anonWrite(next http.HandlerFunc) http.HandlerFunc {
 	return refuseReadOnly(h.fs, next)
+}
+
+// refuseReadOnly answers 409 read-only while the file layer is frozen and
+// passes the request on otherwise. It is the one place the freeze meets a
+// request, so the code and the message have a single spelling.
+func refuseReadOnly(fs *sharefs.FS, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if fs.ReadOnly() {
+			writeErrorCode(w, http.StatusConflict, "read-only",
+				"this server is not accepting changes right now")
+			return
+		}
+		next(w, r)
+	}
 }

@@ -58,32 +58,3 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 		t.Fatalf("read-only config: %d", rec.Code)
 	}
 }
-
-func TestFinalizeTransfersCustomConfiguration(t *testing.T) {
-	h, u, _ := migrateAPIWithDDNS(t)
-	tok := openSession(t, h)
-	body := `{"domain":"share.example.com","customDNS":{"mode":"external","domain":"share.example.com","secrets":{"token":"private"}}}`
-	rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, body)
-	if rec.Code != 200 {
-		t.Fatalf("finalize: %d %s", rec.Code, rec.Body)
-	}
-	s := u.Store().Snapshot()
-	if s.Custom == nil || s.Custom.Secrets["token"] != "private" {
-		t.Fatal("DNS configuration lost in migration")
-	}
-	if strings.Contains(rec.Body.String(), "private") {
-		t.Fatal("finalize response leaked secret")
-	}
-}
-
-func TestFinalizeRefusesMismatchedCustomDomainBeforeSavingCredentials(t *testing.T) {
-	h, u, _ := migrateAPIWithDDNS(t)
-	tok := openSession(t, h)
-	body := `{"domain":"share.example.com","customDNS":{"mode":"external","domain":"other.example.com","secrets":{"token":"private"}}}`
-	if rec := doReq(t, h, "POST", "/api/migrate/finalize", tok, body); rec.Code != 400 {
-		t.Fatalf("mismatched domain accepted: %d", rec.Code)
-	}
-	if u.Store().Snapshot().Custom != nil {
-		t.Fatal("refused handover persisted credentials")
-	}
-}

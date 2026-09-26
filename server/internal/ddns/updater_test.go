@@ -636,8 +636,8 @@ func TestAReleasedNameStopsTheLoop(t *testing.T) {
 	}
 }
 
-// DELETE /api/ddns racing itself, or a migration cutover racing a DELETE,
-// can both call Stop on the same running updater; only one may close the
+// DELETE /api/ddns racing itself calls Stop twice on the same running
+// updater; only one call may close the
 // channel. The goroutines line up on a shared start signal so they reach
 // Stop as close to simultaneously as the scheduler allows.
 func TestStopTwiceDoesNotPanic(t *testing.T) {
@@ -693,8 +693,8 @@ func TestStartTwiceRunsOnlyOneLoop(t *testing.T) {
 	}
 }
 
-// A name taken through PUT /api/ddns must keep heartbeating: Stop (DELETE,
-// or a migration cutover) followed by Start (a later PUT) has to run the
+// A name taken through PUT /api/ddns must keep heartbeating: Stop (DELETE)
+// followed by Start (a later PUT) has to run the
 // loop again, not leave it stopped forever.
 func TestStopThenStartRunsAgain(t *testing.T) {
 	var calls atomic.Int64

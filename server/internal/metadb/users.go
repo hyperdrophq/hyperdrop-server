@@ -527,7 +527,7 @@ func (db *DB) RevokeToken(name, tokenID string) error {
 // Tests lower it; nothing on a request path writes it.
 var BcryptCost = bcrypt.DefaultCost
 
-// UserRecord is one account as a backup or a migration carries it: the row
+// UserRecord is one account as an account export carries it: the row
 // plus the SHA-256 of each unused recovery code, which User leaves out
 // because a client never sees them.
 type UserRecord struct {

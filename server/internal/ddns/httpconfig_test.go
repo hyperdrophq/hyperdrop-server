@@ -125,7 +125,7 @@ func TestCustomUpdateSurvivesRestartHonorsRetryAndVerifiesBothHosts(t *testing.T
 	ip = "1.1.1.1"
 	_ = u.Tick(context.Background())
 	if calls != before+2 {
-		t.Fatal("migration-paused server updated DNS")
+		t.Fatal("a disabled updater updated DNS")
 	}
 }
 

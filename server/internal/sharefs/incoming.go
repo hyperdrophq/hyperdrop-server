@@ -36,7 +36,7 @@ func validOwnerSegment(owner string) bool {
 }
 
 // incomingPath is where verified content for hash waits; the partial is
-// the same path with ".part". Migration staging carries no owner.
+// the same path with ".part".
 func (f *FS) incomingPath(kind, owner, hash string) (string, error) {
 	if !validHash(hash) {
 		return "", ErrBadHash
@@ -47,11 +47,6 @@ func (f *FS) incomingPath(kind, owner, hash string) (string, error) {
 			return "", fmt.Errorf("%w: bad owner %q", ErrBadRequest, owner)
 		}
 		return filepath.Join(f.dataDir, kind, owner, hash[:2], hash), nil
-	case KindMigrate:
-		if owner != "" {
-			return "", fmt.Errorf("%w: migration staging takes no owner", ErrBadRequest)
-		}
-		return filepath.Join(f.dataDir, kind, hash[:2], hash), nil
 	}
 	return "", fmt.Errorf("%w: unknown staging kind %q", ErrBadRequest, kind)
 }
@@ -167,8 +162,6 @@ func (f *FS) IncomingBytes(kind, owner string) int64 {
 			return 0
 		}
 		dir = filepath.Join(f.dataDir, kind, owner)
-	case KindMigrate:
-		dir = filepath.Join(f.dataDir, kind)
 	default:
 		return 0
 	}
@@ -244,7 +237,7 @@ func (f *FS) Adopt(kind, owner, hash, id, rel string) (int64, error) {
 	return n, nil
 }
 
-// SweepIncoming removes staged files of both kinds older than maxAge and
+// SweepIncoming removes staged files older than maxAge and
 // collapses emptied directories, reporting how many files went. It asks
 // memory first: with no staging recorded since boot and none found at
 // boot, it costs no syscalls.
@@ -253,7 +246,7 @@ func (f *FS) SweepIncoming(maxAge time.Duration) int {
 		return 0
 	}
 	n, live := 0, 0
-	for _, kind := range []string{KindRestore, KindMigrate} {
+	for _, kind := range []string{KindRestore} {
 		root := filepath.Join(f.dataDir, kind)
 		var dirs []string
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {

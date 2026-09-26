@@ -36,9 +36,6 @@ const (
 	// KindRestore names the staging directory a snapshot restore writes into
 	// before the parts it produced are committed.
 	KindRestore = "restore-parts"
-	// KindMigrate names the staging directory a migration import writes into
-	// before the parts it produced are committed.
-	KindMigrate = "migrate-parts"
 )
 
 // AbandonedUploadWindow is that window, with HYPERDROP_ABANDONED_UPLOAD_TTL
@@ -102,11 +99,9 @@ func Open(dataDir string) (*FS, error) {
 		shareLocks: map[string]*shareLock{}, pathLocks: map[string]*pathLock{},
 		reservations: map[string]reservation{}}
 	// Incoming staging left by a previous run must reach the sweep; the
-	// flag is memory-only, so it is re-armed from one boot-time stat per kind.
-	for _, kind := range []string{KindRestore, KindMigrate} {
-		if fi, err := os.Stat(filepath.Join(dataDir, kind)); err == nil && fi.IsDir() {
-			f.incomingDirty.Store(true)
-		}
+	// flag is memory-only, so it is re-armed from one boot-time stat.
+	if fi, err := os.Stat(filepath.Join(dataDir, KindRestore)); err == nil && fi.IsDir() {
+		f.incomingDirty.Store(true)
 	}
 	return f, nil
 }
@@ -179,17 +174,18 @@ func (f *FS) ensureRoot(id string) (*os.Root, error) {
 	return os.OpenRoot(dir)
 }
 
-// SetReadOnly refuses every mutation while a migration cuts over.
+// SetReadOnly freezes the volume: every mutation is refused until it is
+// cleared, while reads keep answering.
 func (f *FS) SetReadOnly(v bool) { f.readOnly.Store(v) }
 
 // ReadOnly reports whether mutations are refused.
 func (f *FS) ReadOnly() bool { return f.readOnly.Load() }
 
-// SetImporting marks a migration import in progress, which suspends the
-// sweeps that would mistake half-imported shares for abandoned ones.
+// SetImporting marks a bulk import in progress, which suspends the sweeps
+// that would mistake half-imported shares for abandoned ones.
 func (f *FS) SetImporting(v bool) { f.importing.Store(v) }
 
-// Importing reports whether a migration import is in progress.
+// Importing reports whether a bulk import is in progress.
 func (f *FS) Importing() bool { return f.importing.Load() }
 
 type pathLock struct {

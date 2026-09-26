@@ -43,7 +43,6 @@ import (
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/sharefs"
 )
@@ -595,13 +594,6 @@ func main() {
 	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
-	// A source that crashed mid-cutover must come back REFUSING writes: DNS may
-	// already point at its replacement, and a write accepted here would be
-	// silently lost. Reads are unaffected, so links keep working.
-	if ms, _ := migrate.LoadState(filepath.Join(dataDir, "migration.json")); ms.ReadOnly {
-		fs.SetReadOnly(true)
-		log.Printf("migration state: read-only restored (phase %s)", ms.Phase)
-	}
 	fs.ReservePercent = 10
 	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
 		pct, err := strconv.Atoi(v)
@@ -707,7 +699,7 @@ func main() {
 	if domainName == "" {
 		localPort = ""
 	}
-	mux := api.NewWithMigration(api.Backend{DB: db, FS: fs, Roots: roots}, version, dom, updater, api.Deployment{
+	mux := api.NewServer(api.Backend{DB: db, FS: fs, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:   dataDir,
 		UpdateDir: updateDir,
 		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
@@ -789,8 +781,8 @@ func main() {
 	bootstrapTLS.observe(publicIP)
 	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
 	// One PairIssuer instance serves every domain this process ever manages:
-	// the boot domain, a free name claimed at runtime, a domain set through
-	// the API, and a domain adopted during migration all widen through it.
+	// the boot domain, a free name claimed at runtime and a domain set through
+	// the API all widen through it.
 	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, api.ShareHost)}
 	magic.Issuers = certmagic.Default.Issuers
 
@@ -821,8 +813,7 @@ func main() {
 	//
 	// The bare IP is kept as an ADDITIONAL subject, never as the identity: a
 	// server has to be reachable before its DNS points here at all, the
-	// client logs in right after installing, and a migration destination
-	// serves the source's domain only after cutover. It does not reopen the
+	// client logs in right after installing. It does not reopen the
 	// origin split, which is enforced by the Host header (origins.go): a
 	// payload request arriving on the IP is redirected to the file origin.
 	//
@@ -832,8 +823,8 @@ func main() {
 	if err := manage(context.Background(), subjects); err != nil {
 		log.Fatalf("certmagic manage %v: %v", subjects, err)
 	}
-	// Every domain change after boot, a free name claimed at runtime, an
-	// operator-set domain, or a migration handover, runs certificate
+	// Every domain change after boot, a free name claimed at runtime or an
+	// operator-set domain, runs certificate
 	// management through this closure. It manages the domain alone: the
 	// PairIssuer constructed above widens whichever domain CertMagic orders
 	// a certificate for, so the file origin never needs its own subject here.

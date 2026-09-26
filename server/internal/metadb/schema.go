@@ -107,7 +107,7 @@ CREATE TABLE files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE UNIQUE INDEX files_slug ON files(share_id, slug);
-CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL;  -- backup and migration
+CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL;  -- backup
 CREATE INDEX files_pending ON files(declared_at) WHERE pending = 1;
 
 CREATE TABLE folders (                           -- explicit empty-folder records

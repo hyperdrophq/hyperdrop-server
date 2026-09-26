@@ -12,8 +12,7 @@ import (
 	"hyperdrop/server/internal/fsatomic"
 )
 
-// secretLen is the size loadOrCreateSecret mints; SetSecret enforces it too,
-// so a migration source and destination agree on what a valid secret is.
+// secretLen is the size loadOrCreateSecret mints and SetSecret enforces.
 const secretLen = 32
 
 // loadOrCreateSecret reads <dataDir>/secret, creating a 32-byte random one
@@ -34,7 +33,7 @@ func loadOrCreateSecret(dataDir string) ([]byte, error) {
 }
 
 // Secret is the per-server HMAC key that signs public-access cookies. A
-// copy: a cutover can swap the key while a caller still holds what it was
+// copy: SetSecret can swap the key while a caller still holds what it was
 // handed.
 func (f *FS) Secret() []byte {
 	f.secretMu.RLock()
@@ -42,8 +41,8 @@ func (f *FS) Secret() []byte {
 	return append([]byte(nil), f.secret...)
 }
 
-// SetSecret replaces the key on disk and in memory, which a migration
-// cutover does so the destination signs exactly what the source signed.
+// SetSecret replaces the key on disk and in memory, so a volume can take
+// over another server's cookie key and sign exactly what it signed.
 func (f *FS) SetSecret(secret []byte) error {
 	if len(secret) != secretLen {
 		return fmt.Errorf("%w: secret must be %d bytes, got %d", ErrBadRequest, secretLen, len(secret))

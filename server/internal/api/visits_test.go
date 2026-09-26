@@ -181,7 +181,7 @@ func TestVisitTrackerCloseWithoutRunDoesNotDeadlock(t *testing.T) {
 
 func TestPendingVisitsFlushOnDrain(t *testing.T) {
 	b := testBackend(t)
-	srv := NewWithMigration(b, "2.0.0", testDomain(t), nil, Deployment{DataDir: t.TempDir()})
+	srv := NewServer(b, "2.0.0", testDomain(t), nil, Deployment{DataDir: t.TempDir()})
 	id, slugs := shareWithFiles(t, srv, "s", map[string]string{"a.txt": "data"})
 	get(srv, "/download/"+id+"/"+slugs["a.txt"], "curl/8.0", "203.0.113.9:1", nil)
 	srv.Drain()

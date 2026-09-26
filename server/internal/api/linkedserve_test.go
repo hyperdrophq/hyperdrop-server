@@ -206,8 +206,8 @@ func TestALinkedSharesTileIsServedWithoutWalkingTheSource(t *testing.T) {
 	}
 }
 
-// A frozen source stores nothing, slugs included: a link minted after the
-// last delta pass would exist on the source alone and die at cutover. The
+// A frozen server stores nothing, slugs included: a slug minted while frozen
+// would be a change to a volume that must not change. The
 // listing still renders, from slugs good for that response only, and the
 // entry gets its lasting link once the freeze lifts.
 func TestAFrozenServerPersistsNoLinkedSlug(t *testing.T) {

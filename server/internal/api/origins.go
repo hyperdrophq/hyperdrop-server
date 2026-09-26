@@ -131,8 +131,8 @@ func (o Origins) Misrouted(path, host string) (string, bool) {
 	// whole /api surface, /card.png) answers on any host, deliberately: the API
 	// is Bearer-authenticated and reads no cookie, so an uploaded page calling
 	// it has no more power than curl, while pinning it WOULD break the client
-	// dialling the bare IP before DNS resolves (post-install login, migration
-	// import, the LAN shortcut).
+	// dialling the bare IP before DNS resolves (post-install login, the LAN
+	// shortcut).
 	var want string
 	switch {
 	case isPayloadPath(path):

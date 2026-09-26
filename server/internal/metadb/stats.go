@@ -90,7 +90,7 @@ func (db *DB) RemovePending(shareID, path string) error {
 	})
 }
 
-// HashRef is one committed file, named for a backup or migration walk.
+// HashRef is one committed file, named for a backup walk.
 type HashRef struct {
 	ShareID, Path, SHA256 string
 	Size                  int64

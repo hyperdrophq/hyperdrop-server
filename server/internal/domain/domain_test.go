@@ -183,15 +183,13 @@ func TestIsCurrent(t *testing.T) {
 	}
 }
 
-// Adopt must NOT require the record to point here yet.
-//
-// During a migration cutover the domain still resolves to the SOURCE, and it
-// only moves once this server can answer for it. Requiring the move first is a
-// deadlock, which is exactly what a live cutover hits: "does not point at this
-// server yet (resolves to <source>, need <destination>)".
+// Adopt must NOT require the record to point here yet: its callers vouch for
+// the domain themselves, and a server that must serve a domain before its
+// record can be pointed at it would otherwise deadlock on "does not point at
+// this server yet".
 func TestAdoptSkipsThePointsHereCheck(t *testing.T) {
 	m, managed := newTestManager(t, "203.0.113.7")
-	// Resolves somewhere else entirely: the source, mid-cutover.
+	// Resolves somewhere else entirely.
 	m.Lookup = lookupReturning("198.51.100.1")
 
 	if err := m.Set(context.Background(), "share.example.com"); err == nil {
@@ -240,8 +238,8 @@ func TestAdoptStillValidates(t *testing.T) {
 	}
 }
 
-// The API can be constructed without a domain manager (the migrate
-// destination does exactly that), and health asks every server for its domain.
+// The API can be constructed without a domain manager, and health asks every
+// server for its domain.
 // A nil Manager answers "no domain" rather than panicking mid-response.
 func TestANilManagerHasNoDomain(t *testing.T) {
 	var m *Manager

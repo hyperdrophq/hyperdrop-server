@@ -1,7 +1,7 @@
 // Package fsatomic holds the one durable file-replace the server uses for the
-// files it keeps outside the database: the per-volume cookie secret (sharefs)
-// and the migration session files (migrate). Each holds a key or a bearer
-// token, so a write must never leave a truncated or empty file in its place.
+// files it keeps outside the database, such as the per-volume cookie secret
+// (sharefs). Each holds a key, so a write must never leave a truncated or
+// empty file in its place.
 package fsatomic
 
 import "os"

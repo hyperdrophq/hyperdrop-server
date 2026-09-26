@@ -193,13 +193,13 @@ func TestHealthReportsTheInstallChannel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(testBackend(t), "1.19.0", dom, nil,
+	h := NewServer(testBackend(t), "1.19.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology"})
 	if got := healthField(t, h, "channel"); got != "synology" {
 		t.Fatalf("channel = %v, want synology", got)
 	}
 
-	plain := NewWithMigration(testBackend(t), "1.19.0", dom, nil, Deployment{DataDir: t.TempDir()})
+	plain := NewServer(testBackend(t), "1.19.0", dom, nil, Deployment{DataDir: t.TempDir()})
 	if got := healthField(t, plain, "channel"); got != nil {
 		t.Fatalf("channel must be absent on a normal install, got %v", got)
 	}
@@ -213,7 +213,7 @@ func TestHealthReportsTheDSMPlatform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(testBackend(t), "1.46.0", dom, nil,
+	h := NewServer(testBackend(t), "1.46.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology"})
 	if got := healthField(t, h, "platform"); got != "dsm7" {
 		t.Fatalf("platform = %v, want dsm7", got)
@@ -226,7 +226,7 @@ func TestHealthOmitsUnknownPlatform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewWithMigration(testBackend(t), "1.46.0", dom, nil,
+	h := NewServer(testBackend(t), "1.46.0", dom, nil,
 		Deployment{DataDir: t.TempDir(), Channel: "synology"})
 	if got := healthField(t, h, "platform"); got != nil {
 		t.Fatalf("unknown platform must be absent, got %v", got)

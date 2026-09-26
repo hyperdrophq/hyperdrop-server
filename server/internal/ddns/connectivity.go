@@ -132,20 +132,6 @@ func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 	return err
 }
 
-// ImportHTTP is called only by the authenticated migration finalizer, after
-// domain/certificate adoption and before the destination updater starts.
-func (u *Updater) ImportHTTP(config *HTTPConfig) error {
-	if config != nil {
-		if err := config.Validate(); err != nil {
-			return err
-		}
-	}
-	return u.store.change(func(s *State) {
-		s.Custom = config
-		s.Connectivity = Connectivity{}
-	})
-}
-
 func (u *Updater) CheckNow(ctx context.Context) error {
 	// A manual retry respects a provider/registry deadline, too.
 	return u.Tick(ctx)

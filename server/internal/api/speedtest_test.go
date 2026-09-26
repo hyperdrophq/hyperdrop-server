@@ -90,7 +90,7 @@ func TestSpeedTestRefusesABodyOverTheCap(t *testing.T) {
 	}
 }
 
-// Nothing is written, so a file layer frozen for a migration still answers.
+// Nothing is written, so a frozen file layer still answers.
 func TestSpeedTestAnswersWhileTheFileLayerIsReadOnly(t *testing.T) {
 	b := testBackend(t)
 	h := New(b, "2.0.0", testDomain(t), nil)

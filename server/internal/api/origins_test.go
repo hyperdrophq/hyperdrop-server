@@ -71,11 +71,11 @@ func TestOurOwnPagesBelongToTheAppOrigin(t *testing.T) {
 
 // The API is Bearer-authenticated and reads no cookie, so an uploaded page
 // calling it has no more power than curl, while pinning it would break the
-// client dialling the bare IP before DNS resolves (post-install login,
-// migration import, the LAN shortcut).
+// client dialling the bare IP before DNS resolves (post-install login, the
+// LAN shortcut).
 func TestAPIAnswersOnAnyHost(t *testing.T) {
 	o := OriginsFor("share.example.com")
-	for _, p := range []string{"/api/health", "/api/shares", "/api/migrate/session", "/card.png"} {
+	for _, p := range []string{"/api/health", "/api/shares", "/api/restore/blobs/missing", "/card.png"} {
 		for _, host := range []string{o.App, o.File, "203.0.113.9", "anything"} {
 			if _, ok := o.Misrouted(p, host); ok {
 				t.Errorf("%s rejected on host %q", p, host)

@@ -1,7 +1,7 @@
 // The /api/restore/* routes: the destination half of backup-and-restore
-// (docs/api.md). They mirror the migrate import's mechanics (verbatim record
-// PUT preserving IDs and slugs, resumable content PUT, missing-hash set
-// difference) behind ORDINARY bearer auth on a WORKING server: per-account,
+// (docs/api.md): a verbatim record PUT preserving IDs and slugs, a resumable
+// content PUT and a missing-hash set difference, behind ORDINARY bearer auth
+// on a WORKING server: per-account,
 // non-destructive, quota-enforced, with the sweepers left running.
 package api
 
@@ -40,8 +40,8 @@ func (h *handler) restorePreflight(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, restoreBodyLimit, &in) {
 		return
 	}
-	// The record format is versioned by the data schema, exactly as the
-	// migrate handshake versions it: no cross-schema reading, ever.
+	// The record format is versioned by the data schema: no cross-schema
+	// reading, ever.
 	if in.Schema != metadb.SchemaVersion {
 		writeErrorCode(w, http.StatusConflict, "schema-mismatch",
 			"this server stores schema "+strconv.Itoa(metadb.SchemaVersion)+
@@ -103,9 +103,7 @@ func (h *handler) restoreAdmission(u metadb.User, addBytes int64) error {
 //
 // The staged content was admitted as it arrived, but a record can name
 // content this account already holds and upload nothing at all, so the row
-// is where the quota is finally enforced. Migration enforces none: it
-// reproduces a volume that was already within its own limit, and it carries
-// the account that limit belongs to.
+// is where the quota is finally enforced.
 func (h *handler) restoreCapacity(u metadb.User, rec, prev metadb.ShareRecord) error {
 	var size int64
 	for _, f := range rec.Files {
@@ -180,9 +178,9 @@ func (h *handler) restorePutBlob(w http.ResponseWriter, r *http.Request) {
 	writeStagedResult(w, h.fs, sharefs.KindRestore, u.Username, hash, body, offset, total)
 }
 
-// writeStagedResult stages one hash's bytes and answers the resumable PUT the
-// restore and the migration import both speak: 201 once the content is
-// complete and verified, 202 with the offset while it is not.
+// writeStagedResult stages one hash's bytes and answers the resumable PUT:
+// 201 once the content is complete and verified, 202 with the offset while it
+// is not.
 func writeStagedResult(w http.ResponseWriter, fs *sharefs.FS, kind, owner, hash string,
 	body io.Reader, offset, total int64) {
 	switch done, err := fs.StageIncoming(kind, owner, hash, body, offset, total); {
@@ -372,9 +370,9 @@ type fileLoc struct{ shareID, rel string }
 // missing, deduplicated and in first-appearance order so the upload sequence
 // is stable across retries.
 //
-// An empty owner accepts any account's copy, which is what a migration
-// rebuilding a whole volume needs; a restore names the account, because one
-// account's bytes are not evidence for another's.
+// An empty owner accepts any account's copy, which is what rebuilding a whole
+// volume needs; a restore names the account, because one account's bytes are
+// not evidence for another's.
 func planContent(db *metadb.DB, fs *sharefs.FS, kind, owner string,
 	rec metadb.ShareRecord) (contentPlan, error) {
 	plan := contentPlan{staged: map[string]bool{}, copyOf: map[string]fileLoc{}}
@@ -512,8 +510,7 @@ func (h *handler) restorePutSidecars(w http.ResponseWriter, r *http.Request) {
 }
 
 // thumbSidecarSlug answers the slug an archive entry names, or "" when the
-// name is not one tile's, which is the whole of what a restore or a
-// migration accepts here.
+// name is not one tile's, which is the whole of what a restore accepts here.
 func thumbSidecarSlug(name string) string {
 	slug := strings.TrimSuffix(path.Base(name), ".jpg")
 	if name != sharefs.ThumbSidecarName(slug) {

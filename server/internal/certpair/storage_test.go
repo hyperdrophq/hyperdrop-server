@@ -247,8 +247,8 @@ func TestAnUnmanagedNameIsNotAliased(t *testing.T) {
 }
 
 // A domain that enters management after boot has to be aliased from then on:
-// a free name claimed at runtime, an operator-set domain and a migration
-// handover all arrive that way.
+// a free name claimed at runtime and an operator-set domain both arrive that
+// way.
 func TestADomainAddedAfterBootIsAliased(t *testing.T) {
 	managed := NewSubjects(filesOrigin)
 	if _, ok := managed.AppDomain("files.later.example.com"); ok {

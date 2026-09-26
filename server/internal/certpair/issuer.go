@@ -26,8 +26,8 @@ import (
 //
 // The file origin is derived per request from fileOrigin rather than fixed at
 // construction, so one PairIssuer instance covers every domain this process
-// ever manages: the boot domain, a free name claimed at runtime, a domain set
-// through the API, and a domain adopted during migration.
+// ever manages: the boot domain, a free name claimed at runtime and a domain
+// set through the API.
 type PairIssuer struct {
 	inner      certmagic.Issuer
 	keys       *KeyRecorder

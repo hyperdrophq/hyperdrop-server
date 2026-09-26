@@ -44,7 +44,7 @@ func (c originClass) String() string {
 // The /api surface is unpinned because it is Bearer-authenticated and reads
 // no cookie, so an uploaded page calling it has no more power than curl,
 // while pinning it WOULD break the client dialling the bare IP before DNS
-// resolves (post-install login, migration import, the LAN shortcut).
+// resolves (post-install login, the LAN shortcut).
 //
 // The card images are unpinned because an anonymous unfurler bot fetches them
 // from whichever host it saw in the tag.

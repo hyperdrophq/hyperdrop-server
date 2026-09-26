@@ -12,8 +12,8 @@ import (
 // management, and the map from each one's file origin back to it.
 //
 // It is live rather than captured at boot: a domain enters management at boot,
-// when a free name is claimed, when an operator sets one, and when a migration
-// destination adopts one, so anything deciding whether a name belongs to this
+// when a free name is claimed and when an operator sets one, so anything
+// deciding whether a name belongs to this
 // server has to ask at the moment it decides.
 //
 // The file origin is derived from an injected function for the same reason

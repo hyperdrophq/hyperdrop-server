@@ -13,7 +13,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -28,7 +27,6 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/liveshare"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/migrate"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
@@ -48,9 +46,6 @@ type handler struct {
 	// three different files, and because keeping them adjacent is what makes
 	// the separate-instances rule visible.
 	limits rateLimits
-	// mig is the server-to-server migration surface and the state only it
-	// touches (see migration.go).
-	mig migration
 	// dep is where this server is installed: the paths and names that come
 	// from the box. Held as the struct it arrived in, so the fields cannot
 	// drift apart from Deployment's.
@@ -89,7 +84,7 @@ type handler struct {
 // goroutine and leaves the pending set to flush on demand (t.visits.flush())
 // or never at all, which a test that never calls Drain can live with. A
 // server the app or a client actually reaches is built with
-// NewWithMigration instead, which starts that goroutine.
+// NewServer instead, which starts that goroutine.
 func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
 	return newHandler(b, version, dom, upd).routes()
 }
@@ -124,8 +119,8 @@ func (s *Server) Drain() {
 // place and reports the wrong install manager, with nothing anywhere to say
 // so. Named fields cannot be swapped silently.
 type Deployment struct {
-	// DataDir is where the migration state and session files live, and the
-	// root of the CertMagic storage a cutover copies.
+	// DataDir is the root of the data volume: the rows, the bytes, the
+	// cookie secret and the CertMagic storage all live under it.
 	DataDir string
 	// UpdateDir is where POST /api/server/update writes the binary a
 	// root-owned systemd path unit then installs. Empty disables the route and
@@ -149,25 +144,15 @@ type Deployment struct {
 	Platform string
 }
 
-// NewWithMigration is New plus the server-to-server migration surface, which
-// keeps its session and state files under dep.DataDir, and the install-side
-// settings dep carries. It starts the visit-flusher goroutine, so it is the
-// constructor for a server a client actually reaches.
-func NewWithMigration(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
+// NewServer is New plus the install-side settings dep carries. It starts the
+// visit-flusher goroutine, so it is the constructor for a server a client
+// actually reaches.
+func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd)
 	if dep.Platform == "" {
 		dep.Platform = os.Getenv("HYPERDROP_PLATFORM")
 	}
 	h.dep = dep
-	h.mig = migration{
-		db: b.DB, fs: b.FS, dom: dom, ddns: upd, version: version, dep: dep,
-		sessions: migrate.NewSessionStore(filepath.Join(dep.DataDir, "migrate-session.json")),
-	}
-	// A destination that restarted mid-import must not let its sweepers resume
-	// before the migration finishes: they would eat the half-imported shares.
-	if _, open := h.mig.sessions.Current(); open {
-		b.FS.SetImporting(true)
-	}
 	go h.visits.run(visitFlushInterval)
 	return &Server{Handler: h.routes(), h: h}
 }
@@ -223,9 +208,8 @@ func (h *handler) routes() http.Handler {
 	// "sign out the lost laptop" must exist without nuking every device the
 	// way a password change does. Literal segment before the {id} wildcard,
 	// same ServeMux rule as /api/shares/watch. The revoke is wrapped in
-	// refuseReadOnly like the password change: a revocation accepted during
-	// a migration freeze would be silently undone by the cutover's account
-	// re-sync, and a revocation that comes back is worse than a 409.
+	// refuseReadOnly like the password change: a frozen volume must not
+	// change, and a revocation that silently comes back is worse than a 409.
 	// The LAN-shortcut discovery source: any signed-in account (guests
 	// upload too), never the open health route (LAN topology stays off the
 	// unauthenticated surface).
@@ -234,10 +218,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
 	mux.Handle("PATCH /api/me/password", h.write(h.changeOwnPassword))
 	// Optional TOTP second factor, self-scope. Every mutating one is wrapped
-	// in refuseReadOnly for the password change's reason: a factor enabled
-	// during a migration freeze would be undone by the cutover's account
-	// re-sync, and protection that silently comes back off is worse than a
-	// 409. The literal /confirm and /recovery segments sit under the same
+	// in refuseReadOnly for the password change's reason: a frozen volume
+	// must not change, and protection that silently comes back off is worse
+	// than a 409. The literal /confirm and /recovery segments sit under the same
 	// /api/me/totp path with distinct methods, so no wildcard is involved.
 	mux.Handle("GET /api/me/totp", h.read(h.totpStatus))
 	mux.Handle("POST /api/me/totp", h.write(h.totpStart))
@@ -263,8 +246,8 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/sources", h.read(h.listSources))
 	mux.Handle("GET /api/sources/browse", h.read(h.browseSource))
 	mux.Handle("GET /api/sources/file", h.read(h.serveSource))
-	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a source
-	// frozen for cutover is exactly a box someone still wants a backup of.
+	// Backup is a READ and deliberately not refuseReadOnly-wrapped: a frozen
+	// server is exactly a box someone still wants a backup of.
 	mux.Handle("GET /api/backup", h.auth(h.backupArchive))
 	// Restore mutates and follows the normal write gates. The missing-blobs
 	// probe is a read and stays answerable while frozen.
@@ -291,10 +274,9 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/shares/{id}", h.write(h.updateShare))
 	mux.Handle("DELETE /api/shares/{id}", h.write(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
-	// Creation is wrapped in refuseReadOnly like every other share mint: a
-	// migrating source must not hand out links about to move. The job routes
-	// and DELETE are NOT wrapped: an in-flight live share keeps serving (and
-	// can still be stopped) while the source is frozen for cutover.
+	// Creation is wrapped in refuseReadOnly like every other share mint. The
+	// job routes and DELETE are NOT wrapped: an in-flight live share keeps
+	// serving (and can still be stopped) while the server is frozen.
 	mux.Handle("POST /api/live-share", h.write(h.createLiveShare))
 	mux.Handle("GET /api/live-share/{id}/jobs", h.auth(h.liveSharePollJobs))
 	mux.Handle("POST /api/live-share/jobs/{job}", h.auth(h.liveShareSendJob))
@@ -319,27 +301,6 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/ddns/available", h.admin(h.availableDDNS))
 	mux.Handle("PUT /api/ddns", h.adminWrite(h.putDDNS))
 	mux.Handle("DELETE /api/ddns", h.adminWrite(h.deleteDDNS))
-	// Source-side migration control. NOT wrapped in refuseReadOnly: the
-	// migration must keep working while the source is frozen.
-	mux.Handle("POST /api/migrate", h.admin(h.mig.migrateStart))
-	mux.Handle("GET /api/migrate", h.admin(h.mig.migrateStatus))
-	mux.Handle("DELETE /api/migrate", h.admin(h.mig.migrateCancel))
-	mux.Handle("POST /api/migrate/cutover", h.admin(h.mig.migrateCutover))
-	mux.Handle("POST /api/migrate/rollback", h.admin(h.mig.migrateRollback))
-	mux.Handle("POST /api/migrate/finish", h.admin(h.mig.migrateFinish))
-	mux.Handle("POST /api/migrate/probe", h.admin(h.mig.migrateProbe))
-	// Server-to-server migration. The import routes take the session token
-	// minted by the handshake, not a device token: see migrate.Session.
-	mux.Handle("POST /api/migrate/session", h.admin(h.mig.migrateOpenSession))
-	mux.Handle("POST /api/migrate/blobs/missing", h.mig.migrateAuth(h.mig.migrateBlobsMissing))
-	mux.Handle("PUT /api/migrate/blobs/{hash}", h.mig.migrateAuth(h.mig.migratePutBlob))
-	mux.Handle("PUT /api/migrate/shares/{id}", h.mig.migrateAuth(h.mig.migratePutShare))
-	mux.Handle("PUT /api/migrate/shares/{id}/sidecars", h.mig.migrateAuth(h.mig.migratePutSidecars))
-	mux.Handle("DELETE /api/migrate/shares/{id}", h.mig.migrateAuth(h.mig.migrateDeleteShare))
-	mux.Handle("PUT /api/migrate/users", h.mig.migrateAuth(h.mig.migratePutUsers))
-	mux.Handle("PUT /api/migrate/identity", h.mig.migrateAuth(h.mig.migratePutIdentity))
-	mux.Handle("POST /api/migrate/finalize", h.mig.migrateAuth(h.mig.migrateFinalize))
-	mux.Handle("GET /api/migrate/state", h.mig.migrateAuth(h.mig.migrateState))
 	// Public routes are spelled as words. The prefix is a couple of characters
 	// against a link whose UUIDv4 slug is 36, so the abbreviation bought
 	// nothing and cost every recipient a guess. Every one of these is
@@ -489,10 +450,9 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if d := h.advertisedDomain(); d != "" {
 		out["domain"] = d
 	}
-	// The read-only freeze is the ONE thing that unmasks a migrated-away
-	// source: the certificate and the serverID both deliberately survive a
-	// migration, so a client's LAN-shortcut probe reads this to know the box
-	// it can still reach is not where the server lives.
+	// A frozen server answers reads and refuses every write. A client's
+	// LAN-shortcut probe reads this to know that the box it can reach is not
+	// one it can upload to.
 	if h.fs.ReadOnly() {
 		out["readOnly"] = true
 	}
@@ -1201,7 +1161,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 				writeErrorCode(w, http.StatusInsufficientStorage, "quota", err.Error())
 			default:
 				// The one upload failure a server OWNER can act on, so it
-				// carries a code: the app turns it into a migration action.
+				// carries a code the app can name a remedy for.
 				writeErrorCode(w, http.StatusInsufficientStorage, "no-space",
 					spaceMessage(err, u.IsAdmin()))
 			}
@@ -1658,8 +1618,7 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 // decodeJSONBody reads a size-capped JSON body into dst, writing the 400
 // itself and reporting false when it cannot: the mirror image of writeJSON
 // and writeError above, which is the side this package was already factored
-// on. The migrate handlers hand-wrote this four-line shape eight times and a
-// ninth copy silently dropped the error.
+// on, so every handler reading a JSON body shares one size cap and one 400.
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(dst); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")

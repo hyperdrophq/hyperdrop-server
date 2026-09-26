@@ -80,7 +80,7 @@ type PendingFile struct {
 
 // CreateOptions is what CreateShare needs to create a share.
 type CreateOptions struct {
-	ID                    string // "" mints one; restore and migration pass the original
+	ID                    string // "" mints one; restore passes the original
 	Name, Owner           string
 	Folder                bool
 	Entry                 string
@@ -93,7 +93,7 @@ type CreateOptions struct {
 	MaxFiles              int
 	Sources               []string
 	Files                 []PendingFile
-	CreatedAt             time.Time // zero = now; restore and migration keep the original
+	CreatedAt             time.Time // zero = now; restore keeps the original
 }
 
 // newSlug mints a UUIDv4, the public token of one file.

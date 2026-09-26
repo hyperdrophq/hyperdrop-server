@@ -195,7 +195,7 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 // fresh staging is a transfer that may still resume. The database re-tests
 // the first three inside the delete; the file layer answers the last.
 func (p *Pass) sweepEmpty(now time.Time) (int, error) {
-	// A migration import lands share records before all their files, so an
+	// A bulk import lands share records before all their files, so an
 	// in-flight import looks exactly like a pile of abandoned empty shares.
 	if p.FS.Importing() {
 		return 0, nil

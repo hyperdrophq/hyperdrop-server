@@ -236,7 +236,7 @@ type sidecarBatchResult struct {
 
 // readSidecarTar unpacks a tar of gallery tiles into one share, naming each
 // entry's slug with `slug`, which is what lets the thumbnail route speak
-// bare slugs while the restore and migration routes speak archive names.
+// bare slugs while the restore route speaks archive names.
 // An entry whose name yields no slug is skipped, so a caller that sends a
 // name this route does not understand loses that entry and nothing else.
 //
@@ -244,8 +244,8 @@ type sidecarBatchResult struct {
 // what bounds the number of tiles a share can accumulate: without it a client
 // could mint slugs forever and fill the directory with bytes no quota counts.
 // A free function taking the file layer rather than a handler method: the
-// three callers (thumbs, restore, migration import) live on different types,
-// and the file layer is all it ever needed.
+// callers (thumbs, restore) live on different types, and the file layer is
+// all it ever needed.
 func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shareID string,
 	holds func(slug string) bool, slug func(hdr *tar.Header) string) {
 	body, cleanup, _, err := decodeBody(w, r)

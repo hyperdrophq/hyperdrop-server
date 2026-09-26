@@ -7,14 +7,13 @@ import (
 	"testing"
 )
 
-// Which routes must refuse while the file layer is FROZEN for a migration
-// cutover.
+// Which routes must refuse while the file layer is FROZEN.
 //
-// A write accepted during the freeze is silently undone by the cutover's
-// re-sync: the client is told it worked, and the change is gone. The gate that
-// prevents that is opt-in per route, so before routegates.go the only thing
-// standing between a new route and that bug was the author remembering to type
-// `refuseReadOnly` into a line that already had other wrappers on it.
+// A write accepted during the freeze changes a volume that must not change:
+// the client is told it worked, and whatever froze the volume never sees the
+// change. The gate that prevents that is opt-in per route, so the only thing
+// standing between a new route and that bug would be the author remembering to
+// type `refuseReadOnly` into a line that already had other wrappers on it.
 //
 // This walks the finished route table and forces a DECISION per mutating
 // route, the same shape as origincoverage_test.go and inboxcoverage_test.go.
@@ -32,28 +31,9 @@ const (
 
 // Every mutating route in the table, and what it owes a frozen server.
 var freezePolicies = map[string]freezePolicy{
-	// The migration's own control surface: it must keep working while frozen,
-	// the freeze being something it caused and has to be able to undo.
-	"POST /api/migrate":          servesWhenFrozen,
-	"DELETE /api/migrate":        servesWhenFrozen,
-	"POST /api/migrate/cutover":  servesWhenFrozen,
-	"POST /api/migrate/rollback": servesWhenFrozen,
-	"POST /api/migrate/finish":   servesWhenFrozen,
-	"POST /api/migrate/probe":    servesWhenFrozen,
-	"POST /api/migrate/session":  servesWhenFrozen,
-	// The DESTINATION side of a migration. The destination is not the frozen
-	// one; these are how it receives the source's data.
-	"POST /api/migrate/blobs/missing":       servesWhenFrozen,
-	"PUT /api/migrate/blobs/{hash}":         servesWhenFrozen,
-	"PUT /api/migrate/shares/{id}":          servesWhenFrozen,
-	"PUT /api/migrate/shares/{id}/sidecars": servesWhenFrozen,
-	"DELETE /api/migrate/shares/{id}":       servesWhenFrozen,
-	"PUT /api/migrate/users":                servesWhenFrozen,
-	"PUT /api/migrate/identity":             servesWhenFrozen,
-	"POST /api/migrate/finalize":            servesWhenFrozen,
 	// A live share relays off the sharer's disk; nothing lands on the volume,
 	// so an in-flight one keeps serving (and can still be stopped) while the
-	// source is frozen for cutover.
+	// server is frozen.
 	"POST /api/live-share/jobs/{job}":       servesWhenFrozen,
 	"POST /api/live-share/jobs/{job}/error": servesWhenFrozen,
 	"DELETE /api/live-share/{id}":           servesWhenFrozen,
@@ -109,7 +89,7 @@ func TestEveryMutatingRouteIsGatedOrWaived(t *testing.T) {
 		default:
 			t.Errorf("%s mutates but passes through no write gate.\n"+
 				"Register it with one of %v, or add it to freezePolicies with the "+
-				"reason it must still answer while the server is frozen for a cutover.",
+				"reason it must still answer while the server is frozen.",
 				key, writeGateNames)
 		}
 	}

@@ -6,10 +6,10 @@ import (
 )
 
 // SIGTERM's drain reaches the parked long-polls through the Server returned
-// by NewWithMigration: forgetting to wire either hub would put the watch
+// by NewServer: forgetting to wire either hub would put the watch
 // timeout back into every restart.
 func TestServerDrainReleasesAParkedWatch(t *testing.T) {
-	srv := NewWithMigration(testBackend(t), "2.0.0", testDomain(t), nil,
+	srv := NewServer(testBackend(t), "2.0.0", testDomain(t), nil,
 		Deployment{DataDir: t.TempDir()})
 
 	_, first := getWatch(t, srv, testToken, "") // resolves the current cursor

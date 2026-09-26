@@ -166,7 +166,7 @@ func (m *Manager) IsCurrent(host string) bool {
 // Current is the domain this server serves, empty when it has none.
 //
 // A nil Manager answers "" rather than panicking: the API can be constructed
-// without one (the migrate destination does exactly that), and "no domain" is
+// without one, and "no domain" is
 // the honest answer for a server that has no domain manager at all. Found by
 // health reporting the domain and panicking on that path.
 func (m *Manager) Current() string {
@@ -209,19 +209,14 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 	return nil
 }
 
-// Adopt configures the domain WITHOUT the points-here pre-check, for the
-// migration handover, and the one case where that check is exactly backwards.
+// Adopt configures the domain WITHOUT the points-here pre-check, for a domain
+// the operator has already vouched for: the boot domain from the environment
+// and a free name whose registration the names service just confirmed.
 //
-// Set's check exists so nobody can claim a domain they do not control. During a
-// cutover the DNS record still points at the SOURCE, and it is the source,
-// which does control the domain and is handing over a certificate it already
-// holds for it, that asks this server to take it on. Requiring the record to
-// have moved first is a deadlock: the record cannot move until this server can
-// serve the domain, and it cannot serve it until the record moves.
-//
-// Adopting early is also what makes the cutover invisible: the certificate is
-// already here, so the destination answers the domain the instant resolvers
-// switch, with no ACME round trip in the path.
+// Set's check exists so nobody can claim a domain they do not control. Those
+// two callers control it by construction, and requiring the record to point
+// here first would be a deadlock for a server that must serve the domain
+// before its DNS can be pointed at it.
 func (m *Manager) Adopt(d string) error {
 	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
 	if !Valid(d) {

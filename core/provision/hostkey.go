@@ -27,8 +27,8 @@ import (
 //
 // First contact with a freshly created VPS genuinely has nothing to compare
 // against, so it is recorded and reported rather than refused. Everything
-// after it — every update, --check, adopt and migrate — is verified, which is
-// where the repeated exposure was.
+// after it (every update, --check and adopt) is verified, which is where the
+// repeated exposure was.
 
 // HostKeyChangedError is returned when a host presents a different key than
 // the one recorded for it. It is deliberately its own type: this is the one

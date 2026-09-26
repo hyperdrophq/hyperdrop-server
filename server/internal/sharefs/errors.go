@@ -16,7 +16,7 @@ var (
 	ErrNoPoster        = errors.New("no poster")
 	ErrIncomingOffset  = fmt.Errorf("%w: incoming offset mismatch", ErrBadRequest)
 	ErrIncomingCorrupt = fmt.Errorf("%w: incoming content does not match its hash", ErrBadRequest)
-	ErrReadOnly        = errors.New("server is read-only during migration")
+	ErrReadOnly        = errors.New("server is frozen and not accepting changes")
 )
 
 // OffsetError rejects a resumable append whose offset does not match the

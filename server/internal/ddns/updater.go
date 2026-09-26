@@ -83,37 +83,6 @@ func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) 
 
 func (u *Updater) Store() *Store { return u.store }
 
-// Adopt confirms an internal machine credential during authenticated server migration.
-func (u *Updater) Adopt(ctx context.Context, name, token string) (UpdateResult, error) {
-	u.tickMu.Lock()
-	defer u.tickMu.Unlock()
-	st := u.store.Snapshot()
-	if st.Name != "" && st.Name != name {
-		return UpdateResult{}, ErrNamePermanent
-	}
-	addr, known := u.addr(ctx)
-	res, err := u.names.Update(ctx, token)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	if res.Name != "" && res.Name != name {
-		return UpdateResult{}, errors.New("machine credential belongs to a different name")
-	}
-	if err := u.store.Set(name, token); err != nil {
-		return UpdateResult{}, err
-	}
-	probe := ""
-	if known {
-		probe = addr
-	}
-	if err := u.store.Record(res.IP, probe, u.Now().Unix(), ""); err != nil {
-		return UpdateResult{}, err
-	}
-	u.failStreak = 0
-	u.backoffUntil = time.Time{}
-	return res, nil
-}
-
 // Take claims a name for this install and starts holding it: durably stage a
 // generated token, claim idempotently, confirm locally, then post the first
 // update so the address is published.

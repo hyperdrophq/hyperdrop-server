@@ -31,7 +31,7 @@ func TestIncomingStagesByHashVerifiesAndResumes(t *testing.T) {
 	if !f.HasIncoming(KindRestore, "alice", h) || f.IncomingOffset(KindRestore, "alice", h) != 0 {
 		t.Fatal("complete content must read as present with no partial")
 	}
-	if f.HasIncoming(KindRestore, "bob", h) || f.HasIncoming(KindMigrate, "", h) {
+	if f.HasIncoming(KindRestore, "bob", h) {
 		t.Fatal("staging is per kind and owner")
 	}
 	if bytes := f.IncomingBytes(KindRestore, "alice"); bytes != int64(len(body)) {
@@ -53,12 +53,6 @@ func TestIncomingStagesByHashVerifiesAndResumes(t *testing.T) {
 		if _, err := f.StageIncoming(tc.kind, tc.owner, tc.hash, strings.NewReader("x"), 0, 1); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%+v: %v", tc, err)
 		}
-	}
-	if done, err := f.StageIncoming(KindMigrate, "", h, strings.NewReader(body), 0, int64(len(body))); err != nil || !done {
-		t.Fatalf("migration staging has no owner: %v, %v", done, err)
-	}
-	if !exists(filepath.Join(f.DataDir(), KindMigrate, h[:2], h)) {
-		t.Fatal("migration layout")
 	}
 	if !exists(filepath.Join(f.DataDir(), KindRestore, "alice", h[:2], h)) {
 		t.Fatal("restore layout")
@@ -119,7 +113,7 @@ func TestSweepIncomingAsksMemoryFirstAndCollapsesEmptiedDirectories(t *testing.T
 	if _, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body), 0, 3); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.StageIncoming(KindMigrate, "", h, strings.NewReader("ol"), 0, 3); err != nil {
+	if _, err := f.StageIncoming(KindRestore, "bob", h, strings.NewReader("ol"), 0, 3); err != nil {
 		t.Fatal(err)
 	}
 	fresh := sha256Hex("fresh")
@@ -129,7 +123,7 @@ func TestSweepIncomingAsksMemoryFirstAndCollapsesEmptiedDirectories(t *testing.T
 	old := time.Now().Add(-48 * time.Hour)
 	for _, p := range []string{
 		filepath.Join(f.DataDir(), KindRestore, "alice", h[:2], h),
-		filepath.Join(f.DataDir(), KindMigrate, h[:2], h+".part"),
+		filepath.Join(f.DataDir(), KindRestore, "bob", h[:2], h+".part"),
 	} {
 		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
@@ -138,14 +132,14 @@ func TestSweepIncomingAsksMemoryFirstAndCollapsesEmptiedDirectories(t *testing.T
 	if n := f.SweepIncoming(24 * time.Hour); n != 2 {
 		t.Fatalf("swept %d, want the two old files", n)
 	}
-	if f.HasIncoming(KindRestore, "alice", h) || f.IncomingOffset(KindMigrate, "", h) != 0 {
+	if f.HasIncoming(KindRestore, "alice", h) || f.IncomingOffset(KindRestore, "bob", h) != 0 {
 		t.Fatal("old staging survived")
 	}
 	if !f.HasIncoming(KindRestore, "alice", fresh) {
 		t.Fatal("fresh staging swept")
 	}
-	if exists(filepath.Join(f.DataDir(), KindMigrate)) {
-		t.Fatal("an emptied kind directory must collapse")
+	if exists(filepath.Join(f.DataDir(), KindRestore, "bob")) {
+		t.Fatal("an emptied owner directory must collapse")
 	}
 	if n := f.SweepIncoming(24 * time.Hour); n != 0 {
 		t.Fatalf("second sweep: %d", n)

@@ -156,7 +156,7 @@ func (f *FS) Stat(id, rel string) (os.FileInfo, error) {
 
 // CopyFile copies a stored file of one share into a path of another (or the
 // same) share, staged under parts/ and committed like an upload, for a
-// restore or a migration that already holds the bytes under another path.
+// restore that already holds the bytes under another path.
 // Answers the bytes copied.
 func (f *FS) CopyFile(fromID, fromRel, toID, toRel string) (int64, error) {
 	src, fi, err := f.Open(fromID, fromRel)

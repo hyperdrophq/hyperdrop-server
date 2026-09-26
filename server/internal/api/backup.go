@@ -76,8 +76,8 @@ type blobRef struct {
 }
 
 // backupArchive streams the caller's shares as a tar. Deliberately NOT
-// wrapped in refuseReadOnly: a source frozen for a migration cutover is
-// exactly a box someone still wants a backup of.
+// wrapped in refuseReadOnly: a frozen server is exactly a box someone still
+// wants a backup of.
 func (h *handler) backupArchive(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 
