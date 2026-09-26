@@ -18,6 +18,8 @@
 #                             HYPERDROP_RESET_ADMIN=1 it names the admin to
 #                             reset (or to create beside the existing ones);
 #                             empty then targets the sole admin.
+#   HYPERDROP_RESET_DOMAIN  with HYPERDROP_RESET_ADMIN=1, forget the domain and free
+#                             name the volume stored so HYPERDROP_DOMAIN applies again
 #   HYPERDROP_BIN_SHA256  optional — sha256 of the uploaded .gz; verified
 #   HYPERDROP_DOMAIN      required — the custom domain; share pages serve on it
 #                             and uploaded files on file.<domain>. Both need
@@ -246,6 +248,13 @@ if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ]; then
     HYPERDROP_DATA="$DATA_DIR" HYPERDROP_ADMIN_PASSWORD="$HYPERDROP_ADMIN_PASSWORD" \
         HYPERDROP_ADMIN_USER="${HYPERDROP_ADMIN_USER:-}" \
         "$BIN" resetadmin || fail "admin-reset"
+    # A reset that takes a new domain forgets the stored one and any free
+    # name: the server persists both and the stored domain outranks
+    # HYPERDROP_DOMAIN at boot, so without this the box keeps its old name.
+    if [ "${HYPERDROP_RESET_DOMAIN:-}" = "1" ]; then
+        echo "forgetting the previous domain"
+        rm -f "$DATA_DIR/domain" "$DATA_DIR/ddns"
+    fi
 fi
 
 # ------------------------------------------------------------------ service

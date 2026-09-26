@@ -127,6 +127,11 @@ type Request struct {
 	// succeed and then fail at login with a password nobody holds. Shares are
 	// kept either way; only the password changes.
 	ResetAdmin bool
+	// ResetDomain makes the script forget the domain and the free name the
+	// volume stored, so HYPERDROP_DOMAIN seeds the server again: the stored
+	// domain outranks the environment at boot (a runtime change survives a
+	// restart), which would otherwise keep a re-install on its old name.
+	ResetDomain bool
 	// OnExistingAdmin is asked when the target already holds an admin account
 	// and ResetAdmin was not set up front. It receives the domain the box
 	// currently serves ("" when it has none), because replacing that domain
@@ -428,6 +433,8 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 		// from killing every link already handed out: a link embeds the host.
 		if answer.KeepDomain && existing.Domain != "" {
 			req.Domain = existing.Domain
+		} else {
+			req.ResetDomain = true
 		}
 	}
 	req.binarySHA256 = SHA256Hex(binary)
@@ -717,6 +724,9 @@ func envAssigns(req Request) []string {
 	}
 	if req.ResetAdmin {
 		env = append(env, "HYPERDROP_RESET_ADMIN=1")
+	}
+	if req.ResetDomain {
+		env = append(env, "HYPERDROP_RESET_DOMAIN=1")
 	}
 	if req.binarySHA256 != "" {
 		env = append(env, "HYPERDROP_BIN_SHA256="+shellQuote(req.binarySHA256))
