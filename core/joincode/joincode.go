@@ -1,0 +1,99 @@
+// Package joincode is the one format a server's sign-in travels in from
+// Server Management, an invite or a phone to the app's Join step: the text
+// "hdjoin1." followed by unpadded base64url of {"s":server,"u":user,"p":
+// password}. The prefix is the format version. Every client decodes it
+// here, so the app, the CLI and a phone client agree byte for byte.
+package joincode
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+const Prefix = "hdjoin1."
+
+// MaxLen bounds what Decode reads: a code is a URL, a name and a password.
+const MaxLen = 4096
+
+var ErrInvalid = errors.New("not a HyperDrop join code")
+
+// Credentials is what a code carries: the server's base URL, the login and
+// the password. The password rides in the code because the invite text and
+// the wizard's done screen already show it; a later prefix may carry a
+// token instead.
+type Credentials struct {
+	Server   string
+	User     string
+	Password string
+}
+
+type wire struct {
+	S string `json:"s"`
+	U string `json:"u"`
+	P string `json:"p"`
+}
+
+func (c Credentials) validate() error {
+	u, err := url.Parse(strings.TrimSpace(c.Server))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%w: the server is not an http or https address", ErrInvalid)
+	}
+	if c.User == "" || strings.ContainsAny(c.User, " \t\r\n") {
+		return fmt.Errorf("%w: the login is empty or holds whitespace", ErrInvalid)
+	}
+	if c.Password == "" {
+		return fmt.Errorf("%w: the password is empty", ErrInvalid)
+	}
+	return nil
+}
+
+// Encode composes a code, refusing credentials Decode would refuse.
+func Encode(c Credentials) (string, error) {
+	if err := c.validate(); err != nil {
+		return "", err
+	}
+	b, _ := json.Marshal(wire{S: strings.TrimSpace(c.Server), U: c.User, P: c.Password})
+	return Prefix + base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// Link is the code as a hyperdrop:// link, what a button opens and a QR
+// code will encode.
+func Link(code string) string {
+	return "hyperdrop://join?code=" + url.QueryEscape(code)
+}
+
+// Decode reads a bare code or its link form, with surrounding whitespace.
+func Decode(raw string) (Credentials, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) > MaxLen+len("hyperdrop://join?code=") || s == "" {
+		return Credentials{}, ErrInvalid
+	}
+	if strings.HasPrefix(s, "hyperdrop://") {
+		u, err := url.Parse(s)
+		if err != nil || u.Host != "join" {
+			return Credentials{}, ErrInvalid
+		}
+		s = strings.TrimSpace(u.Query().Get("code"))
+	}
+	body, ok := strings.CutPrefix(s, Prefix)
+	if !ok || len(s) > MaxLen {
+		return Credentials{}, ErrInvalid
+	}
+	b, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil {
+		return Credentials{}, ErrInvalid
+	}
+	var w wire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return Credentials{}, ErrInvalid
+	}
+	c := Credentials{Server: w.S, User: w.U, Password: w.P}
+	if err := c.validate(); err != nil {
+		return Credentials{}, err
+	}
+	return c, nil
+}
