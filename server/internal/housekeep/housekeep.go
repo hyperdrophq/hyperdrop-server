@@ -18,7 +18,7 @@ const (
 	// a crash.
 	EmptyGrace = time.Hour
 	// IncomingMaxAge is how long abandoned incoming staging survives: long
-	// enough that a multi-day restore over a slow line never loses its
+	// enough that a multi-day import over a slow line never loses its
 	// progress mid-run.
 	IncomingMaxAge = 24 * time.Hour
 )

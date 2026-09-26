@@ -246,3 +246,12 @@ func errCode(t *testing.T, body string) string {
 	}
 	return e.Code
 }
+
+// uploadFile PUTs one file into a share and requires the 201.
+func uploadFile(t *testing.T, h http.Handler, token, id, relpath, content string) {
+	t.Helper()
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/"+relpath, token, content)
+	if rec.Code != 201 {
+		t.Fatalf("upload %s: status %d body %s", relpath, rec.Code, rec.Body)
+	}
+}

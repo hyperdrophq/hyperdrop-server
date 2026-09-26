@@ -80,7 +80,7 @@ type PendingFile struct {
 
 // CreateOptions is what CreateShare needs to create a share.
 type CreateOptions struct {
-	ID                    string // "" mints one; restore passes the original
+	ID                    string // "" mints one; an import passes the original
 	Name, Owner           string
 	Folder                bool
 	Entry                 string
@@ -93,7 +93,7 @@ type CreateOptions struct {
 	MaxFiles              int
 	Sources               []string
 	Files                 []PendingFile
-	CreatedAt             time.Time // zero = now; restore keeps the original
+	CreatedAt             time.Time // zero = now; an import keeps the original
 }
 
 // newSlug mints a UUIDv4, the public token of one file.
@@ -268,7 +268,7 @@ func validateCreate(o CreateOptions) error {
 }
 
 // CreateShare inserts the share, its manifest rows and its sources, and
-// records the change. The caller (API or restore) has already validated
+// records the change. The caller has already validated
 // name length, source boundaries and the inbox defaults.
 func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 	if err := validateCreate(o); err != nil {

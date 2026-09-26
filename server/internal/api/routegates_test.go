@@ -42,9 +42,6 @@ var freezePolicies = map[string]freezePolicy{
 	// Reading a share's bytes behind a password is a READ; the POST is only
 	// how the form is submitted.
 	"POST /unlock/{id}": servesWhenFrozen,
-	// The blob probe is a read, answerable while frozen so a backup or a
-	// restore can be planned against a frozen box.
-	"POST /api/restore/blobs/missing": servesWhenFrozen,
 	// Sign-out revokes this device's own token, which is not share state.
 	"DELETE /api/auth/token": servesWhenFrozen,
 	"POST /api/auth/login":   servesWhenFrozen,

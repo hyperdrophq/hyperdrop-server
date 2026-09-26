@@ -176,7 +176,7 @@ func TestAnAdoptionKeepsTheDestinationReservationAlive(t *testing.T) {
 	touchInterval = 0
 	body := "adopted bytes"
 	h := sha256Hex(body)
-	if _, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body), 0, int64(len(body))); err != nil {
+	if _, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader(body), 0, int64(len(body))); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Reserve(testID, 1<<20); err != nil {
@@ -186,7 +186,7 @@ func TestAnAdoptionKeepsTheDestinationReservationAlive(t *testing.T) {
 	before := f.reservations[testID].lastActivity
 	f.resMu.Unlock()
 	time.Sleep(time.Millisecond)
-	if _, err := f.Adopt(KindRestore, "alice", h, testID, "a.bin"); err != nil {
+	if _, err := f.Adopt(KindImport, "alice", h, testID, "a.bin"); err != nil {
 		t.Fatal(err)
 	}
 	f.resMu.Lock()

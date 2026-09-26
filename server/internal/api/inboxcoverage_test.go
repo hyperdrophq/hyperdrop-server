@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/shareid"
 )
 
 // What an INBOX owes each public route. An inbox collects files
@@ -185,11 +184,8 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	// longer covers its source, so every hidden route must serve none of
 	// its bytes, whether it answers 404, the unavailable page, or (the
 	// status route alone) its own JSON unavailable body.
-	// A share revoked by an allowlist edit and one a restore landed revoked
-	// are both walked: they reach the revoked state by different writes.
 	editedID, editedSlug := publicProbeRevokedShare(t, h)
-	restoredID, restoredSlug := publicProbeRestoredRevokedShare(t, h)
-	for _, probe := range []struct{ id, slug string }{{editedID, editedSlug}, {restoredID, restoredSlug}} {
+	for _, probe := range []struct{ id, slug string }{{editedID, editedSlug}} {
 		for key, exposure := range routeExposure {
 			if exposure != hidden {
 				continue
@@ -206,22 +202,6 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 			}
 		}
 	}
-}
-
-// publicProbeRestoredRevokedShare restores a linked share of a folder the
-// restoring account is not granted, which the server lands revoked. Answers
-// the share id and the slug the record handed its one entry.
-func publicProbeRestoredRevokedShare(t *testing.T, h http.Handler) (string, string) {
-	t.Helper()
-	token := grantedUser(t, h, "restoree")
-	const id = "RRRRRRRRRR"
-	slug := shareid.NewSlug()
-	rec := doReq(t, h, "PUT", "/api/restore/shares/"+id, token,
-		linkedRecord(t, id, "public-share", probeFileName, slug, nil))
-	if rec.Code != 201 {
-		t.Fatalf("restored revoked probe = %d %s", rec.Code, rec.Body)
-	}
-	return id, slug
 }
 
 // probeFileName is a PAGE, because /site and /view answer for one; naming the

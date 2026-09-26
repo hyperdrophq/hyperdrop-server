@@ -65,8 +65,7 @@ func (h *handler) sourceRefusal(u metadb.User, rel string) (int, string, string)
 
 // sourcePathRefusal is the half of sourceRefusal that asks nothing of the
 // account: the path's shape, its hidden segments, and whether a server root
-// lists it. A restore applies this half alone, because it decides the
-// account's grant by revoking rather than refusing.
+// lists it.
 func (h *handler) sourcePathRefusal(rel string) (int, string, string) {
 	if !linked.ValidRel(rel) {
 		return http.StatusBadRequest, "bad-source", "source must be a clean root-relative path"

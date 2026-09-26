@@ -14,48 +14,48 @@ func TestIncomingStagesByHashVerifiesAndResumes(t *testing.T) {
 	f := openTest(t)
 	body := "the quick brown fox"
 	h := sha256Hex(body)
-	done, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body[:9]), 0, int64(len(body)))
+	done, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader(body[:9]), 0, int64(len(body)))
 	if err != nil || done {
 		t.Fatalf("first chunk: %v, %v", done, err)
 	}
-	if off := f.IncomingOffset(KindRestore, "alice", h); off != 9 {
+	if off := f.IncomingOffset(KindImport, "alice", h); off != 9 {
 		t.Fatalf("offset = %d", off)
 	}
-	if _, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader("x"), 3, int64(len(body))); !errors.Is(err, ErrIncomingOffset) {
+	if _, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader("x"), 3, int64(len(body))); !errors.Is(err, ErrIncomingOffset) {
 		t.Fatalf("wrong offset: %v", err)
 	}
-	done, err = f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body[9:]), 9, int64(len(body)))
+	done, err = f.StageIncoming(KindImport, "alice", h, strings.NewReader(body[9:]), 9, int64(len(body)))
 	if err != nil || !done {
 		t.Fatalf("last chunk: %v, %v", done, err)
 	}
-	if !f.HasIncoming(KindRestore, "alice", h) || f.IncomingOffset(KindRestore, "alice", h) != 0 {
+	if !f.HasIncoming(KindImport, "alice", h) || f.IncomingOffset(KindImport, "alice", h) != 0 {
 		t.Fatal("complete content must read as present with no partial")
 	}
-	if f.HasIncoming(KindRestore, "bob", h) {
+	if f.HasIncoming(KindImport, "bob", h) {
 		t.Fatal("staging is per kind and owner")
 	}
-	if bytes := f.IncomingBytes(KindRestore, "alice"); bytes != int64(len(body)) {
+	if bytes := f.IncomingBytes(KindImport, "alice"); bytes != int64(len(body)) {
 		t.Fatalf("IncomingBytes = %d", bytes)
 	}
-	if done, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader("ignored"), 0, 7); err != nil || !done {
+	if done, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader("ignored"), 0, 7); err != nil || !done {
 		t.Fatalf("re-sending complete content is a no-op: %v, %v", done, err)
 	}
 	bad := sha256Hex("something else")
-	if _, err := f.StageIncoming(KindRestore, "alice", bad, strings.NewReader("wrong"), 0, 5); !errors.Is(err, ErrIncomingCorrupt) {
+	if _, err := f.StageIncoming(KindImport, "alice", bad, strings.NewReader("wrong"), 0, 5); !errors.Is(err, ErrIncomingCorrupt) {
 		t.Fatalf("mismatch: %v", err)
 	}
-	if f.IncomingOffset(KindRestore, "alice", bad) != 0 {
+	if f.IncomingOffset(KindImport, "alice", bad) != 0 {
 		t.Fatal("corrupt content is discarded so a retry starts clean")
 	}
 	for _, tc := range []struct{ kind, owner, hash string }{
-		{"blobs", "alice", h}, {KindRestore, "../x", h}, {KindRestore, "", h}, {KindRestore, "alice", "nothex"},
+		{"blobs", "alice", h}, {KindImport, "../x", h}, {KindImport, "", h}, {KindImport, "alice", "nothex"},
 	} {
 		if _, err := f.StageIncoming(tc.kind, tc.owner, tc.hash, strings.NewReader("x"), 0, 1); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%+v: %v", tc, err)
 		}
 	}
-	if !exists(filepath.Join(f.DataDir(), KindRestore, "alice", h[:2], h)) {
-		t.Fatal("restore layout")
+	if !exists(filepath.Join(f.DataDir(), KindImport, "alice", h[:2], h)) {
+		t.Fatal("import layout")
 	}
 }
 
@@ -63,14 +63,14 @@ func TestAdoptCopiesIntoTheShareAndKeepsTheStagedCopy(t *testing.T) {
 	f := openTest(t)
 	body := "payload"
 	h := sha256Hex(body)
-	if _, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body), 0, int64(len(body))); err != nil {
+	if _, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader(body), 0, int64(len(body))); err != nil {
 		t.Fatal(err)
 	}
-	n, err := f.Adopt(KindRestore, "alice", h, testID, "dir/a.bin")
+	n, err := f.Adopt(KindImport, "alice", h, testID, "dir/a.bin")
 	if err != nil || n != int64(len(body)) {
 		t.Fatalf("Adopt: %d, %v", n, err)
 	}
-	if _, err := f.Adopt(KindRestore, "alice", h, testID, "dir/b.bin"); err != nil {
+	if _, err := f.Adopt(KindImport, "alice", h, testID, "dir/b.bin"); err != nil {
 		t.Fatalf("a second path naming the same hash: %v", err)
 	}
 	for _, rel := range []string{"dir/a.bin", "dir/b.bin"} {
@@ -80,7 +80,7 @@ func TestAdoptCopiesIntoTheShareAndKeepsTheStagedCopy(t *testing.T) {
 		}
 		fh.Close()
 	}
-	if !f.HasIncoming(KindRestore, "alice", h) {
+	if !f.HasIncoming(KindImport, "alice", h) {
 		t.Fatal("the staged copy stays for the sweep")
 	}
 	// The copy staged in parts/ and was renamed out of it, exactly as a
@@ -91,14 +91,14 @@ func TestAdoptCopiesIntoTheShareAndKeepsTheStagedCopy(t *testing.T) {
 	if size, _ := f.PartSize(testID, "dir/a.bin"); size != 0 {
 		t.Fatal("the adopted path still reads as staging")
 	}
-	if _, err := f.Adopt(KindRestore, "alice", sha256Hex("absent"), testID, "c"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Adopt(KindImport, "alice", sha256Hex("absent"), testID, "c"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("absent hash: %v", err)
 	}
-	if _, err := f.Adopt(KindRestore, "alice", h, testID, "../x"); !errors.Is(err, ErrBadPath) {
+	if _, err := f.Adopt(KindImport, "alice", h, testID, "../x"); !errors.Is(err, ErrBadPath) {
 		t.Fatalf("bad rel: %v", err)
 	}
 	f.SetReadOnly(true)
-	if _, err := f.Adopt(KindRestore, "alice", h, testID, "d"); !errors.Is(err, ErrReadOnly) {
+	if _, err := f.Adopt(KindImport, "alice", h, testID, "d"); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("read-only: %v", err)
 	}
 }
@@ -110,20 +110,20 @@ func TestSweepIncomingAsksMemoryFirstAndCollapsesEmptiedDirectories(t *testing.T
 	}
 	body := "old"
 	h := sha256Hex(body)
-	if _, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body), 0, 3); err != nil {
+	if _, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader(body), 0, 3); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.StageIncoming(KindRestore, "bob", h, strings.NewReader("ol"), 0, 3); err != nil {
+	if _, err := f.StageIncoming(KindImport, "bob", h, strings.NewReader("ol"), 0, 3); err != nil {
 		t.Fatal(err)
 	}
 	fresh := sha256Hex("fresh")
-	if _, err := f.StageIncoming(KindRestore, "alice", fresh, strings.NewReader("fresh"), 0, 5); err != nil {
+	if _, err := f.StageIncoming(KindImport, "alice", fresh, strings.NewReader("fresh"), 0, 5); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-48 * time.Hour)
 	for _, p := range []string{
-		filepath.Join(f.DataDir(), KindRestore, "alice", h[:2], h),
-		filepath.Join(f.DataDir(), KindRestore, "bob", h[:2], h+".part"),
+		filepath.Join(f.DataDir(), KindImport, "alice", h[:2], h),
+		filepath.Join(f.DataDir(), KindImport, "bob", h[:2], h+".part"),
 	} {
 		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
@@ -132,13 +132,13 @@ func TestSweepIncomingAsksMemoryFirstAndCollapsesEmptiedDirectories(t *testing.T
 	if n := f.SweepIncoming(24 * time.Hour); n != 2 {
 		t.Fatalf("swept %d, want the two old files", n)
 	}
-	if f.HasIncoming(KindRestore, "alice", h) || f.IncomingOffset(KindRestore, "bob", h) != 0 {
+	if f.HasIncoming(KindImport, "alice", h) || f.IncomingOffset(KindImport, "bob", h) != 0 {
 		t.Fatal("old staging survived")
 	}
-	if !f.HasIncoming(KindRestore, "alice", fresh) {
+	if !f.HasIncoming(KindImport, "alice", fresh) {
 		t.Fatal("fresh staging swept")
 	}
-	if exists(filepath.Join(f.DataDir(), KindRestore, "bob")) {
+	if exists(filepath.Join(f.DataDir(), KindImport, "bob")) {
 		t.Fatal("an emptied owner directory must collapse")
 	}
 	if n := f.SweepIncoming(24 * time.Hour); n != 0 {
@@ -163,7 +163,7 @@ func TestConcurrentStagesOfOneHashCannotCorruptVerifiedContent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, errs[i] = f.StageIncoming(KindRestore, "alice", h, strings.NewReader(body), 0, 3)
+			_, errs[i] = f.StageIncoming(KindImport, "alice", h, strings.NewReader(body), 0, 3)
 		}(i)
 	}
 	wg.Wait()
@@ -172,10 +172,10 @@ func TestConcurrentStagesOfOneHashCannotCorruptVerifiedContent(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	}
-	if !f.HasIncoming(KindRestore, "alice", h) {
+	if !f.HasIncoming(KindImport, "alice", h) {
 		t.Fatal("content must end up staged and verified")
 	}
-	done, err := f.incomingPath(KindRestore, "alice", h)
+	done, err := f.incomingPath(KindImport, "alice", h)
 	if err != nil {
 		t.Fatal(err)
 	}

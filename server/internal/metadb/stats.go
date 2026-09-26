@@ -90,7 +90,7 @@ func (db *DB) RemovePending(shareID, path string) error {
 	})
 }
 
-// HashRef is one committed file, named for a backup walk.
+// HashRef is one committed file, named for a walk of every committed file.
 type HashRef struct {
 	ShareID, Path, SHA256 string
 	Size                  int64
@@ -103,7 +103,7 @@ const DefaultHashPage = 500
 // Hashes pages the owner's committed files that carry a hash, in share then
 // path order, strictly after the (afterShare, afterPath) cursor; an empty
 // afterShare starts at the beginning and a limit of zero or less means
-// DefaultHashPage. A backup streams each page's bytes between calls, so no
+// DefaultHashPage. A caller streams each page's bytes between calls, so no
 // read transaction is open while it does.
 func (db *DB) Hashes(owner, afterShare, afterPath string, limit int) (out []HashRef, err error) {
 	if limit <= 0 {

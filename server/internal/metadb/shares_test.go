@@ -332,7 +332,7 @@ func textShareRefusalCases(t *testing.T, db *DB, owner string) {
 	if _, err := db.UpdateShare(d.ID, UpdateOptions{SetName: true, Name: "Renamed"}); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
-	// A backup record carries the kind.
+	// An exported record carries the kind.
 	rec, err := db.Export(d.ID)
 	if err != nil || !rec.Text {
 		t.Fatalf("Export: %v text=%v", err, rec.Text)

@@ -312,10 +312,10 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 
 func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
 	x := setup(t)
-	if _, err := x.fs.StageIncoming(sharefs.KindRestore, "alice", strings.Repeat("a", 64), strings.NewReader("ab"), 0, 4); err != nil {
+	if _, err := x.fs.StageIncoming(sharefs.KindImport, "alice", strings.Repeat("a", 64), strings.NewReader("ab"), 0, 4); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(x.dir, sharefs.KindRestore, "alice", "aa", strings.Repeat("a", 64)+".part")
+	p := filepath.Join(x.dir, sharefs.KindImport, "alice", "aa", strings.Repeat("a", 64)+".part")
 	old := time.Now().Add(-2 * IncomingMaxAge)
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)

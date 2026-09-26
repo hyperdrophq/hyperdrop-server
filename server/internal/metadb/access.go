@@ -8,8 +8,8 @@ import (
 
 // SourceAccess is one source of one linked share flipping between revoked
 // and restored, computed by the caller from the allowlist an account is
-// about to have. Files is what the source listed at revoke time; nil on a
-// restore, or when the folder could not be read.
+// about to have. Files is what the source listed at revoke time; nil when
+// the source is restored, or when the folder could not be read.
 type SourceAccess struct {
 	ShareID, Source string
 	Revoke          bool

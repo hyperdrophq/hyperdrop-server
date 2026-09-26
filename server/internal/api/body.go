@@ -4,25 +4,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 
 	"github.com/klauspost/compress/zstd"
 )
-
-// headerInt reads a non-negative integer header, answering 0 and true when
-// the header is absent. On a malformed value it has already written the 400.
-func headerInt(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
-	v := r.Header.Get(name)
-	if v == "" {
-		return 0, true
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < 0 {
-		writeError(w, http.StatusBadRequest, "invalid "+name)
-		return 0, false
-	}
-	return n, true
-}
 
 // decodeBody returns the request body, transparently zstd-decoded, and reports
 // whether it was decoded: a decoded stream's Content-Length describes the WIRE

@@ -15,7 +15,7 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// ShareRecord is one share as a backup carries it: everything
+// ShareRecord is one share as an export carries it: everything
 // the rows hold, exported from them and imported back as given. Only
 // committed files ride it; a pending row is a promise the other side cannot
 // keep.
@@ -516,7 +516,7 @@ func (db *DB) Fingerprints() (map[string]Fingerprint, error) {
 }
 
 // HashLocation names one committed file of owner carrying hash ("" owner:
-// any account), for a restore that already holds the bytes
+// any account), for an import that already holds the bytes
 // under another path. Rows of exceptShare ("" none) do not count, which is
 // how a caller asks for a second copy once the first location turns out to
 // name a file whose bytes are gone. ErrNotFound when nobody holds it.

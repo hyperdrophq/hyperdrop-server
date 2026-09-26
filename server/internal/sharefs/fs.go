@@ -33,9 +33,10 @@ const (
 	// that a transfer nobody will finish stops holding disk.
 	defaultAbandonedUpload = 3 * time.Hour
 
-	// KindRestore names the staging directory a snapshot restore writes into
-	// before the parts it produced are committed.
-	KindRestore = "restore-parts"
+	// KindImport names the staging directory a bulk import of another
+	// volume's content writes into before the parts it produced are
+	// committed. Nothing in the product writes it today.
+	KindImport = "import-parts"
 )
 
 // AbandonedUploadWindow is that window, with HYPERDROP_ABANDONED_UPLOAD_TTL
@@ -100,7 +101,7 @@ func Open(dataDir string) (*FS, error) {
 		reservations: map[string]reservation{}}
 	// Incoming staging left by a previous run must reach the sweep; the
 	// flag is memory-only, so it is re-armed from one boot-time stat.
-	if fi, err := os.Stat(filepath.Join(dataDir, KindRestore)); err == nil && fi.IsDir() {
+	if fi, err := os.Stat(filepath.Join(dataDir, KindImport)); err == nil && fi.IsDir() {
 		f.incomingDirty.Store(true)
 	}
 	return f, nil

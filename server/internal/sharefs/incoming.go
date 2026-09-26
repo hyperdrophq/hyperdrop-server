@@ -42,7 +42,7 @@ func (f *FS) incomingPath(kind, owner, hash string) (string, error) {
 		return "", ErrBadHash
 	}
 	switch kind {
-	case KindRestore:
+	case KindImport:
 		if !validOwnerSegment(owner) {
 			return "", fmt.Errorf("%w: bad owner %q", ErrBadRequest, owner)
 		}
@@ -153,11 +153,11 @@ func hashFileAt(p string) (string, error) {
 }
 
 // IncomingBytes sums the owner's staged bytes of one kind, partial and
-// verified alike: what a restore's admission counts against the quota.
+// verified alike: what an import's admission counts against the quota.
 func (f *FS) IncomingBytes(kind, owner string) int64 {
 	var dir string
 	switch kind {
-	case KindRestore:
+	case KindImport:
 		if !validOwnerSegment(owner) {
 			return 0
 		}
@@ -246,7 +246,7 @@ func (f *FS) SweepIncoming(maxAge time.Duration) int {
 		return 0
 	}
 	n, live := 0, 0
-	for _, kind := range []string{KindRestore} {
+	for _, kind := range []string{KindImport} {
 		root := filepath.Join(f.dataDir, kind)
 		var dirs []string
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {

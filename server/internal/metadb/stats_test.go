@@ -59,7 +59,7 @@ func TestEmptySharesAndPendingSweepQueries(t *testing.T) {
 	}
 }
 
-func TestHashHelpersServeTheBackupWalk(t *testing.T) {
+func TestHashHelpersWalkEveryCommittedFile(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	mustUser(t, db, "bob")

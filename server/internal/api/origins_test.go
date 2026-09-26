@@ -75,7 +75,7 @@ func TestOurOwnPagesBelongToTheAppOrigin(t *testing.T) {
 // LAN shortcut).
 func TestAPIAnswersOnAnyHost(t *testing.T) {
 	o := OriginsFor("share.example.com")
-	for _, p := range []string{"/api/health", "/api/shares", "/api/restore/blobs/missing", "/card.png"} {
+	for _, p := range []string{"/api/health", "/api/shares", "/api/me", "/card.png"} {
 		for _, host := range []string{o.App, o.File, "203.0.113.9", "anything"} {
 			if _, ok := o.Misrouted(p, host); ok {
 				t.Errorf("%s rejected on host %q", p, host)

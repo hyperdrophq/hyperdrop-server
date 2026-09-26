@@ -90,10 +90,10 @@ func TestNothingButStoredFilesLivesUnderFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := sha256Hex("y")
-	if _, err := f.StageIncoming(KindRestore, "alice", h, strings.NewReader("y"), 0, 1); err != nil {
+	if _, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader("y"), 0, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Adopt(KindRestore, "alice", h, testID, "d/b"); err != nil {
+	if _, err := f.Adopt(KindImport, "alice", h, testID, "d/b"); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
