@@ -111,10 +111,12 @@ type fileRoute struct {
 	allowBearer bool
 	// gate, when set, decides a protected share's access in place of the
 	// cookie gate below. /site takes it (siteGate): page addresses stay
-	// copyable, and sandboxed stylesheet, script and font requests prove
-	// access with the cookie plus a same-share Referer. It answers proven
-	// when the request already holds that proof, and done when it wrote the
-	// response itself.
+	// copyable, and a sandboxed page's subresource requests prove access
+	// with the grant in their address. It answers proven when the request
+	// already holds that proof, and done when it wrote the response itself.
+	// Proven covers non-page files only (grantServes): serveFile sends a
+	// page, and the whole-share waiting page, through the cookie gate
+	// regardless.
 	gate    func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool)
 	resolve func(*http.Request, fileLookup) resolution
 }
@@ -229,6 +231,15 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	res := rt.resolve(r, files)
+	// A gate's proof (a /site grant) opens assets, never a page. The file's
+	// own type decides, not the request's Sec-Fetch-Dest, which any client
+	// can write: a page, or the waiting page standing in for the whole
+	// share, goes through the cookie gate like any other request.
+	if proven && (res.waitForAll || res.ok && !grantServes(res.file.MimeOrGuess())) {
+		if _, ok := h.enforceAccess(w, r, v); !ok {
+			return
+		}
+	}
 	if res.waitForAll {
 		h.renderWaiting(w, v, nil, true)
 		return

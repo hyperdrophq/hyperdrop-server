@@ -19,11 +19,29 @@ func (h *handler) cookieName(id string) string { return "hd_" + id }
 // signAccess returns "<expUnix>.<hexMAC>" binding the share id to an expiry
 // and the share's password generation: changing or removing the password
 // bumps the generation, so cookies issued under the old password stop
-// verifying.
+// verifying. It is the hd_<id> cookie's value and nothing else's: a site
+// grant is signed over its own message (signGrant).
 func (h *handler) signAccess(id string, gen int, exp time.Time) string {
-	// "|" is a safe delimiter here because share IDs are 10-char base58
-	// (crypto/rand) and never contain it.
-	msg := id + "|" + strconv.FormatInt(exp.Unix(), 10) + "|" + strconv.Itoa(gen)
+	return h.signScoped("", id, gen, exp)
+}
+
+// grantScope prefixes the message a /site grant (site.go) is signed over.
+// The cookie's message starts with a share id, which never contains "|", so
+// the two messages never coincide: a grant does not verify as an access
+// cookie, and a cookie value does not verify as a grant.
+const grantScope = "site-grant|"
+
+// signGrant returns a /site grant: the cookie's shape, share id, password
+// generation and expiry, signed over the grant's own message.
+func (h *handler) signGrant(id string, gen int, exp time.Time) string {
+	return h.signScoped(grantScope, id, gen, exp)
+}
+
+// signScoped signs scope+"id|exp|gen" and returns "<expUnix>.<hexMAC>".
+// "|" is a safe delimiter here because share IDs are 10-char base58
+// (crypto/rand) and never contain it.
+func (h *handler) signScoped(scope, id string, gen int, exp time.Time) string {
+	msg := scope + id + "|" + strconv.FormatInt(exp.Unix(), 10) + "|" + strconv.Itoa(gen)
 	mac := hmac.New(sha256.New, h.fs.Secret())
 	mac.Write([]byte(msg))
 	return strconv.FormatInt(exp.Unix(), 10) + "." + hex.EncodeToString(mac.Sum(nil))
@@ -53,6 +71,16 @@ func (h *handler) validAccess(r *http.Request, id string, gen int) bool {
 // accessValueValid reports whether one cookie value is a signature this
 // server issued for this share at this password generation, and is unexpired.
 func (h *handler) accessValueValid(value, id string, gen int) bool {
+	return h.scopedValueValid("", value, id, gen)
+}
+
+// grantValid reports whether a /site grant segment is a grant this server
+// issued for this share at this password generation, and is unexpired.
+func (h *handler) grantValid(value, id string, gen int) bool {
+	return h.scopedValueValid(grantScope, value, id, gen)
+}
+
+func (h *handler) scopedValueValid(scope, value, id string, gen int) bool {
 	dot := strings.IndexByte(value, '.')
 	if dot < 0 {
 		return false
@@ -61,7 +89,7 @@ func (h *handler) accessValueValid(value, id string, gen int) bool {
 	if err != nil || time.Now().Unix() > expUnix {
 		return false
 	}
-	want := h.signAccess(id, gen, time.Unix(expUnix, 0))
+	want := h.signScoped(scope, id, gen, time.Unix(expUnix, 0))
 	return hmac.Equal([]byte(value), []byte(want))
 }
 

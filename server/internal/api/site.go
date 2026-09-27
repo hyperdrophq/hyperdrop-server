@@ -179,9 +179,12 @@ func siteRedirect(id, grant, rest, rawQuery string) string {
 	return addr + "?" + q.Encode()
 }
 
-// A grant is the access cookie's value carried in the address instead of in
-// a cookie: "<expUnix>.<hex HMAC>", bound to the share, its password
-// generation and an expiry by signAccess. A protected site needs it because
+// A grant is a proof carried in the address instead of in a cookie:
+// "<expUnix>.<hex HMAC>", bound to the share, its password generation and a
+// 12 h expiry by signGrant. It has the access cookie's shape but is signed
+// over its own message, so a grant presented as the hd_<id> cookie verifies
+// as nothing, and a cookie value in the address is not a grant. A protected
+// site needs it because
 // its pages run in the sandbox's opaque origin, and a subresource request
 // from such a page arrives with NEITHER the cookie NOR a Referer to stand
 // in for it (measured in Chrome: Sec-Fetch-Site: cross-site, no Cookie
@@ -191,11 +194,19 @@ func siteRedirect(id, grant, rest, rawQuery string) string {
 // of a protected site can carry. Changing the password bumps the generation
 // and revokes every grant with it, exactly as it revokes every cookie.
 //
-// What it is NOT is a way into a PAGE: siteGate opens a document through the
-// cookie gate alone, so an address copied out of the address bar asks the
-// next visitor for the password even with a live grant in it. That is the
-// difference between this and the first version of the scheme, where the
-// granted address opened everything for anyone it was pasted to.
+// What it is NOT is a way into a PAGE, and two locks keep it that way:
+//
+//   - siteGate admits a grant alone only for a subresource destination
+//     (siteGrantDest), so a navigation to a copied address goes through the
+//     cookie gate and asks the next visitor for the password.
+//   - The header is the client's to write, so the FILE decides as well:
+//     serveFile sends every page-rendering file (grantServes) back through
+//     the cookie gate when the grant was the only proof, whatever
+//     Sec-Fetch-Dest the request claimed.
+//
+// So a granted address pasted elsewhere, or replayed with a forged header,
+// reaches the share's non-page files by path until it expires, and never a
+// page, the listing, /view, /download or /zip.
 
 // splitGrant separates a leading grant segment from the rest of a /site
 // path. Recognition is by shape alone; whether it VERIFIES is the gate's
@@ -213,7 +224,7 @@ func splitGrant(path string) (grant, rest string) {
 }
 
 // isGrantShaped reports whether seg is "<digits>.<64 hex>", the shape
-// signAccess emits.
+// signGrant emits.
 func isGrantShaped(seg string) bool {
 	dot := strings.IndexByte(seg, '.')
 	if dot < 1 || len(seg)-dot-1 != 64 {
@@ -238,7 +249,22 @@ func (h *handler) grantFor(v shareView) string {
 	if v.PasswordHash == "" {
 		return ""
 	}
-	return h.signAccess(v.ID, v.PasswordGen, time.Now().Add(accessTTL))
+	return h.signGrant(v.ID, v.PasswordGen, time.Now().Add(accessTTL))
+}
+
+// grantServes reports whether a file may be served on a grant alone: any
+// file a browser would not turn into a document. HTML, XHTML and the XML
+// family are pages, and a page of a protected share opens through the
+// cookie gate only. SVG is a document type too (it is sandboxed like one),
+// but a site loads it as a picture through <img>, so it is served as the
+// asset it is; a navigation to it arrives as a document and never reaches
+// the grant.
+func grantServes(mimeType string) bool {
+	mt, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		return false
+	}
+	return !documentTypes[mt] || mt == "image/svg+xml"
 }
 
 // siteGate is /site's password gate, in place of the cookie gate serveFile
@@ -252,7 +278,9 @@ func (h *handler) grantFor(v shareView) string {
 //   - A protected share's SUBRESOURCES (stylesheet, script, font, picture,
 //     media) are proven by a verified grant in the path, which is the only
 //     proof they can carry: the page asking for them is sandboxed into an
-//     opaque origin, whose requests bring no cookie and no Referer.
+//     opaque origin, whose requests bring no cookie and no Referer. That
+//     proof covers non-page files only: serveFile sends a file that fails
+//     grantServes back through enforceAccess.
 //   - A protected share's PAGE is never opened by a grant alone: a document
 //     goes through the cookie gate (enforceAccess: cookie, ?pw=, or the
 //     password form), which is what keeps a copied /site address asking the
@@ -270,7 +298,7 @@ func (h *handler) siteGate(w http.ResponseWriter, r *http.Request, v shareView) 
 		}
 		return siteCtx{rel: rest, base: siteBase(v.ID, "")}, false, false
 	}
-	granted := grant != "" && h.accessValueValid(grant, v.ID, v.PasswordGen)
+	granted := grant != "" && h.grantValid(grant, v.ID, v.PasswordGen)
 	if granted && siteGrantDest(r.Header.Get("Sec-Fetch-Dest")) {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		return siteCtx{rel: rest, base: siteBase(v.ID, grant)}, true, false
@@ -348,8 +376,8 @@ func isHTML(mimeType string) bool {
 
 // siteFile serves a share's file by relative path. A protected share is
 // gated by siteGate rather than by serveFile's cookie gate: page addresses
-// stay copyable, and stylesheet, script and font requests of a sandboxed
-// page prove access with the cookie plus a same-share Referer.
+// stay copyable, and the subresource requests of a sandboxed page prove
+// access with the grant in their address, for non-page files only.
 //
 // A live share's pages come the same way, relayed off the sharer's Mac
 // through serveFile's stream twin: the sandbox, the origin split and the
