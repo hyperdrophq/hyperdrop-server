@@ -384,11 +384,14 @@ log() { echo "hyperdrop-update: $1"; }
 
 # Consume both FIRST, whatever happens next: a staged file that survives a
 # failed install would be retried on every path-unit trigger, forever. The
-# copies are root-owned, so what is verified below is what gets installed.
+# copies are root-owned, so what is verified below is what gets installed. A
+# missing signature leaves TMPSIG as mktemp made it, empty, which verifies as
+# unsigned. Every write here goes through cp: under SELinux this script's
+# domain may not write a file through the shell's own redirection.
 TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
 TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
 cp "$STAGED" "$TMP"
-cp "$SIG" "$TMPSIG" 2>/dev/null || : > "$TMPSIG"
+cp "$SIG" "$TMPSIG" 2>/dev/null || true
 rm -f "$STAGED" "$SIG"
 
 # The release signature decides, checked by the binary already installed and
