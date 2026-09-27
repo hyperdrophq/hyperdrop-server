@@ -364,9 +364,12 @@ EOF
 # swap. Restart=always then brings the service back on the new binary, which is
 # why nothing here needs to signal the running process at all.
 #
-# The security consequence is written down in the design record: whoever can
-# stage a binary gets root on this box. The API route that stages it demands the
-# admin password AND a second factor for exactly that reason.
+# Staging a binary must not be the same as root on this box: the API route and
+# the service account can both write the staging directory. So the installer
+# runs nothing it staged until the binary ALREADY installed (root-owned, the
+# release public keys compiled in) has verified the release signature staged
+# beside it (`hyperdrop-server verify-update`). The route additionally demands
+# the admin password AND a second factor.
 mkdir -p "$(dirname "$UPDATER")"
 cat > "$UPDATER" <<'UPDEOF'
 #!/bin/sh
@@ -374,15 +377,42 @@ cat > "$UPDATER" <<'UPDEOF'
 set -eu
 BIN=/usr/local/bin/hyperdrop-server
 STAGED=/var/lib/hyperdrop/update/staged.bin
+SIG=/var/lib/hyperdrop/update/staged.sig
 [ -f "$STAGED" ] || exit 0
 
 log() { echo "hyperdrop-update: $1"; }
 
-# Consume it FIRST, whatever happens next: a staged file that survives a failed
-# install would be retried on every path-unit trigger, forever.
+# Consume both FIRST, whatever happens next: a staged file that survives a
+# failed install would be retried on every path-unit trigger, forever. The
+# copies are root-owned, so what is verified below is what gets installed.
 TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
+TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
 cp "$STAGED" "$TMP"
-rm -f "$STAGED"
+cp "$SIG" "$TMPSIG" 2>/dev/null || : > "$TMPSIG"
+rm -f "$STAGED" "$SIG"
+
+# The release signature decides, checked by the binary already installed and
+# BEFORE anything staged executes. A binary older than 4.2.0 has no
+# verify-update and would start a server on the unknown argument, so it is
+# asked for its version first and an update it cannot verify is refused:
+# reinstall over SSH once to get past it.
+installed_verifies() {
+    v=$("$BIN" version 2>/dev/null) || return 1
+    major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}
+    case "$major$minor" in *[!0-9]*|'') return 1 ;; esac
+    [ "$major" -gt 4 ] || { [ "$major" -eq 4 ] && [ "$minor" -ge 2 ]; }
+}
+if ! installed_verifies; then
+    log "the installed binary cannot verify release signatures; reinstall over SSH to update"
+    rm -f "$TMP" "$TMPSIG"
+    exit 0
+fi
+if ! "$BIN" verify-update "$TMP" "$TMPSIG"; then
+    log "staged binary refused: no valid HyperDrop release signature for this host"
+    rm -f "$TMP" "$TMPSIG"
+    exit 0
+fi
+rm -f "$TMPSIG"
 
 if ! head -c 4 "$TMP" | od -An -tx1 | tr -d ' \n' | grep -qi '^7f454c46'; then
     log "staged file is not an ELF binary, ignoring"

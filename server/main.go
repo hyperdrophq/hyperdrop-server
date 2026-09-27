@@ -29,6 +29,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/updatesig"
 )
 
 const version = "4.2.0"
@@ -534,6 +536,15 @@ func main() {
 		case "checkdb":
 			// An integrity check of the data volume's database, printed.
 			os.Exit(runCheck("checkdb", dataDir, true))
+		case "verify-update":
+			// verify-update <binary> <signature>: exits 0 only when the
+			// signature is a release key's, names this binary's bytes and
+			// this host's arch, and is not older than this version. The root
+			// installer runs it with the binary ALREADY installed before it
+			// executes anything staged, which is what makes the release key,
+			// not whoever can write the staging directory, decide what runs
+			// as root.
+			os.Exit(runVerifyUpdate(os.Args[2:]))
 		case "version", "--version", "-version":
 			// The over-the-air update installer runs this against a STAGED
 			// binary before it replaces a working one, so "does this file
@@ -981,4 +992,30 @@ func serveUntilShutdown(ctx context.Context, drain func(), servers ...serverRun)
 		}()
 	}
 	wg.Wait()
+}
+
+// runVerifyUpdate is the verify-update subcommand.
+func runVerifyUpdate(args []string) int {
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: hyperdrop-server verify-update <binary> <signature>")
+		return 2
+	}
+	sig, err := os.ReadFile(args[1])
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintln(os.Stderr, "verify-update:", err)
+		return 1
+	}
+	bin, err := os.Open(args[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "verify-update:", err)
+		return 1
+	}
+	defer bin.Close()
+	st, err := updatesig.Verify(updatesig.TrustedKeys, sig, bin, runtime.GOARCH, version)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "verify-update:", err)
+		return 1
+	}
+	fmt.Println("verified", st.Version, st.Arch)
+	return 0
 }

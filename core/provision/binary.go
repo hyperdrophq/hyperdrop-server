@@ -5,12 +5,15 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"hyperdrop/core/serversig"
 )
 
 // The server ships as a PREBUILT static binary (CGO_ENABLED=0), gzipped for
@@ -110,6 +113,69 @@ func looksLikeCheckout(dir string) bool {
 		}
 	}
 	return true
+}
+
+// SignatureName is what the build writes beside each bundled binary: its
+// release signature (core/serversig), over the RAW binary.
+func SignatureName(goarch string) string {
+	return BundledBinaryName(goarch) + ".sig"
+}
+
+// LocateServerSignature returns the release signature of the binary
+// LocateServerBinary returned (gz), found in the same order:
+//
+//  1. $HYPERDROP_SERVER_BIN_<ARCH> plus ".sig".
+//  2. a repo checkout: signed here, with the release key (SignServerBinary).
+//  3. next to the executable: SignatureName.
+//
+// A binary without one cannot be installed over the API: the route refuses
+// it and so does the box's root installer.
+func LocateServerSignature(getenv func(string) string, goarch string, gz []byte) ([]byte, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if p := getenv(envBinKey(goarch)); p != "" {
+		return readSignature(p + ".sig")
+	}
+	if looksLikeCheckout("server") {
+		return SignServerBinary(getenv, "server", goarch, gz)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return readSignature(filepath.Join(filepath.Dir(exe), SignatureName(goarch)))
+}
+
+// SignServerBinary signs a binary built from serverDir with the release key,
+// naming the version serverDir's main.go declares. Only the release Mac holds
+// the key, so anywhere else a server built from source cannot be installed
+// over the API.
+func SignServerBinary(getenv func(string) string, serverDir, goarch string, gz []byte) ([]byte, error) {
+	key, err := serversig.LoadKey(getenv)
+	if errors.Is(err, serversig.ErrNoKey) {
+		return nil, fmt.Errorf("a server built from source is unsigned: the release signing key (%s) is not on this machine", serversig.DefaultKeyPath())
+	}
+	if err != nil {
+		return nil, err
+	}
+	version, err := serversig.SourceVersion(serverDir)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := serversig.Raw(gz)
+	if err != nil {
+		return nil, err
+	}
+	return serversig.Sign(key, version, goarch, raw)
+}
+
+func readSignature(path string) ([]byte, error) {
+	sig, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the server binary has no release signature beside it (%s)", path)
+	}
+	return sig, err
 }
 
 // ServerBinaryLoader adapts LocateServerBinary to Provisioner.ServerBinary,

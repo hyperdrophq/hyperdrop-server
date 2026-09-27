@@ -2,12 +2,16 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"hyperdrop/server/internal/updatesig"
 )
 
 const (
@@ -21,13 +25,17 @@ const (
 	// see a half-written binary, so the file only takes its watched name at the
 	// atomic rename.
 	stagedPartName = "staged.bin.part"
+	// stagedSigName is the release signature beside it, written BEFORE the
+	// binary takes its watched name, so the installer always finds the pair.
+	stagedSigName = "staged.sig"
 )
 
 // elfMagic starts every Linux executable. Checked so an obvious mistake (an
 // uploaded macOS build, a text file, a truncated download) is refused before it
 // is ever staged. NOT a security boundary: an attacker who can reach this route
-// can send a perfectly valid malicious ELF. The boundary is the step-up auth
-// below.
+// can send a perfectly valid malicious ELF. The boundaries are the step-up
+// auth below and, as root, the release signature the installer checks with
+// the binary already installed (updatesig).
 var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
 
 // updateServer accepts a replacement server binary and stages it for the
@@ -111,6 +119,27 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 			"that file is not a Linux executable")
 		return
 	}
+	// The signature is checked here so a refusal reaches the caller; the root
+	// installer checks it again with the binary installed on the box, which
+	// is the check that decides what runs as root.
+	sig, sigErr := base64.StdEncoding.DecodeString(r.Header.Get("X-HyperDrop-Signature"))
+	if sigErr == nil {
+		sigErr = verifyStaged(part, sig, h.version)
+	}
+	if sigErr != nil {
+		os.Remove(part)
+		code := "bad-signature"
+		if errors.Is(sigErr, updatesig.ErrUnsigned) {
+			code = "unsigned-binary"
+		}
+		writeErrorCode(w, http.StatusBadRequest, code, sigErr.Error())
+		return
+	}
+	if err := writeStagedSig(h.dep.UpdateDir, sig); err != nil {
+		os.Remove(part)
+		writeRefusal(w, err)
+		return
+	}
 	// The rename is what arms the installer, and it is atomic, so the unit can
 	// never observe a partial file.
 	if err := os.Rename(part, filepath.Join(h.dep.UpdateDir, stagedName)); err != nil {
@@ -124,6 +153,32 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"staged": true, "bytes": n, "startedAt": time.Now().UTC(),
 	})
+}
+
+// verifyStaged checks the release signature of the binary at path, for this
+// host's arch and no older than the version running.
+func verifyStaged(path string, sig []byte, running string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = updatesig.Verify(updatesig.TrustedKeys, sig, f, runtime.GOARCH, running)
+	return err
+}
+
+// writeStagedSig puts the signature at its staged name through a part file
+// and a rename, so the installer never reads half of one.
+func writeStagedSig(dir string, sig []byte) error {
+	part := filepath.Join(dir, stagedSigName+".part")
+	if err := os.WriteFile(part, sig, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(part, filepath.Join(dir, stagedSigName)); err != nil {
+		os.Remove(part)
+		return err
+	}
+	return nil
 }
 
 // looksLikeELF reports whether the staged file begins with the ELF magic.

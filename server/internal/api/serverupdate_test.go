@@ -2,12 +2,19 @@ package api
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/updatesig"
 )
 
 // updateAPI is a handler whose update route is armed, plus the staging dir the
@@ -17,12 +24,37 @@ func updateAPI(t *testing.T) (http.Handler, string) {
 	dir := t.TempDir()
 	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, Deployment{})
 	h.dep.UpdateDir = dir
+	trusted := updatesig.TrustedKeys
+	updatesig.TrustedKeys = []string{base64.StdEncoding.EncodeToString(testReleaseKey.Public().(ed25519.PublicKey))}
+	t.Cleanup(func() { updatesig.TrustedKeys = trusted })
 	return h.routes(), dir
 }
 
+// testReleaseKey stands in for the release key: updateAPI trusts it alone.
+var testReleaseKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, ed25519.SeedSize))
+
+// testSignature is a signature file (core/serversig's format) for body.
+func testSignature(key ed25519.PrivateKey, version, arch string, body []byte) []byte {
+	sum := sha256.Sum256(body)
+	st := "hyperdrop-server-signature 1\nversion " + version + "\narch " + arch +
+		"\nsha256 " + hex.EncodeToString(sum[:]) + "\n"
+	return []byte(st + "signature " + base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(st))) + "\n")
+}
+
+// postUpdate sends body signed by the test release key for this host, as the
+// same version the handler runs.
 func postUpdate(t *testing.T, h http.Handler, token, password, code string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	return postUpdateSigned(t, h, token, password, code, body,
+		testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body))
+}
+
+func postUpdateSigned(t *testing.T, h http.Handler, token, password, code string, body, sig []byte) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest("POST", "/api/server/update", bytes.NewReader(body))
+	if sig != nil {
+		req.Header.Set("X-HyperDrop-Signature", base64.StdEncoding.EncodeToString(sig))
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	if password != "" {
 		req.Header.Set("X-HyperDrop-Password", password)
@@ -168,9 +200,56 @@ func TestHealthAdvertisesArchAndUpdateSupport(t *testing.T) {
 
 func assertNothingStaged(t *testing.T, dir string) {
 	t.Helper()
-	for _, name := range []string{stagedName, stagedPartName} {
+	for _, name := range []string{stagedName, stagedPartName, stagedSigName} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s exists after a refused update", name)
 		}
+	}
+}
+
+// The installer checks the release signature as root; the route checks it
+// first so a refusal reaches the caller, and stages it beside the binary.
+func TestUpdateRefusesAnUnsignedOrForeignBinary(t *testing.T) {
+	body := elfBody(256)
+	otherKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+	otherArch := "arm64"
+	if runtime.GOARCH == "arm64" {
+		otherArch = "amd64"
+	}
+	for _, c := range []struct {
+		name, code string
+		sig        []byte
+	}{
+		{"unsigned", "unsigned-binary", nil},
+		{"foreign key", "bad-signature", testSignature(otherKey, "9.9.9", runtime.GOARCH, body)},
+		{"other bytes", "bad-signature", testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, elfBody(64))},
+		{"other arch", "bad-signature", testSignature(testReleaseKey, "9.9.9", otherArch, body)},
+		{"downgrade", "bad-signature", testSignature(testReleaseKey, "9.9.8", runtime.GOARCH, body)},
+	} {
+		// A fresh server per case: an accepted code is spent, and every case
+		// passes the step-up before its signature is judged.
+		h, dir := updateAPI(t)
+		secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+		rec := postUpdateSigned(t, h, testToken, testAdminPassword, nextCode(t, secret), body, c.sig)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"`+c.code+`"`) {
+			t.Fatalf("%s: %d %s, want 400 %s", c.name, rec.Code, rec.Body, c.code)
+		}
+		assertNothingStaged(t, dir)
+	}
+}
+
+func TestUpdateStagesTheSignatureBesideTheBinary(t *testing.T) {
+	h, dir := updateAPI(t)
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	body := elfBody(512)
+	if rec := postUpdate(t, h, testToken, testAdminPassword, nextCode(t, secret), body); rec.Code != 202 {
+		t.Fatalf("update = %d %s", rec.Code, rec.Body)
+	}
+	sig, err := os.ReadFile(filepath.Join(dir, stagedSigName))
+	if err != nil {
+		t.Fatalf("no staged signature: %v", err)
+	}
+	if !bytes.Equal(sig, testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)) {
+		t.Fatalf("staged signature = %q", sig)
 	}
 }
