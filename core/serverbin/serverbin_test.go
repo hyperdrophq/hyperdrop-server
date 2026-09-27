@@ -129,12 +129,10 @@ func TestServerBinaryLoaderCachesPerArch(t *testing.T) {
 
 // A repo checkout must beat the binary bundled next to the executable.
 //
-// The order used to be the other way round, and it silently deploys stale code:
 // `build-app-xcode.sh` writes hyperdrop-server-linux-<arch>.gz next to the CLI,
-// so after editing server/ and running `hyperdrop setup` from the checkout you
-// ship YESTERDAY's server and every symptom points at your new code. Measured
-// live: two consecutive deploys of a pre-fix binary, caught only by comparing
-// SHA-256s by hand.
+// so with the other order, editing server/ and running `hyperdrop server
+// update` from the checkout ships the previous build while every symptom points
+// at the new code.
 func TestCheckoutBeatsTheBundledBinary(t *testing.T) {
 	dir := t.TempDir()
 	// A bundled .gz next to the "executable" — deliberately not a real server.

@@ -59,7 +59,7 @@ func LocateServerBinary(getenv func(string) string, goarch string) ([]byte, erro
 	//
 	// build-app-xcode.sh writes hyperdrop-server-linux-<arch>.gz next to the
 	// CLI, so if the bundled binary won, anyone who edited server/ and ran
-	// `hyperdrop setup` from their checkout would ship the PREVIOUS build,
+	// `hyperdrop server update` from their checkout would ship the PREVIOUS build,
 	// with every symptom pointing at code that was never deployed. Standing in
 	// the source tree is an unambiguous statement that the source tree is
 	// what you mean.
