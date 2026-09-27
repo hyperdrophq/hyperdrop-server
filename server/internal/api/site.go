@@ -193,9 +193,8 @@ func siteRedirect(id, grant, rest, rawQuery string) string {
 //
 // What it is NOT is a way into a PAGE: siteGate opens a document through the
 // cookie gate alone, so an address copied out of the address bar asks the
-// next visitor for the password even with a live grant in it. That is the
-// difference between this and the first version of the scheme, where the
-// granted address opened everything for anyone it was pasted to.
+// next visitor for the password even with a live grant in it, so a granted
+// address pasted to someone else does not open the page for them.
 
 // splitGrant separates a leading grant segment from the rest of a /site
 // path. Recognition is by shape alone; whether it VERIFIES is the gate's

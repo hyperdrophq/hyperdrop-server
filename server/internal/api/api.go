@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -86,7 +84,7 @@ type handler struct {
 // server the app or a client actually reaches is built with
 // NewServer instead, which starts that goroutine.
 func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
-	return newHandler(b, version, dom, upd).routes()
+	return newHandler(b, version, dom, upd, Deployment{}).routes()
 }
 
 // Server is the api surface plus Drain, the shutdown hook: main calls it on
@@ -139,25 +137,22 @@ type Deployment struct {
 	// Platform names the package family that must receive an update. The DSM
 	// package exports dsm7; ordinary VPS installs leave it empty.
 	// Non-secret and public beside arch: together they select the exact SPK.
-	// Defaults from HYPERDROP_PLATFORM when the caller leaves it blank, which
-	// is how the DSM package sets it.
 	Platform string
+	// LiveShareGrace is how long a live share outlives its sharer's
+	// connection; 0 means defaultLiveShareGrace.
+	LiveShareGrace time.Duration
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
 // visit-flusher goroutine, so it is the constructor for a server a client
 // actually reaches.
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
-	h := newHandler(b, version, dom, upd)
-	if dep.Platform == "" {
-		dep.Platform = os.Getenv("HYPERDROP_PLATFORM")
-	}
-	h.dep = dep
+	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
 	return &Server{Handler: h.routes(), h: h}
 }
 
-func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) *handler {
+func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *handler {
 	if upd != nil && dom != nil {
 		upd.Connected = dom.Adopt
 	}
@@ -173,8 +168,12 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		_, err := b.DB.ShareCapped(id, 1)
 		return err == nil
 	}
+	grace := dep.LiveShareGrace
+	if grace <= 0 {
+		grace = defaultLiveShareGrace
+	}
 	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
-		version: version, dom: dom, ddns: upd,
+		version: version, dom: dom, ddns: upd, dep: dep,
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
 		},
@@ -185,7 +184,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		},
 		claims: newInboxClaims(),
 		liveShareReg: liveshare.NewRegistry(liveshare.Config{
-			Grace: liveShareGraceFromEnv(), NewID: newLiveShareID(shareid.NewID, liveShareIDExists),
+			Grace: grace, NewID: newLiveShareID(shareid.NewID, liveShareIDExists),
 			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,
 		}),
 		visits: newVisitTracker(b.DB),
@@ -285,10 +284,10 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
 	mux.Handle("PUT /api/domain", h.adminWrite(h.putDomain))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
-	mux.Handle("GET /api/connectivity", h.admin(h.getConnectivity))
-	mux.Handle("PUT /api/connectivity", h.adminWrite(h.putConnectivity))
-	mux.Handle("POST /api/connectivity/check", h.adminWrite(h.checkConnectivity))
-	mux.Handle("GET /api/ddns/available", h.admin(h.availableDDNS))
+	mux.Handle("GET /api/connectivity", h.admin(h.ddnsOnly(h.getConnectivity)))
+	mux.Handle("PUT /api/connectivity", h.adminWrite(h.ddnsOnly(h.putConnectivity)))
+	mux.Handle("POST /api/connectivity/check", h.adminWrite(h.ddnsOnly(h.checkConnectivity)))
+	mux.Handle("GET /api/ddns/available", h.admin(h.ddnsOnly(h.availableDDNS)))
 	mux.Handle("PUT /api/ddns", h.adminWrite(h.putDDNS))
 	mux.Handle("DELETE /api/ddns", h.adminWrite(h.deleteDDNS))
 	// Public routes are spelled as words. The prefix is a couple of characters
@@ -328,9 +327,6 @@ func (h *handler) routes() http.Handler {
 
 // origins is the hostname pair for the CURRENTLY configured domain.
 func (h *handler) origins() Origins {
-	if h.dom == nil {
-		return Origins{}
-	}
 	return OriginsFor(h.dom.Current())
 }
 
@@ -362,11 +358,7 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 		u, err := h.db.UserByToken(bearerToken(r), metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client")))
 		switch {
 		case errors.Is(err, metadb.ErrInactive):
-			// Coded, because clients must tell THIS 403 apart from the admin
-			// gate's and the TOTP flows': a long-poll host treats a disabled
-			// account as permanent and stops respawning, and it must never do
-			// that for a mere permission refusal.
-			writeErrorCode(w, http.StatusForbidden, "account-disabled", "account is disabled or expired")
+			writeRefusal(w, err)
 			return
 		case err != nil:
 			writeError(w, http.StatusUnauthorized, "invalid or missing token")
@@ -452,12 +444,12 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 	sp, err := h.fs.Space()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	shares, bytes, err := h.db.Totals()
 	if err != nil {
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	out := map[string]any{
@@ -846,11 +838,7 @@ func (u shareUpdate) options(name, passwordHash string,
 			o.SetPassword, o.PasswordHash = true, passwordHash
 		}
 		if u.ExpiresInSeconds != nil {
-			o.SetExpiry = true
-			if *u.ExpiresInSeconds > 0 {
-				exp := now.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
-				o.ExpiresAt = &exp
-			}
+			o.SetExpiry, o.ExpiresAt = true, expiryAt(now, *u.ExpiresInSeconds)
 		}
 		return o, nil
 	}
@@ -861,13 +849,8 @@ func (u shareUpdate) options(name, passwordHash string,
 			ApplyAt: applyAt, Clear: *u.Password == "", PasswordHash: passwordHash})
 	}
 	if u.ExpiresInSeconds != nil {
-		a := metadb.Scheduled{Kind: metadb.ScheduledExpiry, ApplyAt: applyAt,
-			Clear: *u.ExpiresInSeconds == 0}
-		if *u.ExpiresInSeconds > 0 {
-			exp := applyAt.Add(time.Duration(*u.ExpiresInSeconds) * time.Second)
-			a.ExpiresAt = &exp
-		}
-		actions = append(actions, a)
+		actions = append(actions, metadb.Scheduled{Kind: metadb.ScheduledExpiry, ApplyAt: applyAt,
+			Clear: *u.ExpiresInSeconds == 0, ExpiresAt: expiryAt(applyAt, *u.ExpiresInSeconds)})
 	}
 	return o, actions
 }
@@ -889,9 +872,9 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	edited, status, code, msg := h.applyEdit(v, caller, req, hash)
-	if status != 0 {
-		writeRefusal(w, status, code, msg)
+	edited, err := h.applyEdit(v, caller, req, hash)
+	if err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	// The full resolved row, not the bare DTO: clients persist this response
@@ -1011,8 +994,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	// A gallery is a published page, and both of these answer the same
 	// question it does: an inbox is never served publicly at all, and
 	// an entry names some other page as the landing one.
-	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != "",
-		Gallery: req.Media, Inbox: req.Inbox, Text: req.Text}) {
+	if err := (linkOpens{Listing: req.Listing, Entry: req.Entry != "",
+		Gallery: req.Media, Inbox: req.Inbox, Text: req.Text}).refuse(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	if req.Source != "" && len(req.Sources) > 0 {
@@ -1029,8 +1013,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 				"an inbox takes no sources")
 			return
 		}
-		anyDir, ok := h.checkSources(w, reqUser(r), sources)
-		if !ok {
+		anyDir, err := h.sourceListRefusal(reqUser(r), sources)
+		if err != nil {
+			writeRefusal(w, err)
 			return
 		}
 		// A share of several sources, or of a source beside uploads, is a
@@ -1041,7 +1026,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			specs = append(specs, linked.SourceSpec{Path: src})
 		}
 		for _, f := range req.Files {
-			if h.refuseSourceSpecName(w, specs, len(sources) > 1, f.Path) {
+			if err := h.sourceSpecNameRefusal(specs, len(sources) > 1, f.Path); err != nil {
+				writeRefusal(w, err)
 				return
 			}
 		}
@@ -1102,17 +1088,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts.PasswordHash = hash
-	if req.ExpiresInSeconds > 0 {
-		exp := time.Now().Add(time.Duration(req.ExpiresInSeconds) * time.Second).UTC().Truncate(time.Second)
-		opts.ExpiresAt = &exp
-	}
+	opts.ExpiresAt = expiryAt(time.Now(), req.ExpiresInSeconds)
 	d, err := h.db.CreateShare(opts)
-	if errors.Is(err, metadb.ErrBadRequest) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	v := h.viewFrom(d)
@@ -1127,14 +1106,14 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "source is unreadable")
 			return
 		}
-		// refuseOpens only checks the exclusivity of Entry/Listing/Gallery/
-		// Inbox; a linked share's files are only known after this walk,
+		// linkOpens.refuse only checks the exclusivity of Entry/Listing/
+		// Gallery/Inbox; a linked share's files are only known after this walk,
 		// so gallery playability is gated here instead, exactly as PATCH
 		// gates it against an ordinary share's already-uploaded files.
 		if req.Media {
-			if code, msg := galleryRefusal(v); code != "" {
+			if err := galleryRefusal(v); err != nil {
 				_ = h.db.DeleteShare(d.ID)
-				writeErrorCode(w, http.StatusBadRequest, code, msg)
+				writeRefusal(w, err)
 				return
 			}
 		}
@@ -1171,35 +1150,26 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.resolvedRow(v))
 }
 
-// Listing page bounds: an absent/invalid limit gets the default; nothing can
-// ask for more than listMaxLimit rows in one response. Clients page with
-// offset until they have total.
-const (
-	listDefaultLimit = metadb.DefaultListLimit
-	listMaxLimit     = metadb.MaxListLimit
-)
-
+// Listing page bounds: an absent/invalid limit gets metadb.DefaultListLimit;
+// nothing can ask for more than metadb.MaxListLimit rows in one response.
+// Clients page with offset until they have total.
+//
 // File bounds on a listing. Rows bound the page in SHARES; these bound it in
 // FILES. Without them, 500 rows over 20,000-file shares would build ten
 // million file entries for one response, about 4 GB, reachable from the
 // app's ordinary Shares screen.
 //
 // Two ceilings, because neither covers the other. The per-share cap stops one
-// fat share; the page budget stops many medium ones (listMaxLimit rows at the
-// per-share cap is still 200,000 entries). A row past the cap reports its true
-// fileCount and totalSize with filesTruncated set, and clients fetch the whole
-// record with GET /api/shares/{id}, which is never capped.
+// fat share; the page budget stops many medium ones (metadb.MaxListLimit rows
+// at the per-share cap is still 200,000 entries). A row past the cap reports
+// its true fileCount and totalSize with filesTruncated set, and clients fetch
+// the whole record with GET /api/shares/{id}, which is never capped.
 //
 // Vars, not consts, only so tests can shrink them; nothing on the request path
 // writes them.
 var (
-	listMaxFilesPerShare = defaultMaxFilesPerShare
-	listMaxFilesPerPage  = defaultMaxFilesPerPage
-)
-
-const (
-	defaultMaxFilesPerShare = metadb.DefaultMaxFilesPerShare
-	defaultMaxFilesPerPage  = metadb.DefaultMaxFilesPerPage
+	listMaxFilesPerShare = metadb.DefaultMaxFilesPerShare
+	listMaxFilesPerPage  = metadb.DefaultMaxFilesPerPage
 )
 
 // listShares returns one page of the caller's own shares, newest first, every
@@ -1209,7 +1179,7 @@ const (
 // committed byte total, independent of any name filter.
 func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	q := metadb.ListQuery{Name: r.URL.Query().Get("q"), Limit: listDefaultLimit,
+	q := metadb.ListQuery{Name: r.URL.Query().Get("q"), Limit: metadb.DefaultListLimit,
 		MaxFiles: listMaxFilesPerShare, MaxPageFiles: listMaxFilesPerPage,
 		After: r.URL.Query().Get("after")}
 	// The default listing is ordinary shares only; inboxes are their own
@@ -1226,7 +1196,7 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 		q.Offset = v
 	}
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
-		q.Limit = min(v, listMaxLimit)
+		q.Limit = min(v, metadb.MaxListLimit)
 	}
 	page, err := h.db.List(q)
 	if errors.Is(err, metadb.ErrBadRequest) {
@@ -1234,7 +1204,7 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	out := make([]shareOut, 0, len(page.Shares))
@@ -1292,7 +1262,9 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.prepareUpload(w, v, rel) {
+	// The one refusal a linked source imposes on an upload's name.
+	if err := h.sourceNameRefusal(v, rel); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	// ?replaces=<oldpath>: once this upload commits, the new file inherits
@@ -1305,19 +1277,19 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
 		return
 	}
-	if refuseTextShare(w, v, rel, textShareReplacing(v, replaces, replaceAll)) {
+	if err := textShareRefusal(v, rel, textShareReplacing(v, replaces, replaceAll)); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 
 	// Optional transport compression: the body is decompressed while being
-	// received, so everything downstream (offsets, sizes, hashes) stays in
-	// original bytes.
-	body, cleanup, decoded, err := decodeBody(w, r)
+	// received, so everything downstream (offsets, sizes, hashes, and the
+	// Upload-Total a decoded body is checked against) stays in original bytes.
+	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
 		return // decodeBody has already answered
 	}
 	defer cleanup()
-	_ = decoded // decoded bodies still use the original-byte Upload-Total
 
 	session := r.Header.Get("Upload-Session")
 	if !validUploadSession(session) {
@@ -1338,6 +1310,32 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
 		return
 	}
+	// ours says the pending row declared below is this request's to
+	// withdraw when the request fails: a row the manifest declared outlives
+	// a failed chunk, and a windowed view cannot answer for a path past its
+	// window, so a truncated one leaves the row to the stalled sweep.
+	ours := false
+	withdraw := func() {
+		if ours {
+			_ = h.db.RemovePending(id, rel)
+		}
+	}
+	// finish commits the complete upload of size bytes, applies ?replaces=
+	// or ?replaceAll=1, and answers 201.
+	finish := func(size int64) {
+		entry, err := h.commitUpload(id, rel, size, session, false)
+		if err != nil {
+			withdraw()
+			writeRefusal(w, err)
+			return
+		}
+		entry, err = h.applyReplaces(id, rel, replaces, replaceAll, entry)
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		h.writeUploadDone(w, entry)
+	}
 	if total == 0 {
 		var probe [1]byte
 		if n, readErr := body.Read(probe[:]); n != 0 || !errors.Is(readErr, io.EOF) {
@@ -1345,31 +1343,17 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := h.fs.Write(id, rel, body); err != nil {
-			h.writeUploadError(w, err)
+			writeRefusal(w, err)
 			return
 		}
-		entry, err := h.commitUpload(id, rel, 0, session, false)
-		if err != nil {
-			h.writeUploadError(w, err)
-			return
-		}
-		entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
-		if !ok {
-			return
-		}
-		h.writeUploadDone(w, entry)
+		finish(0)
 		return
 	}
-	// ours says the pending row below is this request's to withdraw when the
-	// request fails: a row the manifest declared outlives a failed chunk,
-	// and a windowed view cannot answer for a path past its window, so a
-	// truncated one leaves the row to the stalled sweep.
-	ours := false
 	if offset == 0 {
 		// A resume was admitted when it started; a fresh start is checked
 		// once, before a byte lands.
 		if err := h.admitBytes(u, id, rel, total); err != nil {
-			writeDBError(w, err)
+			writeRefusal(w, err)
 			return
 		}
 		_, held := v.FileByPath(rel)
@@ -1378,13 +1362,8 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		// never seen empty by the sweep that removes empty shares. A path
 		// the manifest already declared keeps its row and its slug.
 		if _, err := h.db.DeclareFile(id, rel, total); err != nil {
-			writeDBError(w, err)
+			writeRefusal(w, err)
 			return
-		}
-	}
-	withdraw := func() {
-		if ours {
-			_ = h.db.RemovePending(id, rel)
 		}
 	}
 	n, err := h.fs.Append(id, rel, body, offset, total, session)
@@ -1395,55 +1374,58 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
 	case err != nil:
 		withdraw()
-		h.writeUploadError(w, err)
+		writeRefusal(w, err)
 	case n < total:
 		writeJSON(w, http.StatusAccepted, map[string]any{"offset": n})
 	default:
-		entry, err := h.commitUpload(id, rel, total, session, false)
-		if err != nil {
-			withdraw()
-			h.writeUploadError(w, err)
-			return
-		}
-		entry, ok := h.applyReplaces(w, id, rel, replaces, replaceAll, entry)
-		if !ok {
-			return
-		}
-		h.writeUploadDone(w, entry)
+		finish(total)
 	}
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
 // whole-share collapse) after a committed upload, returning the entry with
 // its final (inherited) slug and removing the bytes and tiles of what it
-// replaced. ok=false means it already wrote an error response.
-func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string, replaceAll bool, entry metadb.File) (metadb.File, bool) {
+// replaced.
+func (h *handler) applyReplaces(id, rel, replaces string, replaceAll bool, entry metadb.File) (metadb.File, error) {
 	if replaces == "" && !replaceAll {
-		return entry, true
+		return entry, nil
 	}
 	// The paths and slugs the rows are about to lose, read before the write:
-	// afterwards there is nothing left to name the bytes and the tiles.
-	before, err := h.db.Share(id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return entry, false
+	// afterwards there is nothing left to name the bytes and the tiles. A
+	// whole-share replace loses every other file; ?replaces= loses one row
+	// at most, so that row alone is read.
+	var before []metadb.File
+	if replaceAll {
+		all, err := h.db.Share(id)
+		if err != nil {
+			return entry, err
+		}
+		before = all.Files
+	} else {
+		old, err := h.db.File(id, replaces)
+		switch {
+		case err == nil:
+			before = []metadb.File{old}
+		case !errors.Is(err, metadb.ErrNotFound):
+			return entry, err
+		}
 	}
 	var d metadb.Share
+	var err error
 	if replaceAll {
 		d, err = h.db.ReplaceAll(id, rel)
 	} else {
 		d, err = h.db.ReplaceEntry(id, rel, replaces)
 	}
-	if err != nil {
-		switch {
-		case errors.Is(err, metadb.ErrNotFound), errors.Is(err, metadb.ErrBadRequest):
-			writeError(w, http.StatusBadRequest, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
-		return entry, false
+	// A replace naming nothing the share holds is the request's mistake,
+	// not a missing share: the upload itself has committed.
+	if errors.Is(err, metadb.ErrNotFound) {
+		return entry, refuse(http.StatusBadRequest, "", err.Error())
 	}
-	for _, f := range before.Files {
+	if err != nil {
+		return entry, err
+	}
+	for _, f := range before {
 		if f.Path == rel || (!replaceAll && f.Path != replaces) {
 			continue
 		}
@@ -1456,7 +1438,7 @@ func (h *handler) applyReplaces(w http.ResponseWriter, id, rel, replaces string,
 			break
 		}
 	}
-	return entry, true
+	return entry, nil
 }
 
 // spaceMessage keeps the server-wide detail (how much room is left, how much
@@ -1469,11 +1451,6 @@ func spaceMessage(err error, isAdmin bool) string {
 		return err.Error()
 	}
 	return "not enough space on the server right now, ask whoever runs it"
-}
-
-// writeUploadError answers an upload failure through the one error table.
-func (h *handler) writeUploadError(w http.ResponseWriter, err error) {
-	writeDBError(w, err)
 }
 
 // writeUploadDone sends the 201 upload response, echoing the stored size (the
@@ -1490,7 +1467,7 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
-	v, _, ok := h.ownedShare(w, r)
+	v, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}
@@ -1500,12 +1477,8 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pending, err := h.fs.PartSize(id, rel)
-	if errors.Is(err, sharefs.ErrBadRequest) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	if pending > 0 {
@@ -1517,7 +1490,21 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"offset": pending, "complete": false})
 		return
 	}
-	if f, ok := v.FileByPath(rel); ok && !f.Pending {
+	f, ok := v.FileByPath(rel)
+	if v.Truncated {
+		// The windowed read holds only the first stored files; the row
+		// itself answers for a stored path past the window, and a stored
+		// file outranks a linked entry of the same path.
+		stored, err := h.db.File(id, rel)
+		switch {
+		case err == nil:
+			f, ok = fileView{File: stored}, true
+		case !errors.Is(err, metadb.ErrNotFound):
+			writeRefusal(w, err)
+			return
+		}
+	}
+	if ok && !f.Pending {
 		// The committing session travels back so a client whose commit
 		// response was lost can tell its own commit from another
 		// device's same-size one.
@@ -1549,21 +1536,11 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := h.ownedShareMeta(w, r); !ok {
 		return
 	}
-	id := r.PathValue("id")
-	err := h.db.DeleteShare(id)
-	switch {
-	case errors.Is(err, metadb.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
-	default:
-		// The rows are gone, so the share is gone; a directory left behind
-		// is the boot orphan pass's to remove.
-		if err := h.fs.RemoveShare(id); err != nil {
-			log.Printf("delete %s: removing directory: %v", id, err)
-		}
-		w.WriteHeader(http.StatusNoContent)
+	if err := h.removeShare(r.PathValue("id")); err != nil {
+		writeRefusal(w, err)
+		return
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // zstdDecoders pools stream decoders across compressed PUTs: building one
@@ -1581,7 +1558,7 @@ var zstdDecoders = sync.Pool{New: func() any {
 
 // zstdBody tags zstd corruption errors as ErrBadRequest so they surface as
 // 400 (client bug), while genuine transport errors keep flowing through as-is
-// (truncation → retried by the client).
+// (a truncation, which the client retries).
 type zstdBody struct{ zr *zstd.Decoder }
 
 func (z zstdBody) Read(p []byte) (int, error) {
@@ -1618,7 +1595,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any
 }
 
 // writeErrorCode is writeError plus a machine-readable code clients react to
-// (e.g. "quota" → the app words the failure as a quota, not a full disk).
+// (e.g. on "quota" the app words the failure as a quota, not a full disk).
 func writeErrorCode(w http.ResponseWriter, code int, errCode, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg, "code": errCode})
 }

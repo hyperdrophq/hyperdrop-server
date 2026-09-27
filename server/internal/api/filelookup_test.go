@@ -21,7 +21,7 @@ func lookupTestAPI(t *testing.T) (http.Handler, *handler, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hd := newHandler(testBackendWithRoots(t, roots), "2.0.0", testDomain(t), nil)
+	hd := newHandler(testBackendWithRoots(t, roots), "2.0.0", testDomain(t), nil, Deployment{})
 	return hd.routes(), hd, vol
 }
 

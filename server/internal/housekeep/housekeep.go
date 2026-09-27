@@ -154,7 +154,7 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (in
 // declared it may not have sent a byte yet, its slug may already be in a
 // link, and expiry and the empty sweep own it.
 func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
-	window := sharefs.AbandonedUploadWindow()
+	window := p.FS.AbandonedUploadWindow()
 	refs, err := p.DB.PendingFiles(now.Add(-window))
 	if err != nil {
 		return 0, 0, err
@@ -206,7 +206,7 @@ func (p *Pass) sweepEmpty(now time.Time) (int, error) {
 		return 0, err
 	}
 	return p.removeShares(ids, func(id string) (bool, error) {
-		if p.FS.HasRecentPart(id, sharefs.AbandonedUploadWindow()) {
+		if p.FS.HasRecentPart(id, p.FS.AbandonedUploadWindow()) {
 			return false, nil
 		}
 		return p.DB.DeleteEmptyShare(id, cutoff)

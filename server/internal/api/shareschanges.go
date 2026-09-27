@@ -26,7 +26,7 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	batch, err := h.db.Since(r.URL.Query().Get("since"), u.Username, limit)
 	if err != nil {
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	if batch.Reset {
@@ -47,7 +47,7 @@ func (h *handler) shareChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	shares, err := h.db.SharesByID(ids, listMaxFilesPerShare)
 	if err != nil {
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	byID := make(map[string]metadb.Share, len(shares))

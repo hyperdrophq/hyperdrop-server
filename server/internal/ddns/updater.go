@@ -275,9 +275,10 @@ func (u *Updater) LastClaimError() string {
 	return u.lastClaimError
 }
 
-// Tick decides whether to post, and posts. It is exported so PUT /api/ddns
-// can force one the moment a name is configured, rather than leaving the
-// user's records unwritten until the next scheduled tick.
+// Tick decides whether to post, and posts. It is exported so POST
+// /api/connectivity/check can force one rather than wait for the next
+// scheduled tick; a forced tick respects a provider or registry retry
+// deadline like a scheduled one.
 func (u *Updater) Tick(ctx context.Context) error {
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()

@@ -125,7 +125,7 @@ func TestShareDownloadsRouteReportsIdle(t *testing.T) {
 func TestShareDownloadsRouteIsOwnerScoped(t *testing.T) {
 	b := testBackend(t)
 	um := b.DB
-	h := newHandler(b, "2.0.0", testDomain(t), nil)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
 	routes := h.routes()
 	id, _ := shareWithFiles(t, routes, "s", map[string]string{"a.txt": "data"})
 	defer h.dl.begin(id, metadb.DefaultAdminName)()
@@ -142,7 +142,7 @@ func TestShareDownloadsRouteIsOwnerScoped(t *testing.T) {
 // One question covers a whole bulk delete: the ids are summed, and the ones
 // nobody is reading cost nothing to ask about.
 func TestShareDownloadsRouteTotalsTheIDsAsked(t *testing.T) {
-	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
+	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
 	routes := h.routes()
 	first, _ := shareWithFiles(t, routes, "a", map[string]string{"a.txt": "data"})
 	second, _ := shareWithFiles(t, routes, "b", map[string]string{"b.txt": "data"})

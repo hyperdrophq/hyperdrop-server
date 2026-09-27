@@ -18,9 +18,6 @@ import (
 // provisioner distro-independent — no package manager, no toolchain, no
 // on-box RAM budget for a Go build.
 
-// SupportedArches are the Linux GOARCH values we cross-compile and bundle.
-var SupportedArches = []string{"amd64", "arm64"}
-
 // ArchFor maps `uname -m` output to a Go GOARCH. The error names what the
 // target reported, because "unsupported architecture" alone tells the user
 // nothing they can act on.
@@ -80,12 +77,11 @@ func LocateServerBinary(getenv func(string) string, goarch string) ([]byte, erro
 	// A repo checkout wins over the bundled binary, and the order matters.
 	//
 	// build-app-xcode.sh writes hyperdrop-server-linux-<arch>.gz next to the
-	// CLI, so with the old precedence anyone who edited server/ and ran
-	// `hyperdrop setup` from their checkout shipped the PREVIOUS build — every
-	// symptom pointing at code that was never deployed. Observed live: two
-	// consecutive deploys of a pre-fix server, caught only by comparing
-	// SHA-256s by hand. Standing in the source tree is an unambiguous
-	// statement that the source tree is what you mean.
+	// CLI, so if the bundled binary won, anyone who edited server/ and ran
+	// `hyperdrop setup` from their checkout would ship the PREVIOUS build,
+	// with every symptom pointing at code that was never deployed. Standing in
+	// the source tree is an unambiguous statement that the source tree is
+	// what you mean.
 	if looksLikeCheckout("server") {
 		return BuildServerBinary("server", goarch)
 	}

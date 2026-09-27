@@ -16,6 +16,22 @@ func toNSPtr(t *time.Time) any {
 	return toNS(*t)
 }
 
+// nullIfEmpty is s, or NULL when s is empty.
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// nullUnlessPositive is n, or NULL when n is zero or negative.
+func nullUnlessPositive(n int) any {
+	if n <= 0 {
+		return nil
+	}
+	return n
+}
+
 func fromNS(ns int64) time.Time { return time.Unix(0, ns).UTC() }
 
 func fromNSPtr(v sql.NullInt64) *time.Time {

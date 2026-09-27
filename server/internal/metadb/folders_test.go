@@ -14,8 +14,8 @@ func TestFoldersAreRecordsWithACapAndAnEmptinessRule(t *testing.T) {
 	if err != nil || len(got.Folders) != 1 {
 		t.Fatalf("add: %v, %v", got.Folders, err)
 	}
-	if got, _ = db.AddFolder(d.ID, "empty"); len(got.Folders) != 1 {
-		t.Fatal("re-adding is a no-op")
+	if _, err := db.AddFolder(d.ID, "empty"); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("re-adding: %v", err)
 	}
 	if _, err := db.AddFolder(d.ID, "docs/a.txt"); !errors.Is(err, ErrPathTaken) {
 		t.Fatalf("folder at a file: %v", err)
@@ -26,8 +26,14 @@ func TestFoldersAreRecordsWithACapAndAnEmptinessRule(t *testing.T) {
 	if _, err := db.AddFolder(d.ID, "../x"); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("bad path: %v", err)
 	}
-	if _, err := db.AddFolder(d.ID, "docs"); err != nil {
-		t.Fatal("a folder record over an existing tree is fine")
+	if _, err := db.AddFolder(d.ID, "docs"); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("a folder over an existing tree: %v", err)
+	}
+	if _, err := db.AddFolder(d.ID, "kept/inner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddFolder(d.ID, "kept"); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("a folder over a folder record beneath it: %v", err)
 	}
 	if _, err := db.RemoveFolder(d.ID, "docs"); !errors.Is(err, ErrFolderNotEmpty) {
 		t.Fatalf("remove non-empty: %v", err)

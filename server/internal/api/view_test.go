@@ -66,7 +66,7 @@ func TestLinkedViewShadowsStoredPathsAndAssignsSlugs(t *testing.T) {
 	}
 	b := testBackend(t)
 	b.Roots = roots
-	h := newHandler(b, "2.0.0", testDomain(t), nil)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
 
 	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "trip", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{filepath.Base(vol)}})
@@ -118,7 +118,7 @@ func TestLinkedViewMarksAMissingSourceUnavailable(t *testing.T) {
 	}
 	b := testBackend(t)
 	b.Roots = roots
-	h := newHandler(b, "2.0.0", testDomain(t), nil)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
 
 	d, err := b.DB.CreateShare(metadb.CreateOptions{Name: "gone", Owner: metadb.DefaultAdminName,
 		Folder: true, Sources: []string{"no-such-folder"}})

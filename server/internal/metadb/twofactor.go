@@ -36,7 +36,7 @@ func GenerateRecoveryCode() string {
 // NormalizeRecoveryCode strips spaces and dashes and upper-cases, so a code
 // typed with or without its dash matches.
 func NormalizeRecoveryCode(code string) string {
-	return strings.ToUpper(strings.NewReplacer(" ", "", "-", "").Replace(strings.TrimSpace(code)))
+	return strings.ToUpper(totp.Normalize(code))
 }
 
 func recoveryHash(code string) string {

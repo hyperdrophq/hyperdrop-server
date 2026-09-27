@@ -4,8 +4,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 
+	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/sharefs"
 )
 
@@ -88,22 +90,13 @@ func shareHasVideo(v shareView) bool {
 }
 
 func isVideoMime(mime string) bool {
-	mt, _, _ := strings.Cut(mime, ";")
-	return strings.HasPrefix(strings.TrimSpace(strings.ToLower(mt)), "video/")
+	return strings.HasPrefix(mimetype.BaseType(mime), "video/")
 }
 
 // isVideoExt catches a pending entry, whose Mime is only an extension guess
-// and may be empty until the bytes commit.
+// and may be empty until the bytes commit. The gallery's list decides.
 func isVideoExt(name string) bool {
-	i := strings.LastIndex(name, ".")
-	if i < 0 {
-		return false
-	}
-	switch strings.ToLower(name[i+1:]) {
-	case "mp4", "m4v", "mov", "webm", "mkv", "avi", "qt":
-		return true
-	}
-	return false
+	return videoExtensions[strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))]
 }
 
 // setPoster stores the share's link-preview image: PUT /api/shares/{id}/poster
@@ -136,7 +129,7 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, sharefs.ErrBadRequest):
 		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -158,7 +151,6 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Write(data)
 }
@@ -193,7 +185,6 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Robots-Tag", "noindex")
 	// Short, unlike the immutable static tiles: a replaced file should not
 	// leave a stale frame on a CDN for a week.

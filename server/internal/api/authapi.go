@@ -64,7 +64,7 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	ip, now := clientIP(r), time.Now()
 	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-		writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
+		writeLoginLockedOut(w)
 		return
 	}
 	var req struct {
@@ -87,15 +87,14 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	<-bcryptSem
 	switch {
 	case errors.Is(err, metadb.ErrInactive):
-		writeError(w, http.StatusForbidden, "account is disabled or expired")
+		writeRefusal(w, err)
 		return
 	case err != nil:
-		h.limits.login.fail(ip, now)
-		if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-			writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
+		if _, blocked := h.limits.login.failed(ip, now); blocked {
+			writeLoginLockedOut(w)
 			return
 		}
-		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		writeRefusal(w, metadb.ErrBadCredentials)
 		return
 	}
 	// The guarded mint: a password change landing between the Authenticate
@@ -103,30 +102,19 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	// authorized by the replaced password. The second factor is checked in
 	// that same critical section, so its spend cannot be raced.
 	token, err := h.db.MintTokenIfPasswordIs(u.Username, req.Label, u.PasswordHash, req.TOTP, now)
-	switch {
-	case errors.Is(err, metadb.ErrTOTPRequired):
-		// Not counted as a failure: the caller has not guessed anything yet.
-		// This does tell them the password was right, as every 2FA prompt
-		// anywhere does.
-		writeErrorCode(w, http.StatusUnauthorized, "totp-required",
-			"this account needs an authenticator code")
-		return
-	case errors.Is(err, metadb.ErrTOTPInvalid):
+	if err != nil {
 		// A wrong code counts exactly like a wrong password, so the per-IP
-		// lockout bounds code guessing at no extra cost.
-		h.limits.login.fail(ip, now)
-		if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-			writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
-			return
+		// lockout bounds code guessing at no extra cost. A MISSING code is
+		// not counted: the caller has not guessed anything yet (this does
+		// tell them the password was right, as every 2FA prompt anywhere
+		// does).
+		if errors.Is(err, metadb.ErrTOTPInvalid) {
+			if _, blocked := h.limits.login.failed(ip, now); blocked {
+				writeLoginLockedOut(w)
+				return
+			}
 		}
-		writeErrorCode(w, http.StatusUnauthorized, "totp-invalid",
-			"that authenticator code is wrong or already used")
-		return
-	case errors.Is(err, metadb.ErrBadCredentials):
-		writeError(w, http.StatusUnauthorized, "invalid username or password")
-		return
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	// Cleared only once the WHOLE login succeeded. Clearing it on the
@@ -136,6 +124,12 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
 
+// writeLoginLockedOut answers a login from an address the per-IP lockout
+// has blocked.
+func writeLoginLockedOut(w http.ResponseWriter) {
+	writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
+}
+
 // logout revokes the calling device token.
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
@@ -143,7 +137,7 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	for _, tok := range u.Tokens {
 		if tok.SHA256 == hash {
 			if err := h.db.RevokeToken(u.Username, tok.ID); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
+				writeRefusal(w, err)
 				return
 			}
 			break
@@ -200,7 +194,7 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.db.RevokeToken(u.Username, id); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -220,9 +214,10 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"currentPassword"`
 		// TOTP is required when the account has a second factor.
 		TOTP string `json:"totp"`
-		// SignOutOthers revokes every other device. ABSENT MEANS TRUE, which is
-		// what keeps an unstated request on the old behaviour, so a pointer
-		// rather than a bool: a plain one cannot tell "false" from "not sent".
+		// SignOutOthers revokes every other device. ABSENT MEANS TRUE, so a
+		// request that does not state it signs every other device out; a
+		// pointer rather than a bool, because a plain one cannot tell "false"
+		// from "not sent".
 		SignOutOthers *bool `json:"signOutOthers"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
@@ -231,15 +226,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	signOutOthers := req.SignOutOthers == nil || *req.SignOutOthers
-	if req.CurrentPassword == "" {
-		writeError(w, http.StatusBadRequest, "the current password is required")
-		return
-	}
-	bcryptSem <- struct{}{}
-	_, err = h.db.Authenticate(u.Username, req.CurrentPassword)
-	<-bcryptSem
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "the current password is wrong")
+	if !h.requireCurrentPassword(w, u.Username, req.CurrentPassword) {
 		return
 	}
 	if err := h.verifySecondFactor(w, u.Username, req.TOTP); err != nil {
@@ -250,7 +237,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	// client keeps the one it has.
 	if !signOutOthers {
 		if err := h.db.SetPasswordKeepingTokens(u.Username, req.Password); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeRefusal(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
@@ -268,12 +255,12 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := h.db.SetPassword(u.Username, req.Password); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	token, err := h.db.MintToken(u.Username, label)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "signedOutOthers": true})

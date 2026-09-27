@@ -27,6 +27,9 @@ type shareView struct {
 	LinkedState   map[string]linked.SourceState
 	LiveShare     bool
 	TotalBytes    int64
+	// ownerNoEmbed is the owner's no-embed setting as the public gate read
+	// it (visibleShareAnyVia); false on a view the gate did not produce.
+	ownerNoEmbed bool
 }
 
 // viewOf lifts a row into a view. A linked share's walk is the handler's
@@ -190,10 +193,6 @@ func (h *handler) linkedView(d metadb.Share, v *shareView) {
 			v.LinkedState = map[string]linked.SourceState{}
 		}
 		v.LinkedState[s.Path] = linked.SourceState{Revoked: &linked.RevokedState{At: *s.RevokedAt, Files: s.RevokedFiles}}
-	}
-	if h.roots == nil {
-		v.SourceMissing = true
-		return
 	}
 	specs := h.dbSpecs(d)
 	l, readable := linked.Compose(h.roots, specs, linked.MaxWalk)

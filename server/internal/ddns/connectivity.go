@@ -60,11 +60,7 @@ func (s *Store) change(f func(*State)) error {
 	next := s.st
 	next.Connectivity.Events = append([]Event(nil), s.st.Connectivity.Events...)
 	f(&next)
-	if err := s.write(next); err != nil {
-		return err
-	}
-	s.st = next
-	return nil
+	return s.commit(next)
 }
 
 func addEvent(c *Connectivity, at int64, kind, message string) {
@@ -130,11 +126,6 @@ func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 		u.backoffUntil = time.Time{}
 	}
 	return err
-}
-
-func (u *Updater) CheckNow(ctx context.Context) error {
-	// A manual retry respects a provider/registry deadline, too.
-	return u.Tick(ctx)
 }
 
 func (u *Updater) observe(ip string, now int64) error {

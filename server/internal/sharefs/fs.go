@@ -31,7 +31,7 @@ const (
 	// pending row it belonged to goes with it. Long enough that a closed
 	// laptop or a dropped connection still resumes mid-file, short enough
 	// that a transfer nobody will finish stops holding disk.
-	defaultAbandonedUpload = 3 * time.Hour
+	DefaultAbandonedUpload = 3 * time.Hour
 
 	// KindImport names the staging directory a bulk import of another
 	// volume's content writes into before the parts it produced are
@@ -39,22 +39,22 @@ const (
 	KindImport = "import-parts"
 )
 
-// AbandonedUploadWindow is that window, with HYPERDROP_ABANDONED_UPLOAD_TTL
-// overriding it (a Go duration such as "45m" or "12h"). An unparseable or
-// non-positive value is ignored rather than obeyed: a typo must not disable
-// the sweep that keeps the disk from filling.
-func AbandonedUploadWindow() time.Duration {
-	if v := os.Getenv("HYPERDROP_ABANDONED_UPLOAD_TTL"); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			return d
-		}
+// AbandonedUploadWindow is that window: the FS's AbandonedWindow, or
+// DefaultAbandonedUpload when it is not set.
+func (f *FS) AbandonedUploadWindow() time.Duration {
+	if f.AbandonedWindow > 0 {
+		return f.AbandonedWindow
 	}
-	return defaultAbandonedUpload
+	return DefaultAbandonedUpload
 }
 
 // FS is the file layer over one data directory.
 type FS struct {
 	dataDir string
+
+	// AbandonedWindow overrides DefaultAbandonedUpload (the operator's
+	// HYPERDROP_ABANDONED_UPLOAD_TTL); 0 keeps the default.
+	AbandonedWindow time.Duration
 
 	// ReservePercent is the share of the disk kept free for the system;
 	// uploads that would dip into it fail with ErrDiskFull. 0 disables it.

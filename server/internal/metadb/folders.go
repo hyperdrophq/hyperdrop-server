@@ -4,11 +4,15 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"time"
 
 	"hyperdrop/server/internal/shareid"
 )
 
+// AddFolder records one explicit folder at rel. A folder is always a NEW
+// name: a file at, above or beneath rel, or a folder record at or beneath
+// it, refuses with ErrPathTaken, because a client creating a folder is
+// asking for one that did not exist and a silent success would leave it
+// believing it made the name it typed.
 func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 	if !shareid.ValidRelPath(rel) {
 		return Share{}, fmt.Errorf("%w: folder %q", ErrBadRequest, rel)
@@ -18,42 +22,29 @@ func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 		if err != nil {
 			return err
 		}
+		beneath := likePrefix(rel) + "/%"
+		var taken bool
+		if err := tx.QueryRow(`SELECT
+			EXISTS(SELECT 1 FROM files WHERE share_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\'
+				OR substr(?2, 1, length(path) + 1) = path || '/'))
+			OR EXISTS(SELECT 1 FROM folders WHERE share_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\'))`,
+			shareID, rel, beneath).Scan(&taken); err != nil {
+			return err
+		}
+		if taken {
+			return pathTaken(rel)
+		}
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM files WHERE share_id = ? AND path = ?`, shareID, rel).Scan(&n); err != nil {
-			return err
-		}
-		if n > 0 {
-			return fmt.Errorf("%w: %s", ErrPathTaken, rel)
-		}
-		if err := tx.QueryRow(`SELECT count(*) FROM files WHERE share_id = ? AND substr(?, 1, length(path) + 1) = path || '/'`, shareID, rel).Scan(&n); err != nil {
-			return err
-		}
-		if n > 0 {
-			return fmt.Errorf("%w: %s", ErrPathTaken, rel)
-		}
 		if err := tx.QueryRow(`SELECT count(*) FROM folders WHERE share_id = ?`, shareID).Scan(&n); err != nil {
 			return err
 		}
-		var exists int
-		if err := tx.QueryRow(`SELECT count(*) FROM folders WHERE share_id = ? AND path = ?`, shareID, rel).Scan(&exists); err != nil {
+		if n >= MaxFolders {
+			return ErrTooManyFolders
+		}
+		if _, err := tx.Exec(`INSERT INTO folders(share_id, path) VALUES(?, ?)`, shareID, rel); err != nil {
 			return err
 		}
-		if exists == 0 {
-			if n >= MaxFolders {
-				return ErrTooManyFolders
-			}
-			if _, err := tx.Exec(`INSERT INTO folders(share_id, path) VALUES(?, ?)`, shareID, rel); err != nil {
-				return err
-			}
-			now := time.Now()
-			if err := touch(tx, shareID, now); err != nil {
-				return err
-			}
-			if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-				return err
-			}
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
@@ -84,16 +75,9 @@ func (db *DB) RemoveFolder(shareID, rel string) (d Share, err error) {
 			return err
 		}
 		if k, _ := res.RowsAffected(); k == 0 {
-			return fmt.Errorf("%w: folder %s", ErrNotFound, rel)
+			return notFound("folder " + rel)
 		}
-		now := time.Now()
-		if err := touch(tx, shareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return

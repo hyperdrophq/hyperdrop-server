@@ -1,13 +1,10 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	"golang.org/x/text/unicode/norm"
 
-	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -16,7 +13,7 @@ import (
 // sanitized share. A name the share's source lists is refused exactly as an
 // upload there would be.
 func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
-	v, _, ok := h.ownedShare(w, r)
+	v, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
 	}
@@ -31,53 +28,22 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
-	if v.Inbox {
-		writeErrorCode(w, http.StatusBadRequest, "receive", "an inbox holds no folders")
+	if err := v.contentEditRefusal(editAddFolder); err != nil {
+		writeRefusal(w, err)
 		return
 	}
-	if v.Text {
-		writeErrorCode(w, http.StatusConflict, "text-share", "a text share holds one file and takes no folders")
-		return
-	}
-	if h.refuseSourceName(w, v, rel) {
-		return
-	}
-	if msg := folderTaken(v, rel); msg != "" {
-		writeErrorCode(w, http.StatusBadRequest, "path-taken", msg)
+	// A name the source lists is the linked half of "the name is taken";
+	// the rows answer for stored files and folder records.
+	if err := h.sourceNameRefusal(v, rel); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	out, err := h.db.AddFolder(v.ID, rel)
 	if err != nil {
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
-}
-
-// folderTaken answers why the share cannot take a new folder at rel, or ""
-// when it can: a file STANDS there, or the folder already exists through a
-// record of its own or through an entry beneath it. The rows take a second
-// record over an existing tree without complaint; the route does not,
-// because a client creating a folder is asking for a NEW one and a silent
-// success would leave it believing it made the name it typed. A file ABOVE
-// rel is the rows' own refusal.
-func folderTaken(v shareView, rel string) string {
-	for _, f := range v.Files {
-		if f.Path == rel {
-			return rel + " is a file"
-		}
-	}
-	for _, f := range v.Files {
-		if linked.Under(f.Path, rel) {
-			return "folder " + rel + " exists"
-		}
-	}
-	for _, d := range v.Folders {
-		if linked.Under(d, rel) {
-			return "folder " + rel + " exists"
-		}
-	}
-	return ""
 }
 
 // deleteFolder removes the explicit folder records at a path and beneath
@@ -93,17 +59,14 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
-	if v.Inbox {
-		writeErrorCode(w, http.StatusBadRequest, "receive", "an inbox holds no folders")
+	if err := v.contentEditRefusal(editDeleteFolder); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	out, err := h.db.RemoveFolder(v.ID, rel)
-	switch {
-	case errors.Is(err, metadb.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "folder not found")
-	case err != nil:
-		writeDBError(w, err)
-	default:
-		writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
+	if err != nil {
+		writeRefusal(w, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
 }

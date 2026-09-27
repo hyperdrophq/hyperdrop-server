@@ -20,7 +20,6 @@ func (h *handler) ddnsOut() map[string]any {
 	if st.Name == "" || st.Pending {
 		out["name"] = st.Name
 		if st.Pending && st.Enrollment != nil {
-			out["name"] = st.Name
 			out["enrollment"] = map[string]any{"approvalURL": st.Enrollment.ApprovalURL, "expiresAt": st.Enrollment.ExpiresAt}
 		}
 		// A refused claim leaves nothing in the ddns state to attach a reason to,
@@ -72,7 +71,8 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	if req.Replace {
 		choose = h.ddns.Replace
 	}
-	// Keep retries alive even when the first claim or publication fails.
+	// Periodic address monitoring runs once this request is done, whether
+	// the claim succeeded or not: a failed claim or publication is retried.
 	defer h.ddns.Start(context.Background())
 	if err := choose(ctx, req.Name, h.fs.ServerID()); err != nil {
 		var serviceErr *ddns.ServiceError
@@ -95,9 +95,6 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, claimErrorStatus(err), err.Error())
 		return
 	}
-
-	// Resume periodic address monitoring after connection.
-	h.ddns.Start(context.Background())
 	writeJSON(w, http.StatusOK, h.ddnsOut())
 }
 

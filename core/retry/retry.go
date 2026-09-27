@@ -4,7 +4,7 @@
 // Its own package because the two users have nothing else in common:
 // core/api retries an interrupted upload, core/provision retries a step of a
 // remote install, and neither should import the other to agree on how long to
-// wait. Same reasoning as core/relpath and core/credfields.
+// wait. Same reasoning as core/relpath.
 package retry
 
 import "time"

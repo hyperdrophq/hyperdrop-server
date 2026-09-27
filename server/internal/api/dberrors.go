@@ -8,58 +8,105 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-// dbErrStatus maps a metadb or sharefs error onto the status, the
-// machine-readable code and the message a route reports. One table, so the
-// single-file upload, the batch upload and every edit answer alike.
-func dbErrStatus(err error) (status int, code, msg string) {
-	switch {
-	case errors.Is(err, metadb.ErrNotFound), errors.Is(err, sharefs.ErrNotFound):
-		return http.StatusNotFound, "not-found", "share not found"
-	case errors.Is(err, metadb.ErrQuota):
-		return http.StatusInsufficientStorage, "quota", err.Error()
-	case errors.Is(err, metadb.ErrInboxFull):
-		return http.StatusRequestEntityTooLarge, "receive-full", err.Error()
-	case errors.Is(err, metadb.ErrPathTaken):
-		return http.StatusBadRequest, "path-taken", err.Error()
-	case errors.Is(err, metadb.ErrTooManyFolders):
-		return http.StatusBadRequest, "too-many-folders", "this share holds as many folders as it can"
-	case errors.Is(err, metadb.ErrFolderNotEmpty):
-		return http.StatusConflict, "not-empty", "the folder still holds files"
-	case errors.Is(err, metadb.ErrIntoItself):
-		return http.StatusBadRequest, "into-itself", "a folder cannot move into itself"
-	case errors.Is(err, metadb.ErrMovePending):
-		return http.StatusConflict, "share-incomplete", "a file still uploading cannot be moved"
-	case errors.Is(err, metadb.ErrNotASource):
-		return http.StatusBadRequest, "not-a-source", err.Error()
-	case errors.Is(err, metadb.ErrLinkedFilterTooBig):
-		return http.StatusRequestEntityTooLarge, "linked-filter-too-big", err.Error()
-	case errors.Is(err, metadb.ErrTextShare):
-		return http.StatusConflict, "text-share", err.Error()
-	case errors.Is(err, metadb.ErrConflict):
-		return http.StatusConflict, "conflict", err.Error()
-	case errors.Is(err, metadb.ErrBadRequest), errors.Is(err, sharefs.ErrBadRequest):
-		return http.StatusBadRequest, "", err.Error()
-	case errors.Is(err, sharefs.ErrDiskFull), errors.Is(err, sharefs.ErrNoSpace):
-		return http.StatusInsufficientStorage, "no-space", err.Error()
-	case errors.Is(err, sharefs.ErrReadOnly):
-		return http.StatusConflict, "read-only", err.Error()
-	default:
-		return http.StatusInternalServerError, "", err.Error()
+// refusal is how a route turns a request away: the HTTP status, the
+// machine-readable code ("" when the refusal has none) and the message. It is
+// an error, so a rule that can refuse returns one and the handler that asked
+// writes it with writeRefusal, wherever in the call chain the rule sits.
+type refusal struct {
+	status int
+	code   string
+	msg    string
+}
+
+func (r *refusal) Error() string { return r.msg }
+
+// refuse builds a refusal.
+func refuse(status int, code, msg string) error {
+	return &refusal{status: status, code: code, msg: msg}
+}
+
+// refusalOf is the one table from an error to the answer a route gives: a
+// refusal answers as itself, a metadb or sharefs sentinel through the rows
+// below, and anything else is a 500 carrying the error's text. One table, so
+// the single-file upload, the batch upload, every edit and every account
+// route answer alike.
+func refusalOf(err error) *refusal {
+	var r *refusal
+	if errors.As(err, &r) {
+		return r
 	}
+	status, code, msg := http.StatusInternalServerError, "", err.Error()
+	switch {
+	// metadb names what is missing ("file a/b.txt not found"), so its
+	// message is relayed; sharefs names nothing, and the share is what the
+	// caller asked about.
+	case errors.Is(err, metadb.ErrNotFound):
+		status, code = http.StatusNotFound, "not-found"
+	case errors.Is(err, sharefs.ErrNotFound):
+		status, code, msg = http.StatusNotFound, "not-found", "share not found"
+	case errors.Is(err, metadb.ErrQuota):
+		status, code = http.StatusInsufficientStorage, "quota"
+	case errors.Is(err, metadb.ErrInboxFull):
+		status, code = http.StatusRequestEntityTooLarge, "receive-full"
+	case errors.Is(err, metadb.ErrPathTaken):
+		status, code = http.StatusBadRequest, "path-taken"
+	case errors.Is(err, metadb.ErrTooManyFolders):
+		status, code, msg = http.StatusBadRequest, "too-many-folders", "this share holds as many folders as it can"
+	case errors.Is(err, metadb.ErrFolderNotEmpty):
+		status, code, msg = http.StatusConflict, "not-empty", "the folder still holds files"
+	case errors.Is(err, metadb.ErrIntoItself):
+		status, code, msg = http.StatusBadRequest, "into-itself", "a folder cannot move into itself"
+	case errors.Is(err, metadb.ErrMovePending):
+		status, code, msg = http.StatusConflict, "share-incomplete", "a file still uploading cannot be moved"
+	case errors.Is(err, metadb.ErrNotASource):
+		status, code = http.StatusBadRequest, "not-a-source"
+	case errors.Is(err, metadb.ErrLinkedFilterTooBig):
+		status, code = http.StatusRequestEntityTooLarge, "linked-filter-too-big"
+	case errors.Is(err, metadb.ErrTextShare):
+		status, code = http.StatusConflict, "text-share"
+	case errors.Is(err, metadb.ErrUserNotFound):
+		status, code = http.StatusNotFound, "user-not-found"
+	case errors.Is(err, metadb.ErrExists):
+		status, code = http.StatusConflict, "user-exists"
+	case errors.Is(err, metadb.ErrBadName):
+		status, code = http.StatusBadRequest, "bad-name"
+	case errors.Is(err, metadb.ErrBadCredentials):
+		status, code = http.StatusUnauthorized, "bad-credentials"
+	case errors.Is(err, metadb.ErrInactive):
+		// Coded, because clients must tell THIS 403 apart from the admin
+		// gate's: a long-poll host treats a disabled account as permanent
+		// and stops respawning, and it must never do that for a mere
+		// permission refusal.
+		status, code = http.StatusForbidden, "account-disabled"
+	case errors.Is(err, metadb.ErrTOTPRequired):
+		status, code, msg = http.StatusUnauthorized, "totp-required", "this account needs an authenticator code"
+	case errors.Is(err, metadb.ErrTOTPInvalid):
+		status, code, msg = http.StatusUnauthorized, "totp-invalid", "that authenticator code is wrong or already used"
+	case errors.Is(err, metadb.ErrTOTPNotPending):
+		status, code = http.StatusConflict, "totp-not-pending"
+	case errors.Is(err, metadb.ErrTOTPAlreadyOn):
+		status, code = http.StatusConflict, "totp-already-on"
+	case errors.Is(err, metadb.ErrTOTPOff):
+		status, code = http.StatusConflict, "totp-off"
+	case errors.Is(err, metadb.ErrConflict):
+		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, metadb.ErrBadRequest), errors.Is(err, sharefs.ErrBadRequest):
+		status = http.StatusBadRequest
+	case errors.Is(err, sharefs.ErrDiskFull), errors.Is(err, sharefs.ErrNoSpace):
+		status, code = http.StatusInsufficientStorage, "no-space"
+	case errors.Is(err, sharefs.ErrReadOnly):
+		status, code = http.StatusConflict, "read-only"
+	}
+	return &refusal{status: status, code: code, msg: msg}
 }
 
-// writeDBError answers a metadb or sharefs error through dbErrStatus.
-func writeDBError(w http.ResponseWriter, err error) {
-	status, code, msg := dbErrStatus(err)
-	writeRefusal(w, status, code, msg)
-}
-
-// writeRefusal answers a status, a machine-readable code and a message a
-// handler has already worked out, with or without the code.
-func writeRefusal(w http.ResponseWriter, status int, code, msg string) {
-	if code != "" {
-		writeErrorCode(w, status, code, msg)
+// writeRefusal answers err through refusalOf: the one writer for every
+// refusal a route gives, coded or not.
+func writeRefusal(w http.ResponseWriter, err error) {
+	r := refusalOf(err)
+	if r.code != "" {
+		writeErrorCode(w, r.status, r.code, r.msg)
 		return
 	}
-	writeError(w, status, msg)
+	writeError(w, r.status, r.msg)
 }

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"log"
 	"net/http"
 	"strings"
 )
@@ -48,9 +47,7 @@ func (w *brandedNotFoundWriter) Write(p []byte) (int, error) {
 		// the status. Consume that stale body after replacing it.
 		return len(p), nil
 	}
-	if !w.wrote {
-		w.wrote = true
-	}
+	w.wrote = true
 	return w.w.Write(p)
 }
 
@@ -71,14 +68,9 @@ func (h *handler) brandedNotFound(next http.HandlerFunc) http.HandlerFunc {
 var notFoundTmpl = page("not-found", "notfound.html")
 
 func (h *handler) notFoundPage(w http.ResponseWriter, r *http.Request) {
-	noIndex(w)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusNotFound)
+	tmpl := notFoundTmpl
 	if r.Method == http.MethodHead {
-		return
+		tmpl = nil
 	}
-	if err := notFoundTmpl.Execute(w, nil); err != nil {
-		log.Printf("404 page: %v", err)
-	}
+	renderPage(w, http.StatusNotFound, true, tmpl, nil)
 }

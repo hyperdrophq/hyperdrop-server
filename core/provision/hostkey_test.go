@@ -3,6 +3,7 @@ package provision
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net"
 	"path/filepath"
 	"strings"
@@ -93,7 +94,7 @@ func TestChangedHostKeyIsRefused(t *testing.T) {
 		t.Fatal("a changed host key was accepted")
 	}
 	var changed *HostKeyChangedError
-	if !asHostKeyChanged(err, &changed) {
+	if !errors.As(err, &changed) {
 		t.Fatalf("err = %v (%T), want *HostKeyChangedError", err, err)
 	}
 	if changed.Expected != ssh.FingerprintSHA256(first) || changed.Got != ssh.FingerprintSHA256(second) {
@@ -154,15 +155,6 @@ func TestPinnedFingerprintMustMatchOnFirstContact(t *testing.T) {
 	hk2.Pin = ssh.FingerprintSHA256(key)
 	if err := hk2.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key); err != nil {
 		t.Errorf("matching pin refused: %v", err)
-	}
-}
-
-// Not verifying at all is what the finding was about, so the escape hatch has
-// to be explicit and must not be reachable by accident.
-func TestVerificationCannotBeSkippedByDefault(t *testing.T) {
-	hk := newHostKeys(t)
-	if hk.Insecure {
-		t.Error("host key verification is off by default")
 	}
 }
 

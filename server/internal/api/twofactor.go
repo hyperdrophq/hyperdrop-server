@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -18,11 +17,8 @@ const totpIssuer = "HyperDrop"
 // someone with accounts on two HyperDrop servers sees two distinguishable
 // rows rather than two identical ones.
 func (h *handler) totpAccount(name string) string {
-	if d := h.dom.Current(); d != "" {
-		return name + "@" + d
-	}
-	if h.dom.IP != "" {
-		return name + "@" + h.dom.IP
+	if id := h.dom.Identity(); id != "" {
+		return name + "@" + id
 	}
 	return name
 }
@@ -71,15 +67,8 @@ func (h *handler) requireCurrentPassword(w http.ResponseWriter, name, password s
 // itself, returning non-nil when the caller must stop.
 func (h *handler) verifySecondFactor(w http.ResponseWriter, name, code string) error {
 	err := h.db.VerifySecondFactor(name, code, time.Now())
-	switch {
-	case errors.Is(err, metadb.ErrTOTPRequired):
-		writeErrorCode(w, http.StatusUnauthorized, "totp-required",
-			"this account needs an authenticator code")
-	case errors.Is(err, metadb.ErrTOTPInvalid):
-		writeErrorCode(w, http.StatusUnauthorized, "totp-invalid",
-			"that authenticator code is wrong or already used")
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err != nil {
+		writeRefusal(w, err)
 	}
 	return err
 }
@@ -115,12 +104,8 @@ func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	secret, err := h.db.StartTOTP(u.Username)
-	if errors.Is(err, metadb.ErrTOTPAlreadyOn) {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	account := h.totpAccount(u.Username)
@@ -141,16 +126,8 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, time.Now())
-	switch {
-	case errors.Is(err, metadb.ErrTOTPNotPending):
-		writeError(w, http.StatusConflict, "no two-factor enrollment is in progress")
-		return
-	case errors.Is(err, metadb.ErrTOTPInvalid):
-		writeErrorCode(w, http.StatusUnauthorized, "totp-invalid",
-			"that authenticator code is wrong or already used")
-		return
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "recoveryCodes": codes})
@@ -177,7 +154,7 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.db.DisableTOTP(u.Username); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
@@ -192,7 +169,7 @@ func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !u.TwoFactorEnabled() {
-		writeError(w, http.StatusConflict, "two-factor authentication is not enabled")
+		writeRefusal(w, metadb.ErrTOTPOff)
 		return
 	}
 	if !h.requireCurrentPassword(w, u.Username, body.CurrentPassword) {
@@ -203,7 +180,7 @@ func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 	}
 	codes, err := h.db.ResetRecoveryCodes(u.Username)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"recoveryCodes": codes})
@@ -225,11 +202,11 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.db.User(name); err != nil {
-		writeError(w, http.StatusNotFound, "user not found")
+		writeRefusal(w, err)
 		return
 	}
 	if err := h.db.DisableTOTP(name); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"username": name, "enabled": false})

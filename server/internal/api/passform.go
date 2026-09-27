@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -150,17 +149,16 @@ var passwordFormTmpl = page("pw", "password.html")
 // It must be ABSOLUTE whenever this form is rendered on the FILE origin,
 // which is the common case: a single-file share's links are /view and
 // /download, both served from files.<domain>, and the gate renders the form in
-// place there. A relative action resolved against that origin, where /unlock
-// is pinned away, and Misrouted 404s anything that is not a GET, so entering
-// the correct password answered
-// 404. Regression case: POST to the file origin 404,
-// POST to the app origin 303.
+// place there. A relative action would resolve against that origin, where
+// /unlock is pinned away and anything that is not a GET is misrouted to 404,
+// so even the correct password would answer 404. The POST must reach the app
+// origin, which answers 303.
 //
 // A server with no domain has no split and no absolute host to name, so the
 // relative form is both correct and the only option there.
 func (h *handler) passwordFormAction(r *http.Request, id string) string {
 	rel := "/unlock/" + url.PathEscape(id)
-	o := OriginsFor(h.dom.Current())
+	o := h.origins()
 	if o.App == "" || o.File == "" || !strings.EqualFold(hostOnly(r.Host), o.File) {
 		return rel
 	}
@@ -168,18 +166,13 @@ func (h *handler) passwordFormAction(r *http.Request, id string) string {
 }
 
 func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id, next, errMsg string, code int) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	noIndex(w)
 	// The form is a page response: the browser that answers it carries the
 	// cookie onto the page it unlocks.
 	h.mintVisitor(w, r)
-	w.WriteHeader(code)
-	if err := passwordFormTmpl.Execute(w, map[string]any{
+	renderPage(w, code, false, passwordFormTmpl, map[string]any{
 		"ID": id, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, id).tags(),
 		"Action": h.passwordFormAction(r, id),
-	}); err != nil {
-		log.Printf("password form: %v", err)
-	}
+	})
 }
 
 var lockedOutTmpl = page("locked", "lockedout.html")
@@ -197,9 +190,5 @@ func (h *handler) renderLockedOut(w http.ResponseWriter, until, now time.Time) {
 	} else {
 		wait = "a minute"
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusTooManyRequests)
-	if err := lockedOutTmpl.Execute(w, map[string]string{"Wait": wait}); err != nil {
-		log.Printf("lockout page: %v", err)
-	}
+	renderPage(w, http.StatusTooManyRequests, false, lockedOutTmpl, map[string]string{"Wait": wait})
 }

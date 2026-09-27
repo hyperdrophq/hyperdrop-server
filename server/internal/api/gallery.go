@@ -44,11 +44,17 @@ type galleryItem struct {
 // which is 200 extra round trips on a page whose whole job is showing 200
 // pictures. A server with no domain has no split and no host to name.
 func (h *handler) payloadURL(p string) string {
+	return h.payloadBase() + p
+}
+
+// payloadBase is what payloadURL puts in front of a root-relative path:
+// "https://files.<domain>", or "" when there is no origin split.
+func (h *handler) payloadBase() string {
 	o := h.origins()
 	if !o.Split() {
-		return p
+		return ""
 	}
-	return "https://" + o.File + p
+	return "https://" + o.File
 }
 
 // galleryItems joins the share's files with the two sidecars. Both sidecar
@@ -63,6 +69,7 @@ func (h *handler) galleryItems(v shareView) []galleryItem {
 	if err != nil {
 		thumbs = map[string]bool{}
 	}
+	base := h.payloadBase()
 	out := make([]galleryItem, 0, len(v.Files))
 	for _, f := range v.Files {
 		name := path.Base(f.Path)
@@ -72,14 +79,14 @@ func (h *handler) galleryItems(v shareView) []galleryItem {
 			// viewURL, not a hand-built /view: an HTML file in a gallery's
 			// file list opens by PATH like it does in the listing, so its
 			// relative references resolve. Every other kind gets /view.
-			View: h.payloadURL(viewURL(v, f, "")),
-			Down: h.payloadURL("/download/" + v.ID + "/" + f.Slug),
+			View: base + viewURL(v, f, ""),
+			Down: base + "/download/" + v.ID + "/" + f.Slug,
 		}
 		if f.Path != name {
 			it.Path = f.Path
 		}
 		if thumbs[f.Slug] {
-			it.Thumb = h.payloadURL("/thumb/" + v.ID + "/" + f.Slug)
+			it.Thumb = base + "/thumb/" + v.ID + "/" + f.Slug
 		}
 		if m, ok := meta[f.Slug]; ok {
 			it.W, it.H, it.MS = m.Width, m.Height, m.DurationMS
@@ -125,9 +132,7 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, v shareVie
 	if title == "" {
 		title = fmt.Sprintf("%d files", count)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	noIndex(w)
-	galleryTmpl.Execute(w, galleryData{
+	renderPage(w, 0, false, galleryTmpl, galleryData{
 		ID: v.ID, Title: title, Count: count, TotalSize: humanSize(total),
 		Items:    template.JS(data),
 		ZipURL:   h.payloadURL("/zip/" + v.ID),

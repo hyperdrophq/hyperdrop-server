@@ -125,7 +125,7 @@ func TestDueScheduledChangesAreApplied(t *testing.T) {
 
 func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 	x := setup(t)
-	window := sharefs.AbandonedUploadWindow()
+	window := sharefs.DefaultAbandonedUpload
 	d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "dead", Size: 4}, {Path: "live", Size: 4}, {Path: "never", Size: 4}}})
 	if _, err := x.fs.Append(d.ID, "dead", strings.NewReader("ab"), 0, 4, "s"); err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 // gives up on the row removes that file with it.
 func TestAStalledRowLosesTheFileItNames(t *testing.T) {
 	x := setup(t)
-	window := sharefs.AbandonedUploadWindow()
+	window := sharefs.DefaultAbandonedUpload
 	d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "stray", Size: 5}}})
 	// A committed file keeps the share off the empty sweep, so what the
 	// stalled sweep did to the pending row stays readable on disk.
@@ -292,7 +292,7 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 	if res := x.pass(x.now); res.Empty != 0 {
 		t.Fatalf("inside the grace: %+v", res)
 	}
-	window := sharefs.AbandonedUploadWindow()
+	window := sharefs.DefaultAbandonedUpload
 	backdatePart(t, x, empty.ID, "p", time.Now().Add(-2*window))
 	res := x.pass(x.now.Add(2 * window))
 	if res.EmptyErr != nil || res.Empty != 1 {

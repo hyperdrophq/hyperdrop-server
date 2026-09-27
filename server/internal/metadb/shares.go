@@ -295,10 +295,7 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 		if created.IsZero() {
 			created = now
 		}
-		var pw any
-		if o.PasswordHash != "" {
-			pw = o.PasswordHash
-		}
+		pw := nullIfEmpty(o.PasswordHash)
 		if _, err := tx.Exec(`INSERT INTO shares(id, owner, name, name_lower, folder, entry, media, listing, inbox, text, note,
 			max_bytes, max_files, password_hash, created_at, expires_at)
 			VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -365,8 +362,8 @@ func (o UpdateOptions) editsFields() bool {
 
 // applyUpdate writes o onto the row inside tx. The opens-as CHECK constraint
 // enforces one View answer on the resulting state; its failure is reported
-// as ErrBadRequest.
-func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
+// as ErrBadRequest. h is the share's head, read in the same transaction.
+func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.Time) error {
 	set := func(col string, v any) error {
 		_, err := tx.Exec(`UPDATE shares SET `+col+` = ? WHERE id = ?`, v, id)
 		return err
@@ -377,10 +374,7 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 		}
 	}
 	if o.SetPassword {
-		var pw any
-		if o.PasswordHash != "" {
-			pw = o.PasswordHash
-		}
+		pw := nullIfEmpty(o.PasswordHash)
 		if _, err := tx.Exec(`UPDATE shares SET password_hash = ?, password_gen = password_gen + 1 WHERE id = ?`, pw, id); err != nil {
 			return err
 		}
@@ -404,14 +398,8 @@ func applyUpdate(tx *sql.Tx, id string, o UpdateOptions, now time.Time) error {
 	if o.SetEntry && o.Entry != "" && !shareid.ValidRelPath(o.Entry) {
 		return fmt.Errorf("%w: entry %q", ErrBadRequest, o.Entry)
 	}
-	if o.SetEntry || o.SetMedia || o.SetListing {
-		var text bool
-		if err := tx.QueryRow(`SELECT text FROM shares WHERE id = ?`, id).Scan(&text); err != nil {
-			return err
-		}
-		if text {
-			return ErrTextShare
-		}
+	if (o.SetEntry || o.SetMedia || o.SetListing) && h.text {
+		return ErrTextShare
 	}
 	if err := setOpens(tx, id, o); err != nil {
 		return checkErr(err)
@@ -483,7 +471,7 @@ func updateShare(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Share, 
 	if err != nil {
 		return Share{}, err
 	}
-	if err := applyUpdate(tx, id, o, now); err != nil {
+	if err := applyUpdate(tx, id, h, o, now); err != nil {
 		return Share{}, err
 	}
 	if err := recordChange(tx, h.owner, id, false, now); err != nil {
@@ -502,13 +490,6 @@ func (db *DB) UpdateShare(id string, o UpdateOptions) (d Share, err error) {
 		return uerr
 	})
 	return
-}
-
-// MarkSeen moves the owner's read watermark forward, never back.
-func (db *DB) MarkSeen(id string, at time.Time) error {
-	t := at
-	_, err := db.UpdateShare(id, UpdateOptions{SeenAt: &t})
-	return err
 }
 
 // Expired lists shares whose expiry has passed. The partial index makes this

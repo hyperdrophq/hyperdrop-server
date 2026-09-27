@@ -1,10 +1,8 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
-	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -23,23 +21,20 @@ func (h *handler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
 	}
-	if v.Text {
-		writeErrorCode(w, http.StatusConflict, "text-share", "a text share keeps its one file: replace it instead of removing it")
+	if err := v.contentEditRefusal(editDeleteFile); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	// A linked entry lives on the server's own disk: the share can let go
 	// of the source, never delete the file. A stored file beside it deletes as ever.
 	if f, held := v.FileByPath(rel); held && f.Linked {
-		h.refuseLinked(w, v)
+		writeRefusal(w, errShareLinked)
 		return
 	}
 	out, err := h.removeFiles(v.ID, []string{rel})
-	switch {
-	case errors.Is(err, metadb.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "file not found")
-	case err != nil:
-		writeDBError(w, err)
-	default:
-		writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
+	if err != nil {
+		writeRefusal(w, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
 }

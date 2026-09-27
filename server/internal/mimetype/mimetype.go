@@ -35,13 +35,13 @@ func ByName(name string) string {
 	return mime.TypeByExtension(path.Ext(name))
 }
 
-// baseType strips the parameters and lowercases what is left. Deliberately not
-// mime.ParseMediaType: that allocates a params map unconditionally and neither
-// caller below reads the params, so at the listing ceiling (500 rows x 100
-// files, via toFileOut) it was 50,000 throwaway maps per GET /api/shares.
+// BaseType strips the parameters and lowercases what is left. Deliberately not
+// mime.ParseMediaType: that allocates a params map unconditionally and no
+// caller reads the params, so at the listing ceiling (500 rows x 100 files,
+// via toFileOut) it would be 50,000 throwaway maps per GET /api/shares.
 // Anything without a "/" is not a media type and reads as empty, which every
 // caller treats as "no".
-func baseType(mimeType string) string {
+func BaseType(mimeType string) string {
 	mt, _, _ := strings.Cut(mimeType, ";")
 	mt = strings.ToLower(strings.TrimSpace(mt))
 	if !strings.Contains(mt, "/") {
@@ -54,7 +54,7 @@ func baseType(mimeType string) string {
 // else downloads either way, so a View link would be meaningless. Empty or
 // unparseable MIME is not viewable.
 func Viewable(mimeType string) bool {
-	mt := baseType(mimeType)
+	mt := BaseType(mimeType)
 	switch {
 	case strings.HasPrefix(mt, "image/"),
 		strings.HasPrefix(mt, "video/"),
@@ -113,7 +113,7 @@ var galleryPlayable = map[string]bool{
 // with nothing sniffed yet) is not playable, so a share still uploading
 // refuses rather than guesses.
 func GalleryPlayable(mimeType string) bool {
-	return galleryPlayable[baseType(mimeType)]
+	return galleryPlayable[BaseType(mimeType)]
 }
 
 // textish are the non-text/* types whose bytes are still markup, source or
@@ -143,7 +143,7 @@ var textish = map[string]bool{
 // PDF is deliberately absent even though it is Viewable, because its streams are
 // already deflated.
 func Compressible(mimeType string) bool {
-	mt := baseType(mimeType)
+	mt := BaseType(mimeType)
 	if strings.HasPrefix(mt, "text/") || textish[mt] {
 		return true
 	}

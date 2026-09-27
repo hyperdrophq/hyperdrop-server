@@ -137,11 +137,12 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	// The whole share is about to stream: count it for the same reason
 	// serveFile does, and skip the owner's own pull for the same reason
 	// (see downloads).
-	if !h.ownersOwnRead(r, v) {
+	owned := h.bearerOwns(r, v)
+	if !owned {
 		defer h.dl.begin(v.ID, v.Owner)()
 	}
 	if v.LiveShare {
-		if !h.ownersOwnRead(r, v) && h.liveShareReg.Online(v.ID) {
+		if !owned && h.liveShareReg.Online(v.ID) {
 			h.recordVisit(v, h.visitorToken(r))
 		}
 		h.serveLiveShareZip(w, r, v, dir)
@@ -153,7 +154,7 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		h.renderWaiting(w, v, nil, false)
 		return
 	}
-	if !h.ownersOwnRead(r, v) {
+	if !owned {
 		h.recordVisit(v, h.visitorToken(r))
 	}
 	if !zipSem.acquire(r.Context(), v.Owner) {

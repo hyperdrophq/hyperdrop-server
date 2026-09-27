@@ -22,11 +22,10 @@ const Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 // AdminLength is 22 characters, about 129 bits.
 //
-// It replaced 64 hex characters (256 bits), which was not weak but was
-// overbuilt in the wrong dimension: hex spends 4 bits a character where base58
-// spends 5.86, so the length bought nothing. 22 clears the 128-bit convention
-// expected of a root-equivalent credential at a third of the length, and the
-// password is generated into a password manager rather than typed.
+// Base58 spends 5.86 bits a character where hex spends 4, so 22 clears the
+// 128-bit convention expected of a root-equivalent credential at a third of
+// the length hex would need, and the password is generated into a password
+// manager rather than typed.
 const AdminLength = 22
 
 // Admin returns a fresh admin password.

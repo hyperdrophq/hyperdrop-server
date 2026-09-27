@@ -631,7 +631,7 @@ func shareIDsOf(t *testing.T, db *metadb.DB) []string {
 func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
-	h := newHandler(b, "2.0.0", testDomain(t), nil)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
 	h.liveSharePollPark = 50 * time.Millisecond
 	mux := h.routes()
 	sharesDir := filepath.Join(dir, "shares")

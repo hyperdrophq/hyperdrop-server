@@ -1,14 +1,12 @@
 package linked
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func listed(roots []Root, name string) bool {
-	for _, r := range roots {
-		if r.Name == name {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(roots, func(r Root) bool { return r.Name == name })
 }
 
 func rootOf(rel string) string {

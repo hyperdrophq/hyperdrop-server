@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -34,41 +35,53 @@ type linkOpens struct {
 	Text bool
 }
 
-// refuse names the pair of answers that cannot both be given, or "" when at
-// most one was.
+// refuse answers the 400 naming the pair of answers that cannot both be
+// given, or nil when at most one was.
 //
 // The wording is per PAIR on purpose. "a gallery is not a file listing" tells
 // the caller which two of the fields it sent collided; a single "pass one"
 // would leave them to work out which.
-func (o linkOpens) refuse() string {
+func (o linkOpens) refuse() error {
+	msg := ""
 	switch {
 	case o.Text && o.Inbox:
-		return "a share is a text share or an inbox, never both"
+		msg = "a share is a text share or an inbox, never both"
 	case o.Text && (o.Gallery || o.Entry || o.Listing):
-		return "a text share opens as its file and takes no entry, gallery or listing"
+		msg = "a text share opens as its file and takes no entry, gallery or listing"
 	case o.Gallery && o.Inbox:
-		return "a share is a gallery or an inbox, never both"
+		msg = "a share is a gallery or an inbox, never both"
 	case o.Listing && o.Inbox:
-		return "an inbox has no file listing: its content is never served publicly"
+		msg = "an inbox has no file listing: its content is never served publicly"
 	case o.Entry && o.Inbox:
-		return "an inbox has no entry page: its content is never served publicly"
+		msg = "an inbox has no entry page: its content is never served publicly"
 	case o.Gallery && o.Entry:
-		return "a gallery has no entry page: the gallery is the page"
+		msg = "a gallery has no entry page: the gallery is the page"
 	case o.Listing && o.Gallery:
-		return "a gallery is not a file listing"
+		msg = "a gallery is not a file listing"
 	case o.Listing && o.Entry:
-		return "a page is not a file listing"
+		msg = "a page is not a file listing"
+	default:
+		return nil
 	}
-	return ""
+	return refuse(http.StatusBadRequest, "", msg)
 }
 
-// refuseOpens writes the 400 and reports whether the handler should stop.
-func refuseOpens(w http.ResponseWriter, o linkOpens) bool {
-	if msg := o.refuse(); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
-		return true
+// with answers the state an edit leaves: each field the request sends
+// (non-nil) replaces the stored answer, the rest stay. Stored and live
+// shares both fold their PATCH through it, so the opens rule is asked of
+// the RESULTING state and one request can move a website straight to a
+// gallery.
+func (o linkOpens) with(listing, media *bool, entry *string) linkOpens {
+	if listing != nil {
+		o.Listing = *listing
 	}
-	return false
+	if media != nil {
+		o.Gallery = *media
+	}
+	if entry != nil {
+		o.Entry = *entry != ""
+	}
+	return o
 }
 
 // sharePasswordHash bcrypts a share password. An empty password hashes to ""
@@ -97,53 +110,37 @@ func hashPassword(w http.ResponseWriter, password string) (string, bool) {
 }
 
 // applyEdit validates one edit against the share it names and applies it,
-// answering the share as it stands afterwards. A refusal answers the status,
-// the machine-readable code ("" when the refusal has none) and the message;
-// a status of 0 means the edit applied. PATCH and the batch edit share it,
+// answering the share as it stands afterwards, or the refusal (a *refusal
+// or a metadb error, both answered by writeRefusal). PATCH and the batch edit share it,
 // so one share and a thousand answer the same refusals in the same order.
 //
 // passwordHash is the caller's bcrypt of req.Password, an argument rather
 // than a computation here because a batch hashes ONE password for every share
 // it edits.
 func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
-	passwordHash string) (shareView, int, string, string) {
-	refuse := func(status int, code, msg string) (shareView, int, string, string) {
-		return shareView{}, status, code, msg
-	}
+	passwordHash string) (shareView, error) {
 	if !req.any() {
-		return refuse(http.StatusBadRequest, "", "nothing to change")
+		return shareView{}, refuse(http.StatusBadRequest, "", "nothing to change")
 	}
 	// A text share's View answer is its file. Asked before the opens rule, so
 	// the caller learns the kind that refused rather than a pair that did.
 	if v.Text && (req.Entry != nil || req.Media != nil || req.Listing != nil) {
-		return refuse(http.StatusConflict, "text-share", "a text share opens as its file: entry, media and listing cannot change")
+		return shareView{}, refuse(http.StatusConflict, "text-share", "a text share opens as its file: entry, media and listing cannot change")
 	}
-	// The gallery IS the landing page, so the two settings answer the same
-	// question. Asked of the RESULTING state rather than of what is stored,
-	// so one request can move a website straight to a gallery.
 	opens := linkOpens{Listing: v.Listing, Entry: v.Entry != "", Gallery: v.Media}
-	if req.Media != nil {
-		opens.Gallery = *req.Media
-	}
-	if req.Entry != nil {
-		opens.Entry = *req.Entry != ""
-	}
-	if req.Listing != nil {
-		opens.Listing = *req.Listing
-	}
-	if msg := opens.refuse(); msg != "" {
-		return refuse(http.StatusBadRequest, "", msg)
+	if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
+		return shareView{}, err
 	}
 	if v.Inbox && (len(req.Linked) > 0 || req.Sources != nil) {
-		return refuse(http.StatusBadRequest, "source-exclusive", "an inbox takes no sources")
+		return shareView{}, refuse(http.StatusBadRequest, "source-exclusive", "an inbox takes no sources")
 	}
 	// anyDir settles the folder flag below: a share that points at a folder
 	// reads as one, whatever it was created from.
 	var sourcesHoldAFolder bool
 	if req.Sources != nil {
-		anyDir, status, code, msg := h.sourceListRefusal(u, *req.Sources)
-		if status != 0 {
-			return refuse(status, code, msg)
+		anyDir, err := h.sourceListRefusal(u, *req.Sources)
+		if err != nil {
+			return shareView{}, err
 		}
 		sourcesHoldAFolder = anyDir
 	}
@@ -152,41 +149,41 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		// cannot apply: no entry page, no expiry, and nothing schedulable
 		// (open/closed takes effect the moment it is set).
 		if req.publishOnly() {
-			return refuse(http.StatusBadRequest, "",
+			return shareView{}, refuse(http.StatusBadRequest, "",
 				"an inbox takes no entry, gallery, listing, expiry or scheduled change")
 		}
 	} else if req.inboxOnly() {
-		return refuse(http.StatusBadRequest, "",
+		return shareView{}, refuse(http.StatusBadRequest, "",
 			"closed, note, notify and seenAt apply to Receive Inboxes only")
 	}
 	// After the inbox refusal above, so an inbox is turned away for
 	// being one rather than for having no pictures to show.
 	if req.Media != nil && *req.Media && !v.Media {
-		if code, msg := galleryRefusal(v); code != "" {
-			return refuse(http.StatusBadRequest, code, msg)
+		if err := galleryRefusal(v); err != nil {
+			return shareView{}, err
 		}
 	}
 	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > inboxNoteLimit {
-		return refuse(http.StatusBadRequest, "", "note too long (limit 500 characters)")
+		return shareView{}, refuse(http.StatusBadRequest, "", "note too long (limit 500 characters)")
 	}
 	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
-		return refuse(http.StatusBadRequest, "", "entry must be a relative path inside the share")
+		return shareView{}, refuse(http.StatusBadRequest, "", "entry must be a relative path inside the share")
 	}
 	if req.ApplyInSeconds < 0 || (req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0) {
-		return refuse(http.StatusBadRequest, "", "negative duration")
+		return shareView{}, refuse(http.StatusBadRequest, "", "negative duration")
 	}
 	var newName string
 	if req.Name != nil {
 		clean, err := cleanShareName(*req.Name)
 		if err != nil {
-			return refuse(http.StatusBadRequest, "", err.Error())
+			return shareView{}, refuse(http.StatusBadRequest, "", err.Error())
 		}
 		newName = clean
 	}
 	switch req.CancelPending {
 	case "", metadb.ScheduledPassword, metadb.ScheduledExpiry, "all":
 	default:
-		return refuse(http.StatusBadRequest, "", "cancelPending must be password, expiry, or all")
+		return shareView{}, refuse(http.StatusBadRequest, "", "cancelPending must be password, expiry, or all")
 	}
 	// The filters are composed before anything is written, so a source the
 	// request cannot fix refuses the whole edit rather than half of it.
@@ -196,10 +193,9 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		if req.Sources != nil {
 			sources = *req.Sources
 		}
-		var status int
-		var code, msg string
-		if filters, status, code, msg = h.filterEdits(sources, req.Linked); status != 0 {
-			return refuse(status, code, msg)
+		var err error
+		if filters, err = h.filterEdits(sources, req.Linked); err != nil {
+			return shareView{}, err
 		}
 	}
 	now := time.Now().UTC().Truncate(time.Second)
@@ -215,7 +211,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	}
 	if req.CancelPending != "" {
 		if _, err := h.db.CancelScheduled(v.ID, req.CancelPending); err != nil {
-			return refuse(dbErrStatus(err))
+			return shareView{}, err
 		}
 	}
 	// Sources first, so a source added in the same request is one the
@@ -228,7 +224,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		rekey := h.realignSlugs(v.SourceList(), *req.Sources)
 		_, removed, err := h.db.SetSources(v.ID, *req.Sources, rekey)
 		if err != nil {
-			return refuse(dbErrStatus(err))
+			return shareView{}, err
 		}
 		for _, slug := range removed {
 			h.fs.RemoveThumb(v.ID, slug)
@@ -236,26 +232,22 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	}
 	if !opts.Empty() {
 		if _, err := h.db.UpdateShare(v.ID, opts); err != nil {
-			return refuse(dbErrStatus(err))
+			return shareView{}, err
 		}
 	}
 	if len(filters) > 0 {
 		if _, err := h.db.EditFilter(v.ID, filters); err != nil {
-			return refuse(dbErrStatus(err))
+			return shareView{}, err
 		}
 	}
 	// One write for both schedulable fields, so a combined password and
 	// expiry edit cannot half-persist.
 	if len(actions) > 0 {
 		if _, err := h.db.Schedule(v.ID, actions...); err != nil {
-			return refuse(dbErrStatus(err))
+			return shareView{}, err
 		}
 	}
-	edited, err := h.view(v.ID)
-	if err != nil {
-		return refuse(dbErrStatus(err))
-	}
-	return edited, 0, "", ""
+	return h.view(v.ID)
 }
 
 // filterEdits turns the PATCH `linked` map into the edits the rows take,
@@ -263,7 +255,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 // holds right now. Sorted by source, so two edits in one request apply the
 // same way twice and a refusal names the same one.
 func (h *handler) filterEdits(sources []string,
-	edits map[string]linkedSourceEdit) ([]metadb.FilterEdit, int, string, string) {
+	edits map[string]linkedSourceEdit) ([]metadb.FilterEdit, error) {
 	held := make(map[string]bool, len(sources))
 	for _, s := range sources {
 		held[s] = true
@@ -275,39 +267,39 @@ func (h *handler) filterEdits(sources []string,
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })
 	for i := range out {
 		if !held[out[i].Source] {
-			return nil, http.StatusBadRequest, "not-a-source",
-				"not one of this share's sources: " + out[i].Source
+			return nil, refuse(http.StatusBadRequest, "not-a-source",
+				"not one of this share's sources: "+out[i].Source)
 		}
 		if !out[i].SetFixed || !out[i].Fixed {
 			continue
 		}
-		rels, status, code, msg := h.walkSource(out[i].Source)
-		if status != 0 {
-			return nil, status, code, msg
+		rels, err := h.walkSource(out[i].Source)
+		if err != nil {
+			return nil, err
 		}
 		out[i].FixedList = rels
 	}
-	return out, 0, "", ""
+	return out, nil
 }
 
 // walkSource lists what one source holds right now, for the `linked` edit
 // that FIXES it to that list. A folder whose walk does not fit is refused
 // rather than pinned to a window of itself, which would hide the rest of it
 // without saying so.
-func (h *handler) walkSource(source string) ([]string, int, string, string) {
+func (h *handler) walkSource(source string) ([]string, error) {
 	l, readable := linked.Compose(h.roots, []linked.SourceSpec{{Path: source}}, linked.MaxWalk)
 	if !readable {
-		return nil, http.StatusNotFound, "not-found", "share not found"
+		return nil, refuse(http.StatusNotFound, "source-missing", "no such file or folder on the server: "+source)
 	}
 	if l.Truncated {
-		return nil, http.StatusBadRequest, "source-too-big-to-fix",
-			"the folder holds too many files to share as a fixed list"
+		return nil, refuse(http.StatusBadRequest, "source-too-big-to-fix",
+			"the folder holds too many files to share as a fixed list")
 	}
 	rels := make([]string, 0, len(l.Entries))
 	for _, e := range l.Entries {
 		rels = append(rels, e.Rel)
 	}
-	return rels, 0, "", ""
+	return rels, nil
 }
 
 // removeFiles removes rows first, then the bytes and tiles they named. A
@@ -326,4 +318,62 @@ func (h *handler) removeFiles(id string, paths []string) (metadb.Share, error) {
 		}
 	}
 	return d, nil
+}
+
+// removeShare deletes a share: the rows first, then the directory. Once the
+// rows are gone the share is gone; a directory left behind is the boot
+// orphan pass's to remove, so a failure there is logged, not returned.
+func (h *handler) removeShare(id string) error {
+	if err := h.db.DeleteShare(id); err != nil {
+		return err
+	}
+	if err := h.fs.RemoveShare(id); err != nil {
+		log.Printf("delete %s: removing directory: %v", id, err)
+	}
+	return nil
+}
+
+// contentEdit names a change to the entries a share holds, for
+// contentEditRefusal.
+type contentEdit int
+
+const (
+	editDeleteFile contentEdit = iota
+	editMove
+	editAddFolder
+	editDeleteFolder
+)
+
+// contentEditRefusal answers the 409 a share's KIND gives an edit of its
+// entries, or nil when the kind takes it. An inbox holds what strangers sent,
+// flat: its files are removable and nothing else. A text share holds its one
+// file, which a replace changes and nothing else does. Every content route
+// asks here once, right after the ownership gate, so a new kind or a new
+// route is one place.
+func (v shareView) contentEditRefusal(e contentEdit) error {
+	switch {
+	case v.Inbox && e == editMove:
+		return refuse(http.StatusConflict, "receive", "an inbox's files cannot be moved")
+	case v.Inbox && (e == editAddFolder || e == editDeleteFolder):
+		return refuse(http.StatusConflict, "receive", "an inbox holds no folders")
+	case v.Text && e == editDeleteFile:
+		return refuse(http.StatusConflict, "text-share", "a text share keeps its one file: replace it instead of removing it")
+	case v.Text && e == editMove:
+		return refuse(http.StatusConflict, "text-share", "a text share's one file cannot be moved: replace it under the new name instead")
+	case v.Text:
+		return refuse(http.StatusConflict, "text-share", "a text share holds one file and takes no folders")
+	}
+	return nil
+}
+
+// expiryAt is the moment an expiry of secs seconds from now lands, to the
+// second and in UTC, or nil for none (secs <= 0). Every route that takes
+// expiresInSeconds answers through it, so a stored share, a scheduled
+// expiry and a live share expire on the same clock.
+func expiryAt(now time.Time, secs int64) *time.Time {
+	if secs <= 0 {
+		return nil
+	}
+	exp := now.Add(time.Duration(secs) * time.Second).UTC().Truncate(time.Second)
+	return &exp
 }

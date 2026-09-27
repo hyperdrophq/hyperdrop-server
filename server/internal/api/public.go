@@ -8,7 +8,6 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
-	"hyperdrop/server/internal/sharefs"
 )
 
 // fileLookup finds one file of a share that passed a public gate, at the cost
@@ -135,9 +134,6 @@ func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.File
 		}
 		return file, fi, nil
 	}
-	if h.roots == nil {
-		return nil, nil, sharefs.ErrNotFound
-	}
 	root, file, fi, err := linked.OpenEntry(h.roots, h.dbSpecs(v.Share), v.Prefixed(), f.Path)
 	if err != nil {
 		return nil, nil, err
@@ -187,11 +183,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
+	noEmbed := v.ownerNoEmbed
+	ownerFetch := h.bearerOwnsOnce(r, v)
 	// An inbox is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
 	// `hyperdrop fetch`): that read is authenticated, not public, and without
 	// it the owner could receive files they can never open.
-	if v.Inbox && !(rt.allowBearer && h.bearerOwns(r, v)) {
+	if v.Inbox && !(rt.allowBearer && ownerFetch()) {
 		http.NotFound(w, r)
 		return
 	}
@@ -206,7 +204,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// DOWNLOAD route only (`hyperdrop fetch`, the Finder mount): no cookie is
 	// minted, /view stays exactly as public as it was, and an uploaded sandboxed
 	// page cannot ride this, since it never holds a token.
-	if !proven && !(rt.allowBearer && v.PasswordHash != "" && h.bearerOwns(r, v)) {
+	if !proven && !(rt.allowBearer && v.PasswordHash != "" && ownerFetch()) {
 		if v, ok = h.enforceAccess(w, r, v); !ok {
 			return
 		}
@@ -221,7 +219,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		// The owner's own client gets an ERROR, never the page: a bearer
 		// fetch saves what it is handed, so an HTML page answered with 200
 		// would land on their disk under the file's own name.
-		if rt.allowBearer && h.bearerOwns(r, v) {
+		if rt.allowBearer && ownerFetch() {
 			writeErrorCode(w, http.StatusNotFound, "source-missing", "the folder behind this share is not available")
 			return
 		}
@@ -269,7 +267,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		h.renderWaiting(w, v, &f, inline && mimetype.Viewable(f.MimeOrGuess()))
 		return
 	}
-	if h.ownerNoEmbed(v.Owner) && !h.applyNoEmbed(w, r, v.ID) {
+	if noEmbed && !h.applyNoEmbed(w, r, v.ID) {
 		return
 	}
 	if inline && !mimetype.Viewable(f.Mime) {
@@ -280,7 +278,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// rather than at the top of the route, because a refusal, a redirect and
 	// the waiting page are not downloads, and the owner's own fetch is not a
 	// stranger pulling their share.
-	if !h.ownersOwnRead(r, v) {
+	if !ownerFetch() {
 		defer h.dl.begin(v.ID, v.Owner)()
 		// A live share whose sharer is offline answers 503 below, which is a
 		// refusal rather than a read.
@@ -293,12 +291,6 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		return
 	}
 	h.serveStoredFile(w, r, v, f, inline)
-}
-
-// ownerNoEmbed reports whether the share owner has embedding blocked.
-func (h *handler) ownerNoEmbed(owner string) bool {
-	u, err := h.db.User(owner)
-	return err == nil && u.NoEmbed
 }
 
 // embedDests are the Sec-Fetch-Dest values of subresource loads: the ways a
@@ -323,8 +315,16 @@ func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, shareID s
 
 // bearerOwns reports whether the request carries a bearer token for the
 // share's owner: the authenticated client fetching its own bytes (the
-// Finder mount, `hyperdrop fetch`). A missing or invalid token is simply
-// "no": the request then walks the ordinary anonymous path.
+// Finder mount, Quick Look, a drag out of the app's own list, `hyperdrop
+// fetch`). A missing or invalid token is simply "no": the request then walks
+// the ordinary anonymous path.
+//
+// The owner's own reads are not counted as downloads or visits, or a client
+// warns an owner about themselves the moment they go to delete what they
+// just previewed. Any other bearer counts like an anonymous visitor: the
+// question the count answers is "is anyone pulling this right now", and no
+// token but the owner's is the owner. An admin's token unlocks no other
+// account's protected share, so it reaches only what any visitor reaches.
 func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
 	tok := bearerToken(r)
 	if tok == "" {
@@ -332,6 +332,18 @@ func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
 	}
 	u, err := h.db.UserByToken(tok, metadb.ClientInfo{})
 	return err == nil && u.Username == v.Owner
+}
+
+// bearerOwnsOnce is bearerOwns resolved lazily and at most once, for a
+// handler that asks the question from several branches.
+func (h *handler) bearerOwnsOnce(r *http.Request, v shareView) func() bool {
+	var done, owns bool
+	return func() bool {
+		if !done {
+			owns, done = h.bearerOwns(r, v), true
+		}
+		return owns
+	}
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {

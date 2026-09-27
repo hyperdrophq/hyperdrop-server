@@ -38,48 +38,36 @@ func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"roots": out})
 }
 
-// sourceAllowed applies both boundaries to a root-relative path and writes
-// the refusal itself: 400 for a malformed path, 403 when the account may
-// not reach it.
-func (h *handler) sourceAllowed(w http.ResponseWriter, u metadb.User, rel string) bool {
-	status, code, msg := h.sourceRefusal(u, rel)
-	if status == 0 {
-		return true
-	}
-	writeErrorCode(w, status, code, msg)
-	return false
-}
-
-// sourceRefusal is sourceAllowed for a caller that answers the refusal
-// itself: the status, the machine-readable code and the message one source
-// is turned away with, or a zero status when the account may share from it.
-func (h *handler) sourceRefusal(u metadb.User, rel string) (int, string, string) {
-	if status, code, msg := h.sourcePathRefusal(rel); status != 0 {
-		return status, code, msg
+// sourceRefusal applies both boundaries to a root-relative path: 400 for a
+// malformed path, 403 when the account may not reach it, nil when the
+// account may share from it.
+func (h *handler) sourceRefusal(u metadb.User, rel string) error {
+	if err := h.sourcePathRefusal(rel); err != nil {
+		return err
 	}
 	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.roots.List(), rel) {
-		return http.StatusForbidden, "source-forbidden", "this account may not share from " + rel
+		return refuse(http.StatusForbidden, "source-forbidden", "this account may not share from "+rel)
 	}
-	return 0, "", ""
+	return nil
 }
 
 // sourcePathRefusal is the half of sourceRefusal that asks nothing of the
 // account: the path's shape, its hidden segments, and whether a server root
 // lists it.
-func (h *handler) sourcePathRefusal(rel string) (int, string, string) {
+func (h *handler) sourcePathRefusal(rel string) error {
 	if !linked.ValidRel(rel) {
-		return http.StatusBadRequest, "bad-source", "source must be a clean root-relative path"
+		return refuse(http.StatusBadRequest, "bad-source", "source must be a clean root-relative path")
 	}
 	// A hidden segment is refused at the SOURCE too, not only inside a walk:
 	// a share pointed straight at #recycle or .git would otherwise publish
 	// what the listing rule exists to keep out of every share.
 	if linked.Hidden(rel) {
-		return http.StatusBadRequest, "bad-source", "source names a hidden folder"
+		return refuse(http.StatusBadRequest, "bad-source", "source names a hidden folder")
 	}
 	if !linked.Allowed(true, nil, h.roots.List(), rel) {
-		return http.StatusForbidden, "source-forbidden", "no folder this server shares holds " + rel
+		return refuse(http.StatusForbidden, "source-forbidden", "no folder this server shares holds "+rel)
 	}
-	return 0, "", ""
+	return nil
 }
 
 type browseDir struct {
@@ -99,7 +87,8 @@ type browseFile struct {
 // not a recursive walk.
 func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	if !h.sourceAllowed(w, reqUser(r), rel) {
+	if err := h.sourceRefusal(reqUser(r), rel); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	root, sub, err := h.roots.Open(rel)
@@ -152,7 +141,8 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 // folder is refused rather than zipped: browse is what a folder has.
 func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	if !h.sourceAllowed(w, reqUser(r), rel) {
+	if err := h.sourceRefusal(reqUser(r), rel); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	root, sub, err := h.roots.Open(rel)
@@ -193,56 +183,40 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name))
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }
 
-// checkSources applies both boundaries to every source and resolves each,
-// writing the refusal itself: a share of "what could be read" would list
-// something other than what was picked, so one failing source refuses the
-// whole list. Two sources of one base name would list on top of each other
-// once prefixed, so they are refused too. Answers whether any is a folder.
-func (h *handler) checkSources(w http.ResponseWriter, u metadb.User, sources []string) (anyDir bool, ok bool) {
-	anyDir, status, code, msg := h.sourceListRefusal(u, sources)
-	if status != 0 {
-		writeErrorCode(w, status, code, msg)
-		return false, false
-	}
-	return anyDir, true
-}
-
-// sourceListRefusal is checkSources for a caller that answers the refusal
-// itself; the status is zero when every source resolves.
-func (h *handler) sourceListRefusal(u metadb.User, sources []string) (anyDir bool, status int, code, msg string) {
-	const missing = "no such file or folder on the server"
+// sourceListRefusal applies both boundaries to every source and resolves
+// each: a share of "what could be read" would list something other than
+// what was picked, so one failing source refuses the whole list. Two
+// sources of one base name would list on top of each other once prefixed,
+// so they are refused too. Answers whether any is a folder.
+func (h *handler) sourceListRefusal(u metadb.User, sources []string) (anyDir bool, err error) {
+	missing := refuse(http.StatusNotFound, "source-missing", "no such file or folder on the server")
 	names := map[string]bool{}
 	for _, source := range sources {
-		if status, code, msg := h.sourceRefusal(u, source); status != 0 {
-			return false, status, code, msg
+		if err := h.sourceRefusal(u, source); err != nil {
+			return false, err
 		}
-		roots := h.roots
-		if roots == nil {
-			return false, http.StatusNotFound, "source-missing", missing
-		}
-		root, sub, err := roots.Open(source)
+		root, sub, err := h.roots.Open(source)
 		if err != nil {
-			return false, http.StatusNotFound, "source-missing", missing
+			return false, missing
 		}
 		info, err := root.Stat(sub)
 		root.Close()
 		if err != nil {
-			return false, http.StatusNotFound, "source-missing", missing
+			return false, missing
 		}
 		if info.IsDir() {
 			anyDir = true
 		}
 		base := path.Base(source)
 		if names[base] {
-			return false, http.StatusBadRequest, "bad-source", "two sources share the name " + base
+			return false, refuse(http.StatusBadRequest, "bad-source", "two sources share the name "+base)
 		}
 		names[base] = true
 	}
-	return anyDir, 0, "", ""
+	return anyDir, nil
 }
 
 // realignSlugs answers how a linked share's slug map moves onto the names its
@@ -268,7 +242,7 @@ func (h *handler) realignSlugs(before, after []string) func(rel string) string {
 	if len(after) == 1 {
 		single = after
 	}
-	if len(single) != 1 || h.roots == nil {
+	if len(single) != 1 {
 		return nil
 	}
 	root, sub, err := h.roots.Open(single[0])
@@ -292,46 +266,30 @@ func (h *handler) realignSlugs(before, after []string) func(rel string) string {
 	}
 }
 
-// sourceCollides answers whether an upload named rel would list on top of
-// an entry one of the share's sources already serves, or beneath one of its
-// files (linked.Collides). A folder the source serves is open: an upload
-// inside it lists beside the folder's own files. ONE rule, so the
-// single-file PUT and the batch refuse the same names.
-func (h *handler) sourceCollides(v shareView, rel string) bool {
-	return v.Linked() && h.roots != nil && linked.Collides(h.roots, h.dbSpecs(v.Share), v.Prefixed(), rel)
-}
-
-// refuseSourceName writes sourceCollides's 400 and answers whether it did.
-func (h *handler) refuseSourceName(w http.ResponseWriter, v shareView, rel string) bool {
-	if !h.sourceCollides(v, rel) {
-		return false
-	}
-	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
-	return true
-}
-
-// refuseSourceSpecName is refuseSourceName over specs a caller composed
-// itself, for the create path, which has no share to read them off yet.
-func (h *handler) refuseSourceSpecName(w http.ResponseWriter, specs []linked.SourceSpec, prefixed bool, rel string) bool {
-	if h.roots == nil || !linked.Collides(h.roots, specs, prefixed, rel) {
-		return false
-	}
-	writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
-	return true
-}
-
-// prepareUpload is what every upload into a linked share calls first: the
-// one refusal a source imposes on an upload's name (refuseSourceName).
-func (h *handler) prepareUpload(w http.ResponseWriter, v shareView, rel string) bool {
-	return !h.refuseSourceName(w, v, rel)
-}
-
-// refuseLinked answers 409 for a write that would put bytes into a linked
-// share: its content is the folder's, never uploaded.
-func (h *handler) refuseLinked(w http.ResponseWriter, v shareView) bool {
+// sourceNameRefusal answers the 400 an upload named rel earns when it
+// would list on top of an entry one of the share's sources already serves,
+// or beneath one of its files (linked.Collides). A folder the source serves
+// is open: an upload inside it lists beside the folder's own files. ONE
+// rule, so the single-file PUT, the batch, a new folder and a move refuse
+// the same names.
+func (h *handler) sourceNameRefusal(v shareView, rel string) error {
 	if !v.Linked() {
-		return false
+		return nil
 	}
-	writeErrorCode(w, http.StatusConflict, "share-linked", "this share serves a server folder; add files there instead")
-	return true
+	return h.sourceSpecNameRefusal(h.dbSpecs(v.Share), v.Prefixed(), rel)
 }
+
+// sourceSpecNameRefusal is sourceNameRefusal over specs a caller composed
+// itself, for the create path, which has no share to read them off yet.
+func (h *handler) sourceSpecNameRefusal(specs []linked.SourceSpec, prefixed bool, rel string) error {
+	if !linked.Collides(h.roots, specs, prefixed, rel) {
+		return nil
+	}
+	return refuse(http.StatusBadRequest, "path-taken", "a source already lists under the name "+rel)
+}
+
+// errShareLinked refuses a write that would put bytes into, or take them
+// out of, what a linked share's folder holds: its content is the folder's,
+// never uploaded.
+var errShareLinked = refuse(http.StatusConflict, "share-linked",
+	"this share serves a server folder; add files there instead")

@@ -131,7 +131,8 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect so a one-page share with an entry
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
-	if site := siteEntryURL(v, ""); site != "" && r.URL.Query().Get("files") != "1" {
+	site := siteEntryURL(v, "")
+	if site != "" && r.URL.Query().Get("files") != "1" {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
 	}
@@ -201,18 +202,13 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	}
 	data := listingData{ID: id, Title: title, Folder: v.Folder, Count: len(v.Files),
 		TotalSize: humanSize(total), Page: page, FolderZip: folderZip,
-		Site:    siteEntryURL(v, ""),
+		Site:    site,
 		Gallery: galleryBackURL(v),
 		Offline: v.LiveShare && !h.liveShareReg.Online(v.ID),
 		OG:      h.shareCard(r, v).tags()}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	noIndex(w)
-	listingTmpl.Execute(w, data)
+	renderPage(w, 0, false, listingTmpl, data)
 }
 
-// humanSize renders a size in binary units (1024): the listing page and the
-// preview cards. byteText (health.go) is the decimal twin; both share
-// formatBytes so the loop is maintained once.
 // humanSize renders a file's size on the public listing page. Binary, unlike
 // everything the SHARER reads: this is the page a recipient opens, and the
 // figure beside a filename is the one a file manager shows them.

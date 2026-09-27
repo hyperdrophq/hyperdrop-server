@@ -57,38 +57,37 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// A truncated stream (client died mid-batch): report what landed
 			// so the caller knows what not to resend.
-			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
-				"batch stream ended early: "+err.Error())
+			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
+				"batch stream ended early: "+err.Error()))
 			return
 		}
 		if hdr.Typeflag == tar.TypeDir {
 			continue // directories are implied by the file paths
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
-				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")")
+			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
+				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")"))
 			return
 		}
 		if len(committed) >= batchMaxFiles {
-			h.writeBatchResult(w, http.StatusRequestEntityTooLarge, committed, "",
-				"batch holds more than the limit of files")
+			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch holds more than the limit of files"))
 			return
 		}
 		if total+hdr.Size > batchMaxBytes {
-			h.writeBatchResult(w, http.StatusRequestEntityTooLarge, committed, "",
-				"batch exceeds the per-request byte limit")
+			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch exceeds the per-request byte limit"))
 			return
 		}
 		// A batched file takes the source's name rule exactly as a single
 		// PUT does: a name the source already serves is refused, and the
 		// files before it stay committed.
-		if h.sourceCollides(v, hdr.Name) {
-			h.writeBatchResult(w, http.StatusBadRequest, committed, "path-taken",
-				hdr.Name+": a source already lists under the name "+hdr.Name)
+		if err := h.sourceNameRefusal(v, hdr.Name); err != nil {
+			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
-		if code, msg := textShareRefusal(v, hdr.Name, false); code != "" {
-			h.writeBatchResult(w, http.StatusConflict, committed, code, hdr.Name+": "+msg)
+		if err := textShareRefusal(v, hdr.Name, false); err != nil {
+			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
 		// The same admission, staging and commit the single-file PUT makes,
@@ -96,8 +95,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// uploaded one. The entry is not resumable: one body, one part, one
 		// commit.
 		if err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size); err != nil {
-			status, code, msg := dbErrStatus(err)
-			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
+			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
 		// A row this entry declares is this entry's to withdraw if its
@@ -111,28 +109,25 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if _, err := h.db.DeclareFile(v.ID, hdr.Name, hdr.Size); err != nil {
-			status, code, msg := dbErrStatus(err)
-			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
+			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
 		n, err := h.fs.Write(v.ID, hdr.Name, io.LimitReader(tr, hdr.Size))
 		if err == nil && n != hdr.Size {
 			withdraw()
-			h.writeBatchResult(w, http.StatusBadRequest, committed, "",
-				hdr.Name+": batch entry shorter than its header")
+			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
+				hdr.Name+": batch entry shorter than its header"))
 			return
 		}
 		if err != nil {
 			withdraw()
-			status, code, msg := dbErrStatus(err)
-			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
+			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
 		f, err := h.commitUpload(v.ID, hdr.Name, hdr.Size, "", false)
 		if err != nil {
 			withdraw()
-			status, code, msg := dbErrStatus(err)
-			h.writeBatchResult(w, status, committed, code, hdr.Name+": "+msg)
+			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
 		total += f.Size
@@ -150,21 +145,30 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	// One line per batch (not per file): low volume, and it's the only way an
 	// operator can tell batched uploads from per-file ones in the logs.
 	log.Printf("batch: share %s committed %d files, %d bytes", v.ID, len(committed), total)
-	h.writeBatchResult(w, http.StatusOK, committed, "", "")
+	writeBatchResult(w, committed, nil)
 }
 
-// writeBatchResult always reports the files that DID commit, because a partial batch
-// must not look like nothing happened, or a retry would re-send everything.
-// code is the same machine-readable code the single-file route sends ("" when
-// the failure has none): without it a quota stop on the batch path arrived as
-// prose, and a client matching on prose could never work.
-func (h *handler) writeBatchResult(w http.ResponseWriter, status int, files []fileOut, code, errMsg string) {
+// writeBatchResult always reports the files that DID commit, because a
+// partial batch must not look like nothing happened, or a retry would
+// re-send everything. A nil err is the 200 of a batch that committed whole;
+// otherwise err's status, and its code when it has one, the same code the
+// single-file route sends.
+func writeBatchResult(w http.ResponseWriter, files []fileOut, err error) {
 	out := map[string]any{"files": files, "committed": len(files)}
-	if errMsg != "" {
-		out["error"] = errMsg
-	}
-	if code != "" {
-		out["code"] = code
+	status := http.StatusOK
+	if err != nil {
+		r := refusalOf(err)
+		status, out["error"] = r.status, r.msg
+		if r.code != "" {
+			out["code"] = r.code
+		}
 	}
 	writeJSON(w, status, out)
+}
+
+// entryRefusal is err as the refusal of one named batch entry: the same
+// status and code, the message prefixed with the entry's name.
+func entryRefusal(name string, err error) error {
+	r := refusalOf(err)
+	return refuse(r.status, r.code, name+": "+r.msg)
 }

@@ -135,36 +135,6 @@ func TestAddFilesUpdatesTheZipLength(t *testing.T) {
 	}
 }
 
-func TestSetListingOnAOneFileShare(t *testing.T) {
-	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
-	if rec.Listing {
-		t.Fatal("a new live share lists only when asked")
-	}
-	got, err := g.SetListing(rec.ID, "alice", true)
-	if err != nil {
-		t.Fatalf("SetListing: %v", err)
-	}
-	if !got.Listing {
-		t.Fatal("Listing stayed false")
-	}
-	again, err := g.SetListing(rec.ID, "alice", false)
-	if err != nil {
-		t.Fatalf("SetListing off: %v", err)
-	}
-	if again.Listing {
-		t.Fatal("Listing stayed true")
-	}
-}
-
-func TestSetListingRefusesAnotherOwner(t *testing.T) {
-	g := addTestRegistry(t)
-	rec := addLiveShare(t, g)
-	if _, err := g.SetListing(rec.ID, "mallory", true); err == nil {
-		t.Fatal("wanted an error")
-	}
-}
-
 func TestPatchMetaSetsPasswordAndExpiry(t *testing.T) {
 	g := addTestRegistry(t)
 	rec := addLiveShare(t, g)

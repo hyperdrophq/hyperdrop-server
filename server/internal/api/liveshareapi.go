@@ -6,10 +6,10 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"time"
 
 	"hyperdrop/server/internal/liveshare"
@@ -24,8 +24,7 @@ const liveSharePark = 20 * time.Second
 
 // liveShareFailBodyLimit bounds the /error body: a JSON object holding one short
 // code string ("network-lost", "file-vanished", ...), never anything bigger.
-// Every other JSON handler in this package caps its body one way or another;
-// this one is capped last because it was missed the first time around.
+// Every JSON handler in this package caps its body one way or another.
 const liveShareFailBodyLimit = 4 << 10
 
 // newLiveShareID wraps a raw id minter so it never hands out an id the
@@ -45,21 +44,9 @@ func newLiveShareID(mint func() string, exists func(string) bool) func() string 
 	}
 }
 
-// liveShareGraceFor parses the HYPERDROP_LIVE_SHARE_GRACE override (the e2e suite sets
-// it so death-after-grace checks do not cost five real minutes). A bad or
-// empty value falls back to the default rather than to no grace, following
-// HYPERDROP_MAX_SHARES.
-func liveShareGraceFor(v string) time.Duration {
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return 5 * time.Minute
-	}
-	return d
-}
-
-func liveShareGraceFromEnv() time.Duration {
-	return liveShareGraceFor(os.Getenv("HYPERDROP_LIVE_SHARE_GRACE"))
-}
+// defaultLiveShareGrace is how long a live share outlives its sharer's
+// connection when Deployment.LiveShareGrace does not say otherwise.
+const defaultLiveShareGrace = 5 * time.Minute
 
 // liveShareView converts a live record into the view every public route
 // consumes. CommittedAt carries the manifest mtime: the strong ETag is built
@@ -99,11 +86,8 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		Entry string               `json:"entry"`
 		Files []liveShareFileInput `json:"files"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, liveShareBodyLimit))
-	if err != nil {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
-			fmt.Sprintf("live share request over %d bytes; a live share describes at most %d files",
-				liveShareBodyLimit, liveShareManifestMaxFiles))
+	body, ok := readLiveShareBody(w, r)
+	if !ok {
 		return
 	}
 	if len(body) > 0 {
@@ -142,15 +126,14 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "entry must name a file of the share")
 		return
 	}
-	if refuseOpens(w, linkOpens{Listing: req.Listing, Entry: req.Entry != ""}) {
+	if err := (linkOpens{Listing: req.Listing, Entry: req.Entry != ""}).refuse(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	u := reqUser(r)
 	rec := liveshare.Record{Name: req.Name, Owner: u.Username, Folder: req.Folder, ZipSize: req.ZipSize,
 		Listing: req.Listing, Entry: req.Entry}
-	for _, f := range req.Files {
-		rec.Files = append(rec.Files, liveshare.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
-	}
+	rec.Files = toLiveFiles(req.Files)
 	if req.Resume != "" {
 		if !shareid.ValidID(req.Resume) {
 			writeError(w, http.StatusBadRequest, "invalid live share id")
@@ -181,7 +164,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, toShareOut(liveShareView(rec)))
@@ -205,7 +188,7 @@ func (h *handler) liveSharePollJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offers, err := h.liveShareReg.Poll(r.Context(), id, reqUser(r).Username, h.liveSharePark())
-	if err == liveshare.ErrNoShare {
+	if errors.Is(err, liveshare.ErrNoShare) {
 		http.NotFound(w, r)
 		return
 	}
@@ -305,34 +288,16 @@ func validateLiveShareFiles(files []liveShareFileInput) (map[string]bool, error)
 // reason: a bad relpath or a negative size would otherwise reach the Range and
 // ETag math with nothing upstream having caught it.
 func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		AddFiles     []liveShareFileInput `json:"addFiles"`
-		ReplaceFiles []liveShareFileInput `json:"replaceFiles"`
-		ZipSize      int64                `json:"zipSize"`
-		Listing      *bool                `json:"listing"`
-		Media        *bool                `json:"media"`
-		// Entry: absent = unchanged, "" = no website, a relpath = the page
-		// the link opens, which must be a file the relay serves once the
-		// files of this same request are in.
-		Entry            *string `json:"entry"`
-		Name             *string `json:"name"`
-		Password         *string `json:"password"`
-		ExpiresInSeconds *int64  `json:"expiresInSeconds"`
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, liveShareBodyLimit))
-	if err != nil {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
-			fmt.Sprintf("live share request over %d bytes; a live share describes at most %d files",
-				liveShareBodyLimit, liveShareManifestMaxFiles))
+	var req liveShareUpdate
+	body, ok := readLiveShareBody(w, r)
+	if !ok {
 		return
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if len(req.AddFiles) == 0 && len(req.ReplaceFiles) == 0 && req.Listing == nil &&
-		req.Media == nil && req.Entry == nil && req.Name == nil && req.Password == nil &&
-		req.ExpiresInSeconds == nil {
+	if !req.any() {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
@@ -376,19 +341,9 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such live share")
 		return
 	}
-	// The opens rule is asked of the RESULTING state, the way a stored
-	// share's edit asks it.
 	opens := linkOpens{Listing: current.Listing, Gallery: current.Media, Entry: current.Entry != ""}
-	if req.Listing != nil {
-		opens.Listing = *req.Listing
-	}
-	if req.Media != nil {
-		opens.Gallery = *req.Media
-	}
-	if req.Entry != nil {
-		opens.Entry = *req.Entry != ""
-	}
-	if refuseOpens(w, opens) {
+	if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	if req.Entry != nil && *req.Entry != "" {
@@ -404,10 +359,7 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rec := current
-	files := make([]liveshare.File, 0, len(fileSrc))
-	for _, f := range fileSrc {
-		files = append(files, liveshare.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
-	}
+	files := toLiveFiles(fileSrc)
 	switch {
 	case len(req.ReplaceFiles) > 0:
 		rec, err = h.liveShareReg.ReplaceFiles(id, u.Username, files, req.ZipSize)
@@ -419,33 +371,86 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Media != nil && *req.Media {
-		if code, msg := galleryRefusal(liveShareView(rec)); code != "" {
-			writeErrorCode(w, http.StatusBadRequest, code, msg)
+		if err := galleryRefusal(liveShareView(rec)); err != nil {
+			writeRefusal(w, err)
 			return
 		}
 	}
-	var hash *string
-	if req.Password != nil {
-		h, ok := hashPassword(w, *req.Password)
-		if !ok {
-			return
+	if req.metaSet() {
+		var hash *string
+		if req.Password != nil {
+			hashed, ok := hashPassword(w, *req.Password)
+			if !ok {
+				return
+			}
+			hash = &hashed
 		}
-		hash = &h
-	}
-	meta := liveshare.Meta{Listing: req.Listing, Media: req.Media, Entry: req.Entry, Name: req.Name, PasswordHash: hash}
-	if req.ExpiresInSeconds != nil {
-		meta.SetExpiry = true
-		if *req.ExpiresInSeconds > 0 {
-			exp := time.Now().Add(time.Duration(*req.ExpiresInSeconds) * time.Second)
-			meta.ExpiresAt = &exp
-		}
-	}
-	if req.Listing != nil || req.Media != nil || req.Entry != nil || req.Name != nil || req.Password != nil || req.ExpiresInSeconds != nil {
-		rec, err = h.liveShareReg.PatchMeta(id, u.Username, meta)
+		rec, err = h.liveShareReg.PatchMeta(id, u.Username, req.meta(hash, time.Now()))
 		if err != nil {
 			writeError(w, http.StatusNotFound, "no such live share")
 			return
 		}
 	}
 	writeJSON(w, http.StatusOK, toShareOut(liveShareView(rec)))
+}
+
+// liveShareUpdate is the PATCH body of a live share. The file lists change
+// what the relay serves; the rest is the share's meta, with the stored
+// PATCH's pointer semantics (absent = unchanged).
+type liveShareUpdate struct {
+	AddFiles     []liveShareFileInput `json:"addFiles"`
+	ReplaceFiles []liveShareFileInput `json:"replaceFiles"`
+	ZipSize      int64                `json:"zipSize"`
+	Listing      *bool                `json:"listing"`
+	Media        *bool                `json:"media"`
+	// Entry: absent = unchanged, "" = no website, a relpath = the page
+	// the link opens, which must be a file the relay serves once the
+	// files of this same request are in.
+	Entry            *string `json:"entry"`
+	Name             *string `json:"name"`
+	Password         *string `json:"password"`
+	ExpiresInSeconds *int64  `json:"expiresInSeconds"`
+}
+
+// metaSet reports whether the request changes any of the share's meta.
+func (u liveShareUpdate) metaSet() bool {
+	return u.Listing != nil || u.Media != nil || u.Entry != nil || u.Name != nil ||
+		u.Password != nil || u.ExpiresInSeconds != nil
+}
+
+// meta is the registry's form of the request's meta change; passwordHash is
+// the caller's bcrypt of Password, nil when the password stays.
+func (u liveShareUpdate) meta(passwordHash *string, now time.Time) liveshare.Meta {
+	m := liveshare.Meta{Listing: u.Listing, Media: u.Media, Entry: u.Entry, Name: u.Name, PasswordHash: passwordHash}
+	if u.ExpiresInSeconds != nil {
+		m.SetExpiry, m.ExpiresAt = true, expiryAt(now, *u.ExpiresInSeconds)
+	}
+	return m
+}
+
+// any reports whether the request changes anything at all.
+func (u liveShareUpdate) any() bool {
+	return len(u.AddFiles) > 0 || len(u.ReplaceFiles) > 0 || u.metaSet()
+}
+
+// readLiveShareBody reads a live share request body, answering 413 itself
+// when it is over liveShareBodyLimit.
+func readLiveShareBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, liveShareBodyLimit))
+	if err != nil {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "body-too-large",
+			fmt.Sprintf("live share request over %d bytes; a live share describes at most %d files",
+				liveShareBodyLimit, liveShareManifestMaxFiles))
+		return nil, false
+	}
+	return body, true
+}
+
+// toLiveFiles converts a request's file list to the registry's.
+func toLiveFiles(in []liveShareFileInput) []liveshare.File {
+	out := make([]liveshare.File, 0, len(in))
+	for _, f := range in {
+		out = append(out, liveshare.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
+	}
+	return out
 }

@@ -52,14 +52,16 @@ func TestUpdateShareEditsFieldsAndKeepsOneViewAnswer(t *testing.T) {
 	}
 }
 
-func TestMarkSeenIsLaterWins(t *testing.T) {
+func TestSeenAtIsLaterWins(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	c := mustShare(t, db, CreateOptions{Name: "inbox", Owner: "alice", Inbox: true})
-	if err := db.MarkSeen(c.ID, at.Add(time.Hour)); err != nil {
+	later := at.Add(time.Hour)
+	if _, err := db.UpdateShare(c.ID, UpdateOptions{SeenAt: &later}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.MarkSeen(c.ID, at); err != nil {
+	earlier := at
+	if _, err := db.UpdateShare(c.ID, UpdateOptions{SeenAt: &earlier}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := db.Share(c.ID)
@@ -194,15 +196,16 @@ func TestApplyDueSkipsAChangeTheOwnerOvertook(t *testing.T) {
 	}
 }
 
-// TestMarkSeenIsNotAnEdit pins that reading an inbox records its change row
+// TestSeenAtIsNotAnEdit pins that reading an inbox records its change row
 // without moving the share's modified stamp.
-func TestMarkSeenIsNotAnEdit(t *testing.T) {
+func TestSeenAtIsNotAnEdit(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
 	c := mustShare(t, db, CreateOptions{Name: "inbox", Owner: "alice", Inbox: true})
 	before, _ := changeRows(t, db)
 	beforeSeq, _ := db.Cursor()
-	if err := db.MarkSeen(c.ID, at); err != nil {
+	seen := at
+	if _, err := db.UpdateShare(c.ID, UpdateOptions{SeenAt: &seen}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := db.Share(c.ID)

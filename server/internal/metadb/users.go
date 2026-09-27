@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 // Token is one device's bearer credential. The raw token is never stored,
@@ -66,21 +68,8 @@ var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
 func ValidUsername(name string) bool { return nameRe.MatchString(name) }
 func ValidRole(role string) bool     { return role == RoleAdmin || role == RoleUser }
 
-const passwordAlphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-
 // GeneratePassword returns 16 random base58 characters.
-func GeneratePassword() string { return randomBase58(16) }
-
-func randomBase58(n int) string {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	for i := range b {
-		b[i] = passwordAlphabet[int(b[i])%len(passwordAlphabet)]
-	}
-	return string(b)
-}
+func GeneratePassword() string { return shareid.RandomBase58(16) }
 
 func randomHex(n int) string {
 	b := make([]byte, n)
@@ -486,28 +475,35 @@ func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	if !u.Active(now) {
 		return User{}, ErrInactive
 	}
-	if !lastUsed.Valid || now.Sub(fromNS(lastUsed.Int64)) > lastUsedGranularity {
-		stamp := toNS(secs(now))
-		_ = db.write(func(tx *sql.Tx) error { // best-effort bookkeeping
-			_, err := tx.Exec(`UPDATE tokens SET last_used_at = ? WHERE sha256 = ?`, stamp, h)
-			return err
-		})
-		for i := range u.Tokens {
-			if u.Tokens[i].SHA256 == h {
-				u.Tokens[i].LastUsedAt = fromNS(stamp)
+	stampUse := !lastUsed.Valid || now.Sub(fromNS(lastUsed.Int64)) > lastUsedGranularity
+	newClient := !client.Empty() && client.Version != storedVersion
+	stamp := toNS(secs(now))
+	if stampUse || newClient {
+		// Best-effort bookkeeping, both columns in one write transaction.
+		_ = db.write(func(tx *sql.Tx) error {
+			if stampUse {
+				if _, err := tx.Exec(`UPDATE tokens SET last_used_at = ? WHERE sha256 = ?`, stamp, h); err != nil {
+					return err
+				}
 			}
-		}
+			if newClient {
+				if _, err := tx.Exec(`UPDATE tokens SET client_version = ?, client_platform = ? WHERE sha256 = ?`,
+					client.Version, client.Platform, h); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	}
-	if !client.Empty() && client.Version != storedVersion {
-		_ = db.write(func(tx *sql.Tx) error { // best-effort bookkeeping
-			_, err := tx.Exec(`UPDATE tokens SET client_version = ?, client_platform = ? WHERE sha256 = ?`,
-				client.Version, client.Platform, h)
-			return err
-		})
-		for i := range u.Tokens {
-			if u.Tokens[i].SHA256 == h {
-				u.Tokens[i].ClientVersion, u.Tokens[i].ClientPlatform = client.Version, client.Platform
-			}
+	for i := range u.Tokens {
+		if u.Tokens[i].SHA256 != h {
+			continue
+		}
+		if stampUse {
+			u.Tokens[i].LastUsedAt = fromNS(stamp)
+		}
+		if newClient {
+			u.Tokens[i].ClientVersion, u.Tokens[i].ClientPlatform = client.Version, client.Platform
 		}
 	}
 	return u, nil
@@ -621,10 +617,7 @@ func (db *DB) ImportUsers(recs []UserRecord) error {
 
 // insertUserRecord writes one exported account and its child rows verbatim.
 func insertUserRecord(tx *sql.Tx, r UserRecord) error {
-	var secret any
-	if r.TOTPSecret != "" {
-		secret = r.TOTPSecret
-	}
+	secret := nullIfEmpty(r.TOTPSecret)
 	if _, err := tx.Exec(`INSERT INTO users(username, password_hash, role, created_at, disabled, account_expires_at,
 		quota_bytes, no_embed, totp_secret, totp_confirmed_at, totp_last_step)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

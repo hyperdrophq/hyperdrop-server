@@ -23,6 +23,7 @@ import (
 //   - refuseReadOnly: refused while the file layer is frozen, because a
 //     frozen volume must not change under the operation that froze it.
 //   - compressText: negotiated gzip on a JSON answer.
+//   - ddnsOnly: a route that exists only where the address updater runs.
 
 // read is a signed-in GET whose JSON body is worth compressing.
 func (h *handler) read(next http.HandlerFunc) http.Handler {
@@ -51,6 +52,20 @@ func (h *handler) adminWrite(next http.HandlerFunc) http.Handler {
 // and this route's absence of auth is a named thing rather than a bare call.
 func (h *handler) anonWrite(next http.HandlerFunc) http.HandlerFunc {
 	return refuseReadOnly(h.fs, next)
+}
+
+// ddnsOnly is the gate for a route that exists only on a server running
+// the address updater: 503 ddns-unavailable anywhere else, so the handler
+// behind it always has one.
+func (h *handler) ddnsOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.ddns == nil {
+			writeErrorCode(w, http.StatusServiceUnavailable, "ddns-unavailable",
+				"connectivity monitoring is unavailable")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // refuseReadOnly answers 409 read-only while the file layer is frozen and

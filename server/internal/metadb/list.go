@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -96,6 +97,8 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 				index = "shares_owner_name"
 			}
 		}
+		// The totals count every match; only the page stops at the cursor.
+		countCond, countArgs := strings.Join(where, " AND "), slices.Clone(args)
 		if q.After != "" {
 			where = append(where, "(created_at, id) < (?, ?)")
 			args = append(args, afterCreated, afterID)
@@ -117,14 +120,6 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			}
 			page.Total, page.TotalBytes = shares-cShares, bytes-cBytes
 		} else {
-			countArgs := args
-			if q.After != "" {
-				countArgs = args[:len(args)-2]
-			}
-			countCond := cond
-			if q.After != "" {
-				countCond = strings.Join(where[:len(where)-1], " AND ")
-			}
 			if err := tx.QueryRow(`SELECT count(*), coalesce(sum(bytes),0) FROM shares INDEXED BY `+index+` WHERE `+countCond, countArgs...).Scan(&page.Total, &page.TotalBytes); err != nil {
 				return err
 			}

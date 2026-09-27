@@ -24,8 +24,8 @@ var (
 // writeLiveShareJobError); a plain claim-wait timeout is NOT a FailedError; see
 // Body below.
 //
-// It wraps ErrJobFailed, so an errors.Is(err, ErrJobFailed) check written
-// before this type existed keeps working.
+// It wraps ErrJobFailed, so an errors.Is(err, ErrJobFailed) check matches it
+// too.
 type FailedError struct {
 	Code string
 }

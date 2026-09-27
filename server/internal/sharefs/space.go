@@ -70,6 +70,11 @@ func (f *FS) systemReserve(total int64) int64 {
 func (f *FS) reservedByOthers(shareID string) int64 {
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
+	return f.reservedByOthersLocked(shareID)
+}
+
+// reservedByOthersLocked is reservedByOthers for a caller holding resMu.
+func (f *FS) reservedByOthersLocked(shareID string) int64 {
 	var sum int64
 	for id, r := range f.reservations {
 		if id != shareID && time.Since(r.lastActivity) <= reservationIdle {
@@ -102,12 +107,7 @@ func (f *FS) Reserve(shareID string, bytes int64) error {
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
 	if haveProbe {
-		var promised int64
-		for id, r := range f.reservations {
-			if id != shareID && time.Since(r.lastActivity) <= reservationIdle {
-				promised += r.bytes
-			}
-		}
+		promised := f.reservedByOthersLocked(shareID)
 		usable := free - promised - f.systemReserve(total)
 		if bytes > usable {
 			if promised > 0 {

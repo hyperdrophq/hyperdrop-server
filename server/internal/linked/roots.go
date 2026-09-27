@@ -13,13 +13,14 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 type Root struct {
@@ -34,6 +35,9 @@ var (
 
 const cacheTTL = time.Minute
 
+// Roots is the set of folders the server process may serve linked shares
+// from. A nil *Roots is a server with none: every method answers as it would
+// for an empty set, so callers never guard it.
 type Roots struct {
 	fixed []Root
 	scan  []string
@@ -46,17 +50,11 @@ type Roots struct {
 
 // ValidRel accepts a clean, slash-separated, root-relative path: the first
 // segment names a root and the rest descends into it.
+//
+// It is the wire relpath rule, shareid.ValidRelPath: a leading "/" is not
+// local and a trailing "/" is not clean, so both are refused there.
 func ValidRel(rel string) bool {
-	if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
-		return false
-	}
-	if strings.ContainsAny(rel, "\x00\\") {
-		return false
-	}
-	if !filepath.IsLocal(rel) {
-		return false
-	}
-	return path.Clean(rel) == rel
+	return shareid.ValidRelPath(rel)
 }
 
 func NewRoots(fixed, scan []string) (*Roots, error) {

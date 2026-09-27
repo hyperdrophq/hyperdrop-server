@@ -30,17 +30,6 @@ type AddressVerdict struct {
 // the rest of the world uses. They are DIFFERENT things — a NAS is installed
 // over 192.168.1.50 and serves links at share.example.com — and conflating them
 // would reject exactly the case this exists for.
-// RequireDomain is the domain half of ClassifyAddress on its own, for the
-// paths that have no SSH host to judge yet: `--create` and `--adopt` learn the
-// address from the provider AFTER a server exists. They must still refuse a
-// missing domain FIRST — reaching the provider first left a server behind, and then (because an empty domain reads as
-// the development escape hatch) the box was installed as a plain-HTTP,
-// single-origin server with no certificate: exactly what requiring a domain
-// exists to prevent.
-func RequireDomain(domain string, allowPrivate bool) AddressVerdict {
-	return classifyDomain(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), "."), allowPrivate)
-}
-
 func ClassifyAddress(sshHost, publicAddress, domain string, allowPrivate bool) AddressVerdict {
 	sshHost = strings.TrimSpace(sshHost)
 	publicAddress = strings.TrimSpace(strings.TrimSuffix(publicAddress, "/"))

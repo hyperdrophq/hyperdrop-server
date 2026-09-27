@@ -18,8 +18,12 @@ const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 const IDLen = 10
 
 // NewID mints a random share id.
-func NewID() string {
-	b := make([]byte, IDLen)
+func NewID() string { return RandomBase58(IDLen) }
+
+// RandomBase58 returns n random characters of the base58 alphabet share ids
+// use.
+func RandomBase58(n int) string {
+	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
 		panic(err) // crypto/rand failure is unrecoverable
 	}

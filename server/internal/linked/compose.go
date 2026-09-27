@@ -200,9 +200,14 @@ func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os
 	if err != nil {
 		return nil, nil, nil, os.ErrNotExist
 	}
+	served := false
+	defer func() {
+		if !served {
+			root.Close()
+		}
+	}()
 	st, err := root.Stat(sub)
 	if err != nil {
-		root.Close()
 		return nil, nil, nil, os.ErrNotExist
 	}
 	target := path.Join(sub, inner)
@@ -215,31 +220,27 @@ func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os
 			want = ""
 		}
 		if inner != want {
-			root.Close()
 			return nil, nil, nil, os.ErrNotExist
 		}
 		target = sub
 	} else if inner == "" {
-		root.Close()
 		return nil, nil, nil, os.ErrNotExist
 	}
 	// The TYPE is settled before the open, not after: opening a FIFO blocks
 	// until somebody writes to it, which would hang the request.
 	if st, err := root.Stat(target); err != nil || !st.Mode().IsRegular() {
-		root.Close()
 		return nil, nil, nil, os.ErrNotExist
 	}
 	f, err := root.Open(target)
 	if err != nil {
-		root.Close()
 		return nil, nil, nil, os.ErrNotExist
 	}
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		f.Close()
-		root.Close()
 		return nil, nil, nil, os.ErrNotExist
 	}
+	served = true
 	return root, f, fi, nil
 }
 
