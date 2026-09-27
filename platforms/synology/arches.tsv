@@ -1,0 +1,80 @@
+# The Synology package table: the three package families HyperDrop builds and
+# every Synology PLATFORM that maps onto one of them. The one source for
+# build-spk.sh (what each .spk is built for), build-feed.sh (which feeds
+# exist), the platform map in hyperdrop-site.nginx.conf (what Package Center
+# is answered) and the platform map on website/downloads/synology/index.html
+# (which build the page selects). arches.py reads it and rewrites the two
+# generated blocks; site:check runs it and diffs.
+#
+# Tab-separated. Blank lines and lines starting with # are ignored.
+#
+# family  <name>  <GOARCH>  <GOARM or ->  <INFO arch>
+#   name is the package's label (hyperdrop-<version>-dsm7-<name>.spk and
+#   feed/dsm7-<name>.json). INFO arch is the INFO file's arch value: a
+#   space-separated list of Synology package arches, or * for every platform
+#   row of the family. Synology calls the 64-bit ARM package family armv8;
+#   several older 32-bit ARM platforms have their own package arch rather
+#   than belonging to the armv7 family, but run the same GOARM=7 binary.
+#
+# platform  <name>  <family>
+#   Package Center asks by PLATFORM, not by CPU: a DS1522+ asks with
+#   arch=r1000, never arch=x86_64 (measured against DSM 7.4.1-90080). Names
+#   from SynoCommunity's toolchain set; platforms that never got DSM 7
+#   (88f6281, ppc853x, qoriq, x86, evansport) are deliberately absent, since
+#   no package is built for them.
+
+family	x86_64	amd64	-	x86_64
+family	aarch64	arm64	-	armv8
+family	armv7	arm	7	*
+
+platform	apollolake	x86_64
+platform	avoton	x86_64
+platform	braswell	x86_64
+platform	broadwell	x86_64
+platform	broadwellnk	x86_64
+platform	broadwellnkv2	x86_64
+platform	broadwellntb	x86_64
+platform	broadwellntbap	x86_64
+platform	bromolow	x86_64
+platform	cedarview	x86_64
+platform	coffeelake	x86_64
+platform	denverton	x86_64
+platform	dockerx64	x86_64
+platform	epyc7002	x86_64
+platform	epyc7003	x86_64
+platform	epyc7003ntb	x86_64
+platform	geminilake	x86_64
+platform	geminilakenk	x86_64
+platform	grantley	x86_64
+platform	icelaked	x86_64
+platform	kvmx64	x86_64
+platform	purley	x86_64
+platform	r1000	x86_64
+platform	r1000nk	x86_64
+platform	skylaked	x86_64
+platform	v1000	x86_64
+platform	v1000nk	x86_64
+platform	x64	x86_64
+platform	x86_64	x86_64
+
+platform	aarch64	aarch64
+platform	armada37xx	aarch64
+platform	rtd1296	aarch64
+platform	rtd1619	aarch64
+platform	rtd1619b	aarch64
+
+platform	alpine	armv7
+platform	alpine4k	armv7
+platform	armada370	armv7
+platform	armada375	armv7
+platform	armada38x	armv7
+platform	armadaxp	armv7
+platform	armv7	armv7
+platform	comcerto2k	armv7
+platform	cypress	armv7
+platform	dakota	armv7
+platform	hawkeye	armv7
+platform	hi3535	armv7
+platform	ipq806x	armv7
+platform	monaco	armv7
+platform	northstarplus	armv7

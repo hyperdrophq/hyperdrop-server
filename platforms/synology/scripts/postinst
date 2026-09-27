@@ -47,7 +47,7 @@ if [ -n "$wizard_admin_password" ]; then
 fi
 # The service runs as the package user while this script may run
 # as root: files written here must end up READABLE by the service, or its
-# dot-source of the conf aborts the start script (seen live on DSM 7.3).
+# dot-source of the conf aborts the start script.
 # Note the /". suffix: var is a symlink to @appdata and a bare chown -R
 # would change only the link.
 U=$(id -un "$PKG" 2>/dev/null || echo "")
