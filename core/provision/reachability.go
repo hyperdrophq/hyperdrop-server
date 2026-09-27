@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+
+	"hyperdrop/core/ipaddr"
 )
 
 // AddressVerdict is ClassifyAddress's answer. Code is machine-readable for the
@@ -126,5 +128,5 @@ func isPrivateLiteral(s string) bool {
 	if _, err := netip.ParseAddr(s); err != nil {
 		return false // a hostname
 	}
-	return !IsPublicIPv4(s)
+	return !ipaddr.IsPublicIPv4(s)
 }

@@ -1,9 +1,11 @@
-package provision
+// Package ipaddr classifies addresses the client and the provisioner both
+// reason about.
+package ipaddr
 
 import "net/netip"
 
-// IsPublicIPv4 reports whether host is a publicly routable IPv4 address — the
-// trigger for HTTPS-on-IP. Hostnames and private/LAN targets get plain HTTP.
+// IsPublicIPv4 reports whether host is a publicly routable IPv4 address, the
+// trigger for HTTPS-on-IP. Hostnames and private or LAN targets answer false.
 func IsPublicIPv4(host string) bool {
 	addr, err := netip.ParseAddr(host)
 	if err != nil || !addr.Is4() {

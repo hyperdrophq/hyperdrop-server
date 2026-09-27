@@ -522,17 +522,6 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
-func TestIsPublicIPv4(t *testing.T) {
-	for host, want := range map[string]bool{
-		"203.0.113.9": true, "8.8.8.8": true, "192.168.1.1": false, "10.0.0.1": false,
-		"172.16.0.1": false, "127.0.0.1": false, "169.254.1.1": false, "100.64.0.1": false,
-		"example.com": false, "::1": false, "": false} {
-		if IsPublicIPv4(host) != want {
-			t.Errorf("IsPublicIPv4(%q)=%v want %v", host, IsPublicIPv4(host), want)
-		}
-	}
-}
-
 func TestLauncherFailedIsImmediateError(t *testing.T) {
 	v := &fakeVPS{uploads: map[string][]byte{}, launcherSays: "FAILED"}
 	err := newProv(v).Provision(Request{Host: "h", AdminPassword: "t"}, func(Event) {})

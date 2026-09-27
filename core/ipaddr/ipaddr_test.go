@@ -1,4 +1,4 @@
-package provision
+package ipaddr
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 )
 
 // The public-IPv4 predicate exists twice (here and server/main.go) and
-// can't share code: each copy runs the shared vectors in
+// cannot share code: each copy runs the shared vectors in
 // testdata/public-ipv4.json so a divergent edit fails its module's tests.
 func TestIsPublicIPv4SharedVectors(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "public-ipv4.json"))
@@ -28,6 +28,14 @@ func TestIsPublicIPv4SharedVectors(t *testing.T) {
 	for _, c := range cases {
 		if got := IsPublicIPv4(c.IP); got != c.Public {
 			t.Errorf("IsPublicIPv4(%q) = %v, want %v", c.IP, got, c.Public)
+		}
+	}
+}
+
+func TestIsPublicIPv4RefusesHostnamesAndIPv6(t *testing.T) {
+	for _, h := range []string{"share.example.com", "2001:db8::1", ""} {
+		if IsPublicIPv4(h) {
+			t.Errorf("IsPublicIPv4(%q) = true", h)
 		}
 	}
 }
