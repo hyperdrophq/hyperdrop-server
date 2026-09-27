@@ -400,8 +400,9 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	}
 	// Whether this server can be updated over its own API, which needs the
 	// root-owned installer unit that provisioning installs. A server installed
-	// before that existed reports false, and the client keeps to SSH rather
-	// than staging a binary nothing will ever pick up.
+	// before that existed reports false, and the client refuses `server
+	// update` rather than staging a binary nothing will ever pick up: the fix
+	// is a fresh install with HyperDrop Server Management.
 	if h.dep.UpdateDir != "" {
 		out["updateOverAPI"] = true
 	}
