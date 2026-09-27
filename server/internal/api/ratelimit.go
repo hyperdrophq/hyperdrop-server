@@ -99,6 +99,14 @@ func (l *pwLimiter) fail(ip string, now time.Time) {
 	}
 }
 
+// failed records a wrong guess and reports whether ip is now locked out
+// and until when: fail then blockedUntil, the sequence every password
+// route runs after a wrong guess.
+func (l *pwLimiter) failed(ip string, now time.Time) (time.Time, bool) {
+	l.fail(ip, now)
+	return l.blockedUntil(ip, now)
+}
+
 // success clears the IP's history: the legitimate owner typo-ing a few
 // times must not inch toward a block forever.
 func (l *pwLimiter) success(ip string) {

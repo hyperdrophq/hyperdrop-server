@@ -1,20 +1,23 @@
 #!/bin/bash
 # Builds one .spk per architecture. An .spk is a plain tar: INFO,
 # package.tgz (the payload), scripts/, conf/, wizard dirs, icons.
-# Version comes from server/main.go, the contract's single source.
+# Version comes from server/main.go, the contract's single source; the
+# families and the INFO arch each one declares come from arches.tsv.
+#
+# HYPERDROP_LINUX_SERVER_DIR, when set, holds the linux server binaries
+# platforms/release.sh built once (platforms/lib.sh, build_linux_servers); a
+# family whose GOARCH is among them takes that binary instead of a build.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION=$(sed -n 's/^const version = "\(.*\)"$/\1/p' ../../server/main.go)
-[ -n "$VERSION" ] || { echo "could not read version from server/main.go" >&2; exit 1; }
+# shellcheck source=platforms/lib.sh
+. ../lib.sh
+VERSION=$(server_version ../..)
 OUT="${1:-dist}"
 mkdir -p "$OUT"
 
-md5one() {
-    md5 -q "$1" 2>/dev/null || md5sum "$1" | cut -d' ' -f1
-}
-
-build_one() { # $1 = GOARCH, $2 = filename/feed family, $3 = GOARM, $4 = INFO arch list
-    local goarch="$1" syno="$2" goarm="$3" info_arch="$4"
+build_one() { # $1 = filename/feed family, $2 = GOARCH, $3 = GOARM or -, $4 = INFO arch list
+    local syno="$1" goarch="$2" goarm="$3" info_arch="$4"
+    [ "$goarm" != "-" ] || goarm=""
     local work
     work=$(mktemp -d)
     mkdir -p "$work/payload/bin"
@@ -22,10 +25,15 @@ build_one() { # $1 = GOARCH, $2 = filename/feed family, $3 = GOARM, $4 = INFO ar
     # protocol-file inside the package target.
     mkdir -p "$work/payload/port_conf"
     cp port_conf/hyperdrop.sc "$work/payload/port_conf/"
-    (cd ../../server && env CGO_ENABLED=0 GOOS=linux "GOARCH=$goarch" \
-        ${goarm:+"GOARM=$goarm"} \
-        go build -trimpath -ldflags='-s -w' \
-        -o "$work/payload/bin/hyperdrop-server" .)
+    local prebuilt="${HYPERDROP_LINUX_SERVER_DIR:-}/hyperdrop-server-linux-$goarch"
+    if [ -n "${HYPERDROP_LINUX_SERVER_DIR:-}" ] && [ -z "$goarm" ] && [ -s "$prebuilt" ]; then
+        cp "$prebuilt" "$work/payload/bin/hyperdrop-server"
+    else
+        (cd ../../server && env CGO_ENABLED=0 GOOS=linux "GOARCH=$goarch" \
+            ${goarm:+"GOARM=$goarm"} \
+            go build -trimpath -ldflags='-s -w' \
+            -o "$work/payload/bin/hyperdrop-server" .)
+    fi
     tar -czf "$work/package.tgz" -C "$work/payload" .
     local sum
     sum=$(md5one "$work/package.tgz")
@@ -52,13 +60,10 @@ PY
     rm -rf "$work"
 }
 
-build_one amd64 x86_64 "" "x86_64"
-# Synology calls the 64-bit ARM package family armv8; aarch64 is the Linux
-# machine/Go architecture and remains the human-facing filename label.
-build_one arm64 aarch64 "" "armv8"
-# Several older 32-bit ARM platforms have their own Package Arch rather than
-# belonging to Synology's small armv7 family, but run the same GOARM=7 binary.
-build_one arm armv7 7 "armv7 alpine alpine4k armada370 armada375 armada38x armadaxp comcerto2k cypress dakota hawkeye hi3535 ipq806x monaco northstarplus"
+families=$(python3 arches.py families)
+while IFS=$'\t' read -r syno goarch goarm info_arch; do
+    build_one "$syno" "$goarch" "$goarm" "$info_arch"
+done <<< "$families"
 
 # Verify: members present, binaries static, checksum honest.
 for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do

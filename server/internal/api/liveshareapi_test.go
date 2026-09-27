@@ -417,31 +417,6 @@ func TestVisibleShareFallsBackToStream(t *testing.T) {
 	}
 }
 
-// TestLiveShareGraceEnvOverride pins liveShareGraceFor's parsing: a valid duration
-// wins, and anything else (garbage, empty) falls back to the 5-minute
-// default rather than to no grace, the same rule HYPERDROP_MAX_SHARES
-// follows on a bad value.
-func TestLiveShareGraceEnvOverride(t *testing.T) {
-	if d := liveShareGraceFor("10s"); d != 10*time.Second {
-		t.Fatalf("parse: %v", d)
-	}
-	if d := liveShareGraceFor("garbage"); d != 5*time.Minute {
-		t.Fatalf("fallback: %v", d)
-	}
-	if d := liveShareGraceFor(""); d != 5*time.Minute {
-		t.Fatalf("empty: %v", d)
-	}
-}
-
-// TestLiveShareGraceFromEnvReadsOverride pins the env wiring itself, not just the
-// parser it delegates to.
-func TestLiveShareGraceFromEnvReadsOverride(t *testing.T) {
-	t.Setenv("HYPERDROP_LIVE_SHARE_GRACE", "3s")
-	if d := liveShareGraceFromEnv(); d != 3*time.Second {
-		t.Fatalf("liveShareGraceFromEnv = %v, want 3s", d)
-	}
-}
-
 // TestLiveShareFailJobSurfacesAsVisitorError is the happy path for POST
 // /api/live-share/jobs/{job}/error: the sharer reports a job it cannot fulfil, and
 // the visitor parked on that job's Body() sees the failure instead of
@@ -562,7 +537,7 @@ func TestNewLiveShareIDSkipsAStoreCollision(t *testing.T) {
 // giving tests access to h.liveShareReg for the simulated-visitor jobs above.
 func newTestLiveShareHandler(t *testing.T) *handler {
 	t.Helper()
-	return newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
+	return newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
 }
 
 // newTestHandlerLiveShare is newTestLiveShareHandler with the caller's own

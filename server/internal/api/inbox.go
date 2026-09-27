@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
@@ -69,17 +67,7 @@ func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id stri
 	if v := readVisitor(r, id); v != "" {
 		return v
 	}
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return ""
-	}
-	v := base64.RawURLEncoding.EncodeToString(buf)
-	http.SetCookie(w, &http.Cookie{
-		Name: visitorCookieName(id), Value: v,
-		Path: "/receive/" + id, MaxAge: int(visitorTTL / time.Second),
-		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
-	})
-	return v
+	return setGroupingCookie(w, r, visitorCookieName(id), "/receive/"+id, "", visitorTTL)
 }
 
 // inboxPage serves GET /receive/{id}: the public upload page. A protected
@@ -109,13 +97,11 @@ func (h *handler) inboxPage(w http.ResponseWriter, r *http.Request) {
 		h.renderCard(w, h.newCard(r, v.Name, desc+" · "+cardFooter, "/receive/"+v.ID))
 		return
 	}
-	noIndex(w)
 	// The sender's grouping token rides the uploads below automatically, so
 	// the page's JS never handles an identity of its own.
 	_ = h.visitorSession(w, r, v.ID)
 	h.recordVisit(v, h.mintVisitor(w, r))
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = inboxTmpl.Execute(w, inboxData{ID: v.ID, Name: v.Name,
+	renderPage(w, 0, false, inboxTmpl, inboxData{ID: v.ID, Name: v.Name,
 		Note: v.Note, Closed: v.Closed, MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
 		Limits: inboxLimits(v.MaxFiles, v.MaxBytes)})
 }
@@ -182,7 +168,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	if v.Truncated {
 		full, err := h.db.Share(v.ID)
 		if err != nil {
-			writeDBError(w, err)
+			writeRefusal(w, err)
 			return
 		}
 		for _, f := range full.Files {
@@ -192,11 +178,11 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	chosen, release := h.claims.claim(v.ID, name, taken, r.ContentLength, by)
 	defer release()
 	if err := h.fs.CheckSpace(v.ID, r.ContentLength); err != nil {
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	if _, err := h.db.DeclareFile(v.ID, chosen, r.ContentLength); err != nil {
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	n, err := h.fs.Write(v.ID, chosen, http.MaxBytesReader(w, r.Body, r.ContentLength))
@@ -206,7 +192,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	// The caps above are advisory: two admitted uploads can race past them
@@ -215,7 +201,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	f, err := h.commitUpload(v.ID, chosen, r.ContentLength, by, true)
 	if err != nil {
 		_ = h.db.RemovePending(v.ID, chosen)
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	// No slug, no links: an uploader gets nothing it could fetch back.

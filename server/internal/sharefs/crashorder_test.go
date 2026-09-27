@@ -71,7 +71,7 @@ func TestAnOrphanDirectoryIsRemovedAtBoot(t *testing.T) {
 	if _, err := f.Commit(testID, "a", -1); err != nil {
 		t.Fatal(err)
 	}
-	backdate(t, shareDir(f, testID), 2*AbandonedUploadWindow())
+	backdate(t, shareDir(f, testID), 2*DefaultAbandonedUpload)
 	removed, err := f.Orphans(func(string) bool { return false })
 	if err != nil || removed != 1 {
 		t.Fatalf("Orphans: %d, %v", removed, err)

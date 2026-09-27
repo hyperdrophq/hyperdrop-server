@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"time"
 
 	"hyperdrop/server/internal/shareid"
 )
@@ -104,14 +103,7 @@ func (db *DB) SetSources(shareID string, sources []string, rekey func(rel string
 				return err
 			}
 		}
-		now := time.Now()
-		if err := touch(tx, shareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
@@ -186,14 +178,7 @@ func (db *DB) EditFilter(shareID string, edits []FilterEdit) (d Share, err error
 		if n > MaxFilterPaths {
 			return ErrLinkedFilterTooBig
 		}
-		now := time.Now()
-		if err := touch(tx, shareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
@@ -258,17 +243,30 @@ func (db *DB) Slugs(shareID string, rels []string) (out map[string]string, err e
 	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
+	if len(rels) == 0 {
+		return out, nil
+	}
+	want := make(map[string]bool, len(rels))
+	for _, rel := range rels {
+		want[rel] = true
+	}
+	// One read of the share's whole slug map rather than one seek per rel:
+	// the table is keyed by share, and a listing asks for nearly every row.
 	err = db.read(func(tx *sql.Tx) error {
-		for _, rel := range rels {
-			slug, ok, err := storedSlug(tx, shareID, rel)
-			if err != nil {
+		rows, err := tx.Query(`SELECT rel, slug FROM linked_slugs WHERE share_id = ?`, shareID)
+		if err != nil {
+			return err
+		}
+		return eachRow(rows, func() error {
+			var rel, slug string
+			if err := rows.Scan(&rel, &slug); err != nil {
 				return err
 			}
-			if ok {
+			if want[rel] {
 				out[rel] = slug
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err

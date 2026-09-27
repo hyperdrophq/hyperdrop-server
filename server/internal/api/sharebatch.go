@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 
 	"hyperdrop/server/internal/metadb"
@@ -25,47 +24,63 @@ type batchFail struct {
 // theirs: the same machine-readable code and the same wording, so a bulk
 // pane need not know which route it came from.
 func failErr(id string, err error) batchFail {
-	_, code, msg := dbErrStatus(err)
-	return batchFail{ID: id, Error: msg, Code: code}
+	r := refusalOf(err)
+	return batchFail{ID: id, Error: r.msg, Code: r.code}
 }
 
 // readShareIDs parses {"ids":[...]} from the body: non-empty, capped,
 // first-occurrence order with duplicates dropped.
 func readShareIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || len(body) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
-		return nil, false
-	}
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if json.Unmarshal(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if !decodeBatchBody(w, r, &req) || !checkBatchIDs(w, req.IDs) {
 		return nil, false
 	}
-	if len(req.IDs) == 0 {
+	out := uniqueIDs(req.IDs)
+	if len(out) == 0 {
 		writeError(w, http.StatusBadRequest, "ids is required")
 		return nil, false
 	}
-	if len(req.IDs) > maxShareBatch {
-		writeError(w, http.StatusRequestEntityTooLarge, "too many ids (limit 1000)")
-		return nil, false
+	return out, true
+}
+
+// decodeBatchBody reads a batch route's JSON body (capped at 1 MiB) into
+// dst, answering 400 itself when the body is empty or not JSON.
+func decodeBatchBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil || len(body) == 0 || json.Unmarshal(body, dst) != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
 	}
-	seen := make(map[string]bool, len(req.IDs))
-	out := make([]string, 0, len(req.IDs))
-	for _, id := range req.IDs {
+	return true
+}
+
+// checkBatchIDs refuses an empty ids list and one over maxShareBatch.
+func checkBatchIDs(w http.ResponseWriter, ids []string) bool {
+	if len(ids) == 0 {
+		writeError(w, http.StatusBadRequest, "ids is required")
+		return false
+	}
+	if len(ids) > maxShareBatch {
+		writeError(w, http.StatusRequestEntityTooLarge, "too many ids (limit 1000)")
+		return false
+	}
+	return true
+}
+
+// uniqueIDs keeps the first occurrence of each non-empty id, in order.
+func uniqueIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
 		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
 		out = append(out, id)
 	}
-	if len(out) == 0 {
-		writeError(w, http.StatusBadRequest, "ids is required")
-		return nil, false
-	}
-	return out, true
+	return out
 }
 
 // deleteShares removes many shares the caller owns in one request. Per-id
@@ -93,15 +108,7 @@ func (h *handler) deleteOwned(id string, u metadb.User) error {
 	if err := h.ownsShare(id, u); err != nil {
 		return err
 	}
-	if err := h.db.DeleteShare(id); err != nil {
-		return err
-	}
-	// The rows are gone, so the share is gone; a directory left behind is
-	// the boot orphan pass's to remove.
-	if err := h.fs.RemoveShare(id); err != nil {
-		log.Printf("delete %s: removing directory: %v", id, err)
-	}
-	return nil
+	return h.removeShare(id)
 }
 
 // ownsShare is the ownership gate without a response and without a source
@@ -150,22 +157,8 @@ type editSharesReq struct {
 // pane only ever sets or clears a password or an expiry. One bcrypt of the
 // password covers every share.
 func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || len(body) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
 	var req editSharesReq
-	if json.Unmarshal(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	if len(req.IDs) == 0 {
-		writeError(w, http.StatusBadRequest, "ids is required")
-		return
-	}
-	if len(req.IDs) > maxShareBatch {
-		writeError(w, http.StatusRequestEntityTooLarge, "too many ids (limit 1000)")
+	if !decodeBatchBody(w, r, &req) || !checkBatchIDs(w, req.IDs) {
 		return
 	}
 	if req.Password == nil && req.ExpiresInSeconds == nil {
@@ -176,15 +169,7 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "negative duration")
 		return
 	}
-	seen := make(map[string]bool, len(req.IDs))
-	ids := make([]string, 0, len(req.IDs))
-	for _, id := range req.IDs {
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		ids = append(ids, id)
-	}
+	ids := uniqueIDs(req.IDs)
 	if len(ids) == 0 {
 		writeError(w, http.StatusBadRequest, "ids is required")
 		return
@@ -222,9 +207,10 @@ func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash st
 		return nil, &fail
 	}
 	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds}
-	edited, status, code, msg := h.applyEdit(v, u, edit, hash)
-	if status != 0 {
-		return nil, &batchFail{ID: id, Error: msg, Code: code}
+	edited, err := h.applyEdit(v, u, edit, hash)
+	if err != nil {
+		fail := failErr(id, err)
+		return nil, &fail
 	}
 	return h.resolvedRow(edited), nil
 }

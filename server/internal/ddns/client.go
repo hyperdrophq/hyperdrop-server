@@ -40,6 +40,39 @@ type Client struct {
 	HTTP    *http.Client
 }
 
+// base is the names service's URL: BaseURL, else DefaultBaseURL.
+func (c *Client) base() string {
+	if c.BaseURL == "" {
+		return DefaultBaseURL
+	}
+	return c.BaseURL
+}
+
+// httpClient is HTTP, else a client with a 20-second timeout.
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP == nil {
+		return &http.Client{Timeout: 20 * time.Second}
+	}
+	return c.HTTP
+}
+
+// cgnat is the carrier-grade NAT range, 100.64.0.0/10.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// IsPublicIPv4 reports whether ip is an IPv4 address a public DNS name can
+// point at: not private, loopback, link-local, multicast, unspecified,
+// this-network (0.0.0.0/8), class E (240.0.0.0/4, broadcast included) or
+// CGNAT (100.64.0.0/10). An IPv4-mapped IPv6 address is not IPv4 here. Keep
+// in agreement with core/provision's IsPublicIPv4.
+func IsPublicIPv4(ip netip.Addr) bool {
+	if !ip.Is4() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsMulticast() || ip.IsUnspecified() || cgnat.Contains(ip) {
+		return false
+	}
+	first := ip.As4()[0]
+	return first != 0 && first < 240
+}
+
 type ServiceError struct {
 	Code        string `json:"code"`
 	Message     string `json:"error"`
@@ -68,19 +101,11 @@ type UpdateResult struct {
 }
 
 func (u *Updater) Available(ctx context.Context, name string) ([]byte, error) {
-	base := u.names.BaseURL
-	if base == "" {
-		base = DefaultBaseURL
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", base+"/v1/available?"+url.Values{"name": {name}}.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.names.base()+"/v1/available?"+url.Values{"name": {name}}.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
-	hc := u.names.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	res, err := hc.Do(req)
+	res, err := u.names.httpClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -95,19 +120,11 @@ func (u *Updater) Available(ctx context.Context, name string) ([]byte, error) {
 // it. The value is observation only: update still sends no address and the
 // service independently observes the authenticated heartbeat's connection.
 func (c *Client) PublicIPv4(ctx context.Context) (string, error) {
-	base := c.BaseURL
-	if base == "" {
-		base = DefaultBaseURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/ip", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/v1/ip", nil)
 	if err != nil {
 		return "", err
 	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -123,8 +140,7 @@ func (c *Client) PublicIPv4(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("ddns: unreadable public address: %w", err)
 	}
 	ip, err := netip.ParseAddr(out.IP)
-	cgnat := netip.MustParsePrefix("100.64.0.0/10")
-	if err != nil || !ip.Is4() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() || cgnat.Contains(ip) || ip.As4()[0] == 0 || ip.As4()[0] >= 240 {
+	if err != nil || !IsPublicIPv4(ip) {
 		return "", fmt.Errorf("ddns: names service returned an invalid public IPv4")
 	}
 	return ip.String(), nil
@@ -134,21 +150,13 @@ func (c *Client) PublicIPv4(ctx context.Context) (string, error) {
 // gets written is the source address of this very connection, which is why
 // a server cannot report a false one.
 func (c *Client) Update(ctx context.Context, token string) (UpdateResult, error) {
-	base := c.BaseURL
-	if base == "" {
-		base = DefaultBaseURL
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", base+"/v1/update", nil)
+	req, err := http.NewRequestWithContext(ctx, "POST", c.base()+"/v1/update", nil)
 	if err != nil {
 		return UpdateResult{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -183,10 +191,6 @@ type ClaimResult struct {
 
 // Claim starts or retries account approval for this machine’s connection.
 func (c *Client) Claim(ctx context.Context, name, serverID, token string) (ClaimResult, error) {
-	base := c.BaseURL
-	if base == "" {
-		base = DefaultBaseURL
-	}
 	reqBody, err := json.Marshal(struct {
 		Name     string `json:"name"`
 		ServerID string `json:"serverId"`
@@ -195,17 +199,13 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 	if err != nil {
 		return ClaimResult{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", base+"/v1/claim", bytes.NewReader(reqBody))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.base()+"/v1/claim", bytes.NewReader(reqBody))
 	if err != nil {
 		return ClaimResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return ClaimResult{}, err
 	}
@@ -236,20 +236,12 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 
 // Release disconnects the machine, retaining the name in its owner’s account.
 func (c *Client) Release(ctx context.Context, token string) error {
-	base := c.BaseURL
-	if base == "" {
-		base = DefaultBaseURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+"/v1/name", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.base()+"/v1/name", nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return err
 	}

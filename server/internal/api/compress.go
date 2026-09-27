@@ -37,9 +37,8 @@ var zstdPool = sync.Pool{New: func() any {
 // negotiateEncoding picks the response encoding from Accept-Encoding. "" = send
 // it uncompressed.
 func negotiateEncoding(accept string) string {
-	// One pass, not two: this runs on every text route and every negotiated
-	// /view, and the old shape lowercased and split the whole header twice.
-	// zstd still wins outright when both are offered.
+	// One pass over the header: this runs on every text route and every
+	// negotiated /view. zstd wins outright when both are offered.
 	var gzipOK bool
 	for rest := strings.ToLower(accept); rest != ""; {
 		var part string

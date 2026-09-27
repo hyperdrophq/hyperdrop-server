@@ -28,10 +28,7 @@ func (db *DB) Schedule(id string, actions ...Scheduled) (d Share, err error) {
 			return err
 		}
 		for _, a := range actions {
-			var hash any
-			if a.PasswordHash != "" {
-				hash = a.PasswordHash
-			}
+			hash := nullIfEmpty(a.PasswordHash)
 			if _, err := tx.Exec(`INSERT INTO scheduled(share_id, kind, apply_at, clear, password_hash, expires_at) VALUES(?, ?, ?, ?, ?, ?)
 				ON CONFLICT(share_id, kind) DO UPDATE SET apply_at = excluded.apply_at, clear = excluded.clear,
 				password_hash = excluded.password_hash, expires_at = excluded.expires_at`,
@@ -39,14 +36,7 @@ func (db *DB) Schedule(id string, actions ...Scheduled) (d Share, err error) {
 				return err
 			}
 		}
-		now := time.Now()
-		if err := touch(tx, id, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, id, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, id, 0)
+		d, err = finishShareWrite(tx, h, id)
 		return err
 	})
 	return
@@ -70,14 +60,7 @@ func (db *DB) CancelScheduled(id, kind string) (d Share, err error) {
 		if err != nil {
 			return err
 		}
-		now := time.Now()
-		if err := touch(tx, id, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, id, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, id, 0)
+		d, err = finishShareWrite(tx, h, id)
 		return err
 	})
 	return
@@ -110,15 +93,14 @@ func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 		if err != nil {
 			return err
 		}
-		defer rs.Close()
-		for rs.Next() {
+		return eachRow(rs, func() error {
 			var r due
 			if err := rs.Scan(&r.id, &r.kind, &r.applyAt, &r.clear, &r.hash, &r.exp); err != nil {
 				return err
 			}
 			rows = append(rows, r)
-		}
-		return rs.Err()
+			return nil
+		})
 	})
 	if err != nil {
 		return 0, err

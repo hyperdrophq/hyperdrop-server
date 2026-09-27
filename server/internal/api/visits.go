@@ -161,17 +161,29 @@ func (h *handler) mintVisitor(w http.ResponseWriter, r *http.Request) [32]byte {
 			return h.visitorHash("cookie", c.Value)
 		}
 	}
+	v := setGroupingCookie(w, r, visitorCookie, "/", h.origins().CookieDomain(), visitorCookieTTL)
+	if v == "" {
+		return h.visitorHash("ipua", clientIP(r), r.UserAgent())
+	}
+	return h.visitorHash("cookie", v)
+}
+
+// setGroupingCookie mints a grouping token (16 random bytes, base64url: the
+// 22-character shape validVisitor accepts) and hands it to the browser as an
+// HttpOnly, SameSite=Lax cookie, Secure over TLS. An empty domain makes it
+// host-only. When the random source fails it sets nothing and returns "".
+func setGroupingCookie(w http.ResponseWriter, r *http.Request, name, cookiePath, domain string, ttl time.Duration) string {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
-		return h.visitorHash("ipua", clientIP(r), r.UserAgent())
+		return ""
 	}
 	v := base64.RawURLEncoding.EncodeToString(buf)
 	http.SetCookie(w, &http.Cookie{
-		Name: visitorCookie, Value: v, Path: "/", Domain: h.origins().CookieDomain(),
-		MaxAge: int(visitorCookieTTL / time.Second), HttpOnly: true,
+		Name: name, Value: v, Path: cookiePath, Domain: domain,
+		MaxAge: int(ttl / time.Second), HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
 	})
-	return h.visitorHash("cookie", v)
+	return v
 }
 
 // recordVisit counts one successful public read of v under token. A live

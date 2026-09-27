@@ -2,22 +2,22 @@ package api
 
 import (
 	"embed"
+	"errors"
 	"html/template"
+	"log"
+	"net/http"
 )
 
-// The public pages: HTML in .html files rather than in Go raw string literals.
+// The public pages: HTML in .html files rather than in Go raw string literals,
+// because a Go raw string cannot hold a backtick and a page's script may use
+// template literals.
 //
-// The literals were not merely awkward to read. A Go raw string cannot hold a
-// backtick, so every page's script was written without template literals, and
-// the gallery's comment had to warn the next author about it. Nothing about
-// these pages wanted that rule; the storage did.
-//
-// Everything else about them is unchanged. Each page is still one
-// self-contained document with inline CSS, inline vanilla JS and inline SVG,
-// requesting nothing from a THIRD PARTY: a public page that fetched a
-// stylesheet would tell somebody else who opened which link. The one request
-// a page does make is for this server's own tab icon, at a path carrying no
-// share id, so it reaches only the operator who served the page already.
+// Each page is one self-contained document with inline CSS, inline vanilla
+// JS and inline SVG, requesting nothing from a THIRD PARTY: a public page
+// that fetched a stylesheet would tell somebody else who opened which link.
+// The one request a page does make is for this server's own tab icon, at a
+// path carrying no share id, so it reaches only the operator who served the
+// page already.
 //
 //go:embed pages/*.html
 var pageFS embed.FS
@@ -37,9 +37,8 @@ var pageFS embed.FS
 // rather than a refactor, so each page states its own and the difference is
 // visible where it is chosen.
 //
-// Byte-identical copies of "mark" sitting in listing.go and waiting.go leave
-// a third page able to reach neither, rendering a flat rectangle where every
-// other page has the gradient. One definition is what stops that.
+// Every page reaches "mark" through this one definition, so no page renders a
+// flat rectangle where the others draw the gradient.
 const brandPartials = `
 {{define "brandTokens"}}--ink: #1D1D1F; --paper: #FFFFFF; --muted: #6E6E73; --hairline: #E5E5EA;
   --indigo: #6B52F2; --sky: #1CADF8;{{end}}
@@ -61,4 +60,26 @@ func page(name, file string) *template.Template {
 	}
 	t := template.Must(template.New(name).Parse(brandPartials))
 	return template.Must(t.Parse(string(src)))
+}
+
+// renderPage writes one page response: the HTML content type, noindex (no
+// page this server renders is meant for a search index), no-store when the
+// page reports a state that changes under it, the status (0 for 200), and
+// tmpl executed over data; a nil tmpl writes the headers alone, which is
+// what a HEAD gets. An Execute failure is logged under the template's name.
+func renderPage(w http.ResponseWriter, status int, noStore bool, tmpl *template.Template, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	noIndex(w)
+	if noStore {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if status != 0 {
+		w.WriteHeader(status)
+	}
+	if tmpl == nil {
+		return
+	}
+	if err := tmpl.Execute(w, data); err != nil && !errors.Is(err, http.ErrBodyNotAllowed) {
+		log.Printf("%s page: %v", tmpl.Name(), err)
+	}
 }

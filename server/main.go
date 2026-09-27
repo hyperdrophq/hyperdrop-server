@@ -24,10 +24,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,27 +52,16 @@ import (
 const version = "4.2.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
-// expected to resolve to. Certificates are issued for the DOMAIN now, never
-// for the address, so this is only the "does your DNS point here" reference
-// point. IPv6 is deliberately not accepted yet.
+// expected to resolve to. Certificates are issued for the DOMAIN, never for
+// the address, so this is only the "does your DNS point here" reference
+// point. IPv6 is deliberately not accepted; an IPv4-mapped IPv6 literal
+// counts as its IPv4 address.
 func isPublicIPv4(s string) bool {
-	ip := net.ParseIP(s)
-	if ip == nil || ip.To4() == nil {
+	v4 := net.ParseIP(s).To4()
+	if v4 == nil {
 		return false
 	}
-	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
-		ip.IsMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	// Ranges the stdlib predicates miss: 0.0.0.0/8 (this-network), class E
-	// 240.0.0.0/4 incl. broadcast, and CGNAT 100.64.0.0/10. Keep in agreement
-	// with core/provision's IsPublicIPv4.
-	v4 := ip.To4()
-	if v4[0] == 0 || v4[0] >= 240 {
-		return false
-	}
-	cgnat := net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
-	return !cgnat.Contains(ip)
+	return ddns.IsPublicIPv4(netip.AddrFrom4([4]byte(v4)))
 }
 
 // bootConfig is what main derives from the environment before it can listen.
@@ -92,6 +83,25 @@ type bootConfig struct {
 	// DDNSName is the free name this server should hold. When set it is the
 	// source of Domain, so nothing downstream needs to know the difference.
 	DDNSName string
+	// Platform is the package family (HYPERDROP_PLATFORM; the DSM package
+	// sets dsm7), reported by /api/health.
+	Platform string
+	// LiveShareGrace (HYPERDROP_LIVE_SHARE_GRACE) and AbandonedWindow
+	// (HYPERDROP_ABANDONED_UPLOAD_TTL) override the live-share grace and the
+	// abandoned-upload window; 0 keeps each package's default.
+	LiveShareGrace  time.Duration
+	AbandonedWindow time.Duration
+}
+
+// positiveDuration parses a Go duration override ("45m", "12h"), answering 0
+// (the default) for an empty, unparseable or non-positive value: a typo must
+// not disable a sweep or a grace period, so it is ignored rather than obeyed.
+func positiveDuration(v string) time.Duration {
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
 }
 
 // resolveBoot validates the whole environment in one place. A custom domain
@@ -105,6 +115,10 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		Domain:       getenv("HYPERDROP_DOMAIN"),
 		PublicIP:     getenv("HYPERDROP_IP"),
 		AllowPrivate: getenv("HYPERDROP_ALLOW_PRIVATE") == "1",
+		Platform:     getenv("HYPERDROP_PLATFORM"),
+
+		LiveShareGrace:  positiveDuration(getenv("HYPERDROP_LIVE_SHARE_GRACE")),
+		AbandonedWindow: positiveDuration(getenv("HYPERDROP_ABANDONED_UPLOAD_TTL")),
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
 	bc.BehindNAT = behindNAT
@@ -345,12 +359,7 @@ func pairedCertificateOwed(names []string, fileOrigin string) bool {
 	if fileOrigin == "" {
 		return false
 	}
-	for _, name := range names {
-		if strings.EqualFold(name, fileOrigin) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, fileOrigin) })
 }
 
 // runCheck opens the data volume as it is and runs the database's integrity
@@ -483,61 +492,58 @@ func runReset2FA(dataDir, account string) int {
 }
 
 func main() {
-	// checkschema: a read-only pre-flight the provisioner runs against the
-	// data volume BEFORE replacing the running container, so a downgrade is
-	// refused while the old server is still serving. Exits without serving.
-	if len(os.Args) > 1 && os.Args[1] == "checkschema" {
-		os.Exit(runCheck("checkschema", orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), false))
-	}
-
-	// resetadmin: sets the admin account's password from
-	// HYPERDROP_ADMIN_PASSWORD and exits, serving nothing.
-	//
-	// The recovery path for a data volume that outlived the password that
-	// created it: EnsureAdmin only seeds on a FIRST boot, so re-provisioning a
-	// volume that already has an admin cannot change it, and the install then
-	// succeeds while the login that follows bounces. Whoever runs this already
-	// has root on the box over SSH, which is strictly more authority than the
-	// admin account it resets, so it grants nothing new. It deliberately keeps
-	// every share: only the password changes.
-	if len(os.Args) > 1 && os.Args[1] == "resetadmin" {
-		os.Exit(runResetAdmin(orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
-	}
-
-	// admins: prints the username of every administrator on the data volume,
-	// one per line, and exits. The provisioner, the installer's preflight and
-	// the app's arch probe read it to learn whether the volume already holds
-	// an administrator; empty output means it does not.
-	if len(os.Args) > 1 && os.Args[1] == "admins" {
-		os.Exit(runAdmins(orDefault(os.Getenv("HYPERDROP_DATA"), "/data")))
-	}
-
-	// reset2fa <account>: clears one account's second factor and recovery
-	// codes and exits, for an operator who lost the authenticator that holds
-	// the only way into their own server. The client runs it over SSH with
-	// the unit stopped.
-	if len(os.Args) > 1 && os.Args[1] == "reset2fa" {
-		account := ""
-		if len(os.Args) > 2 {
-			account = os.Args[2]
+	dataDir := orDefault(os.Getenv("HYPERDROP_DATA"), "/data")
+	// The operator subcommands each run against the data volume and exit
+	// without serving. Any other argument falls through and starts a server.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "checkschema":
+			// A read-only pre-flight the provisioner runs against the data
+			// volume BEFORE replacing the running container, so a downgrade
+			// is refused while the old server is still serving.
+			os.Exit(runCheck("checkschema", dataDir, false))
+		case "resetadmin":
+			// Sets the admin account's password from
+			// HYPERDROP_ADMIN_PASSWORD.
+			//
+			// The recovery path for a data volume that outlived the password
+			// that created it: EnsureAdmin only seeds on a FIRST boot, so
+			// re-provisioning a volume that already has an admin cannot
+			// change it, and the install then succeeds while the login that
+			// follows bounces. Whoever runs this already has root on the box
+			// over SSH, which is strictly more authority than the admin
+			// account it resets, so it grants nothing new. It deliberately
+			// keeps every share: only the password changes.
+			os.Exit(runResetAdmin(dataDir, os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
+		case "admins":
+			// Prints the username of every administrator on the data volume,
+			// one per line. The provisioner, the installer's preflight and
+			// the app's arch probe read it to learn whether the volume
+			// already holds an administrator; empty output means it does not.
+			os.Exit(runAdmins(dataDir))
+		case "reset2fa":
+			// reset2fa <account>: clears one account's second factor and
+			// recovery codes, for an operator who lost the authenticator that
+			// holds the only way into their own server. The client runs it
+			// over SSH with the unit stopped.
+			account := ""
+			if len(os.Args) > 2 {
+				account = os.Args[2]
+			}
+			os.Exit(runReset2FA(dataDir, account))
+		case "checkdb":
+			// An integrity check of the data volume's database, printed.
+			os.Exit(runCheck("checkdb", dataDir, true))
+		case "version", "--version", "-version":
+			// The over-the-air update installer runs this against a STAGED
+			// binary before it replaces a working one, so "does this file
+			// actually execute on this host" is answered without side
+			// effects and without binding a port. Any argument the binary
+			// does not understand would otherwise fall through and start a
+			// server.
+			fmt.Println(version)
+			os.Exit(0)
 		}
-		os.Exit(runReset2FA(orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), account))
-	}
-
-	// checkdb: an integrity check of the data volume's database, printed and
-	// exited, serving nothing.
-	if len(os.Args) > 1 && os.Args[1] == "checkdb" {
-		os.Exit(runCheck("checkdb", orDefault(os.Getenv("HYPERDROP_DATA"), "/data"), true))
-	}
-
-	// version: prints and exits, serving nothing. The over-the-air update
-	// installer runs this against a STAGED binary before it replaces a working
-	// one, so "does this file actually execute on this host" is answered
-	// without side effects and without binding a port. Any argument the binary
-	// does not understand would otherwise fall through and start a server.
-	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version" || os.Args[1] == "-version") {
-		fmt.Println(version)
-		os.Exit(0)
 	}
 
 	// SIGINT/SIGTERM (docker stop) trigger a graceful shutdown instead of
@@ -545,7 +551,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dataDir := orDefault(os.Getenv("HYPERDROP_DATA"), "/data")
 	// A custom domain is REQUIRED. Two reasons, both structural:
 	//
 	//   1. Uploaded bytes are served from files.<domain>, a separate origin,
@@ -576,6 +581,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("opening the data directory at %s: %v", dataDir, err)
 	}
+	fs.AbandonedWindow = bc.AbandonedWindow
 	roots, err := linked.FromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("linked roots: %v", err)
@@ -704,6 +710,9 @@ func main() {
 		UpdateDir: updateDir,
 		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
 		LocalPort: localPort,
+		Platform:  bc.Platform,
+
+		LiveShareGrace: bc.LiveShareGrace,
 	})
 
 	if domainName == "" {

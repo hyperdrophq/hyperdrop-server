@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -85,8 +84,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return // client gave up waiting for a compare slot
 	}
 	if !matched {
-		h.limits.pw.fail(ip, now)
-		if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
+		if until, blocked := h.limits.pw.failed(ip, now); blocked {
 			h.renderLockedOut(w, until, now)
 			return
 		}
@@ -161,9 +159,11 @@ func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareVi
 	}
 	// A suspended, expired, or deleted owner takes their public links with
 	// them; re-enabling restores everything.
-	if u, err := h.db.User(v.Owner); err != nil || !u.Active(time.Now()) {
+	u, err := h.db.User(v.Owner)
+	if err != nil || !u.Active(time.Now()) {
 		return shareView{}, false
 	}
+	v.ownerNoEmbed = u.NoEmbed
 	return v, true
 }
 
@@ -233,8 +233,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 			h.setAccessCookie(w, r, v.ID, v.PasswordGen)
 			return v, true
 		}
-		h.limits.pw.fail(ip, now)
-		if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
+		if until, blocked := h.limits.pw.failed(ip, now); blocked {
 			h.renderLockedOut(w, until, now)
 			return shareView{}, false
 		}
@@ -262,15 +261,11 @@ func (h *handler) ownedShareVia(w http.ResponseWriter, r *http.Request,
 	read func(string) (shareView, error)) (shareView, metadb.User, bool) {
 	u := reqUser(r)
 	v, err := read(r.PathValue("id"))
-	switch {
-	case errors.Is(err, metadb.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
-		return shareView{}, u, false
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return shareView{}, u, false
-	case v.Owner != u.Username:
-		writeErrorCode(w, http.StatusNotFound, "not-found", "share not found")
+	if err == nil && v.Owner != u.Username {
+		err = metadb.ErrNotFound
+	}
+	if err != nil {
+		writeRefusal(w, err)
 		return shareView{}, u, false
 	}
 	return v, u, true

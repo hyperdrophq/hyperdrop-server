@@ -1,8 +1,6 @@
 package sharefs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -145,11 +143,7 @@ func hashFileAt(p string) (string, error) {
 		return "", err
 	}
 	defer fh.Close()
-	h := sha256.New()
-	if _, err := CopyBuffer(h, fh); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return sha256Of(fh)
 }
 
 // IncomingBytes sums the owner's staged bytes of one kind, partial and

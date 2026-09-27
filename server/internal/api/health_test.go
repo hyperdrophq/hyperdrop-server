@@ -208,26 +208,24 @@ func TestHealthReportsTheInstallChannel(t *testing.T) {
 // The platform and architecture are the two public, non-secret coordinates
 // a client needs to link to the exact DSM package rather than a release picker.
 func TestHealthReportsTheDSMPlatform(t *testing.T) {
-	t.Setenv("HYPERDROP_PLATFORM", "dsm7")
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := NewServer(testBackend(t), "1.46.0", dom, nil,
-		Deployment{DataDir: t.TempDir(), Channel: "synology"})
+		Deployment{DataDir: t.TempDir(), Channel: "synology", Platform: "dsm7"})
 	if got := healthField(t, h, "platform"); got != "dsm7" {
 		t.Fatalf("platform = %v, want dsm7", got)
 	}
 }
 
 func TestHealthOmitsUnknownPlatform(t *testing.T) {
-	t.Setenv("HYPERDROP_PLATFORM", "something-else")
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := NewServer(testBackend(t), "1.46.0", dom, nil,
-		Deployment{DataDir: t.TempDir(), Channel: "synology"})
+		Deployment{DataDir: t.TempDir(), Channel: "synology", Platform: "something-else"})
 	if got := healthField(t, h, "platform"); got != nil {
 		t.Fatalf("unknown platform must be absent, got %v", got)
 	}

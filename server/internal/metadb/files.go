@@ -60,6 +60,19 @@ func touch(tx *sql.Tx, id string, now time.Time) error {
 	return err
 }
 
+// finishShareWrite ends a share mutation: it stamps modified_at, inserts the
+// changes row every mutation owes, and reads the share back.
+func finishShareWrite(tx *sql.Tx, h shareHead, id string) (Share, error) {
+	now := time.Now()
+	if err := touch(tx, id, now); err != nil {
+		return Share{}, err
+	}
+	if err := recordChange(tx, h.owner, id, false, now); err != nil {
+		return Share{}, err
+	}
+	return scanShare(tx, id, 0)
+}
+
 const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session`
 
 // scanFileRow maps one files row selected in fileCols order onto a File.
@@ -189,10 +202,7 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		ns := toNS(now)
 		// A hash the caller does not have is NULL, the one value the sha
 		// index and the hash walks treat as absent.
-		var sha any
-		if in.SHA256 != "" {
-			sha = in.SHA256
-		}
+		sha := nullIfEmpty(in.SHA256)
 		if newPath {
 			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session)
 				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`, in.ShareID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession)
@@ -233,7 +243,7 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 			var slug string
 			err := tx.QueryRow(`DELETE FROM files WHERE share_id = ? AND path = ? RETURNING slug`, shareID, p).Scan(&slug)
 			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("%w: %s", ErrNotFound, p)
+				return notFound("file " + p)
 			}
 			if err != nil {
 				return err
@@ -246,20 +256,11 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
-		now := time.Now()
-		if err := touch(tx, shareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
 }
-
-func base(p string) string { return path.Base(p) }
 
 // ReplaceEntry commits newPath, gives it oldPath's slug and addedAt, and
 // deletes oldPath's row. oldPath == newPath is a no-op.
@@ -300,14 +301,7 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return err
 		}
-		now := time.Now()
-		if err := touch(tx, shareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
@@ -344,7 +338,7 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 		donor := ""
 		var sameName []File
 		for _, f := range removed {
-			if base(f.Path) == base(newPath) {
+			if path.Base(f.Path) == path.Base(newPath) {
 				sameName = append(sameName, f)
 			}
 		}
@@ -377,19 +371,12 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
-		if len(removed) == 1 && cur.Name == base(removed[0].Path) {
-			if _, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = lower(?) WHERE id = ?`, base(newPath), base(newPath), shareID); err != nil {
+		if len(removed) == 1 && cur.Name == path.Base(removed[0].Path) {
+			if _, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = lower(?) WHERE id = ?`, path.Base(newPath), path.Base(newPath), shareID); err != nil {
 				return err
 			}
 		}
-		now := time.Now()
-		if err := touch(tx, shareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
@@ -433,7 +420,7 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 			}
 		}
 		if len(moving) == 0 && len(movingFolders) == 0 {
-			return fmt.Errorf("%w: nothing at %s", ErrNotFound, from)
+			return notFound("file or folder " + from)
 		}
 		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
 		for _, f := range cur.Files {
@@ -443,18 +430,18 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 			for _, m := range moving {
 				dest := rename(m.Path)
 				if f.Path == dest || under(dest, f.Path) || under(f.Path, dest) {
-					return fmt.Errorf("%w: %s", ErrPathTaken, dest)
+					return pathTaken(dest)
 				}
 			}
 			for _, p := range movingFolders {
 				if under(f.Path, rename(p)) {
-					return fmt.Errorf("%w: %s", ErrPathTaken, rename(p))
+					return pathTaken(rename(p))
 				}
 			}
 		}
 		for _, p := range cur.Folders {
 			if !under(p, from) && p == to {
-				return fmt.Errorf("%w: %s", ErrPathTaken, to)
+				return pathTaken(to)
 			}
 		}
 		for _, m := range moving {
@@ -472,14 +459,7 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 				return err
 			}
 		}
-		now := time.Now()
-		if err := touch(tx, shareID, now); err != nil {
-			return err
-		}
-		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
-			return err
-		}
-		d, err = scanShare(tx, shareID, 0)
+		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return

@@ -74,7 +74,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &np):
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 	default:
 		writeJSON(w, http.StatusOK, h.domainOut())
 	}

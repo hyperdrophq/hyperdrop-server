@@ -29,13 +29,13 @@ const (
 	// installer puts there lands inside it, and PrepareRemoteDirCommand makes
 	// it 0700 and owned by the connecting user before a single byte arrives.
 	//
-	// These used to be loose files in /tmp under fixed names. Any local
-	// unprivileged user could pre-create them: sftp's Create sends no O_EXCL
-	// and no mode, so the upload wrote INTO the attacker's file, `mv` (a
-	// rename) preserved the inode and its ownership, and the launcher then
-	// ran that file as root. The same run wrapper carries
-	// HYPERDROP_ADMIN_PASSWORD in cleartext, so squatting it also handed over
-	// the server's admin credential without needing to win any race.
+	// Loose files in /tmp under fixed names would be squattable: any local
+	// unprivileged user could pre-create them, sftp's Create sends no O_EXCL
+	// and no mode, so the upload would write INTO the attacker's file, `mv`
+	// (a rename) would keep the inode and its ownership, and the launcher
+	// would run that file as root. The run wrapper carries
+	// HYPERDROP_ADMIN_PASSWORD in cleartext, so squatting it would also hand
+	// over the server's admin credential without needing to win any race.
 	RemoteDir = "/tmp/hyperdrop-install"
 
 	// RemoteBinaryPath is the gzipped prebuilt server binary — the whole
@@ -180,11 +180,11 @@ type Event struct {
 }
 
 // Phase labels for the client-side work that happens BEFORE the remote script
-// says anything — the part that used to look like a stalled first step. On a
-// home uplink the ~5 MB payload upload is the longest single stretch of an
-// install, while the script's own first four steps take under a second
-// between them, so hiding the upload inside "connecting" made the checklist
-// sit still and then jump.
+// says anything. On a home uplink the ~5 MB payload upload is the longest
+// single stretch of an install, while the script's own first four steps take
+// under a second between them, so the upload is a step of its own rather than
+// hidden inside "connecting", where the checklist would sit still and then
+// jump.
 const (
 	PhaseConnect = "connect"
 	PhaseUpload  = "upload"
@@ -224,7 +224,6 @@ type Provisioner struct {
 	// GOARCH — called after the target's own architecture is probed, so
 	// only the matching build ever goes over the wire.
 	ServerBinary func(goarch string) ([]byte, error)
-	Script       string
 	// PollInterval between log polls (0 = 1 s). Sleep replaces the real
 	// sleep in tests.
 	PollInterval time.Duration
@@ -385,10 +384,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	if user == "" {
 		user = "root"
 	}
-	script := p.Script
-	if script == "" {
-		script = Script
-	}
+	script := Script
 	onEvent(Event{Kind: "phase", Label: PhaseConnect})
 	session, err := p.Dialer.Connect(req.Host, port, user, req.Auth)
 	if err != nil {
@@ -474,9 +470,8 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 		return fmt.Errorf("provision launcher failed (exit %d)", exit)
 	}
 
-	// Watch phase: poll the log for new complete lines; the protocol parsing
-	// is identical to the old streaming path. Connection loss here cannot
-	// hurt the run — reconnect and resume from the same line offset.
+	// Watch phase: poll the log for new complete lines. Connection loss here
+	// cannot hurt the run: reconnect and resume from the same line offset.
 	sawDone := false
 	failLabel := ""
 	var tail []string

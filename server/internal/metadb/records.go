@@ -184,31 +184,6 @@ func exportSlugs(tx *sql.Tx, id string) (map[string]string, error) {
 	return out, nil
 }
 
-// exportGallery answers the share's gallery metadata, or nil when it has none.
-func exportGallery(tx *sql.Tx, id string) (map[string]GalleryItem, error) {
-	rows, err := tx.Query(`SELECT slug, width, height, duration_ms, taken_at FROM gallery WHERE share_id = ? ORDER BY slug`, id)
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]GalleryItem
-	err = eachRow(rows, func() error {
-		var slug string
-		var w, h, ms, taken sql.NullInt64
-		if err := rows.Scan(&slug, &w, &h, &ms, &taken); err != nil {
-			return err
-		}
-		if out == nil {
-			out = map[string]GalleryItem{}
-		}
-		out[slug] = GalleryItem{Width: int(w.Int64), Height: int(h.Int64), DurationMS: int(ms.Int64), TakenAt: fromNSPtr(taken)}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // validateRecord applies the rules CreateShare and CommitFile apply, so a
 // record can never write a row those paths would have refused.
 func validateRecord(rec ShareRecord) error {
@@ -282,10 +257,7 @@ func (db *DB) Import(rec ShareRecord) error {
 // insertShareRecord writes the share and every child row it carries. The
 // counters are left to the triggers, so the file rows settle them.
 func insertShareRecord(tx *sql.Tx, rec ShareRecord) error {
-	var pw any
-	if rec.PasswordHash != "" {
-		pw = rec.PasswordHash
-	}
+	pw := nullIfEmpty(rec.PasswordHash)
 	if _, err := tx.Exec(`INSERT INTO shares(id, owner, name, name_lower, folder, entry, media, listing, inbox, text, note,
 		closed, max_bytes, max_files, notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at)
 		VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -298,10 +270,7 @@ func insertShareRecord(tx *sql.Tx, rec ShareRecord) error {
 		return checkErr(err)
 	}
 	for _, f := range rec.Files {
-		var sha any
-		if f.SHA256 != "" {
-			sha = f.SHA256
-		}
+		sha := nullIfEmpty(f.SHA256)
 		committed := toNSPtr(f.CommittedAt)
 		if _, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at,
 			added_at, upload_session, declared_at) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
@@ -315,10 +284,7 @@ func insertShareRecord(tx *sql.Tx, rec ShareRecord) error {
 		}
 	}
 	for _, s := range rec.Scheduled {
-		var hash any
-		if s.PasswordHash != "" {
-			hash = s.PasswordHash
-		}
+		hash := nullIfEmpty(s.PasswordHash)
 		if _, err := tx.Exec(`INSERT INTO scheduled(share_id, kind, apply_at, clear, password_hash, expires_at)
 			VALUES(?, ?, ?, ?, ?, ?)`, rec.ID, s.Kind, toNS(s.ApplyAt), s.Clear, hash, toNSPtr(s.ExpiresAt)); err != nil {
 			return err
@@ -354,16 +320,7 @@ func insertShareRecord(tx *sql.Tx, rec ShareRecord) error {
 		}
 	}
 	for slug, it := range rec.Gallery {
-		var w, h, ms any
-		if it.Width > 0 {
-			w = it.Width
-		}
-		if it.Height > 0 {
-			h = it.Height
-		}
-		if it.DurationMS > 0 {
-			ms = it.DurationMS
-		}
+		w, h, ms := nullUnlessPositive(it.Width), nullUnlessPositive(it.Height), nullUnlessPositive(it.DurationMS)
 		if _, err := tx.Exec(`INSERT INTO gallery(share_id, slug, width, height, duration_ms, taken_at) VALUES(?, ?, ?, ?, ?, ?)`,
 			rec.ID, slug, w, h, ms, toNSPtr(it.TakenAt)); err != nil {
 			return err

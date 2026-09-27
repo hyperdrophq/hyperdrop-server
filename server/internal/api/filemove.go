@@ -9,12 +9,9 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"hyperdrop/server/internal/linked"
-	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
-
-func pathDir(p string) string { return path.Dir(p) }
 
 // moveFile relocates ONE stored file, or every stored entry beneath one
 // folder, within a share the caller owns: POST /api/shares/{id}/move
@@ -44,28 +41,23 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
 		return
 	}
-	if v.Inbox {
-		writeErrorCode(w, http.StatusBadRequest, "receive", "an inbox's files cannot be moved")
+	if err := v.contentEditRefusal(editMove); err != nil {
+		writeRefusal(w, err)
 		return
 	}
-	if v.Text {
-		writeErrorCode(w, http.StatusConflict, "text-share", "a text share's one file cannot be moved: replace it under the new name instead")
-		return
-	}
-	if v.Linked() && !h.moveAllowedInLinked(w, v, from, to) {
-		return
+	if v.Linked() {
+		if err := h.linkedMoveRefusal(v, from, to); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
 	if dest, taken := moveDestinationTaken(v, from, to); taken {
 		writeErrorCode(w, http.StatusBadRequest, "path-taken", "a file or folder already stands at "+dest)
 		return
 	}
 	out, err := h.db.MoveEntries(v.ID, from, to)
-	switch {
-	case errors.Is(err, metadb.ErrNotFound):
-		writeErrorCode(w, http.StatusNotFound, "not-found", "file not found")
-		return
-	case err != nil:
-		writeDBError(w, err)
+	if err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	// Rows first, bytes after: for that instant the rows name the new path
@@ -82,6 +74,8 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		if _, back := h.db.MoveEntries(v.ID, to, from); back != nil {
 			log.Printf("move %s: returning the rows from %s to %s: %v", v.ID, to, from, back)
 		}
+		// The request was valid and the rows took it; the bytes refusing
+		// is the server's failure, whatever sharefs called it.
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -105,7 +99,7 @@ func moveDestinationTaken(v shareView, from, to string) (string, bool) {
 		}
 		moving[f.Path] = true
 		dest := to + f.Path[len(from):]
-		for dir := pathDir(dest); dir != "." && dir != "/"; dir = pathDir(dir) {
+		for dir := path.Dir(dest); dir != "." && dir != "/"; dir = path.Dir(dir) {
 			needFolder[dir] = true
 		}
 	}
@@ -128,13 +122,13 @@ func moveDestinationTaken(v shareView, from, to string) (string, bool) {
 	return "", false
 }
 
-// moveAllowedInLinked refuses a move that touches what the share's sources
+// linkedMoveRefusal refuses a move that touches what the share's sources
 // serve: a linked entry at or beneath `from` (409 share-linked), a linked
 // entry standing at, beneath or above a destination (400 path-taken), and a
 // destination the source lists under that name (400 path-taken, the upload
 // rule, asked of `to` itself: every destination sits beneath it, and the
-// walked entries answer for those). Writes the refusal and answers false.
-func (h *handler) moveAllowedInLinked(w http.ResponseWriter, v shareView, from, to string) bool {
+// walked entries answer for those).
+func (h *handler) linkedMoveRefusal(v shareView, from, to string) error {
 	var dests []string
 	linkedPaths := make(map[string]bool)
 	for _, f := range v.Files {
@@ -145,19 +139,17 @@ func (h *handler) moveAllowedInLinked(w http.ResponseWriter, v shareView, from, 
 			continue
 		}
 		if f.Linked {
-			h.refuseLinked(w, v)
-			return false
+			return errShareLinked
 		}
 		dests = append(dests, to+f.Path[len(from):])
 	}
-	taken := func(dest string) bool {
-		writeErrorCode(w, http.StatusBadRequest, "path-taken", "a source already lists under the name "+dest)
-		return false
+	taken := func(dest string) error {
+		return refuse(http.StatusBadRequest, "path-taken", "a source already lists under the name "+dest)
 	}
 	for _, dest := range dests {
 		// The destination itself, or a folder above it, is a linked FILE;
 		// or a linked entry sits beneath the destination.
-		for dir := dest; dir != "." && dir != "/"; dir = pathDir(dir) {
+		for dir := dest; dir != "." && dir != "/"; dir = path.Dir(dir) {
 			if linkedPaths[dir] {
 				return taken(dest)
 			}
@@ -168,5 +160,5 @@ func (h *handler) moveAllowedInLinked(w http.ResponseWriter, v shareView, from, 
 			return taken(to)
 		}
 	}
-	return !h.refuseSourceName(w, v, to)
+	return h.sourceNameRefusal(v, to)
 }

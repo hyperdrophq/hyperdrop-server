@@ -1,7 +1,6 @@
 package api
 
 import (
-	"log"
 	"net/http"
 )
 
@@ -20,10 +19,5 @@ func (h *handler) renderUnavailable(w http.ResponseWriter, v shareView) {
 	if d.Title == "" {
 		d.Title = "Files"
 	}
-	noIndex(w)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := unavailableTmpl.Execute(w, d); err != nil {
-		log.Printf("unavailable page %s: %v", v.ID, err)
-	}
+	renderPage(w, 0, true, unavailableTmpl, d)
 }

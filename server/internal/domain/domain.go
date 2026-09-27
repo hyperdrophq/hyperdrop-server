@@ -166,9 +166,8 @@ func (m *Manager) IsCurrent(host string) bool {
 // Current is the domain this server serves, empty when it has none.
 //
 // A nil Manager answers "" rather than panicking: the API can be constructed
-// without one, and "no domain" is
-// the honest answer for a server that has no domain manager at all. Found by
-// health reporting the domain and panicking on that path.
+// without one, and "no domain" is the honest answer for a server that has no
+// domain manager at all.
 func (m *Manager) Current() string {
 	if m == nil {
 		return ""
@@ -176,6 +175,16 @@ func (m *Manager) Current() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.current
+}
+
+// Identity is the name this server is known by in public: its domain, else
+// its public IP, else "" (plain-HTTP LAN mode, where it has no canonical
+// identity). A nil Manager answers "", like Current.
+func (m *Manager) Identity() string {
+	if d := m.Current(); d != "" || m == nil {
+		return d
+	}
+	return m.IP
 }
 
 // Set runs the full pipeline: normalize → validate → DNS pre-check →
@@ -197,16 +206,7 @@ func (m *Manager) Set(ctx context.Context, d string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.Manage != nil {
-		if err := m.Manage(d); err != nil {
-			return fmt.Errorf("certificate management for %s: %w", d, err)
-		}
-	}
-	if err := os.WriteFile(m.Path, []byte(d+"\n"), 0o600); err != nil {
-		return err
-	}
-	m.current = d
-	return nil
+	return m.commitLocked(d)
 }
 
 // Adopt configures the domain WITHOUT the points-here pre-check, for a domain
@@ -230,6 +230,19 @@ func (m *Manager) Adopt(d string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.commitLocked(d); err != nil {
+		return err
+	}
+	if m.ReprobeNAT != nil {
+		go m.ReprobeNAT()
+	}
+	return nil
+}
+
+// commitLocked hands d to certificate management, persists it and makes it
+// the current domain, stopping at the first failure so an error leaves the
+// configured domain unchanged. The caller holds m.mu.
+func (m *Manager) commitLocked(d string) error {
 	if m.Manage != nil {
 		if err := m.Manage(d); err != nil {
 			return fmt.Errorf("certificate management for %s: %w", d, err)
@@ -239,9 +252,6 @@ func (m *Manager) Adopt(d string) error {
 		return err
 	}
 	m.current = d
-	if m.ReprobeNAT != nil {
-		go m.ReprobeNAT()
-	}
 	return nil
 }
 

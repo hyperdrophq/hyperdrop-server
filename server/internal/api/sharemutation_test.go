@@ -18,8 +18,8 @@ func TestLinkOpensAcceptsAtMostOneAnswer(t *testing.T) {
 		{Gallery: true},
 		{Inbox: true},
 	} {
-		if msg := o.refuse(); msg != "" {
-			t.Errorf("%+v is one answer, refused with %q", o, msg)
+		if err := o.refuse(); err != nil {
+			t.Errorf("%+v is one answer, refused with %q", o, err)
 		}
 	}
 }
@@ -38,11 +38,12 @@ func TestLinkOpensRefusesEveryConflictingPair(t *testing.T) {
 		{linkOpens{Listing: true, Entry: true}, "page is not a file listing"},
 	}
 	for _, p := range pairs {
-		msg := p.o.refuse()
-		if msg == "" {
+		err := p.o.refuse()
+		if err == nil {
 			t.Errorf("%+v gives two answers and was accepted", p.o)
 			continue
 		}
+		msg := err.Error()
 		if !strings.Contains(msg, p.says) {
 			t.Errorf("%+v refused with %q, want it to mention %q", p.o, msg, p.says)
 		}
@@ -51,25 +52,32 @@ func TestLinkOpensRefusesEveryConflictingPair(t *testing.T) {
 
 // Three answers at once is still a refusal, whichever pair is reported first.
 func TestLinkOpensRefusesMoreThanTwo(t *testing.T) {
-	if msg := (linkOpens{Listing: true, Entry: true, Gallery: true}).refuse(); msg == "" {
+	if err := (linkOpens{Listing: true, Entry: true, Gallery: true}).refuse(); err == nil {
 		t.Fatal("three answers were accepted")
 	}
 }
 
-func TestRefuseOpensWritesTheBadRequest(t *testing.T) {
+func TestLinkOpensRefusalIsABadRequest(t *testing.T) {
 	w := httptest.NewRecorder()
-	if !refuseOpens(w, linkOpens{Listing: true, Gallery: true}) {
-		t.Fatal("a conflict must stop the handler")
-	}
+	writeRefusal(w, linkOpens{Listing: true, Gallery: true}.refuse())
 	if w.Code != 400 {
 		t.Errorf("status = %d, want 400", w.Code)
 	}
-	ok := httptest.NewRecorder()
-	if refuseOpens(ok, linkOpens{Gallery: true}) {
-		t.Fatal("one answer must not stop the handler")
+}
+
+// with folds a PATCH onto the stored answer: a field sent replaces it, an
+// absent one keeps it.
+func TestLinkOpensWithFoldsTheSentFields(t *testing.T) {
+	yes, no, page := true, false, "index.html"
+	stored := linkOpens{Listing: true}
+	if got := stored.with(nil, nil, nil); got != stored {
+		t.Errorf("nothing sent changed %+v into %+v", stored, got)
 	}
-	if ok.Code != 200 {
-		t.Errorf("a non-refusal wrote status %d", ok.Code)
+	if got := stored.with(&no, &yes, nil); got != (linkOpens{Gallery: true}) {
+		t.Errorf("listing off, media on = %+v", got)
+	}
+	if got := stored.with(nil, nil, &page); !got.Entry || !got.Listing {
+		t.Errorf("entry sent = %+v", got)
 	}
 }
 

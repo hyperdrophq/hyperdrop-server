@@ -103,7 +103,7 @@ func TestInboxRefusesFolders(t *testing.T) {
 		ID string `json:"id"`
 	}
 	unmarshal(t, rec, &out)
-	if code, body := mkdirReq(t, h, out.ID, testToken, "x"); code != 400 || !strings.Contains(body, "receive") {
+	if code, body := mkdirReq(t, h, out.ID, testToken, "x"); code != 409 || !strings.Contains(body, "receive") {
 		t.Errorf("create on an inbox = %d %s", code, body)
 	}
 }

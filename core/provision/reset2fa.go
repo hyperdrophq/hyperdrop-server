@@ -127,8 +127,7 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	defer session.Close()
 
 	// One round trip answers everything the flow depends on: RTT dominates
-	// on a far-away VPS, so questions ride together (the ArchProbeCommand
-	// lesson).
+	// on a far-away VPS, so questions ride together (as in ArchProbeCommand).
 	pre, _, err := run(session, `command -v systemctl >/dev/null 2>&1 || { echo RESET-NO-SYSTEMD; exit 0; }; `+
 		`test -f `+remoteDataDir+`/secret && echo RESET-SECRET:$(base64 `+remoteDataDir+`/secret | tr -d "\n") || true`)
 	if err != nil {

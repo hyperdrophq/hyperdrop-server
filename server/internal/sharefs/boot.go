@@ -65,7 +65,7 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	window := AbandonedUploadWindow()
+	window := f.AbandonedUploadWindow()
 	for _, e := range entries {
 		id := e.Name()
 		if !e.IsDir() || !shareid.ValidID(id) {

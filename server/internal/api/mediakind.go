@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"path"
 	"strings"
 
@@ -26,7 +27,9 @@ const (
 // mkv and their neighbours resolve to "" through mime.TypeByExtension there,
 // which would put a phone's whole camera roll in the file list.
 func mediaKind(mimeType, name string) string {
-	switch mt, _, _ := strings.Cut(mimeType, ";"); strings.ToLower(strings.TrimSpace(mt)) {
+	mt, _, _ := strings.Cut(mimeType, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	switch mt {
 	case "image/svg+xml":
 		// An SVG is a document that happens to carry an image type: it is
 		// sandboxed for the reason an uploaded page is, and a photo tile is
@@ -35,7 +38,7 @@ func mediaKind(mimeType, name string) string {
 	case "":
 		// Nothing sniffed. Fall through to the extension.
 	default:
-		if k := kindOfBaseType(strings.ToLower(strings.TrimSpace(mt))); k != "" {
+		if k := kindOfBaseType(mt); k != "" {
 			return k
 		}
 		return kindFile
@@ -99,8 +102,8 @@ func set(items ...string) map[string]bool {
 	return m
 }
 
-// galleryRefusal answers whether this share can BECOME a gallery, returning
-// an error code and message when it cannot and "" when it can.
+// galleryRefusal answers the 400 a share that cannot BECOME a gallery earns,
+// or nil when it can.
 //
 // Only the entering direction is gated. A file listing renders anything, so
 // leaving a gallery can never produce a broken page; entering one publishes a
@@ -110,14 +113,14 @@ func set(items ...string) map[string]bool {
 // gallery would tile (photo, video, audio) has to be playable, while one that
 // lands in the gallery's own file list (a PDF, a README) is welcome and
 // unconstrained, exactly as it is when a gallery is created.
-func galleryRefusal(v shareView) (code, msg string) {
+func galleryRefusal(v shareView) error {
 	for _, f := range v.Files {
 		// A pending entry's bytes have not landed, so nothing has been
 		// sniffed and nothing can be said about it. Refusing beats guessing
 		// from the extension, which would turn a share into a gallery on a
 		// promise the upload might not keep.
 		if f.Pending {
-			return "share-incomplete", "this share is still uploading"
+			return refuse(http.StatusBadRequest, "share-incomplete", "this share is still uploading")
 		}
 	}
 	tiled := 0
@@ -127,17 +130,17 @@ func galleryRefusal(v shareView) (code, msg string) {
 		}
 		tiled++
 		if !mimetype.GalleryPlayable(f.Mime) {
-			return "not-gallery-playable",
-				"no browser can show " + path.Base(f.Path) + " without converting it first"
+			return refuse(http.StatusBadRequest, "not-gallery-playable",
+				"no browser can show "+path.Base(f.Path)+" without converting it first")
 		}
 	}
 	// A gallery with nothing to lay out is a page of file rows under a grid
 	// that never appears. An empty share and a share of documents are the
 	// same refusal: there are no pictures.
 	if tiled == 0 {
-		return "no-pictures", "this share has no pictures, video or audio to show"
+		return refuse(http.StatusBadRequest, "no-pictures", "this share has no pictures, video or audio to show")
 	}
-	return "", ""
+	return nil
 }
 
 // wouldBeTiled reports whether the gallery would treat this file as a

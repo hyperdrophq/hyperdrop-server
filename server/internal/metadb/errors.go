@@ -36,6 +36,25 @@ var (
 	ErrTextShare          = errors.New("a text share is one text file: it opens as that file and holds nothing else")
 )
 
+// notFound is ErrNotFound naming what is missing, so the message a route
+// relays says which: "file a/b.txt not found".
+func notFound(what string) error { return &namedError{msg: what + " not found", is: ErrNotFound} }
+
+// pathTaken is ErrPathTaken naming the path that is taken.
+func pathTaken(p string) error {
+	return &namedError{msg: "a file or folder already stands at " + p, is: ErrPathTaken}
+}
+
+// namedError is a sentinel with a message of its own: errors.Is sees the
+// sentinel, and Error reads as a sentence about the one path.
+type namedError struct {
+	msg string
+	is  error
+}
+
+func (e *namedError) Error() string { return e.msg }
+func (e *namedError) Unwrap() error { return e.is }
+
 const (
 	SchemaVersion       = 7
 	RoleAdmin           = "admin"

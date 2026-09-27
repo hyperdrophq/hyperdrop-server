@@ -10,8 +10,8 @@ import "os"
 //
 // The fsync is the point: without it a power loss right after the rename can
 // leave an EMPTY file where a complete one was, since the rename can reach the
-// disk before the bytes do. A failed write removes the tmp rather than leaving
-// it to be mistaken for a partial record.
+// disk before the bytes do. A failed write or rename removes the tmp rather
+// than leaving it to be mistaken for a partial record.
 //
 // perm is the caller's: every current caller passes 0600, since each file
 // holds a key or a bearer token.
@@ -34,5 +34,9 @@ func Write(path string, data []byte, perm os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }

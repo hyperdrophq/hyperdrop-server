@@ -55,7 +55,5 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v shareView, f *fileView,
 			d.Title = "Files"
 		}
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	waitingTmpl.Execute(w, d)
+	renderPage(w, 0, true, waitingTmpl, d)
 }

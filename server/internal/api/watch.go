@@ -8,7 +8,7 @@ import (
 
 // The long-poll notification route behind the Finder mount's live refresh.
 //
-// Long-poll rather than SSE or WebSocket, decided 2026-08-01. One bit travels
+// Long-poll rather than SSE or WebSocket. One bit travels
 // one way, so full duplex buys nothing and WebSocket would cost the server its
 // first dependency past CertMagic (the stdlib has none) plus an Upgrade path
 // to reason about in origins.go. Against SSE the deciding property is the
@@ -53,7 +53,7 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 
 	cursor, changed, err := h.waitForChange(r.Context(), r.URL.Query().Get("since"), owner)
 	if err != nil {
-		writeDBError(w, err)
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "changed": changed})

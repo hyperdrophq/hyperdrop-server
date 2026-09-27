@@ -2,7 +2,6 @@ package metadb
 
 import (
 	"database/sql"
-	"fmt"
 	"time"
 )
 
@@ -40,7 +39,7 @@ func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess) (
 				return err
 			}
 			if h.owner != name {
-				return fmt.Errorf("%w: share %s is not owned by %s", ErrNotFound, a.ShareID, name)
+				return notFound("share " + a.ShareID + " of " + name)
 			}
 			known, err := sourceKnown(tx, a.ShareID, a.Source)
 			if err != nil {
@@ -92,14 +91,9 @@ func (db *DB) LinkedSharesOf(owner string) (out []Share, err error) {
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			d, err := scanShare(tx, id, 1)
-			if err != nil {
-				return err
-			}
-			out = append(out, d)
-		}
-		return nil
+		// A window of one file per share; the page budget covers every one.
+		out, err = fetchPage(tx, ids, 1, len(ids))
+		return err
 	})
 	return
 }

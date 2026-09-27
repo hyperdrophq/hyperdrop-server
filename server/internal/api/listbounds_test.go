@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 type listRow struct {
@@ -185,5 +187,5 @@ func TestAShareBiggerThanTheBudgetStillAppears(t *testing.T) {
 
 func restoreListBounds(t *testing.T) {
 	t.Helper()
-	listMaxFilesPerShare, listMaxFilesPerPage = defaultMaxFilesPerShare, defaultMaxFilesPerPage
+	listMaxFilesPerShare, listMaxFilesPerPage = metadb.DefaultMaxFilesPerShare, metadb.DefaultMaxFilesPerPage
 }

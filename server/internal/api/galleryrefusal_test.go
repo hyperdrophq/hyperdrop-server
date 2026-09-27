@@ -47,9 +47,9 @@ func TestGalleryRefusalGatesOnlyWhatWouldBeTiled(t *testing.T) {
 		{"a website only", []fileView{
 			file("index.html", "text/html"), file("style.css", "text/css")}, "no-pictures"},
 	} {
-		code, msg := galleryRefusal(shareView{Files: tc.files})
-		if code != tc.code {
-			t.Errorf("%s: code = %q (%s), want %q", tc.name, code, msg, tc.code)
+		err := galleryRefusal(shareView{Files: tc.files})
+		if code := refusalCode(err); code != tc.code {
+			t.Errorf("%s: code = %q (%v), want %q", tc.name, code, err, tc.code)
 		}
 	}
 }
@@ -59,7 +59,15 @@ func TestGalleryRefusalWaitsForAnUploadToFinish(t *testing.T) {
 		{File: metadb.File{Path: "a.png", Mime: "image/png"}},
 		{File: metadb.File{Path: "b.png", Pending: true}},
 	}}
-	if code, _ := galleryRefusal(sh); code != "share-incomplete" {
+	if code := refusalCode(galleryRefusal(sh)); code != "share-incomplete" {
 		t.Fatalf("code = %q, want share-incomplete", code)
 	}
+}
+
+// refusalCode is the machine-readable code err answers with, "" for nil.
+func refusalCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	return refusalOf(err).code
 }

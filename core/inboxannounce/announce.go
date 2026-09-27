@@ -98,16 +98,10 @@ func Evaluate(st State, links []Link, act Activity, now time.Time) (State, []Ann
 			next.Links[l.ID] = LinkState{Watermark: newest(l.Files)}
 			continue
 		}
-		floor := prev.Watermark
-		if l.SeenAt.After(floor) {
-			floor = l.SeenAt
-		}
+		floor := floorOf(prev, l.SeenAt)
 		// Settled = already announced by this device. Anything the owner has
 		// since read elsewhere falls below the floor and drops out with it.
-		settled := make(map[string]bool, len(prev.Announced))
-		for _, p := range prev.Announced {
-			settled[p] = true
-		}
+		settled := settledSet(prev)
 		busy := make(map[string]bool, len(l.Incoming))
 		for _, c := range l.Incoming {
 			busy[c.By] = true
@@ -133,12 +127,7 @@ func Evaluate(st State, links []Link, act Activity, now time.Time) (State, []Ann
 			if busy[s] || now.Sub(newest(g)) < QuietWindow || !act.Usable() {
 				continue
 			}
-			sort.Slice(g, func(i, j int) bool {
-				if g[i].CommittedAt.Equal(g[j].CommittedAt) {
-					return g[i].Path < g[j].Path
-				}
-				return g[i].CommittedAt.Before(g[j].CommittedAt)
-			})
+			sort.Slice(g, func(i, j int) bool { return byCommit(g[i], g[j]) })
 			names := make([]string, 0, len(g))
 			for _, f := range g {
 				names = append(names, f.Path)
@@ -175,10 +164,7 @@ func Settle(st State, s Summary) (LinkState, bool) {
 	if !s.Notify || !known {
 		return LinkState{Watermark: s.Newest}, true
 	}
-	floor := prev.Watermark
-	if s.SeenAt.After(floor) {
-		floor = s.SeenAt
-	}
+	floor := floorOf(prev, s.SeenAt)
 	if s.Newest.After(floor) {
 		return LinkState{}, false
 	}
@@ -201,14 +187,7 @@ func Pending(st State, links []Link, act Activity) bool {
 		if !l.Notify || !known {
 			continue
 		}
-		floor := prev.Watermark
-		if l.SeenAt.After(floor) {
-			floor = l.SeenAt
-		}
-		settled := make(map[string]bool, len(prev.Announced))
-		for _, p := range prev.Announced {
-			settled[p] = true
-		}
+		floor, settled := floorOf(prev, l.SeenAt), settledSet(prev)
 		for _, f := range l.Files {
 			if !f.CommittedAt.IsZero() && f.CommittedAt.After(floor) && !settled[f.Path] {
 				return true
@@ -216,6 +195,33 @@ func Pending(st State, links []Link, act Activity) bool {
 		}
 	}
 	return false
+}
+
+// floorOf is the instant below which a link's files are settled: its
+// watermark, or the owner's last read when that is later.
+func floorOf(prev LinkState, seenAt time.Time) time.Time {
+	if seenAt.After(prev.Watermark) {
+		return seenAt
+	}
+	return prev.Watermark
+}
+
+// settledSet is the set of paths this device already announced above the
+// watermark.
+func settledSet(prev LinkState) map[string]bool {
+	settled := make(map[string]bool, len(prev.Announced))
+	for _, p := range prev.Announced {
+		settled[p] = true
+	}
+	return settled
+}
+
+// byCommit orders files by commit instant, then by path within one instant.
+func byCommit(a, b File) bool {
+	if a.CommittedAt.Equal(b.CommittedAt) {
+		return a.Path < b.Path
+	}
+	return a.CommittedAt.Before(b.CommittedAt)
 }
 
 // advance moves the watermark through the leading run of fully settled commit
@@ -230,12 +236,7 @@ func advance(files []File, floor time.Time, settled map[string]bool) LinkState {
 			rest = append(rest, f)
 		}
 	}
-	sort.Slice(rest, func(i, j int) bool {
-		if rest[i].CommittedAt.Equal(rest[j].CommittedAt) {
-			return rest[i].Path < rest[j].Path
-		}
-		return rest[i].CommittedAt.Before(rest[j].CommittedAt)
-	})
+	sort.Slice(rest, func(i, j int) bool { return byCommit(rest[i], rest[j]) })
 	ls := LinkState{Watermark: floor}
 	i := 0
 	for i < len(rest) {

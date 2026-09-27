@@ -18,12 +18,16 @@ while [ $# -gt 0 ]; do
     *) echo "usage: build-installer.sh [--manifest FILE] [--out FILE]" >&2; exit 2 ;;
   esac
 done
-python3 - "$here/install.sh.in" "$root/core/provision/provision.sh" "$manifest" "$out" <<'PY'
+# shellcheck source=platforms/lib.sh
+. "$root/platforms/lib.sh"
+# shellcheck disable=SC2086 # one argument per architecture
+python3 - "$here/install.sh.in" "$root/core/provision/provision.sh" "$manifest" "$out" $LINUX_ARCHES <<'PY'
 import json, re, sys
 template, provisioner, manifest, out = sys.argv[1:5]
+arches = sys.argv[5:]
 entry = json.load(open(manifest))["releases"][0]
 linux = entry.get("linux") or {}
-for arch in ("amd64", "arm64"):
+for arch in arches:
     sha = (linux.get(arch) or {}).get("sha256") or ""
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         sys.exit(f"{manifest}: {entry.get('version')} has no linux.{arch}.sha256; run platforms/linux/release.sh")
@@ -33,9 +37,9 @@ if "HYPERDROP_PROVISION_SH" in script:
 if not script.endswith("\n"):
     script += "\n"
 text = open(template).read()
-for key, value in (("@VERSION@", entry["version"]),
-                   ("@SHA_AMD64@", linux["amd64"]["sha256"]),
-                   ("@SHA_ARM64@", linux["arm64"]["sha256"])):
+# One @SHA_<ARCH>@ placeholder per architecture in LINUX_ARCHES.
+for key, value in [("@VERSION@", entry["version"])] + [
+        (f"@SHA_{arch.upper()}@", linux[arch]["sha256"]) for arch in arches]:
     if text.count(key) != 1:
         sys.exit(f"{template} must hold {key} exactly once")
     text = text.replace(key, value)

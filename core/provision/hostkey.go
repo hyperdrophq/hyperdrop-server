@@ -46,12 +46,6 @@ func (e *HostKeyChangedError) Error() string {
 		"remove its line from %s and try again.", e.Host, e.Expected, e.Got, e.Path)
 }
 
-// asHostKeyChanged is errors.As, spelled out so the test reads without a
-// generic helper.
-func asHostKeyChanged(err error, target **HostKeyChangedError) bool {
-	return errors.As(err, target)
-}
-
 // HostKeys verifies SSH host keys against a known_hosts file, learning a
 // host's key on first contact.
 type HostKeys struct {
@@ -61,10 +55,6 @@ type HostKeys struct {
 	// operator who read it off their provider's console. It closes the
 	// first-contact window that TOFU inherently leaves open.
 	Pin string
-	// Insecure disables verification entirely. Nothing in the shipped client
-	// sets it; it exists for the E2E harness, which creates and destroys
-	// throwaway machines whose keys are new every run.
-	Insecure bool
 	// OnLearn is called with the fingerprint when a host is recorded for the
 	// first time, so the CLI and the app can show it.
 	OnLearn func(fingerprint string)
@@ -116,9 +106,6 @@ func (h *HostKeys) Known(host string, port int) bool {
 // Callback returns the ssh.HostKeyCallback for one dial to host:port.
 func (h *HostKeys) Callback(host string, port int) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		if h.Insecure {
-			return nil
-		}
 		fp := ssh.FingerprintSHA256(key)
 		addr := hostLine(host, port)
 

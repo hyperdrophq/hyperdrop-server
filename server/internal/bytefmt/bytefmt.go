@@ -1,9 +1,8 @@
 // Package bytefmt renders a byte count the way a person reads it.
 //
-// One implementation, because four disagreed. The store's quota and
-// out-of-space refusals, the health verdict's free-disk and memory sentences,
-// and the public file listing each had their own, and the same number read
-// differently depending on which one a user happened to hit.
+// It is the one implementation behind the store's quota and out-of-space
+// refusals, the health verdict's free-disk and memory sentences, and the
+// public file listing, so one number reads the same wherever a user meets it.
 package bytefmt
 
 import "fmt"
@@ -11,11 +10,9 @@ import "fmt"
 // Decimal renders n in powers of 1000: 91_700_000_000 is "91.7 GB".
 //
 // This is what a person is TOLD a size is. macOS's ByteCountFormatter with
-// countStyle .file is decimal, so it is what the app shows, and a server
-// refusal that used a binary divisor labelled "GB" made one upload read as
-// 85.4 GB in the error and 91.4 GB everywhere else, which looked like two
-// different numbers for one file. Anything the user reads beside the app's own
-// figure uses this.
+// countStyle .file is decimal, so it is what the app shows, and a binary
+// divisor labelled "GB" would make one file read as 85.4 GB here and 91.7 GB
+// in the app. Anything the user reads beside the app's own figure uses this.
 func Decimal(n int64) string { return format(n, 1000, "KMGTPE") }
 
 // Binary renders n in powers of 1024: 91_700_000_000 is "85.4 GB".

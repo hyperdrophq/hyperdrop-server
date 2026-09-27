@@ -13,6 +13,7 @@ import (
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/shareid"
 )
 
 // thumbMaxBytes caps one gallery thumbnail. A 512 px JPEG at q0.72 is around
@@ -59,7 +60,7 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, sharefs.ErrBadRequest):
 		writeError(w, http.StatusBadRequest, "a thumbnail must be a non-empty JPEG")
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -126,7 +127,7 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 	items := make(map[string]metadb.GalleryItem, len(req.Items))
 	dropped := 0
 	for _, in := range req.Items {
-		if !sharefs.ValidSlug(in.Slug) || !held[in.Slug] {
+		if !shareid.ValidSlug(in.Slug) || !held[in.Slug] {
 			dropped++
 			continue
 		}
@@ -138,11 +139,7 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := h.db.SetGallery(v.ID, items); err != nil {
-		if errors.Is(err, metadb.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "share not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"items": len(items), "dropped": dropped})
@@ -193,7 +190,6 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	noIndex(w)
 	// A protected share's picture must never sit in a shared cache, where the
 	// next request for the same URL would be answered without the cookie.

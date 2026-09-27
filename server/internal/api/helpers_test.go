@@ -110,7 +110,7 @@ func commitFile(t *testing.T, b Backend, id, rel, content string) {
 // inbox name claims in flight).
 func newTestAPIParts(t *testing.T) (http.Handler, *handler) {
 	t.Helper()
-	hd := newHandler(testBackend(t), "2.0.0", testDomain(t), nil)
+	hd := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
 	return hd.routes(), hd
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -30,8 +31,13 @@ func hashPart(r *os.Root, rel string) (string, error) {
 		return "", err
 	}
 	defer src.Close()
+	return sha256Of(src)
+}
+
+// sha256Of reads r to the end and returns the hex SHA-256 of what it read.
+func sha256Of(r io.Reader) (string, error) {
 	h := sha256.New()
-	if _, err := CopyBuffer(h, src); err != nil {
+	if _, err := CopyBuffer(h, r); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

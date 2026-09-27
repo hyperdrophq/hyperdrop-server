@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"hyperdrop/server/internal/fsatomic"
 )
 
 // Zone is where free names live. One constant, because a name and its FQDN
@@ -104,11 +106,7 @@ func (s *Store) BeginClaim(name, token, serverID string) error {
 	defer s.mu.Unlock()
 	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token),
 		CustomLastProbe: s.st.LastProbe, Pending: true, ServerID: strings.TrimSpace(serverID), Custom: s.st.Custom, Connectivity: s.st.Connectivity}
-	if err := s.write(next); err != nil {
-		return err
-	}
-	s.st = next
-	return nil
+	return s.commit(next)
 }
 
 func (s *Store) ConfirmClaim() error {
@@ -124,11 +122,7 @@ func (s *Store) ConfirmClaim() error {
 	next.Connectivity = Connectivity{}
 	next.Enrollment = nil
 	next.ServerID = ""
-	if err := s.write(next); err != nil {
-		return err
-	}
-	s.st = next
-	return nil
+	return s.commit(next)
 }
 
 // Set adopts a name and its token, discarding any earlier name's history:
@@ -137,11 +131,7 @@ func (s *Store) Set(name, token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := State{Name: strings.ToLower(strings.TrimSpace(name)), Token: strings.TrimSpace(token), Connectivity: s.st.Connectivity}
-	if err := s.write(next); err != nil {
-		return err
-	}
-	s.st = next
-	return nil
+	return s.commit(next)
 }
 
 func (s *Store) Clear() error { return s.clear(false) }
@@ -156,11 +146,7 @@ func (s *Store) clear(disconnected bool) error {
 		next.Custom = s.st.Custom
 		next.LastProbe = s.st.CustomLastProbe
 	}
-	if err := s.write(next); err != nil {
-		return err
-	}
-	s.st = next
-	return nil
+	return s.commit(next)
 }
 
 // Record stores the outcome of one attempt: ip is what the names service
@@ -185,6 +171,12 @@ func (s *Store) Record(ip, probe string, at int64, failure string) error {
 		next.LastIP = ip
 		next.LastProbe = probe
 	}
+	return s.commit(next)
+}
+
+// commit writes next to disk and, once it is there, makes it the state in
+// memory. The caller holds s.mu.
+func (s *Store) commit(next State) error {
 	if err := s.write(next); err != nil {
 		return err
 	}
@@ -199,13 +191,5 @@ func (s *Store) write(next State) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsatomic.Write(s.path, append(b, '\n'), 0o600)
 }

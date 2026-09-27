@@ -3,8 +3,6 @@ package api
 import (
 	"net/http"
 	"sync"
-
-	"hyperdrop/server/internal/metadb"
 )
 
 // downloads counts the byte-serving requests in flight per share, so an owner
@@ -86,24 +84,6 @@ func (d *downloads) activeFor(owner string, ids []string) int {
 // selection, which is why this is generous rather than small; it exists so a
 // hand-built URL cannot make the server walk an unbounded list.
 const maxDownloadQueryIDs = 1000
-
-// ownersOwnRead reports whether this is the share's OWNER pulling their own
-// bytes with their own token: Quick Look, a drag out of the app's own list,
-// `hyperdrop fetch`. Those reads are not counted, or a client warns an owner
-// about themselves the moment they go to delete what they just previewed.
-//
-// Any other bearer counts like an anonymous visitor: the question the count
-// answers is "is anyone pulling this right now", and no token but the
-// owner's is the owner. An admin's token unlocks no other account's
-// protected share, so it reaches only what any visitor reaches.
-func (h *handler) ownersOwnRead(r *http.Request, v shareView) bool {
-	tok := bearerToken(r)
-	if tok == "" {
-		return false
-	}
-	u, err := h.db.UserByToken(tok, metadb.ClientInfo{})
-	return err == nil && u.Username == v.Owner
-}
 
 // shareDownloads answers how many reads of the named shares are in flight,
 // which is what lets an owner's client warn before deleting files someone is

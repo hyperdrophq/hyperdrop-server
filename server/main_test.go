@@ -323,6 +323,25 @@ func TestResolveBoot(t *testing.T) {
 	env := func(m map[string]string) func(string) string {
 		return func(k string) string { return m[k] }
 	}
+	t.Run("overrides", func(t *testing.T) {
+		bc, err := resolveBoot(env(map[string]string{
+			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7",
+			"HYPERDROP_PLATFORM": "dsm7", "HYPERDROP_LIVE_SHARE_GRACE": "3s",
+			"HYPERDROP_ABANDONED_UPLOAD_TTL": "45m"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bc.Platform != "dsm7" || bc.LiveShareGrace != 3*time.Second || bc.AbandonedWindow != 45*time.Minute {
+			t.Fatalf("overrides = %q %v %v", bc.Platform, bc.LiveShareGrace, bc.AbandonedWindow)
+		}
+	})
+	t.Run("a bad duration keeps the default", func(t *testing.T) {
+		for _, v := range []string{"", "nonsense", "-1h", "0s"} {
+			if d := positiveDuration(v); d != 0 {
+				t.Errorf("positiveDuration(%q) = %v, want 0", v, d)
+			}
+		}
+	})
 	t.Run("defaults", func(t *testing.T) {
 		bc, err := resolveBoot(env(map[string]string{
 			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7"}))

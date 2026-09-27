@@ -22,7 +22,7 @@ func TestOrphansRemovesOldRowlessDirectoriesAndKeepsTheRest(t *testing.T) {
 	for _, id := range []string{kept, youngOrphan, oldOrphan} {
 		stage(t, f, id, "a", "x")
 	}
-	backdate(t, shareDir(f, oldOrphan), 2*AbandonedUploadWindow())
+	backdate(t, shareDir(f, oldOrphan), 2*DefaultAbandonedUpload)
 	stray := filepath.Join(f.DataDir(), sharesDirName, "not-a-share-id")
 	if err := os.MkdirAll(stray, 0o755); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestOrphansCleansStalePartsAndOrphanedSidecars(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := shareDir(f, id)
-	backdate(t, filepath.Join(dir, partRel("stale")), 2*AbandonedUploadWindow())
+	backdate(t, filepath.Join(dir, partRel("stale")), 2*DefaultAbandonedUpload)
 	orphanHash := filepath.Join(dir, partRel("gone")+partHashExt)
 	orphanSession := filepath.Join(dir, partRel("gone")+partSessionExt)
 	for _, p := range []string{orphanHash, orphanSession} {

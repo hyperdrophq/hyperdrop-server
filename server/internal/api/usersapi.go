@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -32,7 +31,7 @@ import (
 func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 	list, err := h.db.Users()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	out := make([]userOut, 0, len(list))
@@ -61,25 +60,24 @@ type userSettingsReq struct {
 }
 
 // errBadRole is the 400 a role outside the two known ones earns.
-var errBadRole = errors.New("role must be \"admin\" or \"user\"")
+var errBadRole = refuse(http.StatusBadRequest, "bad-role", `role must be "admin" or "user"`)
 
-// errHiddenGrant is the 400 an allowlist entry naming a hidden folder earns.
-var errHiddenGrant = errors.New("sourceRoots entry names a hidden folder")
-
+// settings validates the request into the rows' form, refusing with a 400.
 func (r userSettingsReq) settings() (metadb.Settings, error) {
 	if r.Role != nil && !metadb.ValidRole(*r.Role) {
 		return metadb.Settings{}, errBadRole
 	}
 	if r.QuotaBytes != nil && *r.QuotaBytes < 0 {
-		return metadb.Settings{}, errors.New("negative quotaBytes")
+		return metadb.Settings{}, refuse(http.StatusBadRequest, "", "negative quotaBytes")
 	}
 	if r.SourceRoots != nil {
 		for _, rel := range *r.SourceRoots {
 			if !linked.ValidRel(rel) {
-				return metadb.Settings{}, errors.New("sourceRoots entry " + strconv.Quote(rel) + " is not a root-relative path")
+				return metadb.Settings{}, refuse(http.StatusBadRequest, "bad-source",
+					"sourceRoots entry "+strconv.Quote(rel)+" is not a root-relative path")
 			}
 			if linked.Hidden(rel) {
-				return metadb.Settings{}, errHiddenGrant
+				return metadb.Settings{}, refuse(http.StatusBadRequest, "bad-source", "sourceRoots entry names a hidden folder")
 			}
 		}
 	}
@@ -166,7 +164,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		role = *req.Role
 	}
 	if !metadb.ValidRole(role) {
-		writeErrorCode(w, http.StatusBadRequest, "bad-role", errBadRole.Error())
+		writeRefusal(w, errBadRole)
 		return
 	}
 	// A user with no quota is not merely generous: an unset limit skips the
@@ -181,12 +179,8 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := req.settings()
-	if errors.Is(err, errHiddenGrant) {
-		writeErrorCode(w, http.StatusBadRequest, "bad-source", err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	s.Role = nil
@@ -198,15 +192,8 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		password, generated = metadb.GeneratePassword(), true
 	}
 	u, err := h.db.CreateUser(req.Username, password, role, s)
-	switch {
-	case errors.Is(err, metadb.ErrBadName):
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	case errors.Is(err, metadb.ErrExists):
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	case err != nil:
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	out := map[string]any{"user": h.toUserOut(u)}
@@ -218,12 +205,8 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) getUser(w http.ResponseWriter, r *http.Request) {
 	u, err := h.db.User(r.PathValue("name"))
-	if errors.Is(err, metadb.ErrUserNotFound) {
-		writeError(w, http.StatusNotFound, "user not found")
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, h.toUserOut(u))
@@ -252,16 +235,8 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := req.settings()
-	if errors.Is(err, errBadRole) {
-		writeErrorCode(w, http.StatusBadRequest, "bad-role", err.Error())
-		return
-	}
-	if errors.Is(err, errHiddenGrant) {
-		writeErrorCode(w, http.StatusBadRequest, "bad-source", err.Error())
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	if name == reqUser(r).Username && locksOutCaller(req.userSettingsReq) {
@@ -269,12 +244,8 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, err := h.db.User(name)
-	if errors.Is(err, metadb.ErrUserNotFound) {
-		writeError(w, http.StatusNotFound, "user not found")
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	// A missing password is refused before anything else is decided, but the
@@ -289,7 +260,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	flips, losses, err := h.sourceAccessChanges(current, s)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	if len(losses) > 0 && !req.ConfirmRevoke {
@@ -302,25 +273,21 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := h.db.UpdateUserAccess(name, s, flips)
-	if errors.Is(err, metadb.ErrUserNotFound) {
-		writeError(w, http.StatusNotFound, "user not found")
-		return
-	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	out := map[string]any{"user": h.toUserOut(u)}
 	if req.ResetPassword {
 		password := metadb.GeneratePassword()
 		if err := h.db.SetPassword(name, password); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeRefusal(w, err)
 			return
 		}
 		out["password"] = password
 	} else if req.Password != "" {
 		if err := h.db.SetPassword(name, req.Password); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeRefusal(w, err)
 			return
 		}
 	}
@@ -334,17 +301,14 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeSelfTarget(w)
 		return
 	}
-	if _, err := h.db.User(name); errors.Is(err, metadb.ErrUserNotFound) {
-		writeError(w, http.StatusNotFound, "user not found")
-		return
-	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if _, err := h.db.User(name); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	// The shares go first: an account that still owns one cannot be
 	// deleted at all.
 	if err := h.deleteUserShares(name); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	if err := h.db.DeleteUser(name); errors.Is(err, metadb.ErrConflict) {
@@ -352,7 +316,7 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 			"this account still owns shares")
 		return
 	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -372,13 +336,9 @@ func (h *handler) deleteUserShares(name string) error {
 				break
 			}
 			for _, d := range page.Shares {
-				if err := h.db.DeleteShare(d.ID); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+				// A share gone between the page and the delete is gone.
+				if err := h.removeShare(d.ID); err != nil && !errors.Is(err, metadb.ErrNotFound) {
 					return err
-				}
-				// The rows are gone, so the share is gone; a directory left
-				// behind is the boot orphan pass's to remove.
-				if err := h.fs.RemoveShare(d.ID); err != nil {
-					log.Printf("delete user %s: removing share %s: %v", name, d.ID, err)
 				}
 			}
 		}

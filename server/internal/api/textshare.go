@@ -8,33 +8,23 @@ import "net/http"
 // is refused. Replacing the file (?replaces=, ?replaceAll=1) is the one
 // content change it takes, which is how a sent link survives an edit.
 
-// textShareRefusal answers whether an upload of rel into v is refused for
-// being a second file of a text share. replacing is true when the request
+// textShareRefusal answers the 409 an upload of rel into v earns for being a
+// second file of a text share, or nil. replacing is true when the request
 // carries ?replaces= or ?replaceAll=1, which hands the old file's place to
-// the new one. An empty code means the upload may proceed.
+// the new one.
 //
 // v.Files holds at most one entry for a text share (every admission path
 // enforces it); the condition names that invariant directly rather than
 // looping to discover it: more than one file already means the share is
 // wider than it should be, and exactly one means rel must be that file.
-func textShareRefusal(v shareView, rel string, replacing bool) (code, msg string) {
+func textShareRefusal(v shareView, rel string, replacing bool) error {
 	if !v.Text || replacing {
-		return "", ""
+		return nil
 	}
 	if len(v.Files) > 1 || (len(v.Files) == 1 && v.Files[0].Path != rel) {
-		return "text-share", "a text share holds one file: replace it rather than adding " + rel
+		return refuse(http.StatusConflict, "text-share", "a text share holds one file: replace it rather than adding "+rel)
 	}
-	return "", ""
-}
-
-// refuseTextShare writes the 409 and reports whether the handler should stop.
-func refuseTextShare(w http.ResponseWriter, v shareView, rel string, replacing bool) bool {
-	code, msg := textShareRefusal(v, rel, replacing)
-	if code == "" {
-		return false
-	}
-	writeErrorCode(w, http.StatusConflict, code, msg)
-	return true
+	return nil
 }
 
 // textShareReplacing reports whether ?replaces=/?replaceAll=1 actually

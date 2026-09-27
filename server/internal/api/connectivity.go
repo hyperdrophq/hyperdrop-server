@@ -10,12 +10,8 @@ import (
 )
 
 func (h *handler) getConnectivity(w http.ResponseWriter, r *http.Request) {
-	if h.ddns == nil {
-		writeError(w, 503, "connectivity monitoring is unavailable")
-		return
-	}
 	s := h.ddns.Store().Snapshot()
-	writeJSON(w, 200, map[string]any{"serverID": h.fs.ServerID(), "status": h.ddns.Connectivity(), "hasCustomConfig": s.Custom != nil, "certStatus": h.dom.CertStatus()})
+	writeJSON(w, http.StatusOK, map[string]any{"serverID": h.fs.ServerID(), "status": h.ddns.Connectivity(), "hasCustomConfig": s.Custom != nil, "certStatus": h.dom.CertStatus()})
 }
 
 func (h *handler) putConnectivity(w http.ResponseWriter, r *http.Request) {
@@ -34,12 +30,8 @@ func (h *handler) putConnectivity(w http.ResponseWriter, r *http.Request) {
 	if h.verifySecondFactor(w, u.Username, in.TOTP) != nil {
 		return
 	}
-	if h.ddns == nil {
-		writeError(w, 503, "connectivity monitoring is unavailable")
-		return
-	}
 	if err := h.ddns.ConfigureHTTP(in.Config); err != nil {
-		writeError(w, 400, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	h.ddns.Start(context.Background())
@@ -47,32 +39,26 @@ func (h *handler) putConnectivity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) checkConnectivity(w http.ResponseWriter, r *http.Request) {
-	if h.ddns == nil {
-		writeError(w, 503, "connectivity monitoring is unavailable")
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	// Outcomes, including failed requests, are carried by the status and
-	// activity response. Never turn a provider body into an API error.
-	_ = h.ddns.CheckNow(ctx)
+	// activity response. Never turn a provider body into an API error. A
+	// manual check respects a provider or registry retry deadline, like a
+	// scheduled tick.
+	_ = h.ddns.Tick(ctx)
 	h.getConnectivity(w, r)
 }
 
 func (h *handler) availableDDNS(w http.ResponseWriter, r *http.Request) {
-	if h.ddns == nil {
-		writeError(w, 503, "connectivity monitoring is unavailable")
-		return
-	}
 	data, err := h.ddns.Available(r.Context(), r.URL.Query().Get("name"))
 	if err != nil {
-		writeError(w, 502, "free-name availability could not be checked")
+		writeError(w, http.StatusBadGateway, "free-name availability could not be checked")
 		return
 	}
 	var answer map[string]any
 	if json.Unmarshal(data, &answer) != nil {
-		writeError(w, 502, "invalid availability response")
+		writeError(w, http.StatusBadGateway, "invalid availability response")
 		return
 	}
-	writeJSON(w, 200, answer)
+	writeJSON(w, http.StatusOK, answer)
 }

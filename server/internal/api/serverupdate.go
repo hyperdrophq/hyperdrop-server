@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"os"
@@ -77,13 +78,13 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	part := filepath.Join(h.dep.UpdateDir, stagedPartName)
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	n, copyErr := io.Copy(f, io.LimitReader(r.Body, updateMaxBytes+1))
@@ -114,7 +115,7 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	// never observe a partial file.
 	if err := os.Rename(part, filepath.Join(h.dep.UpdateDir, stagedName)); err != nil {
 		os.Remove(part)
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeRefusal(w, err)
 		return
 	}
 	// 202: the swap, the restart and the health check all happen after this
@@ -136,10 +137,5 @@ func looksLikeELF(path string) bool {
 	if _, err := io.ReadFull(f, head[:]); err != nil {
 		return false
 	}
-	for i, b := range elfMagic {
-		if head[i] != b {
-			return false
-		}
-	}
-	return true
+	return bytes.Equal(head[:], elfMagic)
 }

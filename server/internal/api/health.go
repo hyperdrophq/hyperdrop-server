@@ -109,7 +109,7 @@ func evaluateHealth(in healthInputs) healthVerdict {
 // byteText renders a size the way a person reads one: decimal units (1000).
 // Kept here rather than borrowed from the client so a server message never
 // depends on which client is asking. humanSize (listing.go) is the binary
-// twin; both share formatBytes.
+// twin; both go through package bytefmt.
 func byteText(n int64) string { return bytefmt.Decimal(n) }
 
 // health gathers the live numbers and evaluates them.

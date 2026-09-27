@@ -1,13 +1,9 @@
 package liveshare
 
 import (
-	"errors"
+	"slices"
 	"time"
 )
-
-// ErrNoSuchShare is returned when the id names no live share this account
-// owns. One error for "wrong id" and "not yours", so an id cannot be probed.
-var ErrNoSuchShare = errors.New("no such live share")
 
 // AddFiles hands more files to a relay that is already running. The share's id
 // and every link already given out keep working, and each new file gets a slug
@@ -24,48 +20,25 @@ var ErrNoSuchShare = errors.New("no such live share")
 // declares it as Content-Length before a byte moves, so a wider file list owes
 // a new figure or the archive ends short of what was promised.
 func (g *Registry) AddFiles(id, owner string, files []File, zipSize int64) (Record, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.sweepLocked()
-	s, ok := g.shares[id]
-	if !ok || s.rec.Owner != owner {
-		return Record{}, ErrNoSuchShare
-	}
-	for _, f := range files {
-		if i := indexOfPath(s.rec.Files, f.Path); i >= 0 {
-			// Keep the slug, take everything else: the link is the promise.
-			f.Slug = s.rec.Files[i].Slug
-			s.rec.Files[i] = f
-			continue
+	return g.patch(id, owner, func(rec *Record) {
+		for _, f := range files {
+			if i := indexOfPath(rec.Files, f.Path); i >= 0 {
+				// Keep the slug, take everything else: the link is the promise.
+				f.Slug = rec.Files[i].Slug
+				rec.Files[i] = f
+				continue
+			}
+			f.Slug = g.cfg.NewSlug()
+			rec.Files = append(rec.Files, f)
 		}
-		f.Slug = g.cfg.NewSlug()
-		s.rec.Files = append(s.rec.Files, f)
-	}
-	if zipSize > 0 {
-		s.rec.ZipSize = zipSize
-	}
-	return s.rec, nil
+		if zipSize > 0 {
+			rec.ZipSize = zipSize
+		}
+	})
 }
 
 func indexOfPath(files []File, path string) int {
-	for i, f := range files {
-		if f.Path == path {
-			return i
-		}
-	}
-	return -1
-}
-
-// SetListing records whether /share/{id} opens the file listing even for a
-// share of ONE file. The share's id and every link already given out keep
-// working: listing only changes what /share/{id} itself resolves to.
-func (g *Registry) SetListing(id, owner string, listing bool) (Record, error) {
-	return g.patch(id, owner, func(rec *Record) {
-		rec.Listing = listing
-		if listing {
-			rec.Media = false
-		}
-	})
+	return slices.IndexFunc(files, func(f File) bool { return f.Path == path })
 }
 
 // Meta is the share-level fields a PATCH can change without touching files.
@@ -93,7 +66,7 @@ func (g *Registry) PatchMeta(id, owner string, meta Meta) (Record, error) {
 		}
 		// A last-resort clamp, not the validation. What a link opens is one
 		// question, and the API refuses a PATCH whose RESULTING state answers
-		// it twice (see refuseOpens in the api package), so this is
+		// it twice (linkOpens.refuse in the api package), so this is
 		// unreachable from a request. It stays so the registry cannot hold a
 		// record claiming to be both, and it clears Listing rather than Media
 		// because a gallery IS the landing page.
@@ -115,36 +88,33 @@ func (g *Registry) PatchMeta(id, owner string, meta Meta) (Record, error) {
 // ReplaceFiles swaps the whole file list, keeping slugs for paths the relay
 // already served so a link already sent still resolves.
 func (g *Registry) ReplaceFiles(id, owner string, files []File, zipSize int64) (Record, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.sweepLocked()
-	s, ok := g.shares[id]
-	if !ok || s.rec.Owner != owner {
-		return Record{}, ErrNoSuchShare
-	}
-	out := make([]File, 0, len(files))
-	for _, f := range files {
-		if i := indexOfPath(s.rec.Files, f.Path); i >= 0 {
-			f.Slug = s.rec.Files[i].Slug
-		} else {
-			f.Slug = g.cfg.NewSlug()
+	return g.patch(id, owner, func(rec *Record) {
+		out := make([]File, 0, len(files))
+		for _, f := range files {
+			if i := indexOfPath(rec.Files, f.Path); i >= 0 {
+				f.Slug = rec.Files[i].Slug
+			} else {
+				f.Slug = g.cfg.NewSlug()
+			}
+			out = append(out, f)
 		}
-		out = append(out, f)
-	}
-	s.rec.Files = out
-	if zipSize > 0 {
-		s.rec.ZipSize = zipSize
-	}
-	return s.rec, nil
+		rec.Files = out
+		if zipSize > 0 {
+			rec.ZipSize = zipSize
+		}
+	})
 }
 
+// patch applies fn to the live share's record under the registry lock. The
+// id must name a live share this account owns; "wrong id" and "not yours"
+// are one error (ErrNoShare), so an id cannot be probed.
 func (g *Registry) patch(id, owner string, fn func(*Record)) (Record, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked()
 	s, ok := g.shares[id]
 	if !ok || s.rec.Owner != owner {
-		return Record{}, ErrNoSuchShare
+		return Record{}, ErrNoShare
 	}
 	fn(&s.rec)
 	return s.rec, nil

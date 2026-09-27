@@ -20,6 +20,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,12 +44,7 @@ var unfurlerUAs = []string{
 
 func isUnfurler(ua string) bool {
 	ua = strings.ToLower(ua)
-	for _, bot := range unfurlerUAs {
-		if strings.Contains(ua, bot) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(unfurlerUAs, func(bot string) bool { return strings.Contains(ua, bot) })
 }
 
 // ogCard is everything a preview shows. Nothing here may be transient:
@@ -142,13 +138,8 @@ var cardTmpl = page("card", "card.html")
 // where the server has no canonical identity). Preferring the server's own
 // identity keeps the attacker-controlled Host header out of links we mint.
 func (h *handler) canonicalBase(r *http.Request) string {
-	if h.dom != nil {
-		if d := h.dom.Current(); d != "" {
-			return "https://" + d
-		}
-		if h.dom.IP != "" {
-			return "https://" + h.dom.IP
-		}
+	if id := h.dom.Identity(); id != "" {
+		return "https://" + id
 	}
 	scheme := "http"
 	if r.TLS != nil {
@@ -173,12 +164,9 @@ func (h *handler) withImage(c ogCard, r *http.Request, v shareView) ogCard {
 
 // renderCard writes the standalone card page in place of a file or zip.
 func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := cardTmpl.Execute(w, map[string]any{
+	renderPage(w, 0, false, cardTmpl, map[string]any{
 		"Title": c.Title, "Description": c.Description, "URL": c.URL, "Tags": c.tags(),
-	}); err != nil {
-		log.Printf("preview card: %v", err)
-	}
+	})
 }
 
 // fileCard describes one file: its name, what kind of thing it is, and how
@@ -270,8 +258,7 @@ func (h *handler) protectedCard(r *http.Request, id string) ogCard {
 	// learn whether it holds video at all, which the windowed read answers
 	// without walking a 200,000-file share for a tile nobody sees.
 	if v, err := h.viewCapped(id); err == nil {
-		img := pickCardImage(v, shareHasVideo(v), h.fs.HasPoster(v.ID))
-		card.Image = h.canonicalBase(r) + img.path(v.ID)
+		card = h.withImage(card, r, v)
 	}
 	return card
 }
@@ -423,16 +410,6 @@ var ogVideoPNG = sync.OnceValue(func() []byte {
 	// Triangle pointing right, centred on the disc and optically balanced by
 	// nudging it off the geometric centre.
 	tri := [3][2]float64{{cx - 40, cy - 58}, {cx - 40, cy + 58}, {cx + 62, cy}}
-	inTriangle := func(x, y float64) bool {
-		sign := func(a, b, c [2]float64) float64 {
-			return (a[0]-c[0])*(b[1]-c[1]) - (b[0]-c[0])*(a[1]-c[1])
-		}
-		p := [2]float64{x, y}
-		d1, d2, d3 := sign(p, tri[0], tri[1]), sign(p, tri[1], tri[2]), sign(p, tri[2], tri[0])
-		hasNeg := d1 < 0 || d2 < 0 || d3 < 0
-		hasPos := d1 > 0 || d2 > 0 || d3 > 0
-		return !(hasNeg && hasPos)
-	}
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			fx, fy := float64(x)+0.5, float64(y)+0.5
@@ -440,7 +417,7 @@ var ogVideoPNG = sync.OnceValue(func() []byte {
 			if dx*dx+dy*dy > rOuter*rOuter {
 				continue
 			}
-			if inTriangle(fx, fy) {
+			if inTriangle(fx, fy, tri[0][0], tri[0][1], tri[1][0], tri[1][1], tri[2][0], tri[2][1]) {
 				dst.Set(x, y, white)
 			} else {
 				dst.Set(x, y, blend(dst.RGBAAt(x, y), disc))

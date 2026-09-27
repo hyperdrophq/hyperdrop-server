@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOpenCreatesTheSharesTreeAndASecretOnce(t *testing.T) {
@@ -100,17 +101,12 @@ func TestModeFlagsAndTheAbandonedWindow(t *testing.T) {
 	if !f.ReadOnly() || !f.Importing() {
 		t.Fatal("flags did not set")
 	}
-	t.Setenv("HYPERDROP_ABANDONED_UPLOAD_TTL", "45m")
-	if AbandonedUploadWindow().Minutes() != 45 {
-		t.Fatalf("window = %v", AbandonedUploadWindow())
+	if f.AbandonedUploadWindow() != DefaultAbandonedUpload {
+		t.Fatalf("unset window = %v", f.AbandonedUploadWindow())
 	}
-	t.Setenv("HYPERDROP_ABANDONED_UPLOAD_TTL", "nonsense")
-	if AbandonedUploadWindow() != defaultAbandonedUpload {
-		t.Fatalf("a bad override must be ignored: %v", AbandonedUploadWindow())
-	}
-	t.Setenv("HYPERDROP_ABANDONED_UPLOAD_TTL", "-1h")
-	if AbandonedUploadWindow() != defaultAbandonedUpload {
-		t.Fatalf("a non-positive override must be ignored: %v", AbandonedUploadWindow())
+	f.AbandonedWindow = 45 * time.Minute
+	if f.AbandonedUploadWindow() != 45*time.Minute {
+		t.Fatalf("window = %v", f.AbandonedUploadWindow())
 	}
 }
 

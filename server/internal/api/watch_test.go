@@ -16,7 +16,7 @@ import (
 func newTestWatchAPI(t *testing.T, timeout time.Duration) (http.Handler, *metadb.DB) {
 	t.Helper()
 	b := testBackend(t)
-	h := newHandler(b, "2.0.0", testDomain(t), nil)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
 	h.watch.watchTimeout = timeout
 	return h.routes(), b.DB
 }
