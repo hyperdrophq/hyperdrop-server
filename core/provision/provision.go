@@ -10,6 +10,7 @@
 package provision
 
 import (
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -219,6 +220,11 @@ type ScriptError struct {
 func (e *ScriptError) Error() string { return fmt.Sprintf("provisioning failed at %s", e.Label) }
 
 type Provisioner struct {
+	// Ctx ends the client's part of a run: the dial, the upload, the
+	// watch's polls and sleeps and its reconnect ladder all stop promptly
+	// and Provision answers Ctx.Err(). A run already detached on the box
+	// keeps going there and finishes by itself. Nil is context.Background().
+	Ctx    context.Context
 	Dialer Dialer
 	// ServerBinary returns the GZIPPED static server binary for a Linux
 	// GOARCH — called after the target's own architecture is probed, so
@@ -332,14 +338,6 @@ type ExistingInstall struct {
 // HasAdmin reports whether the volume already holds an admin account.
 func (e ExistingInstall) HasAdmin() bool { return len(e.Admins) > 0 }
 
-func (p *Provisioner) sleep(d time.Duration) {
-	if p.Sleep != nil {
-		p.Sleep(d)
-		return
-	}
-	time.Sleep(d)
-}
-
 func (p *Provisioner) now() time.Time {
 	if p.Now != nil {
 		return p.Now()
@@ -376,6 +374,7 @@ func (p *Provisioner) uploadBinary(session Session, binary []byte, onEvent func(
 }
 
 func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
+	ctx := orBackground(p.Ctx)
 	port := req.Port
 	if port == 0 {
 		port = 22
@@ -386,7 +385,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	}
 	script := Script
 	onEvent(Event{Kind: "phase", Label: PhaseConnect})
-	session, err := p.Dialer.Connect(req.Host, port, user, req.Auth)
+	session, err := connectCtx(ctx, p.Dialer, req.Host, port, user, req.Auth)
 	if err != nil {
 		return err
 	}
@@ -434,6 +433,9 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 		}
 	}
 	req.binarySHA256 = SHA256Hex(binary)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Make the staging directory private BEFORE any payload lands — most of
 	// all before the run wrapper, which carries the admin password.
@@ -444,23 +446,35 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// Stage everything under .new names so a still-running earlier run never
 	// has its files truncated underneath it; the launcher mv's them into
 	// place only when it actually starts a fresh run.
-	if err := p.uploadBinary(session, binary, onEvent); err != nil {
-		return err
+	// Progress stops reaching the caller once ctx ends, since the abandoned
+	// upload may still report a chunk after Provision returned.
+	progress := func(e Event) {
+		if ctx.Err() == nil {
+			onEvent(e)
+		}
 	}
-	if err := session.Upload([]byte(script), RemoteScriptPath+".new"); err != nil {
-		return err
-	}
-	if err := session.Upload([]byte(runScript(req)), RemoteRunPath+".new"); err != nil {
+	if err := runCtx(ctx, session, func() error {
+		if err := p.uploadBinary(session, binary, progress); err != nil {
+			return err
+		}
+		if err := session.Upload([]byte(script), RemoteScriptPath+".new"); err != nil {
+			return err
+		}
+		return session.Upload([]byte(runScript(req)), RemoteRunPath+".new")
+	}); err != nil {
 		return err
 	}
 
-	mode := ""
-	exit, err := session.Execute(LaunchCommand(), func(line string) {
-		if line == "STARTED" || line == "ATTACHED" || line == "FAILED" {
-			mode = line
-		}
-	})
-	if err != nil {
+	mode, exit := "", 0
+	if err := runCtx(ctx, session, func() error {
+		var err error
+		exit, err = session.Execute(LaunchCommand(), func(line string) {
+			if line == "STARTED" || line == "ATTACHED" || line == "FAILED" {
+				mode = line
+			}
+		})
+		return err
+	}); err != nil {
 		return err
 	}
 	if mode == "FAILED" {
@@ -501,13 +515,16 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	deadPolls := 0
 	for {
 		total, status, alive := int64(-1), "", true
-		exit, err := p.pollExecute(session, pollCommand(after), func(line string) {
+		exit, err := p.pollExecute(ctx, session, pollCommand(after), func(line string) {
 			if t, s, a, ok := parsePoll(line); ok {
 				total, status, alive = t, s, a
 				return
 			}
 			handleLine(line)
 		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || exit != 0 || total < 0 {
 			// Transport trouble: the run continues server-side. Reconnect
 			// with backoff until the offline budget runs out (measured as
@@ -523,8 +540,13 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 				attempt++
 				wait := retry.Backoff(attempt)
 				onEvent(Event{Kind: "reconnect"})
-				p.sleep(wait)
-				s2, cerr := p.Dialer.Connect(req.Host, port, user, req.Auth)
+				if err := p.sleepCtx(ctx, wait); err != nil {
+					return err
+				}
+				s2, cerr := connectCtx(ctx, p.Dialer, req.Host, port, user, req.Auth)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if cerr == nil {
 					session = s2
 					break
@@ -546,7 +568,9 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 			} else {
 				deadPolls = 0
 			}
-			p.sleep(p.pollInterval())
+			if err := p.sleepCtx(ctx, p.pollInterval()); err != nil {
+				return err
+			}
 			continue
 		}
 		deadPolls = 0
@@ -583,9 +607,10 @@ func cleanupRemoteDir(session Session) {
 // pollExecute runs a short poll command under a watchdog: if the connection
 // is black-holed the Execute never returns, so after pollWatchdog we close the
 // session to unblock it and report the failure, letting the caller reconnect.
-// The onLine callback is fenced off after a timeout so a late line from the
+// ctx ending closes the session the same way and answers ctx.Err(). The
+// onLine callback is fenced off after either, so a late line from the
 // abandoned goroutine can't race the next iteration.
-func (p *Provisioner) pollExecute(session Session, cmd string, onLine func(string)) (int, error) {
+func (p *Provisioner) pollExecute(ctx context.Context, session Session, cmd string, onLine func(string)) (int, error) {
 	var stopped atomic.Bool
 	type result struct {
 		exit int
@@ -609,6 +634,10 @@ func (p *Provisioner) pollExecute(session Session, cmd string, onLine func(strin
 		stopped.Store(true)
 		session.Close() // unblock the Execute; it drains into ch and exits
 		return -1, errors.New("poll timed out — connection stalled")
+	case <-ctx.Done():
+		stopped.Store(true)
+		session.Close()
+		return -1, ctx.Err()
 	}
 }
 

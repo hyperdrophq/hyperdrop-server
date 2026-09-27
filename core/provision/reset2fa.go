@@ -11,6 +11,7 @@ package provision
 // lockout guards.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -53,6 +54,10 @@ func DeriveServerID(secret []byte) string {
 }
 
 type Reset2FAOptions struct {
+	// Ctx ends the reset between its steps and in its wait for the service;
+	// a reset that already stopped the service starts it again before
+	// answering Ctx.Err(). Nil is context.Background().
+	Ctx  context.Context
 	Host string
 	Port int
 	// User is the SSH login: root, or a user with passwordless sudo (the
@@ -104,6 +109,7 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	if !validAccountName(o.Account) {
 		return Reset2FAResult{}, fmt.Errorf("invalid account name %q", o.Account)
 	}
+	ctx := orBackground(o.Ctx)
 	step := o.OnStep
 	if step == nil {
 		step = func(string) {}
@@ -120,7 +126,7 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	}
 
 	step("connect")
-	session, err := d.Connect(o.Host, o.Port, o.User, o.Auth)
+	session, err := connectCtx(ctx, d, o.Host, o.Port, o.User, o.Auth)
 	if err != nil {
 		return Reset2FAResult{}, err
 	}
@@ -157,14 +163,23 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return Reset2FAResult{}, err
+	}
+
 	// Everything past this point has stopped the service, so every early
 	// return owes a best-effort start: a failed reset must not leave the
-	// box down on top of the lockout it was trying to fix.
+	// box down on top of the lockout it was trying to fix. A cancel is one
+	// such return, so no command before the start is interrupted by it.
 	step("stop")
 	if lines, exit, err := run(session, "systemctl stop "+remoteUnit); err != nil || exit != 0 {
 		return Reset2FAResult{}, remoteFail("stopping the service", lines, exit, err)
 	}
 	restart := func() { run(session, "systemctl start "+remoteUnit) }
+	if err := ctx.Err(); err != nil {
+		restart()
+		return Reset2FAResult{}, err
+	}
 
 	step("edit")
 	// The server's own subcommand clears the factor from the rows; the unit
@@ -190,7 +205,10 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	}
 
 	step("verify")
-	lines, _, err = run(session, `for i in 1 2 3 4 5 6 7 8 9 10; do systemctl is-active --quiet `+remoteUnit+` && { echo RESET-ACTIVE; exit 0; }; sleep 1; done; echo RESET-NOT-ACTIVE`)
+	err = runCtx(ctx, session, func() error {
+		lines, _, err = run(session, `for i in 1 2 3 4 5 6 7 8 9 10; do systemctl is-active --quiet `+remoteUnit+` && { echo RESET-ACTIVE; exit 0; }; sleep 1; done; echo RESET-NOT-ACTIVE`)
+		return err
+	})
 	if err != nil {
 		return Reset2FAResult{}, err
 	}

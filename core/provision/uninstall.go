@@ -7,6 +7,7 @@ package provision
 // the box's own login.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -14,6 +15,10 @@ import (
 const remoteUninstallScript = "/tmp/hyperdrop-uninstall.sh"
 
 type UninstallOptions struct {
+	// Ctx ends the uninstall between its steps and while its script runs,
+	// answering Ctx.Err(); a script already running on the box is not told
+	// to stop. Nil is context.Background().
+	Ctx  context.Context
 	Host string
 	Port int
 	// User is the SSH login: root, or a user with passwordless sudo.
@@ -30,18 +35,25 @@ type UninstallOptions struct {
 // the sudoers env policy, and a dropped HYPERDROP_UNINSTALL would make the
 // script INSTALL the server instead of removing it.
 func Uninstall(d Dialer, o UninstallOptions) error {
+	ctx := orBackground(o.Ctx)
 	step := o.OnStep
 	if step == nil {
 		step = func(string) {}
 	}
 	step("connect")
-	session, err := d.Connect(o.Host, o.Port, o.User, o.Auth)
+	session, err := connectCtx(ctx, d, o.Host, o.Port, o.User, o.Auth)
 	if err != nil {
 		return err
 	}
 	defer session.Close()
-	if err := session.Upload([]byte(Script), remoteUninstallScript); err != nil {
+	if err := runCtx(ctx, session, func() error { return session.Upload([]byte(Script), remoteUninstallScript) }); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
 		return fmt.Errorf("uploading the uninstall script: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	step("remove")
 	env := "HYPERDROP_UNINSTALL=1"
@@ -56,7 +68,15 @@ func Uninstall(d Dialer, o UninstallOptions) error {
 		cmd = "sudo -n sh -c '" + inner + "'"
 	}
 	var lines []string
-	exit, err := session.Execute(cmd, func(l string) { lines = append(lines, l) })
+	exit := 0
+	err = runCtx(ctx, session, func() error {
+		var err error
+		exit, err = session.Execute(cmd, func(l string) { lines = append(lines, l) })
+		return err
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	session.Execute("rm -f "+remoteUninstallScript, func(string) {})
 	if err != nil {
 		return fmt.Errorf("removing HyperDrop: %w", err)
