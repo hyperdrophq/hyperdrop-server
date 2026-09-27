@@ -253,7 +253,7 @@ func TestUsersRoutesAdminOnly(t *testing.T) {
 func TestCreateUserWithRole(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	// An admin needs no quota decision: absent means no limit.
-	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","role":"admin"}`)
+	rec := doReq(t, h, "POST", "/api/users", testToken, `{"username":"carol","role":"admin","currentPassword":"`+testAdminPassword+`"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create admin: %d %s", rec.Code, rec.Body)
 	}
@@ -294,7 +294,7 @@ func TestPatchChangesTheRole(t *testing.T) {
 	if rec := doReq(t, h, "GET", "/api/users", alice, ""); rec.Code != 403 {
 		t.Fatalf("user on the admin route before promotion: %d", rec.Code)
 	}
-	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"role":"admin"}`)
+	rec := doReq(t, h, "PATCH", "/api/users/alice", testToken, `{"role":"admin","currentPassword":"`+testAdminPassword+`"}`)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"role":"admin"`) {
 		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
 	}

@@ -217,6 +217,11 @@ func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 // outright, and would make recovery codes decorative for the one account that
 // has no second admin to unlock it. The admin disables their own through
 // DELETE /api/me/totp, or by spending a recovery code.
+//
+// Clearing ANOTHER admin's factor needs the caller's step-up
+// ({"currentPassword","totp"} in the body), for the same reason: with the
+// factor gone, a bearer token that can also set that admin's password holds
+// an admin identity it chose.
 func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == reqUser(r).Username {
@@ -224,8 +229,18 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 			"turn your own two-factor off with your password and a code, or use a recovery code")
 		return
 	}
-	if _, err := h.db.User(name); err != nil {
+	var creds stepUpCreds
+	if data, err := io.ReadAll(io.LimitReader(r.Body, 64<<10)); err != nil ||
+		(len(data) > 0 && json.Unmarshal(data, &creds) != nil) {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	target, err := h.db.User(name)
+	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if target.IsAdmin() && !h.requireStepUp(w, r, creds) {
 		return
 	}
 	if err := h.db.DisableTOTP(name); err != nil {

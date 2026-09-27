@@ -19,6 +19,15 @@ import (
 // or deleting the CALLER's own account is refused (403 self-target), which
 // is what keeps every server holding at least one active admin, the caller
 // being one.
+//
+// The second rule is STEP-UP on every edit that hands out an admin identity:
+// creating an admin, promoting an account to admin, setting an admin's
+// password, and clearing an admin's second factor all need the CALLER's own
+// password (and authenticator code, when the caller has a second factor) in
+// the body as currentPassword and totp. A bearer token alone must not be able
+// to produce an admin whose password and factor the token holder chose,
+// because such an account passes the step-up on POST /api/server/update, and
+// that route grants root on the box.
 
 func (h *handler) listUsers(w http.ResponseWriter, r *http.Request) {
 	list, err := h.db.Users()
@@ -96,12 +105,56 @@ func writeSelfTarget(w http.ResponseWriter) {
 		"you cannot demote, suspend, expire or delete your own account; ask another admin")
 }
 
+// stepUpCreds is the caller's own proof of identity on an admin-granting
+// edit. It names the CALLER, never the account being edited.
+type stepUpCreds struct {
+	CurrentPassword string `json:"currentPassword"`
+	TOTP            string `json:"totp"`
+}
+
+// writeStepUpRequired is the refusal for an admin-granting edit sent without
+// the caller's password. Coded, so a client can ask for it and retry.
+func writeStepUpRequired(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusForbidden, "step-up-required",
+		"confirm with your own password (and authenticator code): this change gives an account administrator access")
+}
+
+// requireStepUp re-authenticates the caller for an admin-granting edit and
+// writes the failure response itself, returning false when the caller must
+// stop. A wrong password is 401 wrong-password, a missing or wrong code is 401
+// totp-required or totp-invalid (all three coded, so a client asks again
+// rather than giving up), and a code, once accepted, cannot be replayed.
+func (h *handler) requireStepUp(w http.ResponseWriter, r *http.Request, c stepUpCreds) bool {
+	if c.CurrentPassword == "" {
+		writeStepUpRequired(w)
+		return false
+	}
+	caller := reqUser(r).Username
+	bcryptSem <- struct{}{}
+	_, err := h.db.Authenticate(caller, c.CurrentPassword)
+	<-bcryptSem
+	if err != nil {
+		writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "your password is wrong")
+		return false
+	}
+	return h.verifySecondFactor(w, caller, c.TOTP) == nil
+}
+
+// grantsAdminIdentity reports whether an edit of target hands out an admin
+// identity: a promotion to admin, or a new password on an account that is
+// already an admin (the caller's own included).
+func grantsAdminIdentity(target metadb.User, role *string, setsPassword bool) bool {
+	promotes := role != nil && *role == metadb.RoleAdmin && !target.IsAdmin()
+	return promotes || (target.IsAdmin() && setsPassword)
+}
+
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 		// Password "" = the server generates one and returns it once.
 		Password string `json:"password"`
 		userSettingsReq
+		stepUpCreds
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil || json.Unmarshal(body, &req) != nil || req.Username == "" {
@@ -137,6 +190,9 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Role = nil
+	if role == metadb.RoleAdmin && !h.requireStepUp(w, r, req.stepUpCreds) {
+		return
+	}
 	password, generated := req.Password, false
 	if password == "" {
 		password, generated = metadb.GeneratePassword(), true
@@ -184,6 +240,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		// generated one, with the same token revocation. It is never echoed
 		// back; the caller already holds it.
 		Password string `json:"password"`
+		stepUpCreds
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil || json.Unmarshal(body, &req) != nil {
@@ -220,6 +277,16 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// A missing password is refused before anything else is decided, but the
+	// credentials are only CHECKED after the revoke question below: checking
+	// spends the authenticator code, and a 409 that the client answers with
+	// confirmRevoke must not leave it holding a code the server has already
+	// accepted.
+	stepUp := grantsAdminIdentity(current, req.Role, req.ResetPassword || req.Password != "")
+	if stepUp && req.CurrentPassword == "" {
+		writeStepUpRequired(w)
+		return
+	}
 	flips, losses, err := h.sourceAccessChanges(current, s)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -229,6 +296,9 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error": "this change takes folders away that the account has already shared; confirm to unpublish them",
 			"code":  "revokes-shares", "shares": losses})
+		return
+	}
+	if stepUp && !h.requireStepUp(w, r, req.stepUpCreds) {
 		return
 	}
 	u, err := h.db.UpdateUserAccess(name, s, flips)
