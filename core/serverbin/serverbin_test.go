@@ -59,7 +59,7 @@ func TestLocateServerBinaryEnvOverrideAcceptsRawOrGzip(t *testing.T) {
 	}
 }
 
-// Each arch resolves independently — uploading the wrong one would produce
+// Each arch resolves independently: uploading the wrong one would produce
 // an exec-format error on the box, which is exactly what the probe prevents.
 func TestLocateServerBinaryIsPerArch(t *testing.T) {
 	dir := t.TempDir()
@@ -87,7 +87,7 @@ func TestLocateServerBinaryIsPerArch(t *testing.T) {
 	}
 }
 
-// With nothing to resolve, the error has to name all three routes — this is
+// With nothing to resolve, the error has to name all three routes, since this is
 // the message someone sees when an install is packaged wrong.
 func TestLocateServerBinaryMissingNamesEveryRoute(t *testing.T) {
 	t.Chdir(t.TempDir()) // no ./server checkout here
@@ -135,7 +135,7 @@ func TestServerBinaryLoaderCachesPerArch(t *testing.T) {
 // at the new code.
 func TestCheckoutBeatsTheBundledBinary(t *testing.T) {
 	dir := t.TempDir()
-	// A bundled .gz next to the "executable" — deliberately not a real server.
+	// A bundled .gz next to the "executable", deliberately not a real server.
 	bundled, gzErr := gzipBytes([]byte("STALE BUNDLED BINARY"))
 	if gzErr != nil {
 		t.Fatal(gzErr)
@@ -176,7 +176,7 @@ func TestCheckoutBeatsTheBundledBinary(t *testing.T) {
 		t.Fatalf("LocateServerBinary from a checkout: %v", err)
 	}
 	if bytes.Equal(got, bundled) {
-		t.Fatal("used the bundled .gz while standing in a repo checkout — " +
+		t.Fatal("used the bundled .gz while standing in a repo checkout: " +
 			"an edit to server/ would deploy as the previous build")
 	}
 }

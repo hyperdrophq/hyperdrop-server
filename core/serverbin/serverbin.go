@@ -20,7 +20,7 @@ import (
 
 // The server ships as a PREBUILT static binary (CGO_ENABLED=0), gzipped for
 // the wire. Nothing is compiled on the target: that is what makes the
-// provisioner distro-independent — no package manager, no toolchain, no
+// provisioner distro-independent: no package manager, no toolchain, no
 // on-box RAM budget for a Go build.
 
 // envBinKey is the per-arch override, e.g. HYPERDROP_SERVER_BIN_ARM64.
@@ -36,13 +36,13 @@ func BundledBinaryName(goarch string) string {
 
 // LocateServerBinary returns the GZIPPED static server binary for goarch:
 //
-//  1. $HYPERDROP_SERVER_BIN_<ARCH> — an explicit path (dev, tests). Raw or
+//  1. $HYPERDROP_SERVER_BIN_<ARCH>: an explicit path (dev, tests). Raw or
 //     gzipped; raw is compressed on the fly.
-//  2. a repo checkout (./server holds go.mod and main.go) — cross-compile with
+//  2. a repo checkout (./server holds go.mod and main.go): cross-compile with
 //     the local Go toolchain. Ahead of the bundled copy on purpose: in a source
 //     tree the source is what you mean, and preferring the bundle silently
 //     deploys the previous build.
-//  3. next to the executable — the app bundle's Resources and the
+//  3. next to the executable: the app bundle's Resources and the
 //     ~/.local/bin CLI install both keep the two .gz files there.
 func LocateServerBinary(getenv func(string) string, goarch string) ([]byte, error) {
 	if getenv == nil {
