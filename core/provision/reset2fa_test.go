@@ -3,6 +3,7 @@ package provision
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -17,6 +18,14 @@ type resetSession struct {
 	}
 	execs   []string
 	uploads map[string][]byte
+	// blockOn, when set, makes Execute hang on any command containing it
+	// until Close, so a test can cancel while that command is in flight.
+	// started fires once such a command begins; closed unblocks it.
+	blockOn   string
+	started   chan struct{}
+	closed    chan struct{}
+	startOnce sync.Once
+	closeOnce sync.Once
 }
 
 func (s *resetSession) Upload(data []byte, p string) error {
@@ -26,9 +35,20 @@ func (s *resetSession) Upload(data []byte, p string) error {
 	s.uploads[p] = data
 	return nil
 }
-func (s *resetSession) Close() {}
+func (s *resetSession) Close() {
+	s.closeOnce.Do(func() {
+		if s.closed != nil {
+			close(s.closed)
+		}
+	})
+}
 func (s *resetSession) Execute(cmd string, onLine func(string)) (int, error) {
 	s.execs = append(s.execs, cmd)
+	if s.blockOn != "" && strings.Contains(cmd, s.blockOn) {
+		s.startOnce.Do(func() { close(s.started) })
+		<-s.closed
+		return -1, errors.New("session closed")
+	}
 	for _, a := range s.answers {
 		if strings.Contains(cmd, a.substr) {
 			for _, l := range a.lines {

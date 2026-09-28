@@ -218,3 +218,33 @@ func TestACancelledResetStartsTheServiceAgain(t *testing.T) {
 		}
 	}
 }
+
+// A reset cancelled while the verify step's poll is in flight abandons that
+// poll rather than wait for it: the poll's own write to its result must
+// touch nothing the returning goroutine also reads, or the two race.
+func TestACancelledResetAbandonsAVerifyThatHangs(t *testing.T) {
+	s := happyResetSession()
+	started := make(chan struct{})
+	s.blockOn, s.started, s.closed = "is-active", started, make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "dana"})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(cancelBound):
+		t.Fatal("the reset never reached the verify poll")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err %v", err)
+		}
+	case <-time.After(cancelBound):
+		t.Fatal("Reset2FA did not return after its context was cancelled")
+	}
+}

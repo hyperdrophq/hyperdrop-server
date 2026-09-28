@@ -205,14 +205,15 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	}
 
 	step("verify")
-	err = runCtx(ctx, session, func() error {
-		lines, _, err = run(session, `for i in 1 2 3 4 5 6 7 8 9 10; do systemctl is-active --quiet `+remoteUnit+` && { echo RESET-ACTIVE; exit 0; }; sleep 1; done; echo RESET-NOT-ACTIVE`)
+	var verifyLines []string
+	if err := runCtx(ctx, session, func() error {
+		var err error
+		verifyLines, _, err = run(session, `for i in 1 2 3 4 5 6 7 8 9 10; do systemctl is-active --quiet `+remoteUnit+` && { echo RESET-ACTIVE; exit 0; }; sleep 1; done; echo RESET-NOT-ACTIVE`)
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return Reset2FAResult{}, err
 	}
-	if !strings.Contains(strings.Join(lines, "\n"), "RESET-ACTIVE") {
+	if !strings.Contains(strings.Join(verifyLines, "\n"), "RESET-ACTIVE") {
 		return Reset2FAResult{}, ErrUnitNotBack
 	}
 	return Reset2FAResult{AlreadyOff: already}, nil
