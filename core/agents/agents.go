@@ -8,6 +8,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -60,14 +61,30 @@ func DefaultEnv(usePath string) Env {
 		LocalAppData: os.Getenv("LOCALAPPDATA"),
 		CodexHome:    os.Getenv("CODEX_HOME"),
 		LookPath:     exec.LookPath,
-		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			return exec.CommandContext(ctx, name, args...).CombinedOutput()
-		},
-		OpenURL:     func(u string) error { return openURL(runtime.GOOS, u) },
-		Now:         time.Now,
-		UsePath:     usePath,
-		CheckServer: checkServer,
+		Run:          runCommand,
+		OpenURL:      func(u string) error { return openURL(runtime.GOOS, u) },
+		Now:          time.Now,
+		UsePath:      usePath,
+		CheckServer:  checkServer,
 	}
+}
+
+// runWaitDelay bounds how long runCommand waits for the command's output to
+// close after the command exits or its context ends.
+var runWaitDelay = 5 * time.Second
+
+// runCommand runs name with args and answers its combined output. A process
+// the command leaves behind holding its output cannot keep runCommand
+// waiting past runWaitDelay; when the command itself exited successfully,
+// that is not an error.
+func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = runWaitDelay
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	return out, err
 }
 
 // openURL hands a link to the platform's opener and reaps the opener in the

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -17,9 +18,11 @@ import (
 // testServerEnv, set in this process's environment, makes the test binary
 // a tiny MCP server when it runs again as an entry's command. Its first
 // argument picks the variant: "serve" answers one tool, "notools" answers
-// none, "exit" exits at once, "hang" never answers and "badproto PIDFILE"
+// none, "exit" exits at once, "hang" never answers, "badproto PIDFILE"
 // writes its pid to PIDFILE, answers initialize with a protocol version no
-// client supports and then waits for its input to close.
+// client supports and then waits for its input to close, and "spawn
+// PIDFILE" starts a "hang" child that inherits its output, writes the
+// child's pid to PIDFILE and exits.
 const testServerEnv = "HYPERDROP_AGENTS_TEST_SERVER"
 
 func TestMain(m *testing.M) {
@@ -40,6 +43,14 @@ func runTestServer(args []string) int {
 		return 0
 	case "badproto":
 		return badProtocolServer(args[1:])
+	case "spawn":
+		child := exec.Command(os.Args[0], "hang")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			return 1
+		}
+		os.WriteFile(args[1], []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+		return 0
 	case "hang":
 		time.Sleep(time.Minute)
 		return 0

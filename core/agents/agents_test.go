@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -233,4 +234,29 @@ func jsonEntryIn(t *testing.T, path string, keys ...string) map[string]any {
 	}
 	m, _ := cur.(map[string]any)
 	return m
+}
+
+// A CLI step that exits while a process it started still holds its output
+// returns once runWaitDelay has passed, rather than when that process
+// exits.
+func TestRunCommandDoesNotWaitOnAGrandchildHoldingItsOutput(t *testing.T) {
+	prev := runWaitDelay
+	runWaitDelay = 200 * time.Millisecond
+	defer func() { runWaitDelay = prev }()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	t.Cleanup(func() {
+		data, _ := os.ReadFile(pidFile)
+		if pid, err := strconv.Atoi(string(data)); err == nil {
+			if p, err := os.FindProcess(pid); err == nil {
+				p.Kill()
+			}
+		}
+	})
+	start := time.Now()
+	if _, err := runCommand(context.Background(), testBin(t), "spawn", pidFile); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("took %v", took)
+	}
 }
