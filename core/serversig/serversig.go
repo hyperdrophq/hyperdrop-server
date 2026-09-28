@@ -107,9 +107,15 @@ func LoadKey(getenv func(string) string) (ed25519.PrivateKey, error) {
 	if path == "" {
 		path = DefaultKeyPath()
 	}
+	return loadKeyFile(path, ErrNoKey)
+}
+
+// loadKeyFile reads the PEM private key at path; missing when no file is
+// there.
+func loadKeyFile(path string, missing error) (ed25519.PrivateKey, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNoKey
+		return nil, missing
 	}
 	if err != nil {
 		return nil, err
