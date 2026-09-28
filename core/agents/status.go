@@ -3,8 +3,11 @@ package agents
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,10 +25,11 @@ var errNoAnswer = errors.New("the command did not answer")
 
 // List reports every agent's row, in registry order, reading each agent's
 // own file and running no agent CLI. A row with our entry reads
-// needs-repair when the entry's command is missing or is not s.Bin
-// (symlinks resolved); otherwise verified when the entry's command answers
-// the self-check (run once per distinct command line per List); otherwise
-// written, with Detail saying why. UsedAt is the last session the agent's
+// needs-repair when the entry's command is missing, is not a file or is
+// not the same file as s.Bin, or its args are not s.Args; nothing is run
+// for it. Otherwise it reads verified when the self-check of s.Bin with
+// s.Args passes (run once per List), and written, with Detail saying why,
+// when it does not. UsedAt is the last session the agent's
 // MCP client started (e.UsePath), and a written or verified row carries
 // the agent's Restart step while no session has started since Apply last
 // wrote its entry; with no such write recorded, Restart is empty (the
@@ -68,12 +72,12 @@ func status(ctx context.Context, e Env, s Server, a agent, uses, wrote map[strin
 	if !ent.found {
 		return st
 	}
-	if why := repairReason(e, ent.command, s.Bin); why != "" {
+	if why := repairReason(e, ent, s); why != "" {
 		st.State, st.Detail = "needs-repair", why
 		return st
 	}
 	st.State = "written"
-	if err := checks.run(ctx, ent.command, ent.args); err != nil {
+	if err := checks.run(ctx, s.Bin, argsOf(s)); err != nil {
 		st.Detail = err.Error()
 	} else {
 		st.State = "verified"
@@ -95,21 +99,40 @@ func usesByAgent(path string) map[string]time.Time {
 	return out
 }
 
-// repairReason says why an entry whose command is command does not run
-// bin, or "" when it does: the same file once symlinks are resolved
-// (compared without case on Windows).
-func repairReason(e Env, command, bin string) string {
+// repairReason says why ent does not run s, or "" when it does: its
+// command is the same file as s.Bin (os.SameFile, so a symlink, a hard
+// link, a case difference or a Windows short name all match) and its args
+// are exactly s's.
+func repairReason(e Env, ent entryState, s Server) string {
+	command := ent.command
 	if command == "" {
 		return "the entry has no command"
 	}
-	if !isFile(command) {
+	fi, err := os.Stat(command)
+	switch {
+	case err != nil:
 		return "points at " + command + ", which is missing"
+	case fi.IsDir():
+		return "points at " + command + ", which is not a file"
+	}
+	if !sameFile(e, fi, command, s.Bin) {
+		return "points at " + command
+	}
+	if !slices.Equal(ent.args, argsOf(s)) {
+		return "runs other arguments"
+	}
+	return ""
+}
+
+// sameFile reports whether command (whose Stat is fi) is bin. When bin
+// cannot be read, the paths are compared with symlinks resolved, without
+// case on Windows.
+func sameFile(e Env, fi os.FileInfo, command, bin string) bool {
+	if bi, err := os.Stat(bin); err == nil {
+		return os.SameFile(fi, bi)
 	}
 	a, b := resolvePath(command), resolvePath(bin)
-	if a == b || (e.GOOS == "windows" && strings.EqualFold(a, b)) {
-		return ""
-	}
-	return "points at " + command
+	return a == b || (e.GOOS == "windows" && strings.EqualFold(a, b))
 }
 
 func resolvePath(p string) string {
@@ -149,12 +172,27 @@ func (c *selfChecks) run(ctx context.Context, command string, args []string) err
 
 // checkServer starts command with args as an MCP server over stdio,
 // initializes as CheckClient and lists its tools, within checkTimeout. It
-// answers nil when at least one tool is listed.
+// answers nil when at least one tool is listed. The process is owned here
+// alone: whatever the outcome, its input is closed, it gets a second to
+// exit before it is killed, and it is reaped before checkServer returns.
 func checkServer(ctx context.Context, command string, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	t := &mcp.CommandTransport{Command: exec.CommandContext(ctx, command, args...), TerminateDuration: time.Second}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: CheckClient, Version: "1"}, nil).Connect(ctx, t, nil)
+	cmd := exec.CommandContext(ctx, command, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return errNoAnswer
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return errNoAnswer
+	}
+	if err := cmd.Start(); err != nil {
+		return errNoAnswer
+	}
+	defer reap(cmd, stdin)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: CheckClient, Version: "1"}, nil).
+		Connect(ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
 		return errNoAnswer
 	}
@@ -167,6 +205,23 @@ func checkServer(ctx context.Context, command string, args []string) error {
 		return errors.New("the command answered no tools")
 	}
 	return nil
+}
+
+// reap closes a started server's input, waits a second for it to exit,
+// kills it if it has not, and waits for it.
+func reap(cmd *exec.Cmd, stdin io.Closer) {
+	stdin.Close()
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		cmd.Process.Kill()
+		<-done
+	}
 }
 
 // GenericCommand is the command line any other agent runs to start s.

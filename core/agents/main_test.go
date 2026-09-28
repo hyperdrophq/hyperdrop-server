@@ -1,9 +1,13 @@
 package agents
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,7 +17,9 @@ import (
 // testServerEnv, set in this process's environment, makes the test binary
 // a tiny MCP server when it runs again as an entry's command. Its first
 // argument picks the variant: "serve" answers one tool, "notools" answers
-// none, "exit" exits at once and "hang" never answers.
+// none, "exit" exits at once, "hang" never answers and "badproto PIDFILE"
+// writes its pid to PIDFILE, answers initialize with a protocol version no
+// client supports and then waits for its input to close.
 const testServerEnv = "HYPERDROP_AGENTS_TEST_SERVER"
 
 func TestMain(m *testing.M) {
@@ -32,6 +38,8 @@ func runTestServer(args []string) int {
 	switch variant {
 	case "exit":
 		return 0
+	case "badproto":
+		return badProtocolServer(args[1:])
 	case "hang":
 		time.Sleep(time.Minute)
 		return 0
@@ -61,4 +69,21 @@ func testBin(t *testing.T) string {
 		bin = r
 	}
 	return bin
+}
+
+func badProtocolServer(args []string) int {
+	if len(args) > 0 {
+		os.WriteFile(args[0], []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}
+	in := bufio.NewScanner(os.Stdin)
+	for in.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(in.Bytes(), &req) == nil && req.Method == "initialize" {
+			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"1999-01-01","capabilities":{},"serverInfo":{"name":"x","version":"0"}}}`+"\n", req.ID)
+		}
+	}
+	return 0
 }

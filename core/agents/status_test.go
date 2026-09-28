@@ -138,22 +138,100 @@ func TestListFollowsSymlinksToTheSameBinary(t *testing.T) {
 }
 
 func TestListWrittenWhenTheCommandDoesNotAnswer(t *testing.T) {
+	for variant, detail := range map[string]string{
+		"exit":    "the command did not answer",
+		"notools": "the command answered no tools",
+	} {
+		e, _, s, n := checkEnv(t)
+		s.Args = []string{variant}
+		writeFile(t, desktopConfig(e), jsonEntry(s.Bin, variant))
+		writeFile(t, filepath.Join(e.Home, ".cursor", "mcp.json"), jsonEntry(s.Bin, variant))
+		r := rows(e, s)
+		for _, id := range []string{"claude-desktop", "cursor"} {
+			if st := r[id]; st.State != "written" || st.Detail != detail {
+				t.Fatalf("%s %s: %+v", variant, id, st)
+			}
+		}
+		if *n != 1 {
+			t.Fatalf("%s: one self-check per List; ran %d", variant, *n)
+		}
+	}
+}
+
+func TestListNeedsRepairWhenTheEntryRunsOtherArguments(t *testing.T) {
 	e, _, s, n := checkEnv(t)
-	writeFile(t, desktopConfig(e), jsonEntry(s.Bin, "exit"))
-	writeFile(t, filepath.Join(e.Home, ".cursor", "mcp.json"), jsonEntry(s.Bin, "notools"))
-	writeFile(t, filepath.Join(e.Home, ".pi", "agent", "mcp.json"), jsonEntry(s.Bin, "serve"))
+	writeFile(t, desktopConfig(e), jsonEntry(s.Bin, "/Users/me/Documents"))
+	writeFile(t, filepath.Join(e.Home, ".cursor", "mcp.json"), jsonEntry(s.Bin))
+	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
+		"[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\"install\", \"--host\", \"x\"]\n")
 	r := rows(e, s)
-	if st := r["claude-desktop"]; st.State != "written" || st.Detail != "the command did not answer" {
-		t.Fatalf("exits at once: %+v", st)
+	for _, id := range []string{"claude-desktop", "cursor", "codex"} {
+		if st := r[id]; st.State != "needs-repair" || st.Detail != "runs other arguments" {
+			t.Fatalf("%s: %+v", id, st)
+		}
 	}
-	if st := r["cursor"]; st.State != "written" || st.Detail != "the command answered no tools" {
-		t.Fatalf("no tools: %+v", st)
+	if *n != 0 {
+		t.Fatalf("an entry with other arguments is never run; ran %d", *n)
 	}
-	if st := r["pi"]; st.State != "verified" {
-		t.Fatalf("pi: %+v", st)
+}
+
+func TestSelfCheckRunsOurCommandLine(t *testing.T) {
+	e, _, s, _ := checkEnv(t)
+	var got [][]string
+	var mu sync.Mutex
+	e.CheckServer = func(_ context.Context, command string, args []string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, append([]string{command}, args...))
+		return nil
 	}
-	if *n != 3 {
-		t.Fatalf("three distinct command lines, three self-checks; ran %d", *n)
+	link := filepath.Join(t.TempDir(), "hyperdrop")
+	if err := os.Symlink(s.Bin, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	writeFile(t, desktopConfig(e), jsonEntry(link, "serve"))
+	if st := rows(e, s)["claude-desktop"]; st.State != "verified" {
+		t.Fatalf("row %+v", st)
+	}
+	if len(got) != 1 || !slices.Equal(got[0], []string{s.Bin, "serve"}) {
+		t.Fatalf("self-check ran %v, want only s.Bin with s.Args", got)
+	}
+}
+
+func TestListNeedsRepairWhenTheCommandIsADirectory(t *testing.T) {
+	e, _, s, n := checkEnv(t)
+	dir := t.TempDir()
+	writeFile(t, desktopConfig(e), jsonEntry(dir, "serve"))
+	st := rows(e, s)["claude-desktop"]
+	if st.State != "needs-repair" || st.Detail != "points at "+dir+", which is not a file" {
+		t.Fatalf("row %+v", st)
+	}
+	if *n != 0 {
+		t.Fatal("a directory is never run")
+	}
+}
+
+func TestListMatchesTheSameFileByAnotherName(t *testing.T) {
+	e, _, s, _ := checkEnv(t)
+	upper := filepath.Join(filepath.Dir(s.Bin), strings.ToUpper(filepath.Base(s.Bin)))
+	if upper != s.Bin {
+		if _, err := os.Stat(upper); err == nil {
+			writeFile(t, desktopConfig(e), jsonEntry(upper, "serve"))
+			if st := rows(e, s)["claude-desktop"]; st.State != "verified" {
+				t.Fatalf("a case difference on a case-insensitive disk: %+v", st)
+			}
+		} else {
+			t.Log("case-sensitive filesystem: case check skipped")
+		}
+	}
+	hard := filepath.Join(filepath.Dir(s.Bin), "hyperdrop-hardlink")
+	if err := os.Link(s.Bin, hard); err != nil {
+		t.Skip("no hard link here:", err)
+	}
+	t.Cleanup(func() { os.Remove(hard) })
+	writeFile(t, desktopConfig(e), jsonEntry(hard, "serve"))
+	if st := rows(e, s)["claude-desktop"]; st.State != "verified" {
+		t.Fatalf("a hard link to the running binary: %+v", st)
 	}
 }
 
@@ -296,21 +374,20 @@ func TestFailedConnectRecordsNothing(t *testing.T) {
 }
 
 func TestNoWriteRecordMeansNoRestart(t *testing.T) {
-	e, _, s, _ := checkEnv(t)
-	writeFile(t, desktopConfig(e), jsonEntry(s.Bin, "serve"))
-	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
-		"[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\"exit\"]\n")
-	r := rows(e, s)
-	if st := r["claude-desktop"]; st.State != "verified" || st.Restart != "" {
-		t.Fatalf("entry written elsewhere: %+v", st)
-	}
-	if st := r["codex"]; st.State != "written" || st.Restart != "" {
-		t.Fatalf("entry written elsewhere: %+v", st)
+	for variant, state := range map[string]string{"serve": "verified", "exit": "written"} {
+		e, _, s, _ := checkEnv(t)
+		s.Args = []string{variant}
+		writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
+			"[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\""+variant+"\"]\n")
+		if st := rows(e, s)["codex"]; st.State != state || st.Restart != "" {
+			t.Fatalf("entry written elsewhere: %+v", st)
+		}
 	}
 }
 
 func TestRestartOnAWrittenRow(t *testing.T) {
 	e, _, s, _ := checkEnv(t)
+	s.Args = []string{"exit"}
 	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
 		"[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\"exit\"]\n")
 	if err := recordConnection(e.UsePath, "codex", e.now()); err != nil {
