@@ -21,7 +21,7 @@ import (
 // authentication, so an unverified dial hands whatever answered the TCP
 // connect a VPS root password (setup --password-stdin) and, on every path,
 // HYPERDROP_ADMIN_PASSWORD plus a shell script that the target runs as root.
-// The binary's sha256 does not help — the client ships the expected hash over
+// The binary's sha256 does not help: the client ships the expected hash over
 // the same connection, which makes it a truncation check, not an authenticity
 // one.
 //
@@ -51,22 +51,36 @@ func (e *HostKeyChangedError) Error() string {
 // errors.Is.
 var ErrHostKeyMismatch = errors.New("host key does not match the pinned fingerprint")
 
-// pinError is a pin mismatch: its sentence names both fingerprints and it
-// unwraps to ErrHostKeyMismatch.
-type pinError struct{ msg string }
+// HostKeyMismatchError is a pin mismatch: Host presented Got where Pin was
+// required. Its sentence names both fingerprints and it unwraps to
+// ErrHostKeyMismatch.
+type HostKeyMismatchError struct {
+	Host string
+	Pin  string
+	Got  string
+}
 
-func (e *pinError) Error() string { return e.msg }
-func (e *pinError) Unwrap() error { return ErrHostKeyMismatch }
+func (e *HostKeyMismatchError) Error() string {
+	return fmt.Sprintf("host key for %s is %s, but %s was required", e.Host, e.Got, e.Pin)
+}
+
+func (e *HostKeyMismatchError) Unwrap() error { return ErrHostKeyMismatch }
 
 // HostKeys verifies SSH host keys against a known_hosts file, learning a
 // host's key on first contact.
 type HostKeys struct {
 	// Path is the known_hosts file. Empty uses the default location.
 	Path string
-	// Pin, when set, is a SHA256 fingerprint the host MUST present — for an
+	// Pin, when set, is a SHA256 fingerprint the host MUST present, for an
 	// operator who read it off their provider's console. It closes the
-	// first-contact window that TOFU inherently leaves open.
+	// first-contact window that TOFU inherently leaves open. A pin never
+	// replaces a different recorded key by itself: that host is refused with
+	// HostKeyChangedError unless Adopt is set.
 	Pin string
+	// Adopt lets a Pin that names the presented key replace a different key
+	// recorded for the host. It is set only once a person has confirmed that
+	// key as the host's new one; without a Pin it adopts nothing.
+	Adopt bool
 	// OnLearn is called with the fingerprint when a host is recorded for the
 	// first time, so the CLI and the app can show it.
 	OnLearn func(fingerprint string)
@@ -122,24 +136,23 @@ func (h *HostKeys) Callback(host string, port int) ssh.HostKeyCallback {
 		addr := hostLine(host, port)
 
 		if h.Pin != "" && !strings.EqualFold(h.Pin, fp) {
-			return &pinError{msg: fmt.Sprintf("host key for %s is %s, but %s was required", addr, fp, h.Pin)}
+			return &HostKeyMismatchError{Host: addr, Pin: h.Pin, Got: fp}
 		}
 
 		h.mu.Lock()
 		defer h.mu.Unlock()
 
-		// An EXPLICIT pin naming this exact key is the operator asserting
-		// trust — the recovery path for a server they rebuilt on purpose
-		// (same address, new key). It supersedes the stored record rather
-		// than colliding with it, so hand-editing known_hosts is never the
-		// only remedy for an ordinary operation.
-		pinned := h.Pin != "" && strings.EqualFold(h.Pin, fp)
+		// A pin naming this exact key replaces a different recorded one only
+		// with Adopt: a person confirmed it as the key of a server rebuilt
+		// on purpose (same address, new key). A fingerprint alone is
+		// something anybody can read off a refusal, so it is never enough.
+		adopting := h.Adopt && h.Pin != "" && strings.EqualFold(h.Pin, fp)
 		switch expected, err := h.lookup(addr); {
 		case err != nil:
 			return err
 		case expected == fp:
 			return nil // already known and unchanged
-		case expected != "" && !pinned:
+		case expected != "" && !adopting:
 			return &HostKeyChangedError{Host: addr, Expected: expected, Got: fp, Path: h.path()}
 		case expected != "":
 			if err := h.forget(addr); err != nil {
@@ -154,6 +167,14 @@ func (h *HostKeys) Callback(host string, port int) ssh.HostKeyCallback {
 		}
 		return nil
 	}
+}
+
+// Recorded is the fingerprint known_hosts holds for host:port, or "" when
+// it holds none.
+func (h *HostKeys) Recorded(host string, port int) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lookup(hostLine(host, port))
 }
 
 // lookup returns the fingerprint recorded for addr, or "" when the host is

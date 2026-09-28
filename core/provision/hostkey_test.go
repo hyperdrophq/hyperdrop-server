@@ -48,7 +48,7 @@ func TestKnownHostsFollowsTheConfigDir(t *testing.T) {
 }
 
 // First contact with a brand-new VPS has nothing to compare against, so it is
-// recorded rather than refused — and the fingerprint is reported so the
+// recorded rather than refused, and the fingerprint is reported so the
 // operator can check it against their provider's console.
 func TestFirstContactRecordsTheHostKey(t *testing.T) {
 	hk := newHostKeys(t)
@@ -80,7 +80,7 @@ func TestSameHostKeyIsAcceptedAgain(t *testing.T) {
 }
 
 // The whole point: once a host is known, a different key means something is
-// answering that is not the machine we installed onto — so the credentials
+// answering that is not the machine we installed onto, so the credentials
 // must not be sent.
 func TestChangedHostKeyIsRefused(t *testing.T) {
 	hk := newHostKeys(t)
@@ -172,35 +172,83 @@ func TestAPinMismatchIsErrHostKeyMismatch(t *testing.T) {
 	if err.Error() != want {
 		t.Errorf("message = %q, want %q", err.Error(), want)
 	}
+	var mismatch *HostKeyMismatchError
+	if !errors.As(err, &mismatch) || mismatch.Got != ssh.FingerprintSHA256(key) || mismatch.Pin != ssh.FingerprintSHA256(other) {
+		t.Errorf("mismatch %+v", mismatch)
+	}
 }
 
 // A rebuilt server is a legitimate, ordinary event: same address, new host
-// key. Without a way through, the only remedy is hand-editing known_hosts,
-// which is a poor answer for something an operator does on purpose. An
-// EXPLICIT --host-key naming the new fingerprint is that operator asserting
-// trust, so it replaces the stored record rather than colliding with it.
-func TestExplicitPinAdoptsARebuiltServersKey(t *testing.T) {
+// key. A pin naming the new key is NOT enough to replace the recorded one:
+// a fingerprint anybody can read off a refusal must not be a way through.
+// Only Adopt, set once a person confirmed that key in a window, replaces
+// the record.
+func TestAPinAloneNeverReplacesARecordedKey(t *testing.T) {
 	hk := newHostKeys(t)
 	old, rebuilt := testHostKey(t), testHostKey(t)
 	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), old); err != nil {
 		t.Fatal(err)
 	}
-	// Without the pin: refused, as it must be.
-	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); err == nil {
-		t.Fatal("a changed key was accepted with no pin")
+	hk.Pin = ssh.FingerprintSHA256(rebuilt)
+	err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt)
+	var changed *HostKeyChangedError
+	if !errors.As(err, &changed) || changed.Expected != ssh.FingerprintSHA256(old) || changed.Got != ssh.FingerprintSHA256(rebuilt) {
+		t.Fatalf("a pin replaced the recorded key: %v", err)
 	}
-	// With the pin naming the new key: accepted, and the record is updated so
-	// the NEXT connection needs no pin.
+	if got, _ := hk.Recorded("203.0.113.9", 22); got != ssh.FingerprintSHA256(old) {
+		t.Fatalf("recorded %q, want the old key", got)
+	}
+}
+
+func TestAdoptReplacesTheRecordedKeyWithThePin(t *testing.T) {
+	hk := newHostKeys(t)
+	old, rebuilt := testHostKey(t), testHostKey(t)
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), old); err != nil {
+		t.Fatal(err)
+	}
+	// Adopt without a pin adopts nothing.
+	hk.Adopt = true
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); err == nil {
+		t.Fatal("Adopt with no pin accepted a changed key")
+	}
+	// Adopt with a pin naming another key than the one presented refuses.
+	hk.Pin = ssh.FingerprintSHA256(testHostKey(t))
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); !errors.Is(err, ErrHostKeyMismatch) {
+		t.Fatalf("err = %v, want a mismatch", err)
+	}
+	var learned string
+	hk.OnLearn = func(fp string) { learned = fp }
 	hk.Pin = ssh.FingerprintSHA256(rebuilt)
 	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); err != nil {
-		t.Fatalf("explicit pin did not adopt the rebuilt key: %v", err)
+		t.Fatalf("Adopt with the pin did not replace the key: %v", err)
 	}
-	hk.Pin = ""
+	if learned != ssh.FingerprintSHA256(rebuilt) {
+		t.Fatalf("learned %q", learned)
+	}
+	hk.Pin, hk.Adopt = "", false
 	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), rebuilt); err != nil {
-		t.Errorf("record not updated — next connection still refused: %v", err)
+		t.Errorf("record not updated: the next connection is still refused: %v", err)
 	}
-	// And the OLD key is now the one refused.
 	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), old); err == nil {
 		t.Error("the superseded key is still accepted")
+	}
+}
+
+// Recorded names the fingerprint known_hosts holds for a host, and nothing
+// for a host it does not hold or a missing file.
+func TestRecordedNamesTheRecordedFingerprint(t *testing.T) {
+	hk := newHostKeys(t)
+	if got, err := hk.Recorded("203.0.113.9", 22); got != "" || err != nil {
+		t.Fatalf("missing file: %q, %v", got, err)
+	}
+	key := testHostKey(t)
+	if err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := hk.Recorded("203.0.113.9", 22); got != ssh.FingerprintSHA256(key) || err != nil {
+		t.Fatalf("recorded %q, %v", got, err)
+	}
+	if got, _ := hk.Recorded("203.0.113.9", 2222); got != "" {
+		t.Fatalf("another port recorded %q", got)
 	}
 }
