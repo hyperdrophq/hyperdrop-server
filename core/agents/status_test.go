@@ -438,3 +438,36 @@ func TestGenericCommand(t *testing.T) {
 		t.Fatalf("command %s", got)
 	}
 }
+
+// An entry whose command is a bare name (as `claude mcp add hyperdrop --
+// hyperdrop mcp` writes) is resolved through LookPath before it is
+// compared, so the row says what that name actually runs.
+func TestListResolvesABareCommandThroughLookPath(t *testing.T) {
+	other := filepath.Join(t.TempDir(), "hyperdrop")
+	writeFile(t, other, "#!/bin/sh\n")
+	for _, tc := range []struct {
+		resolved string
+		state    string
+		detail   string
+	}{
+		{"", "needs-repair", "points at hyperdrop, which is not on PATH"},
+		{other, "needs-repair", "points at hyperdrop (" + other + ")"},
+		{"bin", "verified", ""},
+	} {
+		e, _, s, _ := checkEnv(t)
+		resolved := tc.resolved
+		if resolved == "bin" {
+			resolved = s.Bin
+		}
+		e.LookPath = func(file string) (string, error) {
+			if file == "hyperdrop" && resolved != "" {
+				return resolved, nil
+			}
+			return "", errNotFound
+		}
+		writeFile(t, desktopConfig(e), jsonEntry("hyperdrop", "serve"))
+		if st := rows(e, s)["claude-desktop"]; st.State != tc.state || st.Detail != tc.detail {
+			t.Fatalf("resolved %q: row %+v", resolved, st)
+		}
+	}
+}

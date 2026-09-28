@@ -102,21 +102,34 @@ func usesByAgent(path string) map[string]time.Time {
 // repairReason says why ent does not run s, or "" when it does: its
 // command is the same file as s.Bin (os.SameFile, so a symlink, a hard
 // link, a case difference or a Windows short name all match) and its args
-// are exactly s's.
+// are exactly s's. A command with no path separator is a name the agent
+// finds on its PATH, so it is resolved through e.LookPath first and the
+// reason names what it resolved to.
 func repairReason(e Env, ent entryState, s Server) string {
 	command := ent.command
 	if command == "" {
 		return "the entry has no command"
 	}
+	shown := command
+	if !strings.ContainsAny(command, `/\`) {
+		resolved := ""
+		if e.LookPath != nil {
+			resolved, _ = e.LookPath(command)
+		}
+		if resolved == "" {
+			return "points at " + command + ", which is not on PATH"
+		}
+		command, shown = resolved, command+" ("+resolved+")"
+	}
 	fi, err := os.Stat(command)
 	switch {
 	case err != nil:
-		return "points at " + command + ", which is missing"
+		return "points at " + shown + ", which is missing"
 	case fi.IsDir():
-		return "points at " + command + ", which is not a file"
+		return "points at " + shown + ", which is not a file"
 	}
 	if !sameFile(e, fi, command, s.Bin) {
-		return "points at " + command
+		return "points at " + shown
 	}
 	if !slices.Equal(ent.args, argsOf(s)) {
 		return "runs other arguments"
