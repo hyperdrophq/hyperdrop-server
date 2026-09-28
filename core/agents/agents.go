@@ -205,7 +205,8 @@ func plan(e Env, s Server, id, op string) (planned, error) {
 		return planned{}, err
 	}
 	if op != opConnect && op != opDisconnect {
-		return planned{}, fmt.Errorf("unknown operation %q (connect, disconnect)", op)
+		return planned{}, &CodedError{Code: "unknown-operation",
+			Message: fmt.Sprintf("unknown operation %q (connect, disconnect)", op)}
 	}
 	if op == opConnect && isTranslocated(s.Bin) {
 		return planned{}, &CodedError{Code: "translocated",

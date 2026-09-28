@@ -32,8 +32,8 @@ func TestPlanUnknownAgent(t *testing.T) {
 
 func TestPlanUnknownOp(t *testing.T) {
 	e, _ := testEnv(t)
-	if _, err := Plan(e, desktopServer, "cursor", "frobnicate"); err == nil {
-		t.Fatal("an unknown op must be refused")
+	if _, err := Plan(e, desktopServer, "cursor", "frobnicate"); codeOf(err) != "unknown-operation" {
+		t.Fatalf("an unknown op must be refused with unknown-operation, got %v", err)
 	}
 }
 
