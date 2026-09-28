@@ -267,23 +267,35 @@ func prepareRemoteDir(ctx context.Context, session Session) error {
 // to a test VPS, a round trip is worth more than the tidiness of asking two
 // questions separately.
 //
-// The probe answers four things on separate lines: the machine's
+// The probe answers five things on separate lines: the machine's
 // architecture, the installed server's version, one marker line per admin
-// the volume holds, and the domain the box serves when it has one. The
+// the volume holds, the domain the box serves when it has one, and whether
+// the data directory holds a database. The
 // version and the admins come from the installed binary's own `version` and
 // `admins` subcommands, so both are asked only when the binary is there: the
 // probe is what picks the build to upload, which means it runs on boxes that
 // have never held a server, and one with no binary has no version or admin
 // to report. The version line is printed whenever the binary is there, empty
 // when `version` answered nothing, so an installed server whose version
-// cannot be read is told apart from a fresh box.
+// cannot be read is told apart from a fresh box. The database line needs
+// no binary: it is how a box whose server was removed with its shares kept
+// is told apart from a fresh one.
 const ArchProbeCommand = "uname -m; if test -x /usr/local/bin/hyperdrop-server; then echo " + VersionMarker + "$(/usr/local/bin/hyperdrop-server version 2>/dev/null)" +
 	"; HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server admins 2>/dev/null | sed 's/^/" + AdminMarker + "/'; fi" +
-	"; test -f /var/lib/hyperdrop/domain && echo " + DomainMarker + "$(cat /var/lib/hyperdrop/domain) || true"
+	"; test -f /var/lib/hyperdrop/domain && echo " + DomainMarker + "$(cat /var/lib/hyperdrop/domain) || true" +
+	"; test -f /var/lib/hyperdrop/hyperdrop.db && echo " + DataMarker + " || true"
 
 // VersionMarker prefixes what the installed server's `version` subcommand
 // printed; the line is there only when /usr/local/bin/hyperdrop-server is.
 const VersionMarker = "HYPERDROP-VERSION:"
+
+// DataMarker is the line the probe prints when the data directory holds the
+// server's database (/var/lib/hyperdrop/hyperdrop.db).
+const DataMarker = "HYPERDROP-DATA:"
+
+// DefaultAdminUser is the administrator name provision.sh and the server
+// give the first admin when HYPERDROP_ADMIN_USER is empty.
+const DefaultAdminUser = "admin"
 
 // AdminMarker prefixes the name of each admin account already on the box.
 const AdminMarker = "HYPERDROP-ADMIN:"
@@ -315,6 +327,8 @@ func (p *Provisioner) serverBinaryFor(ctx context.Context, session Session) ([]b
 			}
 		case strings.Contains(line, DomainMarker):
 			found.Domain = strings.TrimSpace(strings.SplitN(line, DomainMarker, 2)[1])
+		case strings.Contains(line, DataMarker):
+			found.Data = true
 		case arch.Len() == 0:
 			arch.WriteString(line)
 		}
@@ -352,10 +366,18 @@ type ExistingInstall struct {
 	// printed nothing).
 	Installed bool
 	Version   string
+	// Data is true when the data directory holds the server's database.
+	Data bool
 }
 
 // HasAdmin reports whether the volume already holds an admin account.
 func (e ExistingInstall) HasAdmin() bool { return len(e.Admins) > 0 }
+
+// AdminsUnknown reports a volume kept without a server binary to list its
+// accounts (HyperDrop removed with its shares kept): its admins are taken
+// to exist, since the server seeds an admin only on a volume that has none
+// and the password an install hands back would not be theirs.
+func (e ExistingInstall) AdminsUnknown() bool { return e.Data && !e.Installed }
 
 func (p *Provisioner) now() time.Time {
 	if p.Now != nil {
@@ -418,9 +440,9 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 		return err
 	}
 
-	// A volume that already carries an admin account cannot have its password
-	// changed by re-installing, because the server seeds one only on a FIRST
-	// boot. Settled HERE, before the upload: the answer cannot change, and
+	// A volume that already carries an admin account (listed, or kept with no
+	// binary to list it) cannot have its password changed by re-installing,
+	// because the server seeds one only on a FIRST boot. Settled HERE, before the upload: the answer cannot change, and
 	// learning it afterwards costs the user the whole transfer (36 s on a home
 	// uplink, measured) to be told a fixed fact.
 	//
@@ -433,7 +455,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 			return err
 		}
 	}
-	if existing.HasAdmin() && !req.ResetAdmin {
+	if (existing.HasAdmin() || existing.AdminsUnknown()) && !req.ResetAdmin {
 		if req.OnExistingAdmin == nil {
 			return &ScriptError{Label: "admin-exists"}
 		}
@@ -452,6 +474,13 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 		} else {
 			req.ResetDomain = true
 		}
+	}
+	// A reset on a volume whose admins nobody could list names its account,
+	// so the password seeded is the one that account signs in with: the
+	// server's own choice (the sole admin) may be an account the caller
+	// cannot know.
+	if req.ResetAdmin && existing.AdminsUnknown() && req.AdminUser == "" {
+		req.AdminUser = DefaultAdminUser
 	}
 	req.binarySHA256 = SHA256Hex(binary)
 	if err := ctx.Err(); err != nil {
