@@ -4,13 +4,13 @@
 # and survives).
 #
 # The payload is a PREBUILT static binary (CGO_ENABLED=0) uploaded by the
-# client — nothing is compiled here, no package manager is touched, and no
+# client: nothing is compiled here, no package manager is touched, and no
 # container runtime is installed. That is what makes this work the same on
 # Ubuntu, Debian, RHEL-family, an EOL distro whose mirrors are gone, and
 # inside an LXC container. The only host requirement is systemd.
 #
 # Inputs (env):
-#   HYPERDROP_ADMIN_PASSWORD  required — first-boot admin password (the server
+#   HYPERDROP_ADMIN_PASSWORD  required: first-boot admin password (the server
 #                             creates the first admin account from it once; an
 #                             existing admin always wins)
 #   HYPERDROP_ADMIN_USER  optional: the first admin's username (3-32 of
@@ -20,12 +20,12 @@
 #                             empty then targets the sole admin.
 #   HYPERDROP_RESET_DOMAIN  with HYPERDROP_RESET_ADMIN=1, forget the domain and free
 #                             name the volume stored so HYPERDROP_DOMAIN applies again
-#   HYPERDROP_BIN_SHA256  optional — sha256 of the uploaded .gz; verified
-#   HYPERDROP_DOMAIN      required — the custom domain; share pages serve on it
-#                             and uploaded files on file.<domain>. Both need
+#   HYPERDROP_BIN_SHA256  optional: sha256 of the uploaded .gz; verified
+#   HYPERDROP_DOMAIN      required: the custom domain; share pages serve on it
+#                             and uploaded files on files.<domain>. Both need
 #                             an A record. (HYPERDROP_ALLOW_PRIVATE=1 waives it
 #                             for a development server: plain HTTP, one origin.)
-#   HYPERDROP_IP          required with a domain — this server's public IPv4,
+#   HYPERDROP_IP          required with a domain: this server's public IPv4,
 #                             the reference point for "does your DNS point here" 
 #   HYPERDROP_DDNS_NAME   optional: a free <name>.hyperdrop.link address the
 #                             server claims at boot, the alternative to a
@@ -33,10 +33,10 @@
 #   HYPERDROP_BEHIND_NAT  optional: 1 = this box has no public IPv4 of its
 #                             own; a router forwards 443 (and 80) to it and
 #                             ACME arbitrates reachability
-#   HYPERDROP_ACME_EMAIL  optional — ACME account email
-#   HYPERDROP_ACME_CA     optional — ACME directory override (staging/tests)
-#   HYPERDROP_UNINSTALL   optional — 1 = remove the service and binary
-#   HYPERDROP_PURGE       optional — 1 = with UNINSTALL, also delete the data
+#   HYPERDROP_ACME_EMAIL  optional: ACME account email
+#   HYPERDROP_ACME_CA     optional: ACME directory override (staging/tests)
+#   HYPERDROP_UNINSTALL   optional: 1 = remove the service and binary
+#   HYPERDROP_PURGE       optional: 1 = with UNINSTALL, also delete the data
 #
 # Expects the gzipped server binary at /tmp/hyperdrop-install/hyperdrop-server.gz
 # (uploaded by the client, into a directory it created 0700 and owns).
@@ -57,7 +57,7 @@ STAGE_DIR=/tmp/hyperdrop-install
 BIN_GZ="$STAGE_DIR/hyperdrop-server.gz"
 # /usr/local/bin, NOT a lib dir: on SELinux systems a binary under
 # /usr/local/lib is labelled lib_t, the service stays in the init_t domain,
-# and its OUTBOUND connections are denied — silently, because the denials are
+# and its OUTBOUND connections are denied, silently, because the denials are
 # dontaudit'ed. Let's Encrypt then never issues a certificate. A bin_t binary
 # transitions to unconfined_service_t, which works. (Verified on CentOS
 # Stream 8 with SELinux enforcing.)
@@ -93,12 +93,12 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
     rmdir "$(dirname "$UPDATER")" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed hyperdrop >/dev/null 2>&1 || true
-    # Only our own files — INSTALL_DIR is /usr/local/bin, shared with the
+    # Only our own files: INSTALL_DIR is /usr/local/bin, shared with the
     # rest of the system, so never remove the directory itself.
     rm -f "$BIN" "$BIN.old"
     rm -rf "$CONF_DIR"
     if [ "${HYPERDROP_PURGE:-}" = "1" ]; then
-        # Only ever the directory this installer created — never a wildcard.
+        # Only ever the directory this installer created, never a wildcard.
         # A data dir that is its own MOUNT (a block-storage volume, a ZFS
         # dataset) cannot be removed, only emptied: rm deletes everything
         # inside and then fails EBUSY on the mountpoint itself, which under
@@ -160,7 +160,7 @@ fi
 # NixOS every /etc file is a read-only symlink into the store (units come
 # from the system configuration, not from a script), and some appliance
 # images mount /etc read-only too. Without this check the install runs to
-# step 4 — user created, binary in place, schema stamped — and only then
+# step 4 (user created, binary in place, schema stamped) and only then
 # dies on the redirect with a bare "Read-only file system", leaving a
 # half-install behind. Refuse up front, by name, having touched nothing.
 probe="$(dirname "$UNIT")/.hyperdrop-write-probe"
@@ -179,7 +179,7 @@ if [ -n "${HYPERDROP_BIN_SHA256:-}" ]; then
         actual=$(shasum -a 256 "$BIN_GZ" | cut -d' ' -f1)
     fi
     if [ -z "$actual" ]; then
-        echo "no sha256 tool on this host — skipping upload integrity check"
+        echo "no sha256 tool on this host: skipping upload integrity check"
     elif [ "$actual" != "$HYPERDROP_BIN_SHA256" ]; then
         fail "binary-corrupt"
     fi
@@ -210,7 +210,7 @@ chown -R "$SVC_USER" "$DATA_DIR" 2>/dev/null || true
 
 gzip -dc "$BIN_GZ" > "$BIN.new" || fail "unpack server binary"
 chmod 0755 "$BIN.new"
-# NB: never run the binary bare to "smoke test" it — any argv it doesn't
+# NB: never run the binary bare to "smoke test" it: any argv it doesn't
 # recognise means "serve", and it would block here forever. The schema step
 # below exercises it with a subcommand that exits.
 # Keep the outgoing binary: if the new one can't serve, step 5 puts it back.
@@ -226,8 +226,8 @@ restorecon -F "$BIN" >/dev/null 2>&1 || chcon -t bin_t "$BIN" >/dev/null 2>&1 ||
 
 echo "HYPERDROP-STEP:3:schema"
 # Downgrade guard, run BEFORE the service is touched: data written by a NEWER
-# server (exit 3) means this client is out of date — abort with the running
-# server still serving, exactly as the container-era check did.
+# server (exit 3) means this client is out of date: abort with the running
+# server still serving.
 rc=0
 HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema || rc=$?
 if [ "$rc" != "0" ]; then
@@ -279,7 +279,7 @@ umask 022
 
 # Binding :80/:443 as a non-root user needs an ambient capability. Some
 # unprivileged containers drop it from the bounding set entirely, and a unit
-# that asks for it there never starts — so check the host's own bounding set
+# that asks for it there never starts, so check the host's own bounding set
 # and fall back to root rather than shipping a service that can't run.
 svc_user="$SVC_USER"
 caps="AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -288,15 +288,15 @@ if systemd-detect-virt --container >/dev/null 2>&1; then
     # In a container the capability may be unavailable no matter what the
     # unit asks for; root inside an already-isolated container is the
     # pragmatic choice, and the other sandboxing directives still apply.
-    echo "container detected ($(systemd-detect-virt --container 2>/dev/null)) — running the service as root"
+    echo "container detected ($(systemd-detect-virt --container 2>/dev/null)): running the service as root"
     svc_user=root
     caps=""
 fi
 
 # The schema check above ran as ROOT and creates files in the data directory
 # (the schema stamp, the server secret). If the service then starts as a
-# non-root user it cannot read them — "open /var/lib/hyperdrop/secret:
-# permission denied", restart-looping forever. Re-own everything now that
+# non-root user it cannot read them ("open /var/lib/hyperdrop/secret:
+# permission denied") and restart-loops forever. Re-own everything now that
 # the final service user is known. (Containers never hit this: there the
 # service runs as root too.)
 mkdir -p "$UPDATE_DIR"
@@ -326,7 +326,7 @@ Documentation=https://github.com/hyperdrophq/hyperdrop-server
 After=network-online.target
 Wants=network-online.target
 # Restart=always means always. The default rate limit (5 starts / 10 s) turns
-# a TRANSIENT crash loop — a disk hiccup, a network blip during ACME — into a
+# a TRANSIENT crash loop (a disk hiccup, a network blip during ACME) into a
 # permanently dead server that only an SSH session can revive, which is the
 # opposite of what this appliance owes its owner. RestartSec=2 already bounds
 # the loop to one attempt every two seconds.
@@ -557,11 +557,11 @@ journalctl -u hyperdrop -n 20 --no-pager >&2 2>/dev/null || true
 # the previous binary back and restart it. This is the safety net the
 # rebuild-the-image flow never had.
 if [ -f "$BIN.old" ]; then
-    echo "new server did not become healthy — rolling back to the previous binary" >&2
+    echo "new server did not become healthy: rolling back to the previous binary" >&2
     mv -f "$BIN.old" "$BIN"
     # A binary that exits on start burns through systemd's start limit
     # (5 attempts / 10 s by default) long before the 30 s health budget is
-    # up, leaving the unit in `failed` — and then `systemctl restart` answers
+    # up, leaving the unit in `failed`, and then `systemctl restart` answers
     # "start request repeated too quickly" and the rollback silently does
     # NOTHING. Clear the counter first, or the safety net drops the box.
     systemctl reset-failed hyperdrop >/dev/null 2>&1 || true
