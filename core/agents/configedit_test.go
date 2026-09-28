@@ -530,3 +530,32 @@ func TestRemoveTOMLTableKeepsTheNextTablesLeadingComment(t *testing.T) {
 		t.Fatalf("first table:\n%q", out)
 	}
 }
+
+// Two writes in the same second keep two backups: the first keeps its
+// timestamped name and the original bytes, the second takes a -2 suffix.
+func TestWriteCheckedNeverOverwritesABackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	var got []string
+	for _, next := range []string{"second", "third"} {
+		_, snap, err := readConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup, err := writeChecked(snap, []byte(next), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, backup)
+	}
+	base := path + ".hyperdrop-backup-20260928-120000"
+	if got[0] != base || got[1] != base+"-2" {
+		t.Fatalf("backups %v", got)
+	}
+	if readFile(t, got[0]) != "original" || readFile(t, got[1]) != "second" {
+		t.Fatalf("contents %q %q", readFile(t, got[0]), readFile(t, got[1]))
+	}
+}

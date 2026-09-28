@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -426,8 +428,7 @@ func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 
 	var backup string
 	if exists {
-		backup = snap.Path + ".hyperdrop-backup-" + now.Format("20060102-150405")
-		if err := os.WriteFile(backup, cur, 0o600); err != nil {
+		if backup, err = writeBackup(snap.Path+".hyperdrop-backup-"+now.Format("20060102-150405"), cur); err != nil {
 			return "", err
 		}
 	}
@@ -446,4 +447,33 @@ func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 		return backup, err
 	}
 	return backup, nil
+}
+
+// writeBackup writes data to a new file named base, or base-2, base-3 and
+// so on when that name is taken, and answers the name used. The file is
+// created exclusively, so an existing backup is never overwritten.
+func writeBackup(base string, data []byte) (string, error) {
+	for n := 1; n <= 1000; n++ {
+		name := base
+		if n > 1 {
+			name = fmt.Sprintf("%s-%d", base, n)
+		}
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			os.Remove(name)
+			return "", err
+		}
+		return name, nil
+	}
+	return "", fmt.Errorf("%s: too many backups with this name", base)
 }
