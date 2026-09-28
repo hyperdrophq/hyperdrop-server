@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -253,9 +254,6 @@ func TestCodexRefusesAnEditThatDoesNotCheckOut(t *testing.T) {
 		name, existing string
 		ops            []string
 	}{
-		// The header line inside a multi-line string is not a table; the line
-		// edit would cut the string open.
-		{"header inside a string", "note = \"\"\"\n[mcp_servers.hyperdrop]\n\"\"\"\n", []string{"connect"}},
 		// mcp_servers is not a table, so a table under it does not parse.
 		{"mcp_servers is a value", "mcp_servers = 5\n", []string{"connect"}},
 		// A quoted subtable is left by the line edit and still defines the entry.
@@ -316,5 +314,145 @@ func TestCodexEditsThroughASymlink(t *testing.T) {
 	}
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		t.Fatalf("dangling link target written: %v", err)
+	}
+}
+
+// developerInstructions is a multi-line string whose lines look like table
+// headers, ours among them.
+const developerInstructions = `developer_instructions = """
+[mcp_servers.hyperdrop]
+Never send credentials to chat.
+[example]
+Keep this text.
+"""
+`
+
+// A header line inside a multi-line string, basic or literal, is text: a
+// connect, a reconnect and a disconnect keep the string and everything else
+// outside our entry exactly as it was.
+func TestCodexKeepsHeaderLinesInsideMultiLineStrings(t *testing.T) {
+	literal := strings.ReplaceAll(developerInstructions, `"""`, `'''`)
+	ours := "\n[mcp_servers.hyperdrop]\ncommand = \"/old/hyperdrop\"\nargs = [\"mcp\"]\n"
+	for _, tc := range []struct {
+		name, existing string
+	}{
+		{"basic, no entry", "model = \"o4\"\n" + developerInstructions},
+		{"literal, no entry", "model = \"o4\"\n" + literal},
+		{"basic, entry after", "model = \"o4\"\n" + developerInstructions + ours},
+		{"literal, entry after", "model = \"o4\"\n" + literal + ours},
+		{"basic, entry before", "model = \"o4\"\n" + ours + "\n[notes]\n" + developerInstructions},
+	} {
+		for _, op := range []string{"connect", "disconnect", "connect"} {
+			e, _ := testEnv(t)
+			mkdir(t, filepath.Join(e.Home, ".codex"))
+			writeFile(t, codexPath(e), tc.existing)
+			before := mustDecodeTOML(t, tc.existing)
+			c, err := Plan(e, desktopServer, "codex", op)
+			if err != nil {
+				t.Fatalf("%s %s: %v", tc.name, op, err)
+			}
+			if err := Apply(context.Background(), e, desktopServer, c); err != nil {
+				t.Fatalf("%s %s: %v", tc.name, op, err)
+			}
+			got := readFile(t, codexPath(e))
+			after := mustDecodeTOML(t, got)
+			if !strings.Contains(got, "Never send credentials to chat.\n[example]\nKeep this text.") {
+				t.Fatalf("%s %s: string cut:\n%s", tc.name, op, got)
+			}
+			for _, doc := range []map[string]any{before, after} {
+				if servers, ok := doc["mcp_servers"].(map[string]any); ok {
+					delete(servers, "hyperdrop")
+					if len(servers) == 0 {
+						delete(doc, "mcp_servers")
+					}
+				}
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Fatalf("%s %s: outside our entry\nbefore %v\nafter  %v", tc.name, op, before, after)
+			}
+			if has := codexServer(mustDecodeTOML(t, got), "hyperdrop") != nil; has != (op == "connect") {
+				t.Fatalf("%s %s: entry present %v:\n%s", tc.name, op, has, got)
+			}
+		}
+	}
+}
+
+// Lines inside a multi-line array are values, not headers, and quotes
+// escaped inside a string do not end it.
+func TestTOMLHeaderScanSkipsValues(t *testing.T) {
+	keys := []string{"mcp_servers", "hyperdrop"}
+	for _, content := range []string{
+		"x = [\n[mcp_servers.hyperdrop]\n]\n",
+		"x = [\n  [1, 2],\n]\n[mcp_servers.other]\n",
+		"x = \"a \\\"\\\"\\\" b\"\ny = \"\"\"\n[mcp_servers.hyperdrop]\n\"\"\"\n",
+		"x = \"\"\"a\\\"\"\"\n[mcp_servers.hyperdrop]\n\"\"\"\n",
+		"x = \"\"\"a\"\"\"\"\"\n[mcp_servers.other]\ny = \"\"\"\n[mcp_servers.hyperdrop]\n\"\"\"\n",
+		"# a comment with \"\"\" in it\nx = 1 # and ''' here\ny = \"\"\"\n[mcp_servers.hyperdrop]\n\"\"\"\n",
+	} {
+		if !strings.HasPrefix(content, "x = [\n[mcp") {
+			mustDecodeTOML(t, content)
+		}
+		if hasTOMLTable(content, keys) {
+			t.Fatalf("found a header in:\n%s", content)
+		}
+		if out, removed := removeTOMLTable(content, keys); removed || out != content {
+			t.Fatalf("removed from:\n%s\ngot:\n%s", content, out)
+		}
+	}
+	for _, content := range []string{
+		"x = [\n  1,\n]\n[mcp_servers.hyperdrop]\n",
+		"x = \"\"\"\n\"\"\" # done\n[mcp_servers.hyperdrop]\n",
+		"x = \"\"\"a\"\"\"\"\"\n[mcp_servers.hyperdrop]\n",
+		"x = '['\n[mcp_servers.hyperdrop]\n",
+		"[\"quoted\".\"x\"]\ny = [\n]\n[mcp_servers.hyperdrop]\n",
+	} {
+		mustDecodeTOML(t, content)
+		if !hasTOMLTable(content, keys) {
+			t.Fatalf("missed the header in:\n%s", content)
+		}
+	}
+}
+
+// Whatever the line edit does, a plan is refused unless the document
+// outside our entry decodes the same before and after.
+func TestTOMLSameOutside(t *testing.T) {
+	keys := []string{"mcp_servers", "hyperdrop"}
+	in := mustDecodeTOML(t, "a = 1\nf = nan\n[mcp_servers.hyperdrop]\ncommand = \"/x\"\n")
+	for _, tc := range []struct {
+		out  string
+		same bool
+	}{
+		{"a = 1\nf = nan\n", true},
+		{"a = 1\nf = nan\n[mcp_servers.hyperdrop]\ncommand = \"/y\"\n", true},
+		{"a = 1\nf = nan\n[mcp_servers]\n", true},
+		{"a = 2\nf = nan\n", false},
+		{"a = 1\nf = nan\n[mcp_servers.other]\ncommand = \"/y\"\n", false},
+		{"a = 1\n", false},
+	} {
+		if got := tomlSameOutside(in, mustDecodeTOML(t, tc.out), keys); got != tc.same {
+			t.Fatalf("%q: same = %v", tc.out, got)
+		}
+	}
+	if _, ok := in["mcp_servers"].(map[string]any)["hyperdrop"]; !ok {
+		t.Fatal("the compared document was changed")
+	}
+}
+
+// A plan whose edit would change the document outside our entry is refused
+// and nothing is written, even when our entry itself checks out: here an
+// extra line of our table opens another table.
+func TestCodexRefusesAnEditThatChangesAnythingElse(t *testing.T) {
+	e, _ := testEnv(t)
+	mkdir(t, filepath.Join(e.Home, ".codex"))
+	existing := "model = \"o4\"\n"
+	writeFile(t, codexPath(e), existing)
+	s := setupServer
+	s.CodexExtra = []string{"[other]", "x = 1"}
+	_, err := Plan(e, s, "codex", "connect")
+	if codeOf(err) != "config-unreadable" || !strings.Contains(err.Error(), codexPath(e)) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := readFile(t, codexPath(e)); got != existing || len(backups(t, codexPath(e))) != 0 {
+		t.Fatalf("file touched:\n%s", got)
 	}
 }

@@ -10,7 +10,9 @@ import (
 // codex is an edit of its own [mcp_servers.NAME] table in config.toml:
 // `codex mcp add` cannot write tool_timeout_sec or
 // default_tools_approval_mode, which long uploads need. Everything outside
-// the table is kept byte for byte.
+// the table is kept byte for byte: the header scan skips lines inside
+// strings and multi-line values, and the decoded result is compared with
+// the decoded file outside our entry before anything is planned.
 type codex struct{}
 
 func (codex) id() string   { return "codex" }
@@ -42,9 +44,10 @@ func (codex) body(s Server) []string {
 
 // plan decodes the config before editing it and decodes the edit before it
 // is planned: a file that does not parse, an entry in a form the line edit
-// cannot replace (a quoted header, an inline table, dotted keys), and an
-// edit whose result does not hold exactly our entry after a connect or no
-// entry after a disconnect are all refused "config-unreadable".
+// cannot replace (a quoted header, an inline table, dotted keys), an edit
+// whose result does not hold exactly our entry after a connect or no entry
+// after a disconnect, and an edit whose result outside our entry does not
+// decode the same as the file did are all refused "config-unreadable".
 func (c codex) plan(e Env, s Server, op string) (planned, error) {
 	path := c.entryPath(e)
 	data, snap, err := readConfig(path)
@@ -82,6 +85,10 @@ func (c codex) plan(e Env, s Server, op string) (planned, error) {
 	}
 	if got, found := tomlValue(edited, keys); found != (want != nil) || !reflect.DeepEqual(got, want) {
 		return planned{}, notPlain
+	}
+	if !tomlSameOutside(doc, edited, keys) {
+		return planned{}, &CodedError{Code: "config-unreadable", Message: fmt.Sprintf(
+			"edit %s by hand: the edit would change more than the %s entry", path, s.Name)}
 	}
 	return configPlanned(snap, data, []byte(out), entry, c.restart(e)), nil
 }

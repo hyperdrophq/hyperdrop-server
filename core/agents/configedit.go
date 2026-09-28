@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -330,21 +331,185 @@ func tomlTableName(line string) (name string, isHeader bool) {
 	return strings.Join(strings.Fields(t), ""), true
 }
 
+// tomlTopLevel reports, for each line of lines, whether it starts at the
+// top level of the document: outside every string and every array or
+// inline table value. Only such a line can be a table header; a line inside
+// a multi-line string (""" or ”') or a multi-line array is data. The scan
+// follows TOML's lexical rules for strings, escapes and comments, and on a
+// header line counts no brackets, so a quoted key in a header is read as a
+// string and the header's own brackets open nothing.
+func tomlTopLevel(lines []string) []bool {
+	const (
+		normal = iota
+		basic
+		literal
+		mlBasic
+		mlLiteral
+	)
+	top := make([]bool, len(lines))
+	state, depth := normal, 0
+	for i, l := range lines {
+		top[i] = state == normal && depth == 0
+		header := top[i] && strings.HasPrefix(strings.TrimLeft(l, " \t"), "[")
+		for j := 0; j < len(l); j++ {
+			c := l[j]
+			switch state {
+			case normal:
+				switch {
+				case c == '#':
+					j = len(l)
+				case c == '"' && strings.HasPrefix(l[j:], `"""`):
+					state, j = mlBasic, j+2
+				case c == '"':
+					state = basic
+				case c == '\'' && strings.HasPrefix(l[j:], "'''"):
+					state, j = mlLiteral, j+2
+				case c == '\'':
+					state = literal
+				case header:
+				case c == '[' || c == '{':
+					depth++
+				case (c == ']' || c == '}') && depth > 0:
+					depth--
+				}
+			case basic:
+				if c == '\\' {
+					j++
+				} else if c == '"' {
+					state = normal
+				}
+			case literal:
+				if c == '\'' {
+					state = normal
+				}
+			case mlBasic:
+				if c == '\\' {
+					j++
+				} else if strings.HasPrefix(l[j:], `"""`) {
+					state, j = normal, closingQuotes(l, j)
+				}
+			case mlLiteral:
+				if strings.HasPrefix(l[j:], "'''") {
+					state, j = normal, closingQuotes(l, j)
+				}
+			}
+		}
+		if state == basic || state == literal {
+			state = normal // a single-line string cannot run past its line
+		}
+	}
+	return top
+}
+
+// closingQuotes is the index of the last quote of the run starting at j,
+// which closes a multi-line string: up to two quotes before the closing
+// three belong to the string, so a run is at most five long.
+func closingQuotes(l string, j int) int {
+	n := 0
+	for j+n < len(l) && l[j+n] == l[j] && n < 5 {
+		n++
+	}
+	return j + n - 1
+}
+
+// tomlHeaders is each line of lines read as a table header by
+// tomlTableName, where only a line at the document's top level can be one.
+func tomlHeaders(lines []string) (names []string, isHeader []bool) {
+	top := tomlTopLevel(lines)
+	names, isHeader = make([]string, len(lines)), make([]bool, len(lines))
+	for i, l := range lines {
+		if top[i] {
+			names[i], isHeader[i] = tomlTableName(l)
+		}
+	}
+	return names, isHeader
+}
+
 // hasTOMLTable reports whether content opens the table at keys with a plain
 // header line, the only form setTOMLTable and removeTOMLTable edit.
 func hasTOMLTable(content string, keys []string) bool {
 	name := strings.Join(keys, ".")
-	for _, l := range strings.Split(content, "\n") {
-		if n, ok := tomlTableName(l); ok && n == name {
+	names, isHeader := tomlHeaders(strings.Split(content, "\n"))
+	for i := range names {
+		if isHeader[i] && names[i] == name {
 			return true
 		}
 	}
 	return false
 }
 
+// tomlSameOutside reports whether decoded documents a and b are equal once
+// the entry at keys is taken out of both, together with every table on its
+// path that holds nothing else. Neither document is changed. A NaN float
+// equals a NaN float.
+func tomlSameOutside(a, b map[string]any, keys []string) bool {
+	return tomlEqual(withoutTOMLEntry(a, keys), withoutTOMLEntry(b, keys))
+}
+
+// withoutTOMLEntry is doc without the value at keys, the tables along the
+// path copied rather than changed, and each one the removal leaves empty
+// dropped from its parent.
+func withoutTOMLEntry(doc map[string]any, keys []string) map[string]any {
+	if len(keys) == 0 {
+		return doc
+	}
+	out := make(map[string]any, len(doc))
+	for k, v := range doc {
+		out[k] = v
+	}
+	if len(keys) == 1 {
+		delete(out, keys[0])
+		return out
+	}
+	child, ok := doc[keys[0]].(map[string]any)
+	if !ok {
+		return out
+	}
+	if rest := withoutTOMLEntry(child, keys[1:]); len(rest) > 0 {
+		out[keys[0]] = rest
+	} else {
+		delete(out, keys[0])
+	}
+	return out
+}
+
+// tomlEqual is reflect.DeepEqual for decoded TOML values, except that NaN
+// equals NaN.
+func tomlEqual(a, b any) bool {
+	switch x := a.(type) {
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			if w, ok := y[k]; !ok || !tomlEqual(v, w) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !tomlEqual(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case float64:
+		y, ok := b.(float64)
+		return ok && (x == y || x != x && y != y)
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 // setTOMLTable replaces or appends the table at keys with body lines. It is
-// line based: everything outside the table and its subtables is kept byte
-// for byte.
+// line based, a header being a line at the document's top level
+// (tomlTopLevel): everything outside the table and its subtables is kept
+// byte for byte.
 func setTOMLTable(content string, keys []string, body []string) string {
 	content, _ = removeTOMLTable(content, keys)
 	content = strings.TrimRight(content, "\n")
@@ -368,12 +533,13 @@ func setTOMLTable(content string, keys []string, body []string) string {
 func removeTOMLTable(content string, keys []string) (string, bool) {
 	name := strings.Join(keys, ".")
 	lines := strings.Split(content, "\n")
+	names, isHeader := tomlHeaders(lines)
 	out := make([]string, 0, len(lines))
 	var held []string // comment and blank lines since our table's last other line
 	skipping := false
 	removed := false
-	for _, l := range lines {
-		if n, ok := tomlTableName(l); ok {
+	for i, l := range lines {
+		if n, ok := names[i], isHeader[i]; ok {
 			if n == name || strings.HasPrefix(n, name+".") {
 				skipping, removed, held = true, true, nil
 				continue
