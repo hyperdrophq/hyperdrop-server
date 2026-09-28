@@ -274,7 +274,7 @@ func TestWriteCheckedRefusesChangedFile(t *testing.T) {
 }
 
 // writeChecked removes its temp file when the rename into place fails,
-// rather than leaving <file>.hyperdrop-tmp behind. It replaces the package's
+// rather than leaving a <file>.hyperdrop-tmp-* file behind. It replaces the package's
 // renameFile seam to force that failure deterministically: a directory
 // permission that blocks rename would block the cleanup Remove call too,
 // since both modify the same directory's entries, so that is not a reliable
@@ -301,9 +301,8 @@ func TestWriteCheckedRemovesTempFileOnRenameFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error from a failed rename")
 	}
-	tmpPath := path + ".hyperdrop-tmp"
-	if _, statErr := os.Lstat(tmpPath); !os.IsNotExist(statErr) {
-		t.Fatalf("temp file left behind after a failed rename: stat error = %v", statErr)
+	if left, _ := filepath.Glob(path + ".hyperdrop-tmp*"); len(left) != 0 {
+		t.Fatalf("temp file left behind after a failed rename: %v", left)
 	}
 }
 

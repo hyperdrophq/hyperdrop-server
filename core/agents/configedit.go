@@ -569,16 +569,29 @@ func removeTOMLTable(content string, keys []string) (string, bool) {
 	return strings.Join(out, "\n"), true
 }
 
-// writeChecked re-reads snap.Path and refuses "config-changed" when its
+// writeChecked takes the config's cross-process lock (lockConfig), then,
+// holding it, re-reads snap.Path and refuses "config-changed" when its
 // existence or hash differs from snap; otherwise it writes a backup when the
-// file existed, then writes data to a temp file in the same directory (the
-// old file's mode, 0600 for a new file, parent dirs 0700) and renames it
-// into place. When snap.Path is a symlink, the file it resolves to is the
-// one written, with the backup and the temp file beside it, so the link
-// stays a link. backup is "" when no file existed to back up. The temp file
-// is removed on any failure after it is created, so a failed chmod or
-// rename leaves nothing behind.
+// file existed, then writes data to a new uniquely named temp file in the
+// same directory (the old file's mode, 0600 for a new file, parent dirs
+// 0700) and renames it into place. When snap.Path is a symlink, the file it
+// resolves to is the one locked and written, with the backup and the temp
+// file beside it, so the link stays a link. backup is "" when no file
+// existed to back up. The temp file is removed on any failure after it is
+// created, so a failed write, chmod or rename leaves nothing behind.
 func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
+	target := snap.Path
+	if li, err := os.Lstat(snap.Path); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		if target, err = filepath.EvalSymlinks(snap.Path); err != nil {
+			return "", err
+		}
+	}
+	unlock, err := lockConfig(target)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	cur, err := os.ReadFile(snap.Path)
 	exists := err == nil
 	if err != nil && !os.IsNotExist(err) {
@@ -588,12 +601,6 @@ func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 		return "", &CodedError{Code: "config-changed", Message: fmt.Sprintf("%s changed since it was read", snap.Path)}
 	}
 
-	target := snap.Path
-	if li, err := os.Lstat(snap.Path); err == nil && li.Mode()&os.ModeSymlink != 0 {
-		if target, err = filepath.EvalSymlinks(snap.Path); err != nil {
-			return "", err
-		}
-	}
 	mode := os.FileMode(0o600)
 	if exists {
 		if fi, err := os.Stat(target); err == nil {
@@ -610,21 +617,32 @@ func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 			return "", err
 		}
 	}
+	return backup, replaceFile(target, data, mode)
+}
 
-	tmp := target + ".hyperdrop-tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		os.Remove(tmp)
-		return backup, err
+// replaceFile writes data to a new temp file beside target, named
+// <target>.hyperdrop-tmp-<random>, and renames it over target. The temp
+// file is removed on any failure.
+func replaceFile(target string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".hyperdrop-tmp-*")
+	if err != nil {
+		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		os.Remove(tmp)
-		return backup, err
+	tmp := f.Name()
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	if err := renameFile(tmp, target); err != nil {
-		os.Remove(tmp)
-		return backup, err
+	if err == nil {
+		err = os.Chmod(tmp, mode)
 	}
-	return backup, nil
+	if err == nil {
+		err = renameFile(tmp, target)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // writeBackup writes data to a new file named base, or base-2, base-3 and
