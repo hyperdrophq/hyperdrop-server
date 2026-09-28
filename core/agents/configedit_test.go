@@ -33,8 +33,11 @@ func asJSONMap(t *testing.T, data []byte) map[string]any {
 
 // jsoncFixture has a line comment, a block comment, a trailing comma (after
 // "theme") and an existing server, none of them adjacent to where our entry
-// gets inserted: see the report on why a trailing comma right before the
-// insertion point does not survive a set followed by a remove.
+// gets inserted. A trailing comma immediately before the insertion point does
+// not survive a set followed by a remove: hujson tracks "has a trailing
+// comma" only on an object's current last member, so appending a new last
+// member (our entry) strands that flag on the member that used to be last,
+// and a re-parse of the packed bytes has no comma left to recover it from.
 const jsoncFixture = `{
   // keep me
   "mcpServers": {
@@ -167,6 +170,76 @@ func TestSetJSONEntryRefusesUnparsableFile(t *testing.T) {
 	}
 }
 
+// setJSONEntry refuses a parent that already holds something other than an
+// object, rather than passing a raw hujson pointer error through, and never
+// writes: the caller still has the exact bytes it started with.
+func TestSetJSONEntryRefusesNonObjectParent(t *testing.T) {
+	shapes := map[string]string{
+		"null":   `{"mcpServers": null}`,
+		"array":  `{"mcpServers": []}`,
+		"string": `{"mcpServers": "x"}`,
+	}
+	for name, src := range shapes {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.json")
+			if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = setJSONEntry(data, []string{"mcpServers", "hyperdrop"}, hyperdropEntry())
+			var ce *CodedError
+			if !errors.As(err, &ce) || ce.Code != "config-unreadable" {
+				t.Fatalf("want config-unreadable, got %v", err)
+			}
+			if !strings.Contains(ce.Message, "mcpServers") || !strings.Contains(ce.Message, "not an object") {
+				t.Fatalf("message %q does not say mcpServers is not an object", ce.Message)
+			}
+
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != src {
+				t.Fatalf("file changed: got %q, want %q", after, src)
+			}
+		})
+	}
+}
+
+// A key containing "/" and "~" round-trips through the JSON pointer escaping
+// setJSONEntry and removeJSONEntry use.
+func TestSetJSONEntryEscapesPointerSpecialChars(t *testing.T) {
+	key := "weird/key~name"
+	src := []byte(`{"a":1}`)
+	out, err := setJSONEntry(src, []string{key}, map[string]any{"v": float64(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := asJSONMap(t, out)[key].(map[string]any)
+	if !ok {
+		t.Fatalf("entry for %q missing: %s", key, out)
+	}
+	if entry["v"] != float64(1) {
+		t.Fatalf("entry value = %v", entry["v"])
+	}
+
+	back, removed, err := removeJSONEntry(out, []string{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatal("expected removed to be true")
+	}
+	if string(back) != string(src) {
+		t.Fatalf("round trip mismatch:\ngot:  %q\nwant: %q", back, src)
+	}
+}
+
 // (f) writeChecked after the file changed on disk answers config-changed,
 // leaves the new content in place, and writes no backup.
 func TestWriteCheckedRefusesChangedFile(t *testing.T) {
@@ -201,6 +274,40 @@ func TestWriteCheckedRefusesChangedFile(t *testing.T) {
 	backups, _ := filepath.Glob(path + ".hyperdrop-backup-*")
 	if len(backups) != 0 {
 		t.Fatalf("must not write a backup, got %v", backups)
+	}
+}
+
+// writeChecked removes its temp file when the rename into place fails,
+// rather than leaving <file>.hyperdrop-tmp behind. It replaces the package's
+// renameFile seam to force that failure deterministically: a directory
+// permission that blocks rename would block the cleanup Remove call too,
+// since both modify the same directory's entries, so that is not a reliable
+// way to isolate this from the outside.
+func TestWriteCheckedRemovesTempFileOnRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	original := []byte(`{"a":1}`)
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, snap, err := readConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prevRename := renameFile
+	renameFile = func(oldpath, newpath string) error {
+		return errors.New("simulated rename failure")
+	}
+	defer func() { renameFile = prevRename }()
+
+	_, err = writeChecked(snap, []byte(`{"a":2}`), time.Now())
+	if err == nil {
+		t.Fatal("expected an error from a failed rename")
+	}
+	tmpPath := path + ".hyperdrop-tmp"
+	if _, statErr := os.Lstat(tmpPath); !os.IsNotExist(statErr) {
+		t.Fatalf("temp file left behind after a failed rename: stat error = %v", statErr)
 	}
 }
 

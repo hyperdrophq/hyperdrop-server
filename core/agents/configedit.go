@@ -14,6 +14,10 @@ import (
 	"github.com/tailscale/hujson"
 )
 
+// renameFile is os.Rename, replaced in tests to exercise writeChecked's
+// cleanup when the final rename fails.
+var renameFile = os.Rename
+
 // Snapshot is a config file as Plan read it; Apply refuses when the file no
 // longer matches it.
 type Snapshot struct {
@@ -89,8 +93,14 @@ func setJSONEntry(data []byte, keys []string, entry any) ([]byte, error) {
 	var ops []jsonPatchOp
 	for i := range keys[:len(keys)-1] {
 		p := jsonPointer(keys[:i+1])
-		if val.Find(p) == nil {
+		found := val.Find(p)
+		if found == nil {
 			ops = append(ops, jsonPatchOp{Op: "add", Path: p, Value: map[string]any{}})
+			continue
+		}
+		if _, ok := found.Value.(*hujson.Object); !ok {
+			return nil, &CodedError{Code: "config-unreadable",
+				Message: fmt.Sprintf("%s is not an object", strings.Join(keys[:i+1], "."))}
 		}
 	}
 	ops = append(ops, jsonPatchOp{Op: "add", Path: jsonPointer(keys), Value: entry})
@@ -175,7 +185,9 @@ func removeTOMLTable(content, header string) (string, bool) {
 // existence or hash differs from snap; otherwise it writes a backup when the
 // file existed, then writes data to a temp file in the same directory (the
 // old file's mode, 0600 for a new file, parent dirs 0700) and renames it
-// into place. backup is "" when no file existed to back up.
+// into place. backup is "" when no file existed to back up. The temp file is
+// removed on any failure after it is created, so a failed chmod or rename
+// leaves nothing behind.
 func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 	cur, err := os.ReadFile(snap.Path)
 	exists := err == nil
@@ -206,12 +218,15 @@ func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 
 	tmp := snap.Path + ".hyperdrop-tmp"
 	if err := os.WriteFile(tmp, data, mode); err != nil {
+		os.Remove(tmp)
 		return backup, err
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
+		os.Remove(tmp)
 		return backup, err
 	}
-	if err := os.Rename(tmp, snap.Path); err != nil {
+	if err := renameFile(tmp, snap.Path); err != nil {
+		os.Remove(tmp)
 		return backup, err
 	}
 	return backup, nil
