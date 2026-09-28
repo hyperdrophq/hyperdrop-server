@@ -187,8 +187,11 @@ type agent interface {
 type planned struct {
 	Change
 	steps [][]string // cli: every argv run in order, the last being Command
-	snap  Snapshot   // config: the file as read
-	data  []byte     // config: the bytes written
+	// restore is the argv that puts back an entry the steps before the last
+	// remove, run when the last step fails (cli); nil when there is none.
+	restore []string
+	snap    Snapshot // config: the file as read
+	data    []byte   // config: the bytes written
 }
 
 func registry() []agent {
@@ -262,7 +265,8 @@ func notInstalled(a agent) error {
 // Command and the config's Sum all equal); otherwise it answers
 // "config-changed" and runs, writes and opens nothing. CLI steps run with a
 // 60 s limit each and a failure answers "command-failed" with the output's
-// last line. A link is handed to OpenURL once. A connect that ran, opened or
+// last line; when the last step fails after a remove, the previous entry is
+// added back and the message says whether it was restored. A link is handed to OpenURL once. A connect that ran, opened or
 // wrote something records the time (Env.Now) beside the use record
 // (mcp-connections.json), and a disconnect removes the agent from it; a
 // failed record does not fail Apply.
@@ -305,9 +309,7 @@ func apply(ctx context.Context, e Env, s Server, c Change) (bool, error) {
 		for i, step := range p.steps {
 			if err := runStep(ctx, e, step); err != nil {
 				if i > 0 {
-					// Every step before the last removes the previous entry.
-					ce := err.(*CodedError)
-					ce.Message = "the previous entry was removed, then " + ce.Message
+					return false, restoreAfter(ctx, e, p.restore, err.(*CodedError))
 				}
 				return false, err
 			}
@@ -339,6 +341,23 @@ func agentName(id string) string {
 		return a.name()
 	}
 	return id
+}
+
+// restoreAfter runs restore, the argv that puts back the entry the steps
+// before the failed last one removed, and answers failed with the outcome
+// added: the previous entry was restored, or it is gone when there is no
+// restore or it failed too. The restore runs even when ctx has ended, so a
+// cancelled connect still puts the previous entry back.
+func restoreAfter(ctx context.Context, e Env, restore []string, failed *CodedError) error {
+	msg := "the previous entry was removed, then " + failed.Message
+	if len(restore) == 0 {
+		return &CodedError{Code: failed.Code, Message: msg + "; the previous entry is gone and could not be restored"}
+	}
+	if err := runStep(context.WithoutCancel(ctx), e, restore); err != nil {
+		return &CodedError{Code: failed.Code,
+			Message: msg + "; restoring it failed too (" + err.Error() + "), so the previous entry is gone"}
+	}
+	return &CodedError{Code: failed.Code, Message: failed.Message + "; the previous entry was restored"}
 }
 
 func runStep(ctx context.Context, e Env, argv []string) error {

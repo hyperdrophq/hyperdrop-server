@@ -23,19 +23,31 @@ func (claudeCode) entryKeys(s Server) []string { return []string{"mcpServers", s
 func (claudeCode) restart(Env) string { return "Start a new Claude Code session or run /mcp" }
 
 // plan connects with `claude mcp add`, which refuses a name already there,
-// so a connect over an existing entry removes it first.
+// so a connect over an existing entry removes it first. The existing
+// entry's command and args, read from ~/.claude.json, make the restore
+// Apply runs when the add fails after that remove.
 func (c claudeCode) plan(e Env, s Server, op string) (planned, error) {
 	remove := []string{"mcp", "remove", "--scope", "user", s.Name}
 	if op == opDisconnect {
 		return cliPlan(c, e, c.entryPath(e), c.restart(e), remove)
 	}
-	add := append([]string{"mcp", "add", "--scope", "user", s.Name, "--", s.Bin}, argsOf(s)...)
+	add := claudeAdd(s.Name, s.Bin, argsOf(s))
 	ent, err := readEntry(e, s, c)
 	if err != nil {
 		return planned{}, err
 	}
-	if ent.found {
-		return cliPlan(c, e, c.entryPath(e), c.restart(e), remove, add)
+	if !ent.found {
+		return cliPlan(c, e, c.entryPath(e), c.restart(e), add)
 	}
-	return cliPlan(c, e, c.entryPath(e), c.restart(e), add)
+	p, err := cliPlan(c, e, c.entryPath(e), c.restart(e), remove, add)
+	if err == nil && ent.command != "" {
+		p.restore = append([]string{p.steps[0][0]}, claudeAdd(s.Name, ent.command, ent.args)...)
+	}
+	return p, err
+}
+
+// claudeAdd is the `claude mcp add` argv, without the CLI, for a user-scope
+// stdio entry.
+func claudeAdd(name, command string, args []string) []string {
+	return append([]string{"mcp", "add", "--scope", "user", name, "--", command}, args...)
 }

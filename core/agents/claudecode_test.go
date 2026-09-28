@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -125,17 +126,34 @@ func TestClaudeCodeWindowsCandidateHasExe(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeAddFailingAfterRemoveSaysSo(t *testing.T) {
+// claudeReconnectEnv is an Env whose ~/.claude.json holds an old hyperdrop
+// entry and whose `claude mcp add` of the new binary fails; restoreErr is
+// what an add of the old command answers.
+func claudeReconnectEnv(t *testing.T, restoreErr error) (Env, *[][]string) {
+	t.Helper()
 	e, _ := testEnv(t)
 	onPath(&e, "claude")
 	writeFile(t, filepath.Join(e.Home, ".claude.json"),
-		`{"mcpServers":{"hyperdrop":{"command":"/old/hyperdrop","args":["mcp"]}}}`)
+		`{"mcpServers":{"hyperdrop":{"command":"/old/hyperdrop","args":["mcp","--old"]}}}`)
+	var runs [][]string
 	e.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if args[1] == "add" {
+		runs = append(runs, append([]string{name}, args...))
+		if args[1] != "add" {
+			return nil, nil
+		}
+		if slices.Contains(args, desktopServer.Bin) {
 			return []byte("Error: disk full\n"), errors.New("exit status 1")
+		}
+		if restoreErr != nil {
+			return []byte("Error: still full\n"), restoreErr
 		}
 		return nil, nil
 	}
+	return e, &runs
+}
+
+func TestClaudeCodeAddFailingAfterRemoveRestoresThePreviousEntry(t *testing.T) {
+	e, runs := claudeReconnectEnv(t, nil)
 	c, err := Plan(e, desktopServer, "claude-code", "connect")
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +163,74 @@ func TestClaudeCodeAddFailingAfterRemoveSaysSo(t *testing.T) {
 	if err != nil {
 		msg = err.Error()
 	}
-	if codeOf(err) != "command-failed" || !strings.Contains(msg, "the previous entry was removed") ||
+	if codeOf(err) != "command-failed" || !strings.Contains(msg, "the previous entry was restored") ||
+		strings.Contains(msg, "gone") ||
 		!strings.Contains(msg, "/opt/bin/claude mcp add --scope user hyperdrop") || !strings.Contains(msg, "Error: disk full") {
 		t.Fatalf("err = %v", err)
+	}
+	restore := []string{"/opt/bin/claude", "mcp", "add", "--scope", "user", "hyperdrop", "--", "/old/hyperdrop", "mcp", "--old"}
+	if len(*runs) != 3 || !reflect.DeepEqual((*runs)[2], restore) {
+		t.Fatalf("ran %v", *runs)
+	}
+}
+
+func TestClaudeCodeFailedRestoreSaysTheEntryIsGone(t *testing.T) {
+	e, runs := claudeReconnectEnv(t, errors.New("exit status 1"))
+	c, err := Plan(e, desktopServer, "claude-code", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Apply(context.Background(), e, desktopServer, c)
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	if codeOf(err) != "command-failed" || !strings.Contains(msg, "the previous entry is gone") ||
+		strings.Contains(msg, "was restored") ||
+		!strings.Contains(msg, "Error: disk full") || !strings.Contains(msg, "Error: still full") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(*runs) != 3 {
+		t.Fatalf("ran %v", *runs)
+	}
+}
+
+func TestClaudeCodeRestoreRunsAfterTheContextEnds(t *testing.T) {
+	e, runs := claudeReconnectEnv(t, nil)
+	c, err := Plan(e, desktopServer, "claude-code", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	inner := e.Run
+	e.Run = func(rctx context.Context, name string, args ...string) ([]byte, error) {
+		out, err := inner(rctx, name, args...)
+		if args[1] == "add" && slices.Contains(args, desktopServer.Bin) {
+			cancel()
+		} else if rctx.Err() != nil {
+			return nil, rctx.Err()
+		}
+		return out, err
+	}
+	err = Apply(ctx, e, desktopServer, c)
+	if err == nil || !strings.Contains(err.Error(), "the previous entry was restored") {
+		t.Fatalf("err = %v (ran %v)", err, *runs)
+	}
+}
+
+func TestClaudeCodeEntryWithoutCommandIsNotRestored(t *testing.T) {
+	e, runs := claudeReconnectEnv(t, nil)
+	writeFile(t, filepath.Join(e.Home, ".claude.json"),
+		`{"mcpServers":{"hyperdrop":{"type":"http","url":"https://example.invalid/mcp"}}}`)
+	c, err := Plan(e, desktopServer, "claude-code", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Apply(context.Background(), e, desktopServer, c)
+	if err == nil || !strings.Contains(err.Error(), "the previous entry is gone") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(*runs) != 2 {
+		t.Fatalf("ran %v", *runs)
 	}
 }
