@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -485,7 +484,11 @@ func readEntry(e Env, s Server, a agent) (entryState, error) {
 	}
 	keys := a.entryKeys(s)
 	if strings.HasSuffix(path, ".toml") {
-		return tomlEntry(string(data), tomlHeader(keys)), nil
+		doc, err := decodeTOML(data)
+		if err != nil {
+			return entryState{}, namePath(err, path)
+		}
+		return tomlEntry(doc, keys), nil
 	}
 	val, err := parseHuJSON(data)
 	if err != nil {
@@ -502,34 +505,21 @@ func readEntry(e Env, s Server, a agent) (entryState, error) {
 	return entryState{found: true, command: ent.Command, args: ent.Args}, nil
 }
 
-// tomlHeader is the table header for dotted keys, e.g. [mcp_servers.hyperdrop].
-func tomlHeader(keys []string) string { return "[" + strings.Join(keys, ".") + "]" }
-
-// tomlEntry finds header in content and reads its command and args.
-func tomlEntry(content, header string) entryState {
-	var st entryState
-	in := false
-	for _, l := range strings.Split(content, "\n") {
-		t := strings.TrimSpace(l)
-		if t == header {
-			st.found, in = true, true
-			continue
-		}
-		if in && strings.HasPrefix(t, "[") {
-			break
-		}
-		if in {
-			k, v, ok := strings.Cut(t, "=")
-			switch strings.TrimSpace(k) {
-			case "command":
-				if ok {
-					st.command = tomlUnquote(strings.TrimSpace(v))
-				}
-			case "args":
-				if ok {
-					st.args = tomlStrings(strings.TrimSpace(v))
-				}
-			}
+// tomlEntry reads the command and args of the entry at keys in a decoded
+// TOML file, whatever form it was written in: a table, a quoted header or
+// an inline table.
+func tomlEntry(doc map[string]any, keys []string) entryState {
+	v, found := tomlValue(doc, keys)
+	if !found {
+		return entryState{}
+	}
+	st := entryState{found: true}
+	table, _ := v.(map[string]any)
+	st.command, _ = table["command"].(string)
+	if args, ok := table["args"].([]any); ok {
+		st.args = []string{}
+		for _, a := range args {
+			st.args = append(st.args, fmt.Sprint(a))
 		}
 	}
 	return st
@@ -553,75 +543,4 @@ func tomlQuote(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
-}
-
-// tomlStrings reads a one-line TOML array of basic or literal strings, such
-// as ["mcp", 'x'].
-func tomlStrings(v string) []string {
-	if !strings.HasPrefix(v, "[") {
-		return nil
-	}
-	out := []string{}
-	for i := 1; i < len(v); i++ {
-		switch c := v[i]; c {
-		case ']':
-			return out
-		case '"', '\'':
-			end := i + 1
-			for end < len(v) && v[end] != c {
-				if c == '"' && v[end] == '\\' {
-					end++
-				}
-				end++
-			}
-			if end >= len(v) {
-				return out
-			}
-			out = append(out, tomlUnquote(v[i:end+1]))
-			i = end
-		}
-	}
-	return out
-}
-
-// tomlUnquote reads a TOML basic or literal string value; anything else is
-// returned as written.
-func tomlUnquote(v string) string {
-	if len(v) >= 2 && v[0] == '\'' {
-		if end := strings.IndexByte(v[1:], '\''); end >= 0 {
-			return v[1 : 1+end]
-		}
-	}
-	if len(v) >= 2 && v[0] == '"' {
-		var b strings.Builder
-		for i := 1; i < len(v); i++ {
-			c := v[i]
-			if c == '"' {
-				return b.String()
-			}
-			if c == '\\' && i+1 < len(v) {
-				i++
-				switch v[i] {
-				case 'n':
-					b.WriteByte('\n')
-				case 't':
-					b.WriteByte('\t')
-				case 'u':
-					if i+4 < len(v) {
-						if r, err := strconv.ParseUint(v[i+1:i+5], 16, 32); err == nil {
-							b.WriteRune(rune(r))
-							i += 4
-							continue
-						}
-					}
-					b.WriteByte('u')
-				default:
-					b.WriteByte(v[i])
-				}
-				continue
-			}
-			b.WriteByte(c)
-		}
-	}
-	return v
 }

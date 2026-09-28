@@ -3,6 +3,7 @@ package agents
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -39,20 +40,48 @@ func (codex) body(s Server) []string {
 	return append(lines, s.CodexExtra...)
 }
 
+// plan decodes the config before editing it and decodes the edit before it
+// is planned: a file that does not parse, an entry in a form the line edit
+// cannot replace (a quoted header, an inline table, dotted keys), and an
+// edit whose result does not hold exactly our entry after a connect or no
+// entry after a disconnect are all refused "config-unreadable".
 func (c codex) plan(e Env, s Server, op string) (planned, error) {
 	path := c.entryPath(e)
 	data, snap, err := readConfig(path)
 	if err != nil {
 		return planned{}, &CodedError{Code: "config-unreadable", Message: fmt.Sprintf("%s: %v", path, err)}
 	}
-	header := tomlHeader(c.entryKeys(s))
+	keys := c.entryKeys(s)
+	doc, err := decodeTOML(data)
+	if err != nil {
+		return planned{}, namePath(err, path)
+	}
+	notPlain := &CodedError{Code: "config-unreadable", Message: fmt.Sprintf(
+		"edit %s by hand: the %s entry is not a plain %s table", path, s.Name, tomlHeader(keys))}
+	if _, found := tomlValue(doc, keys); found && !hasTOMLTable(string(data), keys) {
+		return planned{}, notPlain
+	}
 	var out, entry string
+	var want any
 	if op == opConnect {
 		body := c.body(s)
-		out = setTOMLTable(string(data), header, body)
-		entry = header + "\n" + strings.Join(body, "\n") + "\n"
+		out = setTOMLTable(string(data), keys, body)
+		entry = tomlHeader(keys) + "\n" + strings.Join(body, "\n") + "\n"
+		ours, err := decodeTOML([]byte(entry))
+		if err != nil {
+			return planned{}, fmt.Errorf("the %s entry is not valid TOML: %w", s.Name, err)
+		}
+		want, _ = tomlValue(ours, keys)
 	} else {
-		out, _ = removeTOMLTable(string(data), header)
+		out, _ = removeTOMLTable(string(data), keys)
+	}
+	edited, err := decodeTOML([]byte(out))
+	if err != nil {
+		return planned{}, &CodedError{Code: "config-unreadable", Message: fmt.Sprintf(
+			"edit %s by hand: the edit would leave it unreadable (%v)", path, err)}
+	}
+	if got, found := tomlValue(edited, keys); found != (want != nil) || !reflect.DeepEqual(got, want) {
+		return planned{}, notPlain
 	}
 	return configPlanned(snap, data, []byte(out), entry, c.restart(e)), nil
 }

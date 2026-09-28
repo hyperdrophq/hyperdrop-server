@@ -397,7 +397,7 @@ value = 2
 // (h) the TOML table replace keeps a comment above and a table below, and
 // removes only our table.
 func TestSetTOMLTableKeepsCommentAndOtherTable(t *testing.T) {
-	out := setTOMLTable(tomlFixture, "[mcp_servers.hyperdrop]",
+	out := setTOMLTable(tomlFixture, []string{"mcp_servers", "hyperdrop"},
 		[]string{`command = "/apps/hyperdrop"`, `args = ["mcp"]`})
 	if !strings.Contains(out, "# top comment") {
 		t.Fatalf("comment above lost: %s", out)
@@ -412,7 +412,7 @@ func TestSetTOMLTableKeepsCommentAndOtherTable(t *testing.T) {
 		t.Fatalf("old command still present: %s", out)
 	}
 
-	stripped, removed := removeTOMLTable(out, "[mcp_servers.hyperdrop]")
+	stripped, removed := removeTOMLTable(out, []string{"mcp_servers", "hyperdrop"})
 	if !removed {
 		t.Fatal("expected removed to be true")
 	}
@@ -423,7 +423,7 @@ func TestSetTOMLTableKeepsCommentAndOtherTable(t *testing.T) {
 		t.Fatalf("neighboring content lost: %s", stripped)
 	}
 
-	_, removedAgain := removeTOMLTable(stripped, "[mcp_servers.hyperdrop]")
+	_, removedAgain := removeTOMLTable(stripped, []string{"mcp_servers", "hyperdrop"})
 	if removedAgain {
 		t.Fatal("expected removed to be false when the table is already gone")
 	}

@@ -2,9 +2,12 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 func codexPath(e Env) string { return filepath.Join(e.Home, ".codex", "config.toml") }
@@ -128,5 +131,147 @@ func TestCodexDetection(t *testing.T) {
 	writeFile(t, filepath.Join(e2.sysRoot, "opt", "homebrew", "bin", "codex"), "")
 	if _, ok := (codex{}).detect(e2); !ok {
 		t.Fatal("/opt/homebrew/bin/codex should mark Codex installed")
+	}
+}
+
+// decodeTOML decodes a config the way Codex does, failing the test when
+// it does not parse.
+func mustDecodeTOML(t *testing.T, content string) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := toml.Unmarshal([]byte(content), &doc); err != nil {
+		t.Fatalf("not valid TOML: %v\n%s", err, content)
+	}
+	return doc
+}
+
+// codexServer is our entry in a decoded Codex config, or nil.
+func codexServer(doc map[string]any, name string) map[string]any {
+	servers, _ := doc["mcp_servers"].(map[string]any)
+	entry, _ := servers[name].(map[string]any)
+	return entry
+}
+
+// A header with a trailing comment is our table: the row finds it and a
+// connect replaces it in place rather than appending a second one.
+func TestCodexHeaderWithATrailingComment(t *testing.T) {
+	e, _ := testEnv(t)
+	existing := "[mcp_servers.hyperdrop] # mine\ncommand = \"/old/hyperdrop\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
+	writeFile(t, codexPath(e), existing)
+	if st := rows(e, desktopServer)["codex"]; st.State != "needs-repair" || !strings.Contains(st.Detail, "/old/hyperdrop") {
+		t.Fatalf("row %+v", st)
+	}
+	c, err := Plan(e, desktopServer, "codex", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, desktopServer, c); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, codexPath(e))
+	doc := mustDecodeTOML(t, got)
+	if codexServer(doc, "hyperdrop")["command"] != desktopServer.Bin || codexServer(doc, "other")["command"] != "/bin/other" ||
+		strings.Contains(got, "/old/hyperdrop") {
+		t.Fatalf("file:\n%s", got)
+	}
+}
+
+// An entry written in a form the line edit cannot replace (a quoted header
+// or an inline table) is found for the row, and connect and disconnect
+// refuse it rather than write a second definition.
+func TestCodexEntryInAnotherFormIsFoundAndRefused(t *testing.T) {
+	for _, existing := range []string{
+		"[mcp_servers.\"hyperdrop\"]\ncommand = \"/old/hyperdrop\"\nargs = [\"mcp\"]\n",
+		"[mcp_servers]\nhyperdrop = { command = \"/old/hyperdrop\", args = [\"mcp\"] }\n",
+	} {
+		e, _ := testEnv(t)
+		writeFile(t, codexPath(e), existing)
+		if st := rows(e, desktopServer)["codex"]; st.State != "needs-repair" || !strings.Contains(st.Detail, "/old/hyperdrop") {
+			t.Fatalf("row %+v for\n%s", st, existing)
+		}
+		want := "edit " + codexPath(e) + " by hand: the hyperdrop entry is not a plain [mcp_servers.hyperdrop] table"
+		for _, op := range []string{"connect", "disconnect"} {
+			_, err := Plan(e, desktopServer, "codex", op)
+			var ce *CodedError
+			if !errors.As(err, &ce) || ce.Code != "config-unreadable" || ce.Message != want {
+				t.Fatalf("%s: err = %v for\n%s", op, err, existing)
+			}
+		}
+		if got := readFile(t, codexPath(e)); got != existing || len(backups(t, codexPath(e))) != 0 {
+			t.Fatalf("file touched:\n%s", got)
+		}
+	}
+}
+
+// A config that does not parse is refused, naming the file, and the row
+// says so.
+func TestCodexRefusesAnUnparsableConfig(t *testing.T) {
+	e, _ := testEnv(t)
+	broken := "model = \n[mcp_servers.other\n"
+	writeFile(t, codexPath(e), broken)
+	for _, op := range []string{"connect", "disconnect"} {
+		_, err := Plan(e, desktopServer, "codex", op)
+		if codeOf(err) != "config-unreadable" || !strings.Contains(err.Error(), codexPath(e)) {
+			t.Fatalf("%s: err = %v", op, err)
+		}
+	}
+	if st := rows(e, desktopServer)["codex"]; !strings.Contains(st.Detail, codexPath(e)) {
+		t.Fatalf("row %+v", st)
+	}
+	if got := readFile(t, codexPath(e)); got != broken {
+		t.Fatalf("file touched:\n%s", got)
+	}
+}
+
+// Disconnect removes our table's subtables too, which would otherwise
+// still define the server, now with no command.
+func TestCodexDisconnectRemovesOurSubtables(t *testing.T) {
+	e, _ := testEnv(t)
+	writeFile(t, codexPath(e), "[mcp_servers.hyperdrop]\ncommand = \"/x\"\nargs = [\"mcp\"]\n\n"+
+		"[mcp_servers.hyperdrop.env]\nTOKEN = \"t\"\n\n[mcp_servers.hyperdrop.tools.upload]\napproval = \"auto\"\n\n"+
+		"[mcp_servers.other]\ncommand = \"/bin/other\"\n")
+	c, err := Plan(e, desktopServer, "codex", "disconnect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, desktopServer, c); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, codexPath(e))
+	doc := mustDecodeTOML(t, got)
+	if codexServer(doc, "hyperdrop") != nil || strings.Contains(got, "hyperdrop") || codexServer(doc, "other")["command"] != "/bin/other" {
+		t.Fatalf("file:\n%s", got)
+	}
+}
+
+// The edited file is decoded before it is written: a result that does not
+// parse, or that does not hold exactly our entry after a connect and no
+// entry after a disconnect, is refused and nothing is written.
+func TestCodexRefusesAnEditThatDoesNotCheckOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, existing string
+		ops            []string
+	}{
+		// The header line inside a multi-line string is not a table; the line
+		// edit would cut the string open.
+		{"header inside a string", "note = \"\"\"\n[mcp_servers.hyperdrop]\n\"\"\"\n", []string{"connect"}},
+		// mcp_servers is not a table, so a table under it does not parse.
+		{"mcp_servers is a value", "mcp_servers = 5\n", []string{"connect"}},
+		// A quoted subtable is left by the line edit and still defines the entry.
+		{"quoted subtable", "[mcp_servers.hyperdrop]\ncommand = \"/x\"\nargs = [\"mcp\"]\n\n[mcp_servers.hyperdrop.\"env\"]\nTOKEN = \"t\"\n",
+			[]string{"connect", "disconnect"}},
+	} {
+		e, _ := testEnv(t)
+		mkdir(t, filepath.Join(e.Home, ".codex"))
+		writeFile(t, codexPath(e), tc.existing)
+		for _, op := range tc.ops {
+			_, err := Plan(e, desktopServer, "codex", op)
+			if codeOf(err) != "config-unreadable" || !strings.Contains(err.Error(), codexPath(e)) {
+				t.Fatalf("%s %s: err = %v", tc.name, op, err)
+			}
+		}
+		if got := readFile(t, codexPath(e)); got != tc.existing || len(backups(t, codexPath(e))) != 0 {
+			t.Fatalf("%s: file touched:\n%s", tc.name, got)
+		}
 	}
 }

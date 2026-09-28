@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/tailscale/hujson"
 )
 
@@ -274,38 +275,100 @@ func removeJSONEntry(data []byte, keys []string) ([]byte, bool, error) {
 	return val.Pack(), true, nil
 }
 
-// setTOMLTable replaces or appends `[header]` with body lines. It is line
-// based: everything outside the table is kept byte for byte.
-func setTOMLTable(content, header string, body []string) string {
-	content, _ = removeTOMLTable(content, header)
+// tomlHeader is the table header for dotted keys, e.g. [mcp_servers.hyperdrop].
+func tomlHeader(keys []string) string { return "[" + strings.Join(keys, ".") + "]" }
+
+// decodeTOML parses data as TOML, an empty file being an empty document. A
+// file that does not parse answers a CodedError "config-unreadable".
+func decodeTOML(data []byte) (map[string]any, error) {
+	doc := map[string]any{}
+	if err := toml.Unmarshal(data, &doc); err != nil {
+		return nil, &CodedError{Code: "config-unreadable", Message: fmt.Sprintf("not valid TOML: %v", err)}
+	}
+	return doc, nil
+}
+
+// tomlValue is the value at keys in a decoded document, and whether it is
+// there.
+func tomlValue(doc map[string]any, keys []string) (any, bool) {
+	var cur any = doc
+	for _, k := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = m[k]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// tomlTableName reads a table header line ([a.b] or [[a.b]]) as its dotted
+// name, with whitespace and a trailing comment dropped, so `[ a . b ] # x`
+// reads a.b. isHeader is false for any other line. A header with a quoted
+// key reads "", which no plain name matches.
+func tomlTableName(line string) (name string, isHeader bool) {
+	t := strings.TrimSpace(line)
+	if !strings.HasPrefix(t, "[") {
+		return "", false
+	}
+	if i := strings.IndexByte(t, '#'); i >= 0 && !strings.ContainsAny(t[:i], `"'`) {
+		t = strings.TrimSpace(t[:i])
+	}
+	if strings.ContainsAny(t, `"'`) {
+		return "", true
+	}
+	t = strings.TrimPrefix(strings.TrimPrefix(t, "["), "[")
+	t = strings.TrimSuffix(strings.TrimSuffix(t, "]"), "]")
+	return strings.Join(strings.Fields(t), ""), true
+}
+
+// hasTOMLTable reports whether content opens the table at keys with a plain
+// header line, the only form setTOMLTable and removeTOMLTable edit.
+func hasTOMLTable(content string, keys []string) bool {
+	name := strings.Join(keys, ".")
+	for _, l := range strings.Split(content, "\n") {
+		if n, ok := tomlTableName(l); ok && n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// setTOMLTable replaces or appends the table at keys with body lines. It is
+// line based: everything outside the table and its subtables is kept byte
+// for byte.
+func setTOMLTable(content string, keys []string, body []string) string {
+	content, _ = removeTOMLTable(content, keys)
 	content = strings.TrimRight(content, "\n")
 	if content != "" {
 		content += "\n\n"
 	}
-	content += header + "\n"
+	content += tomlHeader(keys) + "\n"
 	for _, line := range body {
 		content += line + "\n"
 	}
 	return content
 }
 
-// removeTOMLTable strips the named table: its header line and every line up
-// to (but not including) the next table header or EOF. removed is false when
-// the header was not present, in which case content is returned unchanged.
-func removeTOMLTable(content, header string) (string, bool) {
+// removeTOMLTable strips the table at keys and every subtable under it
+// (keys plus more dotted parts): each one's header line and every line up
+// to (but not including) the next header or EOF. removed is false when no
+// such table was present, in which case content is returned unchanged.
+func removeTOMLTable(content string, keys []string) (string, bool) {
+	name := strings.Join(keys, ".")
 	lines := strings.Split(content, "\n")
 	out := make([]string, 0, len(lines))
 	skipping := false
 	removed := false
 	for _, l := range lines {
-		trimmed := strings.TrimSpace(l)
-		if trimmed == header {
-			skipping = true
-			removed = true
-			continue
-		}
-		if skipping && strings.HasPrefix(trimmed, "[") {
-			skipping = false
+		if n, ok := tomlTableName(l); ok {
+			skipping = n == name || strings.HasPrefix(n, name+".")
+			if skipping {
+				removed = true
+				continue
+			}
 		}
 		if !skipping {
 			out = append(out, l)

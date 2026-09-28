@@ -426,7 +426,8 @@ func TestWriteRecordNeverFailsApply(t *testing.T) {
 }
 
 func TestTOMLEntryReadsArgs(t *testing.T) {
-	got := tomlEntry("[mcp_servers.x]\ncommand = 'C:\\bin\\h.exe'\nargs = [\"mcp\", 'a,b', \"q\\\"x\"]\n", "[mcp_servers.x]")
+	doc := mustDecodeTOML(t, "[mcp_servers.x]\ncommand = 'C:\\bin\\h.exe'\nargs = [\"mcp\", 'a,b', \"q\\\"x\"]\n")
+	got := tomlEntry(doc, []string{"mcp_servers", "x"})
 	if !got.found || got.command != `C:\bin\h.exe` || !slices.Equal(got.args, []string{"mcp", "a,b", `q"x`}) {
 		t.Fatalf("entry %+v", got)
 	}
