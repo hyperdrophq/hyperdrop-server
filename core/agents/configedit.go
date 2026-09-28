@@ -354,24 +354,41 @@ func setTOMLTable(content string, keys []string, body []string) string {
 
 // removeTOMLTable strips the table at keys and every subtable under it
 // (keys plus more dotted parts): each one's header line and every line up
-// to (but not including) the next header or EOF. removed is false when no
-// such table was present, in which case content is returned unchanged.
+// to (but not including) the next header or EOF, except the run of comment
+// and blank lines directly above that next header, which belongs to it. A
+// blank line that run starts with is dropped when the kept text already
+// ends in one. removed is false when no such table was present, in which
+// case content is returned unchanged.
 func removeTOMLTable(content string, keys []string) (string, bool) {
 	name := strings.Join(keys, ".")
 	lines := strings.Split(content, "\n")
 	out := make([]string, 0, len(lines))
+	var held []string // comment and blank lines since our table's last other line
 	skipping := false
 	removed := false
 	for _, l := range lines {
 		if n, ok := tomlTableName(l); ok {
-			skipping = n == name || strings.HasPrefix(n, name+".")
-			if skipping {
-				removed = true
+			if n == name || strings.HasPrefix(n, name+".") {
+				skipping, removed, held = true, true, nil
 				continue
+			}
+			if skipping {
+				for len(held) > 0 && strings.TrimSpace(held[0]) == "" &&
+					(len(out) == 0 || strings.TrimSpace(out[len(out)-1]) == "") {
+					held = held[1:]
+				}
+				out = append(out, held...)
+				skipping, held = false, nil
 			}
 		}
 		if !skipping {
 			out = append(out, l)
+			continue
+		}
+		if t := strings.TrimSpace(l); t == "" || strings.HasPrefix(t, "#") {
+			held = append(held, l)
+		} else {
+			held = nil
 		}
 	}
 	if !removed {

@@ -508,3 +508,25 @@ func TestSetJSONEntryRefusesANonObjectFile(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Removing or replacing our table keeps the comment and blank lines
+// directly above the next table's header; a comment inside our table goes
+// with it.
+func TestRemoveTOMLTableKeepsTheNextTablesLeadingComment(t *testing.T) {
+	keys := []string{"mcp_servers", "hyperdrop"}
+	src := "model = \"o4\"\n\n[mcp_servers.hyperdrop]\ncommand = \"/x\"\n# ours\nargs = [\"mcp\"]\n\n" +
+		"# my other server, keep this note\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
+	out, removed := removeTOMLTable(src, keys)
+	want := "model = \"o4\"\n\n# my other server, keep this note\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
+	if !removed || out != want {
+		t.Fatalf("removed %v:\n%q\nwant:\n%q", removed, out, want)
+	}
+	set := setTOMLTable(src, keys, []string{`command = "/y"`, `args = ["mcp"]`})
+	if want := want + "\n[mcp_servers.hyperdrop]\ncommand = \"/y\"\nargs = [\"mcp\"]\n"; set != want {
+		t.Fatalf("set:\n%q\nwant:\n%q", set, want)
+	}
+	first := "[mcp_servers.hyperdrop]\ncommand = \"/x\"\n\n# note\n[other]\n"
+	if out, _ := removeTOMLTable(first, keys); out != "# note\n[other]\n" {
+		t.Fatalf("first table:\n%q", out)
+	}
+}
