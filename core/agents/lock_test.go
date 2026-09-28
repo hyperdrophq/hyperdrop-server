@@ -2,10 +2,11 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -147,7 +148,66 @@ func TestLockIsKeyedByTheResolvedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b := lockName(filepath.Join(real, "config.toml")), lockName(filepath.Join(dir, "link", "config.toml"))
-	if a != b || !strings.HasPrefix(a, os.TempDir()) {
+	if a != b {
 		t.Fatalf("lock names %q %q", a, b)
 	}
+}
+
+// withCacheDir points the lock's cache directory lookup at dir, or at an
+// error when dir is empty, for the rest of the test.
+func withCacheDir(t *testing.T, dir string) {
+	t.Helper()
+	prev := userCacheDir
+	userCacheDir = func() (string, error) {
+		if dir == "" {
+			return "", errors.New("no cache directory")
+		}
+		return dir, nil
+	}
+	t.Cleanup(func() { userCacheDir = prev })
+}
+
+// The lock file lives in the user's own cache directory, in a directory
+// only that user can enter, never in a temp directory other accounts share.
+func TestTheLockFileLivesInTheUsersCacheDirectory(t *testing.T) {
+	cache := t.TempDir()
+	withCacheDir(t, cache)
+	path := filepath.Join(t.TempDir(), "config.json")
+	unlock, err := lockConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	dir := filepath.Join(cache, "hyperdrop", "agents-locks")
+	name := lockName(path)
+	if filepath.Dir(name) != dir {
+		t.Fatalf("lock file %q, want it in %q", name, dir)
+	}
+	if _, err := os.Stat(name); err != nil {
+		t.Fatalf("the lock file was not created: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o700 {
+			t.Fatalf("lock directory mode %v, want 0700", fi.Mode().Perm())
+		}
+	}
+}
+
+// Without a cache directory (no home to put one in) the lock falls back to
+// the temp directory, so a connect still serializes its writes.
+func TestTheLockFallsBackToTheTempDirectoryWithoutACacheDirectory(t *testing.T) {
+	withCacheDir(t, "")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if name := lockName(path); filepath.Dir(name) != filepath.Clean(os.TempDir()) {
+		t.Fatalf("lock file %q, want it in %q", name, os.TempDir())
+	}
+	unlock, err := lockConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
 }

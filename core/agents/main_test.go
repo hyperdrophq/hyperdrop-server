@@ -30,7 +30,16 @@ func TestMain(m *testing.M) {
 		os.Exit(runTestServer(os.Args[1:]))
 	}
 	os.Setenv(testServerEnv, "1")
-	os.Exit(m.Run())
+	// Lock files land in a scratch cache directory, not this user's own.
+	cache, err := os.MkdirTemp("", "agents-cache-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	userCacheDir = func() (string, error) { return cache, nil }
+	code := m.Run()
+	os.RemoveAll(cache)
+	os.Exit(code)
 }
 
 func runTestServer(args []string) int {

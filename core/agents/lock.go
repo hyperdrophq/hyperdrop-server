@@ -11,10 +11,16 @@ import (
 // same config file to finish.
 const configLockWait = 10 * time.Second
 
-// lockName is the lock file for the config file at path: a file in the
-// temp directory named by the SHA-256 of the path resolved (absolute,
-// symlinks followed, or its directory's when the file does not exist yet),
-// so every spelling of one file shares one lock, whichever process takes it.
+// userCacheDir finds the user's cache directory; tests replace it.
+var userCacheDir = os.UserCacheDir
+
+// lockName is the lock file for the config file at path, named by the
+// SHA-256 of the path resolved (absolute, symlinks followed, or its
+// directory's when the file does not exist yet), so every spelling of one
+// file shares one lock, whichever process takes it. It lives in
+// <user cache dir>/hyperdrop/agents-locks, which only this user can enter,
+// so another account cannot create or hold it; with no cache directory it
+// lives in the temp directory.
 func lockName(path string) string {
 	p, err := filepath.Abs(path)
 	if err != nil {
@@ -25,7 +31,11 @@ func lockName(path string) string {
 	} else if d, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
 		p = filepath.Join(d, filepath.Base(p))
 	}
-	return filepath.Join(os.TempDir(), "hyperdrop-config-"+sha256Hex([]byte(p))+".lock")
+	sum := sha256Hex([]byte(p))
+	if cache, err := userCacheDir(); err == nil && cache != "" {
+		return filepath.Join(cache, "hyperdrop", "agents-locks", "config-"+sum+".lock")
+	}
+	return filepath.Join(os.TempDir(), "hyperdrop-config-"+sum+".lock")
 }
 
 // lockConfig takes the cross-process lock for the config file at path
@@ -36,7 +46,11 @@ func lockName(path string) string {
 // lock file stays in place: removing it would let two writers lock two
 // different files of one name.
 func lockConfig(path string) (unlock func(), err error) {
-	f, err := os.OpenFile(lockName(path), os.O_CREATE|os.O_RDWR, 0o600)
+	name := lockName(path)
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return nil, fmt.Errorf("locking %s: %w", path, err)
+	}
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("locking %s: %w", path, err)
 	}
