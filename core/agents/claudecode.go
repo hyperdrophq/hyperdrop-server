@@ -1,67 +1,41 @@
 package agents
 
-import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
-)
+import "path/filepath"
 
-// claudeCode connects via the `claude` CLI rather than editing ~/.claude.json:
-// that file is Claude Code's live state and the CLI is its only safe writer.
+// claudeCode connects through the `claude` CLI: ~/.claude.json is Claude
+// Code's live state and the CLI is its only safe writer.
 type claudeCode struct{}
 
 func (claudeCode) id() string   { return "claude-code" }
 func (claudeCode) name() string { return "Claude Code" }
-func (claudeCode) configPath(e Env) string {
-	return filepath.Join(e.Home, ".claude.json")
-}
-func (c claudeCode) installed(e Env) bool { return findClaude(e) != "" }
-func (c claudeCode) connected(e Env) bool { return hasJSONServer(c.configPath(e)) }
-func (c claudeCode) snippet(e Env) string {
-	return fmt.Sprintf("claude mcp add --scope user hyperdrop -- %s mcp", e.BinPath)
-}
-func (claudeCode) hint() string { return "" }
+func (claudeCode) how() How     { return HowCLI }
 
-func (c claudeCode) connect(e Env) error {
-	return c.runClaude(e, "the claude CLI was not found — install Claude Code, or run manually:\n  "+c.snippet(e),
-		"mcp", "add", "--scope", "user", "hyperdrop", "--", e.BinPath, "mcp")
+func (claudeCode) detect(e Env) (string, bool) {
+	cli := findCLI(e, "claude",
+		[]string{".claude/local/claude", ".local/bin/claude"},
+		[]string{"/opt/homebrew/bin/claude", "/usr/local/bin/claude"})
+	return cli, cli != ""
 }
 
-func (c claudeCode) disconnect(e Env) error {
-	return c.runClaude(e, "the claude CLI was not found — run manually:\n  claude mcp remove --scope user hyperdrop",
-		"mcp", "remove", "--scope", "user", "hyperdrop")
-}
+func (claudeCode) entryPath(e Env) string      { return filepath.Join(e.Home, ".claude.json") }
+func (claudeCode) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
 
-func (claudeCode) runClaude(e Env, missingMsg string, args ...string) error {
-	claude := findClaude(e)
-	if claude == "" {
-		return fmt.Errorf("%s", missingMsg)
+const claudeCodeRestart = "Start a new Claude Code session or run /mcp"
+
+// plan connects with `claude mcp add`, which refuses a name already there,
+// so a connect over an existing entry removes it first.
+func (c claudeCode) plan(e Env, s Server, op string) (planned, error) {
+	remove := []string{"mcp", "remove", "--scope", "user", s.Name}
+	if op == opDisconnect {
+		return cliPlan(c, e, c.entryPath(e), claudeCodeRestart, remove)
 	}
-	out, err := e.RunCmd(claude, args...)
+	add := append([]string{"mcp", "add", "--scope", "user", s.Name, "--", s.Bin}, argsOf(s)...)
+	ent, err := readEntry(e, s, c)
 	if err != nil {
-		return fmt.Errorf("claude %s failed: %v: %s", strings.Join(args[:2], " "), err, strings.TrimSpace(string(out)))
+		return planned{}, err
 	}
-	return nil
-}
-
-// findClaude checks PATH first, then the usual install locations (GUI apps
-// see a minimal PATH, so the candidates matter when the app runs us).
-func findClaude(e Env) string {
-	if e.LookPath != nil {
-		if p, err := e.LookPath("claude"); err == nil {
-			return p
-		}
+	if ent.found {
+		return cliPlan(c, e, c.entryPath(e), claudeCodeRestart, remove, add)
 	}
-	for _, p := range []string{
-		filepath.Join(e.Home, ".claude", "local", "claude"),
-		filepath.Join(e.Home, ".local", "bin", "claude"),
-		"/opt/homebrew/bin/claude",
-		"/usr/local/bin/claude",
-	} {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p
-		}
-	}
-	return ""
+	return cliPlan(c, e, c.entryPath(e), claudeCodeRestart, add)
 }

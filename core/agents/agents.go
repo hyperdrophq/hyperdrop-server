@@ -1,111 +1,562 @@
-// Package agents connects AI agent clients (Claude Code, Claude Desktop,
-// Cursor, Codex, Pi) to HyperDrop's MCP server by writing a `hyperdrop mcp`
-// entry into each client's own config, with a backup before every real write.
+// Package agents connects AI agents (Claude Code, Claude Desktop, Cursor,
+// VS Code, Codex, Gemini CLI, Pi) to an MCP server. Each agent is connected
+// the way it supports best: its own CLI, its install link, or a checked edit
+// of its config file that keeps every other byte. Plan says exactly what a
+// connect or disconnect would do; Apply re-plans and does it.
 package agents
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
-// Env carries everything detection and config writing depend on, injectable
-// for tests: the user's home, the absolute hyperdrop binary path to write
-// into configs, and hooks for PATH lookup / running external commands.
+// Server is the MCP server an agent is connected to.
+type Server struct {
+	Name       string   // the entry's name: "hyperdrop" or "hyperdrop-server-management"
+	Bin        string   // absolute path of the running binary, symlinks resolved
+	Args       []string // ["mcp"]
+	CodexExtra []string // raw TOML lines added to Codex's table, e.g. `tool_timeout_sec = 86400`
+}
+
+// Env carries everything detection, planning and applying depend on, so a
+// test can root it in temp directories with fake commands.
 type Env struct {
-	Home     string
-	BinPath  string
-	LookPath func(file string) (string, error)
-	RunCmd   func(name string, args ...string) ([]byte, error)
+	GOOS         string
+	Home         string
+	AppData      string // Windows %APPDATA%; "" means <Home>\AppData\Roaming
+	LocalAppData string // Windows %LOCALAPPDATA%; "" means <Home>\AppData\Local
+	CodexHome    string // "" means <Home>/.codex
+	LookPath     func(string) (string, error)
+	Run          func(ctx context.Context, name string, args ...string) ([]byte, error)
+	OpenURL      func(string) error
+	Now          func() time.Time
+	UsePath      string // the MCP server's client-use record; "" disables "used"
+
+	// sysRoot prefixes the fixed system paths detection probes
+	// (/Applications, /opt/homebrew/bin, /usr/local/bin); "" is the real root.
+	sysRoot string
 }
 
-// Status is one client's connection state, shaped for `agents list --json`.
+// DefaultEnv is the running user's Env: the real home, PATH, commands and
+// the platform's URL opener.
+func DefaultEnv(usePath string) Env {
+	home, _ := os.UserHomeDir()
+	return Env{
+		GOOS:         runtime.GOOS,
+		Home:         home,
+		AppData:      os.Getenv("APPDATA"),
+		LocalAppData: os.Getenv("LOCALAPPDATA"),
+		CodexHome:    os.Getenv("CODEX_HOME"),
+		LookPath:     exec.LookPath,
+		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, name, args...).CombinedOutput()
+		},
+		OpenURL: func(u string) error { return openURL(runtime.GOOS, u) },
+		Now:     time.Now,
+		UsePath: usePath,
+	}
+}
+
+// openURL hands a link to the platform's opener and reaps the opener in the
+// background once it exits.
+func openURL(goos, u string) error {
+	var cmd *exec.Cmd
+	switch goos {
+	case "darwin":
+		cmd = exec.Command("open", u)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	default:
+		cmd = exec.Command("xdg-open", u)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	return nil
+}
+
+func (e Env) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}
+
+// How is the way a change reaches the agent.
+type How string
+
+const (
+	HowCLI    How = "cli"    // the agent's own CLI writes its config
+	HowLink   How = "link"   // the agent's install link, which asks the person to confirm
+	HowConfig How = "config" // a checked edit of the agent's config file
+	HowManual How = "manual" // the person adds the entry by hand
+)
+
+const (
+	opConnect    = "connect"
+	opDisconnect = "disconnect"
+)
+
+// nothingToRemove is the Display of a disconnect with no entry to remove,
+// a change Apply accepts and does nothing for.
+const nothingToRemove = "Nothing to remove"
+
+// Change is one planned connect or disconnect, shown in full before Apply.
+type Change struct {
+	Agent         string   `json:"agent"`
+	Op            string   `json:"op"` // "connect" or "disconnect"
+	How           How      `json:"how"`
+	Command       []string `json:"command,omitempty"` // the argv run (cli); a remove before it shows only in Display
+	Display       string   `json:"display"`           // the shell-quoted command line, the link, or the file path
+	File          string   `json:"file,omitempty"`    // the file edited (config), or the file the agent's CLI writes
+	Entry         string   `json:"entry,omitempty"`   // the exact entry text written (JSON or TOML)
+	Backup        bool     `json:"backup,omitempty"`  // Apply writes a backup first
+	Restart       string   `json:"restart"`           // the step after, for the agent to load the change
+	AsksToConfirm bool     `json:"asksToConfirm,omitempty"`
+	Sum           string   `json:"sum,omitempty"` // the config's Snapshot.Sum when planned (config edits)
+}
+
+// Status is one agent's row.
 type Status struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Installed  bool   `json:"installed"`
-	Connected  bool   `json:"connected"`
-	ConfigPath string `json:"configPath"`
-	Snippet    string `json:"snippet"`
-	Hint       string `json:"hint"`
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	How           How        `json:"how"`
+	Installed     bool       `json:"installed"`
+	State         string     `json:"state"` // "not-connected", "written", "verified", "needs-repair", "manual"
+	Detail        string     `json:"detail,omitempty"`
+	ConfigPath    string     `json:"configPath,omitempty"`
+	Restart       string     `json:"restart,omitempty"`
+	UsedAt        *time.Time `json:"usedAt,omitempty"`
+	Snippet       string     `json:"snippet,omitempty"`
+	AsksToConfirm bool       `json:"asksToConfirm,omitempty"`
 }
 
-type client interface {
+// agent is one supported agent. how is the way it connects; a disconnect,
+// or a connect over an entry already present, may take another way, which
+// its plan reports in Change.How.
+type agent interface {
 	id() string
 	name() string
-	installed(e Env) bool
-	connected(e Env) bool
-	configPath(e Env) string
-	snippet(e Env) string
-	hint() string
-	connect(e Env) error
-	disconnect(e Env) error
+	how() How
+	// detect finds the agent: cliPath is its CLI's absolute path when one
+	// was found, installed whether the agent is present at all.
+	detect(e Env) (cliPath string, installed bool)
+	// entryPath is the file the agent keeps our entry in.
+	entryPath(e Env) string
+	// entryKeys locate our entry in that file: JSON object keys, or for a
+	// TOML file the table's dotted name.
+	entryKeys(s Server) []string
+	plan(e Env, s Server, op string) (planned, error)
 }
 
-func registry() []client {
-	return []client{claudeCode{}, claudeDesktop{}, cursor{}, codex{}, pi{}}
+// planned is a Change with what Apply needs beyond it.
+type planned struct {
+	Change
+	steps [][]string // cli: every argv run in order, the last being Command
+	snap  Snapshot   // config: the file as read
+	data  []byte     // config: the bytes written
 }
 
-// List reports every known client's state.
-func List(e Env) []Status {
-	out := make([]Status, 0, 5)
-	for _, c := range registry() {
-		out = append(out, status(c, e))
+func registry() []agent {
+	return []agent{claudeCode{}, claudeDesktop{}, cursor{}, vscode{}, codex{}, gemini{}, pi{}}
+}
+
+func find(id string) (agent, error) {
+	ids := make([]string, 0, len(registry()))
+	for _, a := range registry() {
+		if a.id() == id {
+			return a, nil
+		}
+		ids = append(ids, a.id())
+	}
+	sort.Strings(ids)
+	return nil, &CodedError{Code: "unknown-agent",
+		Message: fmt.Sprintf("unknown agent %q (known: %s)", id, strings.Join(ids, ", "))}
+}
+
+// Plan says what connecting or disconnecting agent id would do, without
+// running or writing anything.
+func Plan(e Env, s Server, id, op string) (Change, error) {
+	p, err := plan(e, s, id, op)
+	return p.Change, err
+}
+
+func plan(e Env, s Server, id, op string) (planned, error) {
+	a, err := find(id)
+	if err != nil {
+		return planned{}, err
+	}
+	if op != opConnect && op != opDisconnect {
+		return planned{}, fmt.Errorf("unknown operation %q (connect, disconnect)", op)
+	}
+	if op == opConnect && isTranslocated(s.Bin) {
+		return planned{}, &CodedError{Code: "translocated",
+			Message: "the app is running from a temporary location; move it to Applications, then connect"}
+	}
+	if a.how() == HowManual {
+		return planned{}, &CodedError{Code: "manual-only",
+			Message: fmt.Sprintf("%s is connected by hand: follow the steps on its row", a.name())}
+	}
+	if op == opConnect {
+		if _, ok := a.detect(e); !ok {
+			return planned{}, notInstalled(a)
+		}
+	} else {
+		ent, err := readEntry(e, s, a)
+		if err != nil {
+			return planned{}, err
+		}
+		if !ent.found {
+			return planned{Change: Change{Agent: a.id(), Op: op, How: a.how(), Display: nothingToRemove}}, nil
+		}
+	}
+	p, err := a.plan(e, s, op)
+	if err != nil {
+		return planned{}, err
+	}
+	p.Agent, p.Op = a.id(), op
+	return p, nil
+}
+
+func notInstalled(a agent) error {
+	return &CodedError{Code: "not-installed", Message: fmt.Sprintf("%s was not found on this computer", a.name())}
+}
+
+// Apply re-plans c's agent and operation and carries it out. A config edit
+// is refused with "config-changed" when the file differs from the one c was
+// planned against (c.Sum), and writes nothing then. A CLI step runs with a
+// 60 s limit and a failure answers "command-failed" with the output's last
+// line. A link is handed to OpenURL once.
+func Apply(ctx context.Context, e Env, s Server, c Change) error {
+	p, err := plan(e, s, c.Agent, c.Op)
+	if err != nil {
+		return err
+	}
+	if p.Display == nothingToRemove {
+		return nil
+	}
+	switch p.How {
+	case HowCLI:
+		if e.Run == nil {
+			return fmt.Errorf("no command runner")
+		}
+		for _, step := range p.steps {
+			if err := runStep(ctx, e, step); err != nil {
+				return err
+			}
+		}
+		return nil
+	case HowLink:
+		if e.OpenURL == nil {
+			return fmt.Errorf("no link opener")
+		}
+		return e.OpenURL(p.Display)
+	case HowConfig:
+		if p.Sum != c.Sum {
+			return &CodedError{Code: "config-changed",
+				Message: fmt.Sprintf("%s changed since the change was planned; review it again", p.File)}
+		}
+		if !p.Backup && p.snap.Exists {
+			return nil // the file already holds exactly this
+		}
+		_, err := writeChecked(p.snap, p.data, e.now())
+		return err
+	}
+	return fmt.Errorf("%s cannot be applied", p.How)
+}
+
+func runStep(ctx context.Context, e Env, argv []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	out, err := e.Run(ctx, argv[0], argv[1:]...)
+	if err == nil {
+		return nil
+	}
+	msg := lastLine(string(out))
+	if msg == "" {
+		msg = err.Error()
+	}
+	return &CodedError{Code: "command-failed", Message: fmt.Sprintf("%s: %s", shellJoin(argv), msg)}
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// List reports every agent's row, in registry order, from its entry alone.
+func List(ctx context.Context, e Env, s Server) []Status {
+	out := make([]Status, 0, len(registry()))
+	for _, a := range registry() {
+		_, installed := a.detect(e)
+		st := Status{ID: a.id(), Name: a.name(), How: a.how(), Installed: installed,
+			ConfigPath: a.entryPath(e), AsksToConfirm: asksToConfirm(a),
+			State: "not-connected"}
+		if a.how() == HowManual {
+			st.State = "manual"
+			st.Snippet = manualSnippet(a, e, s)
+		}
+		ent, err := readEntry(e, s, a)
+		switch {
+		case err != nil:
+			st.Detail = err.Error()
+		case ent.found:
+			st.State = "written"
+		}
+		out = append(out, st)
 	}
 	return out
 }
 
-// Connect writes the hyperdrop entry into the client's config and returns the
-// refreshed status.
-func Connect(e Env, id string) (Status, error) {
-	c, err := find(id)
-	if err != nil {
-		return Status{}, err
+// asksToConfirm reports the agents that ask the person to confirm a new
+// server themselves: Cursor's install link and VS Code's trust prompt.
+func asksToConfirm(a agent) bool {
+	switch a.(type) {
+	case cursor, vscode:
+		return true
 	}
-	if err := c.connect(e); err != nil {
-		return Status{}, err
-	}
-	return status(c, e), nil
+	return false
 }
 
-// Disconnect removes the hyperdrop entry; missing config or entry is a no-op.
-func Disconnect(e Env, id string) (Status, error) {
-	c, err := find(id)
-	if err != nil {
-		return Status{}, err
-	}
-	if err := c.disconnect(e); err != nil {
-		return Status{}, err
-	}
-	return status(c, e), nil
+// mcpEntry is the JSON entry written for a stdio server, fields in the order
+// agents show them.
+type mcpEntry struct {
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
 }
 
-// GenericSnippet is the copy-paste config block for any other MCP client.
-func GenericSnippet(binPath string) string {
-	return fmt.Sprintf(`{
-  "mcpServers": {
-    "hyperdrop": {
-      "command": %q,
-      "args": ["mcp"]
-    }
-  }
-}`, binPath)
+func entryOf(s Server) mcpEntry { return mcpEntry{Command: s.Bin, Args: argsOf(s)} }
+
+func argsOf(s Server) []string {
+	if s.Args == nil {
+		return []string{}
+	}
+	return s.Args
 }
 
-func find(id string) (client, error) {
-	ids := make([]string, 0, 5)
-	for _, c := range registry() {
-		if c.id() == id {
-			return c, nil
+// GenericSnippet is the mcpServers block for any agent that reads that shape.
+func GenericSnippet(s Server) string {
+	data, _ := json.MarshalIndent(map[string]any{"mcpServers": map[string]mcpEntry{s.Name: entryOf(s)}}, "", "  ")
+	return string(data)
+}
+
+func manualSnippet(a agent, e Env, s Server) string {
+	return "Install the MCP adapter once:\n  pi install npm:pi-mcp-adapter\nThen add this to " +
+		a.entryPath(e) + " and restart Pi:\n" + GenericSnippet(s)
+}
+
+// shellJoin renders argv as a POSIX shell command line.
+func shellJoin(argv []string) string {
+	parts := make([]string, len(argv))
+	for i, a := range argv {
+		parts[i] = shellQuote(a)
+	}
+	return strings.Join(parts, " ")
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r)) {
+			safe = false
+			break
 		}
-		ids = append(ids, c.id())
 	}
-	sort.Strings(ids)
-	return nil, fmt.Errorf("unknown agent client %q (known: %s)", id, strings.Join(ids, ", "))
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func status(c client, e Env) Status {
-	return Status{ID: c.id(), Name: c.name(), Installed: c.installed(e),
-		Connected: c.connected(e), ConfigPath: c.configPath(e),
-		Snippet: c.snippet(e), Hint: c.hint()}
+// cliPlan is a change made by the agent's CLI: steps run in order, the last
+// being the Command the Change carries.
+func cliPlan(a agent, e Env, file, restart string, steps ...[]string) (planned, error) {
+	cli, _ := a.detect(e)
+	if cli == "" {
+		return planned{}, notInstalled(a)
+	}
+	shown := make([]string, len(steps))
+	for i := range steps {
+		steps[i] = append([]string{cli}, steps[i]...)
+		shown[i] = shellJoin(steps[i])
+	}
+	return planned{
+		Change: Change{How: HowCLI, Command: steps[len(steps)-1], Display: strings.Join(shown, " && "),
+			File: file, Restart: restart},
+		steps: steps,
+	}, nil
+}
+
+// jsonConfigPlan is a checked edit of a JSON (or JSONC) config: connect sets
+// our entry to value, disconnect removes it.
+func jsonConfigPlan(a agent, e Env, s Server, op string, value any, restart string) (planned, error) {
+	path := a.entryPath(e)
+	data, snap, err := readConfig(path)
+	if err != nil {
+		return planned{}, &CodedError{Code: "config-unreadable", Message: fmt.Sprintf("%s: %v", path, err)}
+	}
+	keys := a.entryKeys(s)
+	var out []byte
+	var entry string
+	if op == opConnect {
+		out, err = setJSONEntry(data, keys, value)
+		raw, _ := json.Marshal(value)
+		name, _ := json.Marshal(keys[len(keys)-1])
+		entry = string(name) + ":" + string(raw)
+	} else {
+		out, _, err = removeJSONEntry(data, keys)
+	}
+	if err != nil {
+		return planned{}, namePath(err, path)
+	}
+	return configPlanned(snap, data, out, entry, restart), nil
+}
+
+func configPlanned(snap Snapshot, before, after []byte, entry, restart string) planned {
+	return planned{
+		Change: Change{How: HowConfig, Display: snap.Path, File: snap.Path, Entry: entry,
+			Backup: snap.Exists && string(before) != string(after), Restart: restart, Sum: snap.Sum},
+		snap: snap,
+		data: after,
+	}
+}
+
+// namePath puts the file's path in front of a coded error's message.
+func namePath(err error, path string) error {
+	if ce, ok := err.(*CodedError); ok {
+		return &CodedError{Code: ce.Code, Message: path + ": " + ce.Message}
+	}
+	return fmt.Errorf("%s: %w", path, err)
+}
+
+// entryState is our entry as an agent's file holds it.
+type entryState struct {
+	found   bool
+	command string
+}
+
+// readEntry reads our entry from the agent's file. A missing file holds no
+// entry; a file that does not parse answers "config-unreadable" naming it.
+func readEntry(e Env, s Server, a agent) (entryState, error) {
+	path := a.entryPath(e)
+	data, _, err := readConfig(path)
+	if err != nil {
+		return entryState{}, &CodedError{Code: "config-unreadable", Message: fmt.Sprintf("%s: %v", path, err)}
+	}
+	keys := a.entryKeys(s)
+	if strings.HasSuffix(path, ".toml") {
+		return tomlEntry(string(data), tomlHeader(keys)), nil
+	}
+	val, err := parseHuJSON(data)
+	if err != nil {
+		return entryState{}, namePath(err, path)
+	}
+	found := val.Find(jsonPointer(keys))
+	if found == nil {
+		return entryState{}, nil
+	}
+	v := found.Clone()
+	v.Standardize()
+	var ent mcpEntry
+	_ = json.Unmarshal(v.Pack(), &ent)
+	return entryState{found: true, command: ent.Command}, nil
+}
+
+// tomlHeader is the table header for dotted keys, e.g. [mcp_servers.hyperdrop].
+func tomlHeader(keys []string) string { return "[" + strings.Join(keys, ".") + "]" }
+
+// tomlEntry finds header in content and reads its command.
+func tomlEntry(content, header string) entryState {
+	var st entryState
+	in := false
+	for _, l := range strings.Split(content, "\n") {
+		t := strings.TrimSpace(l)
+		if t == header {
+			st.found, in = true, true
+			continue
+		}
+		if in && strings.HasPrefix(t, "[") {
+			break
+		}
+		if in {
+			if k, v, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == "command" {
+				st.command = tomlUnquote(strings.TrimSpace(v))
+			}
+		}
+	}
+	return st
+}
+
+// tomlQuote writes s as a TOML basic string.
+func tomlQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// tomlUnquote reads a TOML basic or literal string value; anything else is
+// returned as written.
+func tomlUnquote(v string) string {
+	if len(v) >= 2 && v[0] == '\'' {
+		if end := strings.IndexByte(v[1:], '\''); end >= 0 {
+			return v[1 : 1+end]
+		}
+	}
+	if len(v) >= 2 && v[0] == '"' {
+		var b strings.Builder
+		for i := 1; i < len(v); i++ {
+			c := v[i]
+			if c == '"' {
+				return b.String()
+			}
+			if c == '\\' && i+1 < len(v) {
+				i++
+				switch v[i] {
+				case 'n':
+					b.WriteByte('\n')
+				case 't':
+					b.WriteByte('\t')
+				case 'u':
+					if i+4 < len(v) {
+						if r, err := strconv.ParseUint(v[i+1:i+5], 16, 32); err == nil {
+							b.WriteRune(rune(r))
+							i += 4
+							continue
+						}
+					}
+					b.WriteByte('u')
+				default:
+					b.WriteByte(v[i])
+				}
+				continue
+			}
+			b.WriteByte(c)
+		}
+	}
+	return v
 }

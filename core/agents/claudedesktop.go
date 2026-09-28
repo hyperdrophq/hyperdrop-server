@@ -1,28 +1,31 @@
 package agents
 
-import (
-	"os"
-	"path/filepath"
-)
+import "path/filepath"
 
+// claudeDesktop has no CLI or install link: its config file is edited,
+// changing only our entry.
 type claudeDesktop struct{}
 
 func (claudeDesktop) id() string   { return "claude-desktop" }
 func (claudeDesktop) name() string { return "Claude Desktop" }
-func (claudeDesktop) configPath(e Env) string {
-	return filepath.Join(e.Home, "Library", "Application Support", "Claude", "claude_desktop_config.json")
-}
-func (c claudeDesktop) installed(e Env) bool {
-	if _, err := os.Stat("/Applications/Claude.app"); err == nil {
-		return true
+func (claudeDesktop) how() How     { return HowConfig }
+
+func (c claudeDesktop) detect(e Env) (string, bool) {
+	if e.GOOS == "darwin" && isDir(sysPath(e, "/Applications/Claude.app")) {
+		return "", true
 	}
-	_, err := os.Stat(filepath.Dir(c.configPath(e)))
-	return err == nil
+	return "", isDir(claudeDesktopDir(e))
 }
-func (c claudeDesktop) connected(e Env) bool { return hasJSONServer(c.configPath(e)) }
-func (c claudeDesktop) snippet(e Env) string { return GenericSnippet(e.BinPath) }
-func (claudeDesktop) hint() string           { return "Restart Claude Desktop to load the connection." }
-func (c claudeDesktop) connect(e Env) error  { return addJSONServer(c.configPath(e), e.BinPath) }
-func (c claudeDesktop) disconnect(e Env) error {
-	return removeJSONServer(c.configPath(e))
+
+func (claudeDesktop) entryPath(e Env) string {
+	return filepath.Join(claudeDesktopDir(e), "claude_desktop_config.json")
+}
+func (claudeDesktop) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
+
+func (c claudeDesktop) plan(e Env, s Server, op string) (planned, error) {
+	restart := "Quit Claude Desktop fully and reopen it"
+	if e.GOOS == "darwin" {
+		restart = "Quit Claude Desktop (⌘Q) and reopen it"
+	}
+	return jsonConfigPlan(c, e, s, op, entryOf(s), restart)
 }

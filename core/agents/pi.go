@@ -1,35 +1,32 @@
 package agents
 
 import (
-	"os"
+	"fmt"
 	"path/filepath"
 )
 
-// pi is the Pi coding agent (earendil-works/pi, formerly badlogic/pi-mono).
-// Pi has no native MCP support by design — the
-// pi-mcp-adapter extension adds it and reads the same mcpServers JSON shape
-// Cursor uses, from ~/.pi/agent/mcp.json. Writing the entry before the
-// adapter is installed is harmless; it's picked up as soon as the adapter runs.
+// pi is the Pi coding agent. Pi has no MCP support of its own: the
+// pi-mcp-adapter extension adds it and reads the mcpServers shape from
+// ~/.pi/agent/mcp.json. The person installs the adapter and adds the entry
+// by hand, from the snippet on Pi's row.
 type pi struct{}
 
 func (pi) id() string   { return "pi" }
 func (pi) name() string { return "Pi" }
-func (pi) configPath(e Env) string {
-	return filepath.Join(e.Home, ".pi", "agent", "mcp.json")
-}
-func (p pi) installed(e Env) bool {
+func (pi) how() How     { return HowManual }
+
+func (pi) detect(e Env) (string, bool) {
 	if e.LookPath != nil {
-		if _, err := e.LookPath("pi"); err == nil {
-			return true
+		if p, err := e.LookPath("pi"); err == nil {
+			return p, true
 		}
 	}
-	_, err := os.Stat(filepath.Join(e.Home, ".pi"))
-	return err == nil
+	return "", isDir(filepath.Join(e.Home, ".pi"))
 }
-func (p pi) connected(e Env) bool { return hasJSONServer(p.configPath(e)) }
-func (p pi) snippet(e Env) string { return GenericSnippet(e.BinPath) }
-func (pi) hint() string {
-	return "Pi loads MCP servers through an extension — run “pi install npm:pi-mcp-adapter” once, then restart Pi."
+
+func (pi) entryPath(e Env) string      { return filepath.Join(e.Home, ".pi", "agent", "mcp.json") }
+func (pi) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
+
+func (p pi) plan(Env, Server, string) (planned, error) {
+	return planned{}, &CodedError{Code: "manual-only", Message: fmt.Sprintf("%s is connected by hand", p.name())}
 }
-func (p pi) connect(e Env) error    { return addJSONServer(p.configPath(e), e.BinPath) }
-func (p pi) disconnect(e Env) error { return removeJSONServer(p.configPath(e)) }

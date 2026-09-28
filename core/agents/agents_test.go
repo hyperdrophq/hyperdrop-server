@@ -1,107 +1,212 @@
 package agents
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"testing"
+	"time"
 )
 
-// testEnv returns an Env rooted in a temp home with no claude/codex binaries
-// findable and a RunCmd that records invocations.
-func testEnv(t *testing.T) (Env, *[][]string) {
-	t.Helper()
-	var calls [][]string
-	e := Env{
-		Home:     t.TempDir(),
-		BinPath:  "/apps/hyperdrop",
-		LookPath: func(string) (string, error) { return "", errors.New("not found") },
-		RunCmd: func(name string, args ...string) ([]byte, error) {
-			calls = append(calls, append([]string{name}, args...))
-			return nil, nil
-		},
-	}
-	return e, &calls
+// desktopServer is HyperDrop Desktop's entry, with the Codex extras its long
+// uploads need.
+var desktopServer = Server{
+	Name:       "hyperdrop",
+	Bin:        "/Applications/HyperDrop.app/Contents/Resources/hyperdrop",
+	Args:       []string{"mcp"},
+	CodexExtra: []string{"tool_timeout_sec = 86400", `default_tools_approval_mode = "writes"`},
 }
 
-func TestListKnowsAllClientsInOrder(t *testing.T) {
+// setupServer is Server Management's entry: no Codex extras, and a space in the
+// binary's path so shell quoting shows.
+var setupServer = Server{
+	Name: "hyperdrop-server-management",
+	Bin:  "/Applications/HyperDrop Server Management.app/Contents/MacOS/hyperdrop-server-management",
+	Args: []string{"mcp"},
+}
+
+// recorder captures every command Run and every link OpenURL receives.
+type recorder struct {
+	runs   [][]string
+	opened []string
+	out    []byte
+	err    error
+}
+
+var errNotFound = errors.New("not found")
+
+// testEnv is a darwin Env rooted in temp directories: a home, a system root
+// for the fixed candidate paths, no CLI findable on PATH, and fakes for Run
+// and OpenURL. Nothing here reaches the real home or a real agent CLI.
+func testEnv(t *testing.T) (Env, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	e := Env{
+		GOOS:     "darwin",
+		Home:     t.TempDir(),
+		LookPath: func(string) (string, error) { return "", errNotFound },
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			rec.runs = append(rec.runs, append([]string{name}, args...))
+			return rec.out, rec.err
+		},
+		OpenURL: func(u string) error { rec.opened = append(rec.opened, u); return nil },
+		Now:     func() time.Time { return time.Date(2026, 9, 28, 14, 3, 5, 0, time.UTC) },
+		sysRoot: t.TempDir(),
+	}
+	return e, rec
+}
+
+// onPath makes LookPath find the named CLIs under /opt/bin.
+func onPath(e *Env, names ...string) {
+	e.LookPath = func(file string) (string, error) {
+		for _, n := range names {
+			if n == file {
+				return "/opt/bin/" + file, nil
+			}
+		}
+		return "", errNotFound
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func mkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func codeOf(err error) string {
+	var ce *CodedError
+	if errors.As(err, &ce) {
+		return ce.Code
+	}
+	return ""
+}
+
+func backups(t *testing.T, path string) []string {
+	t.Helper()
+	got, _ := filepath.Glob(path + ".hyperdrop-backup-*")
+	return got
+}
+
+func TestListKnowsSevenAgentsInOrder(t *testing.T) {
 	e, _ := testEnv(t)
-	got := List(e)
-	want := []string{"claude-code", "claude-desktop", "cursor", "codex", "pi"}
+	got := List(context.Background(), e, desktopServer)
+	want := []string{"claude-code", "claude-desktop", "cursor", "vscode", "codex", "gemini", "pi"}
 	if len(got) != len(want) {
-		t.Fatalf("got %d agents", len(got))
+		t.Fatalf("got %d agents: %+v", len(got), got)
 	}
 	for i, id := range want {
-		if got[i].ID != id {
-			t.Fatalf("agent %d = %s, want %s", i, got[i].ID, id)
+		if got[i].ID != id || got[i].Name == "" || got[i].How == "" {
+			t.Fatalf("agent %d = %+v, want id %s with a name and how", i, got[i], id)
 		}
-		if got[i].Name == "" || got[i].ConfigPath == "" || got[i].Snippet == "" {
-			t.Fatalf("agent %s has empty fields: %+v", id, got[i])
-		}
-		if !strings.Contains(got[i].Snippet, "/apps/hyperdrop") {
-			t.Fatalf("agent %s snippet lacks bin path: %s", id, got[i].Snippet)
+		if got[i].Installed {
+			t.Fatalf("%s detected in an empty home", id)
 		}
 	}
 }
 
-func TestConnectDesktopAndCursorRoundTrip(t *testing.T) {
+func TestListStateFromTheEntry(t *testing.T) {
 	e, _ := testEnv(t)
-	for id, rel := range map[string]string{
-		"claude-desktop": "Library/Application Support/Claude/claude_desktop_config.json",
-		"cursor":         ".cursor/mcp.json",
-		"pi":             ".pi/agent/mcp.json",
+	writeFile(t, filepath.Join(e.Home, ".cursor", "mcp.json"),
+		`{"mcpServers":{"hyperdrop":{"command":"/x","args":["mcp"]}}}`)
+	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
+		"[mcp_servers.hyperdrop]\ncommand = \"/x\"\n")
+	states := map[string]Status{}
+	for _, st := range List(context.Background(), e, desktopServer) {
+		states[st.ID] = st
+	}
+	for id, want := range map[string]string{
+		"cursor": "written", "codex": "written", "claude-code": "not-connected",
+		"claude-desktop": "not-connected", "vscode": "not-connected",
+		"gemini": "not-connected", "pi": "manual",
 	} {
-		st, err := Connect(e, id)
-		if err != nil {
-			t.Fatalf("%s: %v", id, err)
+		if states[id].State != want {
+			t.Fatalf("%s state %q, want %q", id, states[id].State, want)
 		}
-		if !st.Connected {
-			t.Fatalf("%s: not connected after Connect", id)
-		}
-		path := filepath.Join(e.Home, filepath.FromSlash(rel))
-		if st.ConfigPath != path {
-			t.Fatalf("%s: configPath %s, want %s", id, st.ConfigPath, path)
-		}
-		if !hasJSONServer(path) {
-			t.Fatalf("%s: config not written", id)
-		}
-		st, err = Disconnect(e, id)
-		if err != nil || st.Connected {
-			t.Fatalf("%s: disconnect: %v connected=%v", id, err, st.Connected)
-		}
+	}
+	if !states["cursor"].Installed || !states["codex"].Installed {
+		t.Fatal("a config dir that exists marks the agent installed")
+	}
+	if states["cursor"].ConfigPath != filepath.Join(e.Home, ".cursor", "mcp.json") {
+		t.Fatalf("cursor configPath %q", states["cursor"].ConfigPath)
+	}
+	if !states["cursor"].AsksToConfirm || !states["vscode"].AsksToConfirm || states["codex"].AsksToConfirm {
+		t.Fatal("Cursor and VS Code ask the person to confirm; Codex does not")
+	}
+	if states["pi"].Snippet == "" || states["cursor"].Snippet != "" {
+		t.Fatalf("only Pi carries a snippet: %+v", states["pi"])
 	}
 }
 
-func TestConnectUnknownClient(t *testing.T) {
+func TestListPiWithOurEntryReadsWritten(t *testing.T) {
 	e, _ := testEnv(t)
-	if _, err := Connect(e, "emacs"); err == nil {
-		t.Fatal("want error for unknown client")
-	}
-}
-
-func TestInstalledDetectionFromHome(t *testing.T) {
-	e, _ := testEnv(t)
-	// Fresh home, no lookups succeed: cursor/codex home markers absent.
-	os.MkdirAll(filepath.Join(e.Home, ".cursor"), 0o755)
-	os.MkdirAll(filepath.Join(e.Home, ".codex"), 0o755)
-	os.MkdirAll(filepath.Join(e.Home, ".pi"), 0o755)
-	os.MkdirAll(filepath.Join(e.Home, "Library", "Application Support", "Claude"), 0o755)
-	for _, st := range List(e) {
-		if st.ID == "claude-code" {
-			continue // depends on the claude binary, covered in claudecode_test.go
+	writeFile(t, filepath.Join(e.Home, ".pi", "agent", "mcp.json"),
+		`{"mcpServers":{"hyperdrop-server-management":{"command":"/x","args":["mcp"]}}}`)
+	for _, st := range List(context.Background(), e, setupServer) {
+		if st.ID == "pi" && st.State != "written" {
+			t.Fatalf("pi with our entry reads %q", st.State)
 		}
-		if !st.Installed {
-			t.Fatalf("%s should be detected via home markers", st.ID)
+	}
+	for _, st := range List(context.Background(), e, desktopServer) {
+		if st.ID == "pi" && st.State != "manual" {
+			t.Fatalf("pi without our entry reads %q", st.State)
 		}
 	}
 }
 
-func TestGenericSnippetIsValidJSONShape(t *testing.T) {
-	s := GenericSnippet("/apps/hyperdrop")
-	for _, want := range []string{`"mcpServers"`, `"hyperdrop"`, `"command": "/apps/hyperdrop"`, `"args": ["mcp"]`} {
-		if !strings.Contains(s, want) {
-			t.Fatalf("snippet missing %s:\n%s", want, s)
-		}
+func TestGenericSnippet(t *testing.T) {
+	got := GenericSnippet(desktopServer)
+	want := `{
+  "mcpServers": {
+    "hyperdrop": {
+      "command": "/Applications/HyperDrop.app/Contents/Resources/hyperdrop",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}`
+	if got != want {
+		t.Fatalf("snippet:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestDefaultEnvFillsEverySeam(t *testing.T) {
+	e := DefaultEnv("/cfg/mcp-clients.json")
+	if e.GOOS != runtime.GOOS || e.UsePath != "/cfg/mcp-clients.json" || e.sysRoot != "" ||
+		e.LookPath == nil || e.Run == nil || e.OpenURL == nil || e.Now == nil {
+		t.Fatalf("env %+v", e)
 	}
 }

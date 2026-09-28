@@ -2,96 +2,56 @@ package agents
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
 
+// codex is an edit of its own [mcp_servers.NAME] table in config.toml:
+// `codex mcp add` cannot write tool_timeout_sec or
+// default_tools_approval_mode, which long uploads need. Everything outside
+// the table is kept byte for byte.
 type codex struct{}
-
-const codexHeader = "[mcp_servers.hyperdrop]"
 
 func (codex) id() string   { return "codex" }
 func (codex) name() string { return "Codex" }
-func (codex) configPath(e Env) string {
-	return filepath.Join(e.Home, ".codex", "config.toml")
-}
-func (c codex) installed(e Env) bool {
-	if e.LookPath != nil {
-		if _, err := e.LookPath("codex"); err == nil {
-			return true
-		}
-	}
-	_, err := os.Stat(filepath.Join(e.Home, ".codex"))
-	return err == nil
-}
-func (c codex) connected(e Env) bool {
-	data, err := os.ReadFile(c.configPath(e))
-	return err == nil && strings.Contains(string(data), codexHeader)
-}
-func (c codex) snippet(e Env) string {
-	return fmt.Sprintf("%s\ncommand = %q\nargs = [\"mcp\"]\ntool_timeout_sec = 86400\ndefault_tools_approval_mode = \"writes\"", codexHeader, e.BinPath)
-}
-func (codex) hint() string {
-	return "Restart Codex or start a new Codex session to load this connection."
+func (codex) how() How     { return HowConfig }
+
+func (codex) detect(e Env) (string, bool) {
+	home, sys := binCands("codex")
+	cli := findCLI(e, "codex", home, sys)
+	return cli, cli != "" || isDir(codexHome(e))
 }
 
-// connect writes the current connection settings while preserving every
-// neighboring Codex setting.
-func (c codex) connect(e Env) error {
-	path := c.configPath(e)
-	data, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
+func (codex) entryPath(e Env) string      { return filepath.Join(codexHome(e), "config.toml") }
+func (codex) entryKeys(s Server) []string { return []string{"mcp_servers", s.Name} }
+
+// body is the table's lines after its header.
+func (codex) body(s Server) []string {
+	quoted := make([]string, len(argsOf(s)))
+	for i, a := range argsOf(s) {
+		quoted[i] = tomlQuote(a)
 	}
-	content := string(data)
-	if strings.Contains(content, codexHeader) {
-		content = stripTOMLTable(content, codexHeader)
+	lines := []string{
+		"command = " + tomlQuote(s.Bin),
+		"args = [" + strings.Join(quoted, ", ") + "]",
 	}
-	content = strings.TrimRight(content, "\n")
-	if content != "" {
-		content += "\n\n"
-	}
-	content += c.snippet(e) + "\n"
-	if content == string(data) {
-		return nil
-	}
-	return writeConfig(path, []byte(content))
+	return append(lines, s.CodexExtra...)
 }
 
-func (c codex) disconnect(e Env) error {
-	path := c.configPath(e)
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
+func (c codex) plan(e Env, s Server, op string) (planned, error) {
+	path := c.entryPath(e)
+	data, snap, err := readConfig(path)
 	if err != nil {
-		return err
+		return planned{}, &CodedError{Code: "config-unreadable", Message: fmt.Sprintf("%s: %v", path, err)}
 	}
-	if !strings.Contains(string(data), codexHeader) {
-		return nil
+	header := tomlHeader(c.entryKeys(s))
+	var out, entry string
+	if op == opConnect {
+		body := c.body(s)
+		out = setTOMLTable(string(data), header, body)
+		entry = header + "\n" + strings.Join(body, "\n") + "\n"
+	} else {
+		out, _ = removeTOMLTable(string(data), header)
 	}
-	return writeConfig(path, []byte(stripTOMLTable(string(data), codexHeader)))
-}
-
-// stripTOMLTable removes the named table: its header line and everything up
-// to (but not including) the next table header or EOF.
-func stripTOMLTable(content, header string) string {
-	lines := strings.Split(content, "\n")
-	out := make([]string, 0, len(lines))
-	skipping := false
-	for _, l := range lines {
-		trimmed := strings.TrimSpace(l)
-		if trimmed == header {
-			skipping = true
-			continue
-		}
-		if skipping && strings.HasPrefix(trimmed, "[") {
-			skipping = false
-		}
-		if !skipping {
-			out = append(out, l)
-		}
-	}
-	return strings.Join(out, "\n")
+	return configPlanned(snap, data, []byte(out), entry, "Start a new Codex session"), nil
 }

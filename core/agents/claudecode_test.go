@@ -1,89 +1,124 @@
 package agents
 
 import (
-	"os"
+	"context"
 	"path/filepath"
-	"strings"
+	"reflect"
 	"testing"
 )
 
-func TestClaudeCodeConnectRunsClaudeCLI(t *testing.T) {
-	e, calls := testEnv(t)
-	e.LookPath = func(file string) (string, error) { return "/opt/bin/" + file, nil }
-
-	if _, err := Connect(e, "claude-code"); err != nil {
-		t.Fatal(err)
-	}
-	if len(*calls) != 1 {
-		t.Fatalf("want 1 command, got %v", *calls)
-	}
-	want := []string{"/opt/bin/claude", "mcp", "add", "--scope", "user", "hyperdrop", "--", "/apps/hyperdrop", "mcp"}
-	got := (*calls)[0]
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("argv = %v, want %v", got, want)
-	}
-}
-
-func TestClaudeCodeDisconnectRunsClaudeCLI(t *testing.T) {
-	e, calls := testEnv(t)
-	e.LookPath = func(file string) (string, error) { return "/opt/bin/" + file, nil }
-
-	if _, err := Disconnect(e, "claude-code"); err != nil {
-		t.Fatal(err)
-	}
-	want := "/opt/bin/claude mcp remove --scope user hyperdrop"
-	if len(*calls) != 1 || strings.Join((*calls)[0], " ") != want {
-		t.Fatalf("calls = %v", *calls)
-	}
-}
-
-func TestClaudeCodeConnectWithoutBinaryFailsWithManualCommand(t *testing.T) {
-	e, calls := testEnv(t) // LookPath always fails, no candidate files exist
-	_, err := Connect(e, "claude-code")
-	if err == nil {
-		t.Fatal("want error when claude is missing")
-	}
-	if !strings.Contains(err.Error(), "claude mcp add --scope user hyperdrop -- /apps/hyperdrop mcp") {
-		t.Fatalf("error should carry the manual command: %v", err)
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("nothing should run: %v", *calls)
-	}
-}
-
-func TestClaudeCodeFindsBinaryInCandidateDirs(t *testing.T) {
-	e, calls := testEnv(t)
-	bin := filepath.Join(e.Home, ".local", "bin", "claude")
-	os.MkdirAll(filepath.Dir(bin), 0o755)
-	os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755)
-
-	if _, err := Connect(e, "claude-code"); err != nil {
-		t.Fatal(err)
-	}
-	if len(*calls) != 1 || (*calls)[0][0] != bin {
-		t.Fatalf("should run the candidate-path binary: %v", *calls)
-	}
-}
-
-func TestClaudeCodeConnectedReadsUserConfig(t *testing.T) {
-	e, _ := testEnv(t)
-	os.WriteFile(filepath.Join(e.Home, ".claude.json"),
-		[]byte(`{"mcpServers":{"hyperdrop":{"command":"/apps/hyperdrop","args":["mcp"]}}}`), 0o600)
-	for _, st := range List(e) {
-		if st.ID == "claude-code" && !st.Connected {
-			t.Fatal("connected should be read from ~/.claude.json")
+func TestClaudeCodeConnect(t *testing.T) {
+	for _, tc := range []struct {
+		s       Server
+		display string
+	}{
+		{desktopServer, "/opt/bin/claude mcp add --scope user hyperdrop -- /Applications/HyperDrop.app/Contents/Resources/hyperdrop mcp"},
+		{setupServer, "/opt/bin/claude mcp add --scope user hyperdrop-server-management -- '/Applications/HyperDrop Server Management.app/Contents/MacOS/hyperdrop-server-management' mcp"},
+	} {
+		e, rec := testEnv(t)
+		onPath(&e, "claude")
+		c, err := Plan(e, tc.s, "claude-code", "connect")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"/opt/bin/claude", "mcp", "add", "--scope", "user", tc.s.Name, "--", tc.s.Bin, "mcp"}
+		if !reflect.DeepEqual(c.Command, want) || c.Display != tc.display || c.How != HowCLI {
+			t.Fatalf("change %+v", c)
+		}
+		if c.File != filepath.Join(e.Home, ".claude.json") || c.Restart != "Start a new Claude Code session or run /mcp" {
+			t.Fatalf("file %q restart %q", c.File, c.Restart)
+		}
+		if err := Apply(context.Background(), e, tc.s, c); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(rec.runs, [][]string{want}) {
+			t.Fatalf("ran %v", rec.runs)
 		}
 	}
 }
 
-func TestClaudeCodeRunErrorIncludesOutput(t *testing.T) {
-	e, _ := testEnv(t)
-	e.LookPath = func(file string) (string, error) { return "/opt/bin/" + file, nil }
-	e.RunCmd = func(string, ...string) ([]byte, error) {
-		return []byte("boom detail"), os.ErrPermission
+func TestClaudeCodeReconnectRemovesThenAdds(t *testing.T) {
+	e, rec := testEnv(t)
+	onPath(&e, "claude")
+	writeFile(t, filepath.Join(e.Home, ".claude.json"),
+		`{"mcpServers":{"hyperdrop":{"command":"/old/hyperdrop","args":["mcp"]}}}`)
+	c, err := Plan(e, desktopServer, "claude-code", "connect")
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, err := Connect(e, "claude-code")
-	if err == nil || !strings.Contains(err.Error(), "boom detail") {
-		t.Fatalf("error should include command output: %v", err)
+	remove := []string{"/opt/bin/claude", "mcp", "remove", "--scope", "user", "hyperdrop"}
+	add := []string{"/opt/bin/claude", "mcp", "add", "--scope", "user", "hyperdrop", "--", desktopServer.Bin, "mcp"}
+	if c.Display != "/opt/bin/claude mcp remove --scope user hyperdrop && "+
+		"/opt/bin/claude mcp add --scope user hyperdrop -- /Applications/HyperDrop.app/Contents/Resources/hyperdrop mcp" {
+		t.Fatalf("display %q", c.Display)
+	}
+	if err := Apply(context.Background(), e, desktopServer, c); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rec.runs, [][]string{remove, add}) {
+		t.Fatalf("ran %v", rec.runs)
+	}
+}
+
+func TestClaudeCodeDisconnect(t *testing.T) {
+	e, rec := testEnv(t)
+	onPath(&e, "claude")
+	writeFile(t, filepath.Join(e.Home, ".claude.json"),
+		`{"mcpServers":{"hyperdrop-server-management":{"command":"/x","args":["mcp"]}}}`)
+	c, err := Plan(e, setupServer, "claude-code", "disconnect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/opt/bin/claude", "mcp", "remove", "--scope", "user", "hyperdrop-server-management"}
+	if !reflect.DeepEqual(c.Command, want) {
+		t.Fatalf("command %v", c.Command)
+	}
+	if err := Apply(context.Background(), e, setupServer, c); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rec.runs, [][]string{want}) {
+		t.Fatalf("ran %v", rec.runs)
+	}
+}
+
+func TestClaudeCodeDisconnectWithoutCLI(t *testing.T) {
+	e, _ := testEnv(t)
+	writeFile(t, filepath.Join(e.Home, ".claude.json"),
+		`{"mcpServers":{"hyperdrop":{"command":"/x","args":["mcp"]}}}`)
+	if _, err := Plan(e, desktopServer, "claude-code", "disconnect"); codeOf(err) != "not-installed" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClaudeCodeCandidatePaths(t *testing.T) {
+	for _, candidate := range []func(e Env) string{
+		func(e Env) string { return filepath.Join(e.Home, ".claude", "local", "claude") },
+		func(e Env) string { return filepath.Join(e.Home, ".local", "bin", "claude") },
+		func(e Env) string { return filepath.Join(e.sysRoot, "opt", "homebrew", "bin", "claude") },
+		func(e Env) string { return filepath.Join(e.sysRoot, "usr", "local", "bin", "claude") },
+	} {
+		e, rec := testEnv(t)
+		path := candidate(e)
+		writeFile(t, path, "#!/bin/sh\n")
+		c, err := Plan(e, desktopServer, "claude-code", "connect")
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if c.Command[0] != path {
+			t.Fatalf("%s: plans %s", path, c.Command[0])
+		}
+		if len(rec.runs) != 0 {
+			t.Fatalf("ran %v", rec.runs)
+		}
+	}
+}
+
+func TestClaudeCodeWindowsCandidateHasExe(t *testing.T) {
+	e, _ := testEnv(t)
+	e.GOOS = "windows"
+	path := filepath.Join(e.Home, ".local", "bin", "claude.exe")
+	writeFile(t, path, "")
+	if cli, ok := (claudeCode{}).detect(e); !ok || cli != path {
+		t.Fatalf("detect = %q %v", cli, ok)
 	}
 }

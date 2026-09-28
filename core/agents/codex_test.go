@@ -1,7 +1,7 @@
 package agents
 
 import (
-	"os"
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,105 +9,124 @@ import (
 
 func codexPath(e Env) string { return filepath.Join(e.Home, ".codex", "config.toml") }
 
-func TestCodexConnectCreatesConfig(t *testing.T) {
-	e, _ := testEnv(t)
-	if _, err := Connect(e, "codex"); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(codexPath(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(data)
-	for _, want := range []string{"[mcp_servers.hyperdrop]", `command = "/apps/hyperdrop"`, `args = ["mcp"]`,
-		`tool_timeout_sec = 86400`, `default_tools_approval_mode = "writes"`} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("config missing %q:\n%s", want, got)
+func TestCodexConnectEntryPerServer(t *testing.T) {
+	for _, tc := range []struct {
+		s     Server
+		entry string
+	}{
+		{desktopServer, "[mcp_servers.hyperdrop]\n" +
+			"command = \"/Applications/HyperDrop.app/Contents/Resources/hyperdrop\"\n" +
+			"args = [\"mcp\"]\n" +
+			"tool_timeout_sec = 86400\n" +
+			"default_tools_approval_mode = \"writes\"\n"},
+		{setupServer, "[mcp_servers.hyperdrop-server-management]\n" +
+			"command = \"/Applications/HyperDrop Server Management.app/Contents/MacOS/hyperdrop-server-management\"\n" +
+			"args = [\"mcp\"]\n"},
+	} {
+		e, rec := testEnv(t)
+		mkdir(t, filepath.Join(e.Home, ".codex"))
+		c, err := Plan(e, tc.s, "codex", "connect")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.How != HowConfig || c.Entry != tc.entry || c.File != codexPath(e) || c.Display != codexPath(e) ||
+			c.Backup || c.Restart != "Start a new Codex session" {
+			t.Fatalf("change %+v", c)
+		}
+		if err := Apply(context.Background(), e, tc.s, c); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, codexPath(e)); got != tc.entry {
+			t.Fatalf("file:\n%s\nwant:\n%s", got, tc.entry)
+		}
+		if len(rec.runs) != 0 {
+			t.Fatalf("ran %v", rec.runs)
 		}
 	}
 }
 
-func TestCodexConnectUpgradesLegacyEntry(t *testing.T) {
+func TestCodexHomeOverride(t *testing.T) {
 	e, _ := testEnv(t)
-	legacy := "model = \"o4\"\n\n[mcp_servers.hyperdrop]\ncommand = \"/old/hyperdrop\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
-	os.MkdirAll(filepath.Dir(codexPath(e)), 0o755)
-	os.WriteFile(codexPath(e), []byte(legacy), 0o600)
-
-	if _, err := Connect(e, "codex"); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(codexPath(e))
-	got := string(data)
-	for _, want := range []string{`command = "/apps/hyperdrop"`, `tool_timeout_sec = 86400`,
-		`default_tools_approval_mode = "writes"`, "[mcp_servers.other]", `command = "/bin/other"`} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("upgraded config missing %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "/old/hyperdrop") || strings.Count(got, codexHeader) != 1 {
-		t.Fatalf("legacy table was not replaced exactly once:\n%s", got)
-	}
-}
-
-func TestCodexHintSaysRestart(t *testing.T) {
-	e, _ := testEnv(t)
-	st, err := Connect(e, "codex")
+	e.CodexHome = filepath.Join(t.TempDir(), "codex-home")
+	mkdir(t, e.CodexHome)
+	c, err := Plan(e, desktopServer, "codex", "connect")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(st.Hint, "Restart Codex") {
-		t.Fatalf("Codex reads MCP servers at startup — hint should say to restart: %q", st.Hint)
+	if c.File != filepath.Join(e.CodexHome, "config.toml") {
+		t.Fatalf("file %s", c.File)
 	}
 }
 
-func TestCodexConnectAppendsAndIsIdempotent(t *testing.T) {
+func TestCodexReconnectReplacesOurTableOnly(t *testing.T) {
 	e, _ := testEnv(t)
-	existing := "model = \"o4\"\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
-	os.MkdirAll(filepath.Dir(codexPath(e)), 0o755)
-	os.WriteFile(codexPath(e), []byte(existing), 0o600)
-
-	if _, err := Connect(e, "codex"); err != nil {
+	existing := "model = \"o4\"\n\n[mcp_servers.hyperdrop]\ncommand = \"/old/hyperdrop\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
+	writeFile(t, codexPath(e), existing)
+	c, err := Plan(e, desktopServer, "codex", "connect")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Connect(e, "codex"); err != nil { // second connect: no-op
+	if !c.Backup || c.Sum == "" {
+		t.Fatalf("change %+v", c)
+	}
+	if err := Apply(context.Background(), e, desktopServer, c); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(codexPath(e))
-	got := string(data)
-	if !strings.HasPrefix(got, "model = \"o4\"") || !strings.Contains(got, "[mcp_servers.other]") {
-		t.Fatalf("existing content damaged:\n%s", got)
+	got := readFile(t, codexPath(e))
+	if strings.Contains(got, "/old/hyperdrop") || strings.Count(got, "[mcp_servers.hyperdrop]") != 1 ||
+		!strings.HasPrefix(got, "model = \"o4\"\n") || !strings.Contains(got, "[mcp_servers.other]\ncommand = \"/bin/other\"\n") ||
+		!strings.Contains(got, "tool_timeout_sec = 86400") {
+		t.Fatalf("file:\n%s", got)
 	}
-	if strings.Count(got, "[mcp_servers.hyperdrop]") != 1 {
-		t.Fatalf("hyperdrop table should appear exactly once:\n%s", got)
-	}
-	backups, _ := filepath.Glob(codexPath(e) + ".hyperdrop-backup-*")
-	if len(backups) != 1 {
-		t.Fatalf("want one backup from the first (real) write, got %v", backups)
+	if b := backups(t, codexPath(e)); len(b) != 1 || readFile(t, b[0]) != existing {
+		t.Fatalf("backups %v", b)
 	}
 }
 
 func TestCodexDisconnectStripsOnlyOurTable(t *testing.T) {
 	e, _ := testEnv(t)
-	content := "model = \"o4\"\n\n[mcp_servers.hyperdrop]\ncommand = \"/apps/hyperdrop\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n"
-	os.MkdirAll(filepath.Dir(codexPath(e)), 0o755)
-	os.WriteFile(codexPath(e), []byte(content), 0o600)
-
-	st, err := Disconnect(e, "codex")
-	if err != nil || st.Connected {
-		t.Fatalf("disconnect: %v connected=%v", err, st.Connected)
-	}
-	data, _ := os.ReadFile(codexPath(e))
-	got := string(data)
-	if strings.Contains(got, "hyperdrop") {
-		t.Fatalf("our table not removed:\n%s", got)
-	}
-	if !strings.Contains(got, "model = \"o4\"") || !strings.Contains(got, "[mcp_servers.other]") ||
-		!strings.Contains(got, `command = "/bin/other"`) {
-		t.Fatalf("neighboring content damaged:\n%s", got)
-	}
-	// Disconnect with no config file is a no-op.
-	e2, _ := testEnv(t)
-	if _, err := Disconnect(e2, "codex"); err != nil {
+	writeFile(t, codexPath(e), "model = \"o4\"\n\n[mcp_servers.hyperdrop-server-management]\ncommand = \"/x\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"/bin/other\"\n")
+	c, err := Plan(e, setupServer, "codex", "disconnect")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, setupServer, c); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, codexPath(e))
+	if strings.Contains(got, "hyperdrop") || !strings.Contains(got, "model = \"o4\"") ||
+		!strings.Contains(got, "[mcp_servers.other]\ncommand = \"/bin/other\"") {
+		t.Fatalf("file:\n%s", got)
+	}
+}
+
+func TestCodexWindowsPathIsEscaped(t *testing.T) {
+	e, _ := testEnv(t)
+	mkdir(t, filepath.Join(e.Home, ".codex"))
+	s := setupServer
+	s.Bin = `C:\Users\me\AppData\Local\HyperDrop "Setup"\hyperdrop-server-management.exe`
+	c, err := Plan(e, s, "codex", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `command = "C:\\Users\\me\\AppData\\Local\\HyperDrop \"Setup\"\\hyperdrop-server-management.exe"`
+	if !strings.Contains(c.Entry, want+"\n") {
+		t.Fatalf("entry:\n%s", c.Entry)
+	}
+}
+
+func TestCodexDetection(t *testing.T) {
+	e, _ := testEnv(t)
+	if _, ok := (codex{}).detect(e); ok {
+		t.Fatal("nothing present")
+	}
+	writeFile(t, filepath.Join(e.Home, ".local", "bin", "codex"), "")
+	if _, ok := (codex{}).detect(e); !ok {
+		t.Fatal("~/.local/bin/codex should mark Codex installed")
+	}
+	e2, _ := testEnv(t)
+	writeFile(t, filepath.Join(e2.sysRoot, "opt", "homebrew", "bin", "codex"), "")
+	if _, ok := (codex{}).detect(e2); !ok {
+		t.Fatal("/opt/homebrew/bin/codex should mark Codex installed")
 	}
 }
