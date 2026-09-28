@@ -245,27 +245,45 @@ func notInstalled(a agent) error {
 // Command and the config's Sum all equal); otherwise it answers
 // "config-changed" and runs, writes and opens nothing. CLI steps run with a
 // 60 s limit each and a failure answers "command-failed" with the output's
-// last line. A link is handed to OpenURL once.
+// last line. A link is handed to OpenURL once. A connect that ran, opened or
+// wrote something records the time (Env.Now) beside the use record
+// (mcp-connections.json), and a disconnect removes the agent from it; a
+// failed record does not fail Apply.
 func Apply(ctx context.Context, e Env, s Server, c Change) error {
-	p, err := plan(e, s, c.Agent, c.Op)
+	changed, err := apply(ctx, e, s, c)
 	if err != nil {
 		return err
+	}
+	switch {
+	case c.Op == opDisconnect:
+		_ = forgetConnection(e.UsePath, c.Agent)
+	case changed:
+		_ = recordConnection(e.UsePath, c.Agent, e.now())
+	}
+	return nil
+}
+
+// apply carries out c and reports whether it ran, opened or wrote anything.
+func apply(ctx context.Context, e Env, s Server, c Change) (bool, error) {
+	p, err := plan(e, s, c.Agent, c.Op)
+	if err != nil {
+		return false, err
 	}
 	if !sameChange(p.Change, c) {
 		what := agentName(c.Agent)
 		if c.How == HowConfig && c.File != "" {
 			what = c.File
 		}
-		return &CodedError{Code: "config-changed",
+		return false, &CodedError{Code: "config-changed",
 			Message: fmt.Sprintf("%s changed since this change was shown; review it again", what)}
 	}
 	if p.Display == nothingToRemove {
-		return nil
+		return false, nil
 	}
 	switch p.How {
 	case HowCLI:
 		if e.Run == nil {
-			return fmt.Errorf("no command runner")
+			return false, fmt.Errorf("no command runner")
 		}
 		for i, step := range p.steps {
 			if err := runStep(ctx, e, step); err != nil {
@@ -274,23 +292,23 @@ func Apply(ctx context.Context, e Env, s Server, c Change) error {
 					ce := err.(*CodedError)
 					ce.Message = "the previous entry was removed, then " + ce.Message
 				}
-				return err
+				return false, err
 			}
 		}
-		return nil
+		return true, nil
 	case HowLink:
 		if e.OpenURL == nil {
-			return fmt.Errorf("no link opener")
+			return false, fmt.Errorf("no link opener")
 		}
-		return e.OpenURL(p.Display)
+		return true, e.OpenURL(p.Display)
 	case HowConfig:
 		if !p.Backup && p.snap.Exists {
-			return nil // the file already holds exactly this
+			return false, nil // the file already holds exactly this
 		}
 		_, err := writeChecked(p.snap, p.data, e.now())
-		return err
+		return err == nil, err
 	}
-	return fmt.Errorf("%s cannot be applied", p.How)
+	return false, fmt.Errorf("%s cannot be applied", p.How)
 }
 
 // sameChange reports whether a fresh plan is the change c describes.

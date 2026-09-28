@@ -180,106 +180,171 @@ func TestListWithoutASelfCheckReadsWritten(t *testing.T) {
 	}
 }
 
-func TestListCLIAgentsAlsoAskTheirCLI(t *testing.T) {
+func TestListRunsNoAgentCLI(t *testing.T) {
 	e, rec, s, _ := checkEnv(t)
-	onPath(&e, "claude", "codex", "gemini")
 	writeFile(t, filepath.Join(e.Home, ".claude.json"), jsonEntry(s.Bin, "serve"))
 	writeFile(t, filepath.Join(e.Home, ".gemini", "settings.json"), jsonEntry(s.Bin, "serve"))
 	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
 		"model = \"o3\"\n\n[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\"serve\"]\ntool_timeout_sec = 86400\n")
-	r := rows(e, s)
-	for _, id := range []string{"claude-code", "codex", "gemini"} {
-		if r[id].State != "verified" {
-			t.Fatalf("%s: %+v", id, r[id])
+	for _, found := range []bool{false, true} {
+		if found {
+			onPath(&e, "claude", "codex", "gemini", "code", "pi")
+		}
+		r := rows(e, s)
+		for _, id := range []string{"claude-code", "codex", "gemini"} {
+			if r[id].State != "verified" {
+				t.Fatalf("%s (CLI found %v): %+v", id, found, r[id])
+			}
 		}
 	}
-	want := [][]string{
-		{"/opt/bin/claude", "mcp", "get", "hyperdrop"},
-		{"/opt/bin/codex", "mcp", "get", "hyperdrop"},
-		{"/opt/bin/gemini", "mcp", "get", "hyperdrop"},
-	}
-	got := rec.allRuns()
-	slices.SortFunc(got, func(a, b []string) int { return strings.Compare(a[0], b[0]) })
-	if len(got) != len(want) {
-		t.Fatalf("runs %v", got)
-	}
-	for i := range want {
-		if !slices.Equal(got[i], want[i]) {
-			t.Fatalf("runs %v, want %v", got, want)
-		}
+	if runs := rec.allRuns(); len(runs) != 0 {
+		t.Fatalf("List ran %v", runs)
 	}
 }
 
-func TestListCLICheckFailureReadsWritten(t *testing.T) {
-	e, rec, s, _ := checkEnv(t)
-	onPath(&e, "claude")
-	rec.out = []byte("Checking...\nNo MCP server found with name: hyperdrop\n")
-	rec.err = errors.New("exit status 1")
-	writeFile(t, filepath.Join(e.Home, ".claude.json"), jsonEntry(s.Bin, "serve"))
-	st := rows(e, s)["claude-code"]
-	if st.State != "written" || st.Detail != "claude mcp get failed: No MCP server found with name: hyperdrop" {
-		t.Fatalf("row %+v", st)
-	}
+func connectionsFile(e Env) string {
+	return filepath.Join(filepath.Dir(e.UsePath), "mcp-connections.json")
 }
 
-func TestListCLIAgentWithoutItsCLIReadsWritten(t *testing.T) {
-	e, rec, s, _ := checkEnv(t)
-	writeFile(t, filepath.Join(e.Home, ".claude.json"), jsonEntry(s.Bin, "serve"))
-	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
-		"[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\"serve\"]\n")
-	r := rows(e, s)
-	if st := r["claude-code"]; st.State != "written" || !strings.Contains(st.Detail, "not found") {
-		t.Fatalf("claude-code without claude: %+v", st)
-	}
-	if st := r["codex"]; st.State != "verified" {
-		t.Fatalf("Codex without its CLI (the app) rests on the self-check: %+v", st)
-	}
-	if len(rec.allRuns()) != 0 {
-		t.Fatalf("runs %v", rec.allRuns())
-	}
-}
-
-func TestListUsedAtAndRestart(t *testing.T) {
+func TestConnectRecordsTheWriteAndRestartShowsUntilAUse(t *testing.T) {
 	e, _, s, _ := checkEnv(t)
-	path := desktopConfig(e)
-	writeFile(t, path, jsonEntry(s.Bin, "serve"))
-	written := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
-	if err := os.Chtimes(path, written, written); err != nil {
+	mkdir(t, filepath.Dir(desktopConfig(e)))
+	c, err := Plan(e, s, "claude-desktop", "connect")
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	st := rows(e, s)["claude-desktop"]
-	if st.UsedAt != nil || st.Restart != "Quit Claude Desktop (⌘Q) and reopen it" {
+	if err := Apply(context.Background(), e, s, c); err != nil {
+		t.Fatal(err)
+	}
+	wrote := e.now()
+	if got := readTimes(connectionsFile(e))["claude-desktop"]; !got.Equal(wrote) {
+		t.Fatalf("connection record %v, want %v", readTimes(connectionsFile(e)), wrote)
+	}
+	const restart = "Quit Claude Desktop (⌘Q) and reopen it"
+	if st := rows(e, s)["claude-desktop"]; st.State != "verified" || st.UsedAt != nil || st.Restart != restart {
 		t.Fatalf("never used: %+v", st)
 	}
 
-	if err := RecordUse(e.UsePath, "claude-ai", written.Add(-time.Minute)); err != nil {
+	if err := RecordUse(e.UsePath, "claude-ai", wrote.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	st = rows(e, s)["claude-desktop"]
-	if st.UsedAt == nil || !st.UsedAt.Equal(written.Add(-time.Minute)) || st.Restart == "" {
-		t.Fatalf("used before the entry was written: %+v", st)
+	st := rows(e, s)["claude-desktop"]
+	if st.UsedAt == nil || !st.UsedAt.Equal(wrote.Add(-time.Minute)) || st.Restart != restart {
+		t.Fatalf("used before the write: %+v", st)
 	}
 
-	if err := RecordUse(e.UsePath, "claude-ai", written.Add(time.Minute)); err != nil {
+	// The agent rewriting its own file later does not bring the step back.
+	later := wrote.Add(time.Hour)
+	if err := os.Chtimes(desktopConfig(e), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordUse(e.UsePath, "claude-ai", wrote.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	st = rows(e, s)["claude-desktop"]
-	if st.UsedAt == nil || !st.UsedAt.Equal(written.Add(time.Minute)) || st.Restart != "" {
-		t.Fatalf("used since: %+v", st)
+	if st.UsedAt == nil || !st.UsedAt.Equal(wrote.Add(time.Minute)) || st.Restart != "" {
+		t.Fatalf("used since the write: %+v", st)
 	}
 	if other := rows(e, s)["cursor"]; other.UsedAt != nil {
 		t.Fatalf("Claude Desktop's use is not Cursor's: %+v", other)
 	}
 }
 
-func TestListRestartForAWrittenRow(t *testing.T) {
+func TestDisconnectRemovesTheWriteRecord(t *testing.T) {
+	e, _, s, _ := checkEnv(t)
+	mkdir(t, filepath.Dir(desktopConfig(e)))
+	onPath(&e, "claude")
+	for _, id := range []string{"claude-desktop", "claude-code"} {
+		c, err := Plan(e, s, id, "connect")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Apply(context.Background(), e, s, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := readTimes(connectionsFile(e)); len(got) != 2 {
+		t.Fatalf("record %v", got)
+	}
+	c, err := Plan(e, s, "claude-desktop", "disconnect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, s, c); err != nil {
+		t.Fatal(err)
+	}
+	got := readTimes(connectionsFile(e))
+	if _, ok := got["claude-desktop"]; ok || got["claude-code"].IsZero() {
+		t.Fatalf("after disconnect %v", got)
+	}
+}
+
+func TestFailedConnectRecordsNothing(t *testing.T) {
+	e, rec, s, _ := checkEnv(t)
+	onPath(&e, "claude")
+	rec.err = errors.New("exit status 1")
+	c, err := Plan(e, s, "claude-code", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, s, c); err == nil {
+		t.Fatal("the add failed")
+	}
+	if _, err := os.Stat(connectionsFile(e)); !os.IsNotExist(err) {
+		t.Fatal("a failed connect is not a write")
+	}
+}
+
+func TestNoWriteRecordMeansNoRestart(t *testing.T) {
+	e, _, s, _ := checkEnv(t)
+	writeFile(t, desktopConfig(e), jsonEntry(s.Bin, "serve"))
+	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
+		"[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\"exit\"]\n")
+	r := rows(e, s)
+	if st := r["claude-desktop"]; st.State != "verified" || st.Restart != "" {
+		t.Fatalf("entry written elsewhere: %+v", st)
+	}
+	if st := r["codex"]; st.State != "written" || st.Restart != "" {
+		t.Fatalf("entry written elsewhere: %+v", st)
+	}
+}
+
+func TestRestartOnAWrittenRow(t *testing.T) {
 	e, _, s, _ := checkEnv(t)
 	writeFile(t, filepath.Join(e.Home, ".codex", "config.toml"),
 		"[mcp_servers.hyperdrop]\ncommand = "+tomlQuote(s.Bin)+"\nargs = [\"exit\"]\n")
+	if err := recordConnection(e.UsePath, "codex", e.now()); err != nil {
+		t.Fatal(err)
+	}
 	st := rows(e, s)["codex"]
 	if st.State != "written" || st.Restart != "Start a new Codex session" {
 		t.Fatalf("row %+v", st)
+	}
+}
+
+func TestWriteRecordNeverFailsApply(t *testing.T) {
+	e, _, s, _ := checkEnv(t)
+	mkdir(t, filepath.Dir(desktopConfig(e)))
+	blocker := filepath.Join(e.Home, "blocker")
+	writeFile(t, blocker, "a file where the record's directory would be")
+	e.UsePath = filepath.Join(blocker, "mcp-clients.json")
+	c, err := Plan(e, s, "claude-desktop", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, s, c); err != nil {
+		t.Fatalf("a failed record failed Apply: %v", err)
+	}
+	e.UsePath = ""
+	c, err = Plan(e, s, "claude-desktop", "disconnect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, s, c); err != nil {
+		t.Fatal(err)
+	}
+	if found, _ := filepath.Glob(filepath.Join(e.Home, "*", "mcp-connections.json")); len(found) != 0 {
+		t.Fatalf("recorded without a use path: %v", found)
 	}
 }
 

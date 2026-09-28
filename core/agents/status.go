@@ -3,8 +3,6 @@ package agents
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -18,24 +16,24 @@ import (
 // initializing and listing its tools.
 var checkTimeout = 10 * time.Second
 
-// cliCheckTimeout bounds an agent's `mcp get NAME`.
-const cliCheckTimeout = 10 * time.Second
-
 // errNoAnswer is a self-check whose command did not start, initialize or
 // list its tools in time.
 var errNoAnswer = errors.New("the command did not answer")
 
-// List reports every agent's row, in registry order. A row with our entry
-// reads needs-repair when the entry's command is missing or is not s.Bin
+// List reports every agent's row, in registry order, reading each agent's
+// own file and running no agent CLI. A row with our entry reads
+// needs-repair when the entry's command is missing or is not s.Bin
 // (symlinks resolved); otherwise verified when the entry's command answers
-// the self-check (run once per distinct command line per List) and, for
-// Claude Code, Codex and Gemini CLI, the agent's `mcp get NAME` exits 0;
-// otherwise written, with Detail saying why. UsedAt is the last session
-// the agent's MCP client started (e.UsePath), and a written or verified
-// row carries the agent's Restart step until a session starts after the
-// entry's file last changed. Rows are worked out concurrently.
+// the self-check (run once per distinct command line per List); otherwise
+// written, with Detail saying why. UsedAt is the last session the agent's
+// MCP client started (e.UsePath), and a written or verified row carries
+// the agent's Restart step while no session has started since Apply last
+// wrote its entry; with no such write recorded, Restart is empty (the
+// agents rewrite their own files, so a file's time says nothing). Rows are
+// worked out concurrently.
 func List(ctx context.Context, e Env, s Server) []Status {
 	uses := usesByAgent(e.UsePath)
+	wrote := readTimes(connectionsPath(e.UsePath))
 	checks := &selfChecks{check: e.CheckServer, done: map[string]*selfCheck{}}
 	reg := registry()
 	out := make([]Status, len(reg))
@@ -44,15 +42,15 @@ func List(ctx context.Context, e Env, s Server) []Status {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = status(ctx, e, s, a, uses, checks)
+			out[i] = status(ctx, e, s, a, uses, wrote, checks)
 		}()
 	}
 	wg.Wait()
 	return out
 }
 
-func status(ctx context.Context, e Env, s Server, a agent, uses map[string]time.Time, checks *selfChecks) Status {
-	cli, installed := a.detect(e)
+func status(ctx context.Context, e Env, s Server, a agent, uses, wrote map[string]time.Time, checks *selfChecks) Status {
+	_, installed := a.detect(e)
 	st := Status{ID: a.id(), Name: a.name(), How: a.how(), Installed: installed,
 		ConfigPath: a.entryPath(e), AsksToConfirm: asksToConfirm(a), State: "not-connected"}
 	if a.how() == HowManual {
@@ -77,12 +75,10 @@ func status(ctx context.Context, e Env, s Server, a agent, uses map[string]time.
 	st.State = "written"
 	if err := checks.run(ctx, ent.command, ent.args); err != nil {
 		st.Detail = err.Error()
-	} else if err := cliCheck(ctx, e, a, cli, s); err != nil {
-		st.Detail = err.Error()
 	} else {
 		st.State = "verified"
 	}
-	if !usedSince(st.UsedAt, a.entryPath(e)) {
+	if w, ok := wrote[a.id()]; ok && (st.UsedAt == nil || st.UsedAt.Before(w)) {
 		st.Restart = a.restart(e)
 	}
 	return st
@@ -97,15 +93,6 @@ func usesByAgent(path string) map[string]time.Time {
 		}
 	}
 	return out
-}
-
-// usedSince reports a session started no earlier than path's last change.
-func usedSince(usedAt *time.Time, path string) bool {
-	if usedAt == nil {
-		return false
-	}
-	fi, err := os.Stat(path)
-	return err == nil && !usedAt.Before(fi.ModTime())
 }
 
 // repairReason says why an entry whose command is command does not run
@@ -130,38 +117,6 @@ func resolvePath(p string) string {
 		return r
 	}
 	return filepath.Clean(p)
-}
-
-// cliCheck asks Claude Code, Codex or Gemini CLI whether it has our entry
-// (`mcp get NAME` exiting 0). Codex without a CLI (its app or IDE
-// extension) rests on the self-check alone.
-func cliCheck(ctx context.Context, e Env, a agent, cli string, s Server) error {
-	switch a.(type) {
-	case claudeCode, gemini:
-	case codex:
-		if cli == "" {
-			return nil
-		}
-	default:
-		return nil
-	}
-	if cli == "" {
-		return fmt.Errorf("%s was not found on this computer", a.name())
-	}
-	if e.Run == nil {
-		return errors.New("no command runner")
-	}
-	ctx, cancel := context.WithTimeout(ctx, cliCheckTimeout)
-	defer cancel()
-	out, err := e.Run(ctx, cli, "mcp", "get", s.Name)
-	if err == nil {
-		return nil
-	}
-	msg := strings.TrimSuffix(filepath.Base(cli), ".exe") + " mcp get failed"
-	if l := lastLine(string(out)); l != "" {
-		msg += ": " + l
-	}
-	return errors.New(msg)
 }
 
 // selfChecks runs each distinct command line's self-check once.
