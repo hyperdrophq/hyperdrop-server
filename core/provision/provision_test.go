@@ -1,6 +1,7 @@
 package provision
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -593,7 +594,8 @@ func TestScriptNamesAnOldDataDirectory(t *testing.T) {
 // build to upload, so it must ask the binary for the admins only when one is
 // there to ask.
 func TestTheArchProbeGuardsTheServerBinary(t *testing.T) {
-	for _, want := range []string{"test -x /usr/local/bin/hyperdrop-server", "admins", AdminMarker} {
+	for _, want := range []string{"test -x /usr/local/bin/hyperdrop-server", "admins", AdminMarker,
+		"/usr/local/bin/hyperdrop-server version", VersionMarker} {
 		if !strings.Contains(ArchProbeCommand, want) {
 			t.Errorf("the arch probe is missing %q: %s", want, ArchProbeCommand)
 		}
@@ -604,22 +606,26 @@ func TestTheArchProbeGuardsTheServerBinary(t *testing.T) {
 // to tell them apart.
 func TestTheArchProbeReportsAdminsAndDomain(t *testing.T) {
 	cases := []struct {
-		name       string
-		out        string
-		wantAdmins []string
-		wantDomain string
-		wantBin    string
+		name          string
+		out           string
+		wantAdmins    []string
+		wantDomain    string
+		wantBin       string
+		wantInstalled bool
+		wantVersion   string
 	}{
 		{"a box with two admins and a domain",
-			"x86_64\nHYPERDROP-ADMIN:dana\nHYPERDROP-ADMIN:ops\nHYPERDROP-DOMAIN:shares.example\n",
-			[]string{"dana", "ops"}, "shares.example", "gz:amd64"},
+			"x86_64\nHYPERDROP-VERSION:4.3.1\nHYPERDROP-ADMIN:dana\nHYPERDROP-ADMIN:ops\nHYPERDROP-DOMAIN:shares.example\n",
+			[]string{"dana", "ops"}, "shares.example", "gz:amd64", true, "4.3.1"},
 		{"a fresh box that answers the architecture alone",
-			"aarch64\n", nil, "", "gz:arm64"},
+			"aarch64\n", nil, "", "gz:arm64", false, ""},
+		{"an installed server whose version cannot be read",
+			"x86_64\nHYPERDROP-VERSION:\n", nil, "", "gz:amd64", true, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			v := &fakeVPS{uploads: map[string][]byte{}, archProbeOutput: c.out}
-			bin, found, err := newProv(v).serverBinaryFor(&vpsSession{v: v})
+			bin, found, err := newProv(v).serverBinaryFor(context.Background(), &vpsSession{v: v})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -635,7 +641,29 @@ func TestTheArchProbeReportsAdminsAndDomain(t *testing.T) {
 			if found.HasAdmin() != (len(c.wantAdmins) > 0) {
 				t.Errorf("HasAdmin %v for %v", found.HasAdmin(), found.Admins)
 			}
+			if found.Installed != c.wantInstalled || found.Version != c.wantVersion {
+				t.Errorf("installed %v version %q, want %v %q", found.Installed, found.Version, c.wantInstalled, c.wantVersion)
+			}
 		})
+	}
+}
+
+// OnExisting refusing the box ends the run before anything is staged there:
+// no staging directory, no upload, no launcher.
+func TestARefusalOfTheExistingInstallStagesNothing(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}, archProbeOutput: "x86_64\nHYPERDROP-VERSION:9.9.9\n"}
+	refused := errors.New("the box runs a newer server")
+	var seen ExistingInstall
+	err := newProv(v).Provision(Request{Host: "203.0.113.9", User: "root", Auth: Auth{Password: "pw"},
+		OnExisting: func(e ExistingInstall) error { seen = e; return refused }}, func(Event) {})
+	if !errors.Is(err, refused) {
+		t.Fatalf("err %v", err)
+	}
+	if !seen.Installed || seen.Version != "9.9.9" {
+		t.Fatalf("OnExisting saw %+v", seen)
+	}
+	if len(v.execs) != 1 || len(v.uploadOrder) != 0 {
+		t.Fatalf("ran %v, uploaded %v after the refusal", v.execs, v.uploadOrder)
 	}
 }
 

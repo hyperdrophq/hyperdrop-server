@@ -248,3 +248,119 @@ func TestACancelledResetAbandonsAVerifyThatHangs(t *testing.T) {
 		t.Fatal("Reset2FA did not return after its context was cancelled")
 	}
 }
+
+// A cancel while the arch probe hangs closes the session and returns at once.
+func TestACancelledProvisionAbandonsTheArchProbe(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}}
+	p := newProv(v)
+	started := make(chan struct{})
+	p.Dialer = blockingDialer{v: v, blockOn: "uname -m", started: started}
+	err, _ := provisionUntilCancelled(t, p, started)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// A cancel while the staging directory is being prepared closes the session
+// and returns at once, before anything is uploaded.
+func TestACancelledProvisionAbandonsTheStagingDirectory(t *testing.T) {
+	v := &fakeVPS{uploads: map[string][]byte{}}
+	p := newProv(v)
+	started := make(chan struct{})
+	p.Dialer = blockingDialer{v: v, blockOn: "UNSAFE", started: started}
+	err, _ := provisionUntilCancelled(t, p, started)
+	if !errors.Is(err, context.Canceled) || len(v.uploadOrder) != 0 {
+		t.Fatalf("err %v, uploads %v", err, v.uploadOrder)
+	}
+}
+
+// withPreflightTimeout shortens the preflight and dial deadlines for the
+// rest of the test.
+func withPreflightTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	prevPre, prevConn := preflightTimeout, connectTimeout
+	preflightTimeout, connectTimeout = d, d
+	t.Cleanup(func() { preflightTimeout, connectTimeout = prevPre, prevConn })
+}
+
+// A preflight command that never answers ends the run at its deadline, with
+// no cancel, and says which question went unanswered.
+func TestAPreflightThatNeverAnswersTimesOut(t *testing.T) {
+	withPreflightTimeout(t, 50*time.Millisecond)
+	for _, block := range []string{"uname -m", "UNSAFE"} {
+		t.Run(block, func(t *testing.T) {
+			v := &fakeVPS{uploads: map[string][]byte{}}
+			p := newProv(v)
+			p.Dialer = blockingDialer{v: v, blockOn: block, started: make(chan struct{})}
+			done := make(chan error, 1)
+			go func() {
+				done <- p.Provision(Request{Host: "203.0.113.9", User: "root", Auth: Auth{Password: "pw"}}, func(Event) {})
+			}()
+			select {
+			case err := <-done:
+				if err == nil || !strings.Contains(err.Error(), "did not answer") {
+					t.Fatalf("err %v", err)
+				}
+			case <-time.After(cancelBound):
+				t.Fatal("a preflight that never answers held the run")
+			}
+		})
+	}
+}
+
+// hangingDialer never finishes a dial until released.
+type hangingDialer struct{ release chan struct{} }
+
+func (d hangingDialer) Connect(string, int, string, Auth) (Session, error) {
+	<-d.release
+	return nil, errors.New("released")
+}
+
+// A dial that never completes ends at its deadline.
+func TestADialThatNeverCompletesTimesOut(t *testing.T) {
+	withPreflightTimeout(t, 50*time.Millisecond)
+	d := hangingDialer{release: make(chan struct{})}
+	defer close(d.release)
+	done := make(chan error, 1)
+	go func() {
+		_, err := ConnectContext(context.Background(), d, "203.0.113.9", 22, "root", Auth{Password: "pw"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "did not answer") {
+			t.Fatalf("err %v", err)
+		}
+	case <-time.After(cancelBound):
+		t.Fatal("a dial that never completes held the caller")
+	}
+}
+
+// A reset cancelled while its first check hangs, before anything on the box
+// changed, closes the session and returns at once.
+func TestACancelledResetAbandonsItsFirstCheck(t *testing.T) {
+	s := happyResetSession()
+	started := make(chan struct{})
+	s.blockOn, s.started, s.closed = "command -v systemctl", started, make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Reset2FA(resetDialer{s}, Reset2FAOptions{Ctx: ctx, Host: "h", Port: 22, User: "root", Auth: Auth{Password: "p"}, Account: "dana"})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(cancelBound):
+		t.Fatal("the reset never reached its first check")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err %v", err)
+		}
+	case <-time.After(cancelBound):
+		t.Fatal("Reset2FA did not return after its context was cancelled")
+	}
+}

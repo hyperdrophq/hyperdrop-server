@@ -142,10 +142,12 @@ type Request struct {
 	// guessing.
 	OnExistingAdmin func(current ExistingInstall) (ExistingAdminAnswer, error)
 	// OnExisting reports what the probe found on the box, on every run that
-	// gets that far, whether or not a question follows. The caller learns the
-	// admin names from it: after a reset, the sole existing admin is the
-	// account the new password belongs to.
-	OnExisting func(ExistingInstall)
+	// gets that far, whether or not a question follows, once the build to
+	// upload is loaded. The caller learns the admin names from it: after a
+	// reset, the sole existing admin is the account the new password belongs
+	// to. An error it answers ends the run before anything is staged on the
+	// box, which is where a caller refuses to replace the installed server.
+	OnExisting func(ExistingInstall) error
 	// PublicAddress is what the outside world uses to reach this server: what
 	// goes in share links and what ACME is asked to certify.
 	//
@@ -238,12 +240,12 @@ type Provisioner struct {
 	Now func() time.Time
 }
 
-// prepareRemoteDir runs the staging-directory preflight and turns its refusal
-// into a typed error, so a squatted path reads as what it is rather than as a
-// mysterious upload failure.
-func prepareRemoteDir(session Session) error {
+// prepareRemoteDir runs the staging-directory preflight within ctx and
+// preflightTimeout and turns its refusal into a typed error, so a squatted
+// path reads as what it is rather than as a mysterious upload failure.
+func prepareRemoteDir(ctx context.Context, session Session) error {
 	var out string
-	exit, err := session.Execute(PrepareRemoteDirCommand(), func(line string) {
+	exit, err := ExecuteContext(ctx, session, "the staging directory check", PrepareRemoteDirCommand(), func(line string) {
 		out += strings.TrimSpace(line)
 	})
 	if err != nil {
@@ -265,14 +267,23 @@ func prepareRemoteDir(session Session) error {
 // to a test VPS, a round trip is worth more than the tidiness of asking two
 // questions separately.
 //
-// The probe answers three things on separate lines: the machine's
-// architecture, one marker line per admin the volume holds, and the domain
-// the box serves when it has one. An admin is whatever the server's own
-// `admins` subcommand lists, so the binary is guarded: the probe is what
-// picks the build to upload, which means it runs on boxes that have never
-// held a server, and one with no binary has no admin to list either.
-const ArchProbeCommand = "uname -m; test -x /usr/local/bin/hyperdrop-server && HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server admins 2>/dev/null | sed 's/^/" + AdminMarker + "/'" +
+// The probe answers four things on separate lines: the machine's
+// architecture, the installed server's version, one marker line per admin
+// the volume holds, and the domain the box serves when it has one. The
+// version and the admins come from the installed binary's own `version` and
+// `admins` subcommands, so both are asked only when the binary is there: the
+// probe is what picks the build to upload, which means it runs on boxes that
+// have never held a server, and one with no binary has no version or admin
+// to report. The version line is printed whenever the binary is there, empty
+// when `version` answered nothing, so an installed server whose version
+// cannot be read is told apart from a fresh box.
+const ArchProbeCommand = "uname -m; if test -x /usr/local/bin/hyperdrop-server; then echo " + VersionMarker + "$(/usr/local/bin/hyperdrop-server version 2>/dev/null)" +
+	"; HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server admins 2>/dev/null | sed 's/^/" + AdminMarker + "/'; fi" +
 	"; test -f /var/lib/hyperdrop/domain && echo " + DomainMarker + "$(cat /var/lib/hyperdrop/domain) || true"
+
+// VersionMarker prefixes what the installed server's `version` subcommand
+// printed; the line is there only when /usr/local/bin/hyperdrop-server is.
+const VersionMarker = "HYPERDROP-VERSION:"
 
 // AdminMarker prefixes the name of each admin account already on the box.
 const AdminMarker = "HYPERDROP-ADMIN:"
@@ -285,16 +296,19 @@ const AdminMarker = "HYPERDROP-ADMIN:"
 // is already there.
 const DomainMarker = "HYPERDROP-DOMAIN:"
 
-// serverBinaryFor probes the target's architecture and loads the matching
-// gzipped build.
-func (p *Provisioner) serverBinaryFor(session Session) ([]byte, ExistingInstall, error) {
+// serverBinaryFor probes the target's architecture, within ctx and
+// preflightTimeout, and loads the matching gzipped build.
+func (p *Provisioner) serverBinaryFor(ctx context.Context, session Session) ([]byte, ExistingInstall, error) {
 	if p.ServerBinary == nil {
 		return nil, ExistingInstall{}, errors.New("no server binary source configured")
 	}
 	var arch strings.Builder
 	var found ExistingInstall
-	exit, err := session.Execute(ArchProbeCommand, func(line string) {
+	exit, err := ExecuteContext(ctx, session, "the architecture probe", ArchProbeCommand, func(line string) {
 		switch {
+		case strings.Contains(line, VersionMarker):
+			found.Installed = true
+			found.Version = strings.TrimSpace(strings.SplitN(line, VersionMarker, 2)[1])
 		case strings.Contains(line, AdminMarker):
 			if name := strings.TrimSpace(strings.SplitN(line, AdminMarker, 2)[1]); name != "" {
 				found.Admins = append(found.Admins, name)
@@ -328,11 +342,16 @@ type ExistingAdminAnswer struct {
 }
 
 // ExistingInstall is what the probe learned about HyperDrop already on the
-// box: the admin accounts it holds (none on a fresh box) and the domain it
-// serves ("" when it has none).
+// box: the admin accounts it holds (none on a fresh box), the domain it
+// serves ("" when it has none) and the server binary installed there.
 type ExistingInstall struct {
 	Admins []string
 	Domain string
+	// Installed is true when /usr/local/bin/hyperdrop-server is on the box,
+	// and Version is what its `version` subcommand printed ("" when it
+	// printed nothing).
+	Installed bool
+	Version   string
 }
 
 // HasAdmin reports whether the volume already holds an admin account.
@@ -385,7 +404,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	}
 	script := Script
 	onEvent(Event{Kind: "phase", Label: PhaseConnect})
-	session, err := connectCtx(ctx, p.Dialer, req.Host, port, user, req.Auth)
+	session, err := ConnectContext(ctx, p.Dialer, req.Host, port, user, req.Auth)
 	if err != nil {
 		return err
 	}
@@ -394,7 +413,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// Which build to send is the target's decision: ask before uploading
 	// 5 MB, so a mismatch is a sentence about CPUs instead of an
 	// exec-format error nobody can read.
-	binary, existing, err := p.serverBinaryFor(session)
+	binary, existing, err := p.serverBinaryFor(ctx, session)
 	if err != nil {
 		return err
 	}
@@ -410,7 +429,9 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 	// nil means nobody can be asked, and then it IS a refusal, which is what
 	// keeps a scripted run from silently overwriting a password.
 	if req.OnExisting != nil {
-		req.OnExisting(existing)
+		if err := req.OnExisting(existing); err != nil {
+			return err
+		}
 	}
 	if existing.HasAdmin() && !req.ResetAdmin {
 		if req.OnExistingAdmin == nil {
@@ -439,7 +460,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 
 	// Make the staging directory private BEFORE any payload lands — most of
 	// all before the run wrapper, which carries the admin password.
-	if err := prepareRemoteDir(session); err != nil {
+	if err := prepareRemoteDir(ctx, session); err != nil {
 		return err
 	}
 
@@ -543,7 +564,7 @@ func (p *Provisioner) Provision(req Request, onEvent func(Event)) error {
 				if err := p.sleepCtx(ctx, wait); err != nil {
 					return err
 				}
-				s2, cerr := connectCtx(ctx, p.Dialer, req.Host, port, user, req.Auth)
+				s2, cerr := ConnectContext(ctx, p.Dialer, req.Host, port, user, req.Auth)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}

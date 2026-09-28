@@ -126,7 +126,7 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	}
 
 	step("connect")
-	session, err := connectCtx(ctx, d, o.Host, o.Port, o.User, o.Auth)
+	session, err := ConnectContext(ctx, d, o.Host, o.Port, o.User, o.Auth)
 	if err != nil {
 		return Reset2FAResult{}, err
 	}
@@ -134,9 +134,15 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 
 	// One round trip answers everything the flow depends on: RTT dominates
 	// on a far-away VPS, so questions ride together (as in ArchProbeCommand).
-	pre, _, err := run(session, `command -v systemctl >/dev/null 2>&1 || { echo RESET-NO-SYSTEMD; exit 0; }; `+
-		`test -f `+remoteDataDir+`/secret && echo RESET-SECRET:$(base64 `+remoteDataDir+`/secret | tr -d "\n") || true`)
-	if err != nil {
+	// Nothing has changed on the box yet, so a cancel or a box that never
+	// answers abandons it.
+	var pre []string
+	if err := preflight(ctx, session, "the reset's first check", func() error {
+		var err error
+		pre, _, err = run(session, `command -v systemctl >/dev/null 2>&1 || { echo RESET-NO-SYSTEMD; exit 0; }; `+
+			`test -f `+remoteDataDir+`/secret && echo RESET-SECRET:$(base64 `+remoteDataDir+`/secret | tr -d "\n") || true`)
+		return err
+	}); err != nil {
 		return Reset2FAResult{}, err
 	}
 	preOut := strings.Join(pre, "\n")

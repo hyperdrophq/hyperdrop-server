@@ -41,7 +41,7 @@ func Uninstall(d Dialer, o UninstallOptions) error {
 		step = func(string) {}
 	}
 	step("connect")
-	session, err := connectCtx(ctx, d, o.Host, o.Port, o.User, o.Auth)
+	session, err := ConnectContext(ctx, d, o.Host, o.Port, o.User, o.Auth)
 	if err != nil {
 		return err
 	}
