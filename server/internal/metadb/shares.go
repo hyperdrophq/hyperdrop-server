@@ -55,6 +55,7 @@ type Share struct {
 	MaxFiles              int
 	NotifyOff             bool
 	SeenAt                *time.Time
+	PinnedAt              *time.Time // nil = not pinned
 	PasswordHash          string
 	PasswordGen           int
 	CreatedAt             time.Time
@@ -100,7 +101,7 @@ type CreateOptions struct {
 func newSlug() string { return shareid.NewSlug() }
 
 const shareCols = `id, owner, name, folder, entry, media, listing, inbox, note, closed, max_bytes, max_files,
-	notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files, visitors, text`
+	notify_off, seen_at, pinned_at, password_hash, password_gen, created_at, modified_at, expires_at, bytes, committed, files, visitors, text`
 
 // rowScanner is what *sql.Row and *sql.Rows have in common, so one column
 // mapping serves a single-row read and a batched one.
@@ -110,16 +111,17 @@ type rowScanner interface{ Scan(dest ...any) error }
 // The child rows (files, folders, scheduled, sources) are the caller's.
 func scanShareRow(sc rowScanner) (Share, error) {
 	var d Share
-	var seen, modified, expires sql.NullInt64
+	var seen, pinned, modified, expires sql.NullInt64
 	var pw sql.NullString
 	var created int64
 	if err := sc.Scan(
 		&d.ID, &d.Owner, &d.Name, &d.Folder, &d.Entry, &d.Media, &d.Listing, &d.Inbox, &d.Note, &d.Closed,
-		&d.MaxBytes, &d.MaxFiles, &d.NotifyOff, &seen, &pw, &d.PasswordGen, &created, &modified, &expires,
+		&d.MaxBytes, &d.MaxFiles, &d.NotifyOff, &seen, &pinned, &pw, &d.PasswordGen, &created, &modified, &expires,
 		&d.Bytes, &d.Committed, &d.FileCount, &d.Visitors, &d.Text); err != nil {
 		return Share{}, err
 	}
-	d.SeenAt, d.ModifiedAt, d.ExpiresAt = fromNSPtr(seen), fromNSPtr(modified), fromNSPtr(expires)
+	d.SeenAt, d.PinnedAt = fromNSPtr(seen), fromNSPtr(pinned)
+	d.ModifiedAt, d.ExpiresAt = fromNSPtr(modified), fromNSPtr(expires)
 	d.PasswordHash = pw.String
 	d.CreatedAt = fromNS(created)
 	return d, nil
@@ -347,14 +349,18 @@ type UpdateOptions struct {
 	SetNotify    bool
 	Notify       bool       // true = announce; stored inverted
 	SeenAt       *time.Time // kept only when later than the stored one
+	SetPinned    bool
+	Pinned       bool      // pinning an already pinned share keeps its pin time
+	PinnedAt     time.Time // the pin time a new pin takes; zero = now
 }
 
 // Empty reports whether o carries no field at all, so a request that only
 // cancels or only schedules writes no row.
-func (o UpdateOptions) Empty() bool { return !o.editsFields() && o.SeenAt == nil }
+func (o UpdateOptions) Empty() bool { return !o.editsFields() && o.SeenAt == nil && !o.SetPinned }
 
-// editsFields reports whether o carries a field other than SeenAt. Reading a
-// share is not an edit, so a SeenAt-only update leaves modified_at alone.
+// editsFields reports whether o carries a field other than SeenAt and the
+// pin. Reading a share is not an edit and neither is ordering the owner's
+// own list, so an update carrying only those leaves modified_at alone.
 func (o UpdateOptions) editsFields() bool {
 	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry || o.SetMedia || o.SetListing ||
 		o.SetClosed || o.SetNote || o.SetNotify || o.SetFolder
@@ -421,6 +427,20 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 	}
 	if o.SeenAt != nil {
 		if _, err := tx.Exec(`UPDATE shares SET seen_at = ? WHERE id = ? AND (seen_at IS NULL OR seen_at < ?)`, toNS(*o.SeenAt), id, toNS(*o.SeenAt)); err != nil {
+			return err
+		}
+	}
+	if o.SetPinned {
+		pinned := `NULL`
+		var args []any
+		if o.Pinned {
+			at := o.PinnedAt
+			if at.IsZero() {
+				at = now
+			}
+			pinned, args = `COALESCE(pinned_at, ?)`, []any{toNS(at)}
+		}
+		if _, err := tx.Exec(`UPDATE shares SET pinned_at = `+pinned+` WHERE id = ?`, append(args, id)...); err != nil {
 			return err
 		}
 	}

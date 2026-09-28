@@ -37,7 +37,7 @@ func TestOpenRefusesOtherStamps(t *testing.T) {
 	for _, tc := range []struct {
 		stamp int
 		want  error
-	}{{SchemaVersion + 1, ErrSchemaTooNew}, {SchemaVersion - 1, ErrSchemaTooOld}, {1, ErrSchemaTooOld}} {
+	}{{SchemaVersion + 1, ErrSchemaTooNew}, {6, ErrSchemaTooOld}, {1, ErrSchemaTooOld}} {
 		dir := t.TempDir()
 		db, err := Open(dir)
 		if err != nil {

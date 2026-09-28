@@ -150,7 +150,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		// (open/closed takes effect the moment it is set).
 		if req.publishOnly() {
 			return shareView{}, refuse(http.StatusBadRequest, "",
-				"an inbox takes no entry, gallery, listing, expiry or scheduled change")
+				"an inbox takes no entry, gallery, listing, expiry, pin or scheduled change")
 		}
 	} else if req.inboxOnly() {
 		return shareView{}, refuse(http.StatusBadRequest, "",

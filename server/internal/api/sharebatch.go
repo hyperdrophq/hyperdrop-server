@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"time"
 
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/shareid"
@@ -149,19 +150,20 @@ type editSharesReq struct {
 	IDs              []string `json:"ids"`
 	Password         *string  `json:"password"`
 	ExpiresInSeconds *int64   `json:"expiresInSeconds"`
+	Pinned           *bool    `json:"pinned"`
 }
 
-// editShares applies one password and/or expiry change to many shares the
-// caller owns. The fields use PATCH /api/shares/{id} pointer semantics.
+// editShares applies one password, expiry and/or pin change to many shares
+// the caller owns. The fields use PATCH /api/shares/{id} pointer semantics.
 // Name, entry, gallery and inbox-only fields are not accepted: a bulk
-// pane only ever sets or clears a password or an expiry. One bcrypt of the
-// password covers every share.
+// pane only ever sets or clears a password, an expiry or a pin. One bcrypt
+// of the password covers every share.
 func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	var req editSharesReq
 	if !decodeBatchBody(w, r, &req) || !checkBatchIDs(w, req.IDs) {
 		return
 	}
-	if req.Password == nil && req.ExpiresInSeconds == nil {
+	if req.Password == nil && req.ExpiresInSeconds == nil && req.Pinned == nil {
 		writeError(w, http.StatusBadRequest, "nothing to change")
 		return
 	}
@@ -186,8 +188,9 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	updated := make([]any, 0, len(ids))
 	failed := make([]batchFail, 0)
+	pinAt := time.Now().UTC()
 	for _, id := range ids {
-		row, fail := h.editOwned(id, u, req, hash)
+		row, fail := h.editOwned(id, u, req, hash, pinAt)
 		if fail != nil {
 			fail.ID = id
 			failed = append(failed, *fail)
@@ -200,13 +203,13 @@ func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 
 // editOwned applies one batch row's change through the shared edit, so a
 // bulk pane and a single PATCH refuse the same things in the same words.
-func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash string) (any, *batchFail) {
+func (h *handler) editOwned(id string, u metadb.User, req editSharesReq, hash string, pinAt time.Time) (any, *batchFail) {
 	v, err := h.ownedRow(id, u)
 	if err != nil {
 		fail := failErr(id, err)
 		return nil, &fail
 	}
-	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds}
+	edit := shareUpdate{Password: req.Password, ExpiresInSeconds: req.ExpiresInSeconds, Pinned: req.Pinned, pinAt: pinAt}
 	edited, err := h.applyEdit(v, u, edit, hash)
 	if err != nil {
 		fail := failErr(id, err)

@@ -35,6 +35,7 @@ type ShareRecord struct {
 	MaxFiles     int                    `json:"maxFiles,omitempty"`
 	NotifyOff    bool                   `json:"notifyOff,omitempty"`
 	SeenAt       *time.Time             `json:"seenAt,omitempty"`
+	PinnedAt     *time.Time             `json:"pinnedAt,omitempty"`
 	PasswordHash string                 `json:"passwordHash,omitempty"`
 	PasswordGen  int                    `json:"passwordGen"`
 	CreatedAt    time.Time              `json:"createdAt"`
@@ -89,7 +90,7 @@ func (db *DB) Export(id string) (rec ShareRecord, err error) {
 		rec = ShareRecord{
 			ID: d.ID, Name: d.Name, Owner: d.Owner, Folder: d.Folder, Entry: d.Entry,
 			Media: d.Media, Listing: d.Listing, Inbox: d.Inbox, Text: d.Text, Note: d.Note, Closed: d.Closed,
-			MaxBytes: d.MaxBytes, MaxFiles: d.MaxFiles, NotifyOff: d.NotifyOff, SeenAt: d.SeenAt,
+			MaxBytes: d.MaxBytes, MaxFiles: d.MaxFiles, NotifyOff: d.NotifyOff, SeenAt: d.SeenAt, PinnedAt: d.PinnedAt,
 			PasswordHash: d.PasswordHash, PasswordGen: d.PasswordGen, CreatedAt: d.CreatedAt,
 			ModifiedAt: d.ModifiedAt, ExpiresAt: d.ExpiresAt, Folders: d.Folders,
 		}
@@ -259,10 +260,10 @@ func (db *DB) Import(rec ShareRecord) error {
 func insertShareRecord(tx *sql.Tx, rec ShareRecord) error {
 	pw := nullIfEmpty(rec.PasswordHash)
 	if _, err := tx.Exec(`INSERT INTO shares(id, owner, name, name_lower, folder, entry, media, listing, inbox, text, note,
-		closed, max_bytes, max_files, notify_off, seen_at, password_hash, password_gen, created_at, modified_at, expires_at)
-		VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		closed, max_bytes, max_files, notify_off, seen_at, pinned_at, password_hash, password_gen, created_at, modified_at, expires_at)
+		VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.Owner, rec.Name, rec.Name, rec.Folder, rec.Entry, rec.Media, rec.Listing, rec.Inbox, rec.Text, rec.Note,
-		rec.Closed, rec.MaxBytes, rec.MaxFiles, rec.NotifyOff, toNSPtr(rec.SeenAt), pw, rec.PasswordGen,
+		rec.Closed, rec.MaxBytes, rec.MaxFiles, rec.NotifyOff, toNSPtr(rec.SeenAt), toNSPtr(rec.PinnedAt), pw, rec.PasswordGen,
 		toNS(rec.CreatedAt), toNSPtr(rec.ModifiedAt), toNSPtr(rec.ExpiresAt)); err != nil {
 		if strings.Contains(err.Error(), "FOREIGN KEY") {
 			return fmt.Errorf("%w: owner %q does not exist", ErrConflict, rec.Owner)

@@ -60,6 +60,7 @@ CREATE TABLE shares (
   max_files     INTEGER NOT NULL DEFAULT 0,
   notify_off    INTEGER NOT NULL DEFAULT 0,
   seen_at       INTEGER,
+  pinned_at     INTEGER,                         -- NULL = not pinned; the owner's own ordering, never an edit
   password_hash TEXT,                            -- NULL = no password
   password_gen  INTEGER NOT NULL DEFAULT 0,      -- bumps revoke access cookies
   created_at    INTEGER NOT NULL,
@@ -225,4 +226,6 @@ END;
 // the volume's stamp up to SchemaVersion inside the one transaction that
 // restamps it, so a crash mid-upgrade leaves the old stamp and the old
 // schema. Stamp 7 is the 4.0.0 baseline and no older stamp has a step.
-var schemaSteps = map[int]string{}
+var schemaSteps = map[int]string{
+	7: `ALTER TABLE shares ADD COLUMN pinned_at INTEGER;`,
+}

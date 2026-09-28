@@ -56,7 +56,7 @@ func (e *namedError) Error() string { return e.msg }
 func (e *namedError) Unwrap() error { return e.is }
 
 const (
-	SchemaVersion       = 7
+	SchemaVersion       = 8
 	RoleAdmin           = "admin"
 	RoleUser            = "user"
 	DefaultAdminName    = "admin"

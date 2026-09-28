@@ -528,6 +528,10 @@ type shareOut struct {
 	Notify *bool `json:"notify,omitempty"`
 	// SeenAt is the owner's read watermark; absent until first set.
 	SeenAt *time.Time `json:"seenAt,omitempty"`
+	// PinnedAt is when the owner pinned the share to the top of their list;
+	// absent when it is not pinned. Clients order pinned shares first, the
+	// most recent pin on top.
+	PinnedAt *time.Time `json:"pinnedAt,omitempty"`
 	// Incoming lists a request's uploads IN FLIGHT (claimed name, staged
 	// bytes, sender's declared total), so the owner watches an upload
 	// happen rather than only its result. Authed reads fill it (getShare,
@@ -695,7 +699,7 @@ func toShareOut(v shareView) shareOut {
 		Linked:  v.LinkedState,
 		Pending: pending, Files: files, Folders: v.Folders,
 		FileCount: count, FilesTruncated: v.Truncated, TotalSize: total,
-		Visitors: v.Visitors,
+		Visitors: v.Visitors, PinnedAt: v.PinnedAt,
 	}
 	if v.Inbox {
 		notify := !v.NotifyOff
@@ -754,6 +758,15 @@ type shareUpdate struct {
 	// the file. Symmetric, unlike Media: a listing renders anything, so
 	// both directions are always allowed.
 	Listing *bool `json:"listing"`
+	// Pinned pins the share to the top of the owner's list, or unpins it.
+	// Pinning an already pinned share keeps its pin time. Refused on an
+	// inbox, and never moves modifiedAt: the order of the owner's own list
+	// is not a change to the share.
+	Pinned *bool `json:"pinned"`
+	// pinAt is the pin time a new pin takes, set by a batch so every share
+	// it pins shares one time and keeps its place among the others; zero
+	// takes the edit's own time.
+	pinAt time.Time
 }
 
 // linkedSourceEdit is one source's instruction under shareUpdate.Linked.
@@ -781,7 +794,7 @@ func (u shareUpdate) any() bool {
 	return u.Password != nil || u.ExpiresInSeconds != nil || u.CancelPending != "" ||
 		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
 		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil ||
-		u.Sources != nil || len(u.Linked) > 0
+		u.Sources != nil || len(u.Linked) > 0 || u.Pinned != nil
 }
 
 // inboxOnly reports whether the request touches a field that exists only on
@@ -795,7 +808,7 @@ func (u shareUpdate) inboxOnly() bool {
 // these can apply to one.
 func (u shareUpdate) publishOnly() bool {
 	return u.Entry != nil || u.Media != nil || u.Listing != nil ||
-		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0
+		u.ExpiresInSeconds != nil || u.ApplyInSeconds > 0 || u.Pinned != nil
 }
 
 // options turns the request into the row edit, plus the changes it asks to
@@ -833,6 +846,9 @@ func (u shareUpdate) options(name, passwordHash string,
 	}
 	if u.SeenAt != nil {
 		o.SeenAt = u.SeenAt
+	}
+	if u.Pinned != nil {
+		o.SetPinned, o.Pinned, o.PinnedAt = true, *u.Pinned, u.pinAt
 	}
 	if u.ApplyInSeconds <= 0 {
 		if u.Password != nil {
