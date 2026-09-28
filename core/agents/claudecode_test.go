@@ -2,8 +2,10 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -120,5 +122,31 @@ func TestClaudeCodeWindowsCandidateHasExe(t *testing.T) {
 	writeFile(t, path, "")
 	if cli, ok := (claudeCode{}).detect(e); !ok || cli != path {
 		t.Fatalf("detect = %q %v", cli, ok)
+	}
+}
+
+func TestClaudeCodeAddFailingAfterRemoveSaysSo(t *testing.T) {
+	e, _ := testEnv(t)
+	onPath(&e, "claude")
+	writeFile(t, filepath.Join(e.Home, ".claude.json"),
+		`{"mcpServers":{"hyperdrop":{"command":"/old/hyperdrop","args":["mcp"]}}}`)
+	e.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if args[1] == "add" {
+			return []byte("Error: disk full\n"), errors.New("exit status 1")
+		}
+		return nil, nil
+	}
+	c, err := Plan(e, desktopServer, "claude-code", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Apply(context.Background(), e, desktopServer, c)
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	if codeOf(err) != "command-failed" || !strings.Contains(msg, "the previous entry was removed") ||
+		!strings.Contains(msg, "/opt/bin/claude mcp add --scope user hyperdrop") || !strings.Contains(msg, "Error: disk full") {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -3,8 +3,11 @@ package agents
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
+	"unicode/utf16"
 )
 
 // cursor connects through Cursor's install link, which asks the person to
@@ -33,11 +36,41 @@ func (c cursor) plan(e Env, s Server, op string) (planned, error) {
 			return planned{}, err
 		}
 		if !ent.found {
-			config, _ := json.Marshal(entryOf(s))
+			config, err := linkJSON(entryOf(s))
+			if err != nil {
+				return planned{}, err
+			}
 			link := "cursor://anysphere.cursor-deeplink/mcp/install?name=" + url.QueryEscape(s.Name) +
 				"&config=" + base64.StdEncoding.EncodeToString(config)
 			return planned{Change: Change{How: HowLink, Display: link, File: c.entryPath(e), AsksToConfirm: true}}, nil
 		}
 	}
 	return jsonConfigPlan(c, e, s, op, entryOf(s), "")
+}
+
+// linkJSON encodes v as ASCII-only JSON whose standard base64 never holds
+// '+' or '/', characters a URL query parser may turn into a space or a
+// separator. Base64 emits them only for a byte of 0x80 or above, or for
+// '>', '?', '~' or DEL in a triple's last byte, so every non-ASCII rune and
+// those four characters (which appear only inside strings) are written as
+// \uXXXX escapes.
+func linkJSON(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var b strings.Builder
+	for _, r := range string(raw) {
+		switch {
+		case r == '>' || r == '?' || r == '~' || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		case r >= 0x80:
+			for _, u := range utf16.Encode([]rune{r}) {
+				fmt.Fprintf(&b, `\u%04x`, u)
+			}
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return []byte(b.String()), nil
 }

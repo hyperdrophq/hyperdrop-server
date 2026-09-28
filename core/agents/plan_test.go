@@ -246,3 +246,102 @@ func TestChangeJSONNames(t *testing.T) {
 		t.Fatalf("usedAt should be omitted when unset: %s", sdata)
 	}
 }
+
+// Apply refuses a change that no longer matches what the person was shown,
+// and runs, writes and opens nothing then.
+func TestApplyRefusesAChangeThePersonWasNotShown(t *testing.T) {
+	t.Run("vscode repair, entry removed meanwhile", func(t *testing.T) {
+		e, rec := testEnv(t)
+		onPath(&e, "code")
+		path := filepath.Join(e.Home, "Library", "Application Support", "Code", "User", "mcp.json")
+		writeFile(t, path, `{"servers":{"hyperdrop":{"command":"/old"}}}`)
+		c, err := Plan(e, desktopServer, "vscode", "connect")
+		if err != nil || c.How != HowConfig {
+			t.Fatalf("%v %+v", err, c)
+		}
+		writeFile(t, path, `{"servers":{}}`)
+		if err := Apply(context.Background(), e, desktopServer, c); codeOf(err) != "config-changed" {
+			t.Fatalf("err = %v", err)
+		}
+		if len(rec.runs) != 0 || readFile(t, path) != `{"servers":{}}` {
+			t.Fatalf("ran %v, file %s", rec.runs, readFile(t, path))
+		}
+	})
+	t.Run("cursor repair, entry removed meanwhile", func(t *testing.T) {
+		e, rec := testEnv(t)
+		path := filepath.Join(e.Home, ".cursor", "mcp.json")
+		writeFile(t, path, `{"mcpServers":{"hyperdrop":{"command":"/old"}}}`)
+		c, err := Plan(e, desktopServer, "cursor", "connect")
+		if err != nil || c.How != HowConfig {
+			t.Fatalf("%v %+v", err, c)
+		}
+		writeFile(t, path, `{"mcpServers":{}}`)
+		if err := Apply(context.Background(), e, desktopServer, c); codeOf(err) != "config-changed" {
+			t.Fatalf("err = %v", err)
+		}
+		if len(rec.opened) != 0 || readFile(t, path) != `{"mcpServers":{}}` {
+			t.Fatalf("opened %v, file %s", rec.opened, readFile(t, path))
+		}
+	})
+	t.Run("nothing to remove, then connected meanwhile", func(t *testing.T) {
+		e, rec := testEnv(t)
+		onPath(&e, "claude")
+		c, err := Plan(e, desktopServer, "claude-code", "disconnect")
+		if err != nil || c.Display != "Nothing to remove" {
+			t.Fatalf("%v %+v", err, c)
+		}
+		writeFile(t, filepath.Join(e.Home, ".claude.json"), `{"mcpServers":{"hyperdrop":{"command":"/x"}}}`)
+		if err := Apply(context.Background(), e, desktopServer, c); codeOf(err) != "config-changed" {
+			t.Fatalf("err = %v", err)
+		}
+		if len(rec.runs) != 0 {
+			t.Fatalf("ran %v", rec.runs)
+		}
+	})
+	t.Run("claude code add shown, entry appeared meanwhile", func(t *testing.T) {
+		e, rec := testEnv(t)
+		onPath(&e, "claude")
+		c, err := Plan(e, desktopServer, "claude-code", "connect")
+		if err != nil || strings.Contains(c.Display, "remove") {
+			t.Fatalf("%v %+v", err, c)
+		}
+		writeFile(t, filepath.Join(e.Home, ".claude.json"), `{"mcpServers":{"hyperdrop":{"command":"/x"}}}`)
+		if err := Apply(context.Background(), e, desktopServer, c); codeOf(err) != "config-changed" {
+			t.Fatalf("err = %v", err)
+		}
+		if len(rec.runs) != 0 {
+			t.Fatalf("ran %v", rec.runs)
+		}
+	})
+	t.Run("claude desktop MSIX dir appeared meanwhile", func(t *testing.T) {
+		e, _ := testEnv(t)
+		e.GOOS = "windows"
+		e.AppData = filepath.Join(e.Home, "AppData", "Roaming")
+		e.LocalAppData = filepath.Join(e.Home, "AppData", "Local")
+		mkdir(t, filepath.Join(e.AppData, "Claude"))
+		c, err := Plan(e, desktopServer, "claude-desktop", "connect")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mkdir(t, filepath.Join(e.LocalAppData, "Packages", "Claude_x", "LocalCache", "Roaming", "Claude"))
+		if err := Apply(context.Background(), e, desktopServer, c); codeOf(err) != "config-changed" {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestApplyAcceptsTheChangeAsShown(t *testing.T) {
+	e, rec := testEnv(t)
+	onPath(&e, "claude")
+	writeFile(t, filepath.Join(e.Home, ".claude.json"), `{"mcpServers":{"hyperdrop":{"command":"/old"}}}`)
+	c, err := Plan(e, desktopServer, "claude-code", "connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), e, desktopServer, c); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.runs) != 2 {
+		t.Fatalf("ran %v", rec.runs)
+	}
+}

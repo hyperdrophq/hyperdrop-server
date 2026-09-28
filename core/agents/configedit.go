@@ -81,41 +81,158 @@ func parseHuJSON(data []byte) (hujson.Value, error) {
 
 // setJSONEntry sets obj[keys[0]]...[keys[n-1]] = entry, creating missing
 // objects along the way, and returns the new bytes. Comments, trailing
-// commas, key order and formatting outside the entry are kept.
+// commas, key order and every byte outside the entry are kept. The entry is
+// laid out like the file: a new member takes its first sibling's indent (or
+// its parent's indent plus one unit in an empty or new parent, the unit
+// being the indent of the file's first member, two spaces when unknown), a
+// member of a single-line object stays on that line, and a trailing comma
+// style carries over to the new last member. A replaced entry keeps its key
+// and position.
 func setJSONEntry(data []byte, keys []string, entry any) ([]byte, error) {
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("setJSONEntry: no keys")
 	}
+	empty := len(bytes.TrimSpace(data)) == 0
 	val, err := parseHuJSON(data)
 	if err != nil {
 		return nil, err
 	}
-	var ops []jsonPatchOp
-	for i := range keys[:len(keys)-1] {
-		p := jsonPointer(keys[:i+1])
-		found := val.Find(p)
-		if found == nil {
-			ops = append(ops, jsonPatchOp{Op: "add", Path: p, Value: map[string]any{}})
-			continue
+	root, ok := val.Value.(*hujson.Object)
+	if !ok {
+		return nil, &CodedError{Code: "config-unreadable", Message: "the file does not hold a JSON object"}
+	}
+	unit := "  "
+	if len(root.Members) > 0 {
+		if ind, multiline := memberIndent(root.Members[0]); multiline && ind != "" {
+			unit = ind
 		}
-		if _, ok := found.Value.(*hujson.Object); !ok {
+	}
+	obj, parentIndent := root, ""
+	for i, k := range keys {
+		last := i == len(keys)-1
+		idx := memberIndex(obj, k)
+		if idx < 0 {
+			var v any = entry
+			for j := len(keys) - 1; j > i; j-- {
+				v = map[string]any{keys[j]: v}
+			}
+			if err := appendMember(obj, k, v, parentIndent, unit); err != nil {
+				return nil, err
+			}
+			break
+		}
+		m := &obj.Members[idx]
+		ind, multiline := memberIndent(*m)
+		if last {
+			v, err := layoutValue(entry, ind, unit, multiline)
+			if err != nil {
+				return nil, err
+			}
+			m.Value.Value = v
+			break
+		}
+		child, ok := m.Value.Value.(*hujson.Object)
+		if !ok {
 			return nil, &CodedError{Code: "config-unreadable",
 				Message: fmt.Sprintf("%s is not an object", strings.Join(keys[:i+1], "."))}
 		}
+		obj, parentIndent = child, ind
 	}
-	ops = append(ops, jsonPatchOp{Op: "add", Path: jsonPointer(keys), Value: entry})
-	patch, err := json.Marshal(ops)
+	out := val.Pack()
+	if empty {
+		out = append(out, '\n')
+	}
+	return out, nil
+}
+
+// memberIndex is the index of obj's member named name, or -1.
+func memberIndex(obj *hujson.Object, name string) int {
+	for i, m := range obj.Members {
+		if lit, ok := m.Name.Value.(hujson.Literal); ok && lit.String() == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// memberIndent is the whitespace m's line starts with; multiline is false
+// when m shares a line with what comes before it.
+func memberIndent(m hujson.ObjectMember) (indent string, multiline bool) {
+	lead := string(m.Name.BeforeExtra)
+	i := strings.LastIndexByte(lead, '\n')
+	if i < 0 {
+		return "", false
+	}
+	tail := lead[i+1:]
+	return tail[:len(tail)-len(strings.TrimLeft(tail, " \t"))], true
+}
+
+// blank reports extra holding whitespace only, no comment.
+func blank(extra hujson.Extra) bool { return strings.TrimSpace(string(extra)) == "" }
+
+// layoutValue encodes v, indented with unit from a line starting with
+// indent when multiline, on one line otherwise.
+func layoutValue(v any, indent, unit string, multiline bool) (hujson.ValueTrimmed, error) {
+	var raw []byte
+	var err error
+	if multiline {
+		raw, err = json.MarshalIndent(v, indent, unit)
+	} else {
+		raw, err = json.Marshal(v)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := val.Patch(patch); err != nil {
-		return nil, fmt.Errorf("setting %s: %w", jsonPointer(keys), err)
+	parsed, err := hujson.Parse(raw)
+	if err != nil {
+		return nil, err
 	}
-	return val.Pack(), nil
+	return parsed.Value, nil
+}
+
+// appendMember adds name: v as obj's last member, laid out like obj's
+// members, or one unit deeper than parentIndent when obj is empty.
+func appendMember(obj *hujson.Object, name string, v any, parentIndent, unit string) error {
+	var lead, sep hujson.Extra
+	var indent string
+	multiline := true
+	if n := len(obj.Members); n > 0 {
+		first := obj.Members[0]
+		indent, multiline = memberIndent(first)
+		if multiline {
+			lead = hujson.Extra("\n" + indent)
+		} else {
+			lead = append(hujson.Extra(nil), first.Name.BeforeExtra...)
+		}
+		sep = append(hujson.Extra(nil), first.Value.BeforeExtra...)
+	} else {
+		indent = parentIndent + unit
+		lead = hujson.Extra("\n" + indent)
+		sep = hujson.Extra(" ")
+		if blank(obj.AfterExtra) {
+			obj.AfterExtra = hujson.Extra("\n" + parentIndent)
+		}
+	}
+	value, err := layoutValue(v, indent, unit, multiline)
+	if err != nil {
+		return err
+	}
+	member := hujson.ObjectMember{
+		Name:  hujson.Value{BeforeExtra: lead, Value: hujson.String(name)},
+		Value: hujson.Value{BeforeExtra: sep, Value: value},
+	}
+	if n := len(obj.Members); n > 0 && obj.Members[n-1].Value.AfterExtra != nil {
+		member.Value.AfterExtra = hujson.Extra{} // keep the trailing comma style
+	}
+	obj.Members = append(obj.Members, member)
+	return nil
 }
 
 // removeJSONEntry deletes obj[keys[0]]...[keys[n-1]]; removed is false when
-// it was absent, in which case data is returned unchanged.
+// it was absent, in which case data is returned unchanged. The parent keeps
+// its trailing comma style, and a parent left empty with only whitespace
+// inside closes as {}, so removing an entry setJSONEntry added gives back
+// the original bytes.
 func removeJSONEntry(data []byte, keys []string) ([]byte, bool, error) {
 	if len(keys) == 0 {
 		return nil, false, fmt.Errorf("removeJSONEntry: no keys")
@@ -128,12 +245,31 @@ func removeJSONEntry(data []byte, keys []string) ([]byte, bool, error) {
 	if val.Find(p) == nil {
 		return data, false, nil
 	}
+	parentPtr := jsonPointer(keys[:len(keys)-1])
+	trailing := false
+	if parent, ok := val.Find(parentPtr).Value.(*hujson.Object); ok && len(parent.Members) > 0 {
+		trailing = parent.Members[len(parent.Members)-1].Value.AfterExtra != nil
+	}
 	patch, err := json.Marshal([]jsonPatchOp{{Op: "remove", Path: p}})
 	if err != nil {
 		return nil, false, err
 	}
 	if err := val.Patch(patch); err != nil {
 		return nil, false, fmt.Errorf("removing %s: %w", p, err)
+	}
+	if parent, ok := val.Find(parentPtr).Value.(*hujson.Object); ok {
+		if n := len(parent.Members); n > 0 {
+			last := &parent.Members[n-1].Value
+			switch {
+			case trailing && last.AfterExtra == nil:
+				last.AfterExtra = hujson.Extra{}
+			case !trailing && last.AfterExtra != nil:
+				parent.AfterExtra = append(last.AfterExtra, parent.AfterExtra...)
+				last.AfterExtra = nil
+			}
+		} else if blank(parent.AfterExtra) {
+			parent.AfterExtra = nil
+		}
 	}
 	return val.Pack(), true, nil
 }

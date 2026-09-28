@@ -32,12 +32,8 @@ func asJSONMap(t *testing.T, data []byte) map[string]any {
 }
 
 // jsoncFixture has a line comment, a block comment, a trailing comma (after
-// "theme") and an existing server, none of them adjacent to where our entry
-// gets inserted. A trailing comma immediately before the insertion point does
-// not survive a set followed by a remove: hujson tracks "has a trailing
-// comma" only on an object's current last member, so appending a new last
-// member (our entry) strands that flag on the member that used to be last,
-// and a re-parse of the packed bytes has no comma left to recover it from.
+// "theme") and an existing server. TestSetJSONEntryMatchesTheFileLayout
+// covers a trailing comma right where our entry is appended.
 const jsoncFixture = `{
   // keep me
   "mcpServers": {
@@ -430,5 +426,85 @@ func TestSetTOMLTableKeepsCommentAndOtherTable(t *testing.T) {
 	_, removedAgain := removeTOMLTable(stripped, "[mcp_servers.hyperdrop]")
 	if removedAgain {
 		t.Fatal("expected removed to be false when the table is already gone")
+	}
+}
+
+type layoutEntry struct {
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+}
+
+// setJSONEntry lays our entry out like its siblings, in the file's indent
+// unit, and removeJSONEntry gives back the original bytes.
+func TestSetJSONEntryMatchesTheFileLayout(t *testing.T) {
+	entry := layoutEntry{Command: "/apps/hyperdrop", Args: []string{"mcp"}}
+	for _, tc := range []struct{ name, src, want string }{
+		{"two spaces",
+			"{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"/o\"\n    }\n  }\n}\n",
+			"{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"/o\"\n    },\n    \"hyperdrop\": {\n      \"command\": \"/apps/hyperdrop\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}\n"},
+		{"tabs",
+			"{\n\t\"mcpServers\": {\n\t\t\"other\": {\"command\": \"/o\"}\n\t}\n}\n",
+			"{\n\t\"mcpServers\": {\n\t\t\"other\": {\"command\": \"/o\"},\n\t\t\"hyperdrop\": {\n\t\t\t\"command\": \"/apps/hyperdrop\",\n\t\t\t\"args\": [\n\t\t\t\t\"mcp\"\n\t\t\t]\n\t\t}\n\t}\n}\n"},
+		{"trailing commas",
+			"{\n  \"servers\": {\n    \"other\": {\"command\": \"/o\"},\n  },\n}\n",
+			"{\n  \"servers\": {\n    \"other\": {\"command\": \"/o\"},\n    \"hyperdrop\": {\n      \"command\": \"/apps/hyperdrop\",\n      \"args\": [\n        \"mcp\"\n      ]\n    },\n  },\n}\n"},
+		{"new parent",
+			"{\n    \"theme\": \"dark\"\n}\n",
+			"{\n    \"theme\": \"dark\",\n    \"mcpServers\": {\n        \"hyperdrop\": {\n            \"command\": \"/apps/hyperdrop\",\n            \"args\": [\n                \"mcp\"\n            ]\n        }\n    }\n}\n"},
+		{"empty parent",
+			"{\n\t\"mcpServers\": {}\n}\n",
+			"{\n\t\"mcpServers\": {\n\t\t\"hyperdrop\": {\n\t\t\t\"command\": \"/apps/hyperdrop\",\n\t\t\t\"args\": [\n\t\t\t\t\"mcp\"\n\t\t\t]\n\t\t}\n\t}\n}\n"},
+		{"compact",
+			`{"mcpServers":{"other":{"command":"/o"}}}`,
+			`{"mcpServers":{"other":{"command":"/o"},"hyperdrop":{"command":"/apps/hyperdrop","args":["mcp"]}}}`},
+		{"empty file",
+			"",
+			"{\n  \"mcpServers\": {\n    \"hyperdrop\": {\n      \"command\": \"/apps/hyperdrop\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keys := []string{"mcpServers", "hyperdrop"}
+			if strings.Contains(tc.src, "servers\"") && !strings.Contains(tc.src, "mcpServers") {
+				keys[0] = "servers"
+			}
+			out, err := setJSONEntry([]byte(tc.src), keys, entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(out) != tc.want {
+				t.Fatalf("set:\n%s\nwant:\n%s", out, tc.want)
+			}
+			if tc.name == "new parent" || tc.name == "empty file" {
+				return // our key goes, the parent we created stays
+			}
+			back, removed, err := removeJSONEntry(out, keys)
+			if err != nil || !removed {
+				t.Fatalf("remove: %v %v", removed, err)
+			}
+			if string(back) != tc.src {
+				t.Fatalf("round trip:\n%q\nwant:\n%q", back, tc.src)
+			}
+		})
+	}
+}
+
+// Replacing an entry keeps its key where it is and lays the value out at
+// the key's indent.
+func TestSetJSONEntryReplacesInPlace(t *testing.T) {
+	src := "{\n  \"mcpServers\": {\n    \"hyperdrop\": {\"command\": \"/old\"}, // ours\n    \"other\": {\"command\": \"/o\"}\n  }\n}\n"
+	want := "{\n  \"mcpServers\": {\n    \"hyperdrop\": {\n      \"command\": \"/new\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }, // ours\n    \"other\": {\"command\": \"/o\"}\n  }\n}\n"
+	out, err := setJSONEntry([]byte(src), []string{"mcpServers", "hyperdrop"}, layoutEntry{Command: "/new", Args: []string{"mcp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestSetJSONEntryRefusesANonObjectFile(t *testing.T) {
+	_, err := setJSONEntry([]byte(`[1]`), []string{"mcpServers", "hyperdrop"}, layoutEntry{})
+	var ce *CodedError
+	if !errors.As(err, &ce) || ce.Code != "config-unreadable" {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -97,7 +97,8 @@ func TestVSCodeReconnectReplacesTheEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := readFile(t, path)
-	if !strings.Contains(got, `"hyperdrop": {"type":"stdio","command":"`+desktopServer.Bin+`","args":["mcp"]}`) ||
+	ent := jsonEntryIn(t, path, "servers", "hyperdrop")
+	if ent["type"] != "stdio" || ent["command"] != desktopServer.Bin ||
 		!strings.Contains(got, "// my servers") || strings.Contains(got, "/old") {
 		t.Fatalf("file %s", got)
 	}

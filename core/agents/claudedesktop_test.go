@@ -41,8 +41,8 @@ func TestClaudeDesktopWindowsMSIXPath(t *testing.T) {
 	if err := Apply(context.Background(), e, desktopServer, c); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(readFile(t, want), `"hyperdrop":{"command":`) {
-		t.Fatal("entry not written to the MSIX config")
+	if got := jsonEntryIn(t, want, "mcpServers", "hyperdrop"); got["command"] != desktopServer.Bin {
+		t.Fatalf("entry not written to the MSIX config: %v", got)
 	}
 	if c.Restart != "Quit Claude Desktop fully and reopen it" {
 		t.Fatalf("restart %q", c.Restart)
@@ -67,7 +67,8 @@ func TestClaudeDesktopConnectAndDisconnect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantEntry := `"` + s.Name + `":{"command":"` + s.Bin + `","args":["mcp"]}`
+		wantEntry := `"` + s.Name + `": {` + "\n" + `  "command": "` + s.Bin + `",` + "\n" +
+			`  "args": [` + "\n" + `    "mcp"` + "\n" + `  ]` + "\n" + `}`
 		if c.How != HowConfig || c.File != path || c.Display != path || c.Entry != wantEntry ||
 			!c.Backup || c.Sum == "" || c.Restart != "Quit Claude Desktop (⌘Q) and reopen it" {
 			t.Fatalf("change %+v", c)
@@ -76,7 +77,7 @@ func TestClaudeDesktopConnectAndDisconnect(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := readFile(t, path)
-		if !strings.Contains(got, wantEntry) || !strings.Contains(got, "// mine") {
+		if e := jsonEntryIn(t, path, "mcpServers", s.Name); e["command"] != s.Bin || !strings.Contains(got, "// mine") {
 			t.Fatalf("file:\n%s", got)
 		}
 		if b := backups(t, path); len(b) != 1 || readFile(t, b[0]) != original {

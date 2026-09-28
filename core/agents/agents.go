@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -118,7 +119,7 @@ type Change struct {
 	Command       []string `json:"command,omitempty"` // the argv run (cli); a remove before it shows only in Display
 	Display       string   `json:"display"`           // the shell-quoted command line, the link, or the file path
 	File          string   `json:"file,omitempty"`    // the file edited (config), or the file the agent's CLI writes
-	Entry         string   `json:"entry,omitempty"`   // the exact entry text written (JSON or TOML)
+	Entry         string   `json:"entry,omitempty"`   // the entry written (JSON or TOML); a JSON entry takes its file's indent when written
 	Backup        bool     `json:"backup,omitempty"`  // Apply writes a backup first
 	Restart       string   `json:"restart"`           // the step after, for the agent to load the change
 	AsksToConfirm bool     `json:"asksToConfirm,omitempty"`
@@ -231,15 +232,24 @@ func notInstalled(a agent) error {
 	return &CodedError{Code: "not-installed", Message: fmt.Sprintf("%s was not found on this computer", a.name())}
 }
 
-// Apply re-plans c's agent and operation and carries it out. A config edit
-// is refused with "config-changed" when the file differs from the one c was
-// planned against (c.Sum), and writes nothing then. A CLI step runs with a
-// 60 s limit and a failure answers "command-failed" with the output's last
-// line. A link is handed to OpenURL once.
+// Apply re-plans c's agent and operation and carries it out only when the
+// fresh plan is the change the person was shown (How, Display, File, Entry,
+// Command and the config's Sum all equal); otherwise it answers
+// "config-changed" and runs, writes and opens nothing. CLI steps run with a
+// 60 s limit each and a failure answers "command-failed" with the output's
+// last line. A link is handed to OpenURL once.
 func Apply(ctx context.Context, e Env, s Server, c Change) error {
 	p, err := plan(e, s, c.Agent, c.Op)
 	if err != nil {
 		return err
+	}
+	if !sameChange(p.Change, c) {
+		what := agentName(c.Agent)
+		if c.How == HowConfig && c.File != "" {
+			what = c.File
+		}
+		return &CodedError{Code: "config-changed",
+			Message: fmt.Sprintf("%s changed since this change was shown; review it again", what)}
 	}
 	if p.Display == nothingToRemove {
 		return nil
@@ -249,8 +259,13 @@ func Apply(ctx context.Context, e Env, s Server, c Change) error {
 		if e.Run == nil {
 			return fmt.Errorf("no command runner")
 		}
-		for _, step := range p.steps {
+		for i, step := range p.steps {
 			if err := runStep(ctx, e, step); err != nil {
+				if i > 0 {
+					// Every step before the last removes the previous entry.
+					ce := err.(*CodedError)
+					ce.Message = "the previous entry was removed, then " + ce.Message
+				}
 				return err
 			}
 		}
@@ -261,10 +276,6 @@ func Apply(ctx context.Context, e Env, s Server, c Change) error {
 		}
 		return e.OpenURL(p.Display)
 	case HowConfig:
-		if p.Sum != c.Sum {
-			return &CodedError{Code: "config-changed",
-				Message: fmt.Sprintf("%s changed since the change was planned; review it again", p.File)}
-		}
 		if !p.Backup && p.snap.Exists {
 			return nil // the file already holds exactly this
 		}
@@ -272,6 +283,19 @@ func Apply(ctx context.Context, e Env, s Server, c Change) error {
 		return err
 	}
 	return fmt.Errorf("%s cannot be applied", p.How)
+}
+
+// sameChange reports whether a fresh plan is the change c describes.
+func sameChange(p, c Change) bool {
+	return p.How == c.How && p.Display == c.Display && p.File == c.File && p.Entry == c.Entry &&
+		p.Sum == c.Sum && slices.Equal(p.Command, c.Command)
+}
+
+func agentName(id string) string {
+	if a, err := find(id); err == nil {
+		return a.name()
+	}
+	return id
 }
 
 func runStep(ctx context.Context, e Env, argv []string) error {
@@ -285,7 +309,7 @@ func runStep(ctx context.Context, e Env, argv []string) error {
 	if msg == "" {
 		msg = err.Error()
 	}
-	return &CodedError{Code: "command-failed", Message: fmt.Sprintf("%s: %s", shellJoin(argv), msg)}
+	return &CodedError{Code: "command-failed", Message: fmt.Sprintf("%s failed: %s", shellJoin(argv), msg)}
 }
 
 func lastLine(s string) string {
@@ -412,9 +436,9 @@ func jsonConfigPlan(a agent, e Env, s Server, op string, value any, restart stri
 	var entry string
 	if op == opConnect {
 		out, err = setJSONEntry(data, keys, value)
-		raw, _ := json.Marshal(value)
+		raw, _ := json.MarshalIndent(value, "", "  ")
 		name, _ := json.Marshal(keys[len(keys)-1])
-		entry = string(name) + ":" + string(raw)
+		entry = string(name) + ": " + string(raw)
 	} else {
 		out, _, err = removeJSONEntry(data, keys)
 	}

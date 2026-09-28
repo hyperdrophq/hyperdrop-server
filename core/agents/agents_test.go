@@ -210,3 +210,15 @@ func TestDefaultEnvFillsEverySeam(t *testing.T) {
 		t.Fatalf("env %+v", e)
 	}
 }
+
+// jsonEntryIn reads the object at keys from a JSONC file.
+func jsonEntryIn(t *testing.T, path string, keys ...string) map[string]any {
+	t.Helper()
+	var cur any = asJSONMap(t, []byte(readFile(t, path)))
+	for _, k := range keys {
+		m, _ := cur.(map[string]any)
+		cur = m[k]
+	}
+	m, _ := cur.(map[string]any)
+	return m
+}

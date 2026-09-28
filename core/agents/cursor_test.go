@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,49 @@ func TestCursorDisconnectRemovesOnlyOurKey(t *testing.T) {
 	got := readFile(t, path)
 	if strings.Contains(got, "hyperdrop-server-management") || !strings.Contains(got, `"other": {"command": "/o"}`) {
 		t.Fatalf("file %s", got)
+	}
+}
+
+// The link's config is ASCII-only JSON with every character that could turn
+// into '+' or '/' in base64 escaped, so no URL parser can misread it.
+func TestCursorLinkConfigHasNoPlusOrSlash(t *testing.T) {
+	bins := []string{
+		"/Users/me/~apps/hyperdrop",
+		"/Users/王/x/hyperdrop",
+		`C:\PROGRA~1\x\hyperdrop.exe`,
+		"/a?b/c>d/e\x7ff/😀/hyperdrop",
+	}
+	for c := rune(0x20); c < 0x7f; c++ {
+		bins = append(bins, "/x/"+strings.Repeat(string(c), 3)+"/y"+string(c)+"z/hyperdrop")
+	}
+	for _, bin := range bins {
+		e, _ := testEnv(t)
+		mkdir(t, filepath.Join(e.Home, ".cursor"))
+		s := desktopServer
+		s.Bin = bin
+		c, err := Plan(e, s, "cursor", "connect")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, config, ok := strings.Cut(c.Display, "&config=")
+		if !ok || strings.ContainsAny(config, "+/") {
+			t.Fatalf("%q: config %q", bin, config)
+		}
+		raw, err := base64.StdEncoding.DecodeString(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil || got.Command != bin || len(got.Args) != 1 || got.Args[0] != "mcp" {
+			t.Fatalf("%q decodes to %+v (%v): %s", bin, got, err, raw)
+		}
+		for _, b := range raw {
+			if b >= 0x80 {
+				t.Fatalf("%q: non-ASCII byte in %s", bin, raw)
+			}
+		}
 	}
 }
