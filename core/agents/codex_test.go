@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -273,5 +274,47 @@ func TestCodexRefusesAnEditThatDoesNotCheckOut(t *testing.T) {
 		if got := readFile(t, codexPath(e)); got != tc.existing || len(backups(t, codexPath(e))) != 0 {
 			t.Fatalf("%s: file touched:\n%s", tc.name, got)
 		}
+	}
+}
+
+// A config file that is a symlink (a dotfiles repo) stays one: connect and
+// disconnect edit the file it points at, with the backups beside that
+// file. A link to a missing file is refused rather than replaced.
+func TestCodexEditsThroughASymlink(t *testing.T) {
+	e, _ := testEnv(t)
+	target := filepath.Join(t.TempDir(), "dotfiles", "codex.toml")
+	writeFile(t, target, "model = \"o4\"\n")
+	mkdir(t, filepath.Join(e.Home, ".codex"))
+	if err := os.Symlink(target, codexPath(e)); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"connect", "disconnect"} {
+		c, err := Plan(e, desktopServer, "codex", op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Apply(context.Background(), e, desktopServer, c); err != nil {
+			t.Fatal(err)
+		}
+		if dest, err := os.Readlink(codexPath(e)); err != nil || dest != target {
+			t.Fatalf("%s: link %q %v", op, dest, err)
+		}
+		if has := strings.Contains(readFile(t, target), "[mcp_servers.hyperdrop]"); has != (op == "connect") {
+			t.Fatalf("%s: target:\n%s", op, readFile(t, target))
+		}
+	}
+	if b := backups(t, target); len(b) != 2 || readFile(t, b[0]) != "model = \"o4\"\n" {
+		t.Fatalf("backups beside the target %v", b)
+	}
+	if b := backups(t, codexPath(e)); len(b) != 0 {
+		t.Fatalf("backups beside the link %v", b)
+	}
+
+	os.Remove(target)
+	if _, err := Plan(e, desktopServer, "codex", "connect"); codeOf(err) != "config-unreadable" {
+		t.Fatalf("dangling link: err = %v", err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Fatalf("dangling link target written: %v", err)
 	}
 }

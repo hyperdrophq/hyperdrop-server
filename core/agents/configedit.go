@@ -31,10 +31,14 @@ type Snapshot struct {
 
 // readConfig reads path together with a Snapshot of what was read, so a
 // later writeChecked can tell whether the file moved under us. A missing
-// file is not an error: Snapshot.Exists is false and data is nil.
+// file is not an error: Snapshot.Exists is false and data is nil. A symlink
+// to a missing file is an error, so the link is never replaced by a file.
 func readConfig(path string) ([]byte, Snapshot, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		if dest, lerr := os.Readlink(path); lerr == nil {
+			return nil, Snapshot{Path: path}, fmt.Errorf("it links to %s, which is missing", dest)
+		}
 		return nil, Snapshot{Path: path}, nil
 	}
 	if err != nil {
@@ -403,9 +407,11 @@ func removeTOMLTable(content string, keys []string) (string, bool) {
 // existence or hash differs from snap; otherwise it writes a backup when the
 // file existed, then writes data to a temp file in the same directory (the
 // old file's mode, 0600 for a new file, parent dirs 0700) and renames it
-// into place. backup is "" when no file existed to back up. The temp file is
-// removed on any failure after it is created, so a failed chmod or rename
-// leaves nothing behind.
+// into place. When snap.Path is a symlink, the file it resolves to is the
+// one written, with the backup and the temp file beside it, so the link
+// stays a link. backup is "" when no file existed to back up. The temp file
+// is removed on any failure after it is created, so a failed chmod or
+// rename leaves nothing behind.
 func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 	cur, err := os.ReadFile(snap.Path)
 	exists := err == nil
@@ -416,24 +422,30 @@ func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 		return "", &CodedError{Code: "config-changed", Message: fmt.Sprintf("%s changed since it was read", snap.Path)}
 	}
 
+	target := snap.Path
+	if li, err := os.Lstat(snap.Path); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		if target, err = filepath.EvalSymlinks(snap.Path); err != nil {
+			return "", err
+		}
+	}
 	mode := os.FileMode(0o600)
 	if exists {
-		if fi, err := os.Stat(snap.Path); err == nil {
+		if fi, err := os.Stat(target); err == nil {
 			mode = fi.Mode().Perm()
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(snap.Path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return "", err
 	}
 
 	var backup string
 	if exists {
-		if backup, err = writeBackup(snap.Path+".hyperdrop-backup-"+now.Format("20060102-150405"), cur); err != nil {
+		if backup, err = writeBackup(target+".hyperdrop-backup-"+now.Format("20060102-150405"), cur); err != nil {
 			return "", err
 		}
 	}
 
-	tmp := snap.Path + ".hyperdrop-tmp"
+	tmp := target + ".hyperdrop-tmp"
 	if err := os.WriteFile(tmp, data, mode); err != nil {
 		os.Remove(tmp)
 		return backup, err
@@ -442,7 +454,7 @@ func writeChecked(snap Snapshot, data []byte, now time.Time) (string, error) {
 		os.Remove(tmp)
 		return backup, err
 	}
-	if err := renameFile(tmp, snap.Path); err != nil {
+	if err := renameFile(tmp, target); err != nil {
 		os.Remove(tmp)
 		return backup, err
 	}
