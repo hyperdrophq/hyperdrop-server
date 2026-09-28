@@ -46,6 +46,18 @@ func (e *HostKeyChangedError) Error() string {
 		"remove its line from %s and try again.", e.Host, e.Expected, e.Got, e.Path)
 }
 
+// ErrHostKeyMismatch marks a dial refused because the host presented a key
+// other than the pinned fingerprint (HostKeys.Pin); detect it with
+// errors.Is.
+var ErrHostKeyMismatch = errors.New("host key does not match the pinned fingerprint")
+
+// pinError is a pin mismatch: its sentence names both fingerprints and it
+// unwraps to ErrHostKeyMismatch.
+type pinError struct{ msg string }
+
+func (e *pinError) Error() string { return e.msg }
+func (e *pinError) Unwrap() error { return ErrHostKeyMismatch }
+
 // HostKeys verifies SSH host keys against a known_hosts file, learning a
 // host's key on first contact.
 type HostKeys struct {
@@ -110,7 +122,7 @@ func (h *HostKeys) Callback(host string, port int) ssh.HostKeyCallback {
 		addr := hostLine(host, port)
 
 		if h.Pin != "" && !strings.EqualFold(h.Pin, fp) {
-			return fmt.Errorf("host key for %s is %s, but %s was required", addr, fp, h.Pin)
+			return &pinError{msg: fmt.Sprintf("host key for %s is %s, but %s was required", addr, fp, h.Pin)}
 		}
 
 		h.mu.Lock()

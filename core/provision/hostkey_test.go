@@ -158,6 +158,22 @@ func TestPinnedFingerprintMustMatchOnFirstContact(t *testing.T) {
 	}
 }
 
+// A pin mismatch is detectable with errors.Is, so a front end can give it a
+// machine code, and it keeps its sentence naming both fingerprints.
+func TestAPinMismatchIsErrHostKeyMismatch(t *testing.T) {
+	key, other := testHostKey(t), testHostKey(t)
+	hk := newHostKeys(t)
+	hk.Pin = ssh.FingerprintSHA256(other)
+	err := hk.Callback("203.0.113.9", 22)("203.0.113.9:22", testAddr(t, "203.0.113.9", 22), key)
+	if !errors.Is(err, ErrHostKeyMismatch) {
+		t.Fatalf("err = %v (%T), want ErrHostKeyMismatch", err, err)
+	}
+	want := "host key for 203.0.113.9 is " + ssh.FingerprintSHA256(key) + ", but " + ssh.FingerprintSHA256(other) + " was required"
+	if err.Error() != want {
+		t.Errorf("message = %q, want %q", err.Error(), want)
+	}
+}
+
 // A rebuilt server is a legitimate, ordinary event: same address, new host
 // key. Without a way through, the only remedy is hand-editing known_hosts,
 // which is a poor answer for something an operator does on purpose. An
