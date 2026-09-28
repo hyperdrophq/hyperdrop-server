@@ -29,6 +29,9 @@ func (cursor) detect(e Env) (string, bool) {
 func (cursor) entryPath(e Env) string      { return filepath.Join(e.Home, ".cursor", "mcp.json") }
 func (cursor) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
 
+// restart is empty: Cursor loads a changed mcp.json by itself.
+func (cursor) restart(Env) string { return "" }
+
 func (c cursor) plan(e Env, s Server, op string) (planned, error) {
 	if op == opConnect {
 		ent, err := readEntry(e, s, c)

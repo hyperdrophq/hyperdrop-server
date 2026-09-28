@@ -27,6 +27,10 @@ func (pi) detect(e Env) (string, bool) {
 func (pi) entryPath(e Env) string      { return filepath.Join(e.Home, ".pi", "agent", "mcp.json") }
 func (pi) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
 
+// restart is empty: Pi's MCP client name is not known here, so no use of
+// it is ever recorded to clear a restart step.
+func (pi) restart(Env) string { return "" }
+
 func (p pi) plan(Env, Server, string) (planned, error) {
 	return planned{}, &CodedError{Code: "manual-only", Message: fmt.Sprintf("%s is connected by hand", p.name())}
 }

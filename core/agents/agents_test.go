@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,10 +32,18 @@ var setupServer = Server{
 
 // recorder captures every command Run and every link OpenURL receives.
 type recorder struct {
+	mu     sync.Mutex
 	runs   [][]string
 	opened []string
 	out    []byte
 	err    error
+}
+
+// allRuns is every command run so far.
+func (r *recorder) allRuns() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.runs)
 }
 
 var errNotFound = errors.New("not found")
@@ -49,6 +59,8 @@ func testEnv(t *testing.T) (Env, *recorder) {
 		Home:     t.TempDir(),
 		LookPath: func(string) (string, error) { return "", errNotFound },
 		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
 			rec.runs = append(rec.runs, append([]string{name}, args...))
 			return rec.out, rec.err
 		},
@@ -139,7 +151,7 @@ func TestListStateFromTheEntry(t *testing.T) {
 		states[st.ID] = st
 	}
 	for id, want := range map[string]string{
-		"cursor": "written", "codex": "written", "claude-code": "not-connected",
+		"cursor": "needs-repair", "codex": "needs-repair", "claude-code": "not-connected",
 		"claude-desktop": "not-connected", "vscode": "not-connected",
 		"gemini": "not-connected", "pi": "manual",
 	} {
@@ -161,13 +173,13 @@ func TestListStateFromTheEntry(t *testing.T) {
 	}
 }
 
-func TestListPiWithOurEntryReadsWritten(t *testing.T) {
+func TestListPiWithOurEntryLeavesManual(t *testing.T) {
 	e, _ := testEnv(t)
 	writeFile(t, filepath.Join(e.Home, ".pi", "agent", "mcp.json"),
 		`{"mcpServers":{"hyperdrop-server-management":{"command":"/x","args":["mcp"]}}}`)
 	for _, st := range List(context.Background(), e, setupServer) {
-		if st.ID == "pi" && st.State != "written" {
-			t.Fatalf("pi with our entry reads %q", st.State)
+		if st.ID == "pi" && st.State != "needs-repair" {
+			t.Fatalf("pi with our entry pointing at a missing command reads %q", st.State)
 		}
 	}
 	for _, st := range List(context.Background(), e, desktopServer) {
@@ -206,7 +218,7 @@ func mustJSON(t *testing.T, v any) string {
 func TestDefaultEnvFillsEverySeam(t *testing.T) {
 	e := DefaultEnv("/cfg/mcp-clients.json")
 	if e.GOOS != runtime.GOOS || e.UsePath != "/cfg/mcp-clients.json" || e.sysRoot != "" ||
-		e.LookPath == nil || e.Run == nil || e.OpenURL == nil || e.Now == nil {
+		e.LookPath == nil || e.Run == nil || e.OpenURL == nil || e.Now == nil || e.CheckServer == nil {
 		t.Fatalf("env %+v", e)
 	}
 }

@@ -40,6 +40,10 @@ type Env struct {
 	OpenURL      func(string) error
 	Now          func() time.Time
 	UsePath      string // the MCP server's client-use record; "" disables "used"
+	// CheckServer starts command with args as an MCP server and answers nil
+	// when it initializes and lists at least one tool; nil skips the check,
+	// so an entry is never reported verified.
+	CheckServer func(ctx context.Context, command string, args []string) error
 
 	// sysRoot prefixes the fixed system paths detection probes
 	// (/Applications, /opt/homebrew/bin, /usr/local/bin); "" is the real root.
@@ -60,9 +64,10 @@ func DefaultEnv(usePath string) Env {
 		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, name, args...).CombinedOutput()
 		},
-		OpenURL: func(u string) error { return openURL(runtime.GOOS, u) },
-		Now:     time.Now,
-		UsePath: usePath,
+		OpenURL:     func(u string) error { return openURL(runtime.GOOS, u) },
+		Now:         time.Now,
+		UsePath:     usePath,
+		CheckServer: checkServer,
 	}
 }
 
@@ -156,6 +161,9 @@ type agent interface {
 	// entryKeys locate our entry in that file: JSON object keys, or for a
 	// TOML file the table's dotted name.
 	entryKeys(s Server) []string
+	// restart is the step after a connect for the agent to start the
+	// server; "" when it needs none.
+	restart(e Env) string
 	plan(e Env, s Server, op string) (planned, error)
 }
 
@@ -317,30 +325,6 @@ func lastLine(s string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// List reports every agent's row, in registry order, from its entry alone.
-func List(ctx context.Context, e Env, s Server) []Status {
-	out := make([]Status, 0, len(registry()))
-	for _, a := range registry() {
-		_, installed := a.detect(e)
-		st := Status{ID: a.id(), Name: a.name(), How: a.how(), Installed: installed,
-			ConfigPath: a.entryPath(e), AsksToConfirm: asksToConfirm(a),
-			State: "not-connected"}
-		if a.how() == HowManual {
-			st.State = "manual"
-			st.Snippet = manualSnippet(a, e, s)
-		}
-		ent, err := readEntry(e, s, a)
-		switch {
-		case err != nil:
-			st.Detail = err.Error()
-		case ent.found:
-			st.State = "written"
-		}
-		out = append(out, st)
-	}
-	return out
-}
-
 // asksToConfirm reports the agents that ask the person to confirm a new
 // server themselves: Cursor's install link and VS Code's trust prompt.
 func asksToConfirm(a agent) bool {
@@ -469,6 +453,7 @@ func namePath(err error, path string) error {
 type entryState struct {
 	found   bool
 	command string
+	args    []string
 }
 
 // readEntry reads our entry from the agent's file. A missing file holds no
@@ -495,13 +480,13 @@ func readEntry(e Env, s Server, a agent) (entryState, error) {
 	v.Standardize()
 	var ent mcpEntry
 	_ = json.Unmarshal(v.Pack(), &ent)
-	return entryState{found: true, command: ent.Command}, nil
+	return entryState{found: true, command: ent.Command, args: ent.Args}, nil
 }
 
 // tomlHeader is the table header for dotted keys, e.g. [mcp_servers.hyperdrop].
 func tomlHeader(keys []string) string { return "[" + strings.Join(keys, ".") + "]" }
 
-// tomlEntry finds header in content and reads its command.
+// tomlEntry finds header in content and reads its command and args.
 func tomlEntry(content, header string) entryState {
 	var st entryState
 	in := false
@@ -515,8 +500,16 @@ func tomlEntry(content, header string) entryState {
 			break
 		}
 		if in {
-			if k, v, ok := strings.Cut(t, "="); ok && strings.TrimSpace(k) == "command" {
-				st.command = tomlUnquote(strings.TrimSpace(v))
+			k, v, ok := strings.Cut(t, "=")
+			switch strings.TrimSpace(k) {
+			case "command":
+				if ok {
+					st.command = tomlUnquote(strings.TrimSpace(v))
+				}
+			case "args":
+				if ok {
+					st.args = tomlStrings(strings.TrimSpace(v))
+				}
 			}
 		}
 	}
@@ -541,6 +534,35 @@ func tomlQuote(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// tomlStrings reads a one-line TOML array of basic or literal strings, such
+// as ["mcp", 'x'].
+func tomlStrings(v string) []string {
+	if !strings.HasPrefix(v, "[") {
+		return nil
+	}
+	out := []string{}
+	for i := 1; i < len(v); i++ {
+		switch c := v[i]; c {
+		case ']':
+			return out
+		case '"', '\'':
+			end := i + 1
+			for end < len(v) && v[end] != c {
+				if c == '"' && v[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			if end >= len(v) {
+				return out
+			}
+			out = append(out, tomlUnquote(v[i:end+1]))
+			i = end
+		}
+	}
+	return out
 }
 
 // tomlUnquote reads a TOML basic or literal string value; anything else is

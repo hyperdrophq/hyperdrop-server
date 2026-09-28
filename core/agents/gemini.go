@@ -18,9 +18,10 @@ func (gemini) detect(e Env) (string, bool) {
 
 func (gemini) entryPath(e Env) string      { return filepath.Join(e.Home, ".gemini", "settings.json") }
 func (gemini) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
+func (gemini) restart(Env) string          { return "Start a new Gemini CLI session" }
 
 func (g gemini) plan(e Env, s Server, op string) (planned, error) {
-	const restart = "Start a new Gemini CLI session"
+	restart := g.restart(e)
 	if op == opDisconnect {
 		return cliPlan(g, e, g.entryPath(e), restart, []string{"mcp", "remove", "-s", "user", s.Name})
 	}

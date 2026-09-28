@@ -20,14 +20,14 @@ func (claudeCode) detect(e Env) (string, bool) {
 func (claudeCode) entryPath(e Env) string      { return filepath.Join(e.Home, ".claude.json") }
 func (claudeCode) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
 
-const claudeCodeRestart = "Start a new Claude Code session or run /mcp"
+func (claudeCode) restart(Env) string { return "Start a new Claude Code session or run /mcp" }
 
 // plan connects with `claude mcp add`, which refuses a name already there,
 // so a connect over an existing entry removes it first.
 func (c claudeCode) plan(e Env, s Server, op string) (planned, error) {
 	remove := []string{"mcp", "remove", "--scope", "user", s.Name}
 	if op == opDisconnect {
-		return cliPlan(c, e, c.entryPath(e), claudeCodeRestart, remove)
+		return cliPlan(c, e, c.entryPath(e), c.restart(e), remove)
 	}
 	add := append([]string{"mcp", "add", "--scope", "user", s.Name, "--", s.Bin}, argsOf(s)...)
 	ent, err := readEntry(e, s, c)
@@ -35,7 +35,7 @@ func (c claudeCode) plan(e Env, s Server, op string) (planned, error) {
 		return planned{}, err
 	}
 	if ent.found {
-		return cliPlan(c, e, c.entryPath(e), claudeCodeRestart, remove, add)
+		return cliPlan(c, e, c.entryPath(e), c.restart(e), remove, add)
 	}
-	return cliPlan(c, e, c.entryPath(e), claudeCodeRestart, add)
+	return cliPlan(c, e, c.entryPath(e), c.restart(e), add)
 }

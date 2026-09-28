@@ -24,6 +24,7 @@ func (codex) detect(e Env) (string, bool) {
 
 func (codex) entryPath(e Env) string      { return filepath.Join(codexHome(e), "config.toml") }
 func (codex) entryKeys(s Server) []string { return []string{"mcp_servers", s.Name} }
+func (codex) restart(Env) string          { return "Start a new Codex session" }
 
 // body is the table's lines after its header.
 func (codex) body(s Server) []string {
@@ -53,5 +54,5 @@ func (c codex) plan(e Env, s Server, op string) (planned, error) {
 	} else {
 		out, _ = removeTOMLTable(string(data), header)
 	}
-	return configPlanned(snap, data, []byte(out), entry, "Start a new Codex session"), nil
+	return configPlanned(snap, data, []byte(out), entry, c.restart(e)), nil
 }

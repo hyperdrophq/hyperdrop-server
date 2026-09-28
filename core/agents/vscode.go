@@ -27,7 +27,7 @@ func (vscode) detect(e Env) (string, bool) {
 func (vscode) entryPath(e Env) string      { return filepath.Join(vscodeUserDir(e), "mcp.json") }
 func (vscode) entryKeys(s Server) []string { return []string{"servers", s.Name} }
 
-const vscodeRestart = "Trust the server when VS Code asks"
+func (vscode) restart(Env) string { return "Trust the server when VS Code asks" }
 
 // vscodeEntry is the stdio entry VS Code's mcp.json holds.
 type vscodeEntry struct {
@@ -48,11 +48,11 @@ func (v vscode) plan(e Env, s Server, op string) (planned, error) {
 				Command string   `json:"command"`
 				Args    []string `json:"args"`
 			}{s.Name, s.Bin, argsOf(s)})
-			p, err := cliPlan(v, e, v.entryPath(e), vscodeRestart, []string{"--add-mcp", string(arg)})
+			p, err := cliPlan(v, e, v.entryPath(e), v.restart(e), []string{"--add-mcp", string(arg)})
 			p.AsksToConfirm = true
 			return p, err
 		}
-		p, err := jsonConfigPlan(v, e, s, op, vscodeEntry{Type: "stdio", Command: s.Bin, Args: argsOf(s)}, vscodeRestart)
+		p, err := jsonConfigPlan(v, e, s, op, vscodeEntry{Type: "stdio", Command: s.Bin, Args: argsOf(s)}, v.restart(e))
 		p.AsksToConfirm = true
 		return p, err
 	}

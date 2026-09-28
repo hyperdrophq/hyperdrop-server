@@ -22,10 +22,13 @@ func (claudeDesktop) entryPath(e Env) string {
 }
 func (claudeDesktop) entryKeys(s Server) []string { return []string{"mcpServers", s.Name} }
 
-func (c claudeDesktop) plan(e Env, s Server, op string) (planned, error) {
-	restart := "Quit Claude Desktop fully and reopen it"
+func (claudeDesktop) restart(e Env) string {
 	if e.GOOS == "darwin" {
-		restart = "Quit Claude Desktop (⌘Q) and reopen it"
+		return "Quit Claude Desktop (⌘Q) and reopen it"
 	}
-	return jsonConfigPlan(c, e, s, op, entryOf(s), restart)
+	return "Quit Claude Desktop fully and reopen it"
+}
+
+func (c claudeDesktop) plan(e Env, s Server, op string) (planned, error) {
+	return jsonConfigPlan(c, e, s, op, entryOf(s), c.restart(e))
 }
