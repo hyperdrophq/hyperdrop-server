@@ -104,6 +104,23 @@ func TestChangedHostKeyIsRefused(t *testing.T) {
 	}
 }
 
+// A changed key's sentence sends the reader to Server Management to confirm the
+// new key, and never to editing known_hosts by hand.
+func TestAChangedHostKeySaysToConfirmTheNewKeyInServerSetup(t *testing.T) {
+	err := &HostKeyChangedError{Host: "203.0.113.9:22", Expected: "SHA256:old", Got: "SHA256:new", Path: "/home/me/known_hosts"}
+	msg := err.Error()
+	for _, want := range []string{"203.0.113.9:22", "SHA256:old", "SHA256:new", "Server Management", "Check on the server's row"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the message does not name %q: %q", want, msg)
+		}
+	}
+	for _, bad := range []string{"/home/me/known_hosts", "remove its line"} {
+		if strings.Contains(msg, bad) {
+			t.Errorf("the message names %q: %q", bad, msg)
+		}
+	}
+}
+
 // Two servers must not share a record.
 func TestDifferentHostsAreRecordedSeparately(t *testing.T) {
 	hk := newHostKeys(t)

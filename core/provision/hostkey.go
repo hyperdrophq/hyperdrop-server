@@ -32,7 +32,11 @@ import (
 
 // HostKeyChangedError is returned when a host presents a different key than
 // the one recorded for it. It is deliberately its own type: this is the one
-// SSH failure that must never be retried or shrugged off.
+// SSH failure that must never be retried or shrugged off. Path is the
+// known_hosts file holding the recorded key. The sentence sends the reader
+// to Server Management, where a person confirms a rebuilt box's new key (Check on
+// its row shows the key and asks), so the record changes in known_hosts and
+// on the row together.
 type HostKeyChangedError struct {
 	Host     string
 	Expected string
@@ -42,8 +46,9 @@ type HostKeyChangedError struct {
 
 func (e *HostKeyChangedError) Error() string {
 	return fmt.Sprintf("host key changed for %s\n  expected %s\n  got      %s\n"+
-		"Refusing to send credentials. If you rebuilt this server on purpose, "+
-		"remove its line from %s and try again.", e.Host, e.Expected, e.Got, e.Path)
+		"Refusing to send credentials. If this server was rebuilt on purpose, "+
+		"confirm its new key in HyperDrop Server Management: Check on the server's row "+
+		"shows the key it now presents and asks whether to trust it.", e.Host, e.Expected, e.Got)
 }
 
 // ErrHostKeyMismatch marks a dial refused because the host presented a key
