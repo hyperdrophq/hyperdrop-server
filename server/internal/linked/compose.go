@@ -71,12 +71,7 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 		if err != nil {
 			continue
 		}
-		st, err := root.Stat(sub)
-		if err != nil {
-			root.Close()
-			continue
-		}
-		entries, more, err := Walk(root, sub, max-len(l.Entries))
+		entries, more, err := walkSource(root, sub, max-len(l.Entries))
 		root.Close()
 		if err != nil {
 			continue
@@ -94,7 +89,7 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 			l.State[spec.Path] = SourceState{Fixed: spec.Fixed != nil, Hidden: len(entries) - len(shown)}
 			entries = shown
 		}
-		if len(specs) > 1 && st.IsDir() {
+		if len(specs) > 1 && sub == "." {
 			base := path.Base(spec.Path) + "/"
 			for i := range entries {
 				entries[i].Rel = base + entries[i].Rel
@@ -103,6 +98,21 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 		l.Entries = append(l.Entries, entries...)
 	}
 	return l, readable
+}
+
+// Roots.Open encodes the established boundary in sub: "." is a directory
+// root; any other value is ONE file within its parent. Never reclassify that
+// file as a directory after a replacement, which would walk a new folder
+// using its parent's broader confinement boundary.
+func walkSource(root *os.Root, sub string, max int) ([]Entry, bool, error) {
+	if sub == "." {
+		return Walk(root, sub, max)
+	}
+	info, err := root.Lstat(sub)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false, os.ErrNotExist
+	}
+	return []Entry{{Rel: sub, Size: info.Size(), ModTime: info.ModTime()}}, false, nil
 }
 
 // resolve answers the spec rel belongs to and the path inside that source.
@@ -153,11 +163,14 @@ func Collides(roots *Roots, specs []SourceSpec, prefixed bool, rel string) bool 
 		return false
 	}
 	defer root.Close()
-	st, err := root.Stat(sub)
+	st, err := root.Lstat(sub)
 	if err != nil {
 		return false
 	}
-	if !st.IsDir() {
+	if sub != "." {
+		if !st.Mode().IsRegular() {
+			return false
+		}
 		if prefixed {
 			return true // below a file source's name
 		}
@@ -206,12 +219,15 @@ func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os
 			root.Close()
 		}
 	}()
-	st, err := root.Stat(sub)
+	st, err := root.Lstat(sub)
 	if err != nil {
 		return nil, nil, nil, os.ErrNotExist
 	}
 	target := path.Join(sub, inner)
-	if !st.IsDir() {
+	if sub != "." {
+		if !st.Mode().IsRegular() {
+			return nil, nil, nil, os.ErrNotExist
+		}
 		// A source that is one FILE lists under its base name, which is the
 		// only relpath it can serve: naming it is what the share is for. A
 		// prefixed share spent that name on the first segment.
@@ -236,7 +252,7 @@ func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os
 		return nil, nil, nil, os.ErrNotExist
 	}
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
+	if err != nil || !fi.Mode().IsRegular() || (sub != "." && !os.SameFile(st, fi)) {
 		f.Close()
 		return nil, nil, nil, os.ErrNotExist
 	}

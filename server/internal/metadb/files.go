@@ -24,14 +24,14 @@ type CommitInput struct {
 
 // shareHead is the part of a share the write paths consult before touching files.
 type shareHead struct {
-	owner    string
-	inbox    bool
-	text     bool
-	closed   bool
-	maxBytes int64
-	maxFiles int
-	bytes    int64
-	files    int
+	owner     string
+	inbox     bool
+	text      bool
+	closed    bool
+	maxBytes  int64
+	maxFiles  int
+	bytes     int64
+	committed int
 }
 
 func readHead(tx *sql.Tx, id string) (shareHead, error) {
@@ -39,8 +39,8 @@ func readHead(tx *sql.Tx, id string) (shareHead, error) {
 		return shareHead{}, ErrNotFound
 	}
 	var h shareHead
-	err := tx.QueryRow(`SELECT owner, inbox, text, closed, max_bytes, max_files, bytes, files FROM shares WHERE id = ?`, id).
-		Scan(&h.owner, &h.inbox, &h.text, &h.closed, &h.maxBytes, &h.maxFiles, &h.bytes, &h.files)
+	err := tx.QueryRow(`SELECT owner, inbox, text, closed, max_bytes, max_files, bytes, committed FROM shares WHERE id = ?`, id).
+		Scan(&h.owner, &h.inbox, &h.text, &h.closed, &h.maxBytes, &h.maxFiles, &h.bytes, &h.committed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return shareHead{}, ErrNotFound
 	}
@@ -142,8 +142,9 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 
 // checkLimits applies the owner's quota, and for an anonymous inbox upload
 // the link's own caps, given the share's counters before the commit and the
-// size the path held before (0 for a new path).
-func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, newPath bool) error {
+// size the path held before (0 for a new or pending path). becomingCommitted
+// counts both new paths and pending rows, never other uploads still in flight.
+func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, becomingCommitted bool) error {
 	if in.Anonymous {
 		if !h.inbox {
 			return fmt.Errorf("%w: not an inbox", ErrBadRequest)
@@ -154,7 +155,7 @@ func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, newPath
 		if h.maxBytes > 0 && h.bytes-oldSize+in.Size > h.maxBytes {
 			return fmt.Errorf("%w: this link accepts %d bytes in total", ErrInboxFull, h.maxBytes)
 		}
-		if newPath && h.maxFiles > 0 && h.files+1 > h.maxFiles {
+		if becomingCommitted && h.maxFiles > 0 && h.committed+1 > h.maxFiles {
 			return fmt.Errorf("%w: this link accepts %d files", ErrInboxFull, h.maxFiles)
 		}
 	}
@@ -195,7 +196,7 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		if !newPath && !old.Pending {
 			oldSize = old.Size
 		}
-		if err := checkLimits(tx, h, in, oldSize, newPath); err != nil {
+		if err := checkLimits(tx, h, in, oldSize, newPath || old.Pending); err != nil {
 			return err
 		}
 		now := time.Now()

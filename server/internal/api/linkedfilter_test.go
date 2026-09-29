@@ -301,3 +301,78 @@ func TestALinkedFilterIsRefusedRatherThanTruncated(t *testing.T) {
 		t.Fatalf("fixing a folder the walk cannot hold: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A rejected combined add+fix must never leave the new source live, even
+// when the rejection occurs inside the database transaction at the cap.
+func TestCombinedSourceFilterFailurePublishesNothing(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{}`)
+	var made linkedView
+	unmarshal(t, rec, &made)
+	hidden := make([]string, metadb.MaxFilterPaths+1)
+	for i := range hidden {
+		hidden[i] = fmt.Sprintf("hidden-%d", i)
+	}
+	body, _ := json.Marshal(map[string]any{"sources": []string{"photo/2024"}, "linked": map[string]any{"photo/2024": map[string]any{"fixed": true, "hide": hidden}}})
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken, string(body))
+	if rec.Code/100 == 2 {
+		t.Fatalf("oversized filter accepted: %s", rec.Body)
+	}
+	var after struct {
+		Sources []string `json:"sources"`
+		Files   []any    `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &after)
+	if len(after.Sources) != 0 || len(after.Files) != 0 {
+		t.Fatalf("failed attachment published sources/files: %+v", after)
+	}
+}
+
+func TestFixedAttachmentRefusesPendingManifestCollision(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"files":[{"path":"a.jpg","size":1}]}`)
+	var made linkedView
+	unmarshal(t, rec, &made)
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken, `{"sources":["photo/2024"],"linked":{"photo/2024":{"fixed":true}}}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "path-taken") {
+		t.Fatalf("collision = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestEmptyCreateThenFixedAttachmentNeverShowsLateFiles(t *testing.T) {
+	h, _, vol := linkedTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{}`)
+	var made linkedView
+	unmarshal(t, rec, &made)
+	// A client killed before PATCH leaves no linked content, even if cleanup
+	// never runs. The owner can discover the id through its change feed safely.
+	var before struct {
+		Sources []string `json:"sources"`
+		Files   []any    `json:"files"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &before)
+	if len(before.Sources) != 0 || len(before.Files) != 0 {
+		t.Fatalf("empty creation publishes sources: %+v", before)
+	}
+	rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken, `{"sources":["photo/2024"],"linked":{"photo/2024":{"fixed":true}}}`)
+	if rec.Code != 200 {
+		t.Fatalf("attach: %d %s", rec.Code, rec.Body)
+	}
+	if err := os.WriteFile(filepath.Join(vol, "photo", "2024", "late.jpg"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var after linkedView
+	unmarshal(t, doReq(t, h, "GET", "/api/shares/"+made.ID, testToken, ""), &after)
+	if !after.Linked["photo/2024"].Fixed || len(after.Files) != 2 {
+		t.Fatalf("fixed selection changed: %+v", after)
+	}
+	for _, f := range after.Files {
+		if f.Path == "late.jpg" {
+			t.Fatal("late file became public")
+		}
+	}
+	rec = doReq(t, h, "GET", "/zip/"+made.ID, "", "")
+	if strings.Contains(rec.Body.String(), "late.jpg") {
+		t.Fatal("late file appeared in anonymous zip")
+	}
+}

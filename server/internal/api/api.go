@@ -1366,13 +1366,18 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		finish(0)
 		return
 	}
+	// Every request re-admits its declared total against quota, including
+	// resumes that change it. Disk space only needs to cover the remainder;
+	// bytes already staged are already reflected in the free-space probe.
+	if err := h.ownerRoom(u, id, rel, total); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if err := h.fs.CheckSpace(id, total-offset); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	if offset == 0 {
-		// A resume was admitted when it started; a fresh start is checked
-		// once, before a byte lands.
-		if err := h.admitBytes(u, id, rel, total); err != nil {
-			writeRefusal(w, err)
-			return
-		}
 		_, held := v.FileByPath(rel)
 		ours = !held && !v.Truncated
 		// The pending row first, so a share whose only file is arriving is

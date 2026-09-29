@@ -48,7 +48,12 @@ func Hidden(rel string) bool {
 // directory that fit entirely therefore orders exactly as a whole read
 // would; one that did not fit orders the window it was handed.
 func ReadDirCapped(root *os.Root, dir string, budget int) ([]fs.DirEntry, bool, error) {
-	f, err := root.Open(dir)
+	directory, err := openDirectory(root, dir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer directory.Close()
+	f, err := directory.Open(".")
 	if err != nil {
 		return nil, false, err
 	}
@@ -90,11 +95,14 @@ func ReadDirCapped(root *os.Root, dir string, budget int) ([]fs.DirEntry, bool, 
 // window of itself, marked truncated, not the alphabetically first names in
 // it.
 func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
-	st, err := root.Stat(sub)
+	st, err := root.Lstat(sub)
 	if err != nil {
 		return nil, false, err
 	}
 	if !st.IsDir() {
+		if !st.Mode().IsRegular() {
+			return nil, false, os.ErrNotExist
+		}
 		return []Entry{{Rel: path.Base(sub), Size: st.Size(), ModTime: st.ModTime()}}, false, nil
 	}
 	var out []Entry

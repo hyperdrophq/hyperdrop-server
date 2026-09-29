@@ -2,6 +2,8 @@ package metadb
 
 import (
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 )
 
@@ -260,5 +262,40 @@ func TestAssignSlugsWritesOnlyForEntriesWithNoSlug(t *testing.T) {
 	}
 	if len(after.Changes) != 0 {
 		t.Fatalf("assigning slugs recorded %d change(s)", len(after.Changes))
+	}
+}
+
+func TestCombinedSourcesAndFilterRollsBackSlugsAndExistingSources(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Owner: "alice", Sources: []string{"photos", "docs"}})
+	before, err := db.AssignSlugs(d.ID, []string{"photos/a.jpg", "docs/b.pdf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := make([]string, MaxFilterPaths+1)
+	for i := range hidden {
+		hidden[i] = fmt.Sprintf("hide-%d", i)
+	}
+	_, removed, err := db.SetSourcesAndFilter(d.ID, []string{"photos", "new"}, func(rel string) string { return "changed/" + rel }, []FilterEdit{{Source: "new", SetFixed: true, Fixed: true, Hide: hidden}})
+	if !errors.Is(err, ErrLinkedFilterTooBig) || len(removed) != 0 {
+		t.Fatalf("failure=%v removed=%v", err, removed)
+	}
+	filters, err := db.Filters(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filters) != 2 {
+		t.Fatalf("sources changed: %v", filters)
+	}
+	if _, ok := filters["docs"]; !ok {
+		t.Fatalf("old source disappeared: %v", filters)
+	}
+	after, err := db.Slugs(d.ID, []string{"photos/a.jpg", "docs/b.pdf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("slugs changed: before=%v after=%v", before, after)
 	}
 }

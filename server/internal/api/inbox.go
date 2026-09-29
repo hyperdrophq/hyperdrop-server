@@ -143,13 +143,14 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusLengthRequired, "Content-Length required")
 		return
 	}
-	count, bytes := v.Totals()
-	if v.MaxFiles > 0 && count >= v.MaxFiles {
+	// Pending declarations describe uploads in flight, not occupied slots
+	// or committed bytes. A stalled sender must not reserve either cap.
+	if v.MaxFiles > 0 && v.Committed >= v.MaxFiles {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this inbox is not accepting more files")
 		return
 	}
-	if v.MaxBytes > 0 && bytes+r.ContentLength > v.MaxBytes {
+	if v.MaxBytes > 0 && v.Bytes+r.ContentLength > v.MaxBytes {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this file does not fit what the inbox accepts")
 		return

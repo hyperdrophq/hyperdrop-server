@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -163,8 +164,10 @@ func (r *Roots) Resolve(rel string) (Root, string, error) {
 	return Root{}, "", ErrNoRoot
 }
 
-// Open opens the root that holds rel and answers the sub-path to use inside
-// it. Every read of a linked share goes through the *os.Root this returns.
+// Open opens the selected source's boundary: the directory itself, or the
+// parent of a regular file. No component below the configured root may be a
+// symlink. File symlinks INSIDE a directory source remain supported by os.Root.
+// The returned sub-path is "." for a directory or the file's base name.
 func (r *Roots) Open(rel string) (*os.Root, string, error) {
 	root, sub, err := r.Resolve(rel)
 	if err != nil {
@@ -174,5 +177,69 @@ func (r *Roots) Open(rel string) (*os.Root, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	return or, sub, nil
+	if sub == "." {
+		return or, sub, nil
+	}
+	parent, err := openDirectory(or, path.Dir(sub))
+	or.Close()
+	if err != nil {
+		return nil, "", err
+	}
+	name := path.Base(sub)
+	info, err := parent.Lstat(name)
+	if err != nil {
+		parent.Close()
+		return nil, "", err
+	}
+	if info.IsDir() {
+		dir, err := openDirectory(parent, name)
+		parent.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		return dir, ".", nil
+	}
+	if !info.Mode().IsRegular() {
+		parent.Close()
+		return nil, "", os.ErrNotExist
+	}
+	return parent, name, nil
+}
+
+// openDirectory descends through real directories, keeping each parent handle
+// alive until its child is open. Checking the opened directory's identity is
+// essential: an Lstat check followed by an unchecked OpenRoot would allow a
+// concurrent symlink replacement to move the boundary to a sibling directory.
+func openDirectory(root *os.Root, rel string) (*os.Root, error) {
+	current, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	if rel == "." {
+		return current, nil
+	}
+	if !ValidRel(rel) {
+		current.Close()
+		return nil, ErrBadPath
+	}
+	for _, name := range strings.Split(rel, "/") {
+		before, err := current.Lstat(name)
+		if err != nil || !before.IsDir() {
+			current.Close()
+			return nil, os.ErrNotExist
+		}
+		next, err := current.OpenRoot(name)
+		if err != nil {
+			current.Close()
+			return nil, err
+		}
+		after, err := next.Stat(".")
+		current.Close()
+		if err != nil || !os.SameFile(before, after) {
+			next.Close()
+			return nil, os.ErrNotExist
+		}
+		current = next
+	}
+	return current, nil
 }

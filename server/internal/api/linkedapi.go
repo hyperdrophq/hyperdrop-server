@@ -3,6 +3,7 @@ package api
 import (
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -111,6 +112,11 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 	truncated := more
 	for _, e := range ents {
 		name := e.Name()
+		// A symlink cannot be selected as its own source boundary. In-bound
+		// file links remain visible inside a shared directory's live walk.
+		if e.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
 		if len(dirs)+len(files) >= browseLimit {
 			truncated = true
 			break
@@ -120,11 +126,6 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if info.IsDir() {
-			if e.Type()&fs.ModeSymlink != 0 {
-				// A symlinked directory is never entered, the same rule Walk
-				// applies when turning this folder into a share's live listing.
-				continue
-			}
 			dirs = append(dirs, browseDir{Name: name, MTime: info.ModTime().UTC()})
 			continue
 		}
@@ -141,22 +142,32 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 // folder is refused rather than zipped: browse is what a folder has.
 func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	if err := h.sourceRefusal(reqUser(r), rel); err != nil {
+	u := reqUser(r)
+	if err := h.sourceRefusal(u, rel); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	root, sub, err := h.roots.Open(rel)
+	grant := linked.GrantFor(u.IsAdmin(), u.SourceRoots, rel)
+	root, sub, err := h.roots.Open(grant)
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
 		return
 	}
 	defer root.Close()
-	if sub == "" {
-		sub = "."
+	fileGrant := sub != "."
+	if rel != grant {
+		if fileGrant {
+			writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
+			return
+		}
+		sub = strings.TrimPrefix(rel, grant+"/")
 	}
 	// The TYPE is settled before the open: opening a FIFO blocks until
 	// somebody writes to it, which would hang the request.
 	st, err := root.Stat(sub)
+	if fileGrant {
+		st, err = root.Lstat(sub)
+	}
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
 		return
@@ -175,6 +186,11 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
+		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
+		return
+	}
 	name := path.Base(rel)
 	mimeType := mimetype.ByName(name)
 	if mimeType == "" {

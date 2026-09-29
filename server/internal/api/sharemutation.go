@@ -198,6 +198,29 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
+	// A manifest created before attaching fixed sources must get the same
+	// collision gate as a create carrying sources. Committed uploads retain
+	// their existing shadowing behavior when sources are added later.
+	if req.Sources != nil && len(filters) > 0 {
+		specs := make([]linked.SourceSpec, 0, len(*req.Sources))
+		existing := h.dbSpecs(v.Share)
+		for _, source := range *req.Sources {
+			spec := linked.SourceSpec{Path: source}
+			for _, old := range existing {
+				if old.Path == source {
+					spec = old
+				}
+			}
+			specs = append(specs, spec)
+		}
+		for _, f := range v.StoredFiles() {
+			if f.Pending {
+				if err := h.sourceSpecNameRefusal(specs, len(specs) > 1, f.Path); err != nil {
+					return shareView{}, err
+				}
+			}
+		}
+	}
 	now := time.Now().UTC().Truncate(time.Second)
 	opts, actions := req.options(newName, passwordHash, now)
 	// The flag says how a listing page draws the share: a folder mark for a
@@ -222,7 +245,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	// slug names, the documented worst case.
 	if req.Sources != nil {
 		rekey := h.realignSlugs(v.SourceList(), *req.Sources)
-		_, removed, err := h.db.SetSources(v.ID, *req.Sources, rekey)
+		_, removed, err := h.db.SetSourcesAndFilter(v.ID, *req.Sources, rekey, filters)
 		if err != nil {
 			return shareView{}, err
 		}
@@ -235,7 +258,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
-	if len(filters) > 0 {
+	if req.Sources == nil && len(filters) > 0 {
 		if _, err := h.db.EditFilter(v.ID, filters); err != nil {
 			return shareView{}, err
 		}

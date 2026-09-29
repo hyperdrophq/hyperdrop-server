@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -324,10 +325,8 @@ func sharePaths(t *testing.T, h http.Handler, token, id string) []string {
 
 // An overwrite the row refuses takes the path with it. The rename has
 // already replaced the old bytes by then, so leaving the old row would
-// publish a link to a file that is not there. The advisory check runs once,
-// on the first chunk of a resumable upload; lowering the account's own
-// quota before the last chunk lands is what reproduces the race the
-// commit-time check exists for.
+// publish a link to a file that is not there. Lower the quota while the final
+// chunk is read, after its admission check, to exercise commit-time enforcement.
 func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 	h, db, b := newMultiUserAPI(t)
 	alice := seedUser(t, db, "alice")
@@ -339,11 +338,19 @@ func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 	if rec := doReqResumeAs(t, h, put, alice, strings.Repeat("x", 5), "0", "10"); rec.Code != 202 {
 		t.Fatalf("partial overwrite = %d %s", rec.Code, rec.Body)
 	}
-	quota := int64(5)
-	if _, err := db.UpdateUser("alice", metadb.Settings{QuotaBytes: &quota}); err != nil {
-		t.Fatal(err)
-	}
-	rec := doReqResumeAs(t, h, put, alice, strings.Repeat("x", 5), "5", "10")
+	body := &beforeReadUploadBody{Reader: strings.NewReader("xxxxx"), before: func() {
+		quota := int64(5)
+		if _, err := db.UpdateUser("alice", metadb.Settings{QuotaBytes: &quota}); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	req := httptest.NewRequest("PUT", put, body)
+	req.Header.Set("Authorization", "Bearer "+alice)
+	req.Header.Set("Upload-Session", "test-session")
+	req.Header.Set("Upload-Offset", "5")
+	req.Header.Set("Upload-Total", "10")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
 	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
 		t.Fatalf("overwrite past the owner's quota = %d %s, want 507 quota", rec.Code, rec.Body)
 	}
@@ -383,4 +390,20 @@ func TestAFailedPUTWithdrawsOnlyTheRowItDeclared(t *testing.T) {
 	if paths := sharePaths(t, h, testToken, created.ID); len(paths) != 1 || paths[0] != "declared.bin" {
 		t.Errorf("manifest entry = %v, want declared.bin still waiting for its bytes", paths)
 	}
+}
+
+// beforeReadUploadBody changes server state after header admission but before
+// the bytes arrive, exercising commit-time revalidation without a timing race.
+type beforeReadUploadBody struct {
+	io.Reader
+	before func()
+}
+
+func (b *beforeReadUploadBody) Read(p []byte) (int, error) {
+	if b.before != nil {
+		before := b.before
+		b.before = nil
+		before()
+	}
+	return b.Reader.Read(p)
 }

@@ -58,55 +58,87 @@ func (db *DB) SetSources(shareID string, sources []string, rekey func(rel string
 		if err != nil {
 			return err
 		}
-		keep := map[string]bool{}
-		for _, s := range sources {
-			keep[s] = true
-		}
-		rows, err := tx.Query(`SELECT source FROM share_sources WHERE share_id = ?`, shareID)
+		removed, err = setSources(tx, shareID, sources, rekey)
 		if err != nil {
 			return err
-		}
-		had, err := scanStrings(rows)
-		if err != nil {
-			return err
-		}
-		var gone []string
-		for _, s := range had {
-			if !keep[s] {
-				gone = append(gone, s)
-			}
-		}
-		removed = nil
-		for _, s := range gone {
-			if _, err := tx.Exec(`DELETE FROM share_sources WHERE share_id = ? AND source = ?`, shareID, s); err != nil {
-				return err
-			}
-			slugs, err := deleteSourceSlugs(tx, shareID, s, len(had) > 1)
-			if err != nil {
-				return err
-			}
-			removed = append(removed, slugs...)
-		}
-		if len(removed) > 0 {
-			if err := pruneGalleryRows(tx, shareID); err != nil {
-				return err
-			}
-		}
-		if rekey != nil {
-			if err := rekeySlugs(tx, shareID, rekey); err != nil {
-				return err
-			}
-		}
-		for i, s := range sources {
-			if _, err := tx.Exec(`INSERT INTO share_sources(share_id, source, position) VALUES(?, ?, ?)
-				ON CONFLICT(share_id, source) DO UPDATE SET position = excluded.position`, shareID, s, i); err != nil {
-				return err
-			}
 		}
 		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
+}
+
+// SetSourcesAndFilter publishes sources and their filters in one transaction.
+// A filter refusal leaves sources, slugs and gallery rows unchanged.
+func (db *DB) SetSourcesAndFilter(shareID string, sources []string, rekey func(string) string, edits []FilterEdit) (d Share, removed []string, err error) {
+	err = db.commit(func(tx *sql.Tx) error {
+		h, err := readHead(tx, shareID)
+		if err != nil {
+			return err
+		}
+		removed, err = setSources(tx, shareID, sources, rekey)
+		if err != nil {
+			return err
+		}
+		if err := editFilter(tx, shareID, edits); err != nil {
+			return err
+		}
+		d, err = finishShareWrite(tx, h, shareID)
+		return err
+	})
+	if err != nil {
+		removed = nil
+	}
+	return
+}
+
+func setSources(tx *sql.Tx, shareID string, sources []string, rekey func(string) string) (removed []string, err error) {
+	keep := map[string]bool{}
+	for _, s := range sources {
+		keep[s] = true
+	}
+	rows, err := tx.Query(`SELECT source FROM share_sources WHERE share_id = ?`, shareID)
+	if err != nil {
+		return nil, err
+	}
+	had, err := scanStrings(rows)
+	if err != nil {
+		return nil, err
+	}
+	var gone []string
+	for _, s := range had {
+		if !keep[s] {
+			gone = append(gone, s)
+		}
+	}
+	removed = nil
+	for _, s := range gone {
+		if _, err := tx.Exec(`DELETE FROM share_sources WHERE share_id = ? AND source = ?`, shareID, s); err != nil {
+			return nil, err
+		}
+		slugs, err := deleteSourceSlugs(tx, shareID, s, len(had) > 1)
+		if err != nil {
+			return nil, err
+		}
+		removed = append(removed, slugs...)
+	}
+	if len(removed) > 0 {
+		if err := pruneGalleryRows(tx, shareID); err != nil {
+			return nil, err
+		}
+	}
+	if rekey != nil {
+		if err := rekeySlugs(tx, shareID, rekey); err != nil {
+			return nil, err
+		}
+	}
+	for i, s := range sources {
+		if _, err := tx.Exec(`INSERT INTO share_sources(share_id, source, position) VALUES(?, ?, ?)
+				ON CONFLICT(share_id, source) DO UPDATE SET position = excluded.position`, shareID, s, i); err != nil {
+			return nil, err
+		}
+	}
+	return removed, nil
 }
 
 // deleteSourceSlugs deletes the linked_slugs rows of one source: every row
@@ -137,51 +169,58 @@ func (db *DB) EditFilter(shareID string, edits []FilterEdit) (d Share, err error
 		if err != nil {
 			return err
 		}
-		for _, e := range edits {
-			known, err := sourceKnown(tx, shareID, e.Source)
-			if err != nil {
-				return err
-			}
-			if !known {
-				return fmt.Errorf("%w: %s", ErrNotASource, e.Source)
-			}
-			if e.SetFixed {
-				if _, err := tx.Exec(`DELETE FROM source_paths WHERE share_id = ? AND source = ? AND kind = 'fixed'`, shareID, e.Source); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(`UPDATE share_sources SET fixed = ? WHERE share_id = ? AND source = ?`, e.Fixed, shareID, e.Source); err != nil {
-					return err
-				}
-				if e.Fixed {
-					for _, rel := range e.FixedList {
-						if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(share_id, source, kind, rel) VALUES(?, ?, 'fixed', ?)`, shareID, e.Source, rel); err != nil {
-							return err
-						}
-					}
-				}
-			}
-			for _, rel := range e.Hide {
-				if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(share_id, source, kind, rel) VALUES(?, ?, 'hidden', ?)`, shareID, e.Source, rel); err != nil {
-					return err
-				}
-			}
-			for _, rel := range e.Show {
-				if _, err := tx.Exec(`DELETE FROM source_paths WHERE share_id = ? AND source = ? AND kind = 'hidden' AND rel = ?`, shareID, e.Source, rel); err != nil {
-					return err
-				}
-			}
-		}
-		n, err := filterSize(tx, shareID)
-		if err != nil {
+		if err := editFilter(tx, shareID, edits); err != nil {
 			return err
-		}
-		if n > MaxFilterPaths {
-			return ErrLinkedFilterTooBig
 		}
 		d, err = finishShareWrite(tx, h, shareID)
 		return err
 	})
 	return
+}
+
+func editFilter(tx *sql.Tx, shareID string, edits []FilterEdit) error {
+	for _, e := range edits {
+		known, err := sourceKnown(tx, shareID, e.Source)
+		if err != nil {
+			return err
+		}
+		if !known {
+			return fmt.Errorf("%w: %s", ErrNotASource, e.Source)
+		}
+		if e.SetFixed {
+			if _, err := tx.Exec(`DELETE FROM source_paths WHERE share_id = ? AND source = ? AND kind = 'fixed'`, shareID, e.Source); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE share_sources SET fixed = ? WHERE share_id = ? AND source = ?`, e.Fixed, shareID, e.Source); err != nil {
+				return err
+			}
+			if e.Fixed {
+				for _, rel := range e.FixedList {
+					if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(share_id, source, kind, rel) VALUES(?, ?, 'fixed', ?)`, shareID, e.Source, rel); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		for _, rel := range e.Hide {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO source_paths(share_id, source, kind, rel) VALUES(?, ?, 'hidden', ?)`, shareID, e.Source, rel); err != nil {
+				return err
+			}
+		}
+		for _, rel := range e.Show {
+			if _, err := tx.Exec(`DELETE FROM source_paths WHERE share_id = ? AND source = ? AND kind = 'hidden' AND rel = ?`, shareID, e.Source, rel); err != nil {
+				return err
+			}
+		}
+	}
+	n, err := filterSize(tx, shareID)
+	if err != nil {
+		return err
+	}
+	if n > MaxFilterPaths {
+		return ErrLinkedFilterTooBig
+	}
+	return nil
 }
 
 func (db *DB) Filters(shareID string) (out map[string]Filter, err error) {

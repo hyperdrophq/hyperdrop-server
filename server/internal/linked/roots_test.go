@@ -98,7 +98,7 @@ func TestResolveAndOpenStayInsideTheRoot(t *testing.T) {
 	}
 	or, sub, err := r.Open("photo/escape/alice")
 	if err != nil {
-		t.Fatal(err)
+		return // The source boundary itself now refuses the directory link.
 	}
 	defer or.Close()
 	if _, err := or.Open(filepath.Join(sub, "secret")); err == nil {

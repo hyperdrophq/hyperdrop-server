@@ -19,6 +19,25 @@ func Under(rel, dir string) bool {
 	return rel == dir || strings.HasPrefix(rel, dir+"/")
 }
 
+// GrantFor selects the widest grant covering rel, so overlapping grants do not
+// accidentally narrow a file symlink's permitted target. The grant itself must
+// still be opened through Roots.Open before resolving anything beneath it.
+func GrantFor(isAdmin bool, allow []string, rel string) string {
+	if !ValidRel(rel) {
+		return ""
+	}
+	if isAdmin {
+		return rootOf(rel)
+	}
+	grant := ""
+	for _, candidate := range allow {
+		if ValidRel(candidate) && Under(rel, candidate) && (grant == "" || len(candidate) < len(grant)) {
+			grant = candidate
+		}
+	}
+	return grant
+}
+
 // Allowed answers whether an account may share from rel: admins may use any
 // listed root; a user may use rel when it equals or lies below one of their
 // allow entries whose root is listed.
