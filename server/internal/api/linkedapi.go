@@ -126,7 +126,11 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if info.IsDir() {
-			dirs = append(dirs, browseDir{Name: name, MTime: info.ModTime().UTC()})
+			// A folder is dated by what it holds (linked.FolderDate): its
+			// own mtime moves whenever a NAS indexer rewrites its thumbnail
+			// folder, which is no date a person sorting by date wants.
+			dirs = append(dirs, browseDir{Name: name,
+				MTime: linked.FolderDate(root, path.Join(sub, name), info.ModTime()).UTC()})
 			continue
 		}
 		files = append(files, browseFile{Name: name, Size: info.Size(), MTime: info.ModTime().UTC(),

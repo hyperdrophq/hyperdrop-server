@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
@@ -775,5 +776,29 @@ func TestARemovedSourceDoesNotReviveItsLinksWhenAddedBack(t *testing.T) {
 	}
 	if got := linkedEntry(t, h, made.ID, "2024/a.jpg").Slug; got != photo {
 		t.Fatalf("the staying source's slug moved: %s, want %s", got, photo)
+	}
+}
+
+// A folder in a browse answer is dated by the newest file inside it, not by
+// its own mtime: a NAS indexer moves the latter every time it rewrites the
+// folder's thumbnails, and a picker sorting by date would put a folder of
+// September footage above one of today's.
+func TestBrowseDatesAFolderByItsNewestFile(t *testing.T) {
+	h, _, vol := linkedTestAPI(t)
+	sept := func(day int) time.Time { return time.Date(2026, 9, day, 12, 0, 0, 0, time.UTC) }
+	day := filepath.Join(vol, "photo", "2024")
+	os.Chtimes(filepath.Join(day, "a.jpg"), sept(20), sept(20))
+	os.Chtimes(filepath.Join(day, "b.jpg"), sept(19), sept(19))
+	os.MkdirAll(filepath.Join(day, "@eaDir"), 0o755)
+	os.Chtimes(day, sept(30), sept(30))
+	var out struct {
+		Dirs []struct {
+			Name  string    `json:"name"`
+			MTime time.Time `json:"mtime"`
+		} `json:"dirs"`
+	}
+	unmarshal(t, doReq(t, h, "GET", "/api/sources/browse?path=photo", testToken, ""), &out)
+	if len(out.Dirs) != 1 || !out.Dirs[0].MTime.Equal(sept(20)) {
+		t.Fatalf("2024 is dated %+v, want the newest file inside, %v", out.Dirs, sept(20))
 	}
 }

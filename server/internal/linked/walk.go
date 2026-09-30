@@ -161,3 +161,39 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 	}
 	return out, truncated, nil
 }
+
+// FolderDateBudget bounds how much of a folder FolderDate reads to date it.
+const FolderDateBudget = 2048
+
+// FolderDate is the date a listing shows for a folder: the newest
+// modification time among the files directly inside it, or the folder's own
+// when it holds no file. A folder's own mtime says when an entry was last
+// added or removed, which on a NAS is whenever the indexer rewrote its
+// thumbnail directory, so it tells nothing about what the folder holds; the
+// files' dates do. Subfolders are not dated: one level down is what the
+// listing shows, and dating a tree would read the whole tree. At most
+// FolderDateBudget entries are read, so a folder of a million files costs
+// the budget; a folder larger than that is dated by that window.
+func FolderDate(root *os.Root, dir string, own time.Time) time.Time {
+	ents, _, err := ReadDirCapped(root, dir, FolderDateBudget)
+	if err != nil {
+		return own
+	}
+	var newest time.Time
+	for _, e := range ents {
+		if e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	if newest.IsZero() {
+		return own
+	}
+	return newest
+}

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fixture(t *testing.T) (*os.Root, string) {
@@ -212,5 +213,40 @@ func TestWalkReadsADirectoryLargerThanTheCapWithoutReadingItAll(t *testing.T) {
 	}
 	if !sort.SliceIsSorted(got, func(i, j int) bool { return got[i].Rel < got[j].Rel }) {
 		t.Fatalf("the window is unsorted: %+v", got)
+	}
+}
+
+// A folder is dated by the newest file directly inside it, never by its own
+// mtime, which a NAS indexer moves whenever it rewrites the thumbnail folder.
+func TestFolderDateIsTheNewestFileInside(t *testing.T) {
+	vol := t.TempDir()
+	day := filepath.Join(vol, "2026-09-20")
+	os.MkdirAll(filepath.Join(day, "@eaDir"), 0o755)
+	os.MkdirAll(filepath.Join(day, "sub"), 0o755)
+	os.WriteFile(filepath.Join(day, "a.mp4"), []byte("a"), 0o644)
+	os.WriteFile(filepath.Join(day, "b.mp4"), []byte("b"), 0o644)
+	os.WriteFile(filepath.Join(day, "@eaDir", "thumb.jpg"), []byte("t"), 0o644)
+	os.WriteFile(filepath.Join(day, "sub", "later.mp4"), []byte("l"), 0o644)
+	sept := func(day int) time.Time { return time.Date(2026, 9, day, 12, 0, 0, 0, time.UTC) }
+	os.Chtimes(filepath.Join(day, "a.mp4"), sept(20), sept(20))
+	os.Chtimes(filepath.Join(day, "b.mp4"), sept(19), sept(19))
+	os.Chtimes(filepath.Join(day, "@eaDir", "thumb.jpg"), sept(30), sept(30))
+	os.Chtimes(filepath.Join(day, "sub", "later.mp4"), sept(30), sept(30))
+	os.Chtimes(day, sept(30), sept(30))
+	root, err := os.OpenRoot(vol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if got := FolderDate(root, "2026-09-20", sept(30)); !got.Equal(sept(20)) {
+		t.Fatalf("FolderDate = %v, want the newest file inside, %v", got, sept(20))
+	}
+	// No file directly inside: the folder's own date stands.
+	os.MkdirAll(filepath.Join(vol, "empty"), 0o755)
+	os.MkdirAll(filepath.Join(vol, "dirs-only", "x"), 0o755)
+	for _, d := range []string{"empty", "dirs-only"} {
+		if got := FolderDate(root, d, sept(5)); !got.Equal(sept(5)) {
+			t.Fatalf("%s: FolderDate = %v, want its own %v", d, got, sept(5))
+		}
 	}
 }
