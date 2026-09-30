@@ -781,6 +781,13 @@ func parsePoll(line string) (total int64, status string, alive bool, ok bool) {
 	return t, strings.TrimSpace(status), aliveStr != "dead", true
 }
 
+// InstalledServerBinary is where provision.sh installs the server, and
+// ServerLogCommand reads its log's tail through it.
+const (
+	InstalledServerBinary = "/usr/local/bin/hyperdrop-server"
+	ServerLogCommand      = InstalledServerBinary + " logs --tail 300"
+)
+
 // SudoCheckCommand verifies passwordless sudo without side effects; -n
 // makes sudo fail instead of prompting (a prompt would hang a no-PTY exec).
 const SudoCheckCommand = "sudo -n true"
