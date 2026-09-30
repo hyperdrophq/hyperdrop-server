@@ -98,8 +98,12 @@ func (db *DB) Since(cursor, owner string, limit int) (b Batch, err error) {
 		if err != nil {
 			return err
 		}
+		// A cursor past the head names a journal this database never wrote
+		// (the database was restored from a backup): the client's replica
+		// holds shares that no longer exist, so it re-walks like a pruned
+		// cursor does.
 		since, perr := strconv.ParseInt(cursor, 10, 64)
-		if perr != nil || since < pruned {
+		if perr != nil || since < pruned || since > head {
 			b = Batch{Reset: true, Next: strconv.FormatInt(head, 10)}
 			return nil
 		}

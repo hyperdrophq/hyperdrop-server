@@ -161,3 +161,21 @@ func TestConsecutiveChangesToOneShareCoalesce(t *testing.T) {
 		t.Fatalf("changes rows %d", n)
 	}
 }
+
+// A cursor past the journal's head names a journal this database never
+// wrote: the database was restored from a backup, and the client's replica
+// holds shares that no longer exist. It resets, like a pruned cursor.
+func TestACursorPastTheHeadResets(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	head, _ := db.Cursor()
+	n, _ := strconv.ParseInt(head, 10, 64)
+	b, err := db.Since(strconv.FormatInt(n+1, 10), "alice", 10)
+	if err != nil || !b.Reset || b.Next != head {
+		t.Fatalf("since %d: %+v, %v", n+1, b, err)
+	}
+	if b, _ := db.Since(head, "alice", 10); b.Reset {
+		t.Fatal("the head itself must not reset")
+	}
+}

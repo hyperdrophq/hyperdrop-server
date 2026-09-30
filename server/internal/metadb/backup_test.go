@@ -238,3 +238,39 @@ func TestTheMarkerNamesTheBackupsTime(t *testing.T) {
 		t.Fatalf("backupAt %v, want %v", rec.BackupAt, at)
 	}
 }
+
+// A restored database's change journal is another timeline: every cursor
+// a client holds, whether below or above the restored head, must answer
+// Reset, or a replica keeps rows the restore removed.
+func TestARestoreInvalidatesEveryOldCursor(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, db, "admin")
+	mustShare(t, db, CreateOptions{Name: "one", Owner: "admin"})
+	early, _ := db.Cursor()
+	Backup(db, filepath.Join(dir, "backups"), at)
+	mustShare(t, db, CreateOptions{Name: "two", Owner: "admin"})
+	mustShare(t, db, CreateOptions{Name: "three", Owner: "admin"})
+	late, _ := db.Cursor()
+	db.Close()
+	corrupt(t, filepath.Join(dir, FileName))
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	for _, c := range []string{early, late, "0"} {
+		if b, err := db2.Since(c, "admin", 10); err != nil || !b.Reset {
+			t.Fatalf("cursor %s after a restore: %+v, %v", c, b, err)
+		}
+	}
+	// The restored journal carries on: a walk from the new head continues.
+	head, _ := db2.Cursor()
+	mustShare(t, db2, CreateOptions{Name: "four", Owner: "admin"})
+	if b, err := db2.Since(head, "admin", 10); err != nil || b.Reset || len(b.Changes) != 1 {
+		t.Fatalf("since the restored head: %+v, %v", b, err)
+	}
+}

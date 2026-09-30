@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -227,3 +228,33 @@ func ReadRecovered(dataDir string) (Recovered, bool) {
 
 // ClearRecovered removes the marker.
 func ClearRecovered(dataDir string) { os.Remove(filepath.Join(dataDir, RecoveredMarker)) }
+
+// forgetJournal is what a restore does to the change journal: the rows
+// describe a timeline the restore ended, and every cursor a client holds
+// belongs to it. The journal is emptied and its sequence moved past
+// anything the old timeline could have reached (the current Unix time, far
+// above any real count), with the pruned watermark set there, so every
+// old cursor answers Reset and the walk that follows starts a fresh
+// timeline from the restored rows.
+func (db *DB) forgetJournal(now time.Time) error {
+	return db.write(func(tx *sql.Tx) error {
+		var seq sql.NullInt64
+		if err := tx.QueryRow(`SELECT seq FROM sqlite_sequence WHERE name = 'changes'`).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		head := max(seq.Int64, now.Unix())
+		if _, err := tx.Exec(`DELETE FROM changes`); err != nil {
+			return err
+		}
+		// sqlite_sequence has no unique key to upsert on.
+		if _, err := tx.Exec(`DELETE FROM sqlite_sequence WHERE name = 'changes'`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO sqlite_sequence(name, seq) VALUES('changes', ?)`, head); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			prunedKey, strconv.FormatInt(head, 10))
+		return err
+	})
+}

@@ -75,6 +75,7 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 	// that fails is replaced by the newest good backup (backup.go). The
 	// operator subcommands open the volume as it is: another server may be
 	// serving it.
+	recovered := false
 	if upgrade {
 		if err := QuickCheck(path); err != nil {
 			log.Printf("database: %v", err)
@@ -84,6 +85,7 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 			if err := recoverDatabase(dataDir, time.Now()); err != nil {
 				return nil, err
 			}
+			recovered = true
 		}
 	}
 	w, err := sql.Open("sqlite", dsn(path, true))
@@ -102,6 +104,12 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 	if err := db.ensureSchema(upgrade); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if recovered {
+		if err := db.forgetJournal(time.Now()); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return db, nil
 }
