@@ -13,6 +13,7 @@ import (
 	"fmt"
 
 	"hyperdrop/server/internal/bytefmt"
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 )
 
@@ -26,8 +27,9 @@ const (
 // Reason codes. Stable strings: clients word them for the user, so renaming
 // one silently downgrades a warning to "something is wrong".
 const (
-	reasonDiskLow   = "disk-low"
-	reasonMemoryLow = "memory-low"
+	reasonDiskLow     = "disk-low"
+	reasonMemoryLow   = "memory-low"
+	reasonDBRecovered = "db-recovered"
 )
 
 // Signal thresholds. Disk is measured against the file layer's own system
@@ -57,6 +59,9 @@ type healthInputs struct {
 	ReserveBytes int64
 	MemTotal     int64
 	MemAvailable int64
+	// Recovered is the marker a boot left after restoring the database
+	// from a backup; nil when none.
+	Recovered *metadb.Recovered
 }
 
 func worse(a, b string) string {
@@ -90,6 +95,14 @@ func evaluateHealth(in healthInputs) healthVerdict {
 		}
 	}
 
+	// A restored database: the shares made after the backup are gone, and
+	// the owner is the only one who can tell whether that matters.
+	if in.Recovered != nil {
+		add(healthWarn, reasonDBRecovered, fmt.Sprintf(
+			"the database was restored from the backup of %s; shares made after it may be missing",
+			in.Recovered.At.UTC().Format("2006-01-02")))
+	}
+
 	// Memory. Host-wide, which is what the server competes for.
 	if in.MemTotal > 0 {
 		frac := float64(in.MemAvailable) / float64(in.MemTotal)
@@ -114,8 +127,14 @@ func byteText(n int64) string { return bytefmt.Decimal(n) }
 
 // health gathers the live numbers and evaluates them.
 func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) healthVerdict {
-	return evaluateHealth(healthInputs{
+	in := healthInputs{
 		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,
 		MemTotal: memTotal, MemAvailable: memAvail,
-	})
+	}
+	if h.dep.DataDir != "" {
+		if rec, ok := metadb.ReadRecovered(h.dep.DataDir); ok {
+			in.Recovered = &rec
+		}
+	}
+	return evaluateHealth(in)
 }

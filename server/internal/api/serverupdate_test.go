@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/updatesig"
 )
 
@@ -251,5 +252,22 @@ func TestUpdateStagesTheSignatureBesideTheBinary(t *testing.T) {
 	}
 	if !bytes.Equal(sig, testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)) {
 		t.Fatalf("staged signature = %q", sig)
+	}
+}
+
+func TestUpdateBacksUpTheDatabaseBeforeStaging(t *testing.T) {
+	dataDir := t.TempDir()
+	hd := newHandler(testBackendAt(t, dataDir), "9.9.9", testDomain(t), nil, Deployment{DataDir: dataDir, UpdateDir: t.TempDir()})
+	trusted := updatesig.TrustedKeys
+	updatesig.TrustedKeys = []string{base64.StdEncoding.EncodeToString(testReleaseKey.Public().(ed25519.PublicKey))}
+	t.Cleanup(func() { updatesig.TrustedKeys = trusted })
+	h := hd.routes()
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	rec := postUpdate(t, h, testToken, testAdminPassword, nextCode(t, secret), elfBody(4096))
+	if rec.Code != 202 {
+		t.Fatalf("update = %d %s", rec.Code, rec.Body)
+	}
+	if metadb.NewestBackup(filepath.Join(dataDir, "backups")) == "" {
+		t.Fatal("no backup was written before the update was staged")
 	}
 }

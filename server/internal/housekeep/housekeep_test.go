@@ -333,3 +333,39 @@ func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
 		t.Fatal("a cursor from before the prune must reset")
 	}
 }
+
+func TestAPassBacksUpTheDatabaseOncePerDay(t *testing.T) {
+	x := setup(t)
+	backups := filepath.Join(x.dir, "backups")
+	p := &Pass{DB: x.db, FS: x.fs, DataDir: x.dir, Now: func() time.Time { return x.now }}
+	if res := p.Run(); !res.BackedUp || res.BackupErr != nil {
+		t.Fatalf("first pass: %+v", res)
+	}
+	if res := p.Run(); res.BackedUp {
+		t.Fatal("a second pass the same day backed up again")
+	}
+	p.Now = func() time.Time { return x.now.Add(25 * time.Hour) }
+	if res := p.Run(); !res.BackedUp {
+		t.Fatal("a pass a day later did not back up")
+	}
+	names, _ := filepath.Glob(filepath.Join(backups, "hyperdrop-*.db"))
+	if len(names) != 2 {
+		t.Fatalf("backups: %v", names)
+	}
+}
+
+func TestARecoveredMarkerIsRemovedAfterAWeek(t *testing.T) {
+	x := setup(t)
+	os.WriteFile(filepath.Join(x.dir, metadb.RecoveredMarker),
+		[]byte(`{"at":"`+x.now.Add(-6*24*time.Hour).UTC().Format(time.RFC3339)+`","backup":"b","corrupt":"c"}`), 0o644)
+	p := &Pass{DB: x.db, FS: x.fs, DataDir: x.dir, Now: func() time.Time { return x.now }}
+	p.Run()
+	if _, ok := metadb.ReadRecovered(x.dir); !ok {
+		t.Fatal("a six-day-old marker was removed")
+	}
+	p.Now = func() time.Time { return x.now.Add(2 * 24 * time.Hour) }
+	p.Run()
+	if _, ok := metadb.ReadRecovered(x.dir); ok {
+		t.Fatal("an eight-day-old marker survived")
+	}
+}

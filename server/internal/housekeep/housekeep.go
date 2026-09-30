@@ -3,6 +3,8 @@ package housekeep
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -23,11 +25,22 @@ const (
 	IncomingMaxAge = 24 * time.Hour
 )
 
+const (
+	// BackupInterval is how old the newest backup may be before a pass
+	// writes another.
+	BackupInterval = 24 * time.Hour
+	// RecoveredMarkerAge is how long the recovered marker (a boot that
+	// restored the database from a backup) stays for the health verdict.
+	RecoveredMarkerAge = 7 * 24 * time.Hour
+)
+
 // Pass is one housekeeping run over a database and its file layer.
 type Pass struct {
-	DB  *metadb.DB
-	FS  *sharefs.FS
-	Now func() time.Time
+	DB *metadb.DB
+	FS *sharefs.FS
+	// DataDir holds backups/ and the recovered marker; empty skips both.
+	DataDir string
+	Now     func() time.Time
 }
 
 // Result is what one pass did. Counts are zero and errors nil on a quiet
@@ -48,6 +61,8 @@ type Result struct {
 	Changes      int
 	ChangesErr   error
 	OptimizeErr  error
+	BackedUp     bool
+	BackupErr    error
 }
 
 // Lines is what the caller logs: one line per thing that happened or
@@ -74,6 +89,11 @@ func (r Result) Lines() []string {
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
+	}
+	if r.BackupErr != nil {
+		out = append(out, fmt.Sprintf("backup: %v", r.BackupErr))
+	} else if r.BackedUp {
+		out = append(out, "backup: wrote a copy of the database")
 	}
 	return out
 }
@@ -103,7 +123,33 @@ func (p *Pass) Run() Result {
 	r.Incoming = p.FS.SweepIncoming(IncomingMaxAge)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 	r.OptimizeErr = p.DB.Optimize()
+	if p.DataDir != "" {
+		r.BackedUp, r.BackupErr = p.backup(now)
+		p.expireRecovered(now)
+	}
 	return r
+}
+
+// backup writes a copy when the newest one is older than BackupInterval.
+// The newest copy's name carries its time, so no other state is kept.
+func (p *Pass) backup(now time.Time) (bool, error) {
+	dir := filepath.Join(p.DataDir, "backups")
+	if newest := metadb.NewestBackup(dir); newest != "" {
+		if at, err := time.Parse("20060102T150405Z", strings.TrimSuffix(strings.TrimPrefix(filepath.Base(newest), "hyperdrop-"), ".db")); err == nil && now.Sub(at) < BackupInterval {
+			return false, nil
+		}
+	}
+	_, err := metadb.Backup(p.DB, dir, now)
+	return err == nil, err
+}
+
+// expireRecovered drops the recovered marker once it is older than
+// RecoveredMarkerAge: a week is long enough for the owner to have seen the
+// warning, and a boot never clears it, or a restart could hide it first.
+func (p *Pass) expireRecovered(now time.Time) {
+	if rec, ok := metadb.ReadRecovered(p.DataDir); ok && now.Sub(rec.At) > RecoveredMarkerAge {
+		metadb.ClearRecovered(p.DataDir)
+	}
 }
 
 // sweepExpired removes shares whose expiry has passed: rows first, under a

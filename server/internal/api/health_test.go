@@ -6,10 +6,13 @@ package api
 
 import (
 	"encoding/json"
+	"hyperdrop/server/internal/metadb"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
@@ -270,5 +273,26 @@ func TestHealthDoesNotAdoptUnapprovedOrReleasedManagedDomain(t *testing.T) {
 	_ = ds.ConfirmClaim()
 	if got := healthField(t, h, "domain"); got != "alice.hyperdrop.link" {
 		t.Fatalf("approved domain hidden: %v", got)
+	}
+}
+
+func TestARecoveredDatabaseIsAWarnReason(t *testing.T) {
+	v := evaluateHealth(healthInputs{Recovered: &metadb.Recovered{At: time.Date(2026, 9, 29, 3, 0, 0, 0, time.UTC), Backup: "b"}})
+	if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != "db-recovered" {
+		t.Fatalf("%+v", v)
+	}
+	if !strings.Contains(v.Reasons[0].Text, "2026-09-29") {
+		t.Fatalf("text does not name the day: %q", v.Reasons[0].Text)
+	}
+}
+
+func TestUsageReportsARecoveredDatabase(t *testing.T) {
+	dir := t.TempDir()
+	b := testBackendAt(t, dir)
+	h := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{DataDir: dir}).routes()
+	os.WriteFile(filepath.Join(dir, metadb.RecoveredMarker), []byte(`{"at":"2026-09-29T03:00:00Z","backup":"b","corrupt":"c"}`), 0o644)
+	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"db-recovered"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }

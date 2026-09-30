@@ -685,7 +685,7 @@ func main() {
 	// scheduled pass, and blocking the listener on it costs a minute of
 	// downtime per restart on a big volume. A pass that finds nothing to do
 	// logs nothing, so an idle server stays silent in the journal.
-	pass := &housekeep.Pass{DB: db, FS: fs}
+	pass := &housekeep.Pass{DB: db, FS: fs, DataDir: dataDir}
 	go func() {
 		for {
 			for _, line := range pass.Run().Lines() {

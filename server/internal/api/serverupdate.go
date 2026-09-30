@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"time"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/updatesig"
 )
 
@@ -88,6 +89,15 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	// A copy of the database before the binary changes, so a rollback to
+	// the previous server never meets a schema it cannot read.
+	if h.dep.DataDir != "" {
+		if _, err := metadb.Backup(h.db, filepath.Join(h.dep.DataDir, "backups"), time.Now()); err != nil {
+			writeErrorCode(w, http.StatusInternalServerError, "backup-failed",
+				"the database could not be backed up before the update: "+err.Error())
+			return
+		}
 	}
 	part := filepath.Join(h.dep.UpdateDir, stagedPartName)
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
