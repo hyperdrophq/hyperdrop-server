@@ -2,6 +2,8 @@ package joincode
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -106,5 +108,62 @@ func TestDecodeAcceptsThePageLink(t *testing.T) {
 		if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
 		}
+	}
+}
+
+func TestServerLinkNamesTheServerAlone(t *testing.T) {
+	if got := ServerLink("https://share.example.com/"); got != "hyperdrop://join?server=https%3A%2F%2Fshare.example.com" {
+		t.Fatalf("server link %q", got)
+	}
+}
+
+func TestDecodePrefillFillsWhatTheInputCarries(t *testing.T) {
+	c := Credentials{Server: "https://share.example.com", User: "ops", Password: "x"}
+	code, _ := Encode(c)
+	full := Prefill{Server: c.Server, User: c.User, Password: c.Password}
+	serverOnly := Prefill{Server: c.Server}
+	for raw, want := range map[string]Prefill{
+		code:                                  full,
+		Link(code):                            full,
+		PageLink(c.Server, code):              full,
+		ServerLink(c.Server):                  serverOnly,
+		" " + ServerLink(c.Server) + "\n":     serverOnly,
+		"https://share.example.com/join":      serverOnly,
+		"https://share.example.com/join#":     serverOnly,
+		"http://192.168.1.20:5080/join":       {Server: "http://192.168.1.20:5080"},
+	} {
+		got, err := DecodePrefill(raw)
+		if err != nil || got != want {
+			t.Errorf("DecodePrefill(%q) = %+v, %v; want %+v", raw, got, err, want)
+		}
+	}
+	for name, raw := range map[string]string{
+		"empty":            "",
+		"bare host":        "share.example.com",
+		"server not http":  "hyperdrop://join?server=ftp%3A%2F%2Fs",
+		"empty server":     "hyperdrop://join?server=",
+		"other host":       "hyperdrop://share?p=/x",
+		"page not join":    "https://share.example.com/share/abc",
+		"bad code in link": "hyperdrop://join?code=hdjoin9.x",
+	} {
+		if _, err := DecodePrefill(raw); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// The server composes the same link for its front page without linking this
+// package, so its spelling is pinned to ServerLink here.
+func TestServerJoinLinkMatchesTheClient(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "server", "internal", "api", "join.go"))
+	if err != nil {
+		t.Skip("server source not beside core:", err)
+	}
+	want := `"hyperdrop://join?server=" + url.QueryEscape(server)`
+	if !strings.Contains(string(src), want) {
+		t.Fatalf("server/internal/api/join.go does not compose the server link as %s", want)
+	}
+	if ServerLink("https://s") != "hyperdrop://join?server="+"https%3A%2F%2Fs" {
+		t.Fatalf("ServerLink drifted from the pinned spelling: %q", ServerLink("https://s"))
 	}
 }

@@ -81,6 +81,8 @@
     letter-spacing: -.03em;
     overflow-wrap: anywhere;
   }
+  .lead a.more { color: var(--indigo); text-decoration: none; font-weight: 600; }
+  .lead a.more:hover { text-decoration: underline; }
   .lead {
     margin: 0 0 26px;
     color: var(--muted);
@@ -116,7 +118,8 @@
     background: linear-gradient(135deg, var(--indigo), var(--sky));
   }
   ol.steps > li > strong { display: block; font-size: 17px; margin: 3px 0 4px; letter-spacing: -.01em; }
-  ol.steps > li > p { margin: 0; color: var(--muted); font-size: 15px; }
+  ol.steps > li > p { margin: 0 0 4px; color: var(--muted); font-size: 15px; }
+  ol.steps > li > p:last-child { margin: 12px 0 0; font-size: 13px; }
   .btn {
     display: inline-flex;
     align-items: center;
@@ -132,21 +135,6 @@
     box-shadow: 0 8px 18px rgba(83, 73, 211, .22);
   }
   .btn:hover { filter: brightness(1.05); }
-  .btn.quiet {
-    color: var(--ink);
-    background: var(--field);
-    box-shadow: none;
-    border: 1px solid var(--line);
-  }
-  kbd {
-    font: inherit;
-    font-size: 14px;
-    padding: 1px 7px;
-    border-radius: 6px;
-    background: var(--field);
-    border: 1px solid var(--line);
-    white-space: nowrap;
-  }
   .card {
     margin-top: 10px;
     border: 1px solid var(--line);
@@ -184,19 +172,14 @@
   }
   .row button:hover { border-color: var(--muted); }
   .row button.done { color: var(--ok); }
-  .fine {
-    margin: 22px 0 0;
-    padding-top: 18px;
-    border-top: 1px solid var(--line);
-    font-size: 13px;
-    color: var(--muted);
-    line-height: 1.5;
-  }
   .brand {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    margin-top: 16px;
+    margin-top: 26px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    width: 100%;
     color: var(--muted);
     font-size: 12px;
   }
@@ -217,32 +200,34 @@
 <main>
   {{template "mark" 54}}
   <p class="eyebrow">HyperDrop server</p>
-  <h1 id="title">Files on this server are shared through the HyperDrop app</h1>
-  <p class="lead" id="lead">There is nothing to open in a browser here. To share files on this server and receive files sent to you, sign in from HyperDrop on your Mac with the login and password you were given.</p>
+{{if .Join}}
+  <h1 id="title">Use this server with HyperDrop</h1>
+  <p class="lead" id="lead">Get the app, then sign in with the login and password you were sent.</p>
 
   <ol class="steps">
     <li>
       <strong>Get HyperDrop for Mac</strong>
-      <p>Download it, drag it to Applications and open it.</p>
       <a class="btn" href="https://gethyperdrop.com/downloads/macos/" rel="noopener">Download HyperDrop</a>
     </li>
-    <li id="step-join">
-      <strong id="join-title">Join this server</strong>
-      <p id="join-manual">In HyperDrop, choose <kbd>Servers</kbd> → <kbd>+</kbd> → <kbd>Join a HyperDrop server…</kbd> and enter the details below.</p>
-      <p id="join-auto" hidden>Your invite fills in the server, your login and your password; you only press <kbd>Sign In</kbd>.</p>
-      <a class="btn" id="open-app" href="#" hidden>Open in HyperDrop</a>
-      <div class="card" id="details">
+    <li>
+      <strong id="join-title">Sign in</strong>
+      <p id="join-hint">Opens HyperDrop with this server filled in; you enter your login and password.</p>
+      <a class="btn" id="open-app" href="{{.ServerLink}}">Open in HyperDrop</a>
+      <div class="card">
         <div class="row"><span class="k">Server</span><span class="v" id="server">{{.Server}}</span><button type="button" data-copy="server">Copy</button></div>
         <div class="row" id="row-login" hidden><span class="k">Login</span><span class="v" id="login"></span><button type="button" data-copy="login">Copy</button></div>
         <div class="row" id="row-password" hidden><span class="k">Password</span><span class="v" id="password">••••••••••••</span><button type="button" id="reveal">Show</button><button type="button" data-copy="password">Copy</button></div>
       </div>
-      <p id="manual-hint">Your login and password are in the message that sent you here.</p>
+      <p>If the button does nothing, HyperDrop is not installed yet: finish step 1.</p>
     </li>
   </ol>
-
-  <p class="fine">Got a link to a file or folder from someone? It opens on its own, no account needed. If it did not, ask the sender for a fresh link.</p>
+{{else}}
+  <h1>Files on this server are shared through the HyperDrop app</h1>
+  <p class="lead">Read more at <a class="more" href="https://gethyperdrop.com" rel="noopener">gethyperdrop.com</a>.</p>
+{{end}}
   <div class="brand">Powered by <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></div>
 </main>
+{{if .Join}}
 <script>
 (function () {
   'use strict';
@@ -252,7 +237,8 @@
   // The invite's code rides in the fragment, which never reaches the server:
   // this page is the only reader. It presents a code only for the server it
   // is served from, so a link that names another server's sign-in under this
-  // domain shows nothing and opens nothing.
+  // domain shows nothing and opens nothing. Without a code the page is the
+  // server's front door: the button opens the app with the server alone.
   function decode(hash) {
     if (!hash || hash.charAt(0) !== '#') return null;
     var code = hash.slice(1);
@@ -282,23 +268,19 @@
   var values = { server: $('server').textContent };
   if (invite) {
     values = { server: invite.server, login: invite.user, password: invite.password };
-    $('title').textContent = 'You have an account on ' + location.host;
-    $('lead').textContent = 'Your invite signs you in with one click once HyperDrop is on your Mac. Nothing here is for a browser: sharing and receiving files happens in the app.';
+    $('title').textContent = 'You\u2019re invited to ' + location.host;
+    $('lead').textContent = 'One click signs you in once HyperDrop is on your Mac.';
     $('server').textContent = invite.server;
     $('login').textContent = invite.user;
     $('row-login').hidden = false;
     $('row-password').hidden = false;
     $('join-title').textContent = 'Open your invite';
-    $('join-manual').hidden = true;
-    $('join-auto').hidden = false;
-    $('manual-hint').textContent = 'If the button does nothing, HyperDrop is not installed yet: finish step 1, or type the details in under Servers → + → Join a HyperDrop server…';
-    var open = $('open-app');
-    open.href = 'hyperdrop://join?code=' + encodeURIComponent(invite.code);
-    open.hidden = false;
+    $('join-hint').textContent = 'Fills in the server, your login and your password; you only press Sign In.';
+    $('open-app').href = 'hyperdrop://join?code=' + encodeURIComponent(invite.code);
     var shown = false;
     $('reveal').addEventListener('click', function () {
       shown = !shown;
-      $('password').textContent = shown ? invite.password : '••••••••••••';
+      $('password').textContent = shown ? invite.password : '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
       this.textContent = shown ? 'Hide' : 'Show';
     });
   }
@@ -318,5 +300,6 @@
   }
 })();
 </script>
+{{end}}
 </body>
 </html>

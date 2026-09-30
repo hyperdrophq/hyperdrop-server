@@ -8,12 +8,31 @@ import (
 
 // The server's front page is the recipient's way in: an invite names the
 // server, and the person who clicks it before reading the rest must land on
-// the steps to install HyperDrop and join, not on a 404.
-func TestTheRootAndJoinPagesTellARecipientHowToJoin(t *testing.T) {
+// a sentence and a place to read more, not on a 404. /join is the steps.
+func TestTheRootAndJoinPagesTellARecipientWhatThisIs(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	for _, path := range []string{"/", "/join"} {
-		t.Run(path, func(t *testing.T) {
-			rec := req(t, h, http.MethodGet, "share.example.com", path)
+	for _, tc := range []struct {
+		path        string
+		wants, nots []string
+	}{
+		{"/", []string{
+			"Files on this server are shared through the HyperDrop app",
+			`href="https://gethyperdrop.com"`,
+			"Powered by",
+		}, []string{"Get HyperDrop for Mac", "hyperdrop://join", "hdjoin1."}},
+		{"/join", []string{
+			"Get HyperDrop for Mac",
+			"https://gethyperdrop.com/downloads/macos/",
+			// The button opens the app's Join step with this server alone.
+			`href="hyperdrop://join?server=https%3A%2F%2Fshare.example.com"`,
+			// The server's own identity, never the request's Host header.
+			`id="server">https://share.example.com<`,
+			"hdjoin1.",
+			"Powered by",
+		}, nil},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			rec := req(t, h, http.MethodGet, "share.example.com", tc.path)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200", rec.Code)
 			}
@@ -24,18 +43,14 @@ func TestTheRootAndJoinPagesTellARecipientHowToJoin(t *testing.T) {
 				t.Errorf("X-Robots-Tag = %q", got)
 			}
 			body := rec.Body.String()
-			for _, want := range []string{
-				"Get HyperDrop for Mac",
-				"https://gethyperdrop.com/downloads/macos/",
-				"Join a HyperDrop server",
-				// The server's own identity, never the request's Host header.
-				`id="server">https://share.example.com<`,
-				"hdjoin1.",
-				"prefers-color-scheme: dark",
-				"Powered by",
-			} {
+			for _, want := range append(tc.wants, "prefers-color-scheme: dark") {
 				if !strings.Contains(body, want) {
 					t.Errorf("body is missing %q", want)
+				}
+			}
+			for _, not := range tc.nots {
+				if strings.Contains(body, not) {
+					t.Errorf("body carries %q, which belongs to the other page", not)
 				}
 			}
 			// The page fetches nothing: a recipient's first page must not
@@ -54,7 +69,7 @@ func TestTheRootAndJoinPagesTellARecipientHowToJoin(t *testing.T) {
 // must not reach it.
 func TestTheJoinPageNamesTheServerNotTheHostHeader(t *testing.T) {
 	h := withDomain(t, "share.example.com")
-	rec := req(t, h, http.MethodGet, "share.example.com", "/")
+	rec := req(t, h, http.MethodGet, "share.example.com", "/join")
 	if body := rec.Body.String(); !strings.Contains(body, `id="server">https://share.example.com<`) {
 		t.Fatalf("server line: %s", body)
 	}

@@ -9,6 +9,12 @@
 // (PageLink), which is the one form a chat app makes clickable for a
 // recipient who has nothing installed yet. The fragment never leaves the
 // browser, so the server serving that page never sees the password.
+//
+// A server's front page has no code to offer, so it opens the Join step
+// with the server alone (ServerLink); the login and password come from the
+// message that carried the address. DecodePrefill reads every one of these
+// forms into what the Join step fills, and every client uses it, so a link
+// opens the same way on a Mac, a PC and a phone.
 package joincode
 
 import (
@@ -78,8 +84,67 @@ func PageLink(server, code string) string {
 	return strings.TrimRight(strings.TrimSpace(server), "/") + "/join#" + code
 }
 
+// ServerLink opens the app's Join step with the server filled in and
+// nothing else: what a server's own front page offers when no code is at
+// hand.
+func ServerLink(server string) string {
+	return "hyperdrop://join?server=" + url.QueryEscape(strings.TrimRight(strings.TrimSpace(server), "/"))
+}
+
+// Prefill is what the Join step fills from a pasted or opened join link:
+// the server, always, and the login and password when the link carried a
+// code.
+type Prefill struct {
+	Server   string
+	User     string
+	Password string
+}
+
+// DecodePrefill reads any join link into what the Join step fills: a bare
+// code, its hyperdrop:// link and the /join page link with a code fill all
+// three fields; a hyperdrop://join?server= link and a /join page link with
+// no code fill the server alone. Whitespace around the input is ignored.
+func DecodePrefill(raw string) (Prefill, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) > 2*MaxLen || s == "" {
+		return Prefill{}, ErrInvalid
+	}
+	serverOnly := func(server string) (Prefill, error) {
+		server = strings.TrimRight(strings.TrimSpace(server), "/")
+		u, err := url.Parse(server)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Prefill{}, fmt.Errorf("%w: the server is not an http or https address", ErrInvalid)
+		}
+		return Prefill{Server: server}, nil
+	}
+	switch {
+	case strings.HasPrefix(s, "hyperdrop://"):
+		u, err := url.Parse(s)
+		if err != nil || u.Host != "join" {
+			return Prefill{}, ErrInvalid
+		}
+		if !u.Query().Has("code") {
+			return serverOnly(u.Query().Get("server"))
+		}
+	case strings.HasPrefix(s, "http://"), strings.HasPrefix(s, "https://"):
+		u, err := url.Parse(s)
+		if err != nil || u.Path != "/join" {
+			return Prefill{}, ErrInvalid
+		}
+		if u.Fragment == "" {
+			return serverOnly(u.Scheme + "://" + u.Host)
+		}
+	}
+	c, err := Decode(s)
+	if err != nil {
+		return Prefill{}, err
+	}
+	return Prefill{Server: c.Server, User: c.User, Password: c.Password}, nil
+}
+
 // Decode reads a bare code, its hyperdrop:// link or its /join page link,
-// with surrounding whitespace.
+// with surrounding whitespace, and refuses anything short of a complete
+// sign-in; DecodePrefill is the reader for what a Join step fills.
 func Decode(raw string) (Credentials, error) {
 	s := strings.TrimSpace(raw)
 	// The link forms wrap the code in a server address and a scheme; the
