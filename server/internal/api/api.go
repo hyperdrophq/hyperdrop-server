@@ -278,6 +278,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PATCH /api/users/{name}", h.adminWrite(h.updateUser))
 	mux.Handle("DELETE /api/users/{name}", h.adminWrite(h.deleteUser))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
+	mux.Handle("GET /api/admin/log", h.admin(h.adminLog))
 	// The upload speed probe counts and discards its body, so it is neither
 	// admin-only (guests upload too) nor refused in read-only mode.
 	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))

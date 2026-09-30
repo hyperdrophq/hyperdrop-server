@@ -83,4 +83,3 @@ func TestAPanicAnswers500AndIsLogged(t *testing.T) {
 		t.Fatalf("panic not logged: %s", buf.String())
 	}
 }
-
