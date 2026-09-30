@@ -3,6 +3,12 @@
 // "hdjoin1." followed by unpadded base64url of {"s":server,"u":user,"p":
 // password}. The prefix is the format version. Every client decodes it
 // here, so the app, the CLI and a phone client agree byte for byte.
+//
+// A code travels three ways: bare, as the app's own hyperdrop://join link
+// (Link), and as the server's /join page with the code in the URL FRAGMENT
+// (PageLink), which is the one form a chat app makes clickable for a
+// recipient who has nothing installed yet. The fragment never leaves the
+// browser, so the server serving that page never sees the password.
 package joincode
 
 import (
@@ -66,18 +72,34 @@ func Link(code string) string {
 	return "hyperdrop://join?code=" + url.QueryEscape(code)
 }
 
-// Decode reads a bare code or its link form, with surrounding whitespace.
+// PageLink is the code as the server's own /join page: the server's base
+// URL, "/join", and the code in the fragment.
+func PageLink(server, code string) string {
+	return strings.TrimRight(strings.TrimSpace(server), "/") + "/join#" + code
+}
+
+// Decode reads a bare code, its hyperdrop:// link or its /join page link,
+// with surrounding whitespace.
 func Decode(raw string) (Credentials, error) {
 	s := strings.TrimSpace(raw)
-	if len(s) > MaxLen+len("hyperdrop://join?code=") || s == "" {
+	// The link forms wrap the code in a server address and a scheme; the
+	// code itself is bounded again once unwrapped.
+	if len(s) > 2*MaxLen || s == "" {
 		return Credentials{}, ErrInvalid
 	}
-	if strings.HasPrefix(s, "hyperdrop://") {
+	switch {
+	case strings.HasPrefix(s, "hyperdrop://"):
 		u, err := url.Parse(s)
 		if err != nil || u.Host != "join" {
 			return Credentials{}, ErrInvalid
 		}
 		s = strings.TrimSpace(u.Query().Get("code"))
+	case strings.HasPrefix(s, "http://"), strings.HasPrefix(s, "https://"):
+		u, err := url.Parse(s)
+		if err != nil || u.Path != "/join" {
+			return Credentials{}, ErrInvalid
+		}
+		s = u.Fragment
 	}
 	body, ok := strings.CutPrefix(s, Prefix)
 	if !ok || len(s) > MaxLen {

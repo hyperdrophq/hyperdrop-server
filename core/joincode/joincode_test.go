@@ -75,3 +75,36 @@ func TestEncodeRefusesWhatDecodeWould(t *testing.T) {
 		}
 	}
 }
+
+func TestPageLinkPutsTheCodeInTheFragment(t *testing.T) {
+	c := Credentials{Server: "https://share.example.com/", User: "u", Password: "p"}
+	code, _ := Encode(c)
+	got := PageLink(c.Server, code)
+	if got != "https://share.example.com/join#"+code {
+		t.Fatalf("page link %q", got)
+	}
+	if strings.Count(got, "#") != 1 {
+		t.Fatalf("page link %q must carry the code in one fragment", got)
+	}
+}
+
+func TestDecodeAcceptsThePageLink(t *testing.T) {
+	c := Credentials{Server: "https://share.example.com", User: "ops", Password: "x"}
+	code, _ := Encode(c)
+	for _, raw := range []string{PageLink(c.Server, code), " " + PageLink(c.Server, code) + "\n",
+		"http://192.168.1.20:5080/join#" + code} {
+		got, err := Decode(raw)
+		if err != nil || got != c {
+			t.Fatalf("Decode(%q) = %+v, %v", raw, got, err)
+		}
+	}
+	for name, raw := range map[string]string{
+		"no fragment":    "https://share.example.com/join",
+		"other path":     "https://share.example.com/share/abc#" + code,
+		"other fragment": "https://share.example.com/join#top",
+	} {
+		if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+}

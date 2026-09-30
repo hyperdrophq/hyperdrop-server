@@ -112,8 +112,12 @@ func isPagePath(path string) bool {
 	// form), so it must live where the cookie policy already pins pages.
 	// The page's own JS PUTs same-origin, so the no-redirect-for-non-GET
 	// rule in originRouter never bites it.
+	// The front page and the invite's /join page are ours too: the join
+	// page reads a sign-in out of its fragment, which must never render
+	// where an uploaded page could be served as the same origin.
 	return strings.HasPrefix(path, "/share/") || path == "/share" ||
-		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/receive/")
+		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/receive/") ||
+		path == "/" || path == "/join"
 }
 
 // Misrouted reports whether a request for path arriving with this Host

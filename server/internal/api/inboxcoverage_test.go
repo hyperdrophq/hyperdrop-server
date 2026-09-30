@@ -60,6 +60,8 @@ func (e inboxExposure) String() string {
 var routeExposure = map[string]inboxExposure{
 	"GET /.well-known/hyperdrop-names": notShareScoped,
 	"GET /":                            notShareScoped,
+	"GET /{$}":                         notShareScoped,
+	"GET /join":                        notShareScoped,
 	"GET /card-video.png":              notShareScoped,
 	"GET /card.png":                    notShareScoped,
 	"GET /favicon.ico":                 notShareScoped,

@@ -316,6 +316,11 @@ func (h *handler) routes() http.Handler {
 	// cookie when the request is protected.
 	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
 	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.anonWrite(h.inboxUpload))
+	// The front page: how to join this server (join.go). The root pattern
+	// with {$} matches "/" alone, so the fallback below keeps every other
+	// unknown path.
+	mux.HandleFunc("GET /{$}", compressText(h.joinPage))
+	mux.HandleFunc("GET /join", compressText(h.joinPage))
 	// The browser-facing fallback. The root pattern is least specific, so every
 	// route above keeps precedence while an unknown GET on either the free or
 	// custom domain gets a real page instead of net/http's plain-text default.

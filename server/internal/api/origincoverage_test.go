@@ -55,6 +55,8 @@ func (c originClass) String() string {
 var routeOrigins = map[string]originClass{
 	"/.well-known/hyperdrop-names": anyHost,
 	"/":                            anyHost,
+	"/{$}":                         onApp,
+	"/join":                        onApp,
 	"/favicon.ico":                 anyHost,
 	"/icon.svg":                    anyHost,
 	"/card.png":                    anyHost,
@@ -116,9 +118,15 @@ func registeredPatterns(t *testing.T) []string {
 	return out
 }
 
-// samplePath turns a mux pattern into a concrete request path.
+// samplePath turns a mux pattern into a concrete request path. The bare "/"
+// pattern is the fallback for every path nothing else registered, so its
+// sample is such a path; the root itself is the "/{$}" pattern.
 func samplePath(pattern string) string {
+	if pattern == "/" {
+		return "/unregistered-path"
+	}
 	r := strings.NewReplacer(
+		"{$}", "",
 		"{id}", "Qx7mK2pR9v",
 		"{path...}", "dir/file.txt",
 		"{slug}", "0192b3c4-5678-4abc-8def-0123456789ab",

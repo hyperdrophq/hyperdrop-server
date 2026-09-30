@@ -14,7 +14,7 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 		tmpl interface{ Name() string }
 	}{
 		{"gallery", galleryTmpl}, {"listing", listingTmpl},
-		{"not-found", notFoundTmpl}, {"pw", passwordFormTmpl},
+		{"not-found", notFoundTmpl}, {"join", joinTmpl}, {"pw", passwordFormTmpl},
 		{"locked", lockedOutTmpl}, {"card", cardTmpl},
 		{"receive", inboxTmpl}, {"waiting", waitingTmpl},
 		{"unavailable", unavailableTmpl},
