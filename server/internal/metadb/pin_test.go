@@ -82,7 +82,11 @@ func TestOpenCarriesAStampSevenVolumeForward(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.Exec(`ALTER TABLE shares DROP COLUMN pinned_at; PRAGMA user_version = 7`); err != nil {
+	// Every column a later step adds goes too, or the ladder trips over
+	// one that is already there.
+	if _, err := raw.Exec(`ALTER TABLE shares DROP COLUMN pinned_at;
+		ALTER TABLE users DROP COLUMN invite_hash; ALTER TABLE users DROP COLUMN invite_expires_at;
+		PRAGMA user_version = 7`); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()

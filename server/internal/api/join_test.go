@@ -19,15 +19,17 @@ func TestTheRootAndJoinPagesTellARecipientWhatThisIs(t *testing.T) {
 			"Files on this server are shared through the HyperDrop app",
 			`href="https://gethyperdrop.com"`,
 			"Powered by",
-		}, []string{"Get HyperDrop for Mac", "hyperdrop://join", "hdjoin1."}},
+		}, []string{"Get HyperDrop", "hyperdrop://join", "hdjoin1."}},
 		{"/join", []string{
-			"Get HyperDrop for Mac",
-			"https://gethyperdrop.com/downloads/macos/",
+			"Get HyperDrop",
+			// The downloads page, not one platform's: the page speaks to
+			// whoever was invited, on whatever they have.
+			"https://gethyperdrop.com/downloads/",
 			// The button opens the app's Join step with this server alone.
 			`href="hyperdrop://join?server=https%3A%2F%2Fshare.example.com"`,
 			// The server's own identity, never the request's Host header.
 			`id="server">https://share.example.com<`,
-			"hdjoin1.",
+			"hdjoin1.", "hdjoin2.",
 			"Powered by",
 		}, nil},
 	} {
@@ -52,6 +54,10 @@ func TestTheRootAndJoinPagesTellARecipientWhatThisIs(t *testing.T) {
 				if strings.Contains(body, not) {
 					t.Errorf("body carries %q, which belongs to the other page", not)
 				}
+			}
+			// The font stack's BlinkMacSystemFont is the one "Mac" allowed.
+			if strings.Contains(strings.ReplaceAll(body, "BlinkMacSystemFont", ""), "Mac") {
+				t.Error("the page names a platform; it speaks to every client")
 			}
 			// The page fetches nothing: a recipient's first page must not
 			// depend on a second request to this or any other host.

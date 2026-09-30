@@ -17,7 +17,9 @@ CREATE TABLE users (
   no_embed           INTEGER NOT NULL DEFAULT 0,
   totp_secret        TEXT,                       -- NULL = 2FA off
   totp_confirmed_at  INTEGER,                    -- NULL = enrolment unfinished, reads as off
-  totp_last_step     INTEGER NOT NULL DEFAULT 0
+  totp_last_step     INTEGER NOT NULL DEFAULT 0,
+  invite_hash        TEXT,                       -- the one-time sign-in's hash; NULL = none
+  invite_expires_at  INTEGER
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE user_source_roots (                 -- admin-set linked-share allowlist
@@ -228,4 +230,6 @@ END;
 // schema. Stamp 7 is the 4.0.0 baseline and no older stamp has a step.
 var schemaSteps = map[int]string{
 	7: `ALTER TABLE shares ADD COLUMN pinned_at INTEGER;`,
+	8: `ALTER TABLE users ADD COLUMN invite_hash TEXT;
+	    ALTER TABLE users ADD COLUMN invite_expires_at INTEGER;`,
 }

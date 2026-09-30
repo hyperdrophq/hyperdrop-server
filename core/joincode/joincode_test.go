@@ -167,3 +167,46 @@ func TestServerJoinLinkMatchesTheClient(t *testing.T) {
 		t.Fatalf("ServerLink drifted from the pinned spelling: %q", ServerLink("https://s"))
 	}
 }
+
+func TestAnInviteCodeCarriesTheServerAndTheTokenOnly(t *testing.T) {
+	c := Credentials{Server: "https://share.example.com", Token: "hd_i_abc"}
+	code, err := Encode(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(code, InvitePrefix) {
+		t.Fatalf("code %q lacks the invite prefix", code)
+	}
+	got, err := Decode(code)
+	if err != nil || got != c {
+		t.Fatalf("Decode = %+v, %v", got, err)
+	}
+	for _, raw := range []string{Link(code), PageLink(c.Server, code)} {
+		got, err := Decode(raw)
+		if err != nil || got != c {
+			t.Fatalf("Decode(%q) = %+v, %v", raw, got, err)
+		}
+	}
+	p, err := DecodePrefill(code)
+	if err != nil || p != (Prefill{Server: c.Server, Token: c.Token}) {
+		t.Fatalf("DecodePrefill = %+v, %v", p, err)
+	}
+	// The password never rides in an invite code, whatever the caller
+	// hands Encode beside the token.
+	code2, _ := Encode(Credentials{Server: c.Server, User: "u", Password: "secret", Token: "hd_i_abc"})
+	if strings.Contains(code2, "c2VjcmV0") || code2 != code {
+		t.Fatalf("an invite code carried more than the server and the token: %q", code2)
+	}
+}
+
+func TestAnInviteCodeNeedsAServerAndAToken(t *testing.T) {
+	for _, raw := range []string{
+		InvitePrefix + "eyJzIjoiaHR0cHM6Ly9zIn0",          // {"s":"https://s"}
+		InvitePrefix + "eyJ0IjoiaGRfaV9hYmMifQ",           // {"t":"hd_i_abc"}
+		InvitePrefix + "eyJzIjoiZnRwOi8vcyIsInQiOiJ4In0", // ftp server
+	} {
+		if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q: err = %v, want ErrInvalid", raw, err)
+		}
+	}
+}

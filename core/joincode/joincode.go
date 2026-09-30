@@ -1,8 +1,12 @@
 // Package joincode is the one format a server's sign-in travels in from
 // Server Management, an invite or a phone to the app's Join step: the text
 // "hdjoin1." followed by unpadded base64url of {"s":server,"u":user,"p":
-// password}. The prefix is the format version. Every client decodes it
-// here, so the app, the CLI and a phone client agree byte for byte.
+// password}, or "hdjoin2." followed by {"s":server,"t":invite}, the
+// one-time invite the server minted for the account (spent by the first
+// device to present it, `POST /api/auth/invite`), which is what an invite
+// carries so the link signs in without holding the password. The prefix
+// is the format. Every client decodes both here, so the app, the CLI and a
+// phone client agree byte for byte.
 //
 // A code travels three ways: bare, as the app's own hyperdrop://join link
 // (Link), and as the server's /join page with the code in the URL FRAGMENT
@@ -28,31 +32,49 @@ import (
 
 const Prefix = "hdjoin1."
 
+// InvitePrefix is the format of a code carrying a one-time invite.
+const InvitePrefix = "hdjoin2."
+
 // MaxLen bounds what Decode reads: a code is a URL, a name and a password.
 const MaxLen = 4096
 
 var ErrInvalid = errors.New("not a HyperDrop join code")
 
-// Credentials is what a code carries: the server's base URL, the login and
-// the password. The password rides in the code because the invite text and
-// the wizard's done screen already show it; a later prefix may carry a
-// token instead.
+// Credentials is what a code carries: the server's base URL and either the
+// login and the password (a hdjoin1 code, what Server Management's done screen
+// shows beside the password itself) or a one-time invite token (a hdjoin2
+// code, what an invite carries: the server signs the first device in and
+// spends it, and the password stays in the message for later devices). A
+// Token makes the code an invite code; the login and password are then
+// never encoded.
 type Credentials struct {
 	Server   string
 	User     string
 	Password string
+	Token    string
 }
 
 type wire struct {
 	S string `json:"s"`
-	U string `json:"u"`
-	P string `json:"p"`
+	U string `json:"u,omitempty"`
+	P string `json:"p,omitempty"`
+	T string `json:"t,omitempty"`
+}
+
+func validServer(server string) error {
+	u, err := url.Parse(strings.TrimSpace(server))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%w: the server is not an http or https address", ErrInvalid)
+	}
+	return nil
 }
 
 func (c Credentials) validate() error {
-	u, err := url.Parse(strings.TrimSpace(c.Server))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%w: the server is not an http or https address", ErrInvalid)
+	if err := validServer(c.Server); err != nil {
+		return err
+	}
+	if c.Token != "" {
+		return nil
 	}
 	if c.User == "" || strings.ContainsAny(c.User, " \t\r\n") {
 		return fmt.Errorf("%w: the login is empty or holds whitespace", ErrInvalid)
@@ -63,12 +85,18 @@ func (c Credentials) validate() error {
 	return nil
 }
 
-// Encode composes a code, refusing credentials Decode would refuse.
+// Encode composes a code, refusing credentials Decode would refuse: an
+// invite code when a Token is set, a credentials code otherwise.
 func Encode(c Credentials) (string, error) {
 	if err := c.validate(); err != nil {
 		return "", err
 	}
-	b, _ := json.Marshal(wire{S: strings.TrimSpace(c.Server), U: c.User, P: c.Password})
+	server := strings.TrimSpace(c.Server)
+	if c.Token != "" {
+		b, _ := json.Marshal(wire{S: server, T: c.Token})
+		return InvitePrefix + base64.RawURLEncoding.EncodeToString(b), nil
+	}
+	b, _ := json.Marshal(wire{S: server, U: c.User, P: c.Password})
 	return Prefix + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
@@ -91,13 +119,15 @@ func ServerLink(server string) string {
 	return "hyperdrop://join?server=" + url.QueryEscape(strings.TrimRight(strings.TrimSpace(server), "/"))
 }
 
-// Prefill is what the Join step fills from a pasted or opened join link:
-// the server, always, and the login and password when the link carried a
-// code.
+// Prefill is what the Join step does with a pasted or opened join link:
+// the server, always; the login and password when the link carried a
+// credentials code; the one-time invite to sign in with when it carried an
+// invite code.
 type Prefill struct {
 	Server   string
 	User     string
 	Password string
+	Token    string
 }
 
 // DecodePrefill reads any join link into what the Join step fills: a bare
@@ -139,7 +169,7 @@ func DecodePrefill(raw string) (Prefill, error) {
 	if err != nil {
 		return Prefill{}, err
 	}
-	return Prefill{Server: c.Server, User: c.User, Password: c.Password}, nil
+	return Prefill{Server: c.Server, User: c.User, Password: c.Password, Token: c.Token}, nil
 }
 
 // Decode reads a bare code, its hyperdrop:// link or its /join page link,
@@ -166,9 +196,15 @@ func Decode(raw string) (Credentials, error) {
 		}
 		s = u.Fragment
 	}
-	body, ok := strings.CutPrefix(s, Prefix)
-	if !ok || len(s) > MaxLen {
+	if len(s) > MaxLen {
 		return Credentials{}, ErrInvalid
+	}
+	body, invite := strings.CutPrefix(s, InvitePrefix)
+	if !invite {
+		var ok bool
+		if body, ok = strings.CutPrefix(s, Prefix); !ok {
+			return Credentials{}, ErrInvalid
+		}
 	}
 	b, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {
@@ -178,7 +214,15 @@ func Decode(raw string) (Credentials, error) {
 	if err := json.Unmarshal(b, &w); err != nil {
 		return Credentials{}, ErrInvalid
 	}
-	c := Credentials{Server: w.S, User: w.U, Password: w.P}
+	var c Credentials
+	if invite {
+		if w.T == "" {
+			return Credentials{}, fmt.Errorf("%w: the invite is empty", ErrInvalid)
+		}
+		c = Credentials{Server: w.S, Token: w.T}
+	} else {
+		c = Credentials{Server: w.S, User: w.U, Password: w.P}
+	}
 	if err := c.validate(); err != nil {
 		return Credentials{}, err
 	}

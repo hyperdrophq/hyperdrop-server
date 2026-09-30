@@ -370,9 +370,11 @@ func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
 		return ErrUserNotFound
 	}
 	if revokeTokens {
-		_, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, name)
+		if _, err = tx.Exec(`DELETE FROM tokens WHERE username = ?`, name); err != nil {
+			return err
+		}
 	}
-	return err
+	return clearInvite(tx, name)
 }
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("hyperdrop-timing-dummy"), BcryptCost)

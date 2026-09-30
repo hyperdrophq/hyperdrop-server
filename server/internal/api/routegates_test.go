@@ -45,6 +45,8 @@ var freezePolicies = map[string]freezePolicy{
 	// Sign-out revokes this device's own token, which is not share state.
 	"DELETE /api/auth/token": servesWhenFrozen,
 	"POST /api/auth/login":   servesWhenFrozen,
+	// Spending an invite is a sign-in: a device token, not share state.
+	"POST /api/auth/invite": servesWhenFrozen,
 }
 
 // The gate helpers a mutating route may be registered through. A route wearing

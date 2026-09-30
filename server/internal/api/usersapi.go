@@ -200,6 +200,10 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	if generated {
 		out["password"] = password
 	}
+	if err := h.mintInviteInto(out, u.Username); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -287,6 +291,15 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		out["password"] = password
 	} else if req.Password != "" {
 		if err := h.db.SetPassword(name, req.Password); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
+	// A new password is a new invite: the one-time link the admin sends
+	// beside it. Minted after the password is set, since setting one clears
+	// the invite it replaces.
+	if req.ResetPassword || req.Password != "" {
+		if err := h.mintInviteInto(out, name); err != nil {
 			writeRefusal(w, err)
 			return
 		}

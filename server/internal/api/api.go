@@ -201,6 +201,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.HandleFunc("GET /.well-known/hyperdrop-names", h.namesEnrollmentChallenge)
 	mux.HandleFunc("POST /api/auth/login", h.login)
+	mux.HandleFunc("POST /api/auth/invite", h.spendInvite)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
 	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
