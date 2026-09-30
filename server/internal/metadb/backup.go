@@ -23,15 +23,41 @@ const KeepBackups = 3
 const RecoveredMarker = "recovered.json"
 
 // ErrNoUsableDatabase is what Open answers when the database fails its
-// check and no backup passes it: the server refuses to start on an empty
-// database over a directory that held one.
-var ErrNoUsableDatabase = errors.New("the database is damaged and no usable backup exists: the damaged file is kept beside it as hyperdrop.db.corrupt-<time>")
+// check and no backup passes it. The damaged file stays where it is, so the
+// next boot meets the same refusal: an empty database over a directory that
+// held one is the one outcome worse than a stopped service.
+var ErrNoUsableDatabase = errors.New("the database is damaged and no usable backup exists: it is left in place for an operator")
 
-// Recovered records one boot-time restore.
+// ErrCorrupt wraps a quick_check verdict or SQLite's own corruption codes,
+// the only failures that move a database aside. A file that cannot be
+// opened or read is refused as it is.
+var ErrCorrupt = errors.New("database is damaged")
+
+// Recovered records one boot-time restore. At is when it ran (the marker's
+// age); BackupAt is the restored copy's own time, which is what the owner
+// needs: shares made after it are the ones to share again.
 type Recovered struct {
-	At      time.Time `json:"at"`
-	Backup  string    `json:"backup"`  // the copy restored, by path
-	Corrupt string    `json:"corrupt"` // where the damaged file was moved
+	At       time.Time `json:"at"`
+	BackupAt time.Time `json:"backupAt"`
+	Backup   string    `json:"backup"`  // the copy restored, by path
+	Corrupt  string    `json:"corrupt"` // where the damaged file was moved
+}
+
+// backupTimeLayout names a copy by its UTC time; BackupTime reads it back.
+const backupTimeLayout = "20060102T150405Z"
+
+func backupName(dir string, at time.Time) string {
+	return filepath.Join(dir, "hyperdrop-"+at.UTC().Format(backupTimeLayout)+".db")
+}
+
+// BackupTime answers the time a copy's name carries; zero for another name.
+func BackupTime(path string) time.Time {
+	base := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "hyperdrop-"), ".db")
+	t, err := time.Parse(backupTimeLayout, base)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // Backup writes a consistent copy of the database (VACUUM INTO, which reads
@@ -41,7 +67,7 @@ func Backup(db *DB, dir string, now time.Time) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	name := filepath.Join(dir, "hyperdrop-"+now.UTC().Format("20060102T150405Z")+".db")
+	name := backupName(dir, now)
 	tmp := name + ".part"
 	os.Remove(tmp)
 	// VACUUM refuses to run inside a transaction, so this is the one
@@ -79,7 +105,9 @@ func NewestBackup(dir string) string {
 }
 
 // QuickCheck opens the file read-only and runs PRAGMA quick_check. A file
-// that does not exist passes: there is nothing to check.
+// that does not exist passes: there is nothing to check. A damaged file
+// answers ErrCorrupt; a file that cannot be opened or read answers that
+// error, which is not a reason to move it.
 func QuickCheck(path string) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil
@@ -91,48 +119,69 @@ func QuickCheck(path string) error {
 	defer db.Close()
 	rows, err := db.Query(`PRAGMA quick_check`)
 	if err != nil {
+		if isCorruptionError(err) {
+			return fmt.Errorf("%w: %v", ErrCorrupt, err)
+		}
 		return fmt.Errorf("quick_check: %w", err)
 	}
 	lines, err := scanStrings(rows)
 	if err != nil {
+		if isCorruptionError(err) {
+			return fmt.Errorf("%w: %v", ErrCorrupt, err)
+		}
 		return fmt.Errorf("quick_check: %w", err)
 	}
 	if len(lines) != 1 || lines[0] != "ok" {
-		return fmt.Errorf("quick_check: %s", strings.Join(lines, "; "))
+		return fmt.Errorf("%w: quick_check: %s", ErrCorrupt, strings.Join(lines, "; "))
 	}
 	return nil
 }
 
-// recover moves a database that failed its check aside and puts the newest
-// backup that passes in its place, recording the restore in the marker. With
-// no passing backup it answers ErrNoUsableDatabase and creates nothing.
+// isCorruptionError recognises SQLite's own verdicts on a damaged file:
+// SQLITE_CORRUPT (11) and SQLITE_NOTADB (26), by the messages the driver
+// carries them in.
+func isCorruptionError(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "malformed") || strings.Contains(msg, "not a database") ||
+		strings.Contains(msg, "(11)") || strings.Contains(msg, "(26)")
+}
+
+// recoverDatabase puts the newest backup that passes its check in place of
+// a damaged database, moving the damaged file aside first and recording the
+// restore in the marker. With no passing backup nothing moves and it answers
+// ErrNoUsableDatabase, so the next boot refuses the same way.
 func recoverDatabase(dataDir string, now time.Time) error {
+	all := backups(filepath.Join(dataDir, "backups"))
+	chosen := ""
+	for i := len(all) - 1; i >= 0; i-- {
+		if err := QuickCheck(all[i]); err != nil {
+			log.Printf("database: backup %s: %v", all[i], err)
+			continue
+		}
+		chosen = all[i]
+		break
+	}
+	if chosen == "" {
+		return ErrNoUsableDatabase
+	}
 	main := filepath.Join(dataDir, FileName)
-	corrupt := main + ".corrupt-" + now.UTC().Format("20060102T150405Z")
+	corrupt := main + ".corrupt-" + now.UTC().Format(backupTimeLayout)
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := os.Rename(main+suffix, corrupt+suffix); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	log.Printf("database: %s failed its check; moved to %s", main, corrupt)
-	all := backups(filepath.Join(dataDir, "backups"))
-	for i := len(all) - 1; i >= 0; i-- {
-		if err := QuickCheck(all[i]); err != nil {
-			log.Printf("database: backup %s: %v", all[i], err)
-			continue
-		}
-		if err := copyFile(all[i], main); err != nil {
-			return err
-		}
-		rec := Recovered{At: now.UTC(), Backup: all[i], Corrupt: corrupt}
-		data, _ := json.Marshal(rec)
-		if err := os.WriteFile(filepath.Join(dataDir, RecoveredMarker), data, 0o644); err != nil {
-			return err
-		}
-		log.Printf("database: restored from %s", all[i])
-		return nil
+	if err := copyFile(chosen, main); err != nil {
+		return err
 	}
-	return ErrNoUsableDatabase
+	rec := Recovered{At: now.UTC(), BackupAt: BackupTime(chosen), Backup: chosen, Corrupt: corrupt}
+	data, _ := json.Marshal(rec)
+	if err := os.WriteFile(filepath.Join(dataDir, RecoveredMarker), data, 0o644); err != nil {
+		return err
+	}
+	log.Printf("database: restored from %s", chosen)
+	return nil
 }
 
 func copyFile(src, dst string) error {

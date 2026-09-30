@@ -78,6 +78,9 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 	if upgrade {
 		if err := QuickCheck(path); err != nil {
 			log.Printf("database: %v", err)
+			if !errors.Is(err, ErrCorrupt) {
+				return nil, err
+			}
 			if err := recoverDatabase(dataDir, time.Now()); err != nil {
 				return nil, err
 			}

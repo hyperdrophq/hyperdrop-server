@@ -112,8 +112,11 @@ func TestACorruptDatabaseWithNoBackupRefusesToBoot(t *testing.T) {
 	if _, err := Open(dir); !errors.Is(err, ErrNoUsableDatabase) {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
-		t.Fatal("an empty database was created over the data")
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
+		t.Fatal("the damaged file was moved")
+	}
+	if names, _ := filepath.Glob(filepath.Join(dir, FileName+".corrupt-*")); len(names) != 0 {
+		t.Fatalf("a copy was made although nothing replaced the file: %v", names)
 	}
 }
 
@@ -155,5 +158,83 @@ func TestClearRecoveredRemovesTheMarker(t *testing.T) {
 	ClearRecovered(dir)
 	if _, ok := ReadRecovered(dir); ok {
 		t.Fatal("marker survived Clear")
+	}
+}
+
+// A refusal must hold on the next boot too: the damaged file stays where it
+// is, so a restart meets the same refusal rather than an empty database.
+func TestARefusedRecoveryHoldsAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	corrupt(t, filepath.Join(dir, FileName))
+	for range 2 {
+		if _, err := Open(dir); !errors.Is(err, ErrNoUsableDatabase) {
+			t.Fatalf("got %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
+		t.Fatal("the damaged file was moved although nothing replaced it")
+	}
+}
+
+// A file the process cannot read is not a damaged file: nothing is moved,
+// nothing is restored, and the boot fails with the real reason.
+func TestAnUnreadableDatabaseIsNotRecoveredOver(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads anything")
+	}
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	Backup(db, filepath.Join(dir, "backups"), at)
+	seedShare(t, db, "s2s2", "admin")
+	db.Close()
+	path := filepath.Join(dir, FileName)
+	os.Chmod(path, 0)
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+	_, err = Open(dir)
+	if err == nil || errors.Is(err, ErrNoUsableDatabase) {
+		t.Fatalf("got %v", err)
+	}
+	if _, ok := ReadRecovered(dir); ok {
+		t.Fatal("a recovery ran over an unreadable file")
+	}
+	os.Chmod(path, 0o644)
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	if !hasShare(t, db2, "s2s2") {
+		t.Fatal("the newer share was lost to a restore")
+	}
+}
+
+// The marker names the backup's own time, which is what the owner needs to
+// know: shares made after it are the ones to share again.
+func TestTheMarkerNamesTheBackupsTime(t *testing.T) {
+	dir := t.TempDir()
+	db, _ := Open(dir)
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	Backup(db, filepath.Join(dir, "backups"), at)
+	db.Close()
+	corrupt(t, filepath.Join(dir, FileName))
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db2.Close()
+	rec, _ := ReadRecovered(dir)
+	if !rec.BackupAt.Equal(at) {
+		t.Fatalf("backupAt %v, want %v", rec.BackupAt, at)
 	}
 }

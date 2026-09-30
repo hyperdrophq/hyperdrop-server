@@ -781,11 +781,14 @@ func parsePoll(line string) (total int64, status string, alive bool, ok bool) {
 	return t, strings.TrimSpace(status), aliveStr != "dead", true
 }
 
-// InstalledServerBinary is where provision.sh installs the server, and
-// ServerLogCommand reads its log's tail through it.
+// InstalledServerBinary and InstalledDataDir are where provision.sh puts
+// the server and its data; ServerLogCommand reads the log's tail through
+// the binary, which needs the data directory named because its own default
+// is the container's /data.
 const (
 	InstalledServerBinary = "/usr/local/bin/hyperdrop-server"
-	ServerLogCommand      = InstalledServerBinary + " logs --tail 300"
+	InstalledDataDir      = "/var/lib/hyperdrop"
+	ServerLogCommand      = "env HYPERDROP_DATA=" + InstalledDataDir + " " + InstalledServerBinary + " logs --tail 300"
 )
 
 // SudoCheckCommand verifies passwordless sudo without side effects; -n

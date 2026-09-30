@@ -100,7 +100,7 @@ func evaluateHealth(in healthInputs) healthVerdict {
 	if in.Recovered != nil {
 		add(healthWarn, reasonDBRecovered, fmt.Sprintf(
 			"the database was restored from the backup of %s; shares made after it may be missing",
-			in.Recovered.At.UTC().Format("2006-01-02")))
+			in.Recovered.BackupAt.UTC().Format("2006-01-02")))
 	}
 
 	// Memory. Host-wide, which is what the server competes for.

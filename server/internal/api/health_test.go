@@ -277,7 +277,8 @@ func TestHealthDoesNotAdoptUnapprovedOrReleasedManagedDomain(t *testing.T) {
 }
 
 func TestARecoveredDatabaseIsAWarnReason(t *testing.T) {
-	v := evaluateHealth(healthInputs{Recovered: &metadb.Recovered{At: time.Date(2026, 9, 29, 3, 0, 0, 0, time.UTC), Backup: "b"}})
+	v := evaluateHealth(healthInputs{Recovered: &metadb.Recovered{At: time.Date(2026, 9, 30, 8, 0, 0, 0, time.UTC),
+		BackupAt: time.Date(2026, 9, 29, 3, 0, 0, 0, time.UTC), Backup: "b"}})
 	if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != "db-recovered" {
 		t.Fatalf("%+v", v)
 	}

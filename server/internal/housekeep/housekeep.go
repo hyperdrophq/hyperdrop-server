@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -135,7 +134,7 @@ func (p *Pass) Run() Result {
 func (p *Pass) backup(now time.Time) (bool, error) {
 	dir := filepath.Join(p.DataDir, "backups")
 	if newest := metadb.NewestBackup(dir); newest != "" {
-		if at, err := time.Parse("20060102T150405Z", strings.TrimSuffix(strings.TrimPrefix(filepath.Base(newest), "hyperdrop-"), ".db")); err == nil && now.Sub(at) < BackupInterval {
+		if at := metadb.BackupTime(newest); !at.IsZero() && now.Sub(at) < BackupInterval {
 			return false, nil
 		}
 	}
