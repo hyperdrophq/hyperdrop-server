@@ -72,6 +72,23 @@ func TestTailSpansRotatedFilesInOrder(t *testing.T) {
 	}
 }
 
+// A reader paging back skips the newest lines it already holds.
+func TestTailSkipsTheNewestLinesItIsToldTo(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, logfile.Name+".1"), []byte("a\nb\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, logfile.Name), []byte("c\nd\n"), 0o644)
+	got, err := logfile.TailBefore(dir, 2, 1)
+	if err != nil || string(got) != "b\nc\n" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if got, _ := logfile.TailBefore(dir, 10, 3); string(got) != "a\n" {
+		t.Fatalf("past the start: %q", got)
+	}
+	if got, _ := logfile.TailBefore(dir, 10, 9); len(got) != 0 {
+		t.Fatalf("skipping everything: %q", got)
+	}
+}
+
 func TestTailOfNothingIsEmpty(t *testing.T) {
 	got, err := logfile.Tail(t.TempDir(), 10)
 	if err != nil || len(got) != 0 {

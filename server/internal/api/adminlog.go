@@ -8,7 +8,9 @@ import (
 	"hyperdrop/server/internal/logfile"
 )
 
-// adminLog answers the tail of the server's own log file as plain text.
+// adminLog answers the tail of the server's own log file as plain text;
+// `skip` leaves out the newest lines a reader already holds, which is how
+// it pages back.
 // Read-only and admin-gated with the bearer alone, no step-up: the log holds
 // no secret by construction (responselog.go), and it is what an operator
 // pastes to support when the app cannot say what is wrong.
@@ -22,7 +24,16 @@ func (h *handler) adminLog(w http.ResponseWriter, r *http.Request) {
 		}
 		tail = min(n, logfile.MaxTail)
 	}
-	out, err := logfile.Tail(filepath.Join(h.dep.DataDir, "logs"), tail)
+	skip := 0
+	if v := r.URL.Query().Get("skip"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeErrorCode(w, http.StatusBadRequest, "bad-request", "skip must be a number")
+			return
+		}
+		skip = n
+	}
+	out, err := logfile.TailBefore(filepath.Join(h.dep.DataDir, "logs"), tail, skip)
 	if err != nil {
 		writeRefusal(w, err)
 		return

@@ -94,7 +94,11 @@ func (w *Writer) Close() error {
 // Tail answers the last `lines` lines across the rotated set, oldest file
 // first, so a reader sees one continuous log. A directory holding no log
 // answers nothing.
-func Tail(dir string, lines int) ([]byte, error) {
+func Tail(dir string, lines int) ([]byte, error) { return TailBefore(dir, lines, 0) }
+
+// TailBefore is Tail with the newest `skip` lines left out: what a reader
+// paging back asks for once it holds the newest ones.
+func TailBefore(dir string, lines, skip int) ([]byte, error) {
 	base := filepath.Join(dir, Name)
 	var parts [][]byte
 	for i := Keep - 1; i >= 1; i-- {
@@ -108,11 +112,22 @@ func Tail(dir string, lines int) ([]byte, error) {
 	}
 	parts = append(parts, b)
 	joined := bytes.Join(parts, nil)
+	// The answer ends at a line end: `end` is just past the newline that
+	// closes the newest wanted line.
 	end := len(joined)
-	if end > 0 && joined[end-1] == '\n' {
+	for n := 0; end > 0 && n < skip; {
 		end--
+		if end > 0 && joined[end-1] == '\n' {
+			n++
+		} else if end == 0 {
+			n++
+		}
 	}
-	start := end
+	if end == 0 {
+		return nil, nil
+	}
+	// Walk back `lines` line starts from there.
+	start := end - 1 // the newline closing the newest wanted line
 	for n := 0; start > 0; start-- {
 		if joined[start-1] == '\n' {
 			n++
@@ -121,12 +136,12 @@ func Tail(dir string, lines int) ([]byte, error) {
 			}
 		}
 	}
-	return joined[start:], nil
+	return joined[start:end], nil
 }
 
 // DefaultTail and MaxTail bound what a reader asks for: the subcommand and
 // the admin route share them so both show the same window.
 const (
-	DefaultTail = 500
+	DefaultTail = 2000
 	MaxTail     = 5000
 )

@@ -24,6 +24,10 @@ func TestAdminLogAnswersTheTailToAnAdminOnly(t *testing.T) {
 		t.Fatalf("content type %q", ct)
 	}
 
+	rec = doReq(t, h, "GET", "/api/admin/log?tail=1&skip=1", testToken, "")
+	if rec.Code != 200 || rec.Body.String() != "two\n" {
+		t.Fatalf("skip: %d %q", rec.Code, rec.Body.String())
+	}
 	user := seedUser(t, b.DB, "bob")
 	if rec := doReq(t, h, "GET", "/api/admin/log", user, ""); rec.Code != 403 {
 		t.Fatalf("a user got %d", rec.Code)
