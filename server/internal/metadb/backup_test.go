@@ -1,0 +1,159 @@
+package metadb
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func hasShare(t *testing.T, db *DB, id string) bool {
+	t.Helper()
+	var n int
+	err := db.read(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT count(*) FROM shares WHERE id = ?`, id).Scan(&n)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+// corrupt overwrites a page in the middle of the file, the shape a bad
+// sector or a torn write leaves behind.
+func corrupt(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	junk := make([]byte, 4096)
+	for i := range junk {
+		junk[i] = 0xFF
+	}
+	if _, err := f.WriteAt(junk, 4096); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupWritesAConsistentCopyAndKeepsThree(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	backups := filepath.Join(dir, "backups")
+	var last string
+	for i := range 4 {
+		p, err := Backup(db, backups, at.AddDate(0, 0, i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = p
+	}
+	names, _ := filepath.Glob(filepath.Join(backups, "hyperdrop-*.db"))
+	if len(names) != KeepBackups {
+		t.Fatalf("kept %d: %v", len(names), names)
+	}
+	if err := QuickCheck(last); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewestBackup(backups); got != last {
+		t.Fatalf("newest %q, want %q", got, last)
+	}
+}
+
+func TestACorruptDatabaseBootsFromTheNewestGoodBackup(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "s1s1"
+	seedUser(t, db, "admin")
+	seedShare(t, db, id, "admin")
+	if _, err := Backup(db, filepath.Join(dir, "backups"), at); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	corrupt(t, filepath.Join(dir, FileName))
+
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	if !hasShare(t, db2, id) {
+		t.Fatal("the restored copy lacks the share")
+	}
+	rec, ok := ReadRecovered(dir)
+	if !ok || rec.Backup == "" || !strings.HasPrefix(filepath.Base(rec.Corrupt), FileName+".corrupt-") {
+		t.Fatalf("marker %+v %v", rec, ok)
+	}
+	if _, err := os.Stat(rec.Corrupt); err != nil {
+		t.Fatal("the corrupt file was not kept")
+	}
+}
+
+func TestACorruptDatabaseWithNoBackupRefusesToBoot(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	corrupt(t, filepath.Join(dir, FileName))
+	if _, err := Open(dir); !errors.Is(err, ErrNoUsableDatabase) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
+		t.Fatal("an empty database was created over the data")
+	}
+}
+
+func TestALostWALIsNotACorruption(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	Backup(db, filepath.Join(dir, "backups"), at)
+	seedShare(t, db, "s2s2", "admin")
+	db.Close()
+	os.Remove(filepath.Join(dir, FileName+"-wal"))
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	if _, ok := ReadRecovered(dir); ok {
+		t.Fatal("a recovered marker was written for a healthy file")
+	}
+}
+
+func TestClearRecoveredRemovesTheMarker(t *testing.T) {
+	dir := t.TempDir()
+	db, _ := Open(dir)
+	seedUser(t, db, "admin")
+	seedShare(t, db, "s1s1", "admin")
+	Backup(db, filepath.Join(dir, "backups"), at)
+	db.Close()
+	corrupt(t, filepath.Join(dir, FileName))
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db2.Close()
+	ClearRecovered(dir)
+	if _, ok := ReadRecovered(dir); ok {
+		t.Fatal("marker survived Clear")
+	}
+}

@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -69,6 +71,18 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 		return nil, err
 	}
 	path := filepath.Join(dataDir, FileName)
+	// The serving process checks the file before it opens it, and a file
+	// that fails is replaced by the newest good backup (backup.go). The
+	// operator subcommands open the volume as it is: another server may be
+	// serving it.
+	if upgrade {
+		if err := QuickCheck(path); err != nil {
+			log.Printf("database: %v", err)
+			if err := recoverDatabase(dataDir, time.Now()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	w, err := sql.Open("sqlite", dsn(path, true))
 	if err != nil {
 		return nil, err
