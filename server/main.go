@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -45,6 +46,7 @@ import (
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/housekeep"
 	"hyperdrop/server/internal/linked"
+	"hyperdrop/server/internal/logfile"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/sharefs"
@@ -396,6 +398,30 @@ func runCheck(cmd, dataDir string, reportOK bool) int {
 	return 0
 }
 
+// runLogs prints the tail of the server's log file. The default and the
+// cap match the admin route's, so the two readers show the same thing.
+func runLogs(dataDir string, args []string) int {
+	tail := logfile.DefaultTail
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--tail" && i+1 < len(args) {
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n < 1 {
+				fmt.Fprintf(os.Stderr, "logs: --tail wants a positive number, got %q\n", args[i+1])
+				return 2
+			}
+			tail = min(n, logfile.MaxTail)
+			i++
+		}
+	}
+	out, err := logfile.Tail(filepath.Join(dataDir, "logs"), tail)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "logs: %v\n", err)
+		return 1
+	}
+	os.Stdout.Write(out)
+	return 0
+}
+
 // runResetAdmin puts an administrator named by HYPERDROP_ADMIN_USER (empty:
 // the sole existing admin, or the default name on an empty volume) on the
 // volume with the password from HYPERDROP_ADMIN_PASSWORD. Every device token
@@ -536,6 +562,12 @@ func main() {
 		case "checkdb":
 			// An integrity check of the data volume's database, printed.
 			os.Exit(runCheck("checkdb", dataDir, true))
+		case "logs":
+			// logs [--tail N]: the last N lines (default 500) of the server's
+			// own log, across its rotated files. Server Management runs it over
+			// SSH, which is how a box whose service is down still shows what
+			// it did last.
+			os.Exit(runLogs(dataDir, os.Args[2:]))
 		case "verify-update":
 			// verify-update <binary> <signature>: exits 0 only when the
 			// signature is a release key's, names this binary's bytes and
@@ -556,6 +588,18 @@ func main() {
 			os.Exit(0)
 		}
 	}
+
+	// Everything the serving process logs lands in its own rotating file
+	// beside the data as well as on stderr. Opened after the operator
+	// subcommands above, which run while another server process still owns
+	// the file.
+	logs, err := logfile.Open(filepath.Join(dataDir, "logs"))
+	if err != nil {
+		log.Fatalf("opening the log directory: %v", err)
+	}
+	defer logs.Close()
+	log.SetFlags(log.LUTC | log.Ldate | log.Ltime)
+	log.SetOutput(io.MultiWriter(os.Stderr, logs))
 
 	// SIGINT/SIGTERM (docker stop) trigger a graceful shutdown instead of
 	// truncating in-flight transfers.

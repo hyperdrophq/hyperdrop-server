@@ -1,0 +1,80 @@
+package logfile_test
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"hyperdrop/server/internal/logfile"
+)
+
+func TestRotatesAtMaxSizeAndKeepsAtMostKeepFiles(t *testing.T) {
+	dir := t.TempDir()
+	w, err := logfile.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := append(bytes.Repeat([]byte("x"), 1023), '\n')
+	for i := 0; i < 12*1024; i++ { // 12 MB: more than one rotation
+		if _, err := w.Write(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	names, _ := filepath.Glob(filepath.Join(dir, logfile.Name+"*"))
+	if len(names) < 2 || len(names) > logfile.Keep {
+		t.Fatalf("files after 12 MB: %v", names)
+	}
+	st, err := os.Stat(filepath.Join(dir, logfile.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > logfile.MaxSize {
+		t.Fatalf("current file is %d bytes, over MaxSize", st.Size())
+	}
+}
+
+func TestTheOldestFileFallsOffAtKeep(t *testing.T) {
+	dir := t.TempDir()
+	w, err := logfile.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := append(bytes.Repeat([]byte("y"), 1023), '\n')
+	for i := 0; i < 12*10*1024; i++ { // 120 MB: past Keep rotations
+		if _, err := w.Write(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	names, _ := filepath.Glob(filepath.Join(dir, logfile.Name+"*"))
+	if len(names) != logfile.Keep {
+		t.Fatalf("kept %d files, want %d: %v", len(names), logfile.Keep, names)
+	}
+}
+
+func TestTailSpansRotatedFilesInOrder(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, logfile.Name+".2"), []byte("a\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, logfile.Name+".1"), []byte("b\nc\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, logfile.Name), []byte("d\n"), 0o644)
+	got, err := logfile.Tail(dir, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "b\nc\nd\n" {
+		t.Fatalf("got %q", got)
+	}
+	all, _ := logfile.Tail(dir, 100)
+	if string(all) != "a\nb\nc\nd\n" {
+		t.Fatalf("asking for more than exists: %q", all)
+	}
+}
+
+func TestTailOfNothingIsEmpty(t *testing.T) {
+	got, err := logfile.Tail(t.TempDir(), 10)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
