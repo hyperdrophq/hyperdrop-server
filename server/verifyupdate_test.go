@@ -27,7 +27,7 @@ func TestVerifyUpdateGatesOnTheReleaseSignature(t *testing.T) {
 	body := []byte("\x7fELF a staged server")
 	os.WriteFile(bin, body, 0o755)
 	sum := sha256.Sum256(body)
-	st := "hyperdrop-server-signature 1\nversion " + version + "\narch " + runtime.GOARCH +
+	st := "hyperdrop-server-signature 2\nversion " + version + "\narch " + runtime.GOARCH +
 		"\nsha256 " + hex.EncodeToString(sum[:]) + "\n"
 	sig := filepath.Join(dir, "staged.sig")
 	os.WriteFile(sig, []byte(st+"signature "+base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(st)))+"\n"), 0o644)

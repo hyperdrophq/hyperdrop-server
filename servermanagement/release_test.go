@@ -21,15 +21,10 @@ import (
 	"hyperdrop/servermanagement/update"
 )
 
-// firstSignedBuild is the first Server Management build whose archives all carry
-// a release signature and whose release includes the macOS update zip;
-// older entries stay as released.
-const firstSignedBuild = 10
-
-// setupArchiveKeys are the downloads every release measures: the disk
+// managementArchiveKeys are the downloads every release measures: the disk
 // image and the three standalone archives. A signed release adds
 // macos-update, the zipped bundle a Mac installs as its update.
-var setupArchiveKeys = []string{"macos", "windows-amd64", "linux-amd64", "linux-arm64"}
+var managementArchiveKeys = []string{"macos", "windows-amd64", "linux-amd64", "linux-arm64"}
 
 // releaseSiteEnv names the directory the release guard reads in place of
 // the website's; servermanagement/release.sh points it at its staging copy.
@@ -37,10 +32,9 @@ const releaseSiteEnv = "HYPERDROP_SERVER_MANAGEMENT_RELEASE_SITE"
 
 // The website's Server Management manifest leads with this module's version and
 // build. Once servermanagement/release.sh has filled the entry, every download is
-// measured and present, and from firstSignedBuild on the disk image is
-// notarized and each download, the macOS update zip among them, carries its
-// release name and a signature that verifies under update.TrustedKeys over
-// the committed bytes. An entry the script has not filled yet (the bump
+// measured and present, the disk image is notarized and each download, the
+// macOS update zip among them, carries its release name and a signature
+// that verifies under update.TrustedKeys over the committed bytes. An entry the script has not filled yet (the bump
 // before the release run) is skipped. With
 // HYPERDROP_SERVER_MANAGEMENT_RELEASE_SITE set it reads that directory instead.
 func TestWebsiteReleaseMatchesServerManagement(t *testing.T) {
@@ -48,7 +42,7 @@ func TestWebsiteReleaseMatchesServerManagement(t *testing.T) {
 	if v := os.Getenv(releaseSiteEnv); v != "" {
 		dir = v
 	}
-	skip, err := checkSetupRelease(dir, servermanagement.Version, servermanagement.Build, update.TrustedKeys)
+	skip, err := checkManagementRelease(dir, servermanagement.Version, servermanagement.Build, update.TrustedKeys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,10 +61,10 @@ func releaseArchiveName(key, version string, build int) string {
 	return update.ArchiveName(key, version, build)
 }
 
-// checkSetupRelease is the release guard over the site directory dir for
+// checkManagementRelease is the release guard over the site directory dir for
 // version and build, verifying signatures under keys. A non-empty skip
 // means the newest entry has no archives yet.
-func checkSetupRelease(dir, version string, build int, keys []string) (skip string, err error) {
+func checkManagementRelease(dir, version string, build int, keys []string) (skip string, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "releases.json"))
 	if err != nil {
 		return "", err
@@ -86,8 +80,7 @@ func checkSetupRelease(dir, version string, build int, keys []string) (skip stri
 	if len(newest.Archives) == 0 {
 		return fmt.Sprintf("Server Management %s (%d) has no archives yet; servermanagement/release.sh measures and signs them", newest.Version, newest.Build), nil
 	}
-	signed := newest.Build >= firstSignedBuild
-	if signed {
+	{
 		var raw struct {
 			Releases []struct {
 				Archives map[string]map[string]any `json:"archives"`
@@ -100,10 +93,7 @@ func checkSetupRelease(dir, version string, build int, keys []string) (skip stri
 			return "", fmt.Errorf("Server Management %s (%d) is not notarized: an ad hoc run's macOS update fails every Mac's Apple signature check; release from a Mac with the Developer ID identity and the hyperdrop-notary profile", newest.Version, newest.Build)
 		}
 	}
-	archiveKeys := setupArchiveKeys
-	if signed {
-		archiveKeys = append(append([]string(nil), archiveKeys...), "macos-update")
-	}
+	archiveKeys := append(append([]string(nil), managementArchiveKeys...), "macos-update")
 	for _, key := range archiveKeys {
 		a, ok := newest.Archives[key]
 		if !ok || a.Archive == "" || a.Length == 0 || a.SHA256 == "" {
@@ -112,10 +102,10 @@ func checkSetupRelease(dir, version string, build int, keys []string) (skip stri
 		if a.Archive != filepath.Base(a.Archive) {
 			return "", fmt.Errorf("%s names a path: %s", key, a.Archive)
 		}
-		if signed && strings.TrimSpace(a.Signature) == "" {
+		if strings.TrimSpace(a.Signature) == "" {
 			return "", fmt.Errorf("%s (%s) carries no signature; run servermanagement/release.sh", key, a.Archive)
 		}
-		if want := releaseArchiveName(key, newest.Version, newest.Build); signed && a.Archive != want {
+		if want := releaseArchiveName(key, newest.Version, newest.Build); a.Archive != want {
 			return "", fmt.Errorf("%s lists %s, not its release name %s, so no Server Management would install it", key, a.Archive, want)
 		}
 		b, err := os.ReadFile(filepath.Join(dir, a.Archive))
@@ -131,9 +121,6 @@ func checkSetupRelease(dir, version string, build int, keys []string) (skip stri
 		sum := sha256.Sum256(b)
 		if got := hex.EncodeToString(sum[:]); got != a.SHA256 {
 			return "", fmt.Errorf("%s digests to %s, the manifest says %s", a.Archive, got, a.SHA256)
-		}
-		if !signed {
-			continue
 		}
 		if err := update.Verify(keys, []byte(a.Signature), b, a.Archive, newest.Build); err != nil {
 			return "", fmt.Errorf("%s: %v", a.Archive, err)
@@ -280,11 +267,11 @@ func TestTheReleaseGuardRefusesAnUnnotarizedOrMisnamedRelease(t *testing.T) {
 		return site, keys
 	}
 	site, keys := record(t, "true", releaseNames)
-	if skip, err := checkSetupRelease(site, "9.9.9", 99, keys); err != nil || skip != "" {
+	if skip, err := checkManagementRelease(site, "9.9.9", 99, keys); err != nil || skip != "" {
 		t.Fatalf("a notarized release: %q %v", skip, err)
 	}
 	site, keys = record(t, "false", releaseNames)
-	if _, err := checkSetupRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), "notarized") {
+	if _, err := checkManagementRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), "notarized") {
 		t.Fatalf("an ad hoc release passed the guard: %v", err)
 	}
 	for key, name := range map[string]string{
@@ -299,8 +286,40 @@ func TestTheReleaseGuardRefusesAnUnnotarizedOrMisnamedRelease(t *testing.T) {
 			names["linux-amd64"] = "server-management-9.9.9-99-linux-arm64.zip"
 		}
 		site, keys = record(t, "true", names)
-		if _, err := checkSetupRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), name) {
+		if _, err := checkManagementRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s listed under %s passed the guard: %v", name, key, err)
 		}
+	}
+}
+
+// Every release is a signed, notarized release, the first build included:
+// a build-1 entry whose archives are measured but unsigned and whose image
+// is not notarized is refused like any other.
+func TestTheReleaseGuardHoldsTheFirstBuildToTheSameRules(t *testing.T) {
+	site := t.TempDir()
+	names := map[string]string{
+		"macos":         "HyperDropServerManagement-1.0.0-1.dmg",
+		"macos-update":  "HyperDropServerManagement-1.0.0-1-macos.zip",
+		"windows-amd64": "server-management-1.0.0-1-windows-amd64.zip",
+		"linux-amd64":   "server-management-1.0.0-1-linux-amd64.zip",
+		"linux-arm64":   "server-management-1.0.0-1-linux-arm64.zip",
+	}
+	archives := map[string]map[string]any{}
+	for key, name := range names {
+		data := []byte("archive " + name)
+		if err := os.WriteFile(filepath.Join(site, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		archives[key] = map[string]any{"archive": name, "length": len(data), "sha256": hex.EncodeToString(sum[:])}
+	}
+	archives["macos"]["notarized"] = false
+	manifest, _ := json.Marshal(map[string]any{"releases": []map[string]any{{
+		"version": "1.0.0", "build": 1, "date": "2026-10-01", "notes": []string{"Initial release."}, "archives": archives}}})
+	if err := os.WriteFile(filepath.Join(site, "releases.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkManagementRelease(site, "1.0.0", 1, []string{}); err == nil {
+		t.Fatal("an unnotarized, unsigned build-1 release passed the guard")
 	}
 }

@@ -9,7 +9,7 @@
 //
 // A signature file is five text lines:
 //
-//	hyperdrop-server-signature 1
+//	hyperdrop-server-signature 2
 //	version 1.0.0
 //	arch amd64
 //	sha256 <64 hex digits of the RAW, uncompressed binary>
@@ -35,7 +35,7 @@ import (
 )
 
 // Header is the first line of every signature file.
-const Header = "hyperdrop-server-signature 1"
+const Header = "hyperdrop-server-signature 2"
 
 // KeyEnv names a signing key file other than DefaultKeyPath's.
 const KeyEnv = "HYPERDROP_SERVER_SIGNING_KEY"

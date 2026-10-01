@@ -658,6 +658,20 @@ func TestARefusalOfTheExistingInstallStagesNothing(t *testing.T) {
 }
 
 // An update that cannot serve must put back what worked.
+// The root updater asks the INSTALLED binary to verify the staged one and
+// nothing else: every released server has verify-update, so a version gate
+// in front of it would only refuse updates.
+func TestScriptUpdaterVerifiesWithTheInstalledBinaryAndNoVersionGate(t *testing.T) {
+	for _, gone := range []string{"installed_verifies", "cannot verify release signatures", `-ge 2`} {
+		if strings.Contains(Script, gone) {
+			t.Errorf("the updater still carries a version gate: %q", gone)
+		}
+	}
+	if !strings.Contains(Script, `"$BIN" verify-update "$TMP" "$TMPSIG"`) {
+		t.Error("the updater does not run verify-update with the installed binary")
+	}
+}
+
 func TestScriptRollsBackWhenNewBinaryIsUnhealthy(t *testing.T) {
 	for _, want := range []string{"$BIN.old", "health-rollback", "rolling back to the previous binary"} {
 		if !strings.Contains(Script, want) {

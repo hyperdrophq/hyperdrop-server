@@ -389,21 +389,7 @@ cp "$SIG" "$TMPSIG" 2>/dev/null || true
 rm -f "$STAGED" "$SIG"
 
 # The release signature decides, checked by the binary already installed and
-# BEFORE anything staged executes. A binary without verify-update would
-# start a server on the unknown argument, so it is asked for its version
-# first and an update it cannot verify is refused: reinstall over SSH once
-# to get past it.
-installed_verifies() {
-    v=$("$BIN" version 2>/dev/null) || return 1
-    major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}
-    case "$major$minor" in *[!0-9]*|'') return 1 ;; esac
-    [ "$major" -gt 4 ] || { [ "$major" -eq 4 ] && [ "$minor" -ge 2 ]; }
-}
-if ! installed_verifies; then
-    log "the installed binary cannot verify release signatures; reinstall over SSH to update"
-    rm -f "$TMP" "$TMPSIG"
-    exit 0
-fi
+# BEFORE anything staged executes.
 if ! "$BIN" verify-update "$TMP" "$TMPSIG"; then
     log "staged binary refused: no valid HyperDrop release signature for this host"
     rm -f "$TMP" "$TMPSIG"

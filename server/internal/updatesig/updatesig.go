@@ -33,7 +33,7 @@ var TrustedKeys = []string{
 // MaxSize bounds a signature file; a real one is well under 300 bytes.
 const MaxSize = 4 << 10
 
-const header = "hyperdrop-server-signature 1"
+const header = "hyperdrop-server-signature 2"
 
 // ErrUnsigned is a staged binary that came without a signature.
 var ErrUnsigned = errors.New("the server binary is not signed")
