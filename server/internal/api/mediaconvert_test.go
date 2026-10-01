@@ -124,8 +124,8 @@ func TestAnEmptyShareIsRefusedAGallery(t *testing.T) {
 
 // The gallery IS the landing page, so the two settings answer the same
 // question. The check is on the RESULTING state, not on what is stored, so
-// one request can move a website straight to a gallery.
-func TestAWebsiteBecomesAGalleryInOneRequest(t *testing.T) {
+// one request can move a web page straight to a gallery.
+func TestAWebPageBecomesAGalleryInOneRequest(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShareBody(t, h, `{"name":"Site","entry":"index.html"}`)
 	uploadFile(t, h, testToken, id, "index.html", "<h1>hi</h1>")

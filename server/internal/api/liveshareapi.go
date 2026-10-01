@@ -80,7 +80,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		ZipSize  int64  `json:"zipSize"`
 		Listing  bool   `json:"listing"`
-		// Entry: the relpath /share/{id} opens as a website, one of the
+		// Entry: the relpath /share/{id} opens as a web page, one of the
 		// manifest's files. The manifest is complete at creation, so an
 		// entry naming no file is refused here rather than resolved later.
 		Entry string               `json:"entry"`
@@ -403,7 +403,7 @@ type liveShareUpdate struct {
 	ZipSize      int64                `json:"zipSize"`
 	Listing      *bool                `json:"listing"`
 	Media        *bool                `json:"media"`
-	// Entry: absent = unchanged, "" = no website, a relpath = the page
+	// Entry: absent = unchanged, "" = no web page, a relpath = the page
 	// the link opens, which must be a file the relay serves once the
 	// files of this same request are in.
 	Entry            *string `json:"entry"`

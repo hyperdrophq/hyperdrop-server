@@ -44,7 +44,7 @@ func indexOfPath(files []File, path string) int {
 // Meta is the share-level fields a PATCH can change without touching files.
 type Meta struct {
 	Listing, Media *bool
-	// Entry: nil = unchanged, pointer to "" = no website, otherwise the page.
+	// Entry: nil = unchanged, pointer to "" = no web page, otherwise the page.
 	Entry *string
 	Name  *string
 	// PasswordHash: nil = unchanged, pointer to "" = remove, otherwise set.

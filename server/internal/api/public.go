@@ -91,7 +91,7 @@ type resolution struct {
 	file     fileView
 	ok       bool
 	redirect string
-	// waitForAll gates a website file on the complete share. An index.html
+	// waitForAll gates a web page file on the complete share. An index.html
 	// that landed first must not open a broken site while its assets are still
 	// uploading.
 	waitForAll bool

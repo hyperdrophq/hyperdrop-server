@@ -44,7 +44,7 @@ func TestGalleryRefusalGatesOnlyWhatWouldBeTiled(t *testing.T) {
 		// A gallery with nothing to lay out is not a gallery.
 		{"documents only", []fileView{file("notes.pdf", "application/pdf")},
 			"no-pictures"},
-		{"a website only", []fileView{
+		{"a web page only", []fileView{
 			file("index.html", "text/html"), file("style.css", "text/css")}, "no-pictures"},
 	} {
 		err := galleryRefusal(shareView{Files: tc.files})

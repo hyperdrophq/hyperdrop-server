@@ -14,11 +14,11 @@ const liveShareSiteBody = `{"name":"site","entry":"index.html","files":[` +
 	`{"path":"index.html","size":5,"mime":"text/html","mtime":"2026-08-06T10:00:00Z"},` +
 	`{"path":"style.css","size":5,"mime":"text/css","mtime":"2026-08-06T10:00:00Z"}]}`
 
-// A live share opens as a website exactly as a stored one does: the entry
+// A live share opens as a web page exactly as a stored one does: the entry
 // page is set at creation, /share/{id} lands on it, and /site relays the
 // page and its assets off the sharer's Mac through the same sandboxed serve
 // path a stored page takes.
-func TestALiveShareOpensAsAWebsite(t *testing.T) {
+func TestALiveShareOpensAsAWebPage(t *testing.T) {
 	h := newTestLiveShareHandler(t)
 	mux := h.routes()
 	sh := createLiveShare(t, mux, testToken, liveShareSiteBody)
@@ -60,9 +60,9 @@ func TestAStreamEntryMustNameAFileOfTheShare(t *testing.T) {
 	}
 }
 
-// A running relay switches to a website and back through PATCH, the way a
+// A running relay switches to a web page and back through PATCH, the way a
 // stored share does through its own edit.
-func TestALiveShareSwitchesToAndFromAWebsite(t *testing.T) {
+func TestALiveShareSwitchesToAndFromAWebPage(t *testing.T) {
 	h := newTestLiveShareHandler(t)
 	mux := h.routes()
 	body := strings.Replace(liveShareSiteBody, `"entry":"index.html",`, ``, 1)

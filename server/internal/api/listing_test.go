@@ -434,7 +434,7 @@ func TestListingUnknownFolderIs404(t *testing.T) {
 	}
 }
 
-// A gallery share and a website share list only under ?files=1, so every
+// A gallery share and a web page share list only under ?files=1, so every
 // folder link and breadcrumb on their listing keeps that flag.
 func TestListingFolderLinksKeepFilesFlag(t *testing.T) {
 	h := newTestAPI(t)

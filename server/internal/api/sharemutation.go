@@ -23,7 +23,7 @@ import (
 // link settles it too, its content never being served publicly at all.
 //
 // Asked of the RESULTING state rather than of what is stored, so one request
-// can move a website straight to a gallery.
+// can move a web page straight to a gallery.
 type linkOpens struct {
 	Listing bool
 	Entry   bool
@@ -69,7 +69,7 @@ func (o linkOpens) refuse() error {
 // with answers the state an edit leaves: each field the request sends
 // (non-nil) replaces the stored answer, the rest stay. Stored and live
 // shares both fold their PATCH through it, so the opens rule is asked of
-// the RESULTING state and one request can move a website straight to a
+// the RESULTING state and one request can move a web page straight to a
 // gallery.
 func (o linkOpens) with(listing, media *bool, entry *string) linkOpens {
 	if listing != nil {

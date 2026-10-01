@@ -45,7 +45,7 @@ type Record struct {
 	// Media marks a gallery: /share/{id} opens the pictures. Mutually
 	// exclusive with Listing.
 	Media bool
-	// Entry is the relpath /share/{id} opens as a website, "" for none; it
+	// Entry is the relpath /share/{id} opens as a web page, "" for none; it
 	// names a file of the manifest and /site relays it and its assets off
 	// the sharer's Mac. Mutually exclusive with Listing and Media.
 	Entry string

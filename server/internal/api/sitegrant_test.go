@@ -427,7 +427,7 @@ func TestOnlyAGrantOpensAProtectedSitesStylesheet(t *testing.T) {
 	}
 }
 
-// The regression that rendered every protected website unstyled: a page
+// The regression that rendered every protected web page unstyled: a page
 // sandboxed into an opaque origin asks for its stylesheet cross-site with
 // NO cookie and NO Referer (measured in Chrome under every Referrer-Policy
 // the page can set), so any gate that wants one of those refuses the whole

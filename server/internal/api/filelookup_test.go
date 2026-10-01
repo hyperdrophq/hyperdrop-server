@@ -145,7 +145,7 @@ func TestALinkedSharesLookupIsTheComposedView(t *testing.T) {
 }
 
 // The three single-file routes through the lookup, from the outside: a file
-// outside the gate's one-file window serves, a pending one waits, a website
+// outside the gate's one-file window serves, a pending one waits, a web page
 // with an asset still uploading waits as a whole, an unfurler's card sees a
 // video anywhere in the share, an inbox stays hidden but for its owner's
 // download, a revoked source serves nothing, and a slug naming nothing is a
@@ -183,7 +183,7 @@ func TestSingleFileRoutesResolveThroughTheLookup(t *testing.T) {
 	uploadGetSlug(t, h, site, "index.html", "<h1/>")
 	if rec := doReq(t, h, "GET", "/site/"+site+"/index.html", "", ""); !strings.Contains(rec.Body.String(),
 		"the share will open right here") {
-		t.Errorf("a website with an asset uploading = %d, want the whole-share waiting page", rec.Code)
+		t.Errorf("a web page with an asset uploading = %d, want the whole-share waiting page", rec.Code)
 	}
 
 	c := createInbox(t, h, `{"name":"receive","receive":true}`)

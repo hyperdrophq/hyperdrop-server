@@ -215,11 +215,11 @@ func TestAnEntryPointRedirectsTheShareLink(t *testing.T) {
 	}
 }
 
-// A website is one unit from the visitor's point of view. Landing on an early
+// A web page is one unit from the visitor's point of view. Landing on an early
 // index.html while CSS, scripts or images are still pending renders a broken
 // site, so both the share link and direct site paths wait for the full
 // manifest rather than only for the requested file.
-func TestWebsiteWaitsUntilEveryFileIsUploaded(t *testing.T) {
+func TestWebPageWaitsUntilEveryFileIsUploaded(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	rec := doReq(t, h, "POST", "/api/shares", testToken,
 		`{"name":"site","folder":true,"entry":"index.html","files":[{"path":"index.html","size":5},{"path":"style.css","size":6}]}`)
@@ -235,12 +235,12 @@ func TestWebsiteWaitsUntilEveryFileIsUploaded(t *testing.T) {
 		fileGet(t, h, "/site/"+cr.ID+"/index.html"),
 	} {
 		if got.Code != http.StatusOK {
-			t.Fatalf("pending website = %d, want waiting page", got.Code)
+			t.Fatalf("pending web page = %d, want waiting page", got.Code)
 		}
 		body := got.Body.String()
 		if !strings.Contains(body, "the share will open right here") ||
 			!strings.Contains(body, `const shareID = "`+cr.ID+`"`) {
-			t.Fatalf("pending website did not show whole-share progress: %s", body)
+			t.Fatalf("pending web page did not show whole-share progress: %s", body)
 		}
 	}
 
