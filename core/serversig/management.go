@@ -26,43 +26,43 @@ import (
 // and a newline. The name and build in the statement stop a signed archive
 // from being served under another name or as another build.
 // servermanagement/update.Verify is the verifying half; it builds its statement
-// with SetupStatement, and a shared test vector (TestTheSetupVectorIsStable
-// here, TestTheCoreSetupVectorVerifies there) pins the format.
+// with ManagementStatement, and a shared test vector (TestTheManagementVectorIsStable
+// here, TestTheCoreManagementVectorVerifies there) pins the format.
 
-// SetupHeader is the first line of a Server Management archive's statement.
-const SetupHeader = "hyperdrop-server-management"
+// ManagementHeader is the first line of a Server Management archive's statement.
+const ManagementHeader = "hyperdrop-server-management"
 
-// SetupKeyEnv names a Server Management signing key file other than
-// DefaultSetupKeyPath's.
-const SetupKeyEnv = "HYPERDROP_SERVER_MANAGEMENT_SIGNING_KEY"
+// ManagementKeyEnv names a Server Management signing key file other than
+// DefaultManagementKeyPath's.
+const ManagementKeyEnv = "HYPERDROP_SERVER_MANAGEMENT_SIGNING_KEY"
 
-// DefaultSetupKeyPath is where the release Mac keeps the Server Management
+// DefaultManagementKeyPath is where the release Mac keeps the Server Management
 // private key: ~/.config/hyperdrop/release/server-management-update-ed25519.key.
-func DefaultSetupKeyPath() string {
+func DefaultManagementKeyPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "hyperdrop", "release", "server-management-update-ed25519.key")
 }
 
-// ErrNoSetupKey reports that no Server Management signing key is on this machine.
-var ErrNoSetupKey = errors.New("no Server Management signing key on this machine")
+// ErrNoManagementKey reports that no Server Management signing key is on this machine.
+var ErrNoManagementKey = errors.New("no Server Management signing key on this machine")
 
-// LoadSetupKey reads the Server Management private key from SetupKeyEnv's path,
-// else DefaultSetupKeyPath. ErrNoSetupKey when neither holds a file.
-func LoadSetupKey(getenv func(string) string) (ed25519.PrivateKey, error) {
+// LoadManagementKey reads the Server Management private key from ManagementKeyEnv's path,
+// else DefaultManagementKeyPath. ErrNoManagementKey when neither holds a file.
+func LoadManagementKey(getenv func(string) string) (ed25519.PrivateKey, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	path := getenv(SetupKeyEnv)
+	path := getenv(ManagementKeyEnv)
 	if path == "" {
-		path = DefaultSetupKeyPath()
+		path = DefaultManagementKeyPath()
 	}
-	return loadKeyFile(path, ErrNoSetupKey)
+	return loadKeyFile(path, ErrNoManagementKey)
 }
 
-// SetupStatement is the four lines a Server Management archive's signature
+// ManagementStatement is the four lines a Server Management archive's signature
 // covers. name is the archive's bare file name and build a positive build
 // number; anything else is refused.
-func SetupStatement(name string, build int, archive []byte) (string, error) {
+func ManagementStatement(name string, build int, archive []byte) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\n\r") {
 		return "", fmt.Errorf("archive name %q is not a bare file name", name)
 	}
@@ -70,16 +70,16 @@ func SetupStatement(name string, build int, archive []byte) (string, error) {
 		return "", fmt.Errorf("build %d is not a positive build number", build)
 	}
 	sum := sha256.Sum256(archive)
-	return SetupHeader + "\n" +
+	return ManagementHeader + "\n" +
 		name + "\n" +
 		strconv.Itoa(build) + "\n" +
 		hex.EncodeToString(sum[:]) + "\n", nil
 }
 
-// SignSetup returns the .sig file for a Server Management archive: the base64
-// Ed25519 signature over SetupStatement and a newline.
-func SignSetup(key ed25519.PrivateKey, name string, build int, archive []byte) ([]byte, error) {
-	st, err := SetupStatement(name, build, archive)
+// SignManagement returns the .sig file for a Server Management archive: the base64
+// Ed25519 signature over ManagementStatement and a newline.
+func SignManagement(key ed25519.PrivateKey, name string, build int, archive []byte) ([]byte, error) {
+	st, err := ManagementStatement(name, build, archive)
 	if err != nil {
 		return nil, err
 	}
