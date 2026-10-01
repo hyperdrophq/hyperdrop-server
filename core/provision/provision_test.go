@@ -580,16 +580,6 @@ func TestScriptChecksSchemaBeforeRestartingService(t *testing.T) {
 	}
 }
 
-// A 2.x volume is named by its own label, so the owner is told to move the
-// data directory aside rather than to update the app.
-func TestScriptNamesAnOldDataDirectory(t *testing.T) {
-	for _, want := range []string{"data-old", "$DATA_DIR/schema"} {
-		if !strings.Contains(Script, want) {
-			t.Errorf("the 2.x volume check is missing %q", want)
-		}
-	}
-}
-
 // The probe runs on boxes that have never held a server: it is what picks the
 // build to upload, so it must ask the binary for the admins only when one is
 // there to ask.

@@ -3,7 +3,6 @@ package metadb
 import (
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -97,40 +96,5 @@ func TestADisabledAccountsInviteIsRefused(t *testing.T) {
 	}
 	if _, _, err := db.SpendInvite(raw, "", time.Now()); !errors.Is(err, ErrInactive) {
 		t.Fatalf("err = %v, want ErrInactive", err)
-	}
-}
-
-// A stamp 8 volume (no invite columns) is carried forward on Open and can
-// mint an invite afterwards.
-func TestOpenCarriesAStampEightVolumeForward(t *testing.T) {
-	dir := t.TempDir()
-	db, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustUser(t, db, "alice")
-	db.Close()
-	raw, err := sql.Open("sqlite", filepath.Join(dir, "hyperdrop.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.Exec(`ALTER TABLE users DROP COLUMN invite_hash; ALTER TABLE users DROP COLUMN invite_expires_at; PRAGMA user_version = 8`); err != nil {
-		t.Fatal(err)
-	}
-	raw.Close()
-	db, err = Open(dir)
-	if err != nil {
-		t.Fatalf("Open a stamp 8 volume: %v", err)
-	}
-	defer db.Close()
-	var v int
-	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`PRAGMA user_version`).Scan(&v) }); err != nil {
-		t.Fatal(err)
-	}
-	if v != SchemaVersion {
-		t.Fatalf("user_version = %d, want %d", v, SchemaVersion)
-	}
-	if _, err := db.MintInvite("alice"); err != nil {
-		t.Fatalf("mint after upgrade: %v", err)
 	}
 }

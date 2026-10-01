@@ -14,8 +14,7 @@ var (
 	ErrInboxFull          = errors.New("inbox is full")
 	ErrConflict           = errors.New("conflict")
 	ErrSchemaTooNew       = errors.New("data schema is newer than this server: deploy the current server version")
-	ErrSchemaTooOld       = errors.New("data schema predates this server and has no upgrade step: install onto a fresh data directory")
-	ErrOldVolume          = errors.New("this data directory was written by an older major version of the server: stop the service, move the directory aside and install this version into a fresh one")
+	ErrSchemaUnknown      = errors.New("data directory holds a database this server did not create: install onto a fresh data directory")
 	ErrUserNotFound       = errors.New("user not found")
 	ErrExists             = errors.New("user already exists")
 	ErrBadName            = errors.New("invalid username: use 3-32 of a-z, 0-9, dot, dash, underscore")
@@ -56,7 +55,7 @@ func (e *namedError) Error() string { return e.msg }
 func (e *namedError) Unwrap() error { return e.is }
 
 const (
-	SchemaVersion       = 9
+	SchemaVersion       = 1
 	RoleAdmin           = "admin"
 	RoleUser            = "user"
 	DefaultAdminName    = "admin"

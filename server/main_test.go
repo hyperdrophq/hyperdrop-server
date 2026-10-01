@@ -23,17 +23,18 @@ func TestRunCheckSchema(t *testing.T) {
 	if code := runCheck("checkschema", t.TempDir(), false); code != 0 {
 		t.Fatalf("fresh dir exit = %d, want 0", code)
 	}
-	// A 2.x volume, recognised by its schema stamp file: 1, and the message
-	// names the fresh directory the operator has to install into.
-	old := t.TempDir()
-	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
+	// A database this server did not create (stamp 0, but holding tables): 1.
+	foreign := t.TempDir()
+	foreignDB, err := sql.Open("sqlite", "file:"+filepath.Join(foreign, metadb.FileName))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if code := runCheck("checkschema", old, false); code != 1 {
-		t.Fatalf("2.x volume exit = %d, want 1", code)
+	if _, err := foreignDB.Exec(`CREATE TABLE stranger (x)`); err != nil {
+		t.Fatal(err)
 	}
-	if msg := metadb.ErrOldVolume.Error(); !strings.Contains(msg, "fresh one") {
-		t.Errorf("the refusal does not name the fresh directory: %s", msg)
+	foreignDB.Close()
+	if code := runCheck("checkschema", foreign, false); code != 1 {
+		t.Fatalf("foreign database exit = %d, want 1", code)
 	}
 	// A stamp newer than this binary knows: 3, so the provisioner refuses the
 	// downgrade while the running server is still serving.
@@ -178,20 +179,6 @@ func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
 	if exit != 0 || out != "carol\ndana\n" || errOut != "" {
 		t.Fatalf("two admins: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
-
-	// A 2.x volume holds no database of ours, and reading it as an empty
-	// directory would answer "no admin" for a volume full of accounts.
-	old := t.TempDir()
-	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out, errOut = captureOutput(t, func() { exit = runAdmins(old) })
-	if exit != 1 || out != "" {
-		t.Fatalf("2.x volume: exit %d, stdout %q", exit, out)
-	}
-	if !strings.Contains(errOut, "older major version") {
-		t.Errorf("stderr does not name the older volume: %q", errOut)
-	}
 }
 
 func TestRunReset2FADisablesAFactorAndReportsAlreadyOff(t *testing.T) {
@@ -303,19 +290,6 @@ func TestRunCheckDBAnswersOkAndFailsOnACorruptFile(t *testing.T) {
 	}
 	if errOut == "" {
 		t.Error("a corrupt database was refused without a message")
-	}
-
-	// A 2.x volume: the refusal names the fresh directory to install into.
-	old := t.TempDir()
-	if err := os.WriteFile(filepath.Join(old, "schema"), []byte("14\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out, errOut = captureOutput(t, func() { exit = runCheck("checkdb", old, true) })
-	if exit != 1 || out != "" {
-		t.Fatalf("2.x volume: exit %d, stdout %q", exit, out)
-	}
-	if !strings.Contains(errOut, "fresh one") {
-		t.Errorf("stderr does not name the fresh directory: %q", errOut)
 	}
 }
 

@@ -368,16 +368,14 @@ func pairedCertificateOwed(names []string, fileOrigin string) bool {
 
 // runCheck opens the data volume as it is and runs the database's integrity
 // check, for two subcommands. `checkschema` is the pre-flight the provisioner
-// runs before replacing the running server: a stamp the serving process can
-// upgrade answers 0 and is left at its stamp, because the previous server is
-// still serving it and a rollback restarts that server. `checkdb` is the same
-// check for an operator who suspects the volume, and reportOK prints "ok" on
-// success for it. cmd prefixes every error line. Exit codes:
+// runs before replacing the running server, which is still serving the
+// volume. `checkdb` is the same check for an operator who suspects the
+// volume, and reportOK prints "ok" on success for it. cmd prefixes every
+// error line. Exit codes:
 //
-//	0: this binary can serve the data, upgrading it at its first start where needed
+//	0: this binary can serve the data
 //	3: the data is newer than this binary knows (the client app is out of date)
-//	1: the data directory could not be opened or failed the check, including
-//	   a volume written by a 2.x server, which needs a fresh directory
+//	1: the data directory could not be opened or failed the check
 func runCheck(cmd, dataDir string, reportOK bool) int {
 	db, err := metadb.OpenAsIs(dataDir)
 	if err != nil {
@@ -451,13 +449,8 @@ func runResetAdmin(dataDir, name, password string) int {
 // preflight and the app's arch probe run to learn whether a volume already
 // holds an administrator: one username per line, nothing when there is no
 // database yet. It never creates a database: a probe against a directory an
-// install then abandons must leave nothing behind. A volume written by a
-// 2.x server answers nothing on stdout and the reinstall message on stderr.
+// install then abandons must leave nothing behind.
 func runAdmins(dataDir string) int {
-	if _, err := os.Stat(filepath.Join(dataDir, metadb.OldVolumeFileName)); err == nil {
-		fmt.Fprintf(os.Stderr, "admins: %v\n", metadb.ErrOldVolume)
-		return 1
-	}
 	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0

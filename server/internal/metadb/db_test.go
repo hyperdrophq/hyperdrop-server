@@ -37,7 +37,7 @@ func TestOpenRefusesOtherStamps(t *testing.T) {
 	for _, tc := range []struct {
 		stamp int
 		want  error
-	}{{SchemaVersion + 1, ErrSchemaTooNew}, {6, ErrSchemaTooOld}, {1, ErrSchemaTooOld}} {
+	}{{SchemaVersion + 1, ErrSchemaTooNew}, {9, ErrSchemaTooNew}, {SchemaVersion + 100, ErrSchemaTooNew}} {
 		dir := t.TempDir()
 		db, err := Open(dir)
 		if err != nil {
@@ -55,19 +55,26 @@ func TestOpenRefusesOtherStamps(t *testing.T) {
 		if _, err := Open(dir); !errors.Is(err, tc.want) {
 			t.Errorf("stamp %d: Open error = %v, want %v", tc.stamp, err, tc.want)
 		}
+		if _, err := OpenAsIs(dir); !errors.Is(err, tc.want) {
+			t.Errorf("stamp %d: OpenAsIs error = %v, want %v", tc.stamp, err, tc.want)
+		}
 	}
 }
 
-func TestOpenRefusesAnOldVolume(t *testing.T) {
+// A non-empty database stamped 0 is not a fresh one: applying the schema
+// over it would fail halfway or silently adopt foreign tables.
+func TestOpenRefusesAStampZeroDatabaseThatHoldsTables(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "schema"), []byte("3\n"), 0o644); err != nil {
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "hyperdrop.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(dir); !errors.Is(err, ErrOldVolume) {
-		t.Fatalf("Open error = %v, want ErrOldVolume", err)
+	if _, err := raw.Exec(`CREATE TABLE stranger (x)`); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "hyperdrop.db")); !os.IsNotExist(err) {
-		t.Fatalf("a refused Open must not create the database file (stat err %v)", err)
+	raw.Close()
+	if _, err := Open(dir); !errors.Is(err, ErrSchemaUnknown) {
+		t.Fatalf("Open error = %v, want ErrSchemaUnknown", err)
 	}
 }
 

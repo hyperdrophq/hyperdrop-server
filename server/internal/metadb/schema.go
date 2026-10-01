@@ -1,10 +1,9 @@
 package metadb
 
-// schemaSQL is the whole schema for a fresh database: every table, its
-// indexes, and the triggers that keep owner_stats and the shares row totals
-// in O(1). Applied once, inside the same transaction that stamps PRAGMA
-// user_version. A volume at an older stamp is carried forward by
-// schemaSteps instead.
+// schemaSQL is the whole schema: every table, its indexes, and the triggers
+// that keep owner_stats and the shares row totals in O(1). Applied once to an
+// empty database, inside the same transaction that stamps PRAGMA
+// user_version = SchemaVersion.
 const schemaSQL = `
 CREATE TABLE users (
   username           TEXT PRIMARY KEY,
@@ -222,14 +221,3 @@ CREATE TRIGGER visitors_ad AFTER DELETE ON visitors BEGIN
   UPDATE shares SET visitors = visitors - 1 WHERE id = old.share_id;
 END;
 `
-
-// schemaSteps holds, for each stamp it knows, the SQL that carries a
-// database from that stamp to the next one. ensureSchema runs the steps from
-// the volume's stamp up to SchemaVersion inside the one transaction that
-// restamps it, so a crash mid-upgrade leaves the old stamp and the old
-// schema. Stamp 7 is the 4.0.0 baseline and no older stamp has a step.
-var schemaSteps = map[int]string{
-	7: `ALTER TABLE shares ADD COLUMN pinned_at INTEGER;`,
-	8: `ALTER TABLE users ADD COLUMN invite_hash TEXT;
-	    ALTER TABLE users ADD COLUMN invite_expires_at INTEGER;`,
-}

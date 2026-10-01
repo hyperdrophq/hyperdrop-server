@@ -146,9 +146,6 @@ command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
 # binary is the previous install's on a redeploy and absent on a first
 # install, where there is nothing to list either way; the data directory is
 # named because the server's default is a container path.
-#
-# A 2.x binary at $BIN has no `admins` subcommand and falls through to its boot, which refuses without
-# HYPERDROP_DOMAIN and prints nothing on stdout, so the probe answers "no admin" on a 2.x box and the checkschema step below names the reinstall.
 has_admin() {
     [ -x "$BIN" ] && HYPERDROP_DATA="$DATA_DIR" "$BIN" admins 2>/dev/null | grep -q .
 }
@@ -233,9 +230,6 @@ HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema || rc=$?
 if [ "$rc" != "0" ]; then
     # Restore the previous binary before bailing: the box keeps what worked.
     if [ -f "$BIN.old" ]; then mv -f "$BIN.old" "$BIN"; fi
-    # A volume written by a 2.x server holds a schema file this server
-    # refuses; the way forward is a fresh directory, not an update.
-    [ -f "$DATA_DIR/schema" ] && fail "data-old"
     [ "$rc" = "3" ] && fail "app-outdated"
     fail "schema-check"
 fi

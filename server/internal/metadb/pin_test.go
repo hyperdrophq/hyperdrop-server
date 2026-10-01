@@ -1,8 +1,6 @@
 package metadb
 
 import (
-	"database/sql"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -64,47 +62,5 @@ func TestShareRecordCarriesThePin(t *testing.T) {
 	}
 	if rec.PinnedAt == nil {
 		t.Fatal("record lost the pin")
-	}
-}
-
-// A 4.0.0 volume (stamp 7, no pinned_at) is carried forward on Open and can
-// be pinned afterwards.
-func TestOpenCarriesAStampSevenVolumeForward(t *testing.T) {
-	dir := t.TempDir()
-	db, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustUser(t, db, "alice")
-	d := mustShare(t, db, CreateOptions{Name: "old", Owner: "alice", Sources: []string{"photos/a.jpg"}})
-	db.Close()
-	raw, err := sql.Open("sqlite", filepath.Join(dir, "hyperdrop.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Every column a later step adds goes too, or the ladder trips over
-	// one that is already there.
-	if _, err := raw.Exec(`ALTER TABLE shares DROP COLUMN pinned_at;
-		ALTER TABLE users DROP COLUMN invite_hash; ALTER TABLE users DROP COLUMN invite_expires_at;
-		PRAGMA user_version = 7`); err != nil {
-		t.Fatal(err)
-	}
-	raw.Close()
-
-	db, err = Open(dir)
-	if err != nil {
-		t.Fatalf("Open a stamp 7 volume: %v", err)
-	}
-	defer db.Close()
-	var v int
-	if err := db.read(func(tx *sql.Tx) error { return tx.QueryRow(`PRAGMA user_version`).Scan(&v) }); err != nil {
-		t.Fatal(err)
-	}
-	if v != SchemaVersion {
-		t.Fatalf("user_version = %d, want %d", v, SchemaVersion)
-	}
-	got, err := db.UpdateShare(d.ID, UpdateOptions{SetPinned: true, Pinned: true})
-	if err != nil || got.PinnedAt == nil {
-		t.Fatalf("pin after upgrade: %+v %v", got.PinnedAt, err)
 	}
 }

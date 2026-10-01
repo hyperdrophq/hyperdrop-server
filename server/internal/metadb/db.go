@@ -18,11 +18,6 @@ import (
 // FileName is the database's name inside the data directory.
 const FileName = "hyperdrop.db"
 
-// OldVolumeFileName is the schema stamp file a 2.x volume holds. Open and
-// OpenAsIs refuse a directory holding it, and a caller that answers before
-// opening anything reads it directly.
-const OldVolumeFileName = "schema"
-
 // DB is an open metadata store.
 type DB struct {
 	w *sql.DB // one connection; every write transaction starts BEGIN IMMEDIATE
@@ -47,26 +42,18 @@ func dsn(path string, immediate bool) string {
 	return s
 }
 
-// Open opens or creates <dataDir>/hyperdrop.db and carries an older stamp
-// forward through schemaSteps. It is what the serving process calls. A
-// directory holding a 2.x `schema` file is refused before anything is
-// created.
+// Open opens or creates <dataDir>/hyperdrop.db, checks it and replaces a
+// damaged file with the newest good backup. It is what the serving process
+// calls.
 func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 
-// OpenAsIs opens the database without changing its stamp: a stamp the ladder
-// knows is accepted and left for the serving process to upgrade. The operator
-// subcommands (checkschema, checkdb, admins, resetadmin, reset2fa) use it
-// because the provisioner runs them while the previous server still serves
-// the volume, and a rollback restarts that server against whatever stamp it
-// finds. A *DB opened this way answers the account tables, whose shape is the
-// same at every stamp the ladder knows; a shares-table read against an unupgraded volume
-// fails on the columns it lacks.
+// OpenAsIs opens the database without the integrity-and-recover pass. The
+// operator subcommands (checkschema, checkdb, admins, resetadmin, reset2fa)
+// use it because the provisioner runs them while the previous server still
+// serves the volume, and a recovery under a serving process would race it.
 func OpenAsIs(dataDir string) (*DB, error) { return open(dataDir, false) }
 
-func open(dataDir string, upgrade bool) (*DB, error) {
-	if _, err := os.Stat(filepath.Join(dataDir, OldVolumeFileName)); err == nil {
-		return nil, ErrOldVolume
-	}
+func open(dataDir string, serving bool) (*DB, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -76,7 +63,7 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 	// operator subcommands open the volume as it is: another server may be
 	// serving it.
 	recovered := false
-	if upgrade {
+	if serving {
 		if err := QuickCheck(path); err != nil {
 			log.Printf("database: %v", err)
 			if !errors.Is(err, ErrCorrupt) {
@@ -101,7 +88,7 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 	}
 	r.SetMaxOpenConns(8)
 	db := &DB{w: w, r: r, subs: map[chan struct{}]struct{}{}}
-	if err := db.ensureSchema(upgrade); err != nil {
+	if err := db.ensureSchema(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -114,12 +101,11 @@ func open(dataDir string, upgrade bool) (*DB, error) {
 	return db, nil
 }
 
-// ensureSchema brings the stamp to SchemaVersion: a fresh database gets the
-// whole schema, an older stamp runs each step in order, both inside the one
-// transaction that restamps. With upgrade false an older stamp the ladder
-// knows is accepted untouched. A stamp above SchemaVersion, and one below it
-// with no step, are refused.
-func (db *DB) ensureSchema(upgrade bool) error {
+// ensureSchema stamps an empty database with the whole schema and accepts a
+// database at SchemaVersion. Any other stamp is refused: a higher one was
+// written by a newer server, and a stamp-0 file that already holds tables is
+// not ours.
+func (db *DB) ensureSchema() error {
 	return db.write(func(tx *sql.Tx) error {
 		var v int
 		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
@@ -128,26 +114,20 @@ func (db *DB) ensureSchema(upgrade bool) error {
 		switch {
 		case v == SchemaVersion:
 			return nil
-		case v == 0:
-			if _, err := tx.Exec(schemaSQL); err != nil {
-				return fmt.Errorf("apply schema: %w", err)
-			}
-			return stamp(tx, SchemaVersion)
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)
+		case v < 0:
+			return fmt.Errorf("%w (stamp %d)", ErrSchemaUnknown, v)
 		}
-		for from := v; from < SchemaVersion; from++ {
-			if _, ok := schemaSteps[from]; !ok {
-				return fmt.Errorf("%w (stamp %d)", ErrSchemaTooOld, v)
-			}
+		var objects int
+		if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`).Scan(&objects); err != nil {
+			return err
 		}
-		if !upgrade {
-			return nil
+		if objects != 0 {
+			return fmt.Errorf("%w (stamp 0, %d objects)", ErrSchemaUnknown, objects)
 		}
-		for from := v; from < SchemaVersion; from++ {
-			if _, err := tx.Exec(schemaSteps[from]); err != nil {
-				return fmt.Errorf("upgrade schema from stamp %d to %d: %w", from, from+1, err)
-			}
+		if _, err := tx.Exec(schemaSQL); err != nil {
+			return fmt.Errorf("apply schema: %w", err)
 		}
 		return stamp(tx, SchemaVersion)
 	})
