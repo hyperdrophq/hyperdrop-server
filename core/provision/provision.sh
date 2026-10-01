@@ -389,10 +389,10 @@ cp "$SIG" "$TMPSIG" 2>/dev/null || true
 rm -f "$STAGED" "$SIG"
 
 # The release signature decides, checked by the binary already installed and
-# BEFORE anything staged executes. A binary older than 4.2.0 has no
-# verify-update and would start a server on the unknown argument, so it is
-# asked for its version first and an update it cannot verify is refused:
-# reinstall over SSH once to get past it.
+# BEFORE anything staged executes. A binary without verify-update would
+# start a server on the unknown argument, so it is asked for its version
+# first and an update it cannot verify is refused: reinstall over SSH once
+# to get past it.
 installed_verifies() {
     v=$("$BIN" version 2>/dev/null) || return 1
     major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}

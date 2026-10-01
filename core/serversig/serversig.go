@@ -10,7 +10,7 @@
 // A signature file is five text lines:
 //
 //	hyperdrop-server-signature 1
-//	version 4.2.0
+//	version 1.0.0
 //	arch amd64
 //	sha256 <64 hex digits of the RAW, uncompressed binary>
 //	signature <base64 Ed25519 signature over the four lines above, newlines included>
