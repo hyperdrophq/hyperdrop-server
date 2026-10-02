@@ -17,11 +17,11 @@ const SynologyHTTPPort, SynologyHTTPSPort = 5080, 5443
 
 // SynologyLinkedFolderHint names the DSM path that grants the package read
 // access to an existing shared folder, which the install wizard cannot do.
-const SynologyLinkedFolderHint = "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop."
+const SynologyLinkedFolderHint = "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop. On DSM 6, grant it to a group instead: Permissions, Local groups, hyperdrop-folders."
 
 // SynologyDSMNote is how a downloaded .spk is installed on each DSM
 // generation.
-const SynologyDSMNote = "Package Center, Manual Install, pick the .spk. On older DSM, allow it under Settings, Trust Level: Any publisher. DSM 7.2.2 and newer refuse unsigned packages in Package Center; install from a terminal instead (enable SSH once, then: sudo synopkg install <the .spk>)."
+const SynologyDSMNote = "Package Center, Manual Install, pick the .spk for your DSM version (7 or 6) and processor. On DSM 6 and older DSM 7, allow it under Settings, Trust Level: Any publisher. DSM 7.2.2 and newer refuse unsigned packages in Package Center; install from a terminal instead (enable SSH once, then: sudo synopkg install <the .spk>)."
 
 // SynologyForwardRules are the two router forwards the NAS needs: WAN 443
 // to the HTTPS port (certificates issue over TLS-ALPN-01) and WAN 80 to the
