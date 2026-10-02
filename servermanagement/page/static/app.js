@@ -747,5 +747,29 @@
     if (enter) act(enter.id);
   });
 
+  // The page itself does not scroll in the two-pane layout, so a scroll key
+  // pressed with nothing focused scrolls the content pane, as it would a
+  // page. A focused control keeps its keys, an open sheet scrolls itself,
+  // and the narrow layout, where the page scrolls, is left to the browser.
+  const content = document.querySelector(".content");
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.target !== document.body && e.target !== document.documentElement) return;
+    if (!document.getElementById("change").hidden) return;
+    if (content.scrollHeight <= content.clientHeight) return;
+    const page = content.clientHeight * 0.9;
+    switch (e.key) {
+      case "PageDown": content.scrollBy({ top: page }); break;
+      case "PageUp": content.scrollBy({ top: -page }); break;
+      case " ": content.scrollBy({ top: e.shiftKey ? -page : page }); break;
+      case "ArrowDown": content.scrollBy({ top: 40 }); break;
+      case "ArrowUp": content.scrollBy({ top: -40 }); break;
+      case "Home": content.scrollTop = 0; break;
+      case "End": content.scrollTop = content.scrollHeight; break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+
   start();
 })();

@@ -21,14 +21,11 @@ import (
 	"hyperdrop/servermanagement/update"
 )
 
-// managementArchiveKeys are the downloads every release measures: the disk
-// image and the three standalone archives. A signed release adds
-// macos-update, the zipped bundle a Mac installs as its update.
+// managementArchiveKeys are the downloads every release measures besides
+// the Linux packages (servermanagement.PackageKeys): the disk image and the
+// three standalone archives. A signed release adds macos-update, the zipped
+// bundle a Mac installs as its update.
 var managementArchiveKeys = []string{"macos", "windows-amd64", "linux-amd64", "linux-arm64"}
-
-// packagesSinceBuild is the first build whose release carries the Linux
-// packages (servermanagement.PackageKeys); every later release must too.
-const packagesSinceBuild = 3
 
 // releaseSiteEnv names the directory the release guard reads in place of
 // the website's; servermanagement/release.sh points it at its staging copy.
@@ -101,10 +98,7 @@ func checkManagementRelease(dir, version string, build int, keys []string) (skip
 			return "", fmt.Errorf("Server Management %s (%d) is not notarized: an ad hoc run's macOS update fails every Mac's Apple signature check; release from a Mac with the Developer ID identity and the hyperdrop-notary profile", newest.Version, newest.Build)
 		}
 	}
-	archiveKeys := append(append([]string(nil), managementArchiveKeys...), "macos-update")
-	if newest.Build >= packagesSinceBuild {
-		archiveKeys = append(archiveKeys, servermanagement.PackageKeys...)
-	}
+	archiveKeys := append(append(append([]string(nil), managementArchiveKeys...), "macos-update"), servermanagement.PackageKeys...)
 	for _, key := range archiveKeys {
 		a, ok := newest.Archives[key]
 		if !ok || a.Archive == "" || a.Length == 0 || a.SHA256 == "" {
@@ -312,10 +306,8 @@ func TestTheReleaseGuardRefusesAnUnnotarizedOrMisnamedRelease(t *testing.T) {
 	}
 }
 
-// A release from packagesSinceBuild on carries every Linux package: one
-// left out is refused by its key, while the archives alone still pass for
-// an earlier build (TestWebsiteReleaseMatchesServerManagement over the
-// published 1.0.1 (2) proves that side).
+// Every release carries every Linux package: one left out is refused by
+// its key.
 func TestTheReleaseGuardRequiresTheLinuxPackages(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")

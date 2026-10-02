@@ -408,3 +408,20 @@ func TestThePanelScrollsApartFromTheContent(t *testing.T) {
 		}
 	}
 }
+
+// With the page itself fixed, the scroll keys pressed on the body scroll
+// the content pane, which no browser does on its own for a pane that has
+// not been clicked.
+func TestScrollKeysOnTheBodyScrollTheContent(t *testing.T) {
+	js, _ := fs.ReadFile(Assets, "static/app.js")
+	for _, want := range []string{
+		`const content = document.querySelector(".content");`,
+		`if (e.target !== document.body && e.target !== document.documentElement) return;`,
+		`case "PageDown": content.scrollBy({ top: page }); break;`,
+		`case " ": content.scrollBy({ top: e.shiftKey ? -page : page }); break;`,
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js lacks %s", want)
+		}
+	}
+}
