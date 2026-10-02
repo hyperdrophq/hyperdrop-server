@@ -1,0 +1,35 @@
+#!/bin/sh
+# Sourced by every package script: the facts that differ between the DSM
+# generations. build-spk.sh stamps @DSM@ with the generation a package is
+# built for (arches.tsv), so one script tree serves both.
+#
+# DSM_MAJOR  the generation, 6 or 7.
+# VAR        the package's data directory, which outlives the package: an
+#            upgrade replaces the whole target dir, and an uninstall keeps
+#            the data unless its wizard says otherwise.
+#
+# DSM 7 hands every script SYNOPKG_PKGVAR (/var/packages/<pkg>/var, a link
+# into @appdata on the package's volume). DSM 6 has no such directory, so its
+# package keeps the same layout by hand: @appdata/hyperdrop on the volume the
+# package is installed on, never on the system partition.
+PKG="hyperdrop"
+DSM_MAJOR="@DSM@"
+# DSM 6 only: the local group the admin grants a shared folder to, so the
+# package user may read it (postinst).
+FOLDER_GROUP="hyperdrop-folders"
+TARGET="${SYNOPKG_PKGDEST:-/var/packages/$PKG/target}"
+
+if [ "$DSM_MAJOR" = "6" ]; then
+    # The install volume: DSM 6 exports it to the install scripts, and the
+    # target dir (/volumeN/@appstore/hyperdrop) names it everywhere else.
+    VOL="${SYNOPKG_PKGDEST_VOL:-}"
+    if [ -z "$VOL" ]; then
+        dest=$(readlink -f "$TARGET" 2>/dev/null || echo "$TARGET")
+        VOL=$(echo "$dest" | sed -n 's#^\(/volume[^/]*\)/.*#\1#p')
+    fi
+    [ -n "$VOL" ] || { echo "cannot tell which volume holds the package" >&2; exit 1; }
+    VAR="$VOL/@appdata/$PKG"
+else
+    [ -n "$SYNOPKG_PKGVAR" ] || { echo "SYNOPKG_PKGVAR is not set" >&2; exit 1; }
+    VAR="$SYNOPKG_PKGVAR"
+fi

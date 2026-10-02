@@ -1,11 +1,9 @@
 #!/bin/sh
 # HyperDrop service control. DSM calls this with start|stop|status.
-# The package user runs it (conf/privilege run-as package); the server binds
-# only the high ports from the wizard, so it needs no CAP_NET_BIND_SERVICE.
-PKG="hyperdrop"
-TARGET="${SYNOPKG_PKGDEST:-/var/packages/$PKG/target}"
-[ -n "$SYNOPKG_PKGVAR" ] || { echo "SYNOPKG_PKGVAR is not set" >&2; exit 1; }
-VAR="$SYNOPKG_PKGVAR"
+# The package user runs it (conf/privilege run-as package) on both DSM
+# generations; the server binds only the high ports from the wizard, so it
+# needs no CAP_NET_BIND_SERVICE.
+. "$(dirname "$0")/common"
 CONF="$VAR/hyperdrop.conf"
 DATA="$VAR/data"
 LOG="$VAR/hyperdrop.log"
@@ -52,11 +50,12 @@ start)
     HYPERDROP_CHANNEL=synology
     # The app needs both this value and /api/health's CPU architecture to
     # link straight to the one SPK this NAS accepts.
-    HYPERDROP_PLATFORM="dsm7"
+    HYPERDROP_PLATFORM="dsm$DSM_MAJOR"
     # Every mounted volume is scanned for shared folders the package user can
     # read; those become the roots a linked share may point at. The admin
-    # grants one under Control Panel, Shared Folder, Permissions, System
-    # internal user.
+    # grants one under Control Panel, Shared Folder, Permissions: on DSM 7
+    # to the package user (System internal user), on DSM 6 to its group
+    # (Local groups, hyperdrop-folders).
     HYPERDROP_LINKED_SCAN=$(ls -d /volume[0-9]* 2>/dev/null | tr '\n' ':' | sed 's/:$//')
     export HYPERDROP_LINKED_SCAN
     export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL HYPERDROP_PLATFORM

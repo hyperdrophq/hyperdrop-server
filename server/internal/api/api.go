@@ -135,7 +135,8 @@ type Deployment struct {
 	// candidates.
 	LocalPort string
 	// Platform names the package family that must receive an update. The DSM
-	// package exports dsm7; ordinary VPS installs leave it empty.
+	// package exports dsm7 or dsm6, its DSM generation; ordinary VPS installs
+	// leave it empty.
 	// Non-secret and public beside arch: together they select the exact SPK.
 	Platform string
 	// LiveShareGrace is how long a live share outlives its sharer's
@@ -419,7 +420,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if h.dep.Channel != "" {
 		out["channel"] = h.dep.Channel
 	}
-	if h.dep.Platform == "dsm7" {
+	if h.dep.Platform == "dsm7" || h.dep.Platform == "dsm6" {
 		out["platform"] = h.dep.Platform
 	}
 	// Whether this server has at least one folder a linked share may point
