@@ -157,16 +157,23 @@ func TestRangedRetryOfACommittedChunkAnswersTheCommit(t *testing.T) {
 func TestRangedBadRangesAre400(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "bad")
-	for _, rg := range []string{"5-3", "0-11", "x-1", "-1-2", "3", "4-4"} {
+	cases := []struct{ rg, total string }{
+		{"5-3", "10"}, {"0-11", "10"}, {"x-1", "10"}, {"-1-2", "10"}, {"3", "10"}, {"4-4", "10"},
+		{"0-0", "10"}, {"+1-5", "10"}, {"1-+5", "10"}, {"0--1", "10"},
+		{"0-99999999999999999999", "10"}, {"99999999999999999999-1", "10"},
+		{"0-9223372036854775807", "10"},
+		{"0-1", "0"}, {"1-1", "0"}, {"+0-0", "0"},
+	}
+	for _, c := range cases {
 		req := httptest.NewRequest("PUT", "/api/shares/"+id+"/files/b.bin", strings.NewReader("hello"))
 		req.Header.Set("Authorization", "Bearer "+testToken)
 		req.Header.Set("Upload-Session", "sess-b")
-		req.Header.Set("Upload-Total", "10")
-		req.Header.Set("Upload-Range", rg)
+		req.Header.Set("Upload-Total", c.total)
+		req.Header.Set("Upload-Range", c.rg)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != 400 {
-			t.Errorf("Upload-Range %q = %d, want 400", rg, rec.Code)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), `Upload-Range \"`+c.rg) {
+			t.Errorf("Upload-Range %q of %s = %d %s, want a 400 naming the range", c.rg, c.total, rec.Code, rec.Body)
 		}
 	}
 }

@@ -76,7 +76,8 @@ func parseUploadRange(s string, total int64) (sharefs.Range, error) {
 	a, b, ok := strings.Cut(s, "-")
 	start, err1 := strconv.ParseInt(a, 10, 64)
 	end, err2 := strconv.ParseInt(b, 10, 64)
-	if !ok || err1 != nil || err2 != nil {
+	// Digits only: ParseInt alone would take a sign ("+1-5").
+	if !ok || err1 != nil || err2 != nil || !allDigits(a) || !allDigits(b) {
 		return sharefs.Range{}, fmt.Errorf("invalid Upload-Range %q", s)
 	}
 	if total == 0 && start == 0 && end == 0 {
@@ -86,6 +87,15 @@ func parseUploadRange(s string, total int64) (sharefs.Range, error) {
 		return sharefs.Range{}, fmt.Errorf("Upload-Range %q is outside [0, %d)", s, total)
 	}
 	return sharefs.Range{Start: start, End: end}, nil
+}
+
+func allDigits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // uploadRanged stages one chunk of a ranged upload and commits the file once
@@ -125,12 +135,15 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 		return
 	}
 	finish := func(commit func() (sharefs.Committed, error)) {
-		end := h.committing.begin(p.id, p.rel, p.session)
-		entry, err := h.commitWith(p.id, p.rel, p.session, false, commit)
-		end()
+		entry, err := func() (metadb.File, error) {
+			// Deferred, so a panic recovered by net/http never leaves the
+			// mark set and every later chunk of this upload refused.
+			defer h.committing.begin(p.id, p.rel, p.session)()
+			return h.commitWith(p.id, p.rel, p.session, false, commit)
+		}()
 		if errors.Is(err, sharefs.ErrNotFound) {
 			// A sibling chunk committed first: its commit answers this one.
-			if f, ferr := h.db.File(p.id, p.rel); ferr == nil && !f.Pending && f.UploadSession == p.session {
+			if f, ferr := h.db.File(p.id, p.rel); ferr == nil && committedBy(f, p.session, total) {
 				h.writeUploadDone(w, f)
 				return
 			}
