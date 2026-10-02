@@ -7,7 +7,7 @@ import (
 )
 
 func TestBuildScriptsExistAndNameTheBundleLayout(t *testing.T) {
-	for _, f := range []string{"build.sh", "release.sh", "bundle.sh", "record-archives.py", "standalone-README.txt", "linux/nfpm.yaml", "linux/hyperdrop-server-management.desktop"} {
+	for _, f := range []string{"build.sh", "release.sh", "bundle.sh", "record-archives.py", "standalone-README.txt", "linux/nfpm.yaml", "linux/hyperdrop-server-management.desktop", "linux/package-notes.py"} {
 		if _, err := os.Stat(f); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
