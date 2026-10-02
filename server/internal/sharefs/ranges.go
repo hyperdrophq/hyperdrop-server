@@ -3,6 +3,7 @@ package sharefs
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 )
 
 // Range is one half-open byte range [Start, End) of a ranged upload. On the
@@ -95,9 +96,10 @@ func stateOf(st rangesState) RangeState {
 // rangesState is the <part>.ranges sidecar of a ranged upload: the total its
 // session declared and the ranges whose bytes are synced into the part. A
 // range is added only after its bytes are synced, so the sidecar never
-// claims a byte the part may not hold. The sidecar is replaced by rename
-// without an fsync of its own: a power cut can lose the newest ranges, which
-// the client then sends again.
+// claims a byte the part may not hold. The sidecar is replaced by a synced
+// temporary file renamed over it, then the directory is synced, so a power
+// cut leaves either the old list or the new one, never a torn file: at worst
+// the newest range is lost and the client sends it again.
 type rangesState struct {
 	Total int64   `json:"total"`
 	Have  []Range `json:"have"`
@@ -120,5 +122,36 @@ func writeRanges(r *os.Root, rel string, st rangesState) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(r, partRel(rel)+partRangesExt, data)
+	return writeSynced(r, partRel(rel)+partRangesExt, data)
+}
+
+// writeSynced replaces rel with data durably: the temporary file is synced
+// before its rename and the directory after it.
+func writeSynced(r *os.Root, rel string, data []byte) error {
+	tmp := rel + ".tmp"
+	fh, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = fh.Write(data)
+	if err == nil {
+		err = fh.Sync()
+	}
+	if closeErr := fh.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = r.Rename(tmp, rel)
+	}
+	if err != nil {
+		r.Remove(tmp)
+		return err
+	}
+	// The rename is durable once its directory is; a failed directory sync
+	// leaves a whole file either way, so it is not an error.
+	if d, err := r.Open(filepath.Dir(rel)); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
 }

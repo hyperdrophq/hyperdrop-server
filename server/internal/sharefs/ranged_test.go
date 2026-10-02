@@ -299,3 +299,70 @@ func TestBootRemovesAnOrphanRangesSidecar(t *testing.T) {
 		}
 	}
 }
+
+// A chunk whose part another session replaced while it copied must not be
+// recorded into the new part's sidecar: its bytes went to the old part.
+func TestAChunkIntoAReplacedPartIsRefused(t *testing.T) {
+	f := openTest(t)
+	data := payload(20)
+	write(t, f, data, Range{0, 10}, "s1")
+	beforeRecord = func() error {
+		beforeRecord = nil
+		write(t, f, data, Range{0, 10}, "s2")
+		return nil
+	}
+	_, err := f.WriteRange(testID, "big.bin", bytes.NewReader(data[10:20]), Range{10, 20}, 20, "s1", nil)
+	beforeRecord = nil
+	if !errors.Is(err, ErrPartChanged) {
+		t.Fatalf("err = %v, want ErrPartChanged", err)
+	}
+	st, ok := f.PartRanges(testID, "big.bin", "s2")
+	if !ok || st.Received != 10 || st.Missing[0] != (Range{10, 20}) {
+		t.Fatalf("the new session's part: %+v %v", st, ok)
+	}
+}
+
+func TestADifferentTotalUnderTheSameSessionDiscardsThePart(t *testing.T) {
+	f := openTest(t)
+	data := payload(30)
+	write(t, f, data[:20], Range{0, 10}, "s1")
+	st := write(t, f, data, Range{20, 30}, "s1")
+	if st.Total != 30 || st.Received != 10 || st.Missing[0] != (Range{0, 20}) {
+		t.Fatalf("the part kept the other total's bytes: %+v", st)
+	}
+}
+
+func TestWriteRangeDiscardsASequentialPart(t *testing.T) {
+	f := openTest(t)
+	data := payload(20)
+	if _, err := f.Append(testID, "big.bin", bytes.NewReader(data[:10]), 0, 20, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	st := write(t, f, data, Range{10, 20}, "s1")
+	if st.Received != 10 || st.Missing[0] != (Range{0, 10}) {
+		t.Fatalf("the sequential bytes were adopted: %+v", st)
+	}
+}
+
+// The same session restarting the path under another total replaces the part
+// too; only the part's identity tells the two apart, so this is the case the
+// open descriptor guards (a closed one could free the inode for reuse).
+func TestAChunkIntoAPartTheSameSessionRestartedIsRefused(t *testing.T) {
+	f := openTest(t)
+	data := payload(30)
+	write(t, f, data[:20], Range{0, 10}, "s1")
+	beforeRecord = func() error {
+		beforeRecord = nil
+		write(t, f, data, Range{0, 10}, "s1")
+		return nil
+	}
+	_, err := f.WriteRange(testID, "big.bin", bytes.NewReader(data[10:20]), Range{10, 20}, 20, "s1", nil)
+	beforeRecord = nil
+	if !errors.Is(err, ErrPartChanged) {
+		t.Fatalf("err = %v, want ErrPartChanged", err)
+	}
+	st, ok := f.PartRanges(testID, "big.bin", "s1")
+	if !ok || st.Total != 30 || st.Received != 10 {
+		t.Fatalf("the restarted part: %+v %v", st, ok)
+	}
+}

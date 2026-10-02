@@ -61,10 +61,12 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 		return RangeState{}, err
 	}
 	defer root.Close()
+	// dst stays open until the range is recorded: an open descriptor pins the
+	// inode, so a part swapped out meanwhile can never hand its inode number
+	// to the fresh part recordRange compares against.
+	defer dst.Close()
 	n, copyErr := CopyBuffer(io.NewOffsetWriter(dst, rg.Start), io.LimitReader(f.touching(id, r), rg.Len()))
-	syncErr := dst.Sync()
-	dst.Close()
-	if syncErr != nil {
+	if syncErr := dst.Sync(); syncErr != nil {
 		return RangeState{}, f.mapDiskErr(syncErr)
 	}
 	if copyErr == nil && n == rg.Len() {
