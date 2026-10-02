@@ -53,9 +53,8 @@ start)
     HYPERDROP_PLATFORM="dsm$DSM_MAJOR"
     # Every mounted volume is scanned for shared folders the package user can
     # read; those become the roots a linked share may point at. The admin
-    # grants one under Control Panel, Shared Folder, Permissions: on DSM 7
-    # to the package user (System internal user), on DSM 6 to its group
-    # (Local groups, hyperdrop-folders).
+    # grants one under Control Panel, Shared Folder, Permissions, System
+    # internal user, on DSM 6.2 as on DSM 7.
     HYPERDROP_LINKED_SCAN=$(ls -d /volume[0-9]* 2>/dev/null | tr '\n' ':' | sed 's/:$//')
     export HYPERDROP_LINKED_SCAN
     export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL HYPERDROP_PLATFORM

@@ -17,7 +17,7 @@ const SynologyHTTPPort, SynologyHTTPSPort = 5080, 5443
 
 // SynologyLinkedFolderHint names the DSM path that grants the package read
 // access to an existing shared folder, which the install wizard cannot do.
-const SynologyLinkedFolderHint = "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop. On DSM 6, grant it to a group instead: Permissions, Local groups, hyperdrop-folders."
+const SynologyLinkedFolderHint = "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop."
 
 // SynologyDSMNote is how a downloaded .spk is installed on each DSM
 // generation.

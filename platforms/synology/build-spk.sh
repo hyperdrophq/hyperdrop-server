@@ -6,9 +6,8 @@
 # arches.tsv.
 #
 # One script tree serves both generations: build_one stamps the generation
-# into scripts/common (@DSM@) and the shared-folder grant path into the
-# install wizard (@FOLDER_GRANT@), and a generation with its own privilege
-# file (dsm<major>/privilege) ships that one instead of conf/privilege.
+# into scripts/common (@DSM@), and a generation with its own privilege file
+# (dsm<major>/privilege) ships that one instead of conf/privilege.
 #
 # HYPERDROP_LINUX_SERVER_DIR, when set, holds the linux server binaries
 # platforms/release.sh built once (platforms/lib.sh, build_linux_servers); a
@@ -20,16 +19,6 @@ cd "$(dirname "$0")"
 VERSION=$(server_version ../..)
 OUT="${1:-dist}"
 mkdir -p "$OUT"
-
-# folder_grant MAJOR: where the DSM admin grants the package read access to a
-# shared folder. DSM 6 lists no package users there, so the DSM 6 package's
-# postinst puts its user in a group of its own (scripts/common, FOLDER_GROUP).
-folder_grant() {
-    case "$1" in
-    6) echo "Control Panel, Shared Folder, Edit, Permissions, Local groups, hyperdrop-folders" ;;
-    *) echo "Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop" ;;
-    esac
-}
 
 build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOARM or -, $5 = INFO arch list, $6 = os_min_ver
     local major="$1" syno="$2" goarch="$3" goarm="$4" info_arch="$5" osmin="$6"
@@ -61,8 +50,6 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
         cp "dsm$major/privilege" "$work/conf/privilege"
     fi
     sed -e "s/@DSM@/$major/" scripts/common > "$work/scripts/common"
-    sed -e "s/@FOLDER_GRANT@/$(folder_grant "$major")/" \
-        WIZARD_UIFILES/install_uifile > "$work/WIZARD_UIFILES/install_uifile"
     sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
         -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/$osmin/" \
         INFO.in > "$work/INFO"

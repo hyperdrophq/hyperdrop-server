@@ -45,7 +45,7 @@ if [ -n "$wizard_admin_password" ]; then
 fi
 # The service runs as the package user while this script may run as root
 # (on DSM 6 it always does: the DSM 6 privilege file runs the install scripts
-# as root so they can create the data directory beside @appstore). Files
+# as root so they can create the data directory in @appdata). Files
 # written here must end up READABLE by the service, or its dot-source of the
 # conf aborts the start script.
 # Note the /". suffix: on DSM 7 var is a symlink to @appdata and a bare
@@ -53,18 +53,5 @@ fi
 U=$(id -un "$PKG" 2>/dev/null || echo "")
 if [ -n "$U" ]; then
     chown -R "$U" "$VAR/." 2>/dev/null || true
-fi
-# DSM 6 never shows a package user in a shared folder's Permissions, only
-# local users and groups, so the package user joins a group of its own and
-# the admin grants a folder to that group (Local groups, hyperdrop-folders).
-# The group has no other members: it reaches exactly the folders granted to
-# it. --member replaces the member list, which is the whole list here.
-if [ "$DSM_MAJOR" = "6" ] && [ -n "$U" ]; then
-    SYNOGROUP=/usr/syno/sbin/synogroup
-    if ! "$SYNOGROUP" --get "$FOLDER_GROUP" >/dev/null 2>&1; then
-        "$SYNOGROUP" --add "$FOLDER_GROUP" "$U" >/dev/null 2>&1 || true
-        "$SYNOGROUP" --descset "$FOLDER_GROUP" "HyperDrop may share the folders this group can read" >/dev/null 2>&1 || true
-    fi
-    "$SYNOGROUP" --member "$FOLDER_GROUP" "$U" >/dev/null 2>&1 || true
 fi
 exit 0

@@ -80,7 +80,7 @@ func TestSynologyRecordsUseTheFilesOrigin(t *testing.T) {
 }
 
 func TestTheSynologyGuideTellsTheAdminHowToGrantAFolder(t *testing.T) {
-	want := "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop. On DSM 6, grant it to a group instead: Permissions, Local groups, hyperdrop-folders."
+	want := "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop."
 	if SynologyLinkedFolderHint != want {
 		t.Fatalf("%q", SynologyLinkedFolderHint)
 	}

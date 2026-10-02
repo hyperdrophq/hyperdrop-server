@@ -14,9 +14,6 @@
 # package is installed on, never on the system partition.
 PKG="hyperdrop"
 DSM_MAJOR="@DSM@"
-# DSM 6 only: the local group the admin grants a shared folder to, so the
-# package user may read it (postinst).
-FOLDER_GROUP="hyperdrop-folders"
 TARGET="${SYNOPKG_PKGDEST:-/var/packages/$PKG/target}"
 
 if [ "$DSM_MAJOR" = "6" ]; then

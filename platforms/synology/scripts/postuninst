@@ -6,8 +6,5 @@
 if [ "$wizard_delete_data" = "true" ]; then
     . "$(dirname "$0")/common"
     rm -rf "$VAR"
-    if [ "$DSM_MAJOR" = "6" ]; then
-        /usr/syno/sbin/synogroup --del "$FOLDER_GROUP" >/dev/null 2>&1 || true
-    fi
 fi
 exit 0
