@@ -26,6 +26,10 @@ import (
 // macos-update, the zipped bundle a Mac installs as its update.
 var managementArchiveKeys = []string{"macos", "windows-amd64", "linux-amd64", "linux-arm64"}
 
+// packagesSinceBuild is the first build whose release carries the Linux
+// packages (servermanagement.PackageKeys); every later release must too.
+const packagesSinceBuild = 3
+
 // releaseSiteEnv names the directory the release guard reads in place of
 // the website's; servermanagement/release.sh points it at its staging copy.
 const releaseSiteEnv = "HYPERDROP_SERVER_MANAGEMENT_RELEASE_SITE"
@@ -52,11 +56,15 @@ func TestWebsiteReleaseMatchesServerManagement(t *testing.T) {
 	fmt.Println("website carries Server Management", servermanagement.Version, "build", servermanagement.Build)
 }
 
-// releaseArchiveName is the name release.sh gives the archive under key:
-// the disk image for macos, update.ArchiveName for the others.
+// releaseArchiveName is the name release.sh gives the download under key:
+// the disk image for macos, servermanagement.PackageName for a Linux
+// package, update.ArchiveName for the others.
 func releaseArchiveName(key, version string, build int) string {
 	if key == "macos" {
 		return fmt.Sprintf("HyperDropServerManagement-%s-%d.dmg", version, build)
+	}
+	if name := servermanagement.PackageName(key, version, build); name != "" {
+		return name
 	}
 	return update.ArchiveName(key, version, build)
 }
@@ -94,6 +102,9 @@ func checkManagementRelease(dir, version string, build int, keys []string) (skip
 		}
 	}
 	archiveKeys := append(append([]string(nil), managementArchiveKeys...), "macos-update")
+	if newest.Build >= packagesSinceBuild {
+		archiveKeys = append(archiveKeys, servermanagement.PackageKeys...)
+	}
 	for _, key := range archiveKeys {
 		a, ok := newest.Archives[key]
 		if !ok || a.Archive == "" || a.Length == 0 || a.SHA256 == "" {
@@ -210,15 +221,20 @@ const unfilledManifest = `{"releases":[{"version":"9.9.9","build":99,"date":"202
 
 // releaseNames are the release's archive names for 9.9.9 (99), by key.
 var releaseNames = map[string]string{
-	"macos":         "HyperDropServerManagement-9.9.9-99.dmg",
-	"macos-update":  "HyperDropServerManagement-9.9.9-99-macos.zip",
-	"windows-amd64": "server-management-9.9.9-99-windows-amd64.zip",
-	"linux-amd64":   "server-management-9.9.9-99-linux-amd64.zip",
-	"linux-arm64":   "server-management-9.9.9-99-linux-arm64.zip",
+	"macos":           "HyperDropServerManagement-9.9.9-99.dmg",
+	"macos-update":    "HyperDropServerManagement-9.9.9-99-macos.zip",
+	"windows-amd64":   "server-management-9.9.9-99-windows-amd64.zip",
+	"linux-amd64":     "server-management-9.9.9-99-linux-amd64.zip",
+	"linux-arm64":     "server-management-9.9.9-99-linux-arm64.zip",
+	"linux-amd64-deb": "hyperdrop-server-management_9.9.9-99_amd64.deb",
+	"linux-arm64-deb": "hyperdrop-server-management_9.9.9-99_arm64.deb",
+	"linux-amd64-rpm": "hyperdrop-server-management-9.9.9-99.x86_64.rpm",
+	"linux-arm64-rpm": "hyperdrop-server-management-9.9.9-99.aarch64.rpm",
 }
 
-// writeSignedArchives writes unfilledManifest and, for each key of names,
-// the archive and its .sig for build 99 under a fresh key into site. It
+// writeSignedArchives writes unfilledManifest and, for each release key
+// names lists, the archive and its .sig for build 99 under a fresh key into
+// site. It
 // answers that key's public half and the KEY NAME pairs record-archives.py
 // takes, in release order.
 func writeSignedArchives(t *testing.T, site string, names map[string]string) (keys, archives []string) {
@@ -230,8 +246,11 @@ func writeSignedArchives(t *testing.T, site string, names map[string]string) (ke
 	if err := os.WriteFile(filepath.Join(site, "releases.json"), []byte(unfilledManifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"macos", "macos-update", "windows-amd64", "linux-amd64", "linux-arm64"} {
-		name := names[key]
+	for _, key := range append([]string{"macos", "macos-update", "windows-amd64", "linux-amd64", "linux-arm64"}, servermanagement.PackageKeys...) {
+		name, ok := names[key]
+		if !ok {
+			continue
+		}
 		body := []byte("archive " + name)
 		if err := os.WriteFile(filepath.Join(site, name), body, 0o644); err != nil {
 			t.Fatal(err)
@@ -275,9 +294,10 @@ func TestTheReleaseGuardRefusesAnUnnotarizedOrMisnamedRelease(t *testing.T) {
 		t.Fatalf("an ad hoc release passed the guard: %v", err)
 	}
 	for key, name := range map[string]string{
-		"linux-arm64":  "server-management-9.9.9-99-linux-amd64.zip",
-		"macos-update": "HyperDropServerManagement-9.9.8-99-macos.zip",
-		"macos":        "HyperDropServerManagement-9.9.9-98.dmg",
+		"linux-arm64":     "server-management-9.9.9-99-linux-amd64.zip",
+		"macos-update":    "HyperDropServerManagement-9.9.8-99-macos.zip",
+		"macos":           "HyperDropServerManagement-9.9.9-98.dmg",
+		"linux-arm64-rpm": "hyperdrop-server-management-9.9.9-99.x86_64.rpm",
 	} {
 		names := maps.Clone(releaseNames)
 		names[key] = name
@@ -288,6 +308,29 @@ func TestTheReleaseGuardRefusesAnUnnotarizedOrMisnamedRelease(t *testing.T) {
 		site, keys = record(t, "true", names)
 		if _, err := checkManagementRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s listed under %s passed the guard: %v", name, key, err)
+		}
+	}
+}
+
+// A release from packagesSinceBuild on carries every Linux package: one
+// left out is refused by its key, while the archives alone still pass for
+// an earlier build (TestWebsiteReleaseMatchesServerManagement over the
+// published 1.0.1 (2) proves that side).
+func TestTheReleaseGuardRequiresTheLinuxPackages(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	for _, missing := range servermanagement.PackageKeys {
+		site := t.TempDir()
+		names := maps.Clone(releaseNames)
+		delete(names, missing)
+		keys, archives := writeSignedArchives(t, site, names)
+		args := append([]string{"record-archives.py", site, "true"}, archives...)
+		if out, err := exec.Command("python3", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if _, err := checkManagementRelease(site, "9.9.9", 99, keys); err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("a release without %s passed the guard: %v", missing, err)
 		}
 	}
 }

@@ -34,6 +34,11 @@ type SelfUpdate struct {
 	Offer func(m update.Manifest) (update.Offer, bool)
 	// Apply downloads, verifies and swaps in p over exe (update.Apply).
 	Apply func(ctx context.Context, p update.Plan, exe string, progress func(string)) error
+	// Package is the package format that installed this copy
+	// (servermanagement.Package), empty when the copy may replace itself. A
+	// packaged copy's file belongs to the package manager, so a newer
+	// release is reported with the download page and never applied.
+	Package string
 }
 
 // manifestTimeout bounds the manifest request of NewSelfUpdate's Fetch.
@@ -62,7 +67,15 @@ func NewSelfUpdate(exe string) *SelfUpdate {
 		Apply: func(ctx context.Context, p update.Plan, exe string, progress func(string)) error {
 			return update.Apply(ctx, http.DefaultClient, p, exe, progress)
 		},
+		Package: servermanagement.Package,
 	}
+}
+
+// PackagedReason is what update answers on a copy a package manager
+// installed when version is out: where to get the next package.
+func PackagedReason(format, version string) string {
+	return fmt.Sprintf("Server Management %s is available; this copy was installed from a .%s package, so download the new .%s from %s and install it the same way",
+		version, format, format, servermanagement.DownloadPage)
 }
 
 // InstallUpdate installs p through su while holding the busy lock
@@ -132,6 +145,10 @@ func runUpdate(ctx context.Context, _ Jobs, _ servers.Store, env Env, args []str
 	if !ok {
 		return answer(env, jsonMode, updateAnswer{Version: servermanagement.Version, Build: servermanagement.Build, Reason: "already current"},
 			fmt.Sprintf("already current: Server Management %s (%d)", servermanagement.Version, servermanagement.Build))
+	}
+	if su.Package != "" {
+		reason := PackagedReason(su.Package, o.Release.Version)
+		return answer(env, jsonMode, updateAnswer{Version: servermanagement.Version, Build: servermanagement.Build, Reason: reason}, reason)
 	}
 	if !o.Installable {
 		reason := fmt.Sprintf("no signed build of %s for this computer: download it from %s", o.Release.Version, servermanagement.DownloadPage)

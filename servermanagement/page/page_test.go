@@ -387,3 +387,24 @@ func TestRowActionsNameTheirRow(t *testing.T) {
 		}
 	}
 }
+
+// The panel never scrolls with the content: the document itself does not
+// scroll, and the panel and the content are each their own scroller, so a
+// long screen or an overscroll bounce moves only the content.
+func TestThePanelScrollsApartFromTheContent(t *testing.T) {
+	html, _ := fs.ReadFile(Assets, "index.html")
+	if !strings.Contains(string(html), "<div class=\"content\">\n  <main>") {
+		t.Fatal("main is not inside the content scroller")
+	}
+	css, _ := fs.ReadFile(Assets, "static/style.css")
+	for _, want := range []string{
+		"html, body { overscroll-behavior: none; }",
+		"height: 100dvh; overflow: hidden; }",
+		".panel { overflow-y: auto; overscroll-behavior: contain;",
+		".content { min-width: 0; overflow-y: auto; overscroll-behavior: contain; }",
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("style.css lacks %q", want)
+		}
+	}
+}

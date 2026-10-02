@@ -7,7 +7,7 @@ import (
 )
 
 func TestBuildScriptsExistAndNameTheBundleLayout(t *testing.T) {
-	for _, f := range []string{"build.sh", "release.sh", "bundle.sh", "record-archives.py", "standalone-README.txt"} {
+	for _, f := range []string{"build.sh", "release.sh", "bundle.sh", "record-archives.py", "standalone-README.txt", "linux/nfpm.yaml", "linux/hyperdrop-server-management.desktop"} {
 		if _, err := os.Stat(f); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
@@ -69,5 +69,18 @@ func TestTheReleaseCopiesIntoTheSiteOnlyAfterTheGuard(t *testing.T) {
 		if writes && i < guard {
 			t.Errorf("release.sh line %d writes into the site before the guard: %s", i+1, strings.TrimSpace(l))
 		}
+	}
+}
+
+// The Windows and Linux archives open the wizard in a window: release.sh
+// builds them without the nowebview tag, which would leave only the
+// browser.
+func TestTheStandaloneArchivesAreWindowed(t *testing.T) {
+	rel, err := os.ReadFile("release.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rel), "nowebview") {
+		t.Fatal("release.sh builds a standalone archive with -tags nowebview, which never opens a window")
 	}
 }
