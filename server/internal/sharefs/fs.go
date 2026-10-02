@@ -21,6 +21,7 @@ const (
 	posterFileName = "poster.jpg"
 	partHashExt    = ".hash"
 	partSessionExt = ".session"
+	partRangesExt  = ".ranges"
 	secretFileName = "secret"
 
 	// SidecarMaxBytes bounds one thumbnail or poster on the way in.
@@ -75,8 +76,7 @@ type FS struct {
 	// commit can never recreate a directory the delete is removing.
 	shareMu    sync.Mutex
 	shareLocks map[string]*shareLock
-	// pathMu guards pathLocks, one mutex per {share, relpath} upload, so two
-	// PUTs cannot interleave into one staged part.
+	// pathMu guards pathLocks, one lock per {share, relpath} upload.
 	pathMu    sync.Mutex
 	pathLocks map[string]*pathLock
 
@@ -190,31 +190,50 @@ func (f *FS) SetImporting(v bool) { f.importing.Store(v) }
 func (f *FS) Importing() bool { return f.importing.Load() }
 
 type pathLock struct {
-	mu   sync.Mutex
+	// mu is held exclusively by every operation on a whole part (Write,
+	// Append, Commit, CommitRanged, Discard, RemoveFile) and shared by ranged
+	// chunk writes, which run in parallel.
+	mu sync.RWMutex
+	// meta serializes a ranged write's check of the part and its record of a
+	// range: the two short steps around the unlocked copy.
+	meta sync.Mutex
 	refs int
 }
 
-// lockPath serializes uploads to one {share, relpath} from part open through
-// commit. Returns the unlock func.
-func (f *FS) lockPath(id, rel string) func() {
+// pathLockFor is the {share, relpath} lock, counted so the map never keeps
+// an entry nobody holds. done gives the reference back.
+func (f *FS) pathLockFor(id, rel string) (l *pathLock, done func()) {
 	key := id + "\x00" + rel
 	f.pathMu.Lock()
-	l := f.pathLocks[key]
+	l = f.pathLocks[key]
 	if l == nil {
 		l = &pathLock{}
 		f.pathLocks[key] = l
 	}
 	l.refs++
 	f.pathMu.Unlock()
-	l.mu.Lock()
-	return func() {
-		l.mu.Unlock()
+	return l, func() {
 		f.pathMu.Lock()
 		if l.refs--; l.refs == 0 {
 			delete(f.pathLocks, key)
 		}
 		f.pathMu.Unlock()
 	}
+}
+
+// lockPath takes the {share, relpath} lock exclusively, from part open
+// through commit. Returns the unlock func.
+func (f *FS) lockPath(id, rel string) func() {
+	l, done := f.pathLockFor(id, rel)
+	l.mu.Lock()
+	return func() { l.mu.Unlock(); done() }
+}
+
+// rlockPath takes the {share, relpath} lock shared, for one ranged chunk.
+func (f *FS) rlockPath(id, rel string) (*pathLock, func()) {
+	l, done := f.pathLockFor(id, rel)
+	l.mu.RLock()
+	return l, func() { l.mu.RUnlock(); done() }
 }
 
 type shareLock struct {

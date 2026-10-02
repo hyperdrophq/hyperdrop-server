@@ -72,6 +72,12 @@ func (f *FS) Commit(id, rel string, expect int64) (Committed, error) {
 		return Committed{}, err
 	}
 	defer root.Close()
+	return f.commitPart(root, rel, expect)
+}
+
+// commitPart is Commit's work on an open root, with the path locked
+// exclusively by the caller.
+func (f *FS) commitPart(root *os.Root, rel string, expect int64) (Committed, error) {
 	part := partRel(rel)
 	fi, err := root.Stat(part)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -104,6 +110,7 @@ func (f *FS) Commit(id, rel string, expect int64) (Committed, error) {
 	}
 	root.Remove(part + partHashExt)
 	root.Remove(part + partSessionExt)
+	root.Remove(part + partRangesExt)
 	return c, nil
 }
 

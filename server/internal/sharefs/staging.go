@@ -31,6 +31,7 @@ func removePart(r *os.Root, rel string) {
 	r.Remove(p)
 	r.Remove(p + partHashExt)
 	r.Remove(p + partSessionExt)
+	r.Remove(p + partRangesExt)
 }
 
 // stagePart holds the share lock in shared mode for exactly the steps that can recreate
@@ -207,7 +208,8 @@ func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session st
 	return size, nil
 }
 
-// PartSize reports how many bytes of rel's upload are staged, 0 when none.
+// PartSize reports how many bytes of rel's upload are staged, 0 when none:
+// the received bytes of a ranged part, the part's length otherwise.
 func (f *FS) PartSize(id, rel string) (int64, error) {
 	if !shareid.ValidRelPath(rel) {
 		return 0, ErrBadPath
@@ -226,6 +228,11 @@ func (f *FS) PartSize(id, rel string) (int64, error) {
 	}
 	if err != nil {
 		return 0, err
+	}
+	// A ranged part is sparse: its length is the furthest byte written, not
+	// how many arrived.
+	if st, ok := readRanges(root, rel); ok {
+		return receivedBytes(st.Have), nil
 	}
 	return fi.Size(), nil
 }

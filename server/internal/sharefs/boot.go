@@ -11,9 +11,10 @@ import (
 )
 
 // cleanParts removes abandoned upload state from one share's parts/: parts
-// past window, and digest or session sidecars whose part is gone. Fresh
-// parts are the resume state of interrupted uploads and survive. Best
-// effort; a share that never staged an upload has no parts/ at all.
+// past window, and digest, session or ranges sidecars whose part is gone,
+// and interrupted sidecar writes. Fresh parts are the resume state of
+// interrupted uploads and survive. Best effort; a share that never staged an
+// upload has no parts/ at all.
 func cleanParts(r *os.Root, window time.Duration) {
 	d, err := r.Open(partsDirName)
 	if err != nil {
@@ -46,6 +47,14 @@ func cleanParts(r *os.Root, window time.Duration) {
 			if _, err := r.Stat(strings.TrimSuffix(name, partSessionExt)); err != nil {
 				r.Remove(name)
 			}
+		case strings.HasSuffix(e.Name(), ".part"+partRangesExt):
+			if _, err := r.Stat(strings.TrimSuffix(name, partRangesExt)); err != nil {
+				r.Remove(name)
+			}
+		case strings.HasSuffix(e.Name(), ".tmp"):
+			// A sidecar replace interrupted between its write and its
+			// rename. Only the boot pass runs this, when nothing writes.
+			r.Remove(name)
 		}
 	}
 }
