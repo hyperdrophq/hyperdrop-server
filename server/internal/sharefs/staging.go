@@ -126,7 +126,9 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 // would splice its tail onto a head it never sent, with the digest sidecar
 // making the commit hash cover exactly those mixed bytes, so a foreign
 // resume is told its OWN resume point, 0, and a foreign fresh start takes
-// the path over, whole-file last-writer-wins.
+// the path over, whole-file last-writer-wins. A ranged part is foreign to
+// every sequential writer, its own session's included: one upload session
+// stays in one mode.
 //
 // The share's lock is held shared only while the part opens, never across the copy,
 // so a delete of the share does not wait for the chunk. A RemoveShare that
@@ -158,7 +160,11 @@ func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session st
 		if fi, err := root.Stat(partRel(rel)); err == nil {
 			cur = fi.Size()
 		}
-		if cur > 0 && readPartSession(root, rel) != session {
+		// A ranged part (one with a ranges sidecar) is never appended to,
+		// whoever staged it: its length is the furthest byte written, not a
+		// resume point, so it reads as another session's part.
+		ranged := hasRangesSidecar(root, rel)
+		if ranged || (cur > 0 && readPartSession(root, rel) != session) {
 			if offset > 0 {
 				return &OffsetError{Offset: 0}
 			}

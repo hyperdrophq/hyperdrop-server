@@ -105,6 +105,14 @@ type rangesState struct {
 	Have  []Range `json:"have"`
 }
 
+// hasRangesSidecar reports whether rel's part is a ranged one: a ranges
+// sidecar exists, readable or not, so a damaged one never lets a sequential
+// writer treat the sparse part as its own.
+func hasRangesSidecar(r *os.Root, rel string) bool {
+	_, err := r.Stat(partRel(rel) + partRangesExt)
+	return err == nil
+}
+
 func readRanges(r *os.Root, rel string) (rangesState, bool) {
 	data, err := r.ReadFile(partRel(rel) + partRangesExt)
 	if err != nil {

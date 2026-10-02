@@ -55,7 +55,8 @@ func sha256Of(r io.Reader) (string, error) {
 // refused with ErrBadRequest and left staged, so a truncated transfer is
 // caught here rather than published as the whole file and resumes from what
 // landed. A negative expect skips the check, for the callers that have no
-// declared size to hold the part to.
+// declared size to hold the part to. A ranged part (CommitRanged's) answers
+// ErrNotFound: no sequential part is staged.
 func (f *FS) Commit(id, rel string, expect int64) (Committed, error) {
 	if f.ReadOnly() {
 		return Committed{}, ErrReadOnly
@@ -72,6 +73,11 @@ func (f *FS) Commit(id, rel string, expect int64) (Committed, error) {
 		return Committed{}, err
 	}
 	defer root.Close()
+	// A ranged part is committed only by CommitRanged, which checks its
+	// ranges: its sparse length can equal expect while it still has holes.
+	if hasRangesSidecar(root, rel) {
+		return Committed{}, ErrNotFound
+	}
 	return f.commitPart(root, rel, expect)
 }
 

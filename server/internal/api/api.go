@@ -74,6 +74,9 @@ type handler struct {
 	claims *inboxClaims
 	// visits holds the public reads not yet written as visitor rows (visits.go).
 	visits *visitTracker
+	// committing holds the ranged commits between their rename and their
+	// row (ranged.go).
+	committing rangedCommits
 }
 
 // New returns the HTTP handler over b: the rows, the bytes and the server
@@ -405,6 +408,9 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 		// Non-secret: it is inferable from the binary anyone could fetch.
 		"arch": runtime.GOARCH,
 	}
+	// What this server takes beyond the contract version: a client picks
+	// its upload path by these names (docs/api.md § Health).
+	out["features"] = serverFeatures
 	// Whether this server can be updated over its own API, which needs the
 	// root-owned installer unit that provisioning installs. A server installed
 	// before that existed reports false, and the client refuses `server
@@ -1244,18 +1250,27 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// commitUpload is the second half of every upload whose bytes are staged:
-// the rename into files/, then the row. The rename comes first because a
-// crash between leaves a pending row and a file nothing serves, which the
-// client's retry overwrites and the stalled sweep removes; the other order
-// would leave a committed row naming bytes that are not there. A row the
-// database refuses (quota, cap, a closed inbox) takes its bytes with it.
+// commitUpload commits a sequentially staged part of size bytes (see commitWith).
 func (h *handler) commitUpload(id, rel string, size int64, session string, anonymous bool) (metadb.File, error) {
+	return h.commitWith(id, rel, session, anonymous, func() (sharefs.Committed, error) {
+		return h.fs.Commit(id, rel, size)
+	})
+}
+
+// commitWith is the second half of every upload whose bytes are staged:
+// commit renames the staged part into files/ (Commit for a sequential part,
+// CommitRanged for a ranged one), then the row is written. The rename comes
+// first because a crash between leaves a pending row and a file nothing
+// serves, which the client's retry overwrites and the stalled sweep removes;
+// the other order would leave a committed row naming bytes that are not
+// there. A row the database refuses (quota, cap, a closed inbox) takes its
+// bytes with it.
+func (h *handler) commitWith(id, rel, session string, anonymous bool, commit func() (sharefs.Committed, error)) (metadb.File, error) {
 	// What the path held before the rename replaces it. The row does not
 	// change until CommitFile, so reading it here or after is the same
 	// answer, and here it is one bounded read on the way past.
 	before, beforeErr := h.db.File(id, rel)
-	c, err := h.fs.Commit(id, rel, size)
+	c, err := commit()
 	if err != nil {
 		return metadb.File{}, err
 	}
@@ -1321,7 +1336,18 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Every upload is resumable: Upload-Offset + Upload-Total append to the
+	// A ranged chunk: Upload-Range instead of Upload-Offset.
+	if r.Header.Get("Upload-Range") != "" {
+		if r.Header.Get("Upload-Offset") != "" {
+			writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Offset are mutually exclusive")
+			return
+		}
+		h.uploadRanged(w, r, rangedPut{id: id, rel: rel, session: session, replaces: replaces,
+			replaceAll: replaceAll, u: u, body: body})
+		return
+	}
+
+	// A sequential upload: Upload-Offset + Upload-Total append to the
 	// pending .part and commit once the declared total arrives.
 	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
 	if offH == "" || totH == "" {
@@ -1490,9 +1516,13 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 		"sha256": f.SHA256, "viewable": mimetype.Viewable(f.Mime)})
 }
 
-// uploadStatus tells a resuming client where an upload stands: pending bytes
-// on disk, or complete with the committed size + slug (covers "the final PUT
-// succeeded but the response was lost").
+// uploadStatus tells a resuming client where an upload stands for its
+// session. The session's own staged part answers first (a ranged part's
+// missing ranges, or a sequential part's offset), so a session re-sending a
+// file it committed before reads the new bytes, not the old commit; then
+// this session's commit (so a commit whose answer was lost is never read as
+// another device's part); then another session's part, which is resumed
+// from 0; then any commit; then nothing staged.
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
@@ -1505,44 +1535,66 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid session")
 		return
 	}
+	if st, ok := h.fs.PartRanges(id, rel, session); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"offset": st.Prefix, "complete": false,
+			"total": st.Total, "missing": st.Missing})
+		return
+	}
 	pending, err := h.fs.PartSize(id, rel)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	if pending > 0 {
-		// A partial belongs to the session that staged it; anyone else's
-		// resume point is 0 (the PUT would refuse their append anyway).
-		if h.fs.PartSession(id, rel) != session {
-			pending = 0
-		}
+	own := pending > 0 && h.fs.PartSession(id, rel) == session
+	if own {
 		writeJSON(w, http.StatusOK, map[string]any{"offset": pending, "complete": false})
 		return
 	}
-	f, ok := v.FileByPath(rel)
-	if v.Truncated {
-		// The windowed read holds only the first stored files; the row
-		// itself answers for a stored path past the window, and a stored
-		// file outranks a linked entry of the same path.
-		stored, err := h.db.File(id, rel)
-		switch {
-		case err == nil:
-			f, ok = fileView{File: stored}, true
-		case !errors.Is(err, metadb.ErrNotFound):
-			writeRefusal(w, err)
-			return
-		}
+	f, held, err := h.statusFile(v, id, rel)
+	if err != nil {
+		writeRefusal(w, err)
+		return
 	}
-	if ok && !f.Pending {
-		// The committing session travels back so a client whose commit
-		// response was lost can tell its own commit from another
-		// device's same-size one.
-		writeJSON(w, http.StatusOK, map[string]any{
-			"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
-			"viewable": mimetype.Viewable(f.Mime), "session": f.UploadSession})
+	if held && !f.Pending && f.UploadSession == session {
+		writeJSON(w, http.StatusOK, completeStatus(f))
+		return
+	}
+	if pending > 0 {
+		// A partial belongs to the session that staged it; anyone else's
+		// resume point is 0 (the PUT would refuse their append anyway).
+		writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
+		return
+	}
+	if held && !f.Pending {
+		writeJSON(w, http.StatusOK, completeStatus(f))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
+}
+
+// statusFile is the row the status route answers from: the windowed view's,
+// or for a stored path past the window the row itself (a stored file
+// outranks a linked entry of the same path).
+func (h *handler) statusFile(v shareView, id, rel string) (fileView, bool, error) {
+	f, ok := v.FileByPath(rel)
+	if v.Truncated {
+		stored, err := h.db.File(id, rel)
+		switch {
+		case err == nil:
+			return fileView{File: stored}, true, nil
+		case !errors.Is(err, metadb.ErrNotFound):
+			return fileView{}, false, err
+		}
+	}
+	return f, ok, nil
+}
+
+// completeStatus answers a committed file: its size, slug and hash, and the
+// session that committed it, so a client whose commit answer was lost can
+// tell its own commit from another device's same-size one.
+func completeStatus(f fileView) map[string]any {
+	return map[string]any{"offset": f.Size, "complete": true, "size": f.Size, "slug": f.Slug,
+		"sha256": f.SHA256, "viewable": mimetype.Viewable(f.Mime), "session": f.UploadSession}
 }
 
 // validUploadSession bounds the required client-minted upload-session identity.

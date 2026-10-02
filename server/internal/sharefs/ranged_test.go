@@ -366,3 +366,49 @@ func TestAChunkIntoAPartTheSameSessionRestartedIsRefused(t *testing.T) {
 		t.Fatalf("the restarted part: %+v %v", st, ok)
 	}
 }
+
+// A session stays in one mode: a sequential resume never appends to a ranged
+// part at its sparse length, even under the session that staged it.
+func TestASequentialResumeIntoARangedPartIsTold0(t *testing.T) {
+	f := openTest(t)
+	data := payload(20)
+	write(t, f, data, Range{0, 10}, "s1")
+	_, err := f.Append(testID, "big.bin", bytes.NewReader(data[10:]), 10, 20, "s1")
+	var oe *OffsetError
+	if !errors.As(err, &oe) || oe.Offset != 0 {
+		t.Fatalf("resume into a ranged part = %v, want offset 0", err)
+	}
+	if st, ok := f.PartRanges(testID, "big.bin", "s1"); !ok || st.Received != 10 {
+		t.Fatalf("a refused resume touched the ranged part: %+v %v", st, ok)
+	}
+}
+
+func TestASequentialStartOverARangedPartDiscardsIt(t *testing.T) {
+	f := openTest(t)
+	data := payload(20)
+	write(t, f, data, Range{10, 20}, "s1")
+	if n, err := f.Append(testID, "big.bin", bytes.NewReader(data[:5]), 0, 20, "s1"); err != nil || n != 5 {
+		t.Fatalf("fresh sequential start = %d %v", n, err)
+	}
+	if _, ok := f.PartRanges(testID, "big.bin", "s1"); ok {
+		t.Fatal("the ranges sidecar survived a sequential start")
+	}
+	if n, _ := f.PartSize(testID, "big.bin"); n != 5 {
+		t.Fatalf("part size %d, want 5", n)
+	}
+}
+
+// Commit is the sequential commit; a ranged part's holes are only checked by
+// CommitRanged, so Commit never takes one, even one whose sparse length is
+// the expected size.
+func TestCommitRefusesARangedPart(t *testing.T) {
+	f := openTest(t)
+	data := payload(20)
+	write(t, f, data, Range{10, 20}, "s1")
+	if _, err := f.Commit(testID, "big.bin", 20); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Commit of a ranged part = %v, want ErrNotFound", err)
+	}
+	if st, ok := f.PartRanges(testID, "big.bin", "s1"); !ok || st.Received != 10 {
+		t.Fatalf("the ranged part was disturbed: %+v %v", st, ok)
+	}
+}
