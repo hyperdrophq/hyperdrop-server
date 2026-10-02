@@ -55,7 +55,7 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     tar --no-xattrs -czf "$work/package.tgz" -C "$work/payload" .
     local sum
     sum=$(md5one "$work/package.tgz")
-    cp -R scripts conf WIZARD_UIFILES UNINST_UIFILES \
+    cp -R scripts conf WIZARD_UIFILES \
         PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG "$work/"
     if [ -f "dsm$major/privilege" ]; then
         cp "dsm$major/privilege" "$work/conf/privilege"
@@ -79,7 +79,7 @@ open(info, "w").write(body)
 PY
     local spk="$OUT/hyperdrop-$VERSION-dsm$major-$syno.spk"
     (cd "$work" && tar --no-xattrs -cf - INFO package.tgz scripts conf WIZARD_UIFILES \
-        UNINST_UIFILES PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG) > "$spk"
+        PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG) > "$spk"
     echo "built $spk"
     rm -rf "$work"
 }
@@ -94,6 +94,10 @@ done <<< "$builds"
 for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     tar -tf "$spk" | grep -q '^INFO$' || { echo "$spk: no INFO" >&2; exit 1; }
     tar -tf "$spk" | grep -q '^package.tgz$' || { echo "$spk: no payload" >&2; exit 1; }
+    # DSM reads the uninstall wizard (the delete-data choice) from this exact
+    # path; anywhere else it uninstalls without asking.
+    tar -tf "$spk" | grep -q '^WIZARD_UIFILES/uninstall_uifile$' \
+        || { echo "$spk: no WIZARD_UIFILES/uninstall_uifile" >&2; exit 1; }
     v=$(mktemp -d)
     tar -xf "$spk" -C "$v"
     tar -xzf "$v/package.tgz" -C "$v" ./bin/hyperdrop-server
