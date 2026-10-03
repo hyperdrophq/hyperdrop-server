@@ -104,3 +104,21 @@ func TestTwoPasswordsDiffer(t *testing.T) {
 		t.Fatal("two generated passwords are identical")
 	}
 }
+
+func TestShareIsTwelveBase58Characters(t *testing.T) {
+	p, err := Share()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p) != ShareLength {
+		t.Fatalf("%q is %d characters", p, len(p))
+	}
+	for _, r := range p {
+		if !strings.ContainsRune(Alphabet, r) {
+			t.Fatalf("%q holds %q, outside base58", p, r)
+		}
+	}
+	if q, _ := Share(); q == p {
+		t.Fatal("two passwords in a row are the same")
+	}
+}

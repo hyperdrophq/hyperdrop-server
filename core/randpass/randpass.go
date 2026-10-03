@@ -1,5 +1,6 @@
-// Package randpass mints the random passwords the CLIENT generates: today the
-// admin password a provisioning run seeds into a fresh server.
+// Package randpass mints the random passwords the CLIENT generates: the admin
+// password a provisioning run seeds into a fresh server, and the share password
+// a composer suggests.
 //
 // Its own package, like core/relpath, because credential generation is worth
 // isolating and testing on its own rather than hiding inline in the command
@@ -30,6 +31,16 @@ const AdminLength = 22
 
 // Admin returns a fresh admin password.
 func Admin() (string, error) { return Base58(AdminLength) }
+
+// ShareLength is a generated share password: 12 characters, about 70 bits.
+// A share password gates files on a server that rate-limits its password
+// form, and it is read off a phone's Large Type view or typed by a
+// recipient, so it is kept short.
+const ShareLength = 12
+
+// Share returns a fresh share password, the one every client's composer
+// suggests.
+func Share() (string, error) { return Base58(ShareLength) }
 
 // Base58 draws n characters UNIFORMLY from Alphabet.
 //
