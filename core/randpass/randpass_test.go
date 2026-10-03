@@ -118,7 +118,11 @@ func TestShareIsTwelveBase58Characters(t *testing.T) {
 			t.Fatalf("%q holds %q, outside base58", p, r)
 		}
 	}
-	if q, _ := Share(); q == p {
+	q, err := Share()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q == p {
 		t.Fatal("two passwords in a row are the same")
 	}
 }
