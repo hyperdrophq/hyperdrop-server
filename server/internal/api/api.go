@@ -74,6 +74,8 @@ type handler struct {
 	claims *inboxClaims
 	// visits holds the public reads not yet written as visitor rows (visits.go).
 	visits *visitTracker
+	// prep holds the senders' preparing reports on pending files (preparing.go).
+	prep *prepTracker
 }
 
 // New returns the HTTP handler over b: the rows, the bytes and the server
@@ -189,6 +191,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,
 		}),
 		visits: newVisitTracker(b.DB),
+		prep:   newPrepTracker(),
 	}
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
@@ -262,6 +265,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
+	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.write(h.reportPreparing))
 	mux.Handle("PATCH /api/shares/{id}", h.write(h.updateShare))
 	mux.Handle("DELETE /api/shares/{id}", h.write(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
@@ -1277,6 +1281,7 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 		return metadb.File{}, err
 	}
 	h.fs.ConsumeReservation(id, c.Size)
+	h.prep.forgetFile(id, rel)
 	return f, nil
 }
 
