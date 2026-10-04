@@ -42,6 +42,7 @@
 {{template "mark" 44}}
 <h1>{{.Title}}</h1>
 <div class="meta" id="status">{{.Waiting}}</div>
+<div class="meta" id="phase" hidden>Uploading starts when it's ready.</div>
 <div class="bar"><div id="fill"></div></div>
 <div class="pct" id="pct">waiting for the first bytes…</div>
 <footer>{{template "mark" 14}}<span>Shared with <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></span></footer>
@@ -49,6 +50,18 @@
 const shareID = {{.ID}};
 const slug = {{.Slug}};
 const goneMsg = {{.Gone}};
+const waitingMsg = {{.Waiting}};
+// The sender's own report on a file whose bytes have not started: the
+// fraction for the one file this page waits on, or in whole-share mode the
+// mean over the files being prepared. null when nothing is being prepared,
+// which is the plain upload phase.
+function preparing(st, f) {
+  if (f) return f.preparing ? f.preparing.fraction : null;
+  if (!(st.preparing > 0)) return null;
+  const reps = (st.files || []).filter(x => x.preparing).map(x => x.preparing.fraction);
+  return reps.length ? reps.reduce((a, b) => a + b, 0) / reps.length : 0;
+}
+function show(id, on) { document.getElementById(id).hidden = !on; }
 function human(n) {
   if (n < 1024) return n + " B";
   const u = ["KB","MB","GB","TB"]; let i = -1;
@@ -76,12 +89,25 @@ async function tick() {
     const f = slug ? (st.file || (st.files || []).find(x => x.slug === slug)) : null;
     const done = slug ? (f ? f.complete : st.complete) : st.complete;
     if (done) { location.reload(); return; }
-    const bytes = f ? f.bytes : st.uploadedBytes;
-    const size = f ? f.size : st.totalBytes;
-    const pct = Math.min(100, Math.floor(bytes * 100 / Math.max(size, 1)));
-    document.getElementById("fill").style.width = pct + "%";
-    document.getElementById("pct").textContent =
-      pct + "% · " + human(bytes) + " of " + human(size);
+    // Two phases from one poll: while the sender is still making the file
+    // the bar is its preparing fraction and no byte count is shown; once
+    // bytes move (or no report is fresh) the bar is the upload.
+    const prep = preparing(st, f);
+    if (prep !== null) {
+      const pct = Math.min(100, Math.floor(prep * 100));
+      document.getElementById("fill").style.width = pct + "%";
+      document.getElementById("status").textContent = "The sender is preparing the video… " + pct + "%";
+      show("phase", true); show("pct", false);
+    } else {
+      const bytes = f ? f.bytes : st.uploadedBytes;
+      const size = f ? f.size : st.totalBytes;
+      const pct = Math.min(100, Math.floor(bytes * 100 / Math.max(size, 1)));
+      document.getElementById("fill").style.width = pct + "%";
+      document.getElementById("status").textContent = waitingMsg;
+      document.getElementById("pct").textContent =
+        pct + "% · " + human(bytes) + " of " + human(size);
+      show("phase", false); show("pct", true);
+    }
   } catch (e) { /* transient network error — keep polling */ }
   setTimeout(tick, 1500);
 }

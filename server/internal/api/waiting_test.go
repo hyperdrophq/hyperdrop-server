@@ -70,6 +70,28 @@ func TestViewPendingShowsWaitingPage(t *testing.T) {
 	}
 }
 
+// The page carries the preparing phase's two sentences and reads the poll's
+// preparing fields: the script decides the phase in the browser, so the
+// served HTML is what a test can pin.
+func TestWaitingPageCarriesThePreparingCopy(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := declaredShare(t, h, 100)
+	for _, path := range []string{"/view/" + id + "/" + slug, "/share/" + id} {
+		body := doReq(t, h, "GET", path, "", "").Body.String()
+		for _, want := range []string{
+			"The sender is preparing the video",
+			"Uploading starts when it's ready.",
+			`id="phase"`,
+			"f.preparing",
+			"st.preparing",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("GET %s body missing %q", path, want)
+			}
+		}
+	}
+}
+
 // A pending file that WON'T render inline (extension guess) tells the /view
 // visitor a download will start: /view degrades to attachment for it anyway.
 func TestWaitingCopyNonViewableFile(t *testing.T) {
