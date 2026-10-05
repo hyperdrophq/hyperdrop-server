@@ -71,6 +71,7 @@ CREATE TABLE shares (
   committed     INTEGER NOT NULL DEFAULT 0,      -- committed file count
   files         INTEGER NOT NULL DEFAULT 0,      -- including pending
   visitors      INTEGER NOT NULL DEFAULT 0,      -- distinct visitor tokens, kept by the visitors triggers
+  password_sealed BLOB,                          -- the owner's readable copy (sealpw), bound to password_hash; NULL = none; ADDITIVE at stamp 1 (additive.go)
   CHECK ((entry <> '') + media + listing <= 1),  -- one View answer, enforced by the database
   CHECK (text + inbox <= 1),                     -- a text share is never an inbox
   CHECK (text = 0 OR (entry = '' AND media = 0 AND listing = 0))  -- a text share opens as its file
@@ -125,6 +126,7 @@ CREATE TABLE scheduled (                         -- one scheduled change per fie
   clear         INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT,
   expires_at    INTEGER,
+  password_sealed BLOB,                          -- the owner's readable copy (sealpw), bound to password_hash; NULL = none; ADDITIVE at stamp 1 (additive.go)
   PRIMARY KEY (share_id, kind)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX scheduled_due ON scheduled(apply_at);

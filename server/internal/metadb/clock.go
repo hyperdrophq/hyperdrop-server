@@ -44,3 +44,12 @@ func fromNSPtr(v sql.NullInt64) *time.Time {
 
 // secs truncates to whole seconds, the granularity account records use.
 func secs(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
+
+// sealedOrNull is the sealed copy to store: NULL when there is no password, so
+// a removal never leaves a copy behind.
+func sealedOrNull(sealed []byte, hash string) any {
+	if hash == "" || len(sealed) == 0 {
+		return nil
+	}
+	return sealed
+}

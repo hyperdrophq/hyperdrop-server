@@ -20,33 +20,34 @@ import (
 // committed files ride it; a pending row is a promise the other side cannot
 // keep.
 type ShareRecord struct {
-	ID           string                 `json:"id"`
-	Name         string                 `json:"name"`
-	Owner        string                 `json:"owner"`
-	Folder       bool                   `json:"folder,omitempty"`
-	Entry        string                 `json:"entry,omitempty"`
-	Media        bool                   `json:"media,omitempty"`
-	Listing      bool                   `json:"listing,omitempty"`
-	Inbox        bool                   `json:"receive,omitempty"`
-	Text         bool                   `json:"text,omitempty"`
-	Note         string                 `json:"note,omitempty"`
-	Closed       bool                   `json:"closed,omitempty"`
-	MaxBytes     int64                  `json:"maxBytes,omitempty"`
-	MaxFiles     int                    `json:"maxFiles,omitempty"`
-	NotifyOff    bool                   `json:"notifyOff,omitempty"`
-	SeenAt       *time.Time             `json:"seenAt,omitempty"`
-	PinnedAt     *time.Time             `json:"pinnedAt,omitempty"`
-	PasswordHash string                 `json:"passwordHash,omitempty"`
-	PasswordGen  int                    `json:"passwordGen"`
-	CreatedAt    time.Time              `json:"createdAt"`
-	ModifiedAt   *time.Time             `json:"modifiedAt,omitempty"`
-	ExpiresAt    *time.Time             `json:"expiresAt,omitempty"`
-	Files        []FileRecord           `json:"files"`
-	Folders      []string               `json:"folders,omitempty"`
-	Scheduled    []ScheduledRecord      `json:"scheduled,omitempty"`
-	Sources      []SourceRecord         `json:"sources,omitempty"`
-	Slugs        map[string]string      `json:"slugs,omitempty"` // linked entry relpath to slug
-	Gallery      map[string]GalleryItem `json:"gallery,omitempty"`
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	Owner          string                 `json:"owner"`
+	Folder         bool                   `json:"folder,omitempty"`
+	Entry          string                 `json:"entry,omitempty"`
+	Media          bool                   `json:"media,omitempty"`
+	Listing        bool                   `json:"listing,omitempty"`
+	Inbox          bool                   `json:"receive,omitempty"`
+	Text           bool                   `json:"text,omitempty"`
+	Note           string                 `json:"note,omitempty"`
+	Closed         bool                   `json:"closed,omitempty"`
+	MaxBytes       int64                  `json:"maxBytes,omitempty"`
+	MaxFiles       int                    `json:"maxFiles,omitempty"`
+	NotifyOff      bool                   `json:"notifyOff,omitempty"`
+	SeenAt         *time.Time             `json:"seenAt,omitempty"`
+	PinnedAt       *time.Time             `json:"pinnedAt,omitempty"`
+	PasswordHash   string                 `json:"passwordHash,omitempty"`
+	PasswordGen    int                    `json:"passwordGen"`
+	PasswordSealed []byte                 `json:"passwordSealed,omitempty"`
+	CreatedAt      time.Time              `json:"createdAt"`
+	ModifiedAt     *time.Time             `json:"modifiedAt,omitempty"`
+	ExpiresAt      *time.Time             `json:"expiresAt,omitempty"`
+	Files          []FileRecord           `json:"files"`
+	Folders        []string               `json:"folders,omitempty"`
+	Scheduled      []ScheduledRecord      `json:"scheduled,omitempty"`
+	Sources        []SourceRecord         `json:"sources,omitempty"`
+	Slugs          map[string]string      `json:"slugs,omitempty"` // linked entry relpath to slug
+	Gallery        map[string]GalleryItem `json:"gallery,omitempty"`
 }
 
 // FileRecord is one committed file's row.
@@ -63,11 +64,12 @@ type FileRecord struct {
 
 // ScheduledRecord is one scheduled change.
 type ScheduledRecord struct {
-	Kind         string     `json:"kind"`
-	ApplyAt      time.Time  `json:"applyAt"`
-	Clear        bool       `json:"clear,omitempty"`
-	PasswordHash string     `json:"passwordHash,omitempty"`
-	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
+	Kind           string     `json:"kind"`
+	ApplyAt        time.Time  `json:"applyAt"`
+	Clear          bool       `json:"clear,omitempty"`
+	PasswordHash   string     `json:"passwordHash,omitempty"`
+	PasswordSealed []byte     `json:"passwordSealed,omitempty"`
+	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
 }
 
 // SourceRecord is one linked source with its filter and, when the owner's
@@ -91,7 +93,7 @@ func (db *DB) Export(id string) (rec ShareRecord, err error) {
 			ID: d.ID, Name: d.Name, Owner: d.Owner, Folder: d.Folder, Entry: d.Entry,
 			Media: d.Media, Listing: d.Listing, Inbox: d.Inbox, Text: d.Text, Note: d.Note, Closed: d.Closed,
 			MaxBytes: d.MaxBytes, MaxFiles: d.MaxFiles, NotifyOff: d.NotifyOff, SeenAt: d.SeenAt, PinnedAt: d.PinnedAt,
-			PasswordHash: d.PasswordHash, PasswordGen: d.PasswordGen, CreatedAt: d.CreatedAt,
+			PasswordHash: d.PasswordHash, PasswordGen: d.PasswordGen, PasswordSealed: d.PasswordSealed, CreatedAt: d.CreatedAt,
 			ModifiedAt: d.ModifiedAt, ExpiresAt: d.ExpiresAt, Folders: d.Folders,
 		}
 		for _, f := range d.Files {
@@ -104,7 +106,7 @@ func (db *DB) Export(id string) (rec ShareRecord, err error) {
 		}
 		for _, s := range d.Scheduled {
 			rec.Scheduled = append(rec.Scheduled, ScheduledRecord{Kind: s.Kind, ApplyAt: s.ApplyAt,
-				Clear: s.Clear, PasswordHash: s.PasswordHash, ExpiresAt: s.ExpiresAt})
+				Clear: s.Clear, PasswordHash: s.PasswordHash, PasswordSealed: s.PasswordSealed, ExpiresAt: s.ExpiresAt})
 		}
 		if len(d.Sources) > 0 {
 			if rec.Sources, err = exportSources(tx, id, d.Sources); err != nil {
@@ -260,10 +262,11 @@ func (db *DB) Import(rec ShareRecord) error {
 func insertShareRecord(tx *sql.Tx, rec ShareRecord) error {
 	pw := nullIfEmpty(rec.PasswordHash)
 	if _, err := tx.Exec(`INSERT INTO shares(id, owner, name, name_lower, folder, entry, media, listing, inbox, text, note,
-		closed, max_bytes, max_files, notify_off, seen_at, pinned_at, password_hash, password_gen, created_at, modified_at, expires_at)
-		VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		closed, max_bytes, max_files, notify_off, seen_at, pinned_at, password_hash, password_sealed, password_gen, created_at, modified_at, expires_at)
+		VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.Owner, rec.Name, rec.Name, rec.Folder, rec.Entry, rec.Media, rec.Listing, rec.Inbox, rec.Text, rec.Note,
-		rec.Closed, rec.MaxBytes, rec.MaxFiles, rec.NotifyOff, toNSPtr(rec.SeenAt), toNSPtr(rec.PinnedAt), pw, rec.PasswordGen,
+		rec.Closed, rec.MaxBytes, rec.MaxFiles, rec.NotifyOff, toNSPtr(rec.SeenAt), toNSPtr(rec.PinnedAt), pw,
+		sealedOrNull(rec.PasswordSealed, rec.PasswordHash), rec.PasswordGen,
 		toNS(rec.CreatedAt), toNSPtr(rec.ModifiedAt), toNSPtr(rec.ExpiresAt)); err != nil {
 		if strings.Contains(err.Error(), "FOREIGN KEY") {
 			return fmt.Errorf("%w: owner %q does not exist", ErrConflict, rec.Owner)
@@ -286,8 +289,9 @@ func insertShareRecord(tx *sql.Tx, rec ShareRecord) error {
 	}
 	for _, s := range rec.Scheduled {
 		hash := nullIfEmpty(s.PasswordHash)
-		if _, err := tx.Exec(`INSERT INTO scheduled(share_id, kind, apply_at, clear, password_hash, expires_at)
-			VALUES(?, ?, ?, ?, ?, ?)`, rec.ID, s.Kind, toNS(s.ApplyAt), s.Clear, hash, toNSPtr(s.ExpiresAt)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO scheduled(share_id, kind, apply_at, clear, password_hash, password_sealed, expires_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?)`, rec.ID, s.Kind, toNS(s.ApplyAt), s.Clear, hash,
+			sealedOrNull(s.PasswordSealed, s.PasswordHash), toNSPtr(s.ExpiresAt)); err != nil {
 			return err
 		}
 	}
@@ -367,7 +371,9 @@ func (w *fingerprintWriter) sum() Fingerprint { return Fingerprint(hex.EncodeToS
 // FingerprintOf hashes a record's canonical fields and its files in path
 // order. A record exported from a share and the same share read by
 // Fingerprints answer the same value, so a destination can compare what it
-// holds with what a source reports.
+// holds with what a source reports. The sealed password is left out: two
+// volumes seal one password with different nonces, and the hash already
+// tells them apart.
 func FingerprintOf(rec ShareRecord) Fingerprint {
 	w := newFingerprintWriter()
 	w.head(rec.ID, rec.Name, rec.Owner, rec.Folder, rec.Entry, rec.PasswordHash, rec.PasswordGen,

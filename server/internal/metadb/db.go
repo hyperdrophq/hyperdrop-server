@@ -88,7 +88,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 	}
 	r.SetMaxOpenConns(8)
 	db := &DB{w: w, r: r, subs: map[chan struct{}]struct{}{}}
-	if err := db.ensureSchema(); err != nil {
+	if err := db.ensureSchema(serving); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -102,10 +102,11 @@ func open(dataDir string, serving bool) (*DB, error) {
 }
 
 // ensureSchema stamps an empty database with the whole schema and accepts a
-// database at SchemaVersion. Any other stamp is refused: a higher one was
-// written by a newer server, and a stamp-0 file that already holds tables is
-// not ours.
-func (db *DB) ensureSchema() error {
+// database at SchemaVersion and, when serving, adds the additive columns a
+// volume made by an earlier release of this stamp lacks (additive.go). Any
+// other stamp is refused: a higher one was written by a newer server, and a
+// stamp-0 file that already holds tables is not ours.
+func (db *DB) ensureSchema(serving bool) error {
 	return db.write(func(tx *sql.Tx) error {
 		var v int
 		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
@@ -113,6 +114,9 @@ func (db *DB) ensureSchema() error {
 		}
 		switch {
 		case v == SchemaVersion:
+			if serving {
+				return ensureAdditive(tx)
+			}
 			return nil
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)
