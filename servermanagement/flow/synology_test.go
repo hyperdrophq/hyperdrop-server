@@ -8,16 +8,31 @@ import (
 )
 
 // The router rules are the step people get wrong, so the exact strings are
-// pinned: WAN 443 to the HTTPS port is required (certificates issue over
-// TLS-ALPN-01) and WAN 80 is required for account approval.
+// pinned: router port 443 to the HTTPS port always (certificates issue over
+// TLS-ALPN-01); port 80 to the HTTP port is needed for a free address, whose
+// approval check arrives on 80, and only adds the redirect for a domain.
 func TestSynologyForwardRules(t *testing.T) {
-	got := SynologyForwardRules(5080, 5443)
+	got := SynologyForwardRules(5080, 5443, true)
 	want := []string{
-		"WAN port 443 (TCP) to your NAS, port 5443",
-		"WAN port 80 (TCP) to your NAS, port 5080, required for account approval",
+		"Router port 443 (TCP) to your NAS, HTTPS port 5443",
+		"Router port 80 (TCP) to your NAS, HTTP port 5080: needed for a free address, whose approval check arrives on port 80",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%q", got)
+	}
+	got = SynologyForwardRules(5080, 5443, false)
+	want[1] = "Router port 80 (TCP) to your NAS, HTTP port 5080: optional for your own domain, it only adds the http to https redirect"
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Ports already taken are the reverse-proxy page's subject; the forward
+// help names it.
+func TestSynologyForwardHelpLinksTheReverseProxyPage(t *testing.T) {
+	if SynologyReverseProxyURL != "https://gethyperdrop.com/downloads/server/reverse-proxy/" ||
+		!strings.HasSuffix(SynologyForwardHelp, SynologyReverseProxyURL) {
+		t.Fatalf("%q", SynologyForwardHelp)
 	}
 }
 
@@ -35,24 +50,28 @@ func TestSynologyDownloadURLIsTheSynologySectionOfTheSite(t *testing.T) {
 }
 
 // The values the guide shows must be exactly what the NAS's install wizard
-// asks for, or the person types a domain into the wrong box.
-func TestSynologyWizardSummaryNamesAllFourFields(t *testing.T) {
-	s := SynologyWizardSummary("share.example.com", "")
-	want := "Admin password: choose one, you sign in with it next. Domain: share.example.com. HTTP port: 5080. HTTPS port: 5443."
+// asks for, under its own field names, or the person types a domain into
+// the wrong box.
+func TestSynologyWizardSummaryNamesTheWizardsFields(t *testing.T) {
+	s := SynologyWizardSummary("alice", "share.example.com", "")
+	want := "Admin username: alice. Admin password: choose one, you sign in with it next. Or your own domain: share.example.com. HTTP port: 5080. HTTPS port: 5443. " +
+		"Proxy address (optional): leave it empty unless a proxy forwards ports 443 and 80 to the NAS."
 	if s != want {
 		t.Fatalf("%q", s)
 	}
 }
 
 // With a free name chosen, the summary names the wizard's own field rather
-// than sending the person to type it into the domain box.
+// than sending the person to type it into the domain box; no username keeps
+// the wizard's default.
 func TestSynologyWizardSummaryWithAFreeName(t *testing.T) {
-	s := SynologyWizardSummary("share.example.com", "alice")
-	want := "Admin password: choose one, you sign in with it next. Free HyperDrop address: alice. HTTP port: 5080. HTTPS port: 5443."
+	s := SynologyWizardSummary("", "share.example.com", "alice")
+	want := "Admin username: admin. Admin password: choose one, you sign in with it next. Free address: alice. HTTP port: 5080. HTTPS port: 5443. " +
+		"Proxy address (optional): leave it empty unless a proxy forwards ports 443 and 80 to the NAS."
 	if s != want {
 		t.Fatalf("%q", s)
 	}
-	if strings.Contains(s, "Domain:") {
+	if strings.Contains(s, "domain:") {
 		t.Fatal("a free name names no domain")
 	}
 }
@@ -86,9 +105,32 @@ func TestTheSynologyGuideTellsTheAdminHowToGrantAFolder(t *testing.T) {
 	}
 }
 
+// Observed on real DSM 6.2.3, 7.2.2 and 7.3.2: Trust Level exists on DSM 6
+// only and comes before either route; DSM 7 shows a third-party warning.
 func TestTheSynologyDSMNote(t *testing.T) {
-	want := "Package Center, Manual Install, pick the .spk for your DSM version (7 or 6) and processor. On DSM 6 and older DSM 7, allow it under Settings, Trust Level: Any publisher. DSM 7.2.2 and newer refuse unsigned packages in Package Center; install from a terminal instead (enable SSH once, then: sudo synopkg install <the .spk>)."
+	want := "On DSM 6 only, first open Package Center, Settings, General and set Trust Level to Any publisher; DSM 7 has no Trust Level. " +
+		"Then either add https://gethyperdrop.com/synology/ in Package Center, Settings, Package Sources and install HyperDrop from Community, so DSM picks the exact build for your NAS and offers updates, " +
+		"or download the .spk for your DSM version and processor from the package page and use Package Center, Manual Install. " +
+		"DSM 7 warns that the package comes from a third-party developer: click Agree, and the install wizard opens."
 	if SynologyDSMNote != want {
 		t.Fatalf("%q", SynologyDSMNote)
+	}
+}
+
+// The terminal fallback is the command verified on DSM 6.2.3 and 7.2.2: the
+// wizard's answers ride as wizard_* variables, and the package is started
+// by hand because synopkg install does not start it.
+func TestSynologyTerminalInstall(t *testing.T) {
+	got := SynologyTerminalInstall("admin", "share.example.com", "")
+	want := []string{
+		"sudo wizard_admin_password='your password' wizard_domain=share.example.com /usr/syno/bin/synopkg install hyperdrop.spk",
+		"sudo /usr/syno/bin/synopkg start hyperdrop",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%q", got)
+	}
+	got = SynologyTerminalInstall("carol", "", "alice")
+	if got[0] != "sudo wizard_admin_user=carol wizard_admin_password='your password' wizard_ddns_name=alice /usr/syno/bin/synopkg install hyperdrop.spk" {
+		t.Fatalf("%q", got[0])
 	}
 }

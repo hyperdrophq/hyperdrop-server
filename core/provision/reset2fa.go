@@ -147,7 +147,7 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	}
 	preOut := strings.Join(pre, "\n")
 	if strings.Contains(preOut, "RESET-NO-SYSTEMD") {
-		return Reset2FAResult{}, errors.New("this server does not run under systemd, so the reset cannot manage its service. On a Synology, stop the HyperDrop package in Package Center, run `hyperdrop-server reset2fa " + o.Account + "` with HYPERDROP_DATA pointing at the package's data folder, and start it again")
+		return Reset2FAResult{}, errors.New("this server does not run under systemd, so the reset cannot manage its service. On a Synology, stop the HyperDrop package in Package Center, run `hyperdrop-server reset2fa " + o.Account + "` with HYPERDROP_DATA pointing at the package's data folder (DSM 7: /var/packages/hyperdrop/var/data; DSM 6: /volume1/@appdata/hyperdrop/data, on the volume the package is installed on), and start it again")
 	}
 	secretB64 := ""
 	for _, l := range pre {

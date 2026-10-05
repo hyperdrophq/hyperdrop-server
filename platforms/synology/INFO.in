@@ -1,7 +1,7 @@
 package="hyperdrop"
 version="@VERSION@-1"
 displayname="HyperDrop"
-description="Self-hosted file sharing for HyperDrop Desktop. Serves HTTPS itself on the ports you choose; forward WAN port 443 to the HTTPS port on your router (WAN 80 to the HTTP port too, for a free HyperDrop address)."
+description="Self-hosted file sharing for HyperDrop Desktop. Serves HTTPS itself on the ports you choose: on your router, forward port 443 to the HTTPS port, and port 80 to the HTTP port when you use a Free address."
 maintainer="HyperDrop"
 arch="@ARCH@"
 os_min_ver="@OSMIN@"

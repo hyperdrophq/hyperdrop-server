@@ -131,7 +131,7 @@ func (t *tools) register(s *mcp.Server) {
 	}, t.removeServer)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "synology_guide",
-		Description: "The steps to install HyperDrop on a Synology NAS as data: the package page and source, how DSM installs it, what to type into its install wizard, the router forwards, and for a domain the two DNS records at this network's public IPv4.",
+		Description: "The steps to install HyperDrop on a Synology NAS as data: the package page and source, how DSM installs it (and the terminal fallback if Package Center refuses the file), what to type into its install wizard, the router forwards and the page for ports already taken, and for a domain the two DNS records at this network's public IPv4.",
 		Annotations: readOnly(),
 	}, t.synologyGuide)
 	mcp.AddTool(s, &mcp.Tool{
@@ -467,20 +467,29 @@ func (t *tools) showJob(_ context.Context, _ *mcp.CallToolRequest, in jobIn) (*m
 // ---- synology ----
 
 type synologyIn struct {
-	Domain   string `json:"domain,omitempty" jsonschema:"a domain the user owns for the NAS; give this or free_name"`
-	FreeName string `json:"free_name,omitempty" jsonschema:"a free <name>.hyperdrop.link address for the NAS; give this or domain"`
-	PublicIP string `json:"public_ip,omitempty" jsonschema:"the router's public IPv4 for the DNS records; detected when left out"`
+	Domain    string `json:"domain,omitempty" jsonschema:"a domain the user owns for the NAS; give this or free_name"`
+	FreeName  string `json:"free_name,omitempty" jsonschema:"a free <name>.hyperdrop.link address for the NAS; give this or domain"`
+	PublicIP  string `json:"public_ip,omitempty" jsonschema:"the router's public IPv4 for the DNS records; detected when left out"`
+	AdminUser string `json:"admin_user,omitempty" jsonschema:"the Admin username to type into the install wizard; admin when left out"`
 }
 
 type synologyOut struct {
 	PackagePage   string `json:"packagePage"`
 	PackageSource string `json:"packageSource"`
 	DSMNote       string `json:"dsmNote"`
+	// TerminalInstall is the fallback when Package Center refuses the
+	// file: two shell lines, introduced by TerminalHelp.
+	TerminalInstall []string `json:"terminalInstall"`
+	TerminalHelp    string   `json:"terminalHelp"`
 	// Wizard is what to type into the package's install wizard.
 	Wizard    string   `json:"wizard"`
 	HTTPPort  int      `json:"httpPort"`
 	HTTPSPort int      `json:"httpsPort"`
 	Forwards  []string `json:"forwards"`
+	// ForwardHelp says when the certificate arrives and links the page
+	// for router ports already taken (ReverseProxyPage).
+	ForwardHelp      string `json:"forwardHelp"`
+	ReverseProxyPage string `json:"reverseProxyPage"`
 	// PublicIP and Records are a domain's: the two A records at the
 	// router's public IPv4. PublicIPNote says why they are missing.
 	PublicIP     string        `json:"publicIP,omitempty"`
@@ -497,23 +506,31 @@ func (t *tools) synologyGuide(ctx context.Context, _ *mcp.CallToolRequest, in sy
 	}
 	out := synologyOut{
 		PackagePage: flow.SynologyDownloadURL, PackageSource: flow.SynologyPackageSource, DSMNote: flow.SynologyDSMNote,
-		HTTPPort: flow.SynologyHTTPPort, HTTPSPort: flow.SynologyHTTPSPort,
-		Forwards:   flow.SynologyForwardRules(flow.SynologyHTTPPort, flow.SynologyHTTPSPort),
+		TerminalHelp: flow.SynologyTerminalHelp,
+		HTTPPort:     flow.SynologyHTTPPort, HTTPSPort: flow.SynologyHTTPSPort,
+		Forwards:    flow.SynologyForwardRules(flow.SynologyHTTPPort, flow.SynologyHTTPSPort, rawName != ""),
+		ForwardHelp: flow.SynologyForwardHelp, ReverseProxyPage: flow.SynologyReverseProxyURL,
 		FolderHint: flow.SynologyLinkedFolderHint, Update: t.update(),
+	}
+	adminUser := strings.TrimSpace(in.AdminUser)
+	if adminUser != "" && !flow.ValidUsername(adminUser) {
+		return nil, synologyOut{}, t.refuse("bad-params", "admin_user takes "+flow.UsernameRule)
 	}
 	if rawName != "" {
 		name := flow.NormalizeName(rawName)
 		if !flow.LooksLikeAName(name) {
 			return nil, synologyOut{}, t.refuse("bad-params", strconv.Quote(rawName)+" is not a free name: "+flow.NameRule)
 		}
-		out.Wizard = flow.SynologyWizardSummary("", name)
+		out.Wizard = flow.SynologyWizardSummary(adminUser, "", name)
+		out.TerminalInstall = flow.SynologyTerminalInstall(adminUser, "", name)
 		return nil, out, nil
 	}
 	domain, ok := flow.UsableDomain(rawDomain)
 	if !ok {
 		return nil, synologyOut{}, t.refuse("bad-params", strconv.Quote(rawDomain)+" is not a domain name")
 	}
-	out.Wizard = flow.SynologyWizardSummary(domain, "")
+	out.Wizard = flow.SynologyWizardSummary(adminUser, domain, "")
+	out.TerminalInstall = flow.SynologyTerminalInstall(adminUser, domain, "")
 	ip := strings.TrimSpace(in.PublicIP)
 	if ip != "" && !isIPv4(ip) {
 		return nil, synologyOut{}, t.refuse("bad-params", "public_ip takes the router's public IPv4 address")
