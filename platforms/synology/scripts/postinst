@@ -25,12 +25,17 @@ fi
 # not blank the config it is upgrading under. The wizard offers wizard_domain
 # and wizard_ddns_name as alternatives, so either one being set means a fresh
 # install answered the address question.
+#
+# The proxy field is quoted because a list may hold a space after its commas;
+# the wizard's validator admits only address characters, so nothing in it can
+# break out of the quotes when start-stop-status sources the conf.
 if [ -n "$wizard_domain" ] || [ -n "$wizard_ddns_name" ]; then
     cat > "$VAR/hyperdrop.conf" <<EOF
 HYPERDROP_DOMAIN=$wizard_domain
 HYPERDROP_DDNS_NAME=$wizard_ddns_name
 HYPERDROP_HTTP_ADDR=:${wizard_http_port:-5080}
 HYPERDROP_HTTPS_ADDR=:${wizard_https_port:-5443}
+HYPERDROP_TRUSTED_PROXIES="$wizard_trusted_proxies"
 EOF
     chmod 600 "$VAR/hyperdrop.conf"
 fi
