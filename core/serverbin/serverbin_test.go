@@ -95,7 +95,9 @@ func TestLocateServerBinaryMissingNamesEveryRoute(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	for _, want := range []string{"HYPERDROP_SERVER_BIN_AMD64", "repo checkout", BundledBinaryName("amd64")} {
+	// --binary with the published .gz is the route a packaged Linux CLI has,
+	// so the message names it and where the file comes from.
+	for _, want := range []string{"HYPERDROP_SERVER_BIN_AMD64", "repo checkout", BundledBinaryName("amd64"), "--binary", "https://gethyperdrop.com/downloads/server/"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q missing %q", err, want)
 		}

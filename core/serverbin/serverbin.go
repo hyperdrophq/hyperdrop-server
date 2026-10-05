@@ -72,8 +72,8 @@ func LocateServerBinary(getenv func(string) string, goarch string) ([]byte, erro
 			return ensureGzip(data)
 		}
 	}
-	return nil, fmt.Errorf("no %s server binary found: set %s, run from a repo checkout, or reinstall the app (expected %s next to the hyperdrop binary)",
-		goarch, envBinKey(goarch), BundledBinaryName(goarch))
+	return nil, fmt.Errorf("no %s server binary found: pass --binary with hyperdrop-server-<version>-linux-%s.gz from https://gethyperdrop.com/downloads/server/ (its .sig beside it), set %s, run from a repo checkout, or reinstall the app, which keeps %s next to the hyperdrop binary",
+		goarch, goarch, envBinKey(goarch), BundledBinaryName(goarch))
 }
 
 // looksLikeCheckout reports whether dir is really the server source tree, not
