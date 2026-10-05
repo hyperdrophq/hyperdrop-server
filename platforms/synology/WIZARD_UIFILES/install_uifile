@@ -30,7 +30,7 @@
       },
       {
         "type": "textfield",
-        "desc": "Fill in ONE. Free address: a name like alice becomes alice.hyperdrop.link, registered for you with no DNS setup. Or your own domain, like share.example.com: create its two DNS records first (Server Management shows them, as does `hyperdrop dns records` in the HyperDrop Desktop CLI). To share folders already on this NAS without copying them, give the HyperDrop package read access afterwards: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop.",
+        "desc": "Fill in one. Free address: a name like alice becomes alice.hyperdrop.link, no DNS setup. Or your own domain, like share.example.com: create its two DNS records first (Server Management shows them).",
         "subitems": [
           {"key": "wizard_ddns_name", "desc": "Free address"},
           {"key": "wizard_domain", "desc": "Or your own domain"}
@@ -38,7 +38,7 @@
       },
       {
         "type": "textfield",
-        "desc": "Listen ports on this NAS. On your router, forward port 443 to the HTTPS port. Forward port 80 to the HTTP port too when you use a Free address: its approval check arrives on port 80. With your own domain, port 80 is optional and only adds the http to https redirect. If ports 443 or 80 already go to DSM or another device, see gethyperdrop.com/downloads/server/reverse-proxy/.",
+        "desc": "Listen ports on this NAS. On your router, forward port 443 to the HTTPS port, and port 80 to the HTTP port for a Free address. Ports already used by DSM or another device: gethyperdrop.com/downloads/server/reverse-proxy/",
         "subitems": [
           {"key": "wizard_http_port", "desc": "HTTP port", "defaultValue": "5080"},
           {"key": "wizard_https_port", "desc": "HTTPS port", "defaultValue": "5443"}
@@ -46,7 +46,7 @@
       },
       {
         "type": "textfield",
-        "desc": "Only if a proxy forwards ports 443 and 80 to HyperDrop (gethyperdrop.com/downloads/server/reverse-proxy/). The proxy's address, 127.0.0.1 if it runs on this NAS, and the proxy must send the PROXY protocol on port 443. Leave empty when the router forwards straight to this NAS.",
+        "desc": "Leave empty when the router forwards straight to this NAS. If a proxy forwards ports 443 and 80 to HyperDrop, enter its address (127.0.0.1 when it runs on this NAS); it must send the PROXY protocol on port 443.",
         "subitems": [
           {
             "key": "wizard_trusted_proxies",

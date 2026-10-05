@@ -15,30 +15,38 @@ const SynologyPackageSource = "https://gethyperdrop.com/synology/"
 // guide shows the same two numbers.
 const SynologyHTTPPort, SynologyHTTPSPort = 5080, 5443
 
+// SynologyInstallStepsURL and SynologyTerminalStepsURL are the Synology
+// page's install steps and its terminal fallback, step by step: the window
+// shows the short version and links there for the rest.
+const (
+	SynologyInstallStepsURL  = SynologyDownloadURL + "#install"
+	SynologyTerminalStepsURL = SynologyDownloadURL + "#terminal"
+)
+
 // SynologyReverseProxyURL is the site's page for a NAS whose router ports
 // 443 and 80 already go to DSM or another device.
 const SynologyReverseProxyURL = "https://gethyperdrop.com/downloads/server/reverse-proxy/"
 
 // SynologyLinkedFolderHint names the DSM path that grants the package read
 // access to an existing shared folder, which the install wizard cannot do.
-const SynologyLinkedFolderHint = "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop."
+const SynologyLinkedFolderHint = "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop, Read."
 
 // SynologyDSMNote is how Package Center installs the package, in the order
 // the person meets each step. Observed on real DSM 6.2.3, 7.2.2 and 7.3.2:
 // only DSM 6 has a Trust Level (it refuses third-party packages until it is
 // Any publisher), and DSM 7 shows a third-party warning on both routes that
 // the person accepts with Agree.
-const SynologyDSMNote = "On DSM 6 only, first open Package Center, Settings, General and set Trust Level to Any publisher; DSM 7 has no Trust Level. Then either add " +
-	SynologyPackageSource + " in Package Center, Settings, Package Sources and install HyperDrop from Community, so DSM picks the exact build for your NAS and offers updates, " +
-	"or download the .spk for your DSM version and processor from the package page and use Package Center, Manual Install. " +
-	"DSM 7 warns that the package comes from a third-party developer: click Agree, and the install wizard opens."
+const SynologyDSMNote = "DSM 6 only: Package Center, Settings, General, Trust Level: Any publisher. " +
+	"Then add " + SynologyPackageSource + " under Package Center, Settings, Package Sources and install HyperDrop from Community, " +
+	"or download the .spk for your DSM version and processor and use Manual Install. " +
+	"DSM 7 warns that the package is from a third-party developer: click Agree. The install wizard opens."
 
-// SynologyTerminalHelp introduces SynologyTerminalInstall, the fallback for
-// a Package Center that refuses the file.
-const SynologyTerminalHelp = "Turn on SSH once in Control Panel, Terminal & SNMP, sign in to the NAS as an administrator and cd into the folder holding the .spk file. " +
-	"Put your own password and the .spk file's name in the first line, then run both lines. " +
-	"Type the password only in the NAS terminal: never paste it into a chat or share it. " +
-	`A ' in the password must be written as '\'' (a password without one is simpler).`
+// SynologyTerminalHelp follows SynologyTerminalInstall, the fallback for a
+// Package Center that refuses the file; turning on SSH and reading a
+// refusal are on SynologyTerminalStepsURL.
+const SynologyTerminalHelp = "Over SSH on the NAS, cd into the folder holding the .spk and run both lines with your own password and file name. " +
+	"Type the password only in the NAS terminal, never paste it into a chat. " +
+	`Write a ' in the password as '\''.`
 
 // SynologyTerminalInstall is the fallback when Package Center refuses the
 // .spk: synopkg passes the caller's environment to the package's scripts,
@@ -78,7 +86,7 @@ func SynologyForwardRules(httpPort, httpsPort int, freeName bool) []string {
 
 // SynologyForwardHelp is what follows the forwards: when the certificate
 // arrives, and where to go when the ports are already taken.
-const SynologyForwardHelp = "The HTTPS certificate is issued once the address and the 443 forward are in place; the first start can take a few minutes. If ports 443 or 80 already go to DSM or another device, see " + SynologyReverseProxyURL
+const SynologyForwardHelp = "The HTTPS certificate is issued once the address and the 443 forward are in place; the first start can take a few minutes. Ports 443 or 80 already used by DSM or another device: " + SynologyReverseProxyURL
 
 // SynologyWizardSummary is what to type into the package's install wizard,
 // under the wizard's own field names. A free name goes in the Free address
@@ -93,7 +101,7 @@ func SynologyWizardSummary(adminUser, domain, freeName string) string {
 		address = "Free address: " + freeName
 	}
 	return fmt.Sprintf("Admin username: %s. Admin password: choose one, you sign in with it next. %s. HTTP port: %d. HTTPS port: %d. "+
-		"Proxy address (optional): leave it empty unless a proxy forwards ports 443 and 80 to the NAS.",
+		"Proxy address (optional): leave it empty unless a proxy sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS.",
 		adminUser, address, SynologyHTTPPort, SynologyHTTPSPort)
 }
 

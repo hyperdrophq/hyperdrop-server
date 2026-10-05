@@ -873,7 +873,7 @@ func (f *Flow) installFormQuiet() (InstallForm, bool) {
 
 var rail = []RailItem{
 	{ID: "connect", Title: "Connect over SSH"},
-	{ID: "domain", Title: "Your domain"},
+	{ID: "domain", Title: "Your address"},
 	{ID: "install", Title: "Install"},
 	{ID: "done", Title: "Done"},
 }
@@ -891,7 +891,7 @@ var removeRail = []RailItem{
 }
 
 var synologyRail = []RailItem{
-	{ID: "nas-domain", Title: "Your domain"},
+	{ID: "nas-domain", Title: "Your address"},
 	{ID: "nas-install", Title: "Install on your NAS"},
 	{ID: "nas-signin", Title: "Sign in"},
 	{ID: "done", Title: "Done"},
@@ -1061,7 +1061,7 @@ func (f *Flow) render() Screen {
 		s.Progress = append([]ProgressRow(nil), f.rows...)
 		s.Actions = []Action{{ID: "finish", Label: "Done", Primary: true}}
 	case "domain":
-		s.Title = "Your domain"
+		s.Title = "Your address"
 		s.Fields = append(f.addressFields(), []Field{
 			{ID: "adminUser", Kind: KindText, Label: "Administrator username", Value: f.adminTyped, Error: f.errs["adminUser"],
 				Help: "The first account on the server. You sign in with it in the app."},
@@ -1775,7 +1775,7 @@ func (f *Flow) addressFields() []Field {
 func (f *Flow) renderSynology(s *Screen) {
 	switch f.step {
 	case "nas-domain":
-		s.Title = "Your domain"
+		s.Title = "Your address"
 		ipHelp := "Your router's public IPv4, detected; correct it if wrong."
 		if f.ipHelp != "" {
 			ipHelp = f.ipHelp
@@ -1797,16 +1797,17 @@ func (f *Flow) renderSynology(s *Screen) {
 			s.Records = SynologyRecords(f.nasDomain, f.publicIP)
 		}
 		s.Fields = append(s.Fields,
-			Field{ID: "download", Kind: KindNote, Label: "Package page", Value: SynologyDownloadURL},
 			Field{ID: "dsm", Kind: KindNote, Label: "Install the package", Value: SynologyDSMNote},
+			Field{ID: "download", Kind: KindLink, Label: "Step by step, with the packages", Value: SynologyInstallStepsURL},
 			Field{ID: "terminal", Kind: KindCode, Label: "If Package Center refuses the file, install from a terminal",
 				Value: strings.Join(SynologyTerminalInstall(f.form.AdminUser, f.nasDomain, name), "\n"),
 				Help:  SynologyTerminalHelp},
+			Field{ID: "terminal-steps", Kind: KindLink, Label: "Terminal install, step by step", Value: SynologyTerminalStepsURL},
 			Field{ID: "wizard", Kind: KindNote, Label: "In the install wizard",
 				Value: SynologyWizardSummary(f.form.AdminUser, f.nasDomain, name)})
 		if name != "" {
 			s.Fields = append(s.Fields, Field{ID: "reserve", Kind: KindNote, Label: "",
-				Value: "Typing " + name + " into the wizard does not reserve it: the name is registered when the NAS finishes booting."})
+				Value: "Typing " + name + " into the wizard does not reserve it: the name is registered when the package starts."})
 		}
 		s.Fields = append(s.Fields,
 			Field{ID: "forwards", Kind: KindCode, Label: "On your router, forward",
@@ -1996,7 +1997,7 @@ func (f *Flow) renderRemove(s *Screen) {
 	case "remove-connect":
 		s.Title = "Remove HyperDrop from a server"
 		s.Fields = append(f.connectFields(), Field{ID: "remove-nas", Kind: KindNote, Label: "On a Synology NAS",
-			Value: "Remove it in Package Center instead: Installed, HyperDrop, Uninstall. The volume is kept unless the uninstall wizard's delete box is ticked."})
+			Value: "Remove it in Package Center instead: Installed, HyperDrop, Uninstall. Shares and settings are kept unless you tick the delete box in the uninstall wizard."})
 		s.Actions = append(f.backHome(), Action{ID: "check", Label: "Check connection", Primary: true, Enter: true})
 	case "remove-confirm":
 		s.Title = "Remove HyperDrop from " + host

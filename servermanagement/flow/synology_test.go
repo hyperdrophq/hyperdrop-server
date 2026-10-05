@@ -56,7 +56,7 @@ func TestSynologyDownloadURLIsTheSynologySectionOfTheSite(t *testing.T) {
 func TestSynologyWizardSummaryNamesTheWizardsFields(t *testing.T) {
 	s := SynologyWizardSummary("alice", "share.example.com", "")
 	want := "Admin username: alice. Admin password: choose one, you sign in with it next. Or your own domain: share.example.com. HTTP port: 5080. HTTPS port: 5443. " +
-		"Proxy address (optional): leave it empty unless a proxy forwards ports 443 and 80 to the NAS."
+		"Proxy address (optional): leave it empty unless a proxy sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS."
 	if s != want {
 		t.Fatalf("%q", s)
 	}
@@ -68,7 +68,7 @@ func TestSynologyWizardSummaryNamesTheWizardsFields(t *testing.T) {
 func TestSynologyWizardSummaryWithAFreeName(t *testing.T) {
 	s := SynologyWizardSummary("", "share.example.com", "alice")
 	want := "Admin username: admin. Admin password: choose one, you sign in with it next. Free address: alice. HTTP port: 5080. HTTPS port: 5443. " +
-		"Proxy address (optional): leave it empty unless a proxy forwards ports 443 and 80 to the NAS."
+		"Proxy address (optional): leave it empty unless a proxy sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS."
 	if s != want {
 		t.Fatalf("%q", s)
 	}
@@ -100,7 +100,7 @@ func TestSynologyRecordsUseTheFilesOrigin(t *testing.T) {
 }
 
 func TestTheSynologyGuideTellsTheAdminHowToGrantAFolder(t *testing.T) {
-	want := "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop."
+	want := "To share folders already on the NAS, grant the HyperDrop package read access: Control Panel, Shared Folder, Edit, Permissions, System internal user, HyperDrop, Read."
 	if SynologyLinkedFolderHint != want {
 		t.Fatalf("%q", SynologyLinkedFolderHint)
 	}
@@ -109,10 +109,10 @@ func TestTheSynologyGuideTellsTheAdminHowToGrantAFolder(t *testing.T) {
 // Observed on real DSM 6.2.3, 7.2.2 and 7.3.2: Trust Level exists on DSM 6
 // only and comes before either route; DSM 7 shows a third-party warning.
 func TestTheSynologyDSMNote(t *testing.T) {
-	want := "On DSM 6 only, first open Package Center, Settings, General and set Trust Level to Any publisher; DSM 7 has no Trust Level. " +
-		"Then either add https://gethyperdrop.com/synology/ in Package Center, Settings, Package Sources and install HyperDrop from Community, so DSM picks the exact build for your NAS and offers updates, " +
-		"or download the .spk for your DSM version and processor from the package page and use Package Center, Manual Install. " +
-		"DSM 7 warns that the package comes from a third-party developer: click Agree, and the install wizard opens."
+	want := "DSM 6 only: Package Center, Settings, General, Trust Level: Any publisher. " +
+		"Then add https://gethyperdrop.com/synology/ under Package Center, Settings, Package Sources and install HyperDrop from Community, " +
+		"or download the .spk for your DSM version and processor and use Manual Install. " +
+		"DSM 7 warns that the package is from a third-party developer: click Agree. The install wizard opens."
 	if SynologyDSMNote != want {
 		t.Fatalf("%q", SynologyDSMNote)
 	}
