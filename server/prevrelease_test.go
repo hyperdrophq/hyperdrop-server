@@ -15,8 +15,11 @@ import (
 // prevReleaseHold is the one contract version at which the frozen metadb may
 // be the contract's own release: this tree carries unbumped additions on top
 // of the published 1.2.4, so the server it rolls back to IS
-// that release. The bump to the next version ends the hold by itself: from
-// then on the frozen copy must be the newest release below the contract.
+// that release. It is a literal, never derived from the manifest, and
+// TestThePrevReleaseHoldNamesThisVersion fails while it names any version but
+// const version: a merge that moves version (to a published 1.2.5, say) must
+// move the hold and re-freeze from that release, and the bump that ends the
+// hold must set it to "".
 const prevReleaseHold = "1.2.4"
 
 // semver parses MAJOR.MINOR.PATCH.
@@ -109,6 +112,16 @@ func TestPrevReleaseIsTheNewestPublishedBelowTheContract(t *testing.T) {
 	if prevrelease.Version != want {
 		t.Fatalf("metadb/prevrelease is frozen from %s; a %s server rolls back to %s: run freeze.sh on the Release server %s commit",
 			prevrelease.Version, version, want, want)
+	}
+}
+
+// A hold left behind by a version change would let the frozen copy lag: at
+// 1.2.5 the rollback target computed from the manifest is 1.2.4 while the
+// tree's true target is the published 1.2.5.
+func TestThePrevReleaseHoldNamesThisVersion(t *testing.T) {
+	if prevReleaseHold != "" && prevReleaseHold != version {
+		t.Fatalf("prevReleaseHold is %s but the contract is %s: set it to %s and run freeze.sh on the Release server %s commit (a tree with no unbumped additions sets it to \"\")",
+			prevReleaseHold, version, version, version)
 	}
 }
 
