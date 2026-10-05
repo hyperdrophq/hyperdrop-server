@@ -168,6 +168,25 @@ func clampDuration(v int) int {
 	return v
 }
 
+// thumbForOwner serves one gallery tile to the share's owner:
+// GET /api/shares/{id}/thumbs/{slug}. Authenticated and owner-scoped, so a
+// protected gallery's tiles reach the owner's other devices without the
+// password, while the public /thumb keeps its gate.
+func (h *handler) thumbForOwner(w http.ResponseWriter, r *http.Request) {
+	v, _, ok := h.ownedShareMeta(w, r)
+	if !ok {
+		return
+	}
+	data, err := h.fs.Thumb(v.ID, r.PathValue("slug"))
+	if err != nil {
+		writeErrorCode(w, http.StatusNotFound, "not-found", "no tile for that file")
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Write(data)
+}
+
 // thumbImage serves one gallery thumbnail: GET /thumb/{id}/{slug}.
 //
 // The gate is /view's, not /card's: a thumbnail is a view of the share's

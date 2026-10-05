@@ -15,7 +15,8 @@ import (
 
 // serverFeatures is what /api/health tells a client it may use. A client
 // chooses a path by these names, never by version arithmetic.
-var serverFeatures = []string{"rangedUpload"}
+// ownerThumbs: GET /api/shares/{id}/thumbs/{slug} answers the owner's bearer.
+var serverFeatures = []string{"rangedUpload", "ownerThumbs"}
 
 // rangedPut is one Upload-Range PUT after uploadFile's shared checks.
 type rangedPut struct {

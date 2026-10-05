@@ -414,3 +414,58 @@ func TestALinkedTileOlderThanItsFileIsNotCurrent(t *testing.T) {
 		}
 	}
 }
+
+// The owner's own bearer reads a tile of a protected gallery, the read a
+// phone needs to draw the row of a gallery another device made. The public
+// /thumb stays behind the password.
+func TestTheOwnerReadsAProtectedGallerysTile(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"Trip","media":true,"password":"letmein"}`)
+	var created struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &created)
+	rec = doReq(t, h, "PUT", "/api/shares/"+created.ID+"/files/a.jpg", testToken, "photo")
+	var up struct {
+		Slug string `json:"slug"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &up)
+	want := aJPEG(t, 8, 8)
+	doReq(t, h, "PUT", "/api/shares/"+created.ID+"/thumbs/"+up.Slug, testToken, string(want))
+
+	rec = doReq(t, h, "GET", "/api/shares/"+created.ID+"/thumbs/"+up.Slug, testToken, "")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" || !bytes.Equal(rec.Body.Bytes(), want) {
+		t.Fatalf("owner read = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "private") {
+		t.Fatalf("Cache-Control = %q", cc)
+	}
+	if rec := doReq(t, h, "GET", "/api/shares/"+created.ID+"/thumbs/"+up.Slug, "", ""); rec.Code != 401 {
+		t.Fatalf("anonymous = %d", rec.Code)
+	}
+}
+
+func TestAnotherAccountCannotReadTheTile(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	bob := seedUser(t, b.DB, "bob")
+	id, slug := mediaShareWithFile(t, h, "a.jpg", "photo")
+	doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(aJPEG(t, 8, 8)))
+	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/thumbs/"+slug, bob, ""); rec.Code != 404 {
+		t.Fatalf("another account = %d", rec.Code)
+	}
+}
+
+func TestAMissingTileIsNotFound(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := mediaShareWithFile(t, h, "a.jpg", "photo")
+	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/thumbs/"+slug, testToken, ""); rec.Code != 404 || errCode(t, rec.Body.String()) != "not-found" {
+		t.Fatalf("no tile = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestHealthAdvertisesOwnerThumbs(t *testing.T) {
+	rec := doReq(t, newTestAPI(t), "GET", "/api/health", "", "")
+	if !strings.Contains(rec.Body.String(), `"ownerThumbs"`) {
+		t.Fatalf("features: %s", rec.Body)
+	}
+}

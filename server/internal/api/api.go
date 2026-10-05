@@ -267,6 +267,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("PUT /api/shares/{id}/gallery", h.write(h.setGallery))
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
+	mux.Handle("GET /api/shares/{id}/thumbs/{slug}", h.auth(h.thumbForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.write(h.reportPreparing))
 	mux.Handle("PATCH /api/shares/{id}", h.write(h.updateShare))

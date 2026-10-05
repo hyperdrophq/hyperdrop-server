@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -270,7 +271,7 @@ func TestHealthAdvertisesRangedUpload(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Features) != 1 || out.Features[0] != "rangedUpload" {
+	if !slices.Contains(out.Features, "rangedUpload") {
 		t.Fatalf("features = %v", out.Features)
 	}
 }
