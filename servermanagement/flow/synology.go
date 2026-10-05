@@ -15,13 +15,13 @@ const SynologyPackageSource = "https://gethyperdrop.com/synology/"
 // guide shows the same two numbers.
 const SynologyHTTPPort, SynologyHTTPSPort = 5080, 5443
 
-// SynologyDocsURL is the site's Synology install guide. The window shows the
-// short version and links its install steps and its terminal fallback.
-const SynologyDocsURL = "https://gethyperdrop.com/docs/synology/"
-
+// SynologyInstallStepsURL and SynologyTerminalStepsURL are the site's
+// Synology guide: the window shows the short version and links its install
+// steps and its terminal fallback. Spelled out whole so website/test_links.py
+// can check each anchor exists.
 const (
-	SynologyInstallStepsURL  = SynologyDocsURL + "#install"
-	SynologyTerminalStepsURL = SynologyDocsURL + "#terminal"
+	SynologyInstallStepsURL  = "https://gethyperdrop.com/docs/synology/#install"
+	SynologyTerminalStepsURL = "https://gethyperdrop.com/docs/synology/#terminal"
 )
 
 // SynologyReverseProxyURL is the site's page for a NAS whose router ports
