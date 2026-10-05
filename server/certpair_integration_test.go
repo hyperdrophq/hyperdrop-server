@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/certpair"
 )
 
 // TestOneCertificateCoversBothOrigins drives a real ACME exchange against a
@@ -45,7 +47,6 @@ func TestOneCertificateCoversBothOrigins(t *testing.T) {
 		"HYPERDROP_BEHIND_NAT=1",
 		"HYPERDROP_ACME_CA=https://localhost:14000/dir",
 		"HYPERDROP_ACME_CA_CERT="+root,
-		"HYPERDROP_ACME_PROFILE=",
 		"HYPERDROP_HTTP_ADDR=:5002",
 		"HYPERDROP_HTTPS_ADDR=:5001",
 	)
@@ -65,6 +66,11 @@ func TestOneCertificateCoversBothOrigins(t *testing.T) {
 	}
 	if len(names) != 2 || !names[domain] || !names["files."+domain] {
 		t.Fatalf("leaf carries %v, want exactly %s and files.%s", leaf.DNSNames, domain, domain)
+	}
+	// Each Pebble profile issues a different lifetime, so the leaf's lifetime
+	// names the profile the order asked for: the domain one, never the IP one.
+	if lifetime := leaf.NotAfter.Sub(leaf.NotBefore); lifetime > pebbleCertLifetime || lifetime < pebbleCertLifetime-time.Minute {
+		t.Fatalf("the leaf lives %v, want the %s profile's %v", lifetime, certpair.DomainProfile, pebbleCertLifetime)
 	}
 
 	// The same certificate has to answer the file origin's SNI, or the split

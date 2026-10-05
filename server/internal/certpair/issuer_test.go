@@ -84,7 +84,7 @@ func newTestPair(t *testing.T) (*KeyRecorder, crypto.Signer) {
 func TestTheAppDomainCSRIsWidenedToCarryBothNames(t *testing.T) {
 	rec, key := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	csr := signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)
 	if _, err := iss.Issue(context.Background(), csr); err != nil {
@@ -112,7 +112,7 @@ func TestTheSameIssuerWidensTwoDifferentAppDomains(t *testing.T) {
 		t.Fatalf("generate: %v", err)
 	}
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	csrAlice := signedCSR(t, keyAlice, []string{"alice.hyperdrop.link"}, nil)
 	if _, err := iss.Issue(context.Background(), csrAlice); err != nil {
@@ -133,17 +133,66 @@ func TestTheSameIssuerWidensTwoDifferentAppDomains(t *testing.T) {
 	}
 }
 
-func TestTheIPCertificateIsDelegatedUnchanged(t *testing.T) {
+// Let's Encrypt issues an IP address only under the short-lived profile, so
+// the IP certificate goes to the IP issuer, unchanged, and never to the
+// domain issuer.
+func TestTheIPCertificateIsDelegatedUnchangedToTheIPIssuer(t *testing.T) {
 	rec, key := newTestPair(t)
-	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	domains, ips := &recordingIssuer{}, &recordingIssuer{}
+	iss := NewPairIssuer(domains, ips, rec, filesOrigin)
 
 	csr := signedCSR(t, key, nil, []net.IP{net.ParseIP("203.0.113.7")})
 	if _, err := iss.Issue(context.Background(), csr); err != nil {
 		t.Fatalf("issue: %v", err)
 	}
-	if len(inner.got.DNSNames) != 0 || len(inner.got.IPAddresses) != 1 {
-		t.Fatalf("the IP CSR was rewritten: dns=%v ips=%v", inner.got.DNSNames, inner.got.IPAddresses)
+	if domains.got != nil {
+		t.Fatal("the IP CSR reached the domain issuer")
+	}
+	if ips.got == nil || len(ips.got.DNSNames) != 0 || len(ips.got.IPAddresses) != 1 {
+		t.Fatalf("the IP issuer did not get the IP CSR unchanged: %+v", ips.got)
+	}
+}
+
+func TestADomainCertificateNeverReachesTheIPIssuer(t *testing.T) {
+	rec, key := newTestPair(t)
+	domains, ips := &recordingIssuer{}, &recordingIssuer{}
+	iss := NewPairIssuer(domains, ips, rec, filesOrigin)
+
+	if _, err := iss.Issue(context.Background(), signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if err := iss.PreCheck(context.Background(), []string{"alice.hyperdrop.link"}, false); err != nil {
+		t.Fatalf("precheck: %v", err)
+	}
+	if ips.got != nil || ips.preChecked != nil {
+		t.Fatal("a domain request reached the IP issuer")
+	}
+	if domains.got == nil || domains.preChecked == nil {
+		t.Fatal("the domain issuer did not get the domain request")
+	}
+}
+
+func TestTheIPIsPreCheckedAndItsRenewalInfoComesFromTheIPIssuer(t *testing.T) {
+	rec, _ := newTestPair(t)
+	domains := &ariRecordingIssuer{}
+	ips := &ariRecordingIssuer{info: acme.RenewalInfo{ExplanationURL: "https://example.com/ip"}}
+	iss := NewPairIssuer(domains, ips, rec, filesOrigin)
+
+	if err := iss.PreCheck(context.Background(), []string{"203.0.113.7"}, false); err != nil {
+		t.Fatalf("precheck: %v", err)
+	}
+	got, err := iss.GetRenewalInfo(context.Background(), certmagic.Certificate{Names: []string{"203.0.113.7"}})
+	if err != nil {
+		t.Fatalf("GetRenewalInfo: %v", err)
+	}
+	if got != ips.info {
+		t.Fatalf("GetRenewalInfo returned %+v, want the IP issuer's", got)
+	}
+	if domains.preChecked != nil || domains.got.Names != nil {
+		t.Fatal("the IP reached the domain issuer")
+	}
+	if len(ips.preChecked) != 1 || ips.preChecked[0] != "203.0.113.7" {
+		t.Fatalf("the IP issuer prechecked %v, want the IP alone", ips.preChecked)
 	}
 }
 
@@ -156,7 +205,7 @@ func TestAnUnrecordedKeyRefusesRatherThanNarrowing(t *testing.T) {
 		t.Fatalf("generate: %v", err)
 	}
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	csr := signedCSR(t, stray.(crypto.Signer), []string{"alice.hyperdrop.link"}, nil)
 	if _, err := iss.Issue(context.Background(), csr); err == nil {
@@ -170,7 +219,7 @@ func TestAnUnrecordedKeyRefusesRatherThanNarrowing(t *testing.T) {
 func TestPreCheckCoversBothNames(t *testing.T) {
 	rec, _ := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	if err := iss.PreCheck(context.Background(), []string{"alice.hyperdrop.link"}, false); err != nil {
 		t.Fatalf("precheck: %v", err)
@@ -180,9 +229,27 @@ func TestPreCheckCoversBothNames(t *testing.T) {
 	}
 }
 
+// keyedIssuer answers an IssuerKey of its own choosing.
+type keyedIssuer struct {
+	recordingIssuer
+	key string
+}
+
+func (k *keyedIssuer) IssuerKey() string { return k.key }
+
+func TestIssuersOfTwoCAsAreRefused(t *testing.T) {
+	rec, _ := newTestPair(t)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a domain and an IP issuer with different IssuerKeys were accepted")
+		}
+	}()
+	NewPairIssuer(&keyedIssuer{key: "ca-one"}, &keyedIssuer{key: "ca-two"}, rec, filesOrigin)
+}
+
 func TestTheIssuerKeyIsTheInnerOneSoStoragePathsAreUnchanged(t *testing.T) {
 	rec, _ := newTestPair(t)
-	iss := NewPairIssuer(&recordingIssuer{}, rec, filesOrigin)
+	iss := NewPairIssuer(&recordingIssuer{}, &recordingIssuer{}, rec, filesOrigin)
 	if got := iss.IssuerKey(); got != "recording" {
 		t.Fatalf("IssuerKey is %q, want the inner issuer's", got)
 	}
@@ -191,7 +258,7 @@ func TestTheIssuerKeyIsTheInnerOneSoStoragePathsAreUnchanged(t *testing.T) {
 func TestAnInnerFailureIsReturned(t *testing.T) {
 	rec, key := newTestPair(t)
 	inner := &recordingIssuer{err: errors.New("acme said no")}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 	if _, err := iss.Issue(context.Background(), signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)); err == nil {
 		t.Fatal("the inner issuer's failure was swallowed")
 	}
@@ -201,7 +268,7 @@ func TestGetRenewalInfoForwardsToAnARICapableInnerIssuer(t *testing.T) {
 	rec, _ := newTestPair(t)
 	want := acme.RenewalInfo{ExplanationURL: "https://example.com/ari"}
 	inner := &ariRecordingIssuer{info: want}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	cert := certmagic.Certificate{Names: []string{"alice.hyperdrop.link"}}
 	got, err := iss.GetRenewalInfo(context.Background(), cert)
@@ -220,7 +287,7 @@ func TestGetRenewalInfoReturnsTheInnerIssuersError(t *testing.T) {
 	rec, _ := newTestPair(t)
 	wantErr := errors.New("ari said no")
 	inner := &ariRecordingIssuer{err: wantErr}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	if _, err := iss.GetRenewalInfo(context.Background(), certmagic.Certificate{}); !errors.Is(err, wantErr) {
 		t.Fatalf("GetRenewalInfo error = %v, want %v", err, wantErr)
@@ -233,7 +300,7 @@ func TestGetRenewalInfoReturnsTheInnerIssuersError(t *testing.T) {
 func TestGetRenewalInfoErrorsWhenTheInnerIssuerDoesNotSupportIt(t *testing.T) {
 	rec, _ := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	if _, err := iss.GetRenewalInfo(context.Background(), certmagic.Certificate{}); err == nil {
 		t.Fatal("an inner issuer with no ARI support answered without an error")
@@ -263,7 +330,7 @@ func TestACertEventForTheAppDomainIsPairedToTheFileOrigin(t *testing.T) {
 func TestAUnicodeDomainIsMatchedInItsPunycodeForm(t *testing.T) {
 	rec, key := newTestPair(t)
 	inner := &recordingIssuer{}
-	iss := NewPairIssuer(inner, rec, filesOrigin)
+	iss := NewPairIssuer(inner, &recordingIssuer{}, rec, filesOrigin)
 
 	// CertMagic punycodes every name before it signs the request.
 	csr := signedCSR(t, key, []string{"xn--caf-dma.example.com"}, nil)
@@ -298,10 +365,11 @@ func TestPairAnswersWhetherThereIsASecondNameToCarry(t *testing.T) {
 		{"a punycoded domain", filesOrigin, "xn--caf-dma.example.com", "xn--caf-dma.example.com", "files.xn--caf-dma.example.com", true},
 		{"no file origin", noFileOrigin, "alice.hyperdrop.link", "", "", false},
 		{"the file origin is the name itself", sameAsName, "alice.hyperdrop.link", "", "", false},
+		{"an IP address", filesOrigin, "203.0.113.7", "", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
-			iss := NewPairIssuer(&recordingIssuer{}, NewKeyRecorder(certmagic.StandardKeyGenerator{KeyType: certmagic.P256}), tc.fileOrigin)
+			iss := NewPairIssuer(&recordingIssuer{}, &recordingIssuer{}, NewKeyRecorder(certmagic.StandardKeyGenerator{KeyType: certmagic.P256}), tc.fileOrigin)
 			name, file, ok := iss.pair(tc.in)
 			if ok != tc.wantOK || name != tc.wantName || file != tc.wantFile {
 				t.Fatalf("pair(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.in, name, file, ok, tc.wantName, tc.wantFile, tc.wantOK)
@@ -324,7 +392,7 @@ func TestANameWithNoFileOriginIsRefusedRatherThanIssuedNarrow(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			rec, key := newTestPair(t)
 			inner := &recordingIssuer{}
-			iss := NewPairIssuer(inner, rec, tc.fileOrigin)
+			iss := NewPairIssuer(inner, &recordingIssuer{}, rec, tc.fileOrigin)
 			if _, err := iss.Issue(context.Background(), signedCSR(t, key, []string{"alice.hyperdrop.link"}, nil)); err == nil {
 				t.Fatal("a name with no file origin produced a certificate")
 			}
@@ -349,7 +417,7 @@ func TestPreCheckPassesANameWithNoFileOriginThrough(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			rec, _ := newTestPair(t)
 			inner := &recordingIssuer{}
-			iss := NewPairIssuer(inner, rec, tc.fileOrigin)
+			iss := NewPairIssuer(inner, &recordingIssuer{}, rec, tc.fileOrigin)
 			if err := iss.PreCheck(context.Background(), []string{"alice.hyperdrop.link"}, false); err != nil {
 				t.Fatalf("precheck: %v", err)
 			}

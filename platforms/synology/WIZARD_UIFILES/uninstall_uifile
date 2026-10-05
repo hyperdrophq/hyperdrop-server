@@ -4,7 +4,7 @@
     "items": [
       {
         "type": "multiselect",
-        "desc": "Shares and certificates are kept by default, so reinstalling the same version brings everything back without spending certificate quota. Tick the box when the next package is a NEW MAJOR VERSION: a package refuses to start against data an older major version wrote, and its shares, links and backups do not carry over.",
+        "desc": "Shares, users and certificates are kept by default, so reinstalling the same version brings everything back. Tick the box before installing a new major version: it refuses to start on data an older major version wrote.",
         "subitems": [
           {
             "key": "wizard_delete_data",

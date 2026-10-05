@@ -101,7 +101,7 @@ func TestMaintenanceRenewsAPairWhoseFirstNameIsTheFileOrigin(t *testing.T) {
 		RenewalWindowRatio: 1,
 		Logger:             certmagic.Default.Logger,
 	})
-	acmeIssuer := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{
+	template := certmagic.ACMEIssuer{
 		CA:           pebbleDirectory,
 		TestCA:       pebbleDirectory,
 		Agreed:       true,
@@ -110,10 +110,14 @@ func TestMaintenanceRenewsAPairWhoseFirstNameIsTheFileOrigin(t *testing.T) {
 		// that listener itself, so this test needs no server process.
 		AltHTTPPort:             5002,
 		DisableTLSALPNChallenge: true,
+		Profile:                 certpair.DomainProfile,
 		Logger:                  certmagic.Default.Logger,
-	})
+	}
+	acmeIssuer := certmagic.NewACMEIssuer(cfg, template)
+	template.Profile = certpair.IPProfile
+	ipIssuer := certmagic.NewACMEIssuer(cfg, template)
 	cfg.Issuers = []certmagic.Issuer{
-		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, keys, api.ShareHost),
+		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, ipIssuer, keys, api.ShareHost),
 	}
 
 	managed.Add(domain)
@@ -188,7 +192,7 @@ func TestMaintenanceRenewsAPairWhoseFirstNameIsTheFileOrigin(t *testing.T) {
 // boulderOrdering stands in for the one CA behavior Pebble does not have.
 // Let's Encrypt normalizes and byte-sorts the SAN set of every certificate it
 // issues, so the order a signing request asks for never reaches the leaf, and
-// the `shortlived` profile this server pins emits no Common Name; together
+// the profiles this server orders under emit no Common Name; together
 // those make the alphabetically first name the leaf's first name. Pebble
 // emits the SANs in the order the request carried them, so the sort is
 // applied to the request on its way to Pebble and what comes back carries the

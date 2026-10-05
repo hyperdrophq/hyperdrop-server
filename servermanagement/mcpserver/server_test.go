@@ -1061,12 +1061,17 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 		FolderHint    string   `json:"folderHint"`
 		Terminal      []string `json:"terminalInstall"`
 		ProxyPage     string   `json:"reverseProxyPage"`
+		InstallSteps  string   `json:"installSteps"`
+		TerminalSteps string   `json:"terminalSteps"`
 	}
 	var g guide
 	w.ok(t, "synology_guide", map[string]any{"domain": "NAS.Example.com", "public_ip": "198.51.100.4"}, &g)
 	if g.PackagePage != flow.SynologyDownloadURL || g.PackageSource != flow.SynologyPackageSource || g.DSMNote != flow.SynologyDSMNote ||
 		g.FolderHint != flow.SynologyLinkedFolderHint || g.HTTPPort != 5080 || g.HTTPSPort != 5443 || len(g.Forwards) != 2 ||
 		!strings.Contains(g.Wizard, "Or your own domain: nas.example.com") || g.PublicIP != "198.51.100.4" {
+		t.Fatalf("guide %+v", g)
+	}
+	if g.InstallSteps != "https://gethyperdrop.com/docs/synology/#install" || g.TerminalSteps != "https://gethyperdrop.com/docs/synology/#terminal" {
 		t.Fatalf("guide %+v", g)
 	}
 	if g.ProxyPage != flow.SynologyReverseProxyURL || !slices.Equal(g.Terminal, flow.SynologyTerminalInstall("", "nas.example.com", "")) ||

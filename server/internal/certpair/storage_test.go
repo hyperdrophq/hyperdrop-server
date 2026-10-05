@@ -103,8 +103,8 @@ func TestTheAliasAgreesWithCertMagicsKeyLayout(t *testing.T) {
 	}
 }
 
-// Let's Encrypt byte-sorts the SAN set and the shortlived profile emits no
-// Common Name, so a paired certificate for a domain sorting after its file
+// Let's Encrypt byte-sorts the SAN set and DomainProfile emits no Common
+// Name, so a paired certificate for a domain sorting after its file
 // origin is cached with the FILE ORIGIN as its first name, and CertMagic
 // renews and reloads a managed certificate by that first name. Both halves of
 // resolving it back have to hold: the subject the order is placed for, and the

@@ -1612,9 +1612,9 @@ func TestSynologyTheInstallGuide(t *testing.T) {
 	f.Act(context.Background(), Input{Action: "continue", Values: map[string]string{"kind": "free", "name": "mynas", "publicIP": "198.51.100.7", "adminUser": "admin"}})
 	s := rec.last()
 	notes := strings.Join(noteValues(s), "\n")
-	for _, want := range []string{SynologyPackageSource, SynologyDownloadURL, SynologyDSMNote, SynologyLinkedFolderHint,
+	for _, want := range []string{SynologyPackageSource, SynologyDSMNote, SynologyLinkedFolderHint,
 		SynologyWizardSummary("admin", "", "mynas"),
-		"Typing mynas into the wizard does not reserve it: the name is registered when the NAS finishes booting."} {
+		"Typing mynas into the wizard does not reserve it: the name is registered when the package starts."} {
 		if !strings.Contains(notes, want) {
 			t.Fatalf("missing %q in\n%s", want, notes)
 		}
@@ -1625,6 +1625,13 @@ func TestSynologyTheInstallGuide(t *testing.T) {
 	}
 	if tf := field(s, "terminal"); tf.Kind != KindCode || tf.Value != strings.Join(SynologyTerminalInstall("admin", "", "mynas"), "\n") {
 		t.Fatalf("%+v", tf)
+	}
+	// The long instructions live on the site; the window links to them.
+	if l := field(s, "download"); l.Kind != KindLink || l.Value != "https://gethyperdrop.com/docs/synology/#install" {
+		t.Fatalf("%+v", l)
+	}
+	if l := field(s, "terminal-steps"); l.Kind != KindLink || l.Value != "https://gethyperdrop.com/docs/synology/#terminal" {
+		t.Fatalf("%+v", l)
 	}
 	if !hasAction(s, "back") || !hasAction(s, "continue") {
 		t.Fatalf("%+v", s.Actions)
@@ -1657,7 +1664,7 @@ func TestSynologyRail(t *testing.T) {
 		titles = append(titles, r.Title)
 	}
 	if strings.Join(ids, ",") != "nas-domain,nas-install,nas-signin,done" ||
-		strings.Join(titles, ",") != "Your domain,Install on your NAS,Sign in,Done" {
+		strings.Join(titles, ",") != "Your address,Install on your NAS,Sign in,Done" {
 		t.Fatalf("%v %v", ids, titles)
 	}
 	if railItem(s, "nas-signin").State != "current" || railItem(s, "nas-install").State != "done" || railItem(s, "done").State != "upcoming" {

@@ -14,10 +14,10 @@ import (
 
 // prevReleaseHold is the one contract version at which the frozen metadb may
 // be the contract's own release: this tree carries unbumped additions on top
-// of the published 1.2.1, so the server it rolls back to IS
+// of the published 1.2.4, so the server it rolls back to IS
 // that release. The bump to the next version ends the hold by itself: from
 // then on the frozen copy must be the newest release below the contract.
-const prevReleaseHold = "1.2.1"
+const prevReleaseHold = "1.2.4"
 
 // semver parses MAJOR.MINOR.PATCH.
 func semver(v string) ([3]int, error) {

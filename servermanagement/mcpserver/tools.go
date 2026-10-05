@@ -131,7 +131,7 @@ func (t *tools) register(s *mcp.Server) {
 	}, t.removeServer)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "synology_guide",
-		Description: "The steps to install HyperDrop on a Synology NAS as data: the package page and source, how DSM installs it (and the terminal fallback if Package Center refuses the file), what to type into its install wizard, the router forwards and the page for ports already taken, and for a domain the two DNS records at this network's public IPv4.",
+		Description: "The steps to install HyperDrop on a Synology NAS: package page and source, how DSM installs it and the terminal fallback when Package Center refuses the file, the install wizard's values, router forwards and the page for ports already taken, and for a domain the two DNS records at this network's public IPv4. The long instructions are web pages (installSteps, terminalSteps); send the person there rather than repeating them.",
 		Annotations: readOnly(),
 	}, t.synologyGuide)
 	mcp.AddTool(s, &mcp.Tool{
@@ -477,6 +477,10 @@ type synologyOut struct {
 	PackagePage   string `json:"packagePage"`
 	PackageSource string `json:"packageSource"`
 	DSMNote       string `json:"dsmNote"`
+	// InstallSteps and TerminalSteps are the site's step-by-step pages
+	// for Package Center and for the terminal fallback.
+	InstallSteps  string `json:"installSteps"`
+	TerminalSteps string `json:"terminalSteps"`
 	// TerminalInstall is the fallback when Package Center refuses the
 	// file: two shell lines, introduced by TerminalHelp.
 	TerminalInstall []string `json:"terminalInstall"`
@@ -506,6 +510,7 @@ func (t *tools) synologyGuide(ctx context.Context, _ *mcp.CallToolRequest, in sy
 	}
 	out := synologyOut{
 		PackagePage: flow.SynologyDownloadURL, PackageSource: flow.SynologyPackageSource, DSMNote: flow.SynologyDSMNote,
+		InstallSteps: flow.SynologyInstallStepsURL, TerminalSteps: flow.SynologyTerminalStepsURL,
 		TerminalHelp: flow.SynologyTerminalHelp,
 		HTTPPort:     flow.SynologyHTTPPort, HTTPSPort: flow.SynologyHTTPSPort,
 		Forwards:    flow.SynologyForwardRules(flow.SynologyHTTPPort, flow.SynologyHTTPSPort, rawName != ""),
