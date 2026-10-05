@@ -1,0 +1,56 @@
+#!/bin/sh
+# Refuse a fresh install the server could not start from, before DSM copies
+# anything. DSM's wizard validators do not stop Next (DSM 6 and DSM 7 both
+# let an empty "required" field through), so without this an empty wizard
+# installs a package that never starts, and Package Center answers with an
+# unrelated script error.
+#
+# Wizard values exist only on a fresh install (SYNOPKG_PKG_STATUS=INSTALL);
+# an upgrade carries none and runs on the conf it already has, so it is
+# never checked.
+#
+# The reason goes to SYNOPKG_TEMP_LOGFILE, the ONLY channel Package Center
+# reads back: stderr is discarded, and without it the installer shows only
+# its own bare "Failed to install the package".
+[ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] || exit 0
+
+refuse() {
+    echo "$1" >&2
+    [ -n "$SYNOPKG_TEMP_LOGFILE" ] && echo "$1" > "$SYNOPKG_TEMP_LOGFILE"
+    exit 1
+}
+
+if [ -z "$wizard_admin_password" ]; then
+    refuse "Enter an Admin password: you sign in to HyperDrop with it."
+fi
+if [ -z "$wizard_domain" ] && [ -z "$wizard_ddns_name" ]; then
+    refuse "Fill in one address: a Free address (for example alice) or Or your own domain (for example share.example.com)."
+fi
+if [ -n "$wizard_domain" ] && [ -n "$wizard_ddns_name" ]; then
+    refuse "Fill in only one address: a Free address or Or your own domain, not both."
+fi
+
+# Proxy address: empty, or IP addresses or CIDR ranges separated by commas.
+# Each item is an IPv4 dotted quad or a run of hex digits and colons (IPv6),
+# either with an optional /bits; /0 would trust the whole internet. A value
+# that holds no item at all (spaces, commas) is refused too: it would read as
+# "no proxy" while the owner meant to name one. postinst writes the value
+# inside double quotes, so this check is also what keeps a quote, a $ or a
+# backquote out of the conf the start script sources.
+proxy_bad="Proxy address must be IP addresses separated by commas, for example 192.168.1.10 or 127.0.0.1."
+if [ -n "$wizard_trusted_proxies" ]; then
+    items=0
+    rest="$wizard_trusted_proxies,"
+    while [ -n "$rest" ]; do
+        item=${rest%%,*}
+        rest=${rest#*,}
+        item=$(echo "$item" | tr -d ' ')
+        [ -n "$item" ] || continue
+        items=$((items + 1))
+        echo "$item" | grep -Eq '^(([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-Fa-f]*:[0-9A-Fa-f:]*)(/[0-9]{1,3})?$' \
+            || refuse "$proxy_bad"
+        case "$item" in */0 | */00 | */000) refuse "$proxy_bad" ;; esac
+    done
+    [ "$items" -gt 0 ] || refuse "$proxy_bad"
+fi
+exit 0

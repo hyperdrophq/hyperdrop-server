@@ -52,7 +52,7 @@
             "key": "wizard_trusted_proxies",
             "desc": "Proxy address (optional)",
             "validator": {
-              "regex": {"expr": "/^[0-9A-Fa-f.:\\/, ]*$/", "error_text": "An IP address, or several separated by commas."}
+              "regex": {"expr": "/^([0-9A-Fa-f.:\\/, ]*[0-9:][0-9A-Fa-f.:\\/, ]*)?$/", "error_text": "An IP address, or several separated by commas."}
             }
           }
         ]
