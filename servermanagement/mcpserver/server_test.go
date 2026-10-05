@@ -1071,7 +1071,7 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 		!strings.Contains(g.Wizard, "Or your own domain: nas.example.com") || g.PublicIP != "198.51.100.4" {
 		t.Fatalf("guide %+v", g)
 	}
-	if g.InstallSteps != flow.SynologyDownloadURL+"#install" || g.TerminalSteps != flow.SynologyDownloadURL+"#terminal" {
+	if g.InstallSteps != "https://gethyperdrop.com/docs/synology/#install" || g.TerminalSteps != "https://gethyperdrop.com/docs/synology/#terminal" {
 		t.Fatalf("guide %+v", g)
 	}
 	if g.ProxyPage != flow.SynologyReverseProxyURL || !slices.Equal(g.Terminal, flow.SynologyTerminalInstall("", "nas.example.com", "")) ||

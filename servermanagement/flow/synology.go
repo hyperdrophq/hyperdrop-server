@@ -15,17 +15,18 @@ const SynologyPackageSource = "https://gethyperdrop.com/synology/"
 // guide shows the same two numbers.
 const SynologyHTTPPort, SynologyHTTPSPort = 5080, 5443
 
-// SynologyInstallStepsURL and SynologyTerminalStepsURL are the Synology
-// page's install steps and its terminal fallback, step by step: the window
-// shows the short version and links there for the rest.
+// SynologyDocsURL is the site's Synology install guide. The window shows the
+// short version and links its install steps and its terminal fallback.
+const SynologyDocsURL = "https://gethyperdrop.com/docs/synology/"
+
 const (
-	SynologyInstallStepsURL  = SynologyDownloadURL + "#install"
-	SynologyTerminalStepsURL = SynologyDownloadURL + "#terminal"
+	SynologyInstallStepsURL  = SynologyDocsURL + "#install"
+	SynologyTerminalStepsURL = SynologyDocsURL + "#terminal"
 )
 
 // SynologyReverseProxyURL is the site's page for a NAS whose router ports
 // 443 and 80 already go to DSM or another device.
-const SynologyReverseProxyURL = "https://gethyperdrop.com/downloads/server/reverse-proxy/"
+const SynologyReverseProxyURL = "https://gethyperdrop.com/docs/reverse-proxy/"
 
 // SynologyLinkedFolderHint names the DSM path that grants the package read
 // access to an existing shared folder, which the install wizard cannot do.

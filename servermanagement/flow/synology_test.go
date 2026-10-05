@@ -31,7 +31,7 @@ func TestSynologyForwardRules(t *testing.T) {
 // Ports already taken are the reverse-proxy page's subject; the forward
 // help names it.
 func TestSynologyForwardHelpLinksTheReverseProxyPage(t *testing.T) {
-	if SynologyReverseProxyURL != "https://gethyperdrop.com/downloads/server/reverse-proxy/" ||
+	if SynologyReverseProxyURL != "https://gethyperdrop.com/docs/reverse-proxy/" ||
 		!strings.HasSuffix(SynologyForwardHelp, SynologyReverseProxyURL) {
 		t.Fatalf("%q", SynologyForwardHelp)
 	}

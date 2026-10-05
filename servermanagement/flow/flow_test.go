@@ -1627,10 +1627,10 @@ func TestSynologyTheInstallGuide(t *testing.T) {
 		t.Fatalf("%+v", tf)
 	}
 	// The long instructions live on the site; the window links to them.
-	if l := field(s, "download"); l.Kind != KindLink || l.Value != SynologyDownloadURL+"#install" {
+	if l := field(s, "download"); l.Kind != KindLink || l.Value != "https://gethyperdrop.com/docs/synology/#install" {
 		t.Fatalf("%+v", l)
 	}
-	if l := field(s, "terminal-steps"); l.Kind != KindLink || l.Value != SynologyDownloadURL+"#terminal" {
+	if l := field(s, "terminal-steps"); l.Kind != KindLink || l.Value != "https://gethyperdrop.com/docs/synology/#terminal" {
 		t.Fatalf("%+v", l)
 	}
 	if !hasAction(s, "back") || !hasAction(s, "continue") {
