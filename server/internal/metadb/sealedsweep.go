@@ -51,23 +51,38 @@ func (db *DB) SealedCopies() (out []SealedCopy, err error) {
 // c.Sealed, so a copy a request rewrote after SealedCopies read it survives.
 // A copy is not a share edit: modified_at and the change journal stay as they
 // are. A row that is gone or holds another copy is not an error.
-func (db *DB) ClearSealed(c SealedCopy) error {
-	if !shareid.ValidID(c.ShareID) || len(c.Sealed) == 0 {
-		return fmt.Errorf("%w: sealed copy %q", ErrBadRequest, c.ShareID)
+func (db *DB) ClearSealed(c SealedCopy) error { return db.ClearSealedBatch([]SealedCopy{c}) }
+
+// ClearSealedBatch is ClearSealed for several copies in ONE write
+// transaction, so a sweep over many stale copies pays one commit per batch
+// rather than one per copy. A copy it cannot name refuses the whole batch
+// before anything is written.
+func (db *DB) ClearSealedBatch(cs []SealedCopy) error {
+	for _, c := range cs {
+		if !shareid.ValidID(c.ShareID) || len(c.Sealed) == 0 {
+			return fmt.Errorf("%w: sealed copy %q", ErrBadRequest, c.ShareID)
+		}
+		if c.Table != SealedInShares && c.Table != SealedInScheduled {
+			return fmt.Errorf("%w: sealed copy table %q", ErrBadRequest, c.Table)
+		}
 	}
-	var q string
-	args := []any{c.ShareID}
-	switch c.Table {
-	case SealedInShares:
-		q = `UPDATE shares SET password_sealed = NULL WHERE id = ? AND password_sealed = ?`
-	case SealedInScheduled:
-		q = `UPDATE scheduled SET password_sealed = NULL WHERE share_id = ? AND kind = ? AND password_sealed = ?`
-		args = append(args, c.Kind)
-	default:
-		return fmt.Errorf("%w: sealed copy table %q", ErrBadRequest, c.Table)
+	if len(cs) == 0 {
+		return nil
 	}
 	return db.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(q, append(args, c.Sealed)...)
-		return err
+		for _, c := range cs {
+			var err error
+			if c.Table == SealedInShares {
+				_, err = tx.Exec(`UPDATE shares SET password_sealed = NULL WHERE id = ? AND password_sealed = ?`,
+					c.ShareID, c.Sealed)
+			} else {
+				_, err = tx.Exec(`UPDATE scheduled SET password_sealed = NULL WHERE share_id = ? AND kind = ? AND password_sealed = ?`,
+					c.ShareID, c.Kind, c.Sealed)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

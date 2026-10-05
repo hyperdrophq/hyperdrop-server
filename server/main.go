@@ -688,15 +688,6 @@ func main() {
 	} else if removed > 0 {
 		log.Printf("boot pass: orphan share directories removed: %d", removed)
 	}
-	// A readable password copy that no longer opens beside its row's hash
-	// (the previous release changed or removed the hash, or the copy came
-	// from another server's volume) is cleared once here; until then every
-	// read already treats it as absent.
-	if cleared, err := api.SweepSealed(db, fs.Secret()); err != nil {
-		log.Printf("sealed passwords: %v", err)
-	} else if cleared > 0 {
-		log.Printf("sealed passwords: cleared %d stale", cleared)
-	}
 	// The startup pass runs in the background rather than ahead of the
 	// listener: every step is advisory cleanup that takes the same locks as a
 	// scheduled pass, and blocking the listener on it costs a minute of
@@ -793,6 +784,21 @@ func main() {
 	})
 	pass.Alive = mux.PreparingReportedSince
 	startHousekeeping()
+	// A readable password copy that no longer opens beside its row's hash
+	// (the previous release changed or removed the hash, or the copy came
+	// from another server's volume) is cleared once per boot, in the
+	// background so it never delays the listener or the updater's health
+	// wait: every read already treats such a copy as absent. It stops
+	// between batches at shutdown.
+	go func() {
+		cleared, err := api.SweepSealed(ctx, db, fs.Secret())
+		if cleared > 0 {
+			log.Printf("sealed passwords: cleared %d stale", cleared)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("sealed passwords: %v", err)
+		}
+	}()
 
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",

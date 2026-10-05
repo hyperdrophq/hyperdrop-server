@@ -212,3 +212,47 @@ func TestClearSealedRefusesWhatItCannotName(t *testing.T) {
 		}
 	}
 }
+
+// A batch clears every copy it names in one write transaction, still
+// compare-and-clear, and a copy it cannot name refuses it before any write.
+func TestClearSealedBatchIsOneTransaction(t *testing.T) {
+	db := openTest(t)
+	seedUser(t, db, "alice")
+	var ids []string
+	for i := 0; i < 5; i++ {
+		d, err := db.CreateShare(CreateOptions{Name: "x", Owner: "alice", PasswordHash: "h", SealPassword: sealer("c")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, d.ID)
+	}
+	copies, _ := db.SealedCopies()
+	if len(copies) != 5 {
+		t.Fatalf("copies = %d", len(copies))
+	}
+	// One copy is rewritten after the read: the batch must leave it alone.
+	if _, err := db.UpdateShare(ids[0], UpdateOptions{SetPassword: true, PasswordHash: "h2", PasswordSealed: []byte("new")}); err != nil {
+		t.Fatal(err)
+	}
+	bad := append(append([]SealedCopy(nil), copies...), SealedCopy{Table: SealedInShares, ShareID: "../x", Sealed: []byte("x")})
+	writes := db.writes.Load()
+	if err := db.ClearSealedBatch(bad); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("a batch naming a bad copy = %v", err)
+	}
+	if db.writes.Load() != writes {
+		t.Fatal("a refused batch opened a write")
+	}
+	if left, _ := db.SealedCopies(); len(left) != 5 {
+		t.Fatalf("a refused batch cleared %d copies", 5-len(left))
+	}
+	if err := db.ClearSealedBatch(copies); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.writes.Load() - writes; got != 1 {
+		t.Fatalf("the batch took %d write transactions, want 1", got)
+	}
+	left, _ := db.SealedCopies()
+	if len(left) != 1 || left[0].ShareID != ids[0] || string(left[0].Sealed) != "new" {
+		t.Fatalf("left = %+v", left)
+	}
+}

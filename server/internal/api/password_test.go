@@ -2,6 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -312,7 +315,7 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 	if len(before) != 8 {
 		t.Fatalf("copies before the sweep = %d, want 8: %+v", len(before), before)
 	}
-	n, err := SweepSealed(nb.DB, nb.FS.Secret())
+	n, err := SweepSealed(context.Background(), nb.DB, nb.FS.Secret())
 	if err != nil || n != 4 {
 		t.Fatalf("SweepSealed = %d, %v; want 4 cleared", n, err)
 	}
@@ -334,7 +337,7 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 			t.Fatalf("kept %v, want %v", kept, want)
 		}
 	}
-	if n, err := SweepSealed(nb.DB, nb.FS.Secret()); err != nil || n != 0 {
+	if n, err := SweepSealed(context.Background(), nb.DB, nb.FS.Secret()); err != nil || n != 0 {
 		t.Fatalf("a second sweep = %d, %v", n, err)
 	}
 	if pw, _ := sharePassword(t, h, testToken, good); pw != "g" {
@@ -344,5 +347,92 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 		if pw, has := sharePassword(t, h, testToken, id); pw != "" || !has {
 			t.Fatalf("%s after the sweep: %q %v", id, pw, has)
 		}
+	}
+}
+
+// fakeSealedStore records how the sweep clears, refusing the batches and
+// the single copies its fail set names.
+type fakeSealedStore struct {
+	copies  []metadb.SealedCopy
+	fail    map[string]bool // share ids whose clear fails
+	batches []int
+	singles int
+	cleared map[string]bool
+}
+
+func (f *fakeSealedStore) SealedCopies() ([]metadb.SealedCopy, error) { return f.copies, nil }
+
+func (f *fakeSealedStore) ClearSealedBatch(cs []metadb.SealedCopy) error {
+	f.batches = append(f.batches, len(cs))
+	for _, c := range cs {
+		if f.fail[c.ShareID] {
+			return errors.New("refused")
+		}
+	}
+	for _, c := range cs {
+		f.cleared[c.ShareID] = true
+	}
+	return nil
+}
+
+func (f *fakeSealedStore) ClearSealed(c metadb.SealedCopy) error {
+	f.singles++
+	if f.fail[c.ShareID] {
+		return errors.New("refused")
+	}
+	f.cleared[c.ShareID] = true
+	return nil
+}
+
+func staleCopies(n int) []metadb.SealedCopy {
+	out := make([]metadb.SealedCopy, n)
+	for i := range out {
+		out[i] = metadb.SealedCopy{Table: metadb.SealedInShares, ShareID: fmt.Sprintf("id%07d", i), Hash: "h", Sealed: []byte("x")}
+	}
+	return out
+}
+
+// Many stale copies clear in a handful of transactions, not one each.
+func TestTheSweepClearsInBatches(t *testing.T) {
+	f := &fakeSealedStore{copies: staleCopies(2*sealedSweepBatch + 7), cleared: map[string]bool{}}
+	n, err := SweepSealed(context.Background(), f, bytes.Repeat([]byte{1}, 32))
+	if err != nil || n != len(f.copies) {
+		t.Fatalf("SweepSealed = %d, %v", n, err)
+	}
+	if want := []int{sealedSweepBatch, sealedSweepBatch, 7}; fmt.Sprint(f.batches) != fmt.Sprint(want) || f.singles != 0 {
+		t.Fatalf("batches %v singles %d, want %v and 0", f.batches, f.singles, want)
+	}
+}
+
+// A copy whose clear fails is skipped: its batch is retried one copy at a
+// time, and every other copy, in that batch and in later ones, is cleared.
+func TestAFailingClearDoesNotStopTheSweep(t *testing.T) {
+	f := &fakeSealedStore{copies: staleCopies(sealedSweepBatch + 3), cleared: map[string]bool{}}
+	bad := f.copies[1].ShareID
+	f.fail = map[string]bool{bad: true}
+	n, err := SweepSealed(context.Background(), f, bytes.Repeat([]byte{1}, 32))
+	if err == nil || n != len(f.copies)-1 {
+		t.Fatalf("SweepSealed = %d, %v; want %d and the error", n, err, len(f.copies)-1)
+	}
+	if f.singles != sealedSweepBatch || len(f.batches) != 2 {
+		t.Fatalf("singles %d batches %v", f.singles, f.batches)
+	}
+	for _, c := range f.copies {
+		if c.ShareID != bad && !f.cleared[c.ShareID] {
+			t.Fatalf("%s was not cleared", c.ShareID)
+		}
+	}
+	if f.cleared[bad] {
+		t.Fatal("the failing copy reads as cleared")
+	}
+}
+
+// A canceled sweep stops before its next batch.
+func TestACanceledSweepStopsBetweenBatches(t *testing.T) {
+	f := &fakeSealedStore{copies: staleCopies(3), cleared: map[string]bool{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n, err := SweepSealed(ctx, f, bytes.Repeat([]byte{1}, 32)); n != 0 || !errors.Is(err, context.Canceled) || len(f.batches) != 0 {
+		t.Fatalf("SweepSealed = %d, %v, batches %v", n, err, f.batches)
 	}
 }

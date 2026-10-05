@@ -499,7 +499,8 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 }
 
 // shareOut is the sanitized share view for API responses: passwordHash
-// never appears here; hasPassword is the only signal a client gets.
+// never appears here. hasPassword is the signal every response carries;
+// password itself is set by getShare alone, for the share's owner.
 type shareOut struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
@@ -1189,6 +1190,9 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 
 // getShare returns one share by ID, the single-share read the client uses
 // after a replace/edit, so it doesn't fetch the whole listing for one entry.
+// It is the one route that answers `password`, to the owner's bearer only
+// (ownedShare refuses anyone else, an admin included) and under no-store; a
+// copy that does not open leaves it out and the share reads as set.
 func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	v, _, ok := h.ownedShare(w, r)
 	if !ok {
