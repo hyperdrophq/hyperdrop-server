@@ -509,6 +509,10 @@ type shareOut struct {
 	ModifiedAt  *time.Time `json:"modifiedAt,omitempty"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
+	// Password is the share's password, set by getShare alone for the
+	// owner's bearer: never in a listing, the change feed, the watch, a
+	// bulk edit or a public route.
+	Password string `json:"password,omitempty"`
 	// HasPoster reports a stored preview sidecar, so a client can fetch the
 	// thumbnail without probing and 404ing per share.
 	HasPoster bool `json:"hasPoster,omitempty"`
@@ -1127,6 +1131,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts.PasswordHash = hash
+	if req.Password != "" {
+		plain := req.Password
+		opts.SealPassword = func(id string) ([]byte, error) { return h.sealPassword(id, hash, plain) }
+	}
 	opts.ExpiresAt = expiryAt(time.Now(), req.ExpiresInSeconds)
 	d, err := h.db.CreateShare(opts)
 	if err != nil {
@@ -1186,7 +1194,12 @@ func (h *handler) getShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, h.resolvedRow(v))
+	out := h.resolvedRow(v)
+	if pw := h.readablePassword(v.Share); pw != "" {
+		out.Password = pw
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // Listing page bounds: an absent/invalid limit gets metadb.DefaultListLimit;

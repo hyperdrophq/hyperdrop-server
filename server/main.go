@@ -688,6 +688,15 @@ func main() {
 	} else if removed > 0 {
 		log.Printf("boot pass: orphan share directories removed: %d", removed)
 	}
+	// A readable password copy that no longer opens beside its row's hash
+	// (the previous release changed or removed the hash, or the copy came
+	// from another server's volume) is cleared once here; until then every
+	// read already treats it as absent.
+	if cleared, err := api.SweepSealed(db, fs.Secret()); err != nil {
+		log.Printf("sealed passwords: %v", err)
+	} else if cleared > 0 {
+		log.Printf("sealed passwords: cleared %d stale", cleared)
+	}
 	// The startup pass runs in the background rather than ahead of the
 	// listener: every step is advisory cleanup that takes the same locks as a
 	// scheduled pass, and blocking the listener on it costs a minute of

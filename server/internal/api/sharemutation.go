@@ -223,6 +223,20 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	opts, actions := req.options(newName, passwordHash, now)
+	// A batch bcrypts once and seals per share here, each copy bound to its
+	// share's id and to the hash written beside it.
+	if req.Password != nil && *req.Password != "" {
+		sealed, err := h.sealPassword(v.ID, passwordHash, *req.Password)
+		if err != nil {
+			return shareView{}, err
+		}
+		opts.PasswordSealed = sealed
+		for i := range actions {
+			if actions[i].Kind == metadb.ScheduledPassword {
+				actions[i].PasswordSealed = sealed
+			}
+		}
+	}
 	// The flag says how a listing page draws the share: a folder mark for a
 	// share that holds a tree, a file mark for one file. Sources that hold a
 	// folder, several sources (each listing under its own name) and an
