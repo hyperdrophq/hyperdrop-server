@@ -43,7 +43,6 @@ func TestTheLockoutIsPerVisitorBehindAProxy(t *testing.T) {
 		"HYPERDROP_BEHIND_NAT=1",
 		"HYPERDROP_ACME_CA=https://localhost:14000/dir",
 		"HYPERDROP_ACME_CA_CERT="+root,
-		"HYPERDROP_ACME_PROFILE=",
 		"HYPERDROP_HTTP_ADDR=:5002",
 		"HYPERDROP_HTTPS_ADDR=:5001",
 		// The proxy sits on this box: listed explicitly, as nothing is

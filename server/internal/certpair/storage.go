@@ -18,7 +18,7 @@ const certsPrefix = "certificates"
 //
 // Two facts about Let's Encrypt make it necessary. It byte-sorts the SAN set
 // of every certificate it issues, discarding the order the request asked for,
-// and the `shortlived` profile this server pins emits no Common Name. So the
+// and the profiles this server orders under emit no Common Name. So the
 // FIRST name on a cached certificate covering `<domain>` and `files.<domain>`
 // is whichever of the two sorts first, which is the file origin for every
 // domain that does not begin with a digit or with `a` to `e`. CertMagic

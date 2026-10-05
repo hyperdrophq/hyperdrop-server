@@ -31,7 +31,7 @@ import (
 // cannot answer for another.
 const maintenanceDomain = "zulu.example.com"
 
-// pebbleCertLifetime is the validity period of the default profile in
+// pebbleCertLifetime is the validity period of the tlsserver profile in
 // test/pebble/pebble-config.json, and this constant and that file have to
 // agree. Pebble issues notAfter one second short of the period and does not
 // backdate notBefore.
@@ -125,7 +125,6 @@ func TestTheRealServerRenewsThePairThroughBackgroundMaintenance(t *testing.T) {
 		"HYPERDROP_BEHIND_NAT=1",
 		"HYPERDROP_ACME_CA="+pebbleDirectory,
 		"HYPERDROP_ACME_CA_CERT="+root,
-		"HYPERDROP_ACME_PROFILE=",
 		"HYPERDROP_HTTP_ADDR=:5002",
 		"HYPERDROP_HTTPS_ADDR=:5001",
 	)
@@ -256,7 +255,7 @@ func seedFileOriginFirstCertificate(t *testing.T, dataDir, pebbleRoot string) *x
 		SubjectTransformer: managed.Subject,
 		Logger:             certmagic.Default.Logger,
 	})
-	acmeIssuer := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{
+	template := certmagic.ACMEIssuer{
 		CA:           pebbleDirectory,
 		TestCA:       pebbleDirectory,
 		Agreed:       true,
@@ -266,10 +265,14 @@ func seedFileOriginFirstCertificate(t *testing.T, dataDir, pebbleRoot string) *x
 		// the caller waits for it to be free again afterwards.
 		AltHTTPPort:             5002,
 		DisableTLSALPNChallenge: true,
+		Profile:                 certpair.DomainProfile,
 		Logger:                  certmagic.Default.Logger,
-	})
+	}
+	acmeIssuer := certmagic.NewACMEIssuer(cfg, template)
+	template.Profile = certpair.IPProfile
+	ipIssuer := certmagic.NewACMEIssuer(cfg, template)
 	cfg.Issuers = []certmagic.Issuer{
-		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, keys, api.ShareHost),
+		certpair.NewPairIssuer(boulderOrdering{inner: acmeIssuer, keys: keys}, ipIssuer, keys, api.ShareHost),
 	}
 
 	managed.Add(maintenanceDomain)

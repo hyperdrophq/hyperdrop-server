@@ -13,6 +13,17 @@ import (
 	"golang.org/x/net/idna"
 )
 
+// The Let's Encrypt profiles this server orders under. A domain certificate
+// lives 45 days; Let's Encrypt issues an IP address only under shortlived,
+// which lives 160 hours and so leaves about two days to recover a failed
+// renewal. Neither profile emits a Common Name, which FileOriginAlias depends
+// on: under classic the leaf would carry one and its first name would no
+// longer be the alphabetically first SAN.
+const (
+	DomainProfile = "tlsserver"
+	IPProfile     = "shortlived"
+)
+
 // PairIssuer widens the certificate signing request CertMagic hands it so one
 // certificate carries an app domain and its file origin together.
 //
@@ -24,18 +35,29 @@ import (
 // delegated narrow. The one CSR that passes through untouched is the IP
 // certificate, which carries no DNS name and names no origin to pair with.
 //
+// It also picks the issuer: a request naming an IP address goes to ips (the
+// IPProfile issuer), everything else to domains (the DomainProfile issuer).
+// The two must share one CA and account, since every certificate is stored
+// under domains' IssuerKey.
+//
 // The file origin is derived per request from fileOrigin rather than fixed at
 // construction, so one PairIssuer instance covers every domain this process
 // ever manages: the boot domain, a free name claimed at runtime and a domain
 // set through the API.
 type PairIssuer struct {
-	inner      certmagic.Issuer
+	domains    certmagic.Issuer
+	ips        certmagic.Issuer
 	keys       *KeyRecorder
 	fileOrigin func(string) string
 }
 
-func NewPairIssuer(inner certmagic.Issuer, keys *KeyRecorder, fileOrigin func(string) string) *PairIssuer {
-	return &PairIssuer{inner: inner, keys: keys, fileOrigin: fileOrigin}
+// NewPairIssuer panics when domains and ips answer different IssuerKeys: an
+// IP certificate would be stored where its own issuer never looks.
+func NewPairIssuer(domains, ips certmagic.Issuer, keys *KeyRecorder, fileOrigin func(string) string) *PairIssuer {
+	if domains.IssuerKey() != ips.IssuerKey() {
+		panic(fmt.Sprintf("certpair: the domain issuer %q and the IP issuer %q must share one CA", domains.IssuerKey(), ips.IssuerKey()))
+	}
+	return &PairIssuer{domains: domains, ips: ips, keys: keys, fileOrigin: fileOrigin}
 }
 
 // normalizeToASCII converts a domain to its punycode ASCII form.
@@ -50,13 +72,16 @@ func normalizeToASCII(domain string) string {
 	return ascii
 }
 
-// IssuerKey is the inner issuer's, so certificates land on the storage paths
+// IssuerKey is the domain issuer's, so certificates land on the storage paths
 // CertMagic would have used anyway.
-func (p *PairIssuer) IssuerKey() string { return p.inner.IssuerKey() }
+func (p *PairIssuer) IssuerKey() string { return p.domains.IssuerKey() }
 
 func (p *PairIssuer) Issue(ctx context.Context, csr *x509.CertificateRequest) (*certmagic.IssuedCertificate, error) {
-	if len(csr.DNSNames) != 1 || len(csr.IPAddresses) != 0 {
-		return p.inner.Issue(ctx, csr)
+	if len(csr.IPAddresses) != 0 {
+		return p.ips.Issue(ctx, csr)
+	}
+	if len(csr.DNSNames) != 1 {
+		return p.domains.Issue(ctx, csr)
 	}
 	name, file, ok := p.pair(csr.DNSNames[0])
 	if !ok {
@@ -70,13 +95,13 @@ func (p *PairIssuer) Issue(ctx context.Context, csr *x509.CertificateRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	return p.inner.Issue(ctx, wider)
+	return p.domains.Issue(ctx, wider)
 }
 
 // PreCheck gives the inner issuer both names, so a solver that verifies
 // reachability checks the file origin too.
 func (p *PairIssuer) PreCheck(ctx context.Context, names []string, interactive bool) error {
-	prechecker, ok := p.inner.(certmagic.PreChecker)
+	prechecker, ok := p.issuerFor(names).(certmagic.PreChecker)
 	if !ok {
 		return nil
 	}
@@ -91,11 +116,23 @@ func (p *PairIssuer) PreCheck(ctx context.Context, names []string, interactive b
 // either, that is reported as an error so CertMagic logs and moves on the
 // same way it would for any other issuer with nothing to offer here.
 func (p *PairIssuer) GetRenewalInfo(ctx context.Context, cert certmagic.Certificate) (acme.RenewalInfo, error) {
-	ariGetter, ok := p.inner.(certmagic.RenewalInfoGetter)
+	inner := p.issuerFor(cert.Names)
+	ariGetter, ok := inner.(certmagic.RenewalInfoGetter)
 	if !ok {
-		return acme.RenewalInfo{}, fmt.Errorf("certpair: inner issuer %s does not support ACME renewal info", p.inner.IssuerKey())
+		return acme.RenewalInfo{}, fmt.Errorf("certpair: inner issuer %s does not support ACME renewal info", inner.IssuerKey())
 	}
 	return ariGetter.GetRenewalInfo(ctx, cert)
+}
+
+// issuerFor answers the issuer for a request naming names: ips when any of
+// them is an IP address, domains otherwise.
+func (p *PairIssuer) issuerFor(names []string) certmagic.Issuer {
+	for _, name := range names {
+		if net.ParseIP(name) != nil {
+			return p.ips
+		}
+	}
+	return p.domains
 }
 
 func (p *PairIssuer) expand(names []string) []string {
@@ -110,9 +147,13 @@ func (p *PairIssuer) expand(names []string) []string {
 }
 
 // pair answers name's normalized form and its file origin, and false when
-// there is nothing to pair: fileOrigin answers empty (no file origin, e.g. an
-// empty domain) or the domain itself.
+// there is nothing to pair: name is an IP address (the IP certificate has no
+// file origin), or fileOrigin answers empty (no file origin, e.g. an empty
+// domain) or the domain itself.
 func (p *PairIssuer) pair(rawName string) (name, file string, ok bool) {
+	if net.ParseIP(rawName) != nil {
+		return "", "", false
+	}
 	name = normalizeToASCII(rawName)
 	file = normalizeToASCII(p.fileOrigin(name))
 	if file == "" || file == name {

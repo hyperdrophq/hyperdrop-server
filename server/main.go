@@ -2,8 +2,9 @@
 //
 // TLS modes:
 //   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
-//     short-lived (160 h) Let's Encrypt IP certificates; :80 serves the ACME
-//     HTTP-01 challenge, /api/health, and a redirect to https.
+//     Let's Encrypt certificates (45 days for the domain, 160 h for the IP,
+//     the only lifetime Let's Encrypt issues an IP address under); :80 serves
+//     the ACME HTTP-01 challenge, /api/health, and a redirect to https.
 //   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80): private
 //     or LAN installs, or behind a TLS-terminating proxy.
 //
@@ -54,7 +55,7 @@ import (
 	"hyperdrop/server/internal/updatesig"
 )
 
-const version = "1.2.3"
+const version = "1.2.4"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN, never for
@@ -807,10 +808,7 @@ func main() {
 		&certmagic.FileStorage{Path: certPath}, managed)
 	certmagic.DefaultACME.Agreed = true
 	certmagic.DefaultACME.Email = os.Getenv("HYPERDROP_ACME_EMAIL")
-	certmagic.DefaultACME.Profile = "shortlived"
-	if profile, set := os.LookupEnv("HYPERDROP_ACME_PROFILE"); set {
-		certmagic.DefaultACME.Profile = profile
-	}
+	certmagic.DefaultACME.Profile = certpair.DomainProfile
 	// Test hook: point ACME at a private CA (e.g. Pebble) instead of Let's
 	// Encrypt. Both CA and TestCA are set to the override: certmagic retries
 	// a failed order against TestCA, so leaving it at its Let's Encrypt
@@ -886,11 +884,15 @@ func main() {
 	magic := certmagic.NewDefault()
 	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
 	bootstrapTLS.observe(publicIP)
-	acme := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
+	domainACME := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
+	ipTemplate := certmagic.DefaultACME
+	ipTemplate.Profile = certpair.IPProfile
+	ipACME := certmagic.NewACMEIssuer(magic, ipTemplate)
 	// One PairIssuer instance serves every domain this process ever manages:
 	// the boot domain, a free name claimed at runtime and a domain set through
-	// the API all widen through it.
-	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(acme, keys, api.ShareHost)}
+	// the API all widen through it, and it sends the IP certificate to the one
+	// issuer ordering the profile Let's Encrypt issues an IP address under.
+	certmagic.Default.Issuers = []certmagic.Issuer{certpair.NewPairIssuer(domainACME, ipACME, keys, api.ShareHost)}
 	magic.Issuers = certmagic.Default.Issuers
 
 	// manage is the one way a domain enters certificate management, so it is
@@ -987,7 +989,10 @@ func main() {
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})
-	httpSrv := newServer(bc.HTTPAddr, acme.HTTPChallengeHandler(httpMux))
+	// CertMagic keeps every pending challenge in one process-wide table read
+	// through the shared config, so the domain issuer's handler answers the
+	// IP issuer's challenges as well.
+	httpSrv := newServer(bc.HTTPAddr, domainACME.HTTPChallengeHandler(httpMux))
 
 	tlsConfig := magic.TLSConfig()
 	tlsConfig.GetCertificate = bootstrapTLS.GetCertificate
