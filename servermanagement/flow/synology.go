@@ -35,7 +35,10 @@ const SynologyDSMNote = "On DSM 6 only, first open Package Center, Settings, Gen
 
 // SynologyTerminalHelp introduces SynologyTerminalInstall, the fallback for
 // a Package Center that refuses the file.
-const SynologyTerminalHelp = "Turn on SSH once in Control Panel, Terminal & SNMP, sign in to the NAS as an administrator, put your own password in the first line and the .spk file's name, then run both lines."
+const SynologyTerminalHelp = "Turn on SSH once in Control Panel, Terminal & SNMP, sign in to the NAS as an administrator and cd into the folder holding the .spk file. " +
+	"Put your own password and the .spk file's name in the first line, then run both lines. " +
+	"Type the password only in the NAS terminal: never paste it into a chat or share it. " +
+	`A ' in the password must be written as '\'' (a password without one is simpler).`
 
 // SynologyTerminalInstall is the fallback when Package Center refuses the
 // .spk: synopkg passes the caller's environment to the package's scripts,

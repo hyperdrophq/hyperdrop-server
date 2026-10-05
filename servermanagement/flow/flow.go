@@ -1782,7 +1782,7 @@ func (f *Flow) renderSynology(s *Screen) {
 		}
 		s.Fields = append(f.addressFields(), []Field{
 			{ID: "publicIP", Kind: KindText, Label: "Public IPv4", Value: f.publicIP, Error: f.errs["publicIP"], Help: ipHelp},
-			{ID: "adminUser", Kind: KindText, Label: "Administrator username", Value: f.adminTyped, Error: f.errs["adminUser"],
+			{ID: "adminUser", Kind: KindText, Label: "Admin username", Value: f.adminTyped, Error: f.errs["adminUser"],
 				Help: "The Admin username you type into the NAS's install wizard. You sign in with it next."},
 		}...)
 		s.Actions = append(f.backHome(), Action{ID: "check-name", Label: "Check availability", Enter: true},
@@ -1822,7 +1822,7 @@ func (f *Flow) renderSynology(s *Screen) {
 		}
 		s.Fields = []Field{
 			{ID: "server", Kind: KindText, Label: "Server", Value: f.signinServer, Error: f.errs["server"], Help: serverHelp},
-			{ID: "user", Kind: KindText, Label: "Administrator username", Value: f.signinUser, Error: f.errs["user"]},
+			{ID: "user", Kind: KindText, Label: "Admin username", Value: f.signinUser, Error: f.errs["user"]},
 			{ID: "password", Kind: KindSecret, Label: "Admin password", Error: f.errs["password"],
 				Help: "The password you chose in the install wizard."},
 		}

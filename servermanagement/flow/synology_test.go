@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"context"
 	"net/url"
 	"reflect"
 	"strings"
@@ -132,5 +133,36 @@ func TestSynologyTerminalInstall(t *testing.T) {
 	got = SynologyTerminalInstall("carol", "", "alice")
 	if got[0] != "sudo wizard_admin_user=carol wizard_admin_password='your password' wizard_ddns_name=alice /usr/syno/bin/synopkg install hyperdrop.spk" {
 		t.Fatalf("%q", got[0])
+	}
+}
+
+// The NAS screens name the account the way the DSM install wizard does
+// ("Admin username"), and the terminal fallback says where to run it, that
+// the password is typed only into the NAS's own terminal, and what a quote
+// in it needs.
+func TestSynologyScreensSpeakTheWizardsWords(t *testing.T) {
+	for _, want := range []string{"cd into the folder holding the .spk",
+		"Type the password only in the NAS terminal", "never paste it into a chat",
+		`'\''`} {
+		if !strings.Contains(SynologyTerminalHelp, want) {
+			t.Errorf("SynologyTerminalHelp is missing %q: %s", want, SynologyTerminalHelp)
+		}
+	}
+	fk := okFake()
+	fk.publicIP = "198.51.100.7"
+	rec := &recorder{}
+	f := New(Synology, fk, rec.emit, nil)
+	f.Start(context.Background())
+	if l := field(rec.last(), "adminUser").Label; l != "Admin username" {
+		t.Errorf("nas-domain adminUser label %q", l)
+	}
+	f.Act(context.Background(), Input{Action: "continue", Values: map[string]string{"kind": "free", "name": "mynas", "publicIP": "198.51.100.7", "adminUser": "admin"}})
+	if h := field(rec.last(), "terminal").Help; h != SynologyTerminalHelp {
+		t.Errorf("terminal help %q", h)
+	}
+	f.Act(context.Background(), Input{Action: "continue"})
+	s := rec.last()
+	if s.Screen != "nas-signin" || field(s, "user").Label != "Admin username" {
+		t.Errorf("%q user label %q", s.Screen, field(s, "user").Label)
 	}
 }
