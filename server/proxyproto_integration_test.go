@@ -46,6 +46,9 @@ func TestTheLockoutIsPerVisitorBehindAProxy(t *testing.T) {
 		"HYPERDROP_ACME_PROFILE=",
 		"HYPERDROP_HTTP_ADDR=:5002",
 		"HYPERDROP_HTTPS_ADDR=:5001",
+		// The proxy sits on this box: listed explicitly, as nothing is
+		// trusted implicitly.
+		"HYPERDROP_TRUSTED_PROXIES=127.0.0.1",
 	)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -53,9 +56,24 @@ func TestTheLockoutIsPerVisitorBehindAProxy(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 
-	// Pebble validated over the host gateway with no header: an untrusted
-	// peer without a header is served as before.
-	waitForLeaf(t, "localhost:5001", domain)
+	// Pebble validates over the host gateway with no header: an unlisted
+	// peer without a header is served as before, so a certificate arrives.
+	waitForProxiedLeaf(t, domain)
+
+	// Port 80 is not wrapped: the boot self-check and the provisioner reach
+	// /api/health over loopback with no header even with 127.0.0.1 listed.
+	resp, err := http.Get("http://127.0.0.1:5002/api/health")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("plain-HTTP health over loopback: %v %v", resp, err)
+	}
+	resp.Body.Close()
+
+	// The listed proxy must send a header: without one HTTPS refuses.
+	if c, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", "127.0.0.1:5001",
+		&tls.Config{ServerName: domain, InsecureSkipVerify: true}); err == nil {
+		c.Close()
+		t.Fatal("a listed peer completed TLS without a PROXY header")
+	}
 
 	login := func(src, password string) int {
 		t.Helper()
@@ -97,4 +115,38 @@ func TestTheLockoutIsPerVisitorBehindAProxy(t *testing.T) {
 		t.Fatalf("another visitor behind the same proxy answered %d, want 200: the lockout is shared", code)
 	}
 	t.Log("198.51.100.1 is locked out; 198.51.100.2 behind the same proxy signs in")
+
+	if cmd.ProcessState != nil {
+		t.Fatalf("the server exited: %v", cmd.ProcessState)
+	}
+}
+
+// waitForProxiedLeaf waits for the domain's certificate, dialling the way the
+// listed proxy does (a PROXY v2 header, then TLS), since a header-less
+// loopback dial is refused.
+func waitForProxiedLeaf(t *testing.T, domain string) {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		raw, err := net.DialTimeout("tcp", "127.0.0.1:5001", 5*time.Second)
+		if err == nil {
+			raw.SetDeadline(time.Now().Add(5 * time.Second))
+			raw.Write(proxyV2("198.51.100.200:1"))
+			c := tls.Client(raw, &tls.Config{ServerName: domain, InsecureSkipVerify: true})
+			err = c.Handshake()
+			if err == nil {
+				certs := c.ConnectionState().PeerCertificates
+				raw.Close()
+				if len(certs) > 0 && len(certs[0].DNSNames) > 0 {
+					return
+				}
+			} else {
+				raw.Close()
+			}
+		}
+		lastErr = err
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("no certificate for %s within the deadline, last error: %v", domain, lastErr)
 }

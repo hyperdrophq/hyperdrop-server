@@ -97,8 +97,9 @@ type bootConfig struct {
 	LiveShareGrace  time.Duration
 	AbandonedWindow time.Duration
 	// TrustedProxies (HYPERDROP_TRUSTED_PROXIES, comma-separated addresses
-	// and CIDR prefixes) are the peers whose PROXY header the listeners
-	// believe; loopback is always among them. See proxyproto.go.
+	// and CIDR prefixes) are the peers whose PROXY header the HTTPS listener
+	// requires and believes; empty turns PROXY protocol off. Nothing is
+	// trusted implicitly, loopback included. See proxyproto.go.
 	TrustedProxies []netip.Prefix
 }
 
@@ -628,8 +629,9 @@ func main() {
 	}
 	publicIP := bc.PublicIP
 	httpAddr := bc.HTTPAddr
-	if extra := nonLoopbackProxies(bc.TrustedProxies); len(extra) > 0 {
-		log.Printf("accepting PROXY headers from loopback and %s", strings.Join(extra, ", "))
+	if len(bc.TrustedProxies) > 0 {
+		log.Printf("HTTPS requires a PROXY header from %s and refuses one from anyone else",
+			joinPrefixes(bc.TrustedProxies))
 	}
 	domainName := bc.Domain
 
@@ -786,14 +788,12 @@ func main() {
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
 			version, httpAddr)
+		// Not proxy-wrapped: the boot self-check dials this one listener
+		// over loopback with no header, and a development server has no
+		// HTTPS listener for a proxy to sit in front of.
 		srv := newServer(httpAddr, mux)
-		devLn, err := net.Listen("tcp", httpAddr)
-		if err != nil {
-			log.Fatalf("listen %s: %v", httpAddr, err)
-		}
-		devLn = wrapProxyListener(devLn, bc.TrustedProxies)
 		go bootSelfCheck(httpAddr)
-		serveUntilShutdown(ctx, mux.Drain, serverRun{srv, func() error { return srv.Serve(devLn) }})
+		serveUntilShutdown(ctx, mux.Drain, serverRun{srv, srv.ListenAndServe})
 		return
 	}
 	subject := domainName
@@ -993,7 +993,8 @@ func main() {
 	tlsConfig.GetCertificate = bootstrapTLS.GetCertificate
 	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
 	// The PROXY header precedes the TLS ClientHello, so the proxy listener
-	// sits BELOW TLS: TCP, then PROXY, then TLS.
+	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
+	// (proxyproto.go says why).
 	tcpLn, err := net.Listen("tcp", bc.HTTPSAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
@@ -1006,7 +1007,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
 	}
-	httpLn = wrapProxyListener(httpLn, bc.TrustedProxies)
 	tlsSrv := newServer("", mux)
 	go bootSelfCheck(bc.HTTPAddr)
 	if dom.ReprobeNAT != nil {
