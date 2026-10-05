@@ -474,6 +474,13 @@ func TestAMissingTileIsNotFound(t *testing.T) {
 	}
 }
 
+func TestHealthAdvertisesReadablePassword(t *testing.T) {
+	rec := doReq(t, newTestAPI(t), "GET", "/api/health", "", "")
+	if !strings.Contains(rec.Body.String(), `"readablePassword"`) {
+		t.Fatalf("features: %s", rec.Body)
+	}
+}
+
 func TestHealthAdvertisesOwnerThumbs(t *testing.T) {
 	rec := doReq(t, newTestAPI(t), "GET", "/api/health", "", "")
 	if !strings.Contains(rec.Body.String(), `"ownerThumbs"`) {
