@@ -897,12 +897,59 @@ func main() {
 	}
 
 	updater.Connected = dom.Adopt
+	// Behind NAT the router is the only thing that knows whether inbound
+	// traffic can ever arrive, so classify the NAT above it (the router's
+	// UPnP WAN address against the names service's observed egress IP), and
+	// ask the names service to dial our public 443 and 80 and say what
+	// answered. Async and advisory: an unreachable router, resolver or
+	// registry reports nothing. Set before the bootstrap goroutine below
+	// starts, which calls it once its certificate is managed.
+	if bc.BehindNAT {
+		dom.ReprobeNAT = func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			router, _ := netprobe.RouterExternalIP(ctx)
+			public, _ := namesClient.PublicIPv4(ctx)
+			dom.SetNAT(netprobe.Verdict(router, public))
+			// What the router's forwards actually do, seen from outside. An
+			// older registry or a failed check leaves the last verdict alone.
+			if obs, err := namesClient.Ports(ctx, dom.Current()); err == nil {
+				own := fs.ServerID()
+				dom.SetPorts(domain.Ports{
+					HTTPS: netprobe.PortVerdict(obs.HTTPS.Answer, obs.HTTPS.ServerID, own),
+					HTTP:  netprobe.PortVerdict(obs.HTTP.Answer, obs.HTTP.ServerID, own),
+				})
+			}
+		}
+		go func() {
+			dom.ReprobeNAT()
+			// A user who fixes the router sees the warning go away without
+			// a restart; a check is one small request to the registry.
+			t := time.NewTicker(30 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					dom.ReprobeNAT()
+				}
+			}
+		}()
+	}
+
 	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
 		go bootstrapIPCertificate(ctx, 30*time.Second, ddns.TickInterval, namesClient.PublicIPv4, func(ip string) error {
 			if err := manage(ctx, []string{ip}); err != nil {
 				return err
 			}
 			bootstrapTLS.observe(ip)
+			// The port check's 443 dial answers "unknown" until a
+			// certificate serves, so re-check now rather than at the next
+			// 30-minute tick. Async: bootstrap never waits on it.
+			if dom.ReprobeNAT != nil {
+				go dom.ReprobeNAT()
+			}
 			return nil
 		})
 	}
@@ -924,21 +971,6 @@ func main() {
 		if err := dom.Manage(ddns.FQDN(st.Name)); err != nil {
 			log.Printf("ddns: keeping a certificate for %s: %v", ddns.FQDN(st.Name), err)
 		}
-	}
-
-	// Behind NAT the router is the only thing that knows whether inbound
-	// traffic can ever arrive, so classify the NAT above it (the router's
-	// UPnP WAN address against the names service's observed egress IP). Async and
-	// advisory: an unreachable router or resolver reports nothing.
-	if bc.BehindNAT {
-		dom.ReprobeNAT = func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			router, _ := netprobe.RouterExternalIP(ctx)
-			public, _ := namesClient.PublicIPv4(ctx)
-			dom.SetNAT(netprobe.Verdict(router, public))
-		}
-		go dom.ReprobeNAT()
 	}
 
 	// :80 serves the ACME challenge, health and the redirect to https.

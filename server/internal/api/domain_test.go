@@ -182,4 +182,24 @@ func TestDomainStatusOmitsEmptyDiagnostics(t *testing.T) {
 	if _, ok := raw["nat"]; ok {
 		t.Fatal("nat must be omitted when never probed")
 	}
+	if _, ok := raw["ports"]; ok {
+		t.Fatal("ports must be omitted when never probed")
+	}
+}
+
+func TestDomainStatusCarriesPorts(t *testing.T) {
+	h, dom := newDomainAPI(t, "")
+	dom.BehindNAT = true
+	dom.SetPorts(domain.Ports{HTTPS: "taken", HTTP: "ok"})
+	rec := doReq(t, h, "GET", "/api/domain", testToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("GET = %d body %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Ports map[string]string `json:"ports"`
+	}
+	unmarshal(t, rec, &out)
+	if len(out.Ports) != 2 || out.Ports["https"] != "taken" || out.Ports["http"] != "ok" {
+		t.Fatalf("ports = %v (%s)", out.Ports, rec.Body)
+	}
 }

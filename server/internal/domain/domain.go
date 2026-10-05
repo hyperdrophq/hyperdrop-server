@@ -61,6 +61,7 @@ type Manager struct {
 	current string
 	certs   map[string]CertState
 	nat     string
+	ports   *Ports
 }
 
 // CertState is one certificate subject's lifecycle as CertMagic reported it:
@@ -263,6 +264,36 @@ func (m *Manager) SetNAT(v string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nat = v
+}
+
+// Ports is the names service's dial back to this server's public address:
+// one netprobe.PortVerdict per port.
+type Ports struct {
+	HTTPS string `json:"https"`
+	HTTP  string `json:"http"`
+}
+
+// SetPorts records the port check's verdicts.
+func (m *Manager) SetPorts(p Ports) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ports = &p
+}
+
+// Ports answers the last verdict; false = never probed.
+func (m *Manager) Ports() (Ports, bool) {
+	if m == nil {
+		return Ports{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ports == nil {
+		return Ports{}, false
+	}
+	return *m.ports, true
 }
 
 func (m *Manager) NAT() string {

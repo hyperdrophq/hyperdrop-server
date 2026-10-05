@@ -201,3 +201,24 @@ func TestReleaseUsesTheBearerAndClassifiesACompletedRelease(t *testing.T) {
 		t.Fatalf("method %q auth %q error %v", gotMethod, gotAuth, err)
 	}
 }
+
+func TestPortsReadsTheNamesObservation(t *testing.T) {
+	var gotHost string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.URL.Query().Get("host")
+		w.Write([]byte(`{"ip":"203.0.113.9","https":{"answer":"hyperdrop","serverID":"s1"},"http":{"answer":"other"}}`))
+	}))
+	defer srv.Close()
+	got, err := (&Client{BaseURL: srv.URL}).Ports(context.Background(), "share.example.com")
+	if err != nil || got.HTTPS != (PortObservation{"hyperdrop", "s1"}) || got.HTTP.Answer != "other" || gotHost != "share.example.com" {
+		t.Fatalf("Ports = %+v, %v, host %q", got, err, gotHost)
+	}
+}
+
+func TestPortsOnOldRegistryIsSilent(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	if _, err := (&Client{BaseURL: srv.URL}).Ports(context.Background(), ""); err == nil {
+		t.Fatal("a 404 must be an error the caller turns into no verdict")
+	}
+}
