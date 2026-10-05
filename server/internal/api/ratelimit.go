@@ -115,8 +115,12 @@ func (l *pwLimiter) success(ip string) {
 	delete(l.byIP, ip)
 }
 
-// clientIP is the per-connection peer address (no proxy sits in front of the
-// server in this architecture; Docker's DNAT preserves source addresses).
+// clientIP is the per-connection peer address: the TCP peer, or, on HTTPS,
+// the source of the PROXY header a proxy listed in HYPERDROP_TRUSTED_PROXIES
+// is required to send (the listener rewrites RemoteAddr below net/http,
+// server/proxyproto.go; any other peer's header refuses the connection, and
+// nothing is trusted unlisted, loopback included). Docker's DNAT preserves
+// source addresses.
 func clientIP(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host

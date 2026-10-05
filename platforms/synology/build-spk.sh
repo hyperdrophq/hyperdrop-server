@@ -85,6 +85,10 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     # path; anywhere else it uninstalls without asking.
     tar -tf "$spk" | grep -q '^WIZARD_UIFILES/uninstall_uifile$' \
         || { echo "$spk: no WIZARD_UIFILES/uninstall_uifile" >&2; exit 1; }
+    # preinst is what refuses a fresh install the server cannot start from;
+    # without it an empty wizard installs a package that never starts.
+    tar -tf "$spk" | grep -q '^scripts/preinst$' \
+        || { echo "$spk: no scripts/preinst" >&2; exit 1; }
     v=$(mktemp -d)
     tar -xf "$spk" -C "$v"
     tar -xzf "$v/package.tgz" -C "$v" ./bin/hyperdrop-server

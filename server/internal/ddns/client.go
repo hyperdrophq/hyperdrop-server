@@ -116,6 +116,51 @@ func (u *Updater) Available(ctx context.Context, name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(res.Body, 64<<10))
 }
 
+// PortObservation is what answered one public port when the names service
+// dialled it: answer is hyperdrop|other|none|unknown, serverID set only with
+// hyperdrop.
+type PortObservation struct {
+	Answer   string `json:"answer"`
+	ServerID string `json:"serverID"`
+}
+
+type PortsObservation struct {
+	// IP is the address the names service dialled: the one this check
+	// left from, which a custom domain may or may not point at.
+	IP    string          `json:"ip"`
+	HTTPS PortObservation `json:"https"`
+	HTTP  PortObservation `json:"http"`
+}
+
+// Ports asks the names service to dial this server's public address on 443
+// and 80 and say what answered. host, when set, is our domain, sent so a
+// reverse proxy in front routes the check like a visitor. Advisory: any
+// error, including an older registry's 404, means no information.
+func (c *Client) Ports(ctx context.Context, host string) (PortsObservation, error) {
+	u := c.base() + "/v1/ports"
+	if host != "" {
+		u += "?host=" + url.QueryEscape(host)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return PortsObservation{}, err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return PortsObservation{}, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != http.StatusOK {
+		return PortsObservation{}, fmt.Errorf("ddns: the names service answered %d to a port check", resp.StatusCode)
+	}
+	var out PortsObservation
+	if err := json.Unmarshal(body, &out); err != nil {
+		return PortsObservation{}, fmt.Errorf("ddns: unreadable port check: %w", err)
+	}
+	return out, nil
+}
+
 // PublicIPv4 asks the HyperDrop-operated names service what address reached
 // it. The value is observation only: update still sends no address and the
 // service independently observes the authenticated heartbeat's connection.

@@ -1782,8 +1782,8 @@ func (f *Flow) renderSynology(s *Screen) {
 		}
 		s.Fields = append(f.addressFields(), []Field{
 			{ID: "publicIP", Kind: KindText, Label: "Public IPv4", Value: f.publicIP, Error: f.errs["publicIP"], Help: ipHelp},
-			{ID: "adminUser", Kind: KindText, Label: "Administrator username", Value: f.adminTyped, Error: f.errs["adminUser"],
-				Help: "The administrator you name in the NAS's install wizard. You sign in with it next."},
+			{ID: "adminUser", Kind: KindText, Label: "Admin username", Value: f.adminTyped, Error: f.errs["adminUser"],
+				Help: "The Admin username you type into the NAS's install wizard. You sign in with it next."},
 		}...)
 		s.Actions = append(f.backHome(), Action{ID: "check-name", Label: "Check availability", Enter: true},
 			Action{ID: "continue", Label: "Continue", Primary: true})
@@ -1797,21 +1797,21 @@ func (f *Flow) renderSynology(s *Screen) {
 			s.Records = SynologyRecords(f.nasDomain, f.publicIP)
 		}
 		s.Fields = append(s.Fields,
-			Field{ID: "package", Kind: KindNote, Label: "On your Synology",
-				Value: "Open the package page. For automatic model detection, add " + SynologyPackageSource +
-					" as a Package Source in Package Center; DSM selects the exact generation and CPU build and offers future updates there."},
 			Field{ID: "download", Kind: KindNote, Label: "Package page", Value: SynologyDownloadURL},
 			Field{ID: "dsm", Kind: KindNote, Label: "Install the package", Value: SynologyDSMNote},
+			Field{ID: "terminal", Kind: KindCode, Label: "If Package Center refuses the file, install from a terminal",
+				Value: strings.Join(SynologyTerminalInstall(f.form.AdminUser, f.nasDomain, name), "\n"),
+				Help:  SynologyTerminalHelp},
 			Field{ID: "wizard", Kind: KindNote, Label: "In the install wizard",
-				Value: SynologyWizardSummary(f.nasDomain, name) + " Administrator username: " + f.form.AdminUser + "."})
+				Value: SynologyWizardSummary(f.form.AdminUser, f.nasDomain, name)})
 		if name != "" {
 			s.Fields = append(s.Fields, Field{ID: "reserve", Kind: KindNote, Label: "",
 				Value: "Typing " + name + " into the wizard does not reserve it: the name is registered when the NAS finishes booting."})
 		}
 		s.Fields = append(s.Fields,
 			Field{ID: "forwards", Kind: KindCode, Label: "On your router, forward",
-				Value: strings.Join(SynologyForwardRules(SynologyHTTPPort, SynologyHTTPSPort), "\n"),
-				Help:  "The HTTPS certificate is issued once the address and the 443 forward are in place; the first start can take a few minutes."},
+				Value: strings.Join(SynologyForwardRules(SynologyHTTPPort, SynologyHTTPSPort, name != ""), "\n"),
+				Help:  SynologyForwardHelp},
 			Field{ID: "folders", Kind: KindNote, Label: "Folders already on the NAS", Value: SynologyLinkedFolderHint})
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "continue", Label: "Continue", Primary: true}}
 	case "nas-signin":
@@ -1822,7 +1822,7 @@ func (f *Flow) renderSynology(s *Screen) {
 		}
 		s.Fields = []Field{
 			{ID: "server", Kind: KindText, Label: "Server", Value: f.signinServer, Error: f.errs["server"], Help: serverHelp},
-			{ID: "user", Kind: KindText, Label: "Administrator username", Value: f.signinUser, Error: f.errs["user"]},
+			{ID: "user", Kind: KindText, Label: "Admin username", Value: f.signinUser, Error: f.errs["user"]},
 			{ID: "password", Kind: KindSecret, Label: "Admin password", Error: f.errs["password"],
 				Help: "The password you chose in the install wizard."},
 		}

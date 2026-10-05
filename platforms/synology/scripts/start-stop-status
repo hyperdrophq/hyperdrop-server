@@ -59,6 +59,9 @@ start)
     export HYPERDROP_LINKED_SCAN
     export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL HYPERDROP_PLATFORM
     export HYPERDROP_DOMAIN HYPERDROP_DDNS_NAME HYPERDROP_HTTP_ADDR HYPERDROP_HTTPS_ADDR
+    # The wizard's optional proxy address: empty (and every conf written
+    # before the field existed) leaves the PROXY protocol off.
+    export HYPERDROP_TRUSTED_PROXIES
     if [ -f "$SEED" ]; then
         HYPERDROP_ADMIN_PASSWORD=$(cat "$SEED")
         export HYPERDROP_ADMIN_PASSWORD

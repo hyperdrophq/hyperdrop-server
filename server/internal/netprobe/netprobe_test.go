@@ -20,3 +20,20 @@ func TestVerdict(t *testing.T) {
 		}
 	}
 }
+
+func TestPortVerdict(t *testing.T) {
+	cases := []struct{ answer, id, own, want string }{
+		{"hyperdrop", "me", "me", "ok"},
+		{"hyperdrop", "old-nas", "me", "taken"}, // a previous install still holds the forward
+		{"other", "", "me", "taken"},
+		{"none", "", "me", "closed"},
+		{"unknown", "", "me", "unknown"},
+		{"", "", "me", "unknown"},
+		{"something-new", "", "me", "unknown"}, // a newer registry's word is no claim
+	}
+	for _, c := range cases {
+		if got := PortVerdict(c.answer, c.id, c.own); got != c.want {
+			t.Errorf("PortVerdict(%q,%q,%q) = %q, want %q", c.answer, c.id, c.own, got, c.want)
+		}
+	}
+}

@@ -5,34 +5,38 @@
 . "$(dirname "$0")/common"
 mkdir -p "$VAR"
 chmod 700 "$VAR"
-# The wizard offers wizard_domain and wizard_ddns_name as alternatives, but
-# DSM's per-field validators cannot enforce "choose one" across two fields:
-# a value in both would otherwise reach the conf and leave the service
-# refusing to start, with the reason buried in a log file on the NAS. Both
-# are empty on an upgrade, so this never fires then.
+# The wizard's answers were checked by preinst, which refuses a fresh install
+# the server could not start from.
 #
-# The reason goes to SYNOPKG_TEMP_LOGFILE, which is the ONLY channel Package
-# Center reads back: anything this script writes to stderr is discarded, and
-# the installer then shows its own bare "Failed to install the package", which
-# tells the one person who can fix it nothing about what to change.
-if [ -n "$wizard_domain" ] && [ -n "$wizard_ddns_name" ]; then
-    msg="Fill in only one address field: 'Free HyperDrop address' or 'your own domain', not both."
-    echo "$msg" >&2
-    [ -n "$SYNOPKG_TEMP_LOGFILE" ] && echo "$msg" > "$SYNOPKG_TEMP_LOGFILE"
-    exit 1
-fi
 # A fresh install carries wizard answers; an upgrade carries none and must
 # not blank the config it is upgrading under. The wizard offers wizard_domain
 # and wizard_ddns_name as alternatives, so either one being set means a fresh
 # install answered the address question.
+#
+# The proxy field is quoted because a list may hold a space after its commas;
+# preinst admitted only IP addresses and CIDR ranges, so nothing in it can
+# break out of the quotes when start-stop-status sources the conf.
 if [ -n "$wizard_domain" ] || [ -n "$wizard_ddns_name" ]; then
     cat > "$VAR/hyperdrop.conf" <<EOF
 HYPERDROP_DOMAIN=$wizard_domain
 HYPERDROP_DDNS_NAME=$wizard_ddns_name
 HYPERDROP_HTTP_ADDR=:${wizard_http_port:-5080}
 HYPERDROP_HTTPS_ADDR=:${wizard_https_port:-5443}
+HYPERDROP_TRUSTED_PROXIES="$wizard_trusted_proxies"
 EOF
     chmod 600 "$VAR/hyperdrop.conf"
+elif [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] && [ -n "$wizard_trusted_proxies" ] && [ -f "$VAR/hyperdrop.conf" ]; then
+    # INSTALL only: preinst validates the value on INSTALL, and an upgrade carries
+    # no wizard answers, so nothing unvalidated can reach the conf this way.
+    # A reinstall over a kept conf may leave the address empty and still
+    # answer the Proxy address field. That one answer replaces the kept
+    # line (or is added when the conf has none), quoted as above; every
+    # other line stays as it was. An empty field changes nothing.
+    { grep -v '^HYPERDROP_TRUSTED_PROXIES=' "$VAR/hyperdrop.conf" || true
+      printf 'HYPERDROP_TRUSTED_PROXIES="%s"\n' "$wizard_trusted_proxies"
+    } > "$VAR/hyperdrop.conf.new"
+    chmod 600 "$VAR/hyperdrop.conf.new"
+    mv -f "$VAR/hyperdrop.conf.new" "$VAR/hyperdrop.conf"
 fi
 # The admin seeds are one-shot: the first boot's EnsureAdmin consumes them
 # and the start script deletes them once the users dir exists. The username

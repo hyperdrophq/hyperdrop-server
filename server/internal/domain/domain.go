@@ -52,15 +52,16 @@ type Manager struct {
 	Lookup func(ctx context.Context, host string) ([]net.IP, error)
 	// Manage puts a domain under certificate management; nil = no-op.
 	Manage func(domain string) error
-	// ReprobeNAT re-runs the NAT classification; nil = no probe available.
-	// Adopt fires it on its own goroutine so a domain change re-checks the
-	// network it now serves.
+	// ReprobeNAT re-runs the NAT classification and the port check; nil =
+	// no probe available. Adopt and a freshly issued certificate fire it on
+	// its own goroutine so a change re-checks the network it now serves.
 	ReprobeNAT func()
 
 	mu      sync.Mutex
 	current string
 	certs   map[string]CertState
 	nat     string
+	ports   *Ports
 }
 
 // CertState is one certificate subject's lifecycle as CertMagic reported it:
@@ -105,6 +106,11 @@ func (m *Manager) RecordCertEvent(event string, data map[string]any) {
 		m.certs[subject] = CertState{State: "pending", LastAttempt: now}
 	case "cert_obtained":
 		m.certs[subject] = CertState{State: "issued", LastAttempt: now}
+		// A port check's 443 dial reads "unknown" until a certificate
+		// serves, so a fresh one is news for it. Async: it takes m.mu.
+		if m.ReprobeNAT != nil {
+			go m.ReprobeNAT()
+		}
 	case "cert_failed":
 		msg := ""
 		switch e := data["error"].(type) {
@@ -265,6 +271,47 @@ func (m *Manager) SetNAT(v string) {
 	m.nat = v
 }
 
+// Ports is the names service's dial back to this server's public address:
+// one netprobe.PortVerdict per port.
+type Ports struct {
+	HTTPS string `json:"https"`
+	HTTP  string `json:"http"`
+}
+
+// SetPorts records the port check's verdicts.
+func (m *Manager) SetPorts(p Ports) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ports = &p
+}
+
+// ClearPorts forgets the port verdict: a check that cannot speak for how
+// visitors reach this server must not leave an older verdict standing.
+func (m *Manager) ClearPorts() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ports = nil
+}
+
+// Ports answers the last verdict; false = never probed.
+func (m *Manager) Ports() (Ports, bool) {
+	if m == nil {
+		return Ports{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ports == nil {
+		return Ports{}, false
+	}
+	return *m.ports, true
+}
+
 func (m *Manager) NAT() string {
 	if m == nil {
 		return ""
@@ -274,7 +321,9 @@ func (m *Manager) NAT() string {
 	return m.nat
 }
 
-func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
+// resolve looks d up through Lookup (net.DefaultResolver when nil), bounded
+// to 10 s.
+func (m *Manager) resolve(ctx context.Context, d string) ([]net.IP, error) {
 	lookup := m.Lookup
 	if lookup == nil {
 		lookup = func(ctx context.Context, host string) ([]net.IP, error) {
@@ -291,7 +340,25 @@ func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ips, err := lookup(ctx, d)
+	return lookup(ctx, d)
+}
+
+// PointsAt reports whether d resolves to ip; a failed lookup is false.
+func (m *Manager) PointsAt(ctx context.Context, d, ip string) bool {
+	if ip == "" {
+		return false
+	}
+	ips, _ := m.resolve(ctx, d)
+	for _, got := range ips {
+		if got.String() == ip {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
+	ips, err := m.resolve(ctx, d)
 	var got []string
 	for _, ip := range ips {
 		if ip.String() == m.IP {

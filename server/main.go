@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -53,7 +54,7 @@ import (
 	"hyperdrop/server/internal/updatesig"
 )
 
-const version = "1.1.0"
+const version = "1.2.1"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN, never for
@@ -95,6 +96,11 @@ type bootConfig struct {
 	// abandoned-upload window; 0 keeps each package's default.
 	LiveShareGrace  time.Duration
 	AbandonedWindow time.Duration
+	// TrustedProxies (HYPERDROP_TRUSTED_PROXIES, comma-separated addresses
+	// and CIDR prefixes) are the peers whose PROXY header the HTTPS listener
+	// requires and believes; empty turns PROXY protocol off. Nothing is
+	// trusted implicitly, loopback included. See proxyproto.go.
+	TrustedProxies []netip.Prefix
 }
 
 // positiveDuration parses a Go duration override ("45m", "12h"), answering 0
@@ -126,6 +132,11 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
 	bc.BehindNAT = behindNAT
+	trusted, err := parseTrustedProxies(getenv("HYPERDROP_TRUSTED_PROXIES"))
+	if err != nil {
+		return bc, err
+	}
+	bc.TrustedProxies = trusted
 	// A free name IS the domain: <name>.hyperdrop.link. Deriving it here
 	// means origins, certificate subjects and adoption all read one field.
 	if name := getenv("HYPERDROP_DDNS_NAME"); name != "" {
@@ -618,6 +629,10 @@ func main() {
 	}
 	publicIP := bc.PublicIP
 	httpAddr := bc.HTTPAddr
+	if len(bc.TrustedProxies) > 0 {
+		log.Printf("HTTPS requires a PROXY header from %s and refuses one from anyone else",
+			joinPrefixes(bc.TrustedProxies))
+	}
 	domainName := bc.Domain
 
 	db, err := metadb.Open(dataDir)
@@ -773,6 +788,9 @@ func main() {
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
 			version, httpAddr)
+		// Not proxy-wrapped: the boot self-check dials this one listener
+		// over loopback with no header, and a development server has no
+		// HTTPS listener for a proxy to sit in front of.
 		srv := newServer(httpAddr, mux)
 		go bootSelfCheck(httpAddr)
 		serveUntilShutdown(ctx, mux.Drain, serverRun{srv, srv.ListenAndServe})
@@ -825,6 +843,31 @@ func main() {
 	// here is what keeps the ACME order, the storage lock and every
 	// certificate event naming the domain an operator can act on.
 	certmagic.Default.SubjectTransformer = managed.Subject
+	// Behind NAT the router is the only thing that knows whether inbound
+	// traffic can ever arrive, so classify the NAT above it and ask the
+	// names service to dial our public 443 and 80 (probeNetwork). Async and
+	// advisory. Assigned before CertMagic's event hook is installed and before
+	// any domain enters management, so nothing that fires it (Adopt, a
+	// freshly issued certificate, a manual connectivity check) can race the
+	// assignment; a probe does nothing until both listeners are bound: a dial
+	// back that lands first would read "closed" and raise a false alarm.
+	// Probes run one at a time, so a slow one can never overwrite a newer
+	// verdict.
+	var netListening atomic.Bool
+	if bc.BehindNAT {
+		var probeMu sync.Mutex
+		dom.ReprobeNAT = func() {
+			if !netListening.Load() {
+				return
+			}
+			probeMu.Lock()
+			defer probeMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, fs.ServerID(), dom)
+		}
+	}
+
 	// One certificate covers both origins, so a lifecycle event for a
 	// managed domain is its file origin's event too: /api/domain reports a
 	// state for each name an operator can point DNS at, for every domain
@@ -926,21 +969,6 @@ func main() {
 		}
 	}
 
-	// Behind NAT the router is the only thing that knows whether inbound
-	// traffic can ever arrive, so classify the NAT above it (the router's
-	// UPnP WAN address against the names service's observed egress IP). Async and
-	// advisory: an unreachable router or resolver reports nothing.
-	if bc.BehindNAT {
-		dom.ReprobeNAT = func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			router, _ := netprobe.RouterExternalIP(ctx)
-			public, _ := namesClient.PublicIPv4(ctx)
-			dom.SetNAT(netprobe.Verdict(router, public))
-		}
-		go dom.ReprobeNAT()
-	}
-
 	// :80 serves the ACME challenge, health and the redirect to https.
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
@@ -964,15 +992,43 @@ func main() {
 	tlsConfig := magic.TLSConfig()
 	tlsConfig.GetCertificate = bootstrapTLS.GetCertificate
 	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
-	ln, err := tls.Listen("tcp", bc.HTTPSAddr, tlsConfig)
+	// The PROXY header precedes the TLS ClientHello, so the proxy listener
+	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
+	// (proxyproto.go says why).
+	tcpLn, err := net.Listen("tcp", bc.HTTPSAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
 	}
+	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies), tlsConfig)
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
+	// Bound here rather than by ListenAndServe so both ports accept before
+	// the first port check asks the names service to dial them.
+	httpLn, err := net.Listen("tcp", bc.HTTPAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
+	}
 	tlsSrv := newServer("", mux)
 	go bootSelfCheck(bc.HTTPAddr)
+	if dom.ReprobeNAT != nil {
+		netListening.Store(true)
+		go func() {
+			dom.ReprobeNAT()
+			// A user who fixes the router sees the warning go away without
+			// a restart; a check is one small request to the registry.
+			t := time.NewTicker(30 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					dom.ReprobeNAT()
+				}
+			}
+		}()
+	}
 	serveUntilShutdown(ctx, mux.Drain,
-		serverRun{httpSrv, httpSrv.ListenAndServe},
+		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},
 		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
 }
 

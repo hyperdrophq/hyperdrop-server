@@ -23,6 +23,10 @@ func (h *handler) domainOut() map[string]any {
 	if v := h.dom.NAT(); v != "" {
 		out["nat"] = v
 	}
+	// What the router's 443 and 80 forwards reach, seen from outside.
+	if p, ok := h.dom.Ports(); ok {
+		out["ports"] = p
+	}
 	return out
 }
 

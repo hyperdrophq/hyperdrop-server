@@ -1058,13 +1058,19 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 		Forwards      []string `json:"forwards"`
 		PublicIP      string   `json:"publicIP"`
 		Records       []flow.Record
-		FolderHint    string `json:"folderHint"`
+		FolderHint    string   `json:"folderHint"`
+		Terminal      []string `json:"terminalInstall"`
+		ProxyPage     string   `json:"reverseProxyPage"`
 	}
 	var g guide
 	w.ok(t, "synology_guide", map[string]any{"domain": "NAS.Example.com", "public_ip": "198.51.100.4"}, &g)
 	if g.PackagePage != flow.SynologyDownloadURL || g.PackageSource != flow.SynologyPackageSource || g.DSMNote != flow.SynologyDSMNote ||
 		g.FolderHint != flow.SynologyLinkedFolderHint || g.HTTPPort != 5080 || g.HTTPSPort != 5443 || len(g.Forwards) != 2 ||
-		!strings.Contains(g.Wizard, "Domain: nas.example.com") || g.PublicIP != "198.51.100.4" {
+		!strings.Contains(g.Wizard, "Or your own domain: nas.example.com") || g.PublicIP != "198.51.100.4" {
+		t.Fatalf("guide %+v", g)
+	}
+	if g.ProxyPage != flow.SynologyReverseProxyURL || !slices.Equal(g.Terminal, flow.SynologyTerminalInstall("", "nas.example.com", "")) ||
+		!slices.Equal(g.Forwards, flow.SynologyForwardRules(5080, 5443, false)) {
 		t.Fatalf("guide %+v", g)
 	}
 	want := flow.SynologyRecords("nas.example.com", "198.51.100.4")
@@ -1080,8 +1086,9 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 	}
 
 	g = guide{}
-	w.ok(t, "synology_guide", map[string]any{"free_name": "My-Nas"}, &g)
-	if len(g.Records) != 0 || !strings.Contains(g.Wizard, "Free HyperDrop address: my-nas") {
+	w.ok(t, "synology_guide", map[string]any{"free_name": "My-Nas", "admin_user": "carol"}, &g)
+	if len(g.Records) != 0 || !strings.Contains(g.Wizard, "Admin username: carol. ") || !strings.Contains(g.Wizard, "Free address: my-nas") ||
+		!slices.Equal(g.Forwards, flow.SynologyForwardRules(5080, 5443, true)) || !strings.Contains(g.Terminal[0], "wizard_admin_user=carol ") {
 		t.Fatalf("free name %+v", g)
 	}
 
@@ -1096,6 +1103,7 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 	w.refused(t, "synology_guide", map[string]any{}, "bad-params")
 	w.refused(t, "synology_guide", map[string]any{"domain": "nas.example.com", "public_ip": "::1"}, "bad-params")
 	w.refused(t, "synology_guide", map[string]any{"domain": "not a domain"}, "bad-params")
+	w.refused(t, "synology_guide", map[string]any{"domain": "nas.example.com", "admin_user": "x; id"}, "bad-params")
 }
 
 // The instructions name the workflow and the three rules.

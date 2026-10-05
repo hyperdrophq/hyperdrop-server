@@ -1429,7 +1429,7 @@ func TestSynologyWalksDomainGuideSignInDone(t *testing.T) {
 	if s.Screen != "nas-install" || len(s.Records) != 0 {
 		t.Fatalf("free name shows no records: %+v", s)
 	}
-	if !strings.Contains(strings.Join(noteValues(s), " "), "Free HyperDrop address: mynas") {
+	if !strings.Contains(strings.Join(noteValues(s), " "), "Free address: mynas") {
 		t.Fatalf("summary missing: %v", noteValues(s))
 	}
 	f.Act(context.Background(), Input{Action: "continue"})
@@ -1613,15 +1613,18 @@ func TestSynologyTheInstallGuide(t *testing.T) {
 	s := rec.last()
 	notes := strings.Join(noteValues(s), "\n")
 	for _, want := range []string{SynologyPackageSource, SynologyDownloadURL, SynologyDSMNote, SynologyLinkedFolderHint,
-		SynologyWizardSummary("", "mynas"),
+		SynologyWizardSummary("admin", "", "mynas"),
 		"Typing mynas into the wizard does not reserve it: the name is registered when the NAS finishes booting."} {
 		if !strings.Contains(notes, want) {
 			t.Fatalf("missing %q in\n%s", want, notes)
 		}
 	}
 	fw := field(s, "forwards")
-	if fw.Kind != KindCode || fw.Value != strings.Join(SynologyForwardRules(5080, 5443), "\n") {
+	if fw.Kind != KindCode || fw.Value != strings.Join(SynologyForwardRules(5080, 5443, true), "\n") || fw.Help != SynologyForwardHelp {
 		t.Fatalf("%+v", fw)
+	}
+	if tf := field(s, "terminal"); tf.Kind != KindCode || tf.Value != strings.Join(SynologyTerminalInstall("admin", "", "mynas"), "\n") {
+		t.Fatalf("%+v", tf)
 	}
 	if !hasAction(s, "back") || !hasAction(s, "continue") {
 		t.Fatalf("%+v", s.Actions)

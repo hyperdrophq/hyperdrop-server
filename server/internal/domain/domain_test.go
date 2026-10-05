@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValid(t *testing.T) {
@@ -298,5 +299,24 @@ func TestCertEventsFoldIntoStatus(t *testing.T) {
 	nilM.RecordCertEvent("cert_obtained", map[string]any{"identifier": "y"})
 	if nilM.CertStatus() != nil {
 		t.Fatal("nil manager must answer nil")
+	}
+}
+
+func TestAnIssuedCertificateReprobesTheNetwork(t *testing.T) {
+	m := &Manager{}
+	fired := make(chan struct{}, 4)
+	m.ReprobeNAT = func() { fired <- struct{}{} }
+	m.RecordCertEvent("cert_obtaining", map[string]any{"identifier": "203.0.113.9"})
+	m.RecordCertEvent("cert_failed", map[string]any{"identifier": "203.0.113.9", "error": "nope"})
+	select {
+	case <-fired:
+		t.Fatal("only an issued certificate is news for the port check")
+	case <-time.After(50 * time.Millisecond):
+	}
+	m.RecordCertEvent("cert_obtained", map[string]any{"identifier": "203.0.113.9"})
+	select {
+	case <-fired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("an issued certificate did not re-run the port check")
 	}
 }

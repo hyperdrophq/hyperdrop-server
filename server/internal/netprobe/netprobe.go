@@ -65,3 +65,22 @@ func RouterExternalIP(ctx context.Context) (string, error) {
 	}
 	return c[0].GetExternalIPAddress()
 }
+
+// PortVerdict classifies one public port from the names service's dial back:
+// "ok" (this very install answered), "taken" (something else answered,
+// including another HyperDrop install), "closed" (nothing took the
+// connection), "unknown" (no claim). Only taken and closed are worth words.
+func PortVerdict(answer, serverID, ownID string) string {
+	switch answer {
+	case "hyperdrop":
+		if serverID == ownID {
+			return "ok"
+		}
+		return "taken"
+	case "other":
+		return "taken"
+	case "none":
+		return "closed"
+	}
+	return "unknown"
+}
