@@ -336,6 +336,7 @@ func (h *handler) removeFiles(id string, paths []string) (metadb.Share, error) {
 	}
 	for i, p := range paths {
 		_ = h.fs.RemoveFile(id, p)
+		h.prep.forgetFile(id, p)
 		if s := slugs[i]; s != "" {
 			h.fs.RemoveThumb(id, s)
 		}
@@ -350,6 +351,7 @@ func (h *handler) removeShare(id string) error {
 	if err := h.db.DeleteShare(id); err != nil {
 		return err
 	}
+	h.prep.forgetShare(id)
 	if err := h.fs.RemoveShare(id); err != nil {
 		log.Printf("delete %s: removing directory: %v", id, err)
 	}

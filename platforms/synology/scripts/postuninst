@@ -1,9 +1,10 @@
 #!/bin/sh
-[ -n "$SYNOPKG_PKGVAR" ] || { echo "SYNOPKG_PKGVAR is not set" >&2; exit 1; }
-VAR="$SYNOPKG_PKGVAR"
 # Data survives uninstall unless the wizard said otherwise: kept certmagic
 # state means a reinstall spends no ACME budget (5 per week per name set).
+# An upgrade runs this script too, with no wizard answers, so it keeps the
+# data then as well.
 if [ "$wizard_delete_data" = "true" ]; then
+    . "$(dirname "$0")/common"
     rm -rf "$VAR"
 fi
 exit 0

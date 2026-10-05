@@ -40,6 +40,11 @@ type Pass struct {
 	// DataDir holds backups/ and the recovered marker; empty skips both.
 	DataDir string
 	Now     func() time.Time
+	// Alive answers whether a share's sender has reported preparing one of
+	// its files after since (the api's preparing tracker). A share so
+	// reported on is as alive to the empty sweep as one whose part grew: the
+	// bytes are still being made. Nil means no such reports exist.
+	Alive func(shareID string, since time.Time) bool
 }
 
 // Result is what one pass did. Counts are zero and errors nil on a quiet
@@ -252,6 +257,9 @@ func (p *Pass) sweepEmpty(now time.Time) (int, error) {
 	}
 	return p.removeShares(ids, func(id string) (bool, error) {
 		if p.FS.HasRecentPart(id, p.FS.AbandonedUploadWindow()) {
+			return false, nil
+		}
+		if p.Alive != nil && p.Alive(id, cutoff) {
 			return false, nil
 		}
 		return p.DB.DeleteEmptyShare(id, cutoff)

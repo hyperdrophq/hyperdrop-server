@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -207,7 +208,7 @@ func runWizard(ctx context.Context, opts wizardOptions) error {
 			return
 		}
 		var install flow.Installer
-		if o.Installable && opts.selfUpdate != nil && opts.selfUpdate.Executable != "" {
+		if o.Installable && opts.selfUpdate != nil && opts.selfUpdate.Executable != "" && opts.selfUpdate.Package == "" {
 			install = windowInstaller(opts.configDir, opts.selfUpdate, o.Plan,
 				func(exe string) error { return update.Relaunch(exe, relaunchArgs(opts.preferBrowser)...) }, cancel)
 		}
@@ -215,20 +216,25 @@ func runWizard(ctx context.Context, opts wizardOptions) error {
 	}()
 	window.OnURL(urlRouter(func(k flow.Kind, launch map[string]string) bool { return f.Open(ctx, k, launch) }))
 	mode := window.Choose(opts.preferBrowser, window.WebviewAvailable())
-	fmt.Fprintf(os.Stderr, "wizard: %s\n", printedURL(u, mode))
-	switch mode {
-	case window.Browser:
-		if err := window.OpenInBrowser(u); err != nil {
+	if mode == window.Webview {
+		fmt.Fprintf(os.Stderr, "wizard: %s\n", printedURL(u, mode))
+		err := window.Open(ctx, u, windowTitle, servermanagement.Icon, openExternal)
+		if !errors.Is(err, window.ErrNoWebview) {
 			return err
 		}
-		<-ctx.Done()
-	default:
-		if err := window.Open(ctx, u, windowTitle, func(target string) { window.OpenInBrowser(target) }); err != nil {
-			return err
-		}
+		mode = window.Browser
 	}
+	fmt.Fprintf(os.Stderr, "wizard: %s\n", printedURL(u, mode))
+	if err := window.OpenInBrowser(u); err != nil {
+		return err
+	}
+	<-ctx.Done()
 	return nil
 }
+
+// openExternal hands a link the window will not follow to the default
+// browser.
+func openExternal(target string) { window.OpenInBrowser(target) }
 
 // printedURL is the wizard URL as written to stderr: whole in browser mode
 // (asked for with --browser or chosen because no webview can start), where a

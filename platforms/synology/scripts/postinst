@@ -2,9 +2,7 @@
 # Persist the wizard's answers. Wizard values exist only at install time,
 # arriving as env vars named after their keys; the service reads the conf on
 # every start.
-PKG="hyperdrop"
-[ -n "$SYNOPKG_PKGVAR" ] || { echo "SYNOPKG_PKGVAR is not set" >&2; exit 1; }
-VAR="$SYNOPKG_PKGVAR"
+. "$(dirname "$0")/common"
 mkdir -p "$VAR"
 chmod 700 "$VAR"
 # The wizard offers wizard_domain and wizard_ddns_name as alternatives, but
@@ -45,11 +43,13 @@ if [ -n "$wizard_admin_password" ]; then
     printf '%s' "${wizard_admin_user:-}" > "$VAR/admin-user.seed"
     chmod 600 "$VAR/admin-user.seed"
 fi
-# The service runs as the package user while this script may run
-# as root: files written here must end up READABLE by the service, or its
-# dot-source of the conf aborts the start script.
-# Note the /". suffix: var is a symlink to @appdata and a bare chown -R
-# would change only the link.
+# The service runs as the package user while this script may run as root
+# (on DSM 6 it always does: the DSM 6 privilege file runs the install scripts
+# as root so they can create the data directory in @appdata). Files
+# written here must end up READABLE by the service, or its dot-source of the
+# conf aborts the start script.
+# Note the /". suffix: on DSM 7 var is a symlink to @appdata and a bare
+# chown -R would change only the link.
 U=$(id -un "$PKG" 2>/dev/null || echo "")
 if [ -n "$U" ]; then
     chown -R "$U" "$VAR/." 2>/dev/null || true

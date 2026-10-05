@@ -2,22 +2,37 @@ HyperDrop Server Management @VERSION@ (@BUILD@) for @PLATFORM@
 
 Server Management installs a HyperDrop share server on your own Linux VPS over
 SSH (as root or a user with passwordless sudo) and creates its first admin
-account. It opens its setup wizard in your default web browser; keep this
-window open until the wizard says it is done. The wizard opens on your list
-of servers when you have added or installed one before, or on a welcome
-screen otherwise, where you can connect an AI agent, set up a VPS or a
-Synology NAS, or add a server you already have. Reset two-factor and Remove
-sit on that server's own row in the list once it is there.
+account. It opens its setup wizard in its own window, on your list of
+servers when you have added or installed one before, or on a welcome screen
+otherwise, where you can connect an AI agent, set up a VPS or a Synology
+NAS, or add a server you already have. Reset two-factor and Remove sit on
+that server's own row in the list once it is there.
 
 What is in this folder:
   hyperdrop-server-management   the wizard; it downloads the newest HyperDrop
                            Server from gethyperdrop.com when it installs
+
+What the window needs:
+  Windows: the Microsoft Edge WebView2 Runtime, part of Windows 11 and
+           installed on Windows 10 by Windows Update.
+  Linux:   a desktop session and WebKitGTK for GTK 3 (libwebkit2gtk-4.1 or
+           libwebkit2gtk-4.0, which most desktops already have; for example
+           "sudo apt install libwebkit2gtk-4.1-0"), on a glibc distribution.
+Without it the wizard opens in your default web browser instead; keep the
+program running until the wizard says it is done. --browser asks for the
+browser on purpose.
 
 How to run it:
   Windows: unzip, then double-click hyperdrop-server-management.exe.
   Linux:   unzip, then in a terminal in this folder:
              chmod +x hyperdrop-server-management
              ./hyperdrop-server-management
+
+On Debian, Ubuntu, Fedora, RHEL or openSUSE, the .deb or .rpm on the download
+page is the easier way: it installs WebKitGTK with it, adds Server Management
+to your applications menu and puts hyperdrop-server-management on your PATH.
+A copy installed that way updates by installing the next package, never by
+replacing itself.
 
 From a terminal: hyperdrop-server-management also has its own command line, for
 scripts and automation, with install, check, reset-2fa, remove, servers and

@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"time"
 
+	servermanagement "hyperdrop/servermanagement"
 	"hyperdrop/servermanagement/jobs"
 	"hyperdrop/servermanagement/window"
 )
@@ -47,8 +49,11 @@ func dialJobPort(port int) bool {
 // openJobWindow shows u in a window titled title, or in the default
 // browser when preferBrowser is set or no webview can start.
 func openJobWindow(preferBrowser bool, u, title string) error {
-	if window.Choose(preferBrowser, window.WebviewAvailable()) == window.Browser {
-		return window.OpenInBrowser(u)
+	if window.Choose(preferBrowser, window.WebviewAvailable()) == window.Webview {
+		err := window.Open(context.Background(), u, title, servermanagement.Icon, openExternal)
+		if !errors.Is(err, window.ErrNoWebview) {
+			return err
+		}
 	}
-	return window.Open(context.Background(), u, title, func(target string) { window.OpenInBrowser(target) })
+	return window.OpenInBrowser(u)
 }

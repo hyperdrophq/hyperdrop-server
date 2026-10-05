@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=HyperDrop Server Management
+GenericName=Server Management
+Comment=Install and manage HyperDrop servers
+Exec=hyperdrop-server-management %u
+Icon=hyperdrop-server-management
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=HyperDrop;server;VPS;NAS;SSH;
+MimeType=x-scheme-handler/hyperdrop-server-management;
+StartupWMClass=hyperdrop-server-management

@@ -369,3 +369,32 @@ func TestARecoveredMarkerIsRemovedAfterAWeek(t *testing.T) {
 		t.Fatal("an eight-day-old marker survived")
 	}
 }
+
+// A declared share whose sender is still making the bytes has no part and
+// no file, so only its preparing reports say it is alive. The sweep asks
+// Alive with the grace cutoff and keeps the share while the answer is yes.
+func TestAFreshPreparingReportKeepsAnEmptyShare(t *testing.T) {
+	x := setup(t)
+	declared := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "a.mp4", Size: 10}}})
+	at := x.now.Add(2 * EmptyGrace)
+	var asked []time.Time
+	alive := func(id string, since time.Time) bool {
+		if id == declared.ID {
+			asked = append(asked, since)
+		}
+		return true
+	}
+	res := (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }, Alive: alive}).Run()
+	if res.EmptyErr != nil || res.Empty != 0 {
+		t.Fatalf("a reported-on share was swept: %+v", res)
+	}
+	if len(asked) != 1 || !asked[0].Equal(at.Add(-EmptyGrace)) {
+		t.Fatalf("Alive asked with %v, want the grace cutoff %v", asked, at.Add(-EmptyGrace))
+	}
+	dead := func(string, time.Time) bool { return false }
+	res = (&Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return at }, Alive: dead}).Run()
+	if res.EmptyErr != nil || res.Empty != 1 {
+		t.Fatalf("a share nobody reports on survived: %+v", res)
+	}
+	gone(t, x, declared.ID)
+}

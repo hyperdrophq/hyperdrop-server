@@ -77,6 +77,8 @@ type handler struct {
 	// committing holds the ranged commits between their rename and their
 	// row (ranged.go).
 	committing rangedCommits
+	// prep holds the senders' preparing reports on pending files (preparing.go).
+	prep *prepTracker
 }
 
 // New returns the HTTP handler over b: the rows, the bytes and the server
@@ -138,7 +140,8 @@ type Deployment struct {
 	// candidates.
 	LocalPort string
 	// Platform names the package family that must receive an update. The DSM
-	// package exports dsm7; ordinary VPS installs leave it empty.
+	// package exports dsm7 or dsm6, its DSM generation; ordinary VPS installs
+	// leave it empty.
 	// Non-secret and public beside arch: together they select the exact SPK.
 	Platform string
 	// LiveShareGrace is how long a live share outlives its sharer's
@@ -191,6 +194,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,
 		}),
 		visits: newVisitTracker(b.DB),
+		prep:   newPrepTracker(),
 	}
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
@@ -264,6 +268,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
+	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.write(h.reportPreparing))
 	mux.Handle("PATCH /api/shares/{id}", h.write(h.updateShare))
 	mux.Handle("DELETE /api/shares/{id}", h.write(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
@@ -425,7 +430,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	if h.dep.Channel != "" {
 		out["channel"] = h.dep.Channel
 	}
-	if h.dep.Platform == "dsm7" {
+	if h.dep.Platform == "dsm7" || h.dep.Platform == "dsm6" {
 		out["platform"] = h.dep.Platform
 	}
 	// Whether this server has at least one folder a linked share may point
@@ -1291,6 +1296,7 @@ func (h *handler) commitWith(id, rel, session string, anonymous bool, commit fun
 		return metadb.File{}, err
 	}
 	h.fs.ConsumeReservation(id, c.Size)
+	h.prep.forgetFile(id, rel)
 	return f, nil
 }
 

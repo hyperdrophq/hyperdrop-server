@@ -63,6 +63,11 @@ func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
 			st.Bytes = f.Size
 			return st
 		}
+		// The sender's own word on a file whose bytes have not started: the
+		// page shows that phase ahead of the upload's.
+		if rep, ok := h.prep.get(sh.ID, f.Path); ok {
+			st.Preparing = &prepOut{Stage: string(rep.Stage), Fraction: rep.Fraction}
+		}
 		if measure {
 			// Best-effort: a racing commit or fs error reads as 0, and the
 			// next poll corrects it.
@@ -91,6 +96,9 @@ func (h *handler) shareStatus(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"complete": p.committed == p.files, "uploadedBytes": uploaded, "totalBytes": p.committedBytes + p.pendingBytes,
 		"counts": map[string]int{"total": p.files, "completed": p.committed, "pending": p.files - p.committed},
+		// How many pending files the sender is still preparing, so the
+		// whole-share page can show that phase before any byte moves.
+		"preparing": h.prep.fresh(sh.ID),
 	}
 	// The per-file array stays for shares small enough that a client may want
 	// it; past the cap it's truncated and callers use `file`/counts instead.
@@ -111,6 +119,9 @@ type fileStatus struct {
 	Size     int64  `json:"size"`
 	Bytes    int64  `json:"bytes"`
 	Complete bool   `json:"complete"`
+	// Preparing is the sender's fresh report on a pending file, absent when
+	// there is none or the file has committed.
+	Preparing *prepOut `json:"preparing,omitempty"`
 }
 
 // uploadProgress is what the status answer is composed from: the share's

@@ -387,3 +387,41 @@ func TestRowActionsNameTheirRow(t *testing.T) {
 		}
 	}
 }
+
+// The panel never scrolls with the content: the document itself does not
+// scroll, and the panel and the content are each their own scroller, so a
+// long screen or an overscroll bounce moves only the content.
+func TestThePanelScrollsApartFromTheContent(t *testing.T) {
+	html, _ := fs.ReadFile(Assets, "index.html")
+	if !strings.Contains(string(html), "<div class=\"content\">\n  <main>") {
+		t.Fatal("main is not inside the content scroller")
+	}
+	css, _ := fs.ReadFile(Assets, "static/style.css")
+	for _, want := range []string{
+		"html, body { overscroll-behavior: none; }",
+		"height: 100dvh; overflow: hidden; }",
+		".panel { overflow-y: auto; overscroll-behavior: contain;",
+		".content { min-width: 0; overflow-y: auto; overscroll-behavior: contain; }",
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Fatalf("style.css lacks %q", want)
+		}
+	}
+}
+
+// With the page itself fixed, the scroll keys pressed on the body scroll
+// the content pane, which no browser does on its own for a pane that has
+// not been clicked.
+func TestScrollKeysOnTheBodyScrollTheContent(t *testing.T) {
+	js, _ := fs.ReadFile(Assets, "static/app.js")
+	for _, want := range []string{
+		`const content = document.querySelector(".content");`,
+		`if (e.target !== document.body && e.target !== document.documentElement) return;`,
+		`case "PageDown": content.scrollBy({ top: page }); break;`,
+		`case " ": content.scrollBy({ top: e.shiftKey ? -page : page }); break;`,
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Fatalf("app.js lacks %s", want)
+		}
+	}
+}

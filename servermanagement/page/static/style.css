@@ -29,12 +29,16 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html, body { overscroll-behavior: none; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif; }
 
-/* Two panes: the gradient panel and the content beside it. */
-#app { display: grid; grid-template-columns: clamp(220px, 32%, 300px) minmax(0, 1fr); min-height: 100vh; }
-.panel { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; display: flex; flex-direction: column;
+/* Two panes: the gradient panel and the content beside it. The page itself
+   never scrolls: each pane is its own scroller, so the panel stays put
+   while the content scrolls, overscroll bounce included. */
+#app { display: grid; grid-template-columns: clamp(220px, 32%, 300px) minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; }
+.panel { overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column;
   padding: 26px 22px 20px; background: var(--brand); color: #fff; }
+.content { min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
 .panel-badge { width: 40px; height: 40px; flex: none; border-radius: 10px; background: rgba(255, 255, 255, 0.18); color: #fff;
   display: flex; align-items: center; justify-content: center; margin: 0 0 14px; }
 .panel-badge svg { width: 62%; height: 62%; }
@@ -240,10 +244,11 @@ input[type=text]:focus-visible, input[type=password]:focus-visible { outline: no
 #disconnected { color: var(--error); }
 
 /* A narrow window stacks the panel above the content, its steps in a
-   wrapping row, so nothing scrolls sideways. */
+   wrapping row, and scrolls as one page, so nothing scrolls sideways. */
 @media (max-width: 640px) {
-  #app { grid-template-columns: 1fr; align-content: start; }
-  .panel { position: static; height: auto; overflow: visible; padding: 16px; }
+  #app { grid-template-columns: 1fr; align-content: start; height: auto; overflow: visible; }
+  .panel { overflow: visible; padding: 16px; }
+  .content { overflow: visible; }
   .panel-badge { width: 34px; height: 34px; border-radius: 9px; margin-bottom: 10px; }
   .panel-steps { flex-direction: row; flex-wrap: wrap; gap: 8px 14px; margin-top: 12px; }
   .panel-bottom { margin-top: 0; padding-top: 0; }

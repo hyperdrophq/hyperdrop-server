@@ -215,10 +215,12 @@ func TestHealthReportsTheDSMPlatform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewServer(testBackend(t), "1.46.0", dom, nil,
-		Deployment{DataDir: t.TempDir(), Channel: "synology", Platform: "dsm7"})
-	if got := healthField(t, h, "platform"); got != "dsm7" {
-		t.Fatalf("platform = %v, want dsm7", got)
+	for _, platform := range []string{"dsm7", "dsm6"} {
+		h := NewServer(testBackend(t), "1.46.0", dom, nil,
+			Deployment{DataDir: t.TempDir(), Channel: "synology", Platform: platform})
+		if got := healthField(t, h, "platform"); got != platform {
+			t.Fatalf("platform = %v, want %s", got, platform)
+		}
 	}
 }
 

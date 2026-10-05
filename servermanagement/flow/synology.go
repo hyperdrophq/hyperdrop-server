@@ -21,7 +21,7 @@ const SynologyLinkedFolderHint = "To share folders already on the NAS, grant the
 
 // SynologyDSMNote is how a downloaded .spk is installed on each DSM
 // generation.
-const SynologyDSMNote = "Package Center, Manual Install, pick the .spk. On older DSM, allow it under Settings, Trust Level: Any publisher. DSM 7.2.2 and newer refuse unsigned packages in Package Center; install from a terminal instead (enable SSH once, then: sudo synopkg install <the .spk>)."
+const SynologyDSMNote = "Package Center, Manual Install, pick the .spk for your DSM version (7 or 6) and processor. On DSM 6 and older DSM 7, allow it under Settings, Trust Level: Any publisher. DSM 7.2.2 and newer refuse unsigned packages in Package Center; install from a terminal instead (enable SSH once, then: sudo synopkg install <the .spk>)."
 
 // SynologyForwardRules are the two router forwards the NAS needs: WAN 443
 // to the HTTPS port (certificates issue over TLS-ALPN-01) and WAN 80 to the

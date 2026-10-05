@@ -192,6 +192,37 @@ func TestUpdateWithNoSignedBuildHereNamesTheDownloadPage(t *testing.T) {
 	}
 }
 
+// A copy installed from a .deb or .rpm never replaces itself, even when a
+// signed archive for this platform is published: update names the newer
+// version and the download page for the next package, and applies nothing.
+func TestAPackagedCopyIsPointedAtTheNextPackage(t *testing.T) {
+	for _, format := range []string{"deb", "rpm"} {
+		h := newHarness(t, "")
+		f := &fakeUpdate{manifestOK: true, plan: &newerPlan}
+		h.env.Update = f.selfUpdate()
+		h.env.Update.Package = format
+		if code := h.run("update", "--json"); code != 0 {
+			t.Fatalf("%s: exit = %d, stderr %q", format, code, h.stderr)
+		}
+		got := oneObject(t, h.stdout)
+		reason, _ := got["reason"].(string)
+		if got["updated"] != false || got["version"] != servermanagement.Version ||
+			!strings.Contains(reason, "0.9.0") || !strings.Contains(reason, "."+format+" package") || !strings.Contains(reason, servermanagement.DownloadPage) {
+			t.Fatalf("%s: answer = %v", format, got)
+		}
+		if len(f.applied) != 0 {
+			t.Fatalf("%s: a packaged copy replaced itself", format)
+		}
+	}
+	h := newHarness(t, "")
+	f := &fakeUpdate{manifestOK: true}
+	h.env.Update = f.selfUpdate()
+	h.env.Update.Package = "deb"
+	if code := h.run("update", "--json"); code != 0 || oneObject(t, h.stdout)["reason"] != "already current" {
+		t.Fatalf("a current packaged copy: exit = %d, stdout %q", code, h.stdout)
+	}
+}
+
 // The update command reads the manifest update.ManifestURL names, so a
 // rehearsal points it at a loopback copy with HYPERDROP_SERVER_MANAGEMENT_MANIFEST.
 func TestTheUpdateCommandReadsTheOverriddenManifest(t *testing.T) {

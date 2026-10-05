@@ -1,0 +1,18 @@
+[
+  {
+    "step_title": "Remove HyperDrop",
+    "items": [
+      {
+        "type": "multiselect",
+        "desc": "Shares and certificates are kept by default, so reinstalling the same version brings everything back without spending certificate quota. Tick the box when the next package is a NEW MAJOR VERSION: a package refuses to start against data an older major version wrote, and its shares, links and backups do not carry over.",
+        "subitems": [
+          {
+            "key": "wizard_delete_data",
+            "desc": "Also delete all shares, users and certificates",
+            "defaultValue": false
+          }
+        ]
+      }
+    ]
+  }
+]

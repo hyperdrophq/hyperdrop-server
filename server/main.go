@@ -53,7 +53,7 @@ import (
 	"hyperdrop/server/internal/updatesig"
 )
 
-const version = "1.0.1"
+const version = "1.1.0"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN, never for
@@ -88,7 +88,7 @@ type bootConfig struct {
 	// source of Domain, so nothing downstream needs to know the difference.
 	DDNSName string
 	// Platform is the package family (HYPERDROP_PLATFORM; the DSM package
-	// sets dsm7), reported by /api/health.
+	// sets dsm7 or dsm6), reported by /api/health.
 	Platform string
 	// LiveShareGrace (HYPERDROP_LIVE_SHARE_GRACE) and AbandonedWindow
 	// (HYPERDROP_ABANDONED_UPLOAD_TTL) override the live-share grace and the
@@ -679,14 +679,19 @@ func main() {
 	// downtime per restart on a big volume. A pass that finds nothing to do
 	// logs nothing, so an idle server stays silent in the journal.
 	pass := &housekeep.Pass{DB: db, FS: fs, DataDir: dataDir}
-	go func() {
-		for {
-			for _, line := range pass.Run().Lines() {
-				log.Print(line)
+	// The pass starts once the API exists, because its empty sweep asks the
+	// API's preparing tracker whether a sender is still making a share's
+	// bytes (below, after NewServer).
+	startHousekeeping := func() {
+		go func() {
+			for {
+				for _, line := range pass.Run().Lines() {
+					log.Print(line)
+				}
+				time.Sleep(housekeep.Interval)
 			}
-			time.Sleep(housekeep.Interval)
-		}
-	}()
+		}()
+	}
 
 	// The domain is persisted in the data volume and can be CHANGED at
 	// runtime via PUT /api/domain, but it cannot be absent: see the
@@ -762,6 +767,8 @@ func main() {
 
 		LiveShareGrace: bc.LiveShareGrace,
 	})
+	pass.Alive = mux.PreparingReportedSince
+	startHousekeeping()
 
 	if domainName == "" {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
