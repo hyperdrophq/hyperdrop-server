@@ -416,6 +416,10 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// What this server takes beyond the contract version: a client picks
 	// its upload path by these names (docs/api.md § Health).
 	out["features"] = serverFeatures
+	// The oldest client contract this server still serves: a client below it
+	// is told to update the app, one at or above it works (the 14-day window,
+	// docs/api.md § Versioning).
+	out["minClientContract"] = MinClientContract
 	// Whether this server can be updated over its own API, which needs the
 	// root-owned installer unit that provisioning installs. A server installed
 	// before that existed reports false, and the client refuses `server
