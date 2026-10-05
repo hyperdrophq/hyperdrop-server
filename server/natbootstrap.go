@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -73,13 +74,24 @@ type networkObserver interface {
 // address against the names service's observed egress IP) and what the
 // router's 443 and 80 forwards reach from outside, each port judged against
 // this install's own serverID. Advisory: a failed port check, including an
-// older registry's 404, leaves the last port verdict standing.
+// older registry's 404, leaves the last port verdict standing. The registry
+// dials the address the check LEFT from, so a custom domain is judged only
+// when it resolves there: one that points elsewhere (a NAS egressing through
+// a VPN, a homelab published through a VPS reverse proxy) is not reached
+// through these forwards, and the verdict is cleared rather than left to
+// warn falsely. The free name is kept on the egress address by its own
+// heartbeat, so it needs no lookup.
 func probeNetwork(ctx context.Context, routerIP func(context.Context) (string, error), names networkObserver, ownID string, dom *domain.Manager) {
 	router, _ := routerIP(ctx)
 	public, _ := names.PublicIPv4(ctx)
 	dom.SetNAT(netprobe.Verdict(router, public))
-	obs, err := names.Ports(ctx, dom.Current())
+	host := dom.Current()
+	obs, err := names.Ports(ctx, host)
 	if err != nil {
+		return
+	}
+	if host != "" && !strings.HasSuffix(host, "."+ddns.Zone) && !dom.PointsAt(ctx, host, obs.IP) {
+		dom.ClearPorts()
 		return
 	}
 	dom.SetPorts(domain.Ports{

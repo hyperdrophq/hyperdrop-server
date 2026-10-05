@@ -288,6 +288,17 @@ func (m *Manager) SetPorts(p Ports) {
 	m.ports = &p
 }
 
+// ClearPorts forgets the port verdict: a check that cannot speak for how
+// visitors reach this server must not leave an older verdict standing.
+func (m *Manager) ClearPorts() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ports = nil
+}
+
 // Ports answers the last verdict; false = never probed.
 func (m *Manager) Ports() (Ports, bool) {
 	if m == nil {
@@ -310,7 +321,9 @@ func (m *Manager) NAT() string {
 	return m.nat
 }
 
-func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
+// resolve looks d up through Lookup (net.DefaultResolver when nil), bounded
+// to 10 s.
+func (m *Manager) resolve(ctx context.Context, d string) ([]net.IP, error) {
 	lookup := m.Lookup
 	if lookup == nil {
 		lookup = func(ctx context.Context, host string) ([]net.IP, error) {
@@ -327,7 +340,25 @@ func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ips, err := lookup(ctx, d)
+	return lookup(ctx, d)
+}
+
+// PointsAt reports whether d resolves to ip; a failed lookup is false.
+func (m *Manager) PointsAt(ctx context.Context, d, ip string) bool {
+	if ip == "" {
+		return false
+	}
+	ips, _ := m.resolve(ctx, d)
+	for _, got := range ips {
+		if got.String() == ip {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) checkPointsHere(ctx context.Context, d string) error {
+	ips, err := m.resolve(ctx, d)
 	var got []string
 	for _, ip := range ips {
 		if ip.String() == m.IP {

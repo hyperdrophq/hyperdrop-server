@@ -826,6 +826,31 @@ func main() {
 	// here is what keeps the ACME order, the storage lock and every
 	// certificate event naming the domain an operator can act on.
 	certmagic.Default.SubjectTransformer = managed.Subject
+	// Behind NAT the router is the only thing that knows whether inbound
+	// traffic can ever arrive, so classify the NAT above it and ask the
+	// names service to dial our public 443 and 80 (probeNetwork). Async and
+	// advisory. Assigned before CertMagic's event hook is installed and before
+	// any domain enters management, so nothing that fires it (Adopt, a
+	// freshly issued certificate, a manual connectivity check) can race the
+	// assignment; a probe does nothing until both listeners are bound: a dial
+	// back that lands first would read "closed" and raise a false alarm.
+	// Probes run one at a time, so a slow one can never overwrite a newer
+	// verdict.
+	var netListening atomic.Bool
+	if bc.BehindNAT {
+		var probeMu sync.Mutex
+		dom.ReprobeNAT = func() {
+			if !netListening.Load() {
+				return
+			}
+			probeMu.Lock()
+			defer probeMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, fs.ServerID(), dom)
+		}
+	}
+
 	// One certificate covers both origins, so a lifecycle event for a
 	// managed domain is its file origin's event too: /api/domain reports a
 	// state for each name an operator can point DNS at, for every domain
@@ -898,29 +923,6 @@ func main() {
 	}
 
 	updater.Connected = dom.Adopt
-	// Behind NAT the router is the only thing that knows whether inbound
-	// traffic can ever arrive, so classify the NAT above it and ask the
-	// names service to dial our public 443 and 80 (probeNetwork). Async and
-	// advisory. Assigned here, before anything below can fire it (Adopt, a
-	// freshly issued certificate, a manual connectivity check), but a probe
-	// does nothing until both listeners are bound: a dial back that lands
-	// first would read "closed" and raise a false alarm. Probes run one at a
-	// time, so a slow one can never overwrite a newer verdict.
-	var netListening atomic.Bool
-	if bc.BehindNAT {
-		var probeMu sync.Mutex
-		dom.ReprobeNAT = func() {
-			if !netListening.Load() {
-				return
-			}
-			probeMu.Lock()
-			defer probeMu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, fs.ServerID(), dom)
-		}
-	}
-
 	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
 		go bootstrapIPCertificate(ctx, 30*time.Second, ddns.TickInterval, namesClient.PublicIPv4, func(ip string) error {
 			if err := manage(ctx, []string{ip}); err != nil {

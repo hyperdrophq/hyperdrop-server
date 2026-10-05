@@ -125,6 +125,9 @@ type PortObservation struct {
 }
 
 type PortsObservation struct {
+	// IP is the address the names service dialled: the one this check
+	// left from, which a custom domain may or may not point at.
+	IP    string          `json:"ip"`
 	HTTPS PortObservation `json:"https"`
 	HTTP  PortObservation `json:"http"`
 }
