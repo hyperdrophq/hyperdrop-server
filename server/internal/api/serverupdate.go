@@ -90,8 +90,9 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	// A copy of the database before the binary changes, so a rollback to
-	// the previous server never meets a schema it cannot read.
+	// A copy of the database before the binary changes: the restore point
+	// for a damaged database. A rollback needs none, since the previous
+	// release serves every volume this one writes (docs/layout.md).
 	if h.dep.DataDir != "" {
 		if _, err := metadb.Backup(h.db, filepath.Join(h.dep.DataDir, "backups"), time.Now()); err != nil {
 			writeErrorCode(w, http.StatusInternalServerError, "backup-failed",
