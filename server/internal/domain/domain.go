@@ -52,9 +52,9 @@ type Manager struct {
 	Lookup func(ctx context.Context, host string) ([]net.IP, error)
 	// Manage puts a domain under certificate management; nil = no-op.
 	Manage func(domain string) error
-	// ReprobeNAT re-runs the NAT classification; nil = no probe available.
-	// Adopt fires it on its own goroutine so a domain change re-checks the
-	// network it now serves.
+	// ReprobeNAT re-runs the NAT classification and the port check; nil =
+	// no probe available. Adopt and a freshly issued certificate fire it on
+	// its own goroutine so a change re-checks the network it now serves.
 	ReprobeNAT func()
 
 	mu      sync.Mutex
@@ -106,6 +106,11 @@ func (m *Manager) RecordCertEvent(event string, data map[string]any) {
 		m.certs[subject] = CertState{State: "pending", LastAttempt: now}
 	case "cert_obtained":
 		m.certs[subject] = CertState{State: "issued", LastAttempt: now}
+		// A port check's 443 dial reads "unknown" until a certificate
+		// serves, so a fresh one is news for it. Async: it takes m.mu.
+		if m.ReprobeNAT != nil {
+			go m.ReprobeNAT()
+		}
 	case "cert_failed":
 		msg := ""
 		switch e := data["error"].(type) {

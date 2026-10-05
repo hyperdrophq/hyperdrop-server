@@ -5,6 +5,10 @@ import (
 	"crypto/tls"
 	"sync/atomic"
 	"time"
+
+	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/netprobe"
 )
 
 // bootstrapCertificateSelector maps an empty SNI to the observed public IP.
@@ -57,4 +61,29 @@ func bootstrapIPCertificate(ctx context.Context, retryInterval, refreshInterval 
 		case <-timer.C:
 		}
 	}
+}
+
+// networkObserver is the part of the names client a network probe asks.
+type networkObserver interface {
+	PublicIPv4(context.Context) (string, error)
+	Ports(ctx context.Context, host string) (ddns.PortsObservation, error)
+}
+
+// probeNetwork classifies the NAT above this server (the router's UPnP WAN
+// address against the names service's observed egress IP) and what the
+// router's 443 and 80 forwards reach from outside, each port judged against
+// this install's own serverID. Advisory: a failed port check, including an
+// older registry's 404, leaves the last port verdict standing.
+func probeNetwork(ctx context.Context, routerIP func(context.Context) (string, error), names networkObserver, ownID string, dom *domain.Manager) {
+	router, _ := routerIP(ctx)
+	public, _ := names.PublicIPv4(ctx)
+	dom.SetNAT(netprobe.Verdict(router, public))
+	obs, err := names.Ports(ctx, dom.Current())
+	if err != nil {
+		return
+	}
+	dom.SetPorts(domain.Ports{
+		HTTPS: netprobe.PortVerdict(obs.HTTPS.Answer, obs.HTTPS.ServerID, ownID),
+		HTTP:  netprobe.PortVerdict(obs.HTTP.Answer, obs.HTTP.ServerID, ownID),
+	})
 }

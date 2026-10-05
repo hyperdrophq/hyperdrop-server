@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -898,44 +899,26 @@ func main() {
 
 	updater.Connected = dom.Adopt
 	// Behind NAT the router is the only thing that knows whether inbound
-	// traffic can ever arrive, so classify the NAT above it (the router's
-	// UPnP WAN address against the names service's observed egress IP), and
-	// ask the names service to dial our public 443 and 80 and say what
-	// answered. Async and advisory: an unreachable router, resolver or
-	// registry reports nothing. Set before the bootstrap goroutine below
-	// starts, which calls it once its certificate is managed.
+	// traffic can ever arrive, so classify the NAT above it and ask the
+	// names service to dial our public 443 and 80 (probeNetwork). Async and
+	// advisory. Assigned here, before anything below can fire it (Adopt, a
+	// freshly issued certificate, a manual connectivity check), but a probe
+	// does nothing until both listeners are bound: a dial back that lands
+	// first would read "closed" and raise a false alarm. Probes run one at a
+	// time, so a slow one can never overwrite a newer verdict.
+	var netListening atomic.Bool
 	if bc.BehindNAT {
+		var probeMu sync.Mutex
 		dom.ReprobeNAT = func() {
+			if !netListening.Load() {
+				return
+			}
+			probeMu.Lock()
+			defer probeMu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			router, _ := netprobe.RouterExternalIP(ctx)
-			public, _ := namesClient.PublicIPv4(ctx)
-			dom.SetNAT(netprobe.Verdict(router, public))
-			// What the router's forwards actually do, seen from outside. An
-			// older registry or a failed check leaves the last verdict alone.
-			if obs, err := namesClient.Ports(ctx, dom.Current()); err == nil {
-				own := fs.ServerID()
-				dom.SetPorts(domain.Ports{
-					HTTPS: netprobe.PortVerdict(obs.HTTPS.Answer, obs.HTTPS.ServerID, own),
-					HTTP:  netprobe.PortVerdict(obs.HTTP.Answer, obs.HTTP.ServerID, own),
-				})
-			}
+			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, fs.ServerID(), dom)
 		}
-		go func() {
-			dom.ReprobeNAT()
-			// A user who fixes the router sees the warning go away without
-			// a restart; a check is one small request to the registry.
-			t := time.NewTicker(30 * time.Minute)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					dom.ReprobeNAT()
-				}
-			}
-		}()
 	}
 
 	if bc.BehindNAT && bc.DDNSName != "" && publicIP == "" {
@@ -944,12 +927,6 @@ func main() {
 				return err
 			}
 			bootstrapTLS.observe(ip)
-			// The port check's 443 dial answers "unknown" until a
-			// certificate serves, so re-check now rather than at the next
-			// 30-minute tick. Async: bootstrap never waits on it.
-			if dom.ReprobeNAT != nil {
-				go dom.ReprobeNAT()
-			}
 			return nil
 		})
 	}
@@ -1001,10 +978,34 @@ func main() {
 		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
 	}
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
+	// Bound here rather than by ListenAndServe so both ports accept before
+	// the first port check asks the names service to dial them.
+	httpLn, err := net.Listen("tcp", bc.HTTPAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
+	}
 	tlsSrv := newServer("", mux)
 	go bootSelfCheck(bc.HTTPAddr)
+	if dom.ReprobeNAT != nil {
+		netListening.Store(true)
+		go func() {
+			dom.ReprobeNAT()
+			// A user who fixes the router sees the warning go away without
+			// a restart; a check is one small request to the registry.
+			t := time.NewTicker(30 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					dom.ReprobeNAT()
+				}
+			}
+		}()
+	}
 	serveUntilShutdown(ctx, mux.Drain,
-		serverRun{httpSrv, httpSrv.ListenAndServe},
+		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},
 		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
 }
 
