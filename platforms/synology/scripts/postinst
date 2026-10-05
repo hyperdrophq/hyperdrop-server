@@ -25,6 +25,16 @@ HYPERDROP_HTTPS_ADDR=:${wizard_https_port:-5443}
 HYPERDROP_TRUSTED_PROXIES="$wizard_trusted_proxies"
 EOF
     chmod 600 "$VAR/hyperdrop.conf"
+elif [ -n "$wizard_trusted_proxies" ] && [ -f "$VAR/hyperdrop.conf" ]; then
+    # A reinstall over a kept conf may leave the address empty and still
+    # answer the Proxy address field. That one answer replaces the kept
+    # line (or is added when the conf has none), quoted as above; every
+    # other line stays as it was. An empty field changes nothing.
+    { grep -v '^HYPERDROP_TRUSTED_PROXIES=' "$VAR/hyperdrop.conf" || true
+      printf 'HYPERDROP_TRUSTED_PROXIES="%s"\n' "$wizard_trusted_proxies"
+    } > "$VAR/hyperdrop.conf.new"
+    chmod 600 "$VAR/hyperdrop.conf.new"
+    mv -f "$VAR/hyperdrop.conf.new" "$VAR/hyperdrop.conf"
 fi
 # The admin seeds are one-shot: the first boot's EnsureAdmin consumes them
 # and the start script deletes them once the users dir exists. The username
