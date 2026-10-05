@@ -449,9 +449,20 @@ func TestAnotherAccountCannotReadTheTile(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	bob := seedUser(t, b.DB, "bob")
 	id, slug := mediaShareWithFile(t, h, "a.jpg", "photo")
-	doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(aJPEG(t, 8, 8)))
-	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/thumbs/"+slug, bob, ""); rec.Code != 404 {
-		t.Fatalf("another account = %d", rec.Code)
+	want := aJPEG(t, 8, 8)
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/thumbs/"+slug, testToken, string(want)); rec.Code/100 != 2 {
+		t.Fatalf("storing the tile = %d %s", rec.Code, rec.Body)
+	}
+	// The positive first: the tile is there and the owner reads it, so the
+	// refusals below are the route refusing, not a tile or route missing.
+	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/thumbs/"+slug, testToken, ""); rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), want) {
+		t.Fatalf("owner read = %d", rec.Code)
+	}
+	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/thumbs/"+slug, bob, ""); rec.Code != 404 || errCode(t, rec.Body.String()) != "not-found" {
+		t.Fatalf("another account = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/thumbs/"+slug, "", ""); rec.Code != 401 {
+		t.Fatalf("anonymous = %d", rec.Code)
 	}
 }
 
