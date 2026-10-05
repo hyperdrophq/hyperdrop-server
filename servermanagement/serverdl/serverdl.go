@@ -5,11 +5,7 @@
 package serverdl
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"hyperdrop/core/serversig"
+	"hyperdrop/core/serverrelease"
 )
 
 // DefaultBase is where the website publishes the server manifest and binaries.
@@ -36,17 +32,10 @@ const (
 var maxRawBytes int64 = 256 << 20
 
 // File is one binary's published size and checksum.
-type File struct {
-	Length int64  `json:"length"`
-	SHA256 string `json:"sha256"`
-}
+type File = serverrelease.File
 
 // Release is one entry of the manifest.
-type Release struct {
-	Version                  string          `json:"version"`
-	MinServerManagementBuild int             `json:"minServerManagementBuild"`
-	Linux                    map[string]File `json:"linux"`
-}
+type Release = serverrelease.Release
 
 // OutdatedError is a newest server whose provisioner this Server Management lacks.
 type OutdatedError struct{ Need, Have int }
@@ -136,51 +125,22 @@ func (s Source) Binary(ctx context.Context, r Release, arch string) ([]byte, err
 	if f.Length > maxBinary {
 		return nil, fmt.Errorf("HyperDrop Server %s for %s is %d bytes, over the %d byte limit", r.Version, arch, f.Length, maxBinary)
 	}
-	name := "hyperdrop-server-" + r.Version + "-linux-" + arch + ".gz"
+	name := serverrelease.Name(r.Version, arch)
 	gz, err := s.get(ctx, s.Base+name, f.Length+1)
 	if err != nil {
 		return nil, fmt.Errorf("downloading %s: %w", name, err)
 	}
-	got := sha256.Sum256(gz)
-	if int64(len(gz)) != f.Length || hex.EncodeToString(got[:]) != f.SHA256 {
-		return nil, fmt.Errorf("%s does not match the published size and checksum", name)
+	if err := serverrelease.CheckDigest(name, gz, f); err != nil {
+		return nil, err
 	}
 	sig, err := s.get(ctx, s.Base+name+".sig", maxSignature)
 	if err != nil {
 		return nil, fmt.Errorf("downloading the signature of %s: %w", name, err)
 	}
-	raw, err := decompressBounded(gz)
-	if err != nil {
-		return nil, fmt.Errorf("%s %w", name, err)
-	}
-	v, err := serversig.Verify(s.Keys, sig, raw, arch)
-	if err != nil {
+	if err := serverrelease.CheckSignature(name, gz, sig, r.Version, arch, s.Keys, maxRawBytes); err != nil {
 		return nil, err
 	}
-	if v.Version != r.Version {
-		return nil, fmt.Errorf("%s is signed as %s", name, v.Version)
-	}
 	return gz, nil
-}
-
-// decompressBounded ungzips gz and answers its content, refusing data that is
-// not gzip at all and a decompression larger than maxRawBytes: the manifest's
-// checksum covers only the gzipped bytes, so nothing bounds what the download
-// host can make those bytes expand to before this check does.
-func decompressBounded(gz []byte) ([]byte, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(gz))
-	if err != nil {
-		return nil, fmt.Errorf("is not a gzip file: %w", err)
-	}
-	defer zr.Close()
-	raw, err := io.ReadAll(io.LimitReader(zr, maxRawBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("could not decompress: %w", err)
-	}
-	if int64(len(raw)) > maxRawBytes {
-		return nil, fmt.Errorf("decompresses to more than the %d byte limit", maxRawBytes)
-	}
-	return raw, nil
 }
 
 func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error) {
