@@ -96,6 +96,10 @@ type bootConfig struct {
 	// abandoned-upload window; 0 keeps each package's default.
 	LiveShareGrace  time.Duration
 	AbandonedWindow time.Duration
+	// TrustedProxies (HYPERDROP_TRUSTED_PROXIES, comma-separated addresses
+	// and CIDR prefixes) are the peers whose PROXY header the listeners
+	// believe; loopback is always among them. See proxyproto.go.
+	TrustedProxies []netip.Prefix
 }
 
 // positiveDuration parses a Go duration override ("45m", "12h"), answering 0
@@ -127,6 +131,11 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
 	bc.BehindNAT = behindNAT
+	trusted, err := parseTrustedProxies(getenv("HYPERDROP_TRUSTED_PROXIES"))
+	if err != nil {
+		return bc, err
+	}
+	bc.TrustedProxies = trusted
 	// A free name IS the domain: <name>.hyperdrop.link. Deriving it here
 	// means origins, certificate subjects and adoption all read one field.
 	if name := getenv("HYPERDROP_DDNS_NAME"); name != "" {
@@ -619,6 +628,9 @@ func main() {
 	}
 	publicIP := bc.PublicIP
 	httpAddr := bc.HTTPAddr
+	if extra := nonLoopbackProxies(bc.TrustedProxies); len(extra) > 0 {
+		log.Printf("accepting PROXY headers from loopback and %s", strings.Join(extra, ", "))
+	}
 	domainName := bc.Domain
 
 	db, err := metadb.Open(dataDir)
@@ -775,8 +787,13 @@ func main() {
 		log.Printf("hyperdrop-server %s serving HTTP on %s (no domain, development mode)",
 			version, httpAddr)
 		srv := newServer(httpAddr, mux)
+		devLn, err := net.Listen("tcp", httpAddr)
+		if err != nil {
+			log.Fatalf("listen %s: %v", httpAddr, err)
+		}
+		devLn = wrapProxyListener(devLn, bc.TrustedProxies)
 		go bootSelfCheck(httpAddr)
-		serveUntilShutdown(ctx, mux.Drain, serverRun{srv, srv.ListenAndServe})
+		serveUntilShutdown(ctx, mux.Drain, serverRun{srv, func() error { return srv.Serve(devLn) }})
 		return
 	}
 	subject := domainName
@@ -975,10 +992,13 @@ func main() {
 	tlsConfig := magic.TLSConfig()
 	tlsConfig.GetCertificate = bootstrapTLS.GetCertificate
 	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
-	ln, err := tls.Listen("tcp", bc.HTTPSAddr, tlsConfig)
+	// The PROXY header precedes the TLS ClientHello, so the proxy listener
+	// sits BELOW TLS: TCP, then PROXY, then TLS.
+	tcpLn, err := net.Listen("tcp", bc.HTTPSAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
 	}
+	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies), tlsConfig)
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
 	// Bound here rather than by ListenAndServe so both ports accept before
 	// the first port check asks the names service to dial them.
@@ -986,6 +1006,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
 	}
+	httpLn = wrapProxyListener(httpLn, bc.TrustedProxies)
 	tlsSrv := newServer("", mux)
 	go bootSelfCheck(bc.HTTPAddr)
 	if dom.ReprobeNAT != nil {

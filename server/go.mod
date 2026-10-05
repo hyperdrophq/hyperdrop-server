@@ -7,6 +7,7 @@ require (
 	github.com/huin/goupnp v1.3.0
 	github.com/klauspost/compress v1.19.0
 	github.com/mholt/acmez/v3 v3.1.6
+	github.com/pires/go-proxyproto v0.15.0
 	go.uber.org/zap v1.27.1
 	golang.org/x/crypto v0.53.0
 	golang.org/x/net v0.56.0
