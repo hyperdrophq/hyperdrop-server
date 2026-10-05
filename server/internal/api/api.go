@@ -1356,6 +1356,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			replaceAll: replaceAll, u: u, body: body})
 		return
 	}
+	// compat:sequential-upload-server — the Upload-Offset PUT below is what a 1.2 client sends.
 
 	// A sequential upload: Upload-Offset + Upload-Total append to the
 	// pending .part and commit once the declared total arrives.
