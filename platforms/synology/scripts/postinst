@@ -25,7 +25,9 @@ HYPERDROP_HTTPS_ADDR=:${wizard_https_port:-5443}
 HYPERDROP_TRUSTED_PROXIES="$wizard_trusted_proxies"
 EOF
     chmod 600 "$VAR/hyperdrop.conf"
-elif [ -n "$wizard_trusted_proxies" ] && [ -f "$VAR/hyperdrop.conf" ]; then
+elif [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] && [ -n "$wizard_trusted_proxies" ] && [ -f "$VAR/hyperdrop.conf" ]; then
+    # INSTALL only: preinst validates the value on INSTALL, and an upgrade carries
+    # no wizard answers, so nothing unvalidated can reach the conf this way.
     # A reinstall over a kept conf may leave the address empty and still
     # answer the Proxy address field. That one answer replaces the kept
     # line (or is added when the conf has none), quoted as above; every
