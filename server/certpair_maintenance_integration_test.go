@@ -119,6 +119,7 @@ func TestTheRealServerRenewsThePairThroughBackgroundMaintenance(t *testing.T) {
 	logs := new(syncBuffer)
 	cmd := exec.Command(binary)
 	cmd.Env = append(os.Environ(),
+		"HYPERDROP_PUSH_RELAY=", // push off: a test server never posts to the real relay
 		"HYPERDROP_DOMAIN="+domain,
 		"HYPERDROP_DATA="+dataDir,
 		"HYPERDROP_ADMIN_PASSWORD=t",
