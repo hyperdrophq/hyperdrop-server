@@ -1623,15 +1623,16 @@ func TestSynologyTheInstallGuide(t *testing.T) {
 	if fw.Kind != KindCode || fw.Value != strings.Join(SynologyForwardRules(5080, 5443, true), "\n") || fw.Help != SynologyForwardHelp {
 		t.Fatalf("%+v", fw)
 	}
-	if tf := field(s, "terminal"); tf.Kind != KindCode || tf.Value != strings.Join(SynologyTerminalInstall("admin", "", "mynas"), "\n") {
-		t.Fatalf("%+v", tf)
-	}
 	// The long instructions live on the site; the window links to them.
 	if l := field(s, "download"); l.Kind != KindLink || l.Value != "https://gethyperdrop.com/docs/synology/#install" {
 		t.Fatalf("%+v", l)
 	}
-	if l := field(s, "terminal-steps"); l.Kind != KindLink || l.Value != "https://gethyperdrop.com/docs/synology/#terminal" {
+	if l := field(s, "refused"); l.Kind != KindLink || l.Value != "https://gethyperdrop.com/docs/troubleshooting/#package-center-refuses" {
 		t.Fatalf("%+v", l)
+	}
+	// The terminal install is a troubleshooting step on the site, not part of the guide.
+	if f := field(s, "terminal"); f.ID != "" {
+		t.Fatalf("the guide still shows the terminal install: %+v", f)
 	}
 	if !hasAction(s, "back") || !hasAction(s, "continue") {
 		t.Fatalf("%+v", s.Actions)

@@ -1058,11 +1058,10 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 		Forwards      []string `json:"forwards"`
 		PublicIP      string   `json:"publicIP"`
 		Records       []flow.Record
-		FolderHint    string   `json:"folderHint"`
-		Terminal      []string `json:"terminalInstall"`
-		ProxyPage     string   `json:"reverseProxyPage"`
-		InstallSteps  string   `json:"installSteps"`
-		TerminalSteps string   `json:"terminalSteps"`
+		FolderHint    string `json:"folderHint"`
+		ProxyPage     string `json:"reverseProxyPage"`
+		InstallSteps  string `json:"installSteps"`
+		Refused       string `json:"refused"`
 	}
 	var g guide
 	w.ok(t, "synology_guide", map[string]any{"domain": "NAS.Example.com", "public_ip": "198.51.100.4"}, &g)
@@ -1071,10 +1070,10 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 		!strings.Contains(g.Wizard, "Or your own domain: nas.example.com") || g.PublicIP != "198.51.100.4" {
 		t.Fatalf("guide %+v", g)
 	}
-	if g.InstallSteps != "https://gethyperdrop.com/docs/synology/#install" || g.TerminalSteps != "https://gethyperdrop.com/docs/synology/#terminal" {
+	if g.InstallSteps != "https://gethyperdrop.com/docs/synology/#install" || g.Refused != "https://gethyperdrop.com/docs/troubleshooting/#package-center-refuses" {
 		t.Fatalf("guide %+v", g)
 	}
-	if g.ProxyPage != flow.SynologyReverseProxyURL || !slices.Equal(g.Terminal, flow.SynologyTerminalInstall("", "nas.example.com", "")) ||
+	if g.ProxyPage != flow.SynologyReverseProxyURL ||
 		!slices.Equal(g.Forwards, flow.SynologyForwardRules(5080, 5443, false)) {
 		t.Fatalf("guide %+v", g)
 	}
@@ -1093,7 +1092,7 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 	g = guide{}
 	w.ok(t, "synology_guide", map[string]any{"free_name": "My-Nas", "admin_user": "carol"}, &g)
 	if len(g.Records) != 0 || !strings.Contains(g.Wizard, "Admin username: carol. ") || !strings.Contains(g.Wizard, "Free address: my-nas") ||
-		!slices.Equal(g.Forwards, flow.SynologyForwardRules(5080, 5443, true)) || !strings.Contains(g.Terminal[0], "wizard_admin_user=carol ") {
+		!slices.Equal(g.Forwards, flow.SynologyForwardRules(5080, 5443, true)) {
 		t.Fatalf("free name %+v", g)
 	}
 
