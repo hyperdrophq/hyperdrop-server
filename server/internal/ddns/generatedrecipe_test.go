@@ -34,13 +34,30 @@ func loadGoldenRecipe(t *testing.T) HTTPConfig {
 	return cfg
 }
 
-func TestGeneratedCloudflareRecipeIsValid(t *testing.T) {
-	cfg := loadGoldenRecipe(t)
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("the generated recipe is not one this engine accepts: %v", err)
+// Every generator's golden recipe must be one this engine accepts, with its
+// provenance intact. A provider added in core is covered by its golden file
+// alone.
+func TestEveryGeneratedRecipeIsValid(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(goldenRecipePath), "*-recipe.golden.json"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no golden recipes found: %v", err)
 	}
-	if cfg.Provider != "cloudflare" || cfg.ProviderZone != "example.com" || cfg.RecipeVersion == 0 {
-		t.Fatalf("provenance did not survive the wire: %+v", cfg)
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg HTTPConfig
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		name := strings.TrimSuffix(filepath.Base(p), "-recipe.golden.json")
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("the %s recipe is not one this engine accepts: %v", name, err)
+		}
+		if cfg.Provider != name || cfg.ProviderZone != "example.com" || cfg.RecipeVersion == 0 {
+			t.Fatalf("%s: provenance did not survive the wire: %+v", name, cfg)
+		}
 	}
 }
 
