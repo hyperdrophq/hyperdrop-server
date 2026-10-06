@@ -22,7 +22,7 @@ func UpgradeCommand(format string) string {
 	case "deb":
 		return "sudo apt update && sudo apt install --only-upgrade hyperdrop-server-management"
 	case "rpm":
-		return "sudo dnf upgrade hyperdrop-server-management"
+		return "sudo dnf upgrade --refresh hyperdrop-server-management"
 	}
 	return ""
 }
