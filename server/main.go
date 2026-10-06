@@ -55,7 +55,7 @@ import (
 	"hyperdrop/server/internal/updatesig"
 )
 
-const version = "1.2.5"
+const version = "1.2.6"
 
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN, never for
