@@ -125,8 +125,12 @@ func TestAStillDueReminderOutlivesTheBound(t *testing.T) {
 	r.hd.push.updates = func() []updatenotice.Notice { return notices }
 	r.pass()
 	for i := range sentUpdateKeys + 4 {
-		notices = []updatenotice.Notice{live, {Key: "k" + strconv.Itoa(i), Title: "n", Body: "b"}}
-		r.pass()
+		key := "k" + strconv.Itoa(i)
+		notices = []updatenotice.Notice{live, {Key: key, Title: "n", Body: "b"}}
+		sent := r.pass()
+		if len(sent) != 1 || r.open(sent[0]).Title != "n" || sent[0].CollapseID != "su-"+key {
+			t.Fatalf("pass %d sent %d, want only the new %s", i, len(sent), key)
+		}
 	}
 	notices = []updatenotice.Notice{live}
 	if sent := r.pass(); len(sent) != 0 {

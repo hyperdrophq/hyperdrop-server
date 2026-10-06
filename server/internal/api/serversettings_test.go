@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"hyperdrop/server/internal/selfupdate"
 )
 
 type settingsDoc struct {
@@ -117,7 +119,8 @@ func TestStageReleaseRefusesAFrozenVolume(t *testing.T) {
 		freeze(true)
 		err := h.stageRelease(body, sig)
 		var refused *stageError
-		if !errors.As(err, &refused) || refused.status != http.StatusConflict || refused.code != "read-only" {
+		if !errors.As(err, &refused) || refused.status != http.StatusConflict || refused.code != "read-only" ||
+			!errors.Is(err, selfupdate.ErrFrozen) {
 			t.Fatalf("staged on a frozen volume: %v", err)
 		}
 		if !h.frozen() {

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -464,6 +465,85 @@ func TestAStagingRefusalIsAFailureAndForgetsTheAttempt(t *testing.T) {
 	}
 	if f := c.Facts(); f.SelfUpdate != updatenotice.Failed || !strings.Contains(f.Failed.Reason, "disk full") {
 		t.Fatalf("%+v", f)
+	}
+}
+
+// The volume can freeze while the release downloads (an import starting):
+// nothing is staged and nothing recorded, and the release installs on the
+// first check after the volume thaws.
+func TestAFreezeDuringTheDownloadWaitsInsteadOfFailing(t *testing.T) {
+	for _, during := range []string{"checker", "stage"} {
+		t.Run(during, func(t *testing.T) {
+			r := newRig(t, "1.1.0")
+			r.publish("1.1.1", "2026-11-02", releaseKey)
+			c := r.checker()
+			if during == "checker" {
+				// Frozen reads false at maybeInstall and true once downloaded.
+				calls := 0
+				c.cfg.Frozen = func() bool { calls++; return calls > 1 }
+			} else {
+				r.stageErr = fmt.Errorf("staging: %w", ErrFrozen)
+			}
+			if err := c.Check(context.Background()); err != nil {
+				t.Fatalf("a freeze is reported as a failed check: %v", err)
+			}
+			for _, k := range []string{keyAttempt, keyFailed, keyRetrying} {
+				if _, ok := r.store.m[k]; ok {
+					t.Fatalf("%s recorded for a freeze", k)
+				}
+			}
+			if f := c.Facts(); f.SelfUpdate == updatenotice.Failed || f.Failed != nil {
+				t.Fatalf("%+v", f)
+			}
+			c.cfg.Frozen = func() bool { return false }
+			r.stageErr = nil
+			if err := c.Check(context.Background()); err != nil || len(r.staged) != 1 {
+				t.Fatalf("not installed after the thaw: %v %d", err, len(r.staged))
+			}
+		})
+	}
+}
+
+// The manifest is unsigned, so a redirect may not leave the base's scheme
+// and host: a hop elsewhere reads nothing and records nothing.
+func TestARedirectOffTheBaseIsRefused(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	r.publish("1.1.1", "2026-11-02", releaseKey)
+	elsewhere := httptest.NewServer(r.site)
+	t.Cleanup(elsewhere.Close)
+	var hops []string
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		hops = append(hops, req.URL.Path)
+		if req.URL.Path == "/same/releases.json" {
+			http.Redirect(w, req, "/releases.json", http.StatusFound)
+			return
+		}
+		http.Redirect(w, req, elsewhere.URL+req.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+	c := New(Config{Base: origin.URL + "/", HTTP: origin.Client(), Version: "1.1.0", Arch: "amd64",
+		CanStage: func() bool { return true }, Store: r.store,
+		Stage: func(raw, sig []byte) error { r.staged = append(r.staged, raw); return nil },
+		Now:   func() time.Time { return r.now }})
+	err := c.Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "refusing a redirect") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := r.site.lockedHits(); len(got) != 0 {
+		t.Fatalf("the other host was fetched: %v", got)
+	}
+	if f := c.Facts(); f.Latest != "" || f.Notices != nil || len(r.staged) != 0 || len(r.store.m) != 0 {
+		t.Fatalf("a refused redirect left state: %+v %v", f, r.store.m)
+	}
+	// A hop within the base's origin is followed: /same/releases.json goes to
+	// /releases.json on the same host, whose own hop off the origin is refused.
+	c = New(Config{Base: origin.URL + "/same/", HTTP: origin.Client(), Version: "1.1.0", Store: r.store})
+	if _, err := c.get(context.Background(), origin.URL+"/same/releases.json", maxManifest); err == nil ||
+		!strings.Contains(err.Error(), "refusing a redirect") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(hops) < 2 || hops[len(hops)-1] != "/releases.json" {
+		t.Fatalf("the same-origin hop was not followed: %v", hops)
 	}
 }
 

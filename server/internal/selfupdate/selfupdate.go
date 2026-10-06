@@ -141,9 +141,12 @@ func New(cfg Config) *Checker {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: 5 * time.Minute}
+	hc := http.Client{Timeout: 5 * time.Minute}
+	if cfg.HTTP != nil {
+		hc = *cfg.HTTP
 	}
+	hc.CheckRedirect = sameOrigin(cfg.Base)
+	cfg.HTTP = &hc
 	if cfg.CanStage == nil {
 		cfg.CanStage = func() bool { return false }
 	}
@@ -181,6 +184,27 @@ func ParseBase(raw string) (string, error) {
 	}
 	return u.String(), nil
 }
+
+// sameOrigin refuses a redirect that leaves the base's scheme and host: the
+// manifest is unsigned, so a hop to plain http or to another host could
+// invent a release, its date and the reminders that follow from them.
+func sameOrigin(base string) func(*http.Request, []*http.Request) error {
+	b, err := url.Parse(base)
+	return func(req *http.Request, via []*http.Request) error {
+		if err != nil || req.URL.Scheme != b.Scheme || req.URL.Host != b.Host {
+			return fmt.Errorf("refusing a redirect to %s: it leaves %s", req.URL.Redacted(), base)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+}
+
+// ErrFrozen is what Stage answers while the volume must not change (an
+// import or read-only mode). It is not a failure: the release installs on
+// the first check after the volume thaws.
+var ErrFrozen = errors.New("this server is not accepting changes right now")
 
 // permanent is an install failure waiting will not fix: the published
 // bytes or signature do not hold, the release lacks this arch, or staging
@@ -315,7 +339,7 @@ func (c *Checker) maybeInstall(ctx context.Context, m releasemanifest.Manifest) 
 		return nil
 	}
 	err := c.install(ctx, r)
-	if err == nil {
+	if err == nil || errors.Is(err, ErrFrozen) {
 		return nil
 	}
 	var p permanent
@@ -366,6 +390,11 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	if st.Version != r.Version {
 		return permanent{fmt.Errorf("%s is signed as %s", name, st.Version)}
 	}
+	// The volume can freeze during the download (an import starting); that
+	// waits for the next check rather than counting as a failure.
+	if c.cfg.Frozen() {
+		return ErrFrozen
+	}
 	// Recorded BEFORE staging: a crash between the two leaves an attempt
 	// that Settle resolves, never a staged binary nobody accounts for.
 	if err := c.save(keyAttempt, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()}); err != nil {
@@ -373,6 +402,9 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	}
 	if err := c.cfg.Stage(raw, sig); err != nil {
 		c.forget(keyAttempt)
+		if errors.Is(err, ErrFrozen) {
+			return err
+		}
 		return permanent{fmt.Errorf("staging %s: %w", r.Version, err)}
 	}
 	c.forget(keyRetrying)

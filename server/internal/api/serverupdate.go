@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/updatesig"
 )
 
@@ -40,6 +41,14 @@ type stageError struct {
 
 func (e *stageError) Error() string { return e.msg }
 
+// Unwrap lets the self-updater match a frozen volume's refusal.
+func (e *stageError) Unwrap() error {
+	if e.code == "read-only" {
+		return selfupdate.ErrFrozen
+	}
+	return nil
+}
+
 // stage puts a release binary and its signature where the root installer
 // watches: the database is backed up first, the bytes land in a part file,
 // anything that is not a signed Linux executable for this host, no older
@@ -50,6 +59,11 @@ func (e *stageError) Error() string { return e.msg }
 func (h *handler) stage(body io.Reader, sig []byte) (int64, error) {
 	h.stageMu.Lock()
 	defer h.stageMu.Unlock()
+	return h.stageLocked(body, sig)
+}
+
+// stageLocked is stage with stageMu held.
+func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
 		return 0, err
 	}
@@ -108,12 +122,16 @@ func (h *handler) stage(body io.Reader, sig []byte) (int64, error) {
 
 // stageRelease is stage for a binary already in memory: the self-updater's
 // verified download. It passes no route's gate, so it refuses a frozen
-// volume itself, as the route's write gate would.
+// volume itself, as the route's write gate would, under the staging lock so
+// the answer holds for the staging it guards; the refusal matches
+// selfupdate.ErrFrozen, which the checker retries rather than records.
 func (h *handler) stageRelease(raw, sig []byte) error {
+	h.stageMu.Lock()
+	defer h.stageMu.Unlock()
 	if h.frozen() {
-		return &stageError{http.StatusConflict, "read-only", "this server is not accepting changes right now"}
+		return &stageError{http.StatusConflict, "read-only", selfupdate.ErrFrozen.Error()}
 	}
-	_, err := h.stage(bytes.NewReader(raw), sig)
+	_, err := h.stageLocked(bytes.NewReader(raw), sig)
 	return err
 }
 
