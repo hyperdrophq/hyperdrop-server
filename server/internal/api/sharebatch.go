@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"time"
@@ -50,7 +49,7 @@ func readShareIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 // dst, answering 400 itself when the body is empty or not JSON.
 func decodeBatchBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || len(body) == 0 || json.Unmarshal(body, dst) != nil {
+	if err != nil || len(body) == 0 || decodeRequest(body, dst) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return false
 	}

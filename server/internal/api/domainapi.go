@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -48,7 +47,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		Adopt bool `json:"adopt,omitempty"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
+	if err != nil || len(body) == 0 || decodeRequest(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}

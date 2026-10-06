@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"time"
@@ -40,7 +39,7 @@ func decodeTwoFactorBody(r *http.Request) (twoFactorBody, error) {
 	if len(data) == 0 {
 		return b, nil
 	}
-	return b, json.Unmarshal(data, &b)
+	return b, decodeRequest(data, &b)
 }
 
 // requireCurrentPassword re-authenticates the caller and writes the failure
@@ -208,7 +207,7 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var creds stepUpCreds
 	if data, err := io.ReadAll(io.LimitReader(r.Body, 64<<10)); err != nil ||
-		(len(data) > 0 && json.Unmarshal(data, &creds) != nil) {
+		(len(data) > 0 && decodeRequest(data, &creds) != nil) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}

@@ -1,9 +1,7 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -51,7 +49,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		Replace bool   `json:"replace,omitempty"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || len(body) == 0 || decodeNameRequest(body, &req) != nil {
+	if err != nil || len(body) == 0 || decodeRequest(body, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
@@ -131,17 +129,4 @@ func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
 		h.ddns.Start(context.Background())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"configured": false})
-}
-
-func decodeNameRequest(body []byte, out any) error {
-	d := json.NewDecoder(bytes.NewReader(body))
-	d.DisallowUnknownFields()
-	if err := d.Decode(out); err != nil {
-		return err
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return errors.New("invalid trailing JSON")
-	}
-	return nil
 }
