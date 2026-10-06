@@ -1,6 +1,7 @@
 package inboxannounce
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -398,5 +399,26 @@ func TestSettleWeighsAnArrivalAfterTheFloor(t *testing.T) {
 	s := Summary{ID: "L1", Notify: true, SeenAt: t0.Add(time.Second), Newest: t0.Add(2 * time.Second)}
 	if _, ok := Settle(st, s); ok {
 		t.Fatal("an arrival after the floor was settled unread")
+	}
+}
+
+func TestAKeyNamesOneDeliveryAndFitsACollapseID(t *testing.T) {
+	a := Announcement{LinkID: "Ab3dE5gH9k", Sender: "hdv-1", Files: []string{"a.pdf", "b.pdf"}, Count: 2}
+	k := a.Key()
+	if !strings.HasPrefix(k, "in-Ab3dE5gH9k-") || len(k) > 64 {
+		t.Fatalf("key %q", k)
+	}
+	for _, c := range k {
+		if !(c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+			t.Fatalf("key %q holds %q", k, c)
+		}
+	}
+	same := Announcement{LinkID: "Ab3dE5gH9k", Sender: "hdv-1", Files: []string{"a.pdf"}, Count: 1}
+	if same.Key() != k {
+		t.Fatal("the key depends on more than the inbox, the sender and the first file")
+	}
+	other := Announcement{LinkID: "Ab3dE5gH9k", Sender: "hdv-2", Files: []string{"a.pdf"}}
+	if other.Key() == k {
+		t.Fatal("two senders share a key")
 	}
 }

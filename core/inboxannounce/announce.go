@@ -7,6 +7,8 @@
 package inboxannounce
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"time"
 )
@@ -62,6 +64,20 @@ type Announcement struct {
 	Sender   string   `json:"sender,omitempty"`
 	Files    []string `json:"files"`
 	Count    int      `json:"count"`
+}
+
+// Key names this delivery for every device that announces it: the push and
+// the phone's own banner carry it as the notification's identifier, so the
+// later one replaces the earlier rather than repeating it. Two evaluators
+// that group a delivery the same way agree on it; the first file is the
+// oldest commit of the group, which a later file joining the group never
+// changes.
+func (a Announcement) Key() string {
+	if len(a.Files) == 0 {
+		return "in-" + a.LinkID
+	}
+	sum := sha256.Sum256([]byte(a.Sender + "\x00" + a.Files[0]))
+	return "in-" + a.LinkID + "-" + hex.EncodeToString(sum[:8])
 }
 
 // LinkState is one link's settled point. Watermark is the instant through
