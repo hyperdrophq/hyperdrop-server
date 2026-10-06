@@ -3,8 +3,10 @@
 # hyperdrop-server-management.png) beside the program built with
 # servermanagement.Package set to the format, writes changelog.yml and the
 # AppStream metainfo there with linux/package-notes.py from the manifest,
-# runs nfpm in that directory and exports SM_VERSION, SM_BUILD and SM_ARCH
-# (a Go architecture).
+# runs nfpm in that directory and exports SM_VERSION, SM_BUILD, SM_ARCH
+# (a Go architecture) and HYPERDROP_RPM_KEY_FILE (the package signing key,
+# exported by export_rpm_signing_key in platforms/lib.sh, which signs every
+# .rpm; release.sh refuses to package without it).
 name: hyperdrop-server-management
 arch: ${SM_ARCH}
 platform: linux
@@ -24,6 +26,10 @@ description: |-
   resets a lost second factor and removes HyperDrop. It opens its wizard in its
   own window and also has a command line and an MCP server for AI agents.
 changelog: ./changelog.yml
+
+rpm:
+  signature:
+    key_file: ${HYPERDROP_RPM_KEY_FILE}
 
 contents:
   - src: ./hyperdrop-server-management
