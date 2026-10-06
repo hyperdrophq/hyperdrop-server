@@ -11,15 +11,17 @@ import (
 
 // inboxPass runs inboxannounce over the owner's inboxes, the way a client
 // runs it over its replica, and pushes each finished delivery. It answers
-// whether some delivery is waiting on the clock.
-func (p *pusher) inboxPass(ctx context.Context, owner string) bool {
+// whether some delivery is waiting on the clock, and whether the owner's
+// state was read and recorded completely.
+func (p *pusher) inboxPass(ctx context.Context, owner string) (pending, complete bool) {
 	var st inboxannounce.State
 	p.loadState(owner, pushStateInbox, &st)
 	sums, err := p.db.InboxSummaries(owner)
 	if err != nil {
 		log.Printf("push: inboxes of %s: %v", owner, err)
-		return false
+		return false, false
 	}
+	complete = true
 	settled := map[string]inboxannounce.LinkState{}
 	var links []inboxannounce.Link
 	for _, s := range sums {
@@ -39,6 +41,7 @@ func (p *pusher) inboxPass(ctx context.Context, owner string) bool {
 			// Keep what was remembered; the next pass tries again. Settle
 			// answered false, so the link is known.
 			settled[s.ID] = st.Links[s.ID]
+			complete = false
 			continue
 		}
 		l := inboxannounce.Link{ID: s.ID, Name: s.Name, Notify: true, SeenAt: sum.SeenAt}
@@ -52,17 +55,27 @@ func (p *pusher) inboxPass(ctx context.Context, owner string) bool {
 	for id, ls := range settled {
 		next.Links[id] = ls
 	}
-	p.saveState(owner, pushStateInbox, next)
-	if len(out) > 0 && !p.quiet(owner) {
-		unseen, err := p.db.UnseenInboxFiles(owner)
-		if err != nil {
+	pending = inboxannounce.Pending(next, links, serverActivity)
+	send := len(out) > 0 && !p.quiet(owner)
+	unseen := 0
+	if send {
+		// The count is part of every message and the phone's badge takes it
+		// as is: without it, record nothing and send nothing, so the next
+		// pass announces the same deliveries with a count.
+		if unseen, err = p.unseenOf(owner); err != nil {
 			log.Printf("push: unseen files of %s: %v", owner, err)
+			return true, false
 		}
+	}
+	if !p.saveState(owner, pushStateInbox, next) {
+		return pending, false
+	}
+	if send {
 		for _, a := range out {
 			p.deliver(ctx, owner, pushKindInboxReceived, a.Key(), inboxMessage(a, unseen))
 		}
 	}
-	return inboxannounce.Pending(next, links, serverActivity)
+	return pending, complete
 }
 
 // inboxMessage words one delivery exactly as the apps' arrival banners do

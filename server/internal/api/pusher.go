@@ -56,6 +56,10 @@ type pusher struct {
 	incoming func(shareID string) []inboxannounce.Claim
 	domain   func() (domainconn.Facts, string) // nil = no free name to watch
 	now      func() time.Time
+	// setState and unseenOf are the two database calls whose failure
+	// changes what is sent; tests replace them to fail.
+	setState func(owner, kind, value string) error
+	unseenOf func(owner string) (int, error)
 
 	mu      sync.Mutex
 	pending bool
@@ -63,9 +67,11 @@ type pusher struct {
 	// users are the accounts the previous pass evaluated; one missing now
 	// unregistered its last device, and its memory is pruned at once.
 	users []string
-	// amnesia makes the next pass treat every owner's memory as unknown:
-	// it records what exists and announces nothing (resume).
-	amnesia bool
+	// amnesia makes passes treat an owner's memory as unknown until a pass
+	// has recorded that owner completely (recorded): it records what exists
+	// and announces nothing (resume).
+	amnesia  bool
+	recorded map[string]bool
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -73,7 +79,8 @@ type pusher struct {
 
 func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string) *pusher {
 	return &pusher{db: db, relay: relay, relayURL: relayURL, now: time.Now,
-		incoming: func(string) []inboxannounce.Claim { return nil }}
+		incoming: func(string) []inboxannounce.Claim { return nil },
+		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles}
 }
 
 func (p *pusher) waiting() bool {
@@ -133,6 +140,7 @@ func (p *pusher) resume() {
 	}
 	at, perr := strconv.ParseInt(raw, 10, 64)
 	p.amnesia = !ok || err != nil || perr != nil || p.now().Sub(time.Unix(at, 0)) > pushAbsence
+	p.recorded = map[string]bool{}
 }
 
 // sweep is the slow pass: it forgets accounts with no registered device,
@@ -165,16 +173,22 @@ func (p *pusher) pass(ctx context.Context) {
 		}
 	}
 	p.users = users
-	pending := false
+	pending, complete := false, true
 	for _, u := range users {
 		if ctx.Err() != nil {
 			return
 		}
-		if p.inboxPass(ctx, u) {
-			pending = true
+		waits, done := p.inboxPass(ctx, u)
+		pending = pending || waits
+		if !done {
+			complete = false
+		} else if p.amnesia {
+			p.recorded[u] = true
 		}
 	}
-	p.amnesia = false
+	if complete {
+		p.amnesia, p.recorded = false, nil
+	}
 	p.mu.Lock()
 	p.pending = pending
 	p.mu.Unlock()
@@ -203,9 +217,9 @@ func (p *pusher) quiet(username string) bool {
 }
 
 // loadState reads what was announced; false when nothing was remembered,
-// or when this process does not trust the memory (resume).
+// or when this process does not trust the owner's memory yet (resume).
 func (p *pusher) loadState(owner, kind string, v any) bool {
-	if p.amnesia {
+	if p.amnesia && !p.recorded[owner] {
 		return false
 	}
 	raw, ok, err := p.db.PushState(owner, kind)
@@ -215,20 +229,23 @@ func (p *pusher) loadState(owner, kind string, v any) bool {
 	return json.Unmarshal([]byte(raw), v) == nil
 }
 
-// saveState records it. It is written BEFORE anything is sent: a crash
-// between the two loses a notification, which delivery never promised,
-// rather than repeating one. An unchanged value writes nothing.
-func (p *pusher) saveState(owner, kind string, v any) {
+// saveState records it and reports whether it is durable (an unchanged
+// value is). It is written BEFORE anything is sent, and nothing is sent
+// unless it is durable: a crash or a failed write loses a notification,
+// which delivery never promised, rather than repeating it on every pass.
+func (p *pusher) saveState(owner, kind string, v any) bool {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return
+		return false
 	}
 	if old, ok, _ := p.db.PushState(owner, kind); ok && old == string(raw) {
-		return
+		return true
 	}
-	if err := p.db.SetPushState(owner, kind, string(raw)); err != nil {
+	if err := p.setState(owner, kind, string(raw)); err != nil {
 		log.Printf("push: remember %s for %s: %v", kind, owner, err)
+		return false
 	}
+	return true
 }
 
 // deliver seals m to every registered device of username that takes kind
@@ -243,6 +260,9 @@ func (p *pusher) deliver(ctx context.Context, username, kind, collapse string, m
 		return
 	}
 	for _, t := range targets {
+		if ctx.Err() != nil {
+			return // stopping: the rest of this notification is dropped quietly
+		}
 		if t.Relay != p.relayURL || t.Mutes(kind) {
 			continue
 		}
@@ -255,6 +275,8 @@ func (p *pusher) deliver(ctx context.Context, username, kind, collapse string, m
 		}
 		err = p.relay.Send(ctx, pushrelay.Message{Handle: t.Handle, Ciphertext: ct, CollapseID: collapse})
 		switch {
+		case ctx.Err() != nil:
+			return
 		case errors.Is(err, pushrelay.ErrGone):
 			if err := p.db.DropPushHandle(t.Handle); err != nil {
 				log.Printf("push: drop a gone device of %s: %v", username, err)

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/ecdh"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -495,5 +496,111 @@ func TestTheServingProcessStartsThePusherAndDrainStopsIt(t *testing.T) {
 	case <-p.done:
 	default:
 		t.Fatal("the pusher's loop still runs after Drain")
+	}
+}
+
+var errInjected = errors.New("injected failure")
+
+func TestAFailedStateWriteSendsNothingAndNeverRepeats(t *testing.T) {
+	r := newPushRig(t)
+	id := r.inbox("Box")
+	r.pass()
+	r.arrive(id, "a.pdf", "s1")
+	r.ahead = inboxannounce.QuietWindow + time.Second
+	write := r.hd.push.setState
+	r.hd.push.setState = func(string, string, string) error { return errInjected }
+	for i := range 3 {
+		if sent := r.pass(); len(sent) != 0 {
+			t.Fatalf("pass %d sent %d while the state could not be recorded", i, len(sent))
+		}
+	}
+	r.hd.push.setState = write
+	if sent := r.pass(); len(sent) != 1 {
+		t.Fatalf("once recording works, sent %d, want the delivery once", len(sent))
+	}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatal("the delivery was sent again")
+	}
+}
+
+func TestAnUnreadableCountHoldsTheDeliveryRatherThanSendingZero(t *testing.T) {
+	r := newPushRig(t)
+	id := r.inbox("Box")
+	r.pass()
+	r.arrive(id, "a.pdf", "s1")
+	r.ahead = inboxannounce.QuietWindow + time.Second
+	count := r.hd.push.unseenOf
+	r.hd.push.unseenOf = func(string) (int, error) { return 0, errInjected }
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatalf("sent %d without a count", len(sent))
+	}
+	if !r.hd.push.waiting() {
+		t.Fatal("a delivery held for its count is not retried on the tick")
+	}
+	r.hd.push.unseenOf = count
+	sent := r.pass()
+	if len(sent) != 1 || r.open(sent[0]).Unseen != 1 {
+		t.Fatalf("after the count reads again: %d", len(sent))
+	}
+}
+
+func TestAnOwnerNotRecordedAfterAnAbsenceStaysUnknown(t *testing.T) {
+	r := newPushRig(t)
+	bobTok := seedUser(t, r.hd.db, "bob")
+	r.register(bobTok, "entry-2")
+	box := r.inbox("Box")
+	bobBox, err := r.hd.db.CreateShare(metadb.CreateOptions{Name: "Bob's", Owner: "bob", Inbox: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.hd.push.sweep(context.Background())
+	r.arrive(box, "away-a.pdf", "s1")
+	r.arrive(bobBox.ID, "away-b.pdf", "s1")
+	r.ahead = pushAbsence + time.Minute
+	back := r.restart()
+	write := back.setState
+	back.setState = func(owner, kind, value string) error {
+		if owner == "alice" {
+			return errInjected
+		}
+		return write(owner, kind, value)
+	}
+	if sent := r.passOf(back); len(sent) != 0 {
+		t.Fatalf("back from an absence, sent %d", len(sent))
+	}
+	if !back.amnesia {
+		t.Fatal("the absence was forgotten although alice was never recorded")
+	}
+	back.setState = write
+	if sent := r.passOf(back); len(sent) != 0 {
+		t.Fatalf("alice's absence window replayed: %d", len(sent))
+	}
+	if back.amnesia {
+		t.Fatal("still distrusting memory after every owner was recorded")
+	}
+	r.arrive(box, "new-a.pdf", "s2")
+	r.arrive(bobBox.ID, "new-b.pdf", "s2")
+	r.ahead += inboxannounce.QuietWindow + time.Second
+	bodies := map[string]bool{}
+	for _, m := range r.passOf(back) {
+		bodies[r.open(m).Body] = true
+	}
+	if len(bodies) != 2 || !bodies["Received new-a.pdf"] || !bodies["Received new-b.pdf"] {
+		t.Fatalf("after the absence: %v", bodies)
+	}
+}
+
+func TestAStoppingPusherSendsNothingMore(t *testing.T) {
+	r := newPushRig(t)
+	other, err := r.hd.db.MintToken("alice", "ipad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.register(other, "entry-2")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.hd.push.deliver(ctx, "alice", pushKindInboxReceived, "in-x", pushseal.Message{Title: "t", Body: "b"})
+	if sent := r.relay.take(); len(sent) != 0 {
+		t.Fatalf("a cancelled pusher sent %d", len(sent))
 	}
 }
