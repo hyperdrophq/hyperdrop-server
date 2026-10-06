@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,28 @@ type PushRegistration struct {
 // Mutes reports whether this device turned kind off.
 func (r PushRegistration) Mutes(kind string) bool { return slices.Contains(r.Muted, kind) }
 
+// PushKinds are the notification kinds a device can mute, named as every
+// client names them. Muted holds only these, so the comma-joined column
+// always splits back into the list that was stored.
+var PushKinds = []string{"inboxReceived", "accessRevoked", "domain"}
+
+// ErrBadPush refuses a registration that could not be pushed to: no relay,
+// no handle, a public key that is not 32 bytes, or a muted kind outside
+// PushKinds. A stored handle therefore always means a usable registration.
+var ErrBadPush = fmt.Errorf("%w: push registration", ErrBadRequest)
+
+func (r PushRegistration) valid() error {
+	if r.Relay == "" || r.Handle == "" || len(r.PublicKey) != 32 {
+		return ErrBadPush
+	}
+	for _, k := range r.Muted {
+		if !slices.Contains(PushKinds, k) {
+			return fmt.Errorf("%w: muted kind %q", ErrBadPush, k)
+		}
+	}
+	return nil
+}
+
 func joinMuted(m []string) string { return strings.Join(m, ",") }
 
 func splitMuted(s string) []string {
@@ -34,8 +57,12 @@ func splitMuted(s string) []string {
 }
 
 // SetPush records the registration on the token whose hash is tokenHash;
-// ErrBadCredentials when there is no such token.
+// ErrBadPush when it is not usable, ErrBadCredentials when there is no such
+// token.
 func (db *DB) SetPush(tokenHash string, r PushRegistration) error {
+	if err := r.valid(); err != nil {
+		return err
+	}
 	return db.write(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE tokens SET push_relay = ?, push_handle = ?, push_key = ?, push_tag = ?, push_muted = ?
 			WHERE sha256 = ?`, r.Relay, r.Handle, r.PublicKey, r.Tag, joinMuted(r.Muted), tokenHash)
@@ -123,6 +150,9 @@ func (db *DB) PushUsers() (out []string, err error) {
 // DropPushHandle forgets a handle the relay answered gone for, on whichever
 // token holds it.
 func (db *DB) DropPushHandle(handle string) error {
+	if handle == "" {
+		return nil
+	}
 	return db.write(func(tx *sql.Tx) error {
 		_, err := tx.Exec(clearPushSQL+`push_handle = ?`, handle)
 		return err

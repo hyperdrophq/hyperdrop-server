@@ -22,6 +22,14 @@ func pushUser(t *testing.T, db *DB, name string) string {
 	return TokenHash(raw)
 }
 
+// must fails the test at a setup step that errs.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func reg(handle string) PushRegistration {
 	return PushRegistration{Relay: "https://relay.test", Handle: handle,
 		PublicKey: []byte(strings.Repeat("k", 32)), Tag: "entry-1", Muted: []string{"domain"}}
@@ -89,8 +97,8 @@ func TestPushTargetsAreOldestFirst(t *testing.T) {
 	if _, err := db.w.Exec(`UPDATE tokens SET created_at = created_at + 1000000000 WHERE sha256 = ?`, h2); err != nil {
 		t.Fatal(err)
 	}
-	db.SetPush(h2, reg(strings.Repeat("b", 32)))
-	db.SetPush(h1, reg(strings.Repeat("a", 32)))
+	must(t, db.SetPush(h2, reg(strings.Repeat("b", 32))))
+	must(t, db.SetPush(h1, reg(strings.Repeat("a", 32))))
 	pushUser(t, db, "bob")
 	targets, err := db.PushTargets("alice")
 	if err != nil || len(targets) != 2 || targets[0].Handle != strings.Repeat("a", 32) || targets[1].Handle != strings.Repeat("b", 32) {
@@ -105,7 +113,7 @@ func TestPushTargetsAreOldestFirst(t *testing.T) {
 func TestRevokingTheTokenDropsTheRegistration(t *testing.T) {
 	db := openTest(t)
 	h := pushUser(t, db, "alice")
-	db.SetPush(h, reg(strings.Repeat("a", 32)))
+	must(t, db.SetPush(h, reg(strings.Repeat("a", 32))))
 	u, _ := db.User("alice")
 	for _, tok := range u.Tokens {
 		if tok.SHA256 == h {
@@ -124,7 +132,7 @@ func TestNoTokenListingCarriesTheRegistration(t *testing.T) {
 	db := openTest(t)
 	h := pushUser(t, db, "alice")
 	handle := strings.Repeat("c", 32)
-	db.SetPush(h, reg(handle))
+	must(t, db.SetPush(h, reg(handle)))
 	u, _ := db.User("alice")
 	users, _ := db.ExportUsers()
 	all, _ := db.Users()
@@ -140,8 +148,8 @@ func TestAGoneHandleIsDroppedWhereverItIs(t *testing.T) {
 	db := openTest(t)
 	h := pushUser(t, db, "alice")
 	other := pushUser(t, db, "bob")
-	db.SetPush(h, reg(strings.Repeat("d", 32)))
-	db.SetPush(other, reg(strings.Repeat("e", 32)))
+	must(t, db.SetPush(h, reg(strings.Repeat("d", 32))))
+	must(t, db.SetPush(other, reg(strings.Repeat("e", 32))))
 	if err := db.DropPushHandle(strings.Repeat("d", 32)); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +167,7 @@ func TestOnlyARecentComputerCountsAsInUse(t *testing.T) {
 	now := time.Now()
 	since := now.Add(-5 * time.Minute)
 	at := now.Add(-time.Minute)
-	db.SetConsoleActivity(h, &at)
+	must(t, db.SetConsoleActivity(h, &at))
 	if active, _ := db.DesktopActiveSince("alice", since); active {
 		t.Fatal("a token with no platform counted as a computer")
 	}
@@ -181,18 +189,18 @@ func TestOnlyARecentComputerCountsAsInUse(t *testing.T) {
 		t.Fatal("ClearPush cleared the console activity")
 	}
 	old := now.Add(-6 * time.Minute)
-	db.SetConsoleActivity(h, &old)
+	must(t, db.SetConsoleActivity(h, &old))
 	if active, _ := db.DesktopActiveSince("alice", since); active {
 		t.Fatal("a Mac idle for six minutes is in use")
 	}
-	db.SetConsoleActivity(h, nil)
+	must(t, db.SetConsoleActivity(h, nil))
 	if active, _ := db.DesktopActiveSince("alice", since); active {
 		t.Fatal("a cleared activity counts")
 	}
 	if _, err := db.w.Exec(`UPDATE tokens SET client_platform = 'ios' WHERE sha256 = ?`, h); err != nil {
 		t.Fatal(err)
 	}
-	db.SetConsoleActivity(h, &at)
+	must(t, db.SetConsoleActivity(h, &at))
 	if active, _ := db.DesktopActiveSince("alice", since); active {
 		t.Fatal("a phone counted as a computer")
 	}
@@ -201,26 +209,26 @@ func TestOnlyARecentComputerCountsAsInUse(t *testing.T) {
 func TestPushStateIsKeptPerOwnerAndPrunedWithTheLastRegistration(t *testing.T) {
 	db := openTest(t)
 	h := pushUser(t, db, "alice")
-	db.SetPush(h, reg(strings.Repeat("e", 32)))
+	must(t, db.SetPush(h, reg(strings.Repeat("e", 32))))
 	if err := db.SetPushState("alice", "inbox", `{"links":{}}`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetPushState("alice", "inbox", `{"links":{"x":1}}`); err != nil {
 		t.Fatal(err)
 	}
-	db.SetPushState("", "domain", `{"state":"connected"}`)
+	must(t, db.SetPushState("", "domain", `{"state":"connected"}`))
 	if v, ok, _ := db.PushState("alice", "inbox"); !ok || v != `{"links":{"x":1}}` {
 		t.Fatalf("state = %q %v", v, ok)
 	}
 	if _, ok, err := db.PushState("alice", "revoke"); ok || err != nil {
 		t.Fatalf("an unset kind: %v %v", ok, err)
 	}
-	db.PrunePushState()
+	must(t, db.PrunePushState())
 	if _, ok, _ := db.PushState("alice", "inbox"); !ok {
 		t.Fatal("pruned the state of an owner who still receives")
 	}
-	db.ClearPush(h)
-	db.PrunePushState()
+	must(t, db.ClearPush(h))
+	must(t, db.PrunePushState())
 	if _, ok, _ := db.PushState("alice", "inbox"); ok {
 		t.Fatal("an owner with no registration kept state that would replay on the next registration")
 	}
@@ -236,15 +244,49 @@ func TestPushWritesNotifyNoSubscriber(t *testing.T) {
 	ch, cancel := db.Subscribe()
 	defer cancel()
 	now := time.Now()
-	db.SetPush(h, reg(strings.Repeat("f", 32)))
-	db.SetConsoleActivity(h, &now)
-	db.SetPushState("alice", "inbox", "{}")
-	db.PrunePushState()
-	db.DropPushHandle(strings.Repeat("f", 32))
-	db.ClearPush(h)
+	must(t, db.SetPush(h, reg(strings.Repeat("f", 32))))
+	must(t, db.SetConsoleActivity(h, &now))
+	must(t, db.SetPushState("alice", "inbox", "{}"))
+	must(t, db.PrunePushState())
+	must(t, db.DropPushHandle(strings.Repeat("f", 32)))
+	must(t, db.ClearPush(h))
 	select {
 	case <-ch:
 		t.Fatal("a push write notified Subscribe")
 	default:
+	}
+}
+
+// Only a usable registration is stored, so a stored handle always means one.
+func TestAnUnusableRegistrationIsRefused(t *testing.T) {
+	db := openTest(t)
+	h := pushUser(t, db, "alice")
+	for name, mod := range map[string]func(*PushRegistration){
+		"no handle":       func(r *PushRegistration) { r.Handle = "" },
+		"no relay":        func(r *PushRegistration) { r.Relay = "" },
+		"no key":          func(r *PushRegistration) { r.PublicKey = nil },
+		"short key":       func(r *PushRegistration) { r.PublicKey = r.PublicKey[:31] },
+		"unknown kind":    func(r *PushRegistration) { r.Muted = []string{"shareReady"} },
+		"empty kind":      func(r *PushRegistration) { r.Muted = []string{"domain", ""} },
+		"comma in a kind": func(r *PushRegistration) { r.Muted = []string{"domain,inboxReceived"} },
+	} {
+		r := reg(strings.Repeat("a", 32))
+		mod(&r)
+		if err := db.SetPush(h, r); !errors.Is(err, ErrBadPush) || !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, ok, _ := db.PushOf(h); ok {
+			t.Fatalf("%s: stored", name)
+		}
+	}
+	r := reg(strings.Repeat("a", 32))
+	r.Muted = slices.Clone(PushKinds)
+	must(t, db.SetPush(h, r))
+	if got, _, _ := db.PushOf(h); !slices.Equal(got.Muted, PushKinds) {
+		t.Fatalf("every kind muted reads back %v", got.Muted)
+	}
+	must(t, db.DropPushHandle(""))
+	if _, ok, _ := db.PushOf(h); !ok {
+		t.Fatal("dropping the empty handle dropped a registration")
 	}
 }

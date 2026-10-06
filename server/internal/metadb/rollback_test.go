@@ -419,6 +419,25 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 			t.Fatal("the previous release does not list the tablet's token")
 		}
 	}
+	// It mints tokens on the volume, through both of its mint paths: the
+	// rows it inserts hold NULL in every push column.
+	laptopRaw, err := prev.MintToken("alice", "laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevRoot, err := prev.User("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootRaw, err := prev.MintTokenIfPasswordIs("root", "login", prevRoot.PasswordHash, "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its backup of the push-bearing volume is one this tree serves.
+	prevBackup, err := prevrelease.Backup(prev, t.TempDir(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := prev.UpdateShare(changed.ID, prevrelease.UpdateOptions{SetPassword: true, PasswordHash: "h2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -534,6 +553,39 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if targets, err := db.PushTargets("alice"); err != nil || len(targets) != 1 || targets[0].Handle != "handle-phone" {
 		t.Fatalf("PushTargets: %+v %v", targets, err)
 	}
+	// The tokens the previous release minted read as unregistered and idle,
+	// and register like any other.
+	for _, raw := range []string{laptopRaw, rootRaw} {
+		if _, ok, err := db.PushOf(TokenHash(raw)); ok || err != nil {
+			t.Fatalf("a token the previous release minted reads as registered: %v %v", ok, err)
+		}
+	}
+	if _, err := db.UserByToken(laptopRaw, ClientInfo{Version: "1.2.4", Platform: "macos"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetConsoleActivity(TokenHash(macRaw), nil); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := db.DesktopActiveSince("alice", now.Add(-5*time.Minute)); err != nil || active {
+		t.Fatalf("a Mac the previous release minted counts as in use with no activity: %v %v", active, err)
+	}
+	if err := db.SetConsoleActivity(TokenHash(macRaw), &activeAt); err != nil {
+		t.Fatal(err)
+	}
+	laptopReg := PushRegistration{Relay: "https://relay.test", Handle: "handle-laptop", PublicKey: bytes.Repeat([]byte{9}, 32)}
+	if err := db.SetPush(TokenHash(laptopRaw), laptopReg); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetPush(TokenHash(rootRaw), laptopReg); err != nil {
+		t.Fatal(err)
+	}
+	if targets, err := db.PushTargets("alice"); err != nil || len(targets) != 2 ||
+		targets[0].Handle != "handle-phone" || targets[1].Handle != "handle-laptop" {
+		t.Fatalf("PushTargets after registering the previous release's token: %+v %v", targets, err)
+	}
+	if users, err := db.PushUsers(); err != nil || !reflect.DeepEqual(users, []string{"alice", "root"}) {
+		t.Fatalf("PushUsers: %v %v", users, err)
+	}
 	if active, err := db.DesktopActiveSince("alice", now.Add(-5*time.Minute)); err != nil || !active {
 		t.Fatalf("the Mac's console activity: %v %v", active, err)
 	}
@@ -544,6 +596,23 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	}
 	if err := db.Check(); err != nil {
 		t.Fatal(err)
+	}
+
+	// The previous release's own backup of the push-bearing volume.
+	fromPrev := t.TempDir()
+	if err := copyFile(prevBackup, filepath.Join(fromPrev, FileName)); err != nil {
+		t.Fatal(err)
+	}
+	bdb, err := Open(fromPrev)
+	if err != nil {
+		t.Fatalf("this tree refused the previous release's backup: %v", err)
+	}
+	defer bdb.Close()
+	if targets, err := bdb.PushTargets("alice"); err != nil || len(targets) != 1 || targets[0].Handle != "handle-phone" {
+		t.Fatalf("PushTargets in the previous release's backup: %+v %v", targets, err)
+	}
+	if v, ok, err := bdb.PushState("alice", "inbox"); err != nil || !ok || v != pushState[[2]string{"alice", "inbox"}] {
+		t.Fatalf("push_state in the previous release's backup: %q %v %v", v, ok, err)
 	}
 }
 
