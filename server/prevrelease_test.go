@@ -12,15 +12,15 @@ import (
 	"hyperdrop/server/internal/metadb/prevrelease"
 )
 
-// prevReleaseHold is the one contract version at which the frozen metadb may
-// be the contract's own release: this tree carries unbumped additions on top
-// of the published 1.2.4, so the server it rolls back to IS
-// that release. It is a literal, never derived from the manifest, and
+// prevReleaseHold names the one contract version at which the frozen metadb
+// may be the contract's own release, for a tree that carries unbumped
+// additions on top of a published version (the server it rolls back to IS
+// that release). It is a literal, never derived from the manifest, and is ""
+// while the contract is a version of its own: 1.3.0 rolls back to the
+// published 1.2.4, which rollbackTarget computes from the manifest.
 // TestThePrevReleaseHoldNamesThisVersion fails while it names any version but
-// const version: a merge that moves version (to a published 1.2.5, say) must
-// move the hold and re-freeze from that release, and the bump that ends the
-// hold must set it to "".
-const prevReleaseHold = "1.2.4"
+// const version, so a hold cannot outlive the version it was set for.
+const prevReleaseHold = ""
 
 // semver parses MAJOR.MINOR.PATCH.
 func semver(v string) ([3]int, error) {
