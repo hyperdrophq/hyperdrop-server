@@ -19,6 +19,7 @@ var pureCore = map[string]bool{
 	"hyperdrop/core/revokeannounce":  true,
 	"hyperdrop/core/domainconn":      true,
 	"hyperdrop/core/releasemanifest": true,
+	"hyperdrop/core/updatenotice":    true,
 }
 
 // What a pure package may import beyond other pure core packages.
