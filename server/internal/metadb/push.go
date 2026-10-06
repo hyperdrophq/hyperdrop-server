@@ -116,7 +116,9 @@ func (db *DB) PushOf(tokenHash string) (r PushRegistration, ok bool, err error) 
 }
 
 // PushTargets answers every registered device of the account, oldest token
-// first.
+// first. Tokens minted in the same second (created_at is whole seconds) fall
+// in token-id order, which is random: callers send to every target and rely
+// on no order.
 func (db *DB) PushTargets(username string) (out []PushRegistration, err error) {
 	err = db.read(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT `+pushCols+` FROM tokens WHERE username = ? AND push_handle IS NOT NULL

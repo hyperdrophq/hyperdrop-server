@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -579,8 +580,15 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if err := db.SetPush(TokenHash(rootRaw), laptopReg); err != nil {
 		t.Fatal(err)
 	}
-	if targets, err := db.PushTargets("alice"); err != nil || len(targets) != 2 ||
-		targets[0].Handle != "handle-phone" || targets[1].Handle != "handle-laptop" {
+	// Both tokens were minted within the same second, so their order is a
+	// tie: compare the set.
+	targets, err := db.PushTargets("alice")
+	var handles []string
+	for _, r := range targets {
+		handles = append(handles, r.Handle)
+	}
+	slices.Sort(handles)
+	if err != nil || !slices.Equal(handles, []string{"handle-laptop", "handle-phone"}) {
 		t.Fatalf("PushTargets after registering the previous release's token: %+v %v", targets, err)
 	}
 	if users, err := db.PushUsers(); err != nil || !reflect.DeepEqual(users, []string{"alice", "root"}) {
