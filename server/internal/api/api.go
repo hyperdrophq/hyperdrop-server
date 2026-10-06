@@ -20,12 +20,14 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"hyperdrop/core/inboxannounce"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/liveshare"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
+	"hyperdrop/server/internal/pushrelay"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
@@ -42,6 +44,8 @@ type handler struct {
 	ddns *ddns.Updater
 	// pushRelay is the relay this server sends through; "" = push off.
 	pushRelay string
+	// push announces to registered phones (pusher.go); nil when push is off.
+	push *pusher
 	// limits are the throttles. Grouped because they are one concern read from
 	// three different files, and because keeping them adjacent is what makes
 	// the separate-instances rule visible.
@@ -106,9 +110,13 @@ type Server struct {
 }
 
 // Drain releases every parked long-poll (the share watch and the stream job
-// polls) and makes later ones answer immediately. It also writes every visit
-// still pending, so a shutdown loses none.
+// polls) and makes later ones answer immediately. It also stops the pusher,
+// after any send in flight, and writes every visit still pending, so a
+// shutdown loses none.
 func (s *Server) Drain() {
+	if s.h.push != nil {
+		s.h.push.stop()
+	}
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
@@ -155,11 +163,14 @@ type Deployment struct {
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
-// visit-flusher goroutine, so it is the constructor for a server a client
-// actually reaches.
+// visit-flusher goroutine and, with push on, the pusher, so it is the
+// constructor for a server a client actually reaches.
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
+	if h.push != nil {
+		h.push.start()
+	}
 	return &Server{Handler: h.routes(), h: h}
 }
 
@@ -204,6 +215,16 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
 		upd.Enabled = func() bool { return !b.FS.Importing() && !b.FS.ReadOnly() }
+	}
+	if dep.PushRelay != "" {
+		h.push = newPusher(b.DB, pushrelay.New(dep.PushRelay, "hyperdrop-server/"+version), dep.PushRelay)
+		h.push.incoming = func(id string) []inboxannounce.Claim {
+			var out []inboxannounce.Claim
+			for _, c := range h.claims.incoming(id) {
+				out = append(out, inboxannounce.Claim{Name: c.Name, By: c.By})
+			}
+			return out
+		}
 	}
 	return h
 }

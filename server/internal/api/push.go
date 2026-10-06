@@ -52,12 +52,17 @@ type pushRegistrationIn struct {
 
 // getPush answers the calling device's registration and the relay this
 // server sends through ("" = push is off), which is where a phone registers.
-// The handle is a capability and is never answered.
+// A registration made with another relay is never pushed to, so it reads as
+// unregistered and the phone registers again. The handle is a capability and
+// is never answered.
 func (h *handler) getPush(w http.ResponseWriter, r *http.Request) {
 	reg, ok, err := h.db.PushOf(metadb.TokenHash(bearerToken(r)))
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	if !ok || h.pushRelay == "" || reg.Relay != h.pushRelay {
+		reg, ok = metadb.PushRegistration{}, false
 	}
 	muted := reg.Muted
 	if muted == nil {

@@ -243,3 +243,34 @@ func TestThePushKindsAreTheClientsNotificationKinds(t *testing.T) {
 		}
 	}
 }
+
+// A registration stored under a relay this server no longer sends through
+// is never pushed to, so the status says unregistered and the phone
+// re-registers rather than believing it is reachable.
+func TestARegistrationWithAnotherRelayReadsUnregistered(t *testing.T) {
+	h, hd := pushAPI(t)
+	k, _ := phoneKey(t)
+	if err := hd.db.SetPush(metadb.TokenHash(testToken), metadb.PushRegistration{Relay: "https://old-relay.test",
+		Handle: strings.Repeat("a", 32), PublicKey: k.PublicKey().Bytes(), Tag: "entry-1", Muted: []string{"domain"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, h, "GET", "/api/me/push", testToken, "")
+	var got struct {
+		Relay      string   `json:"relay"`
+		Registered bool     `json:"registered"`
+		Tag        string   `json:"tag"`
+		Muted      []string `json:"muted"`
+	}
+	unmarshal(t, rec, &got)
+	if got.Relay != testRelay || got.Registered || got.Tag != "" || len(got.Muted) != 0 {
+		t.Fatalf("GET = %+v, want unregistered on %s", got, testRelay)
+	}
+	off := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
+	if err := off.db.SetPush(metadb.TokenHash(testToken), metadb.PushRegistration{Relay: testRelay,
+		Handle: strings.Repeat("a", 32), PublicKey: k.PublicKey().Bytes()}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(t, off.routes(), "GET", "/api/me/push", testToken, ""); !strings.Contains(rec.Body.String(), `"registered":false`) {
+		t.Fatalf("GET with push off = %s", rec.Body)
+	}
+}
