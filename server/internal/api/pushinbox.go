@@ -63,7 +63,7 @@ func (p *pusher) inboxPass(ctx context.Context, owner string) (pending, complete
 		// as is: without it, record nothing and send nothing, so the next
 		// pass announces the same deliveries with a count.
 		if unseen, err = p.unseenOf(owner); err != nil {
-			log.Printf("push: unseen files of %s: %v", owner, err)
+			p.logEvery("unseen "+owner, "push: unseen files of %s: %v", owner, err)
 			return true, false
 		}
 	}

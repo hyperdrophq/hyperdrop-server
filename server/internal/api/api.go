@@ -20,6 +20,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"hyperdrop/core/domainconn"
 	"hyperdrop/core/inboxannounce"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
@@ -224,6 +225,9 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 				out = append(out, inboxannounce.Claim{Name: c.Name, By: c.By})
 			}
 			return out
+		}
+		if upd != nil {
+			h.push.domain = func() (domainconn.Facts, string) { return ddnsFacts(upd) }
 		}
 	}
 	return h

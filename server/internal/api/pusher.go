@@ -35,14 +35,22 @@ const (
 // account can have and PrunePushState never removes.
 const (
 	pushStateServer = ""
-	pushStateAlive  = "alive" // the heartbeat: unix seconds of the last sweep
-	pushStateInbox  = "inbox" // an owner's inboxannounce.State
+	pushStateAlive  = "alive"  // the heartbeat: unix seconds of the last sweep
+	pushStateInbox  = "inbox"  // an owner's inboxannounce.State
+	pushStateRevoke = "revoke" // an owner's revokeannounce.State
+	pushStateDomain = "domain" // the server's domainconn.Memory
 )
 
-// serverActivity is the server's own verdict for inboxannounce: always
-// "at it". Whether a computer of the account speaks instead is decided per
-// delivery (quiet), after the decision is recorded, so a delivery the Mac
-// announced is settled and never pushed later.
+// pushLogEvery is how often one recurring failure is logged: a pass runs
+// every pushTick while a delivery waits, and a failure that holds one
+// would otherwise log on every tick.
+const pushLogEvery = time.Minute
+
+// serverActivity is the server's own verdict for inboxannounce and
+// revokeannounce: always "at it". Whether a computer of the account speaks
+// instead is decided per owner (quiet): a quiet owner's announcements are
+// recorded like sent ones and never pushed, so what the Mac announced is
+// settled and never pushed later.
 var serverActivity = inboxannounce.Activity{OnConsole: true}
 
 // pusher decides what to announce from the server's own rows, with the
@@ -55,6 +63,7 @@ type pusher struct {
 	relayURL string
 	incoming func(shareID string) []inboxannounce.Claim
 	domain   func() (domainconn.Facts, string) // nil = no free name to watch
+	revoked  func(owner string) ([]metadb.RevokedSource, error)
 	now      func() time.Time
 	// setState and unseenOf are the two database calls whose failure
 	// changes what is sent; tests replace them to fail.
@@ -73,6 +82,9 @@ type pusher struct {
 	amnesia  bool
 	recorded map[string]bool
 
+	// logged is when each recurring failure was last logged (logEvery).
+	logged map[string]time.Time
+
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -80,7 +92,7 @@ type pusher struct {
 func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string) *pusher {
 	return &pusher{db: db, relay: relay, relayURL: relayURL, now: time.Now,
 		incoming: func(string) []inboxannounce.Claim { return nil },
-		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles}
+		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, revoked: db.RevokedSources}
 }
 
 func (p *pusher) waiting() bool {
@@ -144,13 +156,16 @@ func (p *pusher) resume() {
 }
 
 // sweep is the slow pass: it forgets accounts with no registered device,
-// evaluates every account, and writes the heartbeat.
+// evaluates every account, and writes the heartbeat. While some owner is
+// still unrecorded after an absence the heartbeat is not written, so a
+// restart in that time distrusts the memory again instead of trusting an
+// owner's state from before the absence.
 func (p *pusher) sweep(ctx context.Context) {
 	if err := p.db.PrunePushState(); err != nil {
 		log.Printf("push: prune: %v", err)
 	}
 	p.pass(ctx)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || p.amnesia {
 		return
 	}
 	if err := p.db.SetPushState(pushStateServer, pushStateAlive, strconv.FormatInt(p.now().Unix(), 10)); err != nil {
@@ -180,18 +195,44 @@ func (p *pusher) pass(ctx context.Context) {
 		}
 		waits, done := p.inboxPass(ctx, u)
 		pending = pending || waits
-		if !done {
-			complete = false
-		} else if p.amnesia {
-			p.recorded[u] = true
-		}
+		done = p.revokePass(ctx, u) && done
+		p.settled(u, done, &complete)
 	}
+	if ctx.Err() != nil {
+		return
+	}
+	p.settled(pushStateServer, p.domainPass(ctx), &complete)
 	if complete {
 		p.amnesia, p.recorded = false, nil
 	}
 	p.mu.Lock()
 	p.pending = pending
 	p.mu.Unlock()
+}
+
+// settled notes one owner's (or the server's own) verdict for this pass:
+// recorded completely, which after an absence makes its memory trusted
+// again, or not, which keeps the absence in force for everyone.
+func (p *pusher) settled(owner string, done bool, complete *bool) {
+	if !done {
+		*complete = false
+	} else if p.amnesia {
+		p.recorded[owner] = true
+	}
+}
+
+// logEvery logs a recurring failure at most once per pushLogEvery for key.
+// Nothing secret goes in: callers pass a kind and a username at most.
+func (p *pusher) logEvery(key, format string, args ...any) {
+	now := p.now()
+	if at, ok := p.logged[key]; ok && now.Sub(at) < pushLogEvery {
+		return
+	}
+	if p.logged == nil {
+		p.logged = map[string]time.Time{}
+	}
+	p.logged[key] = now
+	log.Printf(format, args...)
 }
 
 // gone reports whether some account in before is missing from after; both

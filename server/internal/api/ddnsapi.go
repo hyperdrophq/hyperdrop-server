@@ -17,7 +17,7 @@ func (h *handler) ddnsOut() map[string]any {
 		return out
 	}
 	st := h.ddns.Store().Snapshot()
-	if st.Name == "" || st.Pending {
+	if !ddnsPublished(st) {
 		out["name"] = st.Name
 		if st.Pending && st.Enrollment != nil {
 			out["enrollment"] = map[string]any{"approvalURL": st.Enrollment.ApprovalURL, "expiresAt": st.Enrollment.ExpiresAt}

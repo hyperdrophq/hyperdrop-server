@@ -32,10 +32,9 @@ func TestDeriveFollowsTheServersOwnFacts(t *testing.T) {
 	}
 }
 
-// The rule the Mac's ServerHealthMonitor applies: speak when the state
-// changes INTO one that needs attention, and once more when it is connected
-// again after an announced problem; a state met for the first time is only
-// remembered.
+// The Mac's rule (ServerHealthMonitor), except that a first reading is only
+// remembered: speak when the state changes INTO one that needs attention,
+// and once more when it is connected again after an announced problem.
 func TestNextSpeaksOnAProblemAndOnTheRecoveryAfterIt(t *testing.T) {
 	m, n := Next(Memory{}, false, Failing)
 	if n != NoNotice || m != (Memory{State: Failing, Attention: true}) {
