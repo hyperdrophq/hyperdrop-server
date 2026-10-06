@@ -271,3 +271,25 @@ func TestUpdateBacksUpTheDatabaseBeforeStaging(t *testing.T) {
 		t.Fatal("no backup was written before the update was staged")
 	}
 }
+
+// The self-updater stages through the same function the route uses: a
+// signed binary lands as the installer's pair, a database backup first.
+func TestStageReleaseStagesAVerifiedBinary(t *testing.T) {
+	_, dir := updateAPI(t)
+	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, Deployment{})
+	h.dep.UpdateDir = dir
+	body := elfBody(64)
+	if err := h.stageRelease(body, testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, stagedName)); err != nil {
+		t.Fatalf("nothing staged: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, stagedSigName)); err != nil {
+		t.Fatalf("no signature staged: %v", err)
+	}
+	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+	if err := h.stageRelease(body, testSignature(other, "9.9.9", runtime.GOARCH, body)); err == nil {
+		t.Fatal("a foreign signature staged")
+	}
+}
