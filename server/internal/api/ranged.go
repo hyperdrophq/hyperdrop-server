@@ -20,7 +20,8 @@ import (
 // password set through it and answers it to the owner on GET /api/shares/{id}.
 // push: the routes /api/me/push and /api/me/activity exist; whether push is
 // on is GET /api/me/push's relay ("" = off), not this name.
-var serverFeatures = []string{"rangedUpload", "ownerThumbs", "readablePassword", "push"}
+// selfUpdate: GET and PATCH /api/server/settings exist (admin).
+var serverFeatures = []string{"rangedUpload", "ownerThumbs", "readablePassword", "push", "selfUpdate"}
 
 // rangedPut is one Upload-Range PUT after uploadFile's shared checks.
 type rangedPut struct {

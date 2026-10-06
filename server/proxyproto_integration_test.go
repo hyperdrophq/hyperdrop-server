@@ -37,7 +37,8 @@ func TestTheLockoutIsPerVisitorBehindAProxy(t *testing.T) {
 
 	cmd := exec.Command(serverBinary(t))
 	cmd.Env = append(os.Environ(),
-		"HYPERDROP_PUSH_RELAY=", // push off: a test server never posts to the real relay
+		"HYPERDROP_PUSH_RELAY=",      // push off: a test server never posts to the real relay
+		"HYPERDROP_SERVER_RELEASES=", // no update check: a test server never reads the public site
 		"HYPERDROP_DOMAIN="+domain,
 		"HYPERDROP_DATA="+t.TempDir(),
 		"HYPERDROP_ADMIN_PASSWORD=right",

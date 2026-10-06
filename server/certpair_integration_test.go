@@ -41,7 +41,8 @@ func TestOneCertificateCoversBothOrigins(t *testing.T) {
 	dataDir := t.TempDir()
 	cmd := exec.Command(serverBinary(t))
 	cmd.Env = append(os.Environ(),
-		"HYPERDROP_PUSH_RELAY=", // push off: a test server never posts to the real relay
+		"HYPERDROP_PUSH_RELAY=",      // push off: a test server never posts to the real relay
+		"HYPERDROP_SERVER_RELEASES=", // no update check: a test server never reads the public site
 		"HYPERDROP_DOMAIN="+domain,
 		"HYPERDROP_DATA="+dataDir,
 		"HYPERDROP_ADMIN_PASSWORD=t",

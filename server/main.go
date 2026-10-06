@@ -51,6 +51,7 @@ import (
 	"hyperdrop/server/internal/logfile"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/netprobe"
+	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/updatesig"
 )
@@ -785,6 +786,17 @@ func main() {
 		log.Printf("push notifications are off: %v", err)
 		pushRelay = ""
 	}
+	// The website directory the self-updater reads once a day. Unset: the
+	// HyperDrop site; empty: never check (the box then gets no reminders
+	// and installs nothing on its own); malformed: logged, never check.
+	releases := selfupdate.DefaultBase
+	if raw, set := os.LookupEnv("HYPERDROP_SERVER_RELEASES"); set {
+		parsed, err := selfupdate.ParseBase(raw)
+		if err != nil {
+			log.Printf("HYPERDROP_SERVER_RELEASES: %v; this server will not check for updates", err)
+		}
+		releases = parsed
+	}
 	mux := api.NewServer(api.Backend{DB: db, FS: fs, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:   dataDir,
 		UpdateDir: updateDir,
@@ -794,6 +806,7 @@ func main() {
 
 		LiveShareGrace: bc.LiveShareGrace,
 		PushRelay:      pushRelay,
+		Releases:       releases,
 	})
 	pass.Alive = mux.PreparingReportedSince
 	startHousekeeping()

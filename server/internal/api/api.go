@@ -29,8 +29,10 @@ import (
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
 	"hyperdrop/server/internal/pushrelay"
+	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
+	"hyperdrop/server/internal/updatesig"
 )
 
 type handler struct {
@@ -47,6 +49,12 @@ type handler struct {
 	pushRelay string
 	// push announces to registered phones (pusher.go); nil when push is off.
 	push *pusher
+	// updates is the daily self-update check and what an admin is told
+	// about this server's updates (GET /api/server/settings); never nil.
+	updates *selfupdate.Checker
+	// stageMu serializes staging: the update route and the self-updater
+	// write the same part file.
+	stageMu sync.Mutex
 	// limits are the throttles. Grouped because they are one concern read from
 	// three different files, and because keeping them adjacent is what makes
 	// the separate-instances rule visible.
@@ -121,6 +129,7 @@ func (s *Server) Drain() {
 	s.drainOnce.Do(func() { close(s.h.watch.drain) })
 	s.h.liveShareReg.Drain()
 	s.h.visits.close()
+	s.h.updates.Stop()
 }
 
 // Deployment is where this server is INSTALLED, as distinct from what it
@@ -155,6 +164,10 @@ type Deployment struct {
 	// leave it empty.
 	// Non-secret and public beside arch: together they select the exact SPK.
 	Platform string
+	// Releases is the directory of the website's server manifest the
+	// self-updater reads daily (HYPERDROP_SERVER_RELEASES, already parsed);
+	// "" never checks.
+	Releases string
 	// LiveShareGrace is how long a live share outlives its sharer's
 	// connection; 0 means defaultLiveShareGrace.
 	LiveShareGrace time.Duration
@@ -169,6 +182,7 @@ type Deployment struct {
 func NewServer(b Backend, version string, dom *domain.Manager, upd *ddns.Updater, dep Deployment) *Server {
 	h := newHandler(b, version, dom, upd, dep)
 	go h.visits.run(visitFlushInterval)
+	h.updates.Start()
 	if h.push != nil {
 		h.push.start()
 	}
@@ -217,6 +231,14 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		upd.ServerID = b.FS.ServerID
 		upd.Enabled = func() bool { return !b.FS.Importing() && !b.FS.ReadOnly() }
 	}
+	h.updates = selfupdate.New(selfupdate.Config{
+		Base: dep.Releases, Version: version, Arch: runtime.GOARCH, Channel: dep.Channel,
+		CanStage: func() bool { return h.dep.UpdateDir != "" },
+		Frozen:   h.frozen,
+		Store:    b.DB,
+		Stage:    h.stageRelease,
+		Keys:     updatesig.TrustedKeys,
+	})
 	if dep.PushRelay != "" {
 		h.push = newPusher(b.DB, pushrelay.New(dep.PushRelay, "hyperdrop-server/"+version), dep.PushRelay)
 		h.push.incoming = func(id string) []inboxannounce.Claim {
@@ -275,6 +297,11 @@ func (h *handler) routes() http.Handler {
 	// inside the handler (password + a second factor), because it grants root
 	// on the box and a bearer token alone must not.
 	mux.Handle("POST /api/server/update", h.adminWrite(h.updateServer))
+	// Whether the server updates itself, and the switch. The switch is a
+	// bearer-only admin write: the box only ever installs a release its own
+	// binary verifies.
+	mux.Handle("GET /api/server/settings", h.admin(h.serverSettings))
+	mux.Handle("PATCH /api/server/settings", h.adminWrite(h.patchServerSettings))
 	mux.Handle("POST /api/shares", h.write(h.createShare))
 	mux.Handle("GET /api/shares", h.read(h.listShares))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below

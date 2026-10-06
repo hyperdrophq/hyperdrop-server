@@ -9,9 +9,10 @@
 // clients stop working with this server, whether the box updates itself,
 // and the reminders due (core/updatenotice).
 //
-// Its state is four server settings (metadb meta, "setting:" keys): the
-// switch, the attempt in flight (written BEFORE staging), the last failure
-// and the last successful self-update.
+// Its state is five server settings (metadb meta, "setting:" keys): the
+// switch, the attempt in flight (written BEFORE staging), the first failed
+// download of a newer release, the last failure and the last successful
+// self-update.
 package selfupdate
 
 import (
@@ -405,6 +406,12 @@ func (c *Checker) Facts() Facts {
 		f.LastAutoUpdate = &d
 	}
 	nf := updatenotice.Facts{Running: c.cfg.Version, Latest: f.Latest, RequiredBy: f.RequiredBy, SelfUpdate: f.SelfUpdate}
+	// A frozen box stays on (it installs once it thaws) but installs
+	// nothing meanwhile, so its admin is reminded as on a box updated by
+	// hand and the deadline's reminders still arrive.
+	if f.SelfUpdate == updatenotice.On && f.UpdateAvailable && c.cfg.Frozen() {
+		nf.SelfUpdate = updatenotice.Manual
+	}
 	if f.Failed != nil {
 		nf.FailedVersion, nf.FailedReason = f.Failed.Version, f.Failed.Reason
 	}

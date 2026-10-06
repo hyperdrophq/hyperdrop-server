@@ -48,6 +48,8 @@ func (e *stageError) Error() string { return e.msg }
 // both stage through it, so both meet the same checks before the installed
 // binary's own verify-update decides.
 func (h *handler) stage(body io.Reader, sig []byte) (int64, error) {
+	h.stageMu.Lock()
+	defer h.stageMu.Unlock()
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
 		return 0, err
 	}
@@ -105,11 +107,19 @@ func (h *handler) stage(body io.Reader, sig []byte) (int64, error) {
 }
 
 // stageRelease is stage for a binary already in memory: the self-updater's
-// verified download.
+// verified download. It passes no route's gate, so it refuses a frozen
+// volume itself, as the route's write gate would.
 func (h *handler) stageRelease(raw, sig []byte) error {
+	if h.frozen() {
+		return &stageError{http.StatusConflict, "read-only", "this server is not accepting changes right now"}
+	}
 	_, err := h.stage(bytes.NewReader(raw), sig)
 	return err
 }
+
+// frozen reports whether the volume must not change: read-only, or a bulk
+// import in progress. The self-updater installs nothing while it is.
+func (h *handler) frozen() bool { return h.fs.ReadOnly() || h.fs.Importing() }
 
 // elfMagic starts every Linux executable. Checked so an obvious mistake (an
 // uploaded macOS build, a text file, a truncated download) is refused before it
