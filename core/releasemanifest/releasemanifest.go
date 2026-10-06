@@ -1,6 +1,6 @@
 // Package releasemanifest reads the website's server manifest
 // (website/downloads/server/releases.json): which releases exist, when each
-// was published, the date a server falls out of the version window, and the
+// was published, the date a server is due for an update, and the
 // facts a download is checked against. Pure: no I/O and no clock, so the
 // server's self-updater and every client read the file the same way
 // (server/pureimports_test.go lists it).
@@ -21,8 +21,10 @@ import (
 // and the binaries.
 const DefaultBase = "https://gethyperdrop.com/downloads/server/"
 
-// Window is how long the previous contract stays served after a newer one
-// is first published (core/api.CompatWindow; a test pins the two equal).
+// Window is how long after a newer contract is first published a server
+// running the previous one is due for an update: the admin's reminder
+// (core/api.CompatWindow; a test pins the two equal). The compatibility
+// verdict is the version window in core/api, not this date.
 const Window = 14 * 24 * time.Hour
 
 // File is one published binary's size and SHA-256, over the gzip file.
@@ -136,11 +138,9 @@ func (m Manifest) Newest() (Release, bool) {
 	return best, found
 }
 
-// RequiredBy answers when current clients stop working with a server
-// running `running`: Window after the first publication of the lowest
-// contract above its own, which is when clients move their oldest
-// supported server contract past it. false when no newer contract is
-// published with a readable date.
+// RequiredBy answers when a server running `running` is due for an update:
+// Window after the first publication of the lowest contract above its own.
+// false when no newer contract is published with a readable date.
 func (m Manifest) RequiredBy(running string) (time.Time, bool) {
 	own, ok := Contract(running)
 	if !ok {

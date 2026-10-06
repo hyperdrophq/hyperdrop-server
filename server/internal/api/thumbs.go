@@ -3,7 +3,6 @@ package api
 import (
 	"archive/tar"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -116,8 +115,8 @@ func (h *handler) setGallery(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Items []galleryMetaIn `json:"items"`
 	}
-	if json.Unmarshal(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if err := decodeRequest(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return
 	}
 	held := make(map[string]bool, len(v.Files))

@@ -2,9 +2,7 @@ package api
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -77,10 +75,7 @@ func (h *handler) getPush(w http.ResponseWriter, r *http.Request) {
 // relay without dialling it.
 func (h *handler) putPush(w http.ResponseWriter, r *http.Request) {
 	var in pushRegistrationIn
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if !decodeJSONBody(w, r, 4096, &in) {
 		return
 	}
 	if h.pushRelay == "" {
@@ -139,10 +134,7 @@ func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 		OnConsole   bool `json:"onConsole"`
 		IdleSeconds int  `json:"idleSeconds"`
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1024))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if !decodeJSONBody(w, r, 1024, &in) {
 		return
 	}
 	// Bounded before it is multiplied: a huge idleSeconds would overflow the

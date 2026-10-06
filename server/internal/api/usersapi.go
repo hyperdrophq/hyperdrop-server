@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -155,7 +154,14 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		stepUpCreds
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.Username == "" {
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+		return
+	}
+	if req.Username == "" {
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
 	}
@@ -230,8 +236,11 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		stepUpCreds
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil || json.Unmarshal(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return
 	}
 	if req.ResetPassword && req.Password != "" {

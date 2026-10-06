@@ -74,8 +74,13 @@ func TestTheEmbeddedPage(t *testing.T) {
 	if !strings.Contains(string(js), "s.update") || !strings.Contains(string(html), `id="update"`) {
 		t.Fatal("app.js does not draw the update notice")
 	}
-	if !strings.Contains(string(js), `target: "_blank", rel: "noopener", text: "Download it"`) {
+	if !strings.Contains(string(js), `target: "_blank", rel: "noopener",`) || !strings.Contains(string(js), `"Download it"`) {
 		t.Fatal("the update notice does not link to the download page")
+	}
+	// A packaged copy's notice shows the package manager's command and links
+	// to the repository instead.
+	if !strings.Contains(string(js), "s.update.command") || !strings.Contains(string(js), `"Add the package repository"`) {
+		t.Fatal("the update notice of a packaged copy names no command or repository")
 	}
 	// Update now is a button only on a notice that offers it, posting
 	// update-now, and disabled with every other button while busy.

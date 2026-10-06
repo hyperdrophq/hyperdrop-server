@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -77,7 +76,14 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		TOTP string `json:"totp"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.Username == "" || req.Password == "" {
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+		return
+	}
+	if req.Username == "" || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "username and password are required")
 		return
 	}
@@ -221,7 +227,14 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		SignOutOthers *bool `json:"signOutOthers"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.Password == "" {
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+		return
+	}
+	if req.Password == "" {
 		writeError(w, http.StatusBadRequest, "password is required")
 		return
 	}

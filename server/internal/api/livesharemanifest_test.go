@@ -77,6 +77,7 @@ func TestAStreamManifestOutgrowsTheStoredShareCaps(t *testing.T) {
 
 	// The relay can be handed a second tree of the same size.
 	add := strings.Replace(liveShareManifestBody(t, 2*maxManifestFiles), `"files":`, `"addFiles":`, 1)
+	add = strings.Replace(add, `,"folder":true`, "", 1) // a create-only key
 	add = strings.Replace(add, "node_modules/", "vendor/", -1)
 	rec = doReq(t, h, "PATCH", "/api/live-share/"+sh.ID, testToken, add)
 	if rec.Code != http.StatusOK {
@@ -101,6 +102,7 @@ func TestALiveShareManifestPastItsOwnCapIsRefusedClearly(t *testing.T) {
 
 	sh := createLiveShare(t, h, testToken, liveShareCreateBodyOne)
 	add := strings.Replace(body, `"files":`, `"addFiles":`, 1)
+	add = strings.Replace(add, `,"folder":true`, "", 1) // a create-only key
 	rec = doReq(t, h, "PATCH", "/api/live-share/"+sh.ID, testToken, add)
 	unmarshal(t, rec, &e)
 	if rec.Code != http.StatusRequestEntityTooLarge || e.Code != "manifest-too-big" {

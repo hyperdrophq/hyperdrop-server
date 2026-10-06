@@ -5,6 +5,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -483,7 +484,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// its upload path by these names (docs/api.md § Health).
 	out["features"] = serverFeatures
 	// The oldest client contract this server still serves: a client below it
-	// is told to update the app, one at or above it works (the 14-day window,
+	// is told to update the app, one at or above it works (the version window,
 	// docs/api.md § Versioning).
 	out["minClientContract"] = MinClientContract
 	// Whether this server can be updated over its own API, which needs the
@@ -972,8 +973,11 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	var req shareUpdate
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || len(body) == 0 || json.Unmarshal(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return
 	}
 	var hash string
@@ -1076,8 +1080,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 				createBodyLimit, maxManifestFiles))
 		return
 	} else if len(body) > 0 {
-		if err := json.Unmarshal(body, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
+		if err := decodeRequest(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, badJSONMessage(err))
 			return
 		}
 	}
@@ -1762,11 +1766,45 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 // and writeError above, which is the side this package was already factored
 // on, so every handler reading a JSON body shares one size cap and one 400.
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(dst); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err == nil {
+		err = decodeRequest(data, dst)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return false
 	}
 	return true
+}
+
+// decodeRequest decodes one JSON request body into dst, refusing a field
+// dst does not name and anything after the value, so a field this server
+// does not speak (sent by a newer client that skipped its version gate) is a
+// 400 instead of a field dropped in silence. Every JSON request body in this
+// package is decoded here, directly or through decodeJSONBody
+// (TestEveryRequestBodyIsDecodedStrictly), and every refusal is answered with
+// badJSONMessage.
+func decodeRequest(body []byte, dst any) error {
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return errors.New("invalid trailing JSON")
+	}
+	return nil
+}
+
+// badJSONMessage is the 400 for a body decodeRequest refused: a field this
+// server does not speak is named, since a client or a hand-written body (a
+// DDNS recipe) is fixed by reading it; anything else is plain invalid JSON.
+func badJSONMessage(err error) string {
+	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return "invalid JSON: this server does not know the field " + field
+	}
+	return "invalid JSON"
 }
 
 // writeErrorCode is writeError plus a machine-readable code clients react to

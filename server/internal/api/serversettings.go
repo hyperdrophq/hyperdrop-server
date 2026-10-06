@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"time"
@@ -60,8 +59,18 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate *bool `json:"autoUpdate"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil || in.AutoUpdate == nil {
-		writeErrorCode(w, http.StatusBadRequest, "invalid", `expected {"autoUpdate": true or false}`)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+	if err == nil {
+		err = decodeRequest(body, &in)
+	}
+	if err != nil || in.AutoUpdate == nil {
+		msg := `expected {"autoUpdate": true or false}`
+		if err != nil {
+			if named := badJSONMessage(err); named != "invalid JSON" {
+				msg = named
+			}
+		}
+		writeErrorCode(w, http.StatusBadRequest, "invalid", msg)
 		return
 	}
 	if why := h.updates.Unsupported(); why != "" {

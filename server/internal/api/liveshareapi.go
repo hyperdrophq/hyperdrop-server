@@ -5,7 +5,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -91,8 +90,8 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(body) > 0 {
-		if err := json.Unmarshal(body, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
+		if err := decodeRequest(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, badJSONMessage(err))
 			return
 		}
 	}
@@ -293,8 +292,8 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if err := decodeRequest(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return
 	}
 	if !req.any() {
