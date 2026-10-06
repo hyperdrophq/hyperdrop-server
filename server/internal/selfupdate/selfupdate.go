@@ -1,0 +1,514 @@
+// Package selfupdate keeps a Linux box on the newest signed release on its
+// own. Once a day it reads the website's server manifest; when a newer
+// release exists and automatic updates are on, it downloads the binary for
+// this host's arch, checks the manifest's length and SHA-256, the
+// decompression bound and the release signature, and stages it through the
+// same function the update route uses, where the root installer's
+// verify-update (the binary already installed) decides again. It also
+// derives what an admin is told: whether an update is available, the date
+// clients stop working with this server, whether the box updates itself,
+// and the reminders due (core/updatenotice).
+//
+// Its state is four server settings (metadb meta, "setting:" keys): the
+// switch, the attempt in flight (written BEFORE staging), the last failure
+// and the last successful self-update.
+package selfupdate
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"hyperdrop/core/releasemanifest"
+	"hyperdrop/core/updatenotice"
+	"hyperdrop/server/internal/updatesig"
+)
+
+// DefaultBase is where the website publishes the server manifest and the
+// binaries (HYPERDROP_SERVER_RELEASES overrides it).
+const DefaultBase = releasemanifest.DefaultBase
+
+const (
+	// CheckEvery is the daily check; each one is moved by up to an hour so
+	// boxes do not all ask at once.
+	CheckEvery = 24 * time.Hour
+	// SettleAfter is how long the root installer gets to swap, restart and
+	// health-check a staged release (it waits up to 90 s, then as long
+	// again for a rollback) before the attempt counts as failed.
+	SettleAfter = 10 * time.Minute
+	// StallAfter turns a newer release that cannot be downloaded into a
+	// failure: the website being briefly away is not one.
+	StallAfter = 48 * time.Hour
+	// DoneShown is how long a successful self-update stays in Activity.
+	DoneShown = 14 * 24 * time.Hour
+
+	maxManifest = 1 << 20
+	maxBinary   = 64 << 20 // gzipped; a real release is around 8 MB
+)
+
+// maxRaw bounds what a download may decompress to.
+var maxRaw int64 = 256 << 20
+
+const (
+	keyAuto     = "selfupdate.auto"     // "off" when an admin turned it off; absent = on
+	keyAttempt  = "selfupdate.attempt"  // Attempt, while a staged release waits for the installer
+	keyFailed   = "selfupdate.failed"   // Failure
+	keyDone     = "selfupdate.done"     // Done
+	keyRetrying = "selfupdate.retrying" // attempt: the first failed download of a newer release
+)
+
+// Store keeps the settings (*metadb.DB).
+type Store interface {
+	Setting(key string) (string, bool, error)
+	SetSetting(key, value string) error
+	DeleteSetting(key string) error
+}
+
+// Config is what a Checker needs.
+type Config struct {
+	Base     string // the manifest's directory, ending in "/"; "" never checks
+	HTTP     *http.Client
+	Version  string // running
+	Arch     string // runtime.GOARCH
+	Channel  string // "synology": Package Center owns the binary
+	CanStage func() bool
+	Frozen   func() bool
+	Store    Store
+	Stage    func(raw, sig []byte) error
+	Keys     []string
+	Now      func() time.Time
+}
+
+type attempt struct {
+	From    string    `json:"from"`
+	Version string    `json:"version"`
+	At      time.Time `json:"at"`
+}
+
+// Failure is the newest release that did not install itself, and why.
+type Failure struct {
+	Version string    `json:"version"`
+	Reason  string    `json:"reason"`
+	At      time.Time `json:"at"`
+}
+
+// Done is a self-update that came up.
+type Done struct {
+	From string    `json:"from"`
+	To   string    `json:"to"`
+	At   time.Time `json:"at"`
+}
+
+// Facts is what an admin reads (GET /api/server/settings).
+type Facts struct {
+	AutoUpdate      bool
+	SelfUpdate      string // updatenotice.On, Off, NAS, Failed, Manual
+	Latest          string // "" until the manifest was read
+	UpdateAvailable bool
+	RequiredBy      time.Time // zero: no deadline
+	CheckedAt       time.Time
+	Failed          *Failure
+	LastAutoUpdate  *Done
+	Notices         []updatenotice.Notice
+}
+
+// Checker is the daily check and the state behind it.
+type Checker struct {
+	cfg       Config
+	mu        sync.Mutex
+	manifest  *releasemanifest.Manifest
+	checkedAt time.Time
+	nudge     chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+}
+
+// New builds a Checker; Start runs it.
+func New(cfg Config) *Checker {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.HTTP == nil {
+		cfg.HTTP = &http.Client{Timeout: 5 * time.Minute}
+	}
+	if cfg.CanStage == nil {
+		cfg.CanStage = func() bool { return false }
+	}
+	if cfg.Frozen == nil {
+		cfg.Frozen = func() bool { return false }
+	}
+	return &Checker{cfg: cfg, nudge: make(chan struct{}, 1)}
+}
+
+// ParseBase reads HYPERDROP_SERVER_RELEASES: "" turns checking off;
+// otherwise an absolute https URL (plain http only to a loopback host, the
+// e2e scenario's manifest on the box itself), answered ending in "/".
+func ParseBase(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%q is not an absolute URL without credentials or a query", raw)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		host := u.Hostname()
+		ip := net.ParseIP(host)
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", fmt.Errorf("%q: plain http is accepted only to a loopback host", raw)
+		}
+	default:
+		return "", fmt.Errorf("%q is not an https URL", raw)
+	}
+	if !strings.HasSuffix(u.Path, "/") {
+		u.Path += "/"
+	}
+	return u.String(), nil
+}
+
+// permanent is an install failure waiting will not fix: the published
+// bytes or signature do not hold, the release lacks this arch, or staging
+// refused. Anything else is retried on the next check.
+type permanent struct{ error }
+
+func (p permanent) Unwrap() error { return p.error }
+
+// Start settles what the last run left and, when checking is on, runs the
+// daily check: the first a few minutes after boot, then every day, and
+// every minute while a staged release waits for the installer.
+func (c *Checker) Start() {
+	c.Settle()
+	if c.cfg.Base == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel, c.done = cancel, make(chan struct{})
+	go func() {
+		defer close(c.done)
+		wait := 2*time.Minute + jitter(30*time.Minute)
+		for {
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-c.nudge:
+				t.Stop()
+			case <-t.C:
+			}
+			if c.pending() {
+				c.Settle()
+			} else if err := c.Check(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("self-update: %v", err)
+			}
+			wait = CheckEvery + jitter(time.Hour)
+			if c.pending() {
+				wait = time.Minute
+			}
+		}
+	}()
+}
+
+// Stop ends the loop and waits for a check in flight.
+func (c *Checker) Stop() {
+	if c.cancel == nil {
+		return
+	}
+	c.cancel()
+	<-c.done
+}
+
+// Nudge runs a check now (an admin turned automatic updates on).
+func (c *Checker) Nudge() {
+	select {
+	case c.nudge <- struct{}{}:
+	default:
+	}
+}
+
+func jitter(max time.Duration) time.Duration { return time.Duration(rand.Int64N(int64(max))) }
+
+// SetAuto turns automatic updates on or off. Turning them on forgets a
+// failure, so the next check (started now) tries the newest release again.
+func (c *Checker) SetAuto(on bool) error {
+	if !on {
+		return c.cfg.Store.SetSetting(keyAuto, "off")
+	}
+	if err := c.cfg.Store.DeleteSetting(keyAuto); err != nil {
+		return err
+	}
+	c.forget(keyFailed)
+	c.forget(keyRetrying)
+	c.Nudge()
+	return nil
+}
+
+// Settle resolves what the last staging left: a running version at or
+// above the attempt is a self-update done; an attempt the installer has not
+// brought up within SettleAfter is a failure (refused or rolled back). A
+// failure of a version this box has since reached is forgotten.
+func (c *Checker) Settle() {
+	now := c.cfg.Now()
+	var a attempt
+	if c.load(keyAttempt, &a) {
+		switch {
+		case !releasemanifest.Less(c.cfg.Version, a.Version):
+			c.save(keyDone, Done{From: a.From, To: c.cfg.Version, At: now})
+			c.forget(keyAttempt)
+		case now.Sub(a.At) >= SettleAfter:
+			c.save(keyFailed, Failure{Version: a.Version, At: now,
+				Reason: "the installer did not bring it up, so the box kept " + c.cfg.Version})
+			c.forget(keyAttempt)
+		}
+	}
+	var f Failure
+	if c.load(keyFailed, &f) && !releasemanifest.Less(c.cfg.Version, f.Version) {
+		c.forget(keyFailed)
+	}
+}
+
+// Check reads the manifest and, when the box updates itself, installs the
+// newest release. An error is a check that did not complete (logged); a
+// failed install is also recorded and reported through Facts.
+func (c *Checker) Check(ctx context.Context) error {
+	c.Settle()
+	if c.cfg.Base == "" {
+		return nil
+	}
+	body, err := c.get(ctx, c.cfg.Base+"releases.json", maxManifest)
+	if err != nil {
+		return fmt.Errorf("reading the server releases at %s: %w", c.cfg.Base, err)
+	}
+	m, err := releasemanifest.Parse(body)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.manifest, c.checkedAt = &m, c.cfg.Now()
+	c.mu.Unlock()
+	return c.maybeInstall(ctx, m)
+}
+
+func (c *Checker) maybeInstall(ctx context.Context, m releasemanifest.Manifest) error {
+	r, ok := m.Newest()
+	if !ok || !releasemanifest.Less(c.cfg.Version, r.Version) {
+		c.forget(keyRetrying)
+		return nil
+	}
+	if c.state(r.Version) != updatenotice.On || c.pending() || c.cfg.Frozen() {
+		return nil
+	}
+	err := c.install(ctx, r)
+	if err == nil {
+		return nil
+	}
+	var p permanent
+	if !errors.As(err, &p) {
+		var first attempt
+		if !c.load(keyRetrying, &first) || first.Version != r.Version {
+			c.save(keyRetrying, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()})
+			return err
+		}
+		if c.cfg.Now().Sub(first.At) < StallAfter {
+			return err
+		}
+		err = fmt.Errorf("it could not be downloaded for two days (%v)", err)
+	}
+	c.forget(keyRetrying)
+	c.save(keyFailed, Failure{Version: r.Version, Reason: err.Error(), At: c.cfg.Now()})
+	return err
+}
+
+func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error {
+	f, ok := r.Linux[c.cfg.Arch]
+	if !ok || f.Length <= 0 {
+		return permanent{fmt.Errorf("HyperDrop Server %s has no %s build", r.Version, c.cfg.Arch)}
+	}
+	if f.Length > maxBinary {
+		return permanent{fmt.Errorf("HyperDrop Server %s for %s is %d bytes, over the %d byte limit", r.Version, c.cfg.Arch, f.Length, maxBinary)}
+	}
+	name := releasemanifest.BinaryName(r.Version, c.cfg.Arch)
+	gz, err := c.get(ctx, c.cfg.Base+name, f.Length+1)
+	if err != nil {
+		return fmt.Errorf("downloading %s: %w", name, err)
+	}
+	if err := releasemanifest.CheckDigest(name, gz, f); err != nil {
+		return permanent{err}
+	}
+	sig, err := c.get(ctx, c.cfg.Base+name+".sig", updatesig.MaxSize)
+	if err != nil {
+		return fmt.Errorf("downloading the signature of %s: %w", name, err)
+	}
+	raw, err := gunzip(gz)
+	if err != nil {
+		return permanent{fmt.Errorf("%s %w", name, err)}
+	}
+	st, err := updatesig.Verify(c.cfg.Keys, sig, bytes.NewReader(raw), c.cfg.Arch, c.cfg.Version)
+	if err != nil {
+		return permanent{err}
+	}
+	if st.Version != r.Version {
+		return permanent{fmt.Errorf("%s is signed as %s", name, st.Version)}
+	}
+	// Recorded BEFORE staging: a crash between the two leaves an attempt
+	// that Settle resolves, never a staged binary nobody accounts for.
+	if err := c.save(keyAttempt, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()}); err != nil {
+		return err
+	}
+	if err := c.cfg.Stage(raw, sig); err != nil {
+		c.forget(keyAttempt)
+		return permanent{fmt.Errorf("staging %s: %w", r.Version, err)}
+	}
+	c.forget(keyRetrying)
+	log.Printf("self-update: staged HyperDrop Server %s; the root installer swaps it in", r.Version)
+	return nil
+}
+
+// Facts answers what an admin is shown now.
+func (c *Checker) Facts() Facts {
+	now := c.cfg.Now()
+	c.mu.Lock()
+	m, checked := c.manifest, c.checkedAt
+	c.mu.Unlock()
+	f := Facts{AutoUpdate: c.auto(), CheckedAt: checked}
+	if m != nil {
+		if r, ok := m.Newest(); ok {
+			f.Latest = r.Version
+			f.UpdateAvailable = releasemanifest.Less(c.cfg.Version, r.Version)
+		}
+		if t, ok := m.RequiredBy(c.cfg.Version); ok && f.UpdateAvailable {
+			f.RequiredBy = t
+		}
+	}
+	f.SelfUpdate = c.state(f.Latest)
+	var fail Failure
+	if f.SelfUpdate == updatenotice.Failed && c.load(keyFailed, &fail) {
+		f.Failed = &fail
+	}
+	var d Done
+	if c.load(keyDone, &d) && now.Sub(d.At) < DoneShown {
+		f.LastAutoUpdate = &d
+	}
+	nf := updatenotice.Facts{Running: c.cfg.Version, Latest: f.Latest, RequiredBy: f.RequiredBy, SelfUpdate: f.SelfUpdate}
+	if f.Failed != nil {
+		nf.FailedVersion, nf.FailedReason = f.Failed.Version, f.Failed.Reason
+	}
+	f.Notices = updatenotice.Due(nf, now)
+	return f
+}
+
+// Unsupported answers why automatic updates cannot be switched on this box
+// ("" when they can): Package Center owns a NAS's binary, and a box with no
+// installer unit or no manifest to read cannot install on its own.
+func (c *Checker) Unsupported() string {
+	switch c.state("") {
+	case updatenotice.NAS:
+		return "this server is updated in Package Center"
+	case updatenotice.Manual:
+		return "this server cannot install updates on its own"
+	}
+	return ""
+}
+
+func (c *Checker) state(latest string) string {
+	switch {
+	case c.cfg.Channel == "synology":
+		return updatenotice.NAS
+	case c.cfg.Base == "" || !c.cfg.CanStage():
+		return updatenotice.Manual
+	case !c.auto():
+		return updatenotice.Off
+	}
+	var f Failure
+	if c.load(keyFailed, &f) && (latest == "" || !releasemanifest.Less(f.Version, latest)) {
+		return updatenotice.Failed
+	}
+	return updatenotice.On
+}
+
+func (c *Checker) auto() bool {
+	v, ok, err := c.cfg.Store.Setting(keyAuto)
+	return err != nil || !ok || v != "off"
+}
+
+func (c *Checker) pending() bool {
+	var a attempt
+	return c.load(keyAttempt, &a)
+}
+
+func (c *Checker) load(key string, v any) bool {
+	raw, ok, err := c.cfg.Store.Setting(key)
+	if err != nil || !ok {
+		return false
+	}
+	return json.Unmarshal([]byte(raw), v) == nil
+}
+
+func (c *Checker) save(key string, v any) error {
+	raw, err := json.Marshal(v)
+	if err == nil {
+		err = c.cfg.Store.SetSetting(key, string(raw))
+	}
+	if err != nil {
+		log.Printf("self-update: remember %s: %v", key, err)
+	}
+	return err
+}
+
+func (c *Checker) forget(key string) {
+	if err := c.cfg.Store.DeleteSetting(key); err != nil {
+		log.Printf("self-update: forget %s: %v", key, err)
+	}
+}
+
+// get fetches at most limit bytes; a longer body is cut there, which the
+// caller's own check (the manifest parse, the digest, the signature) refuses.
+func (c *Checker) get(ctx context.Context, u string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "hyperdrop-server/"+c.cfg.Version)
+	resp, err := c.cfg.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s answered %s", u, resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
+}
+
+// gunzip refuses data that is not gzip and a decompression past maxRaw: the
+// manifest's checksum covers the gzip bytes only.
+func gunzip(gz []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return nil, fmt.Errorf("is not a gzip file: %w", err)
+	}
+	defer zr.Close()
+	raw, err := io.ReadAll(io.LimitReader(zr, maxRaw+1))
+	if err != nil {
+		return nil, fmt.Errorf("could not decompress: %w", err)
+	}
+	if int64(len(raw)) > maxRaw {
+		return nil, fmt.Errorf("decompresses to more than the %d byte limit", maxRaw)
+	}
+	return raw, nil
+}
