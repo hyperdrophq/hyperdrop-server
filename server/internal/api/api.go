@@ -22,6 +22,7 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/core/inboxannounce"
+	"hyperdrop/core/updatenotice"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/linked"
@@ -251,6 +252,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		if upd != nil {
 			h.push.domain = func() (domainconn.Facts, string) { return ddnsFacts(upd) }
 		}
+		h.push.updates = func() []updatenotice.Notice { return h.updates.Facts().Notices }
 	}
 	return h
 }

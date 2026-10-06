@@ -28,7 +28,7 @@ func (p *pusher) domainPass(ctx context.Context) (complete bool) {
 		// Who to tell is read before the reading is recorded: without it,
 		// record nothing, so the next pass announces the same change.
 		var err error
-		if admins, err = p.db.AdminNames(); err != nil {
+		if admins, err = p.adminNames(); err != nil {
 			p.logEvery("admins", "push: admins: %v", err)
 			return false
 		}

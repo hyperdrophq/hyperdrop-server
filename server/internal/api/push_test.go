@@ -238,7 +238,7 @@ func TestTheRelaySettingIsAnHTTPSOrigin(t *testing.T) {
 // pusher sends under, and each is a case of the Mac's NotificationKind: the
 // wire names every client (the phone included) mutes and reads.
 func TestThePushKindsAreTheClientsNotificationKinds(t *testing.T) {
-	if want := []string{pushKindInboxReceived, pushKindAccessRevoked, pushKindDomain}; !slices.Equal(metadb.PushKinds, want) {
+	if want := []string{pushKindInboxReceived, pushKindAccessRevoked, pushKindDomain, pushKindServerUpdate}; !slices.Equal(metadb.PushKinds, want) {
 		t.Fatalf("metadb.PushKinds = %v, the pusher sends %v", metadb.PushKinds, want)
 	}
 	src, err := os.ReadFile("../../../platforms/macos/HyperDrop/NotificationKind.swift")

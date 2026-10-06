@@ -11,6 +11,7 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/core/inboxannounce"
+	"hyperdrop/core/updatenotice"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/pushrelay"
 	"hyperdrop/server/internal/pushseal"
@@ -35,10 +36,11 @@ const (
 // account can have and PrunePushState never removes.
 const (
 	pushStateServer = ""
-	pushStateAlive  = "alive"  // the heartbeat: unix seconds of the last sweep
-	pushStateInbox  = "inbox"  // an owner's inboxannounce.State
-	pushStateRevoke = "revoke" // an owner's revokeannounce.State
-	pushStateDomain = "domain" // the server's domainconn.Memory
+	pushStateAlive  = "alive"        // the heartbeat: unix seconds of the last sweep
+	pushStateInbox  = "inbox"        // an owner's inboxannounce.State
+	pushStateRevoke = "revoke"       // an owner's revokeannounce.State
+	pushStateDomain = "domain"       // the server's domainconn.Memory
+	pushStateUpdate = "serverUpdate" // the server-update reminder keys pushed
 )
 
 // pushLogEvery is how often one recurring failure is logged: a pass runs
@@ -63,12 +65,14 @@ type pusher struct {
 	relayURL string
 	incoming func(shareID string) []inboxannounce.Claim
 	domain   func() (domainconn.Facts, string) // nil = no free name to watch
+	updates  func() []updatenotice.Notice      // nil = nothing to watch
 	revoked  func(owner string) ([]metadb.RevokedSource, error)
 	now      func() time.Time
-	// setState and unseenOf are the two database calls whose failure
-	// changes what is sent; tests replace them to fail.
-	setState func(owner, kind, value string) error
-	unseenOf func(owner string) (int, error)
+	// setState, unseenOf and adminNames are the database calls whose
+	// failure changes what is sent; tests replace them to fail.
+	setState   func(owner, kind, value string) error
+	unseenOf   func(owner string) (int, error)
+	adminNames func() ([]string, error)
 
 	mu      sync.Mutex
 	pending bool
@@ -92,7 +96,8 @@ type pusher struct {
 func newPusher(db *metadb.DB, relay pushrelay.Sender, relayURL string) *pusher {
 	return &pusher{db: db, relay: relay, relayURL: relayURL, now: time.Now,
 		incoming: func(string) []inboxannounce.Claim { return nil },
-		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, revoked: db.RevokedSources}
+		setState: db.SetPushState, unseenOf: db.UnseenInboxFiles, adminNames: db.AdminNames,
+		revoked: db.RevokedSources}
 }
 
 func (p *pusher) waiting() bool {
@@ -201,7 +206,9 @@ func (p *pusher) pass(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	p.settled(pushStateServer, p.domainPass(ctx), &complete)
+	d := p.domainPass(ctx)
+	u := p.updatePass(ctx)
+	p.settled(pushStateServer, d && u, &complete)
 	if complete {
 		p.amnesia, p.recorded = false, nil
 	}

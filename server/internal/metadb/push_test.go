@@ -239,7 +239,7 @@ func TestPushStateIsKeptPerOwnerAndPrunedWithTheLastRegistration(t *testing.T) {
 
 // A suspended or expired account is neither a push target nor evaluated,
 // and its memory is pruned; its registration stays, so re-enabling it
-// pushes again.
+// pushes again, and the memory it gains then survives the prune.
 func TestASuspendedOrExpiredAccountIsNotPushedTo(t *testing.T) {
 	db := openTest(t)
 	h := pushUser(t, db, "alice")
@@ -272,6 +272,9 @@ func TestASuspendedOrExpiredAccountIsNotPushedTo(t *testing.T) {
 		_, kept, _ := db.PushState("alice", "inbox")
 		if !c.pushed && kept {
 			t.Fatalf("%s: the account's memory survived the prune", c.name)
+		}
+		if c.pushed && !kept {
+			t.Fatalf("%s: a pushable account's memory was pruned", c.name)
 		}
 		if _, ok, _ := db.PushOf(h); !ok {
 			t.Fatalf("%s: the registration itself was removed", c.name)

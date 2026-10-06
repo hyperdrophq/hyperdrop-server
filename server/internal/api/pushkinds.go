@@ -8,6 +8,7 @@ const (
 	pushKindInboxReceived = "inboxReceived"
 	pushKindAccessRevoked = "accessRevoked"
 	pushKindDomain        = "domain"
+	pushKindServerUpdate  = "serverUpdate"
 )
 
 // desktopIdleLimit is how recently a computer of the account must have seen
