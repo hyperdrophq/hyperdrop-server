@@ -78,7 +78,7 @@ func newCloudflareStub(t *testing.T) *cloudflareStub {
 			s.t.Errorf("the recipe did not send the stored secret: %q", r.Header.Get("Authorization"))
 		}
 		name := r.URL.Query().Get("name")
-		fmt.Fprintf(w, `{"success":true,"result":[{"id":%q}]}`, "id-for-"+name)
+		fmt.Fprintf(w, `{"success":true,"result":[{"id":%q,"name":%q,"type":"A"}]}`, "id-for-"+name, name)
 	})
 	mux.HandleFunc("PATCH /client/v4/zones/{zone}/dns_records/{record}", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -195,6 +195,15 @@ func TestGeneratedRecipeFailsOnSuccessFalse(t *testing.T) {
 // it: it has no provider switch, and growing one here is what this whole
 // design exists to avoid.
 func TestTheServerNeverBranchesOnTheProviderLabel(t *testing.T) {
+	// Every provider a client generates recipes for has a golden file.
+	goldens, err := filepath.Glob(filepath.Join(filepath.Dir(goldenRecipePath), "*-recipe.golden.json"))
+	if err != nil || len(goldens) == 0 {
+		t.Fatalf("no golden recipes found: %v", err)
+	}
+	var generatorNames []string
+	for _, g := range goldens {
+		generatorNames = append(generatorNames, strings.TrimSuffix(filepath.Base(g), "-recipe.golden.json"))
+	}
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -212,8 +221,10 @@ func TestTheServerNeverBranchesOnTheProviderLabel(t *testing.T) {
 			if !strings.Contains(line, "Provider") || strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
-			if strings.Contains(line, `"cloudflare"`) {
-				t.Errorf("%s branches on a provider name: %s", name, strings.TrimSpace(line))
+			for _, provider := range generatorNames {
+				if strings.Contains(line, `"`+provider+`"`) {
+					t.Errorf("%s branches on a provider name: %s", name, strings.TrimSpace(line))
+				}
 			}
 		}
 	}
