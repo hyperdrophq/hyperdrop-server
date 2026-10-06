@@ -47,8 +47,11 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		Adopt bool `json:"adopt,omitempty"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || len(body) == 0 || decodeRequest(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return
 	}
 	// Detached from the request context: a client disconnect mid-Set must

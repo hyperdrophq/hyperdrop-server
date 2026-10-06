@@ -892,8 +892,11 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	var req shareUpdate
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || len(body) == 0 || decodeRequest(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return
 	}
 	var hash string
@@ -997,7 +1000,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if len(body) > 0 {
 		if err := decodeRequest(body, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			writeError(w, http.StatusBadRequest, badJSONMessage(err))
 			return
 		}
 	}
@@ -1635,21 +1638,12 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any
 }
 
 // decodeRequest decodes one JSON request body into dst, refusing a field
-// dst does not name and anything after the value. A field this server does
-// not speak (sent by a newer client that skipped its version gate) is then a
-// 400 the skew check sees, never a field dropped in silence. Every JSON
-// request body in this package is decoded here, directly or through
-// decodeJSONBody (TestEveryRequestBodyIsDecodedStrictly).
-// badJSONMessage is the 400 for a body decodeRequest refused: a field this
-// server does not speak is named, since a hand-written body (a DDNS recipe)
-// is fixed by reading it; anything else is plain invalid JSON.
-func badJSONMessage(err error) string {
-	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
-		return "invalid JSON: this server does not know the field " + field
-	}
-	return "invalid JSON"
-}
-
+// dst does not name and anything after the value, so a field this server
+// does not speak (sent by a newer client that skipped its version gate) is a
+// 400 instead of a field dropped in silence. Every JSON request body in this
+// package is decoded here, directly or through decodeJSONBody
+// (TestEveryRequestBodyIsDecodedStrictly), and every refusal is answered with
+// badJSONMessage.
 func decodeRequest(body []byte, dst any) error {
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
@@ -1661,6 +1655,16 @@ func decodeRequest(body []byte, dst any) error {
 		return errors.New("invalid trailing JSON")
 	}
 	return nil
+}
+
+// badJSONMessage is the 400 for a body decodeRequest refused: a field this
+// server does not speak is named, since a client or a hand-written body (a
+// DDNS recipe) is fixed by reading it; anything else is plain invalid JSON.
+func badJSONMessage(err error) string {
+	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return "invalid JSON: this server does not know the field " + field
+	}
+	return "invalid JSON"
 }
 
 // writeErrorCode is writeError plus a machine-readable code clients react to

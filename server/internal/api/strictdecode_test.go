@@ -10,11 +10,14 @@ import (
 	"testing"
 )
 
-// The JSON this package decodes without decodeRequest, each with why it is
-// not a client's request body.
-var lenientDecodes = map[string]string{
-	"connectivity.go": "the names registry's availability answer, passed through to the client",
-	"responselog.go":  "this server's own response, read back for the log",
+// The JSON this package decodes without decodeRequest, each with how many
+// decodes the file holds and why none is a client's request body.
+var lenientDecodes = map[string]struct {
+	count int
+	why   string
+}{
+	"connectivity.go": {1, "the names registry's availability answer, passed through to the client"},
+	"responselog.go":  {1, "this server's own response, read back for the log"},
 }
 
 // A JSON request body decoded leniently drops a field this server does not
@@ -22,7 +25,10 @@ var lenientDecodes = map[string]string{
 // every request body goes through decodeRequest.
 func TestEveryRequestBodyIsDecodedStrictly(t *testing.T) {
 	decode := regexp.MustCompile(`json\.(Unmarshal|NewDecoder)\(`)
-	files, _ := filepath.Glob("*.go")
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no sources to scan: %v", err)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -33,13 +39,39 @@ func TestEveryRequestBodyIsDecodedStrictly(t *testing.T) {
 		}
 		n := len(decode.FindAllIndex(src, -1))
 		if f == "api.go" {
+			if !strings.Contains(string(src), "func decodeRequest(body []byte, dst any) error {") {
+				t.Fatal("api.go no longer defines decodeRequest")
+			}
 			n-- // decodeRequest itself
 		}
-		if _, ok := lenientDecodes[f]; ok {
-			continue
+		want := 0
+		if lenient, ok := lenientDecodes[f]; ok {
+			want = lenient.count
 		}
-		if n > 0 {
-			t.Errorf("%s decodes JSON without decodeRequest (%d place(s)): decode request bodies with decodeRequest or decodeJSONBody", f, n)
+		if n != want {
+			t.Errorf("%s decodes JSON %d time(s) without decodeRequest, %d expected: decode request bodies with decodeRequest or decodeJSONBody", f, n, want)
+		}
+	}
+}
+
+// Every route that reads a JSON body answers a field it does not know with a
+// 400 naming that field.
+func TestEveryRouteNamesAnUnknownField(t *testing.T) {
+	h := newTestAPI(t)
+	for _, tc := range []struct{ method, path, token string }{
+		{"POST", "/api/auth/login", ""},
+		{"POST", "/api/users", testToken},
+		{"PATCH", "/api/users/someone", testToken},
+		{"POST", "/api/shares", testToken},
+		{"POST", "/api/shares/edit", testToken},
+		{"POST", "/api/shares/delete", testToken},
+		{"POST", "/api/live-share", testToken},
+		{"POST", "/api/me/totp", testToken},
+		{"PATCH", "/api/me/password", testToken},
+	} {
+		rec := doReq(t, h, tc.method, tc.path, tc.token, `{"bogusField":1}`)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `does not know the field \"bogusField\"`) {
+			t.Errorf("%s %s = %d %s, want 400 naming bogusField", tc.method, tc.path, rec.Code, rec.Body)
 		}
 	}
 }

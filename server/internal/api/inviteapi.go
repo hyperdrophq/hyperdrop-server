@@ -28,7 +28,14 @@ func (h *handler) spendInvite(w http.ResponseWriter, r *http.Request) {
 		Label string `json:"label"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil || decodeRequest(body, &req) != nil || req.Token == "" {
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+		return
+	}
+	if req.Token == "" {
 		writeError(w, http.StatusBadRequest, "token is required")
 		return
 	}

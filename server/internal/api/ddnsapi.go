@@ -49,8 +49,11 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		Replace bool   `json:"replace,omitempty"`
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || len(body) == 0 || decodeRequest(body, &req) != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+	if err == nil {
+		err = decodeRequest(body, &req)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
 		return
 	}
 	if !ddns.ValidName(req.Name) {
