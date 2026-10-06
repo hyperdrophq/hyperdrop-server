@@ -55,8 +55,13 @@ const maxReason = 160
 // due once per version, and stands in for the newest release's own notice
 // when that release is the one that failed. A newer release is due once, and
 // once its deadline is 7, 3 or 1 days away only the tightest of those is due
-// instead.
+// instead. A failure is due even before the manifest is read (a box that
+// rolled a failed update back restarts without it): the failed version then
+// stands as the newest release.
 func Due(f Facts, now time.Time) []Notice {
+	if f.Latest == "" && f.SelfUpdate == Failed {
+		f.Latest = f.FailedVersion
+	}
 	if f.Latest == "" || !releasemanifest.Less(f.Running, f.Latest) || f.SelfUpdate == On {
 		return nil
 	}

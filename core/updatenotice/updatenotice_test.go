@@ -125,3 +125,17 @@ func TestAFailedCompatibleReleaseIsAnnouncedOnce(t *testing.T) {
 		t.Fatalf("%v", keys(got))
 	}
 }
+
+// A box that rolled a failed update back restarts without having read the
+// manifest: the failure is announced all the same.
+func TestAFailureIsAnnouncedBeforeTheManifestIsRead(t *testing.T) {
+	got := Due(Facts{Running: "1.3.0", SelfUpdate: Failed, FailedVersion: "1.3.1",
+		FailedReason: "the installer did not bring it up"}, deadline)
+	if keys(got) != "failed:1.3.1" ||
+		got[0].Body != "HyperDrop Server 1.3.1 did not install: the installer did not bring it up. Update it with Update Server in HyperDrop." {
+		t.Fatalf("%+v", got)
+	}
+	if got := Due(Facts{Running: "1.3.1", SelfUpdate: Failed, FailedVersion: "1.3.1"}, deadline); got != nil {
+		t.Fatalf("a failure of the running version: %v", got)
+	}
+}

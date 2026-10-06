@@ -336,6 +336,23 @@ func TestARolledBackInstallIsAFailureOnceTheSettleTimePasses(t *testing.T) {
 	}
 }
 
+// The rolled-back binary restarts without the manifest and settles the
+// attempt into a failure: its admin is told at once, not after the next
+// daily check.
+func TestARolledBackInstallIsAnnouncedBeforeTheNextCheck(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	r.publish("1.1.1", "2026-11-02", releaseKey)
+	r.checker().Check(context.Background())
+	r.now = r.now.Add(SettleAfter + time.Minute)
+	c := r.checker() // the old binary, restarted
+	c.Settle()
+	f := c.Facts()
+	if f.SelfUpdate != updatenotice.Failed || f.Latest != "" || f.UpdateAvailable ||
+		len(f.Notices) != 1 || f.Notices[0].Key != "failed:1.1.1" {
+		t.Fatalf("%+v", f)
+	}
+}
+
 func TestAFrozenVolumeIsNeverUpdated(t *testing.T) {
 	r := newRig(t, "1.1.0")
 	r.publish("1.1.1", "2026-11-02", releaseKey)
