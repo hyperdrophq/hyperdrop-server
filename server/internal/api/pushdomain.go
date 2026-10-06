@@ -9,7 +9,9 @@ import (
 )
 
 // domainPass reads the server's free name and pushes a change into a
-// problem, and the recovery after one, to every admin. A state met for the
+// problem, and the recovery after one, to every admin (read each pass, so a
+// demoted admin is not told; deliver reaches no suspended or expired
+// account, PushTargets). A state met for the
 // first time (a new server, or one back from an absence) is only
 // remembered. It answers whether the reading was recorded completely.
 func (p *pusher) domainPass(ctx context.Context) (complete bool) {

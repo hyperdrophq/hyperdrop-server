@@ -193,6 +193,14 @@ func TestAComputerReportsWhetherItsOwnerIsAtIt(t *testing.T) {
 	if active, _ := hd.db.DesktopActiveSince("bob", since); active {
 		t.Fatal("a Mac idle for fifteen minutes is in use")
 	}
+	// Bounded before it is multiplied: this would overflow a Duration into a
+	// negative idle time, a mark in the future.
+	if code := put(`{"onConsole":true,"idleSeconds":9223372036854775807}`); code != 204 {
+		t.Fatalf("PUT = %d", code)
+	}
+	if active, _ := hd.db.DesktopActiveSince("bob", since); active {
+		t.Fatal("an idle time past the limit's overflow counted as in use")
+	}
 	put(`{"onConsole":true,"idleSeconds":0}`)
 	put(`{"onConsole":false,"idleSeconds":0}`)
 	if active, _ := hd.db.DesktopActiveSince("bob", since); active {

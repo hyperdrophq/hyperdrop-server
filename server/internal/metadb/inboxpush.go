@@ -19,10 +19,12 @@ const (
 		WHERE share_id = ? AND pending = 0 AND committed_at > ? ORDER BY committed_at, path`
 
 	// A closed inbox still counts what arrived before it closed; a muted one
-	// counts nothing. A never-read inbox counts every committed file.
+	// counts nothing. A never-read inbox counts every committed file (-1 is
+	// before any commit time), written as one range so files_committed
+	// serves it.
 	unseenInboxFilesSQL = `SELECT count(*) FROM shares s JOIN files f ON f.share_id = s.id
 		WHERE s.owner = ? AND s.inbox = 1 AND s.notify_off = 0
-		AND f.pending = 0 AND (s.seen_at IS NULL OR f.committed_at > s.seen_at)`
+		AND f.pending = 0 AND f.committed_at > coalesce(s.seen_at, -1)`
 
 	revokedSourcesSQL = `SELECT s.id, s.name, ss.source, ss.revoked_at, ss.revoked_files
 		FROM shares s JOIN share_sources ss ON ss.share_id = s.id

@@ -145,10 +145,11 @@ func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	idle := time.Duration(in.IdleSeconds) * time.Second
+	// Bounded before it is multiplied: a huge idleSeconds would overflow the
+	// Duration and stamp the activity in the future.
 	var at *time.Time
-	if in.OnConsole && in.IdleSeconds >= 0 && idle < desktopIdleLimit {
-		t := time.Now().Add(-idle)
+	if in.OnConsole && in.IdleSeconds >= 0 && in.IdleSeconds < int(desktopIdleLimit/time.Second) {
+		t := time.Now().Add(-time.Duration(in.IdleSeconds) * time.Second)
 		at = &t
 	}
 	if err := h.db.SetConsoleActivity(metadb.TokenHash(bearerToken(r)), at); err != nil {

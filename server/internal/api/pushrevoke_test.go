@@ -137,6 +137,41 @@ func TestTheDomainIsPushedToAdminsOnTheChangeAndTheRecovery(t *testing.T) {
 	}
 }
 
+// Who is told of the domain is read each pass: an admin suspended or
+// demoted since registering is told nothing.
+func TestTheDomainSkipsASuspendedOrDemotedAdmin(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		s    metadb.Settings
+	}{
+		{"suspended", metadb.Settings{Disabled: new(true)}},
+		{"expired", metadb.Settings{AccountExpiresAt: new(time.Now().Add(-time.Minute))}},
+		{"demoted", metadb.Settings{Role: new(metadb.RoleUser)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newPushRig(t)
+			if _, err := r.hd.db.CreateUser("bob", "bob-pw", metadb.RoleAdmin, metadb.Settings{}); err != nil {
+				t.Fatal(err)
+			}
+			bob, err := r.hd.db.MintToken("bob", "phone")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.register(bob, "entry-b")
+			facts := domainconn.Facts{Configured: true, LastUpdate: time.Now().Unix()}
+			r.hd.push.domain = func() (domainconn.Facts, string) { return facts, "" }
+			r.pass()
+			if _, err := r.hd.db.UpdateUser("bob", c.s); err != nil {
+				t.Fatal(err)
+			}
+			facts.LastError = "x"
+			if sent := r.pass(); len(sent) != 0 {
+				t.Fatalf("an admin who is %s was sent %d", c.name, len(sent))
+			}
+		})
+	}
+}
+
 func TestAMutedDomainKindStaysQuiet(t *testing.T) {
 	r := newPushRig(t)
 	r.register(testToken, "entry-a", "domain")

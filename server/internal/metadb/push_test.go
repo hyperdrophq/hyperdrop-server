@@ -237,6 +237,49 @@ func TestPushStateIsKeptPerOwnerAndPrunedWithTheLastRegistration(t *testing.T) {
 	}
 }
 
+// A suspended or expired account is neither a push target nor evaluated,
+// and its memory is pruned; its registration stays, so re-enabling it
+// pushes again.
+func TestASuspendedOrExpiredAccountIsNotPushedTo(t *testing.T) {
+	db := openTest(t)
+	h := pushUser(t, db, "alice")
+	must(t, db.SetPush(h, reg(strings.Repeat("e", 32))))
+	must(t, db.SetPushState("alice", "inbox", `{}`))
+	on, off := false, true
+	past := time.Now().Add(-time.Minute)
+	future := time.Now().Add(time.Hour)
+	for _, c := range []struct {
+		name   string
+		s      Settings
+		pushed bool
+	}{
+		{"suspended", Settings{Disabled: &off}, false},
+		{"re-enabled", Settings{Disabled: &on}, true},
+		{"expired", Settings{AccountExpiresAt: &past}, false},
+		{"expiring later", Settings{AccountExpiresAt: &future}, true},
+	} {
+		if _, err := db.UpdateUser("alice", c.s); err != nil {
+			t.Fatal(err)
+		}
+		targets, err := db.PushTargets("alice")
+		must(t, err)
+		users, err := db.PushUsers()
+		must(t, err)
+		if (len(targets) == 1) != c.pushed || (len(users) == 1) != c.pushed {
+			t.Fatalf("%s: targets %d users %v, want pushed=%v", c.name, len(targets), users, c.pushed)
+		}
+		must(t, db.PrunePushState())
+		_, kept, _ := db.PushState("alice", "inbox")
+		if !c.pushed && kept {
+			t.Fatalf("%s: the account's memory survived the prune", c.name)
+		}
+		if _, ok, _ := db.PushOf(h); !ok {
+			t.Fatalf("%s: the registration itself was removed", c.name)
+		}
+		must(t, db.SetPushState("alice", "inbox", `{}`))
+	}
+}
+
 // None of the push writes is a share change.
 func TestPushWritesNotifyNoSubscriber(t *testing.T) {
 	db := openTest(t)

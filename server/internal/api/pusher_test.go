@@ -240,6 +240,44 @@ func TestAFirstRegistrationReplaysNothing(t *testing.T) {
 	}
 }
 
+// Suspending an account (or letting it expire) cuts its phone off: a
+// delivery while suspended is never pushed, then or after re-enabling.
+func TestASuspendedOrExpiredOwnerIsPushedNothing(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		off, back metadb.Settings
+	}{
+		{"suspended", metadb.Settings{Disabled: new(true)}, metadb.Settings{Disabled: new(false)}},
+		{"expired", metadb.Settings{AccountExpiresAt: new(time.Now().Add(-time.Minute))},
+			metadb.Settings{ClearAccountExpiry: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newPushRig(t)
+			id := r.inbox("Box")
+			r.pass()
+			if _, err := r.hd.db.UpdateUser("alice", c.off); err != nil {
+				t.Fatal(err)
+			}
+			r.arrive(id, "while-off.pdf", "s1")
+			r.ahead = inboxannounce.QuietWindow + time.Second
+			if sent := r.pass(); len(sent) != 0 {
+				t.Fatalf("pushed %d to an account that is %s", len(sent), c.name)
+			}
+			if _, err := r.hd.db.UpdateUser("alice", c.back); err != nil {
+				t.Fatal(err)
+			}
+			if sent := r.pass(); len(sent) != 0 {
+				t.Fatalf("re-enabling replayed %d deliveries made while %s", len(sent), c.name)
+			}
+			r.arrive(id, "after.pdf", "s2")
+			r.ahead = 2 * (inboxannounce.QuietWindow + time.Second)
+			if sent := r.pass(); len(sent) != 1 || r.open(sent[0]).Body != "Received after.pdf" {
+				t.Fatalf("after re-enabling: %d", len(sent))
+			}
+		})
+	}
+}
+
 func TestAnAccountThatUnregistersIsForgottenAtOnce(t *testing.T) {
 	r := newPushRig(t)
 	id := r.inbox("Box")
