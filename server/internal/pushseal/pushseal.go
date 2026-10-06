@@ -32,7 +32,7 @@ const (
 // Extension shows it.
 type Message struct {
 	V      int    `json:"v"`
-	Kind   string `json:"kind"` // inboxReceived | accessRevoked | domain
+	Kind   string `json:"kind"` // inboxReceived | accessRevoked | domain | serverUpdate
 	Title  string `json:"title"`
 	Body   string `json:"body"`
 	Thread string `json:"thread"`        // groups the notifications of one inbox
