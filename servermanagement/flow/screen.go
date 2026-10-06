@@ -134,6 +134,10 @@ type UpdateNotice struct {
 	Notes   []string `json:"notes"`
 	URL     string   `json:"url"`
 	Install bool     `json:"install,omitempty"`
+	// Command is the package manager's command that installs the release on
+	// a copy installed from a package (servermanagement.UpgradeCommand), "" on
+	// any other copy; URL then names the repository page.
+	Command string `json:"command,omitempty"`
 }
 
 // Installer installs the release an UpdateNotice names over the running

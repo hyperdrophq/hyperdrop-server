@@ -212,7 +212,11 @@ func runWizard(ctx context.Context, opts wizardOptions) error {
 			install = windowInstaller(opts.configDir, opts.selfUpdate, o.Plan,
 				func(exe string) error { return update.Relaunch(exe, relaunchArgs(opts.preferBrowser)...) }, cancel)
 		}
-		f.SetUpdate(flow.UpdateNotice{Version: o.Release.Version, Notes: o.Release.Notes, URL: servermanagement.DownloadPage}, install)
+		notice := flow.UpdateNotice{Version: o.Release.Version, Notes: o.Release.Notes, URL: servermanagement.DownloadPage}
+		if cmd := servermanagement.UpgradeCommand(servermanagement.Package); cmd != "" {
+			notice.Command, notice.URL = cmd, servermanagement.RepositoryPage
+		}
+		f.SetUpdate(notice, install)
 	}()
 	window.OnURL(urlRouter(func(k flow.Kind, launch map[string]string) bool { return f.Open(ctx, k, launch) }))
 	mode := window.Choose(opts.preferBrowser, window.WebviewAvailable())

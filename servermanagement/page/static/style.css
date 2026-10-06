@@ -75,6 +75,7 @@ main { width: 100%; max-width: 712px; padding: 32px 36px; min-width: 0; }
 .update { padding: 10px 12px; border-radius: 8px; margin: 0 0 16px; background: var(--notice-info); }
 .update-text { margin: 0; }
 .update-notes { margin: 6px 0 0; padding: 0 0 0 18px; }
+.update pre.code { margin: 6px 0 0; }
 .update-actions { display: flex; align-items: center; gap: 12px; margin: 8px 0 0; }
 .update a, main a { color: var(--accent-text); }
 .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 14px; }

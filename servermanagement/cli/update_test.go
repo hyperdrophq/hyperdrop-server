@@ -194,7 +194,8 @@ func TestUpdateWithNoSignedBuildHereNamesTheDownloadPage(t *testing.T) {
 
 // A copy installed from a .deb or .rpm never replaces itself, even when a
 // signed archive for this platform is published: update names the newer
-// version and the download page for the next package, and applies nothing.
+// version, the package repository and the package manager's command, and
+// applies nothing.
 func TestAPackagedCopyIsPointedAtTheNextPackage(t *testing.T) {
 	for _, format := range []string{"deb", "rpm"} {
 		h := newHarness(t, "")
@@ -207,7 +208,8 @@ func TestAPackagedCopyIsPointedAtTheNextPackage(t *testing.T) {
 		got := oneObject(t, h.stdout)
 		reason, _ := got["reason"].(string)
 		if got["updated"] != false || got["version"] != servermanagement.Version ||
-			!strings.Contains(reason, "0.9.0") || !strings.Contains(reason, "."+format+" package") || !strings.Contains(reason, servermanagement.DownloadPage) {
+			!strings.Contains(reason, "0.9.0") || !strings.Contains(reason, "."+format+" package") ||
+			!strings.Contains(reason, servermanagement.RepositoryPage) || !strings.Contains(reason, servermanagement.UpgradeCommand(format)) {
 			t.Fatalf("%s: answer = %v", format, got)
 		}
 		if len(f.applied) != 0 {

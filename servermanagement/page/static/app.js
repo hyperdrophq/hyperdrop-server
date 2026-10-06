@@ -523,13 +523,20 @@
       for (const note of s.update.notes) list.appendChild(el("li", { text: note }));
       box.appendChild(list);
     }
+    // A copy installed from a package updates with the system's own updates;
+    // the link then adds the package repository for a copy installed from a file.
+    if (s.update.command) {
+      box.appendChild(el("p", { class: "update-text", text: "Your system's updates install it, or run:" }));
+      box.appendChild(el("pre", { class: "code", text: s.update.command }));
+    }
     const links = el("p", { class: "update-actions" });
     if (s.update.install) {
       const b = el("button", { type: "button", class: "primary", text: "Update now" });
       b.addEventListener("click", () => act("update-now"));
       links.appendChild(b);
     }
-    links.appendChild(el("a", { href: s.update.url, target: "_blank", rel: "noopener", text: "Download it" }));
+    links.appendChild(el("a", { href: s.update.url, target: "_blank", rel: "noopener",
+      text: s.update.command ? "Add the package repository" : "Download it" }));
     box.appendChild(links);
     box.hidden = false;
   }

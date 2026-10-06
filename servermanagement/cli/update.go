@@ -72,10 +72,11 @@ func NewSelfUpdate(exe string) *SelfUpdate {
 }
 
 // PackagedReason is what update answers on a copy a package manager
-// installed when version is out: where to get the next package.
+// installed when version is out: the system's own update installs it from
+// the HyperDrop package repository, which the repository page adds.
 func PackagedReason(format, version string) string {
-	return fmt.Sprintf("Server Management %s is available; this copy was installed from a .%s package, so download the new .%s from %s and install it the same way",
-		version, format, format, servermanagement.DownloadPage)
+	return fmt.Sprintf("Server Management %s is available; this copy was installed from a .%s package, so the system's updates install it from the HyperDrop package repository (%s), or now: %s",
+		version, format, servermanagement.RepositoryPage, servermanagement.UpgradeCommand(format))
 }
 
 // InstallUpdate installs p through su while holding the busy lock

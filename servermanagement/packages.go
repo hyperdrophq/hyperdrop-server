@@ -6,8 +6,26 @@ import "fmt"
 // "deb" or "rpm", and is empty for every other build. release.sh sets it
 // with -ldflags "-X hyperdrop/servermanagement.Package=<format>" for the
 // binary it packages. The package manager owns a packaged copy's file, so
-// that copy never replaces itself: an update arrives as the next package.
+// that copy never replaces itself: an update arrives as the next package,
+// through the HyperDrop package repository (RepositoryPage).
 var Package string
+
+// RepositoryPage is the section of the download page that adds the HyperDrop
+// apt or dnf repository, through which the system's own updates install the
+// next package.
+const RepositoryPage = DownloadPage + "#repository"
+
+// UpgradeCommand is the command that installs the newest package of this
+// format from the repository, "" for a format that is not a package.
+func UpgradeCommand(format string) string {
+	switch format {
+	case "deb":
+		return "sudo apt update && sudo apt install --only-upgrade hyperdrop-server-management"
+	case "rpm":
+		return "sudo dnf upgrade hyperdrop-server-management"
+	}
+	return ""
+}
 
 // PackageKeys are the manifest keys of the Linux packages a release
 // carries, beside the standalone archives.
