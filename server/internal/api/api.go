@@ -40,6 +40,8 @@ type handler struct {
 	dom     *domain.Manager
 	// ddns drives the free-name heartbeat; nil on a server built without it.
 	ddns *ddns.Updater
+	// pushRelay is the relay this server sends through; "" = push off.
+	pushRelay string
 	// limits are the throttles. Grouped because they are one concern read from
 	// three different files, and because keeping them adjacent is what makes
 	// the separate-instances rule visible.
@@ -147,6 +149,9 @@ type Deployment struct {
 	// LiveShareGrace is how long a live share outlives its sharer's
 	// connection; 0 means defaultLiveShareGrace.
 	LiveShareGrace time.Duration
+	// PushRelay is the relay notifications go through (ParsePushRelay's
+	// answer for HYPERDROP_PUSH_RELAY); "" turns push off.
+	PushRelay string
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
@@ -179,7 +184,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		grace = defaultLiveShareGrace
 	}
 	h := &handler{db: b.DB, fs: b.FS, roots: b.Roots,
-		version: version, dom: dom, ddns: upd, dep: dep,
+		version: version, dom: dom, ddns: upd, dep: dep, pushRelay: dep.PushRelay,
 		limits: rateLimits{
 			pw: newPWLimiter(), login: newPWLimiter(), create: newCreateLimiter(),
 		},
@@ -224,6 +229,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/me/tokens", h.read(h.listMyTokens))
 	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
 	mux.Handle("PATCH /api/me/password", h.write(h.changeOwnPassword))
+	// A device's push registration and a computer's console activity sit on
+	// the calling token's row: token bookkeeping, served while frozen.
+	mux.Handle("GET /api/me/push", h.read(h.getPush))
+	mux.Handle("PUT /api/me/push", h.auth(h.putPush))
+	mux.Handle("DELETE /api/me/push", h.auth(h.deletePush))
+	mux.Handle("PUT /api/me/activity", h.auth(h.putActivity))
 	// Optional TOTP second factor, self-scope. Every mutating one is wrapped
 	// in refuseReadOnly for the password change's reason: a frozen volume
 	// must not change, and protection that silently comes back off is worse

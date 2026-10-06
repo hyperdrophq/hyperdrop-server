@@ -47,6 +47,11 @@ var freezePolicies = map[string]freezePolicy{
 	"POST /api/auth/login":   servesWhenFrozen,
 	// Spending an invite is a sign-in: a device token, not share state.
 	"POST /api/auth/invite": servesWhenFrozen,
+	// A device's push registration and a computer's console activity are
+	// token bookkeeping, not share state, like sign-out.
+	"PUT /api/me/push":     servesWhenFrozen,
+	"DELETE /api/me/push":  servesWhenFrozen,
+	"PUT /api/me/activity": servesWhenFrozen,
 }
 
 // The gate helpers a mutating route may be registered through. A route wearing

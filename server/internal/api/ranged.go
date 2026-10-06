@@ -18,7 +18,9 @@ import (
 // ownerThumbs: GET /api/shares/{id}/thumbs/{slug} answers the owner's bearer.
 // readablePassword: the server keeps a sealed, readable copy of every share
 // password set through it and answers it to the owner on GET /api/shares/{id}.
-var serverFeatures = []string{"rangedUpload", "ownerThumbs", "readablePassword"}
+// push: the routes /api/me/push and /api/me/activity exist; whether push is
+// on is GET /api/me/push's relay ("" = off), not this name.
+var serverFeatures = []string{"rangedUpload", "ownerThumbs", "readablePassword", "push"}
 
 // rangedPut is one Upload-Range PUT after uploadFile's shared checks.
 type rangedPut struct {

@@ -774,6 +774,17 @@ func main() {
 	if domainName == "" {
 		localPort = ""
 	}
+	// Unset is the HyperDrop relay; set and empty turns push off. A malformed
+	// value turns push off with a log line rather than refusing to boot: a
+	// typo must not take the shares offline.
+	pushRelay := api.DefaultPushRelay
+	if v, set := os.LookupEnv("HYPERDROP_PUSH_RELAY"); set {
+		pushRelay = v
+	}
+	if pushRelay, err = api.ParsePushRelay(pushRelay, bc.AllowPrivate); err != nil {
+		log.Printf("push notifications are off: %v", err)
+		pushRelay = ""
+	}
 	mux := api.NewServer(api.Backend{DB: db, FS: fs, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:   dataDir,
 		UpdateDir: updateDir,
@@ -782,6 +793,7 @@ func main() {
 		Platform:  bc.Platform,
 
 		LiveShareGrace: bc.LiveShareGrace,
+		PushRelay:      pushRelay,
 	})
 	pass.Alive = mux.PreparingReportedSince
 	startHousekeeping()
