@@ -71,13 +71,16 @@ type Announcement struct {
 // later one replaces the earlier rather than repeating it. Two evaluators
 // that group a delivery the same way agree on it; the first file is the
 // oldest commit of the group, which a later file joining the group never
-// changes.
+// changes. The inbox's id is hashed in, never written out: it is the
+// anonymous upload link, and the push carries this key in the clear to the
+// relay and to Apple. Share ids are random, so the hash cannot be undone.
 func (a Announcement) Key() string {
-	if len(a.Files) == 0 {
-		return "in-" + a.LinkID
+	first := ""
+	if len(a.Files) > 0 {
+		first = a.Files[0]
 	}
-	sum := sha256.Sum256([]byte(a.Sender + "\x00" + a.Files[0]))
-	return "in-" + a.LinkID + "-" + hex.EncodeToString(sum[:8])
+	sum := sha256.Sum256([]byte(a.LinkID + "\x00" + a.Sender + "\x00" + first))
+	return "in-" + hex.EncodeToString(sum[:12])
 }
 
 // LinkState is one link's settled point. Watermark is the instant through

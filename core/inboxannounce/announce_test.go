@@ -405,8 +405,8 @@ func TestSettleWeighsAnArrivalAfterTheFloor(t *testing.T) {
 func TestAKeyNamesOneDeliveryAndFitsACollapseID(t *testing.T) {
 	a := Announcement{LinkID: "Ab3dE5gH9k", Sender: "hdv-1", Files: []string{"a.pdf", "b.pdf"}, Count: 2}
 	k := a.Key()
-	if !strings.HasPrefix(k, "in-Ab3dE5gH9k-") || len(k) > 64 {
-		t.Fatalf("key %q", k)
+	if !strings.HasPrefix(k, "in-") || len(k) != 27 || strings.Contains(k, "Ab3dE5gH9k") {
+		t.Fatalf("key %q: want in- and 24 hex, never the inbox's id", k)
 	}
 	for _, c := range k {
 		if !(c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
@@ -420,5 +420,12 @@ func TestAKeyNamesOneDeliveryAndFitsACollapseID(t *testing.T) {
 	other := Announcement{LinkID: "Ab3dE5gH9k", Sender: "hdv-2", Files: []string{"a.pdf"}}
 	if other.Key() == k {
 		t.Fatal("two senders share a key")
+	}
+	elsewhere := Announcement{LinkID: "Zz3dE5gH9k", Sender: "hdv-1", Files: []string{"a.pdf"}}
+	if elsewhere.Key() == k {
+		t.Fatal("two inboxes share a key")
+	}
+	if (Announcement{LinkID: "Ab3dE5gH9k"}).Key() == (Announcement{LinkID: "Zz3dE5gH9k"}).Key() {
+		t.Fatal("two inboxes' keys without files agree")
 	}
 }
