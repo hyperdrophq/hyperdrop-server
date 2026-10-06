@@ -94,14 +94,46 @@ func previousVolume(t *testing.T) (dir, id string) {
 	return dir, d.ID
 }
 
-var additiveTables = []string{"shares", "scheduled"}
+// addedObjects are the additiveObjects by type and name, as sqlite_master
+// lists them.
+var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "files_committed"}, {"table", "push_state"}}
+
+func hasObject(t *testing.T, dir, typ, name string) bool {
+	t.Helper()
+	var n int
+	if err := rawDB(t, dir).QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = ? AND name = ?`, typ, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+// added reports which additive columns and objects dir holds.
+func added(t *testing.T, dir string) (have, lack []string) {
+	t.Helper()
+	for _, c := range additiveColumns {
+		if hasColumn(t, dir, c.table, c.column) {
+			have = append(have, c.table+"."+c.column)
+		} else {
+			lack = append(lack, c.table+"."+c.column)
+		}
+	}
+	for _, o := range addedObjects {
+		if hasObject(t, dir, o[0], o[1]) {
+			have = append(have, o[0]+" "+o[1])
+		} else {
+			lack = append(lack, o[0]+" "+o[1])
+		}
+	}
+	return have, lack
+}
 
 func TestAVolumeMadeByThePreviousReleaseGainsTheColumnsWhenServed(t *testing.T) {
+	if len(addedObjects) != len(additiveObjects) {
+		t.Fatalf("addedObjects names %d objects, additiveObjects creates %d", len(addedObjects), len(additiveObjects))
+	}
 	dir, id := previousVolume(t)
-	for _, table := range additiveTables {
-		if hasColumn(t, dir, table, "password_sealed") {
-			t.Fatalf("%s.password_sealed exists before this release opened the volume: the fixture is not the previous release", table)
-		}
+	if have, _ := added(t, dir); len(have) != 0 {
+		t.Fatalf("%v exist before this release opened the volume: the fixture is not the previous release", have)
 	}
 
 	op, err := OpenAsIs(dir)
@@ -109,10 +141,8 @@ func TestAVolumeMadeByThePreviousReleaseGainsTheColumnsWhenServed(t *testing.T) 
 		t.Fatalf("OpenAsIs: %v", err)
 	}
 	op.Close()
-	for _, table := range additiveTables {
-		if hasColumn(t, dir, table, "password_sealed") {
-			t.Fatalf("OpenAsIs added %s.password_sealed", table)
-		}
+	if have, _ := added(t, dir); len(have) != 0 {
+		t.Fatalf("OpenAsIs added %v", have)
 	}
 	if v := userVersion(t, dir); v != 1 {
 		t.Fatalf("user_version = %d after OpenAsIs", v)
@@ -123,10 +153,8 @@ func TestAVolumeMadeByThePreviousReleaseGainsTheColumnsWhenServed(t *testing.T) 
 		if err != nil {
 			t.Fatalf("Open round %d: %v", round, err)
 		}
-		for _, table := range additiveTables {
-			if !hasColumn(t, dir, table, "password_sealed") {
-				t.Fatalf("round %d: the serving open left %s without password_sealed", round, table)
-			}
+		if _, lack := added(t, dir); len(lack) != 0 {
+			t.Fatalf("round %d: the serving open left the volume without %v", round, lack)
 		}
 		if v := userVersion(t, dir); v != SchemaVersion || SchemaVersion != 1 {
 			t.Fatalf("round %d: user_version = %d, SchemaVersion %d; an additive column keeps stamp 1", round, v, SchemaVersion)
@@ -137,6 +165,17 @@ func TestAVolumeMadeByThePreviousReleaseGainsTheColumnsWhenServed(t *testing.T) 
 		}
 		if d.PasswordHash != "h1" || d.PasswordSealed != nil {
 			t.Fatalf("round %d: a password set by the previous release: hash %q sealed %q", round, d.PasswordHash, d.PasswordSealed)
+		}
+		// A token the previous release minted reads as unregistered.
+		raw, err := db.MintToken("alice", "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := db.PushOf(TokenHash(raw)); ok || err != nil {
+			t.Fatalf("round %d: PushOf on a fresh token: %v %v", round, ok, err)
+		}
+		if users, err := db.PushUsers(); err != nil || len(users) != 0 {
+			t.Fatalf("round %d: PushUsers = %v %v", round, users, err)
 		}
 		db.Close()
 	}
@@ -286,6 +325,41 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	linked := mk(CreateOptions{Name: "linked", Sources: []string{"photos"}})
 	inbox := mk(CreateOptions{Name: "inbox", Inbox: true, PasswordHash: "hi", SealPassword: sealer("inbox")})
 
+	// Two of alice's devices registered for push; the phone's stays, the
+	// tablet's is signed out by the previous release. The Mac reports
+	// console activity. The pusher has state for alice and its own.
+	mint := func(label string) string {
+		t.Helper()
+		raw, err := db.MintToken("alice", label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	phoneRaw, tabletRaw, macRaw := mint("phone"), mint("tablet"), mint("mac")
+	phoneReg := PushRegistration{Relay: "https://relay.test", Handle: "handle-phone",
+		PublicKey: bytes.Repeat([]byte{7}, 32), Tag: "entry-1", Muted: []string{"domain", "accessRevoked"}}
+	tabletReg := PushRegistration{Relay: "https://relay.test", Handle: "handle-tablet", PublicKey: bytes.Repeat([]byte{8}, 32)}
+	if err := db.SetPush(TokenHash(phoneRaw), phoneReg); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetPush(TokenHash(tabletRaw), tabletReg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UserByToken(macRaw, ClientInfo{Version: "1.2.4", Platform: "macos"}); err != nil {
+		t.Fatal(err)
+	}
+	activeAt := now.Add(-time.Minute)
+	if err := db.SetConsoleActivity(TokenHash(macRaw), &activeAt); err != nil {
+		t.Fatal(err)
+	}
+	pushState := map[[2]string]string{{"alice", "inbox"}: `{"links":{}}`, {"", "alive"}: "1790000000"}
+	for k, v := range pushState {
+		if err := db.SetPushState(k[0], k[1], v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	backupDir := t.TempDir()
 	backup, err := Backup(db, backupDir, now)
 	if err != nil {
@@ -314,8 +388,36 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if d, err := prev.Share(linked.ID); err != nil || !d.Linked() {
 		t.Fatalf("linked: %+v, %v", d, err)
 	}
-	if u, err := prev.User("alice"); err != nil || !u.TwoFactorEnabled() {
+	if u, err := prev.User("alice"); err != nil || !u.TwoFactorEnabled() || len(u.Tokens) != 3 {
 		t.Fatalf("alice: %+v, %v", u, err)
+	}
+	// It resolves a registered token, stamping its use and client on the row.
+	if _, err := prev.UserByToken(phoneRaw, prevrelease.ClientInfo{Version: "1.2.4", Platform: "ios"}); err != nil {
+		t.Fatal(err)
+	}
+	if recs, err := prev.ExportUsers(); err != nil || len(recs) != 2 {
+		t.Fatalf("ExportUsers: %d, %v", len(recs), err)
+	}
+	{
+		u, err := prev.User("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		revoked := false
+		for _, tok := range u.Tokens {
+			if tok.SHA256 == TokenHash(phoneRaw) && tok.ClientPlatform != "ios" {
+				t.Fatalf("the previous release did not record the phone's client: %+v", tok)
+			}
+			if tok.SHA256 == TokenHash(tabletRaw) {
+				if err := prev.RevokeToken("alice", tok.ID); err != nil {
+					t.Fatal(err)
+				}
+				revoked = true
+			}
+		}
+		if !revoked {
+			t.Fatal("the previous release does not list the tablet's token")
+		}
 	}
 	if _, err := prev.UpdateShare(changed.ID, prevrelease.UpdateOptions{SetPassword: true, PasswordHash: "h2"}); err != nil {
 		t.Fatal(err)
@@ -356,7 +458,39 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if d, err := prev.Share(gone.ID); err != nil || d.PasswordHash != "hg" {
 		t.Fatalf("restored: %+v, %v", d, err)
 	}
+	if _, err := prev.UserByToken(tabletRaw, prevrelease.ClientInfo{}); err != nil {
+		t.Fatalf("the restored backup lost a registered token: %v", err)
+	}
+	// Its account import replaces every token row with the columns it
+	// knows: the registrations are gone, which reads as never registered.
+	recs, err := prev.ExportUsers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prev.ImportUsers(recs); err != nil {
+		t.Fatal(err)
+	}
+	if err := prev.Check(); err != nil {
+		t.Fatal(err)
+	}
 	prev.Close()
+	rdb, err := Open(restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if targets, err := rdb.PushTargets("alice"); err != nil || len(targets) != 0 {
+		t.Fatalf("after the previous release's import: %+v, %v", targets, err)
+	}
+	if _, ok, err := rdb.PushState("alice", "inbox"); !ok || err != nil {
+		t.Fatalf("the restored push state: %v %v", ok, err)
+	}
+	if err := rdb.PrunePushState(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := rdb.PushState("alice", "inbox"); ok {
+		t.Fatal("an owner left with no registration kept push state")
+	}
+	rdb.Close()
 
 	// Back on this tree: every copy the previous release kept is byte for
 	// byte what this tree wrote, beside the hash the previous release wrote.
@@ -386,6 +520,27 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	}
 	if _, err := db.Share(gone.ID); err == nil {
 		t.Fatal("gone is back")
+	}
+	// The registration the previous release kept is byte for byte what this
+	// tree wrote; the one it signed out is gone with its row.
+	if r, ok, err := db.PushOf(TokenHash(phoneRaw)); err != nil || !ok || r.Relay != phoneReg.Relay ||
+		r.Handle != phoneReg.Handle || !bytes.Equal(r.PublicKey, phoneReg.PublicKey) || r.Tag != phoneReg.Tag ||
+		!reflect.DeepEqual(r.Muted, phoneReg.Muted) {
+		t.Fatalf("the kept registration: %+v %v %v", r, ok, err)
+	}
+	if _, ok, err := db.PushOf(TokenHash(tabletRaw)); ok || err != nil {
+		t.Fatalf("the signed-out registration: %v %v", ok, err)
+	}
+	if targets, err := db.PushTargets("alice"); err != nil || len(targets) != 1 || targets[0].Handle != "handle-phone" {
+		t.Fatalf("PushTargets: %+v %v", targets, err)
+	}
+	if active, err := db.DesktopActiveSince("alice", now.Add(-5*time.Minute)); err != nil || !active {
+		t.Fatalf("the Mac's console activity: %v %v", active, err)
+	}
+	for k, v := range pushState {
+		if got, ok, err := db.PushState(k[0], k[1]); err != nil || !ok || got != v {
+			t.Errorf("push_state %v = %q %v %v, want %q", k, got, ok, err, v)
+		}
 	}
 	if err := db.Check(); err != nil {
 		t.Fatal(err)

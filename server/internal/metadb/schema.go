@@ -35,8 +35,16 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
   created_at      INTEGER NOT NULL,
   last_used_at    INTEGER,
   client_version  TEXT NOT NULL DEFAULT '',      -- the newest client this token was last used from
-  client_platform TEXT NOT NULL DEFAULT ''       -- macos | windows | linux | ios | android | cli
+  client_platform TEXT NOT NULL DEFAULT '',      -- macos | windows | linux | ios | android | cli
+  push_relay      TEXT,                          -- the relay this device registered with; NULL = no push; ADDITIVE at stamp 1 (additive.go)
+  push_handle     TEXT,                          -- the relay's handle for this device: a capability, never listed; ADDITIVE at stamp 1 (additive.go)
+  push_key        BLOB,                          -- the device's X25519 public key (HPKE); ADDITIVE at stamp 1 (additive.go)
+  push_tag        TEXT,                          -- opaque to the server, echoed in each message; NULL reads as ''; ADDITIVE at stamp 1 (additive.go)
+  push_muted      TEXT,                          -- comma-separated kinds this device does not want; NULL reads as ''; ADDITIVE at stamp 1 (additive.go)
+  active_at       INTEGER                        -- a computer's last reported console activity; NULL = none; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
+
+CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)
 
 CREATE TABLE recovery_codes (                    -- SHA-256 of each unused code
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -112,6 +120,7 @@ CREATE TABLE files (
 CREATE UNIQUE INDEX files_slug ON files(share_id, slug);
 CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL;  -- the committed-file walk
 CREATE INDEX files_pending ON files(declared_at) WHERE pending = 1;
+CREATE INDEX files_committed ON files(share_id, committed_at) WHERE pending = 0;  -- the pusher's inbox reads; ADDITIVE at stamp 1 (additive.go)
 
 CREATE TABLE folders (                           -- explicit empty-folder records
   share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
@@ -222,4 +231,11 @@ END;
 CREATE TRIGGER visitors_ad AFTER DELETE ON visitors BEGIN
   UPDATE shares SET visitors = visitors - 1 WHERE id = old.share_id;
 END;
+
+CREATE TABLE push_state (                        -- what the pusher has already announced; ADDITIVE at stamp 1 (additive.go)
+  owner TEXT NOT NULL,                           -- '' = the server's own (the domain, the pusher's heartbeat)
+  kind  TEXT NOT NULL,                           -- 'inbox' | 'revoke' | 'domain' | 'alive'
+  value TEXT NOT NULL,                           -- the announcer's state
+  PRIMARY KEY (owner, kind)
+) STRICT, WITHOUT ROWID;
 `
