@@ -10,19 +10,18 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 
+	"hyperdrop/core/releasemanifest"
 	"hyperdrop/core/serversig"
 )
 
 // DefaultBase is where the website publishes the manifest and the binaries.
-const DefaultBase = "https://gethyperdrop.com/downloads/server/"
+const DefaultBase = releasemanifest.DefaultBase
 
 const (
 	maxManifest  = 1 << 20
@@ -36,18 +35,11 @@ const (
 // ErrUnpublished is a version the manifest does not list.
 var ErrUnpublished = errors.New("not published")
 
-// File is one binary's published size and checksum.
-type File struct {
-	Length int64  `json:"length"`
-	SHA256 string `json:"sha256"`
-}
-
-// Release is one entry of the manifest.
-type Release struct {
-	Version                  string          `json:"version"`
-	MinServerManagementBuild int             `json:"minServerManagementBuild"`
-	Linux                    map[string]File `json:"linux"`
-}
+// File and Release are the manifest's own types (core/releasemanifest).
+type (
+	File    = releasemanifest.File
+	Release = releasemanifest.Release
+)
 
 // Source is where releases come from and the keys a binary must be signed by.
 type Source struct {
@@ -58,7 +50,7 @@ type Source struct {
 
 // Name is a release binary's file name on the website.
 func Name(version, arch string) string {
-	return "hyperdrop-server-" + version + "-linux-" + arch + ".gz"
+	return releasemanifest.BinaryName(version, arch)
 }
 
 // Release answers the manifest's entry for exactly version.
@@ -111,11 +103,7 @@ func (s Source) Binary(ctx context.Context, r Release, arch string) ([]byte, []b
 
 // CheckDigest holds gz to the manifest's length and SHA-256.
 func CheckDigest(name string, gz []byte, f File) error {
-	got := sha256.Sum256(gz)
-	if int64(len(gz)) != f.Length || hex.EncodeToString(got[:]) != f.SHA256 {
-		return fmt.Errorf("%s does not match the published size and checksum", name)
-	}
-	return nil
+	return releasemanifest.CheckDigest(name, gz, f)
 }
 
 // CheckSignature decompresses gz within maxRaw and verifies sig over the raw

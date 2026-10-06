@@ -15,9 +15,10 @@ import (
 // opens files or runs processes would drag the client's behaviour (its
 // registry, its keychain, its network rules) into the server.
 var pureCore = map[string]bool{
-	"hyperdrop/core/inboxannounce":  true,
-	"hyperdrop/core/revokeannounce": true,
-	"hyperdrop/core/domainconn":     true,
+	"hyperdrop/core/inboxannounce":   true,
+	"hyperdrop/core/revokeannounce":  true,
+	"hyperdrop/core/domainconn":      true,
+	"hyperdrop/core/releasemanifest": true,
 }
 
 // What a pure package may import beyond other pure core packages.
