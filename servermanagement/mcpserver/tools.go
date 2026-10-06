@@ -131,7 +131,7 @@ func (t *tools) register(s *mcp.Server) {
 	}, t.removeServer)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "synology_guide",
-		Description: "The steps to install HyperDrop on a Synology NAS: package page and source, how DSM installs it and the terminal fallback when Package Center refuses the file, the install wizard's values, router forwards and the page for ports already taken, and for a domain the two DNS records at this network's public IPv4. The long instructions are web pages (installSteps, terminalSteps); send the person there rather than repeating them.",
+		Description: "The steps to install HyperDrop on a Synology NAS: package page and source, how DSM installs it, the install wizard's values, router forwards and the page for ports already taken, and for a domain the two DNS records at this network's public IPv4. The long instructions are web pages (installSteps, and refused for a Package Center that refuses the package); send the person there rather than repeating them.",
 		Annotations: readOnly(),
 	}, t.synologyGuide)
 	mcp.AddTool(s, &mcp.Tool{
@@ -477,14 +477,10 @@ type synologyOut struct {
 	PackagePage   string `json:"packagePage"`
 	PackageSource string `json:"packageSource"`
 	DSMNote       string `json:"dsmNote"`
-	// InstallSteps and TerminalSteps are the site's step-by-step pages
-	// for Package Center and for the terminal fallback.
-	InstallSteps  string `json:"installSteps"`
-	TerminalSteps string `json:"terminalSteps"`
-	// TerminalInstall is the fallback when Package Center refuses the
-	// file: two shell lines, introduced by TerminalHelp.
-	TerminalInstall []string `json:"terminalInstall"`
-	TerminalHelp    string   `json:"terminalHelp"`
+	// InstallSteps is the site's step-by-step guide; Refused is its
+	// troubleshooting entry for a Package Center that refuses the package.
+	InstallSteps string `json:"installSteps"`
+	Refused      string `json:"refused"`
 	// Wizard is what to type into the package's install wizard.
 	Wizard    string   `json:"wizard"`
 	HTTPPort  int      `json:"httpPort"`
@@ -510,9 +506,8 @@ func (t *tools) synologyGuide(ctx context.Context, _ *mcp.CallToolRequest, in sy
 	}
 	out := synologyOut{
 		PackagePage: flow.SynologyDownloadURL, PackageSource: flow.SynologyPackageSource, DSMNote: flow.SynologyDSMNote,
-		InstallSteps: flow.SynologyInstallStepsURL, TerminalSteps: flow.SynologyTerminalStepsURL,
-		TerminalHelp: flow.SynologyTerminalHelp,
-		HTTPPort:     flow.SynologyHTTPPort, HTTPSPort: flow.SynologyHTTPSPort,
+		InstallSteps: flow.SynologyInstallStepsURL, Refused: flow.SynologyRefusedURL,
+		HTTPPort: flow.SynologyHTTPPort, HTTPSPort: flow.SynologyHTTPSPort,
 		Forwards:    flow.SynologyForwardRules(flow.SynologyHTTPPort, flow.SynologyHTTPSPort, rawName != ""),
 		ForwardHelp: flow.SynologyForwardHelp, ReverseProxyPage: flow.SynologyReverseProxyURL,
 		FolderHint: flow.SynologyLinkedFolderHint, Update: t.update(),
@@ -527,7 +522,6 @@ func (t *tools) synologyGuide(ctx context.Context, _ *mcp.CallToolRequest, in sy
 			return nil, synologyOut{}, t.refuse("bad-params", strconv.Quote(rawName)+" is not a free name: "+flow.NameRule)
 		}
 		out.Wizard = flow.SynologyWizardSummary(adminUser, "", name)
-		out.TerminalInstall = flow.SynologyTerminalInstall(adminUser, "", name)
 		return nil, out, nil
 	}
 	domain, ok := flow.UsableDomain(rawDomain)
@@ -535,7 +529,6 @@ func (t *tools) synologyGuide(ctx context.Context, _ *mcp.CallToolRequest, in sy
 		return nil, synologyOut{}, t.refuse("bad-params", strconv.Quote(rawDomain)+" is not a domain name")
 	}
 	out.Wizard = flow.SynologyWizardSummary(adminUser, domain, "")
-	out.TerminalInstall = flow.SynologyTerminalInstall(adminUser, domain, "")
 	ip := strings.TrimSpace(in.PublicIP)
 	if ip != "" && !isIPv4(ip) {
 		return nil, synologyOut{}, t.refuse("bad-params", "public_ip takes the router's public IPv4 address")

@@ -1799,10 +1799,7 @@ func (f *Flow) renderSynology(s *Screen) {
 		s.Fields = append(s.Fields,
 			Field{ID: "dsm", Kind: KindNote, Label: "Install the package", Value: SynologyDSMNote},
 			Field{ID: "download", Kind: KindLink, Label: "Step by step, with the packages", Value: SynologyInstallStepsURL},
-			Field{ID: "terminal", Kind: KindCode, Label: "If Package Center refuses the file, install from a terminal",
-				Value: strings.Join(SynologyTerminalInstall(f.form.AdminUser, f.nasDomain, name), "\n"),
-				Help:  SynologyTerminalHelp},
-			Field{ID: "terminal-steps", Kind: KindLink, Label: "Terminal install, step by step", Value: SynologyTerminalStepsURL},
+			Field{ID: "refused", Kind: KindLink, Label: "Package Center refuses the package?", Value: SynologyRefusedURL},
 			Field{ID: "wizard", Kind: KindNote, Label: "In the install wizard",
 				Value: SynologyWizardSummary(f.form.AdminUser, f.nasDomain, name)})
 		if name != "" {

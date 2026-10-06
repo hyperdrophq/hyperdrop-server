@@ -15,13 +15,14 @@ const SynologyPackageSource = "https://gethyperdrop.com/synology/"
 // guide shows the same two numbers.
 const SynologyHTTPPort, SynologyHTTPSPort = 5080, 5443
 
-// SynologyInstallStepsURL and SynologyTerminalStepsURL are the site's
-// Synology guide: the window shows the short version and links its install
-// steps and its terminal fallback. Spelled out whole so website/test_links.py
+// SynologyInstallStepsURL is the site's Synology guide, which the window
+// links for the steps it shows only in short; SynologyRefusedURL is the
+// troubleshooting entry for a Package Center that refuses the package (the
+// terminal install lives there). Spelled out whole so website/test_links.py
 // can check each anchor exists.
 const (
-	SynologyInstallStepsURL  = "https://gethyperdrop.com/docs/synology/#install"
-	SynologyTerminalStepsURL = "https://gethyperdrop.com/docs/synology/#terminal"
+	SynologyInstallStepsURL = "https://gethyperdrop.com/docs/synology/#install"
+	SynologyRefusedURL      = "https://gethyperdrop.com/docs/troubleshooting/#package-center-refuses"
 )
 
 // SynologyReverseProxyURL is the site's page for a NAS whose router ports
@@ -41,33 +42,6 @@ const SynologyDSMNote = "DSM 6 only: Package Center, Settings, General, Trust Le
 	"Then add " + SynologyPackageSource + " under Package Center, Settings, Package Sources and install HyperDrop from Community, " +
 	"or download the .spk for your DSM version and processor and use Manual Install. " +
 	"DSM 7 warns that the package is from a third-party developer: click Agree. The install wizard opens."
-
-// SynologyTerminalHelp follows SynologyTerminalInstall, the fallback for a
-// Package Center that refuses the file; turning on SSH and reading a
-// refusal are on SynologyTerminalStepsURL.
-const SynologyTerminalHelp = "Over SSH on the NAS, cd into the folder holding the .spk and run both lines with your own password and file name. " +
-	"Type the password only in the NAS terminal, never paste it into a chat. " +
-	`Write a ' in the password as '\''.`
-
-// SynologyTerminalInstall is the fallback when Package Center refuses the
-// .spk: synopkg passes the caller's environment to the package's scripts,
-// so the wizard's answers ride along as wizard_* variables (verified on DSM
-// 6.2.3 and DSM 7.2.2). A terminal install does not start the package, so
-// the second line does.
-func SynologyTerminalInstall(adminUser, domain, freeName string) []string {
-	address := "wizard_domain=" + domain
-	if freeName != "" {
-		address = "wizard_ddns_name=" + freeName
-	}
-	user := ""
-	if adminUser != "" && adminUser != "admin" {
-		user = "wizard_admin_user=" + adminUser + " "
-	}
-	return []string{
-		"sudo " + user + "wizard_admin_password='your password' " + address + " /usr/syno/bin/synopkg install hyperdrop.spk",
-		"sudo /usr/syno/bin/synopkg start hyperdrop",
-	}
-}
 
 // SynologyForwardRules are the router forwards the NAS needs: port 443 to
 // the HTTPS port always (certificates issue over TLS-ALPN-01), and port 80
