@@ -96,8 +96,15 @@ func TestAFailureLeadsAndKeepsItsOwnKey(t *testing.T) {
 		t.Fatalf("%v", keys(got))
 	}
 	if got[0].Title != "The server could not update itself" ||
-		got[0].Body != "HyperDrop Server 1.1.0 did not install: the signature is not from a HyperDrop release key. Update it with Update Server in HyperDrop." {
+		got[0].Body != "HyperDrop Server 1.1.0 did not install: the signature is not from a HyperDrop release key. "+
+			"After Nov 15, HyperDrop apps stop working with this server until it is updated. Update it with Update Server in HyperDrop." {
 		t.Fatalf("%+v", got[0])
+	}
+	// The newest release failed and its deadline is weeks away: no release
+	// or milestone notice is due, so the failure alone names the deadline.
+	alone := Due(f, deadline.Add(-20*24*time.Hour))
+	if keys(alone) != "failed:1.1.0" || !strings.Contains(alone[0].Body, "After Nov 15, HyperDrop apps stop working") {
+		t.Fatalf("%+v", alone)
 	}
 	long := Due(Facts{Running: "1.1.0", Latest: "1.1.1", SelfUpdate: Failed, FailedVersion: "1.1.1",
 		FailedReason: strings.Repeat("x", 500)}, deadline)

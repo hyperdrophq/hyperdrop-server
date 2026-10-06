@@ -68,9 +68,14 @@ func Due(f Facts, now time.Time) []Notice {
 	var out []Notice
 	failed := f.SelfUpdate == Failed && f.FailedVersion != ""
 	if failed {
+		// The deadline is named here too, as the banner names it: when the
+		// failed version is the newest, no release notice carries it.
+		body := "HyperDrop Server " + f.FailedVersion + " did not install: " + reason(f.FailedReason) + " "
+		if !f.RequiredBy.IsZero() {
+			body += stopsWorking(f)
+		}
 		out = append(out, Notice{Key: "failed:" + f.FailedVersion,
-			Title: "The server could not update itself",
-			Body:  "HyperDrop Server " + f.FailedVersion + " did not install: " + reason(f.FailedReason) + " " + action(f.SelfUpdate)})
+			Title: "The server could not update itself", Body: body + action(f.SelfUpdate)})
 	}
 	if !f.RequiredBy.IsZero() {
 		left := daysLeft(f.RequiredBy, now)
