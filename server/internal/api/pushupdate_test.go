@@ -1,7 +1,9 @@
 package api
 
 import (
+	"strconv"
 	"testing"
+	"time"
 
 	"hyperdrop/core/updatenotice"
 )
@@ -61,10 +63,8 @@ func TestAReminderWaitsForTheAdminsToBeReadable(t *testing.T) {
 			t.Fatalf("pass %d sent %d without the admins", i, len(sent))
 		}
 	}
-	var mem struct {
-		Sent []string `json:"sent"`
-	}
-	if r.hd.push.loadState(pushStateServer, pushStateUpdate, &mem) && len(mem.Sent) != 0 {
+	var mem updateMemory
+	if !r.hd.push.loadState(pushStateServer, pushStateUpdate, &mem) || len(mem.Sent) != 0 {
 		t.Fatalf("recorded %v while the admins could not be read", mem.Sent)
 	}
 	r.hd.push.adminNames = read
@@ -73,5 +73,63 @@ func TestAReminderWaitsForTheAdminsToBeReadable(t *testing.T) {
 	}
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("the reminder was sent again")
+	}
+}
+
+// An absence stops the first pass after it from sending, never from
+// remembering: a reminder pushed before a long outage is not pushed again
+// when it falls due once more after the manifest is read again.
+func TestAnAbsenceDoesNotRepeatAReminder(t *testing.T) {
+	r := newPushRig(t)
+	r.register(testToken, "entry-a")
+	notices := []updatenotice.Notice{}
+	r.hd.push.updates = func() []updatenotice.Notice { return notices }
+	r.pass()
+	notices = []updatenotice.Notice{{Key: "release:1.1.1", Title: "t", Body: "b"}}
+	if sent := r.pass(); len(sent) != 1 {
+		t.Fatalf("sent %d, want the reminder once", len(sent))
+	}
+	stale := time.Now().Add(-2 * pushAbsence).Unix()
+	if err := r.hd.db.SetPushState(pushStateServer, pushStateAlive, strconv.FormatInt(stale, 10)); err != nil {
+		t.Fatal(err)
+	}
+	back := r.restart()
+	if !back.amnesia {
+		t.Fatal("a stale heartbeat was trusted")
+	}
+	back.updates = r.hd.push.updates
+	notices = nil // the manifest is not read yet
+	if sent := r.passOf(back); len(sent) != 0 {
+		t.Fatalf("the pass after the absence sent %d", len(sent))
+	}
+	if back.amnesia {
+		t.Fatal("the absence did not end")
+	}
+	notices = []updatenotice.Notice{{Key: "release:1.1.1", Title: "t", Body: "b"}}
+	if sent := r.passOf(back); len(sent) != 0 {
+		t.Fatal("a reminder pushed before the absence was pushed again")
+	}
+	notices = append(notices, updatenotice.Notice{Key: "due7:2026-11-15", Title: "t7", Body: "b7"})
+	if sent := r.passOf(back); len(sent) != 1 || r.open(sent[0]).Title != "t7" {
+		t.Fatal("a new reminder after the absence was not pushed once")
+	}
+}
+
+// A key still due is never evicted by the bound, however many newer keys
+// come and go.
+func TestAStillDueReminderOutlivesTheBound(t *testing.T) {
+	r := newPushRig(t)
+	r.register(testToken, "entry-a")
+	live := updatenotice.Notice{Key: "release:1.1.1", Title: "t", Body: "b"}
+	notices := []updatenotice.Notice{live}
+	r.hd.push.updates = func() []updatenotice.Notice { return notices }
+	r.pass()
+	for i := range sentUpdateKeys + 4 {
+		notices = []updatenotice.Notice{live, {Key: "k" + strconv.Itoa(i), Title: "n", Body: "b"}}
+		r.pass()
+	}
+	notices = []updatenotice.Notice{live}
+	if sent := r.pass(); len(sent) != 0 {
+		t.Fatal("a still-due reminder was evicted and pushed again")
 	}
 }
