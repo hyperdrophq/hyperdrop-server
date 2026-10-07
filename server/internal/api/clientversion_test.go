@@ -8,7 +8,7 @@ import (
 func TestTheClientHeaderLandsOnTheTokenAndTheNewestIsReported(t *testing.T) {
 	h := newTestAPI(t)
 	tok := loginWithLabel(t, h, "laptop")
-	rec := doReqWithBearerAndHeader(t, h, "GET", "/api/me", tok, "X-HyperDrop-Client", "3.4.0 macos")
+	rec := doReqWithBearerAndHeader(t, h, "GET", "/api/me", tok, "X-HyperDrop-Client", "2.1.0 macos")
 	if rec.Code != 200 {
 		t.Fatalf("me with header: %d", rec.Code)
 	}
@@ -24,7 +24,7 @@ func TestTheClientHeaderLandsOnTheTokenAndTheNewestIsReported(t *testing.T) {
 	for _, row := range tokens.Tokens {
 		if row.Label == "laptop" {
 			found = true
-			if row.ClientVersion != "3.4.0" || row.ClientPlatform != "macos" {
+			if row.ClientVersion != "2.1.0" || row.ClientPlatform != "macos" {
 				t.Fatalf("token row = %+v", row)
 			}
 		}
@@ -43,7 +43,7 @@ func TestTheClientHeaderLandsOnTheTokenAndTheNewestIsReported(t *testing.T) {
 	}
 	unmarshal(t, doReq(t, h, "GET", "/api/users", testToken, ""), &users)
 	for _, u := range users.Users {
-		if u.Username == "admin" && (u.LatestClient == nil || u.LatestClient.Version != "3.4.0") {
+		if u.Username == "admin" && (u.LatestClient == nil || u.LatestClient.Version != "2.1.0") {
 			t.Fatalf("admin row = %+v", u)
 		}
 	}

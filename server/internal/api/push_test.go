@@ -176,7 +176,7 @@ func TestAComputerReportsWhetherItsOwnerIsAtIt(t *testing.T) {
 	put := func(body string) int {
 		req := httptest.NewRequest("PUT", "/api/me/activity", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("X-HyperDrop-Client", "1.0.1 macos")
+		req.Header.Set("X-HyperDrop-Client", "2.0.0 macos")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec.Code
