@@ -1094,12 +1094,28 @@ func bootSelfCheck(addr string) {
 	}
 }
 
+// The HTTP/2 receive windows: how many body bytes a connection, and one
+// stream on it, may have in flight before the handler reads them. Go's
+// default of 1 MiB for both caps every upload on a connection at 1 MiB per
+// round trip (about 80 Mbit/s at 100 ms), and a client carries all of a
+// share's parallel chunks, and every other command, on one connection. The
+// upload handlers stream to disk, so these are ceilings, not steady memory.
+const (
+	h2ConnWindow   = 16 << 20
+	h2StreamWindow = 8 << 20
+)
+
 // newServer applies sane header timeouts while leaving body reads unlimited:
 // uploads and downloads can legitimately run for many minutes. IdleTimeout
 // only reaps keep-alive connections between requests, so it is safe to set.
+// The HTTP/2 windows apply where HTTP/2 is negotiated (the HTTPS server).
 func newServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: h,
-		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+		HTTP2: &http.HTTP2Config{
+			MaxReceiveBufferPerConnection: h2ConnWindow,
+			MaxReceiveBufferPerStream:     h2StreamWindow,
+		}}
 }
 
 // serverRun pairs a server with its (blocking) serve call.
