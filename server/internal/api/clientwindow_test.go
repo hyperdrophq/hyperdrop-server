@@ -52,8 +52,37 @@ func TestAClientOutsideTheWindowIsRefused(t *testing.T) {
 	}
 	for _, header := range []string{"1.4.0 macos", "1.5.0 ios", "1.6.9 linux", "", "garbage"} {
 		rec := httptest.NewRecorder()
-		if h.refuseClientOutsideWindow(rec, metadbVersion(header)) {
+		if h.refuseClientOutsideWindow(rec, httptest.NewRequest(http.MethodGet, "/api/shares", nil), metadbVersion(header)) {
 			t.Errorf("%q was refused: %s", header, rec.Body)
+		}
+	}
+}
+
+// The routes that repair a mismatch stay reachable from outside the window:
+// a client two minors ahead can still enrol a second factor, update the
+// server and read its role. Driven through the real mux, so r.Pattern is
+// what the router sets.
+func TestTheRepairRoutesAreReachableFromOutsideTheWindow(t *testing.T) {
+	h := newTestAPI(t)
+	far := "9.0.0 macos"
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/api/me"}, {"GET", "/api/me/totp"},
+	} {
+		rec := doReqWithBearerAndHeader(t, h, route.method, route.path, testToken, "X-HyperDrop-Client", far)
+		if rec.Code == http.StatusConflict {
+			t.Errorf("%s %s refused a client outside the window: %s", route.method, route.path, rec.Body)
+		}
+	}
+	if rec := doReqWithBearerAndHeader(t, h, "GET", "/api/shares", testToken, "X-HyperDrop-Client", far); rec.Code != http.StatusConflict {
+		t.Errorf("GET /api/shares from outside the window = %d, want 409", rec.Code)
+	}
+	src, err := os.ReadFile("api.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pattern := range windowExempt {
+		if !strings.Contains(string(src), `mux.Handle("`+pattern+`"`) {
+			t.Errorf("exempt pattern %q names no route: a renamed route lost its exemption", pattern)
 		}
 	}
 }

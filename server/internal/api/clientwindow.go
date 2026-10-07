@@ -19,6 +19,19 @@ const clientWindowMinors = 1
 // link.
 const versionHelp = "https://gethyperdrop.com/docs/updates/#version-mismatch"
 
+// windowExempt are the routes a client outside the window still reaches:
+// the ones that repair the mismatch. Updating the server needs the update
+// route and, before it, a confirmed second factor (enrolment), and the app
+// reads the account's role from /api/me to word the mismatch for an admin
+// or a user. The clients leave the same commands outside their own gate.
+var windowExempt = map[string]bool{
+	"POST /api/server/update":   true,
+	"GET /api/me":               true,
+	"GET /api/me/totp":          true,
+	"POST /api/me/totp":         true,
+	"POST /api/me/totp/confirm": true,
+}
+
 func majorMinor(v string) (major, minor int, ok bool) {
 	parts := strings.SplitN(v, ".", 3)
 	if len(parts) < 2 {
@@ -33,8 +46,12 @@ func majorMinor(v string) (major, minor int, ok bool) {
 // version a request names (X-HyperDrop-Client) is outside this server's
 // window: client-outdated for a client too old for this server,
 // server-outdated for one too new. A request that names no client, or one
-// that does not parse, is let through: there is nothing to judge.
-func (h *handler) refuseClientOutsideWindow(w http.ResponseWriter, client string) bool {
+// that does not parse, is let through: there is nothing to judge, and so is a
+// windowExempt route.
+func (h *handler) refuseClientOutsideWindow(w http.ResponseWriter, r *http.Request, client string) bool {
+	if windowExempt[r.Pattern] {
+		return false
+	}
 	cMaj, cMin, cok := majorMinor(client)
 	sMaj, sMin, sok := majorMinor(h.version)
 	if !cok || !sok {

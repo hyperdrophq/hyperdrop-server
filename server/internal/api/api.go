@@ -370,7 +370,7 @@ func reqUser(r *http.Request) metadb.User {
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
-		if h.refuseClientOutsideWindow(w, client.Version) {
+		if h.refuseClientOutsideWindow(w, r, client.Version) {
 			return
 		}
 		u, err := h.db.UserByToken(bearerToken(r), client)
