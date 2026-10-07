@@ -200,7 +200,7 @@ func TestAnEntryPointRedirectsTheShareLink(t *testing.T) {
 	if rec.Code != 302 {
 		t.Fatalf("/share with an entry = %d, want 302", rec.Code)
 	}
-	if got, want := rec.Header().Get("Location"), "/site/"+id+"/index.html"; got != want {
+	if got, want := rec.Header().Get("Location"), "https://files.share.example.com/site/"+id+"/index.html"; got != want {
 		t.Errorf("Location = %q, want %q", got, want)
 	}
 	if rec := pageGet(t, h, "/share/"+id+"?files=1"); rec.Code != 200 {
@@ -293,10 +293,10 @@ func TestTheListingLinksHTMLByPathAndTheRestBySlug(t *testing.T) {
 	cssSlug := uploadGetSlug(t, h, id, "style.css", "body{}")
 
 	body := pageGet(t, h, "/share/"+id).Body.String()
-	if !strings.Contains(body, `href="/site/`+id+`/index.html"`) {
+	if !strings.Contains(body, `href="https://files.share.example.com/site/`+id+`/index.html"`) {
 		t.Error("index.html is not linked by relpath")
 	}
-	if !strings.Contains(body, `href="/view/`+id+`/`+cssSlug+`"`) {
+	if !strings.Contains(body, `href="https://files.share.example.com/view/`+id+`/`+cssSlug+`"`) {
 		t.Error("style.css lost its slug View link")
 	}
 }

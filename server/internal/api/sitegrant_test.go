@@ -28,7 +28,7 @@ func protectedSite(t *testing.T, h http.Handler, pw string) string {
 }
 
 // unlockSite unlocks the share link and returns the copyable /site address
-// it redirects to, plus the access cookies.
+// on the file origin it redirects to, plus the access cookies.
 func unlockSite(t *testing.T, h http.Handler, id, pw string) (location string, cookies []*http.Cookie) {
 	t.Helper()
 	r := httptest.NewRequest("GET", "/share/"+id+"?pw="+pw, nil)
@@ -39,8 +39,8 @@ func unlockSite(t *testing.T, h http.Handler, id, pw string) (location string, c
 		t.Fatalf("/share unlocked = %d, want 302 to the site; body %s", rec.Code, rec.Body)
 	}
 	loc := rec.Header().Get("Location")
-	if grantRe.MatchString(loc) || loc != "/site/"+id+"/index.html" {
-		t.Fatalf("Location = %q, want copyable /site/%s/index.html", loc, id)
+	if grantRe.MatchString(loc) || loc != "https://files.share.example.com/site/"+id+"/index.html" {
+		t.Fatalf("Location = %q, want copyable https://files.share.example.com/site/%s/index.html", loc, id)
 	}
 	return loc, rec.Result().Cookies()
 }
@@ -179,8 +179,8 @@ func TestAnExpiryDoesNotChangeWhatTheLinkOpens(t *testing.T) {
 		setEntry(t, h, id, "index.html")
 		expire(t, h, id)
 		rec := pageGet(t, h, "/share/"+id)
-		if rec.Code != 302 || rec.Header().Get("Location") != "/site/"+id+"/index.html" {
-			t.Fatalf("expiring site = %d %q, want 302 to /site/%s/index.html", rec.Code, rec.Header().Get("Location"), id)
+		if rec.Code != 302 || rec.Header().Get("Location") != "https://files.share.example.com/site/"+id+"/index.html" {
+			t.Fatalf("expiring site = %d %q, want 302 to https://files.share.example.com/site/%s/index.html", rec.Code, rec.Header().Get("Location"), id)
 		}
 	})
 	t.Run("gallery", func(t *testing.T) {
@@ -390,7 +390,7 @@ func TestAProtectedListingLinksPagesByRelpath(t *testing.T) {
 	if strings.Contains(body, "has a password") {
 		t.Error("the listing still says its pages open as files")
 	}
-	hrefs := regexp.MustCompile(`href="(/site/[^"]+)"`).FindAllStringSubmatch(body, -1)
+	hrefs := regexp.MustCompile(`href="https://files\.share\.example\.com(/site/[^"]+)"`).FindAllStringSubmatch(body, -1)
 	if len(hrefs) == 0 {
 		t.Fatal("no /site links on the listing")
 	}

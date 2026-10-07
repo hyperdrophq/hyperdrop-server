@@ -47,6 +47,14 @@ func (h *handler) payloadURL(p string) string {
 	return h.payloadBase() + p
 }
 
+// payloadURLOr is payloadURL for a path that may be empty: "" stays "".
+func (h *handler) payloadURLOr(p string) string {
+	if p == "" {
+		return ""
+	}
+	return h.payloadURL(p)
+}
+
 // payloadBase is what payloadURL puts in front of a root-relative path:
 // "https://files.<domain>", or "" when there is no origin split.
 func (h *handler) payloadBase() string {

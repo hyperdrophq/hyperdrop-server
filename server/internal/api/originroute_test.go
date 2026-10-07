@@ -169,7 +169,11 @@ func TestAccessCookieIsNotHonouredForAScriptedFetch(t *testing.T) {
 
 	// The same cookie on a fetch()/XHR for the BYTES is not honoured: the
 	// password form comes back instead of the file.
-	slug := strings.TrimPrefix(navRec.Header().Get("Location"), "/view/"+id+"/")
+	viewPrefix := "https://files.share.example.com/view/" + id + "/"
+	slug, onFileOrigin := strings.CutPrefix(navRec.Header().Get("Location"), viewPrefix)
+	if !onFileOrigin || slug == "" || strings.Contains(slug, "/") {
+		t.Fatalf("navigation redirected to %q, want %s<slug>", navRec.Header().Get("Location"), viewPrefix)
+	}
 	x := httptest.NewRequest("GET", "/view/"+id+"/"+slug, nil)
 	x.Host = "files.share.example.com"
 	x.Header.Set("Sec-Fetch-Dest", "empty")

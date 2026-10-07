@@ -75,7 +75,7 @@
 </div>
 </header>
 <hr class="rule">
-{{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="/zip/{{.ID}}">Download all (.zip)</a>{{end}}{{if .FolderZip}} <a class="zip quiet" href="{{.FolderZip}}">Download this folder (.zip)</a>{{end}}
+{{if .Site}}<a class="zip" href="{{.Site}}">Open site</a> {{end}}{{if .Count}}<a class="zip" href="{{.ZipAll}}">Download all (.zip)</a>{{end}}{{if .FolderZip}} <a class="zip quiet" href="{{.FolderZip}}">Download this folder (.zip)</a>{{end}}
 {{if .Offline}}<div class="note">The person sharing this is offline right now. The download links will work again when they reconnect.</div>{{end}}
 {{if .Page.Crumbs}}<nav class="crumbs">{{range $i, $c := .Page.Crumbs}}{{if $i}}<span class="sep">›</span>{{end}}{{if $c.Href}}<a href="{{$c.Href}}">{{$c.Name}}</a>{{else}}<span>{{$c.Name}}</span>{{end}}{{end}}</nav>{{end}}
 <main>

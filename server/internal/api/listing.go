@@ -56,10 +56,13 @@ type listingData struct {
 	// Page is the one folder this response shows: its breadcrumbs, its
 	// subfolder rows and the files directly in it.
 	Page folderPage
-	// Site is the /site URL of this share's entry point, when it has one that
-	// resolves. Non-empty only on ?files=1, since otherwise the page would
-	// have redirected there.
+	// Site is the /site URL of this share's entry point when it has one that
+	// resolves, on the file origin when there is one. Non-empty only on
+	// ?files=1, since otherwise the page would have redirected there.
 	Site string
+	// ZipAll is the archive of the whole share, on the file origin when
+	// there is one.
+	ZipAll string
 	// FolderZip is the archive of the folder being shown, empty at the root
 	// (Download all already is that archive) and empty for a folder holding
 	// no files.
@@ -131,7 +134,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// Ahead of the single-file redirect so a one-page share with an entry
 	// still lands on its /site URL, where a relative reference could resolve,
 	// rather than on the /view slug URL, where none can.
-	site := siteEntryURL(v, "")
+	site := h.payloadURLOr(siteEntryURL(v, ""))
 	if site != "" && r.URL.Query().Get("files") != "1" {
 		http.Redirect(w, r, site, http.StatusFound)
 		return
@@ -142,7 +145,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	// is. After the gallery and site branches, which answer the same question
 	// and already won.
 	if len(v.Files) == 1 && !v.Listing {
-		http.Redirect(w, r, "/view/"+id+"/"+v.Files[0].Slug, http.StatusFound)
+		http.Redirect(w, r, h.payloadURL("/view/"+id+"/"+v.Files[0].Slug), http.StatusFound)
 		return
 	}
 
@@ -170,8 +173,8 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 			total += f.Size
 			e := folderEntry{Path: f.Path, Size: f.Size}
 			if rest, ok := strings.CutPrefix(f.Path, prefix); ok && !strings.Contains(rest, "/") {
-				e.View = viewURL(v, f, "")
-				e.Down = "/download/" + id + "/" + f.Slug
+				e.View = h.payloadURL(viewURL(v, f, ""))
+				e.Down = h.payloadURL("/download/" + id + "/" + f.Slug)
 			}
 			if !yield(e) {
 				return
@@ -191,17 +194,18 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 	for i := range page.Dirs {
 		page.Dirs[i].Href = folderHref(id, page.Dirs[i].Path, filesFlag)
 		if page.Dirs[i].Count > 0 {
-			page.Dirs[i].Zip = zipHref(id, page.Dirs[i].Path)
+			page.Dirs[i].Zip = h.payloadURL(zipHref(id, page.Dirs[i].Path))
 		}
 		beneath += page.Dirs[i].Count
 	}
 	page.Crumbs = crumbsFor(id, title, dir, filesFlag)
 	folderZip := ""
 	if dir != "" && beneath > 0 {
-		folderZip = zipHref(id, dir)
+		folderZip = h.payloadURL(zipHref(id, dir))
 	}
 	data := listingData{ID: id, Title: title, Folder: v.Folder, Count: len(v.Files),
 		TotalSize: humanSize(total), Page: page, FolderZip: folderZip,
+		ZipAll:  h.payloadURL("/zip/" + id),
 		Site:    site,
 		Gallery: galleryBackURL(v),
 		Offline: v.LiveShare && !h.liveShareReg.Online(v.ID),
