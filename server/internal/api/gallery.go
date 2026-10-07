@@ -38,7 +38,7 @@ type galleryItem struct {
 	At    string `json:"ca,omitempty"`
 }
 
-// payloadURL is where the gallery points at bytes. Absolute on the file
+// payloadURL is where a page points at bytes. Absolute on the file
 // origin whenever there is one: the page itself runs on the app origin, so a
 // root-relative /view would take the origin router's 308 once per picture,
 // which is 200 extra round trips on a page whose whole job is showing 200
