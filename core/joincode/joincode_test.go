@@ -123,14 +123,14 @@ func TestDecodePrefillFillsWhatTheInputCarries(t *testing.T) {
 	full := Prefill{Server: c.Server, User: c.User, Password: c.Password}
 	serverOnly := Prefill{Server: c.Server}
 	for raw, want := range map[string]Prefill{
-		code:                                  full,
-		Link(code):                            full,
-		PageLink(c.Server, code):              full,
-		ServerLink(c.Server):                  serverOnly,
-		" " + ServerLink(c.Server) + "\n":     serverOnly,
-		"https://share.example.com/join":      serverOnly,
-		"https://share.example.com/join#":     serverOnly,
-		"http://192.168.1.20:5080/join":       {Server: "http://192.168.1.20:5080"},
+		code:                              full,
+		Link(code):                        full,
+		PageLink(c.Server, code):          full,
+		ServerLink(c.Server):              serverOnly,
+		" " + ServerLink(c.Server) + "\n": serverOnly,
+		"https://share.example.com/join":  serverOnly,
+		"https://share.example.com/join#": serverOnly,
+		"http://192.168.1.20:5080/join":   {Server: "http://192.168.1.20:5080"},
 	} {
 		got, err := DecodePrefill(raw)
 		if err != nil || got != want {
@@ -201,8 +201,8 @@ func TestAnInviteCodeCarriesTheServerAndTheTokenOnly(t *testing.T) {
 
 func TestAnInviteCodeNeedsAServerAndAToken(t *testing.T) {
 	for _, raw := range []string{
-		InvitePrefix + "eyJzIjoiaHR0cHM6Ly9zIn0",          // {"s":"https://s"}
-		InvitePrefix + "eyJ0IjoiaGRfaV9hYmMifQ",           // {"t":"hd_i_abc"}
+		InvitePrefix + "eyJzIjoiaHR0cHM6Ly9zIn0",         // {"s":"https://s"}
+		InvitePrefix + "eyJ0IjoiaGRfaV9hYmMifQ",          // {"t":"hd_i_abc"}
 		InvitePrefix + "eyJzIjoiZnRwOi8vcyIsInQiOiJ4In0", // ftp server
 	} {
 		if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
