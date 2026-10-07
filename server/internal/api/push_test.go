@@ -103,10 +103,6 @@ func TestPushOffRefusesRegistrationAndSaysSo(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"relay":""`) {
 		t.Fatalf("GET with push off = %d %s", rec.Code, rec.Body)
 	}
-	// The feature names the routes, which exist with push off too.
-	if rec := doReq(t, h, "GET", "/api/health", "", ""); !strings.Contains(rec.Body.String(), `"push"`) {
-		t.Fatalf("health with push off %s", rec.Body)
-	}
 }
 
 func TestARegistrationIsValidatedFieldByField(t *testing.T) {
@@ -205,13 +201,6 @@ func TestAComputerReportsWhetherItsOwnerIsAtIt(t *testing.T) {
 	put(`{"onConsole":false,"idleSeconds":0}`)
 	if active, _ := hd.db.DesktopActiveSince("bob", since); active {
 		t.Fatal("a locked Mac is in use")
-	}
-}
-
-func TestHealthAdvertisesPush(t *testing.T) {
-	h, _ := pushAPI(t)
-	if rec := doReq(t, h, "GET", "/api/health", "", ""); !strings.Contains(rec.Body.String(), `"push"`) {
-		t.Fatalf("health %s", rec.Body)
 	}
 }
 

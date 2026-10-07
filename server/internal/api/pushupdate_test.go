@@ -41,7 +41,7 @@ func TestAMutedServerUpdateKindStaysQuiet(t *testing.T) {
 	var notices []updatenotice.Notice
 	r.hd.push.updates = func() []updatenotice.Notice { return notices }
 	r.pass()
-	notices = []updatenotice.Notice{{Key: "due7:2026-11-15", Title: "t", Body: "b"}}
+	notices = []updatenotice.Notice{{Key: "release:1.1.1", Title: "t", Body: "b"}}
 	if sent := r.pass(); len(sent) != 0 {
 		t.Fatal("a muted kind was sent")
 	}
@@ -109,7 +109,7 @@ func TestAnAbsenceDoesNotRepeatAReminder(t *testing.T) {
 	if sent := r.passOf(back); len(sent) != 0 {
 		t.Fatal("a reminder pushed before the absence was pushed again")
 	}
-	notices = append(notices, updatenotice.Notice{Key: "due7:2026-11-15", Title: "t7", Body: "b7"})
+	notices = append(notices, updatenotice.Notice{Key: "failed:1.1.2", Title: "t7", Body: "b7"})
 	if sent := r.passOf(back); len(sent) != 1 || r.open(sent[0]).Title != "t7" {
 		t.Fatal("a new reminder after the absence was not pushed once")
 	}

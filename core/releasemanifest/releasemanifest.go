@@ -1,7 +1,6 @@
 // Package releasemanifest reads the website's server manifest
 // (website/downloads/server/releases.json): which releases exist, when each
-// was published, the date a server is due for an update, and the
-// facts a download is checked against. Pure: no I/O and no clock, so the
+// was published, and the facts a download is checked against. Pure: no I/O and no clock, so the
 // server's self-updater and every client read the file the same way
 // (server/pureimports_test.go lists it).
 package releasemanifest
@@ -20,12 +19,6 @@ import (
 // DefaultBase is where the website publishes the manifest (releases.json)
 // and the binaries.
 const DefaultBase = "https://gethyperdrop.com/downloads/server/"
-
-// Window is how long after a newer contract is first published a server
-// running the previous one is due for an update: the admin's reminder
-// (core/api.CompatWindow; a test pins the two equal). The compatibility
-// verdict is the version window in core/api, not this date.
-const Window = 14 * 24 * time.Hour
 
 // File is one published binary's size and SHA-256, over the gzip file.
 type File struct {
@@ -114,9 +107,6 @@ func Contract(v string) (string, bool) {
 	return strconv.Itoa(p[0]) + "." + strconv.Itoa(p[1]), true
 }
 
-// contractLess compares two MAJOR.MINOR strings.
-func contractLess(a, b string) bool { return Less(a+".0", b+".0") }
-
 // Published answers the entry's date, UTC midnight.
 func (r Release) Published() (time.Time, bool) {
 	t, err := time.Parse("2006-01-02", r.Date)
@@ -136,38 +126,6 @@ func (m Manifest) Newest() (Release, bool) {
 		}
 	}
 	return best, found
-}
-
-// RequiredBy answers when a server running `running` is due for an update:
-// Window after the first publication of the lowest contract above its own.
-// false when no newer contract is published with a readable date.
-func (m Manifest) RequiredBy(running string) (time.Time, bool) {
-	own, ok := Contract(running)
-	if !ok {
-		return time.Time{}, false
-	}
-	next := ""
-	var first time.Time
-	for _, r := range m.Releases {
-		c, ok := Contract(r.Version)
-		if !ok || !contractLess(own, c) {
-			continue
-		}
-		d, ok := r.Published()
-		if !ok {
-			continue
-		}
-		switch {
-		case next == "" || contractLess(c, next):
-			next, first = c, d
-		case c == next && d.Before(first):
-			first = d
-		}
-	}
-	if next == "" {
-		return time.Time{}, false
-	}
-	return first.Add(Window), true
 }
 
 // BinaryName is the published gzip of a version's Linux build for arch.

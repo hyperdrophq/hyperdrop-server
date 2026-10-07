@@ -366,24 +366,23 @@ func TestAFrozenVolumeIsNeverUpdated(t *testing.T) {
 
 // A frozen box still updates itself once it thaws, so it reports on; but
 // while frozen it installs nothing, so its admin is reminded as on a box
-// updated by hand, and the deadline's reminders still arrive.
+// updated by hand.
 func TestAFrozenVolumeWithAnUpdateIsRemindedAsManual(t *testing.T) {
 	r := newRig(t, "1.0.1")
 	r.publish("1.0.1", "2026-10-01", releaseKey)
 	r.publish("1.1.0", "2026-11-01", releaseKey)
 	r.frozen = true
-	r.now = time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC) // the deadline (Nov 15) 2 days away
 	c := r.checker()
 	if err := c.Check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	f := c.Facts()
 	if len(r.staged) != 0 || f.SelfUpdate != updatenotice.On || !f.UpdateAvailable ||
-		len(f.Notices) != 1 || !strings.HasPrefix(f.Notices[0].Key, "due3:") {
+		len(f.Notices) != 1 || f.Notices[0].Key != "release:1.1.0" {
 		t.Fatalf("%d %+v", len(r.staged), f)
 	}
 	manual := updatenotice.Due(updatenotice.Facts{Running: "1.0.1", Latest: "1.1.0",
-		RequiredBy: f.RequiredBy, SelfUpdate: updatenotice.Manual}, r.now)
+		SelfUpdate: updatenotice.Manual})
 	if f.Notices[0] != manual[0] {
 		t.Fatalf("frozen reminder %+v, want the manual one %+v", f.Notices[0], manual[0])
 	}
@@ -408,7 +407,7 @@ func TestANASNeverDownloadsAndIsReminded(t *testing.T) {
 		}
 	}
 	f := c.Facts()
-	if f.SelfUpdate != updatenotice.NAS || !f.RequiredBy.Equal(time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)) ||
+	if f.SelfUpdate != updatenotice.NAS ||
 		len(f.Notices) != 1 || f.Notices[0].Key != "release:1.1.0" {
 		t.Fatalf("%+v", f)
 	}

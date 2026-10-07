@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sync"
 	"testing"
 
@@ -92,16 +91,6 @@ func TestPatchRefusesABodyWithoutTheSwitch(t *testing.T) {
 		if rec := doReq(t, hd.routes(), "PATCH", "/api/server/settings", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: %d", body, rec.Code)
 		}
-	}
-}
-
-func TestHealthAdvertisesSelfUpdate(t *testing.T) {
-	hd, _ := settingsHandler(t, Deployment{}, false)
-	rec := doReq(t, hd.routes(), "GET", "/api/health", "", "")
-	var got struct{ Features []string }
-	json.Unmarshal(rec.Body.Bytes(), &got)
-	if !slices.Contains(got.Features, "selfUpdate") {
-		t.Fatalf("features = %v", got.Features)
 	}
 }
 

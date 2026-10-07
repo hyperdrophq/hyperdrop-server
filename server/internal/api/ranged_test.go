@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -261,18 +259,6 @@ func TestASequentialUploadTakesOverAForeignRangedPart(t *testing.T) {
 	}
 	if st := statusOf(t, h, id, "m.bin", "sess-new"); st.Total != 0 || st.Missing != nil {
 		t.Fatalf("the ranged part survived the takeover: %+v", st)
-	}
-}
-
-func TestHealthAdvertisesRangedUpload(t *testing.T) {
-	h := newTestAPI(t)
-	rec := doReq(t, h, "GET", "/api/health", "", "")
-	var out struct{ Features []string }
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(out.Features, "rangedUpload") {
-		t.Fatalf("features = %v", out.Features)
 	}
 }
 

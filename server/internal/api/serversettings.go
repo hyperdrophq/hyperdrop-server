@@ -12,15 +12,14 @@ import (
 // serverSettingsOut is GET /api/server/settings: whether this server
 // updates itself, and what an admin is told about its updates.
 type serverSettingsOut struct {
-	AutoUpdate       bool                  `json:"autoUpdate"`
-	SelfUpdate       string                `json:"selfUpdate"`
-	Latest           string                `json:"latest,omitempty"`
-	UpdateAvailable  bool                  `json:"updateAvailable"`
-	UpdateRequiredBy *time.Time            `json:"updateRequiredBy,omitempty"`
-	CheckedAt        *time.Time            `json:"checkedAt,omitempty"`
-	Failed           *selfupdate.Failure   `json:"failed,omitempty"`
-	LastAutoUpdate   *selfupdate.Done      `json:"lastAutoUpdate,omitempty"`
-	Notices          []updatenotice.Notice `json:"notices,omitempty"`
+	AutoUpdate      bool                  `json:"autoUpdate"`
+	SelfUpdate      string                `json:"selfUpdate"`
+	Latest          string                `json:"latest,omitempty"`
+	UpdateAvailable bool                  `json:"updateAvailable"`
+	CheckedAt       *time.Time            `json:"checkedAt,omitempty"`
+	Failed          *selfupdate.Failure   `json:"failed,omitempty"`
+	LastAutoUpdate  *selfupdate.Done      `json:"lastAutoUpdate,omitempty"`
+	Notices         []updatenotice.Notice `json:"notices,omitempty"`
 }
 
 func wireTime(t time.Time) *time.Time {
@@ -33,8 +32,8 @@ func wireTime(t time.Time) *time.Time {
 
 func settingsOut(f selfupdate.Facts) serverSettingsOut {
 	out := serverSettingsOut{AutoUpdate: f.AutoUpdate, SelfUpdate: f.SelfUpdate, Latest: f.Latest,
-		UpdateAvailable: f.UpdateAvailable, UpdateRequiredBy: wireTime(f.RequiredBy),
-		CheckedAt: wireTime(f.CheckedAt), Notices: f.Notices}
+		UpdateAvailable: f.UpdateAvailable,
+		CheckedAt:       wireTime(f.CheckedAt), Notices: f.Notices}
 	if f.Failed != nil {
 		c := *f.Failed
 		c.At = c.At.UTC().Truncate(time.Second)

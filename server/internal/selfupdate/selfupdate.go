@@ -5,9 +5,8 @@
 // decompression bound and the release signature, and stages it through the
 // same function the update route uses, where the root installer's
 // verify-update (the binary already installed) decides again. It also
-// derives what an admin is told: whether an update is available, the date
-// clients stop working with this server, whether the box updates itself,
-// and the reminders due (core/updatenotice).
+// derives what an admin is told: whether an update is available, whether
+// the box updates itself, and the reminders due (core/updatenotice).
 //
 // Its state is five server settings (metadb meta, "setting:" keys): the
 // switch, the attempt in flight (written BEFORE staging), the first failed
@@ -118,7 +117,6 @@ type Facts struct {
 	SelfUpdate      string // updatenotice.On, Off, NAS, Failed, Manual
 	Latest          string // "" until the manifest was read
 	UpdateAvailable bool
-	RequiredBy      time.Time // zero: no deadline
 	CheckedAt       time.Time
 	Failed          *Failure
 	LastAutoUpdate  *Done
@@ -424,9 +422,6 @@ func (c *Checker) Facts() Facts {
 			f.Latest = r.Version
 			f.UpdateAvailable = releasemanifest.Less(c.cfg.Version, r.Version)
 		}
-		if t, ok := m.RequiredBy(c.cfg.Version); ok && f.UpdateAvailable {
-			f.RequiredBy = t
-		}
 	}
 	f.SelfUpdate = c.state(f.Latest)
 	var fail Failure
@@ -437,17 +432,17 @@ func (c *Checker) Facts() Facts {
 	if c.load(keyDone, &d) && now.Sub(d.At) < DoneShown {
 		f.LastAutoUpdate = &d
 	}
-	nf := updatenotice.Facts{Running: c.cfg.Version, Latest: f.Latest, RequiredBy: f.RequiredBy, SelfUpdate: f.SelfUpdate}
+	nf := updatenotice.Facts{Running: c.cfg.Version, Latest: f.Latest, SelfUpdate: f.SelfUpdate}
 	// A frozen box stays on (it installs once it thaws) but installs
 	// nothing meanwhile, so its admin is reminded as on a box updated by
-	// hand and the deadline's reminders still arrive.
+	// hand.
 	if f.SelfUpdate == updatenotice.On && f.UpdateAvailable && c.cfg.Frozen() {
 		nf.SelfUpdate = updatenotice.Manual
 	}
 	if f.Failed != nil {
 		nf.FailedVersion, nf.FailedReason = f.Failed.Version, f.Failed.Reason
 	}
-	f.Notices = updatenotice.Due(nf, now)
+	f.Notices = updatenotice.Due(nf)
 	return f
 }
 

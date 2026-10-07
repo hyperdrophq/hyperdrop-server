@@ -485,13 +485,6 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 		// Non-secret: it is inferable from the binary anyone could fetch.
 		"arch": runtime.GOARCH,
 	}
-	// What this server takes beyond the contract version: a client picks
-	// its upload path by these names (docs/api.md § Health).
-	out["features"] = serverFeatures
-	// The oldest client contract this server still serves: a client below it
-	// is told to update the app, one at or above it works (the version window,
-	// docs/api.md § Versioning).
-	out["minClientContract"] = MinClientContract
 	// Whether this server can be updated over its own API, which needs the
 	// root-owned installer unit that provisioning installs. A server installed
 	// before that existed reports false, and the client refuses `server
@@ -1448,7 +1441,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			replaceAll: replaceAll, u: u, body: body})
 		return
 	}
-	// compat:sequential-upload-server — the Upload-Offset PUT below is what a 1.2 client sends.
+	// The Upload-Offset PUT below is what a 1.2 client sends.
 
 	// A sequential upload: Upload-Offset + Upload-Total append to the
 	// pending .part and commit once the declared total arrives.

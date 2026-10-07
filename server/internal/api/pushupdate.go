@@ -10,7 +10,7 @@ import (
 )
 
 // sentUpdateKeys bounds the memory of reminders pushed: keys are per
-// version and per deadline, so the newest few are all that can recur.
+// version, so the newest few are all that can recur.
 const sentUpdateKeys = 32
 
 // updateMemory is the server-update reminder keys already pushed, oldest

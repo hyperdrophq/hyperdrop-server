@@ -70,29 +70,6 @@ func TestLessAndContractAreNumeric(t *testing.T) {
 	}
 }
 
-func TestRequiredByIsTheFirstNewerContractPlusTheWindow(t *testing.T) {
-	m, _ := Parse([]byte(manifest))
-	for _, tc := range []struct {
-		running string
-		want    string
-	}{
-		{"1.0.1", "2026-11-15"}, // 1.1 first published 11-01, not 1.2's 11-20
-		{"1.1.1", "2026-12-04"}, // 1.2 published 11-20
-		{"1.0.0", "2026-11-15"},
-	} {
-		got, ok := m.RequiredBy(tc.running)
-		if !ok || !got.Equal(day(tc.want)) {
-			t.Errorf("%s: %v %v, want %s", tc.running, got, ok, tc.want)
-		}
-	}
-	if _, ok := m.RequiredBy("1.2.0"); ok {
-		t.Error("the newest contract has no deadline")
-	}
-	if _, ok := m.RequiredBy("dev"); ok {
-		t.Error("an unreadable running version has no deadline")
-	}
-}
-
 func TestCheckDigest(t *testing.T) {
 	gz := []byte("gzip bytes")
 	sum := sha256.Sum256(gz)
