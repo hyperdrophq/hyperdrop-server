@@ -53,6 +53,19 @@ func Name(version, arch string) string {
 	return releasemanifest.BinaryName(version, arch)
 }
 
+// Manifest reads the website's whole server manifest.
+func (s Source) Manifest(ctx context.Context) (releasemanifest.Manifest, error) {
+	body, err := s.get(ctx, s.Base+"releases.json", maxManifest)
+	if err != nil {
+		return releasemanifest.Manifest{}, fmt.Errorf("could not read the server releases from %s: %w", s.Base, err)
+	}
+	m, err := releasemanifest.Parse(body)
+	if err != nil {
+		return releasemanifest.Manifest{}, fmt.Errorf("the server releases at %s are unreadable", s.Base)
+	}
+	return m, nil
+}
+
 // Release answers the manifest's entry for exactly version.
 func (s Source) Release(ctx context.Context, version string) (Release, error) {
 	body, err := s.get(ctx, s.Base+"releases.json", maxManifest)
