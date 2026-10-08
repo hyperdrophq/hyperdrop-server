@@ -38,7 +38,7 @@ func TestConnectorsServeServerManagementsOwnMCPServer(t *testing.T) {
 		t.Fatal("not the default Env")
 	}
 	cmd, snippet := c.Generic()
-	if cmd != agents.GenericCommand(s) || snippet != agents.GenericSnippet(s) || !strings.Contains(snippet, `"hyperdrop-server-management"`) {
+	if cmd != agents.GenericCommand(c.Env, s) || snippet != agents.GenericSnippet(s) || !strings.Contains(snippet, `"hyperdrop-server-management"`) {
 		t.Fatalf("%q %q", cmd, snippet)
 	}
 }

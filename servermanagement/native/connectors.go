@@ -54,7 +54,7 @@ func (c *Connectors) Apply(ctx context.Context, ch agents.Change) error {
 }
 
 func (c *Connectors) Generic() (command, snippet string) {
-	return agents.GenericCommand(c.Server), agents.GenericSnippet(c.Server)
+	return agents.GenericCommand(c.Env, c.Server), agents.GenericSnippet(c.Server)
 }
 
 // Connected names the agents whose entry runs this binary's MCP server as
