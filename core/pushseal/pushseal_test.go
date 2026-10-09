@@ -81,7 +81,7 @@ func TestOnlyAUsableX25519KeyIsAccepted(t *testing.T) {
 
 // fixturePath is the file the iPhone tests open with CryptoKit: Go seals,
 // Swift opens, so the two HPKE implementations are proven to agree.
-var fixturePath = filepath.Join("..", "..", "..", "platforms", "ios", "HyperDropTests", "Fixtures", "push-hpke.json")
+var fixturePath = filepath.Join("..", "..", "platforms", "ios", "HyperDropTests", "Fixtures", "push-hpke.json")
 
 type fixture struct {
 	PrivateKey string  `json:"privateKey"` // hex, raw X25519

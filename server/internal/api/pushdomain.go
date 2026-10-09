@@ -4,8 +4,8 @@ import (
 	"context"
 
 	"hyperdrop/core/domainconn"
+	"hyperdrop/core/pushseal"
 	"hyperdrop/server/internal/ddns"
-	"hyperdrop/server/internal/pushseal"
 )
 
 // domainPass reads the server's free name and pushes a change into a

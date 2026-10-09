@@ -1,7 +1,7 @@
 // Package pushseal is what a push carries and how it is sealed so only one
-// phone can read it: HPKE (RFC 9180) with DHKEM(X25519, HKDF-SHA256),
-// HKDF-SHA256 and ChaCha20-Poly1305 to the public key that phone made. The
-// relay and Apple see only the ciphertext.
+// phone can read it, and how that phone opens it: HPKE (RFC 9180) with
+// DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305 to the public
+// key that phone made. The relay and Apple see only the ciphertext.
 package pushseal
 
 import (
@@ -78,7 +78,8 @@ func Seal(publicKey []byte, m Message) (string, error) {
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// Open is the phone's side, for tests and the fixture.
+// Open is the phone's side: the Android core opens with it, and tests and
+// the iOS fixture use it (the iPhone opens with CryptoKit).
 func Open(priv *ecdh.PrivateKey, ciphertext string) (Message, error) {
 	raw, err := base64.StdEncoding.Strict().DecodeString(ciphertext)
 	if err != nil {

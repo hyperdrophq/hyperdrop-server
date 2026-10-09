@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"hyperdrop/core/pushseal"
 	"hyperdrop/core/revokeannounce"
-	"hyperdrop/server/internal/pushseal"
 )
 
 // revokePass runs revokeannounce over the owner's revoked sources and pushes

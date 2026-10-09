@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"hyperdrop/core/inboxannounce"
+	"hyperdrop/core/pushseal"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/pushrelay"
-	"hyperdrop/server/internal/pushseal"
 )
 
 // fakeRelay records every send and answers what answer says (nil = 200).

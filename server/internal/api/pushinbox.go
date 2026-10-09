@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"hyperdrop/core/inboxannounce"
-	"hyperdrop/server/internal/pushseal"
+	"hyperdrop/core/pushseal"
 )
 
 // inboxPass runs inboxannounce over the owner's inboxes, the way a client

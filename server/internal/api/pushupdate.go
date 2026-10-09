@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"slices"
 
+	"hyperdrop/core/pushseal"
 	"hyperdrop/core/updatenotice"
-	"hyperdrop/server/internal/pushseal"
 )
 
 // sentUpdateKeys bounds the memory of reminders pushed: keys are per
