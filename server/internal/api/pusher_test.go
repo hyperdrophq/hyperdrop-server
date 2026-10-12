@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/ecdh"
 	"errors"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"hyperdrop/core/inboxannounce"
+	"hyperdrop/core/judge"
 	"hyperdrop/core/pushseal"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/pushrelay"
@@ -197,22 +197,21 @@ func TestAnUnnamedInboxIsTitledLikeTheBanner(t *testing.T) {
 }
 
 // The push words a delivery exactly as the apps' own arrival banner does:
-// each of the server's strings is pinned to its twin in InboxBannerText.
+// each of the server's strings is pinned to core/judge's BannerTitle and
+// BannerBody, which every client's banner reads (a test-only import: the
+// server's build links only the pure core packages).
 func TestTheInboxWordsAreTheBannersWords(t *testing.T) {
-	src, err := os.ReadFile("../../../platforms/apple/HyperDropKit/Sources/HyperDropKit/InboxRules.swift")
-	if err != nil {
-		t.Fatal(err)
-	}
 	unnamed := inboxMessage(inboxannounce.Announcement{Files: []string{"x"}, Count: 1}, 0)
 	many := inboxMessage(inboxannounce.Announcement{LinkName: "n", Files: []string{"x", "y"}, Count: 2}, 0)
 	one := inboxMessage(inboxannounce.Announcement{LinkName: "n", Files: []string{"x"}, Count: 1}, 0)
-	for server, swift := range map[string]string{
-		unnamed.Title: `a.linkName.isEmpty ? "Files received" : a.linkName`,
-		many.Body:     `"Received \(a.count) files"`,
-		one.Body:      `"Received \(only)"`,
+	for _, c := range []struct{ server, banner string }{
+		{unnamed.Title, judge.BannerTitle("")},
+		{many.Title, judge.BannerTitle("n")},
+		{many.Body, judge.BannerBody(2, []string{"x", "y"}, "")},
+		{one.Body, judge.BannerBody(1, []string{"x"}, "")},
 	} {
-		if !strings.Contains(string(src), swift) {
-			t.Errorf("InboxBannerText no longer says %s (the server says %q)", swift, server)
+		if c.server != c.banner {
+			t.Errorf("the push says %q where the banner says %q", c.server, c.banner)
 		}
 	}
 	if unnamed.Title != "Files received" || many.Body != "Received 2 files" || one.Body != "Received x" {
