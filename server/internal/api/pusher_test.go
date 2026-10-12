@@ -197,22 +197,25 @@ func TestAnUnnamedInboxIsTitledLikeTheBanner(t *testing.T) {
 }
 
 // The push words a delivery exactly as the apps' own arrival banner does:
-// each of the server's strings is pinned to its twin in InboxBannerText.
+// each of the server's strings is pinned to its twin in core/judge's
+// BannerTitle and BannerBody, which every client's banner reads. The
+// server cannot import core/judge (it links only the pure core packages),
+// so the twin is read from its source.
 func TestTheInboxWordsAreTheBannersWords(t *testing.T) {
-	src, err := os.ReadFile("../../../platforms/apple/HyperDropKit/Sources/HyperDropKit/InboxRules.swift")
+	src, err := os.ReadFile("../../../core/judge/inbox.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	unnamed := inboxMessage(inboxannounce.Announcement{Files: []string{"x"}, Count: 1}, 0)
 	many := inboxMessage(inboxannounce.Announcement{LinkName: "n", Files: []string{"x", "y"}, Count: 2}, 0)
 	one := inboxMessage(inboxannounce.Announcement{LinkName: "n", Files: []string{"x"}, Count: 1}, 0)
-	for server, swift := range map[string]string{
-		unnamed.Title: `a.linkName.isEmpty ? "Files received" : a.linkName`,
-		many.Body:     `"Received \(a.count) files"`,
-		one.Body:      `"Received \(only)"`,
+	for server, judge := range map[string]string{
+		unnamed.Title: `return "Files received"`,
+		many.Body:     `fmt.Sprintf("Received %d files", count)`,
+		one.Body:      `body = "Received " + files[0]`,
 	} {
-		if !strings.Contains(string(src), swift) {
-			t.Errorf("InboxBannerText no longer says %s (the server says %q)", swift, server)
+		if !strings.Contains(string(src), judge) {
+			t.Errorf("core/judge's banner no longer says %s (the server says %q)", judge, server)
 		}
 	}
 	if unnamed.Title != "Files received" || many.Body != "Received 2 files" || one.Body != "Received x" {
