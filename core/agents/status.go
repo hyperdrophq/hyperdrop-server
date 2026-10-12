@@ -237,7 +237,8 @@ func reap(cmd *exec.Cmd, stdin io.Closer) {
 	}
 }
 
-// GenericCommand is the command line any other agent runs to start s.
-func GenericCommand(s Server) string {
-	return shellJoin(append([]string{s.Bin}, argsOf(s)...))
+// GenericCommand is the command line any other agent runs to start s, in the
+// quoting of e.GOOS.
+func GenericCommand(e Env, s Server) string {
+	return commandLine(e.GOOS, append([]string{s.Bin}, argsOf(s)...))
 }

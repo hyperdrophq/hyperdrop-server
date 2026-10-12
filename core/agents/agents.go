@@ -371,7 +371,7 @@ func runStep(ctx context.Context, e Env, argv []string) error {
 	if msg == "" {
 		msg = err.Error()
 	}
-	return &CodedError{Code: "command-failed", Message: fmt.Sprintf("%s failed: %s", shellJoin(argv), msg)}
+	return &CodedError{Code: "command-failed", Message: fmt.Sprintf("%s failed: %s", commandLine(e.GOOS, argv), msg)}
 }
 
 func lastLine(s string) string {
@@ -416,13 +416,53 @@ func manualSnippet(a agent, e Env, s Server) string {
 		a.entryPath(e) + " and restart Pi:\n" + GenericSnippet(s)
 }
 
-// shellJoin renders argv as a POSIX shell command line.
-func shellJoin(argv []string) string {
+// commandLine renders argv as a command line for goos: a POSIX shell's, or on
+// Windows the double-quoted form CommandLineToArgvW (so every program built
+// on the C runtime, Go's included) reads back and cmd.exe passes through.
+// Single quotes mean nothing there: 'C:\…\hyperdrop.exe' mcp names a
+// program called 'C:\…\hyperdrop.exe', quotes and all.
+func commandLine(goos string, argv []string) string {
+	quote := shellQuote
+	if goos == "windows" {
+		quote = windowsQuote
+	}
 	parts := make([]string, len(argv))
 	for i, a := range argv {
-		parts[i] = shellQuote(a)
+		parts[i] = quote(a)
 	}
 	return strings.Join(parts, " ")
+}
+
+// windowsQuote is s as one argument of a Windows command line: bare when
+// nothing in it splits the line or means something to cmd.exe, otherwise in
+// double quotes, a quote escaped by a backslash and the backslashes before
+// a quote (the closing one included) doubled. Backslashes anywhere else are
+// literal, so C:\bin\hyperdrop.exe stays as it is.
+func windowsQuote(s string) string {
+	if s == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(s, " \t\"&|<>^") {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	slashes := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			slashes++
+		case '"':
+			b.WriteString(strings.Repeat(`\`, slashes+1))
+			slashes = 0
+		default:
+			slashes = 0
+		}
+		b.WriteByte(s[i])
+	}
+	b.WriteString(strings.Repeat(`\`, slashes))
+	b.WriteByte('"')
+	return b.String()
 }
 
 func shellQuote(s string) string {
@@ -452,7 +492,7 @@ func cliPlan(a agent, e Env, file, restart string, steps ...[]string) (planned, 
 	shown := make([]string, len(steps))
 	for i := range steps {
 		steps[i] = append([]string{cli}, steps[i]...)
-		shown[i] = shellJoin(steps[i])
+		shown[i] = commandLine(e.GOOS, steps[i])
 	}
 	return planned{
 		Change: Change{How: HowCLI, Command: steps[len(steps)-1], Display: strings.Join(shown, " && "),

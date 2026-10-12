@@ -434,8 +434,37 @@ func TestTOMLEntryReadsArgs(t *testing.T) {
 }
 
 func TestGenericCommand(t *testing.T) {
-	if got := GenericCommand(setupServer); got != `'/Applications/HyperDrop Server Management.app/Contents/MacOS/hyperdrop-server-management' mcp` {
+	if got := GenericCommand(Env{GOOS: "darwin"}, setupServer); got != `'/Applications/HyperDrop Server Management.app/Contents/MacOS/hyperdrop-server-management' mcp` {
 		t.Fatalf("command %s", got)
+	}
+	// Windows has no single quotes: a path with a space is double-quoted, a
+	// path without one is left bare, backslashes and all.
+	for bin, want := range map[string]string{
+		`C:\Program Files\HyperDrop\hyperdrop.exe`: `"C:\Program Files\HyperDrop\hyperdrop.exe" mcp`,
+		`C:\Users\me\bin\hyperdrop.exe`:            `C:\Users\me\bin\hyperdrop.exe mcp`,
+	} {
+		if got := GenericCommand(Env{GOOS: "windows"}, Server{Bin: bin, Args: []string{"mcp"}}); got != want {
+			t.Fatalf("command %s, want %s", got, want)
+		}
+	}
+}
+
+// Each argument comes back from a Windows command line as it went in
+// (CommandLineToArgvW's rules: backslashes are literal except before a
+// quote, where they and the quote are escaped).
+func TestWindowsQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		``:              `""`,
+		`mcp`:           `mcp`,
+		`C:\a\b.exe`:    `C:\a\b.exe`,
+		`C:\a b\`:       `"C:\a b\\"`,
+		`say "hi"`:      `"say \"hi\""`,
+		`a\"b`:          `"a\\\"b"`,
+		`Tom&Jerry.exe`: `"Tom&Jerry.exe"`,
+	} {
+		if got := windowsQuote(in); got != want {
+			t.Errorf("windowsQuote(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 
