@@ -134,13 +134,13 @@ func TestInboxUploadAndAutoRename(t *testing.T) {
 		t.Fatalf("upload response leaks a slug: %s", rec.Body)
 	}
 	rec = doReq(t, h, "PUT", "/receive/"+id+"/files/report.pdf", "", "second sender!")
-	if rec.Code != 201 || !strings.Contains(rec.Body.String(), "report-2.pdf") {
+	if rec.Code != 201 || !strings.Contains(rec.Body.String(), "report 2.pdf") {
 		t.Fatalf("collision = %d %s", rec.Code, rec.Body)
 	}
 	// The owner sees both, intact.
 	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), "report.pdf") ||
-		!strings.Contains(rec.Body.String(), "report-2.pdf") {
+		!strings.Contains(rec.Body.String(), "report 2.pdf") {
 		t.Fatalf("owner view = %s", rec.Body)
 	}
 }
