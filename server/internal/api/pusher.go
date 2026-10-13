@@ -11,10 +11,10 @@ import (
 
 	"hyperdrop/core/domainconn"
 	"hyperdrop/core/inboxannounce"
+	"hyperdrop/core/pushseal"
 	"hyperdrop/core/updatenotice"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/pushrelay"
-	"hyperdrop/server/internal/pushseal"
 )
 
 const (

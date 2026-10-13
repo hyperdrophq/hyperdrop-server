@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/core/pushseal"
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/pushseal"
 )
 
 // DefaultPushRelay is the HyperDrop relay a server sends through unless
