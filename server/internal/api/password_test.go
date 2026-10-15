@@ -3,9 +3,11 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +216,31 @@ func reopenUnder(t *testing.T, dir string, b Backend, fn func(prev *prevrelease.
 	return New(nb, "2.0.0", testDomain(t), nil), nb
 }
 
+// prevKnowsSealed reports whether the published previous release
+// (prevrelease, frozen by freeze.sh) has the password_sealed columns, read
+// off a volume it makes. A release that has them writes the copy itself
+// beside every hash it writes; one that lacks them leaves this tree's copy
+// beside its new hash, where only the binding to that hash tells it is stale.
+func prevKnowsSealed(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	prev, err := prevrelease.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev.Close()
+	raw, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var n int
+	if err := raw.QueryRow(`SELECT count(*) FROM pragma_table_info('shares') WHERE name = 'password_sealed'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
 func bcryptOf(t *testing.T, pw string) string {
 	t.Helper()
 	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
@@ -244,9 +271,15 @@ func TestAPasswordChangedByThePreviousReleaseReadsAsSet(t *testing.T) {
 	}
 }
 
-// The same for a schedule the previous release applies: its ApplyDue writes
-// the scheduled hash and leaves the share's old copy beside it.
+// A schedule the previous release applies never reads as the old password.
+// A release without password_sealed writes the scheduled hash and leaves the
+// share's old copy beside it, which reads as "set"; one with it moves the
+// scheduled copy with the hash, which reads as the new password.
 func TestAScheduleAppliedByThePreviousReleaseReadsAsSet(t *testing.T) {
+	want := ""
+	if prevKnowsSealed(t) {
+		want = "p2"
+	}
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
 	h := New(b, "2.0.0", testDomain(t), nil)
@@ -260,16 +293,21 @@ func TestAScheduleAppliedByThePreviousReleaseReadsAsSet(t *testing.T) {
 		}
 	})
 	pw, has := sharePassword(t, h, testToken, id)
-	if pw != "" || !has {
-		t.Fatalf("after the previous release applied it: password %q hasPassword %v", pw, has)
+	if pw != want || !has {
+		t.Fatalf("after the previous release applied it: password %q hasPassword %v, want %q", pw, has, want)
 	}
 }
 
 // The boot sweep clears every copy that no longer opens beside its row's
 // hash (changed by the previous release, removed by it, sealed under another
 // server's secret, a schedule the previous release rewrote) and keeps the
-// copies that do.
+// copies that do. A previous release that has password_sealed clears the
+// copies it changes itself, so only the foreign one is left for the sweep.
 func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
+	wantBefore, wantCleared := 8, 4
+	if prevKnowsSealed(t) {
+		wantBefore, wantCleared = 5, 1
+	}
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
 	h := New(b, "2.0.0", testDomain(t), nil)
@@ -312,12 +350,12 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(before) != 8 {
-		t.Fatalf("copies before the sweep = %d, want 8: %+v", len(before), before)
+	if len(before) != wantBefore {
+		t.Fatalf("copies before the sweep = %d, want %d: %+v", len(before), wantBefore, before)
 	}
 	n, err := SweepSealed(context.Background(), nb.DB, nb.FS.Secret())
-	if err != nil || n != 4 {
-		t.Fatalf("SweepSealed = %d, %v; want 4 cleared", n, err)
+	if err != nil || n != wantCleared {
+		t.Fatalf("SweepSealed = %d, %v; want %d cleared", n, err, wantCleared)
 	}
 	after, err := nb.DB.SealedCopies()
 	if err != nil {

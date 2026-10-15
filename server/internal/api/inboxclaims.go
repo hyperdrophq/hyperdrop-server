@@ -1,11 +1,10 @@
 package api
 
 import (
-	"fmt"
-	"path"
 	"sort"
-	"strings"
 	"sync"
+
+	"hyperdrop/core/uniquename"
 )
 
 // inboxClaims is the set of inbox uploads in flight, per share: the names
@@ -29,8 +28,10 @@ type inboxClaim struct {
 func newInboxClaims() *inboxClaims { return &inboxClaims{byShare: map[string]map[string]inboxClaim{}} }
 
 // claim picks the name this upload lands under: name when nothing holds it,
-// else name-2, name-3 and so on, against the paths the share already holds
-// (taken) and the claims in flight. The release removes the claim.
+// else "name 2.ext", "name 3.ext" and so on (core/uniquename, the one
+// collision scheme every client numbers with too), against the paths the
+// share already holds (taken) and the claims in flight. The release removes
+// the claim.
 func (c *inboxClaims) claim(shareID, name string, taken map[string]bool, total int64, by string) (chosen string, release func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -39,10 +40,7 @@ func (c *inboxClaims) claim(shareID, name string, taken map[string]bool, total i
 		live = map[string]inboxClaim{}
 		c.byShare[shareID] = live
 	}
-	chosen = name
-	for n := 2; taken[chosen] || hasClaim(live, chosen); n++ {
-		chosen = numbered(name, n)
-	}
+	chosen = uniquename.First(name, func(c string) bool { return taken[c] || hasClaim(live, c) })
 	live[chosen] = inboxClaim{Total: total, By: by}
 	return chosen, func() {
 		c.mu.Lock()
@@ -55,14 +53,6 @@ func (c *inboxClaims) claim(shareID, name string, taken map[string]bool, total i
 }
 
 func hasClaim(live map[string]inboxClaim, name string) bool { _, ok := live[name]; return ok }
-
-// numbered inserts "-n" before the extension: photo.jpg becomes
-// photo-2.jpg; a name with no extension gets the suffix at the end.
-func numbered(name string, n int) string {
-	ext := path.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	return fmt.Sprintf("%s-%d%s", stem, n, ext)
-}
 
 // incoming lists the claims in flight for a share, in name order.
 func (c *inboxClaims) incoming(shareID string) []incomingOut {
