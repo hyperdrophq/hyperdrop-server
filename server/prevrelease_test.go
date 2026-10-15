@@ -16,8 +16,8 @@ import (
 // may be the contract's own release, for a tree that carries unbumped
 // additions on top of a published version (the server it rolls back to IS
 // that release). It is a literal, never derived from the manifest, and is ""
-// while the contract is a version of its own: 1.3.0 rolls back to the
-// published 1.2.4, which rollbackTarget computes from the manifest.
+// while the contract is a version of its own: 1.3.1 rolls back to the
+// published 1.3.0, which rollbackTarget computes from the manifest.
 // TestThePrevReleaseHoldNamesThisVersion fails while it names any version but
 // const version, so a hold cannot outlive the version it was set for.
 const prevReleaseHold = ""

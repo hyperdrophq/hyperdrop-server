@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,13 +129,35 @@ func added(t *testing.T, dir string) (have, lack []string) {
 	return have, lack
 }
 
+// sinceThePreviousRelease is the part of additiveColumns and additiveObjects
+// the previous release lacks: what a volume it made gains when this tree
+// serves it. It is derived from a volume prevrelease makes, never written
+// down, so it follows freeze.sh: a column a published release already
+// carries stops counting once that release is the previous one.
+func sinceThePreviousRelease(t *testing.T) []string {
+	t.Helper()
+	dir, _ := previousVolume(t)
+	_, lack := added(t, dir)
+	return lack
+}
+
+// prevKnows reports whether the previous release has the additive column
+// table.column, so it reads and writes it itself rather than leaving it
+// alone.
+func prevKnows(since []string, table, column string) bool {
+	return !slices.Contains(since, table+"."+column)
+}
+
 func TestAVolumeMadeByThePreviousReleaseGainsTheColumnsWhenServed(t *testing.T) {
 	if len(addedObjects) != len(additiveObjects) {
 		t.Fatalf("addedObjects names %d objects, additiveObjects creates %d", len(addedObjects), len(additiveObjects))
 	}
 	dir, id := previousVolume(t)
-	if have, _ := added(t, dir); len(have) != 0 {
-		t.Fatalf("%v exist before this release opened the volume: the fixture is not the previous release", have)
+	have, since := added(t, dir)
+	if len(since) == 0 {
+		t.Logf("nothing additive since the previous release (%s): its volume already holds every additive column and object", prevrelease.Version)
+	} else {
+		t.Logf("additive since the previous release (%s): %v", prevrelease.Version, since)
 	}
 
 	op, err := OpenAsIs(dir)
@@ -142,8 +165,8 @@ func TestAVolumeMadeByThePreviousReleaseGainsTheColumnsWhenServed(t *testing.T) 
 		t.Fatalf("OpenAsIs: %v", err)
 	}
 	op.Close()
-	if have, _ := added(t, dir); len(have) != 0 {
-		t.Fatalf("OpenAsIs added %v", have)
+	if now, _ := added(t, dir); !slices.Equal(now, have) {
+		t.Fatalf("OpenAsIs added %v", slices.DeleteFunc(now, func(s string) bool { return slices.Contains(have, s) }))
 	}
 	if v := userVersion(t, dir); v != 1 {
 		t.Fatalf("user_version = %d after OpenAsIs", v)
@@ -179,6 +202,125 @@ func TestAVolumeMadeByThePreviousReleaseGainsTheColumnsWhenServed(t *testing.T) 
 			t.Fatalf("round %d: PushUsers = %v %v", round, users, err)
 		}
 		db.Close()
+	}
+}
+
+// columnDecl answers table.column's declared type, or "" when it is absent.
+func columnDecl(t *testing.T, dir, table, column string) string {
+	t.Helper()
+	var decl string
+	err := rawDB(t, dir).QueryRow(`SELECT type FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&decl)
+	if err == sql.ErrNoRows {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decl
+}
+
+// The add path of ensureAdditive, whatever the previous release carries: a
+// volume this tree made, with one additive column or object taken away,
+// keeps lacking it under OpenAsIs and has it back, with the type a fresh
+// volume gives it, after the serving open. When the previous release already has every
+// additive column (sinceThePreviousRelease is empty), this is the only test
+// that runs that path.
+func TestTheServingOpenRestoresEveryAdditiveColumnAndObject(t *testing.T) {
+	fresh := t.TempDir()
+	db, err := Open(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	freshObjects := shape(t, fresh)["objects"]
+
+	check := func(label string, remove func(raw *sql.DB) error, present func(dir string) bool) {
+		t.Helper()
+		dir := t.TempDir()
+		db, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		raw, err := sql.Open("sqlite", filepath.Join(dir, FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = remove(raw)
+		raw.Close()
+		if err != nil {
+			t.Fatalf("%s: take it away: %v", label, err)
+		}
+		if present(dir) {
+			t.Fatalf("%s: still there after it was taken away", label)
+		}
+		op, err := OpenAsIs(dir)
+		if err != nil {
+			t.Fatalf("%s: OpenAsIs: %v", label, err)
+		}
+		op.Close()
+		if present(dir) {
+			t.Fatalf("%s: OpenAsIs put it back; only the serving open may", label)
+		}
+		db, err = Open(dir)
+		if err != nil {
+			t.Fatalf("%s: Open: %v", label, err)
+		}
+		db.Close()
+		if !present(dir) {
+			t.Fatalf("%s: the serving open did not put it back", label)
+		}
+		if _, lack := added(t, dir); len(lack) != 0 {
+			t.Fatalf("%s: after the serving open the volume lacks %v", label, lack)
+		}
+		if got := shape(t, dir)["objects"]; !reflect.DeepEqual(got, freshObjects) {
+			t.Fatalf("%s: objects after the serving open differ from a fresh volume:\n fresh %q\n got   %q", label, freshObjects, got)
+		}
+		if v := userVersion(t, dir); v != SchemaVersion {
+			t.Fatalf("%s: user_version = %d", label, v)
+		}
+	}
+
+	for _, c := range additiveColumns {
+		check(c.table+"."+c.column, func(raw *sql.DB) error {
+			// An index that names the column blocks DROP COLUMN: take it
+			// away too; the serving open's objects put it back.
+			rows, err := raw.Query(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql LIKE '%' || ? || '%'`, c.table, c.column)
+			if err != nil {
+				return err
+			}
+			var indexes []string
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					rows.Close()
+					return err
+				}
+				indexes = append(indexes, name)
+			}
+			rows.Close()
+			for _, name := range indexes {
+				if _, err := raw.Exec(`DROP INDEX ` + name); err != nil {
+					return err
+				}
+			}
+			_, err = raw.Exec(`ALTER TABLE ` + c.table + ` DROP COLUMN ` + c.column)
+			return err
+		}, func(dir string) bool {
+			// The type ADD COLUMN gives it must be the one a fresh volume's
+			// schema gives it, or an added volume and a fresh one differ.
+			decl, want := columnDecl(t, dir, c.table, c.column), columnDecl(t, fresh, c.table, c.column)
+			if decl != "" && decl != want {
+				t.Fatalf("%s.%s is %q after the serving open, %q in a fresh volume", c.table, c.column, decl, want)
+			}
+			return decl != ""
+		})
+	}
+	for _, o := range addedObjects {
+		check(o[0]+" "+o[1], func(raw *sql.DB) error {
+			_, err := raw.Exec(`DROP ` + strings.ToUpper(o[0]) + ` ` + o[1])
+			return err
+		}, func(dir string) bool { return hasObject(t, dir, o[0], o[1]) })
 	}
 }
 
@@ -258,10 +400,14 @@ func sealedRow(t *testing.T, dir, table, id string) (hash string, sealed []byte,
 
 // The rollback pin: this tree writes a volume holding every row kind it can
 // write, then the previous release opens it, serves it, edits it, exports,
-// imports, deletes and recovers from a backup this tree wrote. Every copy
-// that release did not delete is still there byte for byte beside the hash
-// it wrote, which is what lets a copy bound to its hash tell it is stale.
+// imports, deletes and recovers from a backup this tree wrote. A sealed
+// copy in a column the previous release lacks (sinceThePreviousRelease) is
+// one it never writes: every such copy it did not delete is still there byte
+// for byte beside the hash it wrote, which is what lets a copy bound to its
+// hash tell it is stale. A column the previous release has is its own to
+// write, and this tree serves exactly what it wrote there.
 func TestThePreviousReleaseServesThisVolume(t *testing.T) {
+	since := sinceThePreviousRelease(t)
 	dir := t.TempDir()
 	now := time.Now()
 	db, err := Open(dir)
@@ -420,8 +566,9 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 			t.Fatal("the previous release does not list the tablet's token")
 		}
 	}
-	// It mints tokens on the volume, through both of its mint paths: the
-	// rows it inserts hold NULL in every push column.
+	// It mints tokens on the volume, through both of its mint paths: a row
+	// it inserts carries no push registration, whether or not that release
+	// has the push columns (1.3.0 has them and leaves them NULL on a mint).
 	laptopRaw, err := prev.MintToken("alice", "laptop")
 	if err != nil {
 		t.Fatal(err)
@@ -465,6 +612,31 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	prev.Close()
+	// What the previous release left in the sealed rows, read before this
+	// tree opens the volume again.
+	type sealedCase struct {
+		table, id, hash, ours string
+	}
+	sealedCases := []sealedCase{
+		{"shares", changed.ID, "h2", "changed:" + changed.ID},
+		{"scheduled", rescheduled.ID, "h3", "sched-r"},
+		{"shares", rescheduled.ID, "hr", "rescheduled:" + rescheduled.ID},
+		{"shares", due.ID, "hd2", "due:" + due.ID},
+		{"shares", inbox.ID, "hi", "inbox:" + inbox.ID},
+		{"shares", moved.ID, "hm", "moved:" + moved.ID},
+	}
+	type sealedState struct {
+		hash   string
+		sealed []byte
+	}
+	leftByPrev := map[string]sealedState{}
+	for _, c := range sealedCases {
+		hash, sealed, found := sealedRow(t, dir, c.table, c.id)
+		if !found {
+			t.Fatalf("%s %s is gone after the previous release served the volume", c.table, c.id)
+		}
+		leftByPrev[c.table+" "+c.id] = sealedState{hash, sealed}
+	}
 
 	// Recovery: the previous release boots from a backup this tree wrote.
 	restored := t.TempDir()
@@ -481,8 +653,9 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if _, err := prev.UserByToken(tabletRaw, prevrelease.ClientInfo{}); err != nil {
 		t.Fatalf("the restored backup lost a registered token: %v", err)
 	}
-	// Its account import replaces every token row with the columns it
-	// knows: the registrations are gone, which reads as never registered.
+	// Its account import replaces every token row from its user records,
+	// which carry no push registration (1.3.0's hold none either): the
+	// registrations are gone, which reads as never registered.
 	recs, err := prev.ExportUsers()
 	if err != nil {
 		t.Fatal(err)
@@ -512,31 +685,36 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	}
 	rdb.Close()
 
-	// Back on this tree: every copy the previous release kept is byte for
-	// byte what this tree wrote, beside the hash the previous release wrote.
+	// Back on this tree: every row holds the hash the previous release wrote
+	// and the sealed copy it left, which this tree's serving open does not
+	// touch. Where the previous release lacks the column, that copy is byte
+	// for byte what this tree wrote, beside the hash the previous release
+	// wrote; its import writes only the columns it knows, so the moved copy
+	// is gone, which reads as "Set", never wrong.
 	db, err = Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, c := range []struct {
-		table, id, hash, sealed string
-	}{
-		{"shares", changed.ID, "h2", "changed:" + changed.ID},
-		{"scheduled", rescheduled.ID, "h3", "sched-r"},
-		{"shares", rescheduled.ID, "hr", "rescheduled:" + rescheduled.ID},
-		{"shares", due.ID, "hd2", "due:" + due.ID},
-		{"shares", inbox.ID, "hi", "inbox:" + inbox.ID},
-	} {
+	for _, c := range sealedCases {
 		hash, sealed, found := sealedRow(t, dir, c.table, c.id)
-		if !found || hash != c.hash || !bytes.Equal(sealed, []byte(c.sealed)) {
-			t.Errorf("%s %s: hash %q sealed %q (found %v), want %q beside %q", c.table, c.id, hash, sealed, found, c.sealed, c.hash)
+		left := leftByPrev[c.table+" "+c.id]
+		if !found || hash != c.hash || hash != left.hash || !bytes.Equal(sealed, left.sealed) {
+			t.Errorf("%s %s: hash %q sealed %q (found %v); the previous release left %q beside %q, want hash %q",
+				c.table, c.id, hash, sealed, found, left.sealed, left.hash, c.hash)
+			continue
 		}
-	}
-	// The previous release's import writes the columns it knows: the copy is
-	// gone, which reads as "Set", never wrong.
-	if d, err := db.Share(moved.ID); err != nil || d.PasswordHash != "hm" || d.PasswordSealed != nil {
-		t.Fatalf("moved: %q %q %v", d.PasswordHash, d.PasswordSealed, err)
+		if prevKnows(since, c.table, "password_sealed") {
+			continue
+		}
+		want := []byte(c.ours)
+		if c.id == moved.ID {
+			want = nil
+		}
+		if !bytes.Equal(sealed, want) {
+			t.Errorf("%s %s: sealed %q beside %q, want %q: the previous release lacks password_sealed, so it never writes it",
+				c.table, c.id, sealed, hash, want)
+		}
 	}
 	if _, err := db.Share(gone.ID); err == nil {
 		t.Fatal("gone is back")
