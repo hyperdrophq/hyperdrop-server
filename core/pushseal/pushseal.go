@@ -1,7 +1,7 @@
 // Package pushseal is what a push carries and how it is sealed so only one
-// phone can read it: HPKE (RFC 9180) with DHKEM(X25519, HKDF-SHA256),
-// HKDF-SHA256 and ChaCha20-Poly1305 to the public key that phone made. The
-// relay and Apple see only the ciphertext.
+// phone can read it, and how that phone opens it: HPKE (RFC 9180) with
+// DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305 to the public
+// key that phone made. The relay and Apple see only the ciphertext.
 package pushseal
 
 import (
@@ -78,7 +78,10 @@ func Seal(publicKey []byte, m Message) (string, error) {
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// Open is the phone's side, for tests and the fixture.
+// Open is the phone's side: the Android core opens with it, and tests and
+// the iOS fixture use it (the iPhone opens with CryptoKit). It refuses a
+// plaintext that is not a v1 message with a kind, as the iPhone's opener does,
+// so a sealed `{}` or `null` never reads as an empty notification.
 func Open(priv *ecdh.PrivateKey, ciphertext string) (Message, error) {
 	raw, err := base64.StdEncoding.Strict().DecodeString(ciphertext)
 	if err != nil {
@@ -93,8 +96,13 @@ func Open(priv *ecdh.PrivateKey, ciphertext string) (Message, error) {
 		return Message{}, err
 	}
 	var m Message
-	err = json.Unmarshal(plain, &m)
-	return m, err
+	if err := json.Unmarshal(plain, &m); err != nil {
+		return Message{}, err
+	}
+	if m.V != 1 || m.Kind == "" {
+		return Message{}, errors.New("pushseal: not a v1 push message")
+	}
+	return m, nil
 }
 
 // fit marshals m, cutting the body and then the title until it fits. The
