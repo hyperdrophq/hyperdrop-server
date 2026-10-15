@@ -134,6 +134,111 @@ func TestTheSwiftFixtureOpensWithItsKey(t *testing.T) {
 	}
 }
 
+// androidFixturePath is the file the Android tests open through the
+// in-process core: pushes this package sealed, as the server seals them, so
+// the phone's handling is tested on real ciphertexts.
+var androidFixturePath = filepath.Join("..", "..", "platforms", "android", "app", "src", "androidTest", "assets", "push-fixtures.json")
+
+type androidPush struct {
+	Ciphertext string  `json:"ciphertext"`
+	Message    Message `json:"message"`
+}
+
+type androidFixture struct {
+	PrivateKey string                 `json:"privateKey"` // base64, raw X25519: what push-device-key holds
+	PublicKey  string                 `json:"publicKey"`  // base64, raw X25519
+	Account    string                 `json:"account"`    // the entry id the tests register
+	Pushes     map[string]androidPush `json:"pushes"`
+}
+
+// androidPushes are the fixture's messages (fixture words, not the server's).
+// otherKey is sealed to another key, so this fixture's key cannot open it.
+var androidPushes = map[string]Message{
+	"inboxReceived":  {V: 1, Kind: "inboxReceived", Title: "Band photos", Body: "Received 23 files", Thread: "inbox-Ab3dE5gH9k", Tag: "entry-7", Unseen: 23, Ref: "Ab3dE5gH9k"},
+	"accessRevoked":  {V: 1, Kind: "accessRevoked", Title: "Folder access removed", Body: "“Holiday” no longer shows its files.", Thread: "revoked", Tag: "entry-7", Ref: "Sh4reId0001"},
+	"domain":         {V: 1, Kind: "domain", Title: "photos.example.com stopped working", Body: "Links using this address no longer reach your files.", Thread: "domain", Tag: "entry-7"},
+	"serverUpdate":   {V: 1, Kind: "serverUpdate", Title: "Update HyperDrop Server", Body: "Version 1.4.0 is available.", Thread: "server-update", Tag: "entry-7"},
+	"unknownAccount": {V: 1, Kind: "inboxReceived", Title: "Elsewhere", Body: "Received 1 file", Thread: "inbox-Zz9yX8wV7u", Tag: "entry-gone", Unseen: 1, Ref: "Zz9yX8wV7u"},
+	"otherKey":       {V: 1, Kind: "inboxReceived", Title: "Not for this phone", Body: "Received 2 files", Thread: "inbox-Ab3dE5gH9k", Tag: "entry-7", Unseen: 2, Ref: "Ab3dE5gH9k"},
+}
+
+// seedFrom is the 32 bytes first, first+1, ..., first+31.
+func seedFrom(first int) []byte {
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(i + first)
+	}
+	return seed
+}
+
+func TestTheAndroidFixturesOpenWithTheirKey(t *testing.T) {
+	// A throwaway key for the Android tests; it opens nothing but this fixture.
+	seed, other := seedFrom(65), seedFrom(129)
+	pub, err := PublicKeyOf(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, err := PublicKeyOf(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("HYPERDROP_UPDATE_ANDROID_PUSH_FIXTURE") == "1" {
+		f := androidFixture{PrivateKey: base64.StdEncoding.EncodeToString(seed), PublicKey: base64.StdEncoding.EncodeToString(pub),
+			Account: "entry-7", Pushes: map[string]androidPush{}}
+		for name, m := range androidPushes {
+			to := pub
+			if name == "otherKey" {
+				to = otherPub
+			}
+			ct, err := Seal(to, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Pushes[name] = androidPush{Ciphertext: ct, Message: m}
+		}
+		b, _ := json.MarshalIndent(f, "", "  ")
+		if err := os.MkdirAll(filepath.Dir(androidFixturePath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(androidFixturePath, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(androidFixturePath)
+	if err != nil {
+		t.Fatalf("%v (run with HYPERDROP_UPDATE_ANDROID_PUSH_FIXTURE=1 to create it)", err)
+	}
+	var f androidFixture
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.PrivateKey != base64.StdEncoding.EncodeToString(seed) || f.PublicKey != base64.StdEncoding.EncodeToString(pub) || f.Account != "entry-7" {
+		t.Fatal("the fixture's key or account drifted from this test")
+	}
+	if len(f.Pushes) != len(androidPushes) {
+		t.Fatalf("the fixture holds %d pushes, this test %d", len(f.Pushes), len(androidPushes))
+	}
+	for name, want := range androidPushes {
+		p, ok := f.Pushes[name]
+		if !ok || p.Message != want {
+			t.Fatalf("%s: the fixture records %+v, this test %+v", name, p.Message, want)
+		}
+		got, err := OpenRaw(seed, p.Ciphertext)
+		if name == "otherKey" {
+			if err == nil {
+				t.Fatalf("otherKey opened with the fixture's key: %+v", got)
+			}
+			if got, err := OpenRaw(other, p.Ciphertext); err != nil || got != want {
+				t.Fatalf("otherKey opens to %+v (%v) with its own key", got, err)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Fatalf("%s opens to %+v (%v), records %+v", name, got, err, want)
+		}
+	}
+}
+
 func must(b []byte, err error) []byte {
 	if err != nil {
 		panic(err)
