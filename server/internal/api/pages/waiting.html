@@ -63,9 +63,9 @@ function preparing(st, f) {
 }
 function show(id, on) { document.getElementById(id).hidden = !on; }
 function human(n) {
-  if (n < 1024) return n + " B";
+  if (n < 1000) return n + " B";
   const u = ["KB","MB","GB","TB"]; let i = -1;
-  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  do { n /= 1000; i++; } while (n >= 1000 && i < u.length - 1);
   return n.toFixed(1) + " " + u[i];
 }
 async function tick() {

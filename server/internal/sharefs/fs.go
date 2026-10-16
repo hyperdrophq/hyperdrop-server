@@ -70,6 +70,9 @@ type FS struct {
 	readOnly  atomic.Bool
 	importing atomic.Bool
 
+	// inflight counts the bytes of ranged chunks still arriving (PartSize).
+	inflight inflightBytes
+
 	// shareMu guards shareLocks: one RWMutex per share, refcounted so the map
 	// never keeps an entry for a share nobody is touching. Writers of a
 	// share's bytes hold it shared; RemoveShare holds it exclusively, so a

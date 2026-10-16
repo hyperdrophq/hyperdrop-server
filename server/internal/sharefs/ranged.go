@@ -65,7 +65,12 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 	// inode, so a part swapped out meanwhile can never hand its inode number
 	// to the fresh part recordRange compares against.
 	defer dst.Close()
-	n, copyErr := CopyBuffer(io.NewOffsetWriter(dst, rg.Start), io.LimitReader(f.touching(id, r), rg.Len()))
+	// The waiting page counts the chunk's bytes while they arrive; they
+	// leave that count just before the range is recorded, so the two never
+	// count the same bytes.
+	counted := &countingWriter{w: io.NewOffsetWriter(dst, rg.Start), b: &f.inflight, key: inflightKey(id, rel)}
+	defer counted.release()
+	n, copyErr := CopyBuffer(counted, io.LimitReader(f.touching(id, r), rg.Len()))
 	if syncErr := dst.Sync(); syncErr != nil {
 		return RangeState{}, f.mapDiskErr(syncErr)
 	}
@@ -80,6 +85,7 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 			return RangeState{}, err
 		}
 	}
+	counted.release()
 	st, err := f.recordRange(l, root, rel, ident, session, Range{rg.Start, rg.Start + n})
 	if err != nil {
 		return RangeState{}, err

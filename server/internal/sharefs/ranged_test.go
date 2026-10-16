@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // payload is n deterministic bytes that differ at every offset a test cuts.
@@ -411,4 +412,72 @@ func TestCommitRefusesARangedPart(t *testing.T) {
 	if st, ok := f.PartRanges(testID, "big.bin", "s1"); !ok || st.Received != 10 {
 		t.Fatalf("the ranged part was disturbed: %+v %v", st, ok)
 	}
+}
+
+// A chunk still arriving counts what it has written so far, so a 32 MiB
+// chunk does not read as nothing until its last byte syncs; once recorded
+// it counts once, through the sidecar.
+func TestPartSizeCountsAChunkStillArriving(t *testing.T) {
+	f := openTest(t)
+	data := payload(3000)
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.WriteRange(testID, "big.bin", pr, Range{0, 2000}, int64(len(data)), "s1", nil)
+		done <- err
+	}()
+	if _, err := pw.Write(data[:700]); err != nil {
+		t.Fatal(err)
+	}
+	waitPartSize(t, f, 700)
+	if _, err := pw.Write(data[700:2000]); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.PartSize(testID, "big.bin"); err != nil || n != 2000 {
+		t.Fatalf("PartSize after the chunk = %d %v, want 2000", n, err)
+	}
+}
+
+// A chunk sent again over bytes already recorded never takes the count
+// past the file's size.
+func TestPartSizeNeverPassesTheTotal(t *testing.T) {
+	f := openTest(t)
+	data := payload(1000)
+	write(t, f, data, Range{0, 1000}, "s1")
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.WriteRange(testID, "big.bin", pr, Range{0, 1000}, int64(len(data)), "s1", nil)
+		done <- err
+	}()
+	if _, err := pw.Write(data[:600]); err != nil {
+		t.Fatal(err)
+	}
+	waitPartSize(t, f, 1000)
+	pw.Close()
+	<-done
+}
+
+// waitPartSize polls PartSize until it reports want, failing after a second.
+func waitPartSize(t *testing.T, f *FS, want int64) {
+	t.Helper()
+	var n int64
+	for i := 0; i < 200; i++ {
+		var err error
+		if n, err = f.PartSize(testID, "big.bin"); err != nil {
+			t.Fatal(err)
+		}
+		if n == want {
+			return
+		}
+		if n > want {
+			t.Fatalf("PartSize = %d, past %d", n, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("PartSize = %d, want %d while the chunk is arriving", n, want)
 }

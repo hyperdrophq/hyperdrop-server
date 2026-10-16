@@ -236,9 +236,15 @@ func (f *FS) PartSize(id, rel string) (int64, error) {
 		return 0, err
 	}
 	// A ranged part is sparse: its length is the furthest byte written, not
-	// how many arrived.
+	// how many arrived. Its recorded ranges plus the chunks still arriving
+	// are what has arrived, never more than the file's size (a chunk sent
+	// again over recorded bytes counts them twice while it arrives).
 	if st, ok := readRanges(root, rel); ok {
-		return receivedBytes(st.Have), nil
+		n := receivedBytes(st.Have) + f.inflight.get(inflightKey(id, rel))
+		if st.Total > 0 && n > st.Total {
+			n = st.Total
+		}
+		return n, nil
 	}
 	return fi.Size(), nil
 }
