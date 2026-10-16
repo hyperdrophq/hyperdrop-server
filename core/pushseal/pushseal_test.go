@@ -83,6 +83,12 @@ func TestOnlyAUsableX25519KeyIsAccepted(t *testing.T) {
 // Swift opens, so the two HPKE implementations are proven to agree.
 var fixturePath = filepath.Join("..", "..", "platforms", "ios", "HyperDropTests", "Fixtures", "push-hpke.json")
 
+// swiftTag is the push tag the Swift fixture's message names its account by
+// (`PushFixtureKey.tag`, which the iPhone's tests pin to the fixture): a
+// made-up value in the minted shape, since a push never names an account by
+// its entry id.
+const swiftTag = "3f9d2b7c1e8a4605b2d9c0e7f1a3b5c8"
+
 type fixture struct {
 	PrivateKey string  `json:"privateKey"` // hex, raw X25519
 	PublicKey  string  `json:"publicKey"`  // base64, raw X25519
@@ -101,7 +107,7 @@ func TestTheSwiftFixtureOpensWithItsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := Message{V: 1, Kind: "inboxReceived", Title: "Band photos", Body: "Received 23 files",
-		Thread: "inbox-Ab3dE5gH9k", Tag: "entry-7", Unseen: 23, Ref: "Ab3dE5gH9k"}
+		Thread: "inbox-Ab3dE5gH9k", Tag: swiftTag, Unseen: 23, Ref: "Ab3dE5gH9k"}
 	if os.Getenv("HYPERDROP_UPDATE_PUSH_FIXTURE") == "1" {
 		ct, err := Seal(k.PublicKey().Bytes(), m)
 		if err != nil {
@@ -148,18 +154,28 @@ type androidFixture struct {
 	PrivateKey string                 `json:"privateKey"` // base64, raw X25519: what push-device-key holds
 	PublicKey  string                 `json:"publicKey"`  // base64, raw X25519
 	Account    string                 `json:"account"`    // the entry id the tests register
+	Tag        string                 `json:"tag"`        // the tag the tests keep as push-tag-<account>
 	Pushes     map[string]androidPush `json:"pushes"`
 }
+
+// androidTag is the push tag the fixture's account holds: a push names its
+// account by the tag the core minted for it, never by the entry id. A made-up
+// value in the minted shape (32 lowercase hex); strangerTag is one no entry
+// holds.
+const (
+	androidTag  = "7a3c19e04b5d82f6a1c0e9d74b3f2a58"
+	strangerTag = "c6b1f0e2d9a8473c5e1b0a9f8d7c6e5b"
+)
 
 // androidPushes are the fixture's messages (fixture words, not the server's).
 // otherKey is sealed to another key, so this fixture's key cannot open it.
 var androidPushes = map[string]Message{
-	"inboxReceived":  {V: 1, Kind: "inboxReceived", Title: "Band photos", Body: "Received 23 files", Thread: "inbox-Ab3dE5gH9k", Tag: "entry-7", Unseen: 23, Ref: "Ab3dE5gH9k"},
-	"accessRevoked":  {V: 1, Kind: "accessRevoked", Title: "Folder access removed", Body: "“Holiday” no longer shows its files.", Thread: "revoked", Tag: "entry-7", Ref: "Sh4reId0001"},
-	"domain":         {V: 1, Kind: "domain", Title: "photos.example.com stopped working", Body: "Links using this address no longer reach your files.", Thread: "domain", Tag: "entry-7"},
-	"serverUpdate":   {V: 1, Kind: "serverUpdate", Title: "Update HyperDrop Server", Body: "Version 1.4.0 is available.", Thread: "server-update", Tag: "entry-7"},
-	"unknownAccount": {V: 1, Kind: "inboxReceived", Title: "Elsewhere", Body: "Received 1 file", Thread: "inbox-Zz9yX8wV7u", Tag: "entry-gone", Unseen: 1, Ref: "Zz9yX8wV7u"},
-	"otherKey":       {V: 1, Kind: "inboxReceived", Title: "Not for this phone", Body: "Received 2 files", Thread: "inbox-Ab3dE5gH9k", Tag: "entry-7", Unseen: 2, Ref: "Ab3dE5gH9k"},
+	"inboxReceived":  {V: 1, Kind: "inboxReceived", Title: "Band photos", Body: "Received 23 files", Thread: "inbox-Ab3dE5gH9k", Tag: androidTag, Unseen: 23, Ref: "Ab3dE5gH9k"},
+	"accessRevoked":  {V: 1, Kind: "accessRevoked", Title: "Folder access removed", Body: "“Holiday” no longer shows its files.", Thread: "revoked", Tag: androidTag, Ref: "Sh4reId0001"},
+	"domain":         {V: 1, Kind: "domain", Title: "photos.example.com stopped working", Body: "Links using this address no longer reach your files.", Thread: "domain", Tag: androidTag},
+	"serverUpdate":   {V: 1, Kind: "serverUpdate", Title: "Update HyperDrop Server", Body: "Version 1.4.0 is available.", Thread: "server-update", Tag: androidTag},
+	"unknownAccount": {V: 1, Kind: "inboxReceived", Title: "Elsewhere", Body: "Received 1 file", Thread: "inbox-Zz9yX8wV7u", Tag: strangerTag, Unseen: 1, Ref: "Zz9yX8wV7u"},
+	"otherKey":       {V: 1, Kind: "inboxReceived", Title: "Not for this phone", Body: "Received 2 files", Thread: "inbox-Ab3dE5gH9k", Tag: androidTag, Unseen: 2, Ref: "Ab3dE5gH9k"},
 }
 
 // seedFrom is the 32 bytes first, first+1, ..., first+31.
@@ -184,7 +200,7 @@ func TestTheAndroidFixturesOpenWithTheirKey(t *testing.T) {
 	}
 	if os.Getenv("HYPERDROP_UPDATE_ANDROID_PUSH_FIXTURE") == "1" {
 		f := androidFixture{PrivateKey: base64.StdEncoding.EncodeToString(seed), PublicKey: base64.StdEncoding.EncodeToString(pub),
-			Account: "entry-7", Pushes: map[string]androidPush{}}
+			Account: "entry-7", Tag: androidTag, Pushes: map[string]androidPush{}}
 		for name, m := range androidPushes {
 			to := pub
 			if name == "otherKey" {
@@ -212,8 +228,8 @@ func TestTheAndroidFixturesOpenWithTheirKey(t *testing.T) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
-	if f.PrivateKey != base64.StdEncoding.EncodeToString(seed) || f.PublicKey != base64.StdEncoding.EncodeToString(pub) || f.Account != "entry-7" {
-		t.Fatal("the fixture's key or account drifted from this test")
+	if f.PrivateKey != base64.StdEncoding.EncodeToString(seed) || f.PublicKey != base64.StdEncoding.EncodeToString(pub) || f.Account != "entry-7" || f.Tag != androidTag {
+		t.Fatal("the fixture's key, account or tag drifted from this test")
 	}
 	if len(f.Pushes) != len(androidPushes) {
 		t.Fatalf("the fixture holds %d pushes, this test %d", len(f.Pushes), len(androidPushes))
