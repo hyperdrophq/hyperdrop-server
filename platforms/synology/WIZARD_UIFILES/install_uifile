@@ -4,7 +4,7 @@
     "items": [
       {
         "type": "textfield",
-        "desc": "The administrator account you will sign in with from HyperDrop Desktop.",
+        "desc": "The administrator account you will sign in with from the HyperDrop app.",
         "subitems": [
           {
             "key": "wizard_admin_user",

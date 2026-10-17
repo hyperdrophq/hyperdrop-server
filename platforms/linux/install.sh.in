@@ -162,7 +162,7 @@ explain() {
     case "$1" in
         no-systemd) say "This box has no systemd; HyperDrop Server runs as a systemd service." ;;
         systemd-readonly) say "The systemd unit directory is read-only here (NixOS, an appliance image), so a unit cannot be added." ;;
-        admin-exists) say "This box already runs HyperDrop Server. Update it from HyperDrop Desktop (Update Server), or re-run with HYPERDROP_RESET_ADMIN=1 to reinstall and reset the admin password; shares are kept." ;;
+        admin-exists) say "This box already runs HyperDrop Server. Update it from the HyperDrop app (Update Server), or re-run with HYPERDROP_RESET_ADMIN=1 to reinstall and reset the admin password; shares are kept." ;;
         binary-corrupt) say "The downloaded server binary did not match its checksum; nothing was installed. Run the installer again." ;;
         health-rollback) say "The new server never became healthy, so the previous binary was put back. journalctl -u hyperdrop says why." ;;
         app-outdated) say "The data on this box was written by a newer HyperDrop Server than this installer carries. Install the newest version." ;;
@@ -402,7 +402,7 @@ if [ -n "$HYPERDROP_DDNS_NAME" ]; then
         say "Your address is $address. The certificate is issued within a minute or two."
     else
         say "$address_fqdn is not published yet. If the registry is holding it back for a shared limit, the server keeps retrying on its own; your account page (https://gethyperdrop.com/account/) says why and when. If it was taken since the check, choose another name."
-        say "The server answers on $served meanwhile; the Domain card in HyperDrop Desktop can choose another name."
+        say "The server answers on $served meanwhile; the Domain card in the HyperDrop app can choose another name."
     fi
 elif [ -n "$HYPERDROP_DOMAIN" ]; then
     address="https://$HYPERDROP_DOMAIN"
