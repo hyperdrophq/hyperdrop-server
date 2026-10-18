@@ -45,7 +45,7 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 }
 
 // Rendered output, not just file content: the marker has to become CSS and the
-// wordmark has to become the gradient SVG, or the pages ship a literal comment
+// wordmark has to become the product mark, or the pages ship a literal comment
 // and a missing logo.
 func TestASharedPageRendersItsBrand(t *testing.T) {
 	var sb strings.Builder
@@ -58,9 +58,9 @@ func TestASharedPageRendersItsBrand(t *testing.T) {
 			t.Errorf("rendered page is missing %q", want)
 		}
 	}
-	// The gradient wordmark, the thing that silently became a flat rectangle
-	// on the page that could not reach the shared define.
-	if !strings.Contains(out, `<linearGradient id="g44"`) {
-		t.Error("the wordmark did not render as the gradient")
+	// The product mark: the purple square and the white glyph from icon.svg.
+	// A page that cannot reach the shared define renders neither.
+	if !strings.Contains(out, `fill="#712dff"`) || !strings.Contains(out, `M416.82 187.3`) {
+		t.Error("the wordmark did not render")
 	}
 }
