@@ -108,9 +108,13 @@ var documentTypes = map[string]bool{
 // hostname; this keeps it away from every OTHER upload, which the split alone
 // does not, since all uploads share the one file origin. It is set on
 // /download as well as /view: a disposition is a request, not a guarantee.
+//
+// It fails closed: a type that does not parse cleanly is sandboxed too,
+// because a browser parses Content-Type more leniently than Go and renders
+// "text/html; x" as a page.
 func sandboxDocument(w http.ResponseWriter, mimeType string) {
 	mt, _, err := mime.ParseMediaType(mimeType)
-	if err != nil || !documentTypes[mt] {
+	if err == nil && !documentTypes[mt] {
 		return
 	}
 	w.Header().Set("Content-Security-Policy", sandboxCSP)

@@ -78,6 +78,7 @@ func (g *Registry) PatchMeta(id, owner string, meta Meta) (Record, error) {
 		}
 		if meta.PasswordHash != nil {
 			rec.PasswordHash = *meta.PasswordHash
+			rec.PasswordGen++
 		}
 		if meta.SetExpiry {
 			rec.ExpiresAt = meta.ExpiresAt

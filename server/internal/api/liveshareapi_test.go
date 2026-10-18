@@ -375,6 +375,48 @@ func TestPatchLiveSharePasswordAndExpiry(t *testing.T) {
 	}
 }
 
+// A visitor's access cookie is signed over the share's password generation,
+// so a new password on a live share must void the cookies the old one issued,
+// as it does for a stored share (TestPasswordChangeRevokesCookies).
+func TestLivePasswordChangeRevokesCookies(t *testing.T) {
+	h := newTestAPI(t)
+	sh := createLiveShare(t, h, testToken, `{"name":"demo","password":"first","files":[`+
+		`{"path":"a.txt","size":5,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
+
+	rec := doReqForm(t, h, "POST", "/unlock/"+sh.ID, "password=first&next=/share/"+sh.ID)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("unlock status = %d: %s", rec.Code, rec.Body)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("no access cookie set")
+	}
+	withCookie := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/share/"+sh.ID, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	// A one-file share redirects to the file once access is granted.
+	if w := withCookie(); w.Code != http.StatusFound {
+		t.Fatalf("cookie should grant access (302 to the file): %d %s", w.Code, w.Body)
+	}
+
+	for _, body := range []string{`{"password":"second"}`, `{"password":""}`, `{"password":"first"}`} {
+		if rec := doReq(t, h, "PATCH", "/api/live-share/"+sh.ID, testToken, body); rec.Code != http.StatusOK {
+			t.Fatalf("PATCH %s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	// Removed and set again, even to the first password: the cookie is
+	// still from an earlier generation.
+	if w := withCookie(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "password-protected") {
+		t.Fatalf("old cookie survived a password change: %d", w.Code)
+	}
+}
+
 func TestPatchStreamAddFilesWidensTheShare(t *testing.T) {
 	h := newTestAPI(t)
 	sh := createLiveShare(t, h, testToken, liveShareCreateBodyOne)

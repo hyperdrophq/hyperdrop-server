@@ -35,9 +35,13 @@ type Record struct {
 	Owner        string
 	Folder       bool
 	PasswordHash string
-	ZipSize      int64
-	CreatedAt    time.Time
-	Files        []File
+	// PasswordGen is what a visitor's access cookie is signed over. Create
+	// starts it at 1 and every password change moves it on, voiding the
+	// cookies and site grants the previous password issued.
+	PasswordGen int
+	ZipSize     int64
+	CreatedAt   time.Time
+	Files       []File
 	// Listing forces the file listing on a share of ONE file, which
 	// /share/{id} otherwise redirects straight to the file. Redundant on a
 	// share of several files, which lists by default.
@@ -141,6 +145,7 @@ func (g *Registry) Create(rec Record) (Record, error) {
 	}
 	rec.ID = g.cfg.NewID()
 	rec.CreatedAt = g.cfg.Now()
+	rec.PasswordGen = 1
 	for i := range rec.Files {
 		rec.Files[i].Slug = g.cfg.NewSlug()
 	}

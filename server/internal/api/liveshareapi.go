@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"time"
 
@@ -55,7 +56,7 @@ func liveShareView(rec liveshare.Record) shareView {
 	v := shareView{Share: metadb.Share{
 		ID: rec.ID, Name: rec.Name, Owner: rec.Owner, Folder: rec.Folder,
 		CreatedAt: rec.CreatedAt, PasswordHash: rec.PasswordHash,
-		PasswordGen: 1, Listing: rec.Listing, Media: rec.Media,
+		PasswordGen: rec.PasswordGen, Listing: rec.Listing, Media: rec.Media,
 		Entry: rec.Entry, ExpiresAt: rec.ExpiresAt, Visitors: rec.Visitors,
 	}, LiveShare: true}
 	for _, f := range rec.Files {
@@ -449,7 +450,22 @@ func readLiveShareBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 func toLiveFiles(in []liveShareFileInput) []liveshare.File {
 	out := make([]liveshare.File, 0, len(in))
 	for _, f := range in {
-		out = append(out, liveshare.File{Path: f.Path, Size: f.Size, Mime: f.Mime, MTime: f.MTime})
+		out = append(out, liveshare.File{Path: f.Path, Size: f.Size, Mime: liveShareMime(f.Mime), MTime: f.MTime})
 	}
 	return out
+}
+
+// liveShareMime is the type a live file is served under. A stored file's
+// type is the server's own detection; a live file's is the sharer's client's
+// word, so only a type that parses cleanly is kept and anything else serves
+// as a download, never as whatever a browser makes of it. An empty type
+// stays empty, which serveLiveShareFile already serves as a download.
+func liveShareMime(claimed string) string {
+	if claimed == "" {
+		return ""
+	}
+	if _, _, err := mime.ParseMediaType(claimed); err != nil {
+		return "application/octet-stream"
+	}
+	return claimed
 }
