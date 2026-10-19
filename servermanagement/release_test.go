@@ -1,6 +1,7 @@
 package servermanagement_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,7 +9,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -137,8 +140,59 @@ func checkManagementRelease(dir, version string, build int, keys []string) (skip
 		if strings.TrimSpace(string(sig)) != a.Signature {
 			return "", fmt.Errorf("%s.sig differs from the manifest's signature", a.Archive)
 		}
+		if key == "windows-amd64" {
+			if err := checkWindowsProgram(b, keys, newest.Build); err != nil {
+				return "", fmt.Errorf("%s: %v", a.Archive, err)
+			}
+		}
 	}
 	return "", nil
+}
+
+// firstSignedProgramBuild is the first build whose Windows archive carries
+// the program's own signature beside it, which the HyperDrop app checks
+// before it opens Server Management's scheme.
+const firstSignedProgramBuild = 14
+
+// checkWindowsProgram requires a Windows archive's hyperdrop-server-management.exe.sig
+// to verify over the program beside it under keys
+// (serversig.VerifyManagementProgram), and its presence from
+// firstSignedProgramBuild on.
+func checkWindowsProgram(archive []byte, keys []string, build int) error {
+	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return fmt.Errorf("not a zip: %v", err)
+	}
+	read := func(name string) ([]byte, bool, error) {
+		for _, f := range zr.File {
+			if f.Name != name {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return nil, true, err
+			}
+			defer rc.Close()
+			b, err := io.ReadAll(rc)
+			return b, true, err
+		}
+		return nil, false, nil
+	}
+	program, ok, err := read("hyperdrop-server-management.exe")
+	if err != nil || !ok {
+		return fmt.Errorf("holds no hyperdrop-server-management.exe: %v", err)
+	}
+	sig, ok, err := read("hyperdrop-server-management.exe.sig")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if build >= firstSignedProgramBuild {
+			return errors.New("holds no hyperdrop-server-management.exe.sig; release.sh signs the program with -management -sign <exe> -program")
+		}
+		return nil
+	}
+	return serversig.VerifyManagementProgram(keys, sig, program)
 }
 
 // record-archives.py is the release's manifest writer: every archive it
@@ -184,7 +238,10 @@ func TestTheReleaseManifestWriterRecordsSignatures(t *testing.T) {
 	}
 	for key, name := range names {
 		a := newest.Archives[key]
-		body := []byte("archive " + name)
+		body, err := os.ReadFile(filepath.Join(site, name))
+		if err != nil {
+			t.Fatal(err)
+		}
 		sum := sha256.Sum256(body)
 		if a.Archive != name || a.Length != int64(len(body)) || a.SHA256 != hex.EncodeToString(sum[:]) {
 			t.Fatalf("%s recorded as %+v", key, a)
@@ -246,6 +303,9 @@ func writeSignedArchives(t *testing.T, site string, names map[string]string) (ke
 			continue
 		}
 		body := []byte("archive " + name)
+		if key == "windows-amd64" {
+			body = windowsArchive(t, priv)
+		}
 		if err := os.WriteFile(filepath.Join(site, name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -356,5 +416,55 @@ func TestTheReleaseGuardHoldsTheFirstBuildToTheSameRules(t *testing.T) {
 	}
 	if _, err := checkManagementRelease(site, "1.0.0", 1, []string{}); err == nil {
 		t.Fatal("an unnotarized, unsigned build-1 release passed the guard")
+	}
+}
+
+// windowsArchive is a Windows standalone archive whose program carries its
+// own signature under priv, as release.sh packs it.
+func windowsArchive(t *testing.T, priv ed25519.PrivateKey, skip ...string) []byte {
+	t.Helper()
+	program := []byte("program bytes")
+	files := map[string][]byte{
+		"hyperdrop-server-management.exe":     program,
+		"hyperdrop-server-management.exe.sig": serversig.SignManagementProgram(priv, program),
+		"README.txt":                          []byte("readme\r\n"),
+	}
+	for _, name := range skip {
+		delete(files, name)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, b := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write(b)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// A Windows archive from firstSignedProgramBuild on carries a program
+// signature that verifies; one without it, or signed by another key, is
+// refused, and an earlier build's archive without it passes.
+func TestTheReleaseGuardChecksTheWindowsProgramSignature(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	keys := []string{base64.StdEncoding.EncodeToString(pub)}
+	if err := checkWindowsProgram(windowsArchive(t, priv), keys, 99); err != nil {
+		t.Fatalf("a signed program was refused: %v", err)
+	}
+	unsigned := windowsArchive(t, priv, "hyperdrop-server-management.exe.sig")
+	if err := checkWindowsProgram(unsigned, keys, firstSignedProgramBuild); err == nil {
+		t.Fatal("an unsigned program passed")
+	}
+	if err := checkWindowsProgram(unsigned, keys, firstSignedProgramBuild-1); err != nil {
+		t.Fatalf("an earlier build's unsigned program was refused: %v", err)
+	}
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	if err := checkWindowsProgram(windowsArchive(t, other), keys, 99); err == nil {
+		t.Fatal("a program signed by another key passed")
 	}
 }

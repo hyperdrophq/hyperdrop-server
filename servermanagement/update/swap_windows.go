@@ -30,8 +30,15 @@ func unpacked(stage string) (string, error) { return unpackedProgram(stage, arch
 
 // install renames the running program to <exe>.old, which Windows allows
 // while it runs but not deleting it, and the new one into place; Recover
-// removes the .old copy at the next start.
-func install(next, target string) error { return swapAside(next, target, false) }
+// removes the .old copy at the next start. The program's own signature
+// follows it (placeProgramSignature).
+func install(next, target string) error {
+	if err := swapAside(next, target, false); err != nil {
+		return err
+	}
+	placeProgramSignature(next+programSignatureSuffix, target+programSignatureSuffix)
+	return nil
+}
 
 // recoverFor is exe, or the program its .old copy belongs to.
 func recoverFor(exe string) string { return strings.TrimSuffix(exe, ".old") }

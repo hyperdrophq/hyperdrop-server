@@ -10,13 +10,12 @@ import (
 	"hyperdrop/core/serversig"
 )
 
-// TrustedKeys are the Server Management release public keys, base64 Ed25519. An
-// archive installs only when one of them signed it. The private half lives on
-// the release Mac (serversig.DefaultManagementKeyPath) and is separate from the
-// server binaries' key.
-var TrustedKeys = []string{
-	"mPHXBvtcFFpOzM9yIUwKMBjlLWAtwkg4ACp9j0zgozM=",
-}
+// TrustedKeys are the Server Management release public keys
+// (serversig.ManagementKeys), base64 Ed25519. An archive installs only when one
+// of them signed it. The private half lives on the release Mac
+// (serversig.DefaultManagementKeyPath) and is separate from the server
+// binaries' key.
+var TrustedKeys = serversig.ManagementKeys
 
 // ErrSignature is every refusal Verify answers.
 var ErrSignature = errors.New("the Server Management archive's signature does not verify")

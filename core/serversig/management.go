@@ -32,6 +32,14 @@ import (
 // ManagementHeader is the first line of a Server Management archive's statement.
 const ManagementHeader = "hyperdrop-server-management"
 
+// ManagementKeys are the Server Management release public keys, base64
+// Ed25519: servermanagement/update installs an archive, and the Windows app
+// launches a program, only when one of them signed it. The private half lives
+// on the release Mac (DefaultManagementKeyPath).
+var ManagementKeys = []string{
+	"mPHXBvtcFFpOzM9yIUwKMBjlLWAtwkg4ACp9j0zgozM=",
+}
+
 // ManagementKeyEnv names a Server Management signing key file other than
 // DefaultManagementKeyPath's.
 const ManagementKeyEnv = "HYPERDROP_SERVER_MANAGEMENT_SIGNING_KEY"
