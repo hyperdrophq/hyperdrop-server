@@ -17,7 +17,7 @@ func TestTheIconCarriesNoScriptAndMatchesTheSiteCopy(t *testing.T) {
 		embedded []byte
 		site     string
 	}{
-		{iconSVG, "../../../website/icon.svg"},
+		{iconSVG, "../../../website/favicon.svg"},
 		{iconICO, "../../../website/favicon.ico"},
 	} {
 		published, err := os.ReadFile(pair.site)

@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-label="HyperDrop">
-  <!-- HyperDrop's mark, edge to edge: a #712dff square and the white glyph.
-       The macOS, iOS, Android, Windows and Linux app icons are this drawing.
-       The menu-bar and tray icons are the glyph alone
-       (com.gethyperdrop.app-symbolic.svg). -->
-  <rect width="640" height="640" fill="#712dff"/>
-  <path fill="#fff" d="M416.82 187.3L510.1 187.3L566.7 274.18L416.5 452.7L291.87 452.7L318.01 421.52L401.98 421.52L527.95 271.81L493.2 218.48L431.4 218.48L364.46 298.68L254.51 298.68L280.93 267.5L349.87 267.5Z"/>
-  <path fill="#fff" d="M223.5 187.3L348.13 187.3L322.06 218.48L238.02 218.48L112.05 368.19L146.8 421.52L208.6 421.52L275.54 341.32L385.38 341.32L359.11 372.5L290.13 372.5L223.18 452.7L129.9 452.7L73.3 365.82Z"/>
-</svg>

@@ -10,11 +10,12 @@ import (
 )
 
 // The tab mark for the pages this server draws, byte for byte the copy the
-// public site publishes (website/icon.svg and website/favicon.ico;
-// TestTheIconMatchesTheSiteCopy pins them equal). The server is its own Go
-// module, so it cannot embed across the repository and carries its own.
+// public site publishes (website/favicon.svg, served here at /icon.svg, and
+// website/favicon.ico; TestTheIconCarriesNoScriptAndMatchesTheSiteCopy pins them
+// equal). The server is its own Go module, so it cannot embed across the
+// repository and carries its own.
 var (
-	//go:embed icon.svg
+	//go:embed favicon.svg
 	iconSVG []byte
 	//go:embed favicon.ico
 	iconICO []byte
