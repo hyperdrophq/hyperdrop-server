@@ -114,6 +114,23 @@ func TestMeReportsUsage(t *testing.T) {
 	}
 }
 
+// A wrong current password is refused with the code every client words as
+// "That is not your password", on each route that asks for it.
+func TestAWrongCurrentPasswordIsCodedWrongPassword(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	tok := seedUser(t, um, "alice")
+	for _, c := range []struct{ method, path, body string }{
+		{"PATCH", "/api/me/password", `{"currentPassword":"nope","password":"brand-new"}`},
+		{"POST", "/api/me/totp", `{"currentPassword":"nope"}`},
+	} {
+		rec := doReq(t, h, c.method, c.path, tok, c.body)
+		if rec.Code != 401 || !strings.Contains(rec.Body.String(), `"code":"wrong-password"`) ||
+			!strings.Contains(rec.Body.String(), "the current password is wrong") {
+			t.Fatalf("%s %s: %d %s", c.method, c.path, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestChangePasswordRevokesTokens(t *testing.T) {
 	h, um, _ := newMultiUserAPI(t)
 	tok := seedUser(t, um, "alice")

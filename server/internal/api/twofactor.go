@@ -55,7 +55,7 @@ func (h *handler) requireCurrentPassword(w http.ResponseWriter, name, password s
 	_, err := h.db.Authenticate(name, password)
 	<-bcryptSem
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "the current password is wrong")
+		writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "the current password is wrong")
 		return false
 	}
 	return true
