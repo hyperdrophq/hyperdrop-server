@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"reflect"
 	"strings"
@@ -146,5 +147,21 @@ func TestRouteURLMapsEveryDoor(t *testing.T) {
 	want := []flow.Kind{flow.Fresh, flow.Synology, flow.Recover, flow.Remove}
 	if !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("%v", kinds)
+	}
+}
+
+func TestEveryRunNamesItsProgramAsTheSchemeHandler(t *testing.T) {
+	var asked []string
+	register := func(exe string) (bool, error) { asked = append(asked, exe); return true, nil }
+	var stderr strings.Builder
+	registerScheme(`C:\Tools\hyperdrop-server-management.exe`, register, &stderr)
+	registerScheme("", register, &stderr)
+	registerScheme(`C:\Tools\hyperdrop-server-management.exe.old`, register, &stderr)
+	if !reflect.DeepEqual(asked, []string{`C:\Tools\hyperdrop-server-management.exe`}) || stderr.Len() != 0 {
+		t.Fatalf("asked %q, stderr %q", asked, stderr.String())
+	}
+	registerScheme(`C:\Tools\hyperdrop-server-management.exe`, func(string) (bool, error) { return false, errors.New("access denied") }, &stderr)
+	if !strings.Contains(stderr.String(), "could not register the hyperdrop-server-management: scheme: access denied") {
+		t.Fatalf("stderr %q", stderr.String())
 	}
 }

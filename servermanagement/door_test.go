@@ -17,6 +17,16 @@ func TestParseDoor(t *testing.T) {
 			t.Errorf("%q must be refused", raw)
 		}
 	}
+	// Windows' shell hands the registered program the URL with a slash
+	// before the query; the door is the same.
+	d, err = ParseDoor("hyperdrop-server-management://remove/?host=203.0.113.9")
+	if err != nil || d.Flow != "remove" || d.Launch["host"] != "203.0.113.9" {
+		t.Fatalf("Windows' spelling: %+v %v", d, err)
+	}
+	d, err = ParseDoor("hyperdrop-server-management://recover/?host=h&account=a%2Bb")
+	if err != nil || d.Flow != "recover" || d.Launch["host"] != "h" || d.Launch["account"] != "a+b" {
+		t.Fatalf("Windows' spelling: %+v %v", d, err)
+	}
 	d, _ = ParseDoor("hyperdrop-server-management://setup?host=x&junk=y")
 	if _, ok := d.Launch["junk"]; ok {
 		t.Fatal("unknown query keys are dropped")

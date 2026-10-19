@@ -23,6 +23,7 @@ import (
 	"hyperdrop/servermanagement/cli"
 	"hyperdrop/servermanagement/jobs"
 	"hyperdrop/servermanagement/native"
+	"hyperdrop/servermanagement/scheme"
 	"hyperdrop/servermanagement/servers"
 	"hyperdrop/servermanagement/update"
 	"hyperdrop/servermanagement/window"
@@ -74,6 +75,7 @@ func route(args []string) bool {
 // (cli.JobWindow), over the runners the MCP server uses, and is refused
 // before it dials on a machine where no window can open.
 func runCLI(args []string, exe string) int {
+	registerScheme(exe, scheme.RegisterThisUser, os.Stderr)
 	home, configDir, err := configPaths()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -98,6 +100,21 @@ func runCLI(args []string, exe string) int {
 		window.OpenInBrowser, window.CanOpenScheme("hyperdrop"),
 		func() bool { return jobs.CanOpenWindow(runtime.GOOS, os.Getenv, exec.LookPath) })
 	return cli.Run(ctx, actions, list, env, args)
+}
+
+// registerScheme names exe as this user's hyperdrop-server-management:
+// handler through register (scheme.RegisterThisUser, which writes only on
+// Windows and only when the registry names another path), so the desktop
+// app's Remove and "Can't get a code?" reach this program. A failure is a
+// line on stderr: the run goes on, and the app then shows Server
+// Management's steps instead.
+func registerScheme(exe string, register func(string) (bool, error), stderr io.Writer) {
+	if !scheme.Registrable(exe) {
+		return
+	}
+	if _, err := register(exe); err != nil {
+		fmt.Fprintf(stderr, "could not register the %s: scheme: %v\n", servermanagement.Scheme, err)
+	}
 }
 
 // usageText is the window's own --help: its flags and, one line each, the
@@ -192,6 +209,7 @@ func runGUI(args []string, exe string) {
 		fmt.Printf("%s %d\n", servermanagement.Version, servermanagement.Build)
 		return
 	}
+	registerScheme(exe, scheme.RegisterThisUser, os.Stderr)
 	home, configDir, err := configPaths()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
