@@ -32,16 +32,38 @@
         "type": "textfield",
         "desc": "Fill in one. Free address: a name like alice becomes alice.hyperdrop.link, no DNS setup. Or your own domain, like share.example.com: create its two DNS records first (Server Management shows them).",
         "subitems": [
-          {"key": "wizard_ddns_name", "desc": "Free address"},
-          {"key": "wizard_domain", "desc": "Or your own domain"}
+          {
+            "key": "wizard_ddns_name",
+            "desc": "Free address",
+            "validator": {
+              "regex": {"expr": "/^([a-z0-9][a-z0-9-]{3,30}[a-z0-9])?$/", "error_text": "5-32 lowercase letters, digits and hyphens, for example alice."}
+            }
+          },
+          {
+            "key": "wizard_domain",
+            "desc": "Or your own domain",
+            "validator": {
+              "regex": {"expr": "/^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+)?$/", "error_text": "A domain name, for example share.example.com."}
+            }
+          }
         ]
       },
       {
         "type": "textfield",
         "desc": "Listen ports on this NAS. On your router, forward port 443 to the HTTPS port, and port 80 to the HTTP port for a Free address. Ports already used by DSM or another device: gethyperdrop.com/docs/reverse-proxy/",
         "subitems": [
-          {"key": "wizard_http_port", "desc": "HTTP port", "defaultValue": "5080"},
-          {"key": "wizard_https_port", "desc": "HTTPS port", "defaultValue": "5443"}
+          {
+            "key": "wizard_http_port",
+            "desc": "HTTP port",
+            "defaultValue": "5080",
+            "validator": {"regex": {"expr": "/^[1-9][0-9]{0,4}$/", "error_text": "A port number from 1 to 65535."}}
+          },
+          {
+            "key": "wizard_https_port",
+            "desc": "HTTPS port",
+            "defaultValue": "5443",
+            "validator": {"regex": {"expr": "/^[1-9][0-9]{0,4}$/", "error_text": "A port number from 1 to 65535."}}
+          }
         ]
       },
       {
