@@ -234,7 +234,7 @@ func (db *DB) ClaimDeviceLink(secret, label, platform, addr string, now time.Tim
 		_, err = tx.Exec(`UPDATE device_links SET state = ?, expires_at = ?, claim_id = ?, claim_poll_hash = ?,
 			claim_label = ?, claim_platform = ?, claim_number = ?, claim_same_addr = ?, claimed_at = ? WHERE id = ?`,
 			linkClaimed, toNS(now.Add(deviceLinkClaimTTL)), claim.ClaimID, TokenHash(claim.PollSecret),
-			label, platform, claim.Number, TokenHash(addr) == r.mintedAddr, toNS(now), r.ID)
+			clampLabel(label), platform, claim.Number, TokenHash(addr) == r.mintedAddr, toNS(now), r.ID)
 		return err
 	})
 	if err == nil && burned {
@@ -315,7 +315,7 @@ func (db *DB) SpendDeviceLink(claimID, pollSecret string, now time.Time) (u User
 		if !u.Active(now) {
 			return ErrInactive
 		}
-		if token, err = insertToken(tx, r.Username, r.ClaimLabel, now); err != nil {
+		if token, err = insertToken(tx, r.Username, r.ClaimLabel, now, r.MintedByToken); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE tokens SET via_token = ? WHERE sha256 = ?`, r.MintedByToken, TokenHash(token)); err != nil {

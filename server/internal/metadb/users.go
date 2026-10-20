@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -417,19 +419,78 @@ func (db *DB) SetPasswordKeepingTokens(name, password string) error {
 	return db.write(func(tx *sql.Tx) error { return setPassword(tx, name, password, false) })
 }
 
+// MaxTokensPerAccount bounds an account's device tokens. Past it a mint
+// signs out the account's least recently used devices, so a loop of logins
+// cannot grow the database without bound or slow every request the account
+// makes, each of which reads all its tokens. A variable so a test can lower
+// it.
+var MaxTokensPerAccount = 200
+
+// MaxLabelBytes bounds a device label; a longer one is cut at a character
+// boundary.
+const MaxLabelBytes = 128
+
+// clampLabel cuts label to MaxLabelBytes without splitting a character.
+func clampLabel(label string) string {
+	if len(label) <= MaxLabelBytes {
+		return label
+	}
+	cut := MaxLabelBytes
+	for cut > 0 && !utf8.RuneStart(label[cut]) {
+		cut--
+	}
+	return label[:cut]
+}
+
 // insertToken stores a new device token and answers the raw credential, the
 // only moment it exists. The id is a global primary key, so it is wide enough
-// that two mints cannot collide.
-func insertToken(tx *sql.Tx, name, label string, now time.Time) (string, error) {
-	return insertTokenCreatedAt(tx, name, label, secs(now))
+// that two mints cannot collide. keep names tokens the account's trim must
+// not sign out (trimTokens).
+func insertToken(tx *sql.Tx, name, label string, now time.Time, keep ...string) (string, error) {
+	return insertTokenCreatedAt(tx, name, label, secs(now), keep...)
 }
 
 // insertTokenCreatedAt is insertToken recording createdAt verbatim.
-func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time) (string, error) {
-	raw := "hd_u_" + randomHex(32)
-	_, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
-		randomHex(8), name, TokenHash(raw), label, toNS(createdAt))
-	return raw, err
+func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time, keep ...string) (string, error) {
+	raw, id := "hd_u_"+randomHex(32), randomHex(8)
+	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
+		id, name, TokenHash(raw), clampLabel(label), toNS(createdAt)); err != nil {
+		return "", err
+	}
+	return raw, trimTokens(tx, name, append(keep, id))
+}
+
+// trimTokens signs out the account's least recently used tokens past
+// MaxTokensPerAccount, never one keep names.
+func trimTokens(tx *sql.Tx, name string, keep []string) error {
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ?`, name).Scan(&n); err != nil {
+		return err
+	}
+	if n <= MaxTokensPerAccount {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT id FROM tokens WHERE username = ? ORDER BY coalesce(last_used_at, created_at), id`, name)
+	if err != nil {
+		return err
+	}
+	ids, err := scanStrings(rows)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if n <= MaxTokensPerAccount {
+			break
+		}
+		if slices.Contains(keep, id) {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM tokens WHERE id = ?`, id); err != nil {
+			return err
+		}
+		n--
+	}
+	return nil
 }
 
 func (db *DB) MintToken(name, label string) (raw string, err error) {

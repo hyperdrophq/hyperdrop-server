@@ -31,6 +31,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 // additiveObjects run after additiveColumns; each is idempotent.
 var additiveObjects = []string{
 	`CREATE INDEX IF NOT EXISTS tokens_push ON tokens(username) WHERE push_handle IS NOT NULL`,
+	`CREATE INDEX IF NOT EXISTS tokens_user ON tokens(username, created_at, id)`,
 	`CREATE INDEX IF NOT EXISTS files_committed ON files(share_id, committed_at) WHERE pending = 0`,
 	`CREATE TABLE IF NOT EXISTS push_state (owner TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (owner, kind)) STRICT, WITHOUT ROWID`,
