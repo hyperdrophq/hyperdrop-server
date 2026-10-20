@@ -21,11 +21,21 @@ const (
 	pwBlockFor   = 12 * time.Hour
 )
 
-// pwMaxKeys bounds the limiter's map. Past it a new key takes the place of a
-// sampled entry that carries the least (never a blocked one or one with an
-// attempt in flight), or is refused when the sample holds none, so a stranger
-// rotating addresses cannot grow the map without bound. pwPruneEvery is how
-// often stale entries are swept, whatever the map's size.
+// pwMaxKeys bounds the limiter's address keys. Past it a new address takes
+// the place of a sampled entry: the one carrying the fewest live failures,
+// or, when every sampled entry is blocked, the one whose block ends soonest,
+// never one with an attempt in flight. When every sampled entry has one in
+// flight, the new address is admitted untracked. A key is never refused for
+// capacity: a stranger who fills the map with blocked addresses, which a
+// malformed device-link secret does at no cost, must not lock every other
+// address out, and every address it adds past the bound costs it an entry it
+// already blocked. pwPruneEvery is how often stale entries are swept,
+// whatever the map's size.
+//
+// An account's keys (totp:, account:) are not counted against the bound
+// and are never evicted: they are made only for an account the caller
+// proved the password of, or holds a token for, so there are at most as
+// many as there are accounts.
 const (
 	pwMaxKeys    = 1 << 16
 	pwEvictProbe = 8
@@ -58,12 +68,27 @@ type pwAttempts struct {
 
 type pwLimiter struct {
 	mu        sync.Mutex
-	byKey     map[string]*pwAttempts
+	byKey     map[string]*pwAttempts // address keys, bounded by pwMaxKeys
+	accounts  map[string]*pwAttempts // account keys, one per account at most
 	lastPrune time.Time
 }
 
 func newPWLimiter() *pwLimiter {
-	return &pwLimiter{byKey: make(map[string]*pwAttempts)}
+	return &pwLimiter{byKey: make(map[string]*pwAttempts), accounts: make(map[string]*pwAttempts)}
+}
+
+// isAccountKey reports whether key names an account (totpLoginKey,
+// stepUpAccountKey) rather than an address.
+func isAccountKey(key string) bool {
+	return strings.HasPrefix(key, "totp:") || strings.HasPrefix(key, "account:")
+}
+
+// entries is the map key lives in. Runs under l.mu.
+func (l *pwLimiter) entries(key string) map[string]*pwAttempts {
+	if isAccountKey(key) {
+		return l.accounts
+	}
+	return l.byKey
 }
 
 // live counts the failures inside the window at now.
@@ -83,9 +108,10 @@ func (a *pwAttempts) stale(now time.Time) bool {
 }
 
 // pwAttempt is one admitted guess. Exactly one of failed, succeeded or
-// abandon settles it; until then it holds one of each key's guesses, so a
-// burst sent at once can never have more guesses checked than the key has
-// left.
+// abandon settles it; until then it holds one of each tracked key's
+// guesses, so a burst sent at once can never have more guesses checked than
+// the key has left. keys holds the tracked keys only: an address admitted
+// untracked counts nothing.
 type pwAttempt struct {
 	l    *pwLimiter
 	keys []string
@@ -95,20 +121,22 @@ type pwAttempt struct {
 
 // admit reserves one guess under every key, or none: a key that is blocked,
 // or whose remaining guesses are all held by attempts in flight, refuses the
-// attempt and reports when to retry.
+// attempt and reports when to retry. Capacity never refuses (pwMaxKeys).
 func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if now.Sub(l.lastPrune) >= pwPruneEvery {
-		for k, a := range l.byKey {
-			if a.stale(now) {
-				delete(l.byKey, k)
+		for _, m := range []map[string]*pwAttempts{l.byKey, l.accounts} {
+			for k, a := range m {
+				if a.stale(now) {
+					delete(m, k)
+				}
 			}
 		}
 		l.lastPrune = now
 	}
 	for _, k := range keys {
-		a, ok := l.byKey[k]
+		a, ok := l.entries(k)[k]
 		if !ok {
 			continue
 		}
@@ -122,38 +150,51 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 			return nil, now.Add(pwBusyRetry), false
 		}
 	}
-	for i, k := range keys {
-		a := l.byKey[k]
+	tracked := make([]string, 0, len(keys))
+	for _, k := range keys {
+		m := l.entries(k)
+		a := m[k]
 		if a == nil {
-			if len(l.byKey) >= pwMaxKeys && !l.evictOne(now) {
-				for _, back := range keys[:i] {
-					l.release(back)
-				}
-				return nil, now.Add(pwPruneEvery), false
+			if !isAccountKey(k) && len(m) >= pwMaxKeys && !l.evictOne(now) {
+				continue
 			}
 			a = &pwAttempts{}
-			l.byKey[k] = a
+			m[k] = a
 		}
 		a.inFlight++
+		tracked = append(tracked, k)
 	}
-	return &pwAttempt{l: l, keys: keys, now: now}, time.Time{}, true
+	return &pwAttempt{l: l, keys: tracked, now: now}, time.Time{}, true
 }
 
-// evictOne drops the sampled entry that carries the least: the fewest live
-// failures, never one blocked or with an attempt in flight. It reports false
-// when the sample holds no such entry. Runs under l.mu.
+// evictOne drops one sampled address entry, never one with an attempt in
+// flight: the one with the fewest live failures among those not blocked,
+// or, when every candidate is blocked, the one whose block ends soonest. It
+// reports false when every sampled entry has an attempt in flight. Runs
+// under l.mu.
 func (l *pwLimiter) evictOne(now time.Time) bool {
-	victim, least, seen := "", pwFailLimit, 0
+	open, least := "", pwFailLimit+1
+	blocked, soonest := "", time.Time{}
+	seen := 0
 	for k, a := range l.byKey {
 		if seen++; seen > pwEvictProbe {
 			break
 		}
-		if a.inFlight > 0 || now.Before(a.blockedUntil) {
-			continue
+		switch {
+		case a.inFlight > 0:
+		case now.Before(a.blockedUntil):
+			if blocked == "" || a.blockedUntil.Before(soonest) {
+				blocked, soonest = k, a.blockedUntil
+			}
+		default:
+			if n := a.live(now); n < least {
+				open, least = k, n
+			}
 		}
-		if n := a.live(now); n < least {
-			victim, least = k, n
-		}
+	}
+	victim := open
+	if victim == "" {
+		victim = blocked
 	}
 	if victim == "" {
 		return false
@@ -165,7 +206,8 @@ func (l *pwLimiter) evictOne(now time.Time) bool {
 // release returns one in-flight guess of key, dropping an entry left with
 // nothing to say. Runs under l.mu.
 func (l *pwLimiter) release(key string) {
-	a := l.byKey[key]
+	m := l.entries(key)
+	a := m[key]
 	if a == nil {
 		return
 	}
@@ -173,7 +215,7 @@ func (l *pwLimiter) release(key string) {
 		a.inFlight--
 	}
 	if a.inFlight == 0 && a.blockedUntil.IsZero() && len(a.failures) == 0 {
-		delete(l.byKey, key)
+		delete(m, key)
 	}
 }
 
@@ -185,7 +227,7 @@ func (a *pwAttempt) extend(key string) (time.Time, bool) {
 		return until, false
 	}
 	more.done = true
-	a.keys = append(a.keys, key)
+	a.keys = append(a.keys, more.keys...)
 	return time.Time{}, true
 }
 
@@ -202,10 +244,9 @@ func (a *pwAttempt) failed(target string) (time.Time, bool) {
 	target = strings.Clone(target[:min(len(target), pwTargetMax)])
 	var until time.Time
 	for _, k := range a.keys {
-		e := l.byKey[k]
+		e := l.entries(k)[k]
 		if e == nil {
-			e = &pwAttempts{inFlight: 1}
-			l.byKey[k] = e
+			continue
 		}
 		e.inFlight--
 		kept := e.failures[:0]
@@ -239,7 +280,7 @@ func (a *pwAttempt) succeeded(target string) {
 	}
 	a.done = true
 	for _, k := range a.keys {
-		if e := l.byKey[k]; e != nil {
+		if e := l.entries(k)[k]; e != nil {
 			kept := e.failures[:0]
 			for _, f := range e.failures {
 				if f.target != target {

@@ -72,7 +72,7 @@ func TestAFreshDeviceCannotMintALink(t *testing.T) {
 		}
 	}
 	hd.limits.login.mu.Lock()
-	counted := len(hd.limits.login.byKey)
+	counted := len(hd.limits.login.byKey) + len(hd.limits.login.accounts)
 	hd.limits.login.mu.Unlock()
 	if counted != 0 {
 		t.Fatalf("the refused mints counted %d lockout entries, want none", counted)
@@ -420,7 +420,7 @@ func TestAPendingPollCountsNothing(t *testing.T) {
 		}
 	}
 	hd.limits.login.mu.Lock()
-	counted := len(hd.limits.login.byKey)
+	counted := len(hd.limits.login.byKey) + len(hd.limits.login.accounts)
 	hd.limits.login.mu.Unlock()
 	if counted != 0 {
 		t.Fatalf("the claim and pending polls counted %d lockout entries, want none", counted)

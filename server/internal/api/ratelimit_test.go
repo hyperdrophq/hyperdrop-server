@@ -213,7 +213,8 @@ func TestPWLimiterPrunesStaleEntries(t *testing.T) {
 }
 
 // The map is bounded: past pwMaxKeys a new key takes the place of an entry
-// carrying the least, and a blocked entry is never the one evicted.
+// carrying the least, and a blocked entry is evicted only when the sample
+// holds nothing else.
 func TestPWLimiterMapIsBounded(t *testing.T) {
 	l := newPWLimiter()
 	t0 := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
@@ -234,6 +235,110 @@ func TestPWLimiterMapIsBounded(t *testing.T) {
 	}
 	if !blocked(l, t0, "victim") {
 		t.Fatal("a blocked entry was evicted")
+	}
+}
+
+// fillBlocked adds n blocked address entries the cheapest way a stranger
+// can: ten malformed device-link secrets from each of n /64s.
+func fillBlocked(t *testing.T, l *pwLimiter, now time.Time, n int) {
+	t.Helper()
+	for i := range n {
+		k := fmt.Sprintf("2001:db8:%x:%x::/64", i>>8, i&0xff)
+		for range pwFailLimit {
+			guess(t, l, now, deviceLinkTarget, k)
+		}
+	}
+}
+
+// A map full of blocked addresses refuses no other address: a new one takes
+// the place of a blocked entry, is counted like any other, and the map stays
+// bounded.
+func TestAFullLimiterOfBlockedAddressesAdmitsANewOne(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	fillBlocked(t, l, t0, pwMaxKeys)
+	later := t0.Add(10 * time.Minute)
+	for i := range 100 {
+		if blocked(l, later, fmt.Sprintf("198.51.100.%d", i)) {
+			t.Fatalf("new address %d refused by a full map", i)
+		}
+	}
+	const ip = "203.0.113.9"
+	for range pwFailLimit {
+		guess(t, l, later, "admin", ip)
+	}
+	if !blocked(l, later, ip) {
+		t.Fatal("a new address admitted into a full map was not counted")
+	}
+	l.mu.Lock()
+	n := len(l.byKey)
+	l.mu.Unlock()
+	if n > pwMaxKeys {
+		t.Fatalf("the map holds %d keys, bound %d", n, pwMaxKeys)
+	}
+}
+
+// An account's keys are never refused for capacity: the owner who signs in
+// with the right password, or steps up, from an address already counted,
+// gets past a map full of a stranger's blocked addresses.
+func TestAnAccountKeyIsNeverRefusedForCapacity(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	const ip = "203.0.113.9"
+	guess(t, l, t0, "admin", ip)
+	fillBlocked(t, l, t0, pwMaxKeys-1)
+	later := t0.Add(10 * time.Minute)
+	att, _, ok := l.admit(later, ip)
+	if !ok {
+		t.Fatal("a counted address refused by a full map")
+	}
+	if _, ok := att.extend(totpLoginKey("admin")); !ok {
+		t.Fatal("the sign-in's account key refused by a full map")
+	}
+	att.succeeded("admin")
+	if blocked(l, later, "198.51.100.4", stepUpAccountKey("admin")) {
+		t.Fatal("a step-up's account key refused by a full map")
+	}
+}
+
+// When every sampled entry has an attempt in flight there is nothing to
+// evict, and the new address is admitted untracked rather than refused.
+func TestAFullLimiterOfAttemptsInFlightAdmitsUntracked(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	for i := range pwMaxKeys {
+		if _, _, ok := l.admit(t0, fmt.Sprintf("k%d", i)); !ok {
+			t.Fatal("fill refused")
+		}
+	}
+	for range pwFailLimit + 1 {
+		guess(t, l, t0, "admin", "203.0.113.9")
+	}
+	l.mu.Lock()
+	n := len(l.byKey)
+	l.mu.Unlock()
+	if n > pwMaxKeys {
+		t.Fatalf("the map holds %d keys, bound %d", n, pwMaxKeys)
+	}
+}
+
+// With every sampled entry blocked, the one evicted is the one whose block
+// ends soonest.
+func TestAFullLimiterEvictsTheBlockEndingSoonest(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	for i := range pwEvictProbe {
+		for range pwFailLimit {
+			guess(t, l, t0.Add(time.Duration(i)*time.Minute), "admin", fmt.Sprintf("k%d", i))
+		}
+	}
+	l.mu.Lock()
+	ok := l.evictOne(t0.Add(time.Hour))
+	_, kept := l.byKey["k0"]
+	n := len(l.byKey)
+	l.mu.Unlock()
+	if !ok || kept || n != pwEvictProbe-1 {
+		t.Fatalf("evicted %v, k0 kept %v, %d left; want k0 evicted", ok, kept, n)
 	}
 }
 
