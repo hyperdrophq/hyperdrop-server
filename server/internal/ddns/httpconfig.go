@@ -61,13 +61,31 @@ func (e *RequestFailure) Error() string {
 	return fmt.Sprintf("DDNS request %d: %s (HTTP %d)", e.Step, e.Code, e.Status)
 }
 
+// reservedDestinations are the ranges a recipe never dials beyond what
+// IsGlobalUnicast and the private, loopback and link-local checks refuse:
+// this-network, CGNAT, the IETF protocol block, the documentation and
+// benchmarking ranges, and class E. Stricter than IsPublicIPv4, which takes
+// the documentation ranges as a test server's HYPERDROP_IP: nothing real
+// answers there, so no recipe has a reason to dial one.
+var reservedDestinations = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	cgnat,
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
 func publicAddress(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 		return false
 	}
-	for _, p := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32"} {
-		if netip.MustParsePrefix(p).Contains(ip) {
+	for _, p := range reservedDestinations {
+		if p.Contains(ip) {
 			return false
 		}
 	}
