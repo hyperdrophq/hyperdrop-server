@@ -748,7 +748,7 @@ func main() {
 	// and carried in GET /api/ddns: the server still boots and serves over
 	// its IP, it simply does not hold the name it was asked to.
 	if bc.DDNSName != "" && (dom.Current() == "" || domainName == ddns.FQDN(bc.DDNSName)) {
-		if err := updater.Take(context.Background(), bc.DDNSName, fs.ServerID()); err != nil {
+		if err := bootTake(ctx, updater, bc.DDNSName, fs.ServerID(), bootTakeLimit); err != nil {
 			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
 		}
 	}
@@ -1066,6 +1066,21 @@ func main() {
 	serveUntilShutdown(ctx, mux.Drain,
 		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},
 		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
+}
+
+// bootTakeLimit bounds the free-name claim that runs before the listeners
+// bind, well inside the 90 s health windows of the updater and the
+// provisioner.
+const bootTakeLimit = 30 * time.Second
+
+// bootTake is the boot's attempt at the free name: Take under ctx (the signal
+// context, so a stop during boot is not held up by the names service) and at
+// most limit. A claim cut short stays pending in the store, and the update
+// loop finishes it like any other pending claim.
+func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return updater.Take(ctx, name, serverID)
 }
 
 // redirectToHTTPS is port 80's answer to everything but health, the

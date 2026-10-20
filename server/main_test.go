@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"database/sql"
 	"errors"
@@ -594,5 +595,36 @@ func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
 		if got := redirect(host); got != want {
 			t.Errorf("Host %q: %q, want %q", host, got, want)
 		}
+	}
+}
+
+// A names service that never answers holds the boot for the limit at most,
+// and the claim it cut short stays pending for the update loop to finish.
+func TestTheBootClaimIsBounded(t *testing.T) {
+	release := make(chan struct{})
+	names := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer names.Close()
+	defer close(release)
+	store, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &ddns.Client{BaseURL: names.URL}
+	updater := ddns.NewUpdater(store, client, func(context.Context) (string, bool) { return "", false })
+	start := time.Now()
+	err = bootTake(context.Background(), updater, "alice", "server-id", 200*time.Millisecond)
+	if err == nil {
+		t.Fatal("a claim the names service never answered succeeded")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the boot claim took %v, want about the 200 ms limit", took)
+	}
+	if st := store.Snapshot(); !st.Pending || st.Name != "alice" {
+		t.Fatalf("state after the cut-short claim = %+v, want alice pending", st)
 	}
 }
