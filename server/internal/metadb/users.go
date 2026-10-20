@@ -64,6 +64,10 @@ type Settings struct {
 	ClearAccountExpiry bool
 	SourceRoots        *[]string
 	Role               *string
+	// Password sets a new password, which signs out every device and clears
+	// the account's invite (setPassword), in the transaction that applies
+	// the rest, so an edit that cannot set it changes nothing.
+	Password *string
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
@@ -204,6 +208,9 @@ func applySettings(tx *sql.Tx, name string, s Settings) error {
 				return err
 			}
 		}
+	}
+	if s.Password != nil {
+		return setPassword(tx, name, *s.Password, true)
 	}
 	return nil
 }

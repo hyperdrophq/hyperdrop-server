@@ -324,6 +324,12 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "password is required")
 		return
 	}
+	// Measured before the step-up, which spends the code: a refused password
+	// must leave the caller holding a code the server has not accepted.
+	if err := checkChosenPassword(req.Password); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	signOutOthers := req.SignOutOthers == nil || *req.SignOutOthers
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return

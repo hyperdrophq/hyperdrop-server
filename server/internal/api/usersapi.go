@@ -60,6 +60,26 @@ type userSettingsReq struct {
 // errBadRole is the 400 a role outside the two known ones earns.
 var errBadRole = refuse(http.StatusBadRequest, "bad-role", `role must be "admin" or "user"`)
 
+// minPasswordBytes and maxPasswordBytes bound a password a person chooses
+// (a new account's, an admin setting one, a password change). bcrypt reads
+// at most 72 bytes and refuses more. A password already set is never
+// measured: an account whose password predates the rule signs in as before.
+const (
+	minPasswordBytes = 8
+	maxPasswordBytes = 72
+)
+
+// checkChosenPassword refuses a chosen password outside the bounds.
+func checkChosenPassword(pw string) error {
+	switch {
+	case len(pw) < minPasswordBytes:
+		return refuse(http.StatusBadRequest, "password-too-short", "a password needs at least 8 characters")
+	case len(pw) > maxPasswordBytes:
+		return refuse(http.StatusBadRequest, "password-too-long", "a password can be at most 72 bytes long")
+	}
+	return nil
+}
+
 // settings validates the request into the rows' form, refusing with a 400.
 func (r userSettingsReq) settings() (metadb.Settings, error) {
 	if r.Role != nil && !metadb.ValidRole(*r.Role) {
@@ -152,6 +172,12 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
 	}
+	if req.Password != "" {
+		if err := checkChosenPassword(req.Password); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
 	role := metadb.RoleUser
 	if req.Role != nil {
 		role = *req.Role
@@ -229,6 +255,12 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "send either resetPassword or password, not both")
 		return
 	}
+	if req.Password != "" {
+		if err := checkChosenPassword(req.Password); err != nil {
+			writeRefusal(w, err)
+			return
+		}
+	}
 	s, err := req.settings()
 	if err != nil {
 		writeRefusal(w, err)
@@ -267,6 +299,15 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if stepUp && !h.requireStepUp(w, r, req.stepUpCreds) {
 		return
 	}
+	// The password is set in the transaction that applies the settings, so
+	// an edit is applied whole or not at all.
+	password := req.Password
+	if req.ResetPassword {
+		password = metadb.GeneratePassword()
+	}
+	if password != "" {
+		s.Password = &password
+	}
 	u, err := h.db.UpdateUserAccess(name, s, flips)
 	if err != nil {
 		writeRefusal(w, err)
@@ -274,17 +315,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"user": h.toUserOut(u)}
 	if req.ResetPassword {
-		password := metadb.GeneratePassword()
-		if err := h.db.SetPassword(name, password); err != nil {
-			writeRefusal(w, err)
-			return
-		}
 		out["password"] = password
-	} else if req.Password != "" {
-		if err := h.db.SetPassword(name, req.Password); err != nil {
-			writeRefusal(w, err)
-			return
-		}
 	}
 	// A new password is a new invite: the one-time link the admin sends
 	// beside it. Minted after the password is set, since setting one clears
