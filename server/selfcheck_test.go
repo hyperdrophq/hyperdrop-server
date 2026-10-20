@@ -35,3 +35,26 @@ func TestWaitServingFailsWhenNothingAnswers(t *testing.T) {
 		t.Fatal("a route that never answers 200 must fail the self-check")
 	}
 }
+
+// The self-check dials the address the listener is bound to, so a server
+// bound to one address does not fail its own check and crash-loop.
+func TestTheSelfCheckDialsTheBoundAddress(t *testing.T) {
+	for addr, want := range map[string]string{
+		":80":              "http://127.0.0.1:80/api/health",
+		"0.0.0.0:5080":     "http://127.0.0.1:5080/api/health",
+		"[::]:80":          "http://[::1]:80/api/health",
+		"203.0.113.5:80":   "http://203.0.113.5:80/api/health",
+		"[::1]:8080":       "http://[::1]:8080/api/health",
+		"localhost:8081":   "http://localhost:8081/api/health",
+		"[2001:db8::5]:80": "http://[2001:db8::5]:80/api/health",
+	} {
+		if got, ok := selfCheckURL(addr); !ok || got != want {
+			t.Errorf("selfCheckURL(%q) = %q, %v; want %q", addr, got, ok, want)
+		}
+	}
+	for _, addr := range []string{"", "80", "host:"} {
+		if got, ok := selfCheckURL(addr); ok {
+			t.Errorf("selfCheckURL(%q) = %q, want no check", addr, got)
+		}
+	}
+}

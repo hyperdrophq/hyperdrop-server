@@ -1113,11 +1113,11 @@ func httpsTLSConfig(base *tls.Config, getCertificate func(*tls.ClientHelloInfo) 
 // state into a visible unit failure instead. The window is generous because
 // a big store's startup scan is real work, not a wedge.
 func bootSelfCheck(addr string) {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil || port == "" {
+	url, ok := selfCheckURL(addr)
+	if !ok {
 		return
 	}
-	if !waitServing("http://127.0.0.1:"+port+"/api/health", time.Minute, time.Second) {
+	if !waitServing(url, time.Minute, time.Second) {
 		log.Fatal("boot self-check: /api/health never answered; exiting so systemd (and the updater's rollback) can see the failure")
 	}
 }
