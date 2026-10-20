@@ -142,3 +142,25 @@ func TestFQDNComposesTheZone(t *testing.T) {
 		t.Fatalf("FQDN = %q", got)
 	}
 }
+
+// A state file that does not parse is set aside and the server starts with
+// no free name rather than refusing to boot.
+func TestAnUnreadableStateFileIsSetAside(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ddns")
+	if err := os.WriteFile(path, []byte(`{"name":"alice","token":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if st := s.Snapshot(); st.Name != "" || st.Token != "" {
+		t.Fatalf("state = %+v, want none", st)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the unreadable file is still at %s: %v", path, err)
+	}
+	if b, err := os.ReadFile(path + ".corrupt"); err != nil || string(b) != `{"name":"alice","token":` {
+		t.Fatalf("set-aside copy = %q, %v", b, err)
+	}
+}

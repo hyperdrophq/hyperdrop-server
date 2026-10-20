@@ -6,7 +6,7 @@ package ddns
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"strings"
@@ -71,6 +71,12 @@ type Store struct {
 
 // Load reads the state, treating an absent file as "no name", which is the
 // state every server that never took one is in.
+//
+// A file that does not parse is set aside as <path>.corrupt and the server
+// starts with no name, like domain.Load: writes are atomic, so only disk
+// damage gets here, and a free-name file must never crash-loop the share
+// server. The set-aside copy keeps the name's token for an operator to
+// recover by hand.
 func Load(path string) (*Store, error) {
 	s := &Store{path: path}
 	b, err := os.ReadFile(path)
@@ -81,7 +87,13 @@ func Load(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(b, &s.st); err != nil {
-		return nil, fmt.Errorf("reading %s: %w", path, err)
+		s.st = State{}
+		aside := path + ".corrupt"
+		if rerr := os.Rename(path, aside); rerr != nil {
+			log.Printf("ddns: %s does not parse (%v) and could not be set aside (%v); starting with no free name", path, err, rerr)
+		} else {
+			log.Printf("ddns: %s does not parse (%v); set aside as %s, starting with no free name", path, err, aside)
+		}
 	}
 	return s, nil
 }
