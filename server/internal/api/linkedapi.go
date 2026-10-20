@@ -3,7 +3,6 @@ package api
 import (
 	"io/fs"
 	"net/http"
-	"os"
 	"path"
 	"sort"
 	"strings"
@@ -133,6 +132,9 @@ func (h *handler) browseSource(w http.ResponseWriter, r *http.Request) {
 				MTime: linked.FolderDate(root, path.Join(sub, name), info.ModTime()).UTC()})
 			continue
 		}
+		if !info.Mode().IsRegular() {
+			continue // a FIFO, socket or device has no bytes a share can serve
+		}
 		files = append(files, browseFile{Name: name, Size: info.Size(), MTime: info.ModTime().UTC(),
 			Viewable: mimetype.Viewable(mimetype.ByName(name))})
 	}
@@ -166,12 +168,13 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 		}
 		sub = strings.TrimPrefix(rel, grant+"/")
 	}
-	// The TYPE is settled before the open: opening a FIFO blocks until
-	// somebody writes to it, which would hang the request.
-	st, err := root.Stat(sub)
+	// A file grant names the file itself, never a link to it: Roots.Open
+	// resolved it without following one, and the open is pinned to that.
+	stat := root.Stat
 	if fileGrant {
-		st, err = root.Lstat(sub)
+		stat = root.Lstat
 	}
+	st, err := stat(sub)
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
 		return
@@ -180,21 +183,12 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "bad-source", "a folder has no bytes to serve; browse it instead")
 		return
 	}
-	if !st.Mode().IsRegular() {
-		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
-		return
-	}
-	f, err := root.Open(sub)
+	f, _, err := linked.OpenRegular(root, sub, st)
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
 		return
 	}
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
-		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
-		return
-	}
 	name := path.Base(rel)
 	mimeType := mimetype.ByName(name)
 	if mimeType == "" {

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -41,7 +42,9 @@ func Hidden(rel string) bool {
 // dropping the names Hidden refuses, and reports whether the directory held
 // more than it returned. A directory is read a chunk at a time and never
 // materialised whole, so a folder holding a million files costs the budget
-// rather than the folder.
+// rather than the folder. The hidden names it drops count too (readBudget),
+// so a directory of a million hidden entries costs no more than a listable
+// one.
 //
 // Entries come back in DIRECTORY order, never sorted: a chunked read cannot
 // sort what it has not read, so the caller sorts what it is given. A
@@ -53,15 +56,38 @@ func ReadDirCapped(root *os.Root, dir string, budget int) ([]fs.DirEntry, bool, 
 		return nil, false, err
 	}
 	defer directory.Close()
+	ents, more, _, err := readDir(directory, budget, readBudget(budget+1))
+	return ents, more, err
+}
+
+// readBudget is how many directory entries a read that may return n of them
+// may read in all: readSlack per entry, for the hidden names it drops (a NAS
+// keeps an @eaDir in every folder) and, in a walk, the directories it
+// descends into, plus a floor so a small cap is not spent on a folder's few
+// system entries alone.
+func readBudget(n int) int { return readSlack*n + readFloor }
+
+const (
+	readSlack = 2
+	readFloor = 256
+)
+
+// readDir reads directory a chunk at a time, keeping at most budget+1
+// listable entries and reading at most reads entries in all, hidden ones
+// included. It answers how many it read and whether the directory held more
+// than it returned.
+func readDir(directory *os.Root, budget, reads int) ([]fs.DirEntry, bool, int, error) {
 	f, err := directory.Open(".")
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	defer f.Close()
 	want := budget + 1
 	out := make([]fs.DirEntry, 0, min(want, 512))
-	for len(out) < want {
-		ents, err := f.ReadDir(want - len(out))
+	read := 0
+	for len(out) < want && read < reads {
+		ents, err := f.ReadDir(min(want-len(out), reads-read))
+		read += len(ents)
 		for _, e := range ents {
 			if !Hidden(e.Name()) {
 				out = append(out, e)
@@ -69,31 +95,36 @@ func ReadDirCapped(root *os.Root, dir string, budget int) ([]fs.DirEntry, bool, 
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return out, false, nil
+				return out, false, read, nil
 			}
-			return nil, false, err
+			return nil, false, read, err
 		}
 		if len(ents) == 0 {
-			return out, false, nil
+			return out, false, read, nil
 		}
 	}
-	return out, true, nil
+	return out, true, read, nil
 }
 
-// Walk lists the files under sub inside root, depth-first, sorted by name at
-// each level, skipping the names Hidden refuses, never entering a symlinked
-// directory, stopping after max entries. A sub that is a regular file yields
-// one Entry whose Rel is its base name.
+// Walk lists the regular files under sub inside root, depth-first, sorted
+// by name at each level, skipping the names Hidden refuses, never entering a
+// symlinked directory, stopping after max entries. A sub that is a regular
+// file yields one Entry whose Rel is its base name. A FIFO, a socket or a
+// device is never listed: nothing can serve its bytes.
 //
 // Only the source itself failing is an error: a subdirectory that cannot be
 // read is skipped, so one folder whose permission was withdrawn leaves the
 // rest of the share listed rather than making the whole share unreadable.
 //
-// Each directory is read a budget at a time (ReadDirCapped), so a folder far
-// larger than max costs the cap rather than the folder. The sort is over
-// what was read, which means a directory that overran the budget lists a
-// window of itself, marked truncated, not the alphabetically first names in
-// it.
+// Each directory is read a budget at a time (readDir), so a folder far
+// larger than max costs the cap rather than the folder, and the whole walk
+// reads at most readBudget(max) directory entries, the hidden ones and the
+// directories it descends into counted with the files: a tree of many
+// folders and few files costs the cap too, and runs out marked truncated.
+// Each subdirectory is opened from its parent's open handle, one component
+// at a time. The sort is over what was read, which means a directory that
+// overran the budget lists a window of itself, marked truncated, not the
+// alphabetically first names in it.
 func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 	st, err := root.Lstat(sub)
 	if err != nil {
@@ -105,15 +136,22 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 		}
 		return []Entry{{Rel: path.Base(sub), Size: st.Size(), ModTime: st.ModTime()}}, false, nil
 	}
+	top, err := openDirectory(root, sub)
+	if err != nil {
+		return nil, false, err
+	}
+	defer top.Close()
 	var out []Entry
 	truncated := false
-	var visit func(dir, rel string) error
-	visit = func(dir, rel string) error {
-		if len(out) >= max {
+	reads := readBudget(max)
+	var visit func(directory *os.Root, dir, rel string) error
+	visit = func(directory *os.Root, dir, rel string) error {
+		if len(out) >= max || reads <= 0 {
 			truncated = true
 			return nil
 		}
-		ents, more, err := ReadDirCapped(root, dir, max-len(out))
+		ents, more, read, err := readDir(directory, max-len(out), reads)
+		reads -= read
 		if err != nil {
 			return err
 		}
@@ -121,16 +159,19 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 		for _, e := range ents {
 			// Checked before acting on the entry at all, so a directory entry
 			// past the cap is never recursed into (no ReadDir on its subtree).
-			if len(out) >= max {
+			if len(out) >= max || reads <= 0 {
 				truncated = true
 				return nil
 			}
 			name := e.Name()
 			if e.Type()&fs.ModeSymlink != 0 {
 				// A symlinked directory is never entered; a symlinked file is
-				// left to Open, where os.Root decides whether it stays inside.
-				info, err := root.Stat(path.Join(dir, name))
-				if err != nil || info.IsDir() {
+				// left to Open, where os.Root decides whether it stays inside,
+				// and is listed only when no hop of the way to it passes a
+				// name Hidden refuses.
+				target := path.Join(dir, name)
+				info, err := root.Stat(target)
+				if err != nil || !info.Mode().IsRegular() || throughHidden(root, target) {
 					continue
 				}
 				out = append(out, Entry{Rel: path.Join(rel, name), Size: info.Size(), ModTime: info.ModTime()})
@@ -139,11 +180,18 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 			if e.IsDir() {
 				// An unreadable subdirectory is skipped, not fatal: the error
 				// return belongs to the source itself.
-				_ = visit(path.Join(dir, name), path.Join(rel, name))
+				reads--
+				if child, err := openDirectory(directory, name); err == nil {
+					_ = visit(child, path.Join(dir, name), path.Join(rel, name))
+					child.Close()
+				}
+				continue
+			}
+			if !e.Type().IsRegular() {
 				continue
 			}
 			info, err := e.Info()
-			if err != nil {
+			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
 			out = append(out, Entry{Rel: path.Join(rel, name), Size: info.Size(), ModTime: info.ModTime()})
@@ -153,13 +201,66 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 		}
 		return nil
 	}
-	if err := visit(sub, ""); err != nil {
+	if err := visit(top, sub, ""); err != nil {
 		return nil, false, err
 	}
 	if out == nil {
 		out = []Entry{}
 	}
 	return out, truncated, nil
+}
+
+// maxLinks bounds how many symlinks throughHidden follows, the kernel's own
+// order of magnitude, so a cycle of links ends.
+const maxLinks = 40
+
+// throughHidden reports whether resolving name inside root passes through a
+// segment Hidden refuses, at any hop: each component is Lstat'ed, a
+// symlink's target is spliced in where it stood, and a target that leaves
+// root, is absolute, cannot be read or loops past maxLinks counts as hidden,
+// since nothing can serve it anyway. A file link with an ordinary name
+// pointing into .secret or #recycle would otherwise publish what Hidden
+// keeps out of every share.
+func throughHidden(root *os.Root, name string) bool {
+	todo := strings.Split(name, "/")
+	var done []string
+	links := 0
+	for len(todo) > 0 {
+		seg := todo[0]
+		todo = todo[1:]
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(done) == 0 {
+				return true
+			}
+			done = done[:len(done)-1]
+			continue
+		}
+		if Hidden(seg) {
+			return true
+		}
+		cur := path.Join(append(slices.Clone(done), seg)...)
+		info, err := root.Lstat(cur)
+		if err != nil {
+			return true
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			done = append(done, seg)
+			continue
+		}
+		links++
+		if links > maxLinks {
+			return true
+		}
+		target, err := root.Readlink(cur)
+		if err != nil || path.IsAbs(target) {
+			return true
+		}
+		todo = append(strings.Split(target, "/"), todo...)
+	}
+	return false
 }
 
 // FolderDateBudget bounds how much of a folder FolderDate reads to date it.

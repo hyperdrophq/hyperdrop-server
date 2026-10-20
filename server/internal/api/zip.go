@@ -185,12 +185,14 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	zw := zip.NewWriter(w)
+	open := h.entryOpener(v)
+	defer open.Close()
 	for _, f := range entries {
 		// The entry's Path is the name INSIDE the archive, which a folder zip
 		// has rebased; the bytes are always opened at the share-relative path.
 		entry := f
 		entry.Path = path.Join(dir, f.Path)
-		src, _, err := h.openEntry(v, entry)
+		src, _, err := open.open(entry)
 		if err != nil {
 			continue // half-deleted share; skip rather than corrupt the stream
 		}

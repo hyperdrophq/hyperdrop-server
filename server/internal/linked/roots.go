@@ -118,7 +118,7 @@ func (r *Roots) List() []Root {
 		}
 		for _, e := range ents {
 			name := e.Name()
-			if !e.IsDir() || strings.HasPrefix(name, "@") || strings.HasPrefix(name, "#") || strings.HasPrefix(name, ".") {
+			if !e.IsDir() || Hidden(name) {
 				continue
 			}
 			if _, taken := byName[name]; taken {

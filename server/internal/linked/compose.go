@@ -1,6 +1,7 @@
 package linked
 
 import (
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -220,21 +221,29 @@ func Shown(specs []SourceSpec, prefixed bool, rel string) bool {
 // entry is its inner path, and a file source lists as its own base name,
 // which a prefixed share spends as rel's first segment.
 func shown(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, bool) {
-	if !ValidRel(rel) || Hidden(rel) {
-		return SourceSpec{}, "", false
-	}
-	spec, inner, ok := resolve(specs, prefixed, rel)
-	if !ok || spec.Revoked {
-		return SourceSpec{}, "", false
-	}
-	name := inner
-	if prefixed && inner == "" {
-		name = path.Base(spec.Path)
-	}
-	if !spec.shows(name) {
+	spec, inner, name, ok := entrySource(specs, prefixed, rel)
+	if !ok || !spec.shows(name) {
 		return SourceSpec{}, "", false
 	}
 	return spec, inner, true
+}
+
+// entrySource is everything shown asks before the filter: rel is a valid
+// relpath with no hidden segment and its source is not revoked. It answers
+// that source, the path inside it, and the name its filter is written in.
+func entrySource(specs []SourceSpec, prefixed bool, rel string) (spec SourceSpec, inner, name string, ok bool) {
+	if !ValidRel(rel) || Hidden(rel) {
+		return SourceSpec{}, "", "", false
+	}
+	spec, inner, ok = resolve(specs, prefixed, rel)
+	if !ok || spec.Revoked {
+		return SourceSpec{}, "", "", false
+	}
+	name = inner
+	if prefixed && inner == "" {
+		name = path.Base(spec.Path)
+	}
+	return spec, inner, name, true
 }
 
 // OpenEntry opens one linked entry's bytes for serving: rel is resolved to
@@ -243,59 +252,155 @@ func shown(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, b
 // refused, and only a regular file is returned, through the source's root.
 // The caller closes both.
 func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os.Root, *os.File, os.FileInfo, error) {
-	spec, inner, ok := shown(specs, prefixed, rel)
+	o := NewOpener(roots, specs, prefixed)
+	f, fi, src, err := o.open(rel)
+	if err != nil {
+		o.Close()
+		return nil, nil, nil, err
+	}
+	root := src.root
+	src.root = nil // handed to the caller: Close leaves it open
+	o.Close()
+	return root, f, fi, nil
+}
+
+// Opener opens many entries of one share against one read of its specs,
+// opening each source's root once and keeping it until Close: a zip of a
+// 10,000-file folder would otherwise resolve the source and re-read its
+// filter once per entry. Every open applies exactly OpenEntry's rules. An
+// Opener is used by one goroutine.
+type Opener struct {
+	roots    *Roots
+	specs    []SourceSpec
+	prefixed bool
+	sources  map[string]*openSource
+}
+
+// openSource is one source's boundary as Opener opened it, or the error
+// opening it gave. fixed is its fixed list as a set.
+type openSource struct {
+	root  *os.Root
+	sub   string
+	st    os.FileInfo
+	err   error
+	fixed map[string]bool
+}
+
+// NewOpener answers an Opener over specs; nothing is opened until an entry is.
+func NewOpener(roots *Roots, specs []SourceSpec, prefixed bool) *Opener {
+	return &Opener{roots: roots, specs: specs, prefixed: prefixed, sources: map[string]*openSource{}}
+}
+
+// Open opens one entry, as OpenEntry does; the caller closes the file, and
+// the root it came through stays open until Close.
+func (o *Opener) Open(rel string) (*os.File, os.FileInfo, error) {
+	f, fi, _, err := o.open(rel)
+	return f, fi, err
+}
+
+// Close closes every source root the Opener opened.
+func (o *Opener) Close() {
+	for _, src := range o.sources {
+		if src.root != nil {
+			src.root.Close()
+		}
+	}
+	o.sources = nil
+}
+
+func (o *Opener) open(rel string) (*os.File, os.FileInfo, *openSource, error) {
+	spec, inner, name, ok := entrySource(o.specs, o.prefixed, rel)
 	if !ok {
 		return nil, nil, nil, os.ErrNotExist
 	}
-	root, sub, err := roots.Open(spec.Path)
-	if err != nil {
+	src := o.source(spec)
+	if src.err != nil {
 		return nil, nil, nil, os.ErrNotExist
 	}
-	served := false
-	defer func() {
-		if !served {
-			root.Close()
-		}
-	}()
-	st, err := root.Lstat(sub)
-	if err != nil {
+	// spec.shows, over the fixed list as a set.
+	if (src.fixed != nil && !src.fixed[name]) || Skipped(spec.Hidden, name) {
 		return nil, nil, nil, os.ErrNotExist
 	}
-	target := path.Join(sub, inner)
-	if sub != "." {
-		if !st.Mode().IsRegular() {
-			return nil, nil, nil, os.ErrNotExist
-		}
+	target := path.Join(src.sub, inner)
+	var pin os.FileInfo
+	if src.sub != "." {
 		// A source that is one FILE lists under its base name, which is the
 		// only relpath it can serve: naming it is what the share is for. A
 		// prefixed share spent that name on the first segment.
-		want := path.Base(sub)
-		if prefixed {
+		want := path.Base(src.sub)
+		if o.prefixed {
 			want = ""
 		}
 		if inner != want {
 			return nil, nil, nil, os.ErrNotExist
 		}
-		target = sub
+		target, pin = src.sub, src.st
 	} else if inner == "" {
 		return nil, nil, nil, os.ErrNotExist
-	}
-	// The TYPE is settled before the open, not after: opening a FIFO blocks
-	// until somebody writes to it, which would hang the request.
-	if st, err := root.Stat(target); err != nil || !st.Mode().IsRegular() {
+	} else if st, err := src.root.Lstat(target); err != nil ||
+		(st.Mode()&fs.ModeSymlink != 0 && throughHidden(src.root, target)) {
+		// A file link inside a folder source serves only when no hop of
+		// the way to its target passes a hidden name, the rule Walk lists by.
 		return nil, nil, nil, os.ErrNotExist
 	}
-	f, err := root.Open(target)
+	f, fi, err := OpenRegular(src.root, target, pin)
 	if err != nil {
-		return nil, nil, nil, os.ErrNotExist
+		return nil, nil, nil, err
+	}
+	return f, fi, src, nil
+}
+
+// source opens spec's boundary the first time an entry of it is asked for.
+func (o *Opener) source(spec SourceSpec) *openSource {
+	if src, ok := o.sources[spec.Path]; ok {
+		return src
+	}
+	src := &openSource{}
+	if spec.Fixed != nil {
+		src.fixed = make(map[string]bool, len(*spec.Fixed))
+		for _, rel := range *spec.Fixed {
+			src.fixed[rel] = true
+		}
+	}
+	src.root, src.sub, src.err = o.roots.Open(spec.Path)
+	if src.err == nil {
+		src.st, src.err = src.root.Lstat(src.sub)
+		if src.err == nil && src.sub != "." && !src.st.Mode().IsRegular() {
+			src.err = os.ErrNotExist
+		}
+		if src.err != nil {
+			src.root.Close()
+			src.root = nil
+		}
+	}
+	o.sources[spec.Path] = src
+	return src
+}
+
+// OpenRegular opens name inside root only when it is a regular file. The
+// TYPE is settled by a Stat before the open, not after: opening a FIFO
+// blocks until somebody writes to it, which would hang the request. The
+// opened file must then be the file that was stat'ed, or pin when the
+// caller already resolved which file it means, so a file swapped in between
+// is refused rather than served.
+func OpenRegular(root *os.Root, name string, pin os.FileInfo) (*os.File, os.FileInfo, error) {
+	st, err := root.Stat(name)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, nil, os.ErrNotExist
+	}
+	if pin == nil {
+		pin = st
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, nil, os.ErrNotExist
 	}
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || (sub != "." && !os.SameFile(st, fi)) {
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(pin, fi) {
 		f.Close()
-		return nil, nil, nil, os.ErrNotExist
+		return nil, nil, os.ErrNotExist
 	}
-	served = true
-	return root, f, fi, nil
+	return f, fi, nil
 }
 
 // Filtered applies one spec's filter to walked entries, in walk order.

@@ -127,33 +127,51 @@ func slugResolve(r *http.Request, files fileLookup) resolution {
 }
 
 // openEntry opens one file's bytes: a stored file through the share's root,
-// a linked entry through its source's root. The closer closes both.
+// a linked entry through its source's root.
 func (h *handler) openEntry(v shareView, f fileView) (io.ReadSeekCloser, os.FileInfo, error) {
+	o := h.entryOpener(v)
+	defer o.Close()
+	return o.open(f)
+}
+
+// entryOpener opens many files of one share, for a route that reads more
+// than one (a zip): a linked share's specs are read once and each source's
+// root opened once, rather than once per entry. The caller closes each file
+// it is handed, then the opener.
+type entryOpener struct {
+	h      *handler
+	v      shareView
+	linked *linked.Opener // nil until a linked entry is opened
+}
+
+func (h *handler) entryOpener(v shareView) *entryOpener {
+	return &entryOpener{h: h, v: v}
+}
+
+func (o *entryOpener) open(f fileView) (io.ReadSeekCloser, os.FileInfo, error) {
 	if !f.Linked {
-		file, fi, err := h.fs.Open(v.ID, f.Path)
+		file, fi, err := o.h.fs.Open(o.v.ID, f.Path)
 		if err != nil {
 			return nil, nil, err
 		}
 		return file, fi, nil
 	}
-	root, file, fi, err := linked.OpenEntry(h.roots, h.dbSpecs(v.Share), v.Prefixed(), f.Path)
+	if o.linked == nil {
+		o.linked = linked.NewOpener(o.h.roots, o.h.dbSpecs(o.v.Share), o.v.Prefixed())
+	}
+	file, fi, err := o.linked.Open(f.Path)
 	if err != nil {
 		return nil, nil, err
 	}
-	return rootedFile{File: file, root: root}, fi, nil
+	return file, fi, nil
 }
 
-// rootedFile is a linked entry's open file plus the os.Root it was opened
-// through, so closing the body closes both.
-type rootedFile struct {
-	*os.File
-	root *os.Root
-}
-
-func (r rootedFile) Close() error {
-	err := r.File.Close()
-	r.root.Close()
-	return err
+// Close closes the source roots the opener opened. A file it handed out
+// stays readable: it holds its own descriptor.
+func (o *entryOpener) Close() {
+	if o.linked != nil {
+		o.linked.Close()
+	}
 }
 
 // entryPath is where one file's bytes live on disk: under the share for a

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -248,5 +249,126 @@ func TestFolderDateIsTheNewestFileInside(t *testing.T) {
 		if got := FolderDate(root, d, sept(5)); !got.Equal(sept(5)) {
 			t.Fatalf("%s: FolderDate = %v, want its own %v", d, got, sept(5))
 		}
+	}
+}
+
+// A file link with an ordinary name whose target, at any hop, passes a name
+// Hidden refuses is neither listed nor opened: innocent.txt pointing into
+// .secret must not publish what the hidden rule keeps out of every share.
+// A link to an ordinary file inside the source still is.
+func TestALinkThroughAHiddenNameIsNeitherListedNorOpened(t *testing.T) {
+	vol := t.TempDir()
+	src := filepath.Join(vol, "v")
+	os.MkdirAll(filepath.Join(src, ".secret"), 0o755)
+	os.MkdirAll(filepath.Join(src, "sub"), 0o755)
+	os.WriteFile(filepath.Join(src, ".secret", "key"), []byte("K"), 0o644)
+	os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o644)
+	os.Symlink(".secret/key", filepath.Join(src, "innocent.txt"))
+	os.Symlink("hop.txt", filepath.Join(src, "chain.txt"))
+	os.Symlink(".secret/key", filepath.Join(src, "hop.txt"))
+	os.Symlink("../.secret/key", filepath.Join(src, "sub", "up.txt"))
+	os.Symlink("a.txt", filepath.Join(src, "plain.txt"))
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	got, _, err := Walk(root, ".", MaxWalk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rels []string
+	for _, e := range got {
+		rels = append(rels, e.Rel)
+	}
+	if strings.Join(rels, ",") != "a.txt,plain.txt" {
+		t.Fatalf("listed %v, want a.txt and plain.txt alone", rels)
+	}
+	r, err := NewRoots([]string{src}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := []SourceSpec{{Path: "v"}}
+	for _, rel := range []string{"innocent.txt", "chain.txt", "hop.txt", "sub/up.txt"} {
+		if _, _, _, err := OpenEntry(r, specs, false, rel); err == nil {
+			t.Errorf("%s opened a hidden file", rel)
+		}
+	}
+	root2, f, _, err := OpenEntry(r, specs, false, "plain.txt")
+	if err != nil {
+		t.Fatalf("plain.txt: %v", err)
+	}
+	f.Close()
+	root2.Close()
+}
+
+// A FIFO, a socket or a device can never be served, so the walk never lists
+// it: a listed entry that 404s on every read is a broken link handed out.
+func TestWalkListsRegularFilesOnly(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644)
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
+		t.Skip("no FIFO here:", err)
+	}
+	os.Symlink("pipe", filepath.Join(dir, "pipe-link"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	got, _, err := Walk(root, ".", MaxWalk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Rel != "a.txt" {
+		t.Fatalf("listed %+v, want a.txt alone", got)
+	}
+}
+
+// The cap bounds what the walk READS, not only what it lists: a tree of
+// many folders and no files stops within the read budget, marked truncated,
+// rather than visiting every folder.
+func TestWalkBoundsTheFoldersItVisits(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 600 {
+		os.MkdirAll(filepath.Join(dir, fmt.Sprintf("d%04d", i), "inner"), 0o755)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	got, trunc, err := Walk(root, ".", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 || !trunc {
+		t.Fatalf("got %d entries, truncated=%v; want none, truncated", len(got), trunc)
+	}
+}
+
+// An Opener answers exactly what OpenEntry answers, entry by entry, over one
+// open of each source.
+func TestAnOpenerOpensWhatOpenEntryOpens(t *testing.T) {
+	r := testRoots(t, map[string]string{"photo/2024/a.jpg": "A", "photo/2024/b.jpg": "B", "docs/x.pdf": "X"})
+	fixed := []string{"a.jpg", "b.jpg"}
+	specs := []SourceSpec{{Path: "photo/2024", Fixed: &fixed, Hidden: []string{"b.jpg"}}, {Path: "docs/x.pdf"}}
+	o := NewOpener(r, specs, true)
+	defer o.Close()
+	for _, rel := range []string{"2024/a.jpg", "2024/b.jpg", "x.pdf", "x.pdf/y", "2024", "nope/a.jpg"} {
+		_, f1, _, err1 := OpenEntry(r, specs, true, rel)
+		if f1 != nil {
+			f1.Close()
+		}
+		f2, _, err2 := o.Open(rel)
+		if f2 != nil {
+			f2.Close()
+		}
+		if (err1 == nil) != (err2 == nil) {
+			t.Errorf("%s: OpenEntry err=%v, Opener err=%v", rel, err1, err2)
+		}
+	}
+	if len(o.sources) != 2 {
+		t.Fatalf("opened %d sources, want each of the two once", len(o.sources))
 	}
 }
