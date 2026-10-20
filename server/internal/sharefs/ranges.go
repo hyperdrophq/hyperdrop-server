@@ -155,11 +155,16 @@ func writeSynced(r *os.Root, rel string, data []byte) error {
 		r.Remove(tmp)
 		return err
 	}
-	// The rename is durable once its directory is; a failed directory sync
-	// leaves a whole file either way, so it is not an error.
-	if d, err := r.Open(filepath.Dir(rel)); err == nil {
+	syncDir(r, filepath.Dir(rel))
+	return nil
+}
+
+// syncDir makes the renames into dir durable: a rename reaches the disk only
+// with its directory. A failed sync leaves a whole file either way, so it is
+// not an error.
+func syncDir(r *os.Root, dir string) {
+	if d, err := r.Open(dir); err == nil {
 		d.Sync()
 		d.Close()
 	}
-	return nil
 }

@@ -131,6 +131,9 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) 
 		root.Remove(prev)
 		return Committed{}, pathErr(err)
 	}
+	// The row is durable the moment it is written, so the rename must be
+	// first, or a power cut could leave a committed row naming nothing.
+	syncDir(root, filepath.Dir(final))
 	root.Remove(part + partHashExt)
 	root.Remove(part + partSessionExt)
 	root.Remove(part + partRangesExt)
