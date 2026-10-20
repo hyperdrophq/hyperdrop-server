@@ -121,6 +121,55 @@ func TestListSearchIsCaseInsensitiveSubstring(t *testing.T) {
 	}
 }
 
+// TestListSearchFoldsEveryCapital pins that ?q= folds a capital outside ASCII
+// the way it folds an ASCII one, whichever path wrote the name: a create, a
+// rename, a whole-share replace, or a row an earlier release keyed with
+// SQLite's ASCII-only lower(), which the serving open keys again.
+func TestListSearchFoldsEveryCapital(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	mustShare(t, db, CreateOptions{Name: "ÉCOLE photos", Owner: "alice"})
+	renamed := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	if _, err := db.UpdateShare(renamed.ID, UpdateOptions{SetName: true, Name: "ÉCOLE notes"}); err != nil {
+		t.Fatal(err)
+	}
+	replaced := mustShare(t, db, CreateOptions{Name: "old.txt", Owner: "alice"})
+	commit(t, db, replaced.ID, "old.txt", 1)
+	commit(t, db, replaced.ID, "ÉCOLE.txt", 1)
+	if _, err := db.ReplaceAll(replaced.ID, "ÉCOLE.txt"); err != nil {
+		t.Fatal(err)
+	}
+	keyedByOldRelease := mustShare(t, db, CreateOptions{Name: "ÉCOLE old", Owner: "alice"})
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE shares SET name_lower = lower(name) WHERE id = ?`, keyedByOldRelease.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if db, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{"ÉCOLE", "école", "École"} {
+		p, err := db.List(ListQuery{Owner: "alice", Name: q})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Total != 4 {
+			var names []string
+			for _, d := range p.Shares {
+				names = append(names, d.Name)
+			}
+			t.Fatalf("search %q matched %d: %v, want all four", q, p.Total, names)
+		}
+	}
+}
+
 func TestListCapsFilesPerRowAndPerPage(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")

@@ -79,7 +79,7 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			return ListPage{}, err
 		}
 	}
-	name := strings.ToLower(q.Name)
+	name := searchKey(q.Name)
 
 	err = db.read(func(tx *sql.Tx) error {
 		where := []string{"inbox = ?"}

@@ -103,7 +103,8 @@ func open(dataDir string, serving bool) (*DB, error) {
 
 // ensureSchema stamps an empty database with the whole schema and accepts a
 // database at SchemaVersion and, when serving, adds the additive columns a
-// volume made by an earlier release of this stamp lacks (additive.go). Any
+// volume made by an earlier release of this stamp lacks (additive.go) and
+// re-keys the share names an earlier release keyed (rekeyNames). Any
 // other stamp is refused: a higher one was written by a newer server, and a
 // stamp-0 file that already holds tables is not ours.
 func (db *DB) ensureSchema(serving bool) error {
@@ -114,10 +115,13 @@ func (db *DB) ensureSchema(serving bool) error {
 		}
 		switch {
 		case v == SchemaVersion:
-			if serving {
-				return ensureAdditive(tx)
+			if !serving {
+				return nil
 			}
-			return nil
+			if err := ensureAdditive(tx); err != nil {
+				return err
+			}
+			return rekeyNames(tx)
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)
 		case v < 0:

@@ -388,7 +388,7 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 			return err
 		}
 		if len(removed) == 1 && cur.Name == path.Base(removed[0].Path) {
-			if _, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = lower(?) WHERE id = ?`, path.Base(newPath), path.Base(newPath), shareID); err != nil {
+			if err := setName(tx, shareID, path.Base(newPath)); err != nil {
 				return err
 			}
 		}

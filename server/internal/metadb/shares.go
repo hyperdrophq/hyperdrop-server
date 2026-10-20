@@ -315,8 +315,8 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 		}
 		if _, err := tx.Exec(`INSERT INTO shares(id, owner, name, name_lower, folder, entry, media, listing, inbox, text, note,
 			max_bytes, max_files, password_hash, password_sealed, created_at, expires_at)
-			VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, o.Owner, o.Name, o.Name, o.Folder, o.Entry, o.Media, o.Listing, o.Inbox, o.Text, o.Note,
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, o.Owner, o.Name, searchKey(o.Name), o.Folder, o.Entry, o.Media, o.Listing, o.Inbox, o.Text, o.Note,
 			o.MaxBytes, o.MaxFiles, pw, sealedOrNull(sealed, o.PasswordHash), toNS(created), toNSPtr(o.ExpiresAt)); err != nil {
 			return err
 		}
@@ -338,6 +338,51 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 		return err
 	})
 	return
+}
+
+// searchKey is a share name as ?q= matches it (name_lower): lowered by Go's
+// Unicode rules, the lowering List gives the query, so a capital outside
+// ASCII matches as an ASCII one does. SQLite's lower() folds ASCII only.
+func searchKey(name string) string { return strings.ToLower(name) }
+
+// setName renames a share and its search key together.
+func setName(tx *sql.Tx, id, name string) error {
+	_, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = ? WHERE id = ?`, name, searchKey(name), id)
+	return err
+}
+
+// rekeyNames rewrites every search key that differs from searchKey(name),
+// which a row keyed by SQLite's lower() holds when its name has a capital
+// outside ASCII. Only a name holding a character outside printable ASCII can
+// differ, and the GLOB picks those out inside SQLite, so a volume of ASCII
+// names costs one scan and no row reaches Go. The serving open runs it on
+// every boot, which re-keys any row a release keying with lower() wrote.
+func rekeyNames(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id, name, name_lower FROM shares WHERE name GLOB '*[^ -~]*'`)
+	if err != nil {
+		return err
+	}
+	type stale struct{ id, name string }
+	var out []stale
+	err = eachRow(rows, func() error {
+		var id, name, key string
+		if err := rows.Scan(&id, &name, &key); err != nil {
+			return err
+		}
+		if key != searchKey(name) {
+			out = append(out, stale{id, name})
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range out {
+		if err := setName(tx, r.id, r.name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpdateOptions is one edit. A Set* flag says the field is present; the value
@@ -391,7 +436,7 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 		return err
 	}
 	if o.SetName {
-		if _, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = lower(?) WHERE id = ?`, o.Name, o.Name, id); err != nil {
+		if err := setName(tx, id, o.Name); err != nil {
 			return err
 		}
 	}
