@@ -40,9 +40,9 @@ func TestEveryRequestBodyIsDecodedStrictly(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := len(decode.FindAllIndex(src, -1))
-		if f == "api.go" {
+		if f == "body.go" {
 			if !strings.Contains(string(src), "func decodeRequest(body []byte, dst any) error {") {
-				t.Fatal("api.go no longer defines decodeRequest")
+				t.Fatal("body.go no longer defines decodeRequest")
 			}
 			n-- // decodeRequest itself
 		}
