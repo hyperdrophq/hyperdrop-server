@@ -1539,10 +1539,12 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.fs.CheckSpace(id, total-offset); err != nil {
+	hold, err := h.fs.AdmitWrite(id, total-offset)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	defer hold.Release()
 	if offset == 0 {
 		// The pending row first, so a share whose only file is arriving is
 		// never seen empty by the sweep that removes empty shares. A path
@@ -1552,7 +1554,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	n, err := h.fs.Append(id, rel, body, offset, total, session)
+	n, err := h.fs.Append(id, rel, hold.Reader(body), offset, total, session)
 	var oe *sharefs.OffsetError
 	switch {
 	case errors.As(err, &oe):

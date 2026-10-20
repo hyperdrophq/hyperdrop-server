@@ -79,3 +79,34 @@ func TestConcurrentSameNameSendersNeverOverwriteEachOther(t *testing.T) {
 		t.Fatalf("%d rows holding %d distinct bodies, want %d of each", len(s.Files), len(seen), senders)
 	}
 }
+
+// Two uploads that each fit the disk alone cannot both be admitted while the
+// first is still landing: its admission holds its bytes, so a stranger's
+// parallel uploads cannot eat the system reserve between them.
+func TestParallelUploadsCannotTogetherPassTheDiskReserve(t *testing.T) {
+	b := testBackend(t)
+	b.FS.ReservePercent = 10
+	b.FS.DiskSpace = func(string) (int64, int64, error) { return 1150, 10000, nil } // 150 usable
+	h := New(b, "test", testDomain(t), nil)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	done := make(chan int)
+	go func() {
+		req := httptest.NewRequest("PUT", "/receive/"+id+"/files/first",
+			&inboxHeldBody{Reader: strings.NewReader(strings.Repeat("x", 100)), entered: entered, release: release})
+		req.ContentLength = 100
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+	<-entered
+	rec := doReq(t, h, "PUT", "/receive/"+id+"/files/second", "", strings.Repeat("y", 100))
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "no-space" {
+		t.Fatalf("second upload = %d %s, want 507 no-space", rec.Code, rec.Body)
+	}
+	close(release)
+	if code := <-done; code != 201 {
+		t.Fatalf("first upload = %d", code)
+	}
+}

@@ -66,13 +66,6 @@ func (f *FS) systemReserve(total int64) int64 {
 	return r
 }
 
-// reservedByOthers sums live holds except the given share's own.
-func (f *FS) reservedByOthers(shareID string) int64 {
-	f.resMu.Lock()
-	defer f.resMu.Unlock()
-	return f.reservedByOthersLocked(shareID)
-}
-
 // reservedByOthersLocked is reservedByOthers for a caller holding resMu.
 func (f *FS) reservedByOthersLocked(shareID string) int64 {
 	var sum int64
@@ -107,7 +100,7 @@ func (f *FS) Reserve(shareID string, bytes int64) error {
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
 	if haveProbe {
-		promised := f.reservedByOthersLocked(shareID)
+		promised := f.promisedLocked(shareID)
 		usable := free - promised - f.systemReserve(total)
 		if bytes > usable {
 			if promised > 0 {
@@ -122,21 +115,88 @@ func (f *FS) Reserve(shareID string, bytes int64) error {
 	return nil
 }
 
-// CheckSpace rejects a write of a known size that would push free disk
-// below the reserve, counting other shares' holds. A negative size means
-// unknown and skips the check; a failing probe never blocks.
-func (f *FS) CheckSpace(shareID string, bytes int64) error {
+// WriteHold is one admitted write still landing: what it may yet write,
+// counted against every other write's admission until it is released. The
+// free-space probe already reflects the bytes it has written, so its hold
+// shrinks by them as they pass through Reader. A nil hold (a write no check
+// applied to) is valid and holds nothing.
+type WriteHold struct {
+	f       *FS
+	shareID string
+	left    int64
+}
+
+// AdmitWrite admits a write of a known size into the share against the disk:
+// free space minus the system reserve, minus other shares' reservations and
+// the other writes still landing, all summed and this write's hold recorded
+// under one resMu hold, so parallel writes cannot each pass on a free space
+// the others are about to fill. A write into a share that holds a live
+// reservation is covered by it and holds nothing extra for the others. A
+// negative size means unknown and skips the check; a failing probe never
+// blocks.
+func (f *FS) AdmitWrite(shareID string, bytes int64) (*WriteHold, error) {
 	if f.ReservePercent <= 0 || bytes < 0 || f.DiskSpace == nil {
-		return nil
+		return nil, nil
 	}
 	free, total, err := f.DiskSpace(f.dataDir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	if free-bytes-f.reservedByOthers(shareID) < f.systemReserve(total) {
-		return f.diskFullErr()
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	if bytes > free-f.systemReserve(total)-f.promisedLocked(shareID) {
+		return nil, f.diskFullErr()
 	}
-	return nil
+	h := &WriteHold{f: f, shareID: shareID, left: bytes}
+	f.holds[h] = struct{}{}
+	return h, nil
+}
+
+// promisedLocked is what other uploads may still write: the other shares'
+// live reservations, plus the bytes left to land of every write held outside
+// a reserved share, whichever share it writes. The caller holds resMu.
+func (f *FS) promisedLocked(shareID string) int64 {
+	sum := f.reservedByOthersLocked(shareID)
+	for h := range f.holds {
+		if r, ok := f.reservations[h.shareID]; ok && time.Since(r.lastActivity) <= reservationIdle {
+			continue
+		}
+		sum += h.left
+	}
+	return sum
+}
+
+// Reader passes r through, shrinking the hold by the bytes read.
+func (h *WriteHold) Reader(r io.Reader) io.Reader {
+	if h == nil {
+		return r
+	}
+	return holdReader{r: r, h: h}
+}
+
+// Release ends the hold, whether the write landed or failed.
+func (h *WriteHold) Release() {
+	if h == nil {
+		return
+	}
+	h.f.resMu.Lock()
+	delete(h.f.holds, h)
+	h.f.resMu.Unlock()
+}
+
+type holdReader struct {
+	r io.Reader
+	h *WriteHold
+}
+
+func (t holdReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if n > 0 {
+		t.h.f.resMu.Lock()
+		t.h.left = max(t.h.left-int64(n), 0)
+		t.h.f.resMu.Unlock()
+	}
+	return n, err
 }
 
 // TouchReservation marks upload activity so a live upload's hold never

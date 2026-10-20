@@ -78,30 +78,41 @@ func TestReserveAdmitsAgainstFreeMinusOtherHoldsAndTheReserve(t *testing.T) {
 	}
 }
 
-func TestCheckSpaceAndIdleSweep(t *testing.T) {
+// admit is AdmitWrite with the hold given straight back, for the checks that
+// only ask whether a write fits.
+func admit(f *FS, id string, bytes int64) error {
+	h, err := f.AdmitWrite(id, bytes)
+	h.Release()
+	return err
+}
+
+func TestAdmitWriteAndIdleSweep(t *testing.T) {
 	f := openTest(t)
 	f.DiskSpace = fixedDisk(150, 1000)
 	f.ReservePercent = 10
-	if err := f.CheckSpace("abcdefghjk", 50); err != nil {
+	if err := admit(f, "abcdefghjk", 50); err != nil {
 		t.Fatalf("fits: %v", err)
 	}
-	if err := f.CheckSpace("abcdefghjk", 51); !errors.Is(err, ErrDiskFull) {
+	if err := admit(f, "abcdefghjk", 51); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("dips into the reserve: %v", err)
+	}
+	if err := admit(f, "abcdefghjk", 1<<62); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("a size near the int64 bound: %v", err)
 	}
 	if err := f.Reserve("abcdefghjm", 30); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.CheckSpace("abcdefghjk", 25); !errors.Is(err, ErrDiskFull) {
+	if err := admit(f, "abcdefghjk", 25); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("another share's hold counts: %v", err)
 	}
-	if err := f.CheckSpace("abcdefghjm", 50); err != nil {
+	if err := admit(f, "abcdefghjm", 50); err != nil {
 		t.Fatalf("a share's own hold does not count against it: %v", err)
 	}
-	if err := f.CheckSpace("abcdefghjk", -1); err != nil {
+	if err := admit(f, "abcdefghjk", -1); err != nil {
 		t.Fatalf("unknown size skips the check: %v", err)
 	}
 	f.ReservePercent = 0
-	if err := f.CheckSpace("abcdefghjk", 1<<40); err != nil {
+	if err := admit(f, "abcdefghjk", 1<<40); err != nil {
 		t.Fatalf("no reserve, no check: %v", err)
 	}
 	f.resMu.Lock()
@@ -194,5 +205,58 @@ func TestAnAdoptionKeepsTheDestinationReservationAlive(t *testing.T) {
 	f.resMu.Unlock()
 	if !after.After(before) {
 		t.Fatalf("Adopt left the hold untouched since %v", before)
+	}
+}
+
+// Writes admitted together cannot each pass on free space the others are
+// about to fill: every admitted write holds what it may still write until it
+// is released, shrinking as its bytes land (the probe sees those), and a
+// write into a reserved share is covered by the reservation instead.
+func TestAdmittedWritesHoldTheirBytesUntilReleased(t *testing.T) {
+	f := openTest(t)
+	f.DiskSpace = fixedDisk(150, 1000) // 50 usable above the reserve of 100
+	f.ReservePercent = 10
+	first, err := f.AdmitWrite("abcdefghjk", 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admit(f, "abcdefghjm", 20); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("a second write past what the first holds: %v", err)
+	}
+	if err := admit(f, "abcdefghjk", 20); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("a second write into the same share: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, first.Reader(strings.NewReader(strings.Repeat("x", 30)))); err != nil {
+		t.Fatal(err)
+	}
+	f.DiskSpace = fixedDisk(120, 1000) // the 30 landed
+	if err := admit(f, "abcdefghjm", 10); err != nil {
+		t.Fatalf("the first write holds only what it has left: %v", err)
+	}
+	if err := admit(f, "abcdefghjm", 11); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("past what is left: %v", err)
+	}
+	first.Release()
+	if err := admit(f, "abcdefghjm", 20); err != nil {
+		t.Fatalf("after the release: %v", err)
+	}
+	if err := f.Reserve("abcdefghjk", 10); err != nil {
+		t.Fatal(err)
+	}
+	covered, err := f.AdmitWrite("abcdefghjk", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer covered.Release()
+	if err := admit(f, "abcdefghjm", 10); err != nil {
+		t.Fatalf("a write inside a reservation is counted once: %v", err)
+	}
+	if err := admit(f, "abcdefghjm", 11); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("past the reservation: %v", err)
+	}
+	var nilHold *WriteHold
+	nilHold.Release()
+	if nilHold.Reader(strings.NewReader("x")) == nil {
+		t.Fatal("a nil hold passes the reader through")
 	}
 }

@@ -186,15 +186,17 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if err := h.fs.CheckSpace(v.ID, r.ContentLength); err != nil {
+	hold, err := h.fs.AdmitWrite(v.ID, r.ContentLength)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	defer hold.Release()
 	if _, err := h.db.DeclareFile(v.ID, chosen, r.ContentLength); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	n, err := h.fs.Write(v.ID, chosen, http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))
+	n, err := h.fs.Write(v.ID, chosen, hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength)))
 	if err == nil && n != r.ContentLength {
 		err = fmt.Errorf("%w: body shorter than Content-Length", sharefs.ErrBadRequest)
 	}

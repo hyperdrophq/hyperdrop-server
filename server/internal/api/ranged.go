@@ -176,10 +176,12 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.fs.CheckSpace(p.id, rg.Len()); err != nil {
+	hold, err := h.fs.AdmitWrite(p.id, rg.Len())
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	defer hold.Release()
 	// declare runs once for a fresh part, under the part's meta lock and
 	// before its first byte: the pending row first (rows are the truth).
 	// It refuses when this session's upload is committed or mid-commit, so
@@ -194,7 +196,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 		_, err := h.db.DeclareFile(p.id, p.rel, total)
 		return err
 	}
-	st, err := h.fs.WriteRange(p.id, p.rel, p.body, rg, total, p.session, declare)
+	st, err := h.fs.WriteRange(p.id, p.rel, hold.Reader(p.body), rg, total, p.session, declare)
 	switch {
 	case errors.Is(err, errCommittedBySession):
 		if f, ferr := h.db.File(p.id, p.rel); ferr == nil && committedBy(f, p.session, total) {

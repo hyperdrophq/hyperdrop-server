@@ -92,7 +92,8 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// so a batched file is indistinguishable from an individually
 		// uploaded one. The entry is not resumable: one body, one part, one
 		// commit.
-		if err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size); err != nil {
+		hold, err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size)
+		if err != nil {
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
@@ -101,10 +102,13 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// will ever fill. Its one-shot part goes with it.
 		withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size)
 		if err != nil {
+			hold.Release()
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
-		n, err := h.fs.Write(v.ID, hdr.Name, io.LimitReader(tr, hdr.Size))
+		// The hold ends once the bytes have landed: the commit only renames.
+		n, err := h.fs.Write(v.ID, hdr.Name, hold.Reader(io.LimitReader(tr, hdr.Size)))
+		hold.Release()
 		if err == nil && n != hdr.Size {
 			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()

@@ -86,6 +86,8 @@ type FS struct {
 
 	resMu        sync.Mutex
 	reservations map[string]reservation
+	// holds are the writes AdmitWrite admitted and that are still landing.
+	holds map[*WriteHold]struct{}
 
 	// stagedMu guards staged: the shares a part was staged in since boot, or
 	// that still held a part when the boot pass ran. SweepStaleParts reads
@@ -108,7 +110,7 @@ func Open(dataDir string) (*FS, error) {
 	}
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace,
 		shareLocks: map[string]*shareLock{}, pathLocks: map[string]*pathLock{},
-		reservations: map[string]reservation{}, staged: map[string]bool{}}
+		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{}}
 	// Incoming staging left by a previous run must reach the sweep; the
 	// flag is memory-only, so it is re-armed from one boot-time stat.
 	if fi, err := os.Stat(filepath.Join(dataDir, KindImport)); err == nil && fi.IsDir() {
