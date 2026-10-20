@@ -119,3 +119,37 @@ func TestSubscribeWakesOnNotify(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// TestADataDirectoryNamedLikeAURIOpensWithEveryPragma pins that the
+// database's path reaches SQLite whole: a directory name holding ?, # or %
+// neither truncates the path nor drops the pragmas the invariants rest on.
+func TestADataDirectoryNamedLikeAURIOpensWithEveryPragma(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a?b#c%41d")
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "a")); err == nil {
+		t.Fatal("SQLite opened the path cut at the ?")
+	}
+	for _, h := range []*sql.DB{db.w, db.r} {
+		var fk, sync int
+		var journal string
+		if err := h.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.QueryRow(`PRAGMA synchronous`).Scan(&sync); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.QueryRow(`PRAGMA journal_mode`).Scan(&journal); err != nil {
+			t.Fatal(err)
+		}
+		if fk != 1 || sync != 2 || journal != "wal" {
+			t.Fatalf("foreign_keys %d, synchronous %d, journal %q: want 1, 2 (FULL), wal", fk, sync, journal)
+		}
+	}
+	if err := QuickCheck(filepath.Join(dir, FileName)); err != nil {
+		t.Fatalf("QuickCheck: %v", err)
+	}
+}

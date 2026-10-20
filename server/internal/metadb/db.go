@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,8 +36,15 @@ type DB struct {
 // writeCount is what the tests read off that counter.
 func (db *DB) writeCount() int64 { return db.writes.Load() }
 
+// fileURI is path as the file: URI SQLite opens. The path is escaped, so a
+// ? or # in a directory name cannot end the path early and carry the
+// pragmas after it away with what follows.
+func fileURI(path string) string {
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+}
+
 func dsn(path string, immediate bool) string {
-	s := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
+	s := fileURI(path) + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
 	if immediate {
 		s += "&_txlock=immediate"
 	}
