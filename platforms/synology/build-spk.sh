@@ -25,7 +25,7 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     [ "$goarm" != "-" ] || goarm=""
     local work
     work=$(mktemp -d)
-    # shellcheck disable=SC2064 # the path is fixed now, on purpose
+    # shellcheck disable=SC2064 # expanded when the trap is set, on purpose
     trap "rm -rf '$work'" EXIT
     mkdir -p "$work/payload/bin"
     # The port-config .sc rides the payload: its resource entry resolves the
@@ -96,7 +96,7 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     tar -tf "$spk" | grep -q '^scripts/preinst$' \
         || { echo "$spk: no scripts/preinst" >&2; exit 1; }
     v=$(mktemp -d)
-    # shellcheck disable=SC2064 # the path is fixed now, on purpose
+    # shellcheck disable=SC2064 # expanded when the trap is set, on purpose
     trap "rm -rf '$v'" EXIT
     tar -xf "$spk" -C "$v"
     tar -xzf "$v/package.tgz" -C "$v" ./bin/hyperdrop-server

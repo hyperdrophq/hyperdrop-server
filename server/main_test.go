@@ -556,7 +556,7 @@ func TestTheHTTPSListenerRefusesTLSBelow12(t *testing.T) {
 	}
 }
 
-// Port 80 sends a request to the domain the server holds NOW: a domain set at
+// Port 80 sends a request to the domain the server holds when it arrives: a domain set at
 // runtime replaces the boot domain as the target, its own two names keep
 // their host in any spelling, and nothing else is ever a target.
 func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
@@ -689,7 +689,7 @@ func TestTheAdminSeedFileIsReadOnceAndRemoved(t *testing.T) {
 	if _, err := db.Authenticate("owner", "another"); err == nil {
 		t.Fatal("a seed over an existing administrator changed the password")
 	}
-	// No seed file at all: the environment's password, as before a seed.
+	// No seed file at all: the password comes from the environment.
 	if err := seedAdmin(db); err != nil {
 		t.Fatalf("no seed file: %v", err)
 	}

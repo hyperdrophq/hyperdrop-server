@@ -1140,7 +1140,7 @@ func seedAdmin(db *metadb.DB) error {
 // names-service probe and ACME. It is host-aware: a request already addressed
 // to the current domain or its file origin keeps that name (so an http://
 // link to a file lands on the file origin); anything else, a bare IP or a
-// domain the server no longer holds, goes to the current domain's page
+// domain the server does not hold, goes to the current domain's page
 // origin. fallback (the boot domain) stands in only while no domain is
 // current. Only those names are ever a redirect target, so it is not an open
 // redirect.
