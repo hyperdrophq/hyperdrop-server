@@ -206,7 +206,13 @@ func (u *Updater) notify(ctx context.Context, event, message string) {
 	err := executeRequest(ctx, hc, *s.Custom.Notify, vars, 1)
 	_ = u.store.change(func(s *State) {
 		s.Connectivity.NotificationError = ""
-		if err != nil {
+		var failure *RequestFailure
+		switch {
+		case errors.As(err, &failure) && failure.Code == "private-destination" && s.Custom != nil &&
+			s.Custom.AllowPrivate && !u.PrivateRecipes:
+			s.Connectivity.NotificationError = "Notification webhook failed: " + ErrPrivateRecipe.Error()
+			addEvent(&s.Connectivity, u.Now().Unix(), "notification-failed", s.Connectivity.NotificationError)
+		case err != nil:
 			s.Connectivity.NotificationError = "Notification webhook failed"
 			addEvent(&s.Connectivity, u.Now().Unix(), "notification-failed", "Notification webhook failed; see its endpoint and credentials")
 		}
@@ -278,13 +284,21 @@ func (u *Updater) customTick(ctx context.Context) error {
 					wait := u.Now().Add(backoffFor(s.Connectivity.Failures + 1)).Unix()
 					var failure *RequestFailure
 					terminal := false
+					reason := err.Error()
 					if errors.As(err, &failure) {
 						if failure.RetryAt > wait {
 							wait = failure.RetryAt
 						}
 						terminal = failure.Code == "credentials-rejected" || failure.Code == "invalid-template"
+						if failure.Code == "private-destination" && c.AllowPrivate && !u.PrivateRecipes {
+							// A recipe stored with allowPrivate on a server
+							// whose operator has not allowed it: the reason
+							// names the switch, which only the operator holds.
+							reason = fmt.Sprintf("DDNS request %d: %v", failure.Step, ErrPrivateRecipe)
+							terminal = true
+						}
 					}
-					_ = u.failure(ctx, err.Error(), wait, terminal)
+					_ = u.failure(ctx, reason, wait, terminal)
 					return err
 				}
 				if err := u.store.change(func(s *State) {
