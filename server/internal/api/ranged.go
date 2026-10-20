@@ -13,8 +13,10 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-// rangedPut is one Upload-Range PUT after uploadFile's shared checks.
-type rangedPut struct {
+// uploadPut is one upload PUT after uploadFile's shared checks: the share,
+// the path, the session, the replace it asks for, the account and the
+// decoded body. uploadRanged and uploadSequential each take one.
+type uploadPut struct {
 	id, rel, session, replaces string
 	replaceAll                 bool
 	u                          metadb.User
@@ -99,7 +101,7 @@ func allDigits(s string) bool {
 // file's pending row to the stalled sweep: other chunks of the same upload
 // may be landing beside it. A ranged part is committed only through
 // CommitRanged, which checks that no range is missing.
-func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedPut) {
+func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadPut) {
 	total, err := strconv.ParseInt(r.Header.Get("Upload-Total"), 10, 64)
 	if err != nil || total < 0 {
 		writeError(w, http.StatusBadRequest, "invalid Upload-Total")

@@ -1477,18 +1477,25 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
+		replaceAll: replaceAll, u: u, body: body}
 	// A ranged chunk: Upload-Range instead of Upload-Offset.
 	if r.Header.Get("Upload-Range") != "" {
 		if r.Header.Get("Upload-Offset") != "" {
 			writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Offset are mutually exclusive")
 			return
 		}
-		h.uploadRanged(w, r, rangedPut{id: id, rel: rel, session: session, replaces: replaces,
-			replaceAll: replaceAll, u: u, body: body})
+		h.uploadRanged(w, r, p)
 		return
 	}
-	// A sequential upload: Upload-Offset + Upload-Total append to the
-	// pending .part and commit once the declared total arrives.
+	h.uploadSequential(w, r, p)
+}
+
+// uploadSequential is the Upload-Offset form of the upload PUT (docs/api.md
+// § Resumable uploads): Upload-Offset + Upload-Total append to the pending
+// .part and commit once the declared total arrives.
+func (h *handler) uploadSequential(w http.ResponseWriter, r *http.Request, p uploadPut) {
+	id, rel, body := p.id, p.rel, p.body
 	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
 	if offH == "" || totH == "" {
 		writeError(w, http.StatusBadRequest, "Upload-Offset and Upload-Total are required")
@@ -1506,14 +1513,14 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	// finish commits the complete upload of size bytes, applies ?replaces=
 	// or ?replaceAll=1, and answers 201.
 	finish := func(size int64) {
-		entry, err := h.commitUpload(metadb.CommitInput{ShareID: id, Path: rel, UploadSession: session,
-			Replacing: replaces != "" || replaceAll}, size)
+		entry, err := h.commitUpload(metadb.CommitInput{ShareID: id, Path: rel, UploadSession: p.session,
+			Replacing: p.replaces != "" || p.replaceAll}, size)
 		if err != nil {
 			withdraw()
 			writeRefusal(w, err)
 			return
 		}
-		entry, err = h.applyReplaces(id, rel, replaces, replaceAll, entry)
+		entry, err = h.applyReplaces(id, rel, p.replaces, p.replaceAll, entry)
 		if err != nil {
 			writeRefusal(w, err)
 			return
@@ -1536,7 +1543,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	// Every request re-admits its declared total against quota, including
 	// resumes that change it. Disk space only needs to cover the remainder;
 	// bytes already staged are already reflected in the free-space probe.
-	if err := h.ownerRoom(u, id, rel, total); err != nil {
+	if err := h.ownerRoom(p.u, id, rel, total); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -1555,7 +1562,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	n, err := h.fs.Append(id, rel, hold.Reader(body), offset, total, session)
+	n, err := h.fs.Append(id, rel, hold.Reader(body), offset, total, p.session)
 	var oe *sharefs.OffsetError
 	switch {
 	case errors.As(err, &oe):
