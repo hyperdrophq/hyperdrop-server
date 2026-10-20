@@ -927,42 +927,126 @@ func TestScriptPassesTheFreeNameAndTheNATFlagToTheService(t *testing.T) {
 	}
 }
 
-// systemdDoubleQuoted is systemd's reading of a double-quoted EnvironmentFile
-// value (its env-file parser's DOUBLE_QUOTE_VALUE states): \" \\ \` and \$
-// stand for the character after the backslash, a backslash before any other
-// character stays, and the value ends at the first unescaped quote.
-func systemdDoubleQuoted(t *testing.T, s string) string {
+// systemdEnvValue is systemd's reading of one EnvironmentFile value, the
+// text after KEY= up to the end of its line, following the states of its
+// env-file parser (src/basic/env-file.c): whitespace before the value is
+// skipped, an unquoted value loses a backslash before any character and its
+// trailing whitespace, '...' is literal, and quoted pieces run together.
+// Inside double quotes v247 and later unescape \" \\ \` and \$ and keep the
+// backslash before anything else; v241 to v246 unescape only \".
+func systemdEnvValue(t *testing.T, s string, v247 bool) string {
 	t.Helper()
-	if !strings.HasPrefix(s, `"`) {
-		t.Fatalf("%q is not double-quoted", s)
-	}
-	var out strings.Builder
-	for i := 1; i < len(s); i++ {
-		switch c := s[i]; c {
-		case '"':
-			if i != len(s)-1 {
-				t.Fatalf("%q has text after its closing quote", s)
+	const (
+		preValue = iota
+		value
+		valueEscape
+		single
+		double
+		doubleEscape
+	)
+	state := preValue
+	var out []byte
+	trailing := -1 // where an unquoted value's trailing whitespace starts
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\n' || c == '\r' {
+			t.Fatalf("%q spans a line", s)
+		}
+		switch state {
+		case preValue:
+			switch c {
+			case '\'':
+				state = single
+			case '"':
+				state = double
+			case '\\':
+				state = valueEscape
+			case ' ', '\t':
+			default:
+				state = value
+				out = append(out, c)
 			}
-			return out.String()
-		case '\\':
-			i++
-			if i == len(s) {
-				t.Fatalf("%q ends inside an escape", s)
+		case value:
+			switch {
+			case c == '\\':
+				state = valueEscape
+				trailing = -1
+			case c == ' ' || c == '\t':
+				if trailing < 0 {
+					trailing = len(out)
+				}
+				out = append(out, c)
+			default:
+				trailing = -1
+				out = append(out, c)
 			}
-			if !strings.ContainsRune("\"\\`$", rune(s[i])) {
-				out.WriteByte('\\')
+		case valueEscape:
+			state = value
+			out = append(out, c)
+		case single:
+			if c == '\'' {
+				state = preValue
+			} else {
+				out = append(out, c)
 			}
-			out.WriteByte(s[i])
-		default:
-			out.WriteByte(c)
+		case double:
+			switch c {
+			case '"':
+				state = preValue
+			case '\\':
+				state = doubleEscape
+			default:
+				out = append(out, c)
+			}
+		case doubleEscape:
+			state = double
+			unescaped := c == '"'
+			if v247 {
+				unescaped = strings.IndexByte("\"\\`$", c) >= 0
+			}
+			if !unescaped {
+				out = append(out, '\\')
+			}
+			out = append(out, c)
 		}
 	}
-	t.Fatalf("%q has no closing quote", s)
-	return ""
+	switch state {
+	case single, double, doubleEscape:
+		t.Fatalf("%q ends inside a quote", s)
+	case value:
+		if trailing >= 0 {
+			out = out[:trailing]
+		}
+	}
+	return string(out)
 }
 
-// The admin password reaches the server exactly as typed: server.env writes
-// it double-quoted, escaped for systemd's own reading of the file.
+// The model reads what systemd reads: the cases its env-file tests and the
+// v247 change pin.
+func TestSystemdEnvValueModel(t *testing.T) {
+	for _, c := range []struct {
+		in, v241, v247 string
+	}{
+		{`plain`, `plain`, `plain`},
+		{`  a b  `, `a b`, `a b`},
+		{`a\b`, `ab`, `ab`},
+		{`'a\b '`, `a\b `, `a\b `},
+		{`"a\$b"`, `a\$b`, `a$b`},
+		{`"a\"b"`, `a"b`, `a"b`},
+		{`'it'"'"'s'`, `it's`, `it's`},
+	} {
+		if got := systemdEnvValue(t, c.in, false); got != c.v241 {
+			t.Errorf("v241 reads %s as %q, want %q", c.in, got, c.v241)
+		}
+		if got := systemdEnvValue(t, c.in, true); got != c.v247 {
+			t.Errorf("v247 reads %s as %q, want %q", c.in, got, c.v247)
+		}
+	}
+}
+
+// The admin password reaches the server exactly as typed on every systemd
+// release the provisioner supports: server.env writes it single-quoted, the
+// one form every release reads literally.
 func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
 	start := strings.Index(Script, "env_quote() {")
 	end := strings.Index(Script[start:], "\n}\n")
@@ -974,15 +1058,18 @@ func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
 		t.Fatal("server.env does not write the password through env_quote")
 	}
 	for _, pw := range []string{
-		"plain", `a\b"c `, `trailing\`, ` spaced `, `'single`, `"double`,
+		"plain", "a$$b", `a\b`, `a"b`, "trailing ", `a\b"c `, `trailing\`, ` spaced `,
+		`'single`, `it's`, `''`, `end'`, `"double`, `'"'"'`,
 		"dollar$HOME and ${X}", "back`tick`", `\\\\`, "tab\there", "Zx9!@#%^&*()-_=+[]{};:,.<>/?|~",
 	} {
 		out, err := exec.Command("sh", "-c", fn+`env_quote "$1"`, "sh", pw).Output()
 		if err != nil {
 			t.Fatalf("env_quote %q: %v", pw, err)
 		}
-		if got := systemdDoubleQuoted(t, string(out)); got != pw {
-			t.Errorf("env_quote %q -> %s, which systemd reads as %q", pw, out, got)
+		for _, v247 := range []bool{false, true} {
+			if got := systemdEnvValue(t, string(out), v247); got != pw {
+				t.Errorf("env_quote %q -> %s, which systemd (v247+: %v) reads as %q", pw, out, v247, got)
+			}
 		}
 	}
 }

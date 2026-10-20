@@ -254,14 +254,16 @@ fi
 # ------------------------------------------------------------------ service
 
 echo "HYPERDROP-STEP:4:service"
-# env_quote VALUE prints VALUE as one double-quoted EnvironmentFile value.
-# systemd reads such a value up to the closing quote with \" \\ \` and \$ as
-# its escapes and every other byte literal, so escaping exactly those four
-# hands the server the password as typed: unquoted, a backslash would be
-# dropped, a trailing one would join the next line, surrounding spaces would
-# be trimmed and a leading quote would start a quoted value.
+# env_quote VALUE prints VALUE as one single-quoted EnvironmentFile value.
+# Every systemd release reads '...' literally up to the next quote, and a
+# value may run several quoted pieces together, so an embedded ' is closed,
+# written inside double quotes ("'", which no release unescapes) and the
+# single quote reopened. Double-quoted escapes are no use here: systemd
+# before v247 keeps the backslash of every escape but \". Unquoted, a
+# backslash would be dropped, surrounding spaces trimmed and a leading quote
+# would start a quoted value.
 env_quote() {
-    printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"`$]/\\&/g')"
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")"
 }
 umask 077
 cat > "$ENV_FILE" <<EOF
