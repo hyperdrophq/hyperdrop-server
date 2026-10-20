@@ -243,7 +243,20 @@ func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
 		h.renderUnavailable(w, v)
 		return shareView{}, false
 	}
+	privateIfProtected(w, v)
 	return v, true
+}
+
+// privateIfProtected marks a response a password stands in front of as one
+// no shared cache may keep: a proxy or CDN between the server and its
+// visitors would otherwise answer the next request for the same URL itself,
+// cookie or not. A route that sets its own Cache-Control afterwards (no-store
+// on a page that changes under it, a thumbnail's lifetime) keeps it private
+// itself.
+func privateIfProtected(w http.ResponseWriter, v shareView) {
+	if v.PasswordHash != "" {
+		w.Header().Set("Cache-Control", "private")
+	}
 }
 
 // enforceAccess is loadPublicShare's second half, split out for callers

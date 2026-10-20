@@ -196,3 +196,46 @@ func TestUnlockKeepsTheQueryAndDropsThePassword(t *testing.T) {
 		t.Fatalf("Location = %q, want the folder's zip", loc)
 	}
 }
+
+// What a password protects must not sit in a shared cache, where the next
+// request for the same URL would be answered without the cookie. An open
+// share's responses keep their ordinary caching.
+func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
+	uploadGetSlug(t, h, cr.ID, "b.txt", "more")
+	open := createShare(t, h, "open")
+	openSlug := uploadGetSlug(t, h, open, "a.txt", "data")
+
+	for _, p := range []string{
+		"/view/" + cr.ID + "/" + slug, "/download/" + cr.ID + "/" + slug,
+		"/zip/" + cr.ID, "/share/" + cr.ID,
+	} {
+		got := doReq(t, h, "GET", p+"?pw=hunter2", "", "")
+		if got.Code != 200 {
+			t.Fatalf("%s: %d", p, got.Code)
+		}
+		if cc := got.Header().Get("Cache-Control"); cc != "private" {
+			t.Errorf("%s: Cache-Control = %q, want private", p, cc)
+		}
+	}
+	// /site puts a protected share's file under a grant, which a page's
+	// asset request then proves access with.
+	site := doReq(t, h, "GET", "/site/"+cr.ID+"/a.txt?pw=hunter2", "", "")
+	granted := doReqWithHeader(t, h, "GET", site.Header().Get("Location"), "Sec-Fetch-Dest", "image")
+	if cc := granted.Header().Get("Cache-Control"); granted.Body.String() != "data" || cc != "private" {
+		t.Errorf("granted /site asset: %d, Cache-Control = %q, want private", granted.Code, cc)
+	}
+	owner := doReq(t, h, "GET", "/download/"+cr.ID+"/"+slug, testToken, "")
+	if cc := owner.Header().Get("Cache-Control"); owner.Code != 200 || cc != "private" {
+		t.Errorf("owner's fetch: %d, Cache-Control = %q, want private", owner.Code, cc)
+	}
+	for _, p := range []string{"/view/" + open + "/" + openSlug, "/zip/" + open} {
+		if cc := doReq(t, h, "GET", p, "", "").Header().Get("Cache-Control"); cc != "" {
+			t.Errorf("open share %s: Cache-Control = %q, want none", p, cc)
+		}
+	}
+}

@@ -291,6 +291,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
+	privateIfProtected(w, v)
 	// Bytes are about to move for this share: count the request while it runs,
 	// so its owner can be told someone is pulling it right now. Counted here
 	// rather than at the top of the route, because a refusal, a redirect and
