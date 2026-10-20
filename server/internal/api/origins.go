@@ -80,7 +80,7 @@ func isPayloadPath(path string) bool {
 			return true
 		}
 	}
-	return path == "/zip"
+	return false
 }
 
 // isStatusPath matches exactly GET /share/{id}/status, the one /share
@@ -101,8 +101,9 @@ func isStatusPath(path string) bool {
 
 // isPagePath reports whether a path serves one of OUR OWN HTML pages: the
 // listing and the password form. These are what an uploaded page would want
-// to impersonate or read, so they are pinned to the app origin. The status poll is carved out: it is progress JSON, not a page,
-// and the file-origin waiting page needs it (see isStatusPath).
+// to impersonate or read, so they are pinned to the app origin. The status
+// poll is carved out: it is progress JSON, not a page, and the file-origin
+// waiting page needs it (see isStatusPath).
 func isPagePath(path string) bool {
 	if isStatusPath(path) {
 		return false
@@ -152,13 +153,14 @@ func (o Origins) Misrouted(path, host string) (string, bool) {
 	return want, true
 }
 
-// hostOnly strips a port from a Host header. A bare IPv6 literal without a
-// port is left alone.
+// hostOnly strips a port from a Host header and lowercases what is left, the
+// form the configured domain is stored in: a host name is case-insensitive.
+// A bare IPv6 literal without a port is left alone.
 func hostOnly(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
-		return h
+		return strings.ToLower(h)
 	}
-	return strings.Trim(host, "[]")
+	return strings.ToLower(strings.Trim(host, "[]"))
 }
 
 // originRouter enforces the split in front of the mux. Origins are resolved

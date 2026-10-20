@@ -196,7 +196,7 @@ var passwordFormTmpl = page("pw", "password.html")
 func (h *handler) passwordFormAction(r *http.Request, id string) string {
 	rel := "/unlock/" + url.PathEscape(id)
 	o := h.origins()
-	if o.App == "" || o.File == "" || !strings.EqualFold(hostOnly(r.Host), o.File) {
+	if o.App == "" || o.File == "" || hostOnly(r.Host) != o.File {
 		return rel
 	}
 	return "https://" + o.App + rel
