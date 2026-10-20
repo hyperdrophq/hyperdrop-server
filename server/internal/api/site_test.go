@@ -4,8 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/linked"
 )
 
 // siteShare makes a share holding a small site and returns its ID. Paths are
@@ -298,5 +303,50 @@ func TestTheListingLinksHTMLByPathAndTheRestBySlug(t *testing.T) {
 	}
 	if !strings.Contains(body, `href="https://files.share.example.com/view/`+id+`/`+cssSlug+`"`) {
 		t.Error("style.css lost its slug View link")
+	}
+}
+
+// A linked folder keeps the server filesystem's bytes, and a folder copied
+// from a Mac often holds its names decomposed. /site finds such a page by
+// the spelling the request carries (the listing's own link) and by the
+// composed spelling a page's author typed.
+func TestSiteOpensALinkedPageWhoseNameIsDecomposed(t *testing.T) {
+	vol := t.TempDir()
+	nfd := "café"
+	for p, body := range map[string]string{
+		"web/" + nfd + ".html":       "<p>page",
+		"web/" + nfd + "/index.html": "<p>index",
+	} {
+		os.MkdirAll(filepath.Dir(filepath.Join(vol, p)), 0o755)
+		os.WriteFile(filepath.Join(vol, p), []byte(body), 0o644)
+	}
+	roots, err := linked.NewRoots(nil, []string{vol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dom.Adopt("share.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	h := New(b, "2.0.0", dom, nil)
+	id := linkedShare(t, b, "web")
+	for _, spelled := range []string{"cafe%CC%81", "caf%C3%A9"} {
+		rec := fileGet(t, h, "/site/"+id+"/"+spelled+".html")
+		if rec.Code != 200 || rec.Body.String() != "<p>page" {
+			t.Errorf("%s.html = %d, want the page", spelled, rec.Code)
+		}
+		rec = fileGet(t, h, "/site/"+id+"/"+spelled+"/")
+		if rec.Code != 200 || rec.Body.String() != "<p>index" {
+			t.Errorf("%s/ = %d, want the folder's index", spelled, rec.Code)
+		}
+		rec = fileGet(t, h, "/site/"+id+"/"+spelled)
+		if rec.Code != http.StatusMovedPermanently && rec.Code != http.StatusFound &&
+			rec.Code != http.StatusPermanentRedirect && rec.Code != http.StatusTemporaryRedirect {
+			t.Errorf("%s = %d, want the trailing-slash redirect", spelled, rec.Code)
+		}
 	}
 }

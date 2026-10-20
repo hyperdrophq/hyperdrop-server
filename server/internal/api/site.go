@@ -4,6 +4,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,30 +50,51 @@ type siteCtx struct {
 // resolving to their index.
 func siteResolve(files fileLookup, sc siteCtx) resolution {
 	waitForAll := files.v.Entry != "" && files.anyPending()
-	// The client mints every relpath as NFC (core/relpath), but a browser
-	// sends whatever the page's author typed, and a Mac very often stores an
-	// accented name decomposed. Two spellings of café.css would otherwise be
-	// two different files to this lookup.
-	rel := norm.NFC.String(sc.rel)
+	for _, rel := range siteSpellings(sc.rel) {
+		if res, ok := siteFind(files, sc.base, rel, waitForAll); ok {
+			return res
+		}
+	}
+	return siteRescue(files, sc.base, sc.rel, waitForAll)
+}
 
-	// A directory request: the share root, or any path ending in a slash.
+// siteSpellings is rel as the request spelled it, then composed (NFC), then
+// decomposed (NFD), each spelling once. The client mints every uploaded
+// relpath as NFC (core/relpath), a linked entry keeps the server
+// filesystem's bytes, which a folder copied from a Mac often holds
+// decomposed, and a browser sends whatever the page's author typed: two
+// spellings of café.css would otherwise be two different files to this
+// lookup.
+func siteSpellings(rel string) []string {
+	out := []string{rel}
+	for _, s := range []string{norm.NFC.String(rel), norm.NFD.String(rel)} {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// siteFind looks rel up spelled exactly as given: a directory request (the
+// share root, or any path ending in a slash) serves its index, a file is
+// served, and a directory that holds an index is redirected to its
+// trailing-slash form rather than served here: without the slash, a
+// relative href inside that page resolves against its PARENT, so every
+// asset would be looked up one directory too high.
+func siteFind(files fileLookup, base, rel string, waitForAll bool) (resolution, bool) {
 	if rel == "" || strings.HasSuffix(rel, "/") {
 		if f, ok := files.byPath(rel + indexName); ok {
-			return resolution{file: f, ok: true, waitForAll: waitForAll}
+			return resolution{file: f, ok: true, waitForAll: waitForAll}, true
 		}
-		return siteRescue(files, sc.base, rel, waitForAll)
+		return resolution{}, false
 	}
 	if f, ok := files.byPath(rel); ok {
-		return resolution{file: f, ok: true, waitForAll: waitForAll}
+		return resolution{file: f, ok: true, waitForAll: waitForAll}, true
 	}
-	// Not a file, but a directory that holds an index. Send the browser to
-	// the trailing-slash form rather than serving it here: without the slash,
-	// a relative href inside that page resolves against its PARENT, so every
-	// asset would be looked up one directory too high.
 	if _, ok := files.byPath(rel + "/" + indexName); ok {
-		return resolution{redirect: siteAddr(sc.base, rel+"/"), waitForAll: waitForAll}
+		return resolution{redirect: siteAddr(base, rel+"/"), waitForAll: waitForAll}, true
 	}
-	return siteRescue(files, sc.base, rel, waitForAll)
+	return resolution{}, false
 }
 
 // siteRescue answers an address whose percent-encoding was applied twice.
@@ -96,18 +118,15 @@ func siteRescue(files fileLookup, base, rel string, waitForAll bool) resolution 
 	if err != nil || dec == rel {
 		return resolution{}
 	}
-	dec = norm.NFC.String(dec)
-	if strings.HasSuffix(dec, "/") {
-		if _, ok := files.byPath(dec + indexName); ok {
-			return resolution{redirect: siteAddr(base, dec), waitForAll: waitForAll}
+	for _, s := range siteSpellings(dec) {
+		res, ok := siteFind(files, base, s, waitForAll)
+		if !ok {
+			continue
 		}
-		return resolution{}
-	}
-	if _, ok := files.byPath(dec); ok {
-		return resolution{redirect: siteAddr(base, dec), waitForAll: waitForAll}
-	}
-	if _, ok := files.byPath(dec + "/" + indexName); ok {
-		return resolution{redirect: siteAddr(base, dec+"/"), waitForAll: waitForAll}
+		if res.redirect == "" {
+			res = resolution{redirect: siteAddr(base, s), waitForAll: waitForAll}
+		}
+		return res
 	}
 	return resolution{}
 }
