@@ -809,6 +809,7 @@ func toShareOut(v shareView) shareOut {
 		notify := !v.NotifyOff
 		out.Notify = &notify
 		out.SeenAt = v.SeenAt
+		out.MaxFiles = inboxFileLimit(v.MaxFiles, v.Committed)
 	}
 	return out
 }
@@ -1172,11 +1173,13 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The caps are opt-in: 0 stays 0 (unlimited), the owner's quota
-		// being the standing bound.
+		// being the standing bound. A file cap above the server's bound is
+		// stored as that bound, the most any inbox takes.
 		if req.MaxBytes < 0 || req.MaxFiles < 0 {
 			writeError(w, http.StatusBadRequest, "negative cap")
 			return
 		}
+		req.MaxFiles = min(req.MaxFiles, metadb.InboxMaxFiles)
 	} else if req.Note != "" || req.MaxBytes != 0 || req.MaxFiles != 0 {
 		writeError(w, http.StatusBadRequest, "note and caps apply to Receive Inboxes only")
 		return

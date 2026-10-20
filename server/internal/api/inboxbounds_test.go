@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -176,4 +177,81 @@ func TestTheInboxSlotBoundCountsAnIPv6PrefixAsOneAddress(t *testing.T) {
 	if rec.Code != 201 {
 		t.Fatalf("an address of another /64 = %d %s, want 201", rec.Code, rec.Body)
 	}
+}
+
+// An inbox holding as many files as the server's bound takes does not look
+// open while it refuses everyone: its page says it is full and offers no
+// drop zone, and the owner's view reports the bound as its file cap.
+func TestAnInboxAtTheServerBoundReadsAsFull(t *testing.T) {
+	defer func(n int) { metadb.InboxMaxFiles = n }(metadb.InboxMaxFiles)
+	metadb.InboxMaxFiles = 2
+	b := testBackend(t)
+	h := New(b, "test", testDomain(t), nil)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	if rec := doReq(t, h, "GET", "/receive/"+id, "", ""); strings.Contains(rec.Body.String(), "is full") ||
+		!strings.Contains(rec.Body.String(), `id="zone"`) {
+		t.Fatalf("an open inbox's page:\n%s", rec.Body)
+	}
+	if got := ownerMaxFiles(t, h, id); got != 0 {
+		t.Fatalf("maxFiles below the bound = %d, want the stored 0", got)
+	}
+	for _, name := range []string{"a", "b"} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 201 {
+			t.Fatalf("upload %s = %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	rec := doReq(t, h, "GET", "/receive/"+id, "", "")
+	if !strings.Contains(rec.Body.String(), "is full") || strings.Contains(rec.Body.String(), `id="zone"`) {
+		t.Fatalf("a full inbox's page:\n%s", rec.Body)
+	}
+	if got := ownerMaxFiles(t, h, id); got != 2 {
+		t.Fatalf("maxFiles at the bound = %d, want the bound", got)
+	}
+	if rec := doReq(t, h, "GET", "/api/shares?kind=receive", testToken, ""); !strings.Contains(rec.Body.String(), `"maxFiles":2`) {
+		t.Fatalf("the inbox listing does not report the bound: %s", rec.Body)
+	}
+}
+
+// A file cap above the server's bound is stored as the bound, so the page
+// never advertises more files than the server takes; one stored above it
+// already is reported and advertised as the bound.
+func TestAFileCapAboveTheServerBoundIsTheBound(t *testing.T) {
+	defer func(n int) { metadb.InboxMaxFiles = n }(metadb.InboxMaxFiles)
+	metadb.InboxMaxFiles = 3
+	b := testBackend(t)
+	h := New(b, "test", testDomain(t), nil)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"inbox","receive":true,"maxFiles":50}`)
+	var created struct {
+		ID       string `json:"id"`
+		MaxFiles int    `json:"maxFiles"`
+	}
+	unmarshal(t, rec, &created)
+	if rec.Code != 201 || created.MaxFiles != 3 {
+		t.Fatalf("create = %d %s, want maxFiles 3", rec.Code, rec.Body)
+	}
+	if s, err := b.DB.Share(created.ID); err != nil || s.MaxFiles != 3 {
+		t.Fatalf("stored maxFiles = %d, %v", s.MaxFiles, err)
+	}
+	old, err := b.DB.CreateShare(metadb.CreateOptions{Name: "old", Owner: metadb.DefaultAdminName, Inbox: true, MaxFiles: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ownerMaxFiles(t, h, old.ID); got != 3 {
+		t.Fatalf("a stored cap above the bound reports %d, want 3", got)
+	}
+	page := doReq(t, h, "GET", "/receive/"+old.ID, "", "").Body.String()
+	if !strings.Contains(page, "3 files") || strings.Contains(page, "50 files") {
+		t.Fatalf("the page advertises the stored cap:\n%s", page)
+	}
+}
+
+// ownerMaxFiles is the maxFiles the owner's read of an inbox reports.
+func ownerMaxFiles(t *testing.T, h http.Handler, id string) int {
+	t.Helper()
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	var out struct {
+		MaxFiles int `json:"maxFiles"`
+	}
+	unmarshal(t, rec, &out)
+	return out.MaxFiles
 }

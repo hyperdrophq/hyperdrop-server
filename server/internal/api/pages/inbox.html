@@ -45,6 +45,8 @@ footer a:hover { text-decoration:underline; }
 {{if .Note}}<p class="note">{{.Note}}</p>{{end}}
 {{if .Closed}}
 <div class="closed">This Receive Inbox is no longer accepting files.</div>
+{{else if .Full}}
+<div class="closed">This Receive Inbox is full: it holds as many files as it takes.</div>
 {{else}}
 <div id="zone">
   <strong>Drop files here</strong>
@@ -55,7 +57,7 @@ footer a:hover { text-decoration:underline; }
 {{end}}
 <footer>Powered by <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong>. Files go directly to the person who sent this link.</footer>
 </main>
-{{if not .Closed}}
+{{if not (or .Closed .Full)}}
 <script>
 "use strict";
 var REQ = "{{.ID}}";

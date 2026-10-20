@@ -136,9 +136,11 @@ func (h *handler) inboxPage(w http.ResponseWriter, r *http.Request) {
 	// the page's JS never handles an identity of its own.
 	_ = h.visitorSession(w, r, v.ID)
 	h.recordVisit(v, h.mintVisitor(w, r))
+	maxFiles := inboxFileLimit(v.MaxFiles, v.Committed)
 	renderPage(w, 0, false, inboxTmpl, inboxData{ID: v.ID, Name: v.Name,
-		Note: v.Note, Closed: v.Closed, MaxBytes: v.MaxBytes, MaxFiles: v.MaxFiles,
-		Limits: inboxLimits(v.MaxFiles, v.MaxBytes)})
+		Note: v.Note, Closed: v.Closed, Full: !v.Closed && inboxFull(v.MaxFiles, v.Committed),
+		MaxBytes: v.MaxBytes, MaxFiles: maxFiles,
+		Limits: inboxLimits(maxFiles, v.MaxBytes)})
 }
 
 // inboxUpload serves PUT /receive/{id}/files/{name}: the anonymous upload.
