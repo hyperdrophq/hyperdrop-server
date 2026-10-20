@@ -294,12 +294,17 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 			return shareView{}, false
 		}
 		if unlocked {
-			// A browser opening the link is sent to the same address without
-			// the password, on the cookie just set: left in place, it stays
-			// in the history and the address bar, and an uploaded page served
-			// at that address reads it from location.href (the sandbox still
-			// runs scripts). Any other client keeps the bytes in place.
-			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+			// A browser opening the link in a tab is sent to the same address
+			// without the password, on the cookie just set: left in place, it
+			// stays in the history and the address bar, and an uploaded page
+			// served at that address reads it from location.href (the sandbox
+			// still runs scripts). Only a top-level navigation is: a frame's
+			// navigation stores no SameSite=Lax cookie set from another site,
+			// so the redirect would land on the password form. A frame, and
+			// any client that sends no Fetch Metadata, keeps the bytes in
+			// place.
+			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+				r.Header.Get("Sec-Fetch-Dest") == "document" {
 				http.Redirect(w, r, withoutPassword(r.URL), http.StatusSeeOther)
 				return shareView{}, false
 			}
