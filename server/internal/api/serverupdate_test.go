@@ -253,6 +253,14 @@ func TestUpdateStagesTheSignatureBesideTheBinary(t *testing.T) {
 	if !bytes.Equal(sig, testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)) {
 		t.Fatalf("staged signature = %q", sig)
 	}
+	// The root installer copies both before it reads them, so nothing but
+	// the service account needs to read what is staged.
+	for _, name := range []string{stagedName, stagedSigName} {
+		st, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || st.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s: %v, %v, want no group or other bits", name, st.Mode().Perm(), err)
+		}
+	}
 }
 
 func TestUpdateBacksUpTheDatabaseBeforeStaging(t *testing.T) {

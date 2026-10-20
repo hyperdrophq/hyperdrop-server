@@ -96,7 +96,7 @@ type FS struct {
 // Open prepares the data directory: shares/ exists, the secret exists, the
 // disk probe is armed. It reads no share.
 func Open(dataDir string) (*FS, error) {
-	if err := os.MkdirAll(filepath.Join(dataDir, sharesDirName), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dataDir, sharesDirName), 0o700); err != nil {
 		return nil, err
 	}
 	secret, err := loadOrCreateSecret(dataDir)
@@ -175,7 +175,7 @@ func (f *FS) ensureRoot(id string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	return os.OpenRoot(dir)

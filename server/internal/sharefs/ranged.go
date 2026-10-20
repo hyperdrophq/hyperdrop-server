@@ -140,10 +140,10 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 				return fail(err)
 			}
 		}
-		if err := root.MkdirAll(partsDirName, 0o755); err != nil {
+		if err := root.MkdirAll(partsDirName, 0o700); err != nil {
 			return fail(err)
 		}
-		if err := root.WriteFile(partRel(rel)+partSessionExt, []byte(session), 0o644); err != nil {
+		if err := root.WriteFile(partRel(rel)+partSessionExt, []byte(session), 0o600); err != nil {
 			return fail(err)
 		}
 		if err := writeRanges(root, rel, rangesState{Total: total, Have: []Range{}}); err != nil {

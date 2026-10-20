@@ -2,6 +2,8 @@ package sharefs
 
 import (
 	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -136,5 +138,37 @@ func TestLocksAreRefcountedAndReleased(t *testing.T) {
 	<-done
 	if f.shareLocks.len() != 0 {
 		t.Fatal("share lock entry leaked")
+	}
+}
+
+// Uploaded bytes are read by the server process alone, so the tree the file
+// layer creates carries no group or other bits, whatever directory it sits in.
+func TestTheSharesTreeIsCreatedOwnerOnly(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "docs/note.txt", "hello world")
+	if _, err := f.Commit(testID, "docs/note.txt", 11, nil); err != nil {
+		t.Fatal(err)
+	}
+	stage(t, f, testID, "pending.txt", "not yet")
+	if err := f.SetThumb(testID, slugA, jpegBytes(t), nil); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	err := filepath.WalkDir(filepath.Join(f.DataDir(), sharesDirName), func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		if st.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s is %v, want no group or other bits", p, st.Mode().Perm())
+		}
+		seen++
+		return nil
+	})
+	if err != nil || seen < 8 {
+		t.Fatalf("walked %d entries: %v", seen, err)
 	}
 }

@@ -309,7 +309,9 @@ func TestTheStoreIsCreatedOwnerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if st, err := os.Stat(main); err != nil || st.Mode().Perm()&0o077 != 0 {
-		t.Errorf("the restored database: %v, %v", st.Mode().Perm(), err)
+	for _, p := range []string{main, filepath.Join(dir, RecoveredMarker)} {
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s after the restore: %v, %v", p, st.Mode().Perm(), err)
+		}
 	}
 }

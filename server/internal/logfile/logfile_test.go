@@ -95,3 +95,26 @@ func TestTailOfNothingIsEmpty(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }
+
+// The log names share paths, so its directory and files are the server
+// account's alone.
+func TestTheLogIsCreatedOwnerOnly(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	w, err := logfile.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("line\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	for _, p := range []string{dir, filepath.Join(dir, logfile.Name)} {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s is %v, want no group or other bits", p, st.Mode().Perm())
+		}
+	}
+}

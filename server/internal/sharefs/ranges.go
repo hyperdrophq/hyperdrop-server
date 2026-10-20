@@ -140,7 +140,7 @@ func writeRanges(r *os.Root, rel string, st rangesState) error {
 // temporary file.
 func replaceFile(r *os.Root, rel string, data []byte, durable bool) error {
 	tmp := rel + ".tmp"
-	fh, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	fh, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}

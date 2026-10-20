@@ -31,7 +31,7 @@ type Writer struct {
 
 // Open creates dir if needed and opens the current file for appending.
 func Open(dir string) (*Writer, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	w := &Writer{dir: dir}
@@ -42,7 +42,7 @@ func Open(dir string) (*Writer, error) {
 }
 
 func (w *Writer) open() error {
-	f, err := os.OpenFile(filepath.Join(w.dir, Name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join(w.dir, Name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

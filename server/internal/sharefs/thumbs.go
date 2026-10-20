@@ -58,7 +58,7 @@ func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
 		return err
 	}
 	defer root.Close()
-	if err := root.MkdirAll(thumbsDirName, 0o755); err != nil {
+	if err := root.MkdirAll(thumbsDirName, 0o700); err != nil {
 		return err
 	}
 	return replaceFile(root, thumbRel(slug), data, false)

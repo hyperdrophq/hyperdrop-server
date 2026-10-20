@@ -186,7 +186,7 @@ func recoverDatabase(dataDir string, now time.Time) error {
 	}
 	rec := Recovered{At: now.UTC(), BackupAt: BackupTime(chosen), Backup: chosen, Corrupt: corrupt}
 	data, _ := json.Marshal(rec)
-	if err := os.WriteFile(filepath.Join(dataDir, RecoveredMarker), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, RecoveredMarker), data, 0o600); err != nil {
 		return err
 	}
 	log.Printf("database: restored from %s", chosen)

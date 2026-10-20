@@ -21,11 +21,11 @@ import (
 // lock shared, which is what keeps the note and the sweep's forgetting of
 // a share from crossing.
 func (f *FS) openPart(r *os.Root, id, rel string, flag int) (*os.File, error) {
-	if err := r.MkdirAll(partsDirName, 0o755); err != nil {
+	if err := r.MkdirAll(partsDirName, 0o700); err != nil {
 		return nil, err
 	}
 	f.noteStaged(id)
-	return r.OpenFile(partRel(rel), flag, 0o644)
+	return r.OpenFile(partRel(rel), flag, 0o600)
 }
 
 // removePart discards a staged part and its sidecars, best effort.
@@ -347,7 +347,7 @@ func writePartSession(r *os.Root, rel, session string) {
 	if session == "" {
 		return
 	}
-	if r.WriteFile(partRel(rel)+partSessionExt, []byte(session), 0o644) != nil {
+	if r.WriteFile(partRel(rel)+partSessionExt, []byte(session), 0o600) != nil {
 		r.Remove(partRel(rel) + partSessionExt)
 	}
 }
@@ -389,7 +389,7 @@ func savePartDigest(r *os.Root, rel string, h hash.Hash, count int64) {
 	}
 	buf := make([]byte, 8, 8+len(state))
 	binary.BigEndian.PutUint64(buf, uint64(count))
-	if r.WriteFile(side, append(buf, state...), 0o644) != nil {
+	if r.WriteFile(side, append(buf, state...), 0o600) != nil {
 		r.Remove(side)
 	}
 }

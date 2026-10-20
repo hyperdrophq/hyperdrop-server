@@ -70,7 +70,7 @@ func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
 		return 0, stagingFailed("creating the update directory", err)
 	}
 	part := filepath.Join(h.dep.UpdateDir, stagedPartName)
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, stagingFailed("creating the staged binary", err)
 	}
@@ -248,7 +248,7 @@ func verifyStaged(path string, sig []byte, running string) error {
 // and a rename, so the installer never reads half of one.
 func writeStagedSig(dir string, sig []byte) error {
 	part := filepath.Join(dir, stagedSigName+".part")
-	if err := os.WriteFile(part, sig, 0o644); err != nil {
+	if err := os.WriteFile(part, sig, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(part, filepath.Join(dir, stagedSigName)); err != nil {

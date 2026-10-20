@@ -118,7 +118,7 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) 
 	c.Mime = mimetype.Detect(src, path.Base(rel))
 	src.Close()
 	final := fileRel(rel)
-	if err := root.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return Committed{}, f.mapDiskErr(pathErr(err))
 	}
 	// A hard link keeps the earlier bytes while the rename replaces the
@@ -274,7 +274,7 @@ func (f *FS) Rename(id, from, to string) error {
 	if _, err := root.Stat(fileRel(from)); err != nil {
 		return ErrNotFound
 	}
-	if err := root.MkdirAll(filepath.Dir(fileRel(to)), 0o755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(fileRel(to)), 0o700); err != nil {
 		return pathErr(err)
 	}
 	if err := root.Rename(fileRel(from), fileRel(to)); err != nil {
