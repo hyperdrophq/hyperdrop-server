@@ -254,10 +254,19 @@ fi
 # ------------------------------------------------------------------ service
 
 echo "HYPERDROP-STEP:4:service"
+# env_quote VALUE prints VALUE as one double-quoted EnvironmentFile value.
+# systemd reads such a value up to the closing quote with \" \\ \` and \$ as
+# its escapes and every other byte literal, so escaping exactly those four
+# hands the server the password as typed: unquoted, a backslash would be
+# dropped, a trailing one would join the next line, surrounding spaces would
+# be trimmed and a leading quote would start a quoted value.
+env_quote() {
+    printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"`$]/\\&/g')"
+}
 umask 077
 cat > "$ENV_FILE" <<EOF
 HYPERDROP_DATA=$DATA_DIR
-HYPERDROP_ADMIN_PASSWORD=$HYPERDROP_ADMIN_PASSWORD
+HYPERDROP_ADMIN_PASSWORD=$(env_quote "$HYPERDROP_ADMIN_PASSWORD")
 HYPERDROP_ADMIN_USER=${HYPERDROP_ADMIN_USER:-}
 HYPERDROP_IP=${HYPERDROP_IP:-}
 HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
@@ -271,18 +280,29 @@ EOF
 chmod 0600 "$ENV_FILE"
 umask 022
 
-# Binding :80/:443 as a non-root user needs an ambient capability. Some
-# unprivileged containers drop it from the bounding set entirely, and a unit
-# that asks for it there never starts, so check the host's own bounding set
-# and fall back to root rather than shipping a service that can't run.
+# Binding :80/:443 as the unprivileged service user takes CAP_NET_BIND_SERVICE
+# as an ambient capability, which systemd can grant only from the bounding set
+# this box hands its processes. Some unprivileged containers drop it from that
+# set entirely, and a unit that asks for it there never starts, so the
+# bounding set decides: with the capability the service runs as $SVC_USER
+# holding it alone; without it, as root with nothing to ask for, binding the
+# low ports wherever the box lets an unprivileged process bind them.
+#
+# bind_cap_bounded reads the set from /proc/self/status: CapBnd is a hex mask
+# and CAP_NET_BIND_SERVICE is capability 10, so bit 10 of its last four hex
+# digits (the whole mask can exceed the shell's integer range).
+bind_cap_bounded() {
+    bnd=$(awk '/^CapBnd:/ {print $2}' /proc/self/status 2>/dev/null)
+    [ -n "$bnd" ] || return 1
+    low=$bnd
+    [ "${#bnd}" -gt 4 ] && low=${bnd#"${bnd%????}"}
+    [ $(( 0x$low >> 10 & 1 )) = 1 ]
+}
 svc_user="$SVC_USER"
 caps="AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
-if systemd-detect-virt --container >/dev/null 2>&1; then
-    # In a container the capability may be unavailable no matter what the
-    # unit asks for; root inside an already-isolated container is the
-    # pragmatic choice, and the other sandboxing directives still apply.
-    echo "container detected ($(systemd-detect-virt --container 2>/dev/null)): running the service as root"
+if ! bind_cap_bounded; then
+    echo "CAP_NET_BIND_SERVICE is not in this box's bounding set: running the service as root"
     svc_user=root
     caps=""
 fi
@@ -291,8 +311,8 @@ fi
 # (the schema stamp, the server secret). If the service then starts as a
 # non-root user it cannot read them ("open /var/lib/hyperdrop/secret:
 # permission denied") and restart-loops forever. Re-own everything now that
-# the final service user is known. (Containers never hit this: there the
-# service runs as root too.)
+# the final service user is known. (A box without the bind capability never
+# hits this: there the service runs as root too.)
 mkdir -p "$UPDATE_DIR"
 chown -R "$svc_user" "$DATA_DIR" 2>/dev/null || true
 
@@ -341,6 +361,18 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=$DATA_DIR
+# Everything the server writes is its own alone.
+UMask=0077
+# Process attributes and seccomp filters, which need no mount namespace and
+# which systemd leaves out where the kernel offers no seccomp, so they hold
+# in a container as on a machine. The server opens only IP, Unix and
+# netlink sockets (netlink for its interface addresses).
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 StandardOutput=journal
 StandardError=journal
 
@@ -372,21 +404,47 @@ set -eu
 BIN=/usr/local/bin/hyperdrop-server
 STAGED=/var/lib/hyperdrop/update/staged.bin
 SIG=/var/lib/hyperdrop/update/staged.sig
-[ -f "$STAGED" ] || exit 0
+# The largest staged binary and signature taken: the update route's and
+# updatesig's own limits.
+MAX_BIN=268435456
+MAX_SIG=4096
+[ -e "$STAGED" ] || [ -L "$STAGED" ] || exit 0
 
 log() { echo "hyperdrop-update: $1"; }
 
+# staged_file PATH MAX: PATH is a regular file, not a link, of at most MAX
+# bytes. The service account writes this directory, so anything else (a
+# directory, a link, a FIFO, a file meant to fill the disk) is refused before
+# root reads it.
+staged_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    size=$(stat -c %s "$1" 2>/dev/null) || return 1
+    [ "$size" -le "$2" ]
+}
+
 # Consume both FIRST, whatever happens next: a staged file that survives a
-# failed install would be retried on every path-unit trigger, forever. The
-# copies are root-owned, so what is verified below is what gets installed. A
-# missing signature leaves TMPSIG as mktemp made it, empty, which verifies as
-# unsigned. Every write here goes through cp: under SELinux this script's
-# domain may not write a file through the shell's own redirection.
+# failed install would be retried on every path-unit trigger, forever, so
+# nothing between here and the removal may stop the script. The copies are
+# root-owned, so what is verified below is what gets installed, and the trap
+# removes them on every exit. A missing signature leaves TMPSIG as mktemp
+# made it, empty, which verifies as unsigned. Every write here goes through
+# cp: under SELinux this script's domain may not write a file through the
+# shell's own redirection.
 TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
 TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
-cp "$STAGED" "$TMP"
-cp "$SIG" "$TMPSIG" 2>/dev/null || true
-rm -f "$STAGED" "$SIG"
+trap 'rm -f "$TMP" "$TMPSIG"' EXIT
+staged=0
+if staged_file "$STAGED" "$MAX_BIN" && cp "$STAGED" "$TMP"; then
+    staged=1
+fi
+if staged_file "$SIG" "$MAX_SIG"; then
+    cp "$SIG" "$TMPSIG" 2>/dev/null || true
+fi
+rm -rf "$STAGED" "$SIG"
+if [ "$staged" != 1 ]; then
+    log "staged binary refused: not a regular file within $MAX_BIN bytes"
+    exit 0
+fi
 
 # The release signature decides, checked by the binary already installed and
 # BEFORE anything staged executes.
@@ -476,12 +534,15 @@ fi
 UPDEOF
 chmod 0755 "$UPDATER"
 
+# A oneshot has no start timeout of its own. The installer's longest honest
+# run is two 90 s health waits, so ten minutes ends only a run that hangs.
 cat > /etc/systemd/system/hyperdrop-update.service <<EOF
 [Unit]
 Description=Install a staged HyperDrop server binary
 [Service]
 Type=oneshot
 ExecStart=$UPDATER
+TimeoutStartSec=10min
 EOF
 
 # PathExists rather than PathChanged: the file is created by an atomic rename,

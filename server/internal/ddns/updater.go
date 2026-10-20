@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
-	"math/rand"
+	"math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -33,9 +33,14 @@ type Updater struct {
 	ServerID   func() string
 	Enabled    func() bool
 	ProbeHost  func(context.Context, string, string) HostStatus
-	store      *Store
-	names      *Client
-	addr       func(context.Context) (string, bool)
+	// PrivateRecipes is the operator's HYPERDROP_DDNS_ALLOW_PRIVATE=1: only
+	// then may a recipe's allowPrivate reach private or reserved addresses.
+	// The admin role writes recipes and is not the network's operator, so
+	// without it a recipe dials public addresses alone.
+	PrivateRecipes bool
+	store          *Store
+	names          *Client
+	addr           func(context.Context) (string, bool)
 
 	// Now and Interval are seams for tests; production leaves them alone.
 	Now      func() time.Time
@@ -494,5 +499,5 @@ func (u *Updater) jittered() time.Duration {
 	if u.Interval <= 0 {
 		return TickInterval
 	}
-	return u.Interval + time.Duration(rand.Int63n(int64(u.Interval/2)))
+	return u.Interval + time.Duration(rand.Int64N(max(int64(u.Interval/2), 1)))
 }

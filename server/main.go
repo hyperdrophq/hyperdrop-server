@@ -1,12 +1,18 @@
 // hyperdrop-server: minimal self-hosted file share server.
 //
-// TLS modes:
-//   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
-//     Let's Encrypt certificates (45 days for the domain, 160 h for the IP,
-//     the only lifetime Let's Encrypt issues an IP address under); :80 serves
-//     the ACME HTTP-01 challenge, /api/health, and a redirect to https.
-//   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80): private
-//     or LAN installs, or behind a TLS-terminating proxy.
+// A server has a domain (HYPERDROP_DOMAIN, or a free name from
+// HYPERDROP_DDNS_NAME) and serves it over HTTPS on HYPERDROP_HTTPS_ADDR
+// (default :443) with automatic Let's Encrypt certificates, one covering the
+// domain and its files.<domain> origin. HYPERDROP_HTTP_ADDR (default :80)
+// serves the ACME HTTP-01 challenge, /api/health and a redirect to https. Its
+// three modes (resolveBoot):
+//   - public IP: HYPERDROP_IP is this box's public IPv4, which also gets a
+//     certificate of its own (160 h, the only lifetime Let's Encrypt issues
+//     an IP address under; the domain's is 45 days);
+//   - behind NAT: HYPERDROP_BEHIND_NAT=1 and no HYPERDROP_IP, a router
+//     forwarding 443 (and 80) here, as on a NAS;
+//   - development: HYPERDROP_ALLOW_PRIVATE=1 and no domain, plain HTTP on
+//     HYPERDROP_HTTP_ADDR with both origins collapsed onto one.
 //
 // Storage: a SQLite database of rows beside the bytes on the local
 // filesystem (HYPERDROP_DATA). Accounts are rows too (login-minted bearer
@@ -103,6 +109,9 @@ type bootConfig struct {
 	// requires and believes; empty turns PROXY protocol off. Nothing is
 	// trusted implicitly, loopback included. See proxyproto.go.
 	TrustedProxies []netip.Prefix
+	// NamesURL (HYPERDROP_NAMES_URL) is the free-name service this server
+	// talks to; unset is the HyperDrop service (ddns.ParseBaseURL).
+	NamesURL string
 }
 
 // positiveDuration parses a Go duration override ("45m", "12h"), answering 0
@@ -139,6 +148,9 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		return bc, err
 	}
 	bc.TrustedProxies = trusted
+	if bc.NamesURL, err = ddns.ParseBaseURL(getenv("HYPERDROP_NAMES_URL"), bc.AllowPrivate); err != nil {
+		return bc, err
+	}
 	// A free name IS the domain: <name>.hyperdrop.link. Deriving it here
 	// means origins, certificate subjects and adoption all read one field.
 	if name := getenv("HYPERDROP_DDNS_NAME"); name != "" {
@@ -157,7 +169,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
 			"uploaded files on files.<domain>, which is what keeps an uploaded page off " +
 			"the origin that holds your listings and password form. " +
-			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
+			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither")
 	}
 	if bc.Domain != "" && !domain.Valid(bc.Domain) {
 		return bc, fmt.Errorf("HYPERDROP_DOMAIN=%q is not a valid domain name", bc.Domain)
@@ -642,11 +654,11 @@ func main() {
 		log.Fatalf("opening the database at %s: %v", dataDir, err)
 	}
 	defer db.Close()
-	fs, err := sharefs.Open(dataDir)
+	store, err := sharefs.Open(dataDir)
 	if err != nil {
 		log.Fatalf("opening the data directory at %s: %v", dataDir, err)
 	}
-	fs.AbandonedWindow = bc.AbandonedWindow
+	store.AbandonedWindow = bc.AbandonedWindow
 	roots, err := linked.FromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("linked roots: %v", err)
@@ -662,16 +674,16 @@ func main() {
 	// administrator is bootstrapped from HYPERDROP_ADMIN_USER (empty: "admin")
 	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
 	// env values are ignored (renames and password changes win).
-	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
+	if err := seedAdmin(db); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
-	fs.ReservePercent = 10
+	store.ReservePercent = 10
 	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
 		pct, err := strconv.Atoi(v)
 		if err != nil || pct < 0 || pct > 90 {
 			log.Fatalf("HYPERDROP_DISK_RESERVE: invalid value %q (want 0-90)", v)
 		}
-		fs.ReservePercent = pct
+		store.ReservePercent = pct
 	}
 
 	// The boot pass lists shares/ once and removes what no row names, then
@@ -685,7 +697,7 @@ func main() {
 	for _, id := range ids {
 		known[id] = true
 	}
-	if removed, err := fs.Orphans(func(id string) bool { return known[id] }); err != nil {
+	if removed, err := store.Orphans(func(id string) bool { return known[id] }); err != nil {
 		log.Printf("boot pass: %v", err)
 	} else if removed > 0 {
 		log.Printf("boot pass: orphan share directories removed: %d", removed)
@@ -695,7 +707,7 @@ func main() {
 	// scheduled pass, and blocking the listener on it costs a minute of
 	// downtime per restart on a big volume. A pass that finds nothing to do
 	// logs nothing, so an idle server stays silent in the journal.
-	pass := &housekeep.Pass{DB: db, FS: fs, DataDir: dataDir}
+	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir}
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes (below, after NewServer).
@@ -728,7 +740,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading ddns state: %v", err)
 	}
-	namesClient := &ddns.Client{BaseURL: orDefault(os.Getenv("HYPERDROP_NAMES_URL"), ddns.DefaultBaseURL)}
+	namesClient := &ddns.Client{BaseURL: bc.NamesURL}
 	updater := ddns.NewUpdater(dstore, namesClient, func(ctx context.Context) (string, bool) {
 		ip, err := namesClient.PublicIPv4(ctx)
 		return ip, err == nil
@@ -736,13 +748,14 @@ func main() {
 	dom.BehindNAT = bc.BehindNAT
 	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
-	updater.ServerID = fs.ServerID
+	updater.PrivateRecipes = os.Getenv("HYPERDROP_DDNS_ALLOW_PRIVATE") == "1"
+	updater.ServerID = store.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
 	// and carried in GET /api/ddns: the server still boots and serves over
 	// its IP, it simply does not hold the name it was asked to.
 	if bc.DDNSName != "" && (dom.Current() == "" || domainName == ddns.FQDN(bc.DDNSName)) {
-		if err := updater.Take(context.Background(), bc.DDNSName, fs.ServerID()); err != nil {
+		if err := bootTake(ctx, updater, bc.DDNSName, store.ServerID(), bootTakeLimit); err != nil {
 			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
 		}
 	}
@@ -763,10 +776,11 @@ func main() {
 		}
 	}
 
-	// Set by the systemd unit provisioning writes. A server installed before
-	// the root-owned installer unit existed has no such directory, so the
-	// update route stays off and /api/health says so rather than accepting a
-	// binary nothing would ever install.
+	// Set by the systemd unit provisioning writes, beside the root-owned
+	// installer unit that watches it. Without it the binary belongs to a
+	// container image or a package manager, so the update route stays off and
+	// /api/health says so rather than accepting a binary nothing would ever
+	// install.
 	updateDir := os.Getenv("HYPERDROP_UPDATE_DIR")
 	// The port /api/local-addresses joins onto the server's private
 	// addresses. bc.HTTPSAddr is always host:port shaped (":443" default),
@@ -797,7 +811,7 @@ func main() {
 		}
 		releases = parsed
 	}
-	mux := api.NewServer(api.Backend{DB: db, FS: fs, Roots: roots}, version, dom, updater, api.Deployment{
+	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:   dataDir,
 		UpdateDir: updateDir,
 		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
@@ -817,7 +831,7 @@ func main() {
 	// wait: every read already treats such a copy as absent. It stops
 	// between batches at shutdown.
 	go func() {
-		cleared, err := api.SweepSealed(ctx, db, fs.Secret())
+		cleared, err := api.SweepSealed(ctx, db, store.Secret())
 		if cleared > 0 {
 			log.Printf("sealed passwords: cleared %d stale", cleared)
 		}
@@ -902,7 +916,7 @@ func main() {
 			defer probeMu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, fs.ServerID(), dom)
+			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, store.ServerID(), dom)
 		}
 	}
 
@@ -1015,28 +1029,13 @@ func main() {
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
 	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
-	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Host-aware: a request already addressed to one of our two names
-		// keeps it (so an http:// link to a file lands on the file origin);
-		// anything else, a bare IP or a stale domain, goes to the page origin.
-		host := r.Host
-		if h, _, err := net.SplitHostPort(r.Host); err == nil {
-			host = h
-		}
-		target := subject
-		if cur := dom.Current(); cur != "" && (host == cur || host == api.ShareHost(cur)) {
-			target = host
-		}
-		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
-	})
+	httpMux.Handle("/", redirectToHTTPS(dom, subject))
 	// CertMagic keeps every pending challenge in one process-wide table read
 	// through the shared config, so the domain issuer's handler answers the
 	// IP issuer's challenges as well.
 	httpSrv := newServer(bc.HTTPAddr, domainACME.HTTPChallengeHandler(httpMux))
 
-	tlsConfig := magic.TLSConfig()
-	tlsConfig.GetCertificate = bootstrapTLS.GetCertificate
-	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
+	tlsConfig := httpsTLSConfig(magic.TLSConfig(), bootstrapTLS.GetCertificate)
 	// The PROXY header precedes the TLS ClientHello, so the proxy listener
 	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
 	// (proxyproto.go says why).
@@ -1077,6 +1076,103 @@ func main() {
 		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
 }
 
+// bootTakeLimit bounds the free-name claim that runs before the listeners
+// bind, well inside the 90 s health windows of the updater and the
+// provisioner.
+const bootTakeLimit = 30 * time.Second
+
+// bootTake is the boot's attempt at the free name: Take under ctx (the signal
+// context, so a stop during boot is not held up by the names service) and at
+// most limit. A claim cut short stays pending in the store, and the update
+// loop finishes it like any other pending claim.
+func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return updater.Take(ctx, name, serverID)
+}
+
+// seedAdmin bootstraps the first administrator from HYPERDROP_ADMIN_USER and
+// the password (EnsureAdmin ignores both once any admin exists), then lets
+// the password go. It is read once, from the file HYPERDROP_ADMIN_PASSWORD_FILE
+// names when that is set and the file exists, else from
+// HYPERDROP_ADMIN_PASSWORD.
+//
+// A seed file is removed once EnsureAdmin succeeds, so the password never
+// enters this process's environment and does not outlive the first boot on
+// disk; a volume that already has an administrator says so in the log,
+// because a password typed into a reinstall over kept data changes nothing.
+// The variable is unset either way, which keeps it out of every later
+// os.Getenv and of anything this process starts; the copy the kernel shows in
+// /proc/<pid>/environ is the one passed at exec, and it stays.
+func seedAdmin(db *metadb.DB) error {
+	defer os.Unsetenv("HYPERDROP_ADMIN_PASSWORD")
+	password := os.Getenv("HYPERDROP_ADMIN_PASSWORD")
+	seed := os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")
+	fromFile := false
+	if seed != "" {
+		b, err := os.ReadFile(seed)
+		switch {
+		case err == nil:
+			password, fromFile = string(b), true
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("reading the admin password seed: %w", err)
+		}
+	}
+	admins, err := db.AdminNames()
+	if err != nil {
+		return err
+	}
+	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), password); err != nil {
+		return err
+	}
+	if fromFile {
+		if len(admins) > 0 && password != "" {
+			log.Printf("admin bootstrap: %s is ignored: this volume already has an administrator, whose password is unchanged", seed)
+		}
+		if err := os.Remove(seed); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("admin bootstrap: removing %s: %v", seed, err)
+		}
+	}
+	return nil
+}
+
+// redirectToHTTPS is port 80's answer to everything but health, the
+// names-service probe and ACME. It is host-aware: a request already addressed
+// to the current domain or its file origin keeps that name (so an http://
+// link to a file lands on the file origin); anything else, a bare IP or a
+// domain the server does not hold, goes to the current domain's page
+// origin. fallback (the boot domain) stands in only while no domain is
+// current. Only those names are ever a redirect target, so it is not an open
+// redirect.
+func redirectToHTTPS(dom *domain.Manager, fallback string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(r.Host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		target := dom.Current()
+		switch {
+		case target == "":
+			target = fallback
+		case dom.IsCurrent(host) || host == api.ShareHost(target):
+			target = host
+		}
+		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
+	})
+}
+
+// httpsTLSConfig is the HTTPS listener's TLS configuration: CertMagic's
+// (which carries the TLS-ALPN challenge protocol), with certificates chosen
+// by getCertificate, HTTP/2 offered ahead of HTTP/1.1, and TLS 1.2 the
+// oldest version accepted.
+func httpsTLSConfig(base *tls.Config, getCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)) *tls.Config {
+	base.GetCertificate = getCertificate
+	base.NextProtos = append([]string{"h2", "http/1.1"}, base.NextProtos...)
+	base.MinVersion = tls.VersionTLS12
+	return base
+}
+
 // bootSelfCheck probes this process's own plain-HTTP health route (served
 // unredirected on :80 in both modes) and exits nonzero when it cannot answer
 // within the window. `systemctl is-active` cannot tell serving from wedged,
@@ -1085,11 +1181,11 @@ func main() {
 // state into a visible unit failure instead. The window is generous because
 // a big store's startup scan is real work, not a wedge.
 func bootSelfCheck(addr string) {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil || port == "" {
+	url, ok := selfCheckURL(addr)
+	if !ok {
 		return
 	}
-	if !waitServing("http://127.0.0.1:"+port+"/api/health", time.Minute, time.Second) {
+	if !waitServing(url, time.Minute, time.Second) {
 		log.Fatal("boot self-check: /api/health never answered; exiting so systemd (and the updater's rollback) can see the failure")
 	}
 }
@@ -1105,12 +1201,14 @@ const (
 	h2StreamWindow = 8 << 20
 )
 
-// newServer applies sane header timeouts while leaving body reads unlimited:
-// uploads and downloads can legitimately run for many minutes. IdleTimeout
-// only reaps keep-alive connections between requests, so it is safe to set.
-// The HTTP/2 windows apply where HTTP/2 is negotiated (the HTTPS server).
+// newServer applies header timeouts and no whole-request timeout: uploads and
+// downloads can legitimately run for many minutes. A request body is read
+// under serverBodyDeadline instead (bodydeadline.go), which fails a body that
+// stalls or trickles and never one that keeps arriving. IdleTimeout only reaps
+// keep-alive connections between requests, so it is safe to set. The HTTP/2
+// windows apply where HTTP/2 is negotiated (the HTTPS server).
 func newServer(addr string, h http.Handler) *http.Server {
-	return &http.Server{Addr: addr, Handler: h,
+	return &http.Server{Addr: addr, Handler: serverBodyDeadline.wrap(h),
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		HTTP2: &http.HTTP2Config{
 			MaxReceiveBufferPerConnection: h2ConnWindow,
@@ -1129,7 +1227,7 @@ type serverRun struct {
 // graceful Shutdown. The grace is 5 s, not the watch timeout: long-polls are
 // woken by drain, resumable uploads pick up where they were cut, and holding
 // the listener longer is downtime for everyone during an update. A serve
-// error before that is fatal, as before.
+// error before that is fatal.
 func serveUntilShutdown(ctx context.Context, drain func(), servers ...serverRun) {
 	errc := make(chan error, len(servers))
 	for _, s := range servers {
@@ -1161,7 +1259,7 @@ func runVerifyUpdate(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: hyperdrop-server verify-update <binary> <signature>")
 		return 2
 	}
-	sig, err := os.ReadFile(args[1])
+	sig, err := readSignature(args[1])
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(os.Stderr, "verify-update:", err)
 		return 1
@@ -1179,4 +1277,16 @@ func runVerifyUpdate(args []string) int {
 	}
 	fmt.Println("verified", st.Version, st.Arch)
 	return 0
+}
+
+// readSignature reads a signature file, at most one byte past
+// updatesig.MaxSize: a longer file is refused by Verify, so nothing past that
+// is worth reading, however large the staged file is.
+func readSignature(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, updatesig.MaxSize+1))
 }

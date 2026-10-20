@@ -30,25 +30,22 @@ func (p *pusher) updatePass(ctx context.Context) (complete bool) {
 	if p.updates == nil {
 		return true
 	}
-	var mem updateMemory
-	known := p.loadState(pushStateServer, pushStateUpdate, &mem)
-	// What was sent is kept whatever loadState answers: an absence only
-	// stops this pass from sending, and the reminders already pushed stay
-	// remembered, so they are not pushed again when they are next due (a
-	// rebooted server reads its manifest minutes after its first pass).
 	raw, stored, err := p.db.PushState(pushStateServer, pushStateUpdate)
 	if err != nil {
 		p.logEvery("update-state", "push: server-update memory: %v", err)
 		return false
 	}
-	var prior updateMemory
-	if stored && json.Unmarshal([]byte(raw), &prior) == nil {
-		for _, k := range prior.Sent {
-			if !slices.Contains(mem.Sent, k) {
-				mem.Sent = append(mem.Sent, k)
-			}
-		}
+	var mem updateMemory
+	parsed := stored && json.Unmarshal([]byte(raw), &mem) == nil
+	if !parsed {
+		mem = updateMemory{}
 	}
+	// known is loadState's answer for the same row. What was sent is kept
+	// whatever it is: an absence (amnesia) only stops this pass from
+	// sending, and the reminders already pushed stay remembered, so they are
+	// not pushed again when they are next due (a rebooted server reads its
+	// manifest minutes after its first pass).
+	known := parsed && !(p.amnesia && !p.recorded[pushStateServer])
 	var fresh []updatenotice.Notice
 	for _, n := range p.updates() {
 		// A key still due moves to the end, so the bound below evicts

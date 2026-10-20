@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/totp"
 
@@ -364,6 +371,40 @@ func TestResolveBoot(t *testing.T) {
 			t.Fatal("want error")
 		}
 	})
+	t.Run("the names service URL", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw, want    string
+			allowPrivate bool
+		}{
+			{"", ddns.DefaultBaseURL, false},
+			{"https://names.example.com/", "https://names.example.com", false},
+			{"https://names.example.com/base", "https://names.example.com/base", false},
+			{"http://127.0.0.1:8090", "http://127.0.0.1:8090", false},
+			{"http://localhost:8090", "http://localhost:8090", false},
+			{"http://names.lan:8090", "http://names.lan:8090", true},
+			{"http://names.example.com", "", false},
+			{"ftp://names.example.com", "", false},
+			{"https://user:pw@names.example.com", "", false},
+			{"https://names.example.com/?a=b", "", false},
+			{"names.example.com", "", false},
+		} {
+			m := map[string]string{"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7",
+				"HYPERDROP_NAMES_URL": tc.raw}
+			if tc.allowPrivate {
+				m["HYPERDROP_ALLOW_PRIVATE"] = "1"
+			}
+			bc, err := resolveBoot(env(m))
+			if tc.want == "" {
+				if err == nil {
+					t.Errorf("HYPERDROP_NAMES_URL=%q accepted as %q, want a refusal", tc.raw, bc.NamesURL)
+				}
+				continue
+			}
+			if err != nil || bc.NamesURL != tc.want {
+				t.Errorf("HYPERDROP_NAMES_URL=%q = %q, %v; want %q", tc.raw, bc.NamesURL, err, tc.want)
+			}
+		}
+	})
 	t.Run("a private HYPERDROP_IP is refused with a domain", func(t *testing.T) {
 		if _, err := resolveBoot(env(map[string]string{
 			"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "192.168.1.5"})); err == nil {
@@ -502,5 +543,154 @@ func TestRunCheckSchemaRefusesAnOlderMajorVolume(t *testing.T) {
 	}
 	if code := runCheck("checkschema", dir, false); code == 0 {
 		t.Fatal("checkschema accepted a stamp-6 volume")
+	}
+}
+
+func TestTheHTTPSListenerRefusesTLSBelow12(t *testing.T) {
+	cfg := httpsTLSConfig(&tls.Config{NextProtos: []string{"acme-tls/1"}}, nil)
+	if cfg.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.2", cfg.MinVersion)
+	}
+	if want := []string{"h2", "http/1.1", "acme-tls/1"}; !slices.Equal(cfg.NextProtos, want) {
+		t.Fatalf("NextProtos = %v, want %v", cfg.NextProtos, want)
+	}
+}
+
+// Port 80 sends a request to the domain the server holds when it arrives: a domain set at
+// runtime replaces the boot domain as the target, its own two names keep
+// their host in any spelling, and nothing else is ever a target.
+func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := redirectToHTTPS(dom, "boot.example.com")
+	redirect := func(host string) string {
+		r := httptest.NewRequest("GET", "/share/abc?x=1", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusPermanentRedirect {
+			t.Fatalf("Host %q: status %d", host, w.Code)
+		}
+		return w.Header().Get("Location")
+	}
+	if got := redirect("203.0.113.7"); got != "https://boot.example.com/share/abc?x=1" {
+		t.Fatalf("no current domain: %q, want the boot domain", got)
+	}
+	if err := dom.Adopt("new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]string{
+		"203.0.113.7":              "https://new.example.com/share/abc?x=1",
+		"203.0.113.7:80":           "https://new.example.com/share/abc?x=1",
+		"boot.example.com":         "https://new.example.com/share/abc?x=1",
+		"evil.example":             "https://new.example.com/share/abc?x=1",
+		"new.example.com":          "https://new.example.com/share/abc?x=1",
+		"New.Example.COM.":         "https://new.example.com/share/abc?x=1",
+		"files.new.example.com":    "https://files.new.example.com/share/abc?x=1",
+		"FILES.new.example.com:80": "https://files.new.example.com/share/abc?x=1",
+		"files.boot.example.com":   "https://new.example.com/share/abc?x=1",
+	} {
+		if got := redirect(host); got != want {
+			t.Errorf("Host %q: %q, want %q", host, got, want)
+		}
+	}
+}
+
+// A names service that never answers holds the boot for the limit at most,
+// and the claim it cut short stays pending for the update loop to finish.
+func TestTheBootClaimIsBounded(t *testing.T) {
+	release := make(chan struct{})
+	names := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer names.Close()
+	defer close(release)
+	store, err := ddns.Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &ddns.Client{BaseURL: names.URL}
+	updater := ddns.NewUpdater(store, client, func(context.Context) (string, bool) { return "", false })
+	start := time.Now()
+	err = bootTake(context.Background(), updater, "alice", "server-id", 200*time.Millisecond)
+	if err == nil {
+		t.Fatal("a claim the names service never answered succeeded")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the boot claim took %v, want about the 200 ms limit", took)
+	}
+	if st := store.Snapshot(); !st.Pending || st.Name != "alice" {
+		t.Fatalf("state after the cut-short claim = %+v, want alice pending", st)
+	}
+}
+
+// The first admin is seeded from the environment once, and the password
+// leaves the environment with it.
+func TestSeedingTheAdminDropsThePasswordFromTheEnvironment(t *testing.T) {
+	db, err := metadb.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD", `a\b"c `)
+	if err := seedAdmin(db); err != nil {
+		t.Fatal(err)
+	}
+	if v, set := os.LookupEnv("HYPERDROP_ADMIN_PASSWORD"); set {
+		t.Fatalf("HYPERDROP_ADMIN_PASSWORD is still %q", v)
+	}
+	if names, err := db.AdminNames(); err != nil || len(names) != 1 || names[0] != "owner" {
+		t.Fatalf("admins = %v, %v", names, err)
+	}
+}
+
+// A seed file is the password the first boot reads and then removes, so the
+// password never enters the server's environment; a seed meeting a volume
+// that already has an administrator changes nothing and is removed too.
+func TestTheAdminSeedFileIsReadOnceAndRemoved(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seed := filepath.Join(dir, "admin-password.seed")
+	if err := os.WriteFile(seed, []byte(`p a\ss"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD", "")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD_FILE", seed)
+	if err := seedAdmin(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the seed is still on disk: %v", err)
+	}
+	if _, err := db.Authenticate("owner", `p a\ss"`); err != nil {
+		t.Fatalf("the seeded password does not sign in: %v", err)
+	}
+	// A reinstall over kept data: the new seed is ignored and removed.
+	if err := os.WriteFile(seed, []byte("another"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedAdmin(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the ignored seed is still on disk: %v", err)
+	}
+	if _, err := db.Authenticate("owner", "another"); err == nil {
+		t.Fatal("a seed over an existing administrator changed the password")
+	}
+	// No seed file at all: the password comes from the environment.
+	if err := seedAdmin(db); err != nil {
+		t.Fatalf("no seed file: %v", err)
 	}
 }

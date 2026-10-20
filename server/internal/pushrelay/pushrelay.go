@@ -73,7 +73,7 @@ type sendBody struct {
 // Send posts one message. A transport error is returned without the
 // request's body, which holds the handle.
 func (c *Client) Send(ctx context.Context, m Message) error {
-	body, err := json.Marshal(sendBody{m.Handle, m.Ciphertext, m.CollapseID})
+	body, err := json.Marshal(sendBody(m))
 	if err != nil {
 		return err
 	}

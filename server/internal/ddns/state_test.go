@@ -1,9 +1,14 @@
 package ddns
 
 import (
+	"context"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func tempStore(t *testing.T) (*Store, string) {
@@ -140,5 +145,95 @@ func TestClearRemovesTheMachineConnection(t *testing.T) {
 func TestFQDNComposesTheZone(t *testing.T) {
 	if got := FQDN("alice"); got != "alice.hyperdrop.link" {
 		t.Fatalf("FQDN = %q", got)
+	}
+}
+
+// A state file that does not parse is set aside and the server starts with
+// no free name rather than refusing to boot.
+func TestAnUnreadableStateFileIsSetAside(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ddns")
+	if err := os.WriteFile(path, []byte(`{"name":"alice","token":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if st := s.Snapshot(); st.Name != "" || st.Token != "" {
+		t.Fatalf("state = %+v, want none", st)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the unreadable file is still at %s: %v", path, err)
+	}
+	if b, err := os.ReadFile(path + ".corrupt"); err != nil || string(b) != `{"name":"alice","token":` {
+		t.Fatalf("set-aside copy = %q, %v", b, err)
+	}
+}
+
+// A network that blocks DNS to public resolvers is checked through the
+// system's resolver, and one where no resolver answers is no DNS verdict at
+// all, rather than a DNS fault that turns into an alert.
+func TestProbeHostFallsBackAndNeverBlamesAnUnansweredLookup(t *testing.T) {
+	saved := hostLookups
+	t.Cleanup(func() { hostLookups = saved })
+	blocked := func(context.Context, string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "i/o timeout", IsTimeout: true}
+	}
+	answer := func(addrs ...string) func(context.Context, string) ([]netip.Addr, error) {
+		return func(context.Context, string) ([]netip.Addr, error) {
+			var out []netip.Addr
+			for _, a := range addrs {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, nil
+		}
+	}
+	noSuchName := func(context.Context, string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+	}
+	for name, tc := range map[string]struct {
+		lookups []func(context.Context, string) ([]netip.Addr, error)
+		want    string
+	}{
+		"the system resolver answers": {[]func(context.Context, string) ([]netip.Addr, error){blocked, blocked, answer("127.0.0.1")}, "current"},
+		"a public resolver answers":   {[]func(context.Context, string) ([]netip.Addr, error){answer("127.0.0.1"), blocked, blocked}, "current"},
+		"another address":             {[]func(context.Context, string) ([]netip.Addr, error){answer("192.0.2.1"), blocked, blocked}, "pending"},
+		"no such name is an answer":   {[]func(context.Context, string) ([]netip.Addr, error){noSuchName, answer("127.0.0.1"), blocked}, "pending"},
+		"nothing answers":             {[]func(context.Context, string) ([]netip.Addr, error){blocked, blocked, blocked}, "unknown"},
+	} {
+		hostLookups = tc.lookups
+		got := probeHost(context.Background(), "share.example.com", "127.0.0.1", "", 0)
+		if got.DNS != tc.want {
+			t.Errorf("%s: DNS = %q, want %q", name, got.DNS, tc.want)
+		}
+	}
+
+	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{}, nil)
+	u.ProbeHost = func(_ context.Context, host, _ string) HostStatus {
+		return HostStatus{Host: host, DNS: "unknown", HTTPS: "valid"}
+	}
+	if err := u.verify(context.Background(), "203.0.113.7"); err != nil {
+		t.Fatal(err)
+	}
+	if c := s.Snapshot().Connectivity; c.LastError != "" || c.Failures != 0 {
+		t.Fatalf("an unanswered lookup counted as a failure: %+v", c)
+	}
+}
+
+// An activity message is cut at a character boundary, and a one-nanosecond
+// interval still jitters rather than panicking.
+func TestActivityMessagesAreCutWholeAndTinyIntervalsJitter(t *testing.T) {
+	var c Connectivity
+	addEvent(&c, 1, "failure", strings.Repeat("a", 511)+"é tail")
+	if m := c.Events[len(c.Events)-1].Message; !utf8.ValidString(m) || len(m) > 512 {
+		t.Fatalf("message cut to %d bytes, valid %v", len(m), utf8.ValidString(m))
+	}
+	u := &Updater{Interval: 1}
+	if d := u.jittered(); d < 1 {
+		t.Fatalf("jittered = %v", d)
 	}
 }

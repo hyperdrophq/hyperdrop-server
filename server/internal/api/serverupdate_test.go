@@ -272,6 +272,46 @@ func TestUpdateBacksUpTheDatabaseBeforeStaging(t *testing.T) {
 	}
 }
 
+// A refused upload writes no backup: the backups directory keeps a bounded
+// number, so every refusal would rotate a good restore point out.
+func TestARefusedUpdateTakesNoBackup(t *testing.T) {
+	dataDir := t.TempDir()
+	hd := newHandler(testBackendAt(t, dataDir), "9.9.9", testDomain(t), nil, Deployment{DataDir: dataDir, UpdateDir: t.TempDir()})
+	trusted := updatesig.TrustedKeys
+	updatesig.TrustedKeys = []string{base64.StdEncoding.EncodeToString(testReleaseKey.Public().(ed25519.PublicKey))}
+	t.Cleanup(func() { updatesig.TrustedKeys = trusted })
+	h := hd.routes()
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	body := elfBody(4096)
+	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+	rec := postUpdateSigned(t, h, testToken, testAdminPassword, nextCode(t, secret), body, testSignature(other, "9.9.9", runtime.GOARCH, body))
+	if rec.Code != 400 {
+		t.Fatalf("update = %d %s, want the signature refused", rec.Code, rec.Body)
+	}
+	if b := metadb.NewestBackup(filepath.Join(dataDir, "backups")); b != "" {
+		t.Fatalf("a refused update wrote the backup %s", b)
+	}
+}
+
+// A filesystem failure while staging answers a sentence that names no path
+// on the box.
+func TestAStagingFailureNamesNoPath(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "update")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hd := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, Deployment{UpdateDir: notADir})
+	h := hd.routes()
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	rec := postUpdate(t, h, testToken, testAdminPassword, nextCode(t, secret), elfBody(64))
+	if rec.Code != 500 {
+		t.Fatalf("update = %d %s, want 500", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), notADir) || strings.Contains(rec.Body.String(), "not a directory") {
+		t.Fatalf("the answer carries the filesystem error: %s", rec.Body)
+	}
+}
+
 // The self-updater stages through the same function the route uses: a
 // signed binary lands as the installer's pair, a database backup first.
 func TestStageReleaseStagesAVerifiedBinary(t *testing.T) {

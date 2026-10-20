@@ -7,10 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // DefaultBaseURL is the deployed names service. It is not part of the
@@ -38,6 +42,34 @@ var (
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
+}
+
+// ParseBaseURL validates HYPERDROP_NAMES_URL: an absolute https URL with no
+// credentials, query or fragment, answered without a trailing slash. Plain
+// http is accepted to a loopback host, or anywhere on a development server
+// (allowPrivate), because the free name's bearer token and a claim token
+// travel on every request. Empty answers DefaultBaseURL.
+func ParseBaseURL(raw string, allowPrivate bool) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultBaseURL, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("HYPERDROP_NAMES_URL=%q is not an absolute URL without credentials or a query", raw)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		host := u.Hostname()
+		ip := net.ParseIP(host)
+		if !allowPrivate && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", fmt.Errorf("HYPERDROP_NAMES_URL=%q: plain http is accepted only to a loopback host", raw)
+		}
+	default:
+		return "", fmt.Errorf("HYPERDROP_NAMES_URL=%q is not an https URL", raw)
+	}
+	return strings.TrimSuffix(u.Scheme+"://"+u.Host+u.EscapedPath(), "/"), nil
 }
 
 // base is the names service's URL: BaseURL, else DefaultBaseURL.
@@ -86,6 +118,7 @@ func (e *ServiceError) Error() string { return e.Message }
 func registryError(res *http.Response, body []byte) error {
 	e := &ServiceError{Code: "names-unavailable", Message: "The free-name service is temporarily unavailable"}
 	_ = json.Unmarshal(body, e)
+	e.Code, e.Message = serviceText(e.Code), serviceText(e.Message)
 	if at := retryAt(res.Header.Get("Retry-After"), time.Now()); at > e.RetryAfter {
 		e.RetryAfter = at
 	}
@@ -176,7 +209,7 @@ func (c *Client) PublicIPv4(ctx context.Context) (string, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, serviceReason(body))
 	}
 	var out struct {
 		IP string `json:"ip"`
@@ -218,7 +251,7 @@ func (c *Client) Update(ctx context.Context, token string) (UpdateResult, error)
 		return UpdateResult{}, registryError(resp, body)
 	default:
 		return UpdateResult{}, fmt.Errorf("ddns: the names service answered %d: %s",
-			resp.StatusCode, string(body))
+			resp.StatusCode, serviceReason(body))
 	}
 	var out UpdateResult
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -269,7 +302,7 @@ func (c *Client) Claim(ctx context.Context, name, serverID, token string) (Claim
 		return ClaimResult{}, registryError(resp, body)
 	default:
 		return ClaimResult{}, fmt.Errorf("ddns: the names service answered %d: %s",
-			resp.StatusCode, string(body))
+			resp.StatusCode, serviceReason(body))
 	}
 	var out ClaimResult
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -300,18 +333,43 @@ func (c *Client) Release(ctx context.Context, token string) error {
 	case http.StatusGone:
 		return ErrReleased
 	default:
-		return fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, data)
+		return fmt.Errorf("ddns: the names service answered %d: %s", resp.StatusCode, serviceReason(data))
 	}
 }
 
 // serviceReason pulls the service's own words out of an error body, falling
 // back to the raw bytes so a shape we did not expect is still reported.
+// Either way the text goes through serviceText, because these errors are
+// logged, stored and answered.
 func serviceReason(body []byte) string {
 	var e struct {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(body, &e) == nil && e.Error != "" {
-		return e.Error
+		return serviceText(e.Error)
 	}
-	return string(body)
+	return serviceText(string(body))
+}
+
+// serviceTextLimit bounds the service's words carried in one error.
+const serviceTextLimit = 500
+
+// serviceText is text from the names service made safe to log, store and
+// answer: every control character (a newline would forge a line in
+// server.log) becomes a space, and the text stops at serviceTextLimit runes.
+func serviceText(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == serviceTextLimit {
+			b.WriteString("…")
+			break
+		}
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			r = ' '
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
 }

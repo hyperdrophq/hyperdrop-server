@@ -133,7 +133,9 @@ func TestRequestRedirectsCannotForwardSecrets(t *testing.T) {
 	var stolen bool
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { stolen = true }))
 	defer target.Close()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 307) }))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
 	defer srv.Close()
 	hc := srv.Client()
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -224,5 +226,79 @@ func TestActivityRetentionAndAlertRecovery(t *testing.T) {
 	_ = s.change(func(s *State) { addEvent(&s.Connectivity, now.Unix(), "check", "new") })
 	if len(u.Connectivity().Events) != 1 {
 		t.Fatal("activity retention not enforced")
+	}
+}
+
+// A recipe value is text and variables: nothing in one can loop, recurse or
+// format its way to an unbounded output, and the output is capped as it is
+// written.
+func TestRecipeTemplatesAreDataNotPrograms(t *testing.T) {
+	vars := map[string]string{"ipv4": "203.0.113.7", "token": "a b&c", "big": strings.Repeat("x", 8192)}
+	for in, want := range map[string]string{
+		"https://api.example.com/u?ip={{.ipv4}}": "https://api.example.com/u?ip=203.0.113.7",
+		"t={{urlquery .token}}":                  "t=a+b%26c",
+		"t={{.token | urlquery}}":                "t=a+b%26c",
+		`{"t":{{json .token}}}`:                  `{"t":"a b\u0026c"}`,
+		`{{- .ipv4 -}}`:                          "203.0.113.7",
+		"{{/* a comment */}}plain":               "plain",
+		"":                                       "",
+		"{{json .token | urlquery}}":             "%22a+b%5Cu0026c%22",
+	} {
+		got, err := render(in, vars)
+		if err != nil || got != want {
+			t.Errorf("render(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"{{range 300000000}}{{end}}",
+		"{{range 20000000}}abcdefgh{{end}}",
+		`{{printf "%01000000000d" 1}}`,
+		`{{define "x"}}{{template "x"}}{{end}}{{template "x"}}`,
+		"{{if .ipv4}}yes{{end}}",
+		"{{with .ipv4}}{{.}}{{end}}",
+		"{{$x := .ipv4}}{{$x}}",
+		"{{len .ipv4}}",
+		"{{.}}",
+		`{{print .ipv4}}`,
+		"{{urlquery .token .ipv4}}",
+	} {
+		start := time.Now()
+		if got, err := render(in, vars); err == nil {
+			t.Errorf("render(%q) accepted, rendering %d bytes", in, len(got))
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("render(%q) took %v before refusing", in, took)
+		}
+	}
+	if _, err := render(strings.Repeat("{{.big}}", 20), vars); !errors.Is(err, errRenderTooLarge) {
+		t.Fatalf("an output past the limit: %v", err)
+	}
+}
+
+// A recipe reaches private addresses only on a server whose operator allowed
+// it: the admin role that writes recipes is not the network's operator.
+func TestAPrivateRecipeNeedsTheOperator(t *testing.T) {
+	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{}, nil)
+	u.Domain = func() string { return "share.example.com" }
+	c := HTTPConfig{Mode: "custom", Domain: "share.example.com", AllowPrivate: true,
+		Requests: []HTTPRequest{{Method: "PUT", URL: "https://router.example.com/update?ip={{.ipv4}}"}}}
+	if err := u.ConfigureHTTP(c); !errors.Is(err, ErrPrivateRecipe) {
+		t.Fatalf("allowPrivate without the operator: %v, want ErrPrivateRecipe", err)
+	}
+	if s.Snapshot().Custom != nil {
+		t.Fatal("the refused recipe was stored")
+	}
+	u.PrivateRecipes = true
+	if err := u.ConfigureHTTP(c); err != nil {
+		t.Fatalf("allowPrivate with the operator: %v", err)
+	}
+	c.AllowPrivate = false
+	u.PrivateRecipes = false
+	if err := u.ConfigureHTTP(c); err != nil {
+		t.Fatalf("a public recipe: %v", err)
 	}
 }

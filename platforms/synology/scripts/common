@@ -1,32 +1,214 @@
 #!/bin/sh
 # Sourced by every package script: the facts that differ between the DSM
-# generations. build-spk.sh stamps @DSM@ with the generation a package is
-# built for (arches.tsv), so one script tree serves both.
+# generations, and the checks and chores more than one script needs.
+# build-spk.sh stamps @DSM@ with the generation a package is built for
+# (arches.tsv), so one script tree serves both.
 #
 # DSM_MAJOR  the generation, 6 or 7.
 # VAR        the package's data directory, which outlives the package: an
 #            upgrade replaces the whole target dir, and an uninstall keeps
 #            the data unless its wizard says otherwise.
 #
-# DSM 7 hands every script SYNOPKG_PKGVAR (/var/packages/<pkg>/var, a link
-# into @appdata on the package's volume). DSM 6 has no such directory, so its
-# package keeps the same layout by hand: @appdata/hyperdrop on the volume the
-# package is installed on, never on the system partition.
+# DSM 7 hands the scripts SYNOPKG_PKGVAR (/var/packages/<pkg>/var, a link
+# into @appdata on the package's volume), though not preinst. DSM 6 has no
+# such directory, so its package keeps the same layout by hand:
+# @appdata/hyperdrop on the volume the package is installed on, never on the
+# system partition.
+#
+# A script that can run without VAR (preinst, postuninst) sets
+# COMMON_OPTIONAL_VAR=1 before sourcing this; every other one stops here
+# when VAR cannot be told.
+# shellcheck disable=SC2034 # PKG, TARGET and VAR are for the scripts that source this
+# shellcheck disable=SC2154 # the wizard_* answers and SYNOPKG_* facts come from DSM
 PKG="hyperdrop"
 DSM_MAJOR="@DSM@"
 TARGET="${SYNOPKG_PKGDEST:-/var/packages/$PKG/target}"
 
-if [ "$DSM_MAJOR" = "6" ]; then
-    # The install volume: DSM 6 exports it to the install scripts, and the
-    # target dir (/volumeN/@appstore/hyperdrop) names it everywhere else.
-    VOL="${SYNOPKG_PKGDEST_VOL:-}"
-    if [ -z "$VOL" ]; then
-        dest=$(readlink -f "$TARGET" 2>/dev/null || echo "$TARGET")
-        VOL=$(echo "$dest" | sed -n 's#^\(/volume[^/]*\)/.*#\1#p')
+# data_dir sets VAR, and answers 1 when this generation's facts do not name it.
+data_dir() {
+    VAR=""
+    if [ "$DSM_MAJOR" = "6" ]; then
+        # The install volume: DSM 6 exports it to the install scripts, and the
+        # target dir (/volumeN/@appstore/hyperdrop) names it everywhere else.
+        VOL="${SYNOPKG_PKGDEST_VOL:-}"
+        if [ -z "$VOL" ]; then
+            dest=$(readlink -f "$TARGET" 2>/dev/null || echo "$TARGET")
+            VOL=$(echo "$dest" | sed -n 's#^\(/volume[^/]*\)/.*#\1#p')
+        fi
+        [ -n "$VOL" ] && VAR="$VOL/@appdata/$PKG"
+    else
+        VAR="${SYNOPKG_PKGVAR:-}"
     fi
-    [ -n "$VOL" ] || { echo "cannot tell which volume holds the package" >&2; exit 1; }
-    VAR="$VOL/@appdata/$PKG"
-else
-    [ -n "$SYNOPKG_PKGVAR" ] || { echo "SYNOPKG_PKGVAR is not set" >&2; exit 1; }
-    VAR="$SYNOPKG_PKGVAR"
+    [ -n "$VAR" ]
+}
+
+# kept_confs prints the conf of every install whose data outlived it: the
+# @appdata directory on the volume DSM names and on every other volume, and
+# DSM 7's link to it while that still exists.
+kept_confs() {
+    for d in ${SYNOPKG_PKGDEST_VOL:+"$SYNOPKG_PKGDEST_VOL/@appdata/$PKG"} \
+        /volume[0-9]*/@appdata/"$PKG" "/var/packages/$PKG/var"; do
+        [ -f "$d/hyperdrop.conf" ] && printf '%s\n' "$d/hyperdrop.conf"
+    done
+    return 0
+}
+
+# validate_answers checks every wizard answer postinst writes, printing the
+# first refusal and answering 1. start-stop-status SOURCES the conf, so each
+# value is held to characters that can neither leave its line nor its quotes,
+# and to the shape the server itself demands at boot: a domain name, the
+# names service's free-name shape, the server's username rule, a port, and
+# for the proxy list IP addresses and CIDR ranges.
+validate_answers() {
+    if [ -n "$wizard_domain" ] && [ -n "$wizard_ddns_name" ]; then
+        echo "Fill in only one address: a Free address or Or your own domain, not both."
+        return 1
+    fi
+    if [ -n "$wizard_domain" ]; then
+        case "$wizard_domain" in
+        *[!A-Za-z0-9.-]* | [.-]* | *[.-] | *..* | *.-* | *-.*)
+            echo "Your own domain must be a domain name such as share.example.com."
+            return 1
+            ;;
+        *.*) ;;
+        *)
+            echo "Your own domain must be a domain name such as share.example.com."
+            return 1
+            ;;
+        esac
+        if [ "${#wizard_domain}" -gt 253 ]; then
+            echo "Your own domain must be a domain name such as share.example.com."
+            return 1
+        fi
+    fi
+    if [ -n "$wizard_ddns_name" ]; then
+        case "$wizard_ddns_name" in
+        *[!a-z0-9-]* | -* | *- | *--*)
+            echo "A Free address is 5 to 32 lowercase letters, digits and single hyphens, for example alice."
+            return 1
+            ;;
+        esac
+        if [ "${#wizard_ddns_name}" -lt 5 ] || [ "${#wizard_ddns_name}" -gt 32 ]; then
+            echo "A Free address is 5 to 32 lowercase letters, digits and single hyphens, for example alice."
+            return 1
+        fi
+    fi
+    if [ -n "$wizard_admin_user" ]; then
+        case "$wizard_admin_user" in
+        *[!a-z0-9._-]*)
+            echo "The Admin username is 3 to 32 characters of a-z, 0-9, dot, dash or underscore."
+            return 1
+            ;;
+        esac
+        if [ "${#wizard_admin_user}" -lt 3 ] || [ "${#wizard_admin_user}" -gt 32 ]; then
+            echo "The Admin username is 3 to 32 characters of a-z, 0-9, dot, dash or underscore."
+            return 1
+        fi
+    fi
+    for port in "$wizard_http_port" "$wizard_https_port"; do
+        [ -n "$port" ] || continue
+        case "$port" in
+        *[!0-9]* | 0*)
+            echo "A port is a number from 1 to 65535."
+            return 1
+            ;;
+        esac
+        if [ "${#port}" -gt 5 ] || [ "$port" -gt 65535 ]; then
+            echo "A port is a number from 1 to 65535."
+            return 1
+        fi
+    done
+    [ -n "$wizard_trusted_proxies" ] || return 0
+    # Proxy address: IP addresses or CIDR ranges separated by commas (spaces
+    # allowed). The whole value is held to the address characters first,
+    # then each item to an IPv4 address (octets 0-255, /1-32) or an IPv6 one
+    # (hex and colons, an IPv4 tail allowed, /1-128). /0 would trust the
+    # whole internet, and a value holding no item at all (spaces, commas)
+    # would read as "no proxy" while the owner meant to name one.
+    proxy_bad="Proxy address must be IP addresses separated by commas, for example 192.168.1.10 or 127.0.0.1."
+    case "$wizard_trusted_proxies" in *[!0-9A-Fa-f.:/,\ ]*)
+        echo "$proxy_bad"
+        return 1
+        ;;
+    esac
+    items=0
+    rest="$wizard_trusted_proxies,"
+    while [ -n "$rest" ]; do
+        item=${rest%%,*}
+        rest=${rest#*,}
+        item=$(printf '%s' "$item" | tr -d ' ')
+        [ -n "$item" ] || continue
+        items=$((items + 1))
+        valid_proxy_item "$item" || {
+            echo "$proxy_bad"
+            return 1
+        }
+    done
+    [ "$items" -gt 0 ] || {
+        echo "$proxy_bad"
+        return 1
+    }
+}
+
+valid_bits() { # $1 = bits or empty, $2 = max
+    [ -z "$1" ] && return 0
+    case "$1" in *[!0-9]* | 0*) return 1 ;; esac
+    [ "${#1}" -le 3 ] && [ "$1" -le "$2" ]
+}
+
+valid_ipv4() {
+    printf '%s\n' "$1" | grep -Eq '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' || return 1
+    for octet in $(printf '%s\n' "$1" | tr '.' ' '); do
+        [ "${#octet}" -eq 1 ] || case "$octet" in 0*) return 1 ;; esac
+        [ "$octet" -le 255 ] || return 1
+    done
+}
+
+valid_proxy_item() {
+    addr=${1%%/*}
+    bits=""
+    case "$1" in */*) bits=${1#*/} ;; esac
+    case "$1" in */) return 1 ;; esac
+    case "$addr" in
+    *:*)
+        printf '%s\n' "$addr" | grep -Eq '^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(:[0-9.]+)?$' || return 1
+        [ "$addr" != ":" ] || return 1
+        case "$addr" in *.*) valid_ipv4 "${addr##*:}" || return 1 ;; esac
+        valid_bits "$bits" 128
+        ;;
+    *) valid_ipv4 "$addr" && valid_bits "$bits" 32 ;;
+    esac
+}
+
+# own_data hands what an install script wrote as root to the package user,
+# which runs the service. Only DSM 6 runs these scripts as root; as the
+# package user there is nothing to hand over. The data tree itself is the
+# service's to write, so it is re-owned only when it belongs to someone else
+# (a reinstall whose package user got a new uid), and then without its links
+# and multiply-linked files: a hard link planted there to a root-owned file
+# elsewhere would otherwise be handed over with it. The "/." suffix matters:
+# on DSM 7 var is a link to @appdata, and chown on the bare link changes
+# only the link.
+own_data() {
+    [ "$(id -u)" = "0" ] || return 0
+    U=$(id -un "$PKG" 2>/dev/null || echo "")
+    [ -n "$U" ] || return 0
+    for f in "$VAR/." "$VAR/hyperdrop.conf" "$VAR/admin-password.seed" "$VAR/admin-user.seed"; do
+        [ -e "$f" ] && chown "$U" "$f" 2>/dev/null
+    done
+    # shellcheck disable=SC2012 # one directory, and ls is on every DSM
+    owner=$(ls -ld "$VAR/data" 2>/dev/null | awk '{print $3}')
+    if [ -n "$owner" ] && [ "$owner" != "$U" ]; then
+        find "$VAR/." -xdev ! -type l \( -type d -o -links 1 \) -exec chown "$U" {} \; 2>/dev/null
+    fi
+    return 0
+}
+
+if ! data_dir && [ -z "${COMMON_OPTIONAL_VAR:-}" ]; then
+    if [ "$DSM_MAJOR" = "6" ]; then
+        echo "cannot tell which volume holds the package" >&2
+    else
+        echo "SYNOPKG_PKGVAR is not set" >&2
+    fi
+    exit 1
 fi

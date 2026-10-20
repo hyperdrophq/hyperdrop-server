@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"time"
 )
@@ -26,4 +27,22 @@ func waitServing(url string, deadline, interval time.Duration) bool {
 		}
 		time.Sleep(interval)
 	}
+}
+
+// selfCheckURL is the health URL the boot self-check dials for the plain-HTTP
+// listen address addr: the listener's own host, or loopback when addr names
+// none or the unspecified address, since a server bound to one address
+// refuses a dial to any other. ok is false for an address without a port.
+func selfCheckURL(addr string) (url string, ok bool) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return "", false
+	}
+	switch ip := net.ParseIP(host); {
+	case host == "" || (ip != nil && ip.To4() != nil && ip.IsUnspecified()):
+		host = "127.0.0.1"
+	case ip != nil && ip.IsUnspecified():
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/api/health", true
 }

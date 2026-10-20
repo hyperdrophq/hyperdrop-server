@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -680,9 +683,10 @@ func TestScriptRollsBackWhenNewBinaryIsUnhealthy(t *testing.T) {
 	}
 }
 
-// Hardening + the container escape hatch (unprivileged LXC may not grant
-// CAP_NET_BIND_SERVICE at all, and a unit that demands it never starts).
-func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
+// Hardening + the root fallback for a box whose bounding set lacks
+// CAP_NET_BIND_SERVICE (some unprivileged containers drop it, and a unit that
+// demands it there never starts).
+func TestScriptUnitIsHardenedWithRootFallback(t *testing.T) {
 	for _, want := range []string{
 		"Restart=always",
 		"NoNewPrivileges=true",
@@ -691,13 +695,20 @@ func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
 		"EnvironmentFile=$ENV_FILE",
 		"AmbientCapabilities=CAP_NET_BIND_SERVICE",
 		"WantedBy=multi-user.target",
+		"UMask=0077",
+		"LockPersonality=true",
+		"RestrictRealtime=true",
+		"RestrictSUIDSGID=true",
+		"RestrictNamespaces=true",
+		"SystemCallArchitectures=native",
+		"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
 	} {
 		if !strings.Contains(Script, want) {
 			t.Errorf("unit missing %q", want)
 		}
 	}
-	if !strings.Contains(Script, "systemd-detect-virt --container") || !strings.Contains(Script, "svc_user=root") {
-		t.Error("container fallback missing — the unit would fail to start in unprivileged LXC")
+	if !strings.Contains(Script, "if ! bind_cap_bounded; then") || !strings.Contains(Script, "svc_user=root") {
+		t.Error("root fallback missing — the unit would fail to start where the bounding set lacks the capability")
 	}
 	if !strings.Contains(Script, "no-systemd") {
 		t.Error("preflight must refuse a host without systemd by name")
@@ -913,5 +924,170 @@ func TestScriptPassesTheFreeNameAndTheNATFlagToTheService(t *testing.T) {
 	unit := strings.Index(Script, "cat > \"$UNIT\"")
 	if env < 0 || unit < 0 || env > unit {
 		t.Errorf("the env file must be written before the unit that loads it (env=%d unit=%d)", env, unit)
+	}
+}
+
+// systemdDoubleQuoted is systemd's reading of a double-quoted EnvironmentFile
+// value (its env-file parser's DOUBLE_QUOTE_VALUE states): \" \\ \` and \$
+// stand for the character after the backslash, a backslash before any other
+// character stays, and the value ends at the first unescaped quote.
+func systemdDoubleQuoted(t *testing.T, s string) string {
+	t.Helper()
+	if !strings.HasPrefix(s, `"`) {
+		t.Fatalf("%q is not double-quoted", s)
+	}
+	var out strings.Builder
+	for i := 1; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '"':
+			if i != len(s)-1 {
+				t.Fatalf("%q has text after its closing quote", s)
+			}
+			return out.String()
+		case '\\':
+			i++
+			if i == len(s) {
+				t.Fatalf("%q ends inside an escape", s)
+			}
+			if !strings.ContainsRune("\"\\`$", rune(s[i])) {
+				out.WriteByte('\\')
+			}
+			out.WriteByte(s[i])
+		default:
+			out.WriteByte(c)
+		}
+	}
+	t.Fatalf("%q has no closing quote", s)
+	return ""
+}
+
+// The admin password reaches the server exactly as typed: server.env writes
+// it double-quoted, escaped for systemd's own reading of the file.
+func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
+	start := strings.Index(Script, "env_quote() {")
+	end := strings.Index(Script[start:], "\n}\n")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh has no env_quote function")
+	}
+	fn := Script[start : start+end+3]
+	if !strings.Contains(Script, `HYPERDROP_ADMIN_PASSWORD=$(env_quote "$HYPERDROP_ADMIN_PASSWORD")`) {
+		t.Fatal("server.env does not write the password through env_quote")
+	}
+	for _, pw := range []string{
+		"plain", `a\b"c `, `trailing\`, ` spaced `, `'single`, `"double`,
+		"dollar$HOME and ${X}", "back`tick`", `\\\\`, "tab\there", "Zx9!@#%^&*()-_=+[]{};:,.<>/?|~",
+	} {
+		out, err := exec.Command("sh", "-c", fn+`env_quote "$1"`, "sh", pw).Output()
+		if err != nil {
+			t.Fatalf("env_quote %q: %v", pw, err)
+		}
+		if got := systemdDoubleQuoted(t, string(out)); got != pw {
+			t.Errorf("env_quote %q -> %s, which systemd reads as %q", pw, out, got)
+		}
+	}
+}
+
+// updaterScript is the root installer provision.sh writes, with its two
+// directories moved under dir so it can run unprivileged.
+func updaterScript(t *testing.T, dir string) string {
+	t.Helper()
+	const open = "cat > \"$UPDATER\" <<'UPDEOF'\n"
+	start := strings.Index(Script, open)
+	end := strings.Index(Script, "\nUPDEOF\n")
+	if start < 0 || end < start {
+		t.Fatal("provision.sh writes no updater")
+	}
+	body := Script[start+len(open) : end+1]
+	body = strings.ReplaceAll(body, "/usr/local/bin", filepath.Join(dir, "bin"))
+	return strings.ReplaceAll(body, "/var/lib/hyperdrop/update", filepath.Join(dir, "update"))
+}
+
+// The service account writes the staging directory, so the root installer
+// refuses anything there that is not a plain regular file, consumes it either
+// way (a staged file that survives is retried on every trigger) and leaves
+// none of its own copies behind.
+func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
+	for name, plant := range map[string]func(string) error{
+		"a directory": func(p string) error {
+			if err := os.Mkdir(p, 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(p, "inner"), []byte("x"), 0o644)
+		},
+		"a link": func(p string) error {
+			target := filepath.Join(filepath.Dir(p), "..", "target")
+			if err := os.WriteFile(target, []byte("\x7fELF"), 0o644); err != nil {
+				return err
+			}
+			return os.Symlink(target, p)
+		},
+		"a FIFO": func(p string) error { return exec.Command("mkfifo", p).Run() },
+	} {
+		dir := t.TempDir()
+		for _, d := range []string{"bin", "update"} {
+			if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		staged := filepath.Join(dir, "update", "staged.bin")
+		if err := plant(staged); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "update", "staged.sig"), []byte("sig"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		out, err := exec.CommandContext(ctx, "sh", "-c", updaterScript(t, dir)).CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: the updater failed: %v\n%s", name, err, out)
+		}
+		if !strings.Contains(string(out), "staged binary refused") {
+			t.Errorf("%s: the updater did not refuse it:\n%s", name, out)
+		}
+		left, _ := os.ReadDir(filepath.Join(dir, "update"))
+		if len(left) != 0 {
+			t.Errorf("%s: the staging directory still holds %v", name, left)
+		}
+		copies, _ := os.ReadDir(filepath.Join(dir, "bin"))
+		if len(copies) != 0 {
+			t.Errorf("%s: the updater left %v behind", name, copies)
+		}
+	}
+}
+
+// bind_cap_bounded reads bit 10 of CapBnd, CAP_NET_BIND_SERVICE, from the
+// status file, whatever the length of the mask.
+func TestBindCapBoundedReadsBit10(t *testing.T) {
+	start := strings.Index(Script, "bind_cap_bounded() {")
+	end := strings.Index(Script[start:], "\n}\n")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh has no bind_cap_bounded function")
+	}
+	dir := t.TempDir()
+	status := filepath.Join(dir, "status")
+	fn := strings.ReplaceAll(Script[start:start+end+3], "/proc/self/status", status)
+	for mask, want := range map[string]bool{
+		"000001ffffffffff": true,
+		"ffffffffffffffff": true,
+		"00000000fdecbfff": true,
+		"0000000000000400": true,
+		"400":              true,
+		"000001fffffffbff": false,
+		"0000000000000000": false,
+	} {
+		if err := os.WriteFile(status, []byte("Name:\tsh\nCapBnd:\t"+mask+"\nCapAmb:\t0000000000000000\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := exec.Command("sh", "-c", fn+"bind_cap_bounded").Run()
+		if got := err == nil; got != want {
+			t.Errorf("CapBnd %s: bounded = %v, want %v (%v)", mask, got, want, err)
+		}
+	}
+	if err := os.WriteFile(status, []byte("Name:\tsh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if exec.Command("sh", "-c", fn+"bind_cap_bounded").Run() == nil {
+		t.Error("a status without CapBnd reads as bounded")
 	}
 }

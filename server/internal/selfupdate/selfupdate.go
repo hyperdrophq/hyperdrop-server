@@ -264,7 +264,7 @@ func (c *Checker) Nudge() {
 	}
 }
 
-func jitter(max time.Duration) time.Duration { return time.Duration(rand.Int64N(int64(max))) }
+func jitter(limit time.Duration) time.Duration { return time.Duration(rand.Int64N(int64(limit))) }
 
 // SetAuto turns automatic updates on or off. Turning them on forgets a
 // failure, so the next check (started now) tries the newest release again.

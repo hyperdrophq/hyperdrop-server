@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const activityLimit = 256
@@ -66,7 +67,11 @@ func (s *Store) change(f func(*State)) error {
 func addEvent(c *Connectivity, at int64, kind, message string) {
 	message = strings.ReplaceAll(message, "\n", " ")
 	if len(message) > 512 {
-		message = message[:512]
+		cut := 512
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
 	}
 	events := make([]Event, 0, activityLimit)
 	for _, e := range c.Events {
@@ -82,11 +87,11 @@ func addEvent(c *Connectivity, at int64, kind, message string) {
 }
 
 func (u *Updater) Connectivity() Connectivity {
-	c := u.store.Snapshot().Connectivity
+	st := u.store.Snapshot()
+	c := st.Connectivity
 	if u.Domain != nil {
 		c.Domain = u.Domain()
 	}
-	st := u.store.Snapshot()
 	c.Mode = "external"
 	if st.Name != "" {
 		c.Mode = "hyperdrop"
@@ -97,9 +102,16 @@ func (u *Updater) Connectivity() Connectivity {
 	return c
 }
 
+// ErrPrivateRecipe refuses a recipe that asks for private destinations on a
+// server whose operator has not allowed them (Updater.PrivateRecipes).
+var ErrPrivateRecipe = errors.New("allowPrivate needs the server's operator to set HYPERDROP_DDNS_ALLOW_PRIVATE=1")
+
 func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 	if err := config.Validate(); err != nil {
 		return err
+	}
+	if config.AllowPrivate && !u.PrivateRecipes {
+		return ErrPrivateRecipe
 	}
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -189,7 +201,7 @@ func (u *Updater) notify(ctx context.Context, event, message string) {
 	vars := recipeVars(s.Custom, s.Connectivity.PublicIP, s.Connectivity.PreviousIP)
 	vars["event"] = event
 	vars["message"] = message
-	hc := recipeClient(s.Custom.AllowPrivate)
+	hc := recipeClient(s.Custom.AllowPrivate && u.PrivateRecipes)
 	defer hc.CloseIdleConnections()
 	err := executeRequest(ctx, hc, *s.Custom.Notify, vars, 1)
 	_ = u.store.change(func(s *State) {
@@ -254,7 +266,7 @@ func (u *Updater) customTick(ctx context.Context) error {
 			}); err != nil {
 				return err
 			}
-			hc := recipeClient(c.AllowPrivate)
+			hc := recipeClient(c.AllowPrivate && u.PrivateRecipes)
 			if u.RecipeHTTP != nil {
 				hc = u.RecipeHTTP
 			}
@@ -331,7 +343,7 @@ func (u *Updater) verify(ctx context.Context, ip string) error {
 		if h.IPv6Present {
 			return u.failure(ctx, "AAAA records are present; IPv6 reachability is not verified", now+300, false)
 		}
-		if h.DNS != "current" {
+		if h.DNS != "current" && h.DNS != "unknown" {
 			return u.failure(ctx, h.Host+": DNS has not reached the observed IPv4", now+300, false)
 		}
 		if h.HTTPS != "valid" {
@@ -347,6 +359,27 @@ func (u *Updater) verify(ctx context.Context, ip string) error {
 	return u.healthy(ctx)
 }
 
+// hostLookups are the resolvers probeHost asks, in order, until one answers
+// (an address list or a definite "no such name"): two public resolvers, so
+// the verdict is what the internet sees rather than a local override, then
+// the system's own, for a network that blocks DNS to public resolvers.
+var hostLookups = []func(context.Context, string) ([]netip.Addr, error){
+	publicLookup("1.1.1.1:53"),
+	publicLookup("8.8.8.8:53"),
+	func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	},
+}
+
+func publicLookup(resolverIP string) func(context.Context, string) ([]netip.Addr, error) {
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, resolverIP)
+	}}
+	return func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return resolver.LookupNetIP(ctx, "ip", host)
+	}
+}
+
 // This is explicitly a check FROM THE SERVER. It does not claim to prove
 // inbound internet reachability through a home router's NAT.
 func probeHost(ctx context.Context, host, ip, serverID string, now int64) HostStatus {
@@ -354,35 +387,38 @@ func probeHost(ctx context.Context, host, ip, serverID string, now int64) HostSt
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var addresses []netip.Addr
-	for _, resolverIP := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
-		resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, resolverIP)
-		}}
-		lookupCtx, stop := context.WithTimeout(ctx, 4*time.Second)
-		got, err := resolver.LookupNetIP(lookupCtx, "ip", host)
+	answered := false
+	for _, lookup := range hostLookups {
+		lookupCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+		got, err := lookup(lookupCtx, host)
 		stop()
-		if err == nil {
-			addresses = got
+		var dnsErr *net.DNSError
+		if err == nil || errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			addresses, answered = got, true
 			break
 		}
 	}
-	matched := false
-	conflict := false
-	for _, a := range addresses {
-		out.Addresses = append(out.Addresses, a.String())
-		if a.Is6() {
-			out.IPv6Present = true
-		} else if a.String() == ip {
-			matched = true
-		} else {
-			conflict = true
+	// No resolver answered at all: that says nothing about the records, so
+	// DNS stays "unknown" (which verify never counts as a DNS fault) and
+	// HTTPS, which dials the address itself, is still checked.
+	if answered {
+		matched := false
+		conflict := false
+		for _, a := range addresses {
+			out.Addresses = append(out.Addresses, a.String())
+			if a.Is6() {
+				out.IPv6Present = true
+			} else if a.String() == ip {
+				matched = true
+			} else {
+				conflict = true
+			}
 		}
-	}
-	if matched && !conflict {
+		if !matched || conflict {
+			out.DNS = "pending"
+			return out
+		}
 		out.DNS = "current"
-	} else {
-		out.DNS = "pending"
-		return out
 	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip, "443"))
