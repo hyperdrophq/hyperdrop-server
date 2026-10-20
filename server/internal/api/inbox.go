@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -74,6 +75,26 @@ func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id stri
 	return setGroupingCookie(w, r, visitorCookieName(id), "/receive/"+id, "", visitorTTL)
 }
 
+// displayableName refuses what a stranger's file name could use to mislead
+// the owner where it is shown (the push banner, the CLI's terminal, a
+// listing, Content-Disposition): invalid UTF-8, C0 and C1 controls (a
+// terminal escape) and the bidirectional formatting characters that make
+// "invoice\u202efdp.exe" read as "invoiceexe.pdf".
+func displayableName(name string) bool {
+	if !utf8.ValidString(name) {
+		return false
+	}
+	for _, c := range name {
+		switch {
+		case c < 0x20, c >= 0x7f && c <= 0x9f,
+			c == 0x061c, c == 0x200e, c == 0x200f,
+			c >= 0x202a && c <= 0x202e, c >= 0x2066 && c <= 0x2069:
+			return false
+		}
+	}
+	return true
+}
+
 // inboxPage serves GET /receive/{id}: the public upload page. A protected
 // inbox shows the shared password form first (same cookie, same lockout);
 // a closed inbox renders the page in its closed state rather than 404,
@@ -134,7 +155,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// {name}, but ServeMux hands it the percent-DECODED value, so a %2F
 	// arrives as a slash and must be refused here.
 	name := norm.NFC.String(r.PathValue("name"))
-	if name == "" || strings.Contains(name, "/") || !shareid.ValidRelPath(name) {
+	if name == "" || strings.Contains(name, "/") || !shareid.ValidRelPath(name) || !displayableName(name) {
 		writeError(w, http.StatusBadRequest, "bad file name")
 		return
 	}

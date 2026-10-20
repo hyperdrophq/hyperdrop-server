@@ -110,3 +110,21 @@ func TestParallelUploadsCannotTogetherPassTheDiskReserve(t *testing.T) {
 		t.Fatalf("first upload = %d", code)
 	}
 }
+
+// A stranger's file name cannot carry a control character or a bidi
+// override: it is shown to the owner in a push banner, a terminal and a
+// listing, where either could make one file read as another.
+func TestInboxRefusesNamesThatDisplayAsSomethingElse(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	for _, name := range []string{"invoice%E2%80%AEfdp.exe", "a%1B%5B2Jb", "tab%09name", "c1%C2%9Bx", "bad%FFutf8", "iso%E2%81%A6x"} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 400 {
+			t.Errorf("%s = %d %s, want 400", name, rec.Code, rec.Body)
+		}
+	}
+	for _, name := range []string{"report.pdf", "caf%C3%A9.txt", "%D7%A9%D7%9C%D7%95%D7%9D.txt", "emoji%F0%9F%98%80.png"} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 201 {
+			t.Errorf("%s = %d %s, want 201", name, rec.Code, rec.Body)
+		}
+	}
+}
