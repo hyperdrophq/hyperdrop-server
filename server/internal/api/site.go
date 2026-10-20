@@ -409,7 +409,7 @@ func isHTML(mimeType string) bool {
 // access cookie are the route's, whatever holds the bytes.
 func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 	var sc siteCtx
-	h.serveFile(w, r, fileRoute{inline: true,
+	h.serveFile(w, r, fileRoute{inline: true, noEmbed: true, siteExempt: true,
 		gate: func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool) {
 			sc, proven, done = h.siteGate(w, r, v)
 			return proven, done
