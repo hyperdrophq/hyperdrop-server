@@ -139,7 +139,7 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 			return err
 		}
 		now := time.Now()
-		if _, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`, shareID, path, newSlug(), size, toNS(now)); err != nil {
+		if err := insertPending(tx, shareID, path, size, now); err != nil {
 			return err
 		}
 		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
@@ -149,6 +149,14 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 		return err
 	})
 	return
+}
+
+// insertPending adds a pending row, with a fresh slug, for a path declared
+// at now and not yet uploaded.
+func insertPending(tx *sql.Tx, shareID, path string, size int64, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`,
+		shareID, path, newSlug(), size, toNS(now))
+	return err
 }
 
 // checkLimits applies the owner's quota, and for an anonymous inbox upload

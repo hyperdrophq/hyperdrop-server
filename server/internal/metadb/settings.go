@@ -28,11 +28,13 @@ func (db *DB) Setting(key string) (value string, ok bool, err error) {
 
 // SetSetting stores a server setting.
 func (db *DB) SetSetting(key, value string) error {
-	return db.write(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			settingPrefix+key, value)
-		return err
-	})
+	return db.write(func(tx *sql.Tx) error { return setMeta(tx, settingPrefix+key, value) })
+}
+
+// setMeta stores one meta row, replacing the value the key held.
+func setMeta(tx *sql.Tx, key, value string) error {
+	_, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }
 
 // DeleteSetting forgets a server setting; forgetting an absent one is not an error.

@@ -55,7 +55,7 @@ func (db *DB) CancelScheduled(id, kind string) (d Share, err error) {
 		if kind == "all" {
 			_, err = tx.Exec(`DELETE FROM scheduled WHERE share_id = ?`, id)
 		} else {
-			_, err = tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ?`, id, kind)
+			err = cancelScheduled(tx, id, kind)
 		}
 		if err != nil {
 			return err
@@ -64,6 +64,12 @@ func (db *DB) CancelScheduled(id, kind string) (d Share, err error) {
 		return err
 	})
 	return
+}
+
+// cancelScheduled discards the share's pending change of one kind.
+func cancelScheduled(tx *sql.Tx, id, kind string) error {
+	_, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ?`, id, kind)
+	return err
 }
 
 // errScheduleGone reports that the due row was cancelled or moved past now

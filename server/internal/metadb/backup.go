@@ -261,8 +261,6 @@ func (db *DB) forgetJournal(now time.Time) error {
 		if _, err := tx.Exec(`INSERT INTO sqlite_sequence(name, seq) VALUES('changes', ?)`, head); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			prunedKey, strconv.FormatInt(head, 10))
-		return err
+		return setMeta(tx, prunedKey, strconv.FormatInt(head, 10))
 	})
 }

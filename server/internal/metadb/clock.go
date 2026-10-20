@@ -32,6 +32,15 @@ func nullUnlessPositive(n int) any {
 	return n
 }
 
+// fromNullInt is v as an *int, nil for NULL.
+func fromNullInt(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int64)
+	return &n
+}
+
 func fromNS(ns int64) time.Time { return time.Unix(0, ns).UTC() }
 
 func fromNSPtr(v sql.NullInt64) *time.Time {

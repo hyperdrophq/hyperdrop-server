@@ -95,7 +95,7 @@ func (db *DB) ClearPush(tokenHash string) error {
 const pushCols = `id, username, COALESCE(push_relay, ''), COALESCE(push_handle, ''), push_key,
 	COALESCE(push_tag, ''), COALESCE(push_muted, '')`
 
-func scanPush(sc interface{ Scan(...any) error }) (PushRegistration, error) {
+func scanPush(sc rowScanner) (PushRegistration, error) {
 	var r PushRegistration
 	var muted string
 	err := sc.Scan(&r.TokenID, &r.Username, &r.Relay, &r.Handle, &r.PublicKey, &r.Tag, &muted)

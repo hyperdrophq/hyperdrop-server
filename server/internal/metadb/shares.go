@@ -166,14 +166,7 @@ func scanSourceRow(sc rowScanner, extra ...any) (Source, error) {
 	if err := sc.Scan(dest...); err != nil {
 		return Source{}, err
 	}
-	if revokedAt.Valid {
-		at := fromNS(revokedAt.Int64)
-		src.RevokedAt = &at
-	}
-	if revokedFiles.Valid {
-		n := int(revokedFiles.Int64)
-		src.RevokedFiles = &n
-	}
+	src.RevokedAt, src.RevokedFiles = fromNSPtr(revokedAt), fromNullInt(revokedFiles)
 	return src, nil
 }
 
@@ -323,8 +316,7 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 			return err
 		}
 		for _, f := range o.Files {
-			if _, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`,
-				id, f.Path, newSlug(), f.Size, toNS(now)); err != nil {
+			if err := insertPending(tx, id, f.Path, f.Size, now); err != nil {
 				return err
 			}
 		}
@@ -448,7 +440,7 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 			pw, sealedOrNull(o.PasswordSealed, o.PasswordHash), id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ?`, id, ScheduledPassword); err != nil {
+		if err := cancelScheduled(tx, id, ScheduledPassword); err != nil {
 			return err
 		}
 	}
@@ -456,7 +448,7 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 		if err := set("expires_at", toNSPtr(o.ExpiresAt)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ?`, id, ScheduledExpiry); err != nil {
+		if err := cancelScheduled(tx, id, ScheduledExpiry); err != nil {
 			return err
 		}
 	}

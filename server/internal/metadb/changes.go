@@ -159,9 +159,7 @@ func (db *DB) PruneChanges(olderThan time.Time) (n int, err error) {
 		}
 		c, _ := res.RowsAffected()
 		n = int(c)
-		_, err = tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			prunedKey, strconv.FormatInt(top.Int64, 10))
-		return err
+		return setMeta(tx, prunedKey, strconv.FormatInt(top.Int64, 10))
 	})
 	return
 }
