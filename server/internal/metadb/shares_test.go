@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -467,6 +468,44 @@ func TestScanShareMatchesAPerTableRead(t *testing.T) {
 	for _, id := range []string{shareid.NewID(), "../escape"} {
 		if _, err := db.Share(id); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("Share(%q) = %v, want ErrNotFound", id, err)
+		}
+	}
+}
+
+// TestASettingsEditReadsTheListingWindowBack pins that an edit that changes no
+// file holds the write lock for the listing's window of file entries, never
+// for the share's whole file table.
+func TestASettingsEditReadsTheListingWindowBack(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice", Inbox: true})
+	if err := db.write(func(tx *sql.Tx) error {
+		for i := 0; i <= editWindow; i++ {
+			if _, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, 0, 1, 1)`,
+				d.ID, fmt.Sprintf("f%04d", i), newSlug()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Now()
+	edits := map[string]func() (Share, error){
+		"UpdateShare": func() (Share, error) { return db.UpdateShare(d.ID, UpdateOptions{SeenAt: &seen}) },
+		"Schedule": func() (Share, error) {
+			return db.Schedule(d.ID, Scheduled{Kind: ScheduledExpiry, ApplyAt: seen.Add(time.Hour), Clear: true})
+		},
+		"CancelScheduled": func() (Share, error) { return db.CancelScheduled(d.ID, "all") },
+	}
+	for name, edit := range edits {
+		got, err := edit()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(got.Files) != editWindow || !got.Truncated || got.FileCount != editWindow+1 {
+			t.Fatalf("%s read back %d files (truncated %v) of %d, want the %d-file window",
+				name, len(got.Files), got.Truncated, got.FileCount, editWindow)
 		}
 	}
 }

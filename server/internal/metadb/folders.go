@@ -43,7 +43,7 @@ func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 		if _, err := tx.Exec(`INSERT INTO folders(share_id, path) VALUES(?, ?)`, shareID, rel); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return
@@ -78,7 +78,7 @@ func (db *DB) RemoveFolder(shareID, rel string) (d Share, err error) {
 		if k, _ := res.RowsAffected(); k == 0 {
 			return notFound("folder " + rel)
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return

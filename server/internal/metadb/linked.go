@@ -62,7 +62,7 @@ func (db *DB) SetSources(shareID string, sources []string, rekey func(rel string
 		if err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, editWindow)
 		return err
 	})
 	return
@@ -83,7 +83,7 @@ func (db *DB) SetSourcesAndFilter(shareID string, sources []string, rekey func(s
 		if err := editFilter(tx, shareID, edits); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, editWindow)
 		return err
 	})
 	if err != nil {
@@ -172,7 +172,7 @@ func (db *DB) EditFilter(shareID string, edits []FilterEdit) (d Share, err error
 		if err := editFilter(tx, shareID, edits); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, editWindow)
 		return err
 	})
 	return

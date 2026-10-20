@@ -61,8 +61,11 @@ func touch(tx *sql.Tx, id string, now time.Time) error {
 }
 
 // finishShareWrite ends a share mutation: it stamps modified_at, inserts the
-// changes row every mutation owes, and reads the share back.
-func finishShareWrite(tx *sql.Tx, h shareHead, id string) (Share, error) {
+// changes row every mutation owes, and reads the share back with at most
+// maxFiles file entries, every one when maxFiles <= 0. A content change
+// (files, folders, moves) answers with every entry, which the route sends
+// back; a settings edit answers with editWindow of them.
+func finishShareWrite(tx *sql.Tx, h shareHead, id string, maxFiles int) (Share, error) {
 	now := time.Now()
 	if err := touch(tx, id, now); err != nil {
 		return Share{}, err
@@ -70,8 +73,16 @@ func finishShareWrite(tx *sql.Tx, h shareHead, id string) (Share, error) {
 	if err := recordChange(tx, h.owner, id, false, now); err != nil {
 		return Share{}, err
 	}
-	return scanShare(tx, id, 0)
+	return scanShare(tx, id, maxFiles)
 }
+
+// editWindow is how many file entries a settings edit (UpdateShare,
+// Schedule, CancelScheduled, the source and filter edits, ApplyDue) reads
+// back: the listing's window. Every write on the server queues behind the
+// one write transaction, and an edit that changes no file has no reason to
+// hold it for a read of the share's whole file table; the PATCH route
+// answers from its own read after the edit commits.
+const editWindow = DefaultMaxFilesPerShare
 
 const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session`
 
@@ -257,7 +268,7 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return
@@ -306,7 +317,7 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return
@@ -381,7 +392,7 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return
@@ -464,7 +475,7 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return

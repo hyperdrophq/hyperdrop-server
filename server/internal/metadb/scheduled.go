@@ -36,7 +36,7 @@ func (db *DB) Schedule(id string, actions ...Scheduled) (d Share, err error) {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, id)
+		d, err = finishShareWrite(tx, h, id, editWindow)
 		return err
 	})
 	return
@@ -60,7 +60,7 @@ func (db *DB) CancelScheduled(id, kind string) (d Share, err error) {
 		if err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, id)
+		d, err = finishShareWrite(tx, h, id, editWindow)
 		return err
 	})
 	return

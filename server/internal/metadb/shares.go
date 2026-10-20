@@ -501,8 +501,9 @@ func checkErr(err error) error {
 }
 
 // updateShare writes o onto the share, records the change and reads the share
-// back, all inside the caller's transaction. ApplyDue calls it too, so a due row
-// is applied under the same rules as an immediate edit.
+// back with editWindow file entries, all inside the caller's transaction.
+// ApplyDue calls it too, so a due row is applied under the same rules as an
+// immediate edit.
 func updateShare(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Share, error) {
 	h, err := readHead(tx, id)
 	if err != nil {
@@ -514,9 +515,11 @@ func updateShare(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Share, 
 	if err := recordChange(tx, h.owner, id, false, now); err != nil {
 		return Share{}, err
 	}
-	return scanShare(tx, id, 0)
+	return scanShare(tx, id, editWindow)
 }
 
+// UpdateShare applies one edit and answers the share with editWindow file
+// entries.
 func (db *DB) UpdateShare(id string, o UpdateOptions) (d Share, err error) {
 	if o.Empty() {
 		return Share{}, fmt.Errorf("%w: nothing to update", ErrBadRequest)
