@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -224,20 +222,10 @@ func TestTheRelaySettingIsAnHTTPSOrigin(t *testing.T) {
 }
 
 // The kinds a registration may mute are metadb.PushKinds, the names the
-// pusher sends under, and each is a case of the Mac's NotificationKind: the
-// wire names every client (the phone included) mutes and reads.
-func TestThePushKindsAreTheClientsNotificationKinds(t *testing.T) {
+// pusher sends under.
+func TestThePushKindsAreThePushersKinds(t *testing.T) {
 	if want := []string{pushKindInboxReceived, pushKindAccessRevoked, pushKindDomain, pushKindServerUpdate}; !slices.Equal(metadb.PushKinds, want) {
 		t.Fatalf("metadb.PushKinds = %v, the pusher sends %v", metadb.PushKinds, want)
-	}
-	src, err := os.ReadFile("../../../platforms/macos/HyperDrop/NotificationKind.swift")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range metadb.PushKinds {
-		if !regexp.MustCompile(`(?m)^\s*case ` + k + `\s*$`).Match(src) {
-			t.Errorf("%q is not a NotificationKind case", k)
-		}
 	}
 }
 

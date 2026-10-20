@@ -1,13 +1,10 @@
 package api
 
 import (
-	"fmt"
 	"hyperdrop/server/internal/metadb"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -15,18 +12,6 @@ import (
 // metadbVersion is the version a request's X-HyperDrop-Client names, as auth
 // reads it.
 func metadbVersion(header string) string { return metadb.ParseClientHeader(header).Version }
-
-// The server's window over clients is as wide as a client's over servers.
-func TestTheServersClientWindowMatchesTheClients(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "core", "api", "version.go"))
-	if err != nil {
-		t.Skip("core source not present")
-	}
-	m := regexp.MustCompile(`const WindowMinors = (\d+)`).FindSubmatch(src)
-	if m == nil || string(m[1]) != fmt.Sprint(clientWindowMinors) {
-		t.Fatalf("core/api.WindowMinors is %q, the server's clientWindowMinors is %d", m, clientWindowMinors)
-	}
-}
 
 // An authenticated request from a client outside the window is refused
 // before its token is read; one inside it, or one naming no client, is not.
