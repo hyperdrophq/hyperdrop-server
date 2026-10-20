@@ -84,7 +84,49 @@ func TestATextShareCommitsOneFile(t *testing.T) {
 	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "a.txt", Size: 2}); err != nil {
 		t.Fatalf("the one file's overwrite: %v", err)
 	}
-	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "c.txt", Size: 1, Replacing: true}); err != nil {
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "c.txt", Size: 1, Replaces: "a.txt"}); err != nil {
 		t.Fatalf("a replacing upload: %v", err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "d.txt", Size: 1, ReplaceAll: true}); err != nil {
+		t.Fatalf("a replace-all upload: %v", err)
+	}
+}
+
+// Two uploads replacing a text share's one file at once: the first commits
+// beside the file it replaces, and the second is refused whether it commits
+// before the first replace lands (the first upload sits beside the file) or
+// after (the file it names is gone). A replace naming nothing the share
+// holds is weighed as an ordinary second file.
+func TestATextShareTakesOneReplacerOfItsFile(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "note", Owner: "alice", Text: true})
+	if _, err := db.DeclareFile(sh.ID, "note.txt", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "note.txt", Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "a.txt", Size: 1, Replaces: "note.txt"}); err != nil {
+		t.Fatalf("first replacer: %v", err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "b.txt", Size: 1, Replaces: "note.txt"}); !errors.Is(err, ErrTextShare) {
+		t.Fatalf("second replacer before the replace = %v, want ErrTextShare", err)
+	}
+	if _, err := db.ReplaceEntry(sh.ID, "a.txt", "note.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "b.txt", Size: 1, Replaces: "note.txt"}); !errors.Is(err, ErrTextShare) {
+		t.Fatalf("second replacer after the replace = %v, want ErrTextShare", err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "c.txt", Size: 1, Replaces: "missing.txt"}); !errors.Is(err, ErrTextShare) {
+		t.Fatalf("a replace naming nothing = %v, want ErrTextShare", err)
+	}
+	d, err := db.Share(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Files) != 1 || d.Files[0].Path != "a.txt" {
+		t.Fatalf("text share holds %v, want a.txt alone", d.Files)
 	}
 }

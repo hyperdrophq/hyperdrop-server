@@ -13,16 +13,18 @@ import (
 
 // CommitInput is what sharefs.Commit learned about the staged bytes plus who
 // is committing. Anonymous marks the public inbox PUT, which is capped by
-// the share's own limits as well as the owner's. Replacing marks an upload
-// that takes another file's place once it commits (?replaces=,
-// ?replaceAll=1), the one way a text share's file changes.
+// the share's own limits as well as the owner's. Replaces names the file an
+// upload takes the place of once it commits (?replaces=), and ReplaceAll
+// marks one that becomes the share's only file (?replaceAll=1): the one way
+// a text share's file changes.
 type CommitInput struct {
 	ShareID, Path string
 	Size          int64
 	SHA256, Mime  string
 	UploadSession string
 	Anonymous     bool
-	Replacing     bool
+	Replaces      string
+	ReplaceAll    bool
 }
 
 // shareHead is the part of a share the write paths consult before touching files.
@@ -228,11 +230,22 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 			return err
 		}
 		// A text share holds one file. The upload paths refuse a second
-		// against a snapshot; this holds against two arriving at once.
-		if h.text && !in.Replacing && (newPath || old.Pending) {
+		// against a snapshot; this holds against two arriving at once. A
+		// replace is exempt only for the committed file it names, so of two
+		// uploads replacing the same file the second finds the first beside
+		// it, or finds the named file already gone, and is refused.
+		if h.text && !in.ReplaceAll && (newPath || old.Pending) {
+			replaced := ""
+			if in.Replaces != "" {
+				if r, err := scanFile(tx, in.ShareID, in.Replaces); err == nil && !r.Pending {
+					replaced = r.Path
+				} else if err != nil && !errors.Is(err, ErrNotFound) {
+					return err
+				}
+			}
 			var other bool
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE share_id = ? AND path <> ? AND pending = 0)`,
-				in.ShareID, in.Path).Scan(&other); err != nil {
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE share_id = ? AND path <> ? AND path <> ? AND pending = 0)`,
+				in.ShareID, in.Path, replaced).Scan(&other); err != nil {
 				return err
 			}
 			if other {

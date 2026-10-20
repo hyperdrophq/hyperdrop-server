@@ -138,7 +138,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 			// mark set and every later chunk of this upload refused.
 			defer h.committing.begin(p.id, p.rel, p.session)()
 			return h.commitWith(metadb.CommitInput{ShareID: p.id, Path: p.rel, UploadSession: p.session,
-				Replacing: p.replaces != "" || p.replaceAll}, commit)
+				Replaces: p.replaces, ReplaceAll: p.replaceAll}, commit)
 		}()
 		if errors.Is(err, sharefs.ErrNotFound) {
 			// A sibling chunk committed first: its commit answers this one.

@@ -1514,7 +1514,7 @@ func (h *handler) uploadSequential(w http.ResponseWriter, r *http.Request, p upl
 	// or ?replaceAll=1, and answers 201.
 	finish := func(size int64) {
 		entry, err := h.commitUpload(metadb.CommitInput{ShareID: id, Path: rel, UploadSession: p.session,
-			Replacing: p.replaces != "" || p.replaceAll}, size)
+			Replaces: p.replaces, ReplaceAll: p.replaceAll}, size)
 		if err != nil {
 			withdraw()
 			writeRefusal(w, err)
