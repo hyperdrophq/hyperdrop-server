@@ -13,7 +13,7 @@ import (
 // the containment rule, and it is the one invariant here whose failure hands
 // somebody else's private uploads to anyone holding the link.
 //
-// The rule lives in `visibleShare`, which every public read is supposed to
+// The rule lives in `visibleShareVia`, which every public read is supposed to
 // resolve through. Nothing but this file forces a NEW public route to resolve
 // through it: a route that reaches for `visibleShareAny` (or reads the share
 // directly) still answers, it just answers with content that was never meant

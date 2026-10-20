@@ -168,11 +168,11 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 // someone's video into chat providers' preview caches, which outlive deleting
 // the share.
 func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
-	// visibleShare is the canonical public gate: it already answers 404 for an
+	// visibleShareVia is the canonical public gate: it already answers 404 for an
 	// expired share and for a suspended or expired OWNER, so a poster cannot
 	// outlive the link it previews. The META read, for the reason thumbImage
 	// takes it: the image is a sidecar, so no file list and no source walk is
-	// needed to answer. visibleShare rather than loadPublicShare, because a
+	// needed to answer. visibleShareVia rather than loadPublicShare, because a
 	// protected share is REFUSED here rather than shown the password form.
 	v, ok := h.visibleShareVia(r, h.viewMeta)
 	if !ok || v.PasswordHash != "" {

@@ -76,7 +76,7 @@ type handler struct {
 	// fields that only ever move together, and only watch.go and
 	// shareschanges.go read them.
 	watch watchState
-	// liveShareReg holds relay-only shares (server/internal/liveshare): visibleShare
+	// liveShareReg holds relay-only shares (server/internal/liveshare): visibleShareVia
 	// falls back to it, so a live share answers every public route with no
 	// second implementation. liveSharePollPark overrides the 20 s job-poll park
 	// in tests.
@@ -187,7 +187,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	// A live share and a stored share mint IDs from the same shareid.NewID
 	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
 	// but not impossible) would make the live share unreachable forever:
-	// visibleShare checks the database FIRST, so the id would always resolve
+	// visibleShareVia checks the database FIRST, so the id would always resolve
 	// to the pre-existing stored share and the relay registry's own copy would
 	// never be consulted. newLiveShareID loops past any id the database
 	// already holds; see its doc comment (liveshareapi.go) for the testable
