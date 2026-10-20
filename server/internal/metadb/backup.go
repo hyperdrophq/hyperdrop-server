@@ -65,12 +65,17 @@ func BackupTime(path string) time.Time {
 // through the same connection as every query and needs no lock on writers)
 // to <dir>/hyperdrop-<UTC time>.db and prunes the directory to KeepBackups.
 func Backup(db *DB, dir string, now time.Time) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	name := backupName(dir, now)
 	tmp := name + ".part"
 	os.Remove(tmp)
+	// VACUUM INTO writes into an empty file it is given, which keeps the
+	// copy owner-only like the database it copies.
+	if err := createOwnerOnly(tmp); err != nil {
+		return "", err
+	}
 	// VACUUM refuses to run inside a transaction, so this is the one
 	// statement that bypasses db.read.
 	_, err := db.r.Exec(`VACUUM INTO ?`, tmp)
@@ -192,7 +197,7 @@ func copyFile(src, dst string) error {
 	}
 	defer in.Close()
 	tmp := dst + ".restore"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -54,7 +55,7 @@ func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 func OpenAsIs(dataDir string) (*DB, error) { return open(dataDir, false) }
 
 func open(dataDir string, serving bool) (*DB, error) {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dataDir, FileName)
@@ -74,6 +75,9 @@ func open(dataDir string, serving bool) (*DB, error) {
 			}
 			recovered = true
 		}
+	}
+	if err := createOwnerOnly(path); err != nil {
+		return nil, err
 	}
 	w, err := sql.Open("sqlite", dsn(path, true))
 	if err != nil {
@@ -99,6 +103,22 @@ func open(dataDir string, serving bool) (*DB, error) {
 		}
 	}
 	return db, nil
+}
+
+// createOwnerOnly creates path as an empty owner-only file when nothing is
+// there yet. SQLite reads an empty file as a new database and gives the -wal
+// and -shm files it creates the database's own mode, so the password hashes,
+// second-factor secrets and token hashes the store holds are readable by the
+// service account alone, whatever umask the process runs under.
+func createOwnerOnly(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // ensureSchema stamps an empty database with the whole schema and accepts a

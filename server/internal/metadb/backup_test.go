@@ -274,3 +274,42 @@ func TestARestoreInvalidatesEveryOldCursor(t *testing.T) {
 		t.Fatalf("since the restored head: %+v, %v", b, err)
 	}
 }
+
+// TestTheStoreIsCreatedOwnerOnly pins that every file and directory the
+// store creates is readable by the service account alone: the database holds
+// password hashes, second-factor secrets and token hashes, and an install
+// that lets the server create its own data directory must not publish them
+// to every local account.
+func TestTheStoreIsCreatedOwnerOnly(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUser(t, db, "admin")
+	backups := filepath.Join(dir, "backups")
+	backup, err := Backup(db, backups, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(dir, FileName)
+	for _, p := range []string{dir, main, main + "-wal", main + "-shm", backups, backup} {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s is %v, want no group or other bits", p, st.Mode().Perm())
+		}
+	}
+	db.Close()
+	corrupt(t, main)
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if st, err := os.Stat(main); err != nil || st.Mode().Perm()&0o077 != 0 {
+		t.Errorf("the restored database: %v, %v", st.Mode().Perm(), err)
+	}
+}
