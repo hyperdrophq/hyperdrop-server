@@ -107,7 +107,7 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 }
 
 // One sidecar written twice at once lands as one of the two bodies whole:
-// the path lock keeps writeAtomic's temporary name from being shared.
+// the path lock keeps replaceFile's temporary name from being shared.
 func TestConcurrentSidecarWritesNeverInterleave(t *testing.T) {
 	f := openTest(t)
 	small := jpegBytes(t)

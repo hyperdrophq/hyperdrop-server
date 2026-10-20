@@ -17,7 +17,7 @@ func (f *FS) SetPoster(id string, data []byte) error {
 		return ErrBadRequest
 	}
 	// Two writers of the poster would otherwise interleave through
-	// writeAtomic's deterministic temporary name.
+	// replaceFile's deterministic temporary name.
 	defer f.lockPath(id, posterFileName)()
 	release := f.rlockShare(id)
 	defer release()
@@ -26,7 +26,7 @@ func (f *FS) SetPoster(id string, data []byte) error {
 		return err
 	}
 	defer root.Close()
-	return writeAtomic(root, posterFileName, data)
+	return replaceFile(root, posterFileName, data, false)
 }
 
 // Poster returns the stored preview image, or ErrNoPoster.

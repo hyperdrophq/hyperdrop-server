@@ -5,7 +5,6 @@ import (
 	"errors"
 	"image/jpeg"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -24,36 +23,16 @@ func ThumbSidecarName(slug string) string { return thumbsDirName + "/" + slug + 
 // thumbRel is a tile's location inside the share root.
 func thumbRel(slug string) string { return filepath.Join(thumbsDirName, slug+".jpg") }
 
-// writeAtomic is tmp plus rename with no fsync: the rename keeps a reader
-// mid-replace on a whole file, and every sidecar is derived from a file the
-// share still holds, so durability across a power loss buys nothing worth an
-// fsync per tile of a 1,500-photo gallery.
-func writeAtomic(r *os.Root, rel string, data []byte) error {
-	tmp := rel + ".tmp"
-	fh, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	_, err = fh.Write(data)
-	if closeErr := fh.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		r.Remove(tmp)
-		return err
-	}
-	if err := r.Rename(tmp, rel); err != nil {
-		r.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
 // SetThumb stores or replaces one file's gallery tile. Only a decodable
 // JPEG of at most SidecarMaxBytes lands, because what lands here is served
 // to strangers as image/jpeg. Whether the slug names one of the share's files
 // is the caller's check, holds, which answers ErrNotFound when false; nil
 // skips it.
+//
+// The tile is written without replaceFile's durable syncs: the rename keeps
+// a reader mid-replace on a whole file, and every sidecar is derived from a
+// file the share still holds, so durability across a power loss buys
+// nothing worth an fsync per tile of a 1,500-photo gallery.
 func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
 	if f.ReadOnly() {
 		return ErrReadOnly
@@ -68,7 +47,7 @@ func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
 		return ErrBadRequest
 	}
 	// Two writers of one tile would otherwise interleave through
-	// writeAtomic's deterministic temporary name, and holds is asked under
+	// replaceFile's deterministic temporary name, and holds is asked under
 	// the lock RemoveThumb takes, so a file deleted meanwhile either takes
 	// the tile with it or refuses it.
 	defer f.lockPath(id, thumbRel(slug))()
@@ -85,7 +64,7 @@ func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
 	if err := root.MkdirAll(thumbsDirName, 0o755); err != nil {
 		return err
 	}
-	return writeAtomic(root, thumbRel(slug), data)
+	return replaceFile(root, thumbRel(slug), data, false)
 }
 
 // Thumb returns one file's stored tile, or ErrNoThumb.
