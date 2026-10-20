@@ -295,13 +295,29 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 	defer cleanup()
 
 	var res sidecarBatchResult
-	tr := tar.NewReader(io.LimitReader(body, sidecarBatchMaxBytes+1))
+	// A stream past the limit is refused whatever the tar reader makes of
+	// the cut: an end inside an entry reads as a broken stream, and one in
+	// an entry's padding as a clean end, so the limit itself is checked
+	// rather than the reader's error.
+	limited := &io.LimitedReader{R: body, N: sidecarBatchMaxBytes + 1}
+	overLimit := func() bool {
+		if limited.N > 0 {
+			return false
+		}
+		res.Error = "more bytes than the per-request limit"
+		writeJSON(w, http.StatusRequestEntityTooLarge, res)
+		return true
+	}
+	tr := tar.NewReader(limited)
 	seen := 0
 	// One buffer for the whole stream, reassigned so the growth is kept:
 	// a 2,000-tile batch must not allocate 2,000 times.
 	var entry bytes.Buffer
 	for {
 		hdr, err := tr.Next()
+		if err != nil && overLimit() {
+			return
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -325,6 +341,9 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 			res.Skipped = append(res.Skipped, hdr.Name)
 			// #nosec G110 -- the whole stream is read through a LimitReader of sidecarBatchMaxBytes
 			if _, derr := io.Copy(io.Discard, tr); derr != nil {
+				if overLimit() {
+					return
+				}
 				res.Error = "sidecar stream ended early: " + derr.Error()
 				writeJSON(w, http.StatusBadRequest, res)
 				return
@@ -333,6 +352,9 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 		}
 		entry.Reset()
 		if _, rerr := entry.ReadFrom(io.LimitReader(tr, thumbMaxBytes+1)); rerr != nil {
+			if overLimit() {
+				return
+			}
 			res.Error = "sidecar stream ended early: " + rerr.Error()
 			writeJSON(w, http.StatusBadRequest, res)
 			return
