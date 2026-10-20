@@ -381,21 +381,47 @@ set -eu
 BIN=/usr/local/bin/hyperdrop-server
 STAGED=/var/lib/hyperdrop/update/staged.bin
 SIG=/var/lib/hyperdrop/update/staged.sig
-[ -f "$STAGED" ] || exit 0
+# The largest staged binary and signature taken: the update route's and
+# updatesig's own limits.
+MAX_BIN=268435456
+MAX_SIG=4096
+[ -e "$STAGED" ] || [ -L "$STAGED" ] || exit 0
 
 log() { echo "hyperdrop-update: $1"; }
 
+# staged_file PATH MAX: PATH is a regular file, not a link, of at most MAX
+# bytes. The service account writes this directory, so anything else (a
+# directory, a link, a FIFO, a file meant to fill the disk) is refused before
+# root reads it.
+staged_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    size=$(stat -c %s "$1" 2>/dev/null) || return 1
+    [ "$size" -le "$2" ]
+}
+
 # Consume both FIRST, whatever happens next: a staged file that survives a
-# failed install would be retried on every path-unit trigger, forever. The
-# copies are root-owned, so what is verified below is what gets installed. A
-# missing signature leaves TMPSIG as mktemp made it, empty, which verifies as
-# unsigned. Every write here goes through cp: under SELinux this script's
-# domain may not write a file through the shell's own redirection.
+# failed install would be retried on every path-unit trigger, forever, so
+# nothing between here and the removal may stop the script. The copies are
+# root-owned, so what is verified below is what gets installed, and the trap
+# removes them on every exit. A missing signature leaves TMPSIG as mktemp
+# made it, empty, which verifies as unsigned. Every write here goes through
+# cp: under SELinux this script's domain may not write a file through the
+# shell's own redirection.
 TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
 TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
-cp "$STAGED" "$TMP"
-cp "$SIG" "$TMPSIG" 2>/dev/null || true
-rm -f "$STAGED" "$SIG"
+trap 'rm -f "$TMP" "$TMPSIG"' EXIT
+staged=0
+if staged_file "$STAGED" "$MAX_BIN" && cp "$STAGED" "$TMP"; then
+    staged=1
+fi
+if staged_file "$SIG" "$MAX_SIG"; then
+    cp "$SIG" "$TMPSIG" 2>/dev/null || true
+fi
+rm -rf "$STAGED" "$SIG"
+if [ "$staged" != 1 ]; then
+    log "staged binary refused: not a regular file within $MAX_BIN bytes"
+    exit 0
+fi
 
 # The release signature decides, checked by the binary already installed and
 # BEFORE anything staged executes.
@@ -485,6 +511,8 @@ fi
 UPDEOF
 chmod 0755 "$UPDATER"
 
+# A oneshot has no start timeout of its own. The installer's longest honest
+# run is two 90 s health waits, so ten minutes ends only a run that hangs.
 cat > /etc/systemd/system/hyperdrop-update.service <<EOF
 [Unit]
 Description=Install a staged HyperDrop server binary

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -973,6 +975,75 @@ func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
 		}
 		if got := systemdDoubleQuoted(t, string(out)); got != pw {
 			t.Errorf("env_quote %q -> %s, which systemd reads as %q", pw, out, got)
+		}
+	}
+}
+
+// updaterScript is the root installer provision.sh writes, with its two
+// directories moved under dir so it can run unprivileged.
+func updaterScript(t *testing.T, dir string) string {
+	t.Helper()
+	const open = "cat > \"$UPDATER\" <<'UPDEOF'\n"
+	start := strings.Index(Script, open)
+	end := strings.Index(Script, "\nUPDEOF\n")
+	if start < 0 || end < start {
+		t.Fatal("provision.sh writes no updater")
+	}
+	body := Script[start+len(open) : end+1]
+	body = strings.ReplaceAll(body, "/usr/local/bin", filepath.Join(dir, "bin"))
+	return strings.ReplaceAll(body, "/var/lib/hyperdrop/update", filepath.Join(dir, "update"))
+}
+
+// The service account writes the staging directory, so the root installer
+// refuses anything there that is not a plain regular file, consumes it either
+// way (a staged file that survives is retried on every trigger) and leaves
+// none of its own copies behind.
+func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
+	for name, plant := range map[string]func(string) error{
+		"a directory": func(p string) error {
+			if err := os.Mkdir(p, 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(p, "inner"), []byte("x"), 0o644)
+		},
+		"a link": func(p string) error {
+			target := filepath.Join(filepath.Dir(p), "..", "target")
+			if err := os.WriteFile(target, []byte("\x7fELF"), 0o644); err != nil {
+				return err
+			}
+			return os.Symlink(target, p)
+		},
+		"a FIFO": func(p string) error { return exec.Command("mkfifo", p).Run() },
+	} {
+		dir := t.TempDir()
+		for _, d := range []string{"bin", "update"} {
+			if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		staged := filepath.Join(dir, "update", "staged.bin")
+		if err := plant(staged); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "update", "staged.sig"), []byte("sig"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		out, err := exec.CommandContext(ctx, "sh", "-c", updaterScript(t, dir)).CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: the updater failed: %v\n%s", name, err, out)
+		}
+		if !strings.Contains(string(out), "staged binary refused") {
+			t.Errorf("%s: the updater did not refuse it:\n%s", name, out)
+		}
+		left, _ := os.ReadDir(filepath.Join(dir, "update"))
+		if len(left) != 0 {
+			t.Errorf("%s: the staging directory still holds %v", name, left)
+		}
+		copies, _ := os.ReadDir(filepath.Join(dir, "bin"))
+		if len(copies) != 0 {
+			t.Errorf("%s: the updater left %v behind", name, copies)
 		}
 	}
 }
