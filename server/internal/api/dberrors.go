@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/http"
 
 	"hyperdrop/server/internal/metadb"
@@ -27,9 +28,11 @@ func refuse(status int, code, msg string) error {
 
 // refusalOf is the one table from an error to the answer a route gives: a
 // refusal answers as itself, a metadb or sharefs sentinel through the rows
-// below, and anything else is a 500 carrying the error's text. One table, so
-// the single-file upload, the batch upload, every edit and every account
-// route answer alike.
+// below, and anything else is a 500 saying only "internal error". The
+// error's own text (a path under the data directory, a driver's message) is
+// logged for the operator and never sent, since anonymous callers reach
+// these routes too. One table, so the single-file upload, the batch upload,
+// every edit and every account route answer alike.
 func refusalOf(err error) *refusal {
 	var r *refusal
 	if errors.As(err, &r) {
@@ -100,6 +103,9 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusInsufficientStorage, "no-space"
 	case errors.Is(err, sharefs.ErrReadOnly):
 		status, code = http.StatusConflict, "read-only"
+	default:
+		log.Printf("internal error: %v", err)
+		msg = "internal error"
 	}
 	return &refusal{status: status, code: code, msg: msg}
 }

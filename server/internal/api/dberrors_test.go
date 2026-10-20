@@ -74,3 +74,19 @@ func TestWriteRefusalRelaysWhatIsMissing(t *testing.T) {
 		t.Fatalf("answer = %d %s", w.Code, w.Body)
 	}
 }
+
+// An error no row maps is a 500 that says nothing about the server: its text
+// can carry the data directory or a driver's message, and anonymous callers
+// reach the routes that answer it.
+func TestAnUnmappedErrorAnswersWithoutItsText(t *testing.T) {
+	err := fmt.Errorf("mkdir /var/lib/hyperdrop/shares/x: permission denied")
+	r := refusalOf(err)
+	if r.status != http.StatusInternalServerError || r.msg != "internal error" || r.code != "" {
+		t.Fatalf("refusalOf = %+v", r)
+	}
+	rec := httptest.NewRecorder()
+	writeRefusal(rec, err)
+	if strings.Contains(rec.Body.String(), "/var/lib") {
+		t.Fatalf("the 500 relays the error: %s", rec.Body)
+	}
+}
