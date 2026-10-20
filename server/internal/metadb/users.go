@@ -95,6 +95,9 @@ func TokenHash(raw string) string {
 const userCols = `username, password_hash, role, created_at, disabled, account_expires_at,
 	quota_bytes, no_embed, totp_secret, totp_confirmed_at, totp_last_step`
 
+// tokensOf is the rest of scanUser's token query, after the columns.
+const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id`
+
 // scanUser reads one users row and its child rows. Runs inside the caller's tx.
 func scanUser(tx *sql.Tx, name string) (User, error) {
 	var u User
@@ -121,17 +124,13 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	if u.SourceRoots, err = scanStrings(rows); err != nil {
 		return User{}, err
 	}
-	// A volume opened as is may predate via_token, which only the serving
-	// open adds; its tokens then have no approver.
-	viaCol := `NULL`
-	var hasVia int
-	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('tokens') WHERE name = 'via_token'`).Scan(&hasVia); err != nil {
-		return User{}, err
+	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, via_token`+tokensOf, name)
+	if err != nil && strings.Contains(err.Error(), "no such column: via_token") {
+		// A volume opened as is may predate via_token, which only the
+		// serving open adds; its tokens then have no approver. The serving
+		// path never meets this, so it pays for no schema probe.
+		rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, NULL`+tokensOf, name)
 	}
-	if hasVia > 0 {
-		viaCol = `via_token`
-	}
-	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, `+viaCol+` FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
 	if err != nil {
 		return User{}, err
 	}
