@@ -155,8 +155,8 @@ func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, becomin
 		if h.maxBytes > 0 && h.bytes-oldSize+in.Size > h.maxBytes {
 			return fmt.Errorf("%w: this link accepts %d bytes in total", ErrInboxFull, h.maxBytes)
 		}
-		if becomingCommitted && h.maxFiles > 0 && h.committed+1 > h.maxFiles {
-			return fmt.Errorf("%w: this link accepts %d files", ErrInboxFull, h.maxFiles)
+		if limit := InboxFileCap(h.maxFiles); becomingCommitted && h.committed+1 > limit {
+			return fmt.Errorf("%w: this link accepts %d files", ErrInboxFull, limit)
 		}
 	}
 	var quota int64

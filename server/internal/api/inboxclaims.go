@@ -27,20 +27,41 @@ type inboxClaim struct {
 
 func newInboxClaims() *inboxClaims { return &inboxClaims{byShare: map[string]map[string]inboxClaim{}} }
 
+// inboxNameWalk bounds how many numbered candidates a claim tries: a link
+// flooded with one name refuses the next such file rather than walk every
+// earlier one.
+const inboxNameWalk = 1000
+
 // claim picks the name this upload lands under: name when nothing holds it,
 // else "name 2.ext", "name 3.ext" and so on (core/uniquename, the one
-// collision scheme every client numbers with too), against the paths the
-// share already holds (taken) and the claims in flight. The release removes
-// the claim.
-func (c *inboxClaims) claim(shareID, name string, taken map[string]bool, total int64, by string) (chosen string, release func()) {
+// collision scheme every client numbers with too), against the claims in
+// flight and held, which answers whether the share holds a row at a path.
+// held is asked under the claims' lock, so the decision cannot cross an
+// upload committing that name: a claim is taken before its upload declares
+// a row and released only after the row is committed or withdrawn, so a
+// name is always visible as a claim, a row, or neither because it is free.
+// It answers false when the first inboxNameWalk candidates are all taken.
+// The release removes the claim.
+func (c *inboxClaims) claim(shareID, name string, held func(path string) bool, total int64, by string) (chosen string, release func(), ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	live := c.byShare[shareID]
+	for n := 1; n <= inboxNameWalk && chosen == ""; n++ {
+		candidate := name
+		if n > 1 {
+			candidate = uniquename.Numbered(name, n)
+		}
+		if _, claimed := live[candidate]; !claimed && !held(candidate) {
+			chosen = candidate
+		}
+	}
+	if chosen == "" {
+		return "", nil, false
+	}
 	if live == nil {
 		live = map[string]inboxClaim{}
 		c.byShare[shareID] = live
 	}
-	chosen = uniquename.First(name, func(c string) bool { return taken[c] || hasClaim(live, c) })
 	live[chosen] = inboxClaim{Total: total, By: by}
 	return chosen, func() {
 		c.mu.Lock()
@@ -49,10 +70,8 @@ func (c *inboxClaims) claim(shareID, name string, taken map[string]bool, total i
 		if len(c.byShare[shareID]) == 0 {
 			delete(c.byShare, shareID)
 		}
-	}
+	}, true
 }
-
-func hasClaim(live map[string]inboxClaim, name string) bool { _, ok := live[name]; return ok }
 
 // incoming lists the claims in flight for a share, in name order.
 func (c *inboxClaims) incoming(shareID string) []incomingOut {

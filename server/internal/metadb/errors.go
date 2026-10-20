@@ -76,3 +76,18 @@ const (
 // MaxVisitorsPerShare bounds the visitors rows one share accumulates; past it a
 // new token writes nothing. A variable so a test can lower it.
 var MaxVisitorsPerShare = 100000
+
+// InboxMaxFiles bounds the files a Receive Inbox holds, whatever its own
+// maxFiles: a zero-byte file passes every byte bound, and strangers must not
+// grow one share's rows without limit. It is the manifest's file cap. A
+// variable so a test can lower it.
+var InboxMaxFiles = 10000
+
+// InboxFileCap is the file count an inbox with the given maxFiles accepts:
+// its own cap when it set one below InboxMaxFiles, InboxMaxFiles otherwise.
+func InboxFileCap(maxFiles int) int {
+	if maxFiles <= 0 || maxFiles > InboxMaxFiles {
+		return InboxMaxFiles
+	}
+	return maxFiles
+}

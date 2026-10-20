@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,14 +9,15 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
 
 // inboxNoteLimit caps the message an inbox's upload page shows. The
-// byte/file caps themselves are OPTIONAL and default to unlimited: the
-// owner's quota is the standing bound, and a per-inbox cap exists only
-// when the owner asks for one at creation.
+// byte/file caps themselves are OPTIONAL: bytes default to unlimited, the
+// owner's quota being the standing bound, and files to
+// metadb.InboxMaxFiles, the bound a zero-byte file cannot slip past.
 const inboxNoteLimit = 500
 
 // visitorTTL is how long one sender's grouping token lives: long enough for a
@@ -145,12 +147,12 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// Pending declarations describe uploads in flight, not occupied slots
 	// or committed bytes. A stalled sender must not reserve either cap.
-	if v.MaxFiles > 0 && v.Committed >= v.MaxFiles {
+	if v.Committed >= metadb.InboxFileCap(v.MaxFiles) {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this inbox is not accepting more files")
 		return
 	}
-	if v.MaxBytes > 0 && v.Bytes+r.ContentLength > v.MaxBytes {
+	if v.MaxBytes > 0 && r.ContentLength > v.MaxBytes-v.Bytes {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this file does not fit what the inbox accepts")
 		return
@@ -159,24 +161,18 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
 	by := readVisitor(r, v.ID)
-	// The taken set is every path, not a window: the view the gate read
-	// already holds them all unless it was truncated, and only then is the
-	// whole list worth a second read.
-	taken := make(map[string]bool, len(v.Files))
-	for _, f := range v.Files {
-		taken[f.Path] = true
+	// A row at a path holds it whatever its state: a committed file, or a
+	// pending one the owner declared.
+	held := func(path string) bool {
+		_, err := h.db.File(v.ID, path)
+		return !errors.Is(err, metadb.ErrNotFound)
 	}
-	if v.Truncated {
-		full, err := h.db.Share(v.ID)
-		if err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		for _, f := range full.Files {
-			taken[f.Path] = true
-		}
+	chosen, release, ok := h.claims.claim(v.ID, name, held, r.ContentLength, by)
+	if !ok {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
+			"this inbox holds too many files with this name")
+		return
 	}
-	chosen, release := h.claims.claim(v.ID, name, taken, r.ContentLength, by)
 	defer release()
 	if err := h.fs.CheckSpace(v.ID, r.ContentLength); err != nil {
 		writeRefusal(w, err)
