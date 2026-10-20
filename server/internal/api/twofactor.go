@@ -161,15 +161,29 @@ func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// totpConfirm finishes enrollment and returns the recovery codes ONCE.
+// totpConfirm finishes enrollment and returns the recovery codes ONCE. A
+// wrong code counts on the step-up's two keys: confirming takes no password,
+// so a stolen token could otherwise guess the code of an enrollment its
+// owner left pending, turn the factor on and collect the recovery codes. A
+// right code clears nothing, since it proves only the pending secret.
 func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	body, ok := decodeTwoFactorBody(w, r)
 	if !ok {
 		return
 	}
-	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, time.Now())
+	now := time.Now()
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	if !ok {
+		writeStepUpLockedOut(w, until, now)
+		return
+	}
+	defer att.abandon()
+	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, now)
 	if err != nil {
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+			return
+		}
 		writeRefusal(w, err)
 		return
 	}

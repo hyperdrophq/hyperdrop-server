@@ -179,3 +179,30 @@ func TestALockoutNamesItselfAndWhenToRetry(t *testing.T) {
 		t.Fatalf("the step-up's lockout lost its message: %s", rec.Body)
 	}
 }
+
+// Confirming an enrollment takes no password, so its wrong codes count on
+// the step-up's keys: a stolen token cannot guess the code of an enrollment
+// its owner left pending.
+func TestWrongEnrollmentCodesCountOnTheLockout(t *testing.T) {
+	h, _, _ := newMultiUserAPI(t)
+	rec := doReq(t, h, "POST", "/api/me/totp", testToken, `{"currentPassword":"`+testAdminPassword+`"}`)
+	var start struct {
+		Secret string `json:"secret"`
+	}
+	unmarshal(t, rec, &start)
+	wrongCode := "000000"
+	if wrongCode == codeNow(t, start.Secret) || wrongCode == nextCode(t, start.Secret) || wrongCode == codeAt(t, start.Secret, -1) {
+		wrongCode = "111111"
+	}
+	for i := range pwFailLimit {
+		addr := fmt.Sprintf("198.51.100.%d:1000", i+1)
+		rec := doReqFrom(t, h, "POST", "/api/me/totp/confirm", testToken, `{"code":"`+wrongCode+`"}`, addr)
+		if i < pwFailLimit-1 && (rec.Code != http.StatusUnauthorized || errCode(t, rec.Body.String()) != "totp-invalid") {
+			t.Fatalf("wrong code %d = %d %s, want 401 totp-invalid", i+1, rec.Code, rec.Body)
+		}
+	}
+	rec = doReqFrom(t, h, "POST", "/api/me/totp/confirm", testToken, `{"code":"`+codeNow(t, start.Secret)+`"}`, "192.0.2.60:1000")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("the right code after %d wrong ones = %d %s, want 429", pwFailLimit, rec.Code, rec.Body)
+	}
+}
