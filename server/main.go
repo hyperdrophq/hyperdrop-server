@@ -103,6 +103,9 @@ type bootConfig struct {
 	// requires and believes; empty turns PROXY protocol off. Nothing is
 	// trusted implicitly, loopback included. See proxyproto.go.
 	TrustedProxies []netip.Prefix
+	// NamesURL (HYPERDROP_NAMES_URL) is the free-name service this server
+	// talks to; unset is the HyperDrop service (ddns.ParseBaseURL).
+	NamesURL string
 }
 
 // positiveDuration parses a Go duration override ("45m", "12h"), answering 0
@@ -139,6 +142,9 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		return bc, err
 	}
 	bc.TrustedProxies = trusted
+	if bc.NamesURL, err = ddns.ParseBaseURL(getenv("HYPERDROP_NAMES_URL"), bc.AllowPrivate); err != nil {
+		return bc, err
+	}
 	// A free name IS the domain: <name>.hyperdrop.link. Deriving it here
 	// means origins, certificate subjects and adoption all read one field.
 	if name := getenv("HYPERDROP_DDNS_NAME"); name != "" {
@@ -728,7 +734,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading ddns state: %v", err)
 	}
-	namesClient := &ddns.Client{BaseURL: orDefault(os.Getenv("HYPERDROP_NAMES_URL"), ddns.DefaultBaseURL)}
+	namesClient := &ddns.Client{BaseURL: bc.NamesURL}
 	updater := ddns.NewUpdater(dstore, namesClient, func(ctx context.Context) (string, bool) {
 		ip, err := namesClient.PublicIPv4(ctx)
 		return ip, err == nil

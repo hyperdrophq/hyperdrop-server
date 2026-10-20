@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -38,6 +40,34 @@ var (
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
+}
+
+// ParseBaseURL validates HYPERDROP_NAMES_URL: an absolute https URL with no
+// credentials, query or fragment, answered without a trailing slash. Plain
+// http is accepted to a loopback host, or anywhere on a development server
+// (allowPrivate), because the free name's bearer token and a claim token
+// travel on every request. Empty answers DefaultBaseURL.
+func ParseBaseURL(raw string, allowPrivate bool) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultBaseURL, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("HYPERDROP_NAMES_URL=%q is not an absolute URL without credentials or a query", raw)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		host := u.Hostname()
+		ip := net.ParseIP(host)
+		if !allowPrivate && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", fmt.Errorf("HYPERDROP_NAMES_URL=%q: plain http is accepted only to a loopback host", raw)
+		}
+	default:
+		return "", fmt.Errorf("HYPERDROP_NAMES_URL=%q is not an https URL", raw)
+	}
+	return strings.TrimSuffix(u.Scheme+"://"+u.Host+u.EscapedPath(), "/"), nil
 }
 
 // base is the names service's URL: BaseURL, else DefaultBaseURL.

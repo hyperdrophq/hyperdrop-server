@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/totp"
 
@@ -362,6 +363,40 @@ func TestResolveBoot(t *testing.T) {
 		if _, err := resolveBoot(env(map[string]string{
 			"HYPERDROP_DOMAIN": "not a domain", "HYPERDROP_BEHIND_NAT": "1"})); err == nil {
 			t.Fatal("want error")
+		}
+	})
+	t.Run("the names service URL", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw, want    string
+			allowPrivate bool
+		}{
+			{"", ddns.DefaultBaseURL, false},
+			{"https://names.example.com/", "https://names.example.com", false},
+			{"https://names.example.com/base", "https://names.example.com/base", false},
+			{"http://127.0.0.1:8090", "http://127.0.0.1:8090", false},
+			{"http://localhost:8090", "http://localhost:8090", false},
+			{"http://names.lan:8090", "http://names.lan:8090", true},
+			{"http://names.example.com", "", false},
+			{"ftp://names.example.com", "", false},
+			{"https://user:pw@names.example.com", "", false},
+			{"https://names.example.com/?a=b", "", false},
+			{"names.example.com", "", false},
+		} {
+			m := map[string]string{"HYPERDROP_DOMAIN": "share.example.com", "HYPERDROP_IP": "203.0.113.7",
+				"HYPERDROP_NAMES_URL": tc.raw}
+			if tc.allowPrivate {
+				m["HYPERDROP_ALLOW_PRIVATE"] = "1"
+			}
+			bc, err := resolveBoot(env(m))
+			if tc.want == "" {
+				if err == nil {
+					t.Errorf("HYPERDROP_NAMES_URL=%q accepted as %q, want a refusal", tc.raw, bc.NamesURL)
+				}
+				continue
+			}
+			if err != nil || bc.NamesURL != tc.want {
+				t.Errorf("HYPERDROP_NAMES_URL=%q = %q, %v; want %q", tc.raw, bc.NamesURL, err, tc.want)
+			}
 		}
 	})
 	t.Run("a private HYPERDROP_IP is refused with a domain", func(t *testing.T) {
