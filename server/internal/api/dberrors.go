@@ -1,7 +1,10 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 
 	"hyperdrop/server/internal/metadb"
@@ -27,15 +30,16 @@ func refuse(status int, code, msg string) error {
 
 // refusalOf is the one table from an error to the answer a route gives: a
 // refusal answers as itself, a metadb or sharefs sentinel through the rows
-// below, and anything else is a 500 carrying the error's text. One table, so
-// the single-file upload, the batch upload, every edit and every account
-// route answer alike.
+// below, and anything else is a 500 (internalError). One table, so the
+// single-file upload, the batch upload, every edit and every account route
+// answer alike.
 func refusalOf(err error) *refusal {
 	var r *refusal
 	if errors.As(err, &r) {
 		return r
 	}
-	status, code, msg := http.StatusInternalServerError, "", err.Error()
+	var status int
+	code, msg := "", err.Error()
 	switch {
 	// metadb names what is missing ("file a/b.txt not found"), so its
 	// message is relayed; sharefs names nothing, and the share is what the
@@ -100,8 +104,23 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusInsufficientStorage, "no-space"
 	case errors.Is(err, sharefs.ErrReadOnly):
 		status, code = http.StatusConflict, "read-only"
+	default:
+		return internalError(err)
 	}
 	return &refusal{status: status, code: code, msg: msg}
+}
+
+// internalError is the 500 for an error no row above names. Its text can
+// carry a driver message, a table or column name or a path on the data
+// volume, so it goes to the log under a short random reference and the
+// client is answered the reference alone, which is what an operator
+// searches the log for.
+func internalError(err error) *refusal {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	ref := hex.EncodeToString(b[:])
+	log.Printf("internal error ref=%s: %v", ref, err)
+	return &refusal{status: http.StatusInternalServerError, msg: "internal error (ref " + ref + ")"}
 }
 
 // writeRefusal answers err through refusalOf: the one writer for every

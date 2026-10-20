@@ -3,8 +3,11 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -72,5 +75,29 @@ func TestWriteRefusalRelaysWhatIsMissing(t *testing.T) {
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `folder nope not found`) ||
 		!strings.Contains(w.Body.String(), `"code":"not-found"`) {
 		t.Fatalf("answer = %d %s", w.Code, w.Body)
+	}
+}
+
+// An error no row names is a 500 whose text stays in the log: the client
+// reads a reference to it, never the driver message or a path on the volume.
+func TestAnUnmappedErrorAnswersAReferenceNotItsText(t *testing.T) {
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	rec := httptest.NewRecorder()
+	writeRefusal(rec, errors.New("constraint failed: UNIQUE constraint failed: folders.share_id (1555) at /data/shares"))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "constraint") || strings.Contains(body, "/data") {
+		t.Fatalf("the 500 relays the error's text: %s", body)
+	}
+	ref := regexp.MustCompile(`internal error \(ref ([0-9a-f]{8})\)`).FindStringSubmatch(body)
+	if ref == nil {
+		t.Fatalf("the 500 carries no reference: %s", body)
+	}
+	if !strings.Contains(logged.String(), "ref="+ref[1]+": constraint failed") {
+		t.Fatalf("the log does not hold the error under its reference: %q", logged.String())
 	}
 }
