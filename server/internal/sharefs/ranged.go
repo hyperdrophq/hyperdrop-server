@@ -19,6 +19,14 @@ var ErrPartChanged = errors.New("the staged upload changed while this chunk was 
 // errBodyTooLong is a chunk body with bytes past its range.
 var errBodyTooLong = fmt.Errorf("%w: body is longer than its Upload-Range", ErrBadRequest)
 
+// MaxRanges bounds the disjoint ranges one ranged upload may hold: every
+// chunk rewrites the whole list and the 202 echoes what is missing, so a
+// client sending one-byte ranges with gaps between them would cost
+// quadratic writes. The reference client's chunks are 8 to 32 MiB, a few
+// in flight at once, so it never holds more than a handful. A variable so
+// a test can lower it.
+var MaxRanges = 4096
+
 // beforeRecord, when set, runs after a chunk's bytes are synced and before
 // its range is recorded; an error it returns ends the write there. Tests set
 // it to stop a write at the one point where a crash leaves synced bytes the
@@ -96,7 +104,9 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 	return st, nil
 }
 
-// mapDiskErr turns ENOSPC into ErrDiskFull, the error the API words.
+// mapDiskErr turns ENOSPC (no blocks or no inodes left) into ErrDiskFull,
+// the error the API words, so every write path answers a full disk with
+// 507 no-space rather than a 500. nil stays nil.
 func (f *FS) mapDiskErr(err error) error {
 	if errors.Is(err, syscall.ENOSPC) {
 		return f.diskFullErr()
@@ -119,7 +129,7 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 	}
 	fail := func(err error) (*os.Root, *os.File, os.FileInfo, error) {
 		root.Close()
-		return nil, nil, nil, err
+		return nil, nil, nil, f.mapDiskErr(err)
 	}
 	st, ranged := readRanges(root, rel)
 	_, statErr := root.Stat(partRel(rel))
@@ -140,7 +150,7 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 			return fail(err)
 		}
 	}
-	dst, err := openPart(root, rel, os.O_CREATE|os.O_WRONLY)
+	dst, err := f.openPart(root, id, rel, os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return fail(err)
 	}
@@ -167,8 +177,11 @@ func (f *FS) recordRange(l *pathLock, root *os.Root, rel string, ident os.FileIn
 	}
 	if got.Len() > 0 {
 		st.Have = addRange(st.Have, got)
+		if len(st.Have) > MaxRanges {
+			return RangeState{}, fmt.Errorf("%w: the upload holds more than %d separate ranges; send the gaps between them", ErrBadRequest, MaxRanges)
+		}
 		if err := writeRanges(root, rel, st); err != nil {
-			return RangeState{}, err
+			return RangeState{}, f.mapDiskErr(err)
 		}
 	}
 	return stateOf(st), nil
@@ -196,11 +209,12 @@ func (f *FS) PartRanges(id, rel, session string) (RangeState, bool) {
 }
 
 // CommitRanged commits rel's ranged part the way Commit commits a
-// sequential one, once every byte of total is recorded under session. The
+// sequential one, record included, once every byte of total is recorded
+// under session. The
 // hash is one read of the assembled part. ErrNotFound when no ranged part of
 // that session and total is staged (a sibling chunk committed it first, or
 // it was swept); ErrBadRequest while ranges are missing.
-func (f *FS) CommitRanged(id, rel string, total int64, session string) (Committed, error) {
+func (f *FS) CommitRanged(id, rel string, total int64, session string, record Record) (Committed, error) {
 	if f.ReadOnly() {
 		return Committed{}, ErrReadOnly
 	}
@@ -223,5 +237,5 @@ func (f *FS) CommitRanged(id, rel string, total int64, session string) (Committe
 	if m := missingRanges(st.Have, total); len(m) > 0 {
 		return Committed{}, fmt.Errorf("%w: %d byte ranges still missing", ErrBadRequest, len(m))
 	}
-	return f.commitPart(root, rel, total)
+	return f.commitPart(root, rel, total, record)
 }

@@ -130,19 +130,22 @@ func writeRanges(r *os.Root, rel string, st rangesState) error {
 	if err != nil {
 		return err
 	}
-	return writeSynced(r, partRel(rel)+partRangesExt, data)
+	return replaceFile(r, partRel(rel)+partRangesExt, data, true)
 }
 
-// writeSynced replaces rel with data durably: the temporary file is synced
-// before its rename and the directory after it.
-func writeSynced(r *os.Root, rel string, data []byte) error {
+// replaceFile replaces rel with data through a temporary file renamed over
+// it, so a reader never sees a partial file. durable adds the syncs that
+// keep the new content across a power cut: the temporary file before its
+// rename and the directory after it. A failed write or rename removes the
+// temporary file.
+func replaceFile(r *os.Root, rel string, data []byte, durable bool) error {
 	tmp := rel + ".tmp"
 	fh, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
 	_, err = fh.Write(data)
-	if err == nil {
+	if err == nil && durable {
 		err = fh.Sync()
 	}
 	if closeErr := fh.Close(); err == nil {
@@ -155,11 +158,18 @@ func writeSynced(r *os.Root, rel string, data []byte) error {
 		r.Remove(tmp)
 		return err
 	}
-	// The rename is durable once its directory is; a failed directory sync
-	// leaves a whole file either way, so it is not an error.
-	if d, err := r.Open(filepath.Dir(rel)); err == nil {
+	if durable {
+		syncDir(r, filepath.Dir(rel))
+	}
+	return nil
+}
+
+// syncDir makes the renames into dir durable: a rename reaches the disk only
+// with its directory. A failed sync leaves a whole file either way, so it is
+// not an error.
+func syncDir(r *os.Root, dir string) {
+	if d, err := r.Open(dir); err == nil {
 		d.Sync()
 		d.Close()
 	}
-	return nil
 }

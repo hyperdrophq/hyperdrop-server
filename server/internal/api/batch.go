@@ -30,6 +30,11 @@ const (
 	// batchMaxBytes bounds the ORIGINAL (post-decompression) bytes a single
 	// batch may carry. Quotas still apply per file as it commits.
 	batchMaxBytes = 512 << 20
+	// batchMaxEntries bounds every header, directories included, which carry
+	// no bytes and commit nothing: room for a folder per file twice over,
+	// and an end to a stream of them that would otherwise hold the
+	// connection. The reference client sends no directory entries.
+	batchMaxEntries = 4 * batchMaxFiles
 )
 
 // uploadBatch unpacks a tar stream into the share, committing each entry
@@ -49,7 +54,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	tr := tar.NewReader(body)
 	committed := make([]fileOut, 0, 16)
 	var total int64
-	for {
+	for entries := 1; ; entries++ {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -59,6 +64,11 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			// so the caller knows what not to resend.
 			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
 				"batch stream ended early: "+err.Error()))
+			return
+		}
+		if entries > batchMaxEntries {
+			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch holds more than the limit of entries"))
 			return
 		}
 		if hdr.Typeflag == tar.TypeDir {
@@ -94,26 +104,25 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		// so a batched file is indistinguishable from an individually
 		// uploaded one. The entry is not resumable: one body, one part, one
 		// commit.
-		if err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size); err != nil {
+		hold, err := h.admitBytes(u, v.ID, hdr.Name, hdr.Size)
+		if err != nil {
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
 		// A row this entry declares is this entry's to withdraw if its
 		// bytes never land: a stream that dies must leave no entry nothing
-		// will ever fill. A row the creation manifest declared stays.
-		_, heldErr := h.db.File(v.ID, hdr.Name)
-		ours := errors.Is(heldErr, metadb.ErrNotFound)
-		withdraw := func() {
-			if ours {
-				_ = h.db.RemovePending(v.ID, hdr.Name)
-			}
-		}
-		if _, err := h.db.DeclareFile(v.ID, hdr.Name, hdr.Size); err != nil {
+		// will ever fill. Its one-shot part goes with it.
+		withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size)
+		if err != nil {
+			hold.Release()
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
-		n, err := h.fs.Write(v.ID, hdr.Name, io.LimitReader(tr, hdr.Size))
+		// The hold ends once the bytes have landed: the commit only renames.
+		n, err := h.fs.Write(v.ID, hdr.Name, hold.Reader(io.LimitReader(tr, hdr.Size)))
+		hold.Release()
 		if err == nil && n != hdr.Size {
+			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()
 			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
 				hdr.Name+": batch entry shorter than its header"))
@@ -124,8 +133,9 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
-		f, err := h.commitUpload(v.ID, hdr.Name, hdr.Size, "", false)
+		f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name}, hdr.Size)
 		if err != nil {
+			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return

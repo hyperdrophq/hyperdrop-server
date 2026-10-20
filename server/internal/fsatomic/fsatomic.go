@@ -4,14 +4,22 @@
 // empty file in its place.
 package fsatomic
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+)
 
-// Write atomically replaces path with data at perm, via tmp + fsync + rename.
+// Write atomically replaces path with data at perm, via tmp + fsync + rename
+// + an fsync of the directory.
 //
-// The fsync is the point: without it a power loss right after the rename can
-// leave an EMPTY file where a complete one was, since the rename can reach the
-// disk before the bytes do. A failed write or rename removes the tmp rather
-// than leaving it to be mistaken for a partial record.
+// The first fsync is the point: without it a power loss right after the
+// rename can leave an EMPTY file where a complete one was, since the rename
+// can reach the disk before the bytes do. The directory's fsync makes the
+// rename itself durable, so a file written once (a first boot's secret, from
+// which clients capture the server's identity) is still there after a crash.
+// A failed write or rename removes the tmp rather than leaving it to be
+// mistaken for a partial record; a failed directory sync leaves a whole file
+// either way, so it is not an error.
 //
 // perm is the caller's: every current caller passes 0600, since each file
 // holds a key or a bearer token.
@@ -37,6 +45,10 @@ func Write(path string, data []byte, perm os.FileMode) error {
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		d.Sync()
+		d.Close()
 	}
 	return nil
 }

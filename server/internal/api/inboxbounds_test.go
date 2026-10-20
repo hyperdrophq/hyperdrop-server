@@ -1,0 +1,149 @@
+package api
+
+import (
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"hyperdrop/server/internal/metadb"
+)
+
+// An inbox with no file cap of its own still takes at most
+// metadb.InboxMaxFiles files, and zero-byte ones count: they pass every
+// byte bound, so the count is the only thing stopping a stranger.
+func TestInboxRefusesFilesPastTheServerBound(t *testing.T) {
+	defer func(n int) { metadb.InboxMaxFiles = n }(metadb.InboxMaxFiles)
+	metadb.InboxMaxFiles = 3
+	b := testBackend(t)
+	h := New(b, "test", testDomain(t), nil)
+	id := createInbox(t, h, `{"name":"inbox","receive":true,"maxBytes":1}`)
+	for i := 0; i < 4; i++ {
+		req := httptest.NewRequest("PUT", fmt.Sprintf("/receive/%s/files/f%d", id, i), strings.NewReader(""))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		want := 201
+		if i == 3 {
+			want = 413
+		}
+		if rec.Code != want {
+			t.Fatalf("upload %d = %d %s, want %d", i, rec.Code, rec.Body, want)
+		}
+	}
+	if s, err := b.DB.Share(id); err != nil || len(s.Files) != 3 {
+		t.Fatalf("inbox holds %d files, %v", len(s.Files), err)
+	}
+}
+
+// Senders racing on one name each land under their own: the collision is
+// decided against the live rows under the claims' lock, never against a
+// snapshot read before another sender committed and released the name.
+func TestConcurrentSameNameSendersNeverOverwriteEachOther(t *testing.T) {
+	b := testBackend(t)
+	h := New(b, "test", testDomain(t), nil)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	const senders = inboxUploadsPerShare
+	var wg sync.WaitGroup
+	for i := 0; i < senders; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := fmt.Sprintf("sender %02d", i)
+			req := httptest.NewRequest("PUT", "/receive/"+id+"/files/report.txt", strings.NewReader(body))
+			req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", i+1)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != 201 {
+				t.Errorf("sender %d = %d %s", i, rec.Code, rec.Body)
+			}
+		}(i)
+	}
+	wg.Wait()
+	s, err := b.DB.Share(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, f := range s.Files {
+		fh, _, err := b.FS.Open(id, f.Path)
+		if err != nil {
+			t.Fatalf("%s: %v", f.Path, err)
+		}
+		data, _ := io.ReadAll(fh)
+		fh.Close()
+		seen[string(data)] = true
+	}
+	if len(s.Files) != senders || len(seen) != senders {
+		t.Fatalf("%d rows holding %d distinct bodies, want %d of each", len(s.Files), len(seen), senders)
+	}
+}
+
+// Two uploads that each fit the disk alone cannot both be admitted while the
+// first is still landing: its admission holds its bytes, so a stranger's
+// parallel uploads cannot eat the system reserve between them.
+func TestParallelUploadsCannotTogetherPassTheDiskReserve(t *testing.T) {
+	b := testBackend(t)
+	b.FS.ReservePercent = 10
+	b.FS.DiskSpace = func(string) (int64, int64, error) { return 1150, 10000, nil } // 150 usable
+	h := New(b, "test", testDomain(t), nil)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	done := make(chan int)
+	go func() {
+		req := httptest.NewRequest("PUT", "/receive/"+id+"/files/first",
+			&inboxHeldBody{Reader: strings.NewReader(strings.Repeat("x", 100)), entered: entered, release: release})
+		req.ContentLength = 100
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+	<-entered
+	rec := doReq(t, h, "PUT", "/receive/"+id+"/files/second", "", strings.Repeat("y", 100))
+	if rec.Code != 507 || errCode(t, rec.Body.String()) != "no-space" {
+		t.Fatalf("second upload = %d %s, want 507 no-space", rec.Code, rec.Body)
+	}
+	close(release)
+	if code := <-done; code != 201 {
+		t.Fatalf("first upload = %d", code)
+	}
+}
+
+// A stranger's file name cannot carry a control character or a bidi
+// override: it is shown to the owner in a push banner, a terminal and a
+// listing, where either could make one file read as another.
+func TestInboxRefusesNamesThatDisplayAsSomethingElse(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	for _, name := range []string{"invoice%E2%80%AEfdp.exe", "a%1B%5B2Jb", "tab%09name", "c1%C2%9Bx", "bad%FFutf8", "iso%E2%81%A6x"} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 400 {
+			t.Errorf("%s = %d %s, want 400", name, rec.Code, rec.Body)
+		}
+	}
+	for _, name := range []string{"report.pdf", "caf%C3%A9.txt", "%D7%A9%D7%9C%D7%95%D7%9D.txt", "emoji%F0%9F%98%80.png"} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x"); rec.Code != 201 {
+			t.Errorf("%s = %d %s, want 201", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// The note's limit counts characters, as its message says: 500 letters of a
+// script whose letters take three bytes each are a note, not a refusal.
+func TestTheInboxNoteLimitCountsCharacters(t *testing.T) {
+	h := newTestAPI(t)
+	cjk := strings.Repeat("字", inboxNoteLimit)
+	id := createInbox(t, h, `{"name":"inbox","receive":true,"note":"`+cjk+`"}`)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"note":"`+cjk+`"}`); rec.Code != 200 {
+		t.Fatalf("PATCH with %d characters = %d %s", inboxNoteLimit, rec.Code, rec.Body)
+	}
+	for _, rec := range []*httptest.ResponseRecorder{
+		doReq(t, h, "POST", "/api/shares", testToken, `{"name":"inbox","receive":true,"note":"`+cjk+`x"}`),
+		doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"note":"`+cjk+`x"}`),
+	} {
+		if rec.Code != 400 {
+			t.Fatalf("one character past the limit = %d %s", rec.Code, rec.Body)
+		}
+	}
+}

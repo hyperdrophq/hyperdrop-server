@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/sealpw"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // sharePassword answers the share's password as GET /api/shares/{id} gives
@@ -174,9 +176,16 @@ func TestAScheduledPasswordIsReadableOnceApplied(t *testing.T) {
 func TestASealedCopyThatNoLongerOpensReadsAsSet(t *testing.T) {
 	h, b := newTestAPIBackend(t)
 	id := createShareWithPassword(t, h, "doc", "hunter2")
-	if err := b.FS.SetSecret(bytes.Repeat([]byte{3}, 32)); err != nil {
+	// The same volume served under another secret, as after a restore that
+	// brought the database without its secret.
+	if err := os.WriteFile(filepath.Join(b.FS.DataDir(), "secret"), bytes.Repeat([]byte{3}, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	fs, err := sharefs.Open(b.FS.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = New(Backend{DB: b.DB, FS: fs}, "2.0.0", testDomain(t), nil)
 	pw, has := sharePassword(t, h, testToken, id)
 	if pw != "" || !has {
 		t.Fatalf("after a secret change: password %q hasPassword %v, want \"\" and true", pw, has)

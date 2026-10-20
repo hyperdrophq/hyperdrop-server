@@ -118,9 +118,11 @@ func (p *Pass) now() time.Time {
 }
 
 // Run performs one pass. Every step asks the database or memory whether it
-// has work and reads the disk only for the shares a query named, so a
-// volume with nothing due costs no syscalls under shares/ and a NAS disk
-// can stay spun down between requests. Stalled uploads are swept before
+// has work and reads the disk only for the shares a query or that memory
+// named, so a volume with nothing due costs no syscalls under shares/ and a
+// NAS disk can stay spun down between requests. Stalled uploads are swept
+// with their rows first, and then the parts no pending row leads to, which
+// the boot pass would otherwise be the only one to remove. They go before
 // empty shares, deliberately: removing a dead pending row is what leaves a
 // stalled upload's share with nothing, and the empty sweep then removes it
 // in the same pass rather than an hour later.
@@ -131,6 +133,7 @@ func (p *Pass) Run() Result {
 	r.Due, r.DueErr = p.DB.ApplyDue(now)
 	r.Expired, r.ExpiredErr = p.sweepExpired(now)
 	r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
+	r.StalledParts += p.FS.SweepStaleParts()
 	r.Empty, r.EmptyErr = p.sweepEmpty(now)
 	r.Incoming = p.FS.SweepIncoming(IncomingMaxAge)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
@@ -212,6 +215,11 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (in
 // neither a part nor a file has nothing staged to clear: the client that
 // declared it may not have sent a byte yet, its slug may already be in a
 // link, and expiry and the empty sweep own it.
+//
+// The candidates are a snapshot, so the removal re-checks under the path's
+// lock that the row is still pending and its part still quiet: an upload
+// resumed or committed since (a commit renames and writes its row under
+// that lock) keeps its bytes.
 func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	window := p.FS.AbandonedUploadWindow()
 	refs, err := p.DB.PendingFiles(now.Add(-window))
@@ -232,8 +240,18 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 		// The file goes before the row: a removal that fails leaves the row
 		// for the next pass to try again, where dropping the row first would
 		// strand the bytes with nothing naming them.
-		if err := p.FS.RemoveFile(ref.ShareID, ref.Path); err != nil {
+		removed, err := p.FS.RemoveFileIf(ref.ShareID, ref.Path, func() bool {
+			if f, err := p.DB.File(ref.ShareID, ref.Path); err != nil || !f.Pending {
+				return false
+			}
+			age, ok := p.FS.PartAge(ref.ShareID, ref.Path)
+			return !ok || age >= window
+		})
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
+			continue
+		}
+		if !removed {
 			continue
 		}
 		if staged {

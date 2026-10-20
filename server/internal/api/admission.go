@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 )
 
 // ownerRoom is the advisory quota check before bytes are staged: the
@@ -30,12 +31,13 @@ func (h *handler) ownerRoom(u metadb.User, shareID, rel string, bytes int64) err
 	return nil
 }
 
-// admitBytes is what every upload runs before it stages: the owner's room
-// for rel, then the disk's (sharefs.CheckSpace, which counts the share's own
-// reservation as already paid for).
-func (h *handler) admitBytes(u metadb.User, shareID, rel string, bytes int64) error {
+// admitBytes is what a batch entry runs before it stages: the owner's room
+// for rel, then the disk's (sharefs.AdmitWrite, which counts the share's own
+// reservation as already paid for and holds the bytes until the caller
+// releases them).
+func (h *handler) admitBytes(u metadb.User, shareID, rel string, bytes int64) (*sharefs.WriteHold, error) {
 	if err := h.ownerRoom(u, shareID, rel, bytes); err != nil {
-		return err
+		return nil, err
 	}
-	return h.fs.CheckSpace(shareID, bytes)
+	return h.fs.AdmitWrite(shareID, bytes)
 }

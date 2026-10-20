@@ -58,7 +58,7 @@ func (x *fixture) upload(t *testing.T, id, rel, body string) {
 	if _, err := x.fs.Write(id, rel, strings.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}
-	c, err := x.fs.Commit(id, rel, int64(len(body)))
+	c, err := x.fs.Commit(id, rel, int64(len(body)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestAStalledRowLosesTheFileItNames(t *testing.T) {
 	if _, err := x.fs.Write(d.ID, "stray", strings.NewReader("bytes")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.fs.Commit(d.ID, "stray", 5); err != nil {
+	if _, err := x.fs.Commit(d.ID, "stray", 5, nil); err != nil {
 		t.Fatal(err)
 	}
 	res := x.pass(x.now.Add(2 * window))
@@ -236,6 +236,46 @@ func TestAManifestRowWithNothingStagedKeepsItsRowAndSlug(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the declared row lost its place: %+v", got.Files)
+	}
+}
+
+// A part no pending row leads to (its upload's row was withdrawn, or it is
+// an overwrite of a committed file abandoned midway) is swept once nothing
+// has written to it for the window, sidecars and all, where only the next
+// boot would otherwise remove it. A fresh one is resume state and stays.
+func TestAPartNoPendingRowLeadsToIsSweptPastTheWindow(t *testing.T) {
+	x := setup(t)
+	window := sharefs.DefaultAbandonedUpload
+	d := x.share(t, metadb.CreateOptions{})
+	x.upload(t, d.ID, "kept", "bytes")
+	for rel, body := range map[string]string{"orphan": "ab", "kept": "abcd", "fresh": "abc"} {
+		if _, err := x.fs.Append(d.ID, rel, strings.NewReader(body), 0, 10, "session"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * window)
+	backdatePart(t, x, d.ID, "orphan", old)
+	backdatePart(t, x, d.ID, "kept", old)
+	res := x.pass(x.now)
+	if res.StalledErr != nil || res.StalledParts != 2 || res.StalledRows != 0 {
+		t.Fatalf("stalled: %+v (two rowless or committed-row parts, no pending row)", res)
+	}
+	for rel, want := range map[string]int64{"orphan": 0, "kept": 0, "fresh": 3} {
+		if size, _ := x.fs.PartSize(d.ID, rel); size != want {
+			t.Errorf("%s staged %d bytes after the sweep, want %d", rel, size, want)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(x.shareDir(d.ID), "parts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), entries[0].Name()) {
+			t.Errorf("%s survived its part (only the fresh part's files remain: %s)", e.Name(), entries[0].Name())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(x.shareDir(d.ID), "files", "kept")); err != nil {
+		t.Fatalf("the committed file went with its abandoned overwrite: %v", err)
 	}
 }
 
@@ -312,14 +352,23 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 
 func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
 	x := setup(t)
-	if _, err := x.fs.StageIncoming(sharefs.KindImport, "alice", strings.Repeat("a", 64), strings.NewReader("ab"), 0, 4); err != nil {
+	p := filepath.Join(x.dir, sharefs.KindImport, "alice", "aa", strings.Repeat("a", 64)+".part")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(x.dir, sharefs.KindImport, "alice", "aa", strings.Repeat("a", 64)+".part")
+	if err := os.WriteFile(p, []byte("ab"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	old := time.Now().Add(-2 * IncomingMaxAge)
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)
 	}
+	// Open arms the sweep when it finds import staging on the volume.
+	fs, err := sharefs.Open(x.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.fs = fs
 	d := x.share(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "a", "b")
 	time.Sleep(20 * time.Millisecond)

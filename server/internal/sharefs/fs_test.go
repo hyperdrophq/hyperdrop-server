@@ -113,11 +113,11 @@ func TestModeFlagsAndTheAbandonedWindow(t *testing.T) {
 func TestLocksAreRefcountedAndReleased(t *testing.T) {
 	f := openTest(t)
 	unlock := f.lockPath(testID, "a")
-	if len(f.pathLocks) != 1 {
-		t.Fatalf("pathLocks = %d", len(f.pathLocks))
+	if f.pathLocks.len() != 1 {
+		t.Fatalf("pathLocks = %d", f.pathLocks.len())
 	}
 	unlock()
-	if len(f.pathLocks) != 0 {
+	if f.pathLocks.len() != 0 {
 		t.Fatal("path lock entry leaked")
 	}
 	release := f.rlockShare(testID)
@@ -134,7 +134,7 @@ func TestLocksAreRefcountedAndReleased(t *testing.T) {
 	}
 	w()
 	<-done
-	if len(f.shareLocks) != 0 {
+	if f.shareLocks.len() != 0 {
 		t.Fatal("share lock entry leaked")
 	}
 }

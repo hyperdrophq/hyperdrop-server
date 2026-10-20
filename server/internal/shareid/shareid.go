@@ -82,14 +82,29 @@ func ValidSlug(slug string) bool {
 	return true
 }
 
-// ValidRelPath accepts clean, local, slash-separated relative paths only.
+// MaxNameBytes bounds one segment of a relpath: NAME_MAX on every
+// filesystem a server stores on, so a longer name could never be renamed
+// into files/ and is refused before a byte of it is staged.
+const MaxNameBytes = 255
+
+// MaxRelPathBytes bounds a whole relpath: PATH_MAX on Linux, the longest
+// path a client's own filesystem can name.
+const MaxRelPathBytes = 4096
+
+// ValidRelPath accepts clean, local, slash-separated relative paths only,
+// within MaxRelPathBytes and with no segment over MaxNameBytes.
 // "." is rejected explicitly: filepath.IsLocal(".") is true.
 func ValidRelPath(p string) bool {
-	if p == "" || p == "." || strings.ContainsAny(p, "\x00") || strings.Contains(p, "\\") {
+	if p == "" || p == "." || len(p) > MaxRelPathBytes || strings.ContainsAny(p, "\x00") || strings.Contains(p, "\\") {
 		return false
 	}
-	if !filepath.IsLocal(p) {
+	if !filepath.IsLocal(p) || path.Clean(p) != p {
 		return false
 	}
-	return path.Clean(p) == p
+	for seg := range strings.SplitSeq(p, "/") {
+		if len(seg) > MaxNameBytes {
+			return false
+		}
+	}
+	return true
 }

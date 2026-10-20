@@ -39,12 +39,12 @@ func TestAShareWithRowsAndNoDirectoryReadsAsEmpty(t *testing.T) {
 func TestARetriedCommitReplacesAStrayFile(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a", "first attempt")
-	if _, err := f.Commit(testID, "a", -1); err != nil {
+	if _, err := f.Commit(testID, "a", -1, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The row was never written; the client retries with the same bytes.
 	stage(t, f, testID, "a", "first attempt")
-	c, err := f.Commit(testID, "a", -1)
+	c, err := f.Commit(testID, "a", -1, nil)
 	if err != nil || c.SHA256 != sha256Hex("first attempt") {
 		t.Fatalf("retry: %+v, %v", c, err)
 	}
@@ -68,7 +68,7 @@ func TestARetriedCommitReplacesAStrayFile(t *testing.T) {
 func TestAnOrphanDirectoryIsRemovedAtBoot(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a", "x")
-	if _, err := f.Commit(testID, "a", -1); err != nil {
+	if _, err := f.Commit(testID, "a", -1, nil); err != nil {
 		t.Fatal(err)
 	}
 	backdate(t, shareDir(f, testID), 2*DefaultAbandonedUpload)
@@ -82,18 +82,15 @@ func TestAnOrphanDirectoryIsRemovedAtBoot(t *testing.T) {
 }
 
 // The files tree never holds anything but stored files: no staging, no
-// sidecars, no temporary names survive a commit or an adoption.
+// sidecars, no temporary names survive a commit.
 func TestNothingButStoredFilesLivesUnderFiles(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "d/a", "x")
-	if _, err := f.Commit(testID, "d/a", -1); err != nil {
+	if _, err := f.Commit(testID, "d/a", -1, nil); err != nil {
 		t.Fatal(err)
 	}
-	h := sha256Hex("y")
-	if _, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader("y"), 0, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Adopt(KindImport, "alice", h, testID, "d/b"); err != nil {
+	stage(t, f, testID, "d/b", "y")
+	if _, err := f.Commit(testID, "d/b", -1, nil); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
@@ -106,12 +103,4 @@ func TestNothingButStoredFilesLivesUnderFiles(t *testing.T) {
 	if len(names) != 2 || strings.Contains(strings.Join(names, ","), ".") {
 		t.Fatalf("files/ holds %v", names)
 	}
-	// An adoption stages under parts/ like every other write, so no
-	// temporary name of its own survives anywhere in the share.
-	filepath.WalkDir(shareDir(f, testID), func(p string, d os.DirEntry, err error) error {
-		if err == nil && strings.Contains(d.Name(), ".adopt") {
-			t.Errorf("an adoption temporary survived at %s", p)
-		}
-		return nil
-	})
 }

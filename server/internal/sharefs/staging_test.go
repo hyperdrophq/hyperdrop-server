@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -236,10 +237,25 @@ func TestRemoveShareDoesNotWaitBehindACopy(t *testing.T) {
 	if err := <-wrote; err != nil {
 		t.Logf("the copy into the deleted share answered %v", err)
 	}
-	if _, err := f.Commit(testID, "a", -1); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Commit(testID, "a", -1, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("commit after the delete: %v", err)
 	}
 	if exists(shareDir(f, testID)) {
 		t.Fatal("the copy recreated the share directory")
+	}
+}
+
+// A full disk is ErrDiskFull wherever a write meets it, never a raw error
+// the API would answer with a 500.
+func TestMapDiskErrNamesAFullDisk(t *testing.T) {
+	f := openTest(t)
+	if err := f.mapDiskErr(&os.PathError{Op: "mkdirat", Path: "files/d", Err: syscall.ENOSPC}); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("mapDiskErr(ENOSPC) = %v", err)
+	}
+	if err := f.mapDiskErr(nil); err != nil {
+		t.Fatalf("mapDiskErr(nil) = %v", err)
+	}
+	if err := f.mapDiskErr(syscall.EIO); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("mapDiskErr(EIO) = %v", err)
 	}
 }

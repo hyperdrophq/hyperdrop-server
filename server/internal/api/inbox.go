@@ -1,22 +1,37 @@
 package api
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
+	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 )
 
 // inboxNoteLimit caps the message an inbox's upload page shows. The
-// byte/file caps themselves are OPTIONAL and default to unlimited: the
-// owner's quota is the standing bound, and a per-inbox cap exists only
-// when the owner asks for one at creation.
+// byte/file caps themselves are OPTIONAL: bytes default to unlimited, the
+// owner's quota being the standing bound, and files to
+// metadb.InboxMaxFiles, the bound a zero-byte file cannot slip past.
 const inboxNoteLimit = 500
+
+// inboxNoteRefusal is the 400 for a note past inboxNoteLimit characters, or
+// nil. Characters, not bytes, so a note in a script of multi-byte letters
+// gets the same 500 a Latin one does.
+func inboxNoteRefusal(note string) error {
+	if utf8.RuneCountInString(strings.TrimSpace(note)) > inboxNoteLimit {
+		return refuse(http.StatusBadRequest, "", fmt.Sprintf("note too long (limit %d characters)", inboxNoteLimit))
+	}
+	return nil
+}
 
 // visitorTTL is how long one sender's grouping token lives: long enough for a
 // slow share of many files, short enough that a shared browser does not group
@@ -70,6 +85,26 @@ func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id stri
 	return h.setGroupingCookie(w, r, visitorCookieName(id), "/receive/"+id, "", visitorTTL)
 }
 
+// displayableName refuses what a stranger's file name could use to mislead
+// the owner where it is shown (the push banner, the CLI's terminal, a
+// listing, Content-Disposition): invalid UTF-8, C0 and C1 controls (a
+// terminal escape) and the bidirectional formatting characters that make
+// "invoice\u202efdp.exe" read as "invoiceexe.pdf".
+func displayableName(name string) bool {
+	if !utf8.ValidString(name) {
+		return false
+	}
+	for _, c := range name {
+		switch {
+		case c < 0x20, c >= 0x7f && c <= 0x9f,
+			c == 0x061c, c == 0x200e, c == 0x200f,
+			c >= 0x202a && c <= 0x202e, c >= 0x2066 && c <= 0x2069:
+			return false
+		}
+	}
+	return true
+}
+
 // inboxPage serves GET /receive/{id}: the public upload page. A protected
 // inbox shows the shared password form first (same cookie, same lockout);
 // a closed inbox renders the page in its closed state rather than 404,
@@ -108,9 +143,10 @@ func (h *handler) inboxPage(w http.ResponseWriter, r *http.Request) {
 
 // inboxUpload serves PUT /receive/{id}/files/{name}: the anonymous upload.
 // Gate order: inbox exists (404) -> password cookie (401 JSON, the page
-// re-establishes it) -> open (403) -> name valid -> caps -> the name claim
-// -> disk room -> the row, which charges the bytes to the inbox's OWNER
-// and enforces the link's own caps inside its transaction.
+// re-establishes it) -> open (403) -> name valid -> caps -> a slot among
+// the uploads in flight (429) -> the name claim -> disk room -> the row,
+// which charges the bytes to the inbox's OWNER and enforces the link's own
+// caps inside its transaction. The body is read under an idle deadline.
 func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.visibleInbox(r)
 	if !ok {
@@ -129,7 +165,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// {name}, but ServeMux hands it the percent-DECODED value, so a %2F
 	// arrives as a slash and must be refused here.
 	name := norm.NFC.String(r.PathValue("name"))
-	if name == "" || strings.Contains(name, "/") || !shareid.ValidRelPath(name) {
+	if name == "" || strings.Contains(name, "/") || !shareid.ValidRelPath(name) || !displayableName(name) {
 		writeError(w, http.StatusBadRequest, "bad file name")
 		return
 	}
@@ -145,62 +181,74 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	// Pending declarations describe uploads in flight, not occupied slots
 	// or committed bytes. A stalled sender must not reserve either cap.
-	if v.MaxFiles > 0 && v.Committed >= v.MaxFiles {
+	if v.Committed >= metadb.InboxFileCap(v.MaxFiles) {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this inbox is not accepting more files")
 		return
 	}
-	if v.MaxBytes > 0 && v.Bytes+r.ContentLength > v.MaxBytes {
+	if v.MaxBytes > 0 && r.ContentLength > v.MaxBytes-v.Bytes {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this file does not fit what the inbox accepts")
 		return
 	}
+	releaseSlot, ok := h.inboxSlots.take(v.ID, clientIP(r))
+	if !ok {
+		w.Header().Set("Retry-After", "10")
+		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
+			"too many uploads to this inbox at once, try again in a moment")
+		return
+	}
+	defer releaseSlot()
+	body := idleBody{r: r.Body, rc: http.NewResponseController(w)}
 	// The claim renames a colliding basename (blind share: a second sender
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
 	by := readVisitor(r, v.ID)
-	// The taken set is every path, not a window: the view the gate read
-	// already holds them all unless it was truncated, and only then is the
-	// whole list worth a second read.
-	taken := make(map[string]bool, len(v.Files))
-	for _, f := range v.Files {
-		taken[f.Path] = true
+	// A row at a path holds it whatever its state: a committed file, or a
+	// pending one the owner declared.
+	held := func(path string) bool {
+		_, err := h.db.File(v.ID, path)
+		return !errors.Is(err, metadb.ErrNotFound)
 	}
-	if v.Truncated {
-		full, err := h.db.Share(v.ID)
-		if err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		for _, f := range full.Files {
-			taken[f.Path] = true
-		}
+	chosen, release, ok := h.claims.claim(v.ID, name, held, r.ContentLength, by)
+	if !ok {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
+			"this inbox holds too many files with this name")
+		return
 	}
-	chosen, release := h.claims.claim(v.ID, name, taken, r.ContentLength, by)
 	defer release()
-	if err := h.fs.CheckSpace(v.ID, r.ContentLength); err != nil {
+	hold, err := h.fs.AdmitWrite(v.ID, r.ContentLength)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	defer hold.Release()
 	if _, err := h.db.DeclareFile(v.ID, chosen, r.ContentLength); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	n, err := h.fs.Write(v.ID, chosen, http.MaxBytesReader(w, r.Body, r.ContentLength))
+	n, err := h.fs.Write(v.ID, chosen, hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength)))
 	if err == nil && n != r.ContentLength {
 		err = fmt.Errorf("%w: body shorter than Content-Length", sharefs.ErrBadRequest)
 	}
 	if err != nil {
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "the upload stopped sending")
+			return
+		}
 		writeRefusal(w, err)
 		return
 	}
 	// The caps above are advisory: two admitted uploads can race past them
 	// together. CommitFile is where the link's byte and file caps, and the
 	// owner's quota, are decided, inside the writing transaction.
-	f, err := h.commitUpload(v.ID, chosen, r.ContentLength, by, true)
+	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: chosen, UploadSession: by, Anonymous: true}, r.ContentLength)
 	if err != nil {
+		// A one-shot body has no resume state: whatever stayed staged goes
+		// with the row, or it would sit outside every cap and sweep.
+		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
 		writeRefusal(w, err)
 		return

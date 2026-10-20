@@ -13,8 +13,10 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-// rangedPut is one Upload-Range PUT after uploadFile's shared checks.
-type rangedPut struct {
+// uploadPut is one upload PUT after uploadFile's shared checks: the share,
+// the path, the session, the replace it asks for, the account and the
+// decoded body. uploadRanged and uploadSequential each take one.
+type uploadPut struct {
 	id, rel, session, replaces string
 	replaceAll                 bool
 	u                          metadb.User
@@ -99,7 +101,7 @@ func allDigits(s string) bool {
 // file's pending row to the stalled sweep: other chunks of the same upload
 // may be landing beside it. A ranged part is committed only through
 // CommitRanged, which checks that no range is missing.
-func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedPut) {
+func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadPut) {
 	total, err := strconv.ParseInt(r.Header.Get("Upload-Total"), 10, 64)
 	if err != nil || total < 0 {
 		writeError(w, http.StatusBadRequest, "invalid Upload-Total")
@@ -130,12 +132,13 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 		h.writeUploadDone(w, entry)
 		return
 	}
-	finish := func(commit func() (sharefs.Committed, error)) {
+	finish := func(commit func(sharefs.Record) (sharefs.Committed, error)) {
 		entry, err := func() (metadb.File, error) {
 			// Deferred, so a panic recovered by net/http never leaves the
 			// mark set and every later chunk of this upload refused.
 			defer h.committing.begin(p.id, p.rel, p.session)()
-			return h.commitWith(p.id, p.rel, p.session, false, commit)
+			return h.commitWith(metadb.CommitInput{ShareID: p.id, Path: p.rel, UploadSession: p.session,
+				Replacing: p.replaces != "" || p.replaceAll}, commit)
 		}()
 		if errors.Is(err, sharefs.ErrNotFound) {
 			// A sibling chunk committed first: its commit answers this one.
@@ -167,7 +170,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 			writeRefusal(w, err)
 			return
 		}
-		finish(func() (sharefs.Committed, error) { return h.fs.Commit(p.id, p.rel, 0) })
+		finish(func(record sharefs.Record) (sharefs.Committed, error) { return h.fs.Commit(p.id, p.rel, 0, record) })
 		return
 	}
 	// Every chunk re-admits the declared total against the quota, and its
@@ -176,10 +179,12 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.fs.CheckSpace(p.id, rg.Len()); err != nil {
+	hold, err := h.fs.AdmitWrite(p.id, rg.Len())
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	defer hold.Release()
 	// declare runs once for a fresh part, under the part's meta lock and
 	// before its first byte: the pending row first (rows are the truth).
 	// It refuses when this session's upload is committed or mid-commit, so
@@ -194,7 +199,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 		_, err := h.db.DeclareFile(p.id, p.rel, total)
 		return err
 	}
-	st, err := h.fs.WriteRange(p.id, p.rel, p.body, rg, total, p.session, declare)
+	st, err := h.fs.WriteRange(p.id, p.rel, hold.Reader(p.body), rg, total, p.session, declare)
 	switch {
 	case errors.Is(err, errCommittedBySession):
 		if f, ferr := h.db.File(p.id, p.rel); ferr == nil && committedBy(f, p.session, total) {
@@ -209,7 +214,9 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 	case err != nil:
 		writeRefusal(w, err)
 	case st.Complete:
-		finish(func() (sharefs.Committed, error) { return h.fs.CommitRanged(p.id, p.rel, total, p.session) })
+		finish(func(record sharefs.Record) (sharefs.Committed, error) {
+			return h.fs.CommitRanged(p.id, p.rel, total, p.session, record)
+		})
 	default:
 		writeJSON(w, http.StatusAccepted, map[string]any{"missing": st.Missing})
 	}

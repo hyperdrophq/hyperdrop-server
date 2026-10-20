@@ -94,6 +94,8 @@ type handler struct {
 	// colliding name is renamed rather than overwriting the first
 	// (inboxclaims.go).
 	claims *inboxClaims
+	// inboxSlots bounds the anonymous uploads in flight (inboxslots.go).
+	inboxSlots *inboxSlots
 	// visits holds the public reads not yet written as visitor rows (visits.go).
 	visits *visitTracker
 	// committing holds the ranged commits between their rename and their
@@ -215,7 +217,8 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
 			drain:    make(chan struct{}),
 		},
-		claims: newInboxClaims(),
+		claims:     newInboxClaims(),
+		inboxSlots: newInboxSlots(),
 		liveShareReg: liveshare.NewRegistry(liveshare.Config{
 			Grace: grace, NewID: newLiveShareID(shareid.NewID, liveShareIDExists),
 			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,
@@ -711,9 +714,9 @@ type fileOut struct {
 	// Linked: comes from the live walk of one of the share's sources; no
 	// upload, no quota, no delete.
 	Linked bool `json:"linked,omitempty"`
-	// CommittedAt is when the bytes landed, which is the Finder mount's Date
-	// Modified. Absent on a pending entry and on anything committed before
-	// the field existed.
+	// CommittedAt is when the bytes landed, which clients show as the file's
+	// date modified. Absent on a pending entry and on a row that has no
+	// commit time.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
 	AddedAt     *time.Time `json:"addedAt,omitempty"`
 	// UploadedBy groups a received file with the rest of one sender's upload.
@@ -962,7 +965,7 @@ func (u shareUpdate) options(name, passwordHash string,
 		}
 		return o, nil
 	}
-	applyAt := now.Add(time.Duration(u.ApplyInSeconds) * time.Second)
+	applyAt := afterSeconds(now, u.ApplyInSeconds)
 	var actions []metadb.Scheduled
 	if u.Password != nil {
 		actions = append(actions, metadb.Scheduled{Kind: metadb.ScheduledPassword,
@@ -1166,8 +1169,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Note = strings.TrimSpace(req.Note)
-		if len(req.Note) > inboxNoteLimit {
-			writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
+		if err := inboxNoteRefusal(req.Note); err != nil {
+			writeRefusal(w, err)
 			return
 		}
 		// The caps are opt-in: 0 stays 0 (unlimited), the owner's quota
@@ -1362,48 +1365,76 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 }
 
 // commitUpload commits a sequentially staged part of size bytes (see commitWith).
-func (h *handler) commitUpload(id, rel string, size int64, session string, anonymous bool) (metadb.File, error) {
-	return h.commitWith(id, rel, session, anonymous, func() (sharefs.Committed, error) {
-		return h.fs.Commit(id, rel, size)
+func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, error) {
+	return h.commitWith(in, func(record sharefs.Record) (sharefs.Committed, error) {
+		return h.fs.Commit(in.ShareID, in.Path, size, record)
 	})
 }
 
 // commitWith is the second half of every upload whose bytes are staged:
 // commit renames the staged part into files/ (Commit for a sequential part,
-// CommitRanged for a ranged one), then the row is written. The rename comes
-// first because a crash between leaves a pending row and a file nothing
-// serves, which the client's retry overwrites and the stalled sweep removes;
-// the other order would leave a committed row naming bytes that are not
-// there. A row the database refuses (quota, cap, a closed inbox) takes its
-// bytes with it.
-func (h *handler) commitWith(id, rel, session string, anonymous bool, commit func() (sharefs.Committed, error)) (metadb.File, error) {
-	// What the path held before the rename replaces it. The row does not
-	// change until CommitFile, so reading it here or after is the same
-	// answer, and here it is one bounded read on the way past.
-	before, beforeErr := h.db.File(id, rel)
-	c, err := commit()
-	if err != nil {
-		return metadb.File{}, err
-	}
-	f, err := h.db.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
-		Mime: c.Mime, UploadSession: session, Anonymous: anonymous})
-	if err != nil {
-		// The rename has already replaced whatever the path held, so the
-		// bytes the row refused go, and a COMMITTED row for that path goes
-		// with them: a link must never serve a path whose file is gone.
-		// The accepted race is the cost of that rule. The advisory check
-		// refuses the ordinary refusals before a byte is staged, but a
-		// quota lowered while an overwrite is in flight takes the path's
-		// previous bytes with the upload that was replacing them.
-		if beforeErr == nil && !before.Pending {
-			_, _, _ = h.db.RemoveFiles(id, []string{rel})
+// CommitRanged for a ranged one) and writes the row through record, under
+// the path's lock. The rename comes first because a crash between leaves a
+// pending row and a file nothing serves, which the client's retry
+// overwrites and the stalled sweep removes; the other order would leave a
+// committed row naming bytes that are not there. A row the database refuses
+// (quota, cap, a closed inbox) takes its bytes with it, and the file layer
+// puts back what the path held, so a refused overwrite leaves the previous
+// version served as it was. in names the path and who is committing; the
+// staged part fills in what the bytes are.
+func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) (sharefs.Committed, error)) (metadb.File, error) {
+	id, rel := in.ShareID, in.Path
+	var f metadb.File
+	refused := false
+	c, err := commit(func(c sharefs.Committed) error {
+		in.Size, in.SHA256, in.Mime = c.Size, c.SHA256, c.Mime
+		var err error
+		f, err = h.db.CommitFile(in)
+		refused = err != nil
+		return err
+	})
+	switch {
+	case refused:
+		// On a filesystem without hard links the previous bytes went with
+		// the refused ones, and a link must never serve a path whose file
+		// is gone, so a committed row for it goes too.
+		if before, err := h.db.File(id, rel); err == nil && !before.Pending {
+			if _, err := h.fs.Stat(id, rel); errors.Is(err, sharefs.ErrNotFound) {
+				_, _, _ = h.db.RemoveFiles(id, []string{rel})
+			}
 		}
-		_ = h.fs.RemoveFile(id, rel)
+		return metadb.File{}, err
+	case err != nil:
+		// A path the filesystem refuses can never commit, so its part is
+		// not resume state.
+		if errors.Is(err, sharefs.ErrBadPath) {
+			h.fs.Discard(id, rel)
+		}
 		return metadb.File{}, err
 	}
 	h.fs.ConsumeReservation(id, c.Size)
 	h.prep.forgetFile(id, rel)
 	return f, nil
+}
+
+// declareOwn declares rel's pending row before an upload's first byte and
+// answers the func that withdraws it when the upload fails, so a lost
+// connection leaves no entry nothing will ever fill. Only a row this request
+// created is withdrawn: one the creation manifest declared keeps its slug
+// for the retry. A part a failed sequential upload keeps as resume state
+// outlives its row, and the stale-part sweep takes it once nothing has
+// written to it for the abandoned-upload window.
+func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err error) {
+	_, heldErr := h.db.File(id, rel)
+	ours := errors.Is(heldErr, metadb.ErrNotFound)
+	if _, err := h.db.DeclareFile(id, rel, size); err != nil {
+		return nil, err
+	}
+	return func() {
+		if ours {
+			_ = h.db.RemovePending(id, rel)
+		}
+	}, nil
 }
 
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
@@ -1448,20 +1479,25 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
+		replaceAll: replaceAll, u: u, body: body}
 	// A ranged chunk: Upload-Range instead of Upload-Offset.
 	if r.Header.Get("Upload-Range") != "" {
 		if r.Header.Get("Upload-Offset") != "" {
 			writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Offset are mutually exclusive")
 			return
 		}
-		h.uploadRanged(w, r, rangedPut{id: id, rel: rel, session: session, replaces: replaces,
-			replaceAll: replaceAll, u: u, body: body})
+		h.uploadRanged(w, r, p)
 		return
 	}
-	// The Upload-Offset PUT below is what a 1.2 client sends.
+	h.uploadSequential(w, r, p)
+}
 
-	// A sequential upload: Upload-Offset + Upload-Total append to the
-	// pending .part and commit once the declared total arrives.
+// uploadSequential is the Upload-Offset form of the upload PUT (docs/api.md
+// § Resumable uploads): Upload-Offset + Upload-Total append to the pending
+// .part and commit once the declared total arrives.
+func (h *handler) uploadSequential(w http.ResponseWriter, r *http.Request, p uploadPut) {
+	id, rel, body := p.id, p.rel, p.body
 	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
 	if offH == "" || totH == "" {
 		writeError(w, http.StatusBadRequest, "Upload-Offset and Upload-Total are required")
@@ -1473,26 +1509,20 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
 		return
 	}
-	// ours says the pending row declared below is this request's to
-	// withdraw when the request fails: a row the manifest declared outlives
-	// a failed chunk, and a windowed view cannot answer for a path past its
-	// window, so a truncated one leaves the row to the stalled sweep.
-	ours := false
-	withdraw := func() {
-		if ours {
-			_ = h.db.RemovePending(id, rel)
-		}
-	}
+	// withdraw takes back the pending row a fresh upload declares below
+	// when the request fails (see declareOwn); a resume declares nothing.
+	withdraw := func() {}
 	// finish commits the complete upload of size bytes, applies ?replaces=
 	// or ?replaceAll=1, and answers 201.
 	finish := func(size int64) {
-		entry, err := h.commitUpload(id, rel, size, session, false)
+		entry, err := h.commitUpload(metadb.CommitInput{ShareID: id, Path: rel, UploadSession: p.session,
+			Replacing: p.replaces != "" || p.replaceAll}, size)
 		if err != nil {
 			withdraw()
 			writeRefusal(w, err)
 			return
 		}
-		entry, err = h.applyReplaces(id, rel, replaces, replaceAll, entry)
+		entry, err = h.applyReplaces(id, rel, p.replaces, p.replaceAll, entry)
 		if err != nil {
 			writeRefusal(w, err)
 			return
@@ -1515,26 +1545,26 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	// Every request re-admits its declared total against quota, including
 	// resumes that change it. Disk space only needs to cover the remainder;
 	// bytes already staged are already reflected in the free-space probe.
-	if err := h.ownerRoom(u, id, rel, total); err != nil {
+	if err := h.ownerRoom(p.u, id, rel, total); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.fs.CheckSpace(id, total-offset); err != nil {
+	hold, err := h.fs.AdmitWrite(id, total-offset)
+	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
+	defer hold.Release()
 	if offset == 0 {
-		_, held := v.FileByPath(rel)
-		ours = !held && !v.Truncated
 		// The pending row first, so a share whose only file is arriving is
 		// never seen empty by the sweep that removes empty shares. A path
 		// the manifest already declared keeps its row and its slug.
-		if _, err := h.db.DeclareFile(id, rel, total); err != nil {
+		if withdraw, err = h.declareOwn(id, rel, total); err != nil {
 			writeRefusal(w, err)
 			return
 		}
 	}
-	n, err := h.fs.Append(id, rel, body, offset, total, session)
+	n, err := h.fs.Append(id, rel, hold.Reader(body), offset, total, p.session)
 	var oe *sharefs.OffsetError
 	switch {
 	case errors.As(err, &oe):
@@ -1741,14 +1771,25 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 // per request is expensive; klauspost's documented reuse is Reset per stream.
 // Pooled decoders are never Closed.
 //
-// Deliberately UNCAPPED, unlike bcryptSem and zipSem: decode measures 12 to 15
-// GB/s per core and scales linearly across them, i.e. ~100× what a 1 Gbit/s
-// link can deliver, so it cannot be the resource that runs out. See
-// BenchmarkUploadDecode for the numbers and the reasoning.
+// Deliberately UNCAPPED in number, unlike bcryptSem and zipSem: decode
+// measures 12 to 15 GB/s per core and scales linearly across them, i.e. ~100×
+// what a 1 Gbit/s link can deliver, so it cannot be the CPU that runs out.
+// See BenchmarkUploadDecode for the numbers and the reasoning. Memory is
+// what a stream could exhaust: a decoder buffers twice the window a frame
+// declares, so a 42-byte body declaring zstd's 512 MiB maximum would cost a
+// gigabyte. zstdMaxWindow bounds it, for a frame's declared window and, as
+// the decoder's memory bound, for a single-segment frame's content size,
+// which stands in for its window.
 var zstdDecoders = sync.Pool{New: func() any {
-	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(zstdMaxWindow), zstd.WithDecoderMaxMemory(zstdMaxWindow))
 	return zr
 }}
+
+// zstdMaxWindow is the largest window a compressed upload may declare: eight
+// times the 8 MiB the reference client's encoder uses at every level
+// (core/api compress.go), so a stream past it is refused as a bad request.
+const zstdMaxWindow = 64 << 20
 
 // zstdBody tags zstd corruption errors as ErrBadRequest so they surface as
 // 400 (client bug), while genuine transport errors keep flowing through as-is
@@ -1759,7 +1800,8 @@ func (z zstdBody) Read(p []byte) (int, error) {
 	n, err := z.zr.Read(p)
 	if err != nil && err != io.EOF {
 		if errors.Is(err, zstd.ErrMagicMismatch) || errors.Is(err, zstd.ErrCRCMismatch) ||
-			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
+			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) ||
+			errors.Is(err, zstd.ErrDecoderSizeExceeded) {
 			err = fmt.Errorf("%w: corrupt zstd body: %v", sharefs.ErrBadRequest, err)
 		}
 	}

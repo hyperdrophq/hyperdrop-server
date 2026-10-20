@@ -11,17 +11,20 @@ import (
 	"io/fs"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"hyperdrop/server/internal/shareid"
 )
 
-// openPart opens rel's staged part with flag, creating parts/ as needed.
-func openPart(r *os.Root, rel string, flag int) (*os.File, error) {
+// openPart opens rel's staged part with flag, creating parts/ as needed,
+// and notes the share for SweepStaleParts. Every caller holds the share's
+// lock shared, which is what keeps the note and the sweep's forgetting of
+// a share from crossing.
+func (f *FS) openPart(r *os.Root, id, rel string, flag int) (*os.File, error) {
 	if err := r.MkdirAll(partsDirName, 0o755); err != nil {
 		return nil, err
 	}
+	f.noteStaged(id)
 	return r.OpenFile(partRel(rel), flag, 0o644)
 }
 
@@ -32,6 +35,7 @@ func removePart(r *os.Root, rel string) {
 	r.Remove(p + partHashExt)
 	r.Remove(p + partSessionExt)
 	r.Remove(p + partRangesExt)
+	r.Remove(p + partPrevExt)
 }
 
 // stagePart holds the share lock in shared mode for exactly the steps that can recreate
@@ -47,10 +51,10 @@ func (f *FS) stagePart(id, rel string) (*os.Root, *os.File, error) {
 		return nil, nil, err
 	}
 	removePart(root, rel)
-	dst, err := openPart(root, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	dst, err := f.openPart(root, id, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		root.Close()
-		return nil, nil, err
+		return nil, nil, f.mapDiskErr(err)
 	}
 	return root, dst, nil
 }
@@ -65,10 +69,7 @@ func (f *FS) copyToFile(dst *os.File, src io.Reader) (int64, error) {
 	if closeErr := dst.Close(); err == nil {
 		err = closeErr
 	}
-	if errors.Is(err, syscall.ENOSPC) {
-		return n, f.diskFullErr()
-	}
-	return n, err
+	return n, f.mapDiskErr(err)
 }
 
 // diskFullErr wraps ErrDiskFull with the reserve percentage; the API sends
@@ -174,8 +175,8 @@ func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session st
 		if offset != cur {
 			return &OffsetError{Offset: cur}
 		}
-		if dst, err = openPart(root, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND); err != nil {
-			return err
+		if dst, err = f.openPart(root, id, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND); err != nil {
+			return f.mapDiskErr(err)
 		}
 		if offset == 0 {
 			// Stamp ownership before any byte lands, so a crash mid-copy can

@@ -4,7 +4,6 @@ import (
 	"log"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -163,8 +162,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
-	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > inboxNoteLimit {
-		return shareView{}, refuse(http.StatusBadRequest, "", "note too long (limit 500 characters)")
+	if req.Note != nil {
+		if err := inboxNoteRefusal(*req.Note); err != nil {
+			return shareView{}, err
+		}
 	}
 	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
 		return shareView{}, refuse(http.StatusBadRequest, "", "entry must be a relative path inside the share")
@@ -447,6 +448,18 @@ func expiryAt(now time.Time, secs int64) *time.Time {
 	if secs <= 0 {
 		return nil
 	}
-	exp := now.Add(time.Duration(secs) * time.Second).UTC().Truncate(time.Second)
+	exp := afterSeconds(now, secs).UTC().Truncate(time.Second)
 	return &exp
+}
+
+// maxRequestSeconds bounds a span a request gives in seconds (an expiry, a
+// scheduled change): a century, past any share's life. A larger count would
+// overflow time.Duration and land in the past, expiring a share, or
+// applying a scheduled change, at once.
+const maxRequestSeconds = 100 * 365 * 24 * 60 * 60
+
+// afterSeconds is the moment secs seconds after now, secs capped at
+// maxRequestSeconds.
+func afterSeconds(now time.Time, secs int64) time.Time {
+	return now.Add(time.Duration(min(secs, maxRequestSeconds)) * time.Second)
 }

@@ -146,3 +146,44 @@ func TestUnknownEncodingRejected(t *testing.T) {
 		t.Fatalf("status = %d, want 415", rec.Code)
 	}
 }
+
+// A stream declaring a window past zstdMaxWindow is refused before its
+// decoder allocates the buffer that window needs; the reference client's
+// encoder, at each of its levels, stays within it.
+func TestZstdWindowIsBounded(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "z")
+	encode := func(opts ...zstd.EOption) []byte {
+		var buf bytes.Buffer
+		zw, err := zstd.NewWriter(&buf, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw.Write([]byte("tiny"))
+		zw.Close()
+		return buf.Bytes()
+	}
+	headers := map[string]string{"Content-Encoding": "zstd", "Upload-Offset": "0", "Upload-Total": "4"}
+	// A frame header declaring a 512 MiB window (exponent 19 over the 1 KiB
+	// base), then one 4-byte raw block.
+	block := []byte{byte(1 | 4<<3), 0, 0, 'a', 'b', 'c', 'd'}
+	windowed := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x00, 19 << 3}, block...)
+	rec := putRaw(t, h, "/api/shares/"+id+"/files/big-window", windowed, headers)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a 512 MiB window = %d %s, want 400", rec.Code, rec.Body)
+	}
+	// A single-segment frame has no window field: its content size, here
+	// 1 GiB over a 4-byte raw block, is the window the decoder would buffer.
+	single := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0xE0, 0, 0, 0, 0x40, 0, 0, 0, 0}, block...)
+	rec = putRaw(t, h, "/api/shares/"+id+"/files/big-single", single, headers)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a 1 GiB single-segment frame = %d %s, want 400", rec.Code, rec.Body)
+	}
+	for _, level := range []zstd.EncoderLevel{zstd.SpeedFastest, zstd.SpeedDefault, zstd.SpeedBetterCompression} {
+		rec := putRaw(t, h, "/api/shares/"+id+"/files/"+level.String(),
+			encode(zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(level)), headers)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("level %s = %d %s", level, rec.Code, rec.Body)
+		}
+	}
+}

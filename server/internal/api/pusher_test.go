@@ -105,7 +105,7 @@ func (r *pushRig) arrive(id, path, sender string) {
 	if _, err := r.hd.fs.Write(id, path, strings.NewReader("x")); err != nil {
 		r.t.Fatal(err)
 	}
-	c, err := r.hd.fs.Commit(id, path, 1)
+	c, err := r.hd.fs.Commit(id, path, 1, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}

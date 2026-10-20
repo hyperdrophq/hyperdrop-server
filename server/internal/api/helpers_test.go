@@ -113,7 +113,7 @@ func commitFile(t *testing.T, b Backend, id, rel, content string) {
 	if _, err := b.FS.Write(id, rel, strings.NewReader(content)); err != nil {
 		t.Fatal(err)
 	}
-	c, err := b.FS.Commit(id, rel, int64(len(content)))
+	c, err := b.FS.Commit(id, rel, int64(len(content)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

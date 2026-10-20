@@ -13,13 +13,16 @@ import (
 
 // CommitInput is what sharefs.Commit learned about the staged bytes plus who
 // is committing. Anonymous marks the public inbox PUT, which is capped by
-// the share's own limits as well as the owner's.
+// the share's own limits as well as the owner's. Replacing marks an upload
+// that takes another file's place once it commits (?replaces=,
+// ?replaceAll=1), the one way a text share's file changes.
 type CommitInput struct {
 	ShareID, Path string
 	Size          int64
 	SHA256, Mime  string
 	UploadSession string
 	Anonymous     bool
+	Replacing     bool
 }
 
 // shareHead is the part of a share the write paths consult before touching files.
@@ -104,7 +107,7 @@ func scanFileRow(sc rowScanner, extra ...any) (File, error) {
 func scanFile(tx *sql.Tx, shareID, path string) (File, error) {
 	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE share_id = ? AND path = ?`, shareID, path))
 	if errors.Is(err, sql.ErrNoRows) {
-		return File{}, ErrNotFound
+		return File{}, notFound("file " + path)
 	}
 	return f, err
 }
@@ -174,8 +177,8 @@ func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, becomin
 		if h.maxBytes > 0 && h.bytes-oldSize+in.Size > h.maxBytes {
 			return fmt.Errorf("%w: this link accepts %d bytes in total", ErrInboxFull, h.maxBytes)
 		}
-		if becomingCommitted && h.maxFiles > 0 && h.committed+1 > h.maxFiles {
-			return fmt.Errorf("%w: this link accepts %d files", ErrInboxFull, h.maxFiles)
+		if limit := InboxFileCap(h.maxFiles); becomingCommitted && h.committed+1 > limit {
+			return fmt.Errorf("%w: this link accepts %d files", ErrInboxFull, limit)
 		}
 	}
 	var quota int64
@@ -213,10 +216,28 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		}
 		var oldSize int64
 		if !newPath && !old.Pending {
+			// An inbox is blind: a stranger's upload never replaces a file,
+			// whoever committed it. The name claim keeps senders apart; this
+			// is what holds against the owner's own upload of the same name.
+			if in.Anonymous {
+				return pathTaken(in.Path)
+			}
 			oldSize = old.Size
 		}
 		if err := checkLimits(tx, h, in, oldSize, newPath || old.Pending); err != nil {
 			return err
+		}
+		// A text share holds one file. The upload paths refuse a second
+		// against a snapshot; this holds against two arriving at once.
+		if h.text && !in.Replacing && (newPath || old.Pending) {
+			var other bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE share_id = ? AND path <> ? AND pending = 0)`,
+				in.ShareID, in.Path).Scan(&other); err != nil {
+				return err
+			}
+			if other {
+				return ErrTextShare
+			}
 		}
 		now := time.Now()
 		ns := toNS(now)
