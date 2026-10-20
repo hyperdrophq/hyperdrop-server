@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -35,7 +36,8 @@ var zstdPool = sync.Pool{New: func() any {
 }}
 
 // negotiateEncoding picks the response encoding from Accept-Encoding. "" = send
-// it uncompressed.
+// it uncompressed. A coding offered with q=0 is a refusal of it, and is never
+// picked.
 func negotiateEncoding(accept string) string {
 	// One pass over the header: this runs on every text route and every
 	// negotiated /view. zstd wins outright when both are offered.
@@ -43,7 +45,10 @@ func negotiateEncoding(accept string) string {
 	for rest := strings.ToLower(accept); rest != ""; {
 		var part string
 		part, rest, _ = strings.Cut(rest, ",")
-		name, _, _ := strings.Cut(part, ";")
+		name, params, _ := strings.Cut(part, ";")
+		if refused(params) {
+			continue
+		}
 		switch strings.TrimSpace(name) {
 		case "zstd":
 			return "zstd"
@@ -55,6 +60,22 @@ func negotiateEncoding(accept string) string {
 		return "gzip"
 	}
 	return ""
+}
+
+// refused reports whether a coding's parameters carry q=0. A weight that
+// does not parse is not a refusal: the coding is taken as offered.
+func refused(params string) bool {
+	for params != "" {
+		var p string
+		p, params, _ = strings.Cut(params, ";")
+		k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+		if !ok || strings.TrimSpace(k) != "q" {
+			continue
+		}
+		q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return err == nil && q == 0
+	}
+	return false
 }
 
 // compressingWriter defers compression until the first Write, so a handler that
