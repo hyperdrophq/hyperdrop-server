@@ -254,7 +254,7 @@ func (h *handler) grantFor(v shareView) string {
 
 // grantServes reports whether a file may be served on a grant alone: any
 // file a browser would not turn into a document. HTML, XHTML and the XML
-// family are pages, and a page of a protected share opens through the
+// family (isDocumentType) are pages, and a page of a protected share opens through the
 // cookie gate only. SVG is a document type too (it is sandboxed like one),
 // but a site loads it as a picture through <img>, so it is served as the
 // asset it is; a navigation to it arrives as a document and never reaches
@@ -264,7 +264,7 @@ func grantServes(mimeType string) bool {
 	if err != nil {
 		return false
 	}
-	return !documentTypes[mt] || mt == "image/svg+xml"
+	return !isDocumentType(mt) || mt == "image/svg+xml"
 }
 
 // siteGate is /site's password gate, in place of the cookie gate serveFile
@@ -363,7 +363,7 @@ func viewURL(v shareView, f fileView, grant string) string {
 }
 
 // isHTML reports whether this entry is a page whose relative references need
-// to resolve. Deliberately narrower than documentTypes (serve.go): an SVG or
+// to resolve. Deliberately narrower than isDocumentType (serve.go): an SVG or
 // an XML file is sandboxed for the same reason but is not something a person
 // browses between.
 func isHTML(mimeType string) bool {
