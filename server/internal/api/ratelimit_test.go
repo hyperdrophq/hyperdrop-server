@@ -2,6 +2,8 @@ package api
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -249,5 +251,50 @@ func TestAddrKeyGroupsAnIPv6HostByItsSlash64(t *testing.T) {
 		if got := addrKey(in); got != want {
 			t.Errorf("addrKey(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// failures holds the targets the limiter keeps under key.
+func failures(l *pwLimiter, key string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	if a := l.byKey[key]; a != nil {
+		for _, f := range a.failures {
+			out = append(out, f.target)
+		}
+	}
+	return out
+}
+
+// A failure keeps a bounded copy of its target, whatever a caller hands it.
+func TestPWLimiterKeepsABoundedTarget(t *testing.T) {
+	l := newPWLimiter()
+	t0 := time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)
+	guess(t, l, t0, strings.Repeat("x", 60<<10), "203.0.113.9")
+	got := failures(l, "203.0.113.9")
+	if len(got) != 1 || len(got[0]) > pwTargetMax {
+		t.Fatalf("kept targets of %d bytes, bound %d", len(got[0]), pwTargetMax)
+	}
+}
+
+// A wrong sign-in at a name no account can have counts under the address
+// and keeps none of the name: a 64 KiB body per guess must not become 64
+// KiB the limiter holds for the block's 12 hours.
+func TestAWrongSignInAtAMalformedNameKeepsNoneOfIt(t *testing.T) {
+	h, hd := newTestAPIParts(t)
+	const addr = "203.0.113.50"
+	for _, name := range []string{strings.Repeat("a", 60<<10), "Not A Name"} {
+		rec := doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody(name, "wrong", ""), addr+":1000")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%.20s: %d %s, want 401", name, rec.Code, rec.Body)
+		}
+	}
+	if rec := doReqFrom(t, h, "POST", "/api/auth/login", "", loginBody("nobody", "wrong", ""), addr+":1000"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("valid name: %d %s, want 401", rec.Code, rec.Body)
+	}
+	got := failures(hd.limits.login, addr)
+	if want := []string{unnamedTarget, unnamedTarget, "nobody"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("kept targets %.40q, want %q", got, want)
 	}
 }

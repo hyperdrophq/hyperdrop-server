@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -36,8 +37,14 @@ const (
 // compare's time.
 const pwBusyRetry = 5 * time.Second
 
+// pwTargetMax bounds the target a failure records: the longest account
+// name and share id fit with room to spare.
+const pwTargetMax = 64
+
 // pwFailure is one wrong guess and what it was aimed at: an account's name,
-// a share's id, or the kind of secret ("invite", "device-link").
+// a share's id, or the kind of secret ("invite", "device-link"). failed
+// keeps at most pwTargetMax bytes of a target, its own copy, so a caller's
+// request body is never what the limiter holds on to.
 type pwFailure struct {
 	at     time.Time
 	target string
@@ -192,6 +199,7 @@ func (a *pwAttempt) failed(target string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	a.done = true
+	target = strings.Clone(target[:min(len(target), pwTargetMax)])
 	var until time.Time
 	for _, k := range a.keys {
 		e := l.byKey[k]
