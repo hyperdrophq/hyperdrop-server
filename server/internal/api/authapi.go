@@ -239,10 +239,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	signOutOthers := req.SignOutOthers == nil || *req.SignOutOthers
-	if !h.requireCurrentPassword(w, u.Username, req.CurrentPassword) {
-		return
-	}
-	if err := h.verifySecondFactor(w, u.Username, req.TOTP); err != nil {
+	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// Keeping every device signed in needs no re-mint at all: the caller's own

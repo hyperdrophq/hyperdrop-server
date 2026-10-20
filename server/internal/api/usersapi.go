@@ -120,21 +120,14 @@ func writeStepUpRequired(w http.ResponseWriter) {
 // writes the failure response itself, returning false when the caller must
 // stop. A wrong password is 401 wrong-password, a missing or wrong code is 401
 // totp-required or totp-invalid (all three coded, so a client asks again
-// rather than giving up), and a code, once accepted, cannot be replayed.
+// rather than giving up), a code, once accepted, cannot be replayed, and
+// wrong guesses count on the login lockout (stepUp).
 func (h *handler) requireStepUp(w http.ResponseWriter, r *http.Request, c stepUpCreds) bool {
 	if c.CurrentPassword == "" {
 		writeStepUpRequired(w)
 		return false
 	}
-	caller := reqUser(r).Username
-	bcryptSem <- struct{}{}
-	_, err := h.db.Authenticate(caller, c.CurrentPassword)
-	<-bcryptSem
-	if err != nil {
-		writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "your password is wrong")
-		return false
-	}
-	return h.verifySecondFactor(w, caller, c.TOTP) == nil
+	return h.stepUp(w, r, c.CurrentPassword, c.TOTP, true)
 }
 
 // grantsAdminIdentity reports whether an edit of target hands out an admin

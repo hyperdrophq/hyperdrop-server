@@ -180,10 +180,7 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 			"set up two-factor authentication before updating the server over the network")
 		return
 	}
-	if !h.requireCurrentPassword(w, u.Username, password) {
-		return
-	}
-	if err := h.verifySecondFactor(w, u.Username, code); err != nil {
+	if !h.requireCurrentPasswordAndCode(w, r, password, code) {
 		return
 	}
 	// The client sends what the server's own /api/health reported, so a
