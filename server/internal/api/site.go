@@ -362,6 +362,12 @@ func viewURL(v shareView, f fileView, grant string) string {
 	return "/view/" + v.ID + "/" + f.Slug
 }
 
+// downloadURL is a file's Download link: by slug, always, since saving a
+// file needs no relative reference to resolve.
+func downloadURL(v shareView, f fileView) string {
+	return "/download/" + v.ID + "/" + f.Slug
+}
+
 // isHTML reports whether this entry is a page whose relative references need
 // to resolve. Deliberately narrower than isDocumentType (serve.go): an SVG or
 // an XML file is sandboxed for the same reason but is not something a person

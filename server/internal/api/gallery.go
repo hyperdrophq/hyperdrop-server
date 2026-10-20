@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"html/template"
 	"net/http"
 	"path"
@@ -88,7 +87,7 @@ func (h *handler) galleryItems(v shareView) []galleryItem {
 			// file list opens by PATH like it does in the listing, so its
 			// relative references resolve. Every other kind gets /view.
 			View: base + viewURL(v, f, ""),
-			Down: base + "/download/" + v.ID + "/" + f.Slug,
+			Down: base + downloadURL(v, f),
 		}
 		if f.Path != name {
 			it.Path = f.Path
@@ -136,12 +135,8 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, v shareVie
 		data = []byte("[]")
 	}
 	count, total := v.Totals()
-	title := v.Name
-	if title == "" {
-		title = fmt.Sprintf("%d files", count)
-	}
 	renderPage(w, 0, false, galleryTmpl, galleryData{
-		ID: v.ID, Title: title, Count: count, TotalSize: humanSize(total),
+		ID: v.ID, Title: shareTitle(v), Count: count, TotalSize: humanSize(total),
 		Items:    template.JS(data),
 		ZipURL:   h.payloadURL("/zip/" + v.ID),
 		FilesURL: "/share/" + v.ID + "?files=1",

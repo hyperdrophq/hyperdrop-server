@@ -240,16 +240,28 @@ func twoDigits(n int) string {
 // zip link.
 func (h *handler) shareCard(r *http.Request, v shareView) ogCard {
 	n, total := v.Totals()
-	count := strconv.Itoa(n) + " file"
-	if n != 1 {
-		count += "s"
-	}
-	title := v.Name
-	if title == "" {
-		title = count
-	}
+	count := fileCount(n)
+	title := shareTitle(v)
 	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/share/"+v.ID),
 		r, v)
+}
+
+// shareTitle is what a page or a card calls a share: its name, or how many
+// files it holds when it has none.
+func shareTitle(v shareView) string {
+	if v.Name != "" {
+		return v.Name
+	}
+	n, _ := v.Totals()
+	return fileCount(n)
+}
+
+// fileCount is "1 file", "2 files".
+func fileCount(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return strconv.Itoa(n) + " files"
 }
 
 // protectedCard is what a password-protected share reveals: that it exists
