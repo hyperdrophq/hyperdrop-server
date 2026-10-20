@@ -1040,9 +1040,7 @@ func main() {
 	// IP issuer's challenges as well.
 	httpSrv := newServer(bc.HTTPAddr, domainACME.HTTPChallengeHandler(httpMux))
 
-	tlsConfig := magic.TLSConfig()
-	tlsConfig.GetCertificate = bootstrapTLS.GetCertificate
-	tlsConfig.NextProtos = append([]string{"h2", "http/1.1"}, tlsConfig.NextProtos...)
+	tlsConfig := httpsTLSConfig(magic.TLSConfig(), bootstrapTLS.GetCertificate)
 	// The PROXY header precedes the TLS ClientHello, so the proxy listener
 	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
 	// (proxyproto.go says why).
@@ -1081,6 +1079,17 @@ func main() {
 	serveUntilShutdown(ctx, mux.Drain,
 		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},
 		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
+}
+
+// httpsTLSConfig is the HTTPS listener's TLS configuration: CertMagic's
+// (which carries the TLS-ALPN challenge protocol), with certificates chosen
+// by getCertificate, HTTP/2 offered ahead of HTTP/1.1, and TLS 1.2 the
+// oldest version accepted.
+func httpsTLSConfig(base *tls.Config, getCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)) *tls.Config {
+	base.GetCertificate = getCertificate
+	base.NextProtos = append([]string{"h2", "http/1.1"}, base.NextProtos...)
+	base.MinVersion = tls.VersionTLS12
+	return base
 }
 
 // bootSelfCheck probes this process's own plain-HTTP health route (served

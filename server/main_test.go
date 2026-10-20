@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -537,5 +539,15 @@ func TestRunCheckSchemaRefusesAnOlderMajorVolume(t *testing.T) {
 	}
 	if code := runCheck("checkschema", dir, false); code == 0 {
 		t.Fatal("checkschema accepted a stamp-6 volume")
+	}
+}
+
+func TestTheHTTPSListenerRefusesTLSBelow12(t *testing.T) {
+	cfg := httpsTLSConfig(&tls.Config{NextProtos: []string{"acme-tls/1"}}, nil)
+	if cfg.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.2", cfg.MinVersion)
+	}
+	if want := []string{"h2", "http/1.1", "acme-tls/1"}; !slices.Equal(cfg.NextProtos, want) {
+		t.Fatalf("NextProtos = %v, want %v", cfg.NextProtos, want)
 	}
 }
