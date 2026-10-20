@@ -75,3 +75,22 @@ func TestTheLastAdminCannotBeDeleted(t *testing.T) {
 		t.Fatalf("deleting the last admin: %v, want ErrLastAdmin", err)
 	}
 }
+
+// The admin second-factor reset reads the account and then clears it; a
+// promotion between the two must not let the clearing skip the step-up an
+// admin's factor takes.
+func TestANonAdminResetRefusesAnAccountPromotedSince(t *testing.T) {
+	db := openTest(t)
+	if _, err := db.CreateUser("alice", "password", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpdateUser("alice", Settings{Role: ptr(RoleAdmin)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DisableNonAdminTOTP("alice"); !errors.Is(err, ErrIsAdmin) {
+		t.Fatalf("clearing a promoted account as a non-admin: %v, want ErrIsAdmin", err)
+	}
+	if err := db.DisableTOTP("alice"); err != nil {
+		t.Fatal(err)
+	}
+}

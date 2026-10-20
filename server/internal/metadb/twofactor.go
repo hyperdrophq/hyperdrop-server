@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
@@ -104,16 +105,33 @@ func (db *DB) ConfirmTOTP(name, code string, now time.Time) (codes []string, err
 // DisableTOTP turns the second factor off. Already off is not an error, so
 // an operator reset never fails.
 func (db *DB) DisableTOTP(name string) error {
-	return db.write(func(tx *sql.Tx) error {
-		if _, err := scanUser(tx, name); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`UPDATE users SET totp_secret = NULL, totp_confirmed_at = NULL, totp_last_step = 0 WHERE username = ?`, name); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`DELETE FROM recovery_codes WHERE username = ?`, name)
+	return db.write(func(tx *sql.Tx) error { return disableTOTP(tx, name, false) })
+}
+
+// ErrIsAdmin is DisableNonAdminTOTP meeting an administrator.
+var ErrIsAdmin = errors.New("the account is an administrator")
+
+// DisableNonAdminTOTP is DisableTOTP for an account the caller read as not
+// an admin, refused with ErrIsAdmin when it is one by the time the write
+// runs: clearing an admin's factor takes the caller's step-up, which a
+// promotion landing between the read and the write must not skip.
+func (db *DB) DisableNonAdminTOTP(name string) error {
+	return db.write(func(tx *sql.Tx) error { return disableTOTP(tx, name, true) })
+}
+
+func disableTOTP(tx *sql.Tx, name string, refuseAdmin bool) error {
+	u, err := scanUser(tx, name)
+	if err != nil {
 		return err
-	})
+	}
+	if refuseAdmin && u.IsAdmin() {
+		return ErrIsAdmin
+	}
+	if _, err := tx.Exec(`UPDATE users SET totp_secret = NULL, totp_confirmed_at = NULL, totp_last_step = 0 WHERE username = ?`, name); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM recovery_codes WHERE username = ?`, name)
+	return err
 }
 
 func (db *DB) ResetRecoveryCodes(name string) (codes []string, err error) {

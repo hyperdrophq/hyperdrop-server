@@ -264,10 +264,21 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if target.IsAdmin() && !h.requireStepUp(w, r, creds) {
-		return
+	// An account read as not an admin is cleared only if it still is not
+	// one in the clearing write, so a promotion in between cannot skip the
+	// step-up.
+	disable := h.db.DisableNonAdminTOTP
+	if target.IsAdmin() {
+		if !h.requireStepUp(w, r, creds) {
+			return
+		}
+		disable = h.db.DisableTOTP
 	}
-	if err := h.db.DisableTOTP(name); err != nil {
+	switch err := disable(name); {
+	case errors.Is(err, metadb.ErrIsAdmin):
+		writeStepUpRequired(w)
+		return
+	case err != nil:
 		writeRefusal(w, err)
 		return
 	}
