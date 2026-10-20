@@ -117,7 +117,7 @@ func Compose(roots *Roots, specs []SourceSpec, max int) (l Listing, readable boo
 // using its parent's broader confinement boundary.
 func walkSource(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 	if sub == "." {
-		return Walk(root, sub, max)
+		return Walk(root, max)
 	}
 	info, err := root.Lstat(sub)
 	if err != nil || !info.Mode().IsRegular() {

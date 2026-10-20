@@ -37,9 +37,21 @@ func fixture(t *testing.T) (*os.Root, string) {
 	return r, dir
 }
 
+// walkAt walks the directory sub inside root, the way a source rooted
+// there is walked.
+func walkAt(t *testing.T, root *os.Root, sub string, max int) ([]Entry, bool, error) {
+	t.Helper()
+	at, err := root.OpenRoot(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer at.Close()
+	return Walk(at, max)
+}
+
 func TestWalkIsSortedDepthFirstAndHidesNoise(t *testing.T) {
 	root, _ := fixture(t)
-	got, trunc, err := Walk(root, "2024", MaxWalk)
+	got, trunc, err := walkAt(t, root, "2024", MaxWalk)
 	if err != nil || trunc {
 		t.Fatal(err, trunc)
 	}
@@ -59,11 +71,17 @@ func TestWalkIsSortedDepthFirstAndHidesNoise(t *testing.T) {
 
 func TestWalkOfTheRootItselfAndOfOneFile(t *testing.T) {
 	root, _ := fixture(t)
-	got, _, err := Walk(root, ".", MaxWalk)
+	got, _, err := Walk(root, MaxWalk)
 	if err != nil || len(got) != 4 || got[0].Rel != "2023/z.jpg" {
 		t.Fatalf("root walk: %+v %v", got, err)
 	}
-	one, _, err := Walk(root, "2024/a.jpg", MaxWalk)
+	// A file source is its parent's root and its base name.
+	parent, err := root.OpenRoot("2024")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	one, _, err := walkSource(parent, "a.jpg", MaxWalk)
 	if err != nil || len(one) != 1 || one[0].Rel != "a.jpg" || one[0].Size != 1 {
 		t.Fatalf("file walk: %+v %v", one, err)
 	}
@@ -71,7 +89,7 @@ func TestWalkOfTheRootItselfAndOfOneFile(t *testing.T) {
 
 func TestWalkStopsAtMaxAndReportsTruncation(t *testing.T) {
 	root, _ := fixture(t)
-	got, trunc, err := Walk(root, "2024", 2)
+	got, trunc, err := walkAt(t, root, "2024", 2)
 	if err != nil || !trunc || len(got) != 2 {
 		t.Fatalf("%+v %v %v", got, trunc, err)
 	}
@@ -79,7 +97,7 @@ func TestWalkStopsAtMaxAndReportsTruncation(t *testing.T) {
 
 func TestWalkOfAMissingPathErrors(t *testing.T) {
 	root, _ := fixture(t)
-	if _, _, err := Walk(root, "2099", MaxWalk); err == nil {
+	if _, _, err := walkSource(root, "2099", MaxWalk); err == nil {
 		t.Fatal("missing path walked")
 	}
 }
@@ -112,7 +130,7 @@ func TestWalkStopsDescendingOnceMaxIsReached(t *testing.T) {
 	}
 	t.Cleanup(func() { root.Close() })
 
-	got, trunc, err := Walk(root, "root", 2)
+	got, trunc, err := walkAt(t, root, "root", 2)
 	if err != nil {
 		t.Fatalf("walk descended into the locked subtree: %v", err)
 	}
@@ -143,7 +161,7 @@ func TestHiddenNamesEveryUnservedSegment(t *testing.T) {
 // the whole folder must publish none of them.
 func TestWalkHidesTheSystemDirectoriesANASKeepsInAShare(t *testing.T) {
 	root, _ := fixture(t)
-	got, _, err := Walk(root, "2024", MaxWalk)
+	got, _, err := walkAt(t, root, "2024", MaxWalk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +198,7 @@ func TestWalkSkipsAnUnreadableSubdirectory(t *testing.T) {
 	}
 	t.Cleanup(func() { root.Close() })
 
-	got, trunc, err := Walk(root, "src", MaxWalk)
+	got, trunc, err := walkAt(t, root, "src", MaxWalk)
 	if err != nil {
 		t.Fatalf("an unreadable subdirectory failed the whole walk: %v", err)
 	}
@@ -205,7 +223,7 @@ func TestWalkReadsADirectoryLargerThanTheCapWithoutReadingItAll(t *testing.T) {
 	}
 	t.Cleanup(func() { root.Close() })
 
-	got, trunc, err := Walk(root, "many", 10)
+	got, trunc, err := walkAt(t, root, "many", 10)
 	if err != nil || !trunc {
 		t.Fatalf("trunc=%v err=%v", trunc, err)
 	}
@@ -273,7 +291,7 @@ func TestALinkThroughAHiddenNameIsNeitherListedNorOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	got, _, err := Walk(root, ".", MaxWalk)
+	got, _, err := Walk(root, MaxWalk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +334,7 @@ func TestWalkListsRegularFilesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	got, _, err := Walk(root, ".", MaxWalk)
+	got, _, err := Walk(root, MaxWalk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +356,7 @@ func TestWalkBoundsTheFoldersItVisits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	got, trunc, err := Walk(root, ".", 10)
+	got, trunc, err := Walk(root, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

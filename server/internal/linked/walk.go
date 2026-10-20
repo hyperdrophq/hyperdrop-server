@@ -106,11 +106,10 @@ func readDir(directory *os.Root, budget, reads int) ([]fs.DirEntry, bool, int, e
 	return out, true, read, nil
 }
 
-// Walk lists the regular files under sub inside root, depth-first, sorted
-// by name at each level, skipping the names Hidden refuses, never entering a
-// symlinked directory, stopping after max entries. A sub that is a regular
-// file yields one Entry whose Rel is its base name. A FIFO, a socket or a
-// device is never listed: nothing can serve its bytes.
+// Walk lists the regular files inside root, depth-first, sorted by name at
+// each level, skipping the names Hidden refuses, never entering a symlinked
+// directory, stopping after max entries. A FIFO, a socket or a device is
+// never listed: nothing can serve its bytes.
 //
 // Only the source itself failing is an error: a subdirectory that cannot be
 // read is skipped, so one folder whose permission was withdrawn leaves the
@@ -125,27 +124,13 @@ func readDir(directory *os.Root, budget, reads int) ([]fs.DirEntry, bool, int, e
 // at a time. The sort is over what was read, which means a directory that
 // overran the budget lists a window of itself, marked truncated, not the
 // alphabetically first names in it.
-func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
-	st, err := root.Lstat(sub)
-	if err != nil {
-		return nil, false, err
-	}
-	if !st.IsDir() {
-		if !st.Mode().IsRegular() {
-			return nil, false, os.ErrNotExist
-		}
-		return []Entry{{Rel: path.Base(sub), Size: st.Size(), ModTime: st.ModTime()}}, false, nil
-	}
-	top, err := openDirectory(root, sub)
-	if err != nil {
-		return nil, false, err
-	}
-	defer top.Close()
+func Walk(root *os.Root, max int) ([]Entry, bool, error) {
 	var out []Entry
 	truncated := false
 	reads := readBudget(max)
-	var visit func(directory *os.Root, dir, rel string) error
-	visit = func(directory *os.Root, dir, rel string) error {
+	// rel is the directory's path inside root, "" for root itself.
+	var visit func(directory *os.Root, rel string) error
+	visit = func(directory *os.Root, rel string) error {
 		if len(out) >= max || reads <= 0 {
 			truncated = true
 			return nil
@@ -169,12 +154,12 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 				// left to Open, where os.Root decides whether it stays inside,
 				// and is listed only when no hop of the way to it passes a
 				// name Hidden refuses.
-				target := path.Join(dir, name)
+				target := path.Join(rel, name)
 				info, err := root.Stat(target)
 				if err != nil || !info.Mode().IsRegular() || throughHidden(root, target) {
 					continue
 				}
-				out = append(out, Entry{Rel: path.Join(rel, name), Size: info.Size(), ModTime: info.ModTime()})
+				out = append(out, Entry{Rel: target, Size: info.Size(), ModTime: info.ModTime()})
 				continue
 			}
 			if e.IsDir() {
@@ -182,7 +167,7 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 				// return belongs to the source itself.
 				reads--
 				if child, err := openDirectory(directory, name); err == nil {
-					_ = visit(child, path.Join(dir, name), path.Join(rel, name))
+					_ = visit(child, path.Join(rel, name))
 					child.Close()
 				}
 				continue
@@ -201,7 +186,7 @@ func Walk(root *os.Root, sub string, max int) ([]Entry, bool, error) {
 		}
 		return nil
 	}
-	if err := visit(top, sub, ""); err != nil {
+	if err := visit(root, ""); err != nil {
 		return nil, false, err
 	}
 	if out == nil {
