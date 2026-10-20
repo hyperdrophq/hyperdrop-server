@@ -674,7 +674,7 @@ func main() {
 	// administrator is bootstrapped from HYPERDROP_ADMIN_USER (empty: "admin")
 	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
 	// env values are ignored (renames and password changes win).
-	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
+	if err := seedAdmin(db); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
 	store.ReservePercent = 10
@@ -1089,6 +1089,18 @@ func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string,
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return updater.Take(ctx, name, serverID)
+}
+
+// seedAdmin bootstraps the first administrator from HYPERDROP_ADMIN_USER and
+// HYPERDROP_ADMIN_PASSWORD (EnsureAdmin ignores both once any admin exists)
+// and then drops the password from the environment: it is read once, and
+// unsetting it keeps it out of every later os.Getenv and of anything this
+// process starts. The copy the kernel shows in /proc/<pid>/environ is the one
+// the unit passed at exec, and it stays.
+func seedAdmin(db *metadb.DB) error {
+	err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD"))
+	os.Unsetenv("HYPERDROP_ADMIN_PASSWORD")
+	return err
 }
 
 // redirectToHTTPS is port 80's answer to everything but health, the

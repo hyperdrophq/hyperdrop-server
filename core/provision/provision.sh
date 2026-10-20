@@ -254,10 +254,19 @@ fi
 # ------------------------------------------------------------------ service
 
 echo "HYPERDROP-STEP:4:service"
+# env_quote VALUE prints VALUE as one double-quoted EnvironmentFile value.
+# systemd reads such a value up to the closing quote with \" \\ \` and \$ as
+# its escapes and every other byte literal, so escaping exactly those four
+# hands the server the password as typed: unquoted, a backslash would be
+# dropped, a trailing one would join the next line, surrounding spaces would
+# be trimmed and a leading quote would start a quoted value.
+env_quote() {
+    printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"`$]/\\&/g')"
+}
 umask 077
 cat > "$ENV_FILE" <<EOF
 HYPERDROP_DATA=$DATA_DIR
-HYPERDROP_ADMIN_PASSWORD=$HYPERDROP_ADMIN_PASSWORD
+HYPERDROP_ADMIN_PASSWORD=$(env_quote "$HYPERDROP_ADMIN_PASSWORD")
 HYPERDROP_ADMIN_USER=${HYPERDROP_ADMIN_USER:-}
 HYPERDROP_IP=${HYPERDROP_IP:-}
 HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}

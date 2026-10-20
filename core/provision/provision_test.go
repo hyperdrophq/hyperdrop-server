@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -913,5 +914,65 @@ func TestScriptPassesTheFreeNameAndTheNATFlagToTheService(t *testing.T) {
 	unit := strings.Index(Script, "cat > \"$UNIT\"")
 	if env < 0 || unit < 0 || env > unit {
 		t.Errorf("the env file must be written before the unit that loads it (env=%d unit=%d)", env, unit)
+	}
+}
+
+// systemdDoubleQuoted is systemd's reading of a double-quoted EnvironmentFile
+// value (its env-file parser's DOUBLE_QUOTE_VALUE states): \" \\ \` and \$
+// stand for the character after the backslash, a backslash before any other
+// character stays, and the value ends at the first unescaped quote.
+func systemdDoubleQuoted(t *testing.T, s string) string {
+	t.Helper()
+	if !strings.HasPrefix(s, `"`) {
+		t.Fatalf("%q is not double-quoted", s)
+	}
+	var out strings.Builder
+	for i := 1; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '"':
+			if i != len(s)-1 {
+				t.Fatalf("%q has text after its closing quote", s)
+			}
+			return out.String()
+		case '\\':
+			i++
+			if i == len(s) {
+				t.Fatalf("%q ends inside an escape", s)
+			}
+			if !strings.ContainsRune("\"\\`$", rune(s[i])) {
+				out.WriteByte('\\')
+			}
+			out.WriteByte(s[i])
+		default:
+			out.WriteByte(c)
+		}
+	}
+	t.Fatalf("%q has no closing quote", s)
+	return ""
+}
+
+// The admin password reaches the server exactly as typed: server.env writes
+// it double-quoted, escaped for systemd's own reading of the file.
+func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
+	start := strings.Index(Script, "env_quote() {")
+	end := strings.Index(Script[start:], "\n}\n")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh has no env_quote function")
+	}
+	fn := Script[start : start+end+3]
+	if !strings.Contains(Script, `HYPERDROP_ADMIN_PASSWORD=$(env_quote "$HYPERDROP_ADMIN_PASSWORD")`) {
+		t.Fatal("server.env does not write the password through env_quote")
+	}
+	for _, pw := range []string{
+		"plain", `a\b"c `, `trailing\`, ` spaced `, `'single`, `"double`,
+		"dollar$HOME and ${X}", "back`tick`", `\\\\`, "tab\there", "Zx9!@#%^&*()-_=+[]{};:,.<>/?|~",
+	} {
+		out, err := exec.Command("sh", "-c", fn+`env_quote "$1"`, "sh", pw).Output()
+		if err != nil {
+			t.Fatalf("env_quote %q: %v", pw, err)
+		}
+		if got := systemdDoubleQuoted(t, string(out)); got != pw {
+			t.Errorf("env_quote %q -> %s, which systemd reads as %q", pw, out, got)
+		}
 	}
 }

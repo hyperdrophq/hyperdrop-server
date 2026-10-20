@@ -628,3 +628,24 @@ func TestTheBootClaimIsBounded(t *testing.T) {
 		t.Fatalf("state after the cut-short claim = %+v, want alice pending", st)
 	}
 }
+
+// The first admin is seeded from the environment once, and the password
+// leaves the environment with it.
+func TestSeedingTheAdminDropsThePasswordFromTheEnvironment(t *testing.T) {
+	db, err := metadb.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD", `a\b"c `)
+	if err := seedAdmin(db); err != nil {
+		t.Fatal(err)
+	}
+	if v, set := os.LookupEnv("HYPERDROP_ADMIN_PASSWORD"); set {
+		t.Fatalf("HYPERDROP_ADMIN_PASSWORD is still %q", v)
+	}
+	if names, err := db.AdminNames(); err != nil || len(names) != 1 || names[0] != "owner" {
+		t.Fatalf("admins = %v, %v", names, err)
+	}
+}
