@@ -25,6 +25,8 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     [ "$goarm" != "-" ] || goarm=""
     local work
     work=$(mktemp -d)
+    # shellcheck disable=SC2064 # the path is fixed now, on purpose
+    trap "rm -rf '$work'" EXIT
     mkdir -p "$work/payload/bin"
     # The port-config .sc rides the payload: its resource entry resolves the
     # protocol-file inside the package target.
@@ -54,13 +56,16 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
         -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/$osmin/" \
         INFO.in > "$work/INFO"
     # The package's own changelog: this version's notes from the server
-    # manifest as one line of plain text, quoted the way INFO wants.
+    # manifest as one line of plain text, quoted the way INFO wants. $ and
+    # the backquote are dropped rather than escaped: whatever reads INFO,
+    # neither can then expand.
     python3 - "$VERSION" "$work/INFO" <<'PY'
 import json, sys
 version, info = sys.argv[1:3]
 releases = json.load(open("../../website/downloads/server/releases.json"))["releases"]
 notes = next((r.get("notes", []) for r in releases if r["version"] == version), [])
-text = " ".join(n.strip() for n in notes).replace("\\", "\\\\").replace('"', '\\"')
+text = " ".join(n.strip() for n in notes).replace("$", "").replace("`", "")
+text = text.replace("\\", "\\\\").replace('"', '\\"')
 body = open(info).read().replace("@CHANGELOG@", text)
 open(info, "w").write(body)
 PY
@@ -69,6 +74,7 @@ PY
         PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG) > "$spk"
     echo "built $spk"
     rm -rf "$work"
+    trap - EXIT
 }
 
 builds=$(python3 arches.py families)
@@ -90,6 +96,8 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     tar -tf "$spk" | grep -q '^scripts/preinst$' \
         || { echo "$spk: no scripts/preinst" >&2; exit 1; }
     v=$(mktemp -d)
+    # shellcheck disable=SC2064 # the path is fixed now, on purpose
+    trap "rm -rf '$v'" EXIT
     tar -xf "$spk" -C "$v"
     tar -xzf "$v/package.tgz" -C "$v" ./bin/hyperdrop-server
     file "$v/bin/hyperdrop-server" | grep -q 'statically linked' \
@@ -106,5 +114,6 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     grep -q "^os_min_ver=\"$major\." "$v/INFO" \
         || { echo "$spk: os_min_ver is not DSM $major" >&2; exit 1; }
     rm -rf "$v"
+    trap - EXIT
 done
 echo "all packages verified"
