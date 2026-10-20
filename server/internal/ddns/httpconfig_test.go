@@ -226,3 +226,49 @@ func TestActivityRetentionAndAlertRecovery(t *testing.T) {
 		t.Fatal("activity retention not enforced")
 	}
 }
+
+// A recipe value is text and variables: nothing in one can loop, recurse or
+// format its way to an unbounded output, and the output is capped as it is
+// written.
+func TestRecipeTemplatesAreDataNotPrograms(t *testing.T) {
+	vars := map[string]string{"ipv4": "203.0.113.7", "token": "a b&c", "big": strings.Repeat("x", 8192)}
+	for in, want := range map[string]string{
+		"https://api.example.com/u?ip={{.ipv4}}": "https://api.example.com/u?ip=203.0.113.7",
+		"t={{urlquery .token}}":                  "t=a+b%26c",
+		"t={{.token | urlquery}}":                "t=a+b%26c",
+		`{"t":{{json .token}}}`:                  `{"t":"a b\u0026c"}`,
+		`{{- .ipv4 -}}`:                          "203.0.113.7",
+		"{{/* a comment */}}plain":               "plain",
+		"":                                       "",
+		"{{json .token | urlquery}}":             "%22a+b%5Cu0026c%22",
+	} {
+		got, err := render(in, vars)
+		if err != nil || got != want {
+			t.Errorf("render(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"{{range 300000000}}{{end}}",
+		"{{range 20000000}}abcdefgh{{end}}",
+		`{{printf "%01000000000d" 1}}`,
+		`{{define "x"}}{{template "x"}}{{end}}{{template "x"}}`,
+		"{{if .ipv4}}yes{{end}}",
+		"{{with .ipv4}}{{.}}{{end}}",
+		"{{$x := .ipv4}}{{$x}}",
+		"{{len .ipv4}}",
+		"{{.}}",
+		`{{print .ipv4}}`,
+		"{{urlquery .token .ipv4}}",
+	} {
+		start := time.Now()
+		if got, err := render(in, vars); err == nil {
+			t.Errorf("render(%q) accepted, rendering %d bytes", in, len(got))
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("render(%q) took %v before refusing", in, took)
+		}
+	}
+	if _, err := render(strings.Repeat("{{.big}}", 20), vars); !errors.Is(err, errRenderTooLarge) {
+		t.Fatalf("an output past the limit: %v", err)
+	}
+}

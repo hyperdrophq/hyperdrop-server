@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"text/template/parse"
 	"time"
 )
 
@@ -107,22 +108,94 @@ func recipeClient(allowPrivate bool) *http.Client {
 	return &http.Client{Transport: tr, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+// renderLimit bounds one rendered value.
+const renderLimit = 128 << 10
+
+var errRenderTooLarge = errors.New("rendered request is too large")
+
+// render executes one recipe value. A recipe is data, not a program: its
+// templates are text and actions that print a variable, optionally through
+// urlquery or json (plainTemplate), so nothing in one can loop, recurse or
+// format its way to an unbounded output, and the output itself stops at
+// renderLimit while it is written.
 func render(value string, vars map[string]string) (string, error) {
 	t, err := template.New("request").Option("missingkey=error").Funcs(template.FuncMap{
 		"urlquery": url.QueryEscape,
 		"json":     func(s string) string { b, _ := json.Marshal(s); return string(b) },
 	}).Parse(value)
-	if err != nil {
+	if err != nil || !plainTemplate(t) {
 		return "", errors.New("invalid request template")
 	}
-	var out bytes.Buffer
+	out := cappedBuffer{limit: renderLimit}
 	if err := t.Execute(&out, vars); err != nil {
+		if errors.Is(err, errRenderTooLarge) {
+			return "", errRenderTooLarge
+		}
 		return "", errors.New("request references an undefined variable")
 	}
-	if out.Len() > 128<<10 {
-		return "", errors.New("rendered request is too large")
-	}
 	return out.String(), nil
+}
+
+// plainTemplate reports whether t holds only text, comments and actions of
+// the documented shapes: {{.name}}, {{urlquery .name}}, {{json .name}} and
+// the same as pipelines ({{.name | urlquery}}). Control actions (range, if,
+// with, template, define, block), variables and every other function are
+// refused.
+func plainTemplate(t *template.Template) bool {
+	if t.Tree == nil || len(t.Templates()) > 1 {
+		return false
+	}
+	for _, n := range t.Tree.Root.Nodes {
+		switch n := n.(type) {
+		case *parse.TextNode, *parse.CommentNode:
+		case *parse.ActionNode:
+			if !plainPipe(n.Pipe) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func plainPipe(p *parse.PipeNode) bool {
+	if p == nil || p.IsAssign || len(p.Decl) > 0 || len(p.Cmds) == 0 {
+		return false
+	}
+	for i, c := range p.Cmds {
+		switch {
+		case i == 0 && len(c.Args) == 1 && plainField(c.Args[0]):
+		case i == 0 && len(c.Args) == 2 && recipeFunc(c.Args[0]) && plainField(c.Args[1]):
+		case i > 0 && len(c.Args) == 1 && recipeFunc(c.Args[0]):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func plainField(n parse.Node) bool {
+	f, ok := n.(*parse.FieldNode)
+	return ok && len(f.Ident) == 1
+}
+
+func recipeFunc(n parse.Node) bool {
+	id, ok := n.(*parse.IdentifierNode)
+	return ok && (id.Ident == "urlquery" || id.Ident == "json")
+}
+
+// cappedBuffer refuses a write that would take it past limit.
+type cappedBuffer struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > b.limit {
+		return 0, errRenderTooLarge
+	}
+	return b.Buffer.Write(p)
 }
 
 func (c HTTPConfig) Validate() error {
