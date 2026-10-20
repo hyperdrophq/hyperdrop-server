@@ -481,3 +481,24 @@ func waitPartSize(t *testing.T, f *FS, want int64) {
 	}
 	t.Fatalf("PartSize = %d, want %d while the chunk is arriving", n, want)
 }
+
+// A range that would leave the upload holding more than MaxRanges disjoint
+// ranges is refused and recorded nowhere; one that joins two of them is fine.
+func TestARangedUploadHoldsAtMostMaxRanges(t *testing.T) {
+	defer func(n int) { MaxRanges = n }(MaxRanges)
+	MaxRanges = 16
+	f := openTest(t)
+	total := int64(2*MaxRanges + 2)
+	for i := int64(0); i < int64(MaxRanges); i++ {
+		if _, err := f.WriteRange(testID, "r.bin", strings.NewReader("x"), Range{2 * i, 2*i + 1}, total, "session", nil); err != nil {
+			t.Fatalf("range %d: %v", i, err)
+		}
+	}
+	if _, err := f.WriteRange(testID, "r.bin", strings.NewReader("x"), Range{total - 2, total - 1}, total, "session", nil); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("one range past the bound = %v, want ErrBadRequest", err)
+	}
+	st, err := f.WriteRange(testID, "r.bin", strings.NewReader("x"), Range{1, 2}, total, "session", nil)
+	if err != nil || len(st.Missing) != MaxRanges-1 {
+		t.Fatalf("a range joining two = %v, %d missing", err, len(st.Missing))
+	}
+}

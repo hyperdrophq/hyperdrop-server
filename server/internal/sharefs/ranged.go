@@ -19,6 +19,14 @@ var ErrPartChanged = errors.New("the staged upload changed while this chunk was 
 // errBodyTooLong is a chunk body with bytes past its range.
 var errBodyTooLong = fmt.Errorf("%w: body is longer than its Upload-Range", ErrBadRequest)
 
+// MaxRanges bounds the disjoint ranges one ranged upload may hold: every
+// chunk rewrites the whole list and the 202 echoes what is missing, so a
+// client sending one-byte ranges with gaps between them would cost
+// quadratic writes. The reference client's chunks are 8 to 32 MiB, a few
+// in flight at once, so it never holds more than a handful. A variable so
+// a test can lower it.
+var MaxRanges = 4096
+
 // beforeRecord, when set, runs after a chunk's bytes are synced and before
 // its range is recorded; an error it returns ends the write there. Tests set
 // it to stop a write at the one point where a crash leaves synced bytes the
@@ -167,6 +175,9 @@ func (f *FS) recordRange(l *pathLock, root *os.Root, rel string, ident os.FileIn
 	}
 	if got.Len() > 0 {
 		st.Have = addRange(st.Have, got)
+		if len(st.Have) > MaxRanges {
+			return RangeState{}, fmt.Errorf("%w: the upload holds more than %d separate ranges; send the gaps between them", ErrBadRequest, MaxRanges)
+		}
 		if err := writeRanges(root, rel, st); err != nil {
 			return RangeState{}, err
 		}
