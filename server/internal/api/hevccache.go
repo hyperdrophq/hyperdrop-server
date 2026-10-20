@@ -10,9 +10,9 @@ import (
 )
 
 // The answer is a handful of offsets per file and the scan that finds them
-// reads the movie header, which is megabytes on a long recording. /view is a
-// public route, so the answer is remembered rather than found again for every
-// visitor and every Range window a player asks for.
+// reads a header for every box on the way to the sample descriptions. /view
+// is a public route, so the answer is remembered rather than found again for
+// every visitor and every Range window a player asks for.
 //
 // Bounded and dropped whole when it fills: the entries are tiny, the cost of
 // a miss is one header read, and an eviction policy worth tuning would be
@@ -22,6 +22,17 @@ const hevcCacheMax = 2048
 type hevcCache struct {
 	mu   sync.Mutex
 	offs map[string][]int64
+	// scans are the keys being scanned right now. A player opening a movie
+	// fires several Range requests at once, and each would otherwise find the
+	// cache empty and scan the same file; the first scans, the rest wait for
+	// its answer.
+	scans map[string]*hevcScan
+}
+
+// hevcScan is one scan in flight: done closes once offs holds its answer.
+type hevcScan struct {
+	done chan struct{}
+	offs []int64
 }
 
 // hevcOffsets answers where this file's `hev1` sample entries are, nil when
@@ -41,17 +52,29 @@ func (h *handler) hevcOffsets(v shareView, rel, sha256 string, fi os.FileInfo, r
 		h.hevc.mu.Unlock()
 		return offs
 	}
+	if sc, ok := h.hevc.scans[key]; ok {
+		h.hevc.mu.Unlock()
+		<-sc.done
+		return sc.offs
+	}
+	sc := &hevcScan{done: make(chan struct{})}
+	if h.hevc.scans == nil {
+		h.hevc.scans = map[string]*hevcScan{}
+	}
+	h.hevc.scans[key] = sc
 	h.hevc.mu.Unlock()
 
 	// Scanned outside the lock: it reads the file, and holding the one lock
 	// across that would serialise every viewer of every movie.
-	offs := hevctag.Offsets(rs)
+	sc.offs = hevctag.Offsets(rs)
 
 	h.hevc.mu.Lock()
 	defer h.hevc.mu.Unlock()
+	delete(h.hevc.scans, key)
+	close(sc.done)
 	if h.hevc.offs == nil || len(h.hevc.offs) >= hevcCacheMax {
 		h.hevc.offs = make(map[string][]int64, 64)
 	}
-	h.hevc.offs[key] = offs
-	return offs
+	h.hevc.offs[key] = sc.offs
+	return sc.offs
 }

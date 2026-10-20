@@ -9,15 +9,18 @@
 // length, so every offset in the file, every Range answer's length and the
 // file on disk are exactly what they were, and no picture byte is touched.
 //
-// This is a deliberate second copy of `core/api/hevctag.go`: the server is a
-// standalone module that imports no client code. The two are pinned by the
-// same fixtures and the same expectations, so a change to one owes the same
-// change to the other.
+// `core/api/hevctag.go` answers the same question for the app's loopback
+// preview, over Range reads of a remote file. core/api is not one of the pure
+// core packages the server may import (server/pureimports_test.go), so the
+// server keeps its own scan. The two are pinned by the same fixtures and the
+// same expectations: a change to what one finds owes the same change to the
+// other.
 package hevctag
 
 import (
 	"encoding/binary"
 	"io"
+	"math"
 	"strings"
 )
 
@@ -26,96 +29,19 @@ const (
 	HVC1 = "hvc1"
 )
 
-// A moov past this is a recording longer than anything served inline; the
-// tags stay unfound and the file is served as it was.
-const maxMoovBytes = 64 << 20
-
 // Enough top-level boxes to pass ftyp, free space and an mdat before the
 // moov, and few enough that a file which is not an MP4 stops costing reads.
 const maxTopLevelBoxes = 32
+
+// maxBoxes bounds how many box headers one scan reads, so a file built to
+// repeat or nest boxes cannot spin it.
+const maxBoxes = 4096
 
 // Applies answers whether a name is worth scanning: the tag lives in an ISO
 // base media container, so everything else is served without paying a scan.
 func Applies(name string) bool {
 	n := strings.ToLower(name)
 	return strings.HasSuffix(n, ".mp4") || strings.HasSuffix(n, ".m4v") || strings.HasSuffix(n, ".mov")
-}
-
-type box struct {
-	typ    string
-	body   []byte
-	typOff int64
-}
-
-// boxesIn lists the boxes laid end to end in buf, whose first byte is at
-// `base` in the file. A length that does not fit ends the walk: half a box is
-// not a box, and bytes that are not boxes read as garbage lengths, which is
-// the same answer.
-func boxesIn(buf []byte, base int64) []box {
-	var out []box
-	for off := 0; off+8 <= len(buf); {
-		size := int64(binary.BigEndian.Uint32(buf[off:]))
-		header := int64(8)
-		switch size {
-		case 1:
-			if off+16 > len(buf) {
-				return out
-			}
-			size = int64(binary.BigEndian.Uint64(buf[off+8:]))
-			header = 16
-		case 0:
-			size = int64(len(buf) - off)
-		}
-		if size < header || int64(off)+size > int64(len(buf)) {
-			return out
-		}
-		out = append(out, box{
-			typ:    string(buf[off+4 : off+8]),
-			body:   buf[off+int(header) : off+int(size)],
-			typOff: base + int64(off) + 4,
-		})
-		off += int(size)
-	}
-	return out
-}
-
-func named(boxes []box, typ string) []box {
-	var out []box
-	for _, b := range boxes {
-		if b.typ == typ {
-			out = append(out, b)
-		}
-	}
-	return out
-}
-
-// hev1Offsets answers where every `hev1` sample-entry type field sits in the
-// file. Only the sample description is read: the four letters appear there as
-// a type, and anywhere else in the file they are picture bytes that happen to
-// spell it.
-func hev1Offsets(moov []byte, moovBodyOff int64) []int64 {
-	var out []int64
-	for _, trak := range named(boxesIn(moov, moovBodyOff), "trak") {
-		for _, mdia := range named(boxesIn(trak.body, trak.typOff+4), "mdia") {
-			for _, minf := range named(boxesIn(mdia.body, mdia.typOff+4), "minf") {
-				for _, stbl := range named(boxesIn(minf.body, minf.typOff+4), "stbl") {
-					for _, stsd := range named(boxesIn(stbl.body, stbl.typOff+4), "stsd") {
-						// A version byte, three flag bytes and the entry
-						// count come before the entries themselves.
-						if len(stsd.body) < 8 {
-							continue
-						}
-						for _, e := range boxesIn(stsd.body[8:], stsd.typOff+4+8) {
-							if e.typ == HEV1 {
-								out = append(out, e.typOff)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return out
 }
 
 // topLevelBox answers whether a type is one an ISO base media file can open
@@ -129,6 +55,97 @@ func topLevelBox(typ string) bool {
 	return false
 }
 
+// scanner walks the box tree by reading box HEADERS where they sit in the
+// file, never a box's payload: the scan costs a few bytes per box however
+// large the movie header is, so a visitor opening a long recording, or many
+// visitors opening it at once, never makes the server hold the moov in
+// memory.
+type scanner struct {
+	read  func(off, n int64) ([]byte, error)
+	boxes int
+}
+
+// header reads the box at off inside a parent ending at end, or at the top
+// level when end is negative. It answers the box's type, where its payload
+// starts and where the next box starts. A length that does not fit ends the
+// walk: half a box is not a box, and bytes that are not boxes read as
+// garbage lengths, which is the same answer.
+func (s *scanner) header(off, end int64) (typ string, body, next int64, ok bool) {
+	if s.boxes++; s.boxes > maxBoxes {
+		return "", 0, 0, false
+	}
+	if end >= 0 && end-off < 8 {
+		return "", 0, 0, false
+	}
+	head, err := s.read(off, 16)
+	if err != nil || len(head) < 8 {
+		return "", 0, 0, false
+	}
+	size := int64(binary.BigEndian.Uint32(head))
+	hdr := int64(8)
+	switch size {
+	case 1:
+		if len(head) < 16 {
+			return "", 0, 0, false
+		}
+		size = int64(binary.BigEndian.Uint64(head[8:]))
+		hdr = 16
+	case 0:
+		// To the end of the parent. At the top level the file's end is not
+		// known here, and nothing follows such a box, so the walk ends.
+		if end < 0 {
+			return "", 0, 0, false
+		}
+		size = end - off
+	}
+	if size < hdr || size > math.MaxInt64-off || end >= 0 && size > end-off {
+		return "", 0, 0, false
+	}
+	return string(head[4:8]), off + hdr, off + size, true
+}
+
+// each calls visit for every box laid end to end in [off, end), with where
+// the box starts and where its payload starts and ends.
+func (s *scanner) each(off, end int64, visit func(typ string, start, body, next int64)) {
+	for off < end {
+		typ, body, next, ok := s.header(off, end)
+		if !ok {
+			return
+		}
+		visit(typ, off, body, next)
+		off = next
+	}
+}
+
+// hev1Offsets answers where every `hev1` sample-entry type field sits in the
+// file, given the moov's payload. Only the sample description is read: the
+// four letters appear there as a type, and anywhere else in the file they
+// are picture bytes that happen to spell it.
+func (s *scanner) hev1Offsets(body, end int64) []int64 {
+	var out []int64
+	path := []string{"trak", "mdia", "minf", "stbl", "stsd"}
+	var descend func(depth int, body, end int64)
+	descend = func(depth int, body, end int64) {
+		if depth == len(path) {
+			// A version byte, three flag bytes and the entry count come
+			// before the entries themselves.
+			s.each(body+8, end, func(typ string, start, _, _ int64) {
+				if typ == HEV1 {
+					out = append(out, start+4)
+				}
+			})
+			return
+		}
+		s.each(body, end, func(typ string, _, body, next int64) {
+			if typ == path[depth] {
+				descend(depth+1, body, next)
+			}
+		})
+	}
+	descend(0, body, end)
+	return out
+}
+
 // Offsets scans an open file for `hev1` sample entries and answers where they
 // are. The reader is left where it was found. Anything that cannot be read as
 // an MP4 answers nothing, which serves the file exactly as before.
@@ -138,7 +155,7 @@ func Offsets(rs io.ReadSeeker) []int64 {
 		return nil
 	}
 	defer func() { _, _ = rs.Seek(here, io.SeekStart) }()
-	read := func(off, n int64) ([]byte, error) {
+	s := &scanner{read: func(off, n int64) ([]byte, error) {
 		if _, err := rs.Seek(off, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -151,49 +168,20 @@ func Offsets(rs io.ReadSeeker) []int64 {
 			return nil, err
 		}
 		return buf, nil
-	}
+	}}
 	var off int64
 	for i := 0; i < maxTopLevelBoxes; i++ {
-		head, err := read(off, 16)
-		if err != nil || len(head) < 8 {
+		typ, body, next, ok := s.header(off, -1)
+		if !ok {
 			return nil
 		}
-		typ := string(head[4:8])
 		if i == 0 && !topLevelBox(typ) {
 			return nil
 		}
-		size := int64(binary.BigEndian.Uint32(head))
-		header := int64(8)
-		switch size {
-		case 1:
-			if len(head) < 16 {
-				return nil
-			}
-			size = int64(binary.BigEndian.Uint64(head[8:]))
-			header = 16
-		case 0:
-			// To the end of the file: nothing follows, so a moov not found
-			// by now is not there.
-			size = -1
-		}
 		if typ == "moov" {
-			if size < header {
-				return nil
-			}
-			length := size - header
-			if length <= 0 || length > maxMoovBytes {
-				return nil
-			}
-			body, err := read(off+header, length)
-			if err != nil || int64(len(body)) != length {
-				return nil
-			}
-			return hev1Offsets(body, off+header)
+			return s.hev1Offsets(body, next)
 		}
-		if size < header {
-			return nil
-		}
-		off += size
+		off = next
 	}
 	return nil
 }
