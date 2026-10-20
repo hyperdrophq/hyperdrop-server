@@ -10,8 +10,8 @@ notes unless they prefer not to be named.
 ## Supported versions
 
 Only the newest release receives fixes. Servers update themselves (see README, "Release check"),
-so a fix reaches installed Linux servers within a day of its release; a Synology package is
-updated through Package Center.
+so a fix reaches a Linux server that installs its own updates within about a day of its release; a
+Synology package is updated through Package Center.
 
 ## How releases are trusted
 
@@ -24,11 +24,13 @@ before that check runs, so staging a file never equals running it.
 ## What the server defends
 
 - Uploaded bytes are served from a separate origin (`files.<domain>`), and uploaded documents
-  render under `Content-Security-Policy: sandbox allow-scripts`, so an uploaded page cannot reach
-  a viewer's cookies on the app's origin (`server/internal/api/origins.go`).
+  render under a `Content-Security-Policy: sandbox` that allows scripts but never
+  `allow-same-origin`, so an uploaded page cannot reach a viewer's cookies on the app's origin
+  (`server/internal/api/origins.go`).
 - A Receive Inbox's content is never served on a public route; only its owner reads it.
 - A linked share serves only the folders the server was configured with and an admin granted,
   and every byte opens through `os.Root`, so a symlink cannot reach outside them.
 - Every id and relative path is validated before it reaches a query or a path.
-- Account tokens are 256-bit random values stored as SHA-256; passwords are bcrypt; password and
-  second-factor attempts are rate limited per address and per account.
+- Account tokens are 256-bit random values stored as SHA-256; passwords are bcrypt. Wrong
+  sign-in and share passwords are rate limited per address; wrong second-factor codes, and the
+  password re-entered to confirm a sensitive change, per address and per account.

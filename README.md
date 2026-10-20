@@ -62,21 +62,24 @@ docker run -e HYPERDROP_ADMIN_PASSWORD=change-me -e HYPERDROP_ALLOW_PRIVATE=1 \
   -p 127.0.0.1:8081:80 -v hyperdrop-data:/data hyperdrop-server:dev
 ```
 
-`HYPERDROP_ALLOW_PRIVATE=1` is the development mode: plain HTTP on one origin, no certificate. It
-does not exercise the separate files origin, so anything that depends on it (an uploaded `.html`
+`HYPERDROP_ALLOW_PRIVATE=1` with no `HYPERDROP_DOMAIN` is the development mode: plain HTTP on one
+origin, no certificate. It does not exercise the separate files origin, so anything that depends on it (an uploaded `.html`
 rendered by `/view`, the sandbox CSP) needs a real domain to test. The two empty variables turn
 off push notifications and the daily release check (see below).
 
 A production server needs a domain whose `A` record points at it (`HYPERDROP_DOMAIN`, plus a
-`files.` record beside it), and listens on 80 and 443. Every setting is an environment variable,
+`files.` record beside it) and its public IPv4 in `HYPERDROP_IP` (or `HYPERDROP_BEHIND_NAT=1`
+behind a router that forwards its ports), and listens on 80 and 443. Every setting is an environment variable,
 listed in [`docs/api.md` § Server configuration](docs/api.md#server-configuration-env).
 
 ## Network calls the server makes on its own
 
-- **Certificates**: ACME (Let's Encrypt by default) for the domain and its `files.` origin.
-- **Release check**: once a day it reads the official release manifest from `gethyperdrop.com`
-  and, on a Linux install with the root updater unit, installs a newer release whose Ed25519
-  signature verifies against the keys in `server/internal/updatesig`. Turn it off with
+- **Certificates**: ACME (Let's Encrypt by default) for the domain and its `files.` origin, and a
+  separate certificate for its public IPv4.
+- **Release check**: a few minutes after boot and then once a day it reads the official release
+  manifest from `gethyperdrop.com` and, on a Linux install with the root updater unit and unless an
+  admin turned automatic updates off, installs a newer release whose Ed25519 signature verifies
+  against the keys in `server/internal/updatesig`. Turn it off with
   `HYPERDROP_SERVER_RELEASES=` (empty). A build of your own that keeps this on is replaced by the
   next official release.
 - **Push relay**: when an account signs in a phone, the server sends end-to-end encrypted
@@ -84,6 +87,11 @@ listed in [`docs/api.md` § Server configuration](docs/api.md#server-configurati
   `HYPERDROP_PUSH_RELAY=` (empty).
 - **Free names**: only when the owner asks for a free `<name>.hyperdrop.link` address, the server
   talks to HyperDrop's name registry to claim it and keep its address current.
+- **Custom DDNS**: only when an admin sets up a DDNS recipe, the server sends that recipe's
+  requests to the provider it names.
+- **Address checks**: while a free name or a DDNS recipe is configured, the server checks its own
+  records by asking the public resolvers `1.1.1.1` and `8.8.8.8` (then the system resolver) and by
+  fetching its own `/api/health` over HTTPS at its public address.
 - **Reachability check**: a server installed behind NAT (`HYPERDROP_BEHIND_NAT=1`) asks the
   same registry which public address it leaves from and whether its ports 443 and 80 answer from
   outside, so the apps can say what the router still needs. It also asks the router itself over
