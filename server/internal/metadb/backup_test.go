@@ -61,7 +61,7 @@ func TestBackupWritesAConsistentCopyAndKeepsThree(t *testing.T) {
 	if len(names) != KeepBackups {
 		t.Fatalf("kept %d: %v", len(names), names)
 	}
-	if err := QuickCheck(last); err != nil {
+	if err := quickCheck(last); err != nil {
 		t.Fatal(err)
 	}
 	if got := NewestBackup(backups); got != last {

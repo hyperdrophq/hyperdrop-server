@@ -153,8 +153,8 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 	return
 }
 
-// idSet encodes an id set as the JSON array json_each() walks. A page holds
-// up to MaxListLimit ids, which a bound-parameter list could not carry.
+// idSet encodes a string set as the JSON array json_each() walks. A page
+// holds up to MaxListLimit ids, which a bound-parameter list could not carry.
 func idSet(ids []string) string {
 	b, err := json.Marshal(ids)
 	if err != nil {

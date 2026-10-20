@@ -29,10 +29,10 @@ const RecoveredMarker = "recovered.json"
 // held one is the one outcome worse than a stopped service.
 var ErrNoUsableDatabase = errors.New("the database is damaged and no usable backup exists: it is left in place for an operator")
 
-// ErrCorrupt wraps a quick_check verdict or SQLite's own corruption codes,
+// errCorrupt wraps a quick_check verdict or SQLite's own corruption codes,
 // the only failures that move a database aside. A file that cannot be
 // opened or read is refused as it is.
-var ErrCorrupt = errors.New("database is damaged")
+var errCorrupt = errors.New("database is damaged")
 
 // Recovered records one boot-time restore. At is when it ran (the marker's
 // age); BackupAt is the restored copy's own time, which is what the owner
@@ -110,11 +110,11 @@ func NewestBackup(dir string) string {
 	return all[len(all)-1]
 }
 
-// QuickCheck opens the file read-only and runs PRAGMA quick_check. A file
+// quickCheck opens the file read-only and runs PRAGMA quick_check. A file
 // that does not exist passes: there is nothing to check. A damaged file
-// answers ErrCorrupt; a file that cannot be opened or read answers that
+// answers errCorrupt; a file that cannot be opened or read answers that
 // error, which is not a reason to move it.
-func QuickCheck(path string) error {
+func quickCheck(path string) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil
 	}
@@ -126,19 +126,19 @@ func QuickCheck(path string) error {
 	rows, err := db.Query(`PRAGMA quick_check`)
 	if err != nil {
 		if isCorruptionError(err) {
-			return fmt.Errorf("%w: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: %v", errCorrupt, err)
 		}
 		return fmt.Errorf("quick_check: %w", err)
 	}
 	lines, err := scanStrings(rows)
 	if err != nil {
 		if isCorruptionError(err) {
-			return fmt.Errorf("%w: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: %v", errCorrupt, err)
 		}
 		return fmt.Errorf("quick_check: %w", err)
 	}
 	if len(lines) != 1 || lines[0] != "ok" {
-		return fmt.Errorf("%w: quick_check: %s", ErrCorrupt, strings.Join(lines, "; "))
+		return fmt.Errorf("%w: quick_check: %s", errCorrupt, strings.Join(lines, "; "))
 	}
 	return nil
 }
@@ -160,7 +160,7 @@ func recoverDatabase(dataDir string, now time.Time) error {
 	all := backups(filepath.Join(dataDir, "backups"))
 	chosen := ""
 	for i := len(all) - 1; i >= 0; i-- {
-		if err := QuickCheck(all[i]); err != nil {
+		if err := quickCheck(all[i]); err != nil {
 			log.Printf("database: backup %s: %v", all[i], err)
 			continue
 		}

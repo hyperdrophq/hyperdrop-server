@@ -170,9 +170,9 @@ func (db *DB) DropPushHandle(handle string) error {
 	})
 }
 
-// DesktopPlatforms are the client platforms that announce arrivals
+// desktopPlatforms are the client platforms that announce arrivals
 // themselves when their owner is at them.
-var DesktopPlatforms = []string{"macos", "windows", "linux"}
+var desktopPlatforms = []string{"macos", "windows", "linux"}
 
 // SetConsoleActivity records when this token's computer last saw its owner
 // (nil: not now).
@@ -189,8 +189,8 @@ func (db *DB) DesktopActiveSince(username string, since time.Time) (active bool,
 	err = db.read(func(tx *sql.Tx) error {
 		var n int
 		err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ? AND active_at >= ?
-			AND client_platform IN (?, ?, ?)`, username, toNS(since),
-			DesktopPlatforms[0], DesktopPlatforms[1], DesktopPlatforms[2]).Scan(&n)
+			AND client_platform IN (SELECT value FROM json_each(?))`, username, toNS(since),
+			idSet(desktopPlatforms)).Scan(&n)
 		active = n > 0
 		return err
 	})

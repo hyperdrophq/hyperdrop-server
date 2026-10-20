@@ -149,7 +149,7 @@ func TestADataDirectoryNamedLikeAURIOpensWithEveryPragma(t *testing.T) {
 			t.Fatalf("foreign_keys %d, synchronous %d, journal %q: want 1, 2 (FULL), wal", fk, sync, journal)
 		}
 	}
-	if err := QuickCheck(filepath.Join(dir, FileName)); err != nil {
-		t.Fatalf("QuickCheck: %v", err)
+	if err := quickCheck(filepath.Join(dir, FileName)); err != nil {
+		t.Fatalf("quickCheck: %v", err)
 	}
 }

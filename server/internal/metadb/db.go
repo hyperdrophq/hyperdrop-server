@@ -70,9 +70,9 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// serving it.
 	recovered := false
 	if serving {
-		if err := QuickCheck(path); err != nil {
+		if err := quickCheck(path); err != nil {
 			log.Printf("database: %v", err)
-			if !errors.Is(err, ErrCorrupt) {
+			if !errors.Is(err, errCorrupt) {
 				return nil, err
 			}
 			if err := recoverDatabase(dataDir, time.Now()); err != nil {
