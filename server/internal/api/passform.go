@@ -181,9 +181,6 @@ func (h *handler) cookieSecure(r *http.Request) bool {
 
 var passwordFormTmpl = page("pw", "password.html")
 
-// renderPasswordForm is also what a link unfurler sees for a protected
-// share, so it carries the deliberately blank "Password-protected" card:
-// the share's name stays behind the password.
 // passwordFormAction is where the password form POSTs.
 //
 // It must be ABSOLUTE whenever this form is rendered on the FILE origin,
@@ -205,6 +202,9 @@ func (h *handler) passwordFormAction(r *http.Request, id string) string {
 	return "https://" + o.App + rel
 }
 
+// renderPasswordForm is also what a link unfurler sees for a protected
+// share, so it carries the deliberately blank "Password-protected" card:
+// the share's name stays behind the password.
 func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id, next, errMsg string, code int) {
 	// The form is a page response: the browser that answers it carries the
 	// cookie onto the page it unlocks.
