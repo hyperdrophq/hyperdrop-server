@@ -204,3 +204,30 @@ func TestConcurrentFirstViewsOfAMovieScanItOnce(t *testing.T) {
 		}
 	}
 }
+
+// panickingMovie is a file whose every read panics.
+type panickingMovie struct{}
+
+func (panickingMovie) Read([]byte) (int, error)       { panic("read") }
+func (panickingMovie) Seek(int64, int) (int64, error) { panic("seek") }
+
+// A scan that panics still releases the file's key: the next viewer scans it
+// again rather than waiting forever on the scan that never finished.
+func TestAScanThatPanicsReleasesItsWaiters(t *testing.T) {
+	_, hd := newTestAPIParts(t)
+	func() {
+		defer func() { _ = recover() }()
+		hd.hevcOffsets(shareView{}, "", "same-content", nil, panickingMovie{})
+	}()
+	file := hevcMovie("hev1")
+	got := make(chan []int64, 1)
+	go func() { got <- hd.hevcOffsets(shareView{}, "", "same-content", nil, bytes.NewReader(file)) }()
+	select {
+	case offs := <-got:
+		if len(offs) != 1 || offs[0] != int64(hevcTagAt(file)) {
+			t.Fatalf("offsets after the panicked scan = %v, want [%d]", offs, hevcTagAt(file))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next viewer waited on the scan that panicked")
+	}
+}
