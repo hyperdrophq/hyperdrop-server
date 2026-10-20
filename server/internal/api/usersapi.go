@@ -338,6 +338,9 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	// Live shares live in the registry, not the rows, and are keyed by the
+	// name: one left running would pass to the next account of that name.
+	h.liveShareReg.DeleteOwner(name)
 	w.WriteHeader(http.StatusNoContent)
 }
 

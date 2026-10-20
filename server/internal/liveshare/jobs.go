@@ -56,6 +56,10 @@ type Job struct {
 	set      *jobSet
 }
 
+// jobSet is one share's jobs. The lock order is Registry.mu, then jobSet.mu,
+// then Job.mu, and never the reverse: Poll and failAll walk a set holding its
+// mu and lock each job in turn, so nothing holding a Job.mu may take its
+// set's.
 type jobSet struct {
 	mu   sync.Mutex
 	jobs map[string]*Job
@@ -148,6 +152,12 @@ func (j *Job) Cancel() {
 	j.pr.CloseWithError(io.ErrClosedPipe)
 }
 
+// MaxOffersPerPoll bounds one poll's answer. A publicly posted link can park
+// any number of visitor jobs at once; the sharer's client polls again the
+// moment it has taken an answer, and a poll with offers waiting returns at
+// once, so the rest go out on the next one.
+const MaxOffersPerPoll = 256
+
 func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Duration) ([]Offer, error) {
 	g.mu.Lock()
 	s, ok := g.shares[shareID]
@@ -175,6 +185,9 @@ func (g *Registry) Poll(ctx context.Context, shareID, owner string, park time.Du
 		js.mu.Lock()
 		var offers []Offer
 		for _, j := range js.jobs {
+			if len(offers) >= MaxOffersPerPoll {
+				break
+			}
 			j.mu.Lock()
 			if !j.claimed && j.failCode == "" {
 				offers = append(offers, j.offer)
@@ -233,15 +246,9 @@ func (g *Registry) Claim(owner, jobID string) (*Claimed, bool) {
 	j.claimed = true
 	close(j.ready)
 	j.mu.Unlock()
-	// Claimed jobs leave the set so re-offers never include them. This runs
-	// AFTER j.mu is released rather than nested inside it: Poll and failAll
-	// walk a jobSet holding js.mu and lock each job's j.mu in turn (js.mu
-	// then j.mu), so nesting the same two locks here in the opposite order
-	// (j.mu then js.mu) is a classic AB-BA deadlock the moment a Poll and a
-	// Claim of the same job land at once, which is the ordinary case this
-	// whole rendezvous exists for. Poll's offer scan already excludes a
-	// claimed job via the j.claimed check taken under j.mu, so removing it
-	// from the map a moment later changes nothing observable.
+	// Claimed jobs leave the set so re-offers never include them, after j.mu
+	// is released (the lock order on jobSet). Poll already skips a claimed
+	// job by its j.claimed, so the moment between changes nothing.
 	j.set.mu.Lock()
 	delete(j.set.jobs, j.offer.Job)
 	j.set.mu.Unlock()

@@ -1,11 +1,13 @@
-// Package api: relaying live bytes on /view, /download and /zip
+// Relaying live bytes on /view, /download and /zip
 // (server/internal/liveshare). A stored share reads from a file on this box; a
 // live share reads from a pipe fed by the sharer's own connected client, so
 // the same three routes need a second body source with no disk underneath it
 // at all.
+
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -57,7 +59,9 @@ func parseLiveShareRange(header string, size int64) (start, end int64, partial, 
 	}
 	if a == "" { // suffix form: last n bytes
 		n, err := strconv.ParseInt(b, 10, 64)
-		if err != nil || n <= 0 {
+		if err != nil || n <= 0 || size == 0 {
+			// An empty file has no last bytes to name: the whole (empty)
+			// file with 200, never a 206 whose range ends before it starts.
 			return 0, size - 1, false, false
 		}
 		if n > size {
@@ -107,10 +111,10 @@ func writeLiveShareJobError(w http.ResponseWriter, r *http.Request, err error) {
 			http.NotFound(w, r)
 			return
 		case "source-changed":
-			http.Error(w, "the file changed on the sharer's Mac while it was being sent - ask them to share it again", http.StatusConflict)
+			http.Error(w, "the file changed on the sharer's device while it was being sent - ask them to share it again", http.StatusConflict)
 			return
 		case "source-gone":
-			http.Error(w, "the file is no longer on the sharer's Mac", http.StatusConflict)
+			http.Error(w, "the file is no longer on the sharer's device", http.StatusConflict)
 			return
 		}
 	}
@@ -185,6 +189,7 @@ func (h *handler) serveLiveShareFile(w http.ResponseWriter, r *http.Request, v s
 		return
 	}
 	defer body.Close()
+	stopWhenGone(r, body)
 	writeHeaders()
 	// A short copy here is the sharer aborting (its own source changed mid
 	// read, or its connection dropped) AFTER headers were already sent, so
@@ -240,6 +245,16 @@ func (h *handler) serveLiveShareZip(w http.ResponseWriter, r *http.Request, v sh
 		return
 	}
 	defer body.Close()
+	stopWhenGone(r, body)
 	writeHeaders()
 	io.Copy(w, body)
+}
+
+// stopWhenGone closes a claimed job's body once the visitor's request ends.
+// The claim wait watches the visitor; after the claim the copy blocks in the
+// pipe, which never learns the visitor left, so a sharer that sent headers
+// and then nothing would pin both requests. Closing the pipe ends the copy
+// here and fails the sharer's next write.
+func stopWhenGone(r *http.Request, body io.Closer) {
+	context.AfterFunc(r.Context(), func() { body.Close() })
 }

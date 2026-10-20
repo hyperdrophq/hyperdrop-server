@@ -506,8 +506,8 @@ func TestLiveShareJobFailureCodeMapsToStatus(t *testing.T) {
 		wantBody   string
 	}{
 		{"the share itself is gone", "live-share-ended", http.StatusNotFound, ""},
-		{"the source changed mid-send", "source-changed", http.StatusConflict, "changed on the sharer's Mac"},
-		{"the source is gone", "source-gone", http.StatusConflict, "no longer on the sharer's Mac"},
+		{"the source changed mid-send", "source-changed", http.StatusConflict, "changed on the sharer's device"},
+		{"the source is gone", "source-gone", http.StatusConflict, "no longer on the sharer's device"},
 		{"an unrecognized code reads as offline", "some-future-code", http.StatusServiceUnavailable, "offline"},
 	}
 	for _, c := range cases {
@@ -693,3 +693,49 @@ func TestALiveShareNeverWritesToTheVolume(t *testing.T) {
 // public scope is password and name only, so /site must 404 outright rather
 // than relay index.html the way it would for a stored share holding one.
 // /view and /download, the ordinary slug routes, must still serve the identical bytes.
+
+// A sharer that claims a job and then sends nothing must not pin the
+// visitor's request once the visitor has gone: the visitor's handler
+// returns, and the sharer's next write fails, which ends its upload too.
+func TestAVisitorLeavingEndsAClaimedTransfer(t *testing.T) {
+	h := newTestLiveShareHandler(t)
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, `{"name":"demo","files":[`+
+		`{"path":"f.txt","size":10,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		req := httptest.NewRequest("GET", "/download/"+sh.ID+"/"+sh.Files[0].Slug, nil).WithContext(ctx)
+		mux.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	offers, err := h.liveShareReg.Poll(context.Background(), sh.ID, metadb.DefaultAdminName, 5*time.Second)
+	if err != nil || len(offers) != 1 {
+		t.Fatalf("poll: %v %v", offers, err)
+	}
+	c, ok := h.liveShareReg.Claim(metadb.DefaultAdminName, offers[0].Job)
+	if !ok {
+		t.Fatal("claim refused")
+	}
+	time.Sleep(50 * time.Millisecond) // the visitor is now copying from the pipe
+	cancel()
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the visitor's request outlived the visitor")
+	}
+	if _, err := io.WriteString(c, "abcd"); err == nil {
+		t.Fatal("the sharer's write after the visitor left succeeded")
+	}
+}
+
+// An empty file has no last bytes to name: a suffix range of it is served
+// as the whole (empty) file, never a 206 whose range ends before it starts.
+func TestASuffixRangeOfAnEmptyLiveFileIsTheWholeFile(t *testing.T) {
+	if _, _, partial, ok := parseLiveShareRange("bytes=-5", 0); partial || ok {
+		t.Fatalf("bytes=-5 of an empty file: partial=%v ok=%v, want the whole file", partial, ok)
+	}
+	if s, e, partial, ok := parseLiveShareRange("bytes=-5", 10); !ok || !partial || s != 5 || e != 9 {
+		t.Fatalf("bytes=-5 of ten bytes = %d-%d partial=%v ok=%v", s, e, partial, ok)
+	}
+}

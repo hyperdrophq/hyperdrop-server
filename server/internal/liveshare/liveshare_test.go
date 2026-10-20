@@ -175,3 +175,22 @@ func TestVisitCountsDistinctTokensUpToTheCap(t *testing.T) {
 		t.Fatal("an unknown share reports visitors")
 	}
 }
+
+// Deleting an account ends its live shares, so a new account of the same
+// name cannot take over a link the old one handed out.
+func TestDeleteOwnerEndsEveryShareOfThatAccount(t *testing.T) {
+	n := 0
+	g := NewRegistry(Config{
+		NewID:   func() string { n++; return "id" + string(rune('a'+n)) },
+		NewSlug: func() string { return "s" },
+	})
+	bob, _ := g.Create(Record{Owner: "bob"})
+	alice, _ := g.Create(Record{Owner: "alice"})
+	g.DeleteOwner("bob")
+	if _, ok := g.Get(bob.ID); ok {
+		t.Fatal("bob's live share survived his account")
+	}
+	if _, ok := g.Get(alice.ID); !ok {
+		t.Fatal("another account's live share ended")
+	}
+}

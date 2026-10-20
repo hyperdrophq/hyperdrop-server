@@ -52,7 +52,7 @@ type Record struct {
 	Media bool
 	// Entry is the relpath /share/{id} opens as a web page, "" for none; it
 	// names a file of the manifest and /site relays it and its assets off
-	// the sharer's Mac. Mutually exclusive with Listing and Media.
+	// the sharer's device. Mutually exclusive with Listing and Media.
 	Entry string
 	// ExpiresAt is when public links 404, the same clock a stored share
 	// uses. Nil means the share lasts until the relay stops.
@@ -250,6 +250,21 @@ func (g *Registry) MarkSeen(id string) {
 	defer g.mu.Unlock()
 	if s, ok := g.shares[id]; ok {
 		s.lastSeen = g.cfg.Now()
+	}
+}
+
+// DeleteOwner ends every live share owner holds, failing their parked jobs,
+// for an account that is being deleted: ownership is keyed by username, so a
+// share left behind would pass to a new account created under the same name
+// within the grace.
+func (g *Registry) DeleteOwner(owner string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id, s := range g.shares {
+		if s.rec.Owner == owner {
+			s.jobs.failAll("live-share-ended")
+			delete(g.shares, id)
+		}
 	}
 }
 

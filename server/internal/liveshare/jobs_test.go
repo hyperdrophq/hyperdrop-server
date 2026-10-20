@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -309,5 +310,37 @@ func TestDrainReleasesAParkedPoll(t *testing.T) {
 	}
 	if time.Since(start) > time.Second {
 		t.Fatal("a post-drain poll parked")
+	}
+}
+
+// One poll answers at most MaxOffersPerPoll offers, and the rest go out on
+// the next poll, which returns at once while offers are waiting.
+func TestAPollAnswersAtMostTheCapAndTheNextTheRest(t *testing.T) {
+	n := 0
+	g := NewRegistry(Config{
+		NewID:   func() string { return "aaaaaaaaaa" },
+		NewSlug: func() string { n++; return strconv.Itoa(n) },
+	})
+	rec, err := g.Create(Record{Owner: "alice", Files: []File{{Path: "a.txt"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range MaxOffersPerPoll + 10 {
+		if _, err := g.NewJob(rec.ID, "file", "a.txt", 0, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := g.Poll(context.Background(), rec.ID, "alice", time.Second)
+	if err != nil || len(first) != MaxOffersPerPoll {
+		t.Fatalf("first poll = %d offers, %v; want %d", len(first), err, MaxOffersPerPoll)
+	}
+	for _, o := range first {
+		if _, ok := g.Claim("alice", o.Job); !ok {
+			t.Fatalf("claim %s refused", o.Job)
+		}
+	}
+	rest, err := g.Poll(context.Background(), rec.ID, "alice", time.Second)
+	if err != nil || len(rest) != 10 {
+		t.Fatalf("second poll = %d offers, %v; want the 10 left", len(rest), err)
 	}
 }

@@ -1,7 +1,8 @@
-// Package api: the owner-facing routes for live shares (server/internal/liveshare),
+// The owner-facing routes for live shares (server/internal/liveshare),
 // created, watched with a job long-poll, and relayed byte-for-byte through
 // the owner's own connected client. Nothing here touches the disk: the
 // registry is in-memory and the bytes never land on this server at all.
+
 package api
 
 import (
@@ -200,7 +201,7 @@ func (h *handler) liveShareSendJob(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, err := io.Copy(c, r.Body); err != nil {
+	if _, err := io.Copy(c, idleReader{r: r.Body, rc: http.NewResponseController(w)}); err != nil {
 		// The sharer's upload broke; the visitor sees the truncation.
 		c.CloseWithError(err)
 		writeError(w, http.StatusBadRequest, "transfer interrupted")
@@ -208,6 +209,27 @@ func (h *handler) liveShareSendJob(w http.ResponseWriter, r *http.Request) {
 	}
 	c.Close()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// liveShareSendIdle bounds how long the sharer's upload of one job may go
+// without a byte arriving. The server sets no body read timeout, so a relay
+// that claimed a job and then went silent (a black-holed uplink the kernel
+// takes minutes to reap) would otherwise hold its request and the visitor's
+// open indefinitely. Time spent waiting for the visitor to read does not
+// count: the deadline moves forward before every read.
+const liveShareSendIdle = 60 * time.Second
+
+// idleReader reads the sharer's body, moving the connection's read deadline
+// liveShareSendIdle ahead before each read. A connection that cannot take a
+// deadline reads without one.
+type idleReader struct {
+	r  io.Reader
+	rc *http.ResponseController
+}
+
+func (i idleReader) Read(p []byte) (int, error) {
+	_ = i.rc.SetReadDeadline(time.Now().Add(liveShareSendIdle))
+	return i.r.Read(p)
 }
 
 // liveShareFailJob lets the sharer report a job it cannot fulfil (the local file
