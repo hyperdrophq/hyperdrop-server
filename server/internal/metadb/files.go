@@ -93,7 +93,7 @@ func scanFileRow(sc rowScanner, extra ...any) (File, error) {
 func scanFile(tx *sql.Tx, shareID, path string) (File, error) {
 	f, err := scanFileRow(tx.QueryRow(`SELECT `+fileCols+` FROM files WHERE share_id = ? AND path = ?`, shareID, path))
 	if errors.Is(err, sql.ErrNoRows) {
-		return File{}, ErrNotFound
+		return File{}, notFound("file " + path)
 	}
 	return f, err
 }

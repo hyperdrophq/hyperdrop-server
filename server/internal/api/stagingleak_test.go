@@ -126,3 +126,15 @@ func TestAFailedSequentialChunksPartIsReclaimedWithoutItsRow(t *testing.T) {
 		t.Fatalf("staging left behind: %v", left)
 	}
 }
+
+// A missing FILE is named as one: a ?replaces= naming nothing the share
+// holds says which file, never "share not found" about a share that is
+// there.
+func TestAMissingFileIsNotReportedAsAMissingShare(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "s")
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/new.txt?replaces=missing.txt", testToken, "x")
+	if rec.Code != 400 || strings.Contains(rec.Body.String(), "share not found") || !strings.Contains(rec.Body.String(), "missing.txt") {
+		t.Fatalf("replaces of a missing file = %d %s", rec.Code, rec.Body)
+	}
+}
