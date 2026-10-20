@@ -1143,6 +1143,43 @@ func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
 	}
 }
 
+// A staged binary that is fine but cannot be copied for verification (a
+// full disk) is consumed and logged as such, not as a refused file.
+func TestTheUpdaterNamesACopyThatFailed(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"bin", "update", "tools"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// GNU stat's -c %s, which the updater reads sizes with, and a cp that
+	// fails as on a full disk.
+	tools := map[string]string{
+		"stat": "#!/bin/sh\n[ \"$1\" = -c ] || exit 1\nwc -c < \"$3\" | tr -d ' '\n",
+		"cp":   "#!/bin/sh\necho 'cp: No space left on device' >&2\nexit 1\n",
+	}
+	for name, body := range tools {
+		if err := os.WriteFile(filepath.Join(dir, "tools", name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "update", "staged.bin"), []byte("\x7fELF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", updaterScript(t, dir))
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "tools")+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the updater failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "could not be copied") || strings.Contains(string(out), "not a regular file") {
+		t.Errorf("the updater gave the wrong reason:\n%s", out)
+	}
+	if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) != 0 {
+		t.Errorf("the staging directory still holds %v", left)
+	}
+}
+
 // bind_cap_bounded reads bit 10 of CapBnd, CAP_NET_BIND_SERVICE, from the
 // status file, whatever the length of the mask.
 func TestBindCapBoundedReadsBit10(t *testing.T) {

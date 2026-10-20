@@ -462,17 +462,25 @@ TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
 TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
 trap 'rm -f "$TMP" "$TMPSIG"' EXIT
 staged=0
-if staged_file "$STAGED" "$MAX_BIN" && cp "$STAGED" "$TMP"; then
+if ! staged_file "$STAGED" "$MAX_BIN"; then
+    staged=refused
+elif cp "$STAGED" "$TMP"; then
     staged=1
 fi
 if staged_file "$SIG" "$MAX_SIG"; then
     cp "$SIG" "$TMPSIG" 2>/dev/null || true
 fi
 rm -rf "$STAGED" "$SIG"
-if [ "$staged" != 1 ]; then
+case "$staged" in
+refused)
     log "staged binary refused: not a regular file within $MAX_BIN bytes"
     exit 0
-fi
+    ;;
+0)
+    log "staged binary could not be copied for verification (is the disk full?); ignoring it"
+    exit 0
+    ;;
+esac
 
 # The release signature decides, checked by the binary already installed and
 # BEFORE anything staged executes.
