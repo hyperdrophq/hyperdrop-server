@@ -427,7 +427,7 @@ func TestCertSubjects(t *testing.T) {
 
 func TestIsPublicIPv4Boundaries(t *testing.T) {
 	for ip, want := range map[string]bool{
-		"203.0.113.10":   true, // real VPS
+		"203.0.113.7":     true, // TEST-NET-3, which the check counts as public
 		"8.8.8.8":         true,
 		"100.63.255.255":  true,  // just below CGNAT
 		"100.64.0.0":      false, // CGNAT start
