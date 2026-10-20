@@ -649,3 +649,48 @@ func TestSeedingTheAdminDropsThePasswordFromTheEnvironment(t *testing.T) {
 		t.Fatalf("admins = %v, %v", names, err)
 	}
 }
+
+// A seed file is the password the first boot reads and then removes, so the
+// password never enters the server's environment; a seed meeting a volume
+// that already has an administrator changes nothing and is removed too.
+func TestTheAdminSeedFileIsReadOnceAndRemoved(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seed := filepath.Join(dir, "admin-password.seed")
+	if err := os.WriteFile(seed, []byte(`p a\ss"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD", "")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD_FILE", seed)
+	if err := seedAdmin(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the seed is still on disk: %v", err)
+	}
+	if _, err := db.Authenticate("owner", `p a\ss"`); err != nil {
+		t.Fatalf("the seeded password does not sign in: %v", err)
+	}
+	// A reinstall over kept data: the new seed is ignored and removed.
+	if err := os.WriteFile(seed, []byte("another"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedAdmin(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the ignored seed is still on disk: %v", err)
+	}
+	if _, err := db.Authenticate("owner", "another"); err == nil {
+		t.Fatal("a seed over an existing administrator changed the password")
+	}
+	// No seed file at all: the environment's password, as before a seed.
+	if err := seedAdmin(db); err != nil {
+		t.Fatalf("no seed file: %v", err)
+	}
+}

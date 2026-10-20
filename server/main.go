@@ -1092,15 +1092,48 @@ func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string,
 }
 
 // seedAdmin bootstraps the first administrator from HYPERDROP_ADMIN_USER and
-// HYPERDROP_ADMIN_PASSWORD (EnsureAdmin ignores both once any admin exists)
-// and then drops the password from the environment: it is read once, and
-// unsetting it keeps it out of every later os.Getenv and of anything this
-// process starts. The copy the kernel shows in /proc/<pid>/environ is the one
-// the unit passed at exec, and it stays.
+// the password (EnsureAdmin ignores both once any admin exists), then lets
+// the password go. It is read once, from the file HYPERDROP_ADMIN_PASSWORD_FILE
+// names when that is set and the file exists, else from
+// HYPERDROP_ADMIN_PASSWORD.
+//
+// A seed file is removed once EnsureAdmin succeeds, so the password never
+// enters this process's environment and does not outlive the first boot on
+// disk; a volume that already has an administrator says so in the log,
+// because a password typed into a reinstall over kept data changes nothing.
+// The variable is unset either way, which keeps it out of every later
+// os.Getenv and of anything this process starts; the copy the kernel shows in
+// /proc/<pid>/environ is the one passed at exec, and it stays.
 func seedAdmin(db *metadb.DB) error {
-	err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD"))
-	os.Unsetenv("HYPERDROP_ADMIN_PASSWORD")
-	return err
+	defer os.Unsetenv("HYPERDROP_ADMIN_PASSWORD")
+	password := os.Getenv("HYPERDROP_ADMIN_PASSWORD")
+	seed := os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")
+	fromFile := false
+	if seed != "" {
+		b, err := os.ReadFile(seed)
+		switch {
+		case err == nil:
+			password, fromFile = string(b), true
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("reading the admin password seed: %w", err)
+		}
+	}
+	admins, err := db.AdminNames()
+	if err != nil {
+		return err
+	}
+	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), password); err != nil {
+		return err
+	}
+	if fromFile {
+		if len(admins) > 0 && password != "" {
+			log.Printf("admin bootstrap: %s is ignored: this volume already has an administrator, whose password is unchanged", seed)
+		}
+		if err := os.Remove(seed); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("admin bootstrap: removing %s: %v", seed, err)
+		}
+	}
+	return nil
 }
 
 // redirectToHTTPS is port 80's answer to everything but health, the
