@@ -1,8 +1,10 @@
 FROM golang:1.27-alpine AS build
 # Built from the repository root (docker build -f server/Dockerfile .): the
-# server imports the client core's pure packages through replace ../core.
+# server imports the client core's pure packages through replace ../core. A
+# core holding only those packages requires no module and has no go.sum, so the
+# pattern matches it when it exists.
 WORKDIR /src/server
-COPY core/go.mod core/go.sum /src/core/
+COPY core/go.mod core/go.su[m] /src/core/
 COPY server/go.mod server/go.sum /src/server/
 # BuildKit cache mounts keep Go's module + build caches across builds on the
 # same host, so an update recompiles only what changed (~seconds) instead of
@@ -16,6 +18,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates
 COPY --from=build /out/hyperdrop-server /usr/local/bin/hyperdrop-server
+COPY server/THIRD-PARTY-NOTICES.txt /usr/share/doc/hyperdrop-server/THIRD-PARTY-NOTICES.txt
 VOLUME /data
 EXPOSE 80 443
 ENTRYPOINT ["hyperdrop-server"]

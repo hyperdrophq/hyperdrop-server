@@ -1,0 +1,41 @@
+# Contributing
+
+Bug reports and pull requests are welcome. For anything larger than a fix, open an issue first so
+the design can be agreed before the code is written.
+
+## Checks
+
+```sh
+(cd core && go vet ./... && go test ./...)
+(cd server && go mod tidy -diff && go vet ./... && go test -race ./...)
+shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
+```
+
+Go 1.27 or newer. Every change carries a test that fails without it.
+
+## Rules a change must keep
+
+- **The wire is a contract with installed apps.** A server keeps serving every request and
+  response of a client one minor version behind it. A new route, or a field a client sends or
+  reads, is a minor version; a new response field is `omitempty` and its absence means "off". The
+  server refuses an unknown request field (`decodeRequest`), so a client never sends one to a
+  server too old to know it. See `docs/api.md` § Versioning & compatibility.
+- **A schema change must survive a rollback to the previous release.** An update path restarts
+  the previous binary when the new one does not come healthy. A change the previous release
+  ignores (a nullable column or a table no published statement names) is added at the same
+  schema stamp in `metadb/additive.go`; `TestThePreviousReleaseServesThisVolume` checks it against
+  the frozen previous release in `metadb/prevrelease`, which is generated and never edited.
+- **A new public route** owes an entry in `server/internal/api/origins.go` (which origin serves
+  it) and in `inboxcoverage_test.go` (proving a Receive Inbox stays hidden on it). Both tests fail
+  open when forgotten, which is why they walk the router.
+- **Every id and path** goes through `shareid.ValidID` and `shareid.ValidRelPath` before a query
+  or a path is composed from it. Relative paths on the wire are Unicode NFC.
+- **Rows are the truth.** Create writes the row first; a commit renames the staged part, then
+  writes the row; delete removes the rows, then the directory. A crash between the steps leaves
+  something a sweep repairs, never a row pointing at nothing it cannot explain.
+
+## Style
+
+`gofmt`, and code that reads like the code around it. Comments describe how the code works now:
+the behaviour, the contract, or a constraint the code cannot show. The history of a change belongs
+in its commit message, not in a comment.

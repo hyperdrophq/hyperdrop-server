@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: core
+        working-directory: core
+        run: go vet ./... && go test ./...
+      - name: server
+        working-directory: server
+        run: |
+          go mod tidy -diff
+          go vet ./...
+          go test -race ./...
+      - name: staticcheck
+        working-directory: server
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: govulncheck
+        working-directory: server
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  synology:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: shellcheck
+        run: shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
+      - name: build the packages
+        run: platforms/synology/build-spk.sh "$RUNNER_TEMP/spk"
