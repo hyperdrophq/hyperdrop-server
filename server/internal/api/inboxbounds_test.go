@@ -255,3 +255,21 @@ func ownerMaxFiles(t *testing.T, h http.Handler, id string) int {
 	unmarshal(t, rec, &out)
 	return out.MaxFiles
 }
+
+// A stranger's name at the byte limit that collides lands numbered, its stem
+// shortened to fit, rather than refused as a name the share cannot hold.
+func TestAnInboxNumbersACollidingNameAtTheByteLimit(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	name := strings.Repeat("a", 251) + ".pdf"
+	for i, want := range []string{name, strings.Repeat("a", 249) + " 2.pdf"} {
+		rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+name, "", "x")
+		var out struct {
+			Name string `json:"name"`
+		}
+		unmarshal(t, rec, &out)
+		if rec.Code != 201 || out.Name != want {
+			t.Fatalf("upload %d = %d %s, want 201 as %q", i, rec.Code, rec.Body, want)
+		}
+	}
+}

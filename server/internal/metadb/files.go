@@ -126,6 +126,35 @@ func (db *DB) File(shareID, path string) (f File, err error) {
 	return
 }
 
+// PathsWithPrefix answers the paths of a share's file rows, pending or
+// committed, that begin with prefix, in one walk of the share's path index:
+// how a caller numbering a name learns every candidate taken at once.
+func (db *DB) PathsWithPrefix(shareID, prefix string) (paths map[string]bool, err error) {
+	if !shareid.ValidID(shareID) {
+		return nil, ErrNotFound
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND path >= ? ORDER BY path`, shareID, prefix)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		paths = map[string]bool{}
+		for rows.Next() {
+			var p string
+			if err := rows.Scan(&p); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(p, prefix) {
+				break
+			}
+			paths[p] = true
+		}
+		return rows.Err()
+	})
+	return
+}
+
 // DeclareFile adds a pending entry (an early link) to an existing share. A
 // path that already exists keeps its slug and its bytes; only a missing path
 // gets a row.

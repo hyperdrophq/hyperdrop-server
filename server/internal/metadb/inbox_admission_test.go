@@ -130,3 +130,32 @@ func TestATextShareTakesOneReplacerOfItsFile(t *testing.T) {
 		t.Fatalf("text share holds %v, want a.txt alone", d.Files)
 	}
 }
+
+// PathsWithPrefix answers every row beginning with the prefix, pending ones
+// included, and nothing that merely sorts after it.
+func TestPathsWithPrefix(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "in", Owner: "alice", Inbox: true})
+	for _, p := range []string{"report.txt", "report 2.txt", "report 3.txt", "reporter.txt", "repo.txt", "z.txt"} {
+		if _, err := db.DeclareFile(sh.ID, p, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "report.txt", Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.PathsWithPrefix(sh.ID, "report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"report.txt", "report 2.txt", "report 3.txt", "reporter.txt"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for _, p := range want {
+		if !got[p] {
+			t.Fatalf("got %v, missing %s", got, p)
+		}
+	}
+}

@@ -209,10 +209,22 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// uploads off one staging .part.
 	by := readVisitor(r, v.ID)
 	// A row at a path holds it whatever its state: a committed file, or a
-	// pending one the owner declared.
-	held := func(path string) bool {
-		_, err := h.db.File(v.ID, path)
-		return !errors.Is(err, metadb.ErrNotFound)
+	// pending one the owner declared. Several candidates are read in one
+	// walk of the rows beginning with what they share. A read that fails
+	// holds every candidate it was asked about.
+	held := func(candidates []string) map[string]bool {
+		if len(candidates) == 1 {
+			_, err := h.db.File(v.ID, candidates[0])
+			return map[string]bool{candidates[0]: !errors.Is(err, metadb.ErrNotFound)}
+		}
+		taken, err := h.db.PathsWithPrefix(v.ID, commonPrefix(candidates))
+		if err != nil {
+			taken = map[string]bool{}
+			for _, c := range candidates {
+				taken[c] = true
+			}
+		}
+		return taken
 	}
 	chosen, release, ok := h.claims.claim(v.ID, name, held, r.ContentLength, by)
 	if !ok {

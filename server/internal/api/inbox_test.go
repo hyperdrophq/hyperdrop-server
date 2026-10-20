@@ -314,7 +314,7 @@ func TestInboxPasswordGate(t *testing.T) {
 func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
-	_, release, _ := hd.claims.claim(id, "big.bin", func(string) bool { return false }, 1000, "")
+	_, release, _ := hd.claims.claim(id, "big.bin", heldBy(func(string) bool { return false }), 1000, "")
 	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), `"incoming"`) ||
 		!strings.Contains(rec.Body.String(), `"big.bin"`) ||
@@ -497,7 +497,7 @@ func TestUploadedByIsInboxOnly(t *testing.T) {
 func TestIncomingCarriesTheSender(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
-	_, release, _ := hd.claims.claim(id, "big.bin", func(string) bool { return false }, 1000, "SENDER0123456789012345")
+	_, release, _ := hd.claims.claim(id, "big.bin", heldBy(func(string) bool { return false }), 1000, "SENDER0123456789012345")
 	defer release()
 	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	var out struct {

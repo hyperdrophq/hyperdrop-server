@@ -1,10 +1,27 @@
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"hyperdrop/server/internal/shareid"
+)
+
+// heldBy answers claim's question from a predicate on one path.
+func heldBy(pred func(string) bool) func([]string) map[string]bool {
+	return func(candidates []string) map[string]bool {
+		taken := map[string]bool{}
+		for _, c := range candidates {
+			taken[c] = pred(c)
+		}
+		return taken
+	}
+}
 
 func TestClaimRenamesCollisionsAndReleases(t *testing.T) {
 	c := newInboxClaims()
-	taken := func(p string) bool { return p == "a.jpg" }
+	taken := heldBy(func(p string) bool { return p == "a.jpg" })
 	first, releaseFirst, _ := c.claim("share1", "a.jpg", taken, 10, "sender-one")
 	if first != "a 2.jpg" {
 		t.Fatalf("first claim = %q, want a 2.jpg", first)
@@ -41,7 +58,7 @@ func TestClaimNumbersBeforeTheExtension(t *testing.T) {
 		{"archive.tar.gz", "archive.tar 2.gz"},
 		{".hidden", ".hidden 2"},
 	} {
-		got, release, _ := c.claim("share1", tc.name, func(p string) bool { return p == tc.name }, 1, "")
+		got, release, _ := c.claim("share1", tc.name, heldBy(func(p string) bool { return p == tc.name }), 1, "")
 		release()
 		if got != tc.want {
 			t.Errorf("claim(%q) over itself = %q, want %q", tc.name, got, tc.want)
@@ -49,20 +66,50 @@ func TestClaimNumbersBeforeTheExtension(t *testing.T) {
 	}
 }
 
-// A name taken past the walk's bound is refused rather than walked further:
-// a link flooded with one name costs each later upload a bounded number of
-// lookups.
+// A name taken past the walk's bound is refused rather than walked further,
+// and the walk reads the rows twice at most, the name alone and then every
+// numbered candidate at once: a link flooded with one name costs each later
+// upload two reads under the claims' lock, not one per candidate.
 func TestClaimGivesUpPastTheNameWalk(t *testing.T) {
 	c := newInboxClaims()
-	lookups := 0
-	all := func(string) bool { lookups++; return true }
+	reads, asked := 0, 0
+	all := func(candidates []string) map[string]bool {
+		reads++
+		asked += len(candidates)
+		return heldBy(func(string) bool { return true })(candidates)
+	}
 	if _, _, ok := c.claim("share1", "a.jpg", all, 1, ""); ok {
 		t.Fatal("a claim with every candidate taken succeeded")
 	}
-	if lookups != inboxNameWalk {
-		t.Fatalf("%d lookups, want %d", lookups, inboxNameWalk)
+	if reads != 2 || asked != inboxNameWalk {
+		t.Fatalf("%d reads asking about %d candidates, want 2 asking about %d", reads, asked, inboxNameWalk)
 	}
 	if in := c.incoming("share1"); len(in) != 0 {
 		t.Fatalf("a refused claim left %+v", in)
+	}
+}
+
+// A name at the byte limit is still numbered when it collides: its stem is
+// cut back on a character boundary to make room for the number, and the
+// extension stays.
+func TestClaimNumbersANameAtTheByteLimit(t *testing.T) {
+	c := newInboxClaims()
+	for _, name := range []string{
+		strings.Repeat("a", shareid.MaxNameBytes-4) + ".pdf",
+		strings.Repeat("é", (shareid.MaxNameBytes-4)/2) + "x.pdf",
+		strings.Repeat("b", shareid.MaxNameBytes),
+	} {
+		got, release, ok := c.claim("share1", name, heldBy(func(p string) bool { return p == name }), 1, "")
+		if !ok {
+			t.Fatalf("claim over a %d-byte name refused", len(name))
+		}
+		release()
+		if !shareid.ValidRelPath(got) || !utf8.ValidString(got) || !strings.Contains(got, " 2") ||
+			strings.HasSuffix(name, ".pdf") != strings.HasSuffix(got, " 2.pdf") {
+			t.Errorf("claim over a %d-byte name = %q (%d bytes)", len(name), got, len(got))
+		}
+	}
+	if got := numberedName("c."+strings.Repeat("x", shareid.MaxNameBytes-2), 2); got != "" {
+		t.Errorf("a name whose extension leaves no room = %q, want none", got)
 	}
 }
