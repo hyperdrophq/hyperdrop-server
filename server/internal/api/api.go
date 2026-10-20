@@ -1178,8 +1178,8 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Note = strings.TrimSpace(req.Note)
-		if len(req.Note) > inboxNoteLimit {
-			writeError(w, http.StatusBadRequest, "note too long (limit 500 characters)")
+		if err := inboxNoteRefusal(req.Note); err != nil {
+			writeRefusal(w, err)
 			return
 		}
 		// The caps are opt-in: 0 stays 0 (unlimited), the owner's quota

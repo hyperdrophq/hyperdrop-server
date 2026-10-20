@@ -128,3 +128,22 @@ func TestInboxRefusesNamesThatDisplayAsSomethingElse(t *testing.T) {
 		}
 	}
 }
+
+// The note's limit counts characters, as its message says: 500 letters of a
+// script whose letters take three bytes each are a note, not a refusal.
+func TestTheInboxNoteLimitCountsCharacters(t *testing.T) {
+	h := newTestAPI(t)
+	cjk := strings.Repeat("字", inboxNoteLimit)
+	id := createInbox(t, h, `{"name":"inbox","receive":true,"note":"`+cjk+`"}`)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"note":"`+cjk+`"}`); rec.Code != 200 {
+		t.Fatalf("PATCH with %d characters = %d %s", inboxNoteLimit, rec.Code, rec.Body)
+	}
+	for _, rec := range []*httptest.ResponseRecorder{
+		doReq(t, h, "POST", "/api/shares", testToken, `{"name":"inbox","receive":true,"note":"`+cjk+`x"}`),
+		doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"note":"`+cjk+`x"}`),
+	} {
+		if rec.Code != 400 {
+			t.Fatalf("one character past the limit = %d %s", rec.Code, rec.Body)
+		}
+	}
+}

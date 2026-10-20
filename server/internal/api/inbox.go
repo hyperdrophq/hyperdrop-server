@@ -23,6 +23,16 @@ import (
 // metadb.InboxMaxFiles, the bound a zero-byte file cannot slip past.
 const inboxNoteLimit = 500
 
+// inboxNoteRefusal is the 400 for a note past inboxNoteLimit characters, or
+// nil. Characters, not bytes, so a note in a script of multi-byte letters
+// gets the same 500 a Latin one does.
+func inboxNoteRefusal(note string) error {
+	if utf8.RuneCountInString(strings.TrimSpace(note)) > inboxNoteLimit {
+		return refuse(http.StatusBadRequest, "", fmt.Sprintf("note too long (limit %d characters)", inboxNoteLimit))
+	}
+	return nil
+}
+
 // visitorTTL is how long one sender's grouping token lives: long enough for a
 // slow share of many files, short enough that a shared browser does not group
 // next week's sender with this one.

@@ -4,7 +4,6 @@ import (
 	"log"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -163,8 +162,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
-	if req.Note != nil && len(strings.TrimSpace(*req.Note)) > inboxNoteLimit {
-		return shareView{}, refuse(http.StatusBadRequest, "", "note too long (limit 500 characters)")
+	if req.Note != nil {
+		if err := inboxNoteRefusal(*req.Note); err != nil {
+			return shareView{}, err
+		}
 	}
 	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
 		return shareView{}, refuse(http.StatusBadRequest, "", "entry must be a relative path inside the share")
