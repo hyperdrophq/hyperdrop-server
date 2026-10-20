@@ -143,12 +143,21 @@ func (h *handler) visitorHash(parts ...string) [32]byte {
 // Every cookie of the name is tried, for the reason validAccess gives: a
 // browser sends a same-named cookie from a sibling server too.
 func (h *handler) visitorToken(r *http.Request) [32]byte {
-	for _, c := range r.CookiesNamed(visitorCookie) {
-		if validVisitor(c.Value) {
-			return h.visitorHash("cookie", c.Value)
-		}
+	if tok, ok := h.cookieToken(r); ok {
+		return tok
 	}
 	return h.visitorHash("ipua", clientIP(r), r.UserAgent())
+}
+
+// cookieToken is the request's hd_visitor cookie as a visitor token, when one
+// arrives in the minted shape.
+func (h *handler) cookieToken(r *http.Request) ([32]byte, bool) {
+	for _, c := range r.CookiesNamed(visitorCookie) {
+		if validVisitor(c.Value) {
+			return h.visitorHash("cookie", c.Value), true
+		}
+	}
+	return [32]byte{}, false
 }
 
 // mintVisitor is visitorToken for a PAGE response: a request carrying no
@@ -156,10 +165,8 @@ func (h *handler) visitorToken(r *http.Request) [32]byte {
 // payload request the page leads to is the same visitor. A request already
 // carrying one keeps it.
 func (h *handler) mintVisitor(w http.ResponseWriter, r *http.Request) [32]byte {
-	for _, c := range r.CookiesNamed(visitorCookie) {
-		if validVisitor(c.Value) {
-			return h.visitorHash("cookie", c.Value)
-		}
+	if tok, ok := h.cookieToken(r); ok {
+		return tok
 	}
 	v := h.setGroupingCookie(w, r, visitorCookie, "/", h.origins().CookieDomain(), visitorCookieTTL)
 	if v == "" {
