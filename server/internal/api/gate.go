@@ -113,12 +113,7 @@ func unlockNext(raw, id, fallback string) string {
 		!shareRoute(u.Path, id) {
 		return fallback
 	}
-	out := url.URL{Path: u.Path, RawPath: u.RawPath}
-	if q, err := url.ParseQuery(u.RawQuery); err == nil {
-		q.Del("pw")
-		out.RawQuery = q.Encode()
-	}
-	return out.String()
+	return withoutPassword(u)
 }
 
 // shareRoute reports whether p is an address of share id on one of the public
@@ -136,8 +131,8 @@ func shareRoute(p, id string) bool {
 	return false
 }
 
-// withoutPassword is the request's own address with `pw` taken out of its
-// query.
+// withoutPassword is u's path and query, re-serialized, with `pw` taken out
+// of the query.
 func withoutPassword(u *url.URL) string {
 	out := url.URL{Path: u.Path, RawPath: u.RawPath}
 	q := u.Query()
