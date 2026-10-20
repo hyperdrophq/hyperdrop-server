@@ -95,7 +95,7 @@ var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 // point at: not private, loopback, link-local, multicast, unspecified,
 // this-network (0.0.0.0/8), class E (240.0.0.0/4, broadcast included) or
 // CGNAT (100.64.0.0/10). An IPv4-mapped IPv6 address is not IPv4 here. Keep
-// in agreement with core/provision's IsPublicIPv4.
+// in agreement with core/ipaddr's IsPublicIPv4.
 func IsPublicIPv4(ip netip.Addr) bool {
 	if !ip.Is4() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
 		ip.IsMulticast() || ip.IsUnspecified() || cgnat.Contains(ip) {

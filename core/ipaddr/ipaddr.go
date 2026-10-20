@@ -20,7 +20,8 @@ func IsPublicIPv4(host string) bool {
 	// Ranges the stdlib predicates miss: 0.0.0.0/8 (this-network) and class E
 	// 240.0.0.0/4 incl. broadcast. Keep in agreement with server/main.go
 	// isPublicIPv4 (testdata/public-ipv4.json holds the shared vectors both
-	// are tested against).
+	// are tested against; the server tests its copy in server/testdata,
+	// which is edited with it).
 	if v4 := addr.As4(); v4[0] == 0 || v4[0] >= 240 {
 		return false
 	}
