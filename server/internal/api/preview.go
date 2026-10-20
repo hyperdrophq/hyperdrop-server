@@ -38,7 +38,11 @@ import (
 var unfurlerUAs = []string{
 	"telegrambot", "slackbot", "discordbot", "facebookexternalhit", "twitterbot",
 	"whatsapp", "linkedinbot", "skypeuripreview", "iframely", "redditbot",
-	"vkshare", "mastodon", "bluesky", "cardyb", "embedly", "pinterest",
+	"vkshare", "mastodon", "bluesky", "cardyb", "embedly",
+	// Pinterest's crawlers, never bare "pinterest": its in-app browser adds
+	// [Pinterest/iOS] or [Pinterest/Android] to an ordinary browser's agent,
+	// and a person opening a link there must get the file, not the card.
+	"pinterestbot", "pinterest/0.",
 	"google-pagerenderer", "applebot", "signal-desktop", "nuzzel", "quora link preview",
 }
 
