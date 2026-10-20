@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func speedTestReq(t *testing.T, h http.Handler, token string, body io.Reader) *httptest.ResponseRecorder {
@@ -126,5 +127,36 @@ func TestSpeedTestRunsOneAtATime(t *testing.T) {
 	pw.Close()
 	if first := <-done; first.Code != 200 {
 		t.Fatalf("first speedtest = %d: %s", first.Code, first.Body)
+	}
+}
+
+// One probe holds the server's one slot for at most its time limit: a body
+// that stops arriving is cut off with a fixed message (never the network
+// error's own text), and the next probe gets the slot.
+func TestASpeedTestThatStallsGivesTheSlotBack(t *testing.T) {
+	hd := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
+	hd.speedTestTimeout = 200 * time.Millisecond
+	srv := httptest.NewServer(hd.routes())
+	defer srv.Close()
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	go pw.Write([]byte("x")) // one byte, then nothing
+	req, _ := http.NewRequest("POST", srv.URL+"/api/speedtest", pr)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	start := time.Now()
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 400 || time.Since(start) > 10*time.Second {
+		t.Fatalf("stalled probe = %d %s after %v, want 400 within the limit", res.StatusCode, body, time.Since(start))
+	}
+	if strings.Contains(string(body), "timeout") || strings.Contains(string(body), "i/o") {
+		t.Fatalf("the answer carries the network error: %s", body)
+	}
+	if rec := speedTestReq(t, hd.routes(), testToken, strings.NewReader("abc")); rec.Code != 200 {
+		t.Fatalf("the next probe = %d %s, want the slot back", rec.Code, rec.Body)
 	}
 }

@@ -69,8 +69,10 @@ type handler struct {
 	// about to change a share can be told someone is pulling it right now.
 	dl *downloads
 	// speedTestBusy holds the one upload-probe slot (speedtest.go): two
-	// probes at once would measure each other.
-	speedTestBusy atomic.Bool
+	// probes at once would measure each other. speedTestTimeout overrides
+	// how long one probe may hold it, in tests.
+	speedTestBusy    atomic.Bool
+	speedTestTimeout time.Duration
 	// watch is the long-poll surface behind the app's live share list: what
 	// woke, what changed, and how many connections one account may park. Four
 	// fields that only ever move together, and only watch.go and

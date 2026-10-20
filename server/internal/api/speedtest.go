@@ -11,6 +11,12 @@ import (
 // for a few seconds and stops; the cap is what bounds a client that does not.
 const speedTestMaxBytes = 64 << 20
 
+// speedTestMaxTime bounds how long one probe may hold the server's one slot.
+// The server sets no body read timeout (uploads run for many minutes), so
+// without it a client trickling a byte now and then would keep every other
+// account's probe answering speedtest-busy for as long as it liked.
+const speedTestMaxTime = 30 * time.Second
+
 // speedTest is the upload speed probe: a signed-in client streams bytes at
 // this route and the server counts and discards them, so the client can
 // measure the path its uploads take without minting a share, charging a
@@ -26,6 +32,15 @@ func (h *handler) speedTest(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.speedTestBusy.Store(false)
 	start := time.Now()
+	limit := speedTestMaxTime
+	if h.speedTestTimeout > 0 {
+		limit = h.speedTestTimeout
+	}
+	if err := http.NewResponseController(w).SetReadDeadline(start.Add(limit)); err != nil {
+		// A connection that cannot take a deadline has its body closed instead.
+		stop := time.AfterFunc(limit, func() { r.Body.Close() })
+		defer stop.Stop()
+	}
 	n, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, speedTestMaxBytes))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -34,7 +49,7 @@ func (h *handler) speedTest(w http.ResponseWriter, r *http.Request) {
 				"a speed test body is capped at 64 MB")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "speed test body could not be read: "+err.Error())
+		writeError(w, http.StatusBadRequest, "the speed test body stopped arriving or took longer than 30 seconds")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
