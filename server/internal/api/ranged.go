@@ -130,7 +130,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 		h.writeUploadDone(w, entry)
 		return
 	}
-	finish := func(commit func() (sharefs.Committed, error)) {
+	finish := func(commit func(sharefs.Record) (sharefs.Committed, error)) {
 		entry, err := func() (metadb.File, error) {
 			// Deferred, so a panic recovered by net/http never leaves the
 			// mark set and every later chunk of this upload refused.
@@ -167,7 +167,7 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 			writeRefusal(w, err)
 			return
 		}
-		finish(func() (sharefs.Committed, error) { return h.fs.Commit(p.id, p.rel, 0) })
+		finish(func(record sharefs.Record) (sharefs.Committed, error) { return h.fs.Commit(p.id, p.rel, 0, record) })
 		return
 	}
 	// Every chunk re-admits the declared total against the quota, and its
@@ -209,7 +209,9 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p rangedP
 	case err != nil:
 		writeRefusal(w, err)
 	case st.Complete:
-		finish(func() (sharefs.Committed, error) { return h.fs.CommitRanged(p.id, p.rel, total, p.session) })
+		finish(func(record sharefs.Record) (sharefs.Committed, error) {
+			return h.fs.CommitRanged(p.id, p.rel, total, p.session, record)
+		})
 	default:
 		writeJSON(w, http.StatusAccepted, map[string]any{"missing": st.Missing})
 	}

@@ -22,6 +22,7 @@ const (
 	partHashExt    = ".hash"
 	partSessionExt = ".session"
 	partRangesExt  = ".ranges"
+	partPrevExt    = ".prev"
 	secretFileName = "secret"
 
 	// SidecarMaxBytes bounds one thumbnail or poster on the way in.

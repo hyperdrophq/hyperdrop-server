@@ -27,9 +27,9 @@ func TestInboxFileCapCountsPendingToCommittedTransitions(t *testing.T) {
 					t.Fatalf("cap must refuse pending %s: %v", path, err)
 				}
 			}
-			// Replacing a committed file consumes no extra slot, and owners bypass the link cap.
-			if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "a", Size: 1, Anonymous: true}); err != nil {
-				t.Fatal(err)
+			// A stranger never replaces a committed file, and owners bypass the link cap.
+			if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "a", Size: 1, Anonymous: true}); !errors.Is(err, ErrPathTaken) {
+				t.Fatalf("anonymous commit over a committed file = %v, want ErrPathTaken", err)
 			}
 			commit(t, db, sh.ID, "owner", 1)
 		})

@@ -323,11 +323,12 @@ func sharePaths(t *testing.T, h http.Handler, token, id string) []string {
 	return paths
 }
 
-// An overwrite the row refuses takes the path with it. The rename has
-// already replaced the old bytes by then, so leaving the old row would
-// publish a link to a file that is not there. Lower the quota while the final
-// chunk is read, after its admission check, to exercise commit-time enforcement.
-func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
+// An overwrite the row refuses leaves the previous version served as it
+// was: the file layer keeps the old bytes linked beside the new ones until
+// the row decides, and puts them back when it refuses. Lower the quota while
+// the final chunk is read, after its admission check, to exercise
+// commit-time enforcement.
+func TestARefusedOverwriteKeepsThePreviousVersion(t *testing.T) {
 	h, db, b := newMultiUserAPI(t)
 	alice := seedUser(t, db, "alice")
 	id := createShareAs(t, h, alice, `{"name":"alices"}`)
@@ -354,11 +355,74 @@ func TestARefusedOverwriteRemovesThePathItReplaced(t *testing.T) {
 	if rec.Code != 507 || errCode(t, rec.Body.String()) != "quota" {
 		t.Fatalf("overwrite past the owner's quota = %d %s, want 507 quota", rec.Code, rec.Body)
 	}
-	if paths := sharePaths(t, h, alice, id); len(paths) != 0 {
-		t.Errorf("share still lists %v: the bytes behind a.txt are gone", paths)
+	if paths := sharePaths(t, h, alice, id); len(paths) != 1 || paths[0] != "a.txt" {
+		t.Errorf("share lists %v, want the previous a.txt", paths)
 	}
-	if _, err := b.FS.Stat(id, "a.txt"); !errors.Is(err, sharefs.ErrNotFound) {
-		t.Errorf("bytes for the refused overwrite = %v, want ErrNotFound", err)
+	f, err := b.DB.File(id, "a.txt")
+	if err != nil || f.Size != 3 {
+		t.Fatalf("row after the refusal = %+v, %v, want the previous 3 bytes", f, err)
+	}
+	fh, _, err := b.FS.Open(id, "a.txt")
+	if err != nil {
+		t.Fatalf("bytes after the refusal: %v", err)
+	}
+	defer fh.Close()
+	if data, _ := io.ReadAll(fh); string(data) != "abc" {
+		t.Fatalf("a.txt holds %q after the refusal, want the previous abc", data)
+	}
+}
+
+// The common way to that refusal involves no admin: an overwrite admitted
+// against the usage of its moment is refused at commit because another
+// upload of the same account committed meanwhile. The path keeps its
+// previous version.
+func TestAnOverwriteRefusedByAParallelUploadKeepsThePreviousVersion(t *testing.T) {
+	h, db, b := newMultiUserAPI(t)
+	quota := int64(100)
+	if _, err := db.CreateUser("guest", "guest-pw", metadb.RoleUser, metadb.Settings{QuotaBytes: &quota}); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := db.MintToken("guest", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := createShareAs(t, h, tok, `{"name":"s"}`)
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/a.txt", tok, strings.Repeat("A", 40)); rec.Code != 201 {
+		t.Fatalf("seed = %d %s", rec.Code, rec.Body)
+	}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	done := make(chan *httptest.ResponseRecorder)
+	go func() {
+		req := httptest.NewRequest("PUT", "/api/shares/"+id+"/files/a.txt",
+			&inboxHeldBody{Reader: strings.NewReader(strings.Repeat("B", 60)), entered: entered, release: release})
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Upload-Offset", "0")
+		req.Header.Set("Upload-Total", "60")
+		req.Header.Set("Upload-Session", "sess-overwrite")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		done <- rec
+	}()
+	<-entered // admitted against 40 used: 40 - 40 + 60 <= 100
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/b.txt", tok, strings.Repeat("C", 50)); rec.Code != 201 {
+		t.Fatalf("parallel upload = %d %s", rec.Code, rec.Body)
+	}
+	close(release)
+	if rec := <-done; rec.Code != 507 {
+		t.Fatalf("overwrite = %d %s, want 507 at commit (90 - 40 + 60 > 100)", rec.Code, rec.Body)
+	}
+	f, err := b.DB.File(id, "a.txt")
+	if err != nil || f.Size != 40 {
+		t.Fatalf("a.txt row = %+v, %v, want the previous 40 bytes", f, err)
+	}
+	fh, _, err := b.FS.Open(id, "a.txt")
+	if err != nil {
+		t.Fatalf("a.txt bytes: %v", err)
+	}
+	defer fh.Close()
+	if data, _ := io.ReadAll(fh); string(data) != strings.Repeat("A", 40) {
+		t.Fatalf("a.txt holds %q", data)
 	}
 }
 

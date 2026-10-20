@@ -62,7 +62,7 @@ func TestRangesInAnyOrderCompleteThePart(t *testing.T) {
 	if !st.Complete || st.Received != 30 {
 		t.Fatalf("after the middle: %+v", st)
 	}
-	c, err := f.CommitRanged(testID, "big.bin", 30, "s1")
+	c, err := f.CommitRanged(testID, "big.bin", 30, "s1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestParallelRangesAllLand(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("%d chunks saw the upload complete, want exactly the last one", n)
 	}
-	c, err := f.CommitRanged(testID, "big.bin", int64(len(data)), "s1")
+	c, err := f.CommitRanged(testID, "big.bin", int64(len(data)), "s1", nil)
 	if err != nil || c.SHA256 != sum(data) {
 		t.Fatalf("commit %+v %v", c, err)
 	}
@@ -124,7 +124,7 @@ func TestAnOverlappingRangeRewritesTheSameBytes(t *testing.T) {
 	if !st.Complete || st.Received != 20 {
 		t.Fatalf("%+v", st)
 	}
-	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1"); err != nil || c.SHA256 != sum(data) {
+	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil); err != nil || c.SHA256 != sum(data) {
 		t.Fatalf("commit %+v %v", c, err)
 	}
 }
@@ -208,7 +208,7 @@ func TestARangeIsRecordedOnlyAfterItsBytesSync(t *testing.T) {
 	if st := write(t, f, data, Range{10, 20}, "s1"); !st.Complete {
 		t.Fatalf("after the retry: %+v", st)
 	}
-	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1"); err != nil || c.SHA256 != sum(data) {
+	if c, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil); err != nil || c.SHA256 != sum(data) {
 		t.Fatalf("commit %+v %v", c, err)
 	}
 }
@@ -217,10 +217,10 @@ func TestCommitRangedRefusesAPartWithGaps(t *testing.T) {
 	f := openTest(t)
 	data := payload(20)
 	write(t, f, data, Range{0, 10}, "s1")
-	if _, err := f.CommitRanged(testID, "big.bin", 20, "s1"); !errors.Is(err, ErrBadRequest) {
+	if _, err := f.CommitRanged(testID, "big.bin", 20, "s1", nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("err = %v, want a bad request", err)
 	}
-	if _, err := f.CommitRanged(testID, "big.bin", 20, "other"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.CommitRanged(testID, "big.bin", 20, "other", nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("another session's commit: err = %v, want not found", err)
 	}
 }
@@ -406,7 +406,7 @@ func TestCommitRefusesARangedPart(t *testing.T) {
 	f := openTest(t)
 	data := payload(20)
 	write(t, f, data, Range{10, 20}, "s1")
-	if _, err := f.Commit(testID, "big.bin", 20); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Commit(testID, "big.bin", 20, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Commit of a ranged part = %v, want ErrNotFound", err)
 	}
 	if st, ok := f.PartRanges(testID, "big.bin", "s1"); !ok || st.Received != 10 {

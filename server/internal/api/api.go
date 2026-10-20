@@ -1364,47 +1364,48 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 
 // commitUpload commits a sequentially staged part of size bytes (see commitWith).
 func (h *handler) commitUpload(id, rel string, size int64, session string, anonymous bool) (metadb.File, error) {
-	return h.commitWith(id, rel, session, anonymous, func() (sharefs.Committed, error) {
-		return h.fs.Commit(id, rel, size)
+	return h.commitWith(id, rel, session, anonymous, func(record sharefs.Record) (sharefs.Committed, error) {
+		return h.fs.Commit(id, rel, size, record)
 	})
 }
 
 // commitWith is the second half of every upload whose bytes are staged:
 // commit renames the staged part into files/ (Commit for a sequential part,
-// CommitRanged for a ranged one), then the row is written. The rename comes
-// first because a crash between leaves a pending row and a file nothing
-// serves, which the client's retry overwrites and the stalled sweep removes;
-// the other order would leave a committed row naming bytes that are not
-// there. A row the database refuses (quota, cap, a closed inbox) takes its
-// bytes with it.
-func (h *handler) commitWith(id, rel, session string, anonymous bool, commit func() (sharefs.Committed, error)) (metadb.File, error) {
-	// What the path held before the rename replaces it. The row does not
-	// change until CommitFile, so reading it here or after is the same
-	// answer, and here it is one bounded read on the way past.
-	before, beforeErr := h.db.File(id, rel)
-	c, err := commit()
-	if err != nil {
+// CommitRanged for a ranged one) and writes the row through record, under
+// the path's lock. The rename comes first because a crash between leaves a
+// pending row and a file nothing serves, which the client's retry
+// overwrites and the stalled sweep removes; the other order would leave a
+// committed row naming bytes that are not there. A row the database refuses
+// (quota, cap, a closed inbox) takes its bytes with it, and the file layer
+// puts back what the path held, so a refused overwrite leaves the previous
+// version served as it was.
+func (h *handler) commitWith(id, rel, session string, anonymous bool, commit func(sharefs.Record) (sharefs.Committed, error)) (metadb.File, error) {
+	var f metadb.File
+	refused := false
+	c, err := commit(func(c sharefs.Committed) error {
+		var err error
+		f, err = h.db.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
+			Mime: c.Mime, UploadSession: session, Anonymous: anonymous})
+		refused = err != nil
+		return err
+	})
+	switch {
+	case refused:
+		// On a filesystem without hard links the previous bytes went with
+		// the refused ones, and a link must never serve a path whose file
+		// is gone, so a committed row for it goes too.
+		if before, err := h.db.File(id, rel); err == nil && !before.Pending {
+			if _, err := h.fs.Stat(id, rel); errors.Is(err, sharefs.ErrNotFound) {
+				_, _, _ = h.db.RemoveFiles(id, []string{rel})
+			}
+		}
+		return metadb.File{}, err
+	case err != nil:
 		// A path the filesystem refuses can never commit, so its part is
 		// not resume state.
 		if errors.Is(err, sharefs.ErrBadPath) {
 			h.fs.Discard(id, rel)
 		}
-		return metadb.File{}, err
-	}
-	f, err := h.db.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
-		Mime: c.Mime, UploadSession: session, Anonymous: anonymous})
-	if err != nil {
-		// The rename has already replaced whatever the path held, so the
-		// bytes the row refused go, and a COMMITTED row for that path goes
-		// with them: a link must never serve a path whose file is gone.
-		// The accepted race is the cost of that rule. The advisory check
-		// refuses the ordinary refusals before a byte is staged, but a
-		// quota lowered while an overwrite is in flight takes the path's
-		// previous bytes with the upload that was replacing them.
-		if beforeErr == nil && !before.Pending {
-			_, _, _ = h.db.RemoveFiles(id, []string{rel})
-		}
-		_ = h.fs.RemoveFile(id, rel)
 		return metadb.File{}, err
 	}
 	h.fs.ConsumeReservation(id, c.Size)

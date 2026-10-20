@@ -236,7 +236,7 @@ func TestRemoveShareDoesNotWaitBehindACopy(t *testing.T) {
 	if err := <-wrote; err != nil {
 		t.Logf("the copy into the deleted share answered %v", err)
 	}
-	if _, err := f.Commit(testID, "a", -1); !errors.Is(err, ErrNotFound) {
+	if _, err := f.Commit(testID, "a", -1, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("commit after the delete: %v", err)
 	}
 	if exists(shareDir(f, testID)) {

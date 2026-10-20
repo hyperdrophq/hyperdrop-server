@@ -39,12 +39,12 @@ func TestAShareWithRowsAndNoDirectoryReadsAsEmpty(t *testing.T) {
 func TestARetriedCommitReplacesAStrayFile(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a", "first attempt")
-	if _, err := f.Commit(testID, "a", -1); err != nil {
+	if _, err := f.Commit(testID, "a", -1, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The row was never written; the client retries with the same bytes.
 	stage(t, f, testID, "a", "first attempt")
-	c, err := f.Commit(testID, "a", -1)
+	c, err := f.Commit(testID, "a", -1, nil)
 	if err != nil || c.SHA256 != sha256Hex("first attempt") {
 		t.Fatalf("retry: %+v, %v", c, err)
 	}
@@ -68,7 +68,7 @@ func TestARetriedCommitReplacesAStrayFile(t *testing.T) {
 func TestAnOrphanDirectoryIsRemovedAtBoot(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a", "x")
-	if _, err := f.Commit(testID, "a", -1); err != nil {
+	if _, err := f.Commit(testID, "a", -1, nil); err != nil {
 		t.Fatal(err)
 	}
 	backdate(t, shareDir(f, testID), 2*DefaultAbandonedUpload)
@@ -86,7 +86,7 @@ func TestAnOrphanDirectoryIsRemovedAtBoot(t *testing.T) {
 func TestNothingButStoredFilesLivesUnderFiles(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "d/a", "x")
-	if _, err := f.Commit(testID, "d/a", -1); err != nil {
+	if _, err := f.Commit(testID, "d/a", -1, nil); err != nil {
 		t.Fatal(err)
 	}
 	h := sha256Hex("y")

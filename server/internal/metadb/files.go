@@ -194,6 +194,12 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		}
 		var oldSize int64
 		if !newPath && !old.Pending {
+			// An inbox is blind: a stranger's upload never replaces a file,
+			// whoever committed it. The name claim keeps senders apart; this
+			// is what holds against the owner's own upload of the same name.
+			if in.Anonymous {
+				return pathTaken(in.Path)
+			}
 			oldSize = old.Size
 		}
 		if err := checkLimits(tx, h, in, oldSize, newPath || old.Pending); err != nil {

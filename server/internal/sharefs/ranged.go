@@ -196,11 +196,12 @@ func (f *FS) PartRanges(id, rel, session string) (RangeState, bool) {
 }
 
 // CommitRanged commits rel's ranged part the way Commit commits a
-// sequential one, once every byte of total is recorded under session. The
+// sequential one, record included, once every byte of total is recorded
+// under session. The
 // hash is one read of the assembled part. ErrNotFound when no ranged part of
 // that session and total is staged (a sibling chunk committed it first, or
 // it was swept); ErrBadRequest while ranges are missing.
-func (f *FS) CommitRanged(id, rel string, total int64, session string) (Committed, error) {
+func (f *FS) CommitRanged(id, rel string, total int64, session string, record Record) (Committed, error) {
 	if f.ReadOnly() {
 		return Committed{}, ErrReadOnly
 	}
@@ -223,5 +224,5 @@ func (f *FS) CommitRanged(id, rel string, total int64, session string) (Committe
 	if m := missingRanges(st.Have, total); len(m) > 0 {
 		return Committed{}, fmt.Errorf("%w: %d byte ranges still missing", ErrBadRequest, len(m))
 	}
-	return f.commitPart(root, rel, total)
+	return f.commitPart(root, rel, total, record)
 }

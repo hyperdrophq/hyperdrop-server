@@ -215,6 +215,11 @@ func (p *Pass) removeShares(ids []string, del func(id string) (bool, error)) (in
 // neither a part nor a file has nothing staged to clear: the client that
 // declared it may not have sent a byte yet, its slug may already be in a
 // link, and expiry and the empty sweep own it.
+//
+// The candidates are a snapshot, so the removal re-checks under the path's
+// lock that the row is still pending and its part still quiet: an upload
+// resumed or committed since (a commit renames and writes its row under
+// that lock) keeps its bytes.
 func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 	window := p.FS.AbandonedUploadWindow()
 	refs, err := p.DB.PendingFiles(now.Add(-window))
@@ -235,8 +240,18 @@ func (p *Pass) sweepStalled(now time.Time) (parts, rows int, err error) {
 		// The file goes before the row: a removal that fails leaves the row
 		// for the next pass to try again, where dropping the row first would
 		// strand the bytes with nothing naming them.
-		if err := p.FS.RemoveFile(ref.ShareID, ref.Path); err != nil {
+		removed, err := p.FS.RemoveFileIf(ref.ShareID, ref.Path, func() bool {
+			if f, err := p.DB.File(ref.ShareID, ref.Path); err != nil || !f.Pending {
+				return false
+			}
+			age, ok := p.FS.PartAge(ref.ShareID, ref.Path)
+			return !ok || age >= window
+		})
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", ref.ShareID, ref.Path, err))
+			continue
+		}
+		if !removed {
 			continue
 		}
 		if staged {

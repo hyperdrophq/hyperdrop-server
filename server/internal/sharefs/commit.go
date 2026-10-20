@@ -23,6 +23,13 @@ type Committed struct {
 	Mime   string
 }
 
+// Record writes the row for a part Commit has just renamed into files/. It
+// runs under the path's lock, so nothing else at that path (another commit,
+// a removal, the stalled sweep) lands between the bytes and their row. An
+// error it returns is the row refusing the bytes: they go, and whatever the
+// path held before is put back.
+type Record func(Committed) error
+
 // hashPart reads the staged part once and returns its SHA-256, for a part
 // whose digest sidecar is missing or stale.
 func hashPart(r *os.Root, rel string) (string, error) {
@@ -47,9 +54,12 @@ func sha256Of(r io.Reader) (string, error) {
 // the digest sidecar when it covers the whole part and from one read of the
 // part otherwise, the type is sniffed from the part, and the part is renamed
 // into files/ with its parents created. The rename replaces an earlier file
-// at the same path atomically. The caller records the row afterwards; a
-// crash between leaves a pending row and a file nothing serves, which the
-// client's retry overwrites and the stalled sweep removes.
+// at the same path atomically, and record (when set) then writes the row
+// under the same lock. The earlier file stays linked beside the new one
+// until the row is written, so a refused row restores it rather than leaving
+// the path with no bytes. A crash between the rename and the row leaves a
+// pending row and a file nothing serves, which the client's retry
+// overwrites and the stalled sweep removes.
 //
 // expect is the size the caller was promised, and a part that differs is
 // refused with ErrBadRequest and left staged, so a truncated transfer is
@@ -57,7 +67,7 @@ func sha256Of(r io.Reader) (string, error) {
 // landed. A negative expect skips the check, for the callers that have no
 // declared size to hold the part to. A ranged part (CommitRanged's) answers
 // ErrNotFound: no sequential part is staged.
-func (f *FS) Commit(id, rel string, expect int64) (Committed, error) {
+func (f *FS) Commit(id, rel string, expect int64, record Record) (Committed, error) {
 	if f.ReadOnly() {
 		return Committed{}, ErrReadOnly
 	}
@@ -78,12 +88,12 @@ func (f *FS) Commit(id, rel string, expect int64) (Committed, error) {
 	if hasRangesSidecar(root, rel) {
 		return Committed{}, ErrNotFound
 	}
-	return f.commitPart(root, rel, expect)
+	return f.commitPart(root, rel, expect, record)
 }
 
 // commitPart is Commit's work on an open root, with the path locked
 // exclusively by the caller.
-func (f *FS) commitPart(root *os.Root, rel string, expect int64) (Committed, error) {
+func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) (Committed, error) {
 	part := partRel(rel)
 	fi, err := root.Stat(part)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -111,12 +121,31 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64) (Committed, err
 	if err := root.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return Committed{}, pathErr(err)
 	}
+	// A hard link keeps the earlier bytes while the rename replaces the
+	// path, so the path is never without a file. A filesystem without hard
+	// links commits without the fallback.
+	prev := part + partPrevExt
+	root.Remove(prev)
+	kept := record != nil && root.Link(final, prev) == nil
 	if err := root.Rename(part, final); err != nil {
+		root.Remove(prev)
 		return Committed{}, pathErr(err)
 	}
 	root.Remove(part + partHashExt)
 	root.Remove(part + partSessionExt)
 	root.Remove(part + partRangesExt)
+	if record == nil {
+		return c, nil
+	}
+	if err := record(c); err != nil {
+		if !kept || root.Rename(prev, final) != nil {
+			root.Remove(final)
+			pruneEmptyParents(root, rel)
+		}
+		root.Remove(prev)
+		return Committed{}, err
+	}
+	root.Remove(prev)
 	return c, nil
 }
 
@@ -195,7 +224,7 @@ func (f *FS) CopyFile(fromID, fromRel, toID, toRel string) (int64, error) {
 		f.Discard(toID, toRel)
 		return 0, fmt.Errorf("%w: copied %d of %d bytes", ErrBadRequest, n, fi.Size())
 	}
-	if _, err := f.Commit(toID, toRel, fi.Size()); err != nil {
+	if _, err := f.Commit(toID, toRel, fi.Size(), nil); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -215,25 +244,38 @@ func pruneEmptyParents(r *os.Root, rel string) {
 // emptied parents. Absent is fine: rows are the truth, and the caller has
 // already removed the row.
 func (f *FS) RemoveFile(id, rel string) error {
+	_, err := f.RemoveFileIf(id, rel, nil)
+	return err
+}
+
+// RemoveFileIf is RemoveFile for a caller deciding from a snapshot: cond,
+// when set, runs under the path's lock and the removal goes ahead only if it
+// still answers true. A commit writes its row under the same lock, so cond
+// sees either no commit of rel or the whole of one. It answers whether the
+// removal ran.
+func (f *FS) RemoveFileIf(id, rel string, cond func() bool) (bool, error) {
 	if !shareid.ValidRelPath(rel) {
-		return ErrBadPath
+		return false, ErrBadPath
 	}
 	unlock := f.lockPath(id, rel)
 	defer unlock()
+	if cond != nil && !cond() {
+		return false, nil
+	}
 	root, err := f.root(id)
 	if errors.Is(err, ErrNotFound) {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer root.Close()
 	if err := root.Remove(fileRel(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return false, err
 	}
 	removePart(root, rel)
 	pruneEmptyParents(root, rel)
-	return nil
+	return true, nil
 }
 
 // Rename moves a stored file or a whole subtree from one relpath to

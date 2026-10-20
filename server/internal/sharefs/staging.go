@@ -36,6 +36,7 @@ func removePart(r *os.Root, rel string) {
 	r.Remove(p + partHashExt)
 	r.Remove(p + partSessionExt)
 	r.Remove(p + partRangesExt)
+	r.Remove(p + partPrevExt)
 }
 
 // stagePart holds the share lock in shared mode for exactly the steps that can recreate
