@@ -338,7 +338,7 @@ func TestARenameIsVisibleToSearchAndWakesTheWatcher(t *testing.T) {
 		t.Error("a rename did not wake the change watcher")
 	}
 
-	page, err := b.DB.List(metadb.ListQuery{Name: "zebra", Limit: 10})
+	page, err := b.DB.List(metadb.ListQuery{Owner: metadb.DefaultAdminName, Name: "zebra", Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

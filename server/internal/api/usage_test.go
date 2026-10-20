@@ -89,7 +89,7 @@ func TestCreateShareWithReservation(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "not enough space") {
 		t.Fatalf("message: %s", rec.Body.String())
 	}
-	page, _ := b.DB.List(metadb.ListQuery{})
+	page, _ := b.DB.List(metadb.ListQuery{Owner: metadb.DefaultAdminName})
 	if len(page.Shares) != 1 {
 		t.Fatalf("rejected share must be deleted, have %d", len(page.Shares))
 	}

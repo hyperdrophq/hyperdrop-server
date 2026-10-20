@@ -58,10 +58,32 @@ func TestListPagesNewestFirstWithinOwnerAndKind(t *testing.T) {
 	if p.Total != wantTotal || p.TotalBytes != wantBytes {
 		t.Fatalf("total=%d bytes=%d, want %d %d", p.Total, p.TotalBytes, wantTotal, wantBytes)
 	}
-	all, _ := db.List(ListQuery{Limit: 100})
-	inboxes, _ := db.List(ListQuery{Kind: "receive", Limit: 100})
-	if all.Total+inboxes.Total != 40 {
-		t.Fatalf("all %d + inboxes %d != 40", all.Total, inboxes.Total)
+	sum := 0
+	for _, owner := range []string{"alice", "bob"} {
+		for _, kind := range []string{"", "receive"} {
+			p, err := db.List(ListQuery{Owner: owner, Kind: kind, Limit: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum += p.Total
+		}
+	}
+	if sum != 40 {
+		t.Fatalf("shares and inboxes of both owners = %d, want 40", sum)
+	}
+}
+
+// TestListRefusesAQueryNamingNoOwner pins that every listing is one
+// account's: no query reads every owner's shares, and a kind the store does
+// not know is refused rather than read as "shares".
+func TestListRefusesAQueryNamingNoOwner(t *testing.T) {
+	db := openTest(t)
+	seedListing(t, db, 5)
+	if _, err := db.List(ListQuery{}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("no owner: %v", err)
+	}
+	if _, err := db.List(ListQuery{Owner: "alice", Kind: "recieve"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("unknown kind: %v", err)
 	}
 }
 
@@ -99,7 +121,7 @@ func TestListOffsetAndCursorWalksAgree(t *testing.T) {
 	if len(byOffset) == 0 || fmt.Sprint(byOffset) != fmt.Sprint(byCursor) {
 		t.Fatalf("offset walk %v\ncursor walk %v", byOffset, byCursor)
 	}
-	if _, err := db.List(ListQuery{After: "garbage"}); !errors.Is(err, ErrBadRequest) {
+	if _, err := db.List(ListQuery{Owner: "alice", After: "garbage"}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("bad cursor: %v", err)
 	}
 }
@@ -194,7 +216,7 @@ func TestListCapsFilesPerRowAndPerPage(t *testing.T) {
 	if total > 7 || !p.Shares[2].Truncated {
 		t.Fatalf("page cap: %d files loaded, last truncated=%v", total, p.Shares[2].Truncated)
 	}
-	if _, err := db.List(ListQuery{Limit: 5000}); err != nil {
+	if _, err := db.List(ListQuery{Owner: "alice", Limit: 5000}); err != nil {
 		t.Fatal("an oversized limit is capped, not refused")
 	}
 }
