@@ -280,18 +280,29 @@ EOF
 chmod 0600 "$ENV_FILE"
 umask 022
 
-# Binding :80/:443 as a non-root user needs an ambient capability. Some
-# unprivileged containers drop it from the bounding set entirely, and a unit
-# that asks for it there never starts, so check the host's own bounding set
-# and fall back to root rather than shipping a service that can't run.
+# Binding :80/:443 as the unprivileged service user takes CAP_NET_BIND_SERVICE
+# as an ambient capability, which systemd can grant only from the bounding set
+# this box hands its processes. Some unprivileged containers drop it from that
+# set entirely, and a unit that asks for it there never starts, so the
+# bounding set decides: with the capability the service runs as $SVC_USER
+# holding it alone; without it, as root with nothing to ask for, binding the
+# low ports wherever the box lets an unprivileged process bind them.
+#
+# bind_cap_bounded reads the set from /proc/self/status: CapBnd is a hex mask
+# and CAP_NET_BIND_SERVICE is capability 10, so bit 10 of its last four hex
+# digits (the whole mask can exceed the shell's integer range).
+bind_cap_bounded() {
+    bnd=$(awk '/^CapBnd:/ {print $2}' /proc/self/status 2>/dev/null)
+    [ -n "$bnd" ] || return 1
+    low=$bnd
+    [ "${#bnd}" -gt 4 ] && low=${bnd#"${bnd%????}"}
+    [ $(( 0x$low >> 10 & 1 )) = 1 ]
+}
 svc_user="$SVC_USER"
 caps="AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
-if systemd-detect-virt --container >/dev/null 2>&1; then
-    # In a container the capability may be unavailable no matter what the
-    # unit asks for; root inside an already-isolated container is the
-    # pragmatic choice, and the other sandboxing directives still apply.
-    echo "container detected ($(systemd-detect-virt --container 2>/dev/null)): running the service as root"
+if ! bind_cap_bounded; then
+    echo "CAP_NET_BIND_SERVICE is not in this box's bounding set: running the service as root"
     svc_user=root
     caps=""
 fi
@@ -300,8 +311,8 @@ fi
 # (the schema stamp, the server secret). If the service then starts as a
 # non-root user it cannot read them ("open /var/lib/hyperdrop/secret:
 # permission denied") and restart-loops forever. Re-own everything now that
-# the final service user is known. (Containers never hit this: there the
-# service runs as root too.)
+# the final service user is known. (A box without the bind capability never
+# hits this: there the service runs as root too.)
 mkdir -p "$UPDATE_DIR"
 chown -R "$svc_user" "$DATA_DIR" 2>/dev/null || true
 
@@ -350,6 +361,18 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=$DATA_DIR
+# Everything the server writes is its own alone.
+UMask=0077
+# Process attributes and seccomp filters, which need no mount namespace and
+# which systemd leaves out where the kernel offers no seccomp, so they hold
+# in a container as on a machine. The server opens only IP, Unix and
+# netlink sockets (netlink for its interface addresses).
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 StandardOutput=journal
 StandardError=journal
 
@@ -519,6 +542,7 @@ Description=Install a staged HyperDrop server binary
 [Service]
 Type=oneshot
 ExecStart=$UPDATER
+TimeoutStartSec=10min
 EOF
 
 # PathExists rather than PathChanged: the file is created by an atomic rename,

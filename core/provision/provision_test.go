@@ -683,9 +683,10 @@ func TestScriptRollsBackWhenNewBinaryIsUnhealthy(t *testing.T) {
 	}
 }
 
-// Hardening + the container escape hatch (unprivileged LXC may not grant
-// CAP_NET_BIND_SERVICE at all, and a unit that demands it never starts).
-func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
+// Hardening + the root fallback for a box whose bounding set lacks
+// CAP_NET_BIND_SERVICE (some unprivileged containers drop it, and a unit that
+// demands it there never starts).
+func TestScriptUnitIsHardenedWithRootFallback(t *testing.T) {
 	for _, want := range []string{
 		"Restart=always",
 		"NoNewPrivileges=true",
@@ -694,13 +695,20 @@ func TestScriptUnitIsHardenedWithContainerFallback(t *testing.T) {
 		"EnvironmentFile=$ENV_FILE",
 		"AmbientCapabilities=CAP_NET_BIND_SERVICE",
 		"WantedBy=multi-user.target",
+		"UMask=0077",
+		"LockPersonality=true",
+		"RestrictRealtime=true",
+		"RestrictSUIDSGID=true",
+		"RestrictNamespaces=true",
+		"SystemCallArchitectures=native",
+		"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
 	} {
 		if !strings.Contains(Script, want) {
 			t.Errorf("unit missing %q", want)
 		}
 	}
-	if !strings.Contains(Script, "systemd-detect-virt --container") || !strings.Contains(Script, "svc_user=root") {
-		t.Error("container fallback missing — the unit would fail to start in unprivileged LXC")
+	if !strings.Contains(Script, "if ! bind_cap_bounded; then") || !strings.Contains(Script, "svc_user=root") {
+		t.Error("root fallback missing — the unit would fail to start where the bounding set lacks the capability")
 	}
 	if !strings.Contains(Script, "no-systemd") {
 		t.Error("preflight must refuse a host without systemd by name")
@@ -1045,5 +1053,41 @@ func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
 		if len(copies) != 0 {
 			t.Errorf("%s: the updater left %v behind", name, copies)
 		}
+	}
+}
+
+// bind_cap_bounded reads bit 10 of CapBnd, CAP_NET_BIND_SERVICE, from the
+// status file, whatever the length of the mask.
+func TestBindCapBoundedReadsBit10(t *testing.T) {
+	start := strings.Index(Script, "bind_cap_bounded() {")
+	end := strings.Index(Script[start:], "\n}\n")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh has no bind_cap_bounded function")
+	}
+	dir := t.TempDir()
+	status := filepath.Join(dir, "status")
+	fn := strings.ReplaceAll(Script[start:start+end+3], "/proc/self/status", status)
+	for mask, want := range map[string]bool{
+		"000001ffffffffff": true,
+		"ffffffffffffffff": true,
+		"00000000fdecbfff": true,
+		"0000000000000400": true,
+		"400":              true,
+		"000001fffffffbff": false,
+		"0000000000000000": false,
+	} {
+		if err := os.WriteFile(status, []byte("Name:\tsh\nCapBnd:\t"+mask+"\nCapAmb:\t0000000000000000\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := exec.Command("sh", "-c", fn+"bind_cap_bounded").Run()
+		if got := err == nil; got != want {
+			t.Errorf("CapBnd %s: bounded = %v, want %v (%v)", mask, got, want, err)
+		}
+	}
+	if err := os.WriteFile(status, []byte("Name:\tsh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if exec.Command("sh", "-c", fn+"bind_cap_bounded").Run() == nil {
+		t.Error("a status without CapBnd reads as bounded")
 	}
 }
