@@ -90,7 +90,7 @@ func sharePasswordHash(password string) (string, error) {
 	if password == "" {
 		return "", nil
 	}
-	b, err := bcrypt.GenerateFromPassword([]byte(password), bcryptHashCost)
+	b, err := bcrypt.GenerateFromPassword([]byte(password), metadb.BcryptCost)
 	if err != nil {
 		return "", err
 	}

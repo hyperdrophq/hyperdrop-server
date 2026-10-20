@@ -710,6 +710,7 @@ func (db *DB) RevokeToken(name, tokenID string) error {
 	})
 }
 
-// BcryptCost is the work factor of every password hash this package makes.
-// Tests lower it; nothing on a request path writes it.
+// BcryptCost is the work factor of every password hash the server makes:
+// account passwords here, share passwords in the api package. Tests lower
+// it; nothing on a request path writes it.
 var BcryptCost = bcrypt.DefaultCost

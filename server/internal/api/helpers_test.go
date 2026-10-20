@@ -22,7 +22,6 @@ import (
 )
 
 func init() {
-	bcryptHashCost = bcrypt.MinCost
 	metadb.BcryptCost = bcrypt.MinCost
 }
 
