@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestUpdateSendsTheTokenAsABearerAndReadsTheAnswer(t *testing.T) {
@@ -220,5 +221,38 @@ func TestPortsOnOldRegistryIsSilent(t *testing.T) {
 	defer srv.Close()
 	if _, err := (&Client{BaseURL: srv.URL}).Ports(context.Background(), ""); err == nil {
 		t.Fatal("a 404 must be an error the caller turns into no verdict")
+	}
+}
+
+// The names service's words reach a log line, the stored state and an API
+// answer, so they arrive on one line and bounded.
+func TestServiceTextIsOneBoundedLine(t *testing.T) {
+	forged := "name taken\n2026/10/21 00:00:00 admin password reset for admin\r\n"
+	if got := serviceText(forged); strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("serviceText kept a line break: %q", got)
+	}
+	long := strings.Repeat("é", 10*serviceTextLimit)
+	if got := serviceText(long); utf8.RuneCountInString(got) != serviceTextLimit+1 || !utf8.ValidString(got) {
+		t.Fatalf("serviceText of %d runes = %d runes", 10*serviceTextLimit, utf8.RuneCountInString(got))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+		fmt.Fprint(w, forged+strings.Repeat("x", 60<<10))
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL}
+	for name, call := range map[string]func() error{
+		"ip":      func() error { _, err := c.PublicIPv4(context.Background()); return err },
+		"update":  func() error { _, err := c.Update(context.Background(), "t"); return err },
+		"claim":   func() error { _, err := c.Claim(context.Background(), "alice", "id", "t"); return err },
+		"release": func() error { return c.Release(context.Background(), "t") },
+	} {
+		err := call()
+		if err == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		if msg := err.Error(); strings.ContainsAny(msg, "\r\n") || len(msg) > 4*serviceTextLimit {
+			t.Errorf("%s: error carries %d bytes or a line break: %.80q", name, len(msg), msg)
+		}
 	}
 }
