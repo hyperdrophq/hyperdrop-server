@@ -17,8 +17,8 @@ import (
 // the status poll asks for it, so a visitor paging through a linked gallery,
 // a video seeking by Range, or anyone looping on the status route would
 // otherwise pay a whole walk per request. linkedWalks keeps each share's
-// composed walk for linkedWalkTTL and lets concurrent readers of one share
-// share one walk in flight.
+// composed walk for linkedWalkTTL after it ends and lets concurrent readers
+// of one share share one walk in flight, within the bounds below.
 //
 // The cache never serves an edit late. Its key is the share row's
 // modifiedAt, which every write to the share's sources, filters and revoke
@@ -36,28 +36,38 @@ import (
 // always sees the folder as it is.
 const (
 	linkedWalkTTL = 2 * time.Second
-	// linkedWalkMax bounds the shares cached at once; a full cache drops its
-	// expired entries, then an arbitrary one.
-	linkedWalkMax = 256
+	// linkedWalkMax bounds the shares cached at once, and linkedWalkEntries
+	// the listing entries their finished walks hold together (each with its
+	// slug, about 200 B), so the cache stays a few MB on a small NAS
+	// whatever the shares hold. A full cache drops its oldest finished walks
+	// first; a walk still in flight is never dropped, so its readers keep
+	// sharing it.
+	linkedWalkMax     = 256
+	linkedWalkEntries = 4 * linked.MaxWalk
 )
 
 type linkedWalks struct {
 	mu      sync.Mutex
 	byShare map[string]*linkedWalk
+	entries int // the listing entries the finished walks in byShare hold
 	// ttl overrides linkedWalkTTL in tests; 0 keeps it.
 	ttl time.Duration
 }
 
 // linkedWalk is one share's composed walk. done closes once listing and
-// readable are set; neither changes after. known is the slug map the walk's
-// readers have filled so far, replaced whole on every addition and never
-// written in place, so a reader may keep the map it was handed.
+// readable are set, or once failed is, and none of them changes after.
+// finished is when the walk ended, which the TTL counts from, so a walk
+// slower than the TTL is still joined while it runs and fresh when it ends.
+// known is the slug map the walk's readers have filled so far, replaced
+// whole on every addition and never written in place, so a reader may keep
+// the map it was handed.
 type linkedWalk struct {
 	key      string
-	at       time.Time
+	finished time.Time
 	done     chan struct{}
 	listing  linked.Listing
 	readable bool
+	failed   bool // the compose did not return (it panicked); never served
 
 	mu    sync.Mutex
 	known map[string]string
@@ -109,40 +119,101 @@ func (h *handler) sourcesOpen(d metadb.Share) string {
 // get answers the share's composed walk for key, composing it with compose
 // when no live entry holds that key. A reader that arrives while another
 // composes the same key waits for that walk rather than starting its own.
+// A finished walk leaves the cache when its TTL runs out, read or not.
 func (c *linkedWalks) get(id, key string, compose func() (linked.Listing, bool)) *linkedWalk {
 	ttl := c.ttl
 	if ttl <= 0 {
 		ttl = linkedWalkTTL
 	}
-	now := time.Now()
-	c.mu.Lock()
-	if w, ok := c.byShare[id]; ok && w.key == key && now.Sub(w.at) < ttl {
+	for {
+		c.mu.Lock()
+		if w, ok := c.byShare[id]; ok && w.key == key && (w.finished.IsZero() || time.Since(w.finished) < ttl) {
+			c.mu.Unlock()
+			<-w.done
+			if w.failed {
+				continue // its composer is gone; compose afresh
+			}
+			return w
+		}
+		w := &linkedWalk{key: key, done: make(chan struct{})}
+		c.put(id, w)
 		c.mu.Unlock()
-		<-w.done
+		c.compose(id, w, ttl, compose)
 		return w
 	}
+}
+
+// put makes w the share's entry, making room first. Called with c.mu held.
+func (c *linkedWalks) put(id string, w *linkedWalk) {
 	if c.byShare == nil {
 		c.byShare = map[string]*linkedWalk{}
 	}
-	if len(c.byShare) >= linkedWalkMax {
-		for k, w := range c.byShare {
-			if now.Sub(w.at) >= ttl {
-				delete(c.byShare, k)
-			}
-		}
-		for k := range c.byShare {
-			if len(c.byShare) < linkedWalkMax {
-				break
-			}
-			delete(c.byShare, k)
-		}
-	}
-	w := &linkedWalk{key: key, at: now, done: make(chan struct{})}
+	c.drop(id)
+	c.shrink(linkedWalkMax-1, linkedWalkEntries)
 	c.byShare[id] = w
-	c.mu.Unlock()
+}
+
+// compose runs one walk and publishes it: done closes however compose
+// ends, a walk that did not return is dropped and marked failed for its
+// waiters, and a finished one is counted against the entry budget and
+// timed out after ttl.
+func (c *linkedWalks) compose(id string, w *linkedWalk, ttl time.Duration, compose func() (linked.Listing, bool)) {
+	ok := false
+	defer func() {
+		c.mu.Lock()
+		if !ok {
+			w.failed = true
+			if c.byShare[id] == w {
+				delete(c.byShare, id)
+			}
+		} else if c.byShare[id] == w {
+			w.finished = time.Now()
+			c.entries += len(w.listing.Entries)
+			c.shrink(linkedWalkMax, linkedWalkEntries)
+			time.AfterFunc(ttl, func() {
+				c.mu.Lock()
+				if c.byShare[id] == w {
+					c.drop(id)
+				}
+				c.mu.Unlock()
+			})
+		}
+		c.mu.Unlock()
+		close(w.done)
+	}()
 	w.listing, w.readable = compose()
-	close(w.done)
-	return w
+	ok = true
+}
+
+// drop removes the share's entry. Called with c.mu held.
+func (c *linkedWalks) drop(id string) {
+	w, ok := c.byShare[id]
+	if !ok {
+		return
+	}
+	if !w.finished.IsZero() {
+		c.entries -= len(w.listing.Entries)
+	}
+	delete(c.byShare, id)
+}
+
+// shrink drops finished walks, oldest first, until at most shares are
+// cached and their walks hold at most entries. A walk in flight is never
+// dropped, and holds no entries yet. Called with c.mu held.
+func (c *linkedWalks) shrink(shares, entries int) {
+	for len(c.byShare) > shares || c.entries > entries {
+		oldest := ""
+		var at time.Time
+		for id, w := range c.byShare {
+			if !w.finished.IsZero() && (oldest == "" || w.finished.Before(at)) {
+				oldest, at = id, w.finished
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		c.drop(oldest)
+	}
 }
 
 // slugs answers a slug for every rel, asking fill only for the rels this

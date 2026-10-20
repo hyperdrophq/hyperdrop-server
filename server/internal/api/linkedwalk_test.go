@@ -61,7 +61,10 @@ func TestLinkedWalksExpireAndStayBounded(t *testing.T) {
 	for i := range linkedWalkMax * 2 {
 		c.get(strings.Repeat("x", 9)+string(rune('a'+i%26))+strings.Repeat("y", i/26), "k", compose)
 	}
-	if n := len(c.byShare); n > linkedWalkMax {
+	c.mu.Lock()
+	n := len(c.byShare)
+	c.mu.Unlock()
+	if n > linkedWalkMax {
 		t.Fatalf("cache holds %d shares, want at most %d", n, linkedWalkMax)
 	}
 }
@@ -144,5 +147,110 @@ func TestPublicLinkedReadsReuseTheWalkAndEveryEditMovesIt(t *testing.T) {
 	rec := doReq(t, h, "GET", "/download/"+made.ID+"/"+slugA, "", "")
 	if rec.Body.String() == "AAAA" || !strings.Contains(rec.Body.String(), "not available on this server") {
 		t.Fatalf("revoked entry right after the revoke: %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A walk slower than the TTL is still joined while it runs: the TTL counts
+// from its end, so a slow volume never has two walks of one share at once.
+func TestASlowWalkIsJoinedPastTheTTL(t *testing.T) {
+	c := linkedWalks{ttl: 10 * time.Millisecond}
+	var walks atomic.Int32
+	release := make(chan struct{})
+	compose := func() (linked.Listing, bool) {
+		walks.Add(1)
+		<-release
+		return linked.Listing{}, true
+	}
+	first := make(chan *linkedWalk)
+	go func() { first <- c.get("abcdefghjk", "k", compose) }()
+	for walks.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond)
+	second := make(chan *linkedWalk)
+	go func() { second <- c.get("abcdefghjk", "k", compose) }()
+	time.Sleep(10 * time.Millisecond)
+	close(release)
+	if a, b := <-first, <-second; a != b || walks.Load() != 1 {
+		t.Fatalf("walked %d times, shared %v: want one walk for both readers", walks.Load(), a == b)
+	}
+}
+
+// A finished walk leaves the cache once its TTL runs out, with no reader
+// to notice, and the entries it held leave the budget with it.
+func TestAnExpiredWalkLeavesTheCacheUnread(t *testing.T) {
+	c := linkedWalks{ttl: 10 * time.Millisecond}
+	c.get("abcdefghjk", "k", func() (linked.Listing, bool) {
+		return linked.Listing{Entries: make([]linked.Entry, 100)}, true
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		n, entries := len(c.byShare), c.entries
+		c.mu.Unlock()
+		if n == 0 && entries == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after its TTL the cache holds %d walks and %d entries", n, entries)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// The walks cached at once hold at most linkedWalkEntries entries between
+// them, the oldest dropped first, whatever the share count allows.
+func TestTheWalkCacheHoldsABoundedNumberOfEntries(t *testing.T) {
+	c := linkedWalks{ttl: time.Hour}
+	full := func() (linked.Listing, bool) {
+		return linked.Listing{Entries: make([]linked.Entry, linked.MaxWalk)}, true
+	}
+	for i := range 10 {
+		c.get(strings.Repeat("x", 9)+string(rune('a'+i)), "k", full)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries > linkedWalkEntries || len(c.byShare)*linked.MaxWalk != c.entries {
+		t.Fatalf("cache holds %d walks and %d entries, want at most %d entries", len(c.byShare), c.entries, linkedWalkEntries)
+	}
+	if _, ok := c.byShare["xxxxxxxxxj"]; !ok {
+		t.Fatal("the newest walk was dropped rather than the oldest")
+	}
+	if _, ok := c.byShare["xxxxxxxxxa"]; ok {
+		t.Fatal("the oldest walk outlived the budget")
+	}
+}
+
+// A compose that never returns (it panicked) is never served: its waiters
+// compose afresh instead of blocking for good on it or reading its
+// half-made walk.
+func TestAWalkThatPanicsReleasesItsWaiters(t *testing.T) {
+	var c linkedWalks
+	release := make(chan struct{})
+	started := make(chan struct{})
+	go func() {
+		defer func() { recover() }()
+		c.get("abcdefghjk", "k", func() (linked.Listing, bool) {
+			close(started)
+			<-release
+			panic("compose")
+		})
+	}()
+	<-started
+	got := make(chan *linkedWalk, 1)
+	go func() {
+		got <- c.get("abcdefghjk", "k", func() (linked.Listing, bool) {
+			return linked.Listing{Entries: []linked.Entry{{Rel: "a.jpg"}}}, true
+		})
+	}()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	select {
+	case w := <-got:
+		if w.failed || !w.readable || len(w.listing.Entries) != 1 {
+			t.Fatalf("the waiter got %+v", w)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a waiter on a walk that panicked never returned")
 	}
 }
