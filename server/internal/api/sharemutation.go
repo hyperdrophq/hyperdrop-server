@@ -281,8 +281,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 				added = append(added, src)
 			}
 		}
+		// The sources are committed; the second look is logged when it
+		// fails rather than failing an edit that has already applied.
 		if err := h.revokeUngranted(v.ID, v.Owner, added); err != nil {
-			return shareView{}, err
+			log.Printf("share %s: revoking ungranted sources: %v", v.ID, err)
 		}
 	}
 	if !opts.Empty() {
