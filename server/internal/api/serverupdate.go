@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,10 +51,11 @@ func (e *stageError) Unwrap() error {
 }
 
 // stage puts a release binary and its signature where the root installer
-// watches: the database is backed up first, the bytes land in a part file,
-// anything that is not a signed Linux executable for this host, no older
-// than the version running, is refused, the signature is written beside it,
-// and the rename arms the installer. The update route and the self-updater
+// watches: the bytes land in a part file, anything that is not a signed Linux
+// executable for this host, no older than the version running, is refused,
+// the database is backed up, the signature is written beside the binary, and
+// the rename arms the installer. The backup follows the checks so a refused
+// upload never rotates a good restore point out of backups/. The update route and the self-updater
 // both stage through it, so both meet the same checks before the installed
 // binary's own verify-update decides.
 func (h *handler) stage(body io.Reader, sig []byte) (int64, error) {
@@ -65,21 +67,12 @@ func (h *handler) stage(body io.Reader, sig []byte) (int64, error) {
 // stageLocked is stage with stageMu held.
 func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
 	if err := os.MkdirAll(h.dep.UpdateDir, 0o700); err != nil {
-		return 0, err
-	}
-	// A copy of the database before the binary changes: the restore point
-	// for a damaged database. A rollback needs none, since the previous
-	// release serves every volume this one writes (docs/layout.md).
-	if h.dep.DataDir != "" {
-		if _, err := metadb.Backup(h.db, filepath.Join(h.dep.DataDir, "backups"), time.Now()); err != nil {
-			return 0, &stageError{http.StatusInternalServerError, "backup-failed",
-				"the database could not be backed up before the update: " + err.Error()}
-		}
+		return 0, stagingFailed("creating the update directory", err)
 	}
 	part := filepath.Join(h.dep.UpdateDir, stagedPartName)
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return 0, err
+		return 0, stagingFailed("creating the staged binary", err)
 	}
 	n, copyErr := io.Copy(f, io.LimitReader(body, updateMaxBytes+1))
 	closeErr := f.Close()
@@ -90,7 +83,7 @@ func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
 		return 0, &stageError{http.StatusBadRequest, "", "upload failed: " + copyErr.Error()}
 	case closeErr != nil:
 		os.Remove(part)
-		return 0, &stageError{http.StatusInternalServerError, "", closeErr.Error()}
+		return 0, stagingFailed("writing the staged binary", closeErr)
 	case n > updateMaxBytes:
 		os.Remove(part)
 		return 0, &stageError{http.StatusRequestEntityTooLarge, "body-too-large", "that is larger than any real server build"}
@@ -107,17 +100,36 @@ func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
 		}
 		return 0, &stageError{http.StatusBadRequest, code, err.Error()}
 	}
+	// A copy of the database before the binary changes: the restore point
+	// for a damaged database. A rollback needs none, since the previous
+	// release serves every volume this one writes (docs/layout.md).
+	if h.dep.DataDir != "" {
+		if _, err := metadb.Backup(h.db, filepath.Join(h.dep.DataDir, "backups"), time.Now()); err != nil {
+			os.Remove(part)
+			log.Printf("server update: backing up the database: %v", err)
+			return 0, &stageError{http.StatusInternalServerError, "backup-failed",
+				"the database could not be backed up before the update; the server log has the cause"}
+		}
+	}
 	if err := writeStagedSig(h.dep.UpdateDir, sig); err != nil {
 		os.Remove(part)
-		return 0, err
+		return 0, stagingFailed("writing the staged signature", err)
 	}
 	// The rename is what arms the installer, and it is atomic, so the unit can
 	// never observe a partial file.
 	if err := os.Rename(part, filepath.Join(h.dep.UpdateDir, stagedName)); err != nil {
 		os.Remove(part)
-		return 0, err
+		return 0, stagingFailed("arming the installer", err)
 	}
 	return n, nil
+}
+
+// stagingFailed logs a filesystem failure while staging and answers a 500
+// that names no path: the error's own text carries the data directory's
+// layout, which is the log's business, not a client's.
+func stagingFailed(step string, err error) error {
+	log.Printf("server update: %s: %v", step, err)
+	return &stageError{http.StatusInternalServerError, "", "the update could not be staged on the server; the server log has the cause"}
 }
 
 // stageRelease is stage for a binary already in memory: the self-updater's
@@ -163,7 +175,7 @@ func (h *handler) updateServer(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	if h.dep.UpdateDir == "" {
 		writeErrorCode(w, http.StatusNotImplemented, "update-unsupported",
-			"this server was installed before over-the-air updates existed; update it over SSH once to add them")
+			"this server's binary is managed outside HyperDrop (a container image or a package): update it the way it was installed")
 		return
 	}
 	// The credentials ride headers rather than the body, because the body IS
