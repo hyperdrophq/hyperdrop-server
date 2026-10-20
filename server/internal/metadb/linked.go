@@ -136,11 +136,10 @@ func deleteSourceSlugs(tx *sql.Tx, shareID, source string, prefixed bool) ([]str
 	if !prefixed {
 		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE share_id = ? RETURNING slug`, shareID)
 	} else {
-		// Under BINARY collation the keys beginning name+"/" are exactly those
-		// at or above it and below name+"0", '0' being the byte after '/'.
 		name := path.Base(source)
+		lo, hi := beneath(name)
 		rows, err = tx.Query(`DELETE FROM linked_slugs WHERE share_id = ? AND (rel = ? OR (rel >= ? AND rel < ?)) RETURNING slug`,
-			shareID, name, name+"/", name+"0")
+			shareID, name, lo, hi)
 	}
 	if err != nil {
 		return nil, err
