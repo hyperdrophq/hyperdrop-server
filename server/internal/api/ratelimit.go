@@ -28,9 +28,9 @@ const (
 // flight, the new address is admitted untracked. A key is never refused for
 // capacity: a stranger who fills the map with blocked addresses, which a
 // malformed device-link secret does at no cost, must not lock every other
-// address out, and every address it adds past the bound costs it an entry it
-// already blocked. pwPruneEvery is how often stale entries are swept,
-// whatever the map's size.
+// address out; each new address takes the place of the block ending soonest
+// instead, and the map holds no more entries than the bound. pwPruneEvery is
+// how often stale entries are swept, whatever the map's size.
 //
 // An account's keys (totp:, account:) are not counted against the bound
 // and are never evicted: they are made only for an account the caller
