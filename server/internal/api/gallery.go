@@ -160,7 +160,7 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, v shareVie
 	count, total := v.Totals()
 	renderPage(w, 0, false, galleryTmpl, galleryData{
 		ID: v.ID, Title: shareTitle(v), Count: count, TotalSize: humanSize(total),
-		Items:    template.JS(data),
+		Items:    template.JS(data), // #nosec G203 -- json.Marshal escapes <, > and &, see Items
 		ZipURL:   h.payloadURL("/zip/" + v.ID),
 		FilesURL: "/share/" + v.ID + "?files=1",
 		OG:       h.shareCard(r, v).tags(),

@@ -43,7 +43,7 @@ func (h *handler) joinPage(w http.ResponseWriter, r *http.Request) {
 	renderPage(w, 0, true, tmpl, joinPageData{
 		Join:       r.URL.Path == "/join",
 		Server:     server,
-		ServerLink: template.URL(serverJoinLink(server)),
+		ServerLink: template.URL(serverJoinLink(server)), // #nosec G203 -- a fixed hyperdrop: prefix and a query-escaped origin
 	})
 }
 

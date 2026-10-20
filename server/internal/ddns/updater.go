@@ -499,5 +499,5 @@ func (u *Updater) jittered() time.Duration {
 	if u.Interval <= 0 {
 		return TickInterval
 	}
-	return u.Interval + time.Duration(rand.Int64N(max(int64(u.Interval/2), 1)))
+	return u.Interval + time.Duration(rand.Int64N(max(int64(u.Interval/2), 1))) // #nosec G404 -- a schedule spread, not a secret
 }

@@ -91,7 +91,7 @@ func open(dataDir string, serving bool) (*DB, error) {
 	w.SetMaxOpenConns(1)
 	r, err := sql.Open("sqlite", dsn(path, false))
 	if err != nil {
-		w.Close()
+		_ = w.Close() // the open's own error is the one the caller needs
 		return nil, err
 	}
 	// Idle read connections stay open up to the pool's size: one closed
@@ -101,12 +101,12 @@ func open(dataDir string, serving bool) (*DB, error) {
 	r.SetMaxIdleConns(8)
 	db := &DB{w: w, r: r, subs: map[chan struct{}]struct{}{}}
 	if err := db.ensureSchema(serving); err != nil {
-		db.Close()
+		_ = db.Close() // the schema's error is the one the caller needs
 		return nil, err
 	}
 	if recovered {
 		if err := db.forgetJournal(time.Now()); err != nil {
-			db.Close()
+			_ = db.Close() // the journal's error is the one the caller needs
 			return nil, err
 		}
 	}

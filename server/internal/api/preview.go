@@ -130,7 +130,7 @@ func (c ogCard) tags() template.HTML {
 		log.Printf("og tags: %v", err)
 		return ""
 	}
-	return template.HTML(buf.String())
+	return template.HTML(buf.String()) // #nosec G203 -- ogTagsTmpl is html/template, which escaped every value above
 }
 
 // cardTmpl is the standalone page served in place of file bytes. Crawlers

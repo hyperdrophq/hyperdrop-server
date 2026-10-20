@@ -264,7 +264,10 @@ func (c *Checker) Nudge() {
 	}
 }
 
-func jitter(limit time.Duration) time.Duration { return time.Duration(rand.Int64N(int64(limit))) }
+// jitter spreads the fleet's checks; it needs no unpredictability.
+func jitter(limit time.Duration) time.Duration {
+	return time.Duration(rand.Int64N(int64(limit))) // #nosec G404 -- a schedule spread, not a secret
+}
 
 // SetAuto turns automatic updates on or off. Turning them on forgets a
 // failure, so the next check (started now) tries the newest release again.
@@ -290,13 +293,18 @@ func (c *Checker) Settle() {
 	var a attempt
 	if c.load(keyAttempt, &a) {
 		switch {
+		// The attempt is forgotten only once its outcome is recorded, so a
+		// store that refuses the record leaves the attempt for the next
+		// Settle to record.
 		case !releasemanifest.Less(c.cfg.Version, a.Version):
-			c.save(keyDone, Done{From: a.From, To: c.cfg.Version, At: now})
-			c.forget(keyAttempt)
+			if c.save(keyDone, Done{From: a.From, To: c.cfg.Version, At: now}) == nil {
+				c.forget(keyAttempt)
+			}
 		case now.Sub(a.At) >= SettleAfter:
-			c.save(keyFailed, Failure{Version: a.Version, At: now,
-				Reason: "the installer did not bring it up, so the box kept " + c.cfg.Version})
-			c.forget(keyAttempt)
+			if c.save(keyFailed, Failure{Version: a.Version, At: now,
+				Reason: "the installer did not bring it up, so the box kept " + c.cfg.Version}) == nil {
+				c.forget(keyAttempt)
+			}
 		}
 	}
 	var f Failure
@@ -344,7 +352,9 @@ func (c *Checker) maybeInstall(ctx context.Context, m releasemanifest.Manifest) 
 	if !errors.As(err, &p) {
 		var first attempt
 		if !c.load(keyRetrying, &first) || first.Version != r.Version {
-			c.save(keyRetrying, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()})
+			// save logs a refused record; the retry clock then starts on the
+			// next check that records it.
+			_ = c.save(keyRetrying, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()})
 			return err
 		}
 		if c.cfg.Now().Sub(first.At) < StallAfter {
@@ -353,7 +363,8 @@ func (c *Checker) maybeInstall(ctx context.Context, m releasemanifest.Manifest) 
 		err = fmt.Errorf("it could not be downloaded for two days (%v)", err)
 	}
 	c.forget(keyRetrying)
-	c.save(keyFailed, Failure{Version: r.Version, Reason: err.Error(), At: c.cfg.Now()})
+	// save logs a refused record, and the error is returned either way.
+	_ = c.save(keyFailed, Failure{Version: r.Version, Reason: err.Error(), At: c.cfg.Now()})
 	return err
 }
 

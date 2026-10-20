@@ -96,7 +96,7 @@ const userCols = `username, password_hash, role, created_at, disabled, account_e
 	quota_bytes, no_embed, totp_secret, totp_confirmed_at, totp_last_step`
 
 // tokensOf is the rest of scanUser's token query, after the columns.
-const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id`
+const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id` // #nosec G101 -- a SQL fragment naming the tokens table
 
 // scanUser reads one users row and its child rows. Runs inside the caller's tx.
 func scanUser(tx *sql.Tx, name string) (User, error) {

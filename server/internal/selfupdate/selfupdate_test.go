@@ -34,6 +34,8 @@ func signature(key ed25519.PrivateKey, version, arch string, raw []byte) []byte 
 type memStore struct {
 	mu sync.Mutex
 	m  map[string]string
+	// refuse makes every SetSetting fail, as a full or read-only disk does.
+	refuse bool
 }
 
 func (s *memStore) Setting(k string) (string, bool, error) {
@@ -42,7 +44,15 @@ func (s *memStore) Setting(k string) (string, bool, error) {
 	v, ok := s.m[k]
 	return v, ok, nil
 }
-func (s *memStore) SetSetting(k, v string) error { s.mu.Lock(); s.m[k] = v; s.mu.Unlock(); return nil }
+func (s *memStore) SetSetting(k, v string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refuse {
+		return errors.New("disk full")
+	}
+	s.m[k] = v
+	return nil
+}
 func (s *memStore) DeleteSetting(k string) error {
 	s.mu.Lock()
 	delete(s.m, k)
@@ -334,6 +344,29 @@ func TestARolledBackInstallIsAFailureOnceTheSettleTimePasses(t *testing.T) {
 	c.Check(context.Background())
 	if len(r.staged) != 1 {
 		t.Fatal("a rolled-back version was staged again")
+	}
+}
+
+// An attempt whose outcome the store refuses to record stays, so the next
+// Settle records it: a full disk at boot does not lose a rollback.
+func TestASettleTheStoreRefusesKeepsTheAttempt(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	r.publish("1.1.1", "2026-11-02", releaseKey)
+	r.checker().Check(context.Background())
+	r.now = r.now.Add(SettleAfter + time.Minute)
+	c := r.checker()
+	r.store.refuse = true
+	c.Settle()
+	if _, ok := r.store.m[keyAttempt]; !ok {
+		t.Fatal("the attempt was forgotten before its failure was recorded")
+	}
+	r.store.refuse = false
+	c.Settle()
+	if f := c.Facts(); f.SelfUpdate != updatenotice.Failed || f.Failed.Version != "1.1.1" {
+		t.Fatalf("%+v", f)
+	}
+	if _, ok := r.store.m[keyAttempt]; ok {
+		t.Fatal("the attempt outlived its recorded failure")
 	}
 }
 

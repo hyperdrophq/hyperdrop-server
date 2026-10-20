@@ -323,6 +323,7 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 		// oversized entry is skipped without ever being buffered.
 		if hdr.Size > thumbMaxBytes {
 			res.Skipped = append(res.Skipped, hdr.Name)
+			// #nosec G110 -- the whole stream is read through a LimitReader of sidecarBatchMaxBytes
 			if _, derr := io.Copy(io.Discard, tr); derr != nil {
 				res.Error = "sidecar stream ended early: " + derr.Error()
 				writeJSON(w, http.StatusBadRequest, res)
