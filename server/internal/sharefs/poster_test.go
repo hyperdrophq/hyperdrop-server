@@ -31,6 +31,12 @@ func TestPosterRoundTrip(t *testing.T) {
 	if err := f.SetPoster(testID, make([]byte, SidecarMaxBytes+1)); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("oversize: %v", err)
 	}
+	if err := f.SetPoster(testID, []byte("\xff\xd8 not a picture")); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("not a JPEG: %v", err)
+	}
+	if got, _ := f.Poster(testID); !bytes.Equal(got, pic) {
+		t.Fatal("a refused poster replaced the stored one")
+	}
 	if err := f.SetPoster("bad", pic); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}

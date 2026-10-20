@@ -12,7 +12,7 @@ func TestListReportsHasPoster(t *testing.T) {
 	h := newTestAPI(t)
 	withPoster := createShare(t, h, "shot")
 	without := createShare(t, h, "plain")
-	if code := putPoster(t, h, withPoster, "\xff\xd8 jpeg"); code != http.StatusNoContent {
+	if code := putPoster(t, h, withPoster, posterJPEG(t, "jpeg")); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
 	var listing struct {
@@ -48,7 +48,7 @@ func TestListReportsHasPoster(t *testing.T) {
 func TestOwnerPosterRouteServesProtectedShares(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShareWithPassword(t, h, "secret", "hunter2")
-	if code := putPoster(t, h, id, "\xff\xd8 frame"); code != http.StatusNoContent {
+	if code := putPoster(t, h, id, posterJPEG(t, "frame")); code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", code)
 	}
 	rec := doReq(t, h, "GET", "/api/shares/"+id+"/poster", testToken, "")
@@ -74,7 +74,7 @@ func TestOwnerPosterRouteRefusals(t *testing.T) {
 	alice := seedUser(t, um, "alice")
 	bob := seedUser(t, um, "bob")
 	id := createShareAs(t, h, alice, `{"name":"shot"}`)
-	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", alice, "\xff\xd8 x"); rec.Code != http.StatusNoContent {
+	if rec := doReq(t, h, "PUT", "/api/shares/"+id+"/poster", alice, posterJPEG(t, "x")); rec.Code != http.StatusNoContent {
 		t.Fatalf("PUT poster = %d", rec.Code)
 	}
 	// Another account gets a plain 404, indistinguishable from no share.
