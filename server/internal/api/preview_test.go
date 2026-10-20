@@ -540,6 +540,12 @@ func TestVideoCardFieldsGates(t *testing.T) {
 	if _, _, got := videoCardFields(param, path); !got {
 		t.Error("mime with parameters must still count as mp4")
 	}
+	// A media type is case-insensitive.
+	upper := ok
+	upper.Mime = "Video/MP4"
+	if _, _, got := videoCardFields(upper, path); !got {
+		t.Error("an upper-case video/mp4 must still count as mp4")
+	}
 }
 
 func TestReadMP4InfoSurvivesGarbage(t *testing.T) {

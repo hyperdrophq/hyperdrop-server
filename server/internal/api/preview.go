@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"hyperdrop/server/internal/mimetype"
 )
 
 // unfurlerUAs are substrings identifying link-preview crawlers, matched
@@ -106,8 +108,7 @@ const ogVideoMaxBytes = 20 << 20
 // Password-protected shares never reach here: they get protectedCard, whose
 // whole point is revealing nothing.
 func videoCardFields(f fileView, filePath string) (mime string, info mp4Info, ok bool) {
-	mt, _, _ := strings.Cut(f.Mime, ";")
-	if strings.TrimSpace(mt) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
+	if mimetype.BaseType(f.Mime) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
 		return "", mp4Info{}, false
 	}
 	return "video/mp4", readMP4Info(filePath), true
@@ -275,8 +276,7 @@ func typeLabel(mimeType, name string) string {
 			return strings.ToUpper(ext)
 		}
 	}
-	mt, _, _ := strings.Cut(mimeType, ";")
-	switch mt = strings.TrimSpace(mt); {
+	switch mt := mimetype.BaseType(mimeType); {
 	case strings.HasPrefix(mt, "image/"):
 		return "Image"
 	case strings.HasPrefix(mt, "video/"):
