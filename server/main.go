@@ -1021,20 +1021,7 @@ func main() {
 	httpMux := http.NewServeMux()
 	httpMux.Handle("GET /api/health", mux) // the api handler's open health route
 	httpMux.Handle("GET /.well-known/hyperdrop-names", mux)
-	httpMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Host-aware: a request already addressed to one of our two names
-		// keeps it (so an http:// link to a file lands on the file origin);
-		// anything else, a bare IP or a stale domain, goes to the page origin.
-		host := r.Host
-		if h, _, err := net.SplitHostPort(r.Host); err == nil {
-			host = h
-		}
-		target := subject
-		if cur := dom.Current(); cur != "" && (host == cur || host == api.ShareHost(cur)) {
-			target = host
-		}
-		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
-	})
+	httpMux.Handle("/", redirectToHTTPS(dom, subject))
 	// CertMagic keeps every pending challenge in one process-wide table read
 	// through the shared config, so the domain issuer's handler answers the
 	// IP issuer's challenges as well.
@@ -1079,6 +1066,32 @@ func main() {
 	serveUntilShutdown(ctx, mux.Drain,
 		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},
 		serverRun{tlsSrv, func() error { return tlsSrv.Serve(ln) }})
+}
+
+// redirectToHTTPS is port 80's answer to everything but health, the
+// names-service probe and ACME. It is host-aware: a request already addressed
+// to the current domain or its file origin keeps that name (so an http://
+// link to a file lands on the file origin); anything else, a bare IP or a
+// domain the server no longer holds, goes to the current domain's page
+// origin. fallback (the boot domain) stands in only while no domain is
+// current. Only those names are ever a redirect target, so it is not an open
+// redirect.
+func redirectToHTTPS(dom *domain.Manager, fallback string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(r.Host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		target := dom.Current()
+		switch {
+		case target == "":
+			target = fallback
+		case dom.IsCurrent(host) || host == api.ShareHost(target):
+			target = host
+		}
+		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
+	})
 }
 
 // httpsTLSConfig is the HTTPS listener's TLS configuration: CertMagic's

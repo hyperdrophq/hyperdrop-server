@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/ddns"
+	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/totp"
 
@@ -549,5 +552,47 @@ func TestTheHTTPSListenerRefusesTLSBelow12(t *testing.T) {
 	}
 	if want := []string{"h2", "http/1.1", "acme-tls/1"}; !slices.Equal(cfg.NextProtos, want) {
 		t.Fatalf("NextProtos = %v, want %v", cfg.NextProtos, want)
+	}
+}
+
+// Port 80 sends a request to the domain the server holds NOW: a domain set at
+// runtime replaces the boot domain as the target, its own two names keep
+// their host in any spelling, and nothing else is ever a target.
+func TestPort80RedirectsToTheCurrentDomain(t *testing.T) {
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := redirectToHTTPS(dom, "boot.example.com")
+	redirect := func(host string) string {
+		r := httptest.NewRequest("GET", "/share/abc?x=1", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusPermanentRedirect {
+			t.Fatalf("Host %q: status %d", host, w.Code)
+		}
+		return w.Header().Get("Location")
+	}
+	if got := redirect("203.0.113.7"); got != "https://boot.example.com/share/abc?x=1" {
+		t.Fatalf("no current domain: %q, want the boot domain", got)
+	}
+	if err := dom.Adopt("new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]string{
+		"203.0.113.7":              "https://new.example.com/share/abc?x=1",
+		"203.0.113.7:80":           "https://new.example.com/share/abc?x=1",
+		"boot.example.com":         "https://new.example.com/share/abc?x=1",
+		"evil.example":             "https://new.example.com/share/abc?x=1",
+		"new.example.com":          "https://new.example.com/share/abc?x=1",
+		"New.Example.COM.":         "https://new.example.com/share/abc?x=1",
+		"files.new.example.com":    "https://files.new.example.com/share/abc?x=1",
+		"FILES.new.example.com:80": "https://files.new.example.com/share/abc?x=1",
+		"files.boot.example.com":   "https://new.example.com/share/abc?x=1",
+	} {
+		if got := redirect(host); got != want {
+			t.Errorf("Host %q: %q, want %q", host, got, want)
+		}
 	}
 }
