@@ -1,6 +1,7 @@
 package joincode
 
 import (
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -208,5 +209,38 @@ func TestAnInviteCodeNeedsAServerAndAToken(t *testing.T) {
 		if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%q: err = %v, want ErrInvalid", raw, err)
 		}
+	}
+}
+
+func TestADeviceLinkCodeRoundTrips(t *testing.T) {
+	in := Credentials{Server: "https://files.example.com", User: "dana", ServerID: "srv-1", DeviceLink: "c2VjcmV0"}
+	code, err := Encode(in)
+	if err != nil || !strings.HasPrefix(code, DeviceLinkPrefix) {
+		t.Fatalf("Encode = %q, %v", code, err)
+	}
+	for _, form := range []string{code, Link(code), PageLink(in.Server, code)} {
+		got, err := Decode(form)
+		if err != nil || got != in {
+			t.Fatalf("Decode(%q) = %+v, %v; want %+v", form, got, err, in)
+		}
+		p, err := DecodePrefill(form)
+		if err != nil || p.DeviceLink != in.DeviceLink || p.ServerID != "srv-1" || p.User != "dana" {
+			t.Fatalf("DecodePrefill(%q) = %+v, %v", form, p, err)
+		}
+	}
+}
+
+func TestADeviceLinkCodeNeedsItsServerIDAndSecret(t *testing.T) {
+	for _, c := range []Credentials{
+		{Server: "https://s.example", User: "d", DeviceLink: "x"},                 // no serverID
+		{Server: "https://s.example", User: "d", ServerID: "srv", DeviceLink: ""}, // encodes as hdjoin1 and fails on the missing password
+	} {
+		if _, err := Encode(c); err == nil {
+			t.Fatalf("Encode(%+v) accepted", c)
+		}
+	}
+	raw := DeviceLinkPrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"s":"https://s.example","u":"d","i":"srv"}`))
+	if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Decode without a secret = %v, want ErrInvalid", err)
 	}
 }

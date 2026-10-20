@@ -4,8 +4,11 @@
 // password}, or "hdjoin2." followed by {"s":server,"t":invite}, the
 // one-time invite the server minted for the account (spent by the first
 // device to present it, `POST /api/auth/invite`), which is what an invite
-// carries so the link signs in without holding the password. The prefix
-// is the format. Every client decodes both here, so the app, the CLI and a
+// carries so the link signs in without holding the password, or "hdjoin3."
+// followed by {"s":server,"u":user,"i":serverID,"l":secret}, the device link
+// a signed-in desktop shows as a QR code for a phone to claim: it names the
+// account and the install, carries no password and lives 30 seconds. The
+// prefix is the format. Every client decodes all three here, so the app, the CLI and a
 // phone client agree byte for byte.
 //
 // A code travels three ways: bare, as the app's own hyperdrop://join link
@@ -35,6 +38,9 @@ const Prefix = "hdjoin1."
 // InvitePrefix is the format of a code carrying a one-time invite.
 const InvitePrefix = "hdjoin2."
 
+// DeviceLinkPrefix is the format of a code carrying a device link.
+const DeviceLinkPrefix = "hdjoin3."
+
 // MaxLen bounds what Decode reads: a code is a URL, a name and a password.
 const MaxLen = 4096
 
@@ -46,12 +52,16 @@ var ErrInvalid = errors.New("not a HyperDrop join code")
 // code, what an invite carries: the server signs the first device in and
 // spends it, and the password stays in the message for later devices). A
 // Token makes the code an invite code; the login and password are then
-// never encoded.
+// never encoded. A DeviceLink (a hdjoin3 code) names the account in User and
+// the install in ServerID beside the link's secret, and carries no password
+// or token.
 type Credentials struct {
-	Server   string
-	User     string
-	Password string
-	Token    string
+	Server     string
+	User       string
+	Password   string
+	Token      string
+	ServerID   string
+	DeviceLink string
 }
 
 type wire struct {
@@ -59,6 +69,8 @@ type wire struct {
 	U string `json:"u,omitempty"`
 	P string `json:"p,omitempty"`
 	T string `json:"t,omitempty"`
+	I string `json:"i,omitempty"`
+	L string `json:"l,omitempty"`
 }
 
 func validServer(server string) error {
@@ -73,11 +85,20 @@ func (c Credentials) validate() error {
 	if err := validServer(c.Server); err != nil {
 		return err
 	}
-	if c.Token != "" {
+	if c.Token != "" && c.DeviceLink == "" {
 		return nil
 	}
 	if c.User == "" || strings.ContainsAny(c.User, " \t\r\n") {
 		return fmt.Errorf("%w: the login is empty or holds whitespace", ErrInvalid)
+	}
+	if c.DeviceLink != "" {
+		if c.ServerID == "" {
+			return fmt.Errorf("%w: the device link names no server identity", ErrInvalid)
+		}
+		if c.Password != "" || c.Token != "" {
+			return fmt.Errorf("%w: a device link carries no password or invite", ErrInvalid)
+		}
+		return nil
 	}
 	if c.Password == "" {
 		return fmt.Errorf("%w: the password is empty", ErrInvalid)
@@ -86,12 +107,17 @@ func (c Credentials) validate() error {
 }
 
 // Encode composes a code, refusing credentials Decode would refuse: an
-// invite code when a Token is set, a credentials code otherwise.
+// device link code when a DeviceLink is set, an invite code when a Token is
+// set, a credentials code otherwise.
 func Encode(c Credentials) (string, error) {
 	if err := c.validate(); err != nil {
 		return "", err
 	}
 	server := strings.TrimSpace(c.Server)
+	if c.DeviceLink != "" {
+		b, _ := json.Marshal(wire{S: server, U: c.User, I: c.ServerID, L: c.DeviceLink})
+		return DeviceLinkPrefix + base64.RawURLEncoding.EncodeToString(b), nil
+	}
 	if c.Token != "" {
 		b, _ := json.Marshal(wire{S: server, T: c.Token})
 		return InvitePrefix + base64.RawURLEncoding.EncodeToString(b), nil
@@ -122,12 +148,15 @@ func ServerLink(server string) string {
 // Prefill is what the Join step does with a pasted or opened join link:
 // the server, always; the login and password when the link carried a
 // credentials code; the one-time invite to sign in with when it carried an
-// invite code.
+// invite code; the account, the install's identity and the link's secret when
+// it carried a device link code.
 type Prefill struct {
-	Server   string
-	User     string
-	Password string
-	Token    string
+	Server     string
+	User       string
+	Password   string
+	Token      string
+	ServerID   string
+	DeviceLink string
 }
 
 // DecodePrefill reads any join link into what the Join step fills: a bare
@@ -169,7 +198,7 @@ func DecodePrefill(raw string) (Prefill, error) {
 	if err != nil {
 		return Prefill{}, err
 	}
-	return Prefill{Server: c.Server, User: c.User, Password: c.Password, Token: c.Token}, nil
+	return Prefill{Server: c.Server, User: c.User, Password: c.Password, Token: c.Token, ServerID: c.ServerID, DeviceLink: c.DeviceLink}, nil
 }
 
 // Decode reads a bare code, its hyperdrop:// link or its /join page link,
@@ -199,11 +228,14 @@ func Decode(raw string) (Credentials, error) {
 	if len(s) > MaxLen {
 		return Credentials{}, ErrInvalid
 	}
-	body, invite := strings.CutPrefix(s, InvitePrefix)
-	if !invite {
-		var ok bool
-		if body, ok = strings.CutPrefix(s, Prefix); !ok {
-			return Credentials{}, ErrInvalid
+	body, link := strings.CutPrefix(s, DeviceLinkPrefix)
+	invite := false
+	if !link {
+		if body, invite = strings.CutPrefix(s, InvitePrefix); !invite {
+			var ok bool
+			if body, ok = strings.CutPrefix(s, Prefix); !ok {
+				return Credentials{}, ErrInvalid
+			}
 		}
 	}
 	b, err := base64.RawURLEncoding.DecodeString(body)
@@ -215,12 +247,18 @@ func Decode(raw string) (Credentials, error) {
 		return Credentials{}, ErrInvalid
 	}
 	var c Credentials
-	if invite {
+	switch {
+	case link:
+		if w.L == "" {
+			return Credentials{}, fmt.Errorf("%w: the device link has no secret", ErrInvalid)
+		}
+		c = Credentials{Server: w.S, User: w.U, ServerID: w.I, DeviceLink: w.L}
+	case invite:
 		if w.T == "" {
 			return Credentials{}, fmt.Errorf("%w: the invite is empty", ErrInvalid)
 		}
 		c = Credentials{Server: w.S, Token: w.T}
-	} else {
+	default:
 		c = Credentials{Server: w.S, User: w.U, Password: w.P}
 	}
 	if err := c.validate(); err != nil {
