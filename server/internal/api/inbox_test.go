@@ -2,10 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // createInbox makes an inbox and returns its id.
@@ -573,5 +577,41 @@ func TestSeenAtRoundTripsAndNeverGoesBackwards(t *testing.T) {
 	unmarshal(t, rec, &out)
 	if out.SeenAt != late {
 		t.Fatalf("seenAt = %q, want the later %q", out.SeenAt, late)
+	}
+}
+
+// A stranger's commit onto a path holding the owner's committed file (the
+// owner uploaded that name between the stranger's claim and commit) is
+// refused under the path's lock before the rename, so the owner's bytes
+// never move, whatever the filesystem keeps aside.
+func TestAnAnonymousCommitNeverMovesTheOwnersFile(t *testing.T) {
+	_, hd := newTestAPIParts(t)
+	h := hd.routes()
+	id := createInbox(t, h, `{"name":"in","receive":true}`)
+	uploadFile(t, h, testToken, id, "a.txt", "owner's")
+	path, err := hd.fs.FilePath(id, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hd.fs.Write(id, "a.txt", strings.NewReader("stranger's")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = hd.commitUpload(metadb.CommitInput{ShareID: id, Path: "a.txt", Anonymous: true}, int64(len("stranger's")))
+	if !errors.Is(err, metadb.ErrPathTaken) {
+		t.Fatalf("anonymous commit = %v, want ErrPathTaken", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the owner's file moved: %v", err)
+	}
+	if n, err := hd.fs.PartSize(id, "a.txt"); err != nil || n != int64(len("stranger's")) {
+		t.Fatalf("part = %d, %v: the commit renamed the stranger's bytes before refusing", n, err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "owner's" {
+		t.Fatalf("the path holds %q", data)
 	}
 }

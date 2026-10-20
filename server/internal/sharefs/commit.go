@@ -55,7 +55,7 @@ func sha256Of(r io.Reader) (string, error) {
 // part otherwise, the type is sniffed from the part, and the part is renamed
 // into files/ with its parents created. The rename replaces an earlier file
 // at the same path atomically, and record (when set) then writes the row
-// under the same lock. The earlier file stays linked beside the new one
+// under the same lock. The earlier file stays beside the new one (keepAside)
 // until the row is written, so a refused row restores it rather than leaving
 // the path with no bytes. A crash between the rename and the row leaves a
 // pending row and a file nothing serves, which the client's retry
@@ -68,6 +68,15 @@ func sha256Of(r io.Reader) (string, error) {
 // declared size to hold the part to. A ranged part (CommitRanged's) answers
 // ErrNotFound: no sequential part is staged.
 func (f *FS) Commit(id, rel string, expect int64, record Record) (Committed, error) {
+	return f.CommitChecked(id, rel, expect, nil, record)
+}
+
+// CommitChecked is Commit with check, which runs under the path's lock
+// before anything in files/ moves. An error it returns refuses the commit
+// with the path untouched and the part still staged: a refusal that does
+// not depend on the bytes (a path an anonymous upload must not replace) is
+// decided there rather than by record, after the rename.
+func (f *FS) CommitChecked(id, rel string, expect int64, check func() error, record Record) (Committed, error) {
 	if f.ReadOnly() {
 		return Committed{}, ErrReadOnly
 	}
@@ -88,12 +97,16 @@ func (f *FS) Commit(id, rel string, expect int64, record Record) (Committed, err
 	if hasRangesSidecar(root, rel) {
 		return Committed{}, ErrNotFound
 	}
-	return f.commitPart(root, rel, expect, record)
+	return f.commitPart(root, rel, expect, check, record)
 }
 
+// linkFile makes a hard link inside a root; a test stands in a filesystem
+// without hard links.
+var linkFile = func(r *os.Root, oldname, newname string) error { return r.Link(oldname, newname) }
+
 // commitPart is Commit's work on an open root, with the path locked
-// exclusively by the caller.
-func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) (Committed, error) {
+// exclusively by the caller. check, when set, runs before the rename.
+func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() error, record Record) (Committed, error) {
 	part := partRel(rel)
 	fi, err := root.Stat(part)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -117,18 +130,26 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) 
 	}
 	c.Mime = mimetype.Detect(src, path.Base(rel))
 	src.Close()
+	if check != nil {
+		if err := check(); err != nil {
+			return Committed{}, err
+		}
+	}
 	final := fileRel(rel)
 	if err := root.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		return Committed{}, f.mapDiskErr(pathErr(err))
 	}
-	// A hard link keeps the earlier bytes while the rename replaces the
-	// path, so the path is never without a file. A filesystem without hard
-	// links commits without the fallback.
 	prev := part + partPrevExt
-	root.Remove(prev)
-	kept := record != nil && root.Link(final, prev) == nil
+	kept, movedAside, err := keepAside(root, final, prev, record != nil)
+	if err != nil {
+		return Committed{}, f.mapDiskErr(err)
+	}
 	if err := root.Rename(part, final); err != nil {
-		root.Remove(prev)
+		if movedAside {
+			root.Rename(prev, final)
+		} else {
+			root.Remove(prev)
+		}
 		return Committed{}, f.mapDiskErr(pathErr(err))
 	}
 	// The row is durable the moment it is written, so the rename must be
@@ -150,6 +171,46 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) 
 	}
 	root.Remove(prev)
 	return c, nil
+}
+
+// keepAside keeps the bytes final holds at prev while a commit replaces
+// them, so a refused row can put them back: a hard link, which leaves the
+// path served throughout, or on a filesystem without hard links a rename,
+// which leaves the path without a file until the commit's own rename. A
+// path with no file needs nothing kept, and neither does a commit with no
+// row to refuse it. When neither can keep the bytes the commit is refused
+// rather than run without the copy that would restore them. movedAside
+// reports the rename, after which only prev holds the earlier bytes.
+//
+// prev is cleared first, except when final is missing while prev exists:
+// that is a crash between the aside rename and the commit's, and prev is
+// the path's only copy, so it goes back to final before anything else.
+func keepAside(root *os.Root, final, prev string, want bool) (kept, movedAside bool, err error) {
+	fi, ferr := root.Lstat(final)
+	if errors.Is(ferr, fs.ErrNotExist) {
+		if pfi, perr := root.Lstat(prev); perr == nil && pfi.Mode().IsRegular() {
+			if err := root.Rename(prev, final); err != nil {
+				return false, false, err
+			}
+			fi, ferr = pfi, nil
+		}
+	}
+	root.Remove(prev)
+	switch {
+	case errors.Is(ferr, fs.ErrNotExist) || !want:
+		return false, false, nil
+	case ferr != nil:
+		return false, false, ferr
+	case !fi.Mode().IsRegular():
+		return false, false, nil // the rename refuses what stands there
+	}
+	if linkFile(root, final, prev) == nil {
+		return true, false, nil
+	}
+	if err := root.Rename(final, prev); err != nil {
+		return false, false, fmt.Errorf("keeping the previous version of the file: %w", pathErr(err))
+	}
+	return true, true, nil
 }
 
 // pathErr maps the errors a relpath can provoke against what is already on

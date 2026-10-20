@@ -409,3 +409,89 @@ func TestRemoveFileIfWaitsForACommitAndRechecks(t *testing.T) {
 		t.Fatalf("after the removal: %v", err)
 	}
 }
+
+// On a filesystem without hard links the earlier file is renamed aside
+// rather than linked, so a refused row still puts it back; a commit that can
+// keep it neither way is refused before the path changes.
+func TestCommitKeepsThePreviousFileWithoutHardLinks(t *testing.T) {
+	f := openTest(t)
+	final := filepath.Join(shareDir(f, testID), filesDirName, "a.txt")
+	stage(t, f, testID, "a.txt", "owner's")
+	if _, err := f.Commit(testID, "a.txt", -1, func(Committed) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	link := linkFile
+	t.Cleanup(func() { linkFile = link })
+	linkFile = func(*os.Root, string, string) error { return syscall.EPERM }
+
+	refuse := errors.New("refused")
+	stage(t, f, testID, "a.txt", "stranger's")
+	if _, err := f.Commit(testID, "a.txt", -1, func(Committed) error { return refuse }); !errors.Is(err, refuse) {
+		t.Fatalf("refused commit: %v", err)
+	}
+	if data, err := os.ReadFile(final); err != nil || string(data) != "owner's" {
+		t.Fatalf("after the refusal the path holds %q, %v, want the owner's bytes", data, err)
+	}
+
+	stage(t, f, testID, "a.txt", "version two")
+	if _, err := f.Commit(testID, "a.txt", -1, func(Committed) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(final); string(data) != "version two" {
+		t.Fatalf("accepted overwrite holds %q", data)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(shareDir(f, testID), partsDirName)); len(entries) != 0 {
+		t.Fatalf("staging left behind: %v", entries)
+	}
+}
+
+// A crash between the aside rename and the commit's own leaves the earlier
+// file only at .prev; the next commit of that path puts it back before
+// anything else, so a refused row restores it rather than deleting it.
+func TestCommitRestoresAnAsideFileACrashLeft(t *testing.T) {
+	f := openTest(t)
+	final := filepath.Join(shareDir(f, testID), filesDirName, "a.txt")
+	stage(t, f, testID, "a.txt", "owner's")
+	if _, err := f.Commit(testID, "a.txt", -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	stage(t, f, testID, "a.txt", "stranger's")
+	prev := filepath.Join(shareDir(f, testID), partRel("a.txt")+partPrevExt)
+	if err := os.Rename(final, prev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Commit(testID, "a.txt", -1, func(Committed) error { return errors.New("refused") }); err == nil {
+		t.Fatal("the refusal was lost")
+	}
+	if data, err := os.ReadFile(final); err != nil || string(data) != "owner's" {
+		t.Fatalf("after the refusal the path holds %q, %v, want the owner's bytes", data, err)
+	}
+}
+
+// A check refusing a commit runs before anything in files/ moves: the path
+// keeps its file, the part stays staged, and the row is never asked.
+func TestCommitCheckedRefusesBeforeThePathChanges(t *testing.T) {
+	f := openTest(t)
+	final := filepath.Join(shareDir(f, testID), filesDirName, "a.txt")
+	stage(t, f, testID, "a.txt", "owner's")
+	if _, err := f.Commit(testID, "a.txt", -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(final)
+	stage(t, f, testID, "a.txt", "stranger's")
+	taken := errors.New("taken")
+	_, err := f.CommitChecked(testID, "a.txt", -1, func() error { return taken }, func(Committed) error {
+		t.Error("record ran after the check refused")
+		return nil
+	})
+	if !errors.Is(err, taken) {
+		t.Fatalf("checked commit: %v", err)
+	}
+	after, err := os.Stat(final)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the path's file changed: %v", err)
+	}
+	if n, err := f.PartSize(testID, "a.txt"); err != nil || n != int64(len("stranger's")) {
+		t.Fatalf("part = %d, %v, want it still staged", n, err)
+	}
+}

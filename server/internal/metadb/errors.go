@@ -49,6 +49,10 @@ var (
 // relays says which: "file a/b.txt not found".
 func notFound(what string) error { return &namedError{msg: what + " not found", is: ErrNotFound} }
 
+// PathTaken is ErrPathTaken naming the path that is taken, for a caller
+// that decides the refusal before the write.
+func PathTaken(p string) error { return pathTaken(p) }
+
 // pathTaken is ErrPathTaken naming the path that is taken.
 func pathTaken(p string) error {
 	return &namedError{msg: "a file or folder already stands at " + p, is: ErrPathTaken}

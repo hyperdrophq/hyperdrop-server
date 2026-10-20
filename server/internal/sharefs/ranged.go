@@ -237,5 +237,5 @@ func (f *FS) CommitRanged(id, rel string, total int64, session string, record Re
 	if m := missingRanges(st.Have, total); len(m) > 0 {
 		return Committed{}, fmt.Errorf("%w: %d byte ranges still missing", ErrBadRequest, len(m))
 	}
-	return f.commitPart(root, rel, total, record)
+	return f.commitPart(root, rel, total, nil, record)
 }

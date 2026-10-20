@@ -1364,8 +1364,23 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 
 // commitUpload commits a sequentially staged part of size bytes (see commitWith).
 func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, error) {
+	var check func() error
+	if in.Anonymous {
+		// A stranger's upload never replaces a file, whoever committed it.
+		// Every commit writes its row under the path's lock, which check runs
+		// under, so a committed row it does not see cannot land before this
+		// commit's own; refusing here leaves the owner's bytes untouched.
+		check = func() error {
+			if f, err := h.db.File(in.ShareID, in.Path); err == nil && !f.Pending {
+				return metadb.PathTaken(in.Path)
+			} else if err != nil && !errors.Is(err, metadb.ErrNotFound) {
+				return err
+			}
+			return nil
+		}
+	}
 	return h.commitWith(in, func(record sharefs.Record) (sharefs.Committed, error) {
-		return h.fs.Commit(in.ShareID, in.Path, size, record)
+		return h.fs.CommitChecked(in.ShareID, in.Path, size, check, record)
 	})
 }
 
@@ -1393,9 +1408,9 @@ func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) 
 	})
 	switch {
 	case refused:
-		// On a filesystem without hard links the previous bytes went with
-		// the refused ones, and a link must never serve a path whose file
-		// is gone, so a committed row for it goes too.
+		// When the previous bytes could not be put back they went with the
+		// refused ones, and a link must never serve a path whose file is
+		// gone, so a committed row for it goes too.
 		if before, err := h.db.File(id, rel); err == nil && !before.Pending {
 			if _, err := h.fs.Stat(id, rel); errors.Is(err, sharefs.ErrNotFound) {
 				_, _, _ = h.db.RemoveFiles(id, []string{rel})
