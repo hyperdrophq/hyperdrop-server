@@ -403,7 +403,9 @@ func under(p, rel string) bool { return p == rel || strings.HasPrefix(p, rel+"/"
 
 // MoveEntries renames every file and folder record at or beneath from to
 // the same relative path under to, and moves the share's entry along with
-// it when the entry lay under from.
+// it when the entry lay under from. It refuses with ErrPathTaken when an
+// entry that stays stands at or beneath to, or a file that stays stands
+// above it.
 func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
 		return Share{}, fmt.Errorf("%w: move", ErrBadRequest)
@@ -438,28 +440,26 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 		if len(moving) == 0 && len(movingFolders) == 0 {
 			return notFound("file or folder " + from)
 		}
-		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
+		// A folder is never merged into another: nothing that stays may
+		// stand at or beneath to, every destination lying there. And a file
+		// that stays cannot hold the folder to needs above it. The rule is
+		// judged here, inside the write, so a folder added since the caller
+		// read the share is judged with the rest.
 		for _, f := range cur.Files {
-			if under(f.Path, from) {
-				continue
-			}
-			for _, m := range moving {
-				dest := rename(m.Path)
-				if f.Path == dest || under(dest, f.Path) || under(f.Path, dest) {
-					return pathTaken(dest)
-				}
-			}
-			for _, p := range movingFolders {
-				if under(f.Path, rename(p)) {
-					return pathTaken(rename(p))
-				}
+			switch {
+			case under(f.Path, from):
+			case under(f.Path, to):
+				return pathTaken(to)
+			case under(to, f.Path):
+				return pathTaken(f.Path)
 			}
 		}
 		for _, p := range cur.Folders {
-			if !under(p, from) && p == to {
+			if !under(p, from) && under(p, to) {
 				return pathTaken(to)
 			}
 		}
+		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
 		for _, m := range moving {
 			if _, err := tx.Exec(`UPDATE files SET path = ? WHERE share_id = ? AND path = ?`, rename(m.Path), shareID, m.Path); err != nil {
 				return err

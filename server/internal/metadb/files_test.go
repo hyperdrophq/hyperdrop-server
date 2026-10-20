@@ -276,6 +276,43 @@ func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 	}
 }
 
+// TestMoveEntriesNeverMergesAFolder pins the one collision rule inside the
+// write: nothing that stays may stand at or beneath the destination, and no
+// file that stays may stand where the destination needs a folder.
+func TestMoveEntriesNeverMergesAFolder(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	cases := []struct {
+		name     string
+		files    []string
+		folders  []string
+		from, to string
+		taken    string
+	}{
+		{"a file onto a folder record", []string{"a/f"}, []string{"b/f"}, "a/f", "b/f", "b/f"},
+		{"a folder into one holding a record", []string{"a/g"}, []string{"b/f"}, "a", "b", "b"},
+		{"a record onto a record", nil, []string{"a/x", "b/x"}, "a", "b", "b"},
+		{"a file into one holding a file", []string{"a/g", "b/h"}, nil, "a", "b", "b"},
+		{"records beneath a file", []string{"x"}, []string{"a/r"}, "a", "x/y", "x"},
+		{"a file beneath a file", []string{"x", "a/g"}, nil, "a", "x/y", "x"},
+	}
+	for _, tc := range cases {
+		d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+		for _, f := range tc.files {
+			commit(t, db, d.ID, f, 1)
+		}
+		for _, f := range tc.folders {
+			if _, err := db.AddFolder(d.ID, f); err != nil {
+				t.Fatalf("%s: folder %s: %v", tc.name, f, err)
+			}
+		}
+		_, err := db.MoveEntries(d.ID, tc.from, tc.to)
+		if !errors.Is(err, ErrPathTaken) || err.Error() != "a file or folder already stands at "+tc.taken {
+			t.Errorf("%s: %v, want path taken at %s", tc.name, err, tc.taken)
+		}
+	}
+}
+
 // TestRemovingTheEntryPageClearsIt pins that the View answer never outlives
 // the file it names, whichever route removed that file.
 func TestRemovingTheEntryPageClearsIt(t *testing.T) {
