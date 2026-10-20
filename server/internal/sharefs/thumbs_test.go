@@ -44,7 +44,7 @@ func TestValidSlugAcceptsOnlyTheUUIDShape(t *testing.T) {
 func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	f := openTest(t)
 	pic := jpegBytes(t)
-	if err := f.SetThumb(testID, slugA, pic); err != nil {
+	if err := f.SetThumb(testID, slugA, pic, nil); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(filepath.Join(shareDir(f, testID), thumbsDirName)); err != nil {
@@ -66,19 +66,19 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	if _, err := f.Thumb("abcdefghjm", slugA); !errors.Is(err, ErrNoThumb) {
 		t.Fatalf("missing share: %v", err)
 	}
-	if err := f.SetThumb(testID, "not-a-slug", pic); !errors.Is(err, ErrNotFound) {
+	if err := f.SetThumb(testID, "not-a-slug", pic, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad slug: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, []byte("not a jpeg")); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetThumb(testID, slugB, []byte("not a jpeg"), nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("not a JPEG: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, nil); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetThumb(testID, slugB, nil, nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("empty: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, make([]byte, SidecarMaxBytes+1)); !errors.Is(err, ErrBadRequest) {
+	if err := f.SetThumb(testID, slugB, make([]byte, SidecarMaxBytes+1), nil); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("oversize: %v", err)
 	}
-	if err := f.SetThumb(testID, slugB, pic); err != nil {
+	if err := f.SetThumb(testID, slugB, pic, nil); err != nil {
 		t.Fatal(err)
 	}
 	slugs, err := f.ThumbSlugs(testID)
@@ -101,7 +101,7 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 		t.Fatalf("bad id: %v", err)
 	}
 	f.SetReadOnly(true)
-	if err := f.SetThumb(testID, slugA, pic); !errors.Is(err, ErrReadOnly) {
+	if err := f.SetThumb(testID, slugA, pic, nil); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("read-only: %v", err)
 	}
 }
@@ -125,7 +125,7 @@ func TestConcurrentSidecarWritesNeverInterleave(t *testing.T) {
 		read  func() ([]byte, error)
 	}{
 		{"thumb",
-			func(data []byte) error { return f.SetThumb(testID, slugA, data) },
+			func(data []byte) error { return f.SetThumb(testID, slugA, data, nil) },
 			func() ([]byte, error) { return f.Thumb(testID, slugA) }},
 		{"poster",
 			func(data []byte) error { return f.SetPoster(testID, data) },
@@ -149,5 +149,30 @@ func TestConcurrentSidecarWritesNeverInterleave(t *testing.T) {
 		if !bytes.Equal(got, small) && !bytes.Equal(got, large) {
 			t.Fatalf("%s stored %d bytes, neither body whole", tc.name, len(got))
 		}
+	}
+}
+
+// The caller's check that the slug names a live file is asked under the
+// tile's lock, the one RemoveThumb takes after a delete removed the rows, so
+// a tile for a file deleted meanwhile is refused rather than left public.
+func TestSetThumbAsksItsCheckUnderTheTileLock(t *testing.T) {
+	f := openTest(t)
+	pic := jpegBytes(t)
+	if err := f.SetThumb(testID, slugA, pic, func() bool { return false }); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a tile for a slug the share does not hold = %v", err)
+	}
+	if _, err := f.Thumb(testID, slugA); !errors.Is(err, ErrNoThumb) {
+		t.Fatalf("the refused tile was stored: %v", err)
+	}
+	if err := f.SetThumb(testID, slugA, pic, func() bool {
+		l, done := f.pathLockFor(testID, thumbRel(slugA))
+		defer done()
+		if l.mu.TryLock() {
+			l.mu.Unlock()
+			t.Error("the check ran outside the tile lock")
+		}
+		return true
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -46,14 +46,12 @@ func (h *handler) setThumb(w http.ResponseWriter, r *http.Request) {
 			"thumbnail too large (limit 512 KB)")
 		return
 	}
-	if !h.shareHoldsSlug(v, r.PathValue("slug")) {
-		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
-		return
-	}
 	// The file layer checks the slug's shape and that the bytes decode as a
 	// JPEG, because three writers reach the same file and a check in a route
-	// body is a check the other two skip.
-	switch err := h.fs.SetThumb(v.ID, r.PathValue("slug"), data); {
+	// body is a check the other two skip, and asks whether the slug names a
+	// file of the share under the lock a delete's tile removal takes.
+	slug := r.PathValue("slug")
+	switch err := h.fs.SetThumb(v.ID, slug, data, func() bool { return h.shareHoldsSlug(v, slug) }); {
 	case errors.Is(err, sharefs.ErrNotFound):
 		writeErrorCode(w, http.StatusNotFound, "not-found", "no such file in this share")
 	case errors.Is(err, sharefs.ErrBadRequest):
@@ -310,8 +308,8 @@ func readSidecarTar(fs *sharefs.FS, w http.ResponseWriter, r *http.Request, shar
 			return
 		}
 		name := slug(hdr)
-		if name == "" || int64(entry.Len()) > thumbMaxBytes || !holds(name) ||
-			fs.SetThumb(shareID, name, entry.Bytes()) != nil {
+		if name == "" || int64(entry.Len()) > thumbMaxBytes ||
+			fs.SetThumb(shareID, name, entry.Bytes(), func() bool { return holds(name) }) != nil {
 			res.Skipped = append(res.Skipped, hdr.Name)
 			continue
 		}

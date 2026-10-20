@@ -52,8 +52,9 @@ func writeAtomic(r *os.Root, rel string, data []byte) error {
 // SetThumb stores or replaces one file's gallery tile. Only a decodable
 // JPEG of at most SidecarMaxBytes lands, because what lands here is served
 // to strangers as image/jpeg. Whether the slug names one of the share's files
-// is the caller's check.
-func (f *FS) SetThumb(id, slug string, data []byte) error {
+// is the caller's check, holds, which answers ErrNotFound when false; nil
+// skips it.
+func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
 	if f.ReadOnly() {
 		return ErrReadOnly
 	}
@@ -67,8 +68,13 @@ func (f *FS) SetThumb(id, slug string, data []byte) error {
 		return ErrBadRequest
 	}
 	// Two writers of one tile would otherwise interleave through
-	// writeAtomic's deterministic temporary name.
+	// writeAtomic's deterministic temporary name, and holds is asked under
+	// the lock RemoveThumb takes, so a file deleted meanwhile either takes
+	// the tile with it or refuses it.
 	defer f.lockPath(id, thumbRel(slug))()
+	if holds != nil && !holds() {
+		return ErrNotFound
+	}
 	release := f.rlockShare(id)
 	defer release()
 	root, err := f.ensureRoot(id)
@@ -104,11 +110,12 @@ func (f *FS) Thumb(id, slug string) ([]byte, error) {
 
 // RemoveThumb forgets a tile whose slug no longer names live content, best
 // effort. A stale tile is worse than none: it shows the picture that was
-// replaced.
+// replaced. It runs after the rows went, under SetThumb's lock.
 func (f *FS) RemoveThumb(id, slug string) {
 	if !ValidSlug(slug) {
 		return
 	}
+	defer f.lockPath(id, thumbRel(slug))()
 	root, err := f.root(id)
 	if err != nil {
 		return
