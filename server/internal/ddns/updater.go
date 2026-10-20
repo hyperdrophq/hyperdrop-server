@@ -39,8 +39,8 @@ type Updater struct {
 	// without it a recipe dials public addresses alone.
 	PrivateRecipes bool
 	store          *Store
-	names      *Client
-	addr       func(context.Context) (string, bool)
+	names          *Client
+	addr           func(context.Context) (string, bool)
 
 	// Now and Interval are seams for tests; production leaves them alone.
 	Now      func() time.Time
