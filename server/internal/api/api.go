@@ -89,6 +89,8 @@ type handler struct {
 	// colliding name is renamed rather than overwriting the first
 	// (inboxclaims.go).
 	claims *inboxClaims
+	// inboxSlots bounds the anonymous uploads in flight (inboxslots.go).
+	inboxSlots *inboxSlots
 	// visits holds the public reads not yet written as visitor rows (visits.go).
 	visits *visitTracker
 	// committing holds the ranged commits between their rename and their
@@ -221,7 +223,8 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 			watchSem: newFairSem(watchMaxTotal, watchMaxPerOwner),
 			drain:    make(chan struct{}),
 		},
-		claims: newInboxClaims(),
+		claims:     newInboxClaims(),
+		inboxSlots: newInboxSlots(),
 		liveShareReg: liveshare.NewRegistry(liveshare.Config{
 			Grace: grace, NewID: newLiveShareID(shareid.NewID, liveShareIDExists),
 			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,

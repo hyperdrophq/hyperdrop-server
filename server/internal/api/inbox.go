@@ -3,7 +3,9 @@ package api
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -110,9 +112,10 @@ func (h *handler) inboxPage(w http.ResponseWriter, r *http.Request) {
 
 // inboxUpload serves PUT /receive/{id}/files/{name}: the anonymous upload.
 // Gate order: inbox exists (404) -> password cookie (401 JSON, the page
-// re-establishes it) -> open (403) -> name valid -> caps -> the name claim
-// -> disk room -> the row, which charges the bytes to the inbox's OWNER
-// and enforces the link's own caps inside its transaction.
+// re-establishes it) -> open (403) -> name valid -> caps -> a slot among
+// the uploads in flight (429) -> the name claim -> disk room -> the row,
+// which charges the bytes to the inbox's OWNER and enforces the link's own
+// caps inside its transaction. The body is read under an idle deadline.
 func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.visibleInbox(r)
 	if !ok {
@@ -157,6 +160,15 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 			"this file does not fit what the inbox accepts")
 		return
 	}
+	releaseSlot, ok := h.inboxSlots.take(v.ID, clientIP(r))
+	if !ok {
+		w.Header().Set("Retry-After", "10")
+		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
+			"too many uploads to this inbox at once, try again in a moment")
+		return
+	}
+	defer releaseSlot()
+	body := idleBody{r: r.Body, rc: http.NewResponseController(w)}
 	// The claim renames a colliding basename (blind share: a second sender
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
@@ -182,13 +194,17 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	n, err := h.fs.Write(v.ID, chosen, http.MaxBytesReader(w, r.Body, r.ContentLength))
+	n, err := h.fs.Write(v.ID, chosen, http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))
 	if err == nil && n != r.ContentLength {
 		err = fmt.Errorf("%w: body shorter than Content-Length", sharefs.ErrBadRequest)
 	}
 	if err != nil {
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "the upload stopped sending")
+			return
+		}
 		writeRefusal(w, err)
 		return
 	}

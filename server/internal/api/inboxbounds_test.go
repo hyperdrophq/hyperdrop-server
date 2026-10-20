@@ -44,7 +44,7 @@ func TestConcurrentSameNameSendersNeverOverwriteEachOther(t *testing.T) {
 	b := testBackend(t)
 	h := New(b, "test", testDomain(t), nil)
 	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
-	const senders = 24
+	const senders = inboxUploadsPerShare
 	var wg sync.WaitGroup
 	for i := 0; i < senders; i++ {
 		wg.Add(1)
@@ -52,6 +52,7 @@ func TestConcurrentSameNameSendersNeverOverwriteEachOther(t *testing.T) {
 			defer wg.Done()
 			body := fmt.Sprintf("sender %02d", i)
 			req := httptest.NewRequest("PUT", "/receive/"+id+"/files/report.txt", strings.NewReader(body))
+			req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", i+1)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != 201 {
