@@ -135,6 +135,20 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// posterWithheld reports whether a share's stored poster stays off its
+// public card: a linked share with a revoked source. The poster is one frame
+// per share and names no entry, so nothing says which source it came from,
+// and a frame of a folder the owner may no longer share must not outlive the
+// revoke on the one route an anonymous bot fetches.
+func posterWithheld(v shareView) bool {
+	for _, s := range v.Sources {
+		if s.Revoked() {
+			return true
+		}
+	}
+	return false
+}
+
 // posterForOwner serves the share's stored preview to its authenticated
 // owner: GET /api/shares/{id}/poster. Unlike the public card route below, a
 // password on the share does not withhold the image here: the caller has
@@ -175,7 +189,7 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// needed to answer. visibleShare rather than loadPublicShare, because a
 	// protected share is REFUSED here rather than shown the password form.
 	v, ok := h.visibleShareVia(r, h.viewMeta)
-	if !ok || v.PasswordHash != "" {
+	if !ok || v.PasswordHash != "" || posterWithheld(v) {
 		http.NotFound(w, r)
 		return
 	}

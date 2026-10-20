@@ -286,8 +286,9 @@ func (h *handler) view(id string) (shareView, error) {
 //
 // The walk is the whole point of leaving it out. A gallery fires one tile
 // request per picture, and composing a LINKED share costs a full source walk
-// plus a slug-assigning WRITE transaction, so gating tiles through it made a
-// 200-picture linked gallery 200 walks and 200 writes for every fresh viewer.
+// plus a slug-assigning WRITE transaction, so a route answered once per tile
+// must not compose it: the tile route asks its one entry's question instead
+// (linkedTileShown).
 //
 // SourceMissing stays false on such a view, which is what the gate wants
 // here: neither route serves a file of the share, so an unreadable source has

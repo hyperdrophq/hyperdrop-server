@@ -157,7 +157,7 @@ func (h *handler) newCard(r *http.Request, title, desc, urlPath string) ogCard {
 // and the share is open, a generic play tile when it is video, the brand mark
 // otherwise. See pickCardImage for why a protected share never gets a frame.
 func (h *handler) withImage(c ogCard, r *http.Request, v shareView) ogCard {
-	img := pickCardImage(v, shareHasVideo(v), h.fs.HasPoster(v.ID))
+	img := pickCardImage(v, shareHasVideo(v), !posterWithheld(v) && h.fs.HasPoster(v.ID))
 	c.Image = h.canonicalBase(r) + img.path(v.ID)
 	return c
 }

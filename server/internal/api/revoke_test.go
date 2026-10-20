@@ -331,3 +331,49 @@ func TestAnEditLeavingTheAllowlistAloneRevokesNothing(t *testing.T) {
 		t.Fatalf("an allowlist edit still decides the revoke: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A linked entry's gallery tile and the share's poster answer exactly as the
+// entry's own link does: dead while the entry is hidden or its source
+// revoked, back on show and on restore, because the slug the tile is keyed
+// by never left.
+func TestALinkedTileAndPosterFollowHideRevokeAndRestore(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	bob := grantedUser(t, h, "bob", "photo/2024")
+	var made revokedView
+	unmarshal(t, doReq(t, h, "POST", "/api/shares", bob, `{"source":"photo/2024","name":"trip"}`), &made)
+	slugA := slugOf(t, made, "a.jpg")
+	if rec := doReq(t, h, "PUT", "/api/shares/"+made.ID+"/thumbs/"+slugA, bob, string(aJPEG(t, 8, 6))); rec.Code != 204 {
+		t.Fatalf("tile: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+made.ID+"/poster", bob, string(aJPEG(t, 8, 6))); rec.Code != 204 {
+		t.Fatalf("poster: %d %s", rec.Code, rec.Body)
+	}
+	tile := "/thumb/" + made.ID + "/" + slugA
+	poster := "/card/" + made.ID + "/poster.jpg"
+	want := func(step string, tileCode, posterCode int) {
+		t.Helper()
+		if rec := doReq(t, h, "GET", tile, "", ""); rec.Code != tileCode {
+			t.Errorf("%s: tile = %d, want %d", step, rec.Code, tileCode)
+		}
+		if rec := doReq(t, h, "GET", poster, "", ""); rec.Code != posterCode {
+			t.Errorf("%s: poster = %d, want %d", step, rec.Code, posterCode)
+		}
+	}
+	want("published", 200, 200)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, bob, `{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`); rec.Code != 200 {
+		t.Fatalf("hide: %d %s", rec.Code, rec.Body)
+	}
+	want("hidden", 404, 200)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, bob, `{"linked":{"photo/2024":{"show":["a.jpg"]}}}`); rec.Code != 200 {
+		t.Fatalf("show: %d %s", rec.Code, rec.Body)
+	}
+	want("shown", 200, 200)
+	if rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"sourceRoots":[],"confirmRevoke":true}`); rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	}
+	want("revoked", 404, 404)
+	if rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"sourceRoots":["photo"]}`); rec.Code != 200 {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
+	}
+	want("restored", 200, 200)
+}

@@ -220,3 +220,57 @@ func TestFilteredKeepsWalkOrderAndPassesAnUnfilteredSource(t *testing.T) {
 		t.Errorf("an empty fixed list showed %q", rels(got))
 	}
 }
+
+// Shown answers from the specs alone what the composed listing would name:
+// the filter is asked in source-relative names (a folder source's inner path,
+// a file source's own base name), and a revoked source names nothing.
+func TestShownAppliesTheFilterWithoutTheFilesystem(t *testing.T) {
+	fixed := []string{"a.jpg", "sub/c.jpg"}
+	folder := SourceSpec{Path: "photo/2024", Fixed: &fixed, Hidden: []string{"sub"}}
+	file := SourceSpec{Path: "docs/report.pdf", Hidden: []string{"report.pdf"}}
+	cases := []struct {
+		specs    []SourceSpec
+		prefixed bool
+		rel      string
+		want     bool
+	}{
+		{[]SourceSpec{folder}, false, "a.jpg", true},
+		{[]SourceSpec{folder}, false, "b.jpg", false},     // not in the fixed list
+		{[]SourceSpec{folder}, false, "sub/c.jpg", false}, // hidden under sub
+		{[]SourceSpec{folder}, false, ".git/a.jpg", false},
+		{[]SourceSpec{folder}, false, "../a.jpg", false},
+		{[]SourceSpec{folder, file}, true, "2024/a.jpg", true},
+		{[]SourceSpec{folder, file}, true, "2024/b.jpg", false},
+		{[]SourceSpec{folder, file}, true, "report.pdf", false}, // a file source hidden by its own name
+		{[]SourceSpec{folder, file}, true, "other/a.jpg", false},
+		{[]SourceSpec{{Path: "photo/2024", Revoked: true}}, false, "a.jpg", false},
+		{[]SourceSpec{{Path: "docs/report.pdf"}}, false, "report.pdf", true},
+	}
+	for _, c := range cases {
+		if got := Shown(c.specs, c.prefixed, c.rel); got != c.want {
+			t.Errorf("Shown(%v, %v, %q) = %v, want %v", c.specs, c.prefixed, c.rel, got, c.want)
+		}
+	}
+}
+
+// OpenEntry refuses an entry its source's filter takes out, the rule the
+// listing applies, so no reader can serve a hidden or unfixed entry by
+// naming it.
+func TestOpenEntryRefusesWhatTheFilterTakesOut(t *testing.T) {
+	r := testRoots(t, map[string]string{"photo/2024/a.jpg": "A", "photo/2024/b.jpg": "B"})
+	fixed := []string{"a.jpg", "b.jpg"}
+	specs := []SourceSpec{{Path: "photo/2024", Fixed: &fixed, Hidden: []string{"b.jpg"}}}
+	root, f, _, err := OpenEntry(r, specs, false, "a.jpg")
+	if err != nil {
+		t.Fatalf("a shown entry: %v", err)
+	}
+	f.Close()
+	root.Close()
+	if _, _, _, err := OpenEntry(r, specs, false, "b.jpg"); err == nil {
+		t.Fatal("a hidden entry opened")
+	}
+	only := []string{"a.jpg"}
+	if _, _, _, err := OpenEntry(r, []SourceSpec{{Path: "photo/2024", Fixed: &only}}, false, "b.jpg"); err == nil {
+		t.Fatal("an entry outside the fixed list opened")
+	}
+}

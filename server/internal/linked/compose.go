@@ -3,6 +3,7 @@ package linked
 import (
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -29,6 +30,15 @@ type SourceSpec struct {
 }
 
 func (s SourceSpec) filtered() bool { return s.Fixed != nil || len(s.Hidden) > 0 }
+
+// shows reports whether the source's filter keeps rel, a source-relative
+// name: in the fixed list when there is one, and under no hidden path.
+func (s SourceSpec) shows(rel string) bool {
+	if s.Fixed != nil && !slices.Contains(*s.Fixed, rel) {
+		return false
+	}
+	return !Skipped(s.Hidden, rel)
+}
 
 // RevokedState is when a source was revoked and how many entries it
 // listed then (nil when the folder was unreadable at that moment).
@@ -194,19 +204,47 @@ func Collides(roots *Roots, specs []SourceSpec, prefixed bool, rel string) bool 
 	return false
 }
 
-// OpenEntry opens one linked entry's bytes for serving: rel is resolved to
-// its source the way Collides resolves it, a hidden segment is refused, and
-// only a regular file is returned, through the source's root. The caller
-// closes both.
-func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os.Root, *os.File, os.FileInfo, error) {
+// Shown reports whether the share's listing may name rel, judged from the
+// specs alone, with no filesystem read: rel is a valid relpath with no
+// hidden segment, its source is not revoked, and that source's filter shows
+// it. It is what a route keyed by a linked entry but answered without a walk
+// (a gallery tile) asks, so a revoked source or a hidden entry answers there
+// exactly as it answers on the listing.
+func Shown(specs []SourceSpec, prefixed bool, rel string) bool {
+	_, _, ok := shown(specs, prefixed, rel)
+	return ok
+}
+
+// shown is Shown answering the source rel belongs to and the path inside
+// it. The filter is written in source-relative names: a folder source's
+// entry is its inner path, and a file source lists as its own base name,
+// which a prefixed share spends as rel's first segment.
+func shown(specs []SourceSpec, prefixed bool, rel string) (SourceSpec, string, bool) {
 	if !ValidRel(rel) || Hidden(rel) {
-		return nil, nil, nil, os.ErrNotExist
+		return SourceSpec{}, "", false
 	}
 	spec, inner, ok := resolve(specs, prefixed, rel)
-	if !ok {
-		return nil, nil, nil, os.ErrNotExist
+	if !ok || spec.Revoked {
+		return SourceSpec{}, "", false
 	}
-	if spec.Revoked {
+	name := inner
+	if prefixed && inner == "" {
+		name = path.Base(spec.Path)
+	}
+	if !spec.shows(name) {
+		return SourceSpec{}, "", false
+	}
+	return spec, inner, true
+}
+
+// OpenEntry opens one linked entry's bytes for serving: rel is resolved to
+// its source the way Collides resolves it, an entry Shown refuses (a hidden
+// segment, a revoked source, a path the source's filter takes out) is
+// refused, and only a regular file is returned, through the source's root.
+// The caller closes both.
+func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os.Root, *os.File, os.FileInfo, error) {
+	spec, inner, ok := shown(specs, prefixed, rel)
+	if !ok {
 		return nil, nil, nil, os.ErrNotExist
 	}
 	root, sub, err := roots.Open(spec.Path)

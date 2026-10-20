@@ -313,6 +313,24 @@ func (db *DB) Slugs(shareID string, rels []string) (out map[string]string, err e
 	return out, nil
 }
 
+// LinkedRel answers the relpath a linked entry's slug was minted for, as the
+// share lists it, ErrNotFound when no linked_slugs row holds the slug: one
+// seek down linked_slugs_slug, for a route keyed by slug that must not walk
+// the source to learn which entry it names.
+func (db *DB) LinkedRel(shareID, slug string) (rel string, err error) {
+	if !shareid.ValidID(shareID) || !shareid.ValidSlug(slug) {
+		return "", ErrNotFound
+	}
+	err = db.read(func(tx *sql.Tx) error {
+		err := tx.QueryRow(`SELECT rel FROM linked_slugs WHERE share_id = ? AND slug = ?`, shareID, slug).Scan(&rel)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	})
+	return rel, err
+}
+
 // storedSlug reads one linked entry's stored slug, reporting whether the row
 // exists at all.
 func storedSlug(tx *sql.Tx, shareID, rel string) (string, bool, error) {

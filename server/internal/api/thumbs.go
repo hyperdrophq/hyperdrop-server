@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
@@ -195,11 +196,17 @@ func (h *handler) thumbForOwner(w http.ResponseWriter, r *http.Request) {
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	// The META read, not the whole share: a gallery fires one of these per
 	// file, and nothing here needs the file list or a linked share's walk.
-	// sharefs.ValidSlug (inside Thumb) is what bounds the path, and a tile
-	// whose file was deleted is deleted with it, so the slug does not have to
-	// be re-checked against the share on every read.
+	// sharefs.ValidSlug (inside Thumb) is what bounds the path, and a stored
+	// file's tile is deleted with the file, so its slug does not have to be
+	// re-checked against the share on every read. A linked entry's tile
+	// outlives a revoke and a hide (its slug is kept so a restore or a show
+	// brings the link back), so linkedTileShown asks that question here.
 	v, ok := h.loadPublicShareVia(w, r, h.viewMeta)
 	if !ok {
+		return
+	}
+	if v.Linked() && !h.linkedTileShown(v, r.PathValue("slug")) {
+		http.NotFound(w, r)
 		return
 	}
 	data, err := h.fs.Thumb(v.ID, r.PathValue("slug"))
@@ -217,6 +224,28 @@ func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
 	w.Write(data)
+}
+
+// linkedTileShown reports whether a linked share's listing names the entry a
+// tile's slug was minted for, without walking a source: a stored file of the
+// slug answers yes, a linked entry answers what linked.Shown makes of its
+// relpath (its source revoked, the entry hidden or outside a fixed list all
+// answer no), and a linked entry a stored file of the same relpath shadows
+// answers no, because the listing names that path as the upload. A source
+// that cannot be read right now says nothing about a tile, the rule viewMeta
+// keeps for every sidecar.
+func (h *handler) linkedTileShown(v shareView, slug string) bool {
+	if _, err := h.db.ResolveSlug(v.ID, slug); err == nil {
+		return true
+	}
+	rel, err := h.db.LinkedRel(v.ID, slug)
+	if err != nil {
+		return false
+	}
+	if _, err := h.db.File(v.ID, rel); err == nil {
+		return false
+	}
+	return linked.Shown(h.dbSpecs(v.Share), v.Prefixed(), rel)
 }
 
 // Batched sidecars: a whole gallery's tiles in ONE request as a tar.

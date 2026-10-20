@@ -185,8 +185,22 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	// A REVOKED linked share is the fourth kind: its owner's allowlist no
 	// longer covers its source, so every hidden route must serve none of
 	// its bytes, whether it answers 404, the unavailable page, or (the
-	// status route alone) its own JSON unavailable body.
-	editedID, editedSlug := publicProbeRevokedShare(t, h)
+	// status route alone) its own JSON unavailable body. The probe holds a
+	// tile and a poster, and every route serves it before the revoke, so a
+	// sidecar route cannot pass here for having nothing to serve.
+	editedID, editedSlug := publicProbeRevokedShare(t, h, func(id, slug string) {
+		for key, exposure := range routeExposure {
+			if exposure != hidden {
+				continue
+			}
+			method, pattern, _ := strings.Cut(key, " ")
+			path := inboxPath(pattern, id, slug)
+			if rec := doReq(t, h, method, path, "", ""); rec.Code == 404 {
+				t.Errorf("%s %s = 404 BEFORE the revoke: this probe cannot tell a "+
+					"refused revoked source from a route with nothing to serve", method, path)
+			}
+		}
+	})
 	for _, probe := range []struct{ id, slug string }{{editedID, editedSlug}} {
 		for key, exposure := range routeExposure {
 			if exposure != hidden {
@@ -198,10 +212,35 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 			if strings.Contains(rec.Body.String(), "<h1>hi</h1>") {
 				t.Errorf("%s %s served a revoked source's bytes", method, path)
 			}
+			if rec.Header().Get("Content-Type") == "image/jpeg" {
+				t.Errorf("%s %s served a revoked source's picture", method, path)
+			}
 			if rec.Code != 404 && !strings.Contains(rec.Body.String(), "not available on this server") &&
 				!strings.Contains(rec.Body.String(), `"unavailable":true`) {
 				t.Errorf("%s %s = %d for a REVOKED share: neither 404, the unavailable page, nor a JSON unavailable body", method, path, rec.Code)
 			}
+		}
+	}
+
+	// A HIDDEN entry is the fifth: the share stays published and the hidden
+	// entry's link and tile are dead, so every route addressing it by slug
+	// or relpath must refuse it.
+	hiddenID, hiddenSlug := publicProbeHiddenEntry(t, h)
+	for key, exposure := range routeExposure {
+		if exposure != hidden {
+			continue
+		}
+		method, pattern, _ := strings.Cut(key, " ")
+		if !strings.Contains(pattern, "{slug}") && !strings.Contains(pattern, "{path...}") {
+			continue // a share-wide route: the share itself is still published
+		}
+		path := inboxPath(pattern, hiddenID, hiddenSlug)
+		rec := doReq(t, h, method, path, "", "")
+		if strings.Contains(rec.Body.String(), "<h1>hi</h1>") || rec.Header().Get("Content-Type") == "image/jpeg" {
+			t.Errorf("%s %s served a hidden entry", method, path)
+		}
+		if rec.Code != 404 {
+			t.Errorf("%s %s = %d for a HIDDEN entry, want 404", method, path, rec.Code)
 		}
 	}
 }
@@ -288,10 +327,12 @@ func publicProbeLinkedShare(t *testing.T, h http.Handler) (string, string) {
 	return id, slug
 }
 
-// publicProbeRevokedShare builds a linked share owned by a granted user, then
-// takes the grant away with the confirmed users PATCH. Answers the share id
-// and the slug its one entry had while it was live.
-func publicProbeRevokedShare(t *testing.T, h http.Handler) (string, string) {
+// publicProbeRevokedShare builds a linked share owned by a granted user,
+// gives it a poster and its one entry a tile, hands both to live (which
+// asserts the share serves on every route while granted), then takes the
+// grant away with the confirmed users PATCH. Answers the share id and the
+// slug its one entry had while it was live.
+func publicProbeRevokedShare(t *testing.T, h http.Handler, live func(id, slug string)) (string, string) {
 	t.Helper()
 	token := grantedUser(t, h, "revokee", "public-share")
 	rec := doReq(t, h, "POST", "/api/shares", token, `{"source":"public-share"}`)
@@ -301,10 +342,38 @@ func publicProbeRevokedShare(t *testing.T, h http.Handler) (string, string) {
 	var made revokedView
 	unmarshal(t, rec, &made)
 	slug := slugOf(t, made, "index.html")
+	if rec := doReq(t, h, "PUT", "/api/shares/"+made.ID+"/poster", token,
+		string(aJPEG(t, 8, 6))); rec.Code != 204 {
+		t.Fatalf("revoked probe poster = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+made.ID+"/thumbs/"+slug, token,
+		string(aJPEG(t, 8, 6))); rec.Code != 204 {
+		t.Fatalf("revoked probe thumbnail = %d %s", rec.Code, rec.Body)
+	}
+	live(made.ID, slug)
 	if rec := doReq(t, h, "PATCH", "/api/users/revokee", testToken, `{"sourceRoots":[],"confirmRevoke":true}`); rec.Code != 200 {
 		t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
 	}
 	return made.ID, slug
+}
+
+// publicProbeHiddenEntry builds a linked share of the fixture's
+// public-share folder, gives index.html a tile, proves the tile and the
+// entry serve, then hides the entry with the owner's PATCH. Answers the
+// share id and the hidden entry's slug.
+func publicProbeHiddenEntry(t *testing.T, h http.Handler) (string, string) {
+	t.Helper()
+	id, slug := publicProbeLinkedShare(t, h)
+	for _, path := range []string{"/thumb/" + id + "/" + slug, "/download/" + id + "/" + slug} {
+		if rec := doReq(t, h, "GET", path, "", ""); rec.Code != 200 {
+			t.Fatalf("%s = %d before the hide, want 200", path, rec.Code)
+		}
+	}
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken,
+		`{"linked":{"public-share":{"hide":["`+probeFileName+`"]}}}`); rec.Code != 200 {
+		t.Fatalf("hide = %d %s", rec.Code, rec.Body)
+	}
+	return id, slug
 }
 
 // inboxPath fills a mux pattern with this share's own id, slug and relpath.
