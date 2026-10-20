@@ -54,11 +54,6 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	ip, now := clientIP(r), time.Now()
-	if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
-		h.renderLockedOut(w, until, now)
-		return
-	}
 	// The form is tiny; anything bigger is abuse, not a password.
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
@@ -79,21 +74,45 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		!strings.Contains(u.Path, "\\") {
 		next = u.Path
 	}
-	matched, aborted := passwordMatchesForOwner(r.Context(), sh.Owner, sh.PasswordHash, r.FormValue("password"))
-	if aborted {
-		return // client gave up waiting for a compare slot
+	unlocked, done := h.unlockShare(w, r, sh, r.FormValue("password"))
+	if done {
+		return
 	}
-	if !matched {
-		if until, blocked := h.limits.pw.failed(ip, now); blocked {
-			h.renderLockedOut(w, until, now)
-			return
-		}
+	if !unlocked {
 		h.renderPasswordForm(w, r, id, next, "Incorrect password. Try again.", http.StatusUnauthorized)
 		return
 	}
-	h.limits.pw.success(ip)
-	h.setAccessCookie(w, r, id, sh.PasswordGen)
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// unlockShare checks one guess at v's password on the share-password
+// lockout and, when it is right, sets the access cookie. done reports that
+// the response is written (the caller's address is locked out) or that the
+// client left while queueing for a compare slot, which counts nothing. A
+// right password forgets only the guesses made at this share: knowing one
+// share's password says nothing about another's.
+func (h *handler) unlockShare(w http.ResponseWriter, r *http.Request, v shareView, password string) (unlocked, done bool) {
+	now := time.Now()
+	att, until, ok := h.limits.pw.admit(now, addrKey(clientIP(r)))
+	if !ok {
+		h.renderLockedOut(w, until, now)
+		return false, true
+	}
+	defer att.abandon()
+	matched, aborted := passwordMatchesForOwner(r.Context(), v.Owner, v.PasswordHash, password)
+	if aborted {
+		return false, true
+	}
+	if !matched {
+		if until, blocked := att.failed(v.ID); blocked {
+			h.renderLockedOut(w, until, now)
+			return false, true
+		}
+		return false, false
+	}
+	att.succeeded(v.ID)
+	h.setAccessCookie(w, r, v.ID, v.PasswordGen)
+	return true, false
 }
 
 // rateLimits are the server's throttles, in one place.
@@ -216,26 +235,16 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 	if h.validAccess(r, v.ID, v.PasswordGen) {
 		return v, true
 	}
-	// ?pw= burns the same per-IP guess budget as the form; otherwise the
-	// lockout is trivially sidestepped by brute-forcing the query parameter.
+	// ?pw= burns the same per-address guess budget as the form; otherwise
+	// the lockout is trivially sidestepped by brute-forcing the query
+	// parameter.
 	if pw := r.URL.Query().Get("pw"); pw != "" {
-		ip, now := clientIP(r), time.Now()
-		if until, blocked := h.limits.pw.blockedUntil(ip, now); blocked {
-			h.renderLockedOut(w, until, now)
+		unlocked, done := h.unlockShare(w, r, v, pw)
+		if done {
 			return shareView{}, false
 		}
-		matched, aborted := passwordMatchesForOwner(r.Context(), v.Owner, v.PasswordHash, pw)
-		if aborted {
-			return shareView{}, false // client gave up waiting for a compare slot
-		}
-		if matched {
-			h.limits.pw.success(ip)
-			h.setAccessCookie(w, r, v.ID, v.PasswordGen)
+		if unlocked {
 			return v, true
-		}
-		if until, blocked := h.limits.pw.failed(ip, now); blocked {
-			h.renderLockedOut(w, until, now)
-			return shareView{}, false
 		}
 	}
 	// Browser: show the password form, pre-filling the current path as `next`.

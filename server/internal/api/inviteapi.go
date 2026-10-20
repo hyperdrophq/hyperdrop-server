@@ -16,11 +16,12 @@ import (
 // guessed invite costs what a guessed password does, and an invite is
 // refused for an account with a second factor rather than bypassing it.
 func (h *handler) spendInvite(w http.ResponseWriter, r *http.Request) {
-	ip, now := clientIP(r), time.Now()
-	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-		writeLoginLockedOut(w)
+	now := time.Now()
+	att, ok := h.admitLogin(w, r, now)
+	if !ok {
 		return
 	}
+	defer att.abandon()
 	var req struct {
 		Token string `json:"token"`
 		// Label names the device in the token list (optional).
@@ -36,11 +37,9 @@ func (h *handler) spendInvite(w http.ResponseWriter, r *http.Request) {
 	u, token, err := h.db.SpendInvite(req.Token, req.Label, now)
 	switch {
 	case errors.Is(err, metadb.ErrInviteInvalid):
-		if _, blocked := h.limits.login.failed(ip, now); blocked {
-			writeLoginLockedOut(w)
-			return
+		if !lockedOutBy(w, att, inviteTarget, writeLoginLockedOut) {
+			writeErrorCode(w, http.StatusNotFound, "invite-invalid", err.Error())
 		}
-		writeErrorCode(w, http.StatusNotFound, "invite-invalid", err.Error())
 		return
 	case errors.Is(err, metadb.ErrInviteNeedsSecondFactor):
 		writeErrorCode(w, http.StatusForbidden, "invite-needs-code", err.Error())
@@ -49,9 +48,13 @@ func (h *handler) spendInvite(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	h.limits.login.success(ip)
+	att.succeeded(inviteTarget)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
+
+// inviteTarget is what a guessed invite is aimed at on the login lockout:
+// an invite names no account until it is found.
+const inviteTarget = "invite"
 
 // mintInviteInto adds the account's one-time invite to a create or reset
 // answer. A mint that fails is a server error, not a missing field: the

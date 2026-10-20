@@ -68,45 +68,31 @@ func (h *handler) requireCurrentPasswordAndCode(w http.ResponseWriter, r *http.R
 // the account (stepUpAccountKey), because a step-up runs under a bearer
 // token and a stolen one could otherwise spread its guesses over as many
 // addresses as it has. Only a step-up that proved everything the account
-// has clears them, so a caller holding the right password cannot reset the
-// count between guesses of the code.
+// has clears the guesses aimed at it, so a caller holding the right
+// password cannot reset the count between guesses of the code.
 func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code string, withCode bool) bool {
 	u := reqUser(r)
-	keys := []string{clientIP(r), stepUpAccountKey(u.Username)}
 	now := time.Now()
-	for _, key := range keys {
-		if _, blocked := h.limits.login.blockedUntil(key, now); blocked {
-			writeStepUpLockedOut(w)
-			return false
-		}
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	if !ok {
+		writeStepUpLockedOut(w, until, now)
+		return false
 	}
-	failed := func() bool {
-		locked := false
-		for _, key := range keys {
-			if _, blocked := h.limits.login.failed(key, now); blocked {
-				locked = true
-			}
+	defer att.abandon()
+	switch _, err := h.authenticate(r.Context(), u.Username, password); {
+	case errors.Is(err, metadb.ErrBadCredentials):
+		if !lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+			writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "the current password is wrong")
 		}
-		return locked
-	}
-	// Under the bcrypt cap like every other compare on an unauthenticated
-	// amount of CPU work.
-	bcryptSem <- struct{}{}
-	_, err := h.db.Authenticate(u.Username, password)
-	<-bcryptSem
-	if err != nil {
-		if failed() {
-			writeStepUpLockedOut(w)
-			return false
-		}
-		writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "the current password is wrong")
+		return false
+	case err != nil:
+		writeAuthenticateError(w, r, err)
 		return false
 	}
 	switch {
 	case withCode:
 		if err := h.db.VerifySecondFactor(u.Username, code, now); err != nil {
-			if errors.Is(err, metadb.ErrTOTPInvalid) && failed() {
-				writeStepUpLockedOut(w)
+			if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
 				return false
 			}
 			writeRefusal(w, err)
@@ -116,9 +102,7 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 		// The password alone is not everything this account has.
 		return true
 	}
-	for _, key := range keys {
-		h.limits.login.success(key)
-	}
+	att.succeeded(u.Username)
 	return true
 }
 
@@ -130,8 +114,8 @@ func stepUpAccountKey(name string) string {
 }
 
 // writeStepUpLockedOut answers a step-up the login lockout has blocked.
-func writeStepUpLockedOut(w http.ResponseWriter) {
-	writeError(w, http.StatusTooManyRequests, "too many wrong passwords or codes, try again later")
+func writeStepUpLockedOut(w http.ResponseWriter, until, now time.Time) {
+	writeLockedOut(w, until, now, "too many wrong passwords or codes, try again later")
 }
 
 // totpStatus reports the caller's own second factor. Never the secret: it is
