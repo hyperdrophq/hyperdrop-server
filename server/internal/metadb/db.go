@@ -217,6 +217,15 @@ func eachRow(rows *sql.Rows, fn func() error) error {
 	return rows.Err()
 }
 
+// queryStrings runs a query answering one string column and drains it.
+func queryStrings(tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanStrings(rows)
+}
+
 // scanStrings drains a one-column string result.
 func scanStrings(rows *sql.Rows) ([]string, error) {
 	var out []string

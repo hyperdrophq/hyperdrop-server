@@ -54,12 +54,8 @@ const emptyShareCond = `d.committed = 0 AND d.inbox = 0 AND d.created_at < ?
 // which is a share being built folder first.
 func (db *DB) EmptyShares(olderThan time.Time) (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id FROM shares d INDEXED BY shares_empty
+		ids, err = queryStrings(tx, `SELECT id FROM shares d INDEXED BY shares_empty
 			WHERE `+emptyShareCond+` ORDER BY created_at`, toNS(olderThan))
-		if err != nil {
-			return err
-		}
-		ids, err = scanStrings(rows)
 		return err
 	})
 	return
@@ -93,12 +89,8 @@ func (db *DB) RemovePending(shareID, path string) error {
 // Check runs SQLite's integrity check and reports anything but "ok".
 func (db *DB) Check() error {
 	var lines []string
-	err := db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`PRAGMA integrity_check`)
-		if err != nil {
-			return err
-		}
-		lines, err = scanStrings(rows)
+	err := db.read(func(tx *sql.Tx) (err error) {
+		lines, err = queryStrings(tx, `PRAGMA integrity_check`)
 		return err
 	})
 	if err != nil {
@@ -125,11 +117,7 @@ type PendingRef struct {
 // the directories under shares/.
 func (db *DB) ShareIDs() (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id FROM shares ORDER BY id`)
-		if err != nil {
-			return err
-		}
-		ids, err = scanStrings(rows)
+		ids, err = queryStrings(tx, `SELECT id FROM shares ORDER BY id`)
 		return err
 	})
 	return

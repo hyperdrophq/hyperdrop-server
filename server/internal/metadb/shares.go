@@ -576,11 +576,7 @@ func (db *DB) UpdateShare(id string, o UpdateOptions) (d Share, err error) {
 // O(shares with an expiry).
 func (db *DB) Expired(now time.Time) (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id FROM shares WHERE expires_at IS NOT NULL AND expires_at < ? ORDER BY expires_at`, toNS(now))
-		if err != nil {
-			return err
-		}
-		ids, err = scanStrings(rows)
+		ids, err = queryStrings(tx, `SELECT id FROM shares WHERE expires_at IS NOT NULL AND expires_at < ? ORDER BY expires_at`, toNS(now))
 		return err
 	})
 	return

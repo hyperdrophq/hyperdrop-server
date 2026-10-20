@@ -147,12 +147,8 @@ func (db *DB) PushTargets(username string) (out []PushRegistration, err error) {
 // are neither suspended nor expired, sorted.
 func (db *DB) PushUsers() (out []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT DISTINCT username FROM tokens WHERE `+pushable+` ORDER BY username`,
+		out, err = queryStrings(tx, `SELECT DISTINCT username FROM tokens WHERE `+pushable+` ORDER BY username`,
 			toNS(time.Now()))
-		if err != nil {
-			return err
-		}
-		out, err = scanStrings(rows)
 		return err
 	})
 	return out, err

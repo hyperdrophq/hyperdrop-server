@@ -134,11 +134,7 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			idQ += ` OFFSET ?`
 			idArgs = append(idArgs, q.Offset)
 		}
-		rows, err := tx.Query(idQ, idArgs...)
-		if err != nil {
-			return err
-		}
-		ids, err := scanStrings(rows)
+		ids, err := queryStrings(tx, idQ, idArgs...)
 		if err != nil {
 			return err
 		}

@@ -82,12 +82,8 @@ func (db *DB) UpdateUserAccess(name string, s Settings, access []SourceAccess) (
 // the sources, never the listing.
 func (db *DB) LinkedSharesOf(owner string) (out []Share, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT DISTINCT d.id FROM shares d JOIN share_sources s ON s.share_id = d.id
+		ids, err := queryStrings(tx, `SELECT DISTINCT d.id FROM shares d JOIN share_sources s ON s.share_id = d.id
 			WHERE d.owner = ? ORDER BY d.id`, owner)
-		if err != nil {
-			return err
-		}
-		ids, err := scanStrings(rows)
 		if err != nil {
 			return err
 		}
