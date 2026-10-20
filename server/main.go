@@ -748,6 +748,7 @@ func main() {
 	dom.BehindNAT = bc.BehindNAT
 	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
+	updater.PrivateRecipes = os.Getenv("HYPERDROP_DDNS_ALLOW_PRIVATE") == "1"
 	updater.ServerID = store.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged

@@ -33,7 +33,12 @@ type Updater struct {
 	ServerID   func() string
 	Enabled    func() bool
 	ProbeHost  func(context.Context, string, string) HostStatus
-	store      *Store
+	// PrivateRecipes is the operator's HYPERDROP_DDNS_ALLOW_PRIVATE=1: only
+	// then may a recipe's allowPrivate reach private or reserved addresses.
+	// The admin role writes recipes and is not the network's operator, so
+	// without it a recipe dials public addresses alone.
+	PrivateRecipes bool
+	store          *Store
 	names      *Client
 	addr       func(context.Context) (string, bool)
 

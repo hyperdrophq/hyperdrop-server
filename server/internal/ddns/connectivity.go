@@ -97,9 +97,16 @@ func (u *Updater) Connectivity() Connectivity {
 	return c
 }
 
+// ErrPrivateRecipe refuses a recipe that asks for private destinations on a
+// server whose operator has not allowed them (Updater.PrivateRecipes).
+var ErrPrivateRecipe = errors.New("allowPrivate needs the server's operator to set HYPERDROP_DDNS_ALLOW_PRIVATE=1")
+
 func (u *Updater) ConfigureHTTP(config HTTPConfig) error {
 	if err := config.Validate(); err != nil {
 		return err
+	}
+	if config.AllowPrivate && !u.PrivateRecipes {
+		return ErrPrivateRecipe
 	}
 	u.tickMu.Lock()
 	defer u.tickMu.Unlock()
@@ -189,7 +196,7 @@ func (u *Updater) notify(ctx context.Context, event, message string) {
 	vars := recipeVars(s.Custom, s.Connectivity.PublicIP, s.Connectivity.PreviousIP)
 	vars["event"] = event
 	vars["message"] = message
-	hc := recipeClient(s.Custom.AllowPrivate)
+	hc := recipeClient(s.Custom.AllowPrivate && u.PrivateRecipes)
 	defer hc.CloseIdleConnections()
 	err := executeRequest(ctx, hc, *s.Custom.Notify, vars, 1)
 	_ = u.store.change(func(s *State) {
@@ -254,7 +261,7 @@ func (u *Updater) customTick(ctx context.Context) error {
 			}); err != nil {
 				return err
 			}
-			hc := recipeClient(c.AllowPrivate)
+			hc := recipeClient(c.AllowPrivate && u.PrivateRecipes)
 			if u.RecipeHTTP != nil {
 				hc = u.RecipeHTTP
 			}

@@ -272,3 +272,31 @@ func TestRecipeTemplatesAreDataNotPrograms(t *testing.T) {
 		t.Fatalf("an output past the limit: %v", err)
 	}
 }
+
+// A recipe reaches private addresses only on a server whose operator allowed
+// it: the admin role that writes recipes is not the network's operator.
+func TestAPrivateRecipeNeedsTheOperator(t *testing.T) {
+	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{}, nil)
+	u.Domain = func() string { return "share.example.com" }
+	c := HTTPConfig{Mode: "custom", Domain: "share.example.com", AllowPrivate: true,
+		Requests: []HTTPRequest{{Method: "PUT", URL: "https://router.example.com/update?ip={{.ipv4}}"}}}
+	if err := u.ConfigureHTTP(c); !errors.Is(err, ErrPrivateRecipe) {
+		t.Fatalf("allowPrivate without the operator: %v, want ErrPrivateRecipe", err)
+	}
+	if s.Snapshot().Custom != nil {
+		t.Fatal("the refused recipe was stored")
+	}
+	u.PrivateRecipes = true
+	if err := u.ConfigureHTTP(c); err != nil {
+		t.Fatalf("allowPrivate with the operator: %v", err)
+	}
+	c.AllowPrivate = false
+	u.PrivateRecipes = false
+	if err := u.ConfigureHTTP(c); err != nil {
+		t.Fatalf("a public recipe: %v", err)
+	}
+}
