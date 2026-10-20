@@ -9,16 +9,28 @@
 # into scripts/common (@DSM@), and a generation with its own privilege file
 # (dsm<major>/privilege) ships that one instead of conf/privilege.
 #
+# HYPERDROP_SPK_CHANGELOG, when set, is the package's changelog: this
+# version's release notes as one line of plain text (platforms/synology/
+# release.sh passes the server manifest's notes). Unset, the changelog is
+# empty.
+#
 # HYPERDROP_LINUX_SERVER_DIR, when set, holds the linux server binaries
 # platforms/release.sh built once (platforms/lib.sh, build_linux_servers); a
 # family whose GOARCH is among them takes that binary instead of a build.
+#
+# The script needs only server/ and this directory, so it runs the same in
+# the standalone server repository.
 set -euo pipefail
 cd "$(dirname "$0")"
-# shellcheck source=platforms/lib.sh
-. ../lib.sh
-VERSION=$(server_version ../..)
+VERSION=$(sed -n 's/^const version = "\(.*\)"$/\1/p' ../../server/main.go)
+[ -n "$VERSION" ] || { echo "could not read the version from server/main.go" >&2; exit 1; }
 OUT="${1:-dist}"
 mkdir -p "$OUT"
+
+# md5one FILE: the file's MD5 as hex, with macOS md5 or GNU md5sum.
+md5one() {
+    md5 -q "$1" 2>/dev/null || md5sum "$1" | cut -d' ' -f1
+}
 
 build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOARM or -, $5 = INFO arch list, $6 = os_min_ver
     local major="$1" syno="$2" goarch="$3" goarm="$4" info_arch="$5" osmin="$6"
@@ -32,6 +44,8 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     # protocol-file inside the package target.
     mkdir -p "$work/payload/port_conf"
     cp port_conf/hyperdrop.sc "$work/payload/port_conf/"
+    # The licences of what the binary links ride beside it.
+    cp ../../server/THIRD-PARTY-NOTICES.txt "$work/payload/bin/"
     local prebuilt="${HYPERDROP_LINUX_SERVER_DIR:-}/hyperdrop-server-linux-$goarch"
     if [ -n "${HYPERDROP_LINUX_SERVER_DIR:-}" ] && [ -z "$goarm" ] && [ -s "$prebuilt" ]; then
         cp "$prebuilt" "$work/payload/bin/hyperdrop-server"
@@ -55,16 +69,13 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
         -e "s/@CHECKSUM@/$sum/" -e "s/@OSMIN@/$osmin/" \
         INFO.in > "$work/INFO"
-    # The package's own changelog: this version's notes from the server
-    # manifest as one line of plain text, quoted the way INFO wants. $ and
-    # the backquote are dropped rather than escaped: whatever reads INFO,
-    # neither can then expand.
-    python3 - "$VERSION" "$work/INFO" <<'PY'
-import json, sys
-version, info = sys.argv[1:3]
-releases = json.load(open("../../website/downloads/server/releases.json"))["releases"]
-notes = next((r.get("notes", []) for r in releases if r["version"] == version), [])
-text = " ".join(n.strip() for n in notes).replace("$", "").replace("`", "")
+    # The package's own changelog, HYPERDROP_SPK_CHANGELOG quoted the way
+    # INFO wants. $ and the backquote are dropped rather than escaped:
+    # whatever reads INFO, neither can then expand.
+    HYPERDROP_SPK_CHANGELOG="${HYPERDROP_SPK_CHANGELOG:-}" python3 - "$work/INFO" <<'PY'
+import os, sys
+info = sys.argv[1]
+text = os.environ["HYPERDROP_SPK_CHANGELOG"].replace("$", "").replace("`", "")
 text = text.replace("\\", "\\\\").replace('"', '\\"')
 body = open(info).read().replace("@CHANGELOG@", text)
 open(info, "w").write(body)
@@ -99,7 +110,8 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     # shellcheck disable=SC2064 # expanded when the trap is set, on purpose
     trap "rm -rf '$v'" EXIT
     tar -xf "$spk" -C "$v"
-    tar -xzf "$v/package.tgz" -C "$v" ./bin/hyperdrop-server
+    tar -xzf "$v/package.tgz" -C "$v" ./bin/hyperdrop-server ./bin/THIRD-PARTY-NOTICES.txt \
+        || { echo "$spk: the payload lacks the binary or its notices" >&2; exit 1; }
     file "$v/bin/hyperdrop-server" | grep -q 'statically linked' \
         || { echo "$spk: binary not static" >&2; exit 1; }
     want=$(sed -n 's/^checksum="\(.*\)"$/\1/p' "$v/INFO")
