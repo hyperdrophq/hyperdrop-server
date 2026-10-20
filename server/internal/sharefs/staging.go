@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"hyperdrop/server/internal/shareid"
@@ -55,7 +54,7 @@ func (f *FS) stagePart(id, rel string) (*os.Root, *os.File, error) {
 	dst, err := f.openPart(root, id, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		root.Close()
-		return nil, nil, err
+		return nil, nil, f.mapDiskErr(err)
 	}
 	return root, dst, nil
 }
@@ -70,10 +69,7 @@ func (f *FS) copyToFile(dst *os.File, src io.Reader) (int64, error) {
 	if closeErr := dst.Close(); err == nil {
 		err = closeErr
 	}
-	if errors.Is(err, syscall.ENOSPC) {
-		return n, f.diskFullErr()
-	}
-	return n, err
+	return n, f.mapDiskErr(err)
 }
 
 // diskFullErr wraps ErrDiskFull with the reserve percentage; the API sends
@@ -180,7 +176,7 @@ func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session st
 			return &OffsetError{Offset: cur}
 		}
 		if dst, err = f.openPart(root, id, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND); err != nil {
-			return err
+			return f.mapDiskErr(err)
 		}
 		if offset == 0 {
 			// Stamp ownership before any byte lands, so a crash mid-copy can

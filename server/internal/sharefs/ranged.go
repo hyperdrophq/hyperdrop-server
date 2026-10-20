@@ -104,7 +104,9 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 	return st, nil
 }
 
-// mapDiskErr turns ENOSPC into ErrDiskFull, the error the API words.
+// mapDiskErr turns ENOSPC (no blocks or no inodes left) into ErrDiskFull,
+// the error the API words, so every write path answers a full disk with
+// 507 no-space rather than a 500. nil stays nil.
 func (f *FS) mapDiskErr(err error) error {
 	if errors.Is(err, syscall.ENOSPC) {
 		return f.diskFullErr()
@@ -127,7 +129,7 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 	}
 	fail := func(err error) (*os.Root, *os.File, os.FileInfo, error) {
 		root.Close()
-		return nil, nil, nil, err
+		return nil, nil, nil, f.mapDiskErr(err)
 	}
 	st, ranged := readRanges(root, rel)
 	_, statErr := root.Stat(partRel(rel))
@@ -179,7 +181,7 @@ func (f *FS) recordRange(l *pathLock, root *os.Root, rel string, ident os.FileIn
 			return RangeState{}, fmt.Errorf("%w: the upload holds more than %d separate ranges; send the gaps between them", ErrBadRequest, MaxRanges)
 		}
 		if err := writeRanges(root, rel, st); err != nil {
-			return RangeState{}, err
+			return RangeState{}, f.mapDiskErr(err)
 		}
 	}
 	return stateOf(st), nil

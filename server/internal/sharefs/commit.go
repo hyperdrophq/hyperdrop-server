@@ -119,7 +119,7 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) 
 	src.Close()
 	final := fileRel(rel)
 	if err := root.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-		return Committed{}, pathErr(err)
+		return Committed{}, f.mapDiskErr(pathErr(err))
 	}
 	// A hard link keeps the earlier bytes while the rename replaces the
 	// path, so the path is never without a file. A filesystem without hard
@@ -129,7 +129,7 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, record Record) 
 	kept := record != nil && root.Link(final, prev) == nil
 	if err := root.Rename(part, final); err != nil {
 		root.Remove(prev)
-		return Committed{}, pathErr(err)
+		return Committed{}, f.mapDiskErr(pathErr(err))
 	}
 	// The row is durable the moment it is written, so the rename must be
 	// first, or a power cut could leave a committed row naming nothing.
