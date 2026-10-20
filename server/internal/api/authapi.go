@@ -193,7 +193,12 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	id := r.PathValue("id")
-	if caller := h.callerToken(r); id != caller.ID && tooNew(caller) {
+	caller := h.callerToken(r)
+	if caller.ID == "" {
+		writeNoCallerToken(w)
+		return
+	}
+	if id != caller.ID && tooNew(caller) {
 		writeDeviceTooNew(w)
 		return
 	}
@@ -265,13 +270,19 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	// The replacement token keeps the calling device's label and sign-in
 	// time: the mint below is a continuation of this device's session, not a
 	// new anonymous one. A blank row in the token list defeats the list's
-	// purpose, and the device's age is what freshDeviceAge reads.
+	// purpose, and the device's age is what freshDeviceAge reads. A bearer
+	// naming no row has no sign-in time to keep, so its replacement is
+	// signed in now.
 	caller := h.callerToken(r)
+	signedIn := caller.CreatedAt
+	if signedIn.IsZero() {
+		signedIn = time.Now()
+	}
 	if err := h.db.SetPassword(u.Username, req.Password); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	token, err := h.db.MintTokenCreatedAt(u.Username, caller.Label, caller.CreatedAt)
+	token, err := h.db.MintTokenCreatedAt(u.Username, caller.Label, signedIn)
 	if err != nil {
 		writeRefusal(w, err)
 		return

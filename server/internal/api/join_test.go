@@ -70,9 +70,6 @@ func TestTheRootAndJoinPagesTellARecipientWhatThisIs(t *testing.T) {
 	}
 }
 
-// The page names the server's canonical identity so a link copied from it
-// is the one the invite carries; a Host header a proxy or an attacker set
-// must not reach it.
 // A device link (hdjoin3) is read by the page: the title, the lead and the
 // button change, and the login and password rows stay hidden.
 func TestTheJoinPageOpensADeviceLink(t *testing.T) {
@@ -94,6 +91,9 @@ func TestTheJoinPageOpensADeviceLink(t *testing.T) {
 	}
 }
 
+// The page names the server's canonical identity so a link copied from it
+// is the one the invite carries; a Host header a proxy or an attacker set
+// must not reach it.
 func TestTheJoinPageNamesTheServerNotTheHostHeader(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	rec := req(t, h, http.MethodGet, "share.example.com", "/join")

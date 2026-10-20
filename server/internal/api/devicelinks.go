@@ -24,7 +24,9 @@ import (
 var freshDeviceAge = 24 * time.Hour
 
 // callerToken is the calling token's own row, zero when the bearer names
-// none of the account's tokens.
+// none of the account's tokens. A route that judges the caller by its row
+// refuses a zero one (writeNoCallerToken) rather than reading its zero
+// sign-in time as a device signed in for centuries.
 func (h *handler) callerToken(r *http.Request) metadb.Token {
 	hash := metadb.TokenHash(bearerToken(r))
 	for _, tok := range reqUser(r).Tokens {
@@ -33,6 +35,12 @@ func (h *handler) callerToken(r *http.Request) metadb.Token {
 		}
 	}
 	return metadb.Token{}
+}
+
+// writeNoCallerToken answers a request whose bearer names none of the
+// account's tokens as auth answers an unknown token.
+func writeNoCallerToken(w http.ResponseWriter) {
+	writeError(w, http.StatusUnauthorized, "invalid or missing token")
 }
 
 // tooNew reports whether tok has been signed in for less than freshDeviceAge.
@@ -60,6 +68,10 @@ type deviceLinkOut struct {
 // being checked or counted.
 func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 	tok := h.callerToken(r)
+	if tok.ID == "" {
+		writeNoCallerToken(w)
+		return
+	}
 	if tooNew(tok) {
 		writeDeviceTooNew(w)
 		return
@@ -113,15 +125,21 @@ func (h *handler) deviceLinkStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // approveDeviceLink approves the calling token's claimed link with the
-// number the phone shows; another number burns it.
+// number the phone shows; another two-digit number burns it. A missing
+// number, or one that is not two digits, is a 400 that leaves the link as
+// it was, since no phone ever shows one.
 func (h *handler) approveDeviceLink(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Number int `json:"number"`
+		Number *int `json:"number"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
 	}
-	if err := h.db.ApproveDeviceLink(reqUser(r).Username, h.callerToken(r).ID, r.PathValue("id"), req.Number, time.Now()); err != nil {
+	if req.Number == nil || *req.Number < 10 || *req.Number > 99 {
+		writeError(w, http.StatusBadRequest, "the number is two digits, 10 to 99")
+		return
+	}
+	if err := h.db.ApproveDeviceLink(reqUser(r).Username, h.callerToken(r).ID, r.PathValue("id"), *req.Number, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}

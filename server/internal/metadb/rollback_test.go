@@ -508,7 +508,7 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 		}
 	}
 
-	// A desktop signed the laptop in: the tablet's token minted a link and
+	// A desktop signed the mac in: the tablet's token minted a link and
 	// approved the mac's token. A second account holds a link of its own.
 	if _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)

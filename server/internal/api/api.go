@@ -282,11 +282,12 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/local-addresses", h.auth(h.localAddresses))
 	mux.Handle("GET /api/me/tokens", h.read(h.listMyTokens))
 	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
-	// Signing a phone in from this device, scoped to the calling token. Every
-	// move is wrapped in refuseReadOnly like the revoke: a frozen volume must
-	// not mint a token, and a link that cannot be spent is better refused at
-	// the mint. Each {id} follows the literal device-links segment, so the
-	// /renew, /approve and /deny segments never meet the wildcard.
+	// Signing a phone in from this device, scoped to the calling token. The
+	// mint, renew, approve and deny each change the account's link, so each
+	// is wrapped in refuseReadOnly like the revoke and refused on a frozen
+	// volume; the status read is served. Each {id} follows the literal
+	// device-links segment, so the /renew, /approve and /deny segments never
+	// meet the wildcard.
 	mux.Handle("POST /api/me/device-links", h.write(h.mintDeviceLink))
 	mux.Handle("GET /api/me/device-links/{id}", h.read(h.deviceLinkStatus))
 	mux.Handle("POST /api/me/device-links/{id}/renew", h.write(h.renewDeviceLink))

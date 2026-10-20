@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
@@ -454,5 +455,82 @@ func TestThePhoneRoutesDecodeStrictly(t *testing.T) {
 		if rec := phoneReq(t, h, c.path, c.body, "198.51.100.20:5000"); rec.Code != 400 {
 			t.Fatalf("%s with an unknown field: %d %s, want 400", c.path, rec.Code, rec.Body)
 		}
+	}
+}
+
+// unmatchedBearerReq is an authenticated request whose context carries the
+// admin while its bearer names none of the admin's tokens.
+func unmatchedBearerReq(t *testing.T, hd *handler, method, path, body string) *http.Request {
+	t.Helper()
+	u, err := hd.db.User("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+randomLinkSecret(t))
+	return req.WithContext(context.WithValue(req.Context(), userKey, u))
+}
+
+func TestABearerNamingNoTokenIsRefusedOnRevokeAndMint(t *testing.T) {
+	h, hd := newTestAPIParts(t)
+	other := loginWithLabel(t, h, "mac-b")
+	otherID := tokenID(t, h, testToken, "mac-b")
+
+	req := unmatchedBearerReq(t, hd, "DELETE", "/api/me/tokens/"+otherID, "")
+	req.SetPathValue("id", otherID)
+	rec := httptest.NewRecorder()
+	hd.revokeMyToken(rec, req)
+	if rec.Code != 401 {
+		t.Fatalf("revoke: %d %s, want 401", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/api/me", other, ""); rec.Code != 200 {
+		t.Fatalf("the device the refused revoke named answers %d, want 200", rec.Code)
+	}
+
+	req = unmatchedBearerReq(t, hd, "POST", "/api/me/device-links", `{"currentPassword":"`+testAdminPassword+`"}`)
+	rec = httptest.NewRecorder()
+	hd.mintDeviceLink(rec, req)
+	if rec.Code != 401 {
+		t.Fatalf("mint: %d %s, want 401", rec.Code, rec.Body)
+	}
+}
+
+func TestAPasswordChangeByABearerNamingNoTokenSignsInNow(t *testing.T) {
+	_, hd := newTestAPIParts(t)
+	req := unmatchedBearerReq(t, hd, "PATCH", "/api/me/password",
+		`{"currentPassword":"`+testAdminPassword+`","password":"brand-new-pass"}`)
+	rec := httptest.NewRecorder()
+	hd.changeOwnPassword(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("passwd: %d %s", rec.Code, rec.Body)
+	}
+	after, err := hd.db.User("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Tokens) != 1 || time.Since(after.Tokens[0].CreatedAt) > time.Minute {
+		t.Fatalf("tokens after passwd = %+v, want one signed in now", after.Tokens)
+	}
+}
+
+func TestAMalformedNumberIsRefusedWithoutBurning(t *testing.T) {
+	h, hd := newTestAPIParts(t)
+	link := mintDeviceLink(t, h, testToken, testAdminPassword)
+	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", "192.0.2.1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{}`, `{"number":null}`, `{"number":9}`, `{"number":100}`, `{"number":0}`, `{"number":-50}`} {
+		rec := doReq(t, h, "POST", "/api/me/device-links/"+link.ID+"/approve", testToken, body)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "the number is two digits, 10 to 99") {
+			t.Fatalf("%s: %d %s, want 400", body, rec.Code, rec.Body)
+		}
+	}
+	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "claimed" {
+		t.Fatalf("after malformed numbers: %+v, want claimed", st)
+	}
+	if rec := doReq(t, h, "POST", "/api/me/device-links/"+link.ID+"/approve", testToken,
+		`{"number":`+strconv.Itoa(claim.Number)+`}`); rec.Code != 204 {
+		t.Fatalf("approve after malformed numbers: %d %s", rec.Code, rec.Body)
 	}
 }
