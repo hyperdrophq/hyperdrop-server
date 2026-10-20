@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // Sentinels. The API maps them to HTTP status codes.
@@ -76,3 +78,13 @@ const (
 // MaxVisitorsPerShare bounds the visitors rows one share accumulates; past it a
 // new token writes nothing. A variable so a test can lower it.
 var MaxVisitorsPerShare = 100000
+
+// sqliteCode answers the extended result code SQLite failed err with, or 0
+// when err did not come from SQLite. The primary code is its low byte.
+func sqliteCode(err error) int {
+	var e *sqlite.Error
+	if errors.As(err, &e) {
+		return e.Code()
+	}
+	return 0
+}

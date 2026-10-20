@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // KeepBackups bounds the backup directory: the newest this many copies stay.
@@ -143,13 +145,14 @@ func quickCheck(path string) error {
 	return nil
 }
 
-// isCorruptionError recognises SQLite's own verdicts on a damaged file:
-// SQLITE_CORRUPT (11) and SQLITE_NOTADB (26), by the messages the driver
-// carries them in.
+// isCorruptionError recognises SQLite's own verdicts on a damaged file,
+// SQLITE_CORRUPT and SQLITE_NOTADB, by their result codes.
 func isCorruptionError(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "malformed") || strings.Contains(msg, "not a database") ||
-		strings.Contains(msg, "(11)") || strings.Contains(msg, "(26)")
+	switch sqliteCode(err) & 0xff {
+	case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
+		return true
+	}
+	return false
 }
 
 // recoverDatabase puts the newest backup that passes its check in place of

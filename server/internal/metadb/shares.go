@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -537,9 +539,10 @@ func setOpens(tx *sql.Tx, id string, o UpdateOptions) error {
 	return err
 }
 
-// checkErr maps a CHECK constraint failure to ErrBadRequest.
+// checkErr maps a CHECK constraint failure of setOpens' statement, which
+// only the one-View-answer CHECK can refuse, to ErrBadRequest.
 func checkErr(err error) error {
-	if err != nil && strings.Contains(err.Error(), "CHECK") {
+	if sqliteCode(err) == sqlite3.SQLITE_CONSTRAINT_CHECK {
 		return fmt.Errorf("%w: entry, media and listing are mutually exclusive", ErrBadRequest)
 	}
 	return err
