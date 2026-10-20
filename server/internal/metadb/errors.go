@@ -35,6 +35,14 @@ var (
 	ErrTextShare          = errors.New("a text share is one text file: it opens as that file and holds nothing else")
 )
 
+// ErrDeviceLinkInvalid is a device link that is unknown, expired, burned,
+// spent, or claimed a second time: one answer, so a guess learns nothing.
+// ErrDeviceLinkWrongNumber is the approval that burned its link.
+var (
+	ErrDeviceLinkInvalid     = errors.New("this sign-in code is not valid any more")
+	ErrDeviceLinkWrongNumber = errors.New("that is not the number the phone shows")
+)
+
 // notFound is ErrNotFound naming what is missing, so the message a route
 // relays says which: "file a/b.txt not found".
 func notFound(what string) error { return &namedError{msg: what + " not found", is: ErrNotFound} }
