@@ -45,7 +45,7 @@ func TestSourcesFiltersAndSlugsPersist(t *testing.T) {
 	if _, err := db.EditFilter(d.ID, []FilterEdit{{Source: "photos", Hide: big}}); !errors.Is(err, ErrLinkedFilterTooBig) {
 		t.Fatalf("cap: %v", err)
 	}
-	got, _, err = db.SetSources(d.ID, []string{"docs", "music"}, nil)
+	got, _, err = db.SetSources(d.ID, []string{"docs", "music"}, nil, nil)
 	if err != nil || len(got.Sources) != 2 || got.Sources[0].Path != "docs" || got.Sources[1].Path != "music" {
 		t.Fatalf("set sources: %+v, %v", got.Sources, err)
 	}
@@ -70,7 +70,7 @@ func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b"}, nil); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	left, err := db.Slugs(d.ID, rels)
@@ -85,7 +85,7 @@ func TestARemovedSourcesSlugsLeaveWithIt(t *testing.T) {
 			t.Fatalf("%s lost its slug: %v, want %v", rel, left, before)
 		}
 	}
-	if _, _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b", "vol/c"}, nil); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"vol/a", "vol/b", "vol/c"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	again, err := db.AssignSlugs(d.ID, []string{"c/z.jpg"})
@@ -114,7 +114,7 @@ func TestARemovedSourcesGalleryRowsLeaveWithIt(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, removed, err := db.SetSources(d.ID, []string{"vol/a"}, nil)
+	_, removed, err := db.SetSources(d.ID, []string{"vol/a"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
 	if _, err := db.AssignSlugs(one.ID, []string{"x.jpg", "sub/y.jpg"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.SetSources(one.ID, []string{"vol/b"}, nil); err != nil {
+	if _, _, err := db.SetSources(one.ID, []string{"vol/b"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if left, _ := db.Slugs(one.ID, []string{"x.jpg", "sub/y.jpg"}); len(left) != 0 {
@@ -163,7 +163,7 @@ func TestSetSourcesDeletesByTheNamesListedBeforeTheEdit(t *testing.T) {
 		}
 		return rel
 	}
-	if _, _, err := db.SetSources(two.ID, []string{"vol/a"}, unprefix); err != nil {
+	if _, _, err := db.SetSources(two.ID, []string{"vol/a"}, unprefix, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.Slugs(two.ID, []string{"b/k.jpg", "a/b/k.jpg"})
@@ -186,7 +186,7 @@ func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return "photos/" + rel }); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return "photos/" + rel }, nil); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := db.AssignSlugs(d.ID, []string{"photos/a.jpg", "photos/b.jpg"})
@@ -205,14 +205,14 @@ func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 		t.Fatal("the old key survived the move")
 	}
 	// A rekey that moves nothing leaves every slug where it is.
-	if _, _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return rel }); err != nil {
+	if _, _, err := db.SetSources(d.ID, []string{"photos", "docs"}, func(rel string) string { return rel }, nil); err != nil {
 		t.Fatal(err)
 	}
 	same, _ := db.AssignSlugs(d.ID, []string{"photos/a.jpg"})
 	if same["photos/a.jpg"] != bare["a.jpg"] {
 		t.Fatalf("a no-op rekey changed a slug: %v", same)
 	}
-	if _, _, err := db.SetSources("../etc", []string{"photos"}, func(rel string) string { return rel }); !errors.Is(err, ErrNotFound) {
+	if _, _, err := db.SetSources("../etc", []string{"photos"}, func(rel string) string { return rel }, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
 }
@@ -277,7 +277,7 @@ func TestCombinedSourcesAndFilterRollsBackSlugsAndExistingSources(t *testing.T) 
 	for i := range hidden {
 		hidden[i] = fmt.Sprintf("hide-%d", i)
 	}
-	_, removed, err := db.SetSourcesAndFilter(d.ID, []string{"photos", "new"}, func(rel string) string { return "changed/" + rel }, []FilterEdit{{Source: "new", SetFixed: true, Fixed: true, Hide: hidden}})
+	_, removed, err := db.SetSources(d.ID, []string{"photos", "new"}, func(rel string) string { return "changed/" + rel }, []FilterEdit{{Source: "new", SetFixed: true, Fixed: true, Hide: hidden}})
 	if !errors.Is(err, ErrLinkedFilterTooBig) || len(removed) != 0 {
 		t.Fatalf("failure=%v removed=%v", err, removed)
 	}

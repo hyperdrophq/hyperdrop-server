@@ -37,13 +37,15 @@ func filterSize(tx *sql.Tx, shareID string) (int, error) {
 	return n, err
 }
 
-// SetSources replaces the source list, in one transaction. Filters and slugs
-// belonging to a source that stays are kept. A removed source's filter rows
-// cascade away with its row, and its linked_slugs rows and the gallery rows
-// keyed by them are deleted here, so a link copied before the removal does
-// not revive when the source is added back. removed names the deleted slugs,
-// whose thumbs/<slug>.jpg sidecars the caller removes after the commit (rows
-// first, files after).
+// SetSources replaces the source list and applies the filter edits (nil for
+// none) in one transaction, so a filter refusal leaves sources, slugs and
+// gallery rows unchanged. Filters and slugs belonging to a source that stays
+// are kept. A removed source's filter rows cascade away with its row, and its
+// linked_slugs rows and the gallery rows keyed by them are deleted here, so a
+// link copied before the removal does not revive when the source is added
+// back. removed names the deleted slugs, whose thumbs/<slug>.jpg sidecars the
+// caller removes after the commit (rows first, files after); it is nil
+// whenever err is set.
 //
 // A slug is keyed by the name the share LISTED the entry under before the
 // edit: under the source's base name (the name itself for a file, a path
@@ -52,25 +54,7 @@ func filterSize(tx *sql.Tx, shareID string) (int, error) {
 // keys go first, and only then does rekey (nil for none) move the staying
 // entries onto the names the new list produces, so a staying entry whose new
 // bare name reads like a removed source's prefix keeps its slug.
-func (db *DB) SetSources(shareID string, sources []string, rekey func(rel string) string) (d Share, removed []string, err error) {
-	err = db.commit(func(tx *sql.Tx) error {
-		h, err := readHead(tx, shareID)
-		if err != nil {
-			return err
-		}
-		removed, err = setSources(tx, shareID, sources, rekey)
-		if err != nil {
-			return err
-		}
-		d, err = finishShareWrite(tx, h, shareID, editWindow)
-		return err
-	})
-	return
-}
-
-// SetSourcesAndFilter publishes sources and their filters in one transaction.
-// A filter refusal leaves sources, slugs and gallery rows unchanged.
-func (db *DB) SetSourcesAndFilter(shareID string, sources []string, rekey func(string) string, edits []FilterEdit) (d Share, removed []string, err error) {
+func (db *DB) SetSources(shareID string, sources []string, rekey func(string) string, edits []FilterEdit) (d Share, removed []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
 		if err != nil {
@@ -111,7 +95,6 @@ func setSources(tx *sql.Tx, shareID string, sources []string, rekey func(string)
 			gone = append(gone, s)
 		}
 	}
-	removed = nil
 	for _, s := range gone {
 		if _, err := tx.Exec(`DELETE FROM share_sources WHERE share_id = ? AND source = ?`, shareID, s); err != nil {
 			return nil, err
