@@ -89,13 +89,16 @@ func open(dataDir string, serving bool) (*DB, error) {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
-	w.SetConnMaxLifetime(0)
 	r, err := sql.Open("sqlite", dsn(path, false))
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
+	// Idle read connections stay open up to the pool's size: one closed
+	// after each use reopens with the DSN's pragmas and parses the schema
+	// again.
 	r.SetMaxOpenConns(8)
+	r.SetMaxIdleConns(8)
 	db := &DB{w: w, r: r, subs: map[chan struct{}]struct{}{}}
 	if err := db.ensureSchema(serving); err != nil {
 		db.Close()
