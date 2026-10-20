@@ -10,7 +10,7 @@ require (
 	github.com/pires/go-proxyproto v0.15.0
 	go.uber.org/zap v1.27.1
 	golang.org/x/crypto v0.57.0
-	golang.org/x/net v0.59.0
+	golang.org/x/net v0.60.0
 	golang.org/x/text v0.42.0
 	hyperdrop/core v0.0.0
 	modernc.org/sqlite v1.55.0
