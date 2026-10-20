@@ -246,7 +246,7 @@ CREATE TABLE device_links (                      -- a desktop signing a phone in
   username        TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   minted_by_token TEXT NOT NULL REFERENCES tokens ON DELETE CASCADE,
   secret_hash     TEXT NOT NULL UNIQUE,
-  minted_addr     TEXT NOT NULL,                 -- TokenHash of the minting request's client address
+  minted_addr     TEXT NOT NULL,                 -- HMAC of the minting request's client address under the volume secret
   state           TEXT NOT NULL,                 -- minted | claimed | approved | spent | burned
   expires_at      INTEGER NOT NULL,              -- the unclaimed link's end, then the claim's
   window_ends_at  INTEGER NOT NULL,              -- renewals stop here

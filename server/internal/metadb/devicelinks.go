@@ -22,8 +22,9 @@ import (
 // expiry is ahead: 30 s unclaimed, renewed with a new secret for at most
 // 3 minutes from the mint, then 60 s from the claim to the poll that
 // collects the token. The raw secret and poll secret are answered once and
-// never stored; the row keeps their hashes and the hash of the minting
-// address. One live link per account: a mint deletes the account's others.
+// never stored; the row keeps their hashes and the caller's keyed mark of
+// the minting address. One live link per account: a mint deletes the
+// account's others.
 
 const (
 	deviceLinkTTL      = 30 * time.Second
@@ -128,7 +129,10 @@ func randomLinkNumber() int {
 
 // MintDeviceLink starts a link from token tokenID of account name, deleting
 // the account's other live links, and answers it with its raw secret.
-func (db *DB) MintDeviceLink(name, tokenID, addr string, now time.Time) (link DeviceLink, secret string, err error) {
+// addrMark is the caller's keyed mark of the request's address (an HMAC
+// under the volume secret), stored as given: an address hashed without a
+// key is no secret, since the IPv4 space can be enumerated.
+func (db *DB) MintDeviceLink(name, tokenID, addrMark string, now time.Time) (link DeviceLink, secret string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		var n int
 		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ?`, tokenID, name).Scan(&n); err != nil {
@@ -147,7 +151,7 @@ func (db *DB) MintDeviceLink(name, tokenID, addr string, now time.Time) (link De
 		}
 		_, err := tx.Exec(`INSERT INTO device_links(id, username, minted_by_token, secret_hash, minted_addr,
 			state, expires_at, window_ends_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			link.ID, name, tokenID, TokenHash(secret), TokenHash(addr),
+			link.ID, name, tokenID, TokenHash(secret), addrMark,
 			linkMinted, toNS(link.ExpiresAt), toNS(link.WindowEndsAt), toNS(now))
 		return err
 	})
@@ -210,8 +214,9 @@ func (db *DB) DeviceLinkFor(name, tokenID, id string, now time.Time) (link Devic
 // ClaimDeviceLink is a phone presenting a link's secret. The first claim of
 // a live unclaimed link wins and starts its 60 s; a claim of a link already
 // claimed or approved burns it, so a leaked code shows itself instead of
-// racing the owner's phone.
-func (db *DB) ClaimDeviceLink(secret, label, platform, addr string, now time.Time) (DeviceLinkClaim, error) {
+// racing the owner's phone. addrMark is the claiming request's address,
+// marked as MintDeviceLink's was.
+func (db *DB) ClaimDeviceLink(secret, label, platform, addrMark string, now time.Time) (DeviceLinkClaim, error) {
 	var claim DeviceLinkClaim
 	burned := false
 	err := db.write(func(tx *sql.Tx) error {
@@ -234,7 +239,7 @@ func (db *DB) ClaimDeviceLink(secret, label, platform, addr string, now time.Tim
 		_, err = tx.Exec(`UPDATE device_links SET state = ?, expires_at = ?, claim_id = ?, claim_poll_hash = ?,
 			claim_label = ?, claim_platform = ?, claim_number = ?, claim_same_addr = ?, claimed_at = ? WHERE id = ?`,
 			linkClaimed, toNS(now.Add(deviceLinkClaimTTL)), claim.ClaimID, TokenHash(claim.PollSecret),
-			clampLabel(label), platform, claim.Number, TokenHash(addr) == r.mintedAddr, toNS(now), r.ID)
+			clampLabel(label), platform, claim.Number, addrMark == r.mintedAddr, toNS(now), r.ID)
 		return err
 	})
 	if err == nil && burned {

@@ -3,13 +3,18 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // A signed-in desktop signs a phone in: it mints a link under its password
@@ -134,7 +139,7 @@ func TestTheDesktopFollowsTheLinkToApproval(t *testing.T) {
 	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "minted" || st.Label != "" {
 		t.Fatalf("before the claim: %+v, want minted with no label", st)
 	}
-	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", "192.0.2.1", time.Now())
+	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", addrMarkOf(hd, "192.0.2.1"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +172,7 @@ func TestAnotherTokenCannotReadOrApproveTheLink(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	other := loginWithLabel(t, h, "mac-b")
 	link := mintDeviceLink(t, h, testToken, testAdminPassword)
-	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", "192.0.2.1", time.Now())
+	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", addrMarkOf(hd, "192.0.2.1"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +195,7 @@ func TestAnotherTokenCannotReadOrApproveTheLink(t *testing.T) {
 func TestAWrongNumberAnswersWrongNumberAndBurns(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	link := mintDeviceLink(t, h, testToken, testAdminPassword)
-	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", "192.0.2.1", time.Now())
+	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", addrMarkOf(hd, "192.0.2.1"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +521,7 @@ func TestAPasswordChangeByABearerNamingNoTokenSignsInNow(t *testing.T) {
 func TestAMalformedNumberIsRefusedWithoutBurning(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	link := mintDeviceLink(t, h, testToken, testAdminPassword)
-	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", "192.0.2.1", time.Now())
+	claim, err := hd.db.ClaimDeviceLink(link.Secret, "Pixel 9", "android", addrMarkOf(hd, "192.0.2.1"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,5 +537,51 @@ func TestAMalformedNumberIsRefusedWithoutBurning(t *testing.T) {
 	if rec := doReq(t, h, "POST", "/api/me/device-links/"+link.ID+"/approve", testToken,
 		`{"number":`+strconv.Itoa(claim.Number)+`}`); rec.Code != 204 {
 		t.Fatalf("approve after malformed numbers: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// addrMarkOf is what a request from ip leaves on a device link.
+func addrMarkOf(hd *handler, ip string) string {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = net.JoinHostPort(ip, "1")
+	return hd.linkAddrMark(r)
+}
+
+// A link keeps a keyed mark of the minting address, never one a copy of the
+// database turns back into the address, and a phone on the desktop's IPv6
+// network, which holds another address of the same /64, claims from the
+// same network.
+func TestALinkKeepsAKeyedMarkOfTheAddress(t *testing.T) {
+	dir := t.TempDir()
+	b := testBackendAt(t, dir)
+	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	req := httptest.NewRequest("POST", "/api/me/device-links", strings.NewReader(`{"currentPassword":"`+testAdminPassword+`"}`))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.RemoteAddr = "[2001:db8:9:9::10]:1000"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("mint: %d %s", rec.Code, rec.Body)
+	}
+	var link mintedLink
+	unmarshal(t, rec, &link)
+	raw, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var stored string
+	if err := raw.QueryRow(`SELECT minted_addr FROM device_links WHERE id = ?`, link.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, guess := range []string{"2001:db8:9:9::10", "2001:db8:9:9::/64"} {
+		if stored == metadb.TokenHash(guess) || strings.Contains(stored, guess) {
+			t.Fatalf("minted_addr %q can be read back as %s", stored, guess)
+		}
+	}
+	claimLink(t, h, link.Secret, "Pixel 9", "[2001:db8:9:9:aaaa::2]:1000")
+	if st := readDeviceLink(t, h, testToken, link.ID); !st.SameNetwork {
+		t.Fatalf("a phone in the desktop's /64: %+v, want the same network", st)
 	}
 }

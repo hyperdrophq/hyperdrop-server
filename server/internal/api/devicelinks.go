@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"time"
@@ -54,6 +55,16 @@ func writeDeviceTooNew(w http.ResponseWriter) {
 		"This device signed in less than a day ago. Sign other devices out, or sign in a phone, from a device that has been signed in longer.")
 }
 
+// linkAddrMark is what a device link keeps of a request's address: an HMAC
+// under the volume secret, which a copy of the database alone cannot turn
+// back into the address, of the address as the lockout keys it (an IPv6
+// address by its /64), so a phone on the desktop's IPv6 network claims from
+// the same network.
+func (h *handler) linkAddrMark(r *http.Request) string {
+	m := h.visitorHash("device-link-addr", addrKey(clientIP(r)))
+	return hex.EncodeToString(m[:])
+}
+
 // deviceLinkOut is a minted or renewed link: its raw secret is answered here
 // once and never again.
 type deviceLinkOut struct {
@@ -86,7 +97,7 @@ func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	link, secret, err := h.db.MintDeviceLink(reqUser(r).Username, tok.ID, clientIP(r), time.Now())
+	link, secret, err := h.db.MintDeviceLink(reqUser(r).Username, tok.ID, h.linkAddrMark(r), time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -206,7 +217,7 @@ func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	platform := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client")).Platform
-	claim, err := h.db.ClaimDeviceLink(req.Secret, req.Label, platform, clientIP(r), now)
+	claim, err := h.db.ClaimDeviceLink(req.Secret, req.Label, platform, h.linkAddrMark(r), now)
 	switch {
 	case errors.Is(err, metadb.ErrDeviceLinkInvalid):
 		refuseDeviceLink(w, att)
