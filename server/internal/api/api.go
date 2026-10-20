@@ -985,12 +985,7 @@ func (h *handler) updateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req shareUpdate
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 1<<20, &req) {
 		return
 	}
 	var hash string

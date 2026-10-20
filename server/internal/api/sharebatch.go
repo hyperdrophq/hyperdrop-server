@@ -1,7 +1,6 @@
 package api
 
 import (
-	"io"
 	"net/http"
 	"time"
 
@@ -34,7 +33,7 @@ func readShareIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if !decodeBatchBody(w, r, &req) || !checkBatchIDs(w, req.IDs) {
+	if !decodeJSONBody(w, r, 1<<20, &req) || !checkBatchIDs(w, req.IDs) {
 		return nil, false
 	}
 	out := uniqueIDs(req.IDs)
@@ -43,20 +42,6 @@ func readShareIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 		return nil, false
 	}
 	return out, true
-}
-
-// decodeBatchBody reads a batch route's JSON body (capped at 1 MiB) into
-// dst, answering 400 itself when the body is empty or not JSON.
-func decodeBatchBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err == nil {
-		err = decodeRequest(body, dst)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
-		return false
-	}
-	return true
 }
 
 // checkBatchIDs refuses an empty ids list and one over maxShareBatch.
@@ -162,7 +147,7 @@ type editSharesReq struct {
 // of the password covers every share.
 func (h *handler) editShares(w http.ResponseWriter, r *http.Request) {
 	var req editSharesReq
-	if !decodeBatchBody(w, r, &req) || !checkBatchIDs(w, req.IDs) {
+	if !decodeJSONBody(w, r, 1<<20, &req) || !checkBatchIDs(w, req.IDs) {
 		return
 	}
 	if req.Password == nil && req.ExpiresInSeconds == nil && req.Pinned == nil {

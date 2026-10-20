@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -27,12 +26,7 @@ func (h *handler) spendInvite(w http.ResponseWriter, r *http.Request) {
 		// Label names the device in the token list (optional).
 		Label string `json:"label"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.Token == "" {

@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -31,16 +30,11 @@ type twoFactorBody struct {
 	Code            string `json:"code"`
 }
 
-func decodeTwoFactorBody(r *http.Request) (twoFactorBody, error) {
+// decodeTwoFactorBody reads an enrollment route's body, which may be empty,
+// writing the 400 itself and reporting false when it cannot.
+func decodeTwoFactorBody(w http.ResponseWriter, r *http.Request) (twoFactorBody, bool) {
 	var b twoFactorBody
-	data, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil {
-		return b, err
-	}
-	if len(data) == 0 {
-		return b, nil
-	}
-	return b, decodeRequest(data, &b)
+	return b, decodeOptionalJSONBody(w, r, 64<<10, &b)
 }
 
 // requireCurrentPassword re-authenticates the caller by password alone, for
@@ -162,9 +156,8 @@ func (h *handler) totpStatus(w http.ResponseWriter, r *http.Request) {
 // nothing and starting again simply replaces the pending secret.
 func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
 	if !h.requireCurrentPassword(w, r, body.CurrentPassword) {
@@ -187,9 +180,8 @@ func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 // totpConfirm finishes enrollment and returns the recovery codes ONCE.
 func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
 	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, time.Now())
@@ -205,9 +197,8 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 // added.
 func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
 	if !u.TwoFactorEnabled() {
@@ -227,9 +218,8 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 // totpRecovery issues a fresh set of codes and invalidates every old one.
 func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
 	if !u.TwoFactorEnabled() {
@@ -268,12 +258,7 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var creds stepUpCreds
-	data, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil && len(data) > 0 {
-		err = decodeRequest(data, &creds)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeOptionalJSONBody(w, r, 64<<10, &creds) {
 		return
 	}
 	target, err := h.db.User(name)

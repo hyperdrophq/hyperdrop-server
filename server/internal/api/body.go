@@ -38,3 +38,17 @@ func decodeBody(w http.ResponseWriter, r *http.Request) (body io.Reader, cleanup
 		return nil, nil, false, errors.New("unsupported encoding")
 	}
 }
+
+// decodeOptionalJSONBody is decodeJSONBody for a route whose body may be
+// absent: an empty body leaves dst as it is and reports true.
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err == nil && len(data) > 0 {
+		err = decodeRequest(data, dst)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+		return false
+	}
+	return true
+}

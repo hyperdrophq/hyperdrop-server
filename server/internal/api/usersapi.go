@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -146,12 +145,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		userSettingsReq
 		stepUpCreds
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.Username == "" {
@@ -228,12 +222,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		stepUpCreds
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.ResetPassword && req.Password != "" {

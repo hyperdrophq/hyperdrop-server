@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -75,12 +74,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		// authenticator code, or one of the recovery codes.
 		TOTP string `json:"totp"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.Username == "" || req.Password == "" {
@@ -240,12 +234,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		// from "not sent".
 		SignOutOthers *bool `json:"signOutOthers"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.Password == "" {
