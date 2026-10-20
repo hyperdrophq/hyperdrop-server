@@ -308,16 +308,15 @@ func TestALinkThroughAHiddenNameIsNeitherListedNorOpened(t *testing.T) {
 	}
 	specs := []SourceSpec{{Path: "v"}}
 	for _, rel := range []string{"innocent.txt", "chain.txt", "hop.txt", "sub/up.txt"} {
-		if _, _, _, err := OpenEntry(r, specs, false, rel); err == nil {
+		if _, _, err := openOne(t, r, specs, false, rel); err == nil {
 			t.Errorf("%s opened a hidden file", rel)
 		}
 	}
-	root2, f, _, err := OpenEntry(r, specs, false, "plain.txt")
+	f, _, err := openOne(t, r, specs, false, "plain.txt")
 	if err != nil {
 		t.Fatalf("plain.txt: %v", err)
 	}
 	f.Close()
-	root2.Close()
 }
 
 // A FIFO, a socket or a device can never be served, so the walk never lists
@@ -365,16 +364,16 @@ func TestWalkBoundsTheFoldersItVisits(t *testing.T) {
 	}
 }
 
-// An Opener answers exactly what OpenEntry answers, entry by entry, over one
-// open of each source.
-func TestAnOpenerOpensWhatOpenEntryOpens(t *testing.T) {
+// An Opener that keeps its sources open answers exactly what a fresh
+// Opener answers, entry by entry, over one open of each source.
+func TestAnOpenerAnswersTheSameAcrossEntries(t *testing.T) {
 	r := testRoots(t, map[string]string{"photo/2024/a.jpg": "A", "photo/2024/b.jpg": "B", "docs/x.pdf": "X"})
 	fixed := []string{"a.jpg", "b.jpg"}
 	specs := []SourceSpec{{Path: "photo/2024", Fixed: &fixed, Hidden: []string{"b.jpg"}}, {Path: "docs/x.pdf"}}
 	o := NewOpener(r, specs, true)
 	defer o.Close()
 	for _, rel := range []string{"2024/a.jpg", "2024/b.jpg", "x.pdf", "x.pdf/y", "2024", "nope/a.jpg"} {
-		_, f1, _, err1 := OpenEntry(r, specs, true, rel)
+		f1, _, err1 := openOne(t, r, specs, true, rel)
 		if f1 != nil {
 			f1.Close()
 		}
@@ -383,7 +382,7 @@ func TestAnOpenerOpensWhatOpenEntryOpens(t *testing.T) {
 			f2.Close()
 		}
 		if (err1 == nil) != (err2 == nil) {
-			t.Errorf("%s: OpenEntry err=%v, Opener err=%v", rel, err1, err2)
+			t.Errorf("%s: fresh Opener err=%v, shared Opener err=%v", rel, err1, err2)
 		}
 	}
 	if len(o.sources) != 2 {

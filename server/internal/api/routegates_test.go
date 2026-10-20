@@ -18,43 +18,36 @@ import (
 // This walks the finished route table and forces a DECISION per mutating
 // route, the same shape as origincoverage_test.go and inboxcoverage_test.go.
 // A new POST/PUT/PATCH/DELETE that nobody classified fails the build.
-type freezePolicy int
-
-const (
-	// refusedWhenFrozen: an ordinary mutation. Must answer 409 read-only.
-	refusedWhenFrozen freezePolicy = iota
-	// servesWhenFrozen: deliberately still answers while frozen, each for a
-	// stated reason. These are the exceptions, and they are listed one by one
-	// so adding to them is a visible act.
-	servesWhenFrozen
-)
-
-// Every mutating route in the table, and what it owes a frozen server.
-var freezePolicies = map[string]freezePolicy{
+//
+// An ordinary mutation wears a write gate and answers 409 read-only while
+// frozen. servesWhenFrozen lists the exceptions: the mutating routes that
+// deliberately still answer while frozen, each for a stated reason, one by
+// one so adding to them is a visible act.
+var servesWhenFrozen = map[string]bool{
 	// A live share relays off the sharer's disk; nothing lands on the volume,
 	// so an in-flight one keeps serving (and can still be stopped) while the
 	// server is frozen.
-	"POST /api/live-share/jobs/{job}":       servesWhenFrozen,
-	"POST /api/live-share/jobs/{job}/error": servesWhenFrozen,
-	"DELETE /api/live-share/{id}":           servesWhenFrozen,
+	"POST /api/live-share/jobs/{job}":       true,
+	"POST /api/live-share/jobs/{job}/error": true,
+	"DELETE /api/live-share/{id}":           true,
 	// The upload speed probe counts and discards its body: it writes nothing.
-	"POST /api/speedtest": servesWhenFrozen,
+	"POST /api/speedtest": true,
 	// Reading a share's bytes behind a password is a READ; the POST is only
 	// how the form is submitted.
-	"POST /unlock/{id}": servesWhenFrozen,
+	"POST /unlock/{id}": true,
 	// Sign-out revokes this device's own token, which is not share state.
-	"DELETE /api/auth/token": servesWhenFrozen,
-	"POST /api/auth/login":   servesWhenFrozen,
+	"DELETE /api/auth/token": true,
+	"POST /api/auth/login":   true,
 	// Spending an invite is a sign-in: a device token, not share state.
-	"POST /api/auth/invite": servesWhenFrozen,
+	"POST /api/auth/invite": true,
 	// So is a phone claiming a desktop's link and collecting its token.
-	"POST /api/auth/device-link/claim": servesWhenFrozen,
-	"POST /api/auth/device-link/poll":  servesWhenFrozen,
+	"POST /api/auth/device-link/claim": true,
+	"POST /api/auth/device-link/poll":  true,
 	// A device's push registration and a computer's console activity are
 	// token bookkeeping, not share state, like sign-out.
-	"PUT /api/me/push":     servesWhenFrozen,
-	"DELETE /api/me/push":  servesWhenFrozen,
-	"PUT /api/me/activity": servesWhenFrozen,
+	"PUT /api/me/push":     true,
+	"DELETE /api/me/push":  true,
+	"PUT /api/me/activity": true,
 }
 
 // The gate helpers a mutating route may be registered through. A route wearing
@@ -84,18 +77,18 @@ func TestEveryMutatingRouteIsGatedOrWaived(t *testing.T) {
 				break
 			}
 		}
-		policy, listed := freezePolicies[key]
+		waived := servesWhenFrozen[key]
 		switch {
-		case gated && listed && policy == servesWhenFrozen:
+		case gated && waived:
 			t.Errorf("%s wears a write gate but is listed as serving while frozen: "+
 				"pick one", key)
 		case gated:
 			// Gated and not waived: correct.
-		case listed && policy == servesWhenFrozen:
+		case waived:
 			// Deliberately ungated, with a reason recorded above.
 		default:
 			t.Errorf("%s mutates but passes through no write gate.\n"+
-				"Register it with one of %v, or add it to freezePolicies with the "+
+				"Register it with one of %v, or add it to servesWhenFrozen with the "+
 				"reason it must still answer while the server is frozen.",
 				key, writeGateNames)
 		}

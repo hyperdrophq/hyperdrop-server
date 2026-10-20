@@ -246,29 +246,14 @@ func entrySource(specs []SourceSpec, prefixed bool, rel string) (spec SourceSpec
 	return spec, inner, name, true
 }
 
-// OpenEntry opens one linked entry's bytes for serving: rel is resolved to
-// its source the way Collides resolves it, an entry Shown refuses (a hidden
-// segment, a revoked source, a path the source's filter takes out) is
-// refused, and only a regular file is returned, through the source's root.
-// The caller closes both.
-func OpenEntry(roots *Roots, specs []SourceSpec, prefixed bool, rel string) (*os.Root, *os.File, os.FileInfo, error) {
-	o := NewOpener(roots, specs, prefixed)
-	f, fi, src, err := o.open(rel)
-	if err != nil {
-		o.Close()
-		return nil, nil, nil, err
-	}
-	root := src.root
-	src.root = nil // handed to the caller: Close leaves it open
-	o.Close()
-	return root, f, fi, nil
-}
-
-// Opener opens many entries of one share against one read of its specs,
-// opening each source's root once and keeping it until Close: a zip of a
-// 10,000-file folder would otherwise resolve the source and re-read its
-// filter once per entry. Every open applies exactly OpenEntry's rules. An
-// Opener is used by one goroutine.
+// Opener opens linked entries' bytes for serving, many entries of one share
+// against one read of its specs, opening each source's root once and keeping
+// it until Close, so a zip of a 10,000-file folder resolves each source and
+// reads its filter once. Every open resolves rel to its source the way
+// Collides resolves it, refuses an entry Shown refuses (a hidden segment, a
+// revoked source, a path the source's filter takes out), and returns only a
+// regular file, through the source's root. An Opener is used by one
+// goroutine.
 type Opener struct {
 	roots    *Roots
 	specs    []SourceSpec
@@ -291,8 +276,8 @@ func NewOpener(roots *Roots, specs []SourceSpec, prefixed bool) *Opener {
 	return &Opener{roots: roots, specs: specs, prefixed: prefixed, sources: map[string]*openSource{}}
 }
 
-// Open opens one entry, as OpenEntry does; the caller closes the file, and
-// the root it came through stays open until Close.
+// Open opens one entry; the caller closes the file, and the root it came
+// through stays open until Close.
 func (o *Opener) Open(rel string) (*os.File, os.FileInfo, error) {
 	f, fi, _, err := o.open(rel)
 	return f, fi, err

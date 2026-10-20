@@ -51,7 +51,7 @@ func TestARevokedSourceNeitherCollidesNorOpens(t *testing.T) {
 	if Collides(roots, specs, false, "a.jpg") {
 		t.Fatal("an upload may land where a revoked source's entry was")
 	}
-	if _, _, _, err := OpenEntry(roots, specs, false, "a.jpg"); err == nil {
+	if _, _, err := openOne(t, roots, specs, false, "a.jpg"); err == nil {
 		t.Fatal("a revoked source's bytes must not open")
 	}
 }

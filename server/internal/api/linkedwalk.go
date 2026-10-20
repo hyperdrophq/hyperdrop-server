@@ -29,7 +29,7 @@ import (
 // a folder unmounted or brought back answers on the next read. What it may
 // serve late is the folder's CONTENT: a file added on disk shows up within
 // the TTL, and a file removed from disk answers 404 when its bytes are
-// opened, since every open goes through linked.OpenEntry and never through
+// opened, since every open goes through linked.Opener and never through
 // the cache.
 //
 // Owner reads (the share view, an edit's answer) compose fresh, so the owner

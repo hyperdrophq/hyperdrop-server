@@ -230,13 +230,6 @@ func (k *keyedLocks[T]) acquire(key string) (l *T, done func()) {
 	}
 }
 
-// len is how many keys are held, for the tests that check none leak.
-func (k *keyedLocks[T]) len() int {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return len(k.m)
-}
-
 type pathLock struct {
 	// mu is held exclusively by every operation on a whole part (Write,
 	// Append, Commit, CommitRanged, Discard, RemoveFile) and shared by ranged

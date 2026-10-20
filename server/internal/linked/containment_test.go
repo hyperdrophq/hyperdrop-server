@@ -38,22 +38,20 @@ func TestSelectedSourceContainsFileSymlinks(t *testing.T) {
 		t.Errorf("listing readable=%v entries=%s", readable, rels(listing.Entries))
 	}
 	for _, rel := range []string{"alias.txt", "sub/alias.txt"} {
-		root, f, _, err := OpenEntry(roots, specs, false, rel)
+		f, _, err := openOne(t, roots, specs, false, rel)
 		if err != nil {
 			t.Errorf("in-source %s: %v", rel, err)
 			continue
 		}
 		body, err := io.ReadAll(f)
 		f.Close()
-		root.Close()
 		if err != nil || string(body) != "PUBLIC" {
 			t.Errorf("%s: %q %v", rel, body, err)
 		}
 	}
 	for _, rel := range []string{"escape.txt", "link/secret.txt"} {
-		if root, f, _, err := OpenEntry(roots, specs, false, rel); err == nil {
+		if f, _, err := openOne(t, roots, specs, false, rel); err == nil {
 			f.Close()
-			root.Close()
 			t.Errorf("opened escaped entry %s", rel)
 		}
 	}
@@ -82,12 +80,11 @@ func TestSourceReplacementCannotBroadenExistingShare(t *testing.T) {
 				target = "../denied/secret.txt"
 			}
 			specs := []SourceSpec{{Path: source}}
-			root, f, _, err := OpenEntry(roots, specs, false, rel)
+			f, _, err := openOne(t, roots, specs, false, rel)
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.Close()
-			root.Close()
 			if err := os.Rename(old, old+"-original"); err != nil {
 				t.Fatal(err)
 			}
@@ -97,9 +94,8 @@ func TestSourceReplacementCannotBroadenExistingShare(t *testing.T) {
 			if l, readable := Compose(roots, specs, MaxWalk); readable || len(l.Entries) != 0 {
 				t.Errorf("replacement became readable: %s", rels(l.Entries))
 			}
-			if root, f, _, err := OpenEntry(roots, specs, false, rel); err == nil {
+			if f, _, err := openOne(t, roots, specs, false, rel); err == nil {
 				f.Close()
-				root.Close()
 				t.Fatal("replacement opened")
 			}
 		})

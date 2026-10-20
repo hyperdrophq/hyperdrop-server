@@ -23,3 +23,10 @@ func shareDir(f *FS, id string) string { return filepath.Join(f.DataDir(), share
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 const testID = "abcdefghjk"
+
+// len is how many keys are held, for the tests that check none leak.
+func (k *keyedLocks[T]) len() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.m)
+}
