@@ -73,6 +73,27 @@ func TestTheRootAndJoinPagesTellARecipientWhatThisIs(t *testing.T) {
 // The page names the server's canonical identity so a link copied from it
 // is the one the invite carries; a Host header a proxy or an attacker set
 // must not reach it.
+// A device link (hdjoin3) is read by the page: the title, the lead and the
+// button change, and the login and password rows stay hidden.
+func TestTheJoinPageOpensADeviceLink(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	body := req(t, h, http.MethodGet, "share.example.com", "/join").Body.String()
+	for _, want := range []string{
+		"'hdjoin3.'",
+		"Sign in on your phone",
+		"Open this page on the phone you are signing in, or scan the code with the HyperDrop app.",
+		"typeof c.i !== 'string'",
+		"typeof c.l !== 'string'",
+		`id="row-login" hidden`,
+		`id="row-password" hidden`,
+		"'hyperdrop://join?code=' + encodeURIComponent(",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body is missing %q", want)
+		}
+	}
+}
+
 func TestTheJoinPageNamesTheServerNotTheHostHeader(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	rec := req(t, h, http.MethodGet, "share.example.com", "/join")

@@ -233,12 +233,15 @@
   'use strict';
   var PREFIX = 'hdjoin1.';
   var INVITE_PREFIX = 'hdjoin2.';
+  var DEVICE_PREFIX = 'hdjoin3.';
   var $ = function (id) { return document.getElementById(id); };
 
   // The invite's code rides in the fragment, which never reaches the server:
   // this page is the only reader. A hdjoin2 code carries a one-time invite
   // (the button signs in by spending it; the login and password are in the
-  // message), a hdjoin1 code carries the sign-in itself. Either is
+  // message), a hdjoin1 code carries the sign-in itself, a hdjoin3 code is a
+  // device link a signed-in desktop minted for a phone (no password or
+  // token: the desktop approves the sign-in). Each is
   // presented only for the server it is served from, so a link that names
   // another server's sign-in under this domain shows nothing and opens
   // nothing. Without a code the page is the server's front door: the
@@ -247,8 +250,9 @@
     if (!hash || hash.charAt(0) !== '#') return null;
     var code = hash.slice(1);
     var invite = code.indexOf(INVITE_PREFIX) === 0;
-    if ((!invite && code.indexOf(PREFIX) !== 0) || code.length > 4096) return null;
-    var body = code.slice(invite ? INVITE_PREFIX.length : PREFIX.length);
+    var device = code.indexOf(DEVICE_PREFIX) === 0;
+    if ((!invite && !device && code.indexOf(PREFIX) !== 0) || code.length > 4096) return null;
+    var body = code.slice(invite ? INVITE_PREFIX.length : device ? DEVICE_PREFIX.length : PREFIX.length);
     if (!/^[A-Za-z0-9_-]+$/.test(body)) return null;
     var b64 = body.replace(/-/g, '+').replace(/_/g, '/');
     while (b64.length % 4) b64 += '=';
@@ -261,7 +265,9 @@
       c = JSON.parse(json);
     } catch (e) { return null; }
     if (!c || typeof c.s !== 'string') return null;
-    if (invite) {
+    if (device) {
+      if (typeof c.u !== 'string' || typeof c.i !== 'string' || typeof c.l !== 'string' || !c.u || !c.i || !c.l) return null;
+    } else if (invite) {
       if (typeof c.t !== 'string' || !c.t) return null;
     } else if (typeof c.u !== 'string' || typeof c.p !== 'string' || !c.u || !c.p) {
       return null;
@@ -270,18 +276,21 @@
     try { server = new URL(c.s); } catch (e) { return null; }
     if (server.protocol !== 'https:' && server.protocol !== 'http:') return null;
     if (server.host.toLowerCase() !== location.host.toLowerCase()) return null;
-    return { code: code, server: c.s, user: c.u || '', password: c.p || '', invite: invite };
+    return { code: code, server: c.s, user: c.u || '', password: c.p || '', invite: invite, device: device };
   }
 
   var invite = decode(location.hash);
   var values = { server: $('server').textContent };
   if (invite) {
     values = { server: invite.server, login: invite.user, password: invite.password };
-    $('title').textContent = 'You\u2019re invited to ' + location.host;
+    $('title').textContent = invite.device ? 'Sign in on your phone' : 'You\u2019re invited to ' + location.host;
     $('server').textContent = invite.server;
-    $('join-title').textContent = 'Open your invite';
+    $('join-title').textContent = invite.device ? 'Sign in' : 'Open your invite';
     $('open-app').href = 'hyperdrop://join?code=' + encodeURIComponent(invite.code);
-    if (invite.invite) {
+    if (invite.device) {
+      $('lead').textContent = 'Open this page on the phone you are signing in, or scan the code with the HyperDrop app.';
+      $('join-hint').textContent = 'Opens HyperDrop on this phone; your desktop approves the sign-in.';
+    } else if (invite.invite) {
       $('lead').textContent = 'This link signs you in once, as soon as HyperDrop is installed. Your login and password are in the message that sent you here: keep them for your other devices.';
       $('join-hint').textContent = 'Signs you in on this device; nothing to type.';
     } else {
