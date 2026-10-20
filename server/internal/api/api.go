@@ -1381,6 +1381,11 @@ func (h *handler) commitWith(id, rel, session string, anonymous bool, commit fun
 	before, beforeErr := h.db.File(id, rel)
 	c, err := commit()
 	if err != nil {
+		// A path the filesystem refuses can never commit, so its part is
+		// not resume state.
+		if errors.Is(err, sharefs.ErrBadPath) {
+			h.fs.Discard(id, rel)
+		}
 		return metadb.File{}, err
 	}
 	f, err := h.db.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,

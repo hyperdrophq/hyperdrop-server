@@ -122,8 +122,12 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64) (Committed, err
 
 // pathErr maps the errors a relpath can provoke against what is already on
 // disk (a file where a directory is needed, a directory where a file is)
-// to ErrBadPath, and passes everything else through.
+// and against the filesystem's own name limit to ErrBadPath, and passes
+// everything else through.
 func pathErr(err error) error {
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return fmt.Errorf("%w: name too long for the server's filesystem", ErrBadPath)
+	}
 	if errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
 		return fmt.Errorf("%w: %v", ErrBadPath, err)
 	}

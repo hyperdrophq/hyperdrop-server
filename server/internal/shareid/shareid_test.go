@@ -42,6 +42,24 @@ func TestValidRelPathRejectsEscapesAndUncleanForms(t *testing.T) {
 	}
 }
 
+// A segment longer than NAME_MAX can never be renamed into files/, so it is
+// refused where every route validates, before any byte is staged; a long
+// path of short segments is fine up to MaxRelPathBytes.
+func TestValidRelPathBoundsNameAndPathLength(t *testing.T) {
+	name := strings.Repeat("a", MaxNameBytes)
+	deep := strings.TrimSuffix(strings.Repeat("abcdefg/", MaxRelPathBytes/8), "/")
+	for _, ok := range []string{name, "dir/" + name, deep, strings.Repeat("é", MaxNameBytes/2)} {
+		if !ValidRelPath(ok) {
+			t.Errorf("ValidRelPath(len %d) = false, want true", len(ok))
+		}
+	}
+	for _, bad := range []string{name + "a", "dir/" + name + "a/b", deep + "/x", strings.Repeat("é", MaxNameBytes/2+1)} {
+		if ValidRelPath(bad) {
+			t.Errorf("ValidRelPath(len %d) = true, want false", len(bad))
+		}
+	}
+}
+
 func TestNewSlugIsAUUIDv4(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 1000; i++ {

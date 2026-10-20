@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -345,5 +346,14 @@ func TestCopyFileCommitsAnIdenticalCopy(t *testing.T) {
 	}
 	if _, err := f.CopyFile(testID, "nope", other, "d/c"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing source: %v", err)
+	}
+}
+
+// A name the filesystem refuses is the request's fault, not the server's:
+// it maps to ErrBadPath (a 400) without the raw error's paths.
+func TestPathErrMapsANameTooLong(t *testing.T) {
+	err := pathErr(&os.LinkError{Op: "renameat", Old: "parts/x.part", New: "files/long", Err: syscall.ENAMETOOLONG})
+	if !errors.Is(err, ErrBadPath) || strings.Contains(err.Error(), "parts/") {
+		t.Fatalf("pathErr = %v", err)
 	}
 }

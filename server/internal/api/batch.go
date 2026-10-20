@@ -126,6 +126,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		f, err := h.commitUpload(v.ID, hdr.Name, hdr.Size, "", false)
 		if err != nil {
+			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return

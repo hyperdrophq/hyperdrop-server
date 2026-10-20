@@ -201,6 +201,9 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// owner's quota, are decided, inside the writing transaction.
 	f, err := h.commitUpload(v.ID, chosen, r.ContentLength, by, true)
 	if err != nil {
+		// A one-shot body has no resume state: whatever stayed staged goes
+		// with the row, or it would sit outside every cap and sweep.
+		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
 		writeRefusal(w, err)
 		return
