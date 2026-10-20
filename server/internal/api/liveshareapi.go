@@ -100,9 +100,9 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "a live share needs at least one file")
 		return
 	}
-	if len(req.Files) > liveShareManifestMaxFiles {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
-			fmt.Sprintf("%d files; a live share describes at most %d", len(req.Files), liveShareManifestMaxFiles))
+	seen, err := liveShareManifestRefusal(req.Files)
+	if err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	if req.Name != "" {
@@ -113,17 +113,8 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Name = clean
 	}
-	// Mirrors metadb.CreateShare's own manifest checks exactly: a negative
-	// size or a duplicate path is nonsense a client should never send, and
-	// for a live share it would otherwise feed straight into the Range and
-	// ETag math with nothing upstream having caught it.
-	seen, err := validateLiveShareFiles(req.Files)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if req.Entry != "" && (!shareid.ValidRelPath(req.Entry) || !seen[req.Entry]) {
-		writeError(w, http.StatusBadRequest, "entry must name a file of the share")
+	if req.Entry != "" && !seen[req.Entry] {
+		writeRefusal(w, errLiveShareEntry)
 		return
 	}
 	if err := (linkOpens{Listing: req.Listing, Entry: req.Entry != ""}).refuse(); err != nil {
@@ -160,7 +151,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 	rec, err = h.liveShareReg.Create(rec)
 	if err == liveshare.ErrTooMany {
 		writeErrorCode(w, http.StatusTooManyRequests, "too-many-live-shares",
-			"this account already has 3 live shares open, stop one first")
+			"this account already has as many live shares open as it may, stop one first")
 		return
 	}
 	if err != nil {
@@ -259,22 +250,37 @@ type liveShareFileInput struct {
 	MTime time.Time `json:"mtime"`
 }
 
-func validateLiveShareFiles(files []liveShareFileInput) (map[string]bool, error) {
+// liveShareManifestRefusal applies the checks create and PATCH ask of the
+// files one request names, and answers the set of their paths: at most
+// liveShareManifestMaxFiles of them (413 manifest-too-big), each a valid
+// relpath with a size that is not negative, none named twice. They mirror
+// metadb.CreateShare's own manifest checks: a negative size or a duplicate
+// path is nonsense a client should never send, and for a live share it would
+// otherwise feed straight into the Range and ETag math with nothing upstream
+// having caught it.
+func liveShareManifestRefusal(files []liveShareFileInput) (map[string]bool, error) {
+	if len(files) > liveShareManifestMaxFiles {
+		return nil, refuse(http.StatusRequestEntityTooLarge, "manifest-too-big",
+			fmt.Sprintf("%d files; a live share describes at most %d", len(files), liveShareManifestMaxFiles))
+	}
 	seen := make(map[string]bool, len(files))
 	for _, f := range files {
 		if !shareid.ValidRelPath(f.Path) {
-			return nil, fmt.Errorf("bad file path %s", f.Path)
+			return nil, refuse(http.StatusBadRequest, "", "bad file path "+f.Path)
 		}
 		if f.Size < 0 {
-			return nil, fmt.Errorf("negative size for %q", f.Path)
+			return nil, refuse(http.StatusBadRequest, "", fmt.Sprintf("negative size for %q", f.Path))
 		}
 		if seen[f.Path] {
-			return nil, fmt.Errorf("duplicate manifest path %q", f.Path)
+			return nil, refuse(http.StatusBadRequest, "", fmt.Sprintf("duplicate manifest path %q", f.Path))
 		}
 		seen[f.Path] = true
 	}
 	return seen, nil
 }
+
+// errLiveShareEntry refuses a web page that is not one of the share's files.
+var errLiveShareEntry = refuse(http.StatusBadRequest, "", "entry must name a file of the share")
 
 // patchLiveShare updates a relay that is already running: more files, and/or
 // whether /share/{id} opens the file listing. PATCH rather than a nested POST
@@ -309,14 +315,8 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 	if len(req.ReplaceFiles) > 0 {
 		fileSrc = req.ReplaceFiles
 	}
-	if len(fileSrc) > liveShareManifestMaxFiles {
-		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
-			fmt.Sprintf("%d files; a live share takes at most %d at once", len(fileSrc), liveShareManifestMaxFiles))
-		return
-	}
-	seen, err := validateLiveShareFiles(fileSrc)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	if _, err := liveShareManifestRefusal(fileSrc); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	if req.Name != nil {
@@ -331,67 +331,59 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "negative duration")
 		return
 	}
-	u := reqUser(r)
-	id := r.PathValue("id")
-	// The share as it stands. Read BEFORE anything is changed, because the
-	// opens rule is asked of the RESULTING state and because a refusal has to
-	// come before the files are added, not after.
-	current, ok := h.liveShareReg.Get(id)
-	if !ok || current.Owner != u.Username {
-		writeError(w, http.StatusNotFound, "no such live share")
+	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
+		writeRefusal(w, errLiveShareEntry)
 		return
 	}
-	opens := linkOpens{Listing: current.Listing, Gallery: current.Media, Entry: current.Entry != ""}
-	if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	if req.Entry != nil && *req.Entry != "" {
-		// The page must be a file the relay will serve: one it holds, or
-		// one this same request adds.
-		if !shareid.ValidRelPath(*req.Entry) {
-			writeError(w, http.StatusBadRequest, "entry must name a file of the share")
+	// The password is hashed before the registry is touched: bcrypt is too
+	// slow to run under the registry lock, and a password it refuses must
+	// refuse the whole request rather than follow a change already made.
+	var hash *string
+	if req.Password != nil {
+		hashed, ok := hashPassword(w, *req.Password)
+		if !ok {
 			return
 		}
-		if _, ok := fileByPath(liveShareView(current), *req.Entry); !ok && !seen[*req.Entry] {
-			writeError(w, http.StatusBadRequest, "entry must name a file of the share")
-			return
-		}
+		hash = &hashed
 	}
-	rec := current
+	edit := liveshare.Edit{ZipSize: req.ZipSize, Meta: req.meta(hash, time.Now())}
 	files := toLiveFiles(fileSrc)
-	switch {
-	case len(req.ReplaceFiles) > 0:
-		rec, err = h.liveShareReg.ReplaceFiles(id, u.Username, files, req.ZipSize)
-	case len(req.AddFiles) > 0:
-		rec, err = h.liveShareReg.AddFiles(id, u.Username, files, req.ZipSize)
+	if len(req.ReplaceFiles) > 0 {
+		edit.Replace = files
+	} else {
+		edit.Add = files
 	}
-	if err != nil {
-		writeError(w, http.StatusNotFound, "no such live share")
-		return
-	}
-	if req.Media != nil && *req.Media {
-		if err := galleryRefusal(liveShareView(rec)); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	if req.metaSet() {
-		var hash *string
-		if req.Password != nil {
-			hashed, ok := hashPassword(w, *req.Password)
-			if !ok {
-				return
+	// Every refusal is asked of the record the edit would leave, inside the
+	// one registry update that stores it, so a refused PATCH changes nothing:
+	// the opens rule on the share as it stands plus the request, the page on
+	// the files this same request leaves, the gallery gate on them too.
+	rec, err := h.liveShareReg.Patch(r.PathValue("id"), reqUser(r).Username, edit,
+		func(current, next liveshare.Record) error {
+			opens := linkOpens{Listing: current.Listing, Gallery: current.Media, Entry: current.Entry != ""}
+			if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
+				return err
 			}
-			hash = &hashed
-		}
-		rec, err = h.liveShareReg.PatchMeta(id, u.Username, req.meta(hash, time.Now()))
-		if err != nil {
-			writeError(w, http.StatusNotFound, "no such live share")
-			return
-		}
+			if req.Entry != nil && *req.Entry != "" {
+				if _, ok := fileByPath(liveShareView(next), *req.Entry); !ok {
+					return errLiveShareEntry
+				}
+			}
+			if req.Media != nil && *req.Media {
+				return galleryRefusal(liveShareView(next))
+			}
+			return nil
+		})
+	switch {
+	case errors.Is(err, liveshare.ErrNoShare):
+		writeError(w, http.StatusNotFound, "no such live share")
+	case errors.Is(err, liveshare.ErrTooManyFiles):
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
+			fmt.Sprintf("a live share describes at most %d files, these would make it more", liveShareManifestMaxFiles))
+	case err != nil:
+		writeRefusal(w, err)
+	default:
+		writeJSON(w, http.StatusOK, toShareOut(liveShareView(rec)))
 	}
-	writeJSON(w, http.StatusOK, toShareOut(liveShareView(rec)))
 }
 
 // liveShareUpdate is the PATCH body of a live share. The file lists change

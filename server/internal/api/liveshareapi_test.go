@@ -440,6 +440,58 @@ func TestPatchStreamAddFilesWidensTheShare(t *testing.T) {
 	}
 }
 
+// The file cap is on the share, not on one request: PATCHes that each name
+// few files still stop where the share would describe more than the cap,
+// with the code create uses, and the refused PATCH adds nothing.
+func TestPatchLiveShareCapsTheWholeShare(t *testing.T) {
+	h := newTestHandlerLiveShare(t, liveshare.Config{MaxFiles: 2})
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, liveShareCreateBodyOne)
+	add := func(path string) *httptest.ResponseRecorder {
+		return doReq(t, mux, "PATCH", "/api/live-share/"+sh.ID, testToken,
+			`{"addFiles":[{"path":"`+path+`","size":2,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`)
+	}
+	if rec := add("b.txt"); rec.Code != http.StatusOK {
+		t.Fatalf("up to the cap: %d %s", rec.Code, rec.Body)
+	}
+	rec := add("c.txt")
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), `"code":"manifest-too-big"`) {
+		t.Fatalf("past the cap: %d %s, want 413 manifest-too-big", rec.Code, rec.Body)
+	}
+	if got, _ := h.liveShareReg.Get(sh.ID); len(got.Files) != 2 {
+		t.Fatalf("a refused PATCH left %d files, want 2", len(got.Files))
+	}
+}
+
+// A PATCH refused on a later check changes nothing it carried: files that
+// would make the share a gallery it cannot be are not added, and a page
+// naming no file leaves the files and the name as they were.
+func TestPatchLiveShareRefusedChangesNothing(t *testing.T) {
+	h := newTestLiveShareHandler(t)
+	mux := h.routes()
+	sh := createLiveShare(t, mux, testToken, liveShareCreateBodyOne)
+	before, _ := h.liveShareReg.Get(sh.ID)
+	for _, body := range []string{
+		`{"media":true,"addFiles":[{"path":"b.bin","size":2,"mime":"application/octet-stream","mtime":"2026-08-06T10:00:00Z"}]}`,
+		`{"name":"renamed","entry":"missing.html","addFiles":[{"path":"c.txt","size":2,"mime":"text/plain","mtime":"2026-08-06T10:00:00Z"}]}`,
+	} {
+		rec := doReq(t, mux, "PATCH", "/api/live-share/"+sh.ID, testToken, body)
+		if rec.Code < 400 || rec.Code >= 500 {
+			t.Fatalf("PATCH %s = %d %s, want a refusal", body, rec.Code, rec.Body)
+		}
+		got, _ := h.liveShareReg.Get(sh.ID)
+		if len(got.Files) != 1 || got.Name != before.Name || got.Media || got.Entry != "" {
+			t.Fatalf("a refused PATCH %s changed the share: %+v", body, got)
+		}
+	}
+	// The page may be one of the files the same request adds.
+	rec := doReq(t, mux, "PATCH", "/api/live-share/"+sh.ID, testToken,
+		`{"entry":"index.html","addFiles":[{"path":"index.html","size":2,"mime":"text/html","mtime":"2026-08-06T10:00:00Z"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a page this request adds: %d %s", rec.Code, rec.Body)
+	}
+}
+
 // TestVisibleShareFallsBackToStream is the public-route half of the same
 // contract: /share/{id} renders the ordinary listing page for a live share,
 // with no password, exactly as it would for a stored one.

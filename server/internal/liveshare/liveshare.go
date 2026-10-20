@@ -1,7 +1,7 @@
-// Package stream holds shares relayed by their owner's client. A disconnected
-// relay stays in memory for a short resume grace; nothing here touches disk,
-// deliberately: the server relays and stores no file bytes. See
-// the design notes
+// Package liveshare holds shares relayed by their owner's client. A
+// disconnected relay stays in memory for a short resume grace; nothing here
+// touches disk, deliberately: the server relays and stores no file bytes. See
+// docs/live-shares.md.
 package liveshare
 
 import (
@@ -14,6 +14,7 @@ const (
 	defaultGrace        = 5 * time.Minute
 	defaultOfflineAfter = 10 * time.Second
 	defaultMaxPerOwner  = 3
+	defaultMaxFiles     = 100000
 )
 
 var (
@@ -67,6 +68,7 @@ type Config struct {
 	OfflineAfter time.Duration    // 0 = 10 * time.Second
 	MaxPerOwner  int              // 0 = 3
 	MaxVisitors  int              // 0 = 100000; tokens past it are not kept
+	MaxFiles     int              // 0 = 100000; a Patch past it is refused
 	NewID        func() string    // shareid.NewID
 	NewSlug      func() string    // shareid.NewSlug
 	Now          func() time.Time // tests inject a fake clock
@@ -108,6 +110,9 @@ func NewRegistry(cfg Config) *Registry {
 	}
 	if cfg.MaxVisitors <= 0 {
 		cfg.MaxVisitors = 100000
+	}
+	if cfg.MaxFiles <= 0 {
+		cfg.MaxFiles = defaultMaxFiles
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

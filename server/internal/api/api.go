@@ -225,6 +225,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		liveShareReg: liveshare.NewRegistry(liveshare.Config{
 			Grace: grace, NewID: newLiveShareID(shareid.NewID, liveShareIDExists),
 			NewSlug: shareid.NewSlug, MaxVisitors: metadb.MaxVisitorsPerShare,
+			MaxFiles: liveShareManifestMaxFiles,
 		}),
 		visits: newVisitTracker(b.DB),
 		prep:   newPrepTracker(),
