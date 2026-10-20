@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -214,6 +215,49 @@ func TestSetSourcesRekeysTheWholeMapAndKeepsTheSlug(t *testing.T) {
 	}
 	if _, _, err := db.SetSources("../etc", []string{"photos"}, func(rel string) string { return rel }, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
+	}
+}
+
+// TestARekeyThatDropsASlugNamesIt pins that a slug a rekey overwrites leaves
+// like a removed source's: its gallery row goes in the same transaction and
+// SetSources names it, so its tile goes too.
+func TestARekeyThatDropsASlugNamesIt(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "nas", Owner: "alice", Sources: []string{"vol/docs", "vol/photos"}})
+	slugs, err := db.AssignSlugs(d.ID, []string{"docs/a.jpg", "photos/a.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetGallery(d.ID, map[string]GalleryItem{
+		slugs["docs/a.jpg"]:   {Width: 4, Height: 3},
+		slugs["photos/a.jpg"]: {Width: 4, Height: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := func(rel string) string { return rel[strings.Index(rel, "/")+1:] }
+	_, removed, err := db.SetSources(d.ID, []string{"vol/docs", "vol/photos"}, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.Slugs(d.ID, []string{"a.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := got["a.jpg"]
+	dropped := slugs["docs/a.jpg"]
+	if kept == dropped {
+		dropped = slugs["photos/a.jpg"]
+	}
+	if len(removed) != 1 || removed[0] != dropped {
+		t.Fatalf("removed = %v, want the dropped slug %s", removed, dropped)
+	}
+	items, err := db.Gallery(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := items[dropped]; ok || len(items) != 1 {
+		t.Fatalf("gallery after the rekey: %v, want only %s", items, kept)
 	}
 }
 

@@ -43,9 +43,9 @@ func filterSize(tx *sql.Tx, shareID string) (int, error) {
 // are kept. A removed source's filter rows cascade away with its row, and its
 // linked_slugs rows and the gallery rows keyed by them are deleted here, so a
 // link copied before the removal does not revive when the source is added
-// back. removed names the deleted slugs, whose thumbs/<slug>.jpg sidecars the
-// caller removes after the commit (rows first, files after); it is nil
-// whenever err is set.
+// back. removed names the deleted slugs, a removed source's and any a rekey
+// dropped, whose thumbs/<slug>.jpg sidecars the caller removes after the
+// commit (rows first, files after); it is nil whenever err is set.
 //
 // A slug is keyed by the name the share LISTED the entry under before the
 // edit: under the source's base name (the name itself for a file, a path
@@ -105,13 +105,15 @@ func setSources(tx *sql.Tx, shareID string, sources []string, rekey func(string)
 		}
 		removed = append(removed, slugs...)
 	}
-	if len(removed) > 0 {
-		if err := pruneGalleryRows(tx, shareID); err != nil {
+	if rekey != nil {
+		dropped, err := rekeySlugs(tx, shareID, rekey)
+		if err != nil {
 			return nil, err
 		}
+		removed = append(removed, dropped...)
 	}
-	if rekey != nil {
-		if err := rekeySlugs(tx, shareID, rekey); err != nil {
+	if len(removed) > 0 {
+		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return nil, err
 		}
 	}
@@ -360,11 +362,12 @@ func (db *DB) AssignSlugs(shareID string, rels []string) (out map[string]string,
 // Keys that do not move are written first and a moving key lands on top of
 // one, so an entry reachable under both names keeps the slug links were
 // copied with. A slug whose key is overwritten is dropped: two names cannot
-// share one entry.
-func rekeySlugs(tx *sql.Tx, shareID string, rekey func(rel string) string) error {
+// share one entry. It answers the dropped slugs, which go the way a removed
+// source's do.
+func rekeySlugs(tx *sql.Tx, shareID string, rekey func(rel string) string) (dropped []string, err error) {
 	rows, err := tx.Query(`SELECT rel, slug FROM linked_slugs WHERE share_id = ? ORDER BY rel`, shareID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var rels, slugs []string
 	err = eachRow(rows, func() error {
@@ -377,7 +380,7 @@ func rekeySlugs(tx *sql.Tx, shareID string, rekey func(rel string) string) error
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	moved := make(map[string]string, len(rels))
 	changed := false
@@ -395,15 +398,22 @@ func rekeySlugs(tx *sql.Tx, shareID string, rekey func(rel string) string) error
 		moved[key] = slugs[i]
 	}
 	if !changed {
-		return nil
+		return nil, nil
 	}
 	if _, err := tx.Exec(`DELETE FROM linked_slugs WHERE share_id = ?`, shareID); err != nil {
-		return err
+		return nil, err
 	}
+	kept := make(map[string]bool, len(moved))
 	for rel, slug := range moved {
+		kept[slug] = true
 		if _, err := tx.Exec(`INSERT INTO linked_slugs(share_id, rel, slug) VALUES(?, ?, ?)`, shareID, rel, slug); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	for _, slug := range slugs {
+		if !kept[slug] {
+			dropped = append(dropped, slug)
+		}
+	}
+	return dropped, nil
 }
