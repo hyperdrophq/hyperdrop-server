@@ -44,3 +44,39 @@ func TestServerIDIsAStableHMACOfTheSecret(t *testing.T) {
 		t.Fatal("a short secret must be refused")
 	}
 }
+
+// Only a missing secret is a first run. One that is there but unreadable or
+// too short refuses the open, because replacing it would change the server's
+// identity under every client.
+func TestASecretThatCannotBeReadRefusesTheOpen(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := f.ServerID()
+	path := filepath.Join(dir, secretFileName)
+	if err := os.WriteFile(path, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("a short secret was accepted")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "short" {
+		t.Fatal("the short secret was replaced")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil { // reads fail with EISDIR
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("an unreadable secret was accepted")
+	}
+	os.Remove(path)
+	g, err := Open(dir)
+	if err != nil || g.ServerID() == id {
+		t.Fatalf("a missing secret mints a fresh one: %v", err)
+	}
+}
