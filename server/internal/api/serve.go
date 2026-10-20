@@ -76,7 +76,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 			// This client took identity, but the response still varies: a
 			// shared cache must not hand these bytes to a client that would
 			// have been sent zstd.
-			w.Header().Set("Vary", "Accept-Encoding")
+			w.Header().Add("Vary", "Accept-Encoding")
 		}
 		http.ServeContent(w, r, "", fi.ModTime(), body)
 		return
