@@ -15,7 +15,10 @@
 //
 // The package does no disk I/O beyond the database. Bytes live under the
 // share's directory and are the file layer's business; the ordering between
-// a row and its file (row first on create, rename then row on commit, rows
-// then directory on delete) is the caller's contract and is documented in
-// docs/layout.md, "The row and its file: who goes first".
+// a row and its file is the caller's contract, chosen so that a crash leaves
+// at worst a stray file and never a row naming bytes that are not there: the
+// row first on create, the staged part renamed then the row written on
+// commit (a crash between leaves a pending row the stalled sweep resolves),
+// the rows then the directory on delete (a crash between leaves an orphan
+// directory the boot pass removes).
 package metadb

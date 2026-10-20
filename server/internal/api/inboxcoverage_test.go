@@ -27,8 +27,9 @@ const (
 	hidden inboxExposure = iota
 	// inboxOwn: the link's own public surface. The upload page, the
 	// anonymous PUT that feeds it, and the unlock that a password-protected
-	// upload page needs are exactly the three carve-outs, and
-	// they are the reason `visibleShareAny` exists at all.
+	// upload page needs are exactly the three carve-outs from "an inbox is
+	// never served publicly", and they are the reason `visibleShareAny`
+	// exists at all.
 	inboxOwn
 	// notShareScoped: the route takes no share id, so containment cannot
 	// apply to it.

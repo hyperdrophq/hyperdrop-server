@@ -7,8 +7,9 @@
 //
 // The bcrypt hash stored beside the copy is part of the associated data. An
 // older server that changes the password rewrites the hash and not the copy,
-// so a copy opens only while the password it holds is the share's password
-// (docs/layout.md, the schema rule).
+// so a copy opens only while the password it holds is the share's password:
+// the copy is an addition the previous release ignores, and it stays correct
+// when that release has written the row since.
 //
 // The password gates files this same server stores as plain files, so
 // whoever can read the sealed copy and the secret can read what it protects

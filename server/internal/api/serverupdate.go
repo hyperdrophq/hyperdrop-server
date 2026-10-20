@@ -102,7 +102,9 @@ func (h *handler) stageLocked(body io.Reader, sig []byte) (int64, error) {
 	}
 	// A copy of the database before the binary changes: the restore point
 	// for a damaged database. A rollback needs none, since the previous
-	// release serves every volume this one writes (docs/layout.md).
+	// release serves every volume this one writes: a schema change at the
+	// same stamp is one that release ignores
+	// (TestThePreviousReleaseServesThisVolume).
 	if h.dep.DataDir != "" {
 		if _, err := metadb.Backup(h.db, filepath.Join(h.dep.DataDir, "backups"), time.Now()); err != nil {
 			os.Remove(part)
