@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
-	"math/rand"
+	"math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -499,5 +499,5 @@ func (u *Updater) jittered() time.Duration {
 	if u.Interval <= 0 {
 		return TickInterval
 	}
-	return u.Interval + time.Duration(rand.Int63n(int64(u.Interval/2)))
+	return u.Interval + time.Duration(rand.Int64N(max(int64(u.Interval/2), 1)))
 }

@@ -6,7 +6,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func tempStore(t *testing.T) (*Store, string) {
@@ -219,5 +221,19 @@ func TestProbeHostFallsBackAndNeverBlamesAnUnansweredLookup(t *testing.T) {
 	}
 	if c := s.Snapshot().Connectivity; c.LastError != "" || c.Failures != 0 {
 		t.Fatalf("an unanswered lookup counted as a failure: %+v", c)
+	}
+}
+
+// An activity message is cut at a character boundary, and a one-nanosecond
+// interval still jitters rather than panicking.
+func TestActivityMessagesAreCutWholeAndTinyIntervalsJitter(t *testing.T) {
+	var c Connectivity
+	addEvent(&c, 1, "failure", strings.Repeat("a", 511)+"é tail")
+	if m := c.Events[len(c.Events)-1].Message; !utf8.ValidString(m) || len(m) > 512 {
+		t.Fatalf("message cut to %d bytes, valid %v", len(m), utf8.ValidString(m))
+	}
+	u := &Updater{Interval: 1}
+	if d := u.jittered(); d < 1 {
+		t.Fatalf("jittered = %v", d)
 	}
 }

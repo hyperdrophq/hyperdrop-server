@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const activityLimit = 256
@@ -66,7 +67,11 @@ func (s *Store) change(f func(*State)) error {
 func addEvent(c *Connectivity, at int64, kind, message string) {
 	message = strings.ReplaceAll(message, "\n", " ")
 	if len(message) > 512 {
-		message = message[:512]
+		cut := 512
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
 	}
 	events := make([]Event, 0, activityLimit)
 	for _, e := range c.Events {
@@ -82,11 +87,11 @@ func addEvent(c *Connectivity, at int64, kind, message string) {
 }
 
 func (u *Updater) Connectivity() Connectivity {
-	c := u.store.Snapshot().Connectivity
+	st := u.store.Snapshot()
+	c := st.Connectivity
 	if u.Domain != nil {
 		c.Domain = u.Domain()
 	}
-	st := u.store.Snapshot()
 	c.Mode = "external"
 	if st.Name != "" {
 		c.Mode = "hyperdrop"
