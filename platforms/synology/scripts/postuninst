@@ -7,8 +7,9 @@
 # shellcheck disable=SC2154 # wizard_delete_data comes from the uninstall wizard
 [ "$wizard_delete_data" = "true" ] || exit 0
 [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && exit 0
+# shellcheck disable=SC2034 # read by scripts/common
 COMMON_OPTIONAL_VAR=1
-# shellcheck source=common
+# shellcheck source-path=SCRIPTDIR source=common
 . "$(dirname "$0")/common"
 
 # The directory that holds the data, not a link to it: on DSM 7 VAR is

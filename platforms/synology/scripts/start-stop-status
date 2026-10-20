@@ -3,7 +3,7 @@
 # The package user runs it (conf/privilege run-as package) on both DSM
 # generations; the server binds only the high ports from the wizard, so it
 # needs no CAP_NET_BIND_SERVICE.
-# shellcheck source=common
+# shellcheck source-path=SCRIPTDIR source=common
 . "$(dirname "$0")/common"
 CONF="$VAR/hyperdrop.conf"
 DATA="$VAR/data"
@@ -47,6 +47,7 @@ start)
     # -r, not -f: a conf this user cannot READ would abort the whole script
     # (`.` is a special builtin; its failure exits a POSIX shell), and the
     # server's own "domain is required" refusal in the log beats silence.
+    # shellcheck source=/dev/null # the conf postinst wrote
     [ -r "$CONF" ] && . "$CONF"
     HYPERDROP_DATA="$DATA"
     HYPERDROP_BEHIND_NAT=1

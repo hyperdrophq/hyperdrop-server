@@ -14,8 +14,9 @@
 # The reason goes to SYNOPKG_TEMP_LOGFILE, the ONLY channel Package Center
 # reads back: stderr is discarded, and without it the installer shows only
 # its own bare "Failed to install the package".
+# shellcheck disable=SC2034 # read by scripts/common
 COMMON_OPTIONAL_VAR=1
-# shellcheck source=common
+# shellcheck source-path=SCRIPTDIR source=common
 . "$(dirname "$0")/common"
 
 refuse() {

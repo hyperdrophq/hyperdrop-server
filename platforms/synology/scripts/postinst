@@ -2,7 +2,7 @@
 # Persist the wizard's answers. Wizard values exist only at install time,
 # arriving as env vars named after their keys; the service reads the conf on
 # every start.
-# shellcheck source=common
+# shellcheck source-path=SCRIPTDIR source=common
 . "$(dirname "$0")/common"
 mkdir -p "$VAR"
 chmod 700 "$VAR"
