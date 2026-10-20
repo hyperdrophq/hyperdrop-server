@@ -96,6 +96,8 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusNotFound, "device-link-invalid"
 	case errors.Is(err, metadb.ErrDeviceLinkWrongNumber):
 		status, code = http.StatusConflict, "device-link-wrong-number"
+	case errors.Is(err, metadb.ErrLastAdmin):
+		status, code = http.StatusConflict, "last-admin"
 	case errors.Is(err, metadb.ErrConflict):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, metadb.ErrBadRequest), errors.Is(err, sharefs.ErrBadRequest):

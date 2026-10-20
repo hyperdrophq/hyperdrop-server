@@ -11,11 +11,14 @@ import (
 )
 
 // Admin user management. Two roles exist, "admin" and "user", and both are
-// set at creation and editable afterwards. The one rule is that an admin
-// cannot lock themselves out through the API: demoting, disabling, expiring
-// or deleting the CALLER's own account is refused (403 self-target), which
-// is what keeps every server holding at least one active admin, the caller
-// being one.
+// set at creation and editable afterwards. An admin cannot lock themselves
+// out through the API: demoting, disabling, expiring or deleting the
+// CALLER's own account is refused (403 self-target). The store keeps the
+// rest of the guarantee that a server holds an active admin: an edit or a
+// delete that would leave none, or would take away the last admin whose
+// access never expires, is refused 409 last-admin (metadb.ErrLastAdmin), so
+// two admins acting on each other at once, or expiring each other, cannot
+// leave the server without one.
 //
 // The second rule is STEP-UP on every edit that hands out an admin identity:
 // creating an admin, promoting an account to admin, setting an admin's
@@ -337,6 +340,12 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.db.User(name); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	// Asked before the shares go, which nothing undoes; DeleteUser asks
+	// again in the write that removes the row.
+	if err := h.db.DeleteKeepsAnAdmin(name); err != nil {
 		writeRefusal(w, err)
 		return
 	}

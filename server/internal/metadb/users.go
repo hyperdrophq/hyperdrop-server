@@ -160,8 +160,68 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	return u, nil
 }
 
-// applySettings writes the pointer fields of s onto the row. Runs inside tx.
+// ErrLastAdmin is an edit or a delete that would leave the server with no
+// admin able to sign in, or that takes away the last admin whose access has
+// no end date.
+var ErrLastAdmin = errors.New("this would leave the server without an active administrator")
+
+// adminStanding counts the admins other than except that are active at now
+// and, of those, the ones whose access never expires.
+func adminStanding(tx *sql.Tx, now time.Time, except string) (c adminCount, err error) {
+	err = tx.QueryRow(`SELECT count(*), coalesce(sum(account_expires_at IS NULL), 0) FROM users
+		WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?`,
+		RoleAdmin, toNS(now), except).Scan(&c.active, &c.lasting)
+	return
+}
+
+// adminCount is adminStanding's answer: the active admins, and how many of
+// them never expire.
+type adminCount struct{ active, lasting int }
+
+// leftWithoutAdmin is the verdict on an account change: it took away the
+// last active admin, or the last admin that never expires. A change that
+// moves neither count to zero is allowed, so an edit on a volume that
+// already holds no such admin is not blocked by it.
+func leftWithoutAdmin(before, after adminCount) error {
+	if (after.active == 0 && before.active > 0) || (after.lasting == 0 && before.lasting > 0) {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
+// keepsAnAdmin runs change inside tx and refuses it with ErrLastAdmin when it
+// takes the server's last admin away (leftWithoutAdmin): two admins expiring
+// each other, or demoting, suspending or deleting each other at once, each
+// pass the rule that keeps an admin from locking themselves out, and the
+// server would be left with no admin to undo it.
+func keepsAnAdmin(tx *sql.Tx, change func() error) error {
+	now := time.Now()
+	before, err := adminStanding(tx, now, "")
+	if err != nil {
+		return err
+	}
+	if err := change(); err != nil {
+		return err
+	}
+	after, err := adminStanding(tx, now, "")
+	if err != nil {
+		return err
+	}
+	return leftWithoutAdmin(before, after)
+}
+
+// applySettings writes the pointer fields of s onto an existing account's
+// row, refused with ErrLastAdmin when the edit would leave the server
+// without an admin (keepsAnAdmin). Runs inside tx.
 func applySettings(tx *sql.Tx, name string, s Settings) error {
+	if s.Role == nil && s.Disabled == nil && s.AccountExpiresAt == nil {
+		return writeSettings(tx, name, s)
+	}
+	return keepsAnAdmin(tx, func() error { return writeSettings(tx, name, s) })
+}
+
+// writeSettings writes the pointer fields of s onto the row. Runs inside tx.
+func writeSettings(tx *sql.Tx, name string, s Settings) error {
 	set := func(col string, v any) error {
 		_, err := tx.Exec(`UPDATE users SET `+col+` = ? WHERE username = ?`, v, name)
 		return err
@@ -235,7 +295,7 @@ func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, erro
 		name, string(hash), role, toNS(secs(time.Now()))); err != nil {
 		return User{}, err
 	}
-	if err := applySettings(tx, name, s); err != nil {
+	if err := writeSettings(tx, name, s); err != nil {
 		return User{}, err
 	}
 	return scanUser(tx, name)
@@ -279,7 +339,8 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 
 // DeleteUser removes an account and its tokens, roots and recovery codes.
 // An account that still owns shares answers ErrConflict: the caller deletes
-// the shares first, so an account can never vanish under its content.
+// the shares first, so an account can never vanish under its content. The
+// last admin answers ErrLastAdmin (keepsAnAdmin).
 func (db *DB) DeleteUser(name string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
@@ -292,8 +353,28 @@ func (db *DB) DeleteUser(name string) error {
 		if n > 0 {
 			return fmt.Errorf("%w: %s still owns %d share(s)", ErrConflict, name, n)
 		}
-		_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)
-		return err
+		return keepsAnAdmin(tx, func() error {
+			_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)
+			return err
+		})
+	})
+}
+
+// DeleteKeepsAnAdmin answers ErrLastAdmin when deleting name would leave the
+// server without an admin, the question a caller asks before it removes
+// anything the account owns. DeleteUser asks it again in its own write.
+func (db *DB) DeleteKeepsAnAdmin(name string) error {
+	return db.read(func(tx *sql.Tx) error {
+		now := time.Now()
+		before, err := adminStanding(tx, now, "")
+		if err != nil {
+			return err
+		}
+		after, err := adminStanding(tx, now, name)
+		if err != nil {
+			return err
+		}
+		return leftWithoutAdmin(before, after)
 	})
 }
 
