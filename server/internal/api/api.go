@@ -1758,14 +1758,25 @@ func (h *handler) deleteShare(w http.ResponseWriter, r *http.Request) {
 // per request is expensive; klauspost's documented reuse is Reset per stream.
 // Pooled decoders are never Closed.
 //
-// Deliberately UNCAPPED, unlike bcryptSem and zipSem: decode measures 12 to 15
-// GB/s per core and scales linearly across them, i.e. ~100× what a 1 Gbit/s
-// link can deliver, so it cannot be the resource that runs out. See
-// BenchmarkUploadDecode for the numbers and the reasoning.
+// Deliberately UNCAPPED in number, unlike bcryptSem and zipSem: decode
+// measures 12 to 15 GB/s per core and scales linearly across them, i.e. ~100×
+// what a 1 Gbit/s link can deliver, so it cannot be the CPU that runs out.
+// See BenchmarkUploadDecode for the numbers and the reasoning. Memory is
+// what a stream could exhaust: a decoder buffers twice the window a frame
+// declares, so a 42-byte body declaring zstd's 512 MiB maximum would cost a
+// gigabyte. zstdMaxWindow bounds it, for a frame's declared window and, as
+// the decoder's memory bound, for a single-segment frame's content size,
+// which stands in for its window.
 var zstdDecoders = sync.Pool{New: func() any {
-	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	zr, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(zstdMaxWindow), zstd.WithDecoderMaxMemory(zstdMaxWindow))
 	return zr
 }}
+
+// zstdMaxWindow is the largest window a compressed upload may declare: eight
+// times the 8 MiB the reference client's encoder uses at every level
+// (core/api compress.go), so a stream past it is refused as a bad request.
+const zstdMaxWindow = 64 << 20
 
 // zstdBody tags zstd corruption errors as ErrBadRequest so they surface as
 // 400 (client bug), while genuine transport errors keep flowing through as-is
@@ -1776,7 +1787,8 @@ func (z zstdBody) Read(p []byte) (int, error) {
 	n, err := z.zr.Read(p)
 	if err != nil && err != io.EOF {
 		if errors.Is(err, zstd.ErrMagicMismatch) || errors.Is(err, zstd.ErrCRCMismatch) ||
-			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
+			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) ||
+			errors.Is(err, zstd.ErrDecoderSizeExceeded) {
 			err = fmt.Errorf("%w: corrupt zstd body: %v", sharefs.ErrBadRequest, err)
 		}
 	}
