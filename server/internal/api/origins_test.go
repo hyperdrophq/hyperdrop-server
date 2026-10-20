@@ -118,3 +118,18 @@ func TestAccessCookieDomainCoversBothOrigins(t *testing.T) {
 		t.Errorf("CookieDomain with no domain = %q, want empty (host-only)", got)
 	}
 }
+
+// A host name is case-insensitive: a Host header spelled in capitals is the
+// same origin, for the router and for every other comparison against it.
+func TestHostCaseIsIgnored(t *testing.T) {
+	o := OriginsFor("share.example.com")
+	if _, ok := o.Misrouted("/share/abc", "Share.Example.COM"); ok {
+		t.Error("a capitalised app host was treated as another origin")
+	}
+	if _, ok := o.Misrouted("/view/abc/s", "FILES.share.example.com:443"); ok {
+		t.Error("a capitalised file host was treated as another origin")
+	}
+	if !isPayloadPath("/zip/abc") || isPayloadPath("/zip") {
+		t.Error("isPayloadPath must match /zip/{id} and only it")
+	}
+}

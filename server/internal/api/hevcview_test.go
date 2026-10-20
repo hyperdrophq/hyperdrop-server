@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // doReqRange asks for one window of a route, the way a player does.
@@ -146,5 +149,58 @@ func TestAFileThatIsNotAMovieIsServedUnchanged(t *testing.T) {
 	view := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")
 	if view.Body.String() != body {
 		t.Fatalf("body = %q, want it untouched", view.Body.String())
+	}
+}
+
+// gatedMovie is a movie reader whose scan starts by counting itself and then
+// waits for the gate, so a test can hold the first scan open while others
+// arrive.
+type gatedMovie struct {
+	*bytes.Reader
+	scans *atomic.Int32
+	gate  chan struct{}
+	began bool
+}
+
+func (g *gatedMovie) Seek(off int64, whence int) (int64, error) {
+	if !g.began {
+		g.began = true
+		g.scans.Add(1)
+		<-g.gate
+	}
+	return g.Reader.Seek(off, whence)
+}
+
+// A player opens a movie with several Range requests at once. They all miss
+// the cache together, and one scan answers them all rather than one each.
+func TestConcurrentFirstViewsOfAMovieScanItOnce(t *testing.T) {
+	_, hd := newTestAPIParts(t)
+	file := hevcMovie("hev1")
+	var scans atomic.Int32
+	gate := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([][]int64, 8)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rs := &gatedMovie{Reader: bytes.NewReader(file), scans: &scans, gate: gate}
+			results[i] = hd.hevcOffsets(shareView{}, "", "same-content", nil, rs)
+		}()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for scans.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	if n := scans.Load(); n != 1 {
+		t.Fatalf("%d scans of one movie, want 1", n)
+	}
+	for i, offs := range results {
+		if len(offs) != 1 || offs[0] != int64(hevcTagAt(file)) {
+			t.Fatalf("request %d got offsets %v, want [%d]", i, offs, hevcTagAt(file))
+		}
 	}
 }

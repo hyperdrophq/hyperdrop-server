@@ -3,8 +3,11 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -119,5 +122,86 @@ func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 		if rec := doReq(t, h, "GET", p, "", ""); rec.Code == 404 {
 			t.Errorf("%s after resume: %d, want served again", p, rec.Code)
 		}
+	}
+}
+
+// noEmbedDomainAPI is a handler with the origin split live and a no-embed
+// account, alice, holding share id: a picture and a site page.
+func noEmbedDomainAPI(t *testing.T) (h http.Handler, id, pic string) {
+	t.Helper()
+	b := testBackend(t)
+	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dom.Adopt("share.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	h = New(b, "2.0.0", dom, nil)
+	alice := seedUser(t, b.DB, "alice")
+	yes := true
+	if _, err := b.DB.UpdateUser("alice", metadb.Settings{NoEmbed: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	id = createShareAs(t, h, alice, `{"name":"pics"}`)
+	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/pic.png", alice, "pngbytes")
+	var up struct {
+		Slug string `json:"slug"`
+	}
+	unmarshal(t, rec, &up)
+	doReq(t, h, "PUT", "/api/shares/"+id+"/files/index.html", alice, "<img src=pic.png>")
+	return h, id, up.Slug
+}
+
+func embedReq(h http.Handler, path, site, dest, referer string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", path, nil)
+	r.Host = "files.share.example.com"
+	r.Header.Set("Sec-Fetch-Site", site)
+	r.Header.Set("Sec-Fetch-Dest", dest)
+	if referer != "" {
+		r.Header.Set("Referer", referer)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+// The gallery renders on the app origin and loads every picture from the
+// file origin: same-site, never same-origin. A no-embed owner's own gallery
+// must still show its pictures, while a sibling server under the same
+// registrable domain, which is same-site too, stays refused.
+func TestNoEmbedAdmitsThisServersOwnPagesOnly(t *testing.T) {
+	h, id, slug := noEmbedDomainAPI(t)
+	view := "/view/" + id + "/" + slug
+
+	rec := embedReq(h, view, "same-site", "image", "https://share.example.com/share/"+id)
+	if rec.Code != 200 {
+		t.Fatalf("own gallery: %d", rec.Code)
+	}
+	if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-site" {
+		t.Fatalf("own gallery CORP = %q, want same-site", got)
+	}
+	for _, ref := range []string{"https://other.example.com/", "http://share.example.com/", ""} {
+		rec = embedReq(h, view, "same-site", "image", ref)
+		if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+			t.Fatalf("Referer %q: CORP = %q, want same-origin", ref, got)
+		}
+	}
+	if v := rec.Header().Values("Vary"); len(v) == 0 || !strings.Contains(strings.Join(v, ","), "Referer") {
+		t.Fatalf("Vary = %q, want it to name Referer", v)
+	}
+}
+
+// /site is not covered by no-embed: a site's own pages run in the sandbox's
+// opaque origin, so their assets arrive as cross-site embeds, and refusing
+// those would leave every page of a no-embed owner's site without them.
+func TestNoEmbedLeavesASitesOwnAssetsAlone(t *testing.T) {
+	h, id, _ := noEmbedDomainAPI(t)
+	rec := embedReq(h, "/site/"+id+"/pic.png", "cross-site", "image", "")
+	if rec.Code != 200 {
+		t.Fatalf("site asset: %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "" {
+		t.Fatalf("site asset CORP = %q, want none", got)
 	}
 }

@@ -163,3 +163,62 @@ func TestOnlyAContainerThatCanHoldTheTagIsScanned(t *testing.T) {
 		}
 	}
 }
+
+// countingReader counts the bytes a scan reads.
+type countingReader struct {
+	*bytes.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.n += n
+	return n, err
+}
+
+// The scan reads box headers where they sit, never a payload: a movie header
+// of many megabytes (a long recording's sample tables, or a file built to be
+// expensive) costs the same few bytes as a small one.
+func TestTheScanReadsHeadersNotTheMovieHeader(t *testing.T) {
+	entry := testBox(HEV1, bytes.Repeat([]byte{0x11}, 20))
+	tables := testBox("stsz", make([]byte, 16<<20))
+	moov := testBox("moov",
+		testBox("trak", testBox("mdia", testBox("minf",
+			testBox("stbl", sampleDescription(entry), tables)))),
+		testBox("udta", make([]byte, 8<<20)))
+	file := append(testBox("ftyp", []byte("isommp41avc1")), moov...)
+	r := &countingReader{Reader: bytes.NewReader(file)}
+	offs := Offsets(r)
+	if len(offs) != 1 || string(file[offs[0]:offs[0]+4]) != HEV1 {
+		t.Fatalf("offsets = %v, want the one sample entry", offs)
+	}
+	if r.n > 4<<10 {
+		t.Fatalf("the scan read %d bytes of a %d-byte file", r.n, len(file))
+	}
+}
+
+// A 64-bit box length is honoured on the way down, and a length that runs past
+// its parent ends the walk instead of reading outside it.
+func TestTheScanFollowsLargeSizesAndStopsAtOverruns(t *testing.T) {
+	entry := testBox(HEV1, bytes.Repeat([]byte{0x11}, 20))
+	stbl := testBox("stbl", sampleDescription(entry))
+	trak := testBox("trak", testBox("mdia", testBox("minf", stbl)))
+	// moov with a 16-byte header: size 1, then the 64-bit length.
+	large := make([]byte, 16, 16+len(trak))
+	binary.BigEndian.PutUint32(large, 1)
+	copy(large[4:], "moov")
+	binary.BigEndian.PutUint64(large[8:], uint64(16+len(trak)))
+	large = append(large, trak...)
+	file := append(testBox("ftyp", []byte("isom")), large...)
+	offs := Offsets(bytes.NewReader(file))
+	if len(offs) != 1 || string(file[offs[0]:offs[0]+4]) != HEV1 {
+		t.Fatalf("offsets = %v, want the one sample entry under a 64-bit moov", offs)
+	}
+
+	overrun := testBox("moov", trak)
+	binary.BigEndian.PutUint32(overrun[8:], uint32(len(trak)+100)) // trak claims more than moov holds
+	file = append(testBox("ftyp", []byte("isom")), overrun...)
+	if offs := Offsets(bytes.NewReader(file)); len(offs) != 0 {
+		t.Fatalf("offsets = %v, want none from a box that overruns its parent", offs)
+	}
+}

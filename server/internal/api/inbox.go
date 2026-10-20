@@ -67,7 +67,7 @@ func (h *handler) visitorSession(w http.ResponseWriter, r *http.Request, id stri
 	if v := readVisitor(r, id); v != "" {
 		return v
 	}
-	return setGroupingCookie(w, r, visitorCookieName(id), "/receive/"+id, "", visitorTTL)
+	return h.setGroupingCookie(w, r, visitorCookieName(id), "/receive/"+id, "", visitorTTL)
 }
 
 // inboxPage serves GET /receive/{id}: the public upload page. A protected

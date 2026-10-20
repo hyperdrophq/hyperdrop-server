@@ -23,6 +23,42 @@ import (
 // can still stream at once.
 var zipSem = newFairSem(2, 1)
 
+// zipStallTimeout is how long one chunk of a zip stream may wait on its
+// client. A stream holds one of zipSem's slots for as long as it runs, so a
+// client that stops reading (a zero TCP window, a byte a second) would
+// otherwise hold the slot for good and queue every other zip behind it.
+// When a chunk misses the deadline the write fails, the stream ends and the
+// slot is free again.
+var zipStallTimeout = 60 * time.Second
+
+// zipStallChunk is the most one write deadline covers, so the slowest client
+// a stream keeps is zipStallChunk per zipStallTimeout: about 4 KiB/s.
+const zipStallChunk = 256 << 10
+
+// stallWriter is a zip stream's writer: every chunk of at most zipStallChunk
+// gets a fresh write deadline, so a stream that keeps moving keeps going and
+// one that stops is cut off. Where the connection cannot take a deadline
+// (a test recorder) the writes go through unbounded.
+type stallWriter struct {
+	w  io.Writer
+	rc *http.ResponseController
+}
+
+func (s stallWriter) Write(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		chunk := p[:min(len(p), zipStallChunk)]
+		_ = s.rc.SetWriteDeadline(time.Now().Add(zipStallTimeout))
+		m, err := s.w.Write(chunk)
+		n += m
+		if err != nil {
+			return n, err
+		}
+		p = p[m:]
+	}
+	return n, nil
+}
+
 // zipNoZip64 is the boundary above which the zip needs zip64 records (whose
 // lengths the size predictor doesn't model): any single file, or the whole
 // archive, at or past 4 GiB.
@@ -178,13 +214,19 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
+	declared := false
 	if !v.Linked() {
 		if size, ok := zipTotalSize(entries, now); ok {
 			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+			declared = true
 		}
 	}
 
-	zw := zip.NewWriter(w)
+	rc := http.NewResponseController(w)
+	// The connection outlives this response (keep-alive), so the deadline
+	// the stream set must not outlive it too.
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	zw := zip.NewWriter(stallWriter{w: w, rc: rc})
 	open := h.entryOpener(v)
 	defer open.Close()
 	for _, f := range entries {
@@ -194,7 +236,16 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		entry.Path = path.Join(dir, f.Path)
 		src, _, err := open.open(entry)
 		if err != nil {
-			continue // half-deleted share; skip rather than corrupt the stream
+			// A file deleted while the stream runs. Without a declared length
+			// the archive simply goes on without it; with one, skipping would
+			// end the body short of its Content-Length, so the stream is
+			// abandoned instead and the client sees a failed download rather
+			// than an archive missing a file.
+			if declared {
+				log.Printf("zip %s: %v", id, err)
+				return
+			}
+			continue
 		}
 		dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: now})
 		if err == nil {

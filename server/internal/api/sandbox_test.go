@@ -17,6 +17,12 @@ func TestSandboxDocumentFailsClosed(t *testing.T) {
 		{"text/html", true},
 		{"TEXT/HTML; charset=utf-8", true},
 		{"image/svg+xml", true},
+		{"application/rss+xml", true},
+		{"application/atom+xml", true},
+		{"application/xslt+xml", true},
+		{"application/mathml+xml", true},
+		{"application/vnd.example.page+XML; charset=utf-8", true},
+		{"application/x+xml", true},
 		{"text/html; x", true},
 		{"text/html;;", true},
 		{"text/plain,text/html", true},
@@ -26,6 +32,8 @@ func TestSandboxDocumentFailsClosed(t *testing.T) {
 		{"image/png", false},
 		{"application/pdf", false},
 		{"video/mp4", false},
+		{"application/json", false},
+		{"application/ld+json", false},
 	}
 	for _, c := range cases {
 		w := httptest.NewRecorder()

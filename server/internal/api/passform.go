@@ -159,7 +159,7 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 	http.SetCookie(w, &http.Cookie{
 		Name: h.cookieName(id), Value: h.signAccess(id, gen, exp),
 		Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil,
+		Secure: h.cookieSecure(r),
 		// The password is entered on the app origin but the files download
 		// from files.<domain>, so the cookie is scoped to the registrable
 		// domain and reaches both. Empty (host-only) when there is no split.
@@ -167,11 +167,20 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 	})
 }
 
+// cookieSecure reports whether a cookie set on this response is marked
+// Secure: when the request arrived over TLS, and whenever the origin split is
+// live. A split server sends every visitor to https:// (originRouter, the
+// password form's action, every copied link), so its browsers always speak
+// HTTPS, even when TLS ends at a proxy in front of a plain-HTTP listener and
+// r.TLS is nil here. Without Secure, one plaintext request to the domain
+// would hand a network attacker the hd_<id> cookie, a 12-hour key to a
+// protected share.
+func (h *handler) cookieSecure(r *http.Request) bool {
+	return r.TLS != nil || h.origins().Split()
+}
+
 var passwordFormTmpl = page("pw", "password.html")
 
-// renderPasswordForm is also what a link unfurler sees for a protected
-// share, so it carries the deliberately blank "Password-protected" card:
-// the share's name stays behind the password.
 // passwordFormAction is where the password form POSTs.
 //
 // It must be ABSOLUTE whenever this form is rendered on the FILE origin,
@@ -187,12 +196,15 @@ var passwordFormTmpl = page("pw", "password.html")
 func (h *handler) passwordFormAction(r *http.Request, id string) string {
 	rel := "/unlock/" + url.PathEscape(id)
 	o := h.origins()
-	if o.App == "" || o.File == "" || !strings.EqualFold(hostOnly(r.Host), o.File) {
+	if o.App == "" || o.File == "" || hostOnly(r.Host) != o.File {
 		return rel
 	}
 	return "https://" + o.App + rel
 }
 
+// renderPasswordForm is also what a link unfurler sees for a protected
+// share, so it carries the deliberately blank "Password-protected" card:
+// the share's name stays behind the password.
 func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id, next, errMsg string, code int) {
 	// The form is a page response: the browser that answers it carries the
 	// cookie onto the page it unlocks.

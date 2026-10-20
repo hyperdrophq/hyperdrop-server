@@ -27,9 +27,7 @@ const (
 // mkv and their neighbours resolve to "" through mime.TypeByExtension there,
 // which would put a phone's whole camera roll in the file list.
 func mediaKind(mimeType, name string) string {
-	mt, _, _ := strings.Cut(mimeType, ";")
-	mt = strings.ToLower(strings.TrimSpace(mt))
-	switch mt {
+	switch mt := mimetype.BaseType(mimeType); mt {
 	case "image/svg+xml":
 		// An SVG is a document that happens to carry an image type: it is
 		// sandboxed for the reason an uploaded page is, and a photo tile is

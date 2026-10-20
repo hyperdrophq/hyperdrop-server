@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"hyperdrop/server/internal/mimetype"
 )
 
 // unfurlerUAs are substrings identifying link-preview crawlers, matched
@@ -38,7 +40,11 @@ import (
 var unfurlerUAs = []string{
 	"telegrambot", "slackbot", "discordbot", "facebookexternalhit", "twitterbot",
 	"whatsapp", "linkedinbot", "skypeuripreview", "iframely", "redditbot",
-	"vkshare", "mastodon", "bluesky", "cardyb", "embedly", "pinterest",
+	"vkshare", "mastodon", "bluesky", "cardyb", "embedly",
+	// Pinterest's crawlers, never bare "pinterest": its in-app browser adds
+	// [Pinterest/iOS] or [Pinterest/Android] to an ordinary browser's agent,
+	// and a person opening a link there must get the file, not the card.
+	"pinterestbot", "pinterest/0.",
 	"google-pagerenderer", "applebot", "signal-desktop", "nuzzel", "quora link preview",
 }
 
@@ -102,8 +108,7 @@ const ogVideoMaxBytes = 20 << 20
 // Password-protected shares never reach here: they get protectedCard, whose
 // whole point is revealing nothing.
 func videoCardFields(f fileView, filePath string) (mime string, info mp4Info, ok bool) {
-	mt, _, _ := strings.Cut(f.Mime, ";")
-	if strings.TrimSpace(mt) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
+	if mimetype.BaseType(f.Mime) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
 		return "", mp4Info{}, false
 	}
 	return "video/mp4", readMP4Info(filePath), true
@@ -235,16 +240,28 @@ func twoDigits(n int) string {
 // zip link.
 func (h *handler) shareCard(r *http.Request, v shareView) ogCard {
 	n, total := v.Totals()
-	count := strconv.Itoa(n) + " file"
-	if n != 1 {
-		count += "s"
-	}
-	title := v.Name
-	if title == "" {
-		title = count
-	}
+	count := fileCount(n)
+	title := shareTitle(v)
 	return h.withImage(h.newCard(r, title, count+" · "+humanSize(total)+" · "+cardFooter, "/share/"+v.ID),
 		r, v)
+}
+
+// shareTitle is what a page or a card calls a share: its name, or how many
+// files it holds when it has none.
+func shareTitle(v shareView) string {
+	if v.Name != "" {
+		return v.Name
+	}
+	n, _ := v.Totals()
+	return fileCount(n)
+}
+
+// fileCount is "1 file", "2 files".
+func fileCount(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return strconv.Itoa(n) + " files"
 }
 
 // protectedCard is what a password-protected share reveals: that it exists
@@ -271,8 +288,7 @@ func typeLabel(mimeType, name string) string {
 			return strings.ToUpper(ext)
 		}
 	}
-	mt, _, _ := strings.Cut(mimeType, ";")
-	switch mt = strings.TrimSpace(mt); {
+	switch mt := mimetype.BaseType(mimeType); {
 	case strings.HasPrefix(mt, "image/"):
 		return "Image"
 	case strings.HasPrefix(mt, "video/"):

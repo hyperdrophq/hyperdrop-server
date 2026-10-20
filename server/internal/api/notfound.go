@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"strings"
 )
@@ -54,6 +55,17 @@ func (w *brandedNotFoundWriter) Write(p []byte) (int, error) {
 // Unwrap lets http.ResponseController reach optional capabilities (notably
 // Flush) on the real writer for successful streaming responses.
 func (w *brandedNotFoundWriter) Unwrap() http.ResponseWriter { return w.w }
+
+// ReadFrom passes a file body through to the real writer's own ReadFrom, so
+// /view, /download and /site keep net/http's sendfile path. A body behind a
+// replaced 404 is consumed, as Write consumes it.
+func (w *brandedNotFoundWriter) ReadFrom(src io.Reader) (int64, error) {
+	if w.replaced {
+		return io.Copy(io.Discard, src)
+	}
+	w.wrote = true
+	return readFrom(w.w, src)
+}
 
 func (h *handler) brandedNotFound(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

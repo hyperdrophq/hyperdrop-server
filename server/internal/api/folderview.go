@@ -109,10 +109,6 @@ func folderView(entries iter.Seq[folderEntry], folders []string, dir string) (fo
 	return page, true
 }
 
-// folderHref is a folder page's address: the share's immutable /share URL,
-// the folder in the dir query parameter (never in the path, which is what
-// keeps every share address one route), and files=1 carried along when the
-// listing is the share's escape hatch from its gallery or site.
 // zipHref is the archive of ONE folder of a share: the whole-share route with
 // the folder named, so a visitor takes a subtree home without opening it and
 // picking the files out one at a time. Empty for a folder holding no files,
@@ -124,6 +120,10 @@ func zipHref(id, dir string) string {
 	return "/zip/" + id + "?" + url.Values{"dir": {dir}}.Encode()
 }
 
+// folderHref is a folder page's address: the share's immutable /share URL,
+// the folder in the dir query parameter (never in the path, which is what
+// keeps every share address one route), and files=1 carried along when the
+// listing is the share's escape hatch from its gallery or site.
 func folderHref(id, dir string, filesFlag bool) string {
 	q := url.Values{}
 	if dir != "" {

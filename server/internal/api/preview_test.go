@@ -70,6 +70,8 @@ func TestIsUnfurler(t *testing.T) {
 		"Mozilla/5.0 (compatible; Bluesky Cardyb/1.1)",
 		"http.rb/5.1.1 (Mastodon/4.2.1; +https://mastodon.social/)",
 		"vkShare; +http://vk.com/dev/Share",
+		"Mozilla/5.0 (compatible; Pinterestbot/1.0; +http://www.pinterest.com/bot.html)",
+		"Pinterest/0.2 (+http://www.pinterest.com/bot.html)",
 	}
 	for _, ua := range bots {
 		if !isUnfurler(ua) {
@@ -87,6 +89,10 @@ func TestIsUnfurler(t *testing.T) {
 		"Wget/1.21.4",
 		"Go-http-client/2.0",
 		"hyperdrop/1.0.0",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 " +
+			"(KHTML, like Gecko) Mobile/15E148 [Pinterest/iOS]",
+		"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
+			"Chrome/126.0 Mobile Safari/537.36 [Pinterest/Android]",
 	}
 	for _, ua := range humans {
 		if isUnfurler(ua) {
@@ -533,6 +539,12 @@ func TestVideoCardFieldsGates(t *testing.T) {
 	param.Mime = "video/mp4; codecs=avc1.640028"
 	if _, _, got := videoCardFields(param, path); !got {
 		t.Error("mime with parameters must still count as mp4")
+	}
+	// A media type is case-insensitive.
+	upper := ok
+	upper.Mime = "Video/MP4"
+	if _, _, got := videoCardFields(upper, path); !got {
+		t.Error("an upper-case video/mp4 must still count as mp4")
 	}
 }
 

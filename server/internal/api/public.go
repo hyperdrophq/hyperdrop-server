@@ -3,7 +3,9 @@ package api
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
@@ -108,6 +110,11 @@ type fileRoute struct {
 	// allowBearer lets the share's owner past the password gate with a
 	// token. The DOWNLOAD route only.
 	allowBearer bool
+	// noEmbed applies the owner's no-embed setting (applyNoEmbed): /view
+	// and /download. /site does not take it: a site's own pages run in the
+	// sandbox's opaque origin, so every asset they load arrives as a
+	// cross-site embed, indistinguishable from another site's.
+	noEmbed bool
 	// gate, when set, decides a protected share's access in place of the
 	// cookie gate below. /site takes it (siteGate): page addresses stay
 	// copyable, and a sandboxed page's subresource requests prove access
@@ -203,7 +210,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
-	noEmbed := v.ownerNoEmbed
+	noEmbed := rt.noEmbed && v.ownerNoEmbed
 	ownerFetch := h.bearerOwnsOnce(r, v)
 	// An inbox is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
@@ -302,6 +309,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	if inline && !mimetype.Viewable(f.Mime) {
 		inline = false
 	}
+	privateIfProtected(w, v)
 	// Bytes are about to move for this share: count the request while it runs,
 	// so its owner can be told someone is pulling it right now. Counted here
 	// rather than at the top of the route, because a refusal, a redirect and
@@ -333,13 +341,37 @@ var embedDests = map[string]bool{"image": true, "video": true, "audio": true,
 // redirected to the share page instead of served. Direct opens (navigations,
 // same-origin previews, curl) are untouched. Returns false when it wrote the
 // redirect.
+//
+// The policy is same-origin except for this server's own pages: the gallery
+// renders on the app origin and points every picture at the file origin, so
+// a load it makes is answered same-site. Same-site alone would also admit
+// every other server under the same registrable domain (each free name is a
+// sibling under hyperdrop.link), so the Referer has to name the app origin,
+// and a page that suppresses its Referer gets same-origin. The answer
+// depends on those request headers, so it varies by them.
 func (h *handler) applyNoEmbed(w http.ResponseWriter, r *http.Request, shareID string) bool {
-	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Add("Vary", "Referer, Sec-Fetch-Site, Sec-Fetch-Dest")
+	corp := "same-origin"
+	if h.embeddedByOwnPage(r) {
+		corp = "same-site"
+	}
+	w.Header().Set("Cross-Origin-Resource-Policy", corp)
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && embedDests[r.Header.Get("Sec-Fetch-Dest")] {
 		http.Redirect(w, r, "/share/"+shareID, http.StatusFound)
 		return false
 	}
 	return true
+}
+
+// embeddedByOwnPage reports whether a request is a same-site load whose
+// Referer is a page on this server's app origin.
+func (h *handler) embeddedByOwnPage(r *http.Request) bool {
+	o := h.origins()
+	if !o.Split() || r.Header.Get("Sec-Fetch-Site") != "same-site" {
+		return false
+	}
+	ref, err := url.Parse(r.Referer())
+	return err == nil && ref.Scheme == "https" && strings.EqualFold(ref.Hostname(), o.App)
 }
 
 // bearerOwns reports whether the request carries a bearer token for the
@@ -376,9 +408,9 @@ func (h *handler) bearerOwnsOnce(r *http.Request, v shareView) func() bool {
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, fileRoute{inline: true, resolve: slugResolve})
+	h.serveFile(w, r, fileRoute{inline: true, noEmbed: true, resolve: slugResolve})
 }
 
 func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, fileRoute{allowBearer: true, resolve: slugResolve})
+	h.serveFile(w, r, fileRoute{allowBearer: true, noEmbed: true, resolve: slugResolve})
 }

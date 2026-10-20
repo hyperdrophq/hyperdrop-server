@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"runtime/debug"
@@ -48,6 +49,28 @@ func (s *statusRecorder) Flush() {
 }
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// ReadFrom hands a successful body to the real writer's own ReadFrom, which
+// is what lets http.ServeContent send a file with sendfile: io.Copy into a
+// wrapper without one falls back to a buffered copy. A refusal's body still
+// goes through Write, where its error code is read.
+func (s *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	if !s.wrote {
+		s.status, s.wrote = http.StatusOK, true
+	}
+	if s.status >= 400 {
+		return io.Copy(struct{ io.Writer }{s}, src)
+	}
+	return readFrom(s.ResponseWriter, src)
+}
+
+// readFrom copies src into w through w's own ReadFrom when it has one.
+func readFrom(w io.Writer, src io.Reader) (int64, error) {
+	if rf, ok := w.(io.ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
+	return io.Copy(struct{ io.Writer }{w}, src)
+}
 
 // logResponses writes one log line per response of 400 or more, naming the
 // route by its mux PATTERN and never by its path: a path carries a relpath,

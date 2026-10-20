@@ -65,20 +65,11 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad form")
 		return
 	}
-	// Only accept a genuinely-local path for `next`: no scheme, no host, not
-	// a protocol-relative "//evil.com" (which browsers treat as absolute and
-	// cross-origin), and no backslash (browsers normalize "\" to "/", so
-	// "/\evil.com" would become "//evil.com" too); otherwise fall back to
-	// the share's own listing.
-	next := "/share/" + id
+	fallback := "/share/" + id
 	if sh.Inbox {
-		next = "/receive/" + id
+		fallback = "/receive/" + id
 	}
-	if u, err := url.Parse(r.FormValue("next")); err == nil && u.Scheme == "" && u.Host == "" &&
-		strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") &&
-		!strings.Contains(u.Path, "\\") {
-		next = u.Path
-	}
+	next := unlockNext(r.FormValue("next"), id, fallback)
 	matched, aborted := passwordMatchesForOwner(r.Context(), sh.Owner, sh.PasswordHash, r.FormValue("password"))
 	if aborted {
 		return // client gave up waiting for a compare slot
@@ -94,6 +85,60 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	h.limits.pw.success(ip)
 	h.setAccessCookie(w, r, id, sh.PasswordGen)
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// unlockNext is where a correct password sends the visitor: `next` when it
+// names one of this share's own public routes, otherwise fallback. The form
+// fills `next` with the address that asked for the password, query
+// included, so the query is kept (a folder's ?dir= is the difference
+// between that folder's zip and the whole share's) except `pw`, which the
+// cookie this redirect follows has already spent.
+//
+// Nothing the browser could read as another host survives: a scheme, a host,
+// a protocol-relative "//", a backslash (browsers read "\" as "/"), a dot
+// segment, and any control character, encoded or not (browsers strip a tab
+// or a newline out of a URL, so "/\t/evil.com" becomes "//evil.com"). The
+// answer is re-serialized from the parsed path and query, so what reaches
+// the Location header is percent-encoded ASCII.
+func unlockNext(raw, id, fallback string) string {
+	bad := func(s string) bool {
+		return strings.ContainsFunc(s, func(c rune) bool { return c < 0x20 || c == 0x7f || c == '\\' })
+	}
+	if bad(raw) {
+		return fallback
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
+		bad(u.Path) || strings.Contains(u.Path+"/", "/../") || strings.Contains(u.Path+"/", "/./") ||
+		!shareRoute(u.Path, id) {
+		return fallback
+	}
+	return withoutPassword(u)
+}
+
+// shareRoute reports whether p is an address of share id on one of the public
+// routes that can ask for its password.
+func shareRoute(p, id string) bool {
+	switch p {
+	case "/share/" + id, "/zip/" + id, "/receive/" + id, "/site/" + id:
+		return true
+	}
+	for _, route := range []string{"/view/", "/download/", "/site/", "/thumb/"} {
+		if strings.HasPrefix(p, route+id+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutPassword is u's path and query, re-serialized, with `pw` taken out
+// of the query.
+func withoutPassword(u *url.URL) string {
+	out := url.URL{Path: u.Path, RawPath: u.RawPath}
+	q := u.Query()
+	q.Del("pw")
+	out.RawQuery = q.Encode()
+	return out.String()
 }
 
 // rateLimits are the server's throttles, in one place.
@@ -203,7 +248,20 @@ func (h *handler) loadPublicShareVia(w http.ResponseWriter, r *http.Request,
 		h.renderUnavailable(w, v)
 		return shareView{}, false
 	}
+	privateIfProtected(w, v)
 	return v, true
+}
+
+// privateIfProtected marks a response a password stands in front of as one
+// no shared cache may keep: a proxy or CDN between the server and its
+// visitors would otherwise answer the next request for the same URL itself,
+// cookie or not. A route that sets its own Cache-Control afterwards (no-store
+// on a page that changes under it, a thumbnail's lifetime) keeps it private
+// itself.
+func privateIfProtected(w http.ResponseWriter, v shareView) {
+	if v.PasswordHash != "" {
+		w.Header().Set("Cache-Control", "private")
+	}
 }
 
 // enforceAccess is loadPublicShare's second half, split out for callers
@@ -231,6 +289,15 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 		if matched {
 			h.limits.pw.success(ip)
 			h.setAccessCookie(w, r, v.ID, v.PasswordGen)
+			// A browser opening the link is sent to the same address without
+			// the password, on the cookie just set: left in place, it stays
+			// in the history and the address bar, and an uploaded page served
+			// at that address reads it from location.href (the sandbox still
+			// runs scripts). Any other client keeps the bytes in place.
+			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+				http.Redirect(w, r, withoutPassword(r.URL), http.StatusSeeOther)
+				return shareView{}, false
+			}
 			return v, true
 		}
 		if until, blocked := h.limits.pw.failed(ip, now); blocked {

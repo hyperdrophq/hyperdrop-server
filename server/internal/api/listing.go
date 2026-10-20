@@ -1,13 +1,13 @@
 package api
 
 import (
-	"fmt"
 	"html/template"
-	"hyperdrop/server/internal/bytefmt"
-	"hyperdrop/server/internal/shareid"
 	"net/http"
 	"sort"
 	"strings"
+
+	"hyperdrop/server/internal/bytefmt"
+	"hyperdrop/server/internal/shareid"
 )
 
 // The share listing page: branded, fully self-contained (inline CSS + SVG,
@@ -149,10 +149,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	title := v.Name
-	if title == "" {
-		title = fmt.Sprintf("%d files", len(v.Files))
-	}
+	title := shareTitle(v)
 	// The folder shown: the root, or the dir query parameter, which must be
 	// a clean relpath naming a folder of the share. Anything else is the
 	// same 404 an unknown slug gets.
@@ -174,7 +171,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 			e := folderEntry{Path: f.Path, Size: f.Size}
 			if rest, ok := strings.CutPrefix(f.Path, prefix); ok && !strings.Contains(rest, "/") {
 				e.View = h.payloadURL(viewURL(v, f, ""))
-				e.Down = h.payloadURL("/download/" + id + "/" + f.Slug)
+				e.Down = h.payloadURL(downloadURL(v, f))
 			}
 			if !yield(e) {
 				return

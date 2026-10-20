@@ -21,6 +21,12 @@ func TestNegotiateEncodingPrefersZstdThenGzip(t *testing.T) {
 		"zstd":                       "zstd",
 		"br":                         "", // no brotli encoder here
 		"gzip;q=1.0, identity;q=0.5": "gzip",
+		"zstd;q=0, gzip":             "gzip",
+		"zstd; q=0.000, gzip;q=0.5":  "gzip",
+		"gzip;q=0":                   "",
+		"zstd;q=0, gzip;q=0":         "",
+		"zstd;q=0.1":                 "zstd",
+		"zstd;q=x":                   "zstd",
 	}
 	for accept, want := range cases {
 		if got := negotiateEncoding(accept); got != want {

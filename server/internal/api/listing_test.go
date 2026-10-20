@@ -493,3 +493,15 @@ func TestListingGalleryFolderLinksKeepFilesFlag(t *testing.T) {
 		}
 	}
 }
+
+// An unnamed share is titled by how many files it holds, in the same words on
+// the listing as on its card.
+func TestAnUnnamedListingIsTitledByItsFileCount(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShareBody(t, h, `{"listing":true}`)
+	uploadGetSlug(t, h, id, "only.pdf", "x")
+	body := doReq(t, h, "GET", "/share/"+id, "", "").Body.String()
+	if !strings.Contains(body, "<title>1 file") || strings.Contains(body, "1 files") {
+		t.Fatalf("the listing of one unnamed file is not titled \"1 file\":\n%s", body)
+	}
+}

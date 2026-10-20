@@ -123,11 +123,18 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "reading the request body: "+err.Error())
 		return
 	}
+	if len(data) == 0 {
+		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
+		return
+	}
+	// The file layer refuses bytes that do not decode as a JPEG: the poster
+	// is served to strangers as image/jpeg on every host, the app origin
+	// included.
 	switch err := h.fs.SetPoster(v.ID, data); {
 	case errors.Is(err, sharefs.ErrNotFound):
 		writeError(w, http.StatusNotFound, "share not found")
 	case errors.Is(err, sharefs.ErrBadRequest):
-		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
+		writeError(w, http.StatusBadRequest, "a poster must be a JPEG")
 	case err != nil:
 		writeRefusal(w, err)
 	default:

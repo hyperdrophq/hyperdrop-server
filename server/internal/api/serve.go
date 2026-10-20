@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strings"
 
 	"hyperdrop/server/internal/hevctag"
 	"hyperdrop/server/internal/mimetype"
@@ -76,7 +77,7 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 			// This client took identity, but the response still varies: a
 			// shared cache must not hand these bytes to a client that would
 			// have been sent zstd.
-			w.Header().Set("Vary", "Accept-Encoding")
+			w.Header().Add("Vary", "Accept-Encoding")
 		}
 		http.ServeContent(w, r, "", fi.ModTime(), body)
 		return
@@ -95,12 +96,24 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 const sandboxCSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
 
 // documentTypes are the uploaded MIME types a browser will turn into a
-// scriptable document. Anything else (an image, a video, a PDF, a download)
-// has no way to read another response, so sandboxing it would cost it its own
-// origin for nothing.
+// scriptable document, beside the +xml family isDocumentType adds. Anything
+// else (an image, a video, a PDF, a download) has no way to read another
+// response, so sandboxing it would cost it its own origin for nothing.
 var documentTypes = map[string]bool{
 	"text/html": true, "application/xhtml+xml": true, "image/svg+xml": true,
 	"text/xml": true, "application/xml": true, "text/xsl": true,
+}
+
+// isDocumentType reports whether a parsed, lowercased media type is one a
+// browser may render as a scriptable document: documentTypes, and every
+// +xml type (RSS, Atom, XSLT, MathML, a vendor's own), which Firefox and
+// Safari render as XML, where an XHTML element runs its script. It is the
+// rule mimetype.Viewable uses to call a +xml type viewable, so whatever
+// /view serves inline as XML is sandboxed. A stored file's type comes from
+// the system's mime table and a live file's from the sharer's client, so
+// neither list can be known in advance.
+func isDocumentType(mt string) bool {
+	return documentTypes[mt] || strings.HasSuffix(mt, "+xml")
 }
 
 // sandboxDocument applies the sandbox to uploaded content that could run as a
@@ -114,7 +127,7 @@ var documentTypes = map[string]bool{
 // "text/html; x" as a page.
 func sandboxDocument(w http.ResponseWriter, mimeType string) {
 	mt, _, err := mime.ParseMediaType(mimeType)
-	if err == nil && !documentTypes[mt] {
+	if err == nil && !isDocumentType(mt) {
 		return
 	}
 	w.Header().Set("Content-Security-Policy", sandboxCSP)
