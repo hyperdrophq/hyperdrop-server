@@ -66,37 +66,30 @@ func (db *DB) CancelScheduled(id, kind string) (d Share, err error) {
 	return
 }
 
-// errScheduleGone reports that the due row was cancelled or replaced between
-// the read and the apply, so its snapshot is stale and applies to nothing.
+// errScheduleGone reports that the due row was cancelled or moved past now
+// between the read and the apply, so there is nothing to apply.
 var errScheduleGone = errors.New("scheduled change is gone")
 
 // ApplyDue applies every scheduled change whose time has come, one
 // transaction per row so one bad row cannot hold the others back. Each of
-// those transactions first deletes the row it read, keyed on its own
-// apply_at, and applies the change only when that delete found it: a row the
-// owner cancelled or rescheduled meanwhile is skipped and not counted. A
-// scheduled password bumps password_gen like an immediate one. A row whose
-// share was deleted since the read is skipped silently; any other row error is
-// kept as the returned error, the first one if several rows fail, while the
-// remaining rows still apply.
+// those transactions deletes the row while it is still due and applies the
+// values the delete returns, so a row the owner cancelled or rescheduled
+// past now meanwhile is skipped and not counted, and a row edited meanwhile
+// applies as it stands. A scheduled password bumps password_gen like an
+// immediate one. A row whose share was deleted since the read is skipped
+// silently; any other row error is kept as the returned error, the first one
+// if several rows fail, while the remaining rows still apply.
 func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
-	type due struct {
-		id, kind string
-		applyAt  int64
-		clear    bool
-		hash     sql.NullString
-		sealed   []byte
-		exp      sql.NullInt64
-	}
+	type due struct{ id, kind string }
 	var rows []due
 	err = db.read(func(tx *sql.Tx) error {
-		rs, err := tx.Query(`SELECT share_id, kind, apply_at, clear, password_hash, password_sealed, expires_at FROM scheduled WHERE apply_at <= ? ORDER BY apply_at`, toNS(now))
+		rs, err := tx.Query(`SELECT share_id, kind FROM scheduled WHERE apply_at <= ? ORDER BY apply_at`, toNS(now))
 		if err != nil {
 			return err
 		}
 		return eachRow(rs, func() error {
 			var r due
-			if err := rs.Scan(&r.id, &r.kind, &r.applyAt, &r.clear, &r.hash, &r.sealed, &r.exp); err != nil {
+			if err := rs.Scan(&r.id, &r.kind); err != nil {
 				return err
 			}
 			rows = append(rows, r)
@@ -108,27 +101,33 @@ func (db *DB) ApplyDue(now time.Time) (applied int, err error) {
 	}
 	var firstErr error
 	for _, r := range rows {
-		o := UpdateOptions{}
-		switch r.kind {
-		case ScheduledPassword:
-			o.SetPassword = true
-			if !r.clear {
-				o.PasswordHash = r.hash.String
-				o.PasswordSealed = r.sealed
-			}
-		case ScheduledExpiry:
-			o.SetExpiry = true
-			if !r.clear {
-				o.ExpiresAt = fromNSPtr(r.exp)
-			}
-		}
 		err := db.commit(func(tx *sql.Tx) error {
-			res, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ? AND apply_at = ?`, r.id, r.kind, r.applyAt)
+			var clear bool
+			var hash sql.NullString
+			var sealed []byte
+			var exp sql.NullInt64
+			err := tx.QueryRow(`DELETE FROM scheduled WHERE share_id = ? AND kind = ? AND apply_at <= ?
+				RETURNING clear, password_hash, password_sealed, expires_at`, r.id, r.kind, toNS(now)).
+				Scan(&clear, &hash, &sealed, &exp)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errScheduleGone
+			}
 			if err != nil {
 				return err
 			}
-			if n, _ := res.RowsAffected(); n != 1 {
-				return errScheduleGone
+			o := UpdateOptions{}
+			switch r.kind {
+			case ScheduledPassword:
+				o.SetPassword = true
+				if !clear {
+					o.PasswordHash = hash.String
+					o.PasswordSealed = sealed
+				}
+			case ScheduledExpiry:
+				o.SetExpiry = true
+				if !clear {
+					o.ExpiresAt = fromNSPtr(exp)
+				}
 			}
 			_, err = updateShare(tx, r.id, o, time.Now())
 			return err
