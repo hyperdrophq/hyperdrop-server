@@ -273,3 +273,26 @@ func TestAPasswordInTheAddressIsDroppedForABrowser(t *testing.T) {
 		t.Fatalf("a non-browser ?pw= fetch = %d, want the bytes", got.Code)
 	}
 }
+
+// A ?pw= link opened in a frame keeps the bytes in place: a cross-site
+// frame stores no SameSite=Lax cookie, so a redirect would lead it to the
+// password form, and submitting that form inside the frame back to it.
+func TestAPasswordInAFramesAddressServesInPlace(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	slug := uploadGetSlug(t, h, cr.ID, "a.txt", "data")
+
+	for _, dest := range []string{"iframe", "frame"} {
+		r := httptest.NewRequest("GET", "/view/"+cr.ID+"/"+slug+"?pw=hunter2", nil)
+		r.Header.Set("Sec-Fetch-Mode", "navigate")
+		r.Header.Set("Sec-Fetch-Dest", dest)
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		got := httptest.NewRecorder()
+		h.ServeHTTP(got, r)
+		if got.Code != http.StatusOK || got.Body.String() != "data" {
+			t.Fatalf("%s: %d %q, want 200 and the bytes", dest, got.Code, got.Body)
+		}
+	}
+}

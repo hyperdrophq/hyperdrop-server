@@ -89,7 +89,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	u, err := h.authenticate(r.Context(), req.Username, req.Password)
 	switch {
 	case errors.Is(err, metadb.ErrBadCredentials):
-		if !lockedOutBy(w, att, req.Username, writeLoginLockedOut) {
+		if !lockedOutBy(w, att, loginTarget(req.Username), writeLoginLockedOut) {
 			writeRefusal(w, err)
 		}
 		return
@@ -126,6 +126,21 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	att.succeeded(u.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
+
+// loginTarget is what a wrong sign-in is aimed at on the login lockout: the
+// username when it is one an account can have, and unnamedTarget otherwise,
+// so a malformed name counts under the address without the limiter keeping
+// what the caller typed.
+func loginTarget(username string) string {
+	if metadb.ValidUsername(username) {
+		return username
+	}
+	return unnamedTarget
+}
+
+// unnamedTarget is the target of a wrong sign-in at a name no account can
+// have. No sign-in proves it, so its guesses expire with the window.
+const unnamedTarget = "?"
 
 // totpLoginKey is the login lockout's key for the codes guessed at an
 // account's sign-in. Step-ups never read it, and login reads it only once

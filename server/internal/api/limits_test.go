@@ -126,8 +126,17 @@ func TestSuspendedOwnerPublicLinks404(t *testing.T) {
 }
 
 // noEmbedDomainAPI is a handler with the origin split live and a no-embed
-// account, alice, holding share id: a picture and a site page.
+// account, alice, holding share id: a site opening at its page, index.html,
+// beside a picture.
 func noEmbedDomainAPI(t *testing.T) (h http.Handler, id, pic string) {
+	t.Helper()
+	h, id, pic, _ = noEmbedDomainParts(t)
+	return h, id, pic
+}
+
+// noEmbedDomainParts is noEmbedDomainAPI with the plain picture share of
+// the same owner beside the site: plain is its id, holding pic.png alone.
+func noEmbedDomainParts(t *testing.T) (h http.Handler, id, pic, plain string) {
 	t.Helper()
 	b := testBackend(t)
 	dom, err := domain.Load(filepath.Join(t.TempDir(), "domain"), "203.0.113.7")
@@ -143,14 +152,16 @@ func noEmbedDomainAPI(t *testing.T) (h http.Handler, id, pic string) {
 	if _, err := b.DB.UpdateUser("alice", metadb.Settings{NoEmbed: &yes}); err != nil {
 		t.Fatal(err)
 	}
-	id = createShareAs(t, h, alice, `{"name":"pics"}`)
+	id = createShareAs(t, h, alice, `{"name":"pics","entry":"index.html"}`)
 	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/pic.png", alice, "pngbytes")
 	var up struct {
 		Slug string `json:"slug"`
 	}
 	unmarshal(t, rec, &up)
 	doReq(t, h, "PUT", "/api/shares/"+id+"/files/index.html", alice, "<img src=pic.png>")
-	return h, id, up.Slug
+	plain = createShareAs(t, h, alice, `{"name":"plain"}`)
+	doReq(t, h, "PUT", "/api/shares/"+plain+"/files/pic.png", alice, "pngbytes")
+	return h, id, up.Slug, plain
 }
 
 func embedReq(h http.Handler, path, site, dest, referer string) *httptest.ResponseRecorder {
@@ -192,16 +203,25 @@ func TestNoEmbedAdmitsThisServersOwnPagesOnly(t *testing.T) {
 	}
 }
 
-// /site is not covered by no-embed: a site's own pages run in the sandbox's
-// opaque origin, so their assets arrive as cross-site embeds, and refusing
-// those would leave every page of a no-embed owner's site without them.
+// /site of a share that opens as a page is not covered by no-embed: a
+// site's own pages run in the sandbox's opaque origin, so their assets
+// arrive as cross-site embeds, and refusing those would leave every page of
+// a no-embed owner's site without them. Any other share keeps the setting
+// on /site, or a file's path would be the way around it.
 func TestNoEmbedLeavesASitesOwnAssetsAlone(t *testing.T) {
-	h, id, _ := noEmbedDomainAPI(t)
+	h, id, _, plain := noEmbedDomainParts(t)
 	rec := embedReq(h, "/site/"+id+"/pic.png", "cross-site", "image", "")
 	if rec.Code != 200 {
 		t.Fatalf("site asset: %d, want 200", rec.Code)
 	}
 	if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "" {
 		t.Fatalf("site asset CORP = %q, want none", got)
+	}
+	rec = embedReq(h, "/site/"+plain+"/pic.png", "cross-site", "image", "")
+	if rec.Code != http.StatusFound || rec.Body.String() == "pngbytes" {
+		t.Fatalf("plain share's file by path: %d %q, want 302 to the share", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Fatalf("plain share's file by path CORP = %q, want same-origin", got)
 	}
 }

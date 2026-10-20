@@ -63,18 +63,27 @@ func (h *handler) hevcOffsets(v shareView, rel, sha256 string, fi os.FileInfo, r
 	}
 	h.hevc.scans[key] = sc
 	h.hevc.mu.Unlock()
+	// The waiters are released however the scan ends, a panic included: the
+	// request's own recovery saves this request, and a scan left in scans
+	// would hold every later viewer of the file forever. A scan that did not
+	// finish answers them nil, the file served unchanged.
+	defer func() {
+		h.hevc.mu.Lock()
+		defer h.hevc.mu.Unlock()
+		delete(h.hevc.scans, key)
+		close(sc.done)
+	}()
 
 	// Scanned outside the lock: it reads the file, and holding the one lock
 	// across that would serialise every viewer of every movie.
-	sc.offs = hevctag.Offsets(rs)
+	offs := hevctag.Offsets(rs)
 
 	h.hevc.mu.Lock()
 	defer h.hevc.mu.Unlock()
-	delete(h.hevc.scans, key)
-	close(sc.done)
+	sc.offs = offs
 	if h.hevc.offs == nil || len(h.hevc.offs) >= hevcCacheMax {
 		h.hevc.offs = make(map[string][]int64, 64)
 	}
-	h.hevc.offs[key] = sc.offs
-	return sc.offs
+	h.hevc.offs[key] = offs
+	return offs
 }

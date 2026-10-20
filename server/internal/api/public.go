@@ -110,11 +110,16 @@ type fileRoute struct {
 	// allowBearer lets the share's owner past the password gate with a
 	// token. The DOWNLOAD route only.
 	allowBearer bool
-	// noEmbed applies the owner's no-embed setting (applyNoEmbed): /view
-	// and /download. /site does not take it: a site's own pages run in the
-	// sandbox's opaque origin, so every asset they load arrives as a
-	// cross-site embed, indistinguishable from another site's.
+	// noEmbed applies the owner's no-embed setting (applyNoEmbed): every
+	// payload route.
 	noEmbed bool
+	// siteExempt lifts noEmbed for a share that opens as a page (a set
+	// Entry): /site. A site's own pages run in the sandbox's opaque origin,
+	// so every asset they load arrives as a cross-site embed,
+	// indistinguishable from another site's. Any other share's file keeps
+	// the setting on /site exactly as on /view, or a path would be the way
+	// around it.
+	siteExempt bool
 	// gate, when set, decides a protected share's access in place of the
 	// cookie gate below. /site takes it (siteGate): page addresses stay
 	// copyable, and a sandboxed page's subresource requests prove access
@@ -210,7 +215,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		http.NotFound(w, r)
 		return
 	}
-	noEmbed := rt.noEmbed && v.ownerNoEmbed
+	noEmbed := rt.noEmbed && v.ownerNoEmbed && !(rt.siteExempt && v.Entry != "")
 	ownerFetch := h.bearerOwnsOnce(r, v)
 	// An inbox is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
