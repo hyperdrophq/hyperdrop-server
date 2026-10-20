@@ -450,7 +450,9 @@ func reqUser(r *http.Request) metadb.User {
 
 // auth refuses a client outside this server's version window (409, before
 // the token is looked up), resolves the bearer token to its user (401
-// unknown, 403 inactive) and stores it in the request context.
+// unknown, 403 inactive, a 500 when the database cannot answer, which a
+// client must not read as a revoked token) and stores it in the request
+// context.
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
@@ -459,11 +461,11 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 		}
 		u, err := h.db.UserByToken(bearerToken(r), client)
 		switch {
-		case errors.Is(err, metadb.ErrInactive):
-			writeRefusal(w, err)
+		case errors.Is(err, metadb.ErrBadCredentials):
+			writeError(w, http.StatusUnauthorized, "invalid or missing token")
 			return
 		case err != nil:
-			writeError(w, http.StatusUnauthorized, "invalid or missing token")
+			writeRefusal(w, err)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))

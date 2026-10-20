@@ -402,12 +402,17 @@ func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("hyperdrop-timing-dummy"), BcryptCost)
 
 // Authenticate checks a password. An unknown name still costs one bcrypt
-// compare so timing does not reveal which names exist.
+// compare so timing does not reveal which names exist. Only a wrong password
+// or an unknown name is ErrBadCredentials: a database that cannot be read
+// answers its own error, so a fault is never counted or shown as a guess.
 func (db *DB) Authenticate(name, password string) (User, error) {
 	u, err := db.User(name)
-	if err != nil {
+	if errors.Is(err, ErrUserNotFound) {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return User{}, ErrBadCredentials
+	}
+	if err != nil {
+		return User{}, err
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
 		return User{}, ErrBadCredentials
