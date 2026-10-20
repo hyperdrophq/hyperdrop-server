@@ -214,9 +214,11 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", dispositionHeader(false, name+".zip"))
+	declared := false
 	if !v.Linked() {
 		if size, ok := zipTotalSize(entries, now); ok {
 			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+			declared = true
 		}
 	}
 
@@ -232,7 +234,16 @@ func (h *handler) zipShare(w http.ResponseWriter, r *http.Request) {
 		entry.Path = path.Join(dir, f.Path)
 		src, _, err := h.openEntry(v, entry)
 		if err != nil {
-			continue // half-deleted share; skip rather than corrupt the stream
+			// A file deleted while the stream runs. Without a declared length
+			// the archive simply goes on without it; with one, skipping would
+			// end the body short of its Content-Length, so the stream is
+			// abandoned instead and the client sees a failed download rather
+			// than an archive missing a file.
+			if declared {
+				log.Printf("zip %s: %v", id, err)
+				return
+			}
+			continue
 		}
 		dst, err := zw.CreateHeader(&zip.FileHeader{Name: f.Path, Method: zip.Store, Modified: now})
 		if err == nil {

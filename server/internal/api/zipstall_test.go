@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +100,29 @@ func TestAZipStreamSetsADeadlinePerChunkAndClearsIt(t *testing.T) {
 	}
 	if last := rec.deadlines[len(rec.deadlines)-1]; !last.IsZero() {
 		t.Fatalf("the last deadline is %v, want cleared", last)
+	}
+}
+
+// A zip that declared its exact length cannot skip a file whose bytes are
+// gone: the body would end short of the length it promised. It stops at that
+// file instead of streaming the rest of an archive the client will discard.
+func TestADeclaredZipStopsAtAMissingFile(t *testing.T) {
+	h, b := newTestAPIBackend(t)
+	id, _ := shareWithFiles(t, h, "gone", map[string]string{
+		"a.txt": "ALPHA-CONTENT", "b.txt": "BRAVO-CONTENT",
+	})
+	p, err := b.FS.FilePath(id, "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(t, h, "GET", "/zip/"+id, "", "")
+	if rec.Header().Get("Content-Length") == "" {
+		t.Fatal("the archive declared no length; the case under test is the declared one")
+	}
+	if strings.Contains(rec.Body.String(), "BRAVO-CONTENT") {
+		t.Fatal("the stream went on past the missing file")
 	}
 }
