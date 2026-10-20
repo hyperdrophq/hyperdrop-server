@@ -14,18 +14,21 @@ import (
 	"time"
 )
 
-// goldenRecipePath is written by core's ddnsprovider tests. core and server
-// are separate modules and cannot link, so this file is what proves the
-// recipe a client generates is one this engine accepts and can run. A
-// generator that drifts fails here, in the module that would have failed in
-// production.
-const goldenRecipePath = "../../../core/ddnsprovider/testdata/cloudflare-recipe.golden.json"
+// testdata/*-recipe.golden.json are the recipes HyperDrop's clients generate,
+// one per DNS provider: the server's copy of the golden files core's
+// ddnsprovider tests write, which those tests' -update rewrites too
+// (TestTheGoldenRecipesAreCores, in the monorepo, fails when the two
+// differ). core and server are separate modules and cannot link, so these
+// files are what prove the recipe a client generates is one this engine
+// accepts and can run. A generator that drifts fails here, in the module
+// that would have failed in production.
+const goldenRecipePath = "testdata/cloudflare-recipe.golden.json"
 
 func loadGoldenRecipe(t *testing.T) HTTPConfig {
 	t.Helper()
 	data, err := os.ReadFile(goldenRecipePath)
 	if err != nil {
-		t.Fatalf("%v (generate it with: cd core && go test ./ddnsprovider/ -run Golden -update)", err)
+		t.Fatal(err)
 	}
 	var cfg HTTPConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
