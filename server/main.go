@@ -1214,7 +1214,7 @@ func runVerifyUpdate(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: hyperdrop-server verify-update <binary> <signature>")
 		return 2
 	}
-	sig, err := os.ReadFile(args[1])
+	sig, err := readSignature(args[1])
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(os.Stderr, "verify-update:", err)
 		return 1
@@ -1232,4 +1232,16 @@ func runVerifyUpdate(args []string) int {
 	}
 	fmt.Println("verified", st.Version, st.Arch)
 	return 0
+}
+
+// readSignature reads a signature file, at most one byte past
+// updatesig.MaxSize: a longer file is refused by Verify, so nothing past that
+// is worth reading, however large the staged file is.
+func readSignature(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, updatesig.MaxSize+1))
 }

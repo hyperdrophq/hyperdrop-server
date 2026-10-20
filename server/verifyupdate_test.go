@@ -46,3 +46,19 @@ func TestVerifyUpdateGatesOnTheReleaseSignature(t *testing.T) {
 		t.Fatalf("bad usage: exit %d, want 2", code)
 	}
 }
+
+// A signature file is read only as far as a signature can reach: a huge
+// staged signature is refused without being read whole.
+func TestVerifyUpdateReadsASignatureOnlyAsFarAsItsLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "staged.sig")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), 10*updatesig.MaxSize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readSignature(path)
+	if err != nil || len(got) != updatesig.MaxSize+1 {
+		t.Fatalf("read %d bytes, %v; want %d", len(got), err, updatesig.MaxSize+1)
+	}
+	if code := runVerifyUpdate([]string{path, path}); code != 1 {
+		t.Fatalf("an oversized signature: exit %d, want 1", code)
+	}
+}
