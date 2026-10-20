@@ -1,6 +1,9 @@
 package ddns
 
 import (
+	"context"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -162,5 +165,59 @@ func TestAnUnreadableStateFileIsSetAside(t *testing.T) {
 	}
 	if b, err := os.ReadFile(path + ".corrupt"); err != nil || string(b) != `{"name":"alice","token":` {
 		t.Fatalf("set-aside copy = %q, %v", b, err)
+	}
+}
+
+// A network that blocks DNS to public resolvers is checked through the
+// system's resolver, and one where no resolver answers is no DNS verdict at
+// all, rather than a DNS fault that turns into an alert.
+func TestProbeHostFallsBackAndNeverBlamesAnUnansweredLookup(t *testing.T) {
+	saved := hostLookups
+	t.Cleanup(func() { hostLookups = saved })
+	blocked := func(context.Context, string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "i/o timeout", IsTimeout: true}
+	}
+	answer := func(addrs ...string) func(context.Context, string) ([]netip.Addr, error) {
+		return func(context.Context, string) ([]netip.Addr, error) {
+			var out []netip.Addr
+			for _, a := range addrs {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, nil
+		}
+	}
+	noSuchName := func(context.Context, string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+	}
+	for name, tc := range map[string]struct {
+		lookups []func(context.Context, string) ([]netip.Addr, error)
+		want    string
+	}{
+		"the system resolver answers": {[]func(context.Context, string) ([]netip.Addr, error){blocked, blocked, answer("127.0.0.1")}, "current"},
+		"a public resolver answers":   {[]func(context.Context, string) ([]netip.Addr, error){answer("127.0.0.1"), blocked, blocked}, "current"},
+		"another address":             {[]func(context.Context, string) ([]netip.Addr, error){answer("192.0.2.1"), blocked, blocked}, "pending"},
+		"no such name is an answer":   {[]func(context.Context, string) ([]netip.Addr, error){noSuchName, answer("127.0.0.1"), blocked}, "pending"},
+		"nothing answers":             {[]func(context.Context, string) ([]netip.Addr, error){blocked, blocked, blocked}, "unknown"},
+	} {
+		hostLookups = tc.lookups
+		got := probeHost(context.Background(), "share.example.com", "127.0.0.1", "", 0)
+		if got.DNS != tc.want {
+			t.Errorf("%s: DNS = %q, want %q", name, got.DNS, tc.want)
+		}
+	}
+
+	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpdater(s, &Client{}, nil)
+	u.ProbeHost = func(_ context.Context, host, _ string) HostStatus {
+		return HostStatus{Host: host, DNS: "unknown", HTTPS: "valid"}
+	}
+	if err := u.verify(context.Background(), "203.0.113.7"); err != nil {
+		t.Fatal(err)
+	}
+	if c := s.Snapshot().Connectivity; c.LastError != "" || c.Failures != 0 {
+		t.Fatalf("an unanswered lookup counted as a failure: %+v", c)
 	}
 }
