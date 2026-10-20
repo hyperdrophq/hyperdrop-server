@@ -88,7 +88,7 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
     # The over-the-air update units are root-owned and would otherwise outlive
     # the uninstall, leaving a path unit watching a directory that is gone.
     systemctl disable --now hyperdrop-update.path >/dev/null 2>&1 || true
-    rm -f "$UNIT" /etc/systemd/system/hyperdrop-update.path \
+    rm -f "$UNIT" "$UNIT.old" /etc/systemd/system/hyperdrop-update.path \
           /etc/systemd/system/hyperdrop-update.service "$UPDATER"
     rmdir "$(dirname "$UPDATER")" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -308,6 +308,32 @@ if ! bind_cap_bounded; then
     svc_user=root
     caps=""
 fi
+
+# keep_unit keeps the outgoing unit and the user it runs the service as, and
+# restore_unit puts both back: the unit, the data directory owned by that
+# user again, and systemd's view of it. A re-provision can change the service
+# user (a box that ran as root gains the bind capability and moves to
+# $SVC_USER, or the reverse), and the old binary under the new unit and
+# ownership cannot serve, so the health rollback restores all three or the
+# box restart-loops. Root reads the data whoever owns it; $SVC_USER reads
+# only what it owns.
+keep_unit() {
+    old_user=""
+    rm -f "$UNIT.old"
+    [ -f "$UNIT" ] || return 0
+    cp -f "$UNIT" "$UNIT.old" || return 0
+    old_user=$(sed -n 's/^User=//p' "$UNIT.old" | tail -n 1)
+    [ -n "$old_user" ] || old_user=root
+}
+restore_unit() {
+    [ -f "$UNIT.old" ] || return 0
+    mv -f "$UNIT.old" "$UNIT"
+    if [ "$old_user" != "$svc_user" ]; then
+        chown -R "$old_user" "$DATA_DIR" 2>/dev/null || true
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}
+keep_unit
 
 # The schema check above ran as ROOT and creates files in the data directory
 # (the schema stamp, the server secret). If the service then starts as a
@@ -584,7 +610,7 @@ while [ $i -lt 30 ]; do
     i=$((i + 1))
     sleep 1
     if probe_health; then
-        rm -f "$BIN.old"
+        rm -f "$BIN.old" "$UNIT.old"
         # Only the secrets and the payload. The log/exit/pid markers stay: the
         # client is still polling them to learn how this run ended, and the
         # client removes the whole directory once it has.
@@ -597,11 +623,11 @@ done
 journalctl -u hyperdrop -n 20 --no-pager >&2 2>/dev/null || true
 
 # An UPDATE that can't serve must not leave the box worse than it was: put
-# the previous binary back and restart it. This is the safety net the
-# rebuild-the-image flow never had.
+# the previous binary and unit back and restart it.
 if [ -f "$BIN.old" ]; then
     echo "new server did not become healthy: rolling back to the previous binary" >&2
     mv -f "$BIN.old" "$BIN"
+    restore_unit
     # A binary that exits on start burns through systemd's start limit
     # (5 attempts / 10 s by default) long before the 30 s health budget is
     # up, leaving the unit in `failed`, and then `systemctl restart` answers

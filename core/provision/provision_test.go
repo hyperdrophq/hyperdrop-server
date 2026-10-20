@@ -1178,3 +1178,91 @@ func TestBindCapBoundedReadsBit10(t *testing.T) {
 		t.Error("a status without CapBnd reads as bounded")
 	}
 }
+
+// A re-provision that moves the service to another user and then fails its
+// health check puts the previous unit back and re-owns the data directory to
+// the user that unit runs as, so the restored binary serves as it did.
+func TestTheRollbackRestoresTheUnitAndItsUser(t *testing.T) {
+	start := strings.Index(Script, "keep_unit() {")
+	end := strings.Index(Script[start:], "\nrestore_unit() {")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh has no keep_unit/restore_unit")
+	}
+	tail := strings.Index(Script[start+end+1:], "\n}\n")
+	fns := Script[start : start+end+1+tail+3]
+	rollback := strings.Index(Script, "rolling back to the previous binary")
+	if rollback < 0 || !strings.Contains(Script[rollback:], "restore_unit") {
+		t.Fatal("the health rollback does not restore the unit")
+	}
+	if strings.Index(Script, "\nkeep_unit\n") > strings.Index(Script, `cat > "$UNIT"`) {
+		t.Fatal("the unit is kept after it is rewritten")
+	}
+
+	run := func(t *testing.T, oldUnit, newUser string) (unit, calls string) {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		if err := os.Mkdir(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		log := filepath.Join(dir, "calls")
+		for _, tool := range []string{"chown", "systemctl"} {
+			stub := "#!/bin/sh\necho " + tool + " \"$@\" >> " + log + "\n"
+			if err := os.WriteFile(filepath.Join(bin, tool), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		unitPath := filepath.Join(dir, "hyperdrop.service")
+		if oldUnit != "" {
+			if err := os.WriteFile(unitPath, []byte(oldUnit), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := fns + `keep_unit
+printf '[Service]\nUser=%s\n' "$svc_user" > "$UNIT"
+restore_unit
+`
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
+			"UNIT="+unitPath, "DATA_DIR="+filepath.Join(dir, "data"), "svc_user="+newUser)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		got, err := os.ReadFile(unitPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := os.ReadFile(log)
+		if _, err := os.Stat(unitPath + ".old"); err == nil {
+			t.Error("the kept unit outlived the restore")
+		}
+		return string(got), strings.ReplaceAll(string(c), filepath.Join(dir, "data"), "DATA")
+	}
+
+	t.Run("root to the service user", func(t *testing.T) {
+		unit, calls := run(t, "[Service]\nUser=root\nExecStart=/old\n", "hyperdrop")
+		if unit != "[Service]\nUser=root\nExecStart=/old\n" {
+			t.Errorf("unit after the rollback:\n%s", unit)
+		}
+		if !strings.Contains(calls, "chown -R root DATA\n") || !strings.Contains(calls, "systemctl daemon-reload\n") {
+			t.Errorf("calls:\n%s", calls)
+		}
+	})
+	t.Run("the service user to root", func(t *testing.T) {
+		_, calls := run(t, "[Service]\nUser=hyperdrop\n", "root")
+		if !strings.Contains(calls, "chown -R hyperdrop DATA\n") {
+			t.Errorf("calls:\n%s", calls)
+		}
+	})
+	t.Run("the same user", func(t *testing.T) {
+		_, calls := run(t, "[Service]\nUser=hyperdrop\n", "hyperdrop")
+		if strings.Contains(calls, "chown") || !strings.Contains(calls, "systemctl daemon-reload\n") {
+			t.Errorf("calls:\n%s", calls)
+		}
+	})
+	t.Run("a first install", func(t *testing.T) {
+		unit, calls := run(t, "", "hyperdrop")
+		if unit != "[Service]\nUser=hyperdrop\n" || calls != "" {
+			t.Errorf("a first install's unit was touched: %q, calls %q", unit, calls)
+		}
+	})
+}
