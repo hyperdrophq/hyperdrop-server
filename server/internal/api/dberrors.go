@@ -88,6 +88,10 @@ func refusalOf(err error) *refusal {
 		status, code = http.StatusConflict, "totp-already-on"
 	case errors.Is(err, metadb.ErrTOTPOff):
 		status, code = http.StatusConflict, "totp-off"
+	case errors.Is(err, metadb.ErrDeviceLinkInvalid):
+		status, code = http.StatusNotFound, "device-link-invalid"
+	case errors.Is(err, metadb.ErrDeviceLinkWrongNumber):
+		status, code = http.StatusConflict, "device-link-wrong-number"
 	case errors.Is(err, metadb.ErrConflict):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, metadb.ErrBadRequest), errors.Is(err, sharefs.ErrBadRequest):

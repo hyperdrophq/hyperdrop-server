@@ -278,6 +278,16 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/local-addresses", h.auth(h.localAddresses))
 	mux.Handle("GET /api/me/tokens", h.read(h.listMyTokens))
 	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
+	// Signing a phone in from this device, scoped to the calling token. Every
+	// move is wrapped in refuseReadOnly like the revoke: a frozen volume must
+	// not mint a token, and a link that cannot be spent is better refused at
+	// the mint. Each {id} follows the literal device-links segment, so the
+	// /renew, /approve and /deny segments never meet the wildcard.
+	mux.Handle("POST /api/me/device-links", h.write(h.mintDeviceLink))
+	mux.Handle("GET /api/me/device-links/{id}", h.read(h.deviceLinkStatus))
+	mux.Handle("POST /api/me/device-links/{id}/renew", h.write(h.renewDeviceLink))
+	mux.Handle("POST /api/me/device-links/{id}/approve", h.write(h.approveDeviceLink))
+	mux.Handle("POST /api/me/device-links/{id}/deny", h.write(h.denyDeviceLink))
 	mux.Handle("PATCH /api/me/password", h.write(h.changeOwnPassword))
 	// A device's push registration and a computer's console activity sit on
 	// the calling token's row: token bookkeeping, served while frozen.

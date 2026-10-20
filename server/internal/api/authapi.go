@@ -176,6 +176,9 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 			row["clientVersion"] = tok.ClientVersion
 			row["clientPlatform"] = tok.ClientPlatform
 		}
+		if tok.ViaToken != "" {
+			row["viaToken"] = tok.ViaToken
+		}
 		rows = append(rows, row)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tokens": rows})
@@ -184,10 +187,16 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 // revokeMyToken signs one device out by token id - the surgical alternative
 // to a password change, which signs out everything. Self-scope: the id is
 // looked up in the CALLER's own token list, so another user's id is simply
-// unknown here. Revoking the calling token is allowed (it is a logout).
+// unknown here. Revoking the calling token is always allowed (it is a
+// logout); revoking another is refused while the caller is younger than
+// freshDeviceAge.
 func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	id := r.PathValue("id")
+	if caller := h.callerToken(r); id != caller.ID && tooNew(caller) {
+		writeDeviceTooNew(w)
+		return
+	}
 	found := false
 	for _, tok := range u.Tokens {
 		if tok.ID == id {
