@@ -239,6 +239,46 @@ func TestAManifestRowWithNothingStagedKeepsItsRowAndSlug(t *testing.T) {
 	}
 }
 
+// A part no pending row leads to (its upload's row was withdrawn, or it is
+// an overwrite of a committed file abandoned midway) is swept once nothing
+// has written to it for the window, sidecars and all, where only the next
+// boot would otherwise remove it. A fresh one is resume state and stays.
+func TestAPartNoPendingRowLeadsToIsSweptPastTheWindow(t *testing.T) {
+	x := setup(t)
+	window := sharefs.DefaultAbandonedUpload
+	d := x.share(t, metadb.CreateOptions{})
+	x.upload(t, d.ID, "kept", "bytes")
+	for rel, body := range map[string]string{"orphan": "ab", "kept": "abcd", "fresh": "abc"} {
+		if _, err := x.fs.Append(d.ID, rel, strings.NewReader(body), 0, 10, "session"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * window)
+	backdatePart(t, x, d.ID, "orphan", old)
+	backdatePart(t, x, d.ID, "kept", old)
+	res := x.pass(x.now)
+	if res.StalledErr != nil || res.StalledParts != 2 || res.StalledRows != 0 {
+		t.Fatalf("stalled: %+v (two rowless or committed-row parts, no pending row)", res)
+	}
+	for rel, want := range map[string]int64{"orphan": 0, "kept": 0, "fresh": 3} {
+		if size, _ := x.fs.PartSize(d.ID, rel); size != want {
+			t.Errorf("%s staged %d bytes after the sweep, want %d", rel, size, want)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(x.shareDir(d.ID), "parts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), entries[0].Name()) {
+			t.Errorf("%s survived its part (only the fresh part's files remain: %s)", e.Name(), entries[0].Name())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(x.shareDir(d.ID), "files", "kept")); err != nil {
+		t.Fatalf("the committed file went with its abandoned overwrite: %v", err)
+	}
+}
+
 // backdatePart sets rel's staged part mtime; the part's name is the hash of
 // the relpath, which is the file layer's business, so the test finds it by
 // asking the layer for rel's staged size and matching that size on disk.

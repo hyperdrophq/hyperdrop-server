@@ -6,8 +6,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-
-	"hyperdrop/server/internal/metadb"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -100,20 +98,15 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		// A row this entry declares is this entry's to withdraw if its
 		// bytes never land: a stream that dies must leave no entry nothing
-		// will ever fill. A row the creation manifest declared stays.
-		_, heldErr := h.db.File(v.ID, hdr.Name)
-		ours := errors.Is(heldErr, metadb.ErrNotFound)
-		withdraw := func() {
-			if ours {
-				_ = h.db.RemovePending(v.ID, hdr.Name)
-			}
-		}
-		if _, err := h.db.DeclareFile(v.ID, hdr.Name, hdr.Size); err != nil {
+		// will ever fill. Its one-shot part goes with it.
+		withdraw, err := h.declareOwn(v.ID, hdr.Name, hdr.Size)
+		if err != nil {
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
 		n, err := h.fs.Write(v.ID, hdr.Name, io.LimitReader(tr, hdr.Size))
 		if err == nil && n != hdr.Size {
+			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()
 			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
 				hdr.Name+": batch entry shorter than its header"))

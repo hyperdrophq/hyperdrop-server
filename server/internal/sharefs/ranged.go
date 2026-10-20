@@ -140,7 +140,7 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 			return fail(err)
 		}
 	}
-	dst, err := openPart(root, rel, os.O_CREATE|os.O_WRONLY)
+	dst, err := f.openPart(root, id, rel, os.O_CREATE|os.O_WRONLY)
 	if err != nil {
 		return fail(err)
 	}

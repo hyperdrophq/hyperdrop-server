@@ -118,9 +118,11 @@ func (p *Pass) now() time.Time {
 }
 
 // Run performs one pass. Every step asks the database or memory whether it
-// has work and reads the disk only for the shares a query named, so a
-// volume with nothing due costs no syscalls under shares/ and a NAS disk
-// can stay spun down between requests. Stalled uploads are swept before
+// has work and reads the disk only for the shares a query or that memory
+// named, so a volume with nothing due costs no syscalls under shares/ and a
+// NAS disk can stay spun down between requests. Stalled uploads are swept
+// with their rows first, and then the parts no pending row leads to, which
+// the boot pass would otherwise be the only one to remove. They go before
 // empty shares, deliberately: removing a dead pending row is what leaves a
 // stalled upload's share with nothing, and the empty sweep then removes it
 // in the same pass rather than an hour later.
@@ -131,6 +133,7 @@ func (p *Pass) Run() Result {
 	r.Due, r.DueErr = p.DB.ApplyDue(now)
 	r.Expired, r.ExpiredErr = p.sweepExpired(now)
 	r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
+	r.StalledParts += p.FS.SweepStaleParts()
 	r.Empty, r.EmptyErr = p.sweepEmpty(now)
 	r.Incoming = p.FS.SweepIncoming(IncomingMaxAge)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))

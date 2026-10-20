@@ -17,11 +17,15 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// openPart opens rel's staged part with flag, creating parts/ as needed.
-func openPart(r *os.Root, rel string, flag int) (*os.File, error) {
+// openPart opens rel's staged part with flag, creating parts/ as needed,
+// and notes the share for SweepStaleParts. Every caller holds the share's
+// lock shared, which is what keeps the note and the sweep's forgetting of
+// a share from crossing.
+func (f *FS) openPart(r *os.Root, id, rel string, flag int) (*os.File, error) {
 	if err := r.MkdirAll(partsDirName, 0o755); err != nil {
 		return nil, err
 	}
+	f.noteStaged(id)
 	return r.OpenFile(partRel(rel), flag, 0o644)
 }
 
@@ -47,7 +51,7 @@ func (f *FS) stagePart(id, rel string) (*os.Root, *os.File, error) {
 		return nil, nil, err
 	}
 	removePart(root, rel)
-	dst, err := openPart(root, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	dst, err := f.openPart(root, id, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		root.Close()
 		return nil, nil, err
@@ -174,7 +178,7 @@ func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session st
 		if offset != cur {
 			return &OffsetError{Offset: cur}
 		}
-		if dst, err = openPart(root, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND); err != nil {
+		if dst, err = f.openPart(root, id, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND); err != nil {
 			return err
 		}
 		if offset == 0 {

@@ -1,11 +1,13 @@
 package api
 
 import (
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // partsLeft lists what a share's parts/ directory still holds.
@@ -71,6 +73,56 @@ func TestBatchEntryThePathRefusesLeavesNoPart(t *testing.T) {
 		t.Fatalf("batch = %d %s", rec.Code, rec.Body)
 	}
 	if left := partsLeft(t, b, share); len(left) != 0 {
+		t.Fatalf("staging left behind: %v", left)
+	}
+}
+
+// failAfter yields n bytes, then fails the way a dropped connection does.
+type failAfter struct{ n int }
+
+func (f *failAfter) Read(p []byte) (int, error) {
+	if f.n <= 0 {
+		return 0, errors.New("connection reset")
+	}
+	k := min(len(p), f.n)
+	for i := range p[:k] {
+		p[i] = 'x'
+	}
+	f.n -= k
+	return k, nil
+}
+
+// A sequential upload that fails midway withdraws the row it declared and
+// keeps its part as resume state; the stale-part sweep is what reclaims that
+// part once nobody resumes it, since no pending row leads the stalled sweep
+// to it and it is charged to no quota.
+func TestAFailedSequentialChunksPartIsReclaimedWithoutItsRow(t *testing.T) {
+	b := testBackend(t)
+	h := New(b, "test", testDomain(t), nil)
+	id := createShare(t, h, "s")
+	uploadFile(t, h, testToken, id, "keep.txt", "k")
+	req := httptest.NewRequest("PUT", "/api/shares/"+id+"/files/big.bin", &failAfter{n: 50})
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Upload-Offset", "0")
+	req.Header.Set("Upload-Total", "100")
+	req.Header.Set("Upload-Session", "sess-1234")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code < 400 {
+		t.Fatalf("failed chunk = %d %s", rec.Code, rec.Body)
+	}
+	if n, _ := b.FS.PartSize(id, "big.bin"); n != 50 {
+		t.Fatalf("staged %d bytes, want the 50 that landed", n)
+	}
+	if _, err := b.DB.File(id, "big.bin"); err == nil {
+		t.Fatal("the failed upload's row was not withdrawn")
+	}
+	b.FS.AbandonedWindow = time.Nanosecond
+	time.Sleep(time.Millisecond)
+	if n := b.FS.SweepStaleParts(); n != 1 {
+		t.Fatalf("stale-part sweep removed %d parts, want the rowless one", n)
+	}
+	if left := partsLeft(t, b, id); len(left) != 0 {
 		t.Fatalf("staging left behind: %v", left)
 	}
 }

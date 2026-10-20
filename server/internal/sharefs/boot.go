@@ -11,52 +11,107 @@ import (
 )
 
 // cleanParts removes abandoned upload state from one share's parts/: parts
-// past window, and digest, session or ranges sidecars whose part is gone,
-// and interrupted sidecar writes. Fresh parts are the resume state of
-// interrupted uploads and survive. Best effort; a share that never staged an
+// nothing has written to for window, with their digest, session and ranges
+// sidecars, and any other file there (a sidecar whose part is gone, an
+// interrupted sidecar write) once it is as old, or whatever its age atBoot,
+// when nothing writes. Fresh parts are the resume state of interrupted
+// uploads and survive. It answers how many parts went and whether anything
+// is left to look at again. Best effort; a share that never staged an
 // upload has no parts/ at all.
-func cleanParts(r *os.Root, window time.Duration) {
+func cleanParts(r *os.Root, window time.Duration, atBoot bool) (removed int, left bool) {
 	d, err := r.Open(partsDirName)
 	if err != nil {
-		return
+		return 0, false
 	}
 	entries, err := d.ReadDir(-1)
 	d.Close()
 	if err != nil {
-		return
+		return 0, true
 	}
 	// Directory order is not lexical, so the entries are sorted: a part's
 	// name is a prefix of its sidecars' names, and sorting puts the part
-	// first, which is what lets a sidecar's own pass see the part gone.
+	// first, so its sidecars are gone by the time the loop reaches them.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		name := filepath.Join(partsDirName, e.Name())
-		switch {
-		case strings.HasSuffix(e.Name(), ".part"):
-			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > window {
-				r.Remove(name)
+		fi, err := r.Stat(name)
+		if err != nil {
+			continue // a sidecar of a part removed above
+		}
+		stale := time.Since(fi.ModTime()) > window
+		if strings.HasSuffix(e.Name(), ".part") {
+			if !stale {
+				left = true
+				continue
 			}
-		case strings.HasSuffix(e.Name(), ".part"+partHashExt):
-			if _, err := r.Stat(strings.TrimSuffix(name, partHashExt)); err != nil {
-				r.Remove(name)
-			}
-		case strings.HasSuffix(e.Name(), ".part"+partSessionExt):
-			if _, err := r.Stat(strings.TrimSuffix(name, partSessionExt)); err != nil {
-				r.Remove(name)
-			}
-		case strings.HasSuffix(e.Name(), ".part"+partRangesExt):
-			if _, err := r.Stat(strings.TrimSuffix(name, partRangesExt)); err != nil {
-				r.Remove(name)
-			}
-		case strings.HasSuffix(e.Name(), ".tmp"):
-			// A sidecar replace interrupted between its write and its
-			// rename. Only the boot pass runs this, when nothing writes.
 			r.Remove(name)
+			for _, ext := range []string{partHashExt, partSessionExt, partRangesExt} {
+				r.Remove(name + ext)
+			}
+			removed++
+			continue
+		}
+		// What is left is a sidecar or an interrupted sidecar write (.tmp).
+		// A sidecar is written before its part exists, and a session sidecar
+		// is not rewritten while its part grows, so one goes only when its
+		// part is gone and it is as old as an abandoned part, or at boot,
+		// when nothing writes; an interrupted write goes at boot whatever
+		// its part.
+		part, _, _ := strings.Cut(name, ".part")
+		_, partErr := r.Stat(part + ".part")
+		keep := partErr == nil && !(atBoot && strings.HasSuffix(name, ".tmp"))
+		if !keep && (atBoot || stale) {
+			r.Remove(name)
+		} else {
+			left = true
 		}
 	}
+	return removed, left
+}
+
+// SweepStaleParts runs cleanParts over the shares noted since boot, each held
+// exclusively for its pass, so no upload opens a part being removed. The
+// stalled sweep removes an abandoned part together with its pending row;
+// this pass takes the parts no pending row leads to (an upload whose row
+// went while its part stayed, an overwrite of a committed file abandoned
+// midway), which would otherwise hold disk until the next boot. A share
+// left with nothing staged is forgotten until it stages again. It answers
+// how many parts went.
+func (f *FS) SweepStaleParts() int {
+	f.stagedMu.Lock()
+	ids := make([]string, 0, len(f.staged))
+	for id := range f.staged {
+		ids = append(ids, id)
+	}
+	f.stagedMu.Unlock()
+	window := f.AbandonedUploadWindow()
+	total := 0
+	for _, id := range ids {
+		release := f.lockShare(id)
+		removed, left := 0, false
+		if r, err := f.root(id); err == nil {
+			removed, left = cleanParts(r, window, false)
+			r.Close()
+		}
+		if !left {
+			f.stagedMu.Lock()
+			delete(f.staged, id)
+			f.stagedMu.Unlock()
+		}
+		release()
+		total += removed
+	}
+	return total
+}
+
+// noteStaged records that id holds staging for SweepStaleParts to look at.
+func (f *FS) noteStaged(id string) {
+	f.stagedMu.Lock()
+	f.staged[id] = true
+	f.stagedMu.Unlock()
 }
 
 // Orphans is the one pass over shares/, run at boot: a directory named like
@@ -82,7 +137,9 @@ func (f *FS) Orphans(hasRow func(id string) bool) (removed int, err error) {
 		}
 		if hasRow(id) {
 			if r, err := f.root(id); err == nil {
-				cleanParts(r, window)
+				if _, left := cleanParts(r, window, true); left {
+					f.noteStaged(id)
+				}
 				r.Close()
 			}
 			continue

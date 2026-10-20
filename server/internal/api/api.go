@@ -1409,6 +1409,26 @@ func (h *handler) commitWith(id, rel, session string, anonymous bool, commit fun
 	return f, nil
 }
 
+// declareOwn declares rel's pending row before an upload's first byte and
+// answers the func that withdraws it when the upload fails, so a lost
+// connection leaves no entry nothing will ever fill. Only a row this request
+// created is withdrawn: one the creation manifest declared keeps its slug
+// for the retry. A part a failed sequential upload keeps as resume state
+// outlives its row, and the stale-part sweep takes it once nothing has
+// written to it for the abandoned-upload window.
+func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err error) {
+	_, heldErr := h.db.File(id, rel)
+	ours := errors.Is(heldErr, metadb.ErrNotFound)
+	if _, err := h.db.DeclareFile(id, rel, size); err != nil {
+		return nil, err
+	}
+	return func() {
+		if ours {
+			_ = h.db.RemovePending(id, rel)
+		}
+	}, nil
+}
+
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
@@ -1476,16 +1496,9 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
 		return
 	}
-	// ours says the pending row declared below is this request's to
-	// withdraw when the request fails: a row the manifest declared outlives
-	// a failed chunk, and a windowed view cannot answer for a path past its
-	// window, so a truncated one leaves the row to the stalled sweep.
-	ours := false
-	withdraw := func() {
-		if ours {
-			_ = h.db.RemovePending(id, rel)
-		}
-	}
+	// withdraw takes back the pending row a fresh upload declares below
+	// when the request fails (see declareOwn); a resume declares nothing.
+	withdraw := func() {}
 	// finish commits the complete upload of size bytes, applies ?replaces=
 	// or ?replaceAll=1, and answers 201.
 	finish := func(size int64) {
@@ -1527,12 +1540,10 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if offset == 0 {
-		_, held := v.FileByPath(rel)
-		ours = !held && !v.Truncated
 		// The pending row first, so a share whose only file is arriving is
 		// never seen empty by the sweep that removes empty shares. A path
 		// the manifest already declared keeps its row and its slug.
-		if _, err := h.db.DeclareFile(id, rel, total); err != nil {
+		if withdraw, err = h.declareOwn(id, rel, total); err != nil {
 			writeRefusal(w, err)
 			return
 		}
