@@ -11,6 +11,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 
 	"hyperdrop/server/internal/bytefmt"
 	"hyperdrop/server/internal/metadb"
@@ -64,9 +65,12 @@ type healthInputs struct {
 	Recovered *metadb.Recovered
 }
 
+// healthLevels are the verdict's levels, least severe first.
+var healthLevels = []string{healthOK, healthWarn, healthCritical}
+
+// worse answers the more severe of two levels.
 func worse(a, b string) string {
-	rank := map[string]int{healthOK: 0, healthWarn: 1, healthCritical: 2}
-	if rank[b] > rank[a] {
+	if slices.Index(healthLevels, b) > slices.Index(healthLevels, a) {
 		return b
 	}
 	return a
@@ -125,7 +129,7 @@ func evaluateHealth(in healthInputs) healthVerdict {
 // twin; both go through package bytefmt.
 func byteText(n int64) string { return bytefmt.Decimal(n) }
 
-// health gathers the live numbers and evaluates them.
+// healthVerdict gathers the live numbers and evaluates them.
 func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) healthVerdict {
 	in := healthInputs{
 		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,

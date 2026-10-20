@@ -496,17 +496,16 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"status": "ok", "version": h.version, "serverID": h.fs.ServerID(),
 		// The architecture this binary was built for, so a client updating the
-		// server over the API sends the matching build. It replaces the
-		// `uname -m` probe the SSH path runs, and it is on the OPEN health
-		// route because the client needs it before it has authenticated.
+		// server over the API sends the matching build. It is on the OPEN
+		// health route because a client reads it before it has authenticated.
 		// Non-secret: it is inferable from the binary anyone could fetch.
 		"arch": runtime.GOARCH,
 	}
 	// Whether this server can be updated over its own API, which needs the
-	// root-owned installer unit that provisioning installs. A server installed
-	// before that existed reports false, and the client refuses `server
-	// update` rather than staging a binary nothing will ever pick up: the fix
-	// is a fresh install with HyperDrop Server Management.
+	// root-owned installer unit that provisioning installs. A server without
+	// that unit reports false, and the client refuses `server update` rather
+	// than staging a binary nothing will ever pick up: the fix is a fresh
+	// install with HyperDrop Server Management.
 	if h.dep.UpdateDir != "" {
 		out["updateOverAPI"] = true
 	}
