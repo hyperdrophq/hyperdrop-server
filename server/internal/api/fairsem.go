@@ -65,8 +65,8 @@ func (s *fairSem) acquire(ctx context.Context, owner string) bool {
 // acquire it never queues, because its caller (the long-poll watch route)
 // holds its slots for as long as the client stays connected: a queued caller
 // would be waiting for a disconnect that may never come. Refusing lets the
-// client fall back to polling instead, which is a working mount rather than a
-// hung request.
+// client fall back to polling instead, which keeps it refreshing rather than
+// hung.
 func (s *fairSem) tryAcquire(owner string) bool {
 	oc := s.ownerSlots(owner)
 	select {

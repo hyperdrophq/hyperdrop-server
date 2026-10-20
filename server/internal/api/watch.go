@@ -6,7 +6,8 @@ import (
 	"time"
 )
 
-// The long-poll notification route behind the Finder mount's live refresh.
+// The long-poll notification route behind the clients' live refresh of an
+// account's shares.
 //
 // Long-poll rather than SSE or WebSocket. One bit travels
 // one way, so full duplex buys nothing and WebSocket would cost the server its
@@ -14,8 +15,8 @@ import (
 // to reason about in origins.go. Against SSE the deciding property is the
 // "?since=" cursor: a change that lands while the client is disconnected is
 // reported the instant it comes back, which an SSE reconnect only matches with
-// Last-Event-ID plumbing, and losing a change across a reconnect is exactly
-// the bug this route exists to fix. The client's retry loop IS its reconnect
+// Last-Event-ID plumbing, and a change lost across a reconnect is the one
+// thing this route must never allow. The client's retry loop IS its reconnect
 // logic, which is what makes sleep, a Wi-Fi change and a server restart
 // uneventful.
 const (

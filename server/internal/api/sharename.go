@@ -6,13 +6,15 @@ import (
 	"unicode/utf8"
 )
 
-// maxShareNameLen bounds a share name. It is a FOLDER NAME in the client's
-// Finder mount and a title on the public /share page, so it is not free text.
+// maxShareNameLen bounds a share name. It is a title on the public /share
+// page and the name a client gives the share's folder, zip or text file, so
+// it is not free text.
 //
-// This duplicates core/sharename.Clean deliberately: core/ and server/ are
-// separate Go modules and the server must not trust a client to have
-// validated. The two carry the same number and the same three refusals;
-// change one and change the other.
+// This duplicates core/sharename.Clean deliberately: the server must not
+// trust a client to have validated, and it links only core's pure packages
+// (TestServerImportsOnlyPureCore), which core/sharename, walking paths, is
+// not. The two carry the same number and the same three refusals; change one
+// and change the other.
 const maxShareNameLen = 120
 
 func cleanShareName(name string) (string, error) {

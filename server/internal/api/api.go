@@ -718,9 +718,9 @@ type fileOut struct {
 	// Linked: comes from the live walk of one of the share's sources; no
 	// upload, no quota, no delete.
 	Linked bool `json:"linked,omitempty"`
-	// CommittedAt is when the bytes landed, which is the Finder mount's Date
-	// Modified. Absent on a pending entry and on anything committed before
-	// the field existed.
+	// CommittedAt is when the bytes landed, which clients show as the file's
+	// date modified. Absent on a pending entry and on a row that has no
+	// commit time.
 	CommittedAt *time.Time `json:"committedAt,omitempty"`
 	AddedAt     *time.Time `json:"addedAt,omitempty"`
 	// UploadedBy groups a received file with the rest of one sender's upload.
@@ -1487,8 +1487,6 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 			replaceAll: replaceAll, u: u, body: body})
 		return
 	}
-	// The Upload-Offset PUT below is what a 1.2 client sends.
-
 	// A sequential upload: Upload-Offset + Upload-Total append to the
 	// pending .part and commit once the declared total arrives.
 	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
