@@ -154,13 +154,16 @@ func (v shareView) FileBySlug(slug string) (fileView, bool) {
 
 // dbSpecs turns a share's sources and filters into what the linked package
 // composes from. The filters are one read; a share with no filter costs none.
-func (h *handler) dbSpecs(d metadb.Share) []linked.SourceSpec {
+// A failed read answers the error and no specs: specs without their filters
+// would serve what the owner hid, so every caller refuses instead.
+func (h *handler) dbSpecs(d metadb.Share) ([]linked.SourceSpec, error) {
 	specs := make([]linked.SourceSpec, 0, len(d.Sources))
 	var filters map[string]metadb.Filter
 	for _, s := range d.Sources {
-		if s.Fixed || s.Hidden > 0 {
-			if filters == nil {
-				filters, _ = h.db.Filters(d.ID)
+		if (s.Fixed || s.Hidden > 0) && filters == nil {
+			var err error
+			if filters, err = h.db.Filters(d.ID); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -172,7 +175,7 @@ func (h *handler) dbSpecs(d metadb.Share) []linked.SourceSpec {
 		}
 		specs = append(specs, spec)
 	}
-	return specs
+	return specs, nil
 }
 
 // linkedView appends a linked share's walk to v. A stored file shadows a
@@ -198,7 +201,11 @@ func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
 		v.LinkedState[s.Path] = linked.SourceState{Revoked: &linked.RevokedState{At: *s.RevokedAt, Files: s.RevokedFiles}}
 	}
 	compose := func() (linked.Listing, bool) {
-		return linked.Compose(h.roots, h.dbSpecs(d), linked.MaxWalk)
+		specs, err := h.dbSpecs(d)
+		if err != nil {
+			return linked.Listing{}, false
+		}
+		return linked.Compose(h.roots, specs, linked.MaxWalk)
 	}
 	slugs := func(rels []string) (map[string]string, error) { return h.linkedSlugs(d.ID, rels) }
 	var l linked.Listing

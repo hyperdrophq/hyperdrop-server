@@ -164,7 +164,11 @@ func (o *entryOpener) open(f fileView) (io.ReadSeekCloser, os.FileInfo, error) {
 		return file, fi, nil
 	}
 	if o.linked == nil {
-		o.linked = linked.NewOpener(o.h.roots, o.h.dbSpecs(o.v.Share), o.v.Prefixed())
+		specs, err := o.h.dbSpecs(o.v.Share)
+		if err != nil {
+			return nil, nil, err
+		}
+		o.linked = linked.NewOpener(o.h.roots, specs, o.v.Prefixed())
 	}
 	file, fi, err := o.linked.Open(f.Path)
 	if err != nil {

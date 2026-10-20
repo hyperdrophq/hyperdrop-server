@@ -66,7 +66,11 @@ func (h *handler) sourceAccessChanges(u metadb.User, s metadb.Settings) ([]metad
 // listedCount is how many entries one source of d lists right now, filter
 // applied; nil when the server has no roots or the folder does not read.
 func (h *handler) listedCount(d metadb.Share, source string) *int {
-	for _, spec := range h.dbSpecs(d) {
+	specs, err := h.dbSpecs(d)
+	if err != nil {
+		return nil
+	}
+	for _, spec := range specs {
 		if spec.Path != source {
 			continue
 		}

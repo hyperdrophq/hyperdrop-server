@@ -243,7 +243,8 @@ func (h *handler) linkedTileShown(v shareView, slug string) bool {
 	if _, err := h.db.File(v.ID, rel); err == nil {
 		return false
 	}
-	return linked.Shown(h.dbSpecs(v.Share), v.Prefixed(), rel)
+	specs, err := h.dbSpecs(v.Share)
+	return err == nil && linked.Shown(specs, v.Prefixed(), rel)
 }
 
 // Batched sidecars: a whole gallery's tiles in ONE request as a tar.

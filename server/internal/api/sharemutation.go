@@ -208,7 +208,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	// their existing shadowing behavior when sources are added later.
 	if req.Sources != nil && len(filters) > 0 {
 		specs := make([]linked.SourceSpec, 0, len(*req.Sources))
-		existing := h.dbSpecs(v.Share)
+		existing, err := h.dbSpecs(v.Share)
+		if err != nil {
+			return shareView{}, err
+		}
 		for _, source := range *req.Sources {
 			spec := linked.SourceSpec{Path: source}
 			for _, old := range existing {
