@@ -169,7 +169,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 		return bc, errors.New("HYPERDROP_DOMAIN is required: HyperDrop serves share pages on it and " +
 			"uploaded files on files.<domain>, which is what keeps an uploaded page off " +
 			"the origin that holds your listings and password form. " +
-			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither.")
+			"Set HYPERDROP_ALLOW_PRIVATE=1 for a development server with neither")
 	}
 	if bc.Domain != "" && !domain.Valid(bc.Domain) {
 		return bc, fmt.Errorf("HYPERDROP_DOMAIN=%q is not a valid domain name", bc.Domain)
