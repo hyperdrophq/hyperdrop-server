@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -237,5 +239,37 @@ func TestProtectedContentIsPrivateToTheBrowser(t *testing.T) {
 		if cc := doReq(t, h, "GET", p, "", "").Header().Get("Cache-Control"); cc != "" {
 			t.Errorf("open share %s: Cache-Control = %q, want none", p, cc)
 		}
+	}
+}
+
+// A browser that opens a ?pw= link is sent to the same address without the
+// password, carrying the cookie, so the password leaves the address bar and
+// the history, and a page served at that address cannot read it back. A
+// client that is not navigating (curl, the CLI) keeps the bytes in place.
+func TestAPasswordInTheAddressIsDroppedForABrowser(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	slug := uploadGetSlug(t, h, cr.ID, "photos/a.txt", "data")
+
+	for _, p := range []string{"/view/" + cr.ID + "/" + slug, "/zip/" + cr.ID} {
+		r := httptest.NewRequest("GET", p+"?dir=photos&pw=hunter2", nil)
+		r.Header.Set("Sec-Fetch-Mode", "navigate")
+		r.Header.Set("Sec-Fetch-Dest", "document")
+		got := httptest.NewRecorder()
+		h.ServeHTTP(got, r)
+		if got.Code != http.StatusSeeOther {
+			t.Fatalf("%s: %d, want 303", p, got.Code)
+		}
+		if loc := got.Header().Get("Location"); loc != p+"?dir=photos" {
+			t.Fatalf("%s: Location = %q, want the address without pw", p, loc)
+		}
+		if len(got.Result().Cookies()) == 0 {
+			t.Fatalf("%s: no access cookie with the redirect", p)
+		}
+	}
+	if got := doReq(t, h, "GET", "/view/"+cr.ID+"/"+slug+"?pw=hunter2", "", ""); got.Body.String() != "data" {
+		t.Fatalf("a non-browser ?pw= fetch = %d, want the bytes", got.Code)
 	}
 }

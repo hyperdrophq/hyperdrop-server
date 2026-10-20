@@ -136,6 +136,16 @@ func shareRoute(p, id string) bool {
 	return false
 }
 
+// withoutPassword is the request's own address with `pw` taken out of its
+// query.
+func withoutPassword(u *url.URL) string {
+	out := url.URL{Path: u.Path, RawPath: u.RawPath}
+	q := u.Query()
+	q.Del("pw")
+	out.RawQuery = q.Encode()
+	return out.String()
+}
+
 // rateLimits are the server's throttles, in one place.
 //
 // pw and login are SEPARATE instances on purpose: sharing one would let an
@@ -284,6 +294,15 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 		if matched {
 			h.limits.pw.success(ip)
 			h.setAccessCookie(w, r, v.ID, v.PasswordGen)
+			// A browser opening the link is sent to the same address without
+			// the password, on the cookie just set: left in place, it stays
+			// in the history and the address bar, and an uploaded page served
+			// at that address reads it from location.href (the sandbox still
+			// runs scripts). Any other client keeps the bytes in place.
+			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+				http.Redirect(w, r, withoutPassword(r.URL), http.StatusSeeOther)
+				return shareView{}, false
+			}
 			return v, true
 		}
 		if until, blocked := h.limits.pw.failed(ip, now); blocked {
