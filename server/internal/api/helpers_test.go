@@ -37,6 +37,14 @@ func testBackend(t *testing.T) Backend {
 	return testBackendAt(t, t.TempDir())
 }
 
+// New returns the HTTP handler over b, as the tests build it: no
+// visit-flusher goroutine, so the pending set flushes on demand
+// (t.visits.flush()) or never, which a test that never calls Drain can live
+// with. main.go builds the server with NewServer, which starts it.
+func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
+	return newHandler(b, version, dom, upd, Deployment{}).routes()
+}
+
 // testBackendAt is testBackend rooted at a caller-chosen directory, for a
 // test that needs the data laid out where something else on disk expects it.
 func testBackendAt(t *testing.T, dir string) Backend {

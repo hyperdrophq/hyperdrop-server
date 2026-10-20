@@ -78,12 +78,6 @@ func (r *KeyRecorder) Lookup(pub crypto.PublicKey) (crypto.Signer, bool) {
 	return key, ok
 }
 
-func (r *KeyRecorder) size() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.keys)
-}
-
 func publicKeyFingerprint(pub crypto.PublicKey) (string, error) {
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {

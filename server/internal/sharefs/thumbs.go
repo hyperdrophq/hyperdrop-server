@@ -18,9 +18,6 @@ import (
 // check is the same kind of boundary shareid.ValidID is.
 func ValidSlug(slug string) bool { return shareid.ValidSlug(slug) }
 
-// ThumbSidecarName is the archive name of one file's tile.
-func ThumbSidecarName(slug string) string { return thumbsDirName + "/" + slug + ".jpg" }
-
 // thumbRel is a tile's location inside the share root.
 func thumbRel(slug string) string { return filepath.Join(thumbsDirName, slug+".jpg") }
 

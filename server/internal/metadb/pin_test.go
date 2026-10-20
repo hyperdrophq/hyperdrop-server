@@ -47,4 +47,3 @@ func TestPinningIsRecordedButIsNotAnEdit(t *testing.T) {
 		t.Fatalf("unpin: %v %v", unpinned.PinnedAt, err)
 	}
 }
-

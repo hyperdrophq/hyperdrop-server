@@ -33,9 +33,6 @@ type DB struct {
 	subs  map[chan struct{}]struct{}
 }
 
-// writeCount is what the tests read off that counter.
-func (db *DB) writeCount() int64 { return db.writes.Load() }
-
 // fileURI is path as the file: URI SQLite opens. The path is escaped, so a
 // ? or # in a directory name cannot end the path early and carry the
 // pragmas after it away with what follows.
