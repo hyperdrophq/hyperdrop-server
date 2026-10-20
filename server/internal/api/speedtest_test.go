@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -131,8 +132,8 @@ func TestSpeedTestRunsOneAtATime(t *testing.T) {
 }
 
 // One probe holds the server's one slot for at most its time limit: a body
-// that stops arriving is cut off with a fixed message (never the network
-// error's own text), and the next probe gets the slot.
+// that stops arriving is answered at the limit with what arrived, and the
+// next probe gets the slot.
 func TestASpeedTestThatStallsGivesTheSlotBack(t *testing.T) {
 	hd := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
 	hd.speedTestTimeout = 200 * time.Millisecond
@@ -150,13 +151,66 @@ func TestASpeedTestThatStallsGivesTheSlotBack(t *testing.T) {
 	}
 	body, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 400 || time.Since(start) > 10*time.Second {
-		t.Fatalf("stalled probe = %d %s after %v, want 400 within the limit", res.StatusCode, body, time.Since(start))
+	if res.StatusCode != 200 || time.Since(start) > 10*time.Second {
+		t.Fatalf("stalled probe = %d %s after %v, want 200 within the limit", res.StatusCode, body, time.Since(start))
 	}
-	if strings.Contains(string(body), "timeout") || strings.Contains(string(body), "i/o") {
-		t.Fatalf("the answer carries the network error: %s", body)
+	var got struct {
+		Bytes int64 `json:"bytes"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil || got.Bytes != 1 {
+		t.Fatalf("stalled probe answered %s (%v), want the one byte that arrived", body, err)
 	}
 	if rec := speedTestReq(t, hd.routes(), testToken, strings.NewReader("abc")); rec.Code != 200 {
 		t.Fatalf("the next probe = %d %s, want the slot back", rec.Code, rec.Body)
+	}
+}
+
+// pacedBody streams an endless body a block at a time, pausing between
+// blocks, like a client asked for a probe longer than the server's limit.
+type pacedBody struct{ sent int64 }
+
+func (b *pacedBody) Read(p []byte) (int, error) {
+	time.Sleep(10 * time.Millisecond)
+	n := min(len(p), 4096)
+	clear(p[:n])
+	b.sent += int64(n)
+	return n, nil
+}
+
+// A probe still sending when the limit arrives is a measurement cut short,
+// not an error: over HTTP/1.1 and HTTP/2 the client gets 200 with the bytes
+// counted, although its body never ended.
+func TestASpeedTestLongerThanTheLimitIsMeasured(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "HTTP/1.1", true: "HTTP/2"}[h2], func(t *testing.T) {
+			hd := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{})
+			hd.speedTestTimeout = 300 * time.Millisecond
+			srv := httptest.NewUnstartedServer(hd.routes())
+			srv.EnableHTTP2 = h2
+			srv.StartTLS()
+			defer srv.Close()
+			req, _ := http.NewRequest("POST", srv.URL+"/api/speedtest", &pacedBody{})
+			req.Header.Set("Authorization", "Bearer "+testToken)
+			start := time.Now()
+			res, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatalf("probe: %v", err)
+			}
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if (res.ProtoMajor == 2) != h2 {
+				t.Fatalf("the probe went over %s", res.Proto)
+			}
+			if res.StatusCode != 200 || time.Since(start) > 10*time.Second {
+				t.Fatalf("probe = %d %s after %v, want 200 at the limit", res.StatusCode, body, time.Since(start))
+			}
+			var got struct {
+				Bytes   int64   `json:"bytes"`
+				Seconds float64 `json:"seconds"`
+			}
+			if err := json.Unmarshal(body, &got); err != nil || got.Bytes <= 0 || got.Seconds < 0.3 {
+				t.Fatalf("probe answered %s (%v), want the bytes counted over the limit", body, err)
+			}
+		})
 	}
 }
