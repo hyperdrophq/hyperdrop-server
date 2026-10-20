@@ -689,13 +689,24 @@ func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	return u, nil
 }
 
+// ErrNoSuchToken is a revoke naming no token of the account.
+var ErrNoSuchToken = &namedError{msg: "no such device token", is: ErrNotFound}
+
+// RevokeToken deletes one of the account's tokens, answering ErrNoSuchToken
+// when tokenID names none of them, another account's included.
 func (db *DB) RevokeToken(name, tokenID string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`DELETE FROM tokens WHERE username = ? AND id = ?`, name, tokenID)
-		return err
+		res, err := tx.Exec(`DELETE FROM tokens WHERE username = ? AND id = ?`, name, tokenID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNoSuchToken
+		}
+		return nil
 	})
 }
 

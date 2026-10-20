@@ -213,17 +213,13 @@ func writeAuthenticateError(w http.ResponseWriter, r *http.Request, err error) {
 	writeRefusal(w, err)
 }
 
-// logout revokes the calling device token.
+// logout revokes the calling device token. A token already gone is
+// already signed out.
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
-	u := reqUser(r)
-	hash := metadb.TokenHash(bearerToken(r))
-	for _, tok := range u.Tokens {
-		if tok.SHA256 == hash {
-			if err := h.db.RevokeToken(u.Username, tok.ID); err != nil {
-				writeRefusal(w, err)
-				return
-			}
-			break
+	if id := h.callerToken(r).ID; id != "" {
+		if err := h.db.RevokeToken(reqUser(r).Username, id); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+			writeRefusal(w, err)
+			return
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -239,14 +235,14 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 // question "what can still sign in as me?" has no answer.
 func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	cur := metadb.TokenHash(bearerToken(r))
+	cur := h.callerToken(r).ID
 	rows := make([]map[string]any, 0, len(u.Tokens))
 	for _, tok := range u.Tokens {
 		row := map[string]any{"id": tok.ID, "label": tok.Label, "createdAt": tok.CreatedAt}
 		if !tok.LastUsedAt.IsZero() {
 			row["lastUsedAt"] = tok.LastUsedAt
 		}
-		if tok.SHA256 == cur {
+		if tok.ID == cur {
 			row["current"] = true
 		}
 		if tok.ClientVersion != "" {
@@ -277,17 +273,6 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if id != caller.ID && tooNew(caller) {
 		writeDeviceTooNew(w)
-		return
-	}
-	found := false
-	for _, tok := range u.Tokens {
-		if tok.ID == id {
-			found = true
-			break
-		}
-	}
-	if !found {
-		writeErrorCode(w, http.StatusNotFound, "not-found", "no such device token")
 		return
 	}
 	if err := h.db.RevokeToken(u.Username, id); err != nil {
