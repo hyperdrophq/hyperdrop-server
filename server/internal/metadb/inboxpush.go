@@ -125,11 +125,7 @@ func (db *DB) RevokedSources(owner string) (out []RevokedSource, err error) {
 			if err := rows.Scan(&r.ShareID, &r.ShareName, &r.Source, &at, &files); err != nil {
 				return err
 			}
-			r.At = fromNS(at)
-			if files.Valid {
-				n := int(files.Int64)
-				r.Files = &n
-			}
+			r.At, r.Files = fromNS(at), fromNullInt(files)
 			out = append(out, r)
 			return nil
 		})

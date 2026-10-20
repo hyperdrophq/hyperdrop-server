@@ -141,6 +141,28 @@ func TestReplaceEntryDonatesTheSlug(t *testing.T) {
 	}
 }
 
+// TestReplaceEntryMovesTheEntryWithTheSlug pins that a share opening a page
+// opens the page that inherited the link: the entry follows the replaced path
+// onto the new one rather than naming a path the share no longer holds.
+func TestReplaceEntryMovesTheEntryWithTheSlug(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	commit(t, db, d.ID, "index.html", 10)
+	commit(t, db, d.ID, "index2.html", 12)
+	got, err := db.ReplaceEntry(d.ID, "index2.html", "index.html")
+	if err != nil || got.Entry != "index2.html" {
+		t.Fatalf("replace: entry %q, %v", got.Entry, err)
+	}
+	other := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	commit(t, db, other.ID, "index.html", 1)
+	commit(t, db, other.ID, "a.html", 1)
+	commit(t, db, other.ID, "b.html", 1)
+	if got, err = db.ReplaceEntry(other.ID, "b.html", "a.html"); err != nil || got.Entry != "index.html" {
+		t.Fatalf("replacing another file: entry %q, %v", got.Entry, err)
+	}
+}
+
 func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
@@ -254,6 +276,43 @@ func TestMoveEntriesMovesFilesFoldersAndTheEntry(t *testing.T) {
 	}
 }
 
+// TestMoveEntriesNeverMergesAFolder pins the one collision rule inside the
+// write: nothing that stays may stand at or beneath the destination, and no
+// file that stays may stand where the destination needs a folder.
+func TestMoveEntriesNeverMergesAFolder(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	cases := []struct {
+		name     string
+		files    []string
+		folders  []string
+		from, to string
+		taken    string
+	}{
+		{"a file onto a folder record", []string{"a/f"}, []string{"b/f"}, "a/f", "b/f", "b/f"},
+		{"a folder into one holding a record", []string{"a/g"}, []string{"b/f"}, "a", "b", "b"},
+		{"a record onto a record", nil, []string{"a/x", "b/x"}, "a", "b", "b"},
+		{"a file into one holding a file", []string{"a/g", "b/h"}, nil, "a", "b", "b"},
+		{"records beneath a file", []string{"x"}, []string{"a/r"}, "a", "x/y", "x"},
+		{"a file beneath a file", []string{"x", "a/g"}, nil, "a", "x/y", "x"},
+	}
+	for _, tc := range cases {
+		d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+		for _, f := range tc.files {
+			commit(t, db, d.ID, f, 1)
+		}
+		for _, f := range tc.folders {
+			if _, err := db.AddFolder(d.ID, f); err != nil {
+				t.Fatalf("%s: folder %s: %v", tc.name, f, err)
+			}
+		}
+		_, err := db.MoveEntries(d.ID, tc.from, tc.to)
+		if !errors.Is(err, ErrPathTaken) || err.Error() != "a file or folder already stands at "+tc.taken {
+			t.Errorf("%s: %v, want path taken at %s", tc.name, err, tc.taken)
+		}
+	}
+}
+
 // TestRemovingTheEntryPageClearsIt pins that the View answer never outlives
 // the file it names, whichever route removed that file.
 func TestRemovingTheEntryPageClearsIt(t *testing.T) {
@@ -295,8 +354,7 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 }
 
 // TestAMissingHashIsStoredAsNULL pins that a file committed without a hash
-// holds no hash at all, which is what keeps it out of the sha index and out
-// of the hash walks.
+// holds no hash at all, which is what keeps it out of the sha index.
 func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
@@ -325,13 +383,6 @@ func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 	commit(t, db, d.ID, "c", 1)
 	if isNull("c") {
 		t.Fatal("a hash the caller has must be stored")
-	}
-	seen, err := db.Hashes("alice", "", "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(seen) != 1 || seen[0].Path != "c" {
-		t.Fatalf("the hash walk visited %+v, want the hashed row alone", seen)
 	}
 }
 

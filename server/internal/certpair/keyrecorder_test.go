@@ -57,3 +57,10 @@ func TestTheRecorderKeepsOnlyTheMostRecentKeys(t *testing.T) {
 		t.Fatalf("recorder holds %d keys, capacity is %d", got, recorderCapacity)
 	}
 }
+
+// size is how many keys the recorder holds.
+func (r *KeyRecorder) size() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.keys)
+}

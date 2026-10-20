@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -11,9 +12,9 @@ import (
 
 // ListQuery is one page request against the shares table.
 type ListQuery struct {
-	Owner        string // "" = every owner (admin)
+	Owner        string // required: every listing is one account's
 	Name         string // case-insensitive substring of the name
-	Kind         string // "" = shares that are not inboxes; "receive" = inboxes only
+	Kind         string // "" = shares that are not inboxes; "receive" = inboxes only; anything else is refused
 	Offset       int    // ignored when After is set
 	Limit        int    // <= 0 means DefaultListLimit; capped at MaxListLimit
 	After        string // keyset cursor from a previous page's NextCursor
@@ -54,8 +55,12 @@ func cursorOf(d Share) string { return strconv.FormatInt(toNS(d.CreatedAt), 10) 
 // the covering name index when searching), so the rows OFFSET skips are
 // never read; the page's rows are then fetched by id. Totals come from
 // owner_stats when nothing but owner and kind filter, and from a covered
-// count otherwise.
+// count otherwise. A query naming no owner, or a kind other than "" and
+// "receive", is refused with ErrBadRequest.
 func (db *DB) List(q ListQuery) (page ListPage, err error) {
+	if q.Owner == "" {
+		return ListPage{}, fmt.Errorf("%w: a listing names its owner", ErrBadRequest)
+	}
 	if q.Limit <= 0 {
 		q.Limit = DefaultListLimit
 	}
@@ -69,8 +74,12 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		q.MaxPageFiles = DefaultMaxFilesPerPage
 	}
 	inbox := 0
-	if q.Kind == "receive" {
+	switch q.Kind {
+	case "":
+	case "receive":
 		inbox = 1
+	default:
+		return ListPage{}, fmt.Errorf("%w: kind %q", ErrBadRequest, q.Kind)
 	}
 	var afterCreated int64
 	var afterID string
@@ -79,23 +88,16 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			return ListPage{}, err
 		}
 	}
-	name := strings.ToLower(q.Name)
+	name := searchKey(q.Name)
 
 	err = db.read(func(tx *sql.Tx) error {
-		where := []string{"inbox = ?"}
-		args := []any{inbox}
-		index := "shares_created"
-		if q.Owner != "" {
-			where = append(where, "owner = ?")
-			args = append(args, q.Owner)
-			index = "shares_owner_created"
-		}
+		where := []string{"inbox = ?", "owner = ?"}
+		args := []any{inbox, q.Owner}
+		index := "shares_owner_created"
 		if name != "" {
 			where = append(where, "instr(name_lower, ?) > 0")
 			args = append(args, name)
-			if q.Owner != "" {
-				index = "shares_owner_name"
-			}
+			index = "shares_owner_name"
 		}
 		// The totals count every match; only the page stops at the cursor.
 		countCond, countArgs := strings.Join(where, " AND "), slices.Clone(args)
@@ -106,11 +108,11 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 		cond := strings.Join(where, " AND ")
 
 		// Total and bytes.
-		if name == "" && q.Owner != "" && inbox == 0 {
+		if name == "" && inbox == 0 {
 			// owner_stats counts every share of the owner including inboxes; subtract them.
 			var shares int
 			var bytes int64
-			if err := tx.QueryRow(`SELECT coalesce(shares,0), coalesce(bytes,0) FROM owner_stats WHERE owner = ?`, q.Owner).Scan(&shares, &bytes); err != nil && err != sql.ErrNoRows {
+			if err := tx.QueryRow(`SELECT coalesce(shares,0), coalesce(bytes,0) FROM owner_stats WHERE owner = ?`, q.Owner).Scan(&shares, &bytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			var cShares int
@@ -132,11 +134,7 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			idQ += ` OFFSET ?`
 			idArgs = append(idArgs, q.Offset)
 		}
-		rows, err := tx.Query(idQ, idArgs...)
-		if err != nil {
-			return err
-		}
-		ids, err := scanStrings(rows)
+		ids, err := queryStrings(tx, idQ, idArgs...)
 		if err != nil {
 			return err
 		}
@@ -152,8 +150,8 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 	return
 }
 
-// idSet encodes an id set as the JSON array json_each() walks. A page holds
-// up to MaxListLimit ids, which a bound-parameter list could not carry.
+// idSet encodes a string set as the JSON array json_each() walks. A page
+// holds up to MaxListLimit ids, which a bound-parameter list could not carry.
 func idSet(ids []string) string {
 	b, err := json.Marshal(ids)
 	if err != nil {

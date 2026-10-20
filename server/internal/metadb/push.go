@@ -95,7 +95,7 @@ func (db *DB) ClearPush(tokenHash string) error {
 const pushCols = `id, username, COALESCE(push_relay, ''), COALESCE(push_handle, ''), push_key,
 	COALESCE(push_tag, ''), COALESCE(push_muted, '')`
 
-func scanPush(sc interface{ Scan(...any) error }) (PushRegistration, error) {
+func scanPush(sc rowScanner) (PushRegistration, error) {
 	var r PushRegistration
 	var muted string
 	err := sc.Scan(&r.TokenID, &r.Username, &r.Relay, &r.Handle, &r.PublicKey, &r.Tag, &muted)
@@ -147,12 +147,8 @@ func (db *DB) PushTargets(username string) (out []PushRegistration, err error) {
 // are neither suspended nor expired, sorted.
 func (db *DB) PushUsers() (out []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT DISTINCT username FROM tokens WHERE `+pushable+` ORDER BY username`,
+		out, err = queryStrings(tx, `SELECT DISTINCT username FROM tokens WHERE `+pushable+` ORDER BY username`,
 			toNS(time.Now()))
-		if err != nil {
-			return err
-		}
-		out, err = scanStrings(rows)
 		return err
 	})
 	return out, err
@@ -170,9 +166,9 @@ func (db *DB) DropPushHandle(handle string) error {
 	})
 }
 
-// DesktopPlatforms are the client platforms that announce arrivals
+// desktopPlatforms are the client platforms that announce arrivals
 // themselves when their owner is at them.
-var DesktopPlatforms = []string{"macos", "windows", "linux"}
+var desktopPlatforms = []string{"macos", "windows", "linux"}
 
 // SetConsoleActivity records when this token's computer last saw its owner
 // (nil: not now).
@@ -189,8 +185,8 @@ func (db *DB) DesktopActiveSince(username string, since time.Time) (active bool,
 	err = db.read(func(tx *sql.Tx) error {
 		var n int
 		err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ? AND active_at >= ?
-			AND client_platform IN (?, ?, ?)`, username, toNS(since),
-			DesktopPlatforms[0], DesktopPlatforms[1], DesktopPlatforms[2]).Scan(&n)
+			AND client_platform IN (SELECT value FROM json_each(?))`, username, toNS(since),
+			idSet(desktopPlatforms)).Scan(&n)
 		active = n > 0
 		return err
 	})

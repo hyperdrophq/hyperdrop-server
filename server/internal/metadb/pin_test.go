@@ -47,20 +47,3 @@ func TestPinningIsRecordedButIsNotAnEdit(t *testing.T) {
 		t.Fatalf("unpin: %v %v", unpinned.PinnedAt, err)
 	}
 }
-
-// An export carries the pin and an import restores it.
-func TestShareRecordCarriesThePin(t *testing.T) {
-	db := openTest(t)
-	mustUser(t, db, "alice")
-	d := mustShare(t, db, CreateOptions{Name: "notes", Owner: "alice", Sources: []string{"photos/a.jpg"}})
-	if _, err := db.UpdateShare(d.ID, UpdateOptions{SetPinned: true, Pinned: true}); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := db.Export(d.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec.PinnedAt == nil {
-		t.Fatal("record lost the pin")
-	}
-}

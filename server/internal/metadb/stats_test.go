@@ -2,8 +2,6 @@ package metadb
 
 import (
 	"errors"
-	"reflect"
-	"sort"
 	"testing"
 	"time"
 )
@@ -59,53 +57,11 @@ func TestEmptySharesAndPendingSweepQueries(t *testing.T) {
 	}
 }
 
-func TestHashHelpersWalkEveryCommittedFile(t *testing.T) {
+func TestCheckAndOptimizeRunOnAServedVolume(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
-	mustUser(t, db, "bob")
-	a := mustShare(t, db, CreateOptions{Name: "a", Owner: "alice"})
-	b := mustShare(t, db, CreateOptions{Name: "b", Owner: "alice"})
-	c := mustShare(t, db, CreateOptions{Name: "c", Owner: "bob"})
-	for _, x := range []struct {
-		id, path, sha string
-	}{{a.ID, "one", "h1"}, {a.ID, "two", "h2"}, {b.ID, "again", "h1"}, {c.ID, "bobs", "h3"}} {
-		if _, err := db.CommitFile(CommitInput{ShareID: x.id, Path: x.path, Size: 1, SHA256: x.sha}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	db.DeclareFile(a.ID, "pending", 1)
-	// Walk the owner's hashes two at a time; the caller streams bytes between
-	// pages and no read transaction spans its work.
-	var seen []HashRef
-	afterShare, afterPath := "", ""
-	for {
-		page, err := db.Hashes("alice", afterShare, afterPath, 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(page) == 0 {
-			break
-		}
-		if len(page) > 2 {
-			t.Fatalf("a page of %d rows exceeds the limit", len(page))
-		}
-		seen = append(seen, page...)
-		afterShare, afterPath = page[len(page)-1].ShareID, page[len(page)-1].Path
-	}
-	want := []HashRef{
-		{ShareID: a.ID, Path: "one", SHA256: "h1", Size: 1},
-		{ShareID: a.ID, Path: "two", SHA256: "h2", Size: 1},
-		{ShareID: b.ID, Path: "again", SHA256: "h1", Size: 1},
-	}
-	sort.Slice(want, func(i, j int) bool {
-		if want[i].ShareID != want[j].ShareID {
-			return want[i].ShareID < want[j].ShareID
-		}
-		return want[i].Path < want[j].Path
-	})
-	if !reflect.DeepEqual(seen, want) {
-		t.Fatalf("the hash walk visited\n%+v\nwant\n%+v", seen, want)
-	}
+	d := mustShare(t, db, CreateOptions{Name: "a", Owner: "alice"})
+	commit(t, db, d.ID, "one", 1)
 	if err := db.Check(); err != nil {
 		t.Fatalf("Check: %v", err)
 	}

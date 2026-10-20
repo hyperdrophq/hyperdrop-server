@@ -58,10 +58,32 @@ func TestListPagesNewestFirstWithinOwnerAndKind(t *testing.T) {
 	if p.Total != wantTotal || p.TotalBytes != wantBytes {
 		t.Fatalf("total=%d bytes=%d, want %d %d", p.Total, p.TotalBytes, wantTotal, wantBytes)
 	}
-	all, _ := db.List(ListQuery{Limit: 100})
-	inboxes, _ := db.List(ListQuery{Kind: "receive", Limit: 100})
-	if all.Total+inboxes.Total != 40 {
-		t.Fatalf("all %d + inboxes %d != 40", all.Total, inboxes.Total)
+	sum := 0
+	for _, owner := range []string{"alice", "bob"} {
+		for _, kind := range []string{"", "receive"} {
+			p, err := db.List(ListQuery{Owner: owner, Kind: kind, Limit: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum += p.Total
+		}
+	}
+	if sum != 40 {
+		t.Fatalf("shares and inboxes of both owners = %d, want 40", sum)
+	}
+}
+
+// TestListRefusesAQueryNamingNoOwner pins that every listing is one
+// account's: no query reads every owner's shares, and a kind the store does
+// not know is refused rather than read as "shares".
+func TestListRefusesAQueryNamingNoOwner(t *testing.T) {
+	db := openTest(t)
+	seedListing(t, db, 5)
+	if _, err := db.List(ListQuery{}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("no owner: %v", err)
+	}
+	if _, err := db.List(ListQuery{Owner: "alice", Kind: "recieve"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("unknown kind: %v", err)
 	}
 }
 
@@ -99,7 +121,7 @@ func TestListOffsetAndCursorWalksAgree(t *testing.T) {
 	if len(byOffset) == 0 || fmt.Sprint(byOffset) != fmt.Sprint(byCursor) {
 		t.Fatalf("offset walk %v\ncursor walk %v", byOffset, byCursor)
 	}
-	if _, err := db.List(ListQuery{After: "garbage"}); !errors.Is(err, ErrBadRequest) {
+	if _, err := db.List(ListQuery{Owner: "alice", After: "garbage"}); !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("bad cursor: %v", err)
 	}
 }
@@ -118,6 +140,55 @@ func TestListSearchIsCaseInsensitiveSubstring(t *testing.T) {
 	}
 	if q, _ := db.List(ListQuery{Owner: "alice", Name: "d har", Limit: 100}); q.Total != p.Total {
 		t.Fatal("a substring across words must match the same rows")
+	}
+}
+
+// TestListSearchFoldsEveryCapital pins that ?q= folds a capital outside ASCII
+// the way it folds an ASCII one, whichever path wrote the name: a create, a
+// rename, a whole-share replace, or a row an earlier release keyed with
+// SQLite's ASCII-only lower(), which the serving open keys again.
+func TestListSearchFoldsEveryCapital(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUser(t, db, "alice")
+	mustShare(t, db, CreateOptions{Name: "ÉCOLE photos", Owner: "alice"})
+	renamed := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	if _, err := db.UpdateShare(renamed.ID, UpdateOptions{SetName: true, Name: "ÉCOLE notes"}); err != nil {
+		t.Fatal(err)
+	}
+	replaced := mustShare(t, db, CreateOptions{Name: "old.txt", Owner: "alice"})
+	commit(t, db, replaced.ID, "old.txt", 1)
+	commit(t, db, replaced.ID, "ÉCOLE.txt", 1)
+	if _, err := db.ReplaceAll(replaced.ID, "ÉCOLE.txt"); err != nil {
+		t.Fatal(err)
+	}
+	keyedByOldRelease := mustShare(t, db, CreateOptions{Name: "ÉCOLE old", Owner: "alice"})
+	if err := db.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE shares SET name_lower = lower(name) WHERE id = ?`, keyedByOldRelease.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if db, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{"ÉCOLE", "école", "École"} {
+		p, err := db.List(ListQuery{Owner: "alice", Name: q})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Total != 4 {
+			var names []string
+			for _, d := range p.Shares {
+				names = append(names, d.Name)
+			}
+			t.Fatalf("search %q matched %d: %v, want all four", q, p.Total, names)
+		}
 	}
 }
 
@@ -145,7 +216,7 @@ func TestListCapsFilesPerRowAndPerPage(t *testing.T) {
 	if total > 7 || !p.Shares[2].Truncated {
 		t.Fatalf("page cap: %d files loaded, last truncated=%v", total, p.Shares[2].Truncated)
 	}
-	if _, err := db.List(ListQuery{Limit: 5000}); err != nil {
+	if _, err := db.List(ListQuery{Owner: "alice", Limit: 5000}); err != nil {
 		t.Fatal("an oversized limit is capped, not refused")
 	}
 }

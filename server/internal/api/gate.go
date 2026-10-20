@@ -155,7 +155,7 @@ type rateLimits struct {
 	create *createLimiter
 }
 
-// visibleShare answers the question every public route asks first: does
+// visibleShareVia answers the question every public route asks first: does
 // this share exist for the outside world at all? Missing, expired, or owned
 // by a suspended, expired or deleted account are all the same answer, and
 // the caller renders it (404 page, JSON 404), which is the only part that
@@ -170,12 +170,9 @@ type rateLimits struct {
 // own, so it skips straight to the owner-active check. This is the ONE
 // fallback point, so a live share answers every public route with no second
 // implementation.
-func (h *handler) visibleShare(r *http.Request) (shareView, bool) {
-	return h.visibleShareVia(r, h.publicView)
-}
-
-// visibleShareVia is visibleShare over a caller-chosen read, so a route that
-// needs no file list can gate on the windowed read.
+//
+// read is the caller's choice of read (h.publicView, or a windowed one for a
+// route that needs no file list).
 func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView, error)) (shareView, bool) {
 	v, ok := h.visibleShareAnyVia(r, read)
 	if !ok || v.Inbox {
@@ -184,7 +181,7 @@ func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView,
 	return v, true
 }
 
-// visibleShareAny is visibleShare without the kind rule: exists, not expired,
+// visibleShareAny is visibleShareVia without the kind rule: exists, not expired,
 // owner active. The /receive handlers and /unlock build on it.
 func (h *handler) visibleShareAny(r *http.Request) (shareView, bool) {
 	return h.visibleShareAnyVia(r, h.publicView)

@@ -50,42 +50,29 @@ func pruneGalleryRows(tx *sql.Tx, shareID string) error {
 	return err
 }
 
+// Gallery answers the share's gallery metadata, keyed by slug.
 func (db *DB) Gallery(shareID string) (items map[string]GalleryItem, err error) {
 	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
 	items = map[string]GalleryItem{}
 	err = db.read(func(tx *sql.Tx) error {
-		got, err := exportGallery(tx, shareID)
-		if got != nil {
-			items = got
-		}
-		return err
-	})
-	return
-}
-
-// exportGallery answers the share's gallery metadata, or nil when it has none.
-func exportGallery(tx *sql.Tx, id string) (map[string]GalleryItem, error) {
-	rows, err := tx.Query(`SELECT slug, width, height, duration_ms, taken_at FROM gallery WHERE share_id = ? ORDER BY slug`, id)
-	if err != nil {
-		return nil, err
-	}
-	var out map[string]GalleryItem
-	err = eachRow(rows, func() error {
-		var slug string
-		var w, h, ms, taken sql.NullInt64
-		if err := rows.Scan(&slug, &w, &h, &ms, &taken); err != nil {
+		rows, err := tx.Query(`SELECT slug, width, height, duration_ms, taken_at FROM gallery WHERE share_id = ? ORDER BY slug`, shareID)
+		if err != nil {
 			return err
 		}
-		if out == nil {
-			out = map[string]GalleryItem{}
-		}
-		out[slug] = GalleryItem{Width: int(w.Int64), Height: int(h.Int64), DurationMS: int(ms.Int64), TakenAt: fromNSPtr(taken)}
-		return nil
+		return eachRow(rows, func() error {
+			var slug string
+			var w, h, ms, taken sql.NullInt64
+			if err := rows.Scan(&slug, &w, &h, &ms, &taken); err != nil {
+				return err
+			}
+			items[slug] = GalleryItem{Width: int(w.Int64), Height: int(h.Int64), DurationMS: int(ms.Int64), TakenAt: fromNSPtr(taken)}
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return items, nil
 }

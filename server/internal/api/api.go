@@ -78,7 +78,7 @@ type handler struct {
 	// fields that only ever move together, and only watch.go and
 	// shareschanges.go read them.
 	watch watchState
-	// liveShareReg holds relay-only shares (server/internal/liveshare): visibleShare
+	// liveShareReg holds relay-only shares (server/internal/liveshare): visibleShareVia
 	// falls back to it, so a live share answers every public route with no
 	// second implementation. liveSharePollPark overrides the 20 s job-poll park
 	// in tests.
@@ -101,17 +101,6 @@ type handler struct {
 	committing rangedCommits
 	// prep holds the senders' preparing reports on pending files (preparing.go).
 	prep *prepTracker
-}
-
-// New returns the HTTP handler over b: the rows, the bytes and the server
-// folders every route reads and writes. It is the test constructor: every
-// caller in this tree but main.go is a test, so it starts no visit-flusher
-// goroutine and leaves the pending set to flush on demand (t.visits.flush())
-// or never at all, which a test that never calls Drain can live with. A
-// server the app or a client actually reaches is built with
-// NewServer instead, which starts that goroutine.
-func New(b Backend, version string, dom *domain.Manager, upd *ddns.Updater) http.Handler {
-	return newHandler(b, version, dom, upd, Deployment{}).routes()
 }
 
 // Server is the api surface plus Drain, the shutdown hook: main calls it on
@@ -203,7 +192,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	// A live share and a stored share mint IDs from the same shareid.NewID
 	// keyspace. A collision (astronomically unlikely at ~58 bits of entropy,
 	// but not impossible) would make the live share unreachable forever:
-	// visibleShare checks the database FIRST, so the id would always resolve
+	// visibleShareVia checks the database FIRST, so the id would always resolve
 	// to the pre-existing stored share and the relay registry's own copy would
 	// never be consulted. newLiveShareID loops past any id the database
 	// already holds; see its doc comment (liveshareapi.go) for the testable

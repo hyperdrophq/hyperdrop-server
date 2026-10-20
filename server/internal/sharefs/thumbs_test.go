@@ -36,9 +36,6 @@ func TestValidSlugAcceptsOnlyTheUUIDShape(t *testing.T) {
 			t.Errorf("ValidSlug(%q) = true", bad)
 		}
 	}
-	if ThumbSidecarName(slugA) != "thumbs/"+slugA+".jpg" {
-		t.Fatalf("ThumbSidecarName = %q", ThumbSidecarName(slugA))
-	}
 }
 
 func TestThumbsRoundTripAndAreValidated(t *testing.T) {

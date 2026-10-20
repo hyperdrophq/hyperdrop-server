@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // KeepBackups bounds the backup directory: the newest this many copies stay.
@@ -29,10 +31,10 @@ const RecoveredMarker = "recovered.json"
 // held one is the one outcome worse than a stopped service.
 var ErrNoUsableDatabase = errors.New("the database is damaged and no usable backup exists: it is left in place for an operator")
 
-// ErrCorrupt wraps a quick_check verdict or SQLite's own corruption codes,
+// errCorrupt wraps a quick_check verdict or SQLite's own corruption codes,
 // the only failures that move a database aside. A file that cannot be
 // opened or read is refused as it is.
-var ErrCorrupt = errors.New("database is damaged")
+var errCorrupt = errors.New("database is damaged")
 
 // Recovered records one boot-time restore. At is when it ran (the marker's
 // age); BackupAt is the restored copy's own time, which is what the owner
@@ -65,12 +67,17 @@ func BackupTime(path string) time.Time {
 // through the same connection as every query and needs no lock on writers)
 // to <dir>/hyperdrop-<UTC time>.db and prunes the directory to KeepBackups.
 func Backup(db *DB, dir string, now time.Time) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	name := backupName(dir, now)
 	tmp := name + ".part"
 	os.Remove(tmp)
+	// VACUUM INTO writes into an empty file it is given, which keeps the
+	// copy owner-only like the database it copies.
+	if err := createOwnerOnly(tmp); err != nil {
+		return "", err
+	}
 	// VACUUM refuses to run inside a transaction, so this is the one
 	// statement that bypasses db.read.
 	_, err := db.r.Exec(`VACUUM INTO ?`, tmp)
@@ -105,15 +112,15 @@ func NewestBackup(dir string) string {
 	return all[len(all)-1]
 }
 
-// QuickCheck opens the file read-only and runs PRAGMA quick_check. A file
+// quickCheck opens the file read-only and runs PRAGMA quick_check. A file
 // that does not exist passes: there is nothing to check. A damaged file
-// answers ErrCorrupt; a file that cannot be opened or read answers that
+// answers errCorrupt; a file that cannot be opened or read answers that
 // error, which is not a reason to move it.
-func QuickCheck(path string) error {
+func quickCheck(path string) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := sql.Open("sqlite", fileURI(path)+"?mode=ro")
 	if err != nil {
 		return err
 	}
@@ -121,30 +128,31 @@ func QuickCheck(path string) error {
 	rows, err := db.Query(`PRAGMA quick_check`)
 	if err != nil {
 		if isCorruptionError(err) {
-			return fmt.Errorf("%w: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: %v", errCorrupt, err)
 		}
 		return fmt.Errorf("quick_check: %w", err)
 	}
 	lines, err := scanStrings(rows)
 	if err != nil {
 		if isCorruptionError(err) {
-			return fmt.Errorf("%w: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: %v", errCorrupt, err)
 		}
 		return fmt.Errorf("quick_check: %w", err)
 	}
 	if len(lines) != 1 || lines[0] != "ok" {
-		return fmt.Errorf("%w: quick_check: %s", ErrCorrupt, strings.Join(lines, "; "))
+		return fmt.Errorf("%w: quick_check: %s", errCorrupt, strings.Join(lines, "; "))
 	}
 	return nil
 }
 
-// isCorruptionError recognises SQLite's own verdicts on a damaged file:
-// SQLITE_CORRUPT (11) and SQLITE_NOTADB (26), by the messages the driver
-// carries them in.
+// isCorruptionError recognises SQLite's own verdicts on a damaged file,
+// SQLITE_CORRUPT and SQLITE_NOTADB, by their result codes.
 func isCorruptionError(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "malformed") || strings.Contains(msg, "not a database") ||
-		strings.Contains(msg, "(11)") || strings.Contains(msg, "(26)")
+	switch sqliteCode(err) & 0xff {
+	case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
+		return true
+	}
+	return false
 }
 
 // recoverDatabase puts the newest backup that passes its check in place of
@@ -155,7 +163,7 @@ func recoverDatabase(dataDir string, now time.Time) error {
 	all := backups(filepath.Join(dataDir, "backups"))
 	chosen := ""
 	for i := len(all) - 1; i >= 0; i-- {
-		if err := QuickCheck(all[i]); err != nil {
+		if err := quickCheck(all[i]); err != nil {
 			log.Printf("database: backup %s: %v", all[i], err)
 			continue
 		}
@@ -192,7 +200,7 @@ func copyFile(src, dst string) error {
 	}
 	defer in.Close()
 	tmp := dst + ".restore"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -253,8 +261,6 @@ func (db *DB) forgetJournal(now time.Time) error {
 		if _, err := tx.Exec(`INSERT INTO sqlite_sequence(name, seq) VALUES('changes', ?)`, head); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			prunedKey, strconv.FormatInt(head, 10))
-		return err
+		return setMeta(tx, prunedKey, strconv.FormatInt(head, 10))
 	})
 }

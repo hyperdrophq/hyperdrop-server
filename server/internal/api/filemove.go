@@ -51,10 +51,6 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if dest, taken := moveDestinationTaken(v, from, to); taken {
-		writeErrorCode(w, http.StatusBadRequest, "path-taken", "a file or folder already stands at "+dest)
-		return
-	}
 	out, err := h.db.MoveEntries(v.ID, from, to)
 	if err != nil {
 		writeRefusal(w, err)
@@ -80,46 +76,6 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
-}
-
-// moveDestinationTaken reports whether an entry that STAYS already stands
-// where the move would land: a folder is never merged into another, and a
-// file cannot hold the folder a destination needs above it. The rows refuse
-// a destination that IS a file or lies beneath one; this is the other half
-// of that rule, which the route owns because merging is a decision about
-// what a share's listing means rather than a constraint on a row.
-func moveDestinationTaken(v shareView, from, to string) (string, bool) {
-	moving := map[string]bool{}
-	// Every folder a destination sits in, so a staying FILE at one of those
-	// paths is found by one lookup rather than a scan of the moves.
-	needFolder := map[string]bool{}
-	for _, f := range v.Files {
-		if !linked.Under(f.Path, from) {
-			continue
-		}
-		moving[f.Path] = true
-		dest := to + f.Path[len(from):]
-		for dir := path.Dir(dest); dir != "." && dir != "/"; dir = path.Dir(dir) {
-			needFolder[dir] = true
-		}
-	}
-	for _, f := range v.Files {
-		if moving[f.Path] {
-			continue
-		}
-		if linked.Under(f.Path, to) {
-			return to, true
-		}
-		if needFolder[f.Path] {
-			return f.Path, true
-		}
-	}
-	for _, d := range v.Folders {
-		if !linked.Under(d, from) && linked.Under(d, to) {
-			return to, true
-		}
-	}
-	return "", false
 }
 
 // linkedMoveRefusal refuses a move that touches what the share's sources

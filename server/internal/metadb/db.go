@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,11 +33,15 @@ type DB struct {
 	subs  map[chan struct{}]struct{}
 }
 
-// writeCount is what the tests read off that counter.
-func (db *DB) writeCount() int64 { return db.writes.Load() }
+// fileURI is path as the file: URI SQLite opens. The path is escaped, so a
+// ? or # in a directory name cannot end the path early and carry the
+// pragmas after it away with what follows.
+func fileURI(path string) string {
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+}
 
 func dsn(path string, immediate bool) string {
-	s := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
+	s := fileURI(path) + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)"
 	if immediate {
 		s += "&_txlock=immediate"
 	}
@@ -54,7 +60,7 @@ func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 func OpenAsIs(dataDir string) (*DB, error) { return open(dataDir, false) }
 
 func open(dataDir string, serving bool) (*DB, error) {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dataDir, FileName)
@@ -64,9 +70,9 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// serving it.
 	recovered := false
 	if serving {
-		if err := QuickCheck(path); err != nil {
+		if err := quickCheck(path); err != nil {
 			log.Printf("database: %v", err)
-			if !errors.Is(err, ErrCorrupt) {
+			if !errors.Is(err, errCorrupt) {
 				return nil, err
 			}
 			if err := recoverDatabase(dataDir, time.Now()); err != nil {
@@ -75,18 +81,24 @@ func open(dataDir string, serving bool) (*DB, error) {
 			recovered = true
 		}
 	}
+	if err := createOwnerOnly(path); err != nil {
+		return nil, err
+	}
 	w, err := sql.Open("sqlite", dsn(path, true))
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
-	w.SetConnMaxLifetime(0)
 	r, err := sql.Open("sqlite", dsn(path, false))
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
+	// Idle read connections stay open up to the pool's size: one closed
+	// after each use reopens with the DSN's pragmas and parses the schema
+	// again.
 	r.SetMaxOpenConns(8)
+	r.SetMaxIdleConns(8)
 	db := &DB{w: w, r: r, subs: map[chan struct{}]struct{}{}}
 	if err := db.ensureSchema(serving); err != nil {
 		db.Close()
@@ -101,9 +113,26 @@ func open(dataDir string, serving bool) (*DB, error) {
 	return db, nil
 }
 
+// createOwnerOnly creates path as an empty owner-only file when nothing is
+// there yet. SQLite reads an empty file as a new database and gives the -wal
+// and -shm files it creates the database's own mode, so the password hashes,
+// second-factor secrets and token hashes the store holds are readable by the
+// service account alone, whatever umask the process runs under.
+func createOwnerOnly(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 // ensureSchema stamps an empty database with the whole schema and accepts a
 // database at SchemaVersion and, when serving, adds the additive columns a
-// volume made by an earlier release of this stamp lacks (additive.go). Any
+// volume made by an earlier release of this stamp lacks (additive.go) and
+// re-keys the share names an earlier release keyed (rekeyNames). Any
 // other stamp is refused: a higher one was written by a newer server, and a
 // stamp-0 file that already holds tables is not ours.
 func (db *DB) ensureSchema(serving bool) error {
@@ -114,10 +143,13 @@ func (db *DB) ensureSchema(serving bool) error {
 		}
 		switch {
 		case v == SchemaVersion:
-			if serving {
-				return ensureAdditive(tx)
+			if !serving {
+				return nil
 			}
-			return nil
+			if err := ensureAdditive(tx); err != nil {
+				return err
+			}
+			return rekeyNames(tx)
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)
 		case v < 0:
@@ -183,6 +215,15 @@ func eachRow(rows *sql.Rows, fn func() error) error {
 		}
 	}
 	return rows.Err()
+}
+
+// queryStrings runs a query answering one string column and drains it.
+func queryStrings(tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanStrings(rows)
 }
 
 // scanStrings drains a one-column string result.

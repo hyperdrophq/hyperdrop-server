@@ -1,9 +1,7 @@
 package metadb
 
 import (
-	"encoding/json"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -218,66 +216,6 @@ func TestTokensRevokeIndividuallyAndRecordLastUse(t *testing.T) {
 	}
 	if _, err := db.UserByToken(TokenHash("not-a-raw-token"), ClientInfo{}); !errors.Is(err, ErrBadCredentials) {
 		t.Fatal("a hash passed as a raw token must not authenticate")
-	}
-}
-
-func TestExportAndImportUsersRoundTrip(t *testing.T) {
-	db := openTest(t)
-	if _, err := db.CreateUser("alice", "pw-alice-1", RoleAdmin, Settings{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.MintToken("alice", "mac"); err != nil {
-		t.Fatal(err)
-	}
-	secret, _ := db.StartTOTP("alice")
-	codes, err := db.ConfirmTOTP("alice", codeAt(t, secret, time.Now()), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	recs, err := db.ExportUsers()
-	if err != nil || len(recs) != 1 || len(recs[0].RecoveryCodes) != len(codes) || len(recs[0].Tokens) != 1 {
-		t.Fatalf("export: %+v, %v", recs, err)
-	}
-	other := openTest(t)
-	if err := other.ImportUsers(recs); err != nil {
-		t.Fatal(err)
-	}
-	again, err := other.ExportUsers()
-	if err != nil || !reflect.DeepEqual(recs, again) {
-		t.Fatalf("round trip differs:\n%+v\n%+v\n%v", recs, again, err)
-	}
-	// The imported account authenticates with the original hash and the
-	// original recovery codes are still single-use there.
-	if _, err := other.Authenticate("alice", "pw-alice-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := other.VerifySecondFactor("alice", codes[0], time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := other.VerifySecondFactor("alice", codes[0], time.Now()); err == nil {
-		t.Fatal("a recovery code was reusable after import")
-	}
-}
-
-func TestImportUsersRefusesToOrphanAShare(t *testing.T) {
-	db := openTest(t)
-	mustUser(t, db, "alice")
-	mustShare(t, db, CreateOptions{Owner: "alice", Name: "a"})
-	bob := UserRecord{User: User{Username: "bob", PasswordHash: "x", Role: RoleUser, CreatedAt: time.Now()}}
-	if err := db.ImportUsers([]UserRecord{bob}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("import: %v", err)
-	}
-	if _, err := db.User("alice"); err != nil {
-		t.Fatal("a refused import changed the accounts")
-	}
-}
-
-func TestUserJSONCarriesTheWireNames(t *testing.T) {
-	b, _ := json.Marshal(User{Username: "a", PasswordHash: "h", Role: RoleUser, CreatedAt: time.Unix(0, 0).UTC()})
-	for _, key := range []string{`"username"`, `"passwordHash"`, `"role"`, `"createdAt"`} {
-		if !strings.Contains(string(b), key) {
-			t.Fatalf("missing %s in %s", key, b)
-		}
 	}
 }
 

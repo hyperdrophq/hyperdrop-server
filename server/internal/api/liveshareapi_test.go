@@ -239,7 +239,7 @@ func TestAJobBodyNeverCrossesAccounts(t *testing.T) {
 
 // TestLiveShareDeleteEndsEveryLink: DELETE ends every public route for the share,
 // including the ones Task 4 has not wired a live relay into yet, since they
-// 404 via visibleShare finding nothing in either the database or the registry.
+// 404 via visibleShareVia finding nothing in either the database or the registry.
 func TestLiveShareDeleteEndsEveryLink(t *testing.T) {
 	h := newTestAPI(t)
 	sh := createLiveShare(t, h, testToken, liveShareCreateBodyOne)

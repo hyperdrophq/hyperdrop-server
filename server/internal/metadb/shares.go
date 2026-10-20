@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -85,7 +87,7 @@ type PendingFile struct {
 
 // CreateOptions is what CreateShare needs to create a share.
 type CreateOptions struct {
-	ID           string // "" mints one; an import passes the original
+	ID           string // "" mints one
 	Name, Owner  string
 	Folder       bool
 	Entry        string
@@ -102,7 +104,7 @@ type CreateOptions struct {
 	MaxFiles              int
 	Sources               []string
 	Files                 []PendingFile
-	CreatedAt             time.Time // zero = now; an import keeps the original
+	CreatedAt             time.Time // zero = now
 }
 
 // newSlug mints a UUIDv4, the public token of one file.
@@ -164,14 +166,7 @@ func scanSourceRow(sc rowScanner, extra ...any) (Source, error) {
 	if err := sc.Scan(dest...); err != nil {
 		return Source{}, err
 	}
-	if revokedAt.Valid {
-		at := fromNS(revokedAt.Int64)
-		src.RevokedAt = &at
-	}
-	if revokedFiles.Valid {
-		n := int(revokedFiles.Int64)
-		src.RevokedFiles = &n
-	}
+	src.RevokedAt, src.RevokedFiles = fromNSPtr(revokedAt), fromNullInt(revokedFiles)
 	return src, nil
 }
 
@@ -315,14 +310,13 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 		}
 		if _, err := tx.Exec(`INSERT INTO shares(id, owner, name, name_lower, folder, entry, media, listing, inbox, text, note,
 			max_bytes, max_files, password_hash, password_sealed, created_at, expires_at)
-			VALUES(?, ?, ?, lower(?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, o.Owner, o.Name, o.Name, o.Folder, o.Entry, o.Media, o.Listing, o.Inbox, o.Text, o.Note,
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, o.Owner, o.Name, searchKey(o.Name), o.Folder, o.Entry, o.Media, o.Listing, o.Inbox, o.Text, o.Note,
 			o.MaxBytes, o.MaxFiles, pw, sealedOrNull(sealed, o.PasswordHash), toNS(created), toNSPtr(o.ExpiresAt)); err != nil {
 			return err
 		}
 		for _, f := range o.Files {
-			if _, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`,
-				id, f.Path, newSlug(), f.Size, toNS(now)); err != nil {
+			if err := insertPending(tx, id, f.Path, f.Size, now); err != nil {
 				return err
 			}
 		}
@@ -338,6 +332,51 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 		return err
 	})
 	return
+}
+
+// searchKey is a share name as ?q= matches it (name_lower): lowered by Go's
+// Unicode rules, the lowering List gives the query, so a capital outside
+// ASCII matches as an ASCII one does. SQLite's lower() folds ASCII only.
+func searchKey(name string) string { return strings.ToLower(name) }
+
+// setName renames a share and its search key together.
+func setName(tx *sql.Tx, id, name string) error {
+	_, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = ? WHERE id = ?`, name, searchKey(name), id)
+	return err
+}
+
+// rekeyNames rewrites every search key that differs from searchKey(name),
+// which a row keyed by SQLite's lower() holds when its name has a capital
+// outside ASCII. Only a name holding a character outside printable ASCII can
+// differ, and the GLOB picks those out inside SQLite, so a volume of ASCII
+// names costs one scan and no row reaches Go. The serving open runs it on
+// every boot, which re-keys any row a release keying with lower() wrote.
+func rekeyNames(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id, name, name_lower FROM shares WHERE name GLOB '*[^ -~]*'`)
+	if err != nil {
+		return err
+	}
+	type stale struct{ id, name string }
+	var out []stale
+	err = eachRow(rows, func() error {
+		var id, name, key string
+		if err := rows.Scan(&id, &name, &key); err != nil {
+			return err
+		}
+		if key != searchKey(name) {
+			out = append(out, stale{id, name})
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range out {
+		if err := setName(tx, r.id, r.name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpdateOptions is one edit. A Set* flag says the field is present; the value
@@ -391,7 +430,7 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 		return err
 	}
 	if o.SetName {
-		if _, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = lower(?) WHERE id = ?`, o.Name, o.Name, id); err != nil {
+		if err := setName(tx, id, o.Name); err != nil {
 			return err
 		}
 	}
@@ -401,7 +440,7 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 			pw, sealedOrNull(o.PasswordSealed, o.PasswordHash), id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ?`, id, ScheduledPassword); err != nil {
+		if err := cancelScheduled(tx, id, ScheduledPassword); err != nil {
 			return err
 		}
 	}
@@ -409,7 +448,7 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 		if err := set("expires_at", toNSPtr(o.ExpiresAt)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM scheduled WHERE share_id = ? AND kind = ?`, id, ScheduledExpiry); err != nil {
+		if err := cancelScheduled(tx, id, ScheduledExpiry); err != nil {
 			return err
 		}
 	}
@@ -492,17 +531,19 @@ func setOpens(tx *sql.Tx, id string, o UpdateOptions) error {
 	return err
 }
 
-// checkErr maps a CHECK constraint failure to ErrBadRequest.
+// checkErr maps a CHECK constraint failure of setOpens' statement, which
+// only the one-View-answer CHECK can refuse, to ErrBadRequest.
 func checkErr(err error) error {
-	if err != nil && strings.Contains(err.Error(), "CHECK") {
+	if sqliteCode(err) == sqlite3.SQLITE_CONSTRAINT_CHECK {
 		return fmt.Errorf("%w: entry, media and listing are mutually exclusive", ErrBadRequest)
 	}
 	return err
 }
 
 // updateShare writes o onto the share, records the change and reads the share
-// back, all inside the caller's transaction. ApplyDue calls it too, so a due row
-// is applied under the same rules as an immediate edit.
+// back with editWindow file entries, all inside the caller's transaction.
+// ApplyDue calls it too, so a due row is applied under the same rules as an
+// immediate edit.
 func updateShare(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Share, error) {
 	h, err := readHead(tx, id)
 	if err != nil {
@@ -514,9 +555,11 @@ func updateShare(tx *sql.Tx, id string, o UpdateOptions, now time.Time) (Share, 
 	if err := recordChange(tx, h.owner, id, false, now); err != nil {
 		return Share{}, err
 	}
-	return scanShare(tx, id, 0)
+	return scanShare(tx, id, editWindow)
 }
 
+// UpdateShare applies one edit and answers the share with editWindow file
+// entries.
 func (db *DB) UpdateShare(id string, o UpdateOptions) (d Share, err error) {
 	if o.Empty() {
 		return Share{}, fmt.Errorf("%w: nothing to update", ErrBadRequest)
@@ -533,11 +576,7 @@ func (db *DB) UpdateShare(id string, o UpdateOptions) (d Share, err error) {
 // O(shares with an expiry).
 func (db *DB) Expired(now time.Time) (ids []string, err error) {
 	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id FROM shares WHERE expires_at IS NOT NULL AND expires_at < ? ORDER BY expires_at`, toNS(now))
-		if err != nil {
-			return err
-		}
-		ids, err = scanStrings(rows)
+		ids, err = queryStrings(tx, `SELECT id FROM shares WHERE expires_at IS NOT NULL AND expires_at < ? ORDER BY expires_at`, toNS(now))
 		return err
 	})
 	return

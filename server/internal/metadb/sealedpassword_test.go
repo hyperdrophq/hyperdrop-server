@@ -86,29 +86,6 @@ func TestAScheduledPasswordCarriesItsSealedCopy(t *testing.T) {
 	}
 }
 
-func TestExportAndImportKeepTheSealedCopy(t *testing.T) {
-	db := openTest(t)
-	seedUser(t, db, "alice")
-	d, _ := db.CreateShare(CreateOptions{Name: "x", Owner: "alice", PasswordHash: "h1", SealPassword: sealer("s")})
-	db.Schedule(d.ID, Scheduled{Kind: ScheduledPassword, ApplyAt: time.Now().Add(time.Hour), PasswordHash: "h2", PasswordSealed: []byte("later")})
-	rec, err := db.Export(d.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := openTest(t)
-	seedUser(t, other, "alice")
-	if err := other.Import(rec); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := other.Share(d.ID)
-	if !bytes.Equal(got.PasswordSealed, d.PasswordSealed) || string(got.Scheduled[0].PasswordSealed) != "later" {
-		t.Fatalf("imported: %q %+v", got.PasswordSealed, got.Scheduled)
-	}
-	if FingerprintOf(rec) != FingerprintOf(func() ShareRecord { r := rec; r.PasswordSealed = []byte("other nonce"); return r }()) {
-		t.Fatal("the fingerprint reads the sealed copy")
-	}
-}
-
 // journalLength counts the change journal's rows.
 func journalLength(t *testing.T, db *DB) (n int) {
 	t.Helper()

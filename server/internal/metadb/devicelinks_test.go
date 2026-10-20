@@ -57,23 +57,6 @@ func tokenByLabel(t *testing.T, db *DB, label string) Token {
 	return Token{}
 }
 
-func TestTheViaTokenSurvivesAnExportAndImport(t *testing.T) {
-	db, a, _ := viaTokenPair(t)
-	if got := tokenByLabel(t, db, "phone").ViaToken; got != a.ID {
-		t.Fatalf("ViaToken = %q, want %q", got, a.ID)
-	}
-	recs, err := db.ExportUsers()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.ImportUsers(recs); err != nil {
-		t.Fatal(err)
-	}
-	if got := tokenByLabel(t, db, "phone").ViaToken; got != a.ID {
-		t.Fatalf("after import ViaToken = %q, want %q", got, a.ID)
-	}
-}
-
 func TestRevokingATokenNullsTheTokensItApproved(t *testing.T) {
 	db, a, _ := viaTokenPair(t)
 	if err := db.RevokeToken("alice", a.ID); err != nil {

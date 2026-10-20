@@ -191,7 +191,7 @@ func (h *handler) thumbForOwner(w http.ResponseWriter, r *http.Request) {
 //
 // The gate is /view's, not /card's: a thumbnail is a view of the share's
 // CONTENT, so a protected share's thumbnails are behind its password, and
-// visibleShare keeps an expired share, a suspended owner and an inbox
+// visibleShareVia keeps an expired share, a suspended owner and an inbox
 // answering 404 here as everywhere else.
 func (h *handler) thumbImage(w http.ResponseWriter, r *http.Request) {
 	// The META read, not the whole share: a gallery fires one of these per

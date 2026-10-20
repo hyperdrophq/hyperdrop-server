@@ -58,12 +58,6 @@ func (d *downloads) begin(shareID, owner string) func() {
 	}
 }
 
-func (d *downloads) active(shareID string) int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.n[shareID].count
-}
-
 // activeFor totals the reads in flight across ids, counting only the shares
 // this account owns: an id belonging to somebody else answers the same as an
 // id nobody is reading, so the total tells a caller nothing about shares that

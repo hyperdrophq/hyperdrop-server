@@ -61,8 +61,11 @@ func touch(tx *sql.Tx, id string, now time.Time) error {
 }
 
 // finishShareWrite ends a share mutation: it stamps modified_at, inserts the
-// changes row every mutation owes, and reads the share back.
-func finishShareWrite(tx *sql.Tx, h shareHead, id string) (Share, error) {
+// changes row every mutation owes, and reads the share back with at most
+// maxFiles file entries, every one when maxFiles <= 0. A content change
+// (files, folders, moves) answers with every entry, which the route sends
+// back; a settings edit answers with editWindow of them.
+func finishShareWrite(tx *sql.Tx, h shareHead, id string, maxFiles int) (Share, error) {
 	now := time.Now()
 	if err := touch(tx, id, now); err != nil {
 		return Share{}, err
@@ -70,8 +73,16 @@ func finishShareWrite(tx *sql.Tx, h shareHead, id string) (Share, error) {
 	if err := recordChange(tx, h.owner, id, false, now); err != nil {
 		return Share{}, err
 	}
-	return scanShare(tx, id, 0)
+	return scanShare(tx, id, maxFiles)
 }
+
+// editWindow is how many file entries a settings edit (UpdateShare,
+// Schedule, CancelScheduled, the source and filter edits, ApplyDue) reads
+// back: the listing's window. Every write on the server queues behind the
+// one write transaction, and an edit that changes no file has no reason to
+// hold it for a read of the share's whole file table; the PATCH route
+// answers from its own read after the edit commits.
+const editWindow = DefaultMaxFilesPerShare
 
 const fileCols = `path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session`
 
@@ -128,7 +139,7 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 			return err
 		}
 		now := time.Now()
-		if _, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`, shareID, path, newSlug(), size, toNS(now)); err != nil {
+		if err := insertPending(tx, shareID, path, size, now); err != nil {
 			return err
 		}
 		if err := recordChange(tx, h.owner, shareID, false, now); err != nil {
@@ -138,6 +149,14 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 		return err
 	})
 	return
+}
+
+// insertPending adds a pending row, with a fresh slug, for a path declared
+// at now and not yet uploaded.
+func insertPending(tx *sql.Tx, shareID, path string, size int64, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`,
+		shareID, path, newSlug(), size, toNS(now))
+	return err
 }
 
 // checkLimits applies the owner's quota, and for an anonymous inbox upload
@@ -202,7 +221,7 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		now := time.Now()
 		ns := toNS(now)
 		// A hash the caller does not have is NULL, the one value the sha
-		// index and the hash walks treat as absent.
+		// index treats as absent.
 		sha := nullIfEmpty(in.SHA256)
 		if newPath {
 			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session)
@@ -232,10 +251,10 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 
 // RemoveFiles deletes rows; the caller removes the bytes afterwards. Every
 // path must exist, or nothing is removed. slugs holds the removed rows'
-// slugs in paths order, for the caller to remove the tiles they named.
+// slugs in paths order, for the caller to remove the tiles they named; it is
+// nil whenever err is set.
 func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
-		slugs = slugs[:0]
 		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
@@ -257,14 +276,18 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 		if err := clearDanglingEntry(tx, shareID); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
+	if err != nil {
+		slugs = nil
+	}
 	return
 }
 
 // ReplaceEntry commits newPath, gives it oldPath's slug and addedAt, and
-// deletes oldPath's row. oldPath == newPath is a no-op.
+// deletes oldPath's row. oldPath == newPath is a no-op. A share whose entry
+// is oldPath opens newPath instead: the entry follows the link it opens.
 //
 // The donated slug's gallery row goes with the old bytes: its width, height,
 // duration and date describe the file that just left the share, and keeping it
@@ -274,13 +297,12 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 	if !shareid.ValidRelPath(newPath) || !shareid.ValidRelPath(oldPath) {
 		return Share{}, fmt.Errorf("%w: replace", ErrBadRequest)
 	}
+	if newPath == oldPath {
+		return db.Share(shareID)
+	}
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
 		if err != nil {
-			return err
-		}
-		if newPath == oldPath {
-			d, err = scanShare(tx, shareID, 0)
 			return err
 		}
 		old, err := scanFile(tx, shareID, oldPath)
@@ -299,10 +321,13 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 		if _, err := tx.Exec(`UPDATE files SET slug = ?, added_at = ? WHERE share_id = ? AND path = ?`, old.Slug, toNSPtr(old.AddedAt), shareID, newPath); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`UPDATE shares SET entry = ? WHERE id = ? AND entry = ?`, newPath, shareID, oldPath); err != nil {
+			return err
+		}
 		if err := pruneGalleryRows(tx, shareID); err != nil {
 			return err
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return
@@ -373,11 +398,11 @@ func (db *DB) ReplaceAll(shareID, newPath string) (d Share, err error) {
 			return err
 		}
 		if len(removed) == 1 && cur.Name == path.Base(removed[0].Path) {
-			if _, err := tx.Exec(`UPDATE shares SET name = ?, name_lower = lower(?) WHERE id = ?`, path.Base(newPath), path.Base(newPath), shareID); err != nil {
+			if err := setName(tx, shareID, path.Base(newPath)); err != nil {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return
@@ -388,7 +413,9 @@ func under(p, rel string) bool { return p == rel || strings.HasPrefix(p, rel+"/"
 
 // MoveEntries renames every file and folder record at or beneath from to
 // the same relative path under to, and moves the share's entry along with
-// it when the entry lay under from.
+// it when the entry lay under from. It refuses with ErrPathTaken when an
+// entry that stays stands at or beneath to, or a file that stays stands
+// above it.
 func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
 		return Share{}, fmt.Errorf("%w: move", ErrBadRequest)
@@ -423,28 +450,26 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 		if len(moving) == 0 && len(movingFolders) == 0 {
 			return notFound("file or folder " + from)
 		}
-		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
+		// A folder is never merged into another: nothing that stays may
+		// stand at or beneath to, every destination lying there. And a file
+		// that stays cannot hold the folder to needs above it. The rule is
+		// judged here, inside the write, so a folder added since the caller
+		// read the share is judged with the rest.
 		for _, f := range cur.Files {
-			if under(f.Path, from) {
-				continue
-			}
-			for _, m := range moving {
-				dest := rename(m.Path)
-				if f.Path == dest || under(dest, f.Path) || under(f.Path, dest) {
-					return pathTaken(dest)
-				}
-			}
-			for _, p := range movingFolders {
-				if under(f.Path, rename(p)) {
-					return pathTaken(rename(p))
-				}
+			switch {
+			case under(f.Path, from):
+			case under(f.Path, to):
+				return pathTaken(to)
+			case under(to, f.Path):
+				return pathTaken(f.Path)
 			}
 		}
 		for _, p := range cur.Folders {
-			if !under(p, from) && p == to {
+			if !under(p, from) && under(p, to) {
 				return pathTaken(to)
 			}
 		}
+		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
 		for _, m := range moving {
 			if _, err := tx.Exec(`UPDATE files SET path = ? WHERE share_id = ? AND path = ?`, rename(m.Path), shareID, m.Path); err != nil {
 				return err
@@ -460,7 +485,7 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 				return err
 			}
 		}
-		d, err = finishShareWrite(tx, h, shareID)
+		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
 	return

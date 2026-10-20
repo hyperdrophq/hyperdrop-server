@@ -263,7 +263,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	// slug names, the documented worst case.
 	if req.Sources != nil {
 		rekey := h.realignSlugs(v.SourceList(), *req.Sources)
-		_, removed, err := h.db.SetSourcesAndFilter(v.ID, *req.Sources, rekey, filters)
+		_, removed, err := h.db.SetSources(v.ID, *req.Sources, rekey, filters)
 		if err != nil {
 			return shareView{}, err
 		}

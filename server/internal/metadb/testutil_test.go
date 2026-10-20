@@ -19,6 +19,9 @@ func openTest(t *testing.T) *DB {
 	return db
 }
 
+// writeCount is how many write transactions db has opened.
+func (db *DB) writeCount() int64 { return db.writes.Load() }
+
 // at is a fixed instant tests use so stored times compare exactly.
 var at = time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
 

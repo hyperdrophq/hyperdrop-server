@@ -414,7 +414,7 @@ func TestASourceAddedAcrossANarrowingEndsRevoked(t *testing.T) {
 	if _, err := b.DB.UpdateUserAccess("bob", narrow, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := b.DB.SetSources(first.ID, []string{"photo/2024"}, nil); err != nil {
+	if _, _, err := b.DB.SetSources(first.ID, []string{"photo/2024"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := hd.revokeUngranted(first.ID, "bob", []string{"photo/2024"}); err != nil {

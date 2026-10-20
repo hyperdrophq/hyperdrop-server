@@ -267,3 +267,10 @@ func (c *countingRecorder) Write(p []byte) (int, error) {
 	}
 	return c.ResponseRecorder.Write(p)
 }
+
+// active is how many reads of one share are in flight.
+func (d *downloads) active(shareID string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.n[shareID].count
+}
