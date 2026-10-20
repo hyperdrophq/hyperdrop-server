@@ -94,6 +94,10 @@ func publicAddress(ip netip.Addr) bool {
 
 // Dial validates the actual resolved address and pins that address for this
 // connection. A preliminary URL-only check would be vulnerable to rebinding.
+// errPrivateDestination is a recipe client's refusal of a private or
+// reserved address, which a request reports as private-destination.
+var errPrivateDestination = errors.New("private or reserved destination refused")
+
 func recipeClient(allowPrivate bool) *http.Client {
 	tr := &http.Transport{TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second}
 	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -110,7 +114,7 @@ func recipeClient(allowPrivate bool) *http.Client {
 		}
 		for _, ip := range ips {
 			if !allowPrivate && !publicAddress(ip) {
-				return nil, errors.New("private or reserved destination refused")
+				return nil, errPrivateDestination
 			}
 		}
 		var last error
@@ -402,6 +406,9 @@ func executeRequest(ctx context.Context, hc *http.Client, step HTTPRequest, vars
 		req.Header.Set(k, value)
 	}
 	res, err := hc.Do(req)
+	if errors.Is(err, errPrivateDestination) {
+		return fail("private-destination", 0, 0)
+	}
 	if err != nil {
 		return fail("connection-failed", 0, 0)
 	}

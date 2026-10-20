@@ -302,3 +302,32 @@ func TestAPrivateRecipeNeedsTheOperator(t *testing.T) {
 		t.Fatalf("a public recipe: %v", err)
 	}
 }
+
+// A recipe stored with allowPrivate on a server whose operator has not
+// allowed private destinations fails with the reason and the switch that
+// fixes it, not a bare connection failure, and alerts at once.
+func TestAStoredPrivateRecipeNamesTheOperatorSwitch(t *testing.T) {
+	s, err := Load(filepath.Join(t.TempDir(), "ddns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	u := NewUpdater(s, &Client{}, func(context.Context) (string, bool) { return "203.0.113.8", true })
+	u.Domain = func() string { return "share.example.com" }
+	u.Now = func() time.Time { return now }
+	u.PrivateRecipes = true
+	c := HTTPConfig{Mode: "custom", Domain: "share.example.com", AllowPrivate: true,
+		Requests: []HTTPRequest{{Method: "PUT", URL: "https://localhost/update?ip={{.ipv4}}"}}}
+	if err := u.ConfigureHTTP(c); err != nil {
+		t.Fatal(err)
+	}
+	// The operator's switch is gone on the next start.
+	u.PrivateRecipes = false
+	if err := u.Tick(context.Background()); err == nil {
+		t.Fatal("a private destination was dialled")
+	}
+	got := u.Connectivity()
+	if !strings.Contains(got.LastError, "HYPERDROP_DDNS_ALLOW_PRIVATE=1") || !got.Alert {
+		t.Fatalf("connectivity %+v: want the operator's switch named, alerting", got)
+	}
+}

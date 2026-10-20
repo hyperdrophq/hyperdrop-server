@@ -431,11 +431,7 @@ func TestASourceAddedAcrossANarrowingEndsRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, err := b.DB.User("bob")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := hd.revokeLateSources(bob, narrow); err != nil {
+	if err := hd.revokeLateSources("bob", narrow); err != nil {
 		t.Fatal(err)
 	}
 	if !revoked(second.ID) {

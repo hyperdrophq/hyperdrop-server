@@ -66,7 +66,11 @@ func (h *handler) sourceAccessChanges(u metadb.User, s metadb.Settings) ([]metad
 // listedCount is how many entries one source of d lists right now, filter
 // applied; nil when the server has no roots or the folder does not read.
 func (h *handler) listedCount(d metadb.Share, source string) *int {
-	for _, spec := range h.dbSpecs(d) {
+	specs, err := h.dbSpecs(d)
+	if err != nil {
+		return nil
+	}
+	for _, spec := range specs {
 		if spec.Path != source {
 			continue
 		}
@@ -133,14 +137,26 @@ func (h *handler) revokeUngranted(shareID, owner string, added []string) error {
 }
 
 // revokeLateSources is an allowlist edit's second pass: once the edit has
-// committed, the account's shares are read again and any source the new
-// allowlist does not grant is revoked too. A source a create or a sources
-// PATCH added after the first pass read the shares, and committed before
-// this edit did, is invisible to that first pass; ungranted covers the other
-// order. Each flip is its own write, and one whose share or source has gone
-// meanwhile (the racing create refused itself) is skipped.
-func (h *handler) revokeLateSources(u metadb.User, s metadb.Settings) error {
-	flips, _, err := h.sourceAccessChanges(u, s)
+// committed, the account and its shares are read again and any source the
+// STORED allowlist and role do not grant is revoked too. A source a create
+// or a sources PATCH added after the first pass read the shares, and
+// committed before this edit did, is invisible to that first pass;
+// ungranted covers the other order. The stored list, not the request's, is
+// the verdict, because a later edit may have committed since: its own pass
+// judged against its list, and this one must not revoke what that list
+// grants. Each flip is its own write, and one whose share or source has
+// gone meanwhile (the racing create refused itself) is skipped. An edit of
+// neither the allowlist nor the role has no second pass.
+func (h *handler) revokeLateSources(username string, s metadb.Settings) error {
+	if s.SourceRoots == nil && s.Role == nil {
+		return nil
+	}
+	u, err := h.db.User(username)
+	if err != nil {
+		return err
+	}
+	stored := u.SourceRoots
+	flips, _, err := h.sourceAccessChanges(u, metadb.Settings{SourceRoots: &stored})
 	if err != nil {
 		return err
 	}

@@ -58,6 +58,26 @@ func ValidRel(rel string) bool {
 	return shareid.ValidRelPath(rel)
 }
 
+// ValidHide accepts what a source's filter may hide: any path Walk can list,
+// which is ValidRel with a backslash taken as the ordinary byte it is in a
+// Linux name. Nothing composes a filesystem path from a hidden path (Skipped
+// only compares it with what the walk listed), and it is still clean and
+// local, so it can name nothing outside the source.
+func ValidHide(rel string) bool {
+	if rel == "" || rel == "." || len(rel) > shareid.MaxRelPathBytes || strings.ContainsRune(rel, 0) {
+		return false
+	}
+	if !filepath.IsLocal(rel) || path.Clean(rel) != rel {
+		return false
+	}
+	for seg := range strings.SplitSeq(rel, "/") {
+		if len(seg) > shareid.MaxNameBytes {
+			return false
+		}
+	}
+	return true
+}
+
 func NewRoots(fixed, scan []string) (*Roots, error) {
 	r := &Roots{scan: scan, Now: time.Now}
 	seen := map[string]bool{}

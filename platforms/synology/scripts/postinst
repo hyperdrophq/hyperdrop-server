@@ -26,15 +26,14 @@ fi
 # domain is written lowercase, the only spelling the server takes.
 if [ -n "$wizard_domain" ] || [ -n "$wizard_ddns_name" ]; then
     domain=$(printf '%s' "$wizard_domain" | tr '[:upper:]' '[:lower:]')
-    cat > "$VAR/hyperdrop.conf" <<EOF
+    write_var hyperdrop.conf 600 <<EOF || exit 1
 HYPERDROP_DOMAIN=$domain
 HYPERDROP_DDNS_NAME=$wizard_ddns_name
 HYPERDROP_HTTP_ADDR=:${wizard_http_port:-5080}
 HYPERDROP_HTTPS_ADDR=:${wizard_https_port:-5443}
 HYPERDROP_TRUSTED_PROXIES="$wizard_trusted_proxies"
 EOF
-    chmod 600 "$VAR/hyperdrop.conf"
-elif [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] && [ -n "$wizard_trusted_proxies" ] && [ -f "$VAR/hyperdrop.conf" ]; then
+elif [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] && [ -n "$wizard_trusted_proxies" ] && plain_file "$VAR/hyperdrop.conf"; then
     # INSTALL only: an upgrade carries no wizard answers from Package Center,
     # so a proxy value in an upgrade's environment is not taken as one.
     # A reinstall over a kept conf may leave the address empty and still
@@ -43,19 +42,15 @@ elif [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] && [ -n "$wizard_trusted_proxies" ] &
     # other line stays as it was. An empty field changes nothing.
     { grep -v '^HYPERDROP_TRUSTED_PROXIES=' "$VAR/hyperdrop.conf" || true
       printf 'HYPERDROP_TRUSTED_PROXIES="%s"\n' "$wizard_trusted_proxies"
-    } > "$VAR/hyperdrop.conf.new"
-    chmod 600 "$VAR/hyperdrop.conf.new"
-    mv -f "$VAR/hyperdrop.conf.new" "$VAR/hyperdrop.conf"
+    } | write_var hyperdrop.conf 600 || exit 1
 fi
 # The admin seeds are one-shot: the server reads the password seed on its
 # first boot (HYPERDROP_ADMIN_PASSWORD_FILE) and removes it once the volume
 # has an administrator, and the start script then removes the username seed
 # beside it (empty means "admin" to the server).
 if [ -n "$wizard_admin_password" ]; then
-    printf '%s' "$wizard_admin_password" > "$VAR/admin-password.seed"
-    chmod 600 "$VAR/admin-password.seed"
-    printf '%s' "${wizard_admin_user:-}" > "$VAR/admin-user.seed"
-    chmod 600 "$VAR/admin-user.seed"
+    printf '%s' "$wizard_admin_password" | write_var admin-password.seed 600 || exit 1
+    printf '%s' "${wizard_admin_user:-}" | write_var admin-user.seed 600 || exit 1
 fi
 # The service runs as the package user while this script may run as root
 # (on DSM 6 it always does: the DSM 6 privilege file runs the install scripts

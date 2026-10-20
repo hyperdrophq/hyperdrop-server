@@ -42,12 +42,19 @@ data_dir() {
     [ -n "$VAR" ]
 }
 
-# kept_confs prints the conf of every install whose data outlived it: the
-# @appdata directory on the volume DSM names and on every other volume, and
-# DSM 7's link to it while that still exists.
+# kept_confs prints the conf of every install whose data outlived it. When
+# DSM names the install volume (DSM 6, every script) only that volume counts,
+# because the package reads its data from the volume it is installed on and
+# a conf kept on another one would admit an install that cannot start; when
+# it names none (DSM 7's preinst) every volume does. DSM 7's link to the data
+# counts while it still exists.
 kept_confs() {
-    for d in ${SYNOPKG_PKGDEST_VOL:+"$SYNOPKG_PKGDEST_VOL/@appdata/$PKG"} \
-        /volume[0-9]*/@appdata/"$PKG" "/var/packages/$PKG/var"; do
+    if [ -n "${SYNOPKG_PKGDEST_VOL:-}" ]; then
+        set -- "$SYNOPKG_PKGDEST_VOL/@appdata/$PKG"
+    else
+        set -- /volume[0-9]*/@appdata/"$PKG"
+    fi
+    for d in "$@" "/var/packages/$PKG/var"; do
         [ -f "$d/hyperdrop.conf" ] && printf '%s\n' "$d/hyperdrop.conf"
     done
     return 0
@@ -180,26 +187,49 @@ valid_proxy_item() {
     esac
 }
 
+# plain_file answers 0 for a regular file that is neither a link nor linked
+# from anywhere else. The package user owns VAR, so on DSM 6, where postinst
+# runs as root, any name in it may be a link the service planted to a root
+# file; root reads, writes and re-owns only a plain one.
+plain_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    # shellcheck disable=SC2012 # one file, and ls is on every DSM
+    [ "$(ls -ld "$1" 2>/dev/null | awk '{print $2}')" = "1" ]
+}
+
+# write_var NAME MODE writes standard input to $VAR/NAME through a new file
+# renamed over it, so a link planted at NAME is replaced, never followed.
+write_var() {
+    tmp=$(mktemp "$VAR/.$1.XXXXXX") || return 1
+    if cat > "$tmp" && chmod "$2" "$tmp" && mv -f "$tmp" "$VAR/$1"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 # own_data hands what an install script wrote as root to the package user,
 # which runs the service. Only DSM 6 runs these scripts as root; as the
-# package user there is nothing to hand over. The data tree itself is the
-# service's to write, so it is re-owned only when it belongs to someone else
-# (a reinstall whose package user got a new uid), and then without its links
-# and multiply-linked files: a hard link planted there to a root-owned file
-# elsewhere would otherwise be handed over with it. The "/." suffix matters:
-# on DSM 7 var is a link to @appdata, and chown on the bare link changes
-# only the link.
+# package user there is nothing to hand over. Every chown is -h, and the
+# named files are handed over only when plain_file: a link or a hard link
+# planted there to a root-owned file elsewhere would otherwise be handed over
+# with it. The data tree itself is the service's to write, so it is re-owned
+# only when it belongs to someone else (a reinstall whose package user got a
+# new uid), and then under the same rule. The "/." suffix matters: on DSM 7
+# var is a link to @appdata, and chown on the bare link changes only the
+# link.
 own_data() {
     [ "$(id -u)" = "0" ] || return 0
     U=$(id -un "$PKG" 2>/dev/null || echo "")
     [ -n "$U" ] || return 0
-    for f in "$VAR/." "$VAR/hyperdrop.conf" "$VAR/admin-password.seed" "$VAR/admin-user.seed"; do
-        [ -e "$f" ] && chown "$U" "$f" 2>/dev/null
+    [ -d "$VAR/." ] && chown -h "$U" "$VAR/." 2>/dev/null
+    for f in "$VAR/hyperdrop.conf" "$VAR/admin-password.seed" "$VAR/admin-user.seed"; do
+        plain_file "$f" && chown -h "$U" "$f" 2>/dev/null
     done
     # shellcheck disable=SC2012 # one directory, and ls is on every DSM
     owner=$(ls -ld "$VAR/data" 2>/dev/null | awk '{print $3}')
     if [ -n "$owner" ] && [ "$owner" != "$U" ]; then
-        find "$VAR/." -xdev ! -type l \( -type d -o -links 1 \) -exec chown "$U" {} \; 2>/dev/null
+        find "$VAR/." -xdev ! -type l \( -type d -o -links 1 \) -exec chown -h "$U" {} \; 2>/dev/null
     fi
     return 0
 }

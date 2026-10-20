@@ -208,7 +208,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	// their existing shadowing behavior when sources are added later.
 	if req.Sources != nil && len(filters) > 0 {
 		specs := make([]linked.SourceSpec, 0, len(*req.Sources))
-		existing := h.dbSpecs(v.Share)
+		existing, err := h.dbSpecs(v.Share)
+		if err != nil {
+			return shareView{}, err
+		}
 		for _, source := range *req.Sources {
 			spec := linked.SourceSpec{Path: source}
 			for _, old := range existing {
@@ -281,8 +284,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 				added = append(added, src)
 			}
 		}
+		// The sources are committed; the second look is logged when it
+		// fails rather than failing an edit that has already applied.
 		if err := h.revokeUngranted(v.ID, v.Owner, added); err != nil {
-			return shareView{}, err
+			log.Printf("share %s: revoking ungranted sources: %v", v.ID, err)
 		}
 	}
 	if !opts.Empty() {
@@ -330,11 +335,12 @@ func (h *handler) filterEdits(sources []string, revoked map[string]bool,
 			return nil, refuse(http.StatusBadRequest, "not-a-source",
 				"not one of this share's sources: "+out[i].Source)
 		}
-		// A hidden path is a relpath like every other (shareid.ValidRelPath
-		// before every path), so a row the listing could never match is
-		// never stored. A show only deletes a row, so it names any.
+		// A hidden path is held to what the listing can show
+		// (linked.ValidHide), so a row the listing could never match is
+		// never stored and a listed name is never refused. A show only
+		// deletes a row, so it names any.
 		for _, rel := range out[i].Hide {
-			if !shareid.ValidRelPath(rel) {
+			if !linked.ValidHide(rel) {
 				return nil, refuse(http.StatusBadRequest, "bad-source", "hide must name a clean relative path: "+rel)
 			}
 		}

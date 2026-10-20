@@ -927,42 +927,126 @@ func TestScriptPassesTheFreeNameAndTheNATFlagToTheService(t *testing.T) {
 	}
 }
 
-// systemdDoubleQuoted is systemd's reading of a double-quoted EnvironmentFile
-// value (its env-file parser's DOUBLE_QUOTE_VALUE states): \" \\ \` and \$
-// stand for the character after the backslash, a backslash before any other
-// character stays, and the value ends at the first unescaped quote.
-func systemdDoubleQuoted(t *testing.T, s string) string {
+// systemdEnvValue is systemd's reading of one EnvironmentFile value, the
+// text after KEY= up to the end of its line, following the states of its
+// env-file parser (src/basic/env-file.c): whitespace before the value is
+// skipped, an unquoted value loses a backslash before any character and its
+// trailing whitespace, '...' is literal, and quoted pieces run together.
+// Inside double quotes v247 and later unescape \" \\ \` and \$ and keep the
+// backslash before anything else; v241 to v246 unescape only \".
+func systemdEnvValue(t *testing.T, s string, v247 bool) string {
 	t.Helper()
-	if !strings.HasPrefix(s, `"`) {
-		t.Fatalf("%q is not double-quoted", s)
-	}
-	var out strings.Builder
-	for i := 1; i < len(s); i++ {
-		switch c := s[i]; c {
-		case '"':
-			if i != len(s)-1 {
-				t.Fatalf("%q has text after its closing quote", s)
+	const (
+		preValue = iota
+		value
+		valueEscape
+		single
+		double
+		doubleEscape
+	)
+	state := preValue
+	var out []byte
+	trailing := -1 // where an unquoted value's trailing whitespace starts
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\n' || c == '\r' {
+			t.Fatalf("%q spans a line", s)
+		}
+		switch state {
+		case preValue:
+			switch c {
+			case '\'':
+				state = single
+			case '"':
+				state = double
+			case '\\':
+				state = valueEscape
+			case ' ', '\t':
+			default:
+				state = value
+				out = append(out, c)
 			}
-			return out.String()
-		case '\\':
-			i++
-			if i == len(s) {
-				t.Fatalf("%q ends inside an escape", s)
+		case value:
+			switch {
+			case c == '\\':
+				state = valueEscape
+				trailing = -1
+			case c == ' ' || c == '\t':
+				if trailing < 0 {
+					trailing = len(out)
+				}
+				out = append(out, c)
+			default:
+				trailing = -1
+				out = append(out, c)
 			}
-			if !strings.ContainsRune("\"\\`$", rune(s[i])) {
-				out.WriteByte('\\')
+		case valueEscape:
+			state = value
+			out = append(out, c)
+		case single:
+			if c == '\'' {
+				state = preValue
+			} else {
+				out = append(out, c)
 			}
-			out.WriteByte(s[i])
-		default:
-			out.WriteByte(c)
+		case double:
+			switch c {
+			case '"':
+				state = preValue
+			case '\\':
+				state = doubleEscape
+			default:
+				out = append(out, c)
+			}
+		case doubleEscape:
+			state = double
+			unescaped := c == '"'
+			if v247 {
+				unescaped = strings.IndexByte("\"\\`$", c) >= 0
+			}
+			if !unescaped {
+				out = append(out, '\\')
+			}
+			out = append(out, c)
 		}
 	}
-	t.Fatalf("%q has no closing quote", s)
-	return ""
+	switch state {
+	case single, double, doubleEscape:
+		t.Fatalf("%q ends inside a quote", s)
+	case value:
+		if trailing >= 0 {
+			out = out[:trailing]
+		}
+	}
+	return string(out)
 }
 
-// The admin password reaches the server exactly as typed: server.env writes
-// it double-quoted, escaped for systemd's own reading of the file.
+// The model reads what systemd reads: the cases its env-file tests and the
+// v247 change pin.
+func TestSystemdEnvValueModel(t *testing.T) {
+	for _, c := range []struct {
+		in, v241, v247 string
+	}{
+		{`plain`, `plain`, `plain`},
+		{`  a b  `, `a b`, `a b`},
+		{`a\b`, `ab`, `ab`},
+		{`'a\b '`, `a\b `, `a\b `},
+		{`"a\$b"`, `a\$b`, `a$b`},
+		{`"a\"b"`, `a"b`, `a"b`},
+		{`'it'"'"'s'`, `it's`, `it's`},
+	} {
+		if got := systemdEnvValue(t, c.in, false); got != c.v241 {
+			t.Errorf("v241 reads %s as %q, want %q", c.in, got, c.v241)
+		}
+		if got := systemdEnvValue(t, c.in, true); got != c.v247 {
+			t.Errorf("v247 reads %s as %q, want %q", c.in, got, c.v247)
+		}
+	}
+}
+
+// The admin password reaches the server exactly as typed on every systemd
+// release the provisioner supports: server.env writes it single-quoted, the
+// one form every release reads literally.
 func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
 	start := strings.Index(Script, "env_quote() {")
 	end := strings.Index(Script[start:], "\n}\n")
@@ -974,15 +1058,18 @@ func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
 		t.Fatal("server.env does not write the password through env_quote")
 	}
 	for _, pw := range []string{
-		"plain", `a\b"c `, `trailing\`, ` spaced `, `'single`, `"double`,
+		"plain", "a$$b", `a\b`, `a"b`, "trailing ", `a\b"c `, `trailing\`, ` spaced `,
+		`'single`, `it's`, `''`, `end'`, `"double`, `'"'"'`,
 		"dollar$HOME and ${X}", "back`tick`", `\\\\`, "tab\there", "Zx9!@#%^&*()-_=+[]{};:,.<>/?|~",
 	} {
 		out, err := exec.Command("sh", "-c", fn+`env_quote "$1"`, "sh", pw).Output()
 		if err != nil {
 			t.Fatalf("env_quote %q: %v", pw, err)
 		}
-		if got := systemdDoubleQuoted(t, string(out)); got != pw {
-			t.Errorf("env_quote %q -> %s, which systemd reads as %q", pw, out, got)
+		for _, v247 := range []bool{false, true} {
+			if got := systemdEnvValue(t, string(out), v247); got != pw {
+				t.Errorf("env_quote %q -> %s, which systemd (v247+: %v) reads as %q", pw, out, v247, got)
+			}
 		}
 	}
 }
@@ -1056,6 +1143,43 @@ func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
 	}
 }
 
+// A staged binary that is fine but cannot be copied for verification (a
+// full disk) is consumed and logged as such, not as a refused file.
+func TestTheUpdaterNamesACopyThatFailed(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"bin", "update", "tools"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// GNU stat's -c %s, which the updater reads sizes with, and a cp that
+	// fails as on a full disk.
+	tools := map[string]string{
+		"stat": "#!/bin/sh\n[ \"$1\" = -c ] || exit 1\nwc -c < \"$3\" | tr -d ' '\n",
+		"cp":   "#!/bin/sh\necho 'cp: No space left on device' >&2\nexit 1\n",
+	}
+	for name, body := range tools {
+		if err := os.WriteFile(filepath.Join(dir, "tools", name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "update", "staged.bin"), []byte("\x7fELF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", updaterScript(t, dir))
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "tools")+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the updater failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "could not be copied") || strings.Contains(string(out), "not a regular file") {
+		t.Errorf("the updater gave the wrong reason:\n%s", out)
+	}
+	if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) != 0 {
+		t.Errorf("the staging directory still holds %v", left)
+	}
+}
+
 // bind_cap_bounded reads bit 10 of CapBnd, CAP_NET_BIND_SERVICE, from the
 // status file, whatever the length of the mask.
 func TestBindCapBoundedReadsBit10(t *testing.T) {
@@ -1090,4 +1214,92 @@ func TestBindCapBoundedReadsBit10(t *testing.T) {
 	if exec.Command("sh", "-c", fn+"bind_cap_bounded").Run() == nil {
 		t.Error("a status without CapBnd reads as bounded")
 	}
+}
+
+// A re-provision that moves the service to another user and then fails its
+// health check puts the previous unit back and re-owns the data directory to
+// the user that unit runs as, so the restored binary serves as it did.
+func TestTheRollbackRestoresTheUnitAndItsUser(t *testing.T) {
+	start := strings.Index(Script, "keep_unit() {")
+	end := strings.Index(Script[start:], "\nrestore_unit() {")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh has no keep_unit/restore_unit")
+	}
+	tail := strings.Index(Script[start+end+1:], "\n}\n")
+	fns := Script[start : start+end+1+tail+3]
+	rollback := strings.Index(Script, "rolling back to the previous binary")
+	if rollback < 0 || !strings.Contains(Script[rollback:], "restore_unit") {
+		t.Fatal("the health rollback does not restore the unit")
+	}
+	if strings.Index(Script, "\nkeep_unit\n") > strings.Index(Script, `cat > "$UNIT"`) {
+		t.Fatal("the unit is kept after it is rewritten")
+	}
+
+	run := func(t *testing.T, oldUnit, newUser string) (unit, calls string) {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		if err := os.Mkdir(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		log := filepath.Join(dir, "calls")
+		for _, tool := range []string{"chown", "systemctl"} {
+			stub := "#!/bin/sh\necho " + tool + " \"$@\" >> " + log + "\n"
+			if err := os.WriteFile(filepath.Join(bin, tool), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		unitPath := filepath.Join(dir, "hyperdrop.service")
+		if oldUnit != "" {
+			if err := os.WriteFile(unitPath, []byte(oldUnit), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := fns + `keep_unit
+printf '[Service]\nUser=%s\n' "$svc_user" > "$UNIT"
+restore_unit
+`
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
+			"UNIT="+unitPath, "DATA_DIR="+filepath.Join(dir, "data"), "svc_user="+newUser)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		got, err := os.ReadFile(unitPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := os.ReadFile(log)
+		if _, err := os.Stat(unitPath + ".old"); err == nil {
+			t.Error("the kept unit outlived the restore")
+		}
+		return string(got), strings.ReplaceAll(string(c), filepath.Join(dir, "data"), "DATA")
+	}
+
+	t.Run("root to the service user", func(t *testing.T) {
+		unit, calls := run(t, "[Service]\nUser=root\nExecStart=/old\n", "hyperdrop")
+		if unit != "[Service]\nUser=root\nExecStart=/old\n" {
+			t.Errorf("unit after the rollback:\n%s", unit)
+		}
+		if !strings.Contains(calls, "chown -R root DATA\n") || !strings.Contains(calls, "systemctl daemon-reload\n") {
+			t.Errorf("calls:\n%s", calls)
+		}
+	})
+	t.Run("the service user to root", func(t *testing.T) {
+		_, calls := run(t, "[Service]\nUser=hyperdrop\n", "root")
+		if !strings.Contains(calls, "chown -R hyperdrop DATA\n") {
+			t.Errorf("calls:\n%s", calls)
+		}
+	})
+	t.Run("the same user", func(t *testing.T) {
+		_, calls := run(t, "[Service]\nUser=hyperdrop\n", "hyperdrop")
+		if strings.Contains(calls, "chown") || !strings.Contains(calls, "systemctl daemon-reload\n") {
+			t.Errorf("calls:\n%s", calls)
+		}
+	})
+	t.Run("a first install", func(t *testing.T) {
+		unit, calls := run(t, "", "hyperdrop")
+		if unit != "[Service]\nUser=hyperdrop\n" || calls != "" {
+			t.Errorf("a first install's unit was touched: %q, calls %q", unit, calls)
+		}
+	})
 }

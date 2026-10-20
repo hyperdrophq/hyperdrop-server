@@ -21,8 +21,12 @@ import (
 //
 // Only time spent INSIDE Read counts. A handler that pauses between reads
 // (writing to a slow disk, relaying a live share to a slow viewer) spends
-// none of the client's budget, and a client held back by flow control is
-// not being waited on either.
+// none of the client's budget, and a client held back by its own stream's
+// flow control is not being waited on either. On HTTP/2 the connection's
+// window is shared, though, and the server returns it only as handlers
+// read: streams whose handlers paused (live relays to paused visitors) hold
+// up to h2StreamWindow each, and a stream on the same connection starved by
+// them waits inside Read and runs down its budget like a stalled client.
 //
 // Nothing sets a connection deadline while a body is healthy: a Read that
 // overruns is aborted by setting the read deadline into the past through

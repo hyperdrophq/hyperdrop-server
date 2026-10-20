@@ -6,20 +6,22 @@ import (
 	"time"
 )
 
-// waitServing reports whether url answers 200 before the deadline, probing
-// every interval. It is the boot self-check's engine: run against the
-// server's own plain-HTTP health route so a process that starts but cannot
-// serve exits nonzero instead of sitting active-but-broken, which is the
-// state the updater's rollback cannot see.
-func waitServing(url string, deadline, interval time.Duration) bool {
+// waitServing reports whether any of urls answers 200 before the deadline,
+// probing each every interval. It is the boot self-check's engine: run
+// against the server's own plain-HTTP health route so a process that starts
+// but cannot serve exits nonzero instead of sitting active-but-broken, which
+// is the state the updater's rollback cannot see.
+func waitServing(deadline, interval time.Duration, urls ...string) bool {
 	client := &http.Client{Timeout: 2 * time.Second}
 	end := time.Now().Add(deadline)
 	for {
-		resp, err := client.Get(url)
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return true
+		for _, url := range urls {
+			resp, err := client.Get(url)
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return true
+				}
 			}
 		}
 		if time.Now().After(end) {
@@ -29,20 +31,28 @@ func waitServing(url string, deadline, interval time.Duration) bool {
 	}
 }
 
-// selfCheckURL is the health URL the boot self-check dials for the plain-HTTP
-// listen address addr: the listener's own host, or loopback when addr names
-// none or the unspecified address, since a server bound to one address
-// refuses a dial to any other. ok is false for an address without a port.
-func selfCheckURL(addr string) (url string, ok bool) {
+// selfCheckURLs are the health URLs the boot self-check dials for the
+// plain-HTTP listen address addr: the listener's own host, since a server
+// bound to one address refuses a dial to any other, or loopback when addr
+// names none or the unspecified address. A wildcard listener accepts
+// whichever loopback the box has: [::] is dual-stack unless the kernel binds
+// IPv6 sockets to IPv6 alone, and a container with IPv6 disabled has no ::1,
+// so it is dialled at 127.0.0.1 and then at ::1, and passes on either. ok is
+// false for an address without a port.
+func selfCheckURLs(addr string) (urls []string, ok bool) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || port == "" {
-		return "", false
+		return nil, false
 	}
+	hosts := []string{host}
 	switch ip := net.ParseIP(host); {
 	case host == "" || (ip != nil && ip.To4() != nil && ip.IsUnspecified()):
-		host = "127.0.0.1"
+		hosts = []string{"127.0.0.1"}
 	case ip != nil && ip.IsUnspecified():
-		host = "::1"
+		hosts = []string{"127.0.0.1", "::1"}
 	}
-	return "http://" + net.JoinHostPort(host, port) + "/api/health", true
+	for _, h := range hosts {
+		urls = append(urls, "http://"+net.JoinHostPort(h, port)+"/api/health")
+	}
+	return urls, true
 }

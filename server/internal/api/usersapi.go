@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -316,9 +317,12 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if err := h.revokeLateSources(u, s); err != nil {
-		writeRefusal(w, err)
-		return
+	// The edit is committed from here on, and the answer reports it: a
+	// generated password exists nowhere else, so nothing after this point
+	// may turn the answer into an error. The second revoke pass and the
+	// invite are logged when they fail; the answer then carries no invite.
+	if err := h.revokeLateSources(name, s); err != nil {
+		log.Printf("users: %s: second revoke pass: %v", name, err)
 	}
 	out := map[string]any{"user": h.toUserOut(u)}
 	if req.ResetPassword {
@@ -329,8 +333,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	// the invite it replaces.
 	if req.ResetPassword || req.Password != "" {
 		if err := h.mintInviteInto(out, name); err != nil {
-			writeRefusal(w, err)
-			return
+			log.Printf("users: %s: minting the invite: %v", name, err)
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

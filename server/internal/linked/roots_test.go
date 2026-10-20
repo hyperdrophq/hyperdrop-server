@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -133,5 +134,20 @@ func TestFromEnvSplitsOnColons(t *testing.T) {
 	r2, _ := FromEnv(func(string) string { return "" })
 	if r2.Enabled() {
 		t.Fatal("empty env enabled")
+	}
+}
+
+// A hidden path is held to what Walk can list: clean and local, with a
+// backslash an ordinary byte.
+func TestValidHide(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"a.jpg": true, `a\b.jpg`: true, "dir/a.jpg": true, `..\x`: true,
+		"": false, ".": false, "..": false, "../a": false, "/a": false, "a/": false,
+		"a//b": false, "a/./b": false, "a/../b": false, "a\x00b": false,
+		strings.Repeat("a", 256): false,
+	} {
+		if got := ValidHide(rel); got != want {
+			t.Errorf("ValidHide(%q) = %v, want %v", rel, got, want)
+		}
 	}
 }

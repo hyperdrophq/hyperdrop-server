@@ -296,7 +296,11 @@ func (h *handler) sourceNameRefusal(v shareView, rel string) error {
 	if !v.Linked() {
 		return nil
 	}
-	return h.sourceSpecNameRefusal(h.dbSpecs(v.Share), v.Prefixed(), rel)
+	specs, err := h.dbSpecs(v.Share)
+	if err != nil {
+		return err
+	}
+	return h.sourceSpecNameRefusal(specs, v.Prefixed(), rel)
 }
 
 // sourceSpecNameRefusal is sourceNameRefusal over specs a caller composed

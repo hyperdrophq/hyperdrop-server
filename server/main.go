@@ -1099,8 +1099,12 @@ func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string,
 //
 // A seed file is removed once EnsureAdmin succeeds, so the password never
 // enters this process's environment and does not outlive the first boot on
-// disk; a volume that already has an administrator says so in the log,
-// because a password typed into a reinstall over kept data changes nothing.
+// disk. A volume that already has an administrator never reads the seed: it
+// says so in the log, because a password typed into a reinstall over kept
+// data changes nothing, and removes it, so a seed it cannot read (a
+// directory, a file another user owns) never stops a boot that does not
+// need it. Only a volume with no administrator yet fails on a seed it cannot
+// read, since that password is the one it would be created with.
 // The variable is unset either way, which keeps it out of every later
 // os.Getenv and of anything this process starts; the copy the kernel shows in
 // /proc/<pid>/environ is the one passed at exec, and it stays.
@@ -1108,6 +1112,21 @@ func seedAdmin(db *metadb.DB) error {
 	defer os.Unsetenv("HYPERDROP_ADMIN_PASSWORD")
 	password := os.Getenv("HYPERDROP_ADMIN_PASSWORD")
 	seed := os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")
+	admins, err := db.AdminNames()
+	if err != nil {
+		return err
+	}
+	if len(admins) > 0 {
+		if seed != "" {
+			if _, err := os.Lstat(seed); err == nil {
+				log.Printf("admin bootstrap: %s is ignored: this volume already has an administrator, whose password is unchanged", seed)
+				if err := os.Remove(seed); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					log.Printf("admin bootstrap: removing %s: %v", seed, err)
+				}
+			}
+		}
+		return nil
+	}
 	fromFile := false
 	if seed != "" {
 		b, err := os.ReadFile(seed)
@@ -1118,17 +1137,10 @@ func seedAdmin(db *metadb.DB) error {
 			return fmt.Errorf("reading the admin password seed: %w", err)
 		}
 	}
-	admins, err := db.AdminNames()
-	if err != nil {
-		return err
-	}
 	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), password); err != nil {
 		return err
 	}
 	if fromFile {
-		if len(admins) > 0 && password != "" {
-			log.Printf("admin bootstrap: %s is ignored: this volume already has an administrator, whose password is unchanged", seed)
-		}
 		if err := os.Remove(seed); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("admin bootstrap: removing %s: %v", seed, err)
 		}
@@ -1181,11 +1193,11 @@ func httpsTLSConfig(base *tls.Config, getCertificate func(*tls.ClientHelloInfo) 
 // state into a visible unit failure instead. The window is generous because
 // a big store's startup scan is real work, not a wedge.
 func bootSelfCheck(addr string) {
-	url, ok := selfCheckURL(addr)
+	urls, ok := selfCheckURLs(addr)
 	if !ok {
 		return
 	}
-	if !waitServing(url, time.Minute, time.Second) {
+	if !waitServing(time.Minute, time.Second, urls...) {
 		log.Fatal("boot self-check: /api/health never answered; exiting so systemd (and the updater's rollback) can see the failure")
 	}
 }
