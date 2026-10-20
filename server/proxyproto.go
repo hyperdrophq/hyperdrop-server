@@ -24,7 +24,7 @@ import (
 //     forgot send-proxy-v2 fails loudly rather than forwarding raw TCP, in
 //     which a client's OWN leading header would be believed;
 //   - any other peer: a header refuses the connection, and a connection
-//     without one is served exactly as before.
+//     without one is served as an ordinary TLS connection.
 //
 // Nothing is trusted implicitly, loopback included: an on-box forwarder
 // (SSH tunnel, docker-proxy, a proxy without send-proxy) would otherwise let

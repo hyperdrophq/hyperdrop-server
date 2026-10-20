@@ -1,12 +1,18 @@
 // hyperdrop-server: minimal self-hosted file share server.
 //
-// TLS modes:
-//   - HYPERDROP_IP set to a public IPv4: HTTPS on :443 with automatic
-//     Let's Encrypt certificates (45 days for the domain, 160 h for the IP,
-//     the only lifetime Let's Encrypt issues an IP address under); :80 serves
-//     the ACME HTTP-01 challenge, /api/health, and a redirect to https.
-//   - otherwise: plain HTTP on HYPERDROP_HTTP_ADDR (default :80): private
-//     or LAN installs, or behind a TLS-terminating proxy.
+// A server has a domain (HYPERDROP_DOMAIN, or a free name from
+// HYPERDROP_DDNS_NAME) and serves it over HTTPS on HYPERDROP_HTTPS_ADDR
+// (default :443) with automatic Let's Encrypt certificates, one covering the
+// domain and its files.<domain> origin. HYPERDROP_HTTP_ADDR (default :80)
+// serves the ACME HTTP-01 challenge, /api/health and a redirect to https. Its
+// three modes (resolveBoot):
+//   - public IP: HYPERDROP_IP is this box's public IPv4, which also gets a
+//     certificate of its own (160 h, the only lifetime Let's Encrypt issues
+//     an IP address under; the domain's is 45 days);
+//   - behind NAT: HYPERDROP_BEHIND_NAT=1 and no HYPERDROP_IP, a router
+//     forwarding 443 (and 80) here, as on a NAS;
+//   - development: HYPERDROP_ALLOW_PRIVATE=1 and no domain, plain HTTP on
+//     HYPERDROP_HTTP_ADDR with both origins collapsed onto one.
 //
 // Storage: a SQLite database of rows beside the bytes on the local
 // filesystem (HYPERDROP_DATA). Accounts are rows too (login-minted bearer
@@ -648,11 +654,11 @@ func main() {
 		log.Fatalf("opening the database at %s: %v", dataDir, err)
 	}
 	defer db.Close()
-	fs, err := sharefs.Open(dataDir)
+	store, err := sharefs.Open(dataDir)
 	if err != nil {
 		log.Fatalf("opening the data directory at %s: %v", dataDir, err)
 	}
-	fs.AbandonedWindow = bc.AbandonedWindow
+	store.AbandonedWindow = bc.AbandonedWindow
 	roots, err := linked.FromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("linked roots: %v", err)
@@ -671,13 +677,13 @@ func main() {
 	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
-	fs.ReservePercent = 10
+	store.ReservePercent = 10
 	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
 		pct, err := strconv.Atoi(v)
 		if err != nil || pct < 0 || pct > 90 {
 			log.Fatalf("HYPERDROP_DISK_RESERVE: invalid value %q (want 0-90)", v)
 		}
-		fs.ReservePercent = pct
+		store.ReservePercent = pct
 	}
 
 	// The boot pass lists shares/ once and removes what no row names, then
@@ -691,7 +697,7 @@ func main() {
 	for _, id := range ids {
 		known[id] = true
 	}
-	if removed, err := fs.Orphans(func(id string) bool { return known[id] }); err != nil {
+	if removed, err := store.Orphans(func(id string) bool { return known[id] }); err != nil {
 		log.Printf("boot pass: %v", err)
 	} else if removed > 0 {
 		log.Printf("boot pass: orphan share directories removed: %d", removed)
@@ -701,7 +707,7 @@ func main() {
 	// scheduled pass, and blocking the listener on it costs a minute of
 	// downtime per restart on a big volume. A pass that finds nothing to do
 	// logs nothing, so an idle server stays silent in the journal.
-	pass := &housekeep.Pass{DB: db, FS: fs, DataDir: dataDir}
+	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir}
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes (below, after NewServer).
@@ -742,13 +748,13 @@ func main() {
 	dom.BehindNAT = bc.BehindNAT
 	updater.Connected = func(string) error { return errors.New("certificate management is starting") }
 	updater.Domain = dom.Current
-	updater.ServerID = fs.ServerID
+	updater.ServerID = store.ServerID
 	// A desired free name is claimed before the domain is adopted, so the A
 	// pair exists by the time ACME goes looking for it. A refusal is logged
 	// and carried in GET /api/ddns: the server still boots and serves over
 	// its IP, it simply does not hold the name it was asked to.
 	if bc.DDNSName != "" && (dom.Current() == "" || domainName == ddns.FQDN(bc.DDNSName)) {
-		if err := bootTake(ctx, updater, bc.DDNSName, fs.ServerID(), bootTakeLimit); err != nil {
+		if err := bootTake(ctx, updater, bc.DDNSName, store.ServerID(), bootTakeLimit); err != nil {
 			log.Printf("ddns: taking %s: %v", ddns.FQDN(bc.DDNSName), err)
 		}
 	}
@@ -769,10 +775,11 @@ func main() {
 		}
 	}
 
-	// Set by the systemd unit provisioning writes. A server installed before
-	// the root-owned installer unit existed has no such directory, so the
-	// update route stays off and /api/health says so rather than accepting a
-	// binary nothing would ever install.
+	// Set by the systemd unit provisioning writes, beside the root-owned
+	// installer unit that watches it. Without it the binary belongs to a
+	// container image or a package manager, so the update route stays off and
+	// /api/health says so rather than accepting a binary nothing would ever
+	// install.
 	updateDir := os.Getenv("HYPERDROP_UPDATE_DIR")
 	// The port /api/local-addresses joins onto the server's private
 	// addresses. bc.HTTPSAddr is always host:port shaped (":443" default),
@@ -803,7 +810,7 @@ func main() {
 		}
 		releases = parsed
 	}
-	mux := api.NewServer(api.Backend{DB: db, FS: fs, Roots: roots}, version, dom, updater, api.Deployment{
+	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:   dataDir,
 		UpdateDir: updateDir,
 		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
@@ -823,7 +830,7 @@ func main() {
 	// wait: every read already treats such a copy as absent. It stops
 	// between batches at shutdown.
 	go func() {
-		cleared, err := api.SweepSealed(ctx, db, fs.Secret())
+		cleared, err := api.SweepSealed(ctx, db, store.Secret())
 		if cleared > 0 {
 			log.Printf("sealed passwords: cleared %d stale", cleared)
 		}
@@ -908,7 +915,7 @@ func main() {
 			defer probeMu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, fs.ServerID(), dom)
+			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, store.ServerID(), dom)
 		}
 	}
 
@@ -1174,7 +1181,7 @@ type serverRun struct {
 // graceful Shutdown. The grace is 5 s, not the watch timeout: long-polls are
 // woken by drain, resumable uploads pick up where they were cut, and holding
 // the listener longer is downtime for everyone during an update. A serve
-// error before that is fatal, as before.
+// error before that is fatal.
 func serveUntilShutdown(ctx context.Context, drain func(), servers ...serverRun) {
 	errc := make(chan error, len(servers))
 	for _, s := range servers {

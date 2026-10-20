@@ -30,9 +30,9 @@ func (s *bootstrapCertificateSelector) observe(ip string) {
 func (s *bootstrapCertificateSelector) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if hello.ServerName == "" {
 		if ip := s.publicIP.Load(); ip != nil {
-			copy := *hello
-			copy.ServerName = *ip
-			return s.getCertificate(&copy)
+			named := *hello
+			named.ServerName = *ip
+			return s.getCertificate(&named)
 		}
 	}
 	return s.getCertificate(hello)
