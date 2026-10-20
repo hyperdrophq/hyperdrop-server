@@ -1363,9 +1363,9 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 }
 
 // commitUpload commits a sequentially staged part of size bytes (see commitWith).
-func (h *handler) commitUpload(id, rel string, size int64, session string, anonymous bool) (metadb.File, error) {
-	return h.commitWith(id, rel, session, anonymous, func(record sharefs.Record) (sharefs.Committed, error) {
-		return h.fs.Commit(id, rel, size, record)
+func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, error) {
+	return h.commitWith(in, func(record sharefs.Record) (sharefs.Committed, error) {
+		return h.fs.Commit(in.ShareID, in.Path, size, record)
 	})
 }
 
@@ -1378,14 +1378,16 @@ func (h *handler) commitUpload(id, rel string, size int64, session string, anony
 // committed row naming bytes that are not there. A row the database refuses
 // (quota, cap, a closed inbox) takes its bytes with it, and the file layer
 // puts back what the path held, so a refused overwrite leaves the previous
-// version served as it was.
-func (h *handler) commitWith(id, rel, session string, anonymous bool, commit func(sharefs.Record) (sharefs.Committed, error)) (metadb.File, error) {
+// version served as it was. in names the path and who is committing; the
+// staged part fills in what the bytes are.
+func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) (sharefs.Committed, error)) (metadb.File, error) {
+	id, rel := in.ShareID, in.Path
 	var f metadb.File
 	refused := false
 	c, err := commit(func(c sharefs.Committed) error {
+		in.Size, in.SHA256, in.Mime = c.Size, c.SHA256, c.Mime
 		var err error
-		f, err = h.db.CommitFile(metadb.CommitInput{ShareID: id, Path: rel, Size: c.Size, SHA256: c.SHA256,
-			Mime: c.Mime, UploadSession: session, Anonymous: anonymous})
+		f, err = h.db.CommitFile(in)
 		refused = err != nil
 		return err
 	})
@@ -1506,7 +1508,8 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	// finish commits the complete upload of size bytes, applies ?replaces=
 	// or ?replaceAll=1, and answers 201.
 	finish := func(size int64) {
-		entry, err := h.commitUpload(id, rel, size, session, false)
+		entry, err := h.commitUpload(metadb.CommitInput{ShareID: id, Path: rel, UploadSession: session,
+			Replacing: replaces != "" || replaceAll}, size)
 		if err != nil {
 			withdraw()
 			writeRefusal(w, err)

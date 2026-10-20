@@ -244,7 +244,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	// The caps above are advisory: two admitted uploads can race past them
 	// together. CommitFile is where the link's byte and file caps, and the
 	// owner's quota, are decided, inside the writing transaction.
-	f, err := h.commitUpload(v.ID, chosen, r.ContentLength, by, true)
+	f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: chosen, UploadSession: by, Anonymous: true}, r.ContentLength)
 	if err != nil {
 		// A one-shot body has no resume state: whatever stayed staged goes
 		// with the row, or it would sit outside every cap and sweep.

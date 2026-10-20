@@ -62,3 +62,29 @@ func TestInboxFileCountIsBoundedWithoutACapOfItsOwn(t *testing.T) {
 		t.Fatal("InboxFileCap does not take the lower of the two")
 	}
 }
+
+// A text share's one-file rule holds inside the commit: of two different
+// paths arriving at once, the second to commit is refused, while a replace
+// (which takes the first file's place) commits beside it.
+func TestATextShareCommitsOneFile(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "note", Owner: "alice", Text: true})
+	for _, p := range []string{"a.txt", "b.txt"} {
+		if _, err := db.DeclareFile(sh.ID, p, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "a.txt", Size: 1}); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "b.txt", Size: 1}); !errors.Is(err, ErrTextShare) {
+		t.Fatalf("second path = %v, want ErrTextShare", err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "a.txt", Size: 2}); err != nil {
+		t.Fatalf("the one file's overwrite: %v", err)
+	}
+	if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: "c.txt", Size: 1, Replacing: true}); err != nil {
+		t.Fatalf("a replacing upload: %v", err)
+	}
+}

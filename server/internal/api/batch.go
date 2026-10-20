@@ -6,6 +6,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // Batched upload: many small files in ONE request, as a tar stream.
@@ -131,7 +133,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			writeBatchResult(w, committed, entryRefusal(hdr.Name, err))
 			return
 		}
-		f, err := h.commitUpload(v.ID, hdr.Name, hdr.Size, "", false)
+		f, err := h.commitUpload(metadb.CommitInput{ShareID: v.ID, Path: hdr.Name}, hdr.Size)
 		if err != nil {
 			h.fs.Discard(v.ID, hdr.Name)
 			withdraw()

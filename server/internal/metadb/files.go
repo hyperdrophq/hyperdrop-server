@@ -13,13 +13,16 @@ import (
 
 // CommitInput is what sharefs.Commit learned about the staged bytes plus who
 // is committing. Anonymous marks the public inbox PUT, which is capped by
-// the share's own limits as well as the owner's.
+// the share's own limits as well as the owner's. Replacing marks an upload
+// that takes another file's place once it commits (?replaces=,
+// ?replaceAll=1), the one way a text share's file changes.
 type CommitInput struct {
 	ShareID, Path string
 	Size          int64
 	SHA256, Mime  string
 	UploadSession string
 	Anonymous     bool
+	Replacing     bool
 }
 
 // shareHead is the part of a share the write paths consult before touching files.
@@ -204,6 +207,18 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		}
 		if err := checkLimits(tx, h, in, oldSize, newPath || old.Pending); err != nil {
 			return err
+		}
+		// A text share holds one file. The upload paths refuse a second
+		// against a snapshot; this holds against two arriving at once.
+		if h.text && !in.Replacing && (newPath || old.Pending) {
+			var other bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM files WHERE share_id = ? AND path <> ? AND pending = 0)`,
+				in.ShareID, in.Path).Scan(&other); err != nil {
+				return err
+			}
+			if other {
+				return ErrTextShare
+			}
 		}
 		now := time.Now()
 		ns := toNS(now)
