@@ -969,7 +969,7 @@ func (u shareUpdate) options(name, passwordHash string,
 		}
 		return o, nil
 	}
-	applyAt := now.Add(time.Duration(u.ApplyInSeconds) * time.Second)
+	applyAt := afterSeconds(now, u.ApplyInSeconds)
 	var actions []metadb.Scheduled
 	if u.Password != nil {
 		actions = append(actions, metadb.Scheduled{Kind: metadb.ScheduledPassword,

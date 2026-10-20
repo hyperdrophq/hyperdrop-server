@@ -413,6 +413,18 @@ func expiryAt(now time.Time, secs int64) *time.Time {
 	if secs <= 0 {
 		return nil
 	}
-	exp := now.Add(time.Duration(secs) * time.Second).UTC().Truncate(time.Second)
+	exp := afterSeconds(now, secs).UTC().Truncate(time.Second)
 	return &exp
+}
+
+// maxRequestSeconds bounds a span a request gives in seconds (an expiry, a
+// scheduled change): a century, past any share's life. A larger count would
+// overflow time.Duration and land in the past, expiring a share, or
+// applying a scheduled change, at once.
+const maxRequestSeconds = 100 * 365 * 24 * 60 * 60
+
+// afterSeconds is the moment secs seconds after now, secs capped at
+// maxRequestSeconds.
+func afterSeconds(now time.Time, secs int64) time.Time {
+	return now.Add(time.Duration(min(secs, maxRequestSeconds)) * time.Second)
 }
