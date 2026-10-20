@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 
 	"hyperdrop/server/internal/ddns"
@@ -48,12 +47,7 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 		Name    string `json:"name"`
 		Replace bool   `json:"replace,omitempty"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 1<<16, &req) {
 		return
 	}
 	if !ddns.ValidName(req.Name) {

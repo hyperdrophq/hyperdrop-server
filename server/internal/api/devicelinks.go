@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"time"
@@ -54,6 +55,16 @@ func writeDeviceTooNew(w http.ResponseWriter) {
 		"This device signed in less than a day ago. Sign other devices out, or sign in a phone, from a device that has been signed in longer.")
 }
 
+// linkAddrMark is what a device link keeps of a request's address: an HMAC
+// under the volume secret, which a copy of the database alone cannot turn
+// back into the address, of the address as the lockout keys it (an IPv6
+// address by its /64), so a phone on the desktop's IPv6 network claims from
+// the same network.
+func (h *handler) linkAddrMark(r *http.Request) string {
+	m := h.visitorHash("device-link-addr", addrKey(clientIP(r)))
+	return hex.EncodeToString(m[:])
+}
+
 // deviceLinkOut is a minted or renewed link: its raw secret is answered here
 // once and never again.
 type deviceLinkOut struct {
@@ -86,7 +97,7 @@ func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	link, secret, err := h.db.MintDeviceLink(reqUser(r).Username, tok.ID, clientIP(r), time.Now())
+	link, secret, err := h.db.MintDeviceLink(reqUser(r).Username, tok.ID, h.linkAddrMark(r), time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -159,9 +170,9 @@ func (h *handler) denyDeviceLink(w http.ResponseWriter, r *http.Request) {
 // credential and the claim's poll secret the poll's. Both share the login
 // lockout like spendInvite: a locked-out address is refused before any
 // lookup, every unknown or malformed secret counts as a wrong password
-// does, and only a poll that collects a token clears the address. A pending
-// poll counts nothing either way, so a phone waiting on its owner is never
-// locked out by its own polling.
+// does, and only a poll that collects a token clears the address's guessed
+// secrets. A pending poll counts nothing either way, so a phone waiting on
+// its owner is never locked out by its own polling.
 
 // wellFormedLinkSecret reports whether s is 32 bytes of unpadded base64url,
 // the shape of every secret and poll secret the server mints.
@@ -172,24 +183,27 @@ func wellFormedLinkSecret(s string) bool {
 
 // refuseDeviceLink answers device-link-invalid and counts the failure on
 // the login lockout, answering 429 instead once the address is locked out.
-func (h *handler) refuseDeviceLink(w http.ResponseWriter, ip string, now time.Time) {
-	if _, blocked := h.limits.login.failed(ip, now); blocked {
-		writeLoginLockedOut(w)
-		return
+func refuseDeviceLink(w http.ResponseWriter, att *pwAttempt) {
+	if !lockedOutBy(w, att, deviceLinkTarget, writeLoginLockedOut) {
+		writeRefusal(w, metadb.ErrDeviceLinkInvalid)
 	}
-	writeRefusal(w, metadb.ErrDeviceLinkInvalid)
 }
+
+// deviceLinkTarget is what a guessed device-link secret is aimed at on the
+// login lockout.
+const deviceLinkTarget = "device-link"
 
 // claimDeviceLink is a phone presenting the secret it scanned. The platform
 // the desktop shows is the request's X-HyperDrop-Client system; the answer
 // carries the number the phone displays for its owner to type on the
 // desktop, and the claim id and poll secret the phone polls with.
 func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
-	ip, now := clientIP(r), time.Now()
-	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-		writeLoginLockedOut(w)
+	now := time.Now()
+	att, ok := h.admitLogin(w, r, now)
+	if !ok {
 		return
 	}
+	defer att.abandon()
 	var req struct {
 		Secret string `json:"secret"`
 		// Label names the phone on the desktop and in the token list.
@@ -199,14 +213,14 @@ func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !wellFormedLinkSecret(req.Secret) {
-		h.refuseDeviceLink(w, ip, now)
+		refuseDeviceLink(w, att)
 		return
 	}
 	platform := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client")).Platform
-	claim, err := h.db.ClaimDeviceLink(req.Secret, req.Label, platform, ip, now)
+	claim, err := h.db.ClaimDeviceLink(req.Secret, req.Label, platform, h.linkAddrMark(r), now)
 	switch {
 	case errors.Is(err, metadb.ErrDeviceLinkInvalid):
-		h.refuseDeviceLink(w, ip, now)
+		refuseDeviceLink(w, att)
 		return
 	case err != nil:
 		writeRefusal(w, err)
@@ -225,11 +239,12 @@ func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 // the claim waits for approval, then once the device token, answered as a
 // login answers it.
 func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
-	ip, now := clientIP(r), time.Now()
-	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-		writeLoginLockedOut(w)
+	now := time.Now()
+	att, ok := h.admitLogin(w, r, now)
+	if !ok {
 		return
 	}
+	defer att.abandon()
 	var req struct {
 		ClaimID    string `json:"claimId"`
 		PollSecret string `json:"pollSecret"`
@@ -238,13 +253,13 @@ func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ClaimID == "" || !wellFormedLinkSecret(req.PollSecret) {
-		h.refuseDeviceLink(w, ip, now)
+		refuseDeviceLink(w, att)
 		return
 	}
 	u, token, pending, err := h.db.SpendDeviceLink(req.ClaimID, req.PollSecret, now)
 	switch {
 	case errors.Is(err, metadb.ErrDeviceLinkInvalid):
-		h.refuseDeviceLink(w, ip, now)
+		refuseDeviceLink(w, att)
 		return
 	case err != nil:
 		writeRefusal(w, err)
@@ -253,6 +268,6 @@ func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, struct{}{})
 		return
 	}
-	h.limits.login.success(ip)
+	att.succeeded(deviceLinkTarget)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }

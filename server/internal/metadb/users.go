@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -62,6 +64,10 @@ type Settings struct {
 	ClearAccountExpiry bool
 	SourceRoots        *[]string
 	Role               *string
+	// Password sets a new password, which signs out every device and clears
+	// the account's invite (setPassword), in the transaction that applies
+	// the rest, so an edit that cannot set it changes nothing.
+	Password *string
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
@@ -89,6 +95,9 @@ func TokenHash(raw string) string {
 const userCols = `username, password_hash, role, created_at, disabled, account_expires_at,
 	quota_bytes, no_embed, totp_secret, totp_confirmed_at, totp_last_step`
 
+// tokensOf is the rest of scanUser's token query, after the columns.
+const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id`
+
 // scanUser reads one users row and its child rows. Runs inside the caller's tx.
 func scanUser(tx *sql.Tx, name string) (User, error) {
 	var u User
@@ -115,17 +124,13 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	if u.SourceRoots, err = scanStrings(rows); err != nil {
 		return User{}, err
 	}
-	// A volume opened as is may predate via_token, which only the serving
-	// open adds; its tokens then have no approver.
-	viaCol := `NULL`
-	var hasVia int
-	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('tokens') WHERE name = 'via_token'`).Scan(&hasVia); err != nil {
-		return User{}, err
+	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, via_token`+tokensOf, name)
+	if err != nil && strings.Contains(err.Error(), "no such column: via_token") {
+		// A volume opened as is may predate via_token, which only the
+		// serving open adds; its tokens then have no approver. The serving
+		// path never meets this, so it pays for no schema probe.
+		rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, NULL`+tokensOf, name)
 	}
-	if hasVia > 0 {
-		viaCol = `via_token`
-	}
-	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, `+viaCol+` FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
 	if err != nil {
 		return User{}, err
 	}
@@ -154,8 +159,68 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	return u, nil
 }
 
-// applySettings writes the pointer fields of s onto the row. Runs inside tx.
+// ErrLastAdmin is an edit or a delete that would leave the server with no
+// admin able to sign in, or that takes away the last admin whose access has
+// no end date.
+var ErrLastAdmin = errors.New("this would leave the server without an active administrator")
+
+// adminStanding counts the admins other than except that are active at now
+// and, of those, the ones whose access never expires.
+func adminStanding(tx *sql.Tx, now time.Time, except string) (c adminCount, err error) {
+	err = tx.QueryRow(`SELECT count(*), coalesce(sum(account_expires_at IS NULL), 0) FROM users
+		WHERE role = ? AND disabled = 0 AND (account_expires_at IS NULL OR account_expires_at > ?) AND username <> ?`,
+		RoleAdmin, toNS(now), except).Scan(&c.active, &c.lasting)
+	return
+}
+
+// adminCount is adminStanding's answer: the active admins, and how many of
+// them never expire.
+type adminCount struct{ active, lasting int }
+
+// leftWithoutAdmin is the verdict on an account change: it took away the
+// last active admin, or the last admin that never expires. A change that
+// moves neither count to zero is allowed, so an edit on a volume that
+// already holds no such admin is not blocked by it.
+func leftWithoutAdmin(before, after adminCount) error {
+	if (after.active == 0 && before.active > 0) || (after.lasting == 0 && before.lasting > 0) {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
+// keepsAnAdmin runs change inside tx and refuses it with ErrLastAdmin when it
+// takes the server's last admin away (leftWithoutAdmin): two admins expiring
+// each other, or demoting, suspending or deleting each other at once, each
+// pass the rule that keeps an admin from locking themselves out, and the
+// server would be left with no admin to undo it.
+func keepsAnAdmin(tx *sql.Tx, change func() error) error {
+	now := time.Now()
+	before, err := adminStanding(tx, now, "")
+	if err != nil {
+		return err
+	}
+	if err := change(); err != nil {
+		return err
+	}
+	after, err := adminStanding(tx, now, "")
+	if err != nil {
+		return err
+	}
+	return leftWithoutAdmin(before, after)
+}
+
+// applySettings writes the pointer fields of s onto an existing account's
+// row, refused with ErrLastAdmin when the edit would leave the server
+// without an admin (keepsAnAdmin). Runs inside tx.
 func applySettings(tx *sql.Tx, name string, s Settings) error {
+	if s.Role == nil && s.Disabled == nil && s.AccountExpiresAt == nil {
+		return writeSettings(tx, name, s)
+	}
+	return keepsAnAdmin(tx, func() error { return writeSettings(tx, name, s) })
+}
+
+// writeSettings writes the pointer fields of s onto the row. Runs inside tx.
+func writeSettings(tx *sql.Tx, name string, s Settings) error {
 	set := func(col string, v any) error {
 		_, err := tx.Exec(`UPDATE users SET `+col+` = ? WHERE username = ?`, v, name)
 		return err
@@ -203,6 +268,9 @@ func applySettings(tx *sql.Tx, name string, s Settings) error {
 			}
 		}
 	}
+	if s.Password != nil {
+		return setPassword(tx, name, *s.Password, true)
+	}
 	return nil
 }
 
@@ -226,7 +294,7 @@ func createUser(tx *sql.Tx, name, password, role string, s Settings) (User, erro
 		name, string(hash), role, toNS(secs(time.Now()))); err != nil {
 		return User{}, err
 	}
-	if err := applySettings(tx, name, s); err != nil {
+	if err := writeSettings(tx, name, s); err != nil {
 		return User{}, err
 	}
 	return scanUser(tx, name)
@@ -270,7 +338,8 @@ func (db *DB) UpdateUser(name string, s Settings) (User, error) {
 
 // DeleteUser removes an account and its tokens, roots and recovery codes.
 // An account that still owns shares answers ErrConflict: the caller deletes
-// the shares first, so an account can never vanish under its content.
+// the shares first, so an account can never vanish under its content. The
+// last admin answers ErrLastAdmin (keepsAnAdmin).
 func (db *DB) DeleteUser(name string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
@@ -283,8 +352,28 @@ func (db *DB) DeleteUser(name string) error {
 		if n > 0 {
 			return fmt.Errorf("%w: %s still owns %d share(s)", ErrConflict, name, n)
 		}
-		_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)
-		return err
+		return keepsAnAdmin(tx, func() error {
+			_, err := tx.Exec(`DELETE FROM users WHERE username = ?`, name)
+			return err
+		})
+	})
+}
+
+// DeleteKeepsAnAdmin answers ErrLastAdmin when deleting name would leave the
+// server without an admin, the question a caller asks before it removes
+// anything the account owns. DeleteUser asks it again in its own write.
+func (db *DB) DeleteKeepsAnAdmin(name string) error {
+	return db.read(func(tx *sql.Tx) error {
+		now := time.Now()
+		before, err := adminStanding(tx, now, "")
+		if err != nil {
+			return err
+		}
+		after, err := adminStanding(tx, now, name)
+		if err != nil {
+			return err
+		}
+		return leftWithoutAdmin(before, after)
 	})
 }
 
@@ -393,12 +482,17 @@ func setPassword(tx *sql.Tx, name, password string, revokeTokens bool) error {
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("hyperdrop-timing-dummy"), BcryptCost)
 
 // Authenticate checks a password. An unknown name still costs one bcrypt
-// compare so timing does not reveal which names exist.
+// compare so timing does not reveal which names exist. Only a wrong password
+// or an unknown name is ErrBadCredentials: a database that cannot be read
+// answers its own error, so a fault is never counted or shown as a guess.
 func (db *DB) Authenticate(name, password string) (User, error) {
 	u, err := db.User(name)
-	if err != nil {
+	if errors.Is(err, ErrUserNotFound) {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return User{}, ErrBadCredentials
+	}
+	if err != nil {
+		return User{}, err
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
 		return User{}, ErrBadCredentials
@@ -417,19 +511,78 @@ func (db *DB) SetPasswordKeepingTokens(name, password string) error {
 	return db.write(func(tx *sql.Tx) error { return setPassword(tx, name, password, false) })
 }
 
+// MaxTokensPerAccount bounds an account's device tokens. Past it a mint
+// signs out the account's least recently used devices, so a loop of logins
+// cannot grow the database without bound or slow every request the account
+// makes, each of which reads all its tokens. A variable so a test can lower
+// it.
+var MaxTokensPerAccount = 200
+
+// MaxLabelBytes bounds a device label; a longer one is cut at a character
+// boundary.
+const MaxLabelBytes = 128
+
+// clampLabel cuts label to MaxLabelBytes without splitting a character.
+func clampLabel(label string) string {
+	if len(label) <= MaxLabelBytes {
+		return label
+	}
+	cut := MaxLabelBytes
+	for cut > 0 && !utf8.RuneStart(label[cut]) {
+		cut--
+	}
+	return label[:cut]
+}
+
 // insertToken stores a new device token and answers the raw credential, the
 // only moment it exists. The id is a global primary key, so it is wide enough
-// that two mints cannot collide.
-func insertToken(tx *sql.Tx, name, label string, now time.Time) (string, error) {
-	return insertTokenCreatedAt(tx, name, label, secs(now))
+// that two mints cannot collide. keep names tokens the account's trim must
+// not sign out (trimTokens).
+func insertToken(tx *sql.Tx, name, label string, now time.Time, keep ...string) (string, error) {
+	return insertTokenCreatedAt(tx, name, label, secs(now), keep...)
 }
 
 // insertTokenCreatedAt is insertToken recording createdAt verbatim.
-func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time) (string, error) {
-	raw := "hd_u_" + randomHex(32)
-	_, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
-		randomHex(8), name, TokenHash(raw), label, toNS(createdAt))
-	return raw, err
+func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time, keep ...string) (string, error) {
+	raw, id := "hd_u_"+randomHex(32), randomHex(8)
+	if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
+		id, name, TokenHash(raw), clampLabel(label), toNS(createdAt)); err != nil {
+		return "", err
+	}
+	return raw, trimTokens(tx, name, append(keep, id))
+}
+
+// trimTokens signs out the account's least recently used tokens past
+// MaxTokensPerAccount, never one keep names.
+func trimTokens(tx *sql.Tx, name string, keep []string) error {
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE username = ?`, name).Scan(&n); err != nil {
+		return err
+	}
+	if n <= MaxTokensPerAccount {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT id FROM tokens WHERE username = ? ORDER BY coalesce(last_used_at, created_at), id`, name)
+	if err != nil {
+		return err
+	}
+	ids, err := scanStrings(rows)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if n <= MaxTokensPerAccount {
+			break
+		}
+		if slices.Contains(keep, id) {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM tokens WHERE id = ?`, id); err != nil {
+			return err
+		}
+		n--
+	}
+	return nil
 }
 
 func (db *DB) MintToken(name, label string) (raw string, err error) {
@@ -536,13 +689,24 @@ func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	return u, nil
 }
 
+// ErrNoSuchToken is a revoke naming no token of the account.
+var ErrNoSuchToken = &namedError{msg: "no such device token", is: ErrNotFound}
+
+// RevokeToken deletes one of the account's tokens, answering ErrNoSuchToken
+// when tokenID names none of them, another account's included.
 func (db *DB) RevokeToken(name, tokenID string) error {
 	return db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`DELETE FROM tokens WHERE username = ? AND id = ?`, name, tokenID)
-		return err
+		res, err := tx.Exec(`DELETE FROM tokens WHERE username = ? AND id = ?`, name, tokenID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNoSuchToken
+		}
+		return nil
 	})
 }
 

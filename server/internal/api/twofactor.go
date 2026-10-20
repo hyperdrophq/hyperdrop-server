@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -31,16 +30,11 @@ type twoFactorBody struct {
 	Code            string `json:"code"`
 }
 
-func decodeTwoFactorBody(r *http.Request) (twoFactorBody, error) {
+// decodeTwoFactorBody reads an enrollment route's body, which may be empty,
+// writing the 400 itself and reporting false when it cannot.
+func decodeTwoFactorBody(w http.ResponseWriter, r *http.Request) (twoFactorBody, bool) {
 	var b twoFactorBody
-	data, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil {
-		return b, err
-	}
-	if len(data) == 0 {
-		return b, nil
-	}
-	return b, decodeRequest(data, &b)
+	return b, decodeOptionalJSONBody(w, r, 64<<10, &b)
 }
 
 // requireCurrentPassword re-authenticates the caller by password alone, for
@@ -74,45 +68,31 @@ func (h *handler) requireCurrentPasswordAndCode(w http.ResponseWriter, r *http.R
 // the account (stepUpAccountKey), because a step-up runs under a bearer
 // token and a stolen one could otherwise spread its guesses over as many
 // addresses as it has. Only a step-up that proved everything the account
-// has clears them, so a caller holding the right password cannot reset the
-// count between guesses of the code.
+// has clears the guesses aimed at it, so a caller holding the right
+// password cannot reset the count between guesses of the code.
 func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code string, withCode bool) bool {
 	u := reqUser(r)
-	keys := []string{clientIP(r), stepUpAccountKey(u.Username)}
 	now := time.Now()
-	for _, key := range keys {
-		if _, blocked := h.limits.login.blockedUntil(key, now); blocked {
-			writeStepUpLockedOut(w)
-			return false
-		}
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	if !ok {
+		writeStepUpLockedOut(w, until, now)
+		return false
 	}
-	failed := func() bool {
-		locked := false
-		for _, key := range keys {
-			if _, blocked := h.limits.login.failed(key, now); blocked {
-				locked = true
-			}
+	defer att.abandon()
+	switch _, err := h.authenticate(r.Context(), u.Username, password); {
+	case errors.Is(err, metadb.ErrBadCredentials):
+		if !lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+			writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "the current password is wrong")
 		}
-		return locked
-	}
-	// Under the bcrypt cap like every other compare on an unauthenticated
-	// amount of CPU work.
-	bcryptSem <- struct{}{}
-	_, err := h.db.Authenticate(u.Username, password)
-	<-bcryptSem
-	if err != nil {
-		if failed() {
-			writeStepUpLockedOut(w)
-			return false
-		}
-		writeErrorCode(w, http.StatusUnauthorized, "wrong-password", "the current password is wrong")
+		return false
+	case err != nil:
+		writeAuthenticateError(w, r, err)
 		return false
 	}
 	switch {
 	case withCode:
 		if err := h.db.VerifySecondFactor(u.Username, code, now); err != nil {
-			if errors.Is(err, metadb.ErrTOTPInvalid) && failed() {
-				writeStepUpLockedOut(w)
+			if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
 				return false
 			}
 			writeRefusal(w, err)
@@ -122,9 +102,7 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 		// The password alone is not everything this account has.
 		return true
 	}
-	for _, key := range keys {
-		h.limits.login.success(key)
-	}
+	att.succeeded(u.Username)
 	return true
 }
 
@@ -136,8 +114,8 @@ func stepUpAccountKey(name string) string {
 }
 
 // writeStepUpLockedOut answers a step-up the login lockout has blocked.
-func writeStepUpLockedOut(w http.ResponseWriter) {
-	writeError(w, http.StatusTooManyRequests, "too many wrong passwords or codes, try again later")
+func writeStepUpLockedOut(w http.ResponseWriter, until, now time.Time) {
+	writeLockedOut(w, until, now, "too many wrong passwords or codes, try again later")
 }
 
 // totpStatus reports the caller's own second factor. Never the secret: it is
@@ -162,9 +140,8 @@ func (h *handler) totpStatus(w http.ResponseWriter, r *http.Request) {
 // nothing and starting again simply replaces the pending secret.
 func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
 	if !h.requireCurrentPassword(w, r, body.CurrentPassword) {
@@ -184,16 +161,29 @@ func (h *handler) totpStart(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// totpConfirm finishes enrollment and returns the recovery codes ONCE.
+// totpConfirm finishes enrollment and returns the recovery codes ONCE. A
+// wrong code counts on the step-up's two keys: confirming takes no password,
+// so a stolen token could otherwise guess the code of an enrollment its
+// owner left pending, turn the factor on and collect the recovery codes. A
+// right code clears nothing, since it proves only the pending secret.
 func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
-	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, time.Now())
+	now := time.Now()
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	if !ok {
+		writeStepUpLockedOut(w, until, now)
+		return
+	}
+	defer att.abandon()
+	codes, err := h.db.ConfirmTOTP(u.Username, body.Code, now)
 	if err != nil {
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+			return
+		}
 		writeRefusal(w, err)
 		return
 	}
@@ -205,9 +195,8 @@ func (h *handler) totpConfirm(w http.ResponseWriter, r *http.Request) {
 // added.
 func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
 	if !u.TwoFactorEnabled() {
@@ -227,9 +216,8 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 // totpRecovery issues a fresh set of codes and invalidates every old one.
 func (h *handler) totpRecovery(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	body, err := decodeTwoFactorBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	body, ok := decodeTwoFactorBody(w, r)
+	if !ok {
 		return
 	}
 	if !u.TwoFactorEnabled() {
@@ -268,12 +256,7 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var creds stepUpCreds
-	data, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil && len(data) > 0 {
-		err = decodeRequest(data, &creds)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeOptionalJSONBody(w, r, 64<<10, &creds) {
 		return
 	}
 	target, err := h.db.User(name)
@@ -281,10 +264,21 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	if target.IsAdmin() && !h.requireStepUp(w, r, creds) {
-		return
+	// An account read as not an admin is cleared only if it still is not
+	// one in the clearing write, so a promotion in between cannot skip the
+	// step-up.
+	disable := h.db.DisableNonAdminTOTP
+	if target.IsAdmin() {
+		if !h.requireStepUp(w, r, creds) {
+			return
+		}
+		disable = h.db.DisableTOTP
 	}
-	if err := h.db.DisableTOTP(name); err != nil {
+	switch err := disable(name); {
+	case errors.Is(err, metadb.ErrIsAdmin):
+		writeStepUpRequired(w)
+		return
+	case err != nil:
 		writeRefusal(w, err)
 		return
 	}

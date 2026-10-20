@@ -98,7 +98,7 @@ func previousVolume(t *testing.T) (dir, id string) {
 
 // addedObjects are the additiveObjects by type and name, as sqlite_master
 // lists them.
-var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "files_committed"}, {"table", "push_state"},
+var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "tokens_user"}, {"index", "files_committed"}, {"table", "push_state"},
 	{"table", "device_links"}, {"index", "device_links_user"}}
 
 func hasObject(t *testing.T, dir, typ, name string) bool {

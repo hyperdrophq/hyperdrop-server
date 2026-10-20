@@ -46,6 +46,7 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)
+CREATE INDEX tokens_user ON tokens(username, created_at, id);  -- an account's tokens in order, read on every authenticated request; ADDITIVE at stamp 1 (additive.go)
 
 CREATE TABLE recovery_codes (                    -- SHA-256 of each unused code
   username TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -245,7 +246,7 @@ CREATE TABLE device_links (                      -- a desktop signing a phone in
   username        TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
   minted_by_token TEXT NOT NULL REFERENCES tokens ON DELETE CASCADE,
   secret_hash     TEXT NOT NULL UNIQUE,
-  minted_addr     TEXT NOT NULL,                 -- TokenHash of the minting request's client address
+  minted_addr     TEXT NOT NULL,                 -- HMAC of the minting request's client address under the volume secret
   state           TEXT NOT NULL,                 -- minted | claimed | approved | spent | burned
   expires_at      INTEGER NOT NULL,              -- the unclaimed link's end, then the claim's
   window_ends_at  INTEGER NOT NULL,              -- renewals stop here

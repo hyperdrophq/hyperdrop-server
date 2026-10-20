@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
@@ -46,12 +45,7 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		// certificate issues, or it does not.
 		Adopt bool `json:"adopt,omitempty"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 1<<16, &req) {
 		return
 	}
 	// Detached from the request context: a client disconnect mid-Set must

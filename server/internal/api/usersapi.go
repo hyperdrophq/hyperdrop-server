@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -12,11 +11,14 @@ import (
 )
 
 // Admin user management. Two roles exist, "admin" and "user", and both are
-// set at creation and editable afterwards. The one rule is that an admin
-// cannot lock themselves out through the API: demoting, disabling, expiring
-// or deleting the CALLER's own account is refused (403 self-target), which
-// is what keeps every server holding at least one active admin, the caller
-// being one.
+// set at creation and editable afterwards. An admin cannot lock themselves
+// out through the API: demoting, disabling, expiring or deleting the
+// CALLER's own account is refused (403 self-target). The store keeps the
+// rest of the guarantee that a server holds an active admin: an edit or a
+// delete that would leave none, or would take away the last admin whose
+// access never expires, is refused 409 last-admin (metadb.ErrLastAdmin), so
+// two admins acting on each other at once, or expiring each other, cannot
+// leave the server without one.
 //
 // The second rule is STEP-UP on every edit that hands out an admin identity:
 // creating an admin, promoting an account to admin, setting an admin's
@@ -60,6 +62,26 @@ type userSettingsReq struct {
 
 // errBadRole is the 400 a role outside the two known ones earns.
 var errBadRole = refuse(http.StatusBadRequest, "bad-role", `role must be "admin" or "user"`)
+
+// minPasswordBytes and maxPasswordBytes bound a password a person chooses
+// (a new account's, an admin setting one, a password change). bcrypt reads
+// at most 72 bytes and refuses more. A password already set is never
+// measured: an account whose password predates the rule signs in as before.
+const (
+	minPasswordBytes = 8
+	maxPasswordBytes = 72
+)
+
+// checkChosenPassword refuses a chosen password outside the bounds.
+func checkChosenPassword(pw string) error {
+	switch {
+	case len(pw) < minPasswordBytes:
+		return refuse(http.StatusBadRequest, "password-too-short", "a password needs at least 8 characters")
+	case len(pw) > maxPasswordBytes:
+		return refuse(http.StatusBadRequest, "password-too-long", "a password can be at most 72 bytes long")
+	}
+	return nil
+}
 
 // settings validates the request into the rows' form, refusing with a 400.
 func (r userSettingsReq) settings() (metadb.Settings, error) {
@@ -146,17 +168,18 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		userSettingsReq
 		stepUpCreds
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.Username == "" {
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
+	}
+	if req.Password != "" {
+		if err := checkChosenPassword(req.Password); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
 	role := metadb.RoleUser
 	if req.Role != nil {
@@ -228,17 +251,18 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		stepUpCreds
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.ResetPassword && req.Password != "" {
 		writeError(w, http.StatusBadRequest, "send either resetPassword or password, not both")
 		return
+	}
+	if req.Password != "" {
+		if err := checkChosenPassword(req.Password); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
 	s, err := req.settings()
 	if err != nil {
@@ -278,6 +302,15 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	if stepUp && !h.requireStepUp(w, r, req.stepUpCreds) {
 		return
 	}
+	// The password is set in the transaction that applies the settings, so
+	// an edit is applied whole or not at all.
+	password := req.Password
+	if req.ResetPassword {
+		password = metadb.GeneratePassword()
+	}
+	if password != "" {
+		s.Password = &password
+	}
 	u, err := h.db.UpdateUserAccess(name, s, flips)
 	if err != nil {
 		writeRefusal(w, err)
@@ -289,17 +322,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"user": h.toUserOut(u)}
 	if req.ResetPassword {
-		password := metadb.GeneratePassword()
-		if err := h.db.SetPassword(name, password); err != nil {
-			writeRefusal(w, err)
-			return
-		}
 		out["password"] = password
-	} else if req.Password != "" {
-		if err := h.db.SetPassword(name, req.Password); err != nil {
-			writeRefusal(w, err)
-			return
-		}
 	}
 	// A new password is a new invite: the one-time link the admin sends
 	// beside it. Minted after the password is set, since setting one clears
@@ -321,6 +344,12 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.db.User(name); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	// Asked before the shares go, which nothing undoes; DeleteUser asks
+	// again in the write that removes the row.
+	if err := h.db.DeleteKeepsAnAdmin(name); err != nil {
 		writeRefusal(w, err)
 		return
 	}

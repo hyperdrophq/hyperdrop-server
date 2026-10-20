@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
-	"io"
 	"net/http"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -58,14 +60,16 @@ func (h *handler) toUserOut(u metadb.User) userOut {
 }
 
 // login exchanges username+password for a long-lived device token, the only
-// time the raw token exists in a response. Per-IP lockout like the share
-// password form (10 wrong guesses / 1 h → 12 h block).
+// time the raw token exists in a response. Per-address lockout like the
+// share password form (10 wrong guesses / 1 h → 12 h block), and a wrong
+// second-factor code also counts under the account (totpLoginKey).
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
-	ip, now := clientIP(r), time.Now()
-	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
-		writeLoginLockedOut(w)
+	now := time.Now()
+	att, ok := h.admitLogin(w, r, now)
+	if !ok {
 		return
 	}
+	defer att.abandon()
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -75,32 +79,29 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		// authenticator code, or one of the recovery codes.
 		TOTP string `json:"totp"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.Username == "" || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "username and password are required")
 		return
 	}
-	// Under the bcrypt concurrency cap: login is unauthenticated CPU work.
-	bcryptSem <- struct{}{}
-	u, err := h.db.Authenticate(req.Username, req.Password)
-	<-bcryptSem
+	u, err := h.authenticate(r.Context(), req.Username, req.Password)
 	switch {
-	case errors.Is(err, metadb.ErrInactive):
-		writeRefusal(w, err)
+	case errors.Is(err, metadb.ErrBadCredentials):
+		if !lockedOutBy(w, att, req.Username, writeLoginLockedOut) {
+			writeRefusal(w, err)
+		}
 		return
 	case err != nil:
-		if _, blocked := h.limits.login.failed(ip, now); blocked {
-			writeLoginLockedOut(w)
-			return
-		}
-		writeRefusal(w, metadb.ErrBadCredentials)
+		writeAuthenticateError(w, r, err)
+		return
+	}
+	// The code is guessed only by someone holding the password, so it also
+	// counts under the account, from every address: an account key that the
+	// password alone cannot reach keeps a stranger from locking the owner out.
+	if until, ok := att.extend(totpLoginKey(u.Username)); !ok {
+		writeLoginLockedOut(w, until, now)
 		return
 	}
 	// The guarded mint: a password change landing between the Authenticate
@@ -109,16 +110,12 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	// that same critical section, so its spend cannot be raced.
 	token, err := h.db.MintTokenIfPasswordIs(u.Username, req.Label, u.PasswordHash, req.TOTP, now)
 	if err != nil {
-		// A wrong code counts exactly like a wrong password, so the per-IP
-		// lockout bounds code guessing at no extra cost. A MISSING code is
-		// not counted: the caller has not guessed anything yet (this does
+		// A wrong code counts exactly like a wrong password. A MISSING code
+		// is not counted: the caller has not guessed anything yet (this does
 		// tell them the password was right, as every 2FA prompt anywhere
 		// does).
-		if errors.Is(err, metadb.ErrTOTPInvalid) {
-			if _, blocked := h.limits.login.failed(ip, now); blocked {
-				writeLoginLockedOut(w)
-				return
-			}
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeLoginLockedOut) {
+			return
 		}
 		writeRefusal(w, err)
 		return
@@ -126,27 +123,103 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	// Cleared only once the WHOLE login succeeded. Clearing it on the
 	// password alone would let a caller holding a correct password reset the
 	// counter on every attempt and guess codes forever.
-	h.limits.login.success(ip)
+	att.succeeded(u.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }
 
-// writeLoginLockedOut answers a login from an address the per-IP lockout
-// has blocked.
-func writeLoginLockedOut(w http.ResponseWriter) {
-	writeError(w, http.StatusTooManyRequests, "too many failed logins from your address, try again later")
+// totpLoginKey is the login lockout's key for the codes guessed at an
+// account's sign-in. Step-ups never read it, and login reads it only once
+// the password was right.
+func totpLoginKey(name string) string {
+	return "totp:" + name
 }
 
-// logout revokes the calling device token.
+// admitLogin admits one guess from the caller's address on the login
+// lockout, answering 429 itself when the address is refused. The attempt
+// must be settled; a deferred abandon settles whatever path returns first.
+func (h *handler) admitLogin(w http.ResponseWriter, r *http.Request, now time.Time) (*pwAttempt, bool) {
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)))
+	if !ok {
+		writeLoginLockedOut(w, until, now)
+	}
+	return att, ok
+}
+
+// lockedOutBy settles att as a wrong guess at target and, when that locks
+// the caller out, answers the lockout with write and reports true; otherwise
+// the caller answers its own refusal.
+func lockedOutBy(w http.ResponseWriter, att *pwAttempt, target string, write func(http.ResponseWriter, time.Time, time.Time)) bool {
+	until, blocked := att.failed(target)
+	if blocked {
+		write(w, until, att.now)
+	}
+	return blocked
+}
+
+// writeLoginLockedOut answers a sign-in from an address, or a code for an
+// account, that the login lockout refuses.
+func writeLoginLockedOut(w http.ResponseWriter, until, now time.Time) {
+	writeLockedOut(w, until, now, "too many failed logins from your address, try again later")
+}
+
+// writeLockedOut is the lockout's 429: coded locked-out, with Retry-After
+// naming when the block ends.
+func writeLockedOut(w http.ResponseWriter, until, now time.Time, msg string) {
+	secs := int(until.Sub(now).Round(time.Second) / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
+	writeErrorCode(w, http.StatusTooManyRequests, "locked-out", msg)
+}
+
+// bcryptQueueMax bounds the requests waiting for a bcrypt slot to sign in
+// or step up. Each holds a goroutine and its body while it waits, so past
+// it a request is answered 503 rather than queued behind work it would
+// have to outlast.
+const bcryptQueueMax = 32
+
+var bcryptQueued atomic.Int32
+
+// errBcryptBusy is the answer to a sign-in that found the queue full.
+var errBcryptBusy = refuse(http.StatusServiceUnavailable, "", "the server is busy checking passwords, try again shortly")
+
+// authenticate checks an account's password under the bcrypt cap. It waits
+// for a slot only while the client does, and refuses with errBcryptBusy when
+// bcryptQueueMax requests are already waiting.
+func (h *handler) authenticate(ctx context.Context, name, password string) (metadb.User, error) {
+	if bcryptQueued.Add(1) > bcryptQueueMax {
+		bcryptQueued.Add(-1)
+		return metadb.User{}, errBcryptBusy
+	}
+	select {
+	case bcryptSem <- struct{}{}:
+		bcryptQueued.Add(-1)
+	case <-ctx.Done():
+		bcryptQueued.Add(-1)
+		return metadb.User{}, ctx.Err()
+	}
+	defer func() { <-bcryptSem }()
+	return h.db.Authenticate(name, password)
+}
+
+// writeAuthenticateError answers an authenticate error other than a wrong
+// password: nothing for a client that left, Retry-After on a full queue,
+// and the error's own refusal otherwise.
+func writeAuthenticateError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, errBcryptBusy) {
+		w.Header().Set("Retry-After", "2")
+	}
+	writeRefusal(w, err)
+}
+
+// logout revokes the calling device token. A token already gone is
+// already signed out.
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
-	u := reqUser(r)
-	hash := metadb.TokenHash(bearerToken(r))
-	for _, tok := range u.Tokens {
-		if tok.SHA256 == hash {
-			if err := h.db.RevokeToken(u.Username, tok.ID); err != nil {
-				writeRefusal(w, err)
-				return
-			}
-			break
+	if id := h.callerToken(r).ID; id != "" {
+		if err := h.db.RevokeToken(reqUser(r).Username, id); err != nil && !errors.Is(err, metadb.ErrNotFound) {
+			writeRefusal(w, err)
+			return
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -162,14 +235,14 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 // question "what can still sign in as me?" has no answer.
 func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
-	cur := metadb.TokenHash(bearerToken(r))
+	cur := h.callerToken(r).ID
 	rows := make([]map[string]any, 0, len(u.Tokens))
 	for _, tok := range u.Tokens {
 		row := map[string]any{"id": tok.ID, "label": tok.Label, "createdAt": tok.CreatedAt}
 		if !tok.LastUsedAt.IsZero() {
 			row["lastUsedAt"] = tok.LastUsedAt
 		}
-		if tok.SHA256 == cur {
+		if tok.ID == cur {
 			row["current"] = true
 		}
 		if tok.ClientVersion != "" {
@@ -202,17 +275,6 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 		writeDeviceTooNew(w)
 		return
 	}
-	found := false
-	for _, tok := range u.Tokens {
-		if tok.ID == id {
-			found = true
-			break
-		}
-	}
-	if !found {
-		writeErrorCode(w, http.StatusNotFound, "not-found", "no such device token")
-		return
-	}
 	if err := h.db.RevokeToken(u.Username, id); err != nil {
 		writeRefusal(w, err)
 		return
@@ -240,16 +302,17 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		// from "not sent".
 		SignOutOthers *bool `json:"signOutOthers"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err == nil {
-		err = decodeRequest(body, &req)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, badJSONMessage(err))
+	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
 	if req.Password == "" {
 		writeError(w, http.StatusBadRequest, "password is required")
+		return
+	}
+	// Measured before the step-up, which spends the code: a refused password
+	// must leave the caller holding a code the server has not accepted.
+	if err := checkChosenPassword(req.Password); err != nil {
+		writeRefusal(w, err)
 		return
 	}
 	signOutOthers := req.SignOutOthers == nil || *req.SignOutOthers
