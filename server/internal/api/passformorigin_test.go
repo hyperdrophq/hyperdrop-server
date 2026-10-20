@@ -97,3 +97,38 @@ func createProtectedShare(t *testing.T, h http.Handler, pw string) string {
 	unmarshal(t, rec, &out)
 	return out.ID
 }
+
+// A server with a domain sends every visitor to https://, so its cookies are
+// Secure even when TLS ends at a proxy in front of a plain-HTTP listener and
+// the request reaches this server without r.TLS. Without a domain there is no
+// such promise, and a LAN install over plain HTTP must still be able to set
+// them.
+func TestCookiesAreSecureWheneverTheServerHasADomain(t *testing.T) {
+	for _, tc := range []struct {
+		h      http.Handler
+		host   string
+		secure bool
+	}{
+		{domainAPI(t, "share.example.com"), "share.example.com", true},
+		{newTestAPI(t), "192.168.1.5", false},
+	} {
+		id := createProtectedShare(t, tc.h, "hunter2")
+		r := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=hunter2"))
+		r.Host = tc.host
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		tc.h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("%s: unlock = %d", tc.host, rec.Code)
+		}
+		cookies := rec.Result().Cookies()
+		if len(cookies) == 0 {
+			t.Fatalf("%s: no cookie set", tc.host)
+		}
+		for _, c := range cookies {
+			if c.Secure != tc.secure {
+				t.Errorf("%s: cookie %s Secure = %v, want %v", tc.host, c.Name, c.Secure, tc.secure)
+			}
+		}
+	}
+}

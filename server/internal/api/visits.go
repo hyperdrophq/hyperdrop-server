@@ -161,7 +161,7 @@ func (h *handler) mintVisitor(w http.ResponseWriter, r *http.Request) [32]byte {
 			return h.visitorHash("cookie", c.Value)
 		}
 	}
-	v := setGroupingCookie(w, r, visitorCookie, "/", h.origins().CookieDomain(), visitorCookieTTL)
+	v := h.setGroupingCookie(w, r, visitorCookie, "/", h.origins().CookieDomain(), visitorCookieTTL)
 	if v == "" {
 		return h.visitorHash("ipua", clientIP(r), r.UserAgent())
 	}
@@ -170,9 +170,10 @@ func (h *handler) mintVisitor(w http.ResponseWriter, r *http.Request) [32]byte {
 
 // setGroupingCookie mints a grouping token (16 random bytes, base64url: the
 // 22-character shape validVisitor accepts) and hands it to the browser as an
-// HttpOnly, SameSite=Lax cookie, Secure over TLS. An empty domain makes it
-// host-only. When the random source fails it sets nothing and returns "".
-func setGroupingCookie(w http.ResponseWriter, r *http.Request, name, cookiePath, domain string, ttl time.Duration) string {
+// HttpOnly, SameSite=Lax cookie, Secure whenever cookieSecure says the
+// browser reached it over HTTPS. An empty domain makes it host-only. When
+// the random source fails it sets nothing and returns "".
+func (h *handler) setGroupingCookie(w http.ResponseWriter, r *http.Request, name, cookiePath, domain string, ttl time.Duration) string {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		return ""
@@ -181,7 +182,7 @@ func setGroupingCookie(w http.ResponseWriter, r *http.Request, name, cookiePath,
 	http.SetCookie(w, &http.Cookie{
 		Name: name, Value: v, Path: cookiePath, Domain: domain,
 		MaxAge: int(ttl / time.Second), HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
+		SameSite: http.SameSiteLaxMode, Secure: h.cookieSecure(r),
 	})
 	return v
 }
