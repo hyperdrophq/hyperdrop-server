@@ -193,8 +193,12 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		if req.Sources != nil {
 			sources = *req.Sources
 		}
+		revoked := map[string]bool{}
+		for _, src := range v.Sources {
+			revoked[src.Path] = src.Revoked()
+		}
 		var err error
-		if filters, err = h.filterEdits(sources, req.Linked); err != nil {
+		if filters, err = h.filterEdits(sources, revoked, req.Linked); err != nil {
 			return shareView{}, err
 		}
 	}
@@ -266,6 +270,19 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		for _, slug := range removed {
 			h.fs.RemoveThumb(v.ID, slug)
 		}
+		had := make(map[string]bool, len(v.Sources))
+		for _, src := range v.Sources {
+			had[src.Path] = true
+		}
+		var added []string
+		for _, src := range *req.Sources {
+			if !had[src] {
+				added = append(added, src)
+			}
+		}
+		if err := h.revokeUngranted(v.ID, v.Owner, added); err != nil {
+			return shareView{}, err
+		}
 	}
 	if !opts.Empty() {
 		if _, err := h.db.UpdateShare(v.ID, opts); err != nil {
@@ -291,7 +308,12 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 // walking a source the request FIXES so the stored list is what the folder
 // holds right now. Sorted by source, so two edits in one request apply the
 // same way twice and a refusal names the same one.
-func (h *handler) filterEdits(sources []string,
+//
+// A revoked source is never fixed (409 source-revoked): fixing walks the
+// folder, and the owner's allowlist no longer covers it, so the walk would
+// read a folder the account may not share and its answer would say whether
+// the folder exists and how big it is.
+func (h *handler) filterEdits(sources []string, revoked map[string]bool,
 	edits map[string]linkedSourceEdit) ([]metadb.FilterEdit, error) {
 	held := make(map[string]bool, len(sources))
 	for _, s := range sources {
@@ -307,8 +329,20 @@ func (h *handler) filterEdits(sources []string,
 			return nil, refuse(http.StatusBadRequest, "not-a-source",
 				"not one of this share's sources: "+out[i].Source)
 		}
+		// A hidden path is a relpath like every other (shareid.ValidRelPath
+		// before every path), so a row the listing could never match is
+		// never stored. A show only deletes a row, so it names any.
+		for _, rel := range out[i].Hide {
+			if !shareid.ValidRelPath(rel) {
+				return nil, refuse(http.StatusBadRequest, "bad-source", "hide must name a clean relative path: "+rel)
+			}
+		}
 		if !out[i].SetFixed || !out[i].Fixed {
 			continue
+		}
+		if revoked[out[i].Source] {
+			return nil, refuse(http.StatusConflict, "source-revoked",
+				"this account may no longer share from "+out[i].Source)
 		}
 		rels, err := h.walkSource(out[i].Source)
 		if err != nil {

@@ -1229,6 +1229,17 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	// The sources were admitted against the allowlist this request carried;
+	// asked again now the share exists, a narrowing that committed in
+	// between refuses the create as the admission would have (ungranted).
+	if lost, err := h.ungranted(u.Username, sources); err != nil || len(lost) > 0 {
+		_ = h.db.DeleteShare(d.ID)
+		if err == nil {
+			err = refuse(http.StatusForbidden, "source-forbidden", "this account may not share from "+lost[0])
+		}
+		writeRefusal(w, err)
+		return
+	}
 	v := h.viewFrom(d)
 	if d.Linked() {
 		// The create response carries the first walk of the source, the

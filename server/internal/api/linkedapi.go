@@ -22,7 +22,8 @@ type sourceRootOut struct {
 
 // listSources answers the folders the caller may share from: every root for
 // an admin, the allowlist entries that currently resolve for a user. ?all=1
-// (admin only) lists every server root regardless, for the users editor.
+// is the users editor's request for every server root; an admin's own list
+// already is that, so the flag only refuses a caller who is not an admin.
 func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	if r.URL.Query().Get("all") == "1" && !u.IsAdmin() {
@@ -41,20 +42,28 @@ func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
 // sourceRefusal applies both boundaries to a root-relative path: 400 for a
 // malformed path, 403 when the account may not reach it, nil when the
 // account may share from it.
+//
+// An admin reaches every root, so its 403 says which boundary refused: no
+// root the server lists holds the path. An account with an allowlist is
+// told only that it may not share from the path, whether or not a root
+// holds it, so a guess at a folder's name (a NAS shared folder called
+// "finance") learns nothing listSources does not already show it.
 func (h *handler) sourceRefusal(u metadb.User, rel string) error {
-	if err := h.sourcePathRefusal(rel); err != nil {
+	if err := sourceShapeRefusal(rel); err != nil {
 		return err
 	}
 	if !linked.Allowed(u.IsAdmin(), u.SourceRoots, h.roots.List(), rel) {
+		if u.IsAdmin() {
+			return refuse(http.StatusForbidden, "source-forbidden", "no folder this server shares holds "+rel)
+		}
 		return refuse(http.StatusForbidden, "source-forbidden", "this account may not share from "+rel)
 	}
 	return nil
 }
 
-// sourcePathRefusal is the half of sourceRefusal that asks nothing of the
-// account: the path's shape, its hidden segments, and whether a server root
-// lists it.
-func (h *handler) sourcePathRefusal(rel string) error {
+// sourceShapeRefusal is the half of sourceRefusal that asks nothing of the
+// account or the roots: the path's shape and its hidden segments.
+func sourceShapeRefusal(rel string) error {
 	if !linked.ValidRel(rel) {
 		return refuse(http.StatusBadRequest, "bad-source", "source must be a clean root-relative path")
 	}
@@ -63,9 +72,6 @@ func (h *handler) sourcePathRefusal(rel string) error {
 	// what the listing rule exists to keep out of every share.
 	if linked.Hidden(rel) {
 		return refuse(http.StatusBadRequest, "bad-source", "source names a hidden folder")
-	}
-	if !linked.Allowed(true, nil, h.roots.List(), rel) {
-		return refuse(http.StatusForbidden, "source-forbidden", "no folder this server shares holds "+rel)
 	}
 	return nil
 }

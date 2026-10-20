@@ -1,6 +1,9 @@
 package api
 
 import (
+	"errors"
+	"slices"
+
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 )
@@ -74,6 +77,81 @@ func (h *handler) listedCount(d metadb.Share, source string) *int {
 		}
 		n := len(l.Entries)
 		return &n
+	}
+	return nil
+}
+
+// ungranted answers which of sources the owner's allowlist, read again
+// now, does not grant. A write that adds sources was admitted against the
+// allowlist its request authenticated with, and an admin's narrowing can
+// commit in between: that edit's flips are computed from the shares as they
+// stood, so a source added under the old list would otherwise serve,
+// unrevoked, a folder the account no longer reaches. Asked after the write
+// commits, either order of the two commits is covered: a narrowing that
+// committed first is what this read sees, and one that commits after finds
+// the new source in its own second pass (revokeLateSources).
+func (h *handler) ungranted(owner string, sources []string) ([]string, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	u, err := h.db.User(owner)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, s := range sources {
+		if !linked.Granted(u.IsAdmin(), u.SourceRoots, s) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// revokeUngranted revokes the sources a sources PATCH just gave a share
+// that ungranted finds the owner may no longer share from.
+func (h *handler) revokeUngranted(shareID, owner string, added []string) error {
+	lost, err := h.ungranted(owner, added)
+	if err != nil || len(lost) == 0 {
+		return err
+	}
+	d, err := h.db.ShareCapped(shareID, 1)
+	if err != nil {
+		return err
+	}
+	var flips []metadb.SourceAccess
+	for _, src := range d.Sources {
+		if slices.Contains(lost, src.Path) && !src.Revoked() {
+			flips = append(flips, metadb.SourceAccess{ShareID: d.ID, Source: src.Path, Revoke: true,
+				Files: h.listedCount(d, src.Path)})
+		}
+	}
+	if len(flips) == 0 {
+		return nil
+	}
+	_, err = h.db.UpdateUserAccess(owner, metadb.Settings{}, flips)
+	return err
+}
+
+// revokeLateSources is an allowlist edit's second pass: once the edit has
+// committed, the account's shares are read again and any source the new
+// allowlist does not grant is revoked too. A source a create or a sources
+// PATCH added after the first pass read the shares, and committed before
+// this edit did, is invisible to that first pass; ungranted covers the other
+// order. Each flip is its own write, and one whose share or source has gone
+// meanwhile (the racing create refused itself) is skipped.
+func (h *handler) revokeLateSources(u metadb.User, s metadb.Settings) error {
+	flips, _, err := h.sourceAccessChanges(u, s)
+	if err != nil {
+		return err
+	}
+	for _, f := range flips {
+		if !f.Revoke {
+			continue
+		}
+		_, err := h.db.UpdateUserAccess(u.Username, metadb.Settings{}, []metadb.SourceAccess{f})
+		if err != nil && !errors.Is(err, metadb.ErrNotFound) && !errors.Is(err, metadb.ErrNotASource) {
+			return err
+		}
 	}
 	return nil
 }

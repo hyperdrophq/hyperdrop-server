@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 )
 
@@ -376,4 +377,86 @@ func TestALinkedTileAndPosterFollowHideRevokeAndRestore(t *testing.T) {
 		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
 	}
 	want("restored", 200, 200)
+}
+
+// A narrowing and a share gaining a source can commit in either order, each
+// admitted against the allowlist the other is replacing. Both halves look
+// again after their own commit, so the source ends revoked whichever came
+// first: the share's write finds the narrowed list (revokeUngranted), the
+// narrowing finds the share (revokeLateSources).
+func TestASourceAddedAcrossANarrowingEndsRevoked(t *testing.T) {
+	vol := seedLinkedVolume(t)
+	roots, err := linked.NewRoots(nil, []string{vol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBackendWithRoots(t, roots)
+	hd := newHandler(b, "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	grantedUser(t, h, "bob", "photo/2024")
+	none := []string{}
+	narrow := metadb.Settings{SourceRoots: &none}
+	revoked := func(id string) bool {
+		t.Helper()
+		d, err := b.DB.Share(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(d.Sources) == 1 && d.Sources[0].Revoked()
+	}
+
+	// The narrowing commits first, its flips computed before the share
+	// existed; the share's own second look revokes the source.
+	first, err := b.DB.CreateShare(metadb.CreateOptions{Name: "first", Owner: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DB.UpdateUserAccess("bob", narrow, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.DB.SetSources(first.ID, []string{"photo/2024"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := hd.revokeUngranted(first.ID, "bob", []string{"photo/2024"}); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked(first.ID) {
+		t.Fatal("a source added after the narrowing committed serves unrevoked")
+	}
+
+	// The share commits first, after the narrowing's first pass read the
+	// shares; the narrowing's second pass revokes it.
+	second, err := b.DB.CreateShare(metadb.CreateOptions{Name: "second", Owner: "bob", Folder: true,
+		Sources: []string{"photo/2024"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := b.DB.User("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hd.revokeLateSources(bob, narrow); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked(second.ID) {
+		t.Fatal("a source the narrowing's first pass missed serves unrevoked")
+	}
+	if rec := doReq(t, h, "GET", "/share/"+second.ID, "", ""); !strings.Contains(rec.Body.String(), "not available on this server") {
+		t.Fatalf("the revoked share's page: %d", rec.Code)
+	}
+}
+
+// An account with an allowlist cannot tell a server folder it was not
+// granted from one that does not exist: both answer the same 403, so a guess
+// at a shared folder's name learns nothing the root list does not show it.
+func TestAnUngrantedFolderAndAMissingOneAnswerAlike(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	bob := grantedUser(t, h, "bob", "photo/2024")
+	granted := doReq(t, h, "GET", "/api/sources/browse?path=public-share", bob, "")
+	missing := doReq(t, h, "GET", "/api/sources/browse?path=finance", bob, "")
+	strip := func(s, name string) string { return strings.ReplaceAll(s, name, "X") }
+	if granted.Code != 403 || missing.Code != 403 ||
+		strip(granted.Body.String(), "public-share") != strip(missing.Body.String(), "finance") {
+		t.Fatalf("ungranted %d %s, missing %d %s: want the same 403", granted.Code, granted.Body, missing.Code, missing.Body)
+	}
 }

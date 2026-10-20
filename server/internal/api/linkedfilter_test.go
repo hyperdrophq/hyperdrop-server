@@ -115,6 +115,13 @@ func TestLinkedEditRefusals(t *testing.T) {
 	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "not-a-source") {
 		t.Fatalf("unknown source: %d %s", rec.Code, rec.Body)
 	}
+	for _, bad := range []string{"../a.jpg", "/a.jpg", "a//b", ".", ""} {
+		rec = doReq(t, h, "PATCH", "/api/shares/"+made.ID, testToken,
+			`{"linked":{"photo/2024":{"hide":["`+bad+`"]}}}`)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "bad-source") {
+			t.Fatalf("hide %q: %d %s", bad, rec.Code, rec.Body)
+		}
+	}
 	rec = doReq(t, h, "POST", "/api/shares", testToken, `{"receive":true,"name":"in"}`)
 	var inbox struct{ ID string }
 	unmarshal(t, rec, &inbox)
@@ -374,5 +381,26 @@ func TestEmptyCreateThenFixedAttachmentNeverShowsLateFiles(t *testing.T) {
 	rec = doReq(t, h, "GET", "/zip/"+made.ID, "", "")
 	if strings.Contains(rec.Body.String(), "late.jpg") {
 		t.Fatal("late file appeared in anonymous zip")
+	}
+}
+
+// Fixing walks the folder, so a source the owner's allowlist no longer
+// covers is never fixed: the walk would read a folder the account may not
+// share, and its answer would say whether that folder exists and how big it
+// is. Hiding on it writes a row and walks nothing, so it stays open.
+func TestARevokedSourceIsNeverFixed(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	bob := grantedUser(t, h, "bob", "photo/2024")
+	var made revokedView
+	unmarshal(t, doReq(t, h, "POST", "/api/shares", bob, `{"source":"photo/2024","name":"trip"}`), &made)
+	if rec := doReq(t, h, "PATCH", "/api/users/bob", testToken, `{"sourceRoots":[],"confirmRevoke":true}`); rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, bob, `{"linked":{"photo/2024":{"fixed":true}}}`)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"code":"source-revoked"`) {
+		t.Fatalf("fixing a revoked source: %d %s, want 409 source-revoked", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, bob, `{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`); rec.Code != 200 {
+		t.Fatalf("hiding on a revoked source: %d %s", rec.Code, rec.Body)
 	}
 }

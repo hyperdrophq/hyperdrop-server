@@ -283,6 +283,10 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	if err := h.revokeLateSources(u, s); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	out := map[string]any{"user": h.toUserOut(u)}
 	if req.ResetPassword {
 		password := metadb.GeneratePassword()
