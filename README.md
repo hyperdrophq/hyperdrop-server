@@ -1,0 +1,116 @@
+# HyperDrop server
+
+The share server behind [HyperDrop](https://gethyperdrop.com): a self-hosted service that turns
+files and folders into links. It runs on any Linux box (a VPS, a home server, a container) or as a
+Synology package, gets its own HTTPS certificate, and serves every share at a link that carries a
+random id rather than a file name.
+
+The HyperDrop apps (macOS, Windows, Linux, iPhone, Android) and the `hyperdrop` command line are
+the clients. This repository holds the server they talk to and the Synology package that ships it.
+
+## What it does
+
+- **Shares**: upload files or folders and get a View link (opens in the browser when the browser
+  can render it) and a Download link. Optional per-share password and expiry.
+- **Receive Inboxes**: a public upload page strangers send files to; the content is never served
+  publicly, only to the owner.
+- **Linked shares**: share a folder that already lives on the server (a NAS shared folder) live,
+  without copying it.
+- **Live shares**: share a file from the sharer's own computer, relayed through the server on
+  demand and never stored.
+- **Galleries, text notes, static sites, link previews, accounts with quotas and two-factor
+  sign-in, push notifications, signed self-updates.**
+
+## Design in one paragraph
+
+One Go binary, the standard library's HTTP server plus [CertMagic](https://github.com/caddyserver/certmagic)
+for certificates, one SQLite database for every row (`server/internal/metadb`), and uploaded bytes
+as plain files under `shares/<id>/files/` (`server/internal/sharefs`). Uploaded bytes are served
+from a separate origin, `files.<domain>`, so an uploaded HTML page can never run on the origin that
+holds a viewer's cookies (`server/internal/api/origins.go`). The API is described in
+[`docs/api.md`](docs/api.md).
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `server/` | The server (`package main`) and its internal packages |
+| `core/` | The small, pure decision packages the server shares with every HyperDrop client (no I/O) |
+| `platforms/synology/` | The DSM 7 and DSM 6.2 package sources and `build-spk.sh` |
+| `docs/` | The API contract and the behaviour notes the code refers to |
+
+## Build
+
+Go 1.27 or newer.
+
+```sh
+cd server
+go build -o hyperdrop-server .
+go vet ./... && go test ./...
+```
+
+Release builds are static: `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" .`
+
+## Run it locally
+
+From the repository root:
+
+```sh
+docker build -f server/Dockerfile -t hyperdrop-server:dev .
+docker run -e HYPERDROP_ADMIN_PASSWORD=change-me -e HYPERDROP_ALLOW_PRIVATE=1 \
+  -e HYPERDROP_PUSH_RELAY= -e HYPERDROP_SERVER_RELEASES= \
+  -p 127.0.0.1:8081:80 -v hyperdrop-data:/data hyperdrop-server:dev
+```
+
+`HYPERDROP_ALLOW_PRIVATE=1` is the development mode: plain HTTP on one origin, no certificate. It
+does not exercise the separate files origin, so anything that depends on it (an uploaded `.html`
+rendered by `/view`, the sandbox CSP) needs a real domain to test. The two empty variables turn
+off push notifications and the daily release check (see below).
+
+A production server needs a domain whose `A` record points at it (`HYPERDROP_DOMAIN`, plus a
+`files.` record beside it), and listens on 80 and 443. Every setting is an environment variable,
+listed in [`docs/api.md` § Server configuration](docs/api.md#server-configuration-env).
+
+## Network calls the server makes on its own
+
+- **Certificates**: ACME (Let's Encrypt by default) for the domain and its `files.` origin.
+- **Release check**: once a day it reads the official release manifest from `gethyperdrop.com`
+  and, on a Linux install with the root updater unit, installs a newer release whose Ed25519
+  signature verifies against the keys in `server/internal/updatesig`. Turn it off with
+  `HYPERDROP_SERVER_RELEASES=` (empty). A build of your own that keeps this on is replaced by the
+  next official release.
+- **Push relay**: when an account signs in a phone, the server sends end-to-end encrypted
+  notifications through HyperDrop's relay (the relay sees only ciphertext). Turn it off with
+  `HYPERDROP_PUSH_RELAY=` (empty).
+- **Free names**: only when the owner asks for a free `<name>.hyperdrop.link` address, the server
+  talks to HyperDrop's name registry to claim it and keep its address current.
+- **Reachability check**: a server installed behind NAT (`HYPERDROP_BEHIND_NAT=1`) asks the
+  same registry which public address it leaves from and whether its ports 443 and 80 answer from
+  outside, so the apps can say what the router still needs. It also asks the router itself over
+  UPnP for its external address (it never opens a port).
+
+## Install on a server
+
+The supported installs are the HyperDrop apps' Server Management, the one-line Linux installer
+at <https://gethyperdrop.com/downloads/server/>, and the Synology package from the same page.
+They install official signed builds.
+
+## Build the Synology package
+
+```sh
+platforms/synology/build-spk.sh <output directory>
+```
+
+builds one `.spk` per DSM generation and CPU family listed in `platforms/synology/arches.tsv`.
+
+## Security
+
+Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## License
+
+The server and the Synology package are licensed under the GNU Affero General Public License,
+version 3 ([LICENSE](LICENSE)). If you run a modified server for other people, the AGPL asks you to
+offer them its source. The third-party software the server links is listed with its licences in
+[`server/THIRD-PARTY-NOTICES.txt`](server/THIRD-PARTY-NOTICES.txt). The HyperDrop name and logo
+are not covered by the code licence; see [TRADEMARKS.md](TRADEMARKS.md).
