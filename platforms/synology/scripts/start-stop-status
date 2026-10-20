@@ -3,6 +3,7 @@
 # The package user runs it (conf/privilege run-as package) on both DSM
 # generations; the server binds only the high ports from the wizard, so it
 # needs no CAP_NET_BIND_SERVICE.
+# shellcheck source=common
 . "$(dirname "$0")/common"
 CONF="$VAR/hyperdrop.conf"
 DATA="$VAR/data"
@@ -37,7 +38,9 @@ start)
         exit 0
     fi
     mkdir -p "$DATA"
-    # Crude rotation so a chatty year cannot fill the volume.
+    # Rotated here, at start, only: while the server runs this file grows
+    # with everything it logs (the rotated copy it keeps itself is
+    # data/logs/server.log).
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
         mv "$LOG" "$LOG.old"
     fi
@@ -55,28 +58,30 @@ start)
     # read; those become the roots a linked share may point at. The admin
     # grants one under Control Panel, Shared Folder, Permissions, System
     # internal user, on DSM 6.2 as on DSM 7.
+    # shellcheck disable=SC2012 # DSM volume names are /volume<N>, nothing to escape
     HYPERDROP_LINKED_SCAN=$(ls -d /volume[0-9]* 2>/dev/null | tr '\n' ':' | sed 's/:$//')
     export HYPERDROP_LINKED_SCAN
     export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL HYPERDROP_PLATFORM
     export HYPERDROP_DOMAIN HYPERDROP_DDNS_NAME HYPERDROP_HTTP_ADDR HYPERDROP_HTTPS_ADDR
-    # The wizard's optional proxy address: empty (and every conf written
-    # before the field existed) leaves the PROXY protocol off.
+    # The wizard's optional proxy address: empty, or absent from the conf,
+    # leaves the PROXY protocol off.
     export HYPERDROP_TRUSTED_PROXIES
+    # One-shot seeds: the server reads the password seed itself, so the
+    # password never enters its environment, and removes it once the volume
+    # has an administrator. The username seed is passed while the password
+    # seed is there and removed once it is gone.
     if [ -f "$SEED" ]; then
-        HYPERDROP_ADMIN_PASSWORD=$(cat "$SEED")
-        export HYPERDROP_ADMIN_PASSWORD
+        HYPERDROP_ADMIN_PASSWORD_FILE="$SEED"
+        export HYPERDROP_ADMIN_PASSWORD_FILE
         if [ -f "$USER_SEED" ]; then
             HYPERDROP_ADMIN_USER=$(cat "$USER_SEED")
             export HYPERDROP_ADMIN_USER
         fi
+    else
+        rm -f "$USER_SEED"
     fi
     "$BIN" >> "$LOG" 2>&1 &
     echo $! > "$PID"
-    # One-shot seeds: once an admin account exists the env values are ignored
-    # by the server anyway, so the copies on disk are pure liability. The
-    # database is what says a seed has been consumed, because the server
-    # creates it on the boot that reads the seed.
-    [ -f "$DATA/hyperdrop.db" ] && rm -f "$SEED" "$USER_SEED"
     exit 0
     ;;
 stop)

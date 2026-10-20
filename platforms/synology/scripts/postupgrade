@@ -1,14 +1,4 @@
 #!/bin/sh
-# The upgrade script may run as root while the service runs as the package
-# user, so the data an upgrade inherits must end up owned by that user.
-. "$(dirname "$0")/common"
-if [ -d "$VAR" ]; then
-    U=$(id -un "$PKG" 2>/dev/null || echo "")
-    if [ -n "$U" ]; then
-        # The /". suffix matters: on DSM 7 var is a symlink to @appdata, and
-        # a bare chown -R retargets only the link, leaving the data behind it
-        # as whatever user wrote it.
-        chown -R "$U" "$VAR/." 2>/dev/null || true
-    fi
-fi
+# Nothing to do: postinst, which an upgrade runs too, hands the data
+# directory to the package user (own_data in scripts/common).
 exit 0

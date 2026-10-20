@@ -1,10 +1,40 @@
 #!/bin/sh
 # Data survives uninstall unless the wizard said otherwise: kept certmagic
 # state means a reinstall spends no ACME budget (5 per week per name set).
-# An upgrade runs this script too, with no wizard answers, so it keeps the
-# data then as well.
-if [ "$wizard_delete_data" = "true" ]; then
-    . "$(dirname "$0")/common"
-    rm -rf "$VAR"
+# An upgrade runs this script too and keeps the data whatever its
+# environment holds: a terminal upgrade carries the caller's wizard_*
+# variables, and only an uninstall may act on wizard_delete_data.
+# shellcheck disable=SC2154 # wizard_delete_data comes from the uninstall wizard
+[ "$wizard_delete_data" = "true" ] || exit 0
+[ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && exit 0
+COMMON_OPTIONAL_VAR=1
+# shellcheck source=common
+. "$(dirname "$0")/common"
+
+# The directory that holds the data, not a link to it: on DSM 7 VAR is
+# /var/packages/hyperdrop/var, a link into @appdata, and rm -rf on a link
+# removes only the link. DSM may hand this script no VAR at all, or a link
+# already gone, so the volume DSM names and then the one volume holding
+# @appdata/hyperdrop stand in. Only a directory named @appdata/hyperdrop is
+# ever deleted.
+real=""
+if [ -n "$VAR" ] && [ -d "$VAR" ]; then
+    real=$(readlink -f "$VAR" 2>/dev/null)
 fi
+if [ -z "$real" ] && [ -n "$SYNOPKG_PKGDEST_VOL" ] && [ -d "$SYNOPKG_PKGDEST_VOL/@appdata/$PKG" ]; then
+    real="$SYNOPKG_PKGDEST_VOL/@appdata/$PKG"
+fi
+if [ -z "$real" ]; then
+    found=""
+    for d in /volume[0-9]*/@appdata/"$PKG"; do
+        [ -d "$d" ] || continue
+        [ -z "$found" ] || { found=""; break; }
+        found="$d"
+    done
+    real="$found"
+fi
+case "$real" in
+*/@appdata/"$PKG") rm -rf "$real" ;;
+*) echo "the HyperDrop data directory was not found; nothing was deleted" >&2 ;;
+esac
 exit 0
