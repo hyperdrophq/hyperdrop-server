@@ -180,34 +180,6 @@ func TestACopyInProgressKeepsItsReservationAlive(t *testing.T) {
 	}
 }
 
-func TestAnAdoptionKeepsTheDestinationReservationAlive(t *testing.T) {
-	f := openTest(t)
-	restore := touchInterval
-	t.Cleanup(func() { touchInterval = restore })
-	touchInterval = 0
-	body := "adopted bytes"
-	h := sha256Hex(body)
-	if _, err := f.StageIncoming(KindImport, "alice", h, strings.NewReader(body), 0, int64(len(body))); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Reserve(testID, 1<<20); err != nil {
-		t.Fatal(err)
-	}
-	f.resMu.Lock()
-	before := f.reservations[testID].lastActivity
-	f.resMu.Unlock()
-	time.Sleep(time.Millisecond)
-	if _, err := f.Adopt(KindImport, "alice", h, testID, "a.bin"); err != nil {
-		t.Fatal(err)
-	}
-	f.resMu.Lock()
-	after := f.reservations[testID].lastActivity
-	f.resMu.Unlock()
-	if !after.After(before) {
-		t.Fatalf("Adopt left the hold untouched since %v", before)
-	}
-}
-
 // Writes admitted together cannot each pass on free space the others are
 // about to fill: every admitted write holds what it may still write until it
 // is released, shrinking as its bytes land (the probe sees those), and a

@@ -321,34 +321,6 @@ func TestStatAnswersRegularFilesOnly(t *testing.T) {
 	}
 }
 
-func TestCopyFileCommitsAnIdenticalCopy(t *testing.T) {
-	f := openTest(t)
-	const other = "jkabcdefgh"
-	stage(t, f, testID, "a", "the bytes")
-	if _, err := f.Commit(testID, "a", 9, nil); err != nil {
-		t.Fatal(err)
-	}
-	n, err := f.CopyFile(testID, "a", other, "d/b")
-	if err != nil || n != 9 {
-		t.Fatalf("CopyFile: %d, %v", n, err)
-	}
-	fh, fi, err := f.Open(other, "d/b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fh.Close()
-	data, err := io.ReadAll(fh)
-	if err != nil || string(data) != "the bytes" || fi.Size() != 9 {
-		t.Fatalf("copy: %q, %d, %v", data, fi.Size(), err)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(shareDir(f, other), partsDirName)); len(entries) != 0 {
-		t.Fatalf("staging left behind: %v", entries)
-	}
-	if _, err := f.CopyFile(testID, "nope", other, "d/c"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("missing source: %v", err)
-	}
-}
-
 // A name the filesystem refuses is the request's fault, not the server's:
 // it maps to ErrBadPath (a 400) without the raw error's paths.
 func TestPathErrMapsANameTooLong(t *testing.T) {

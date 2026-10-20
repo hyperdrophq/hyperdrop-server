@@ -30,18 +30,16 @@ func TestServerIDIsAStableHMACOfTheSecret(t *testing.T) {
 	if got := f.ServerID(); got != serverIDVector {
 		t.Fatalf("ServerID = %q, want %q (the derivation is a published contract)", got, serverIDVector)
 	}
-	if err := f.SetSecret(make([]byte, 32)); err != nil {
+	g, err := Open(dir)
+	if err != nil || g.ServerID() != serverIDVector {
+		t.Fatalf("a reopen keeps the id: %q, %v", g.ServerID(), err)
+	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, secretFileName), make([]byte, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if f.ServerID() == serverIDVector {
-		t.Fatal("SetSecret must change the id")
-	}
-	g, err := Open(dir)
-	if err != nil || g.ServerID() != f.ServerID() {
-		t.Fatalf("SetSecret must persist: %q vs %q, %v", g.ServerID(), f.ServerID(), err)
-	}
-	if err := f.SetSecret([]byte("short")); err == nil {
-		t.Fatal("a short secret must be refused")
+	if h, err := Open(other); err != nil || h.ServerID() == serverIDVector {
+		t.Fatalf("another secret, another id: %v", err)
 	}
 }
 

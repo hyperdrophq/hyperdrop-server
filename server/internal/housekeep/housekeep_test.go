@@ -352,14 +352,23 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 
 func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
 	x := setup(t)
-	if _, err := x.fs.StageIncoming(sharefs.KindImport, "alice", strings.Repeat("a", 64), strings.NewReader("ab"), 0, 4); err != nil {
+	p := filepath.Join(x.dir, sharefs.KindImport, "alice", "aa", strings.Repeat("a", 64)+".part")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(x.dir, sharefs.KindImport, "alice", "aa", strings.Repeat("a", 64)+".part")
+	if err := os.WriteFile(p, []byte("ab"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	old := time.Now().Add(-2 * IncomingMaxAge)
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)
 	}
+	// Open arms the sweep when it finds import staging on the volume.
+	fs, err := sharefs.Open(x.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.fs = fs
 	d := x.share(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "a", "b")
 	time.Sleep(20 * time.Millisecond)

@@ -209,30 +209,6 @@ func (f *FS) Stat(id, rel string) (os.FileInfo, error) {
 	return fi, nil
 }
 
-// CopyFile copies a stored file of one share into a path of another (or the
-// same) share, staged under parts/ and committed like an upload, for a
-// caller that already holds the bytes under another path.
-// Answers the bytes copied.
-func (f *FS) CopyFile(fromID, fromRel, toID, toRel string) (int64, error) {
-	src, fi, err := f.Open(fromID, fromRel)
-	if err != nil {
-		return 0, err
-	}
-	defer src.Close()
-	n, err := f.Write(toID, toRel, src)
-	if err != nil {
-		return 0, err
-	}
-	if n != fi.Size() {
-		f.Discard(toID, toRel)
-		return 0, fmt.Errorf("%w: copied %d of %d bytes", ErrBadRequest, n, fi.Size())
-	}
-	if _, err := f.Commit(toID, toRel, fi.Size(), nil); err != nil {
-		return 0, err
-	}
-	return n, nil
-}
-
 // pruneEmptyParents removes emptied directories above rel up to, never
 // including, files/.
 func pruneEmptyParents(r *os.Root, rel string) {

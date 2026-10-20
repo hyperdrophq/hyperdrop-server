@@ -35,9 +35,8 @@ const (
 	// that a transfer nobody will finish stops holding disk.
 	DefaultAbandonedUpload = 3 * time.Hour
 
-	// KindImport names the staging directory a bulk import of another
-	// volume's content writes into before the parts it produced are
-	// committed. Nothing in the product writes it today.
+	// KindImport names the directory a bulk import staged into, which
+	// SweepIncoming reclaims; nothing in this server writes it.
 	KindImport = "import-parts"
 )
 
@@ -65,8 +64,7 @@ type FS struct {
 	// Open sets the real Statfs probe; tests replace it.
 	DiskSpace func(dir string) (free, total int64, err error)
 
-	secretMu sync.RWMutex
-	secret   []byte
+	secret []byte
 
 	readOnly  atomic.Bool
 	importing atomic.Bool
@@ -111,8 +109,8 @@ func Open(dataDir string) (*FS, error) {
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace,
 		shareLocks: map[string]*shareLock{}, pathLocks: map[string]*pathLock{},
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{}}
-	// Incoming staging left by a previous run must reach the sweep; the
-	// flag is memory-only, so it is re-armed from one boot-time stat.
+	// Import staging on the volume must reach the sweep; the flag is
+	// memory-only, so it is armed from one boot-time stat.
 	if fi, err := os.Stat(filepath.Join(dataDir, KindImport)); err == nil && fi.IsDir() {
 		f.incomingDirty.Store(true)
 	}
