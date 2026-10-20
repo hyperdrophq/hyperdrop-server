@@ -6,8 +6,9 @@
 // quotas, slugs, expiry or listings: those are rows in the metadata
 // database, and the ordering between a row and its file (row first on
 // create, rename then row on commit, rows then directory on delete) is the
-// caller's contract, documented in
-// the design notes
+// caller's contract. Rows are the truth, so a crash between the two steps
+// leaves at worst a pending row the stalled sweep resolves or an orphan
+// directory the boot pass removes.
 //
 // Every byte of a share is reached through an os.Root opened on the share's
 // directory, so a symlink planted inside a share cannot lead outside it.

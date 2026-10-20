@@ -7,11 +7,14 @@ import (
 	"testing"
 )
 
-// The public-IPv4 predicate exists twice (here and core/provision) and
-// can't share code: each copy runs the shared vectors in
-// testdata/public-ipv4.json so a divergent edit fails its module's tests.
+// The public-IPv4 predicate exists twice (here and core/ipaddr) and
+// can't share code: each copy runs the shared vectors so a divergent edit
+// fails its module's tests. The server reads its own copy,
+// server/testdata/public-ipv4.json, which the public server tree carries;
+// TestThePublicIPv4VectorsAreTheSharedOnes (a monorepo test) fails when it
+// differs from the repository's testdata/public-ipv4.json.
 func TestIsPublicIPv4SharedVectors(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "testdata", "public-ipv4.json"))
+	data, err := os.ReadFile(filepath.Join("testdata", "public-ipv4.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

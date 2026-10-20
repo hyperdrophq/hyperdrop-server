@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"hyperdrop/core/inboxannounce"
-	"hyperdrop/core/judge"
 	"hyperdrop/core/pushseal"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/pushrelay"
@@ -196,24 +195,12 @@ func TestAnUnnamedInboxIsTitledLikeTheBanner(t *testing.T) {
 	}
 }
 
-// The push words a delivery exactly as the apps' own arrival banner does:
-// each of the server's strings is pinned to core/judge's BannerTitle and
-// BannerBody, which every client's banner reads (a test-only import: the
-// server's build links only the pure core packages).
-func TestTheInboxWordsAreTheBannersWords(t *testing.T) {
+// The push words a delivery as the apps' arrival banner does
+// (TestTheInboxWordsAreTheBannersWords pins these to core/judge).
+func TestTheInboxWords(t *testing.T) {
 	unnamed := inboxMessage(inboxannounce.Announcement{Files: []string{"x"}, Count: 1}, 0)
 	many := inboxMessage(inboxannounce.Announcement{LinkName: "n", Files: []string{"x", "y"}, Count: 2}, 0)
 	one := inboxMessage(inboxannounce.Announcement{LinkName: "n", Files: []string{"x"}, Count: 1}, 0)
-	for _, c := range []struct{ server, banner string }{
-		{unnamed.Title, judge.BannerTitle("")},
-		{many.Title, judge.BannerTitle("n")},
-		{many.Body, judge.BannerBody(2, []string{"x", "y"}, "")},
-		{one.Body, judge.BannerBody(1, []string{"x"}, "")},
-	} {
-		if c.server != c.banner {
-			t.Errorf("the push says %q where the banner says %q", c.server, c.banner)
-		}
-	}
 	if unnamed.Title != "Files received" || many.Body != "Received 2 files" || one.Body != "Received x" {
 		t.Fatalf("server words %q / %q / %q", unnamed.Title, many.Body, one.Body)
 	}

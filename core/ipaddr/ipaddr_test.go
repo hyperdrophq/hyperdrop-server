@@ -10,6 +10,9 @@ import (
 // The public-IPv4 predicate exists twice (here and server/main.go) and
 // cannot share code: each copy runs the shared vectors in
 // testdata/public-ipv4.json so a divergent edit fails its module's tests.
+// The server runs its copy, server/testdata/public-ipv4.json: an edit here
+// is made there too, or the server's TestThePublicIPv4VectorsAreTheSharedOnes
+// fails.
 func TestIsPublicIPv4SharedVectors(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "public-ipv4.json"))
 	if err != nil {

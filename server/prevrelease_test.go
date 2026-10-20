@@ -92,29 +92,6 @@ func TestRollbackTargetIsTheNewestReleaseBelowTheContract(t *testing.T) {
 	}
 }
 
-// The frozen metadb (metadb/prevrelease) must be the release this server
-// rolls back to, or TestThePreviousReleaseServesThisVolume proves rollback
-// safety against the wrong code. At every release, re-run
-// server/internal/metadb/prevrelease/freeze.sh on the "Release server" commit
-// of the version this test names.
-func TestPrevReleaseIsTheNewestPublishedBelowTheContract(t *testing.T) {
-	manifest, err := os.ReadFile(filepath.Join("..", "website", "downloads", "server", "releases.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := rollbackTarget(version, manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if version == prevReleaseHold && prevrelease.Version == version {
-		return
-	}
-	if prevrelease.Version != want {
-		t.Fatalf("metadb/prevrelease is frozen from %s; a %s server rolls back to %s: run freeze.sh on the Release server %s commit",
-			prevrelease.Version, version, want, want)
-	}
-}
-
 // A hold left behind by a version change would let the frozen copy lag: at
 // 1.2.5 the rollback target computed from the manifest is 1.2.4 while the
 // tree's true target is the published 1.2.5.

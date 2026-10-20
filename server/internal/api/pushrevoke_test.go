@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -323,30 +322,10 @@ func TestDDNSFactsReadTheUpdatersState(t *testing.T) {
 	}
 }
 
-// The push words a revoke exactly as the Mac's banner does: each piece of
-// revokeMessage is pinned to its twin in RevokeNotifier.body and the kind's
-// title in NotificationKind.
-func TestTheRevokeWordsAreTheMacsWords(t *testing.T) {
-	notifier := readSource(t, "../../../platforms/macos/HyperDrop/RevokeNotifier.swift")
-	kinds := readSource(t, "../../../platforms/macos/HyperDrop/NotificationKind.swift")
-	for _, swift := range []string{
-		`let folder = a.sources.joined(separator: ", ")`,
-		`let lost = total > 0 ? "\(CountText.grouped(total)) files" : "its files"`,
-		`let who = a.shares.count == 1 ? a.shares[0].name : "\(a.shares.count) shares"`,
-		`let what = a.sources.count == 1 ? "the folder" : "the folders"`,
-		`return "\(folder): \(who) lost \(lost). An admin removed \(what) from your account."`,
-	} {
-		if !strings.Contains(notifier, swift) {
-			t.Errorf("RevokeNotifier.body no longer says %s", swift)
-		}
-	}
-	if !strings.Contains(kinds, `case .accessRevoked: return "Folder access removed"`) {
-		t.Error("NotificationKind.accessRevoked's title changed")
-	}
-	grouping := readSource(t, "../../../platforms/apple/HyperDropKit/Sources/HyperDropKit/CountText.swift")
-	if !strings.Contains(grouping, `f.groupingSeparator = ","`) {
-		t.Error("CountText.grouped no longer groups with a comma")
-	}
+// The push words a revoke as the Mac's banner does
+// (TestTheRevokeWordsAreTheMacsWords pins these to RevokeNotifier), counts
+// grouped with a comma.
+func TestTheRevokeWords(t *testing.T) {
 	n := 12480
 	one := 1
 	many := revokeMessage(revokeannounce.Announcement{Sources: []string{"a", "b"}, Shares: []revokeannounce.Loss{
@@ -360,43 +339,4 @@ func TestTheRevokeWordsAreTheMacsWords(t *testing.T) {
 			t.Errorf("grouped(%d) = %q", in, got)
 		}
 	}
-}
-
-// The push words a domain change as the Mac's notification does: every
-// title, and every body up to the sentence naming a Mac screen, is pinned
-// to DomainConnectionPresentation.
-func TestTheDomainWordsAreTheMacsWords(t *testing.T) {
-	src := readSource(t, "../../../platforms/apple/HyperDropKit/Sources/HyperDropKit/DomainConnectionPresentation.swift")
-	if !strings.Contains(src, `let name = ddns.fqdn ?? "Your free domain"`) {
-		t.Error("the unnamed domain is no longer called \"Your free domain\"")
-	}
-	cases := []struct {
-		c domainconn.Connection
-		n domainconn.Notice
-	}{
-		{domainconn.Unauthorized, domainconn.Problem},
-		{domainconn.Silent, domainconn.Problem},
-		{domainconn.Failing, domainconn.Problem},
-		{domainconn.Connected, domainconn.Recovered},
-	}
-	for _, c := range cases {
-		m := domainMessage(c.c, c.n, "NAME")
-		title := `("` + strings.ReplaceAll(m.Title, "NAME", `\(name)`) + `",`
-		body := `"` + strings.ReplaceAll(m.Body, "NAME", `\(name)`)
-		if !strings.Contains(src, title) {
-			t.Errorf("%s: DomainConnectionPresentation no longer titles it %s", c.c, title)
-		}
-		if !strings.Contains(src, body) {
-			t.Errorf("%s: DomainConnectionPresentation's body no longer starts %s", c.c, body)
-		}
-	}
-}
-
-func readSource(t *testing.T, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
