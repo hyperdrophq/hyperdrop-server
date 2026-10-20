@@ -3,7 +3,6 @@ package metadb
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 
 	"hyperdrop/server/internal/shareid"
 )
@@ -22,13 +21,13 @@ func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 		if err != nil {
 			return err
 		}
-		beneath := likePrefix(rel) + "/%"
+		lo, hi := beneath(rel)
 		var taken bool
 		if err := tx.QueryRow(`SELECT
-			EXISTS(SELECT 1 FROM files WHERE share_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\'
+			EXISTS(SELECT 1 FROM files WHERE share_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4)
 				OR substr(?2, 1, length(path) + 1) = path || '/'))
-			OR EXISTS(SELECT 1 FROM folders WHERE share_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\'))`,
-			shareID, rel, beneath).Scan(&taken); err != nil {
+			OR EXISTS(SELECT 1 FROM folders WHERE share_id = ?1 AND (path = ?2 OR (path >= ?3 AND path < ?4)))`,
+			shareID, rel, lo, hi).Scan(&taken); err != nil {
 			return err
 		}
 		if taken {
@@ -62,15 +61,17 @@ func (db *DB) RemoveFolder(shareID, rel string) (d Share, err error) {
 		if err != nil {
 			return err
 		}
+		lo, hi := beneath(rel)
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM files WHERE share_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')`, shareID, rel, likePrefix(rel)+"/%").Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM files WHERE share_id = ? AND (path = ? OR (path >= ? AND path < ?))`,
+			shareID, rel, lo, hi).Scan(&n); err != nil {
 			return err
 		}
 		if n > 0 {
 			return ErrFolderNotEmpty
 		}
-		res, err := tx.Exec(`DELETE FROM folders WHERE share_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')`,
-			shareID, rel, likePrefix(rel)+"/%")
+		res, err := tx.Exec(`DELETE FROM folders WHERE share_id = ? AND (path = ? OR (path >= ? AND path < ?))`,
+			shareID, rel, lo, hi)
 		if err != nil {
 			return err
 		}
@@ -83,8 +84,9 @@ func (db *DB) RemoveFolder(shareID, rel string) (d Share, err error) {
 	return
 }
 
-// likePrefix escapes LIKE metacharacters so a path is matched literally.
-func likePrefix(p string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(p)
-}
+// beneath answers the bounds of the paths strictly beneath rel, for a
+// condition `path >= lo AND path < hi`. Under BINARY collation the paths
+// beginning rel+"/" are exactly those at or above it and below rel+"0", '0'
+// being the byte after '/'. The comparison is byte for byte, as every other
+// path comparison is, and the (share_id, path) key serves it.
+func beneath(rel string) (lo, hi string) { return rel + "/", rel + "0" }

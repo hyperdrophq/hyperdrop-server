@@ -80,3 +80,44 @@ func TestRemoveFolderTakesTheWholeSubtree(t *testing.T) {
 		t.Fatalf("nothing left: %v", err)
 	}
 }
+
+// TestFolderPathsCompareByteForByte pins that the subtree a folder covers is
+// matched case-sensitively and with no wildcard: "docs" is not "Docs", and a
+// name holding _ or % names only itself.
+func TestFolderPathsCompareByteForByte(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "x", Owner: "alice"})
+	commit(t, db, d.ID, "Docs/a.txt", 1)
+	if _, err := db.AddFolder(d.ID, "Keep/x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddFolder(d.ID, "a_b/x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddFolder(d.ID, "docs"); err != nil {
+		t.Fatalf("docs beside Docs/a.txt: %v", err)
+	}
+	if _, err := db.AddFolder(d.ID, "keep"); err != nil {
+		t.Fatalf("keep beside the Keep/x record: %v", err)
+	}
+	if _, err := db.AddFolder(d.ID, "aXb"); err != nil {
+		t.Fatalf("aXb beside the a_b/x record: %v", err)
+	}
+	got, err := db.RemoveFolder(d.ID, "keep")
+	if err != nil {
+		t.Fatalf("remove keep: %v", err)
+	}
+	want := []string{"Keep/x", "aXb", "a_b/x", "docs"}
+	if len(got.Folders) != len(want) {
+		t.Fatalf("folders after removing keep: %v, want %v", got.Folders, want)
+	}
+	for i := range want {
+		if got.Folders[i] != want[i] {
+			t.Fatalf("folders after removing keep: %v, want %v", got.Folders, want)
+		}
+	}
+	if _, err := db.RemoveFolder(d.ID, "docs"); err != nil {
+		t.Fatalf("remove docs while only Docs/a.txt exists: %v", err)
+	}
+}
