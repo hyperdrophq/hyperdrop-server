@@ -94,3 +94,45 @@ func TestOrphansReportsAnUnreadableSharesTree(t *testing.T) {
 		t.Fatal("a sealed shares/ must surface as an error, not as zero orphans")
 	}
 }
+
+// A share some writer holds (a commit hashing a large part) is skipped by
+// the sweep rather than waited for: a sweep queued for the exclusive lock
+// would block every new upload into the share until that writer finished.
+// The share stays noted, and the next pass cleans it.
+func TestSweepStalePartsSkipsABusyShare(t *testing.T) {
+	f := openTest(t)
+	f.AbandonedWindow = time.Nanosecond
+	if _, err := f.Write(testID, "stale.bin", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	release := f.rlockShare(testID)
+	swept := make(chan int)
+	go func() { swept <- f.SweepStaleParts() }()
+	select {
+	case n := <-swept:
+		if n != 0 {
+			t.Fatalf("swept %d parts of a share a writer holds", n)
+		}
+	case <-time.After(2 * time.Second):
+		release()
+		<-swept
+		t.Fatal("the sweep waited for the share's writer")
+	}
+	wrote := make(chan error, 1)
+	go func() { _, err := f.Write(testID, "other.bin", strings.NewReader("y")); wrote <- err }()
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		release()
+		t.Fatal("an upload into the share blocked behind the sweep")
+	}
+	release()
+	time.Sleep(time.Millisecond)
+	if n := f.SweepStaleParts(); n != 2 {
+		t.Fatalf("next pass swept %d parts, want both", n)
+	}
+}

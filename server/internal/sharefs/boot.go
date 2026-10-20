@@ -73,7 +73,10 @@ func cleanParts(r *os.Root, window time.Duration, atBoot bool) (removed int, lef
 }
 
 // SweepStaleParts runs cleanParts over the shares noted since boot, each held
-// exclusively for its pass, so no upload opens a part being removed. The
+// exclusively for its pass, so no upload opens a part being removed. A share
+// some writer holds (a commit hashing a large part holds it for minutes) is
+// skipped and stays noted for the next pass: queueing behind that writer
+// would block every new upload into the share until the writer finished. The
 // stalled sweep removes an abandoned part together with its pending row;
 // this pass takes the parts no pending row leads to (an upload whose row
 // went while its part stayed, an overwrite of a committed file abandoned
@@ -90,7 +93,10 @@ func (f *FS) SweepStaleParts() int {
 	window := f.AbandonedUploadWindow()
 	total := 0
 	for _, id := range ids {
-		release := f.lockShare(id)
+		release, ok := f.tryLockShare(id)
+		if !ok {
+			continue
+		}
 		removed, left := 0, false
 		if r, err := f.root(id); err == nil {
 			removed, left = cleanParts(r, window, false)

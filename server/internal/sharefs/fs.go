@@ -268,6 +268,17 @@ func (f *FS) lockShare(id string) func() {
 	return func() { l.Unlock(); done() }
 }
 
+// tryLockShare takes a share exclusively when nothing holds it, and answers
+// false without waiting otherwise.
+func (f *FS) tryLockShare(id string) (func(), bool) {
+	l, done := f.shareLocks.acquire(id)
+	if !l.TryLock() {
+		done()
+		return nil, false
+	}
+	return func() { l.Unlock(); done() }, true
+}
+
 // rlockShare takes a share's lock in shared mode: every writer of a share's bytes holds it, so
 // none can recreate a directory RemoveShare is removing. Returns the release
 // func.
