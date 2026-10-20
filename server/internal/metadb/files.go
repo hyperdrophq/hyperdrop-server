@@ -243,10 +243,10 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 
 // RemoveFiles deletes rows; the caller removes the bytes afterwards. Every
 // path must exist, or nothing is removed. slugs holds the removed rows'
-// slugs in paths order, for the caller to remove the tiles they named.
+// slugs in paths order, for the caller to remove the tiles they named; it is
+// nil whenever err is set.
 func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
-		slugs = slugs[:0]
 		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
@@ -271,6 +271,9 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 		d, err = finishShareWrite(tx, h, shareID, 0)
 		return err
 	})
+	if err != nil {
+		slugs = nil
+	}
 	return
 }
 
@@ -286,13 +289,12 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 	if !shareid.ValidRelPath(newPath) || !shareid.ValidRelPath(oldPath) {
 		return Share{}, fmt.Errorf("%w: replace", ErrBadRequest)
 	}
+	if newPath == oldPath {
+		return db.Share(shareID)
+	}
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
 		if err != nil {
-			return err
-		}
-		if newPath == oldPath {
-			d, err = scanShare(tx, shareID, 0)
 			return err
 		}
 		old, err := scanFile(tx, shareID, oldPath)

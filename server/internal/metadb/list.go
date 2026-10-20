@@ -3,6 +3,7 @@ package metadb
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -111,7 +112,7 @@ func (db *DB) List(q ListQuery) (page ListPage, err error) {
 			// owner_stats counts every share of the owner including inboxes; subtract them.
 			var shares int
 			var bytes int64
-			if err := tx.QueryRow(`SELECT coalesce(shares,0), coalesce(bytes,0) FROM owner_stats WHERE owner = ?`, q.Owner).Scan(&shares, &bytes); err != nil && err != sql.ErrNoRows {
+			if err := tx.QueryRow(`SELECT coalesce(shares,0), coalesce(bytes,0) FROM owner_stats WHERE owner = ?`, q.Owner).Scan(&shares, &bytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			var cShares int

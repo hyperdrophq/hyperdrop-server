@@ -162,7 +162,8 @@ func (db *DB) PendingFiles(olderThan time.Time) (refs []PendingRef, err error) {
 
 // deleteShareIf removes the share and everything under it only while cond (a
 // WHERE fragment over the shares row, aliased d) still holds, and records the
-// deletion. It answers false, without error, when the share is gone or the
+// deletion. cond is spliced into the statement, so it is always a package
+// constant and never caller input; its values travel as args. It answers false, without error, when the share is gone or the
 // condition no longer holds: the sweep that asked read a snapshot, and an
 // edit or an upload may have landed since.
 func (db *DB) deleteShareIf(id, cond string, args ...any) (deleted bool, err error) {
