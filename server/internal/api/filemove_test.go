@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -224,6 +225,9 @@ func TestAFailedRenameReturnsTheRowsToTheOldPath(t *testing.T) {
 	code, body := moveReq(t, h, id, testToken, "a.txt", "docs/a.txt")
 	if code != http.StatusInternalServerError {
 		t.Fatalf("move onto a planted directory = %d %s, want 500", code, body)
+	}
+	if !regexp.MustCompile(`^\{"error":"internal error \(ref [0-9a-f]{8}\)"\}\s*$`).MatchString(body) {
+		t.Fatalf("the 500 = %s, want the reference alone", body)
 	}
 	d, err := b.DB.Share(id)
 	if err != nil {

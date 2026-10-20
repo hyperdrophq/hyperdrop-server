@@ -71,8 +71,9 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 			log.Printf("move %s: returning the rows from %s to %s: %v", v.ID, to, from, back)
 		}
 		// The request was valid and the rows took it; the bytes refusing
-		// is the server's failure, whatever sharefs called it.
-		writeError(w, http.StatusInternalServerError, err.Error())
+		// is the server's failure, whatever sharefs called it, answered by
+		// reference like every other 500.
+		writeRefusal(w, internalError(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, h.resolvedRow(h.viewFrom(out)))
