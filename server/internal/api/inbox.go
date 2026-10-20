@@ -191,7 +191,9 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 			"this file does not fit what the inbox accepts")
 		return
 	}
-	releaseSlot, ok := h.inboxSlots.take(v.ID, clientIP(r))
+	// Keyed like the lockouts: a host holding an IPv6 /64 holds 2^64
+	// addresses, and one per upload would take every slot.
+	releaseSlot, ok := h.inboxSlots.take(v.ID, addrKey(clientIP(r)))
 	if !ok {
 		w.Header().Set("Retry-After", "10")
 		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",

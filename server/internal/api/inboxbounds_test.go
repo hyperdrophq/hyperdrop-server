@@ -147,3 +147,33 @@ func TestTheInboxNoteLimitCountsCharacters(t *testing.T) {
 		}
 	}
 }
+
+// The per-address bound counts an IPv6 /64 as one address, the way the
+// lockouts do: a host holding a /64 would otherwise take every slot of an
+// inbox, one address per upload.
+func TestTheInboxSlotBoundCountsAnIPv6PrefixAsOneAddress(t *testing.T) {
+	_, hd := newTestAPIParts(t)
+	h := hd.routes()
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	for i := 0; i < inboxUploadsPerAddr; i++ {
+		release, ok := hd.inboxSlots.take(id, addrKey(fmt.Sprintf("2001:db8::%x", i+1)))
+		if !ok {
+			t.Fatalf("slot %d refused", i)
+		}
+		defer release()
+	}
+	req := httptest.NewRequest("PUT", "/receive/"+id+"/files/a.txt", strings.NewReader("x"))
+	req.RemoteAddr = "[2001:db8::beef]:1234"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("another address of the same /64 = %d %s, want 429 with Retry-After", rec.Code, rec.Body)
+	}
+	req = httptest.NewRequest("PUT", "/receive/"+id+"/files/b.txt", strings.NewReader("x"))
+	req.RemoteAddr = "[2001:db8:0:1::1]:1234"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("an address of another /64 = %d %s, want 201", rec.Code, rec.Body)
+	}
+}

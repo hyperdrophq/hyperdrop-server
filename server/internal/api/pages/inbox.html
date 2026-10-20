@@ -65,6 +65,9 @@ var zone = document.getElementById("zone");
 var pick = document.getElementById("pick");
 var rows = document.getElementById("rows");
 var queue = [], busy = false;
+// A busy server (429, a slot past its bound), an upload that stalled (408)
+// and a dropped connection are retried, each after a longer wait.
+var RETRIES = 4;
 
 zone.addEventListener("click", function () { pick.click(); });
 pick.addEventListener("change", function () { addFiles(pick.files); pick.value = ""; });
@@ -93,7 +96,7 @@ function addFiles(list) {
       st.textContent = over; st.className = "st bad"; st.title = over;
       continue;
     }
-    queue.push({ file: f, fill: fill, st: st });
+    queue.push({ file: f, fill: fill, st: st, tries: 0 });
   }
   pump();
 }
@@ -101,7 +104,31 @@ function addFiles(list) {
 function pump() {
   if (busy || queue.length === 0) return;
   busy = true;
-  var job = queue.shift();
+  send(queue.shift());
+}
+
+// retry sends job again after a wait that grows with each try, starting from
+// the server's Retry-After when it named one, and answers false once the
+// tries are spent. The queue waits with it: the page sends one file at a
+// time.
+function retry(job, after, why) {
+  if (job.tries >= RETRIES) return false;
+  job.tries++;
+  var secs = (after > 0 ? after : 10) * job.tries + Math.floor(Math.random() * 3);
+  job.fill.style.width = "0";
+  job.st.className = "st";
+  job.st.textContent = why + ", retrying in " + secs + " s";
+  job.st.title = "";
+  setTimeout(function () { send(job); }, secs * 1000);
+  return true;
+}
+
+function fail(job, msg) {
+  job.st.textContent = msg; job.st.className = "st bad"; job.st.title = msg;
+  busy = false; pump();
+}
+
+function send(job) {
   var xhr = new XMLHttpRequest();
   xhr.open("PUT", "/receive/" + REQ + "/files/" + encodeURIComponent(job.file.name));
   xhr.upload.onprogress = function (e) {
@@ -114,28 +141,33 @@ function pump() {
     if (xhr.status === 201) {
       job.fill.style.width = "100%";
       job.st.textContent = "done"; job.st.className = "st ok";
-    } else {
-      job.st.className = "st bad";
-      if (xhr.status === 401) {
-        job.st.textContent = "reload page";
-      } else if (xhr.status === 403) {
-        job.st.textContent = "closed";
-      } else {
-        var msg = "failed";
-        try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
-        job.st.textContent = msg;
-        job.st.title = msg;
-      }
+      busy = false; pump();
+      return;
     }
-    busy = false; pump();
+    if (xhr.status === 429 || xhr.status === 408) {
+      var busyServer = xhr.status === 429;
+      if (retry(job, parseInt(xhr.getResponseHeader("Retry-After"), 10), busyServer ? "busy" : "stalled")) return;
+      fail(job, busyServer ? "failed: the server is busy, try again in a moment"
+                           : "failed: the upload stalled, try again");
+      return;
+    }
+    if (xhr.status === 401) {
+      fail(job, "reload page");
+    } else if (xhr.status === 403) {
+      fail(job, "closed");
+    } else {
+      var msg = "failed";
+      try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) {}
+      fail(job, msg);
+    }
   };
   xhr.onerror = function () {
-    // A body the server refused before reading it all ends as a network
-    // error in the browser, with no status to show; the limits are the
-    // usual reason.
-    var why = LIMITS ? "failed: this inbox takes " + LIMITS : "failed";
-    job.st.textContent = why; job.st.className = "st bad"; job.st.title = why;
-    busy = false; pump();
+    // A network error has no status to show: the connection dropped, or the
+    // server answered before reading the whole body (busy, or past the
+    // inbox's limits) and closed it.
+    if (retry(job, 0, "connection lost")) return;
+    fail(job, "failed: the connection dropped or the server was busy, try again" +
+      (LIMITS ? " (this inbox takes " + LIMITS + ")" : ""));
   };
   job.st.textContent = "0%";
   xhr.send(job.file);
