@@ -98,7 +98,8 @@ func previousVolume(t *testing.T) (dir, id string) {
 
 // addedObjects are the additiveObjects by type and name, as sqlite_master
 // lists them.
-var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "files_committed"}, {"table", "push_state"}}
+var addedObjects = [][2]string{{"index", "tokens_push"}, {"index", "files_committed"}, {"table", "push_state"},
+	{"table", "device_links"}, {"index", "device_links_user"}}
 
 func hasObject(t *testing.T, dir, typ, name string) bool {
 	t.Helper()
@@ -507,6 +508,40 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 		}
 	}
 
+	// A desktop signed the laptop in: the tablet's token minted a link and
+	// approved the mac's token. A second account holds a link of its own.
+	if _, err := db.CreateUser("bob", "pw-bob", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	bobRaw, err := db.MintToken("bob", "desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenID := func(raw string) string {
+		t.Helper()
+		var id string
+		err := db.read(func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT id FROM tokens WHERE sha256 = ?`, TokenHash(raw)).Scan(&id)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	tabletID, macID, bobID := tokenID(tabletRaw), tokenID(macRaw), tokenID(bobRaw)
+	setViaToken(t, db, macID, tabletID)
+	for _, l := range []struct{ id, user, token string }{{"link-tablet", "alice", tabletID}, {"link-bob", "bob", bobID}} {
+		err := db.write(func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO device_links(id, username, minted_by_token, secret_hash, minted_addr, state,
+				expires_at, window_ends_at, created_at) VALUES(?, ?, ?, ?, 'addr', 'minted', 1, 1, 1)`,
+				l.id, l.user, l.token, "secret-"+l.id)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	backupDir := t.TempDir()
 	backup, err := Backup(db, backupDir, now)
 	if err != nil {
@@ -542,7 +577,7 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if _, err := prev.UserByToken(phoneRaw, prevrelease.ClientInfo{Version: "1.2.4", Platform: "ios"}); err != nil {
 		t.Fatal(err)
 	}
-	if recs, err := prev.ExportUsers(); err != nil || len(recs) != 2 {
+	if recs, err := prev.ExportUsers(); err != nil || len(recs) != 3 {
 		t.Fatalf("ExportUsers: %d, %v", len(recs), err)
 	}
 	{
@@ -565,6 +600,32 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 		if !revoked {
 			t.Fatal("the previous release does not list the tablet's token")
 		}
+	}
+	// Revoking the tablet took its link and cleared the mac's via_token;
+	// deleting an account that holds a link succeeds.
+	linkRows := func(id string) int {
+		t.Helper()
+		var n int
+		if err := rawDB(t, dir).QueryRow(`SELECT count(*) FROM device_links WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if linkRows("link-tablet") != 0 {
+		t.Fatal("revoking the minting token left its device link")
+	}
+	var via sql.NullString
+	if err := rawDB(t, dir).QueryRow(`SELECT via_token FROM tokens WHERE id = ?`, macID).Scan(&via); err != nil || via.Valid {
+		t.Fatalf("the approved token's via_token = %+v, %v; want NULL", via, err)
+	}
+	if linkRows("link-bob") != 1 {
+		t.Fatal("bob's link is missing before his account is deleted")
+	}
+	if err := prev.DeleteUser("bob"); err != nil {
+		t.Fatalf("the previous release could not delete an account holding a device link: %v", err)
+	}
+	if linkRows("link-bob") != 0 {
+		t.Fatal("deleting the account left its device link")
 	}
 	// It mints tokens on the volume, through both of its mint paths: a row
 	// it inserts carries no push registration, whether or not that release

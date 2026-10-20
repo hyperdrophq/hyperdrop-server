@@ -26,6 +26,7 @@ type Token struct {
 	LastUsedAt     time.Time `json:"lastUsedAt,omitzero"` // zero when never used
 	ClientVersion  string    `json:"clientVersion,omitempty"`
 	ClientPlatform string    `json:"clientPlatform,omitempty"`
+	ViaToken       string    `json:"viaToken,omitempty"` // the id of the token that approved this one; "" when none or gone
 }
 
 // User is one account and everything it owns except its shares.
@@ -114,7 +115,17 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	if u.SourceRoots, err = scanStrings(rows); err != nil {
 		return User{}, err
 	}
-	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
+	// A volume opened as is may predate via_token, which only the serving
+	// open adds; its tokens then have no approver.
+	viaCol := `NULL`
+	var hasVia int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('tokens') WHERE name = 'via_token'`).Scan(&hasVia); err != nil {
+		return User{}, err
+	}
+	if hasVia > 0 {
+		viaCol = `via_token`
+	}
+	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, `+viaCol+` FROM tokens WHERE username = ? ORDER BY created_at, id`, name)
 	if err != nil {
 		return User{}, err
 	}
@@ -122,9 +133,11 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 		var tok Token
 		var c int64
 		var lu sql.NullInt64
-		if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform); err != nil {
+		var via sql.NullString
+		if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform, &via); err != nil {
 			return err
 		}
+		tok.ViaToken = via.String
 		tok.CreatedAt = fromNS(c)
 		if lu.Valid {
 			tok.LastUsedAt = fromNS(lu.Int64)
@@ -638,8 +651,8 @@ func insertUserRecord(tx *sql.Tx, r UserRecord) error {
 		if !tok.LastUsedAt.IsZero() {
 			lastUsed = toNS(tok.LastUsedAt)
 		}
-		if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at, last_used_at) VALUES(?, ?, ?, ?, ?, ?)`,
-			tok.ID, r.Username, tok.SHA256, tok.Label, toNS(tok.CreatedAt), lastUsed); err != nil {
+		if _, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at, last_used_at, via_token) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+			tok.ID, r.Username, tok.SHA256, tok.Label, toNS(tok.CreatedAt), lastUsed, nullIfEmpty(tok.ViaToken)); err != nil {
 			return err
 		}
 	}

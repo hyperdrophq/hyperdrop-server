@@ -25,6 +25,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"tokens", "push_tag", "TEXT"},
 	{"tokens", "push_muted", "TEXT"},
 	{"tokens", "active_at", "INTEGER"},
+	{"tokens", "via_token", "TEXT REFERENCES tokens(id) ON DELETE SET NULL"},
 }
 
 // additiveObjects run after additiveColumns; each is idempotent.
@@ -33,6 +34,25 @@ var additiveObjects = []string{
 	`CREATE INDEX IF NOT EXISTS files_committed ON files(share_id, committed_at) WHERE pending = 0`,
 	`CREATE TABLE IF NOT EXISTS push_state (owner TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (owner, kind)) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE IF NOT EXISTS device_links (
+  id              TEXT PRIMARY KEY,
+  username        TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  minted_by_token TEXT NOT NULL REFERENCES tokens ON DELETE CASCADE,
+  secret_hash     TEXT NOT NULL UNIQUE,
+  minted_addr     TEXT NOT NULL,
+  state           TEXT NOT NULL,
+  expires_at      INTEGER NOT NULL,
+  window_ends_at  INTEGER NOT NULL,
+  created_at      INTEGER NOT NULL,
+  claim_id        TEXT UNIQUE,
+  claim_poll_hash TEXT,
+  claim_label     TEXT,
+  claim_platform  TEXT,
+  claim_number    INTEGER,
+  claim_same_addr INTEGER,
+  claimed_at      INTEGER
+) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX IF NOT EXISTS device_links_user ON device_links(username)`,
 }
 
 // ensureAdditive adds every additive column and object the volume lacks,

@@ -41,7 +41,8 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
   push_key        BLOB,                          -- the device's X25519 public key (HPKE); ADDITIVE at stamp 1 (additive.go)
   push_tag        TEXT,                          -- opaque to the server, echoed in each message; NULL reads as ''; ADDITIVE at stamp 1 (additive.go)
   push_muted      TEXT,                          -- comma-separated kinds this device does not want; NULL reads as ''; ADDITIVE at stamp 1 (additive.go)
-  active_at       INTEGER                        -- a computer's last reported console activity; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  active_at       INTEGER,                       -- a computer's last reported console activity; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  via_token       TEXT REFERENCES tokens(id) ON DELETE SET NULL  -- the token that approved this device's sign-in; NULL = none; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)
@@ -238,4 +239,24 @@ CREATE TABLE push_state (                        -- what the pusher has already 
   value TEXT NOT NULL,                           -- the announcer's state
   PRIMARY KEY (owner, kind)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE device_links (                      -- a desktop signing a phone in; one row per link; ADDITIVE at stamp 1 (additive.go)
+  id              TEXT PRIMARY KEY,
+  username        TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+  minted_by_token TEXT NOT NULL REFERENCES tokens ON DELETE CASCADE,
+  secret_hash     TEXT NOT NULL UNIQUE,
+  minted_addr     TEXT NOT NULL,                 -- TokenHash of the minting request's client address
+  state           TEXT NOT NULL,                 -- minted | claimed | approved | spent | burned
+  expires_at      INTEGER NOT NULL,              -- the unclaimed link's end, then the claim's
+  window_ends_at  INTEGER NOT NULL,              -- renewals stop here
+  created_at      INTEGER NOT NULL,
+  claim_id        TEXT UNIQUE,
+  claim_poll_hash TEXT,
+  claim_label     TEXT,
+  claim_platform  TEXT,
+  claim_number    INTEGER,
+  claim_same_addr INTEGER,
+  claimed_at      INTEGER
+) STRICT, WITHOUT ROWID;
+CREATE INDEX device_links_user ON device_links(username);
 `
