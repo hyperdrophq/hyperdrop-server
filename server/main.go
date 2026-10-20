@@ -1105,12 +1105,14 @@ const (
 	h2StreamWindow = 8 << 20
 )
 
-// newServer applies sane header timeouts while leaving body reads unlimited:
-// uploads and downloads can legitimately run for many minutes. IdleTimeout
-// only reaps keep-alive connections between requests, so it is safe to set.
-// The HTTP/2 windows apply where HTTP/2 is negotiated (the HTTPS server).
+// newServer applies header timeouts and no whole-request timeout: uploads and
+// downloads can legitimately run for many minutes. A request body is read
+// under serverBodyDeadline instead (bodydeadline.go), which fails a body that
+// stalls or trickles and never one that keeps arriving. IdleTimeout only reaps
+// keep-alive connections between requests, so it is safe to set. The HTTP/2
+// windows apply where HTTP/2 is negotiated (the HTTPS server).
 func newServer(addr string, h http.Handler) *http.Server {
-	return &http.Server{Addr: addr, Handler: h,
+	return &http.Server{Addr: addr, Handler: serverBodyDeadline.wrap(h),
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		HTTP2: &http.HTTP2Config{
 			MaxReceiveBufferPerConnection: h2ConnWindow,
