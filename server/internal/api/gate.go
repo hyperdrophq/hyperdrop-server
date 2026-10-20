@@ -65,20 +65,11 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad form")
 		return
 	}
-	// Only accept a genuinely-local path for `next`: no scheme, no host, not
-	// a protocol-relative "//evil.com" (which browsers treat as absolute and
-	// cross-origin), and no backslash (browsers normalize "\" to "/", so
-	// "/\evil.com" would become "//evil.com" too); otherwise fall back to
-	// the share's own listing.
-	next := "/share/" + id
+	fallback := "/share/" + id
 	if sh.Inbox {
-		next = "/receive/" + id
+		fallback = "/receive/" + id
 	}
-	if u, err := url.Parse(r.FormValue("next")); err == nil && u.Scheme == "" && u.Host == "" &&
-		strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") &&
-		!strings.Contains(u.Path, "\\") {
-		next = u.Path
-	}
+	next := unlockNext(r.FormValue("next"), id, fallback)
 	matched, aborted := passwordMatchesForOwner(r.Context(), sh.Owner, sh.PasswordHash, r.FormValue("password"))
 	if aborted {
 		return // client gave up waiting for a compare slot
@@ -94,6 +85,55 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	h.limits.pw.success(ip)
 	h.setAccessCookie(w, r, id, sh.PasswordGen)
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// unlockNext is where a correct password sends the visitor: `next` when it
+// names one of this share's own public routes, otherwise fallback. The form
+// fills `next` with the address that asked for the password, query
+// included, so the query is kept (a folder's ?dir= is the difference
+// between that folder's zip and the whole share's) except `pw`, which the
+// cookie this redirect follows has already spent.
+//
+// Nothing the browser could read as another host survives: a scheme, a host,
+// a protocol-relative "//", a backslash (browsers read "\" as "/"), a dot
+// segment, and any control character, encoded or not (browsers strip a tab
+// or a newline out of a URL, so "/\t/evil.com" becomes "//evil.com"). The
+// answer is re-serialized from the parsed path and query, so what reaches
+// the Location header is percent-encoded ASCII.
+func unlockNext(raw, id, fallback string) string {
+	bad := func(s string) bool {
+		return strings.ContainsFunc(s, func(c rune) bool { return c < 0x20 || c == 0x7f || c == '\\' })
+	}
+	if bad(raw) {
+		return fallback
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" ||
+		bad(u.Path) || strings.Contains(u.Path+"/", "/../") || strings.Contains(u.Path+"/", "/./") ||
+		!shareRoute(u.Path, id) {
+		return fallback
+	}
+	out := url.URL{Path: u.Path, RawPath: u.RawPath}
+	if q, err := url.ParseQuery(u.RawQuery); err == nil {
+		q.Del("pw")
+		out.RawQuery = q.Encode()
+	}
+	return out.String()
+}
+
+// shareRoute reports whether p is an address of share id on one of the public
+// routes that can ask for its password.
+func shareRoute(p, id string) bool {
+	switch p {
+	case "/share/" + id, "/zip/" + id, "/receive/" + id, "/site/" + id:
+		return true
+	}
+	for _, route := range []string{"/view/", "/download/", "/site/", "/thumb/"} {
+		if strings.HasPrefix(p, route+id+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // rateLimits are the server's throttles, in one place.

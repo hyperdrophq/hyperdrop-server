@@ -126,3 +126,73 @@ func TestPasswordSubmitOpenRedirect(t *testing.T) {
 		t.Fatalf("valid next not honored: Location = %q, want %q", loc, next)
 	}
 }
+
+// unlockNext keeps a visitor on this share's own addresses and nothing else.
+// Each case is the raw form value, so "%09" here is what a form posting
+// next=/%2509/evil.com hands over: url.Parse decodes it to a tab in the path,
+// and browsers strip a tab out of a Location, which leaves //evil.com.
+func TestUnlockNextStaysOnTheSharesOwnRoutes(t *testing.T) {
+	const id, fb = "abcdefghij", "/share/abcdefghij"
+	for _, tc := range []struct{ raw, want string }{
+		{"/share/" + id, "/share/" + id},
+		{"/share/" + id + "?dir=photos%2F2024", "/share/" + id + "?dir=photos%2F2024"},
+		{"/share/" + id + "?files=1&pw=hunter2", "/share/" + id + "?files=1"},
+		{"/zip/" + id + "?dir=photos", "/zip/" + id + "?dir=photos"},
+		{"/view/" + id + "/0f8e6d1c-0000-4000-8000-000000000000", "/view/" + id + "/0f8e6d1c-0000-4000-8000-000000000000"},
+		{"/download/" + id + "/slug?pw=x", "/download/" + id + "/slug"},
+		{"/site/" + id + "/My%20Page.html?q=a+b", "/site/" + id + "/My%20Page.html?q=a+b"},
+		{"/site/" + id, "/site/" + id},
+		{"/thumb/" + id + "/slug", "/thumb/" + id + "/slug"},
+		{"/receive/" + id, "/receive/" + id},
+
+		{"", fb},
+		{"//evil.com", fb},
+		{"/\\evil.com", fb},
+		{"/%5Cevil.com", fb},
+		{"/%2F/evil.com", fb},
+		{"/%09/evil.com", fb},
+		{"/\t/evil.com", fb},
+		{"/%0a/evil.com", fb},
+		{"/%0d/evil.com", fb},
+		{"/%7f/evil.com", fb},
+		{"https://evil.com/share/" + id, fb},
+		{"//evil.com/share/" + id, fb},
+		{"javascript:alert(1)", fb},
+		{"/share/" + id + "/../../evil.com", fb},
+		{"/view/" + id + "/./x", fb},
+		{"/share/" + id + "%09", fb},
+		{"/view/" + id + "/%09/evil.com", fb},
+		{"/share/otherid000", fb},
+		{"/view/otherid000/slug", fb},
+		{"/share/" + id + "x", fb},
+		{"/api/shares", fb},
+		{"/", fb},
+	} {
+		if got := unlockNext(tc.raw, id, fb); got != tc.want {
+			t.Errorf("unlockNext(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+// The redirect after the password keeps the query the form was rendered for:
+// a folder's zip asked for behind a password is that folder's zip after it.
+func TestUnlockKeepsTheQueryAndDropsThePassword(t *testing.T) {
+	h := newTestAPI(t)
+	rec := doReq(t, h, "POST", "/api/shares", testToken, `{"name":"secret","password":"hunter2"}`)
+	var cr struct{ ID string }
+	unmarshal(t, rec, &cr)
+	uploadGetSlug(t, h, cr.ID, "photos/a.txt", "data")
+
+	form := doReq(t, h, "GET", "/zip/"+cr.ID+"?dir=photos", "", "")
+	if !strings.Contains(form.Body.String(), `value="/zip/`+cr.ID+`?dir=photos"`) {
+		t.Fatalf("the form does not carry the asked-for address:\n%s", form.Body)
+	}
+	body := url.Values{"password": {"hunter2"}, "next": {"/zip/" + cr.ID + "?dir=photos&pw=wrong"}}.Encode()
+	sub := doReqForm(t, h, "POST", "/unlock/"+cr.ID, body)
+	if sub.Code != 303 {
+		t.Fatalf("submit = %d, want 303", sub.Code)
+	}
+	if loc := sub.Header().Get("Location"); loc != "/zip/"+cr.ID+"?dir=photos" {
+		t.Fatalf("Location = %q, want the folder's zip", loc)
+	}
+}
