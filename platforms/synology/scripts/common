@@ -42,12 +42,19 @@ data_dir() {
     [ -n "$VAR" ]
 }
 
-# kept_confs prints the conf of every install whose data outlived it: the
-# @appdata directory on the volume DSM names and on every other volume, and
-# DSM 7's link to it while that still exists.
+# kept_confs prints the conf of every install whose data outlived it. When
+# DSM names the install volume (DSM 6, every script) only that volume counts,
+# because the package reads its data from the volume it is installed on and
+# a conf kept on another one would admit an install that cannot start; when
+# it names none (DSM 7's preinst) every volume does. DSM 7's link to the data
+# counts while it still exists.
 kept_confs() {
-    for d in ${SYNOPKG_PKGDEST_VOL:+"$SYNOPKG_PKGDEST_VOL/@appdata/$PKG"} \
-        /volume[0-9]*/@appdata/"$PKG" "/var/packages/$PKG/var"; do
+    if [ -n "${SYNOPKG_PKGDEST_VOL:-}" ]; then
+        set -- "$SYNOPKG_PKGDEST_VOL/@appdata/$PKG"
+    else
+        set -- /volume[0-9]*/@appdata/"$PKG"
+    fi
+    for d in "$@" "/var/packages/$PKG/var"; do
         [ -f "$d/hyperdrop.conf" ] && printf '%s\n' "$d/hyperdrop.conf"
     done
     return 0

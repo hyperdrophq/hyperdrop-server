@@ -36,7 +36,7 @@
             "key": "wizard_ddns_name",
             "desc": "Free address",
             "validator": {
-              "regex": {"expr": "/^([a-z0-9][a-z0-9-]{3,30}[a-z0-9])?$/", "error_text": "5-32 lowercase letters, digits and hyphens, for example alice."}
+              "regex": {"expr": "/^(?!.*--)([a-z0-9][a-z0-9-]{3,30}[a-z0-9])?$/", "error_text": "5-32 lowercase letters, digits and single hyphens, for example alice."}
             }
           },
           {
