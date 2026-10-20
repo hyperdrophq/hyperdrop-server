@@ -1,7 +1,10 @@
 package api
 
 import (
+	"archive/tar"
+	"bytes"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -136,5 +139,24 @@ func TestAMissingFileIsNotReportedAsAMissingShare(t *testing.T) {
 	rec := doReq(t, h, "PUT", "/api/shares/"+id+"/files/new.txt?replaces=missing.txt", testToken, "x")
 	if rec.Code != 400 || strings.Contains(rec.Body.String(), "share not found") || !strings.Contains(rec.Body.String(), "missing.txt") {
 		t.Fatalf("replaces of a missing file = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Directory entries commit nothing and carry no bytes, but they are entries:
+// an endless run of them ends at batchMaxEntries instead of holding the
+// connection for as long as the sender likes.
+func TestABatchOfEndlessDirectoryEntriesEnds(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "s")
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for i := 0; i <= batchMaxEntries; i++ {
+		if err := tw.WriteHeader(&tar.Header{Name: fmt.Sprintf("d%d/", i), Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tw.Close()
+	if rec := postBatch(t, h, id, testToken, buf.Bytes(), ""); rec.Code != 413 {
+		t.Fatalf("batch of directory entries = %d %s", rec.Code, rec.Body)
 	}
 }

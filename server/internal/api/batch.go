@@ -28,6 +28,11 @@ const (
 	// batchMaxBytes bounds the ORIGINAL (post-decompression) bytes a single
 	// batch may carry. Quotas still apply per file as it commits.
 	batchMaxBytes = 512 << 20
+	// batchMaxEntries bounds every header, directories included, which carry
+	// no bytes and commit nothing: room for a folder per file twice over,
+	// and an end to a stream of them that would otherwise hold the
+	// connection. The reference client sends no directory entries.
+	batchMaxEntries = 4 * batchMaxFiles
 )
 
 // uploadBatch unpacks a tar stream into the share, committing each entry
@@ -47,7 +52,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	tr := tar.NewReader(body)
 	committed := make([]fileOut, 0, 16)
 	var total int64
-	for {
+	for entries := 1; ; entries++ {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -57,6 +62,11 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			// so the caller knows what not to resend.
 			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
 				"batch stream ended early: "+err.Error()))
+			return
+		}
+		if entries > batchMaxEntries {
+			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
+				"batch holds more than the limit of entries"))
 			return
 		}
 		if hdr.Typeflag == tar.TypeDir {
