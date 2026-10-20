@@ -262,22 +262,16 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
 		return
 	}
-	// The replacement token keeps the calling device's label: the mint below
-	// is a continuation of this device's session, not a new anonymous one,
-	// and a blank row in the token list defeats the list's purpose.
-	var label string
-	hash := metadb.TokenHash(bearerToken(r))
-	for _, tok := range u.Tokens {
-		if tok.SHA256 == hash {
-			label = tok.Label
-			break
-		}
-	}
+	// The replacement token keeps the calling device's label and sign-in
+	// time: the mint below is a continuation of this device's session, not a
+	// new anonymous one. A blank row in the token list defeats the list's
+	// purpose, and the device's age is what freshDeviceAge reads.
+	caller := h.callerToken(r)
 	if err := h.db.SetPassword(u.Username, req.Password); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	token, err := h.db.MintToken(u.Username, label)
+	token, err := h.db.MintTokenCreatedAt(u.Username, caller.Label, caller.CreatedAt)
 	if err != nil {
 		writeRefusal(w, err)
 		return

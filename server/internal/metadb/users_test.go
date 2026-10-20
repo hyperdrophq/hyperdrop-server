@@ -280,3 +280,22 @@ func TestUserJSONCarriesTheWireNames(t *testing.T) {
 		}
 	}
 }
+
+func TestAReplacementTokenKeepsTheDevicesSignInTime(t *testing.T) {
+	db := openTest(t)
+	if _, err := db.CreateUser("alice", "pw", RoleUser, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := at.Add(-72 * time.Hour)
+	raw, err := db.MintTokenCreatedAt("alice", "mac", signedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.Tokens) != 1 || u.Tokens[0].SHA256 != TokenHash(raw) || !u.Tokens[0].CreatedAt.Equal(secs(signedIn)) {
+		t.Fatalf("tokens = %+v, want one created at %v", u.Tokens, secs(signedIn))
+	}
+}

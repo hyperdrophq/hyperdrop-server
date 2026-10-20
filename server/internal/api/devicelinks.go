@@ -16,8 +16,9 @@ import (
 // device-link-invalid.
 
 // freshDeviceAge is how long a device token must have been signed in before
-// it may sign other devices out or mint a link: a token stolen a moment ago
-// cannot lock the owner's devices out or sign in a device of its own.
+// it may revoke another token (DELETE /api/me/tokens/{id}) or mint a device
+// link. A password change that signs other devices out is outside the rule:
+// it proves the password and code, and it is the owner's recovery path.
 var freshDeviceAge = 24 * time.Hour
 
 // callerToken is the calling token's own row, zero when the bearer names

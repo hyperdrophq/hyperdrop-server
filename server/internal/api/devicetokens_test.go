@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // Device tokens never expire and accumulate for the account's lifetime, so
@@ -203,4 +205,88 @@ func TestTheTokenListNamesTheApprover(t *testing.T) {
 	if !found {
 		t.Fatalf("no phone row in %s", rec.Body)
 	}
+}
+
+// backdateTokens moves every token's sign-in time back by age.
+func backdateTokens(t *testing.T, db *metadb.DB, age time.Duration) {
+	t.Helper()
+	recs, err := db.ExportUsers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range recs {
+		for j := range recs[i].Tokens {
+			recs[i].Tokens[j].CreatedAt = recs[i].Tokens[j].CreatedAt.Add(-age)
+		}
+	}
+	if err := db.ImportUsers(recs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// changePassword changes the admin's password, signing other devices out,
+// and answers the replacement token.
+func changePassword(t *testing.T, h http.Handler, token, from, to string) string {
+	t.Helper()
+	rec := doReq(t, h, "PATCH", "/api/me/password", token, `{"currentPassword":"`+from+`","password":"`+to+`"}`)
+	if rec.Code != 200 {
+		t.Fatalf("passwd: %d %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		Token string `json:"token"`
+	}
+	unmarshal(t, rec, &resp)
+	return resp.Token
+}
+
+func TestAPasswordChangeKeepsTheDevicesAge(t *testing.T) {
+	withFreshDeviceRule(t)
+	h, hd := newTestAPIParts(t)
+	backdateTokens(t, hd.db, 48*time.Hour)
+	before, err := hd.db.User("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedIn := before.Tokens[0].CreatedAt
+
+	tok := changePassword(t, h, testToken, testAdminPassword, "brand-new-pass")
+	after, err := hd.db.User("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Tokens) != 1 || after.Tokens[0].SHA256 != metadb.TokenHash(tok) || !after.Tokens[0].CreatedAt.Equal(signedIn) {
+		t.Fatalf("tokens after passwd = %+v, want the replacement created at %v", after.Tokens, signedIn)
+	}
+	mintDeviceLink(t, h, tok, "brand-new-pass")
+	fresh := loginWithPassword(t, h, "mac-b", "brand-new-pass")
+	if rec := doReq(t, h, "DELETE", "/api/me/tokens/"+tokenID(t, h, tok, "mac-b"), tok, ""); rec.Code != 204 {
+		t.Fatalf("the replacement revoking a fresh device: %d %s, want 204", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/api/me", fresh, ""); rec.Code != 401 {
+		t.Fatalf("the revoked device still answers %d", rec.Code)
+	}
+}
+
+func TestAPasswordChangeLeavesAFreshDeviceFresh(t *testing.T) {
+	withFreshDeviceRule(t)
+	h := newTestAPI(t)
+	tok := changePassword(t, h, testToken, testAdminPassword, "brand-new-pass")
+	rec := doReq(t, h, "POST", "/api/me/device-links", tok, `{"currentPassword":"brand-new-pass"}`)
+	if rec.Code != 403 || errCode(t, rec.Body.String()) != "device-too-new" {
+		t.Fatalf("a fresh device's replacement minting: %d %s, want 403 device-too-new", rec.Code, rec.Body)
+	}
+}
+
+func loginWithPassword(t *testing.T, h http.Handler, label, password string) string {
+	t.Helper()
+	rec := doReq(t, h, "POST", "/api/auth/login", "",
+		`{"username":"admin","password":"`+password+`","label":"`+label+`"}`)
+	if rec.Code != 200 {
+		t.Fatalf("login status = %d body %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		Token string `json:"token"`
+	}
+	unmarshal(t, rec, &resp)
+	return resp.Token
 }

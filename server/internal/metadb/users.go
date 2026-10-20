@@ -421,18 +421,30 @@ func (db *DB) SetPasswordKeepingTokens(name, password string) error {
 // only moment it exists. The id is a global primary key, so it is wide enough
 // that two mints cannot collide.
 func insertToken(tx *sql.Tx, name, label string, now time.Time) (string, error) {
+	return insertTokenCreatedAt(tx, name, label, secs(now))
+}
+
+// insertTokenCreatedAt is insertToken recording createdAt verbatim.
+func insertTokenCreatedAt(tx *sql.Tx, name, label string, createdAt time.Time) (string, error) {
 	raw := "hd_u_" + randomHex(32)
 	_, err := tx.Exec(`INSERT INTO tokens(id, username, sha256, label, created_at) VALUES(?, ?, ?, ?, ?)`,
-		randomHex(8), name, TokenHash(raw), label, toNS(secs(now)))
+		randomHex(8), name, TokenHash(raw), label, toNS(createdAt))
 	return raw, err
 }
 
 func (db *DB) MintToken(name, label string) (raw string, err error) {
+	return db.MintTokenCreatedAt(name, label, secs(time.Now()))
+}
+
+// MintTokenCreatedAt is MintToken for a token that continues a device's
+// session, such as the replacement a password change hands the calling
+// device: it records createdAt, the device's own sign-in time.
+func (db *DB) MintTokenCreatedAt(name, label string, createdAt time.Time) (raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, name); err != nil {
 			return err
 		}
-		raw, err = insertToken(tx, name, label, time.Now())
+		raw, err = insertTokenCreatedAt(tx, name, label, createdAt)
 		return err
 	})
 	return
