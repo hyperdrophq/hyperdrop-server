@@ -354,8 +354,7 @@ func TestRemovingTheEntryPageClearsIt(t *testing.T) {
 }
 
 // TestAMissingHashIsStoredAsNULL pins that a file committed without a hash
-// holds no hash at all, which is what keeps it out of the sha index and out
-// of the hash walks.
+// holds no hash at all, which is what keeps it out of the sha index.
 func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
@@ -384,13 +383,6 @@ func TestAMissingHashIsStoredAsNULL(t *testing.T) {
 	commit(t, db, d.ID, "c", 1)
 	if isNull("c") {
 		t.Fatal("a hash the caller has must be stored")
-	}
-	seen, err := db.Hashes("alice", "", "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(seen) != 1 || seen[0].Path != "c" {
-		t.Fatalf("the hash walk visited %+v, want the hashed row alone", seen)
 	}
 }
 

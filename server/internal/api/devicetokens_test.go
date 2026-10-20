@@ -207,21 +207,11 @@ func TestTheTokenListNamesTheApprover(t *testing.T) {
 	}
 }
 
-// backdateTokens moves every token's sign-in time back by age.
-func backdateTokens(t *testing.T, db *metadb.DB, age time.Duration) {
+// backdateTokens moves every token's sign-in time in the database under dir
+// back by age.
+func backdateTokens(t *testing.T, dir string, age time.Duration) {
 	t.Helper()
-	recs, err := db.ExportUsers()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range recs {
-		for j := range recs[i].Tokens {
-			recs[i].Tokens[j].CreatedAt = recs[i].Tokens[j].CreatedAt.Add(-age)
-		}
-	}
-	if err := db.ImportUsers(recs); err != nil {
-		t.Fatal(err)
-	}
+	execRaw(t, dir, `UPDATE tokens SET created_at = created_at - ?`, age.Nanoseconds())
 }
 
 // changePassword changes the admin's password, signing other devices out,
@@ -241,8 +231,10 @@ func changePassword(t *testing.T, h http.Handler, token, from, to string) string
 
 func TestAPasswordChangeKeepsTheDevicesAge(t *testing.T) {
 	withFreshDeviceRule(t)
-	h, hd := newTestAPIParts(t)
-	backdateTokens(t, hd.db, 48*time.Hour)
+	dir := t.TempDir()
+	hd := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	backdateTokens(t, dir, 48*time.Hour)
 	before, err := hd.db.User("admin")
 	if err != nil {
 		t.Fatal(err)

@@ -134,9 +134,8 @@ func TestNoTokenListingCarriesTheRegistration(t *testing.T) {
 	handle := strings.Repeat("c", 32)
 	must(t, db.SetPush(h, reg(handle)))
 	u, _ := db.User("alice")
-	users, _ := db.ExportUsers()
 	all, _ := db.Users()
-	for _, v := range []any{u, users, all} {
+	for _, v := range []any{u, all} {
 		b, _ := json.Marshal(v)
 		if strings.Contains(string(b), handle) || strings.Contains(string(b), "relay.test") {
 			t.Fatalf("a listing carries the registration: %s", b)

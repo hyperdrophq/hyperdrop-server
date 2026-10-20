@@ -213,7 +213,7 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		now := time.Now()
 		ns := toNS(now)
 		// A hash the caller does not have is NULL, the one value the sha
-		// index and the hash walks treat as absent.
+		// index treats as absent.
 		sha := nullIfEmpty(in.SHA256)
 		if newPath {
 			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session)

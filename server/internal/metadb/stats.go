@@ -90,44 +90,6 @@ func (db *DB) RemovePending(shareID, path string) error {
 	})
 }
 
-// HashRef is one committed file, named for a walk of every committed file.
-type HashRef struct {
-	ShareID, Path, SHA256 string
-	Size                  int64
-}
-
-// DefaultHashPage is how many rows Hashes answers when the caller names no
-// limit.
-const DefaultHashPage = 500
-
-// Hashes pages the owner's committed files that carry a hash, in share then
-// path order, strictly after the (afterShare, afterPath) cursor; an empty
-// afterShare starts at the beginning and a limit of zero or less means
-// DefaultHashPage. A caller streams each page's bytes between calls, so no
-// read transaction is open while it does.
-func (db *DB) Hashes(owner, afterShare, afterPath string, limit int) (out []HashRef, err error) {
-	if limit <= 0 {
-		limit = DefaultHashPage
-	}
-	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT f.share_id, f.path, f.sha256, f.size FROM files f JOIN shares d ON d.id = f.share_id
-			WHERE d.owner = ? AND f.pending = 0 AND f.sha256 IS NOT NULL AND (f.share_id, f.path) > (?, ?)
-			ORDER BY f.share_id, f.path LIMIT ?`, owner, afterShare, afterPath, limit)
-		if err != nil {
-			return err
-		}
-		return eachRow(rows, func() error {
-			var r HashRef
-			if err := rows.Scan(&r.ShareID, &r.Path, &r.SHA256, &r.Size); err != nil {
-				return err
-			}
-			out = append(out, r)
-			return nil
-		})
-	})
-	return
-}
-
 // Check runs SQLite's integrity check and reports anything but "ok".
 func (db *DB) Check() error {
 	var lines []string

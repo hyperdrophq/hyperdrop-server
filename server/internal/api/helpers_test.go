@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -49,18 +50,27 @@ func testBackendAt(t *testing.T, dir string) Backend {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(testAdminPassword), bcrypt.MinCost)
+	if _, err := db.CreateUser(metadb.DefaultAdminName, testAdminPassword, metadb.RoleAdmin, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	execRaw(t, dir, `INSERT INTO tokens(id, username, sha256, label, created_at) VALUES('seeded', ?, ?, '', ?)`,
+		metadb.DefaultAdminName, metadb.TokenHash(testToken), time.Now().UnixNano())
+	return Backend{DB: db, FS: fs}
+}
+
+// execRaw runs one statement on the database file in dir through a handle
+// of its own. The admin's device token is seeded this way because the store
+// mints every token's value itself, and every test here sends testToken.
+func execRaw(t *testing.T, dir, query string, args ...any) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(dir, metadb.FileName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := metadb.UserRecord{User: metadb.User{Username: metadb.DefaultAdminName,
-		PasswordHash: string(hash), Role: metadb.RoleAdmin, CreatedAt: time.Now().UTC(),
-		Tokens: []metadb.Token{{ID: "seeded", SHA256: metadb.TokenHash(testToken),
-			CreatedAt: time.Now().UTC()}}}}
-	if err := db.ImportUsers([]metadb.UserRecord{admin}); err != nil {
+	defer raw.Close()
+	if _, err := raw.Exec(query, args...); err != nil {
 		t.Fatal(err)
 	}
-	return Backend{DB: db, FS: fs}
 }
 
 // testBackendWithRoots is testBackend with the server folders a linked share
