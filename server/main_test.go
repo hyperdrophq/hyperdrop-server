@@ -694,3 +694,38 @@ func TestTheAdminSeedFileIsReadOnceAndRemoved(t *testing.T) {
 		t.Fatalf("no seed file: %v", err)
 	}
 }
+
+// A seed the server cannot read stops no boot of a volume that already has
+// an administrator, which never needs it: the boot goes on and removes it.
+// The first boot of an empty volume, whose admin it would create, refuses
+// with the reason.
+func TestAnUnreadableSeedStopsOnlyTheFirstBoot(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seed := filepath.Join(dir, "admin-password.seed")
+	if err := os.Mkdir(seed, 0o700); err != nil { // a directory reads as an error
+		t.Fatal(err)
+	}
+	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD", "from-the-environment")
+	t.Setenv("HYPERDROP_ADMIN_PASSWORD_FILE", seed)
+	if err := seedAdmin(db); err == nil || !strings.Contains(err.Error(), "admin password seed") {
+		t.Fatalf("the first boot with an unreadable seed: %v, want the seed named", err)
+	}
+	if names, _ := db.AdminNames(); len(names) != 0 {
+		t.Fatalf("an admin was created around the seed: %v", names)
+	}
+	if err := db.EnsureAdmin("owner", "kept-password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedAdmin(db); err != nil {
+		t.Fatalf("a boot with an administrator stopped on the seed: %v", err)
+	}
+	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the ignored seed is still on disk: %v", err)
+	}
+}
