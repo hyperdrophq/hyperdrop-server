@@ -1,8 +1,10 @@
 package api
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -213,5 +215,244 @@ func TestTheDesktopDeniesALink(t *testing.T) {
 	rec := doReq(t, h, "POST", "/api/me/device-links/"+link.ID+"/deny", testToken, "")
 	if rec.Code != 404 || errCode(t, rec.Body.String()) != "device-link-invalid" {
 		t.Fatalf("a second deny: %d %s, want 404 device-link-invalid", rec.Code, rec.Body)
+	}
+}
+
+// The phone's half: it claims the scanned secret, shows its number, and
+// polls until the desktop approves and its own token is minted. Both routes
+// are unauthenticated and count their failures on the login lockout.
+
+const phoneClient = "1.4.0 ios"
+
+type phoneClaim struct {
+	ClaimID    string `json:"claimId"`
+	PollSecret string `json:"pollSecret"`
+	Number     int    `json:"number"`
+	Approver   string `json:"approver"`
+	Username   string `json:"username"`
+}
+
+// phoneReq is a phone's unauthenticated request from addr.
+func phoneReq(t *testing.T, h http.Handler, path, body, addr string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	req.Header.Set("X-HyperDrop-Client", phoneClient)
+	req.RemoteAddr = addr
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func claimBody(secret, label string) string {
+	return `{"secret":"` + secret + `","label":"` + label + `"}`
+}
+
+func pollBody(c phoneClaim) string {
+	return `{"claimId":"` + c.ClaimID + `","pollSecret":"` + c.PollSecret + `"}`
+}
+
+func claimLink(t *testing.T, h http.Handler, secret, label, addr string) phoneClaim {
+	t.Helper()
+	rec := phoneReq(t, h, "/api/auth/device-link/claim", claimBody(secret, label), addr)
+	if rec.Code != 202 {
+		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
+	}
+	var c phoneClaim
+	unmarshal(t, rec, &c)
+	return c
+}
+
+func randomLinkSecret(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func wantLinkInvalid(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != 404 || errCode(t, rec.Body.String()) != "device-link-invalid" {
+		t.Fatalf("%s: %d %s, want 404 device-link-invalid", what, rec.Code, rec.Body)
+	}
+}
+
+func TestAPhoneSignsInThroughALink(t *testing.T) {
+	h := newTestAPI(t)
+	desktop := loginWithLabel(t, h, "MacBook")
+	link := mintDeviceLink(t, h, desktop, testAdminPassword)
+	const phone = "198.51.100.20:5000"
+
+	claim := claimLink(t, h, link.Secret, "Ana's iPhone", phone)
+	if claim.Number < 10 || claim.Number > 99 || claim.Approver != "MacBook" || claim.Username != "admin" ||
+		claim.ClaimID == "" || len(claim.PollSecret) != 43 {
+		t.Fatalf("claim %+v, want a number 10-99 approved by MacBook for admin", claim)
+	}
+	rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone)
+	if rec.Code != 202 || strings.TrimSpace(rec.Body.String()) != "{}" || strings.Contains(rec.Body.String(), "token") {
+		t.Fatalf("poll before the approve: %d %s, want 202 {}", rec.Code, rec.Body)
+	}
+	if st := readDeviceLink(t, h, desktop, link.ID); st.State != "claimed" || st.Label != "Ana's iPhone" || st.Platform != "ios" {
+		t.Fatalf("desktop status %+v, want claimed by Ana's iPhone (ios)", st)
+	}
+	if rec := doReq(t, h, "POST", "/api/me/device-links/"+link.ID+"/approve", desktop,
+		`{"number":`+strconv.Itoa(claim.Number)+`}`); rec.Code != 204 {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+
+	rec = phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone)
+	if rec.Code != 200 {
+		t.Fatalf("poll after the approve: %d %s, want 200", rec.Code, rec.Body)
+	}
+	var out struct {
+		Token string `json:"token"`
+		User  struct {
+			Username string `json:"username"`
+		} `json:"user"`
+	}
+	unmarshal(t, rec, &out)
+	if out.Token == "" || out.User.Username != "admin" {
+		t.Fatalf("poll answered %s, want a token for admin", rec.Body)
+	}
+	// The token list reports a device's system from the client header its
+	// authenticated requests carry, so the phone's first request records it.
+	me := httptest.NewRequest("GET", "/api/me", nil)
+	me.Header.Set("Authorization", "Bearer "+out.Token)
+	me.Header.Set("X-HyperDrop-Client", phoneClient)
+	meRec := httptest.NewRecorder()
+	h.ServeHTTP(meRec, me)
+	if meRec.Code != 200 {
+		t.Fatalf("GET /api/me with the phone's token: %d %s", meRec.Code, meRec.Body)
+	}
+	list := doReq(t, h, "GET", "/api/me/tokens", desktop, "")
+	var tokens struct {
+		Tokens []struct {
+			Label          string `json:"label"`
+			ClientPlatform string `json:"clientPlatform"`
+		} `json:"tokens"`
+	}
+	unmarshal(t, list, &tokens)
+	found := false
+	for _, tok := range tokens.Tokens {
+		if tok.Label == "Ana's iPhone" {
+			found = true
+			if tok.ClientPlatform != "ios" {
+				t.Fatalf("phone row %+v, want clientPlatform ios", tok)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("token list %s has no row labelled Ana's iPhone", list.Body)
+	}
+	wantLinkInvalid(t, "a second poll after the token", phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone))
+}
+
+func TestAnUnknownSecretCountsOnTheLoginLockout(t *testing.T) {
+	h := newTestAPI(t)
+	link := mintDeviceLink(t, h, testToken, testAdminPassword)
+	const guesser, other = "203.0.113.50:1000", "198.51.100.60:1000"
+	var last *httptest.ResponseRecorder
+	for i := range pwFailLimit {
+		secret := randomLinkSecret(t)
+		if i == 0 {
+			secret = "not base64url!"
+		}
+		last = phoneReq(t, h, "/api/auth/device-link/claim", claimBody(secret, "x"), guesser)
+		if i < pwFailLimit-1 {
+			wantLinkInvalid(t, "a guessed secret", last)
+		}
+	}
+	if last.Code != 429 {
+		t.Fatalf("guess %d: %d %s, want 429", pwFailLimit, last.Code, last.Body)
+	}
+	if rec := phoneReq(t, h, "/api/auth/device-link/claim", claimBody(link.Secret, "x"), guesser); rec.Code != 429 {
+		t.Fatalf("the real secret from the locked-out address: %d %s, want 429", rec.Code, rec.Body)
+	}
+	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "minted" {
+		t.Fatalf("after the locked-out claim: %+v, want minted", st)
+	}
+	claimLink(t, h, link.Secret, "x", other)
+}
+
+func TestAWrongPollSecretCountsOnTheLoginLockout(t *testing.T) {
+	h := newTestAPI(t)
+	link := mintDeviceLink(t, h, testToken, testAdminPassword)
+	const phone, guesser = "198.51.100.60:1000", "203.0.113.50:1000"
+	claim := claimLink(t, h, link.Secret, "x", phone)
+	var last *httptest.ResponseRecorder
+	for i := range pwFailLimit {
+		guess := claim
+		guess.PollSecret = randomLinkSecret(t)
+		if i == 0 {
+			guess.PollSecret = "%%%"
+		}
+		last = phoneReq(t, h, "/api/auth/device-link/poll", pollBody(guess), guesser)
+		if i < pwFailLimit-1 {
+			wantLinkInvalid(t, "a guessed poll secret", last)
+		}
+	}
+	if last.Code != 429 {
+		t.Fatalf("guess %d: %d %s, want 429", pwFailLimit, last.Code, last.Body)
+	}
+	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), guesser); rec.Code != 429 {
+		t.Fatalf("the real poll secret from the locked-out address: %d %s, want 429", rec.Code, rec.Body)
+	}
+	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone); rec.Code != 202 {
+		t.Fatalf("the phone's own poll: %d %s, want 202", rec.Code, rec.Body)
+	}
+}
+
+func TestAPendingPollCountsNothing(t *testing.T) {
+	h, hd := newTestAPIParts(t)
+	link := mintDeviceLink(t, h, testToken, testAdminPassword)
+	const phone = "198.51.100.60:1000"
+	claim := claimLink(t, h, link.Secret, "x", phone)
+	for range pwFailLimit + 1 {
+		if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone); rec.Code != 202 {
+			t.Fatalf("pending poll: %d %s, want 202", rec.Code, rec.Body)
+		}
+	}
+	hd.limits.login.mu.Lock()
+	counted := len(hd.limits.login.byIP)
+	hd.limits.login.mu.Unlock()
+	if counted != 0 {
+		t.Fatalf("the claim and pending polls counted %d lockout entries, want none", counted)
+	}
+}
+
+func TestTheSecondPhoneBurnsTheLinkForBoth(t *testing.T) {
+	h := newTestAPI(t)
+	link := mintDeviceLink(t, h, testToken, testAdminPassword)
+	first := claimLink(t, h, link.Secret, "Ana's iPhone", "198.51.100.20:5000")
+	wantLinkInvalid(t, "the second claim",
+		phoneReq(t, h, "/api/auth/device-link/claim", claimBody(link.Secret, "Other"), "203.0.113.30:5000"))
+	wantLinkInvalid(t, "the first phone's poll",
+		phoneReq(t, h, "/api/auth/device-link/poll", pollBody(first), "198.51.100.20:5000"))
+	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "burned" {
+		t.Fatalf("after two claims: %+v, want burned", st)
+	}
+}
+
+func TestADeniedLinkAnswersTheNextPoll404(t *testing.T) {
+	h := newTestAPI(t)
+	link := mintDeviceLink(t, h, testToken, testAdminPassword)
+	claim := claimLink(t, h, link.Secret, "x", "198.51.100.20:5000")
+	if rec := doReq(t, h, "POST", "/api/me/device-links/"+link.ID+"/deny", testToken, ""); rec.Code != 204 {
+		t.Fatalf("deny: %d %s", rec.Code, rec.Body)
+	}
+	wantLinkInvalid(t, "the poll after the deny",
+		phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), "198.51.100.20:5000"))
+}
+
+func TestThePhoneRoutesDecodeStrictly(t *testing.T) {
+	h := newTestAPI(t)
+	for _, c := range []struct{ path, body string }{
+		{"/api/auth/device-link/claim", `{"secret":"x","label":"y","platform":"ios"}`},
+		{"/api/auth/device-link/poll", `{"claimId":"x","pollSecret":"y","extra":1}`},
+	} {
+		if rec := phoneReq(t, h, c.path, c.body, "198.51.100.20:5000"); rec.Code != 400 {
+			t.Fatalf("%s with an unknown field: %d %s, want 400", c.path, rec.Code, rec.Body)
+		}
 	}
 }

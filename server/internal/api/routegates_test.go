@@ -47,6 +47,9 @@ var freezePolicies = map[string]freezePolicy{
 	"POST /api/auth/login":   servesWhenFrozen,
 	// Spending an invite is a sign-in: a device token, not share state.
 	"POST /api/auth/invite": servesWhenFrozen,
+	// So is a phone claiming a desktop's link and collecting its token.
+	"POST /api/auth/device-link/claim": servesWhenFrozen,
+	"POST /api/auth/device-link/poll":  servesWhenFrozen,
 	// A device's push registration and a computer's console activity are
 	// token bookkeeping, not share state, like sign-out.
 	"PUT /api/me/push":     servesWhenFrozen,

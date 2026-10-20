@@ -22,6 +22,10 @@ const (
 	// enough that a multi-day import over a slow line never loses its
 	// progress mid-run.
 	IncomingMaxAge = 24 * time.Hour
+	// DeviceLinkMaxAge is how long a device link's row is kept after its
+	// mint, whatever its state: long past its last use, which ends minutes
+	// after the mint.
+	DeviceLinkMaxAge = 24 * time.Hour
 )
 
 const (
@@ -64,9 +68,12 @@ type Result struct {
 	Incoming     int
 	Changes      int
 	ChangesErr   error
-	OptimizeErr  error
-	BackedUp     bool
-	BackupErr    error
+	// DeviceLinks counts the sign-in links swept a day after their mint.
+	DeviceLinks    int
+	DeviceLinksErr error
+	OptimizeErr    error
+	BackedUp       bool
+	BackupErr      error
 }
 
 // Lines is what the caller logs: one line per thing that happened or
@@ -91,6 +98,7 @@ func (r Result) Lines() []string {
 	add(r.Empty, r.EmptyErr, "removed abandoned shares:", "empty sweep")
 	add(r.Incoming, nil, "removed abandoned staged files:", "incoming staging sweep")
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
+	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
 	}
@@ -126,6 +134,7 @@ func (p *Pass) Run() Result {
 	r.Empty, r.EmptyErr = p.sweepEmpty(now)
 	r.Incoming = p.FS.SweepIncoming(IncomingMaxAge)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
+	r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
 	r.OptimizeErr = p.DB.Optimize()
 	if p.DataDir != "" {
 		r.BackedUp, r.BackupErr = p.backup(now)

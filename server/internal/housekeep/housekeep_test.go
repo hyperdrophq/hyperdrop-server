@@ -398,3 +398,33 @@ func TestAFreshPreparingReportKeepsAnEmptyShare(t *testing.T) {
 	}
 	gone(t, x, declared.ID)
 }
+
+func TestThePassPrunesOldDeviceLinks(t *testing.T) {
+	x := setup(t)
+	if _, err := x.db.MintToken("alice", "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := x.db.User("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.db.MintDeviceLink("alice", alice.Tokens[0].ID, "203.0.113.7", x.now); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(23 * time.Hour)); res.DeviceLinks != 0 || res.DeviceLinksErr != nil {
+		t.Fatalf("within the day: %+v", res)
+	}
+	res := x.pass(x.now.Add(24*time.Hour + time.Minute))
+	if res.DeviceLinks != 1 || res.DeviceLinksErr != nil {
+		t.Fatalf("a day and a minute later: %+v", res)
+	}
+	named := false
+	for _, l := range res.Lines() {
+		if strings.Contains(l, "device links") && strings.Contains(l, "1") {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatalf("Lines = %v, want the device-link sweep named with its count", res.Lines())
+	}
+}

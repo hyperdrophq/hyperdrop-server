@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/base64"
+	"errors"
 	"net/http"
 	"time"
 
@@ -133,4 +135,106 @@ func (h *handler) denyDeviceLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// The phone's half, unauthenticated: the scanned secret is the claim's only
+// credential and the claim's poll secret the poll's. Both share the login
+// lockout like spendInvite: a locked-out address is refused before any
+// lookup, every unknown or malformed secret counts as a wrong password
+// does, and only a poll that collects a token clears the address. A pending
+// poll counts nothing either way, so a phone waiting on its owner is never
+// locked out by its own polling.
+
+// wellFormedLinkSecret reports whether s is 32 bytes of unpadded base64url,
+// the shape of every secret and poll secret the server mints.
+func wellFormedLinkSecret(s string) bool {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	return err == nil && len(b) == 32
+}
+
+// refuseDeviceLink answers device-link-invalid and counts the failure on
+// the login lockout, answering 429 instead once the address is locked out.
+func (h *handler) refuseDeviceLink(w http.ResponseWriter, ip string, now time.Time) {
+	if _, blocked := h.limits.login.failed(ip, now); blocked {
+		writeLoginLockedOut(w)
+		return
+	}
+	writeRefusal(w, metadb.ErrDeviceLinkInvalid)
+}
+
+// claimDeviceLink is a phone presenting the secret it scanned. The platform
+// the desktop shows is the request's X-HyperDrop-Client system; the answer
+// carries the number the phone displays for its owner to type on the
+// desktop, and the claim id and poll secret the phone polls with.
+func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
+	ip, now := clientIP(r), time.Now()
+	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
+		writeLoginLockedOut(w)
+		return
+	}
+	var req struct {
+		Secret string `json:"secret"`
+		// Label names the phone on the desktop and in the token list.
+		Label string `json:"label"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	if !wellFormedLinkSecret(req.Secret) {
+		h.refuseDeviceLink(w, ip, now)
+		return
+	}
+	platform := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client")).Platform
+	claim, err := h.db.ClaimDeviceLink(req.Secret, req.Label, platform, ip, now)
+	switch {
+	case errors.Is(err, metadb.ErrDeviceLinkInvalid):
+		h.refuseDeviceLink(w, ip, now)
+		return
+	case err != nil:
+		writeRefusal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, struct {
+		ClaimID    string `json:"claimId"`
+		PollSecret string `json:"pollSecret"`
+		Number     int    `json:"number"`
+		Approver   string `json:"approver"`
+		Username   string `json:"username"`
+	}{claim.ClaimID, claim.PollSecret, claim.Number, claim.Approver, claim.Username})
+}
+
+// pollDeviceLink is the claiming phone waiting for the desktop: 202 while
+// the claim waits for approval, then once the device token, answered as a
+// login answers it.
+func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
+	ip, now := clientIP(r), time.Now()
+	if _, blocked := h.limits.login.blockedUntil(ip, now); blocked {
+		writeLoginLockedOut(w)
+		return
+	}
+	var req struct {
+		ClaimID    string `json:"claimId"`
+		PollSecret string `json:"pollSecret"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &req) {
+		return
+	}
+	if req.ClaimID == "" || !wellFormedLinkSecret(req.PollSecret) {
+		h.refuseDeviceLink(w, ip, now)
+		return
+	}
+	u, token, pending, err := h.db.SpendDeviceLink(req.ClaimID, req.PollSecret, now)
+	switch {
+	case errors.Is(err, metadb.ErrDeviceLinkInvalid):
+		h.refuseDeviceLink(w, ip, now)
+		return
+	case err != nil:
+		writeRefusal(w, err)
+		return
+	case pending:
+		writeJSON(w, http.StatusAccepted, struct{}{})
+		return
+	}
+	h.limits.login.success(ip)
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }

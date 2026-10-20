@@ -264,6 +264,10 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /.well-known/hyperdrop-names", h.namesEnrollmentChallenge)
 	mux.HandleFunc("POST /api/auth/login", h.login)
 	mux.HandleFunc("POST /api/auth/invite", h.spendInvite)
+	// A phone signing in through a desktop's link: unauthenticated, the
+	// scanned secret and then the claim's poll secret being the credentials.
+	mux.HandleFunc("POST /api/auth/device-link/claim", h.claimDeviceLink)
+	mux.HandleFunc("POST /api/auth/device-link/poll", h.pollDeviceLink)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
 	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
