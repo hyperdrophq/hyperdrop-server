@@ -85,6 +85,9 @@ type handler struct {
 	// hevc remembers where each movie's `hev1` sample entries are, so the
 	// public view route scans a header once rather than per visitor.
 	hevc hevcCache
+	// walks holds each linked share's composed walk for the public reads
+	// (linkedwalk.go).
+	walks linkedWalks
 	// claims holds the inbox uploads in flight, so a second sender's
 	// colliding name is renamed rather than overwriting the first
 	// (inboxclaims.go).

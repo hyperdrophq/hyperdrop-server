@@ -30,7 +30,7 @@ func (h *handler) lookupFor(v shareView) (fileLookup, error) {
 	case v.LiveShare:
 		return fileLookup{v: v}, nil
 	case v.Linked():
-		full, err := h.view(v.ID)
+		full, err := h.publicView(v.ID)
 		return fileLookup{v: full}, err
 	}
 	return fileLookup{v: v, db: h.db}, nil

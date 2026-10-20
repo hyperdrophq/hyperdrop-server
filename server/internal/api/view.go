@@ -181,7 +181,10 @@ func (h *handler) dbSpecs(d metadb.Share) []linked.SourceSpec {
 // files alone. Counts and sizes cover what the walk returned; Truncated
 // says more exist, and it is ORed with the row's own so a windowed stored
 // half is not forgotten when the walk fits.
-func (h *handler) linkedView(d metadb.Share, v *shareView) {
+//
+// cached takes the walk and the slugs from h.walks (linkedwalk.go), which a
+// public read wants and an owner's read does not.
+func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
 	if !d.Linked() {
 		return
 	}
@@ -194,8 +197,23 @@ func (h *handler) linkedView(d metadb.Share, v *shareView) {
 		}
 		v.LinkedState[s.Path] = linked.SourceState{Revoked: &linked.RevokedState{At: *s.RevokedAt, Files: s.RevokedFiles}}
 	}
-	specs := h.dbSpecs(d)
-	l, readable := linked.Compose(h.roots, specs, linked.MaxWalk)
+	compose := func() (linked.Listing, bool) {
+		return linked.Compose(h.roots, h.dbSpecs(d), linked.MaxWalk)
+	}
+	slugs := func(rels []string) (map[string]string, error) { return h.linkedSlugs(d.ID, rels) }
+	var l linked.Listing
+	var readable bool
+	if cached {
+		walk := h.walks.get(d.ID, walkKey(d)+h.sourcesOpen(d), compose)
+		l, readable = walk.listing, walk.readable
+		slugs = func(rels []string) (map[string]string, error) {
+			return walk.slugs(rels, !h.fs.ReadOnly(), func(missing []string) (map[string]string, error) {
+				return h.linkedSlugs(d.ID, missing)
+			})
+		}
+	} else {
+		l, readable = compose()
+	}
 	if !readable {
 		v.SourceMissing = true
 		return
@@ -211,15 +229,17 @@ func (h *handler) linkedView(d metadb.Share, v *shareView) {
 	for _, f := range v.Files {
 		stored[f.Path] = true
 	}
+	// A new slice rather than a filter in place: a cached walk's entries are
+	// shared by every reader of it.
 	rels := make([]string, 0, len(l.Entries))
-	entries := l.Entries[:0]
+	entries := make([]linked.Entry, 0, len(l.Entries))
 	for _, e := range l.Entries {
 		if !stored[e.Rel] {
 			entries = append(entries, e)
 			rels = append(rels, e.Rel)
 		}
 	}
-	slugs, err := h.linkedSlugs(d.ID, rels)
+	slugMap, err := slugs(rels)
 	if err != nil {
 		v.SourceMissing = true
 		return
@@ -227,7 +247,7 @@ func (h *handler) linkedView(d metadb.Share, v *shareView) {
 	for _, e := range entries {
 		at := e.ModTime.UTC().Truncate(time.Second)
 		v.Files = append(v.Files, fileView{Linked: true, File: metadb.File{
-			Path: e.Rel, Size: e.Size, Slug: slugs[e.Rel],
+			Path: e.Rel, Size: e.Size, Slug: slugMap[e.Rel],
 			Mime: mimetype.ByName(path.Base(e.Rel)), CommittedAt: &at}})
 		v.TotalBytes += e.Size
 	}
@@ -263,7 +283,7 @@ func (h *handler) linkedSlugs(shareID string, rels []string) (map[string]string,
 // what it wrote without reading it back.
 func (h *handler) viewFrom(d metadb.Share) shareView {
 	v := viewOf(d)
-	h.linkedView(d, &v)
+	h.linkedView(d, &v, false)
 	return v
 }
 
@@ -274,6 +294,32 @@ func (h *handler) view(id string) (shareView, error) {
 		return shareView{}, err
 	}
 	return h.viewFrom(d), nil
+}
+
+// publicView is view for a public route: a linked share's walk comes from
+// h.walks, so a run of anonymous reads of one share costs one walk per
+// linkedWalkTTL rather than one per request (linkedwalk.go).
+func (h *handler) publicView(id string) (shareView, error) {
+	return h.publicRead(id, 0)
+}
+
+// publicViewCapped is publicView over viewCapped's windowed read.
+func (h *handler) publicViewCapped(id string) (shareView, error) {
+	return h.publicRead(id, listMaxFilesPerShare)
+}
+
+func (h *handler) publicRead(id string, maxFiles int) (shareView, error) {
+	read := h.db.Share
+	if maxFiles > 0 {
+		read = func(id string) (metadb.Share, error) { return h.db.ShareCapped(id, maxFiles) }
+	}
+	d, err := read(id)
+	if err != nil {
+		return shareView{}, err
+	}
+	v := viewOf(d)
+	h.linkedView(d, &v, true)
+	return v, nil
 }
 
 // viewMeta reads a share's IDENTITY and nothing else: the row's own fields

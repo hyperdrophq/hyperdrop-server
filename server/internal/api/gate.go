@@ -126,7 +126,7 @@ type rateLimits struct {
 // fallback point, so a live share answers every public route with no second
 // implementation.
 func (h *handler) visibleShare(r *http.Request) (shareView, bool) {
-	return h.visibleShareVia(r, h.view)
+	return h.visibleShareVia(r, h.publicView)
 }
 
 // visibleShareVia is visibleShare over a caller-chosen read, so a route that
@@ -142,7 +142,7 @@ func (h *handler) visibleShareVia(r *http.Request, read func(string) (shareView,
 // visibleShareAny is visibleShare without the kind rule: exists, not expired,
 // owner active. The /receive handlers and /unlock build on it.
 func (h *handler) visibleShareAny(r *http.Request) (shareView, bool) {
-	return h.visibleShareAnyVia(r, h.view)
+	return h.visibleShareAnyVia(r, h.publicView)
 }
 
 func (h *handler) visibleShareAnyVia(r *http.Request, read func(string) (shareView, error)) (shareView, bool) {
@@ -183,7 +183,7 @@ func (h *handler) visibleInbox(r *http.Request) (shareView, bool) {
 // a valid access cookie or a correct ?pw= query. Otherwise it renders the
 // HTML password form (browser path) so the file bytes are never served.
 func (h *handler) loadPublicShare(w http.ResponseWriter, r *http.Request) (shareView, bool) {
-	return h.loadPublicShareVia(w, r, h.view)
+	return h.loadPublicShareVia(w, r, h.publicView)
 }
 
 // loadPublicShareVia is loadPublicShare over a caller-chosen read; see

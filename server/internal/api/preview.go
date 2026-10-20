@@ -257,7 +257,7 @@ func (h *handler) protectedCard(r *http.Request, id string) ogCard {
 	// refuses one for a protected share, and this reads the share only to
 	// learn whether it holds video at all, which the windowed read answers
 	// without walking a 200,000-file share for a tile nobody sees.
-	if v, err := h.viewCapped(id); err == nil {
+	if v, err := h.publicViewCapped(id); err == nil {
 		card = h.withImage(card, r, v)
 	}
 	return card
