@@ -264,7 +264,8 @@ func (db *DB) RemoveFiles(shareID string, paths []string) (d Share, slugs []stri
 }
 
 // ReplaceEntry commits newPath, gives it oldPath's slug and addedAt, and
-// deletes oldPath's row. oldPath == newPath is a no-op.
+// deletes oldPath's row. oldPath == newPath is a no-op. A share whose entry
+// is oldPath opens newPath instead: the entry follows the link it opens.
 //
 // The donated slug's gallery row goes with the old bytes: its width, height,
 // duration and date describe the file that just left the share, and keeping it
@@ -297,6 +298,9 @@ func (db *DB) ReplaceEntry(shareID, newPath, oldPath string) (d Share, err error
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE files SET slug = ?, added_at = ? WHERE share_id = ? AND path = ?`, old.Slug, toNSPtr(old.AddedAt), shareID, newPath); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE shares SET entry = ? WHERE id = ? AND entry = ?`, newPath, shareID, oldPath); err != nil {
 			return err
 		}
 		if err := pruneGalleryRows(tx, shareID); err != nil {

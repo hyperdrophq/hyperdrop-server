@@ -141,6 +141,28 @@ func TestReplaceEntryDonatesTheSlug(t *testing.T) {
 	}
 }
 
+// TestReplaceEntryMovesTheEntryWithTheSlug pins that a share opening a page
+// opens the page that inherited the link: the entry follows the replaced path
+// onto the new one rather than naming a path the share no longer holds.
+func TestReplaceEntryMovesTheEntryWithTheSlug(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	d := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	commit(t, db, d.ID, "index.html", 10)
+	commit(t, db, d.ID, "index2.html", 12)
+	got, err := db.ReplaceEntry(d.ID, "index2.html", "index.html")
+	if err != nil || got.Entry != "index2.html" {
+		t.Fatalf("replace: entry %q, %v", got.Entry, err)
+	}
+	other := mustShare(t, db, CreateOptions{Name: "site", Owner: "alice", Entry: "index.html"})
+	commit(t, db, other.ID, "index.html", 1)
+	commit(t, db, other.ID, "a.html", 1)
+	commit(t, db, other.ID, "b.html", 1)
+	if got, err = db.ReplaceEntry(other.ID, "b.html", "a.html"); err != nil || got.Entry != "index.html" {
+		t.Fatalf("replacing another file: entry %q, %v", got.Entry, err)
+	}
+}
+
 func TestReplaceAllFollowsTheDonationRules(t *testing.T) {
 	db := openTest(t)
 	mustUser(t, db, "alice")
