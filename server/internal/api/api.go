@@ -149,6 +149,10 @@ type Deployment struct {
 	// recently seen first, and how many came from public addresses. The
 	// health verdict reports it.
 	ProxyHeaders func() (private []ProxyHeaderSource, publicCount int)
+	// AddressPending, when set, answers the address change requested from
+	// DSM that waits until the new address is proven, and why; both empty
+	// when none is pending. The health verdict reports it.
+	AddressPending func() (address, reason string)
 	// UpdateDir is where POST /api/server/update writes the binary a
 	// root-owned systemd path unit then installs. Empty disables the route and
 	// makes /api/health report no updateOverAPI, which is what a server

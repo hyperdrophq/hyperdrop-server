@@ -871,6 +871,12 @@ func main() {
 			}
 			return out, public
 		},
+		AddressPending: func() (string, string) {
+			if p := status.Current().AddressPending; p != nil {
+				return p.Address, p.Reason
+			}
+			return "", ""
+		},
 		UpdateDir: updateDir,
 		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
 		LocalPort: localPort,
@@ -1131,6 +1137,14 @@ func main() {
 				}
 			}
 		}()
+	}
+	// An address change asked for on DSM waits for certificate management
+	// and the updater's adoption hook above, and runs beside the listeners:
+	// it may wait for DNS or approval for as long as it takes, and the old
+	// address serves meanwhile. Unset, as on every server but the Synology
+	// package, nothing is asked.
+	if path := os.Getenv("HYPERDROP_ADDRESS_REQUEST"); path != "" {
+		go watchAddressRequest(ctx, path, dom, updater, status, addressRetry, addressRefresh)
 	}
 	serveUntilShutdown(ctx, mux.Drain,
 		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},

@@ -25,8 +25,9 @@ type ProxySource struct {
 	Kind     string `json:"kind"`
 }
 
-// AddressPending is a public address the server wants to use and is waiting
-// for the owner to approve.
+// AddressPending is an address change requested from DSM that the server has
+// not carried out yet: Reason says what it waits for, and ApprovalURL, for a
+// free name, is the live link that approves it.
 type AddressPending struct {
 	Address     string `json:"address"`
 	Reason      string `json:"reason,omitempty"`
@@ -76,6 +77,21 @@ func (w *statusWriter) Set(s Status) {
 	defer w.mu.Unlock()
 	w.cur = s
 	w.flush()
+}
+
+// Current is a copy of the status; the zero Status on a nil writer.
+func (w *statusWriter) Current() Status {
+	if w == nil {
+		return Status{}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.cur
+	if s.AddressPending != nil {
+		p := *s.AddressPending
+		s.AddressPending = &p
+	}
+	return s
 }
 
 // Update applies fn to the current status and writes the result if it changed.

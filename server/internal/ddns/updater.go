@@ -87,6 +87,11 @@ func NewUpdater(s *Store, c *Client, addr func(context.Context) (string, bool)) 
 
 func (u *Updater) Store() *Store { return u.store }
 
+// ObservedIPv4 is the public IPv4 the names service sees this server come
+// from, through the same observation the update loop makes; false when it
+// could not be learned.
+func (u *Updater) ObservedIPv4(ctx context.Context) (string, bool) { return u.addr(ctx) }
+
 // Take claims a name for this install and starts holding it: durably stage a
 // generated token, claim idempotently, confirm locally, then post the first
 // update so the address is published.

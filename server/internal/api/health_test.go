@@ -378,3 +378,31 @@ func TestUsageReportsAProxyHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthReportsAPendingAddress(t *testing.T) {
+	v := evaluateHealth(healthInputs{
+		PendingAddress: "share.example.com",
+		PendingReason:  "share.example.com does not point at this NAS yet.",
+	})
+	want := "Waiting to switch to share.example.com: share.example.com does not point at this NAS yet."
+	if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonAddressPending || v.Reasons[0].Text != want {
+		t.Fatalf("%+v", v)
+	}
+	if v := evaluateHealth(healthInputs{}); hasReason(v, reasonAddressPending) {
+		t.Fatal("no pending address raised a reason")
+	}
+}
+
+func TestUsageReportsAPendingAddress(t *testing.T) {
+	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{
+		DataDir: t.TempDir(),
+		AddressPending: func() (string, string) {
+			return "bob.hyperdrop.link", "bob.hyperdrop.link is waiting for approval in your HyperDrop account."
+		},
+	}).routes()
+	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `"address-pending"`) || !strings.Contains(body, "Waiting to switch to bob.hyperdrop.link") {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+}

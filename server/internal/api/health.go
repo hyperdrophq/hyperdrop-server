@@ -33,6 +33,9 @@ const (
 	reasonDBRecovered  = "db-recovered"
 	reasonFilesMissing = "files-missing"
 	reasonProxyHeader  = "proxy-header"
+	// reasonAddressPending is an address change requested from DSM that
+	// waits until the new address is proven.
+	reasonAddressPending = "address-pending"
 )
 
 // The two ways a connection's PROXY header can be wrong, as the HTTPS
@@ -94,6 +97,11 @@ type healthInputs struct {
 	// Synology is true on the DSM package, where the proxy address is set on
 	// HyperDrop's DSM page rather than in the environment.
 	Synology bool
+	// PendingAddress is an address change requested from DSM that is not
+	// carried out yet, and PendingReason the sentence saying what it waits
+	// for; both empty when none is pending.
+	PendingAddress string
+	PendingReason  string
 }
 
 // healthLevels are the verdict's levels, least severe first.
@@ -173,6 +181,12 @@ func evaluateHealth(in healthInputs) healthVerdict {
 			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network.")
 	}
 
+	// The old address keeps serving until the requested one is proven.
+	if in.PendingAddress != "" {
+		add(healthWarn, reasonAddressPending, fmt.Sprintf(
+			"Waiting to switch to %s: %s", in.PendingAddress, in.PendingReason))
+	}
+
 	// Memory. Host-wide, which is what the server competes for.
 	if in.MemTotal > 0 {
 		frac := float64(in.MemAvailable) / float64(in.MemTotal)
@@ -208,6 +222,9 @@ func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) heal
 		in.ProxyPrivate, in.ProxyPublic = h.dep.ProxyHeaders()
 	}
 	in.Synology = h.dep.Channel == "synology"
+	if h.dep.AddressPending != nil {
+		in.PendingAddress, in.PendingReason = h.dep.AddressPending()
+	}
 	if h.dep.DataDir != "" {
 		if rec, ok := metadb.ReadRecovered(h.dep.DataDir); ok {
 			in.Recovered = &rec
