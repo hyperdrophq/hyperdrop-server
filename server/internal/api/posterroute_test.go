@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -186,5 +187,39 @@ func TestAPosterOfSeveralFilesNamesNone(t *testing.T) {
 	}
 	if rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("poster = %d, want 200", rec.Code)
+	}
+}
+
+// A protected Receive Inbox's password form, which is what an unfurler sees,
+// carries the brand card whatever the inbox has received, and names the
+// inbox's upload page rather than a /share/ address that answers 404.
+func TestAProtectedInboxCardRevealsNothingItReceived(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"tapes","receive":true}`)
+	if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/clip.mp4", "", "video bytes"); rec.Code != http.StatusCreated {
+		t.Fatalf("inbox upload = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"hunter2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("set password = %d %s", rec.Code, rec.Body)
+	}
+	form := doReqUA(t, h, "/receive/"+id, telegramUA)
+	wrong := httptest.NewRequest("POST", "/unlock/"+id, strings.NewReader("password=nope"))
+	wrong.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	wrong.Header.Set("User-Agent", telegramUA)
+	retry := httptest.NewRecorder()
+	h.ServeHTTP(retry, wrong)
+	for name, rec := range map[string]*httptest.ResponseRecorder{"the form": form, "a wrong password": retry} {
+		body := rec.Body.String()
+		if got := metaContent(body, "og:image"); !strings.HasSuffix(got, "/card.png") {
+			t.Errorf("%s: og:image = %q, want the brand card", name, got)
+		}
+		if got := metaContent(body, "og:url"); !strings.HasSuffix(got, "/receive/"+id) {
+			t.Errorf("%s: og:url = %q, want the inbox's upload page", name, got)
+		}
+		for _, leak := range []string{"card-video", "clip.mp4", "tapes"} {
+			if strings.Contains(body, leak) {
+				t.Errorf("%s: the card leaks %q", name, leak)
+			}
+		}
 	}
 }

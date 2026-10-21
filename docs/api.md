@@ -1308,9 +1308,12 @@ from costing a full transfer. The card is metadata only, after the access gate:
 | Several files | the share's name, else `12 files` | `12 files · 340 MB · Shared via HyperDrop` |
 | Password-protected | `Password-protected` | `Shared via HyperDrop` |
 | Receive Inbox | its name | its note |
+| Password-protected Receive Inbox | `Password-protected` | `Shared via HyperDrop` |
 
 `og:image` is the brand card, the play tile for a share holding video, or the owner's poster frame
-(`/card/{id}/poster.jpg`), never a frame for a protected share. `og:url` is built from the server's
+(`/card/{id}/poster.jpg`), never a frame for a protected share. A Receive Inbox, protected or not,
+always carries the brand card and its `/receive/{id}` address, so its card says nothing about
+what it has received. `og:url` is built from the server's
 domain (or its IP address), not from the request's `Host` (which is used only when the server has
 neither, in development mode).
 

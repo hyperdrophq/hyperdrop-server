@@ -65,7 +65,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !unlocked {
-		h.renderPasswordForm(w, r, id, next, "Incorrect password. Try again.", http.StatusUnauthorized)
+		h.renderPasswordForm(w, r, sh, next, "Incorrect password. Try again.", http.StatusUnauthorized)
 		return
 	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
@@ -312,7 +312,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 		}
 	}
 	// Browser: show the password form, pre-filling the current path as `next`.
-	h.renderPasswordForm(w, r, v.ID, r.URL.RequestURI(), "", http.StatusOK)
+	h.renderPasswordForm(w, r, v, r.URL.RequestURI(), "", http.StatusOK)
 	return shareView{}, false
 }
 

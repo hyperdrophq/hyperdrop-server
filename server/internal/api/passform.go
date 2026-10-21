@@ -205,13 +205,13 @@ func (h *handler) passwordFormAction(r *http.Request, id string) string {
 // renderPasswordForm is also what a link unfurler sees for a protected
 // share, so it carries the deliberately blank "Password-protected" card:
 // the share's name stays behind the password.
-func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id, next, errMsg string, code int) {
+func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, sh shareView, next, errMsg string, code int) {
 	// The form is a page response: the browser that answers it carries the
 	// cookie onto the page it unlocks.
 	h.mintVisitor(w, r)
 	h.renderPage(w, unframed, code, false, passwordFormTmpl, map[string]any{
-		"ID": id, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, id).tags(),
-		"Action": h.passwordFormAction(r, id),
+		"ID": sh.ID, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, sh).tags(),
+		"Action": h.passwordFormAction(r, sh.ID),
 	})
 }
 

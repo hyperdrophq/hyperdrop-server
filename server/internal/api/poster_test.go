@@ -96,3 +96,17 @@ func TestShareHasVideoByMimeAndByExtension(t *testing.T) {
 		})
 	}
 }
+
+// A Receive Inbox's card is the brand mark whatever it holds: its content is
+// never public, so not even "it received a video" may reach an unfurler.
+func TestAnInboxCardIsTheBrandMarkWhateverItHolds(t *testing.T) {
+	for _, pw := range []string{"", "$2a$hash"} {
+		for _, hasPoster := range []bool{true, false} {
+			sh := videoShare(pw)
+			sh.Inbox = true
+			if got := pickCardImage(sh, true, hasPoster); got != CardBrand {
+				t.Errorf("password %q, poster %v: pickCardImage = %v, want CardBrand", pw, hasPoster, got)
+			}
+		}
+	}
+}

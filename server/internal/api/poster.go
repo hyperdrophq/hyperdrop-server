@@ -46,7 +46,13 @@ const posterMaxBytes = 4 << 20
 // `protectedCard` otherwise withholds. Accepted deliberately: a link that
 // unfurls as a blank card reads as broken, and knowing a locked thing is a
 // video is not the secret the password protects.
+//
+// A Receive Inbox is the exception to that exception: its content is never
+// public, so whatever it holds, protected or not, its card is the brand mark.
 func pickCardImage(v shareView, hasVideo, hasPoster bool) CardImage {
+	if v.Inbox {
+		return CardBrand
+	}
 	if v.PasswordHash != "" {
 		if hasVideo {
 			return CardVideoGeneric

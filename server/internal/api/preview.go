@@ -266,14 +266,22 @@ func fileCount(n int) string {
 // protectedCard is what a password-protected share reveals: that it exists
 // and needs a password. The name stays behind the password, where the
 // sharer put it.
-func (h *handler) protectedCard(r *http.Request, id string) ogCard {
-	card := h.newCard(r, "Password-protected", cardFooter, "/share/"+id)
+//
+// A Receive Inbox reveals exactly that and nothing about what it has
+// received: the brand picture, and its own upload page as the address, its
+// /share/ address answering 404. The card is built from the row alone, so
+// no file of the inbox is read for it.
+func (h *handler) protectedCard(r *http.Request, sh shareView) ogCard {
+	if sh.Inbox {
+		return h.newCard(r, "Password-protected", cardFooter, "/receive/"+sh.ID)
+	}
+	card := h.newCard(r, "Password-protected", cardFooter, "/share/"+sh.ID)
 	// A locked VIDEO gets the generic play tile, so the link unfurls as
 	// something rather than a blank card. Never a real frame: pickCardImage
 	// refuses one for a protected share, and this reads the share only to
 	// learn whether it holds video at all, which the windowed read answers
 	// without walking a 200,000-file share for a tile nobody sees.
-	if v, err := h.publicViewCapped(id); err == nil {
+	if v, err := h.publicViewCapped(sh.ID); err == nil {
 		card = h.withImage(card, r, v)
 	}
 	return card
