@@ -71,7 +71,7 @@ func SynologyWizardSummary(adminUser, domain, freeName string) string {
 	if adminUser == "" {
 		adminUser = "admin"
 	}
-	address :="My own domain, Address: " + domain
+	address := "My own domain, Address: " + domain
 	if freeName != "" {
 		address = "Free HyperDrop address, Address: " + freeName
 	}
