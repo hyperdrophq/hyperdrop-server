@@ -1690,23 +1690,6 @@ var zstdDecoders = sync.Pool{New: func() any {
 // (core/api compress.go), so a stream past it is refused as a bad request.
 const zstdMaxWindow = 64 << 20
 
-// zstdBody tags zstd corruption errors as ErrBadRequest so they surface as
-// 400 (client bug), while genuine transport errors keep flowing through as-is
-// (a truncation, which the client retries).
-type zstdBody struct{ zr *zstd.Decoder }
-
-func (z zstdBody) Read(p []byte) (int, error) {
-	n, err := z.zr.Read(p)
-	if err != nil && err != io.EOF {
-		if errors.Is(err, zstd.ErrMagicMismatch) || errors.Is(err, zstd.ErrCRCMismatch) ||
-			errors.Is(err, zstd.ErrReservedBlockType) || errors.Is(err, zstd.ErrWindowSizeExceeded) ||
-			errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-			err = fmt.Errorf("%w: corrupt zstd body: %v", sharefs.ErrBadRequest, err)
-		}
-	}
-	return n, err
-}
-
 // Pending or disconnected managed domains must not pull a direct-IP client
 // back onto an unapproved name or a released name still cached in DNS.
 func (h *handler) advertisedDomain() string {

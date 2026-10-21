@@ -1,11 +1,12 @@
 package main
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/api"
 )
 
 // A request body is read under two limits, because the server has no
@@ -46,8 +47,9 @@ type bodyDeadline struct {
 // after the first two minutes of waiting.
 var serverBodyDeadline = bodyDeadline{idle: time.Minute, grace: 2 * time.Minute, floor: 1024}
 
-// errBodyStalled is what a Read answers once its body ran out of time.
-var errBodyStalled = errors.New("request body stalled: the client sent too little for too long")
+// errBodyStalled is what a Read answers once its body ran out of time, the
+// error the routes answer 408 body-incomplete.
+var errBodyStalled = api.ErrBodyStalled
 
 // wrap puts every request body next reads under the limits.
 func (d bodyDeadline) wrap(next http.Handler) http.Handler {
@@ -105,7 +107,10 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 	b.deadline = time.Time{}
 	b.waited += time.Since(start)
 	b.received += int64(n)
-	if b.expired && err == nil {
+	// An aborted Read answers whatever the connection made of the deadline
+	// (a timeout on HTTP/1.1, a closed stream on HTTP/2); the body's own
+	// error names the cause instead.
+	if b.expired && err != io.EOF {
 		err = errBodyStalled
 	}
 	b.mu.Unlock()

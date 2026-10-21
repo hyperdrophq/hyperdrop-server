@@ -86,8 +86,8 @@ func TestAStalledBodyFailsOverHTTP1(t *testing.T) {
 	defer conn.Close()
 	fmt.Fprint(conn, "POST / HTTP/1.1\r\nHost: share.example.com\r\nContent-Length: 100\r\n\r\nabc")
 	res := awaitBody(t, out, 5*time.Second)
-	if res.err == nil || res.n != 3 {
-		t.Fatalf("read %d bytes, err %v: want the 3 sent and then a failure", res.n, res.err)
+	if !errors.Is(res.err, errBodyStalled) || res.n != 3 {
+		t.Fatalf("read %d bytes, err %v: want the 3 sent and then the stall", res.n, res.err)
 	}
 }
 
@@ -208,8 +208,8 @@ func TestAStalledBodyFailsOverHTTP2(t *testing.T) {
 	if res.proto != 2 {
 		t.Fatalf("the request arrived over HTTP/%d, want 2", res.proto)
 	}
-	if res.err == nil || res.n != 3 {
-		t.Fatalf("read %d bytes, err %v: want the 3 sent and then a failure", res.n, res.err)
+	if !errors.Is(res.err, errBodyStalled) || res.n != 3 {
+		t.Fatalf("read %d bytes, err %v: want the 3 sent and then the stall", res.n, res.err)
 	}
 }
 
@@ -237,8 +237,8 @@ func TestAStalledBodyFailsBehindTheProxyListener(t *testing.T) {
 	if !strings.HasPrefix(res.remote, "203.0.113.9:") {
 		t.Fatalf("remote %q: the PROXY header was not applied", res.remote)
 	}
-	if res.err == nil || res.n != 3 {
-		t.Fatalf("read %d bytes, err %v: want the 3 sent and then a failure", res.n, res.err)
+	if !errors.Is(res.err, errBodyStalled) || res.n != 3 {
+		t.Fatalf("read %d bytes, err %v: want the 3 sent and then the stall", res.n, res.err)
 	}
 	// The handler's answer still reaches the client.
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))

@@ -79,10 +79,11 @@ func BenchmarkUploadDecode(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				zr := zstdDecoders.Get().(*zstd.Decoder)
-				if err := zr.Reset(bytes.NewReader(enc)); err != nil {
+				src := &sourceBody{r: bytes.NewReader(enc)}
+				if err := zr.Reset(src); err != nil {
 					b.Fatal(err)
 				}
-				n, err := io.Copy(io.Discard, zstdBody{zr})
+				n, err := io.Copy(io.Discard, requestBody{r: zr, src: src, zstd: true})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -107,10 +108,11 @@ func BenchmarkUploadDecodeParallel(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			zr := zstdDecoders.Get().(*zstd.Decoder)
-			if err := zr.Reset(bytes.NewReader(enc)); err != nil {
+			src := &sourceBody{r: bytes.NewReader(enc)}
+			if err := zr.Reset(src); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := io.Copy(io.Discard, zstdBody{zr}); err != nil {
+			if _, err := io.Copy(io.Discard, requestBody{r: zr, src: src, zstd: true}); err != nil {
 				b.Fatal(err)
 			}
 			zr.Reset(nil)

@@ -62,8 +62,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// A truncated stream (client died mid-batch): report what landed
 			// so the caller knows what not to resend.
-			writeBatchResult(w, committed, refuse(http.StatusBadRequest, "",
-				"batch stream ended early: "+err.Error()))
+			writeBatchResult(w, committed, tarRefusal(err))
 			return
 		}
 		if entries > batchMaxEntries {
@@ -120,7 +119,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The hold ends once the bytes have landed: the commit only renames.
-		n, err := h.fs.Write(v.ID, hdr.Name, hold.Reader(io.LimitReader(tr, hdr.Size)))
+		n, err := h.fs.Write(v.ID, hdr.Name, hold.Reader(io.LimitReader(tarBody{tr}, hdr.Size)))
 		hold.Release()
 		if err == nil && n != hdr.Size {
 			h.fs.Discard(v.ID, hdr.Name)
@@ -157,6 +156,29 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	// operator can tell batched uploads from per-file ones in the logs.
 	log.Printf("batch: share %s committed %d files, %d bytes", v.ID, len(committed), total)
 	writeBatchResult(w, committed, nil)
+}
+
+// tarRefusal is a broken batch stream's refusal: the request body's own
+// failure as it is (408 body-incomplete or 400 bad-body), and a tar stream
+// that breaks inside a body that arrived whole as 400 bad-body.
+func tarRefusal(err error) error {
+	var r *refusal
+	if errors.As(err, &r) {
+		return r
+	}
+	return errBadBody("the batch's tar stream ends early: " + err.Error())
+}
+
+// tarBody reads one batch entry's bytes, answering a stream that breaks
+// inside the entry as tarRefusal does.
+type tarBody struct{ r io.Reader }
+
+func (t tarBody) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if err != nil && err != io.EOF {
+		err = tarRefusal(err)
+	}
+	return n, err
 }
 
 // writeBatchResult always reports the files that DID commit, because a

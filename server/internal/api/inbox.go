@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -201,7 +200,8 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseSlot()
-	body := idleBody{r: r.Body, rc: http.NewResponseController(w)}
+	src := &sourceBody{r: idleBody{r: r.Body, rc: http.NewResponseController(w)}}
+	body := requestBody{r: src, src: src}
 	// The claim renames a colliding basename (blind share: a second sender
 	// must never overwrite the first) and keeps concurrent same-name
 	// uploads off one staging .part.
@@ -253,10 +253,6 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			writeError(w, http.StatusRequestTimeout, "the upload stopped sending")
-			return
-		}
 		writeRefusal(w, err)
 		return
 	}

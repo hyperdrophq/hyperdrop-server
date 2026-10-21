@@ -73,7 +73,8 @@ for a request carrying `Range`. A compressed response has `Vary: Accept-Encoding
 since an upload legitimately runs for hours. Request headers must arrive within 10 seconds. A
 request body may make the server wait at most 60 seconds in one read, and the waits summed over
 the body may reach 2 minutes plus one second for every 1,024 bytes received; past either limit the
-request fails. Time the server spends elsewhere (writing to disk, relaying to a slow visitor) is
+request fails, and an upload route answers `408 body-incomplete` (as it does a body whose
+connection ended before it was whole). Time the server spends elsewhere (writing to disk, relaying to a slow visitor) is
 not counted, so a body that keeps arriving at any usable rate never fails, and a cut upload resumes
 like any dropped connection.
 
@@ -593,6 +594,8 @@ Refusals, in the order the server checks them:
 | `409` | `text-share` | A second path in a text share. |
 | `415` | | A `Content-Encoding` other than `zstd` or `identity`. |
 | `400` | | A missing or malformed `Upload-Session`, `Upload-Total` or `Upload-Range`; a relpath that is not valid; a body longer than its range; a chunk that would leave the upload holding more than 4,096 separate ranges; a body for an empty file. |
+| `400` | `bad-body` | A `zstd` body that arrived whole and does not decode ([§ Compressed uploads](#compressed-uploads)). |
+| `408` | `body-incomplete` | The body stopped arriving: it stalled past the limits above, or its connection ended first. What landed is recorded; ask the status route and send the rest. |
 | `507` | `quota` | The declared total would pass the owner's quota (checked before staging and again in the commit transaction). |
 | `507` | `no-space` | The chunk would dip into the server's free-disk reserve, or the disk filled while writing. |
 | `409` | | The staged part changed under this chunk, the commit is between its rename and its row, or the part is gone. No code: ask the status route and send the missing ranges again. |
@@ -628,8 +631,8 @@ The ranged PUT, the batch and `POST /api/shares/{id}/thumbs` accept `Content-Enc
 server decompresses while it receives, and every number in the protocol stays in original bytes:
 `Upload-Range`, `Upload-Total`, `missing`, `offset`, the committed `size` and `sha256`. Each request
 body is its own complete zstd stream. A frame may declare a window of at most 64 MiB. A stream that
-is not zstd, fails its checksum or declares too large a window → `400`; any other encoding →
-`415`. Compression is a transport choice only: stored bytes, hashes and links never see it. A
+is not zstd, fails its checksum, declares too large a window or ends inside a frame although the
+request body arrived whole → `400 bad-body`; any other encoding → `415`. Compression is a transport choice only: stored bytes, hashes and links never see it. A
 client should skip it for content that is already compressed.
 
 ### Batch uploads
@@ -642,8 +645,9 @@ entries are skipped; any other kind of entry (a symlink included) → `400`. Cap
 
 Every answer is `{"files":[<file>…],"committed":N}` listing what committed. When an entry fails,
 processing stops there: the answer adds `"error"` (prefixed with the entry's name) and `"code"`
-where one applies (the ranged PUT's codes), and its status is that refusal's (`400`, `409`, `413`,
-`507`). The committed prefix is always reported, so a retry sends only the rest. A batch is not
+where one applies (the ranged PUT's codes), and its status is that refusal's (`400`, `408`, `409`,
+`413`, `507`); a stream that ends early is `408 body-incomplete` when the body stopped arriving and
+`400 bad-body` when it arrived whole. The committed prefix is always reported, so a retry sends only the rest. A batch is not
 resumable: use it for small files and the ranged PUT for large ones.
 
 ### Early links
@@ -808,7 +812,8 @@ the name and note.
 A `{name}` the inbox already holds, or one another upload in flight has claimed, is renamed
 (`report.pdf` → `report 2.pdf`, up to `report 1000.pdf`; a name taken that often →
 `413 receive-full`), so a second sender never overwrites the first. A body that sends nothing for
-a minute ends the upload with `408`, its staging and pending row removed. → `201 {"name","size"}`:
+a minute, or whose connection ends first, ends the upload with `408 body-incomplete`, its staging and
+pending row removed. → `201 {"name","size"}`:
 no slug, nothing an uploader could fetch back.
 
 **The sender's grouping token.** The upload page sets `hdv_<id>`: 16 random bytes as base64url,
@@ -1334,12 +1339,14 @@ same store condition answers with the same status and code on every route that m
 | `account-disabled` | 403 | The account is suspended or past its expiry. The one `403` a client should treat as permanent for that account. |
 | `arch-mismatch` | 400 | `POST /api/server/update`: the build is for another architecture. |
 | `backup-failed` | 500 | `POST /api/server/update`: the database backup taken before an update failed; nothing was staged. |
+| `bad-body` | 400 | An upload body that arrived whole and does not decode: a corrupt `zstd` stream, one that ends inside a frame, or a batch's tar stream that ends inside an entry. |
 | `bad-credentials` | 401 | Sign-in: wrong username or password (one answer for both). |
 | `bad-name` | 400 | A username outside 3-32 of `a-z 0-9 . _ -`. |
 | `bad-request` | 400 | `GET /api/admin/log` or `GET /api/downloads` parameters out of range. |
 | `bad-role` | 400 | A role other than `admin` or `user`. |
 | `bad-signature` | 400 | `POST /api/server/update`: the signature is not base64 or does not verify for this binary, architecture and version. |
 | `bad-source` | 400 | A linked-share path that is malformed or hidden, two sources with one name, `source` and `sources` together, or a folder where a file is wanted. |
+| `body-incomplete` | 408 | An upload body that stopped arriving: it stalled past the server's limits, or its connection ended before it was whole. |
 | `body-too-large` | 413 | The request body passes the route's cap. |
 | `client-outdated` | 409 | The client named in `X-HyperDrop-Client` is too old for this server. |
 | `closed` | 403 | Upload into a Receive Inbox that is closed. |
