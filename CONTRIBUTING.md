@@ -24,7 +24,7 @@ Go 1.27 or newer. Every change carries a test that fails without it.
   response of a client one minor version behind it. A new route, or a field a client sends or
   reads, is a minor version; a new response field is `omitempty` and its absence means "off". The
   server refuses an unknown request field (`decodeRequest`), so a client never sends one to a
-  server too old to know it. See `docs/api.md` § Versioning & compatibility.
+  server too old to know it. See `docs/api.md` § Versions and the client header.
 - **A schema change must survive a rollback to the previous release.** An update path restarts
   the previous binary when the new one does not come healthy. A change the previous release
   ignores (a nullable column or a table no published statement names) is added at the same

@@ -31,6 +31,9 @@ before that check runs, so staging a file never equals running it.
 
 ## What the server defends
 
+The full model, including what a leaked database or backup does and does not expose, is in
+[`docs/security.md`](docs/security.md). In short:
+
 - Uploaded bytes are served from a separate origin (`files.<domain>`), and uploaded documents
   render under a `Content-Security-Policy: sandbox` that allows scripts but never
   `allow-same-origin`, so an uploaded page cannot reach a viewer's cookies on the app's origin

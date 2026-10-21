@@ -27,8 +27,10 @@ One Go binary, the standard library's HTTP server plus [CertMagic](https://githu
 for certificates, one SQLite database for every row (`server/internal/metadb`), and uploaded bytes
 as plain files under `shares/<id>/files/` (`server/internal/sharefs`). Uploaded bytes are served
 from a separate origin, `files.<domain>`, so an uploaded HTML page can never run on the origin that
-holds a viewer's cookies (`server/internal/api/origins.go`). The API is described in
-[`docs/api.md`](docs/api.md).
+holds a viewer's cookies (`server/internal/api/origins.go`). The HTTP API is described in
+[`docs/api.md`](docs/api.md), the settings and the install layout in
+[`docs/configuration.md`](docs/configuration.md), and the security model in
+[`docs/security.md`](docs/security.md).
 
 ## Layout
 
@@ -39,7 +41,7 @@ holds a viewer's cookies (`server/internal/api/origins.go`). The API is describe
 | `platforms/synology/` | The DSM 7 and DSM 6.2 package sources and `build-spk.sh` |
 | `core/provision/provision.sh` | The provisioner every Linux install runs: the service account, the systemd units, the root updater |
 | `platforms/linux/` | The one-line Linux installer's template (`install.sh.in`) and its generator (`build-installer.sh`) |
-| `docs/` | The API contract and the behaviour notes the code refers to |
+| `docs/` | The HTTP API reference, the configuration and the security model |
 
 ## Build
 
@@ -75,7 +77,7 @@ off push notifications and the daily release check (see below).
 A production server needs a domain whose `A` record points at it (`HYPERDROP_DOMAIN`, plus a
 `files.` record beside it) and its public IPv4 in `HYPERDROP_IP` (or `HYPERDROP_BEHIND_NAT=1`
 behind a router that forwards its ports), and listens on 80 and 443. Every setting is an environment variable,
-listed in [`docs/api.md` § Server configuration](docs/api.md#server-configuration-env).
+listed in [`docs/configuration.md`](docs/configuration.md#environment-variables).
 
 ## Network calls the server makes on its own
 
