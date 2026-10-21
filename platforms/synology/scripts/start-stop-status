@@ -45,6 +45,7 @@ replaced_text="The HyperDrop folder is empty or was replaced. Restore it from a 
 check_data_id() {
     marker="$DATA/.hyperdrop"
     held=""
+    wrote_marker=""
     [ -f "$marker" ] && held=$(head -n 1 "$marker")
     if [ -n "$HYPERDROP_DATA_ID" ]; then
         [ "$held" = "$HYPERDROP_DATA_ID" ] || refuse_start "$replaced_text"
@@ -62,8 +63,12 @@ check_data_id() {
         done
         HYPERDROP_DATA_ID=$(od -An -N16 -tx1 < /dev/urandom | tr -d ' \n')
         printf '%s\n' "$HYPERDROP_DATA_ID" > "$marker" || refuse_start "$locked_text"
+        wrote_marker=1
     fi
-    conf_set HYPERDROP_DATA_ID "$HYPERDROP_DATA_ID"
+    if ! conf_set HYPERDROP_DATA_ID "$HYPERDROP_DATA_ID"; then
+        [ -z "$wrote_marker" ] || rm -f "$marker"
+        refuse_start "HyperDrop could not record its data folder. Check free space on the volume, then start it again."
+    fi
 }
 
 case "$1" in

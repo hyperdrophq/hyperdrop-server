@@ -29,8 +29,14 @@ reason=$(validate_answers) || refuse "$reason"
 
 # DSM resolves the data-share resource from the wizard answers of an upgrade
 # too, so a DSM 7 upgrade must name the folder it already has.
-if [ "$DSM_MAJOR" = "7" ] && [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && [ -z "$wizard_shared_folder" ] && data_dir; then
-    refuse "Pass the HyperDrop shared folder's name: wizard_shared_folder=$(conf_get HYPERDROP_SHARED_FOLDER)."
+if [ "$DSM_MAJOR" = "7" ] && [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && data_dir; then
+    kept_folder=$(conf_get HYPERDROP_SHARED_FOLDER)
+    if [ -z "$wizard_shared_folder" ]; then
+        refuse "Pass the HyperDrop shared folder's name: wizard_shared_folder=$kept_folder."
+    fi
+    if [ -n "$kept_folder" ] && [ "$wizard_shared_folder" != "$kept_folder" ]; then
+        refuse "The shared folder cannot change in an upgrade. Move it from HyperDrop's DSM page."
+    fi
 fi
 
 # free_name_of FILE prints the free name a conf holds, and nothing without one.
@@ -87,13 +93,13 @@ free*)
 esac
 
 # On DSM 7 the shared folder the wizard names may already exist; it is
-# accepted only when it holds HyperDrop's own data (a reinstall).
+# accepted only when it holds HyperDrop's marker (a reinstall).
 if [ "$DSM_MAJOR" = "7" ] && [ -n "$wizard_shared_folder" ]; then
     # HYPERDROP_TEST_VOLUMES is the test seam for the volume glob.
     for v in ${HYPERDROP_TEST_VOLUMES:-/volume[0-9]*}; do
         f="$v/$wizard_shared_folder"
         [ -d "$f" ] || continue
-        if [ ! -e "$f/hyperdrop.db" ] && [ ! -e "$f/.hyperdrop" ]; then
+        if [ ! -e "$f/.hyperdrop" ]; then
             refuse "The shared folder $wizard_shared_folder already exists and does not hold HyperDrop data. Choose another name."
         fi
     done
