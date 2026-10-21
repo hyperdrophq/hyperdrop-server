@@ -1067,7 +1067,7 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 	w.ok(t, "synology_guide", map[string]any{"domain": "NAS.Example.com", "public_ip": "198.51.100.4"}, &g)
 	if g.PackagePage != flow.SynologyDownloadURL || g.PackageSource != flow.SynologyPackageSource || g.DSMNote != flow.SynologyDSMNote ||
 		g.FolderHint != flow.SynologyLinkedFolderHint || g.HTTPPort != 5080 || g.HTTPSPort != 5443 || len(g.Forwards) != 2 ||
-		!strings.Contains(g.Wizard, "Or your own domain: nas.example.com") || g.PublicIP != "198.51.100.4" {
+		!strings.Contains(g.Wizard, "My own domain, Address: nas.example.com") || g.PublicIP != "198.51.100.4" {
 		t.Fatalf("guide %+v", g)
 	}
 	if g.InstallSteps != "https://gethyperdrop.com/docs/synology/#install" || g.Refused != "https://gethyperdrop.com/docs/troubleshooting/#package-center-refuses" {
@@ -1091,7 +1091,7 @@ func TestSynologyGuideReturnsTheRecords(t *testing.T) {
 
 	g = guide{}
 	w.ok(t, "synology_guide", map[string]any{"free_name": "My-Nas", "admin_user": "carol"}, &g)
-	if len(g.Records) != 0 || !strings.Contains(g.Wizard, "Admin username: carol. ") || !strings.Contains(g.Wizard, "Free address: my-nas") ||
+	if len(g.Records) != 0 || !strings.Contains(g.Wizard, "Admin username: carol. ") || !strings.Contains(g.Wizard, "Free HyperDrop address, Address: my-nas") ||
 		!slices.Equal(g.Forwards, flow.SynologyForwardRules(5080, 5443, true)) {
 		t.Fatalf("free name %+v", g)
 	}

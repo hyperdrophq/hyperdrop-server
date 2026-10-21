@@ -1429,7 +1429,7 @@ func TestSynologyWalksDomainGuideSignInDone(t *testing.T) {
 	if s.Screen != "nas-install" || len(s.Records) != 0 {
 		t.Fatalf("free name shows no records: %+v", s)
 	}
-	if !strings.Contains(strings.Join(noteValues(s), " "), "Free address: mynas") {
+	if !strings.Contains(strings.Join(noteValues(s), " "), "Free HyperDrop address, Address: mynas") {
 		t.Fatalf("summary missing: %v", noteValues(s))
 	}
 	f.Act(context.Background(), Input{Action: "continue"})
