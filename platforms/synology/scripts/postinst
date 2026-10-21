@@ -71,7 +71,10 @@ else
     fi
     [ -z "$wizard_http_port" ] || conf_set HYPERDROP_HTTP_ADDR ":$wizard_http_port" || exit 1
     [ -z "$wizard_https_port" ] || conf_set HYPERDROP_HTTPS_ADDR ":$wizard_https_port" || exit 1
-    [ -z "$wizard_trusted_proxies" ] || conf_set HYPERDROP_TRUSTED_PROXIES "$wizard_trusted_proxies" || exit 1
+    # The proxy is the one field an empty answer changes: a wizard pre-fills
+    # it from the conf, so a defined-but-empty value is the owner clearing it,
+    # while an unset variable (a terminal run that passed none) changes nothing.
+    [ -z "${wizard_trusted_proxies+set}" ] || conf_set HYPERDROP_TRUSTED_PROXIES "$wizard_trusted_proxies" || exit 1
     if [ -n "$address" ] && [ "$address" != "$current" ]; then
         printf '%s\n' "$address" | write_var address-request 600 || exit 1
     elif [ -n "$address" ] && plain_file "$VAR/address-request"; then
