@@ -255,13 +255,14 @@ conf_get() {
 
 # conf_set KEY VALUE rewrites the one line KEY has in the conf (adding it
 # when absent) and leaves every other line as it was. The proxy list is
-# written in double quotes, as it may hold spaces; every other value is
+# written in double quotes, as it may hold spaces (so may the shared folder's
+# name); every other value is
 # unquoted. The conf is read only when it is a plain file and is written
 # through write_var, so a link planted at it is replaced, never followed. The
 # new text is built aside first, so a failure leaves the conf untouched. The
 # callers validate the values first (validate_answers); conf_set does not.
 conf_set() {
-    if [ "$1" = "HYPERDROP_TRUSTED_PROXIES" ]; then
+    if [ "$1" = "HYPERDROP_TRUSTED_PROXIES" ] || [ "$1" = "HYPERDROP_SHARED_FOLDER" ]; then
         CONF_LINE="$1=\"$2\""
     else
         CONF_LINE="$1=$2"

@@ -43,7 +43,7 @@ HYPERDROP_HTTPS_ADDR=:${wizard_https_port:-5443}
 HYPERDROP_TRUSTED_PROXIES="$wizard_trusted_proxies"
 EOF
         if [ "$DSM_MAJOR" = "7" ] && [ -n "$wizard_shared_folder" ]; then
-            printf 'HYPERDROP_SHARED_FOLDER=%s\n' "$wizard_shared_folder"
+            printf 'HYPERDROP_SHARED_FOLDER="%s"\n' "$wizard_shared_folder"
         fi
     } | write_var hyperdrop.conf 600 || exit 1
 else
@@ -74,6 +74,9 @@ else
     [ -z "$wizard_trusted_proxies" ] || conf_set HYPERDROP_TRUSTED_PROXIES "$wizard_trusted_proxies" || exit 1
     if [ -n "$address" ] && [ "$address" != "$current" ]; then
         printf '%s\n' "$address" | write_var address-request 600 || exit 1
+    elif [ -n "$address" ] && plain_file "$VAR/address-request"; then
+        # The conf already holds this address: an earlier request is stale.
+        rm -f "$VAR/address-request"
     fi
 fi
 # The admin seeds are one-shot: the server reads the password seed on its
