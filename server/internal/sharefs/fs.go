@@ -216,7 +216,7 @@ func (k *keyedLocks[T]) acquire(key string) (l *T, done func()) {
 
 type pathLock struct {
 	// mu is held exclusively by every operation on a whole part (Write,
-	// Append, Commit, CommitRanged, Discard, RemoveFile) and shared by ranged
+	// Commit, CommitRanged, Discard, RemoveFile) and shared by ranged
 	// chunk writes, which run in parallel.
 	mu sync.RWMutex
 	// meta serializes a ranged write's check of the part and its record of a

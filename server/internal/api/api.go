@@ -1352,7 +1352,8 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// commitUpload commits a sequentially staged part of size bytes (see commitWith).
+// commitUpload commits a part Write staged whole, of size bytes (see
+// commitWith): a batch entry's or an inbox upload's.
 func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, error) {
 	var check func() error
 	if in.Anonymous {
@@ -1375,8 +1376,8 @@ func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, 
 }
 
 // commitWith is the second half of every upload whose bytes are staged:
-// commit renames the staged part into files/ (Commit for a sequential part,
-// CommitRanged for a ranged one) and writes the row through record, under
+// commit renames the staged part into files/ (Commit for a part Write
+// staged, CommitRanged for a ranged one) and writes the row through record, under
 // the path's lock. The rename comes first because a crash between leaves a
 // pending row and a file nothing serves, which the client's retry
 // overwrites and the stalled sweep removes; the other order would leave a
@@ -1420,13 +1421,11 @@ func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) 
 	return f, nil
 }
 
-// declareOwn declares rel's pending row before an upload's first byte and
-// answers the func that withdraws it when the upload fails, so a lost
+// declareOwn declares rel's pending row before a batch entry's first byte
+// and answers the func that withdraws it when the entry fails, so a lost
 // connection leaves no entry nothing will ever fill. Only a row this request
 // created is withdrawn: one the creation manifest declared keeps its slug
-// for the retry. A part a failed sequential upload keeps as resume state
-// outlives its row, and the stale-part sweep takes it once nothing has
-// written to it for the abandoned-upload window.
+// for the retry.
 func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err error) {
 	_, heldErr := h.db.File(id, rel)
 	ours := errors.Is(heldErr, metadb.ErrNotFound)
@@ -1468,7 +1467,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Optional transport compression: the body is decompressed while being
-	// received, so everything downstream (offsets, sizes, hashes, and the
+	// received, so everything downstream (ranges, sizes, hashes, and the
 	// Upload-Total a decoded body is checked against) stays in original bytes.
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
@@ -1482,105 +1481,12 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
-		replaceAll: replaceAll, u: u, body: body}
-	// A ranged chunk: Upload-Range instead of Upload-Offset.
-	if r.Header.Get("Upload-Range") != "" {
-		if r.Header.Get("Upload-Offset") != "" {
-			writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Offset are mutually exclusive")
-			return
-		}
-		h.uploadRanged(w, r, p)
+	if r.Header.Get("Upload-Range") == "" {
+		writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Total are required")
 		return
 	}
-	h.uploadSequential(w, r, p)
-}
-
-// uploadSequential is the Upload-Offset form of the upload PUT (docs/api.md
-// § Resumable uploads): Upload-Offset + Upload-Total append to the pending
-// .part and commit once the declared total arrives.
-func (h *handler) uploadSequential(w http.ResponseWriter, r *http.Request, p uploadPut) {
-	id, rel, body := p.id, p.rel, p.body
-	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
-	if offH == "" || totH == "" {
-		writeError(w, http.StatusBadRequest, "Upload-Offset and Upload-Total are required")
-		return
-	}
-	offset, err1 := strconv.ParseInt(offH, 10, 64)
-	total, err2 := strconv.ParseInt(totH, 10, 64)
-	if err1 != nil || err2 != nil || offset < 0 || total < 0 || offset > total {
-		writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
-		return
-	}
-	// withdraw takes back the pending row a fresh upload declares below
-	// when the request fails (see declareOwn); a resume declares nothing.
-	withdraw := func() {}
-	// finish commits the complete upload of size bytes, applies ?replaces=
-	// or ?replaceAll=1, and answers 201.
-	finish := func(size int64) {
-		entry, err := h.commitUpload(metadb.CommitInput{ShareID: id, Path: rel, UploadSession: p.session,
-			Replaces: p.replaces, ReplaceAll: p.replaceAll}, size)
-		if err != nil {
-			withdraw()
-			writeRefusal(w, err)
-			return
-		}
-		entry, err = h.applyReplaces(id, rel, p.replaces, p.replaceAll, entry)
-		if err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		h.writeUploadDone(w, entry)
-	}
-	if total == 0 {
-		var probe [1]byte
-		if n, readErr := body.Read(probe[:]); n != 0 || !errors.Is(readErr, io.EOF) {
-			writeError(w, http.StatusBadRequest, "body exceeds Upload-Total")
-			return
-		}
-		if _, err := h.fs.Write(id, rel, body); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		finish(0)
-		return
-	}
-	// Every request re-admits its declared total against quota, including
-	// resumes that change it. Disk space only needs to cover the remainder;
-	// bytes already staged are already reflected in the free-space probe.
-	if err := h.ownerRoom(p.u, id, rel, total); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	hold, err := h.fs.AdmitWrite(id, total-offset)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	defer hold.Release()
-	if offset == 0 {
-		// The pending row first, so a share whose only file is arriving is
-		// never seen empty by the sweep that removes empty shares. A path
-		// the manifest already declared keeps its row and its slug.
-		if withdraw, err = h.declareOwn(id, rel, total); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	n, err := h.fs.Append(id, rel, hold.Reader(body), offset, total, p.session)
-	var oe *sharefs.OffsetError
-	switch {
-	case errors.As(err, &oe):
-		withdraw()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
-	case err != nil:
-		withdraw()
-		writeRefusal(w, err)
-	case n < total:
-		writeJSON(w, http.StatusAccepted, map[string]any{"offset": n})
-	default:
-		finish(total)
-	}
+	h.uploadRanged(w, r, uploadPut{id: id, rel: rel, session: session, replaces: replaces,
+		replaceAll: replaceAll, u: u, body: body})
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
@@ -1663,12 +1569,12 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 }
 
 // uploadStatus tells a resuming client where an upload stands for its
-// session. The session's own staged part answers first (a ranged part's
-// missing ranges, or a sequential part's offset), so a session re-sending a
-// file it committed before reads the new bytes, not the old commit; then
-// this session's commit (so a commit whose answer was lost is never read as
-// another device's part); then another session's part, which is resumed
-// from 0; then any commit; then nothing staged.
+// session. The session's own ranged part answers first (its missing
+// ranges), so a session re-sending a file it committed before reads the new
+// bytes, not the old commit; then this session's commit (so a commit whose
+// answer was lost is never read as another device's part); then another
+// session's part, which is resumed from 0; then any commit; then nothing
+// staged.
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rel := r.PathValue("path")
@@ -1691,11 +1597,6 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	own := pending > 0 && h.fs.PartSession(id, rel) == session
-	if own {
-		writeJSON(w, http.StatusOK, map[string]any{"offset": pending, "complete": false})
-		return
-	}
 	f, held, err := h.statusFile(v, id, rel)
 	if err != nil {
 		writeRefusal(w, err)
@@ -1707,7 +1608,7 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if pending > 0 {
 		// A partial belongs to the session that staged it; anyone else's
-		// resume point is 0 (the PUT would refuse their append anyway).
+		// resume point is 0 (their first chunk starts a fresh part).
 		writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
 		return
 	}

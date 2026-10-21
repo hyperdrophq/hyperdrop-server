@@ -112,103 +112,6 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 	return n, nil
 }
 
-// Append stages a resumable chunk of rel starting at offset, which must equal
-// the staged size (else *OffsetError carrying what the server has). total is
-// the declared full size and must be positive; a body that runs past it is
-// discarded as corrupt. A failed copy keeps the part, which is the resume
-// state the client comes back for, and discards the digest sidecar because it
-// may have run ahead of the bytes that landed. Returns the staged size.
-//
-// The session gate: a partial belongs to the session that staged it, and
-// the part is keyed by relpath alone. A different session resuming at cur
-// would splice its tail onto a head it never sent, with the digest sidecar
-// making the commit hash cover exactly those mixed bytes, so a foreign
-// resume is told its OWN resume point, 0, and a foreign fresh start takes
-// the path over, whole-file last-writer-wins. A ranged part is foreign to
-// every sequential writer, its own session's included: one upload session
-// stays in one mode.
-//
-// The share's lock is held shared only while the part opens, never across the copy,
-// so a delete of the share does not wait for the chunk. A RemoveShare that
-// wins that race unlinks the part, the copy finishes into an unlinked
-// inode, the digest sidecar's write fails harmlessly and the Commit that
-// follows answers ErrNotFound through root.
-func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session string) (int64, error) {
-	if !shareid.ValidRelPath(rel) {
-		return 0, ErrBadPath
-	}
-	if offset < 0 || total <= 0 || offset > total {
-		return 0, fmt.Errorf("%w: bad offset %d / total %d", ErrBadRequest, offset, total)
-	}
-	unlock := f.lockPath(id, rel)
-	defer unlock()
-	var root *os.Root
-	var dst *os.File
-	err := func() error {
-		release := f.rlockShare(id)
-		defer release()
-		var err error
-		if root, err = f.ensureRoot(id); err != nil {
-			return err
-		}
-		var cur int64
-		if fi, err := root.Stat(partRel(rel)); err == nil {
-			cur = fi.Size()
-		}
-		// A ranged part (one with a ranges sidecar) is never appended to,
-		// whoever staged it: its length is the furthest byte written, not a
-		// resume point, so it reads as another session's part.
-		ranged := hasRangesSidecar(root, rel)
-		if ranged || (cur > 0 && readPartSession(root, rel) != session) {
-			if offset > 0 {
-				return &OffsetError{Offset: 0}
-			}
-			removePart(root, rel)
-			cur = 0
-		}
-		if offset != cur {
-			return &OffsetError{Offset: cur}
-		}
-		if dst, err = f.openPart(root, id, rel, os.O_CREATE|os.O_WRONLY|os.O_APPEND); err != nil {
-			return f.mapDiskErr(err)
-		}
-		if offset == 0 {
-			// Stamp ownership before any byte lands, so a crash mid-copy can
-			// never leave an unowned partial a sessionless writer could adopt.
-			writePartSession(root, rel, session)
-		}
-		return nil
-	}()
-	if err != nil {
-		if root != nil {
-			root.Close()
-		}
-		return 0, err
-	}
-	defer root.Close()
-	h := loadPartDigest(root, rel, offset)
-	remaining := total - offset
-	// One byte past the declared remainder detects an oversized body.
-	src := io.Reader(io.LimitReader(f.touching(id, r), remaining+1))
-	if h != nil {
-		src = io.TeeReader(src, h)
-	}
-	n, err := f.copyToFile(dst, src)
-	if err != nil {
-		root.Remove(partRel(rel) + partHashExt)
-		return 0, err
-	}
-	if n > remaining {
-		removePart(root, rel)
-		return 0, fmt.Errorf("%w: body exceeds declared total %d", ErrBadRequest, total)
-	}
-	size := offset + n
-	if h != nil {
-		savePartDigest(root, rel, h, size)
-	}
-	return size, nil
-}
-
 // PartSize reports how many bytes of rel's upload are staged, 0 when none:
 // the received bytes of a ranged part, the part's length otherwise.
 func (f *FS) PartSize(id, rel string) (int64, error) {
@@ -262,20 +165,6 @@ func (f *FS) PartAge(id, rel string) (time.Duration, bool) {
 	return time.Since(fi.ModTime()), true
 }
 
-// PartSession reports which upload session staged rel's pending bytes, ""
-// when the partial is sessionless or there is none.
-func (f *FS) PartSession(id, rel string) string {
-	if !shareid.ValidRelPath(rel) {
-		return ""
-	}
-	root, err := f.root(id)
-	if err != nil {
-		return ""
-	}
-	defer root.Close()
-	return readPartSession(root, rel)
-}
-
 // Discard removes rel's staged part and sidecars. Absent is fine.
 func (f *FS) Discard(id, rel string) {
 	if !shareid.ValidRelPath(rel) {
@@ -320,11 +209,11 @@ func (f *FS) HasRecentPart(id string, window time.Duration) bool {
 	return false
 }
 
-// The session sidecar: <part>.session records which client upload run
-// staged the pending bytes. Not an optimization: it is the identity check
-// that stops one session resuming another's partial, so a missing or
-// unreadable sidecar reads as the empty session, which matches only another
-// sessionless writer.
+// The session sidecar: <part>.session records which client upload session
+// staged a ranged part. Not an optimization: it is the identity check that
+// stops one session's chunks landing in another's part, so a missing or
+// unreadable sidecar reads as the empty session, which matches no session
+// a client may send.
 
 func readPartSession(r *os.Root, rel string) string {
 	data, err := r.ReadFile(partRel(rel) + partSessionExt)
@@ -334,31 +223,16 @@ func readPartSession(r *os.Root, rel string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// writePartSession stamps the partial's owner. Best effort: a failed write
-// leaves a sessionless partial no sessioned client can resume, so its owner
-// restarts from 0, which is safe, just wasted transfer.
-func writePartSession(r *os.Root, rel, session string) {
-	if session == "" {
-		return
-	}
-	if r.WriteFile(partRel(rel)+partSessionExt, []byte(session), 0o600) != nil {
-		r.Remove(partRel(rel) + partSessionExt)
-	}
-}
-
-// The digest sidecar: <part>.hash persists the running SHA-256 across
-// requests as an 8-byte big-endian count of the bytes hashed plus the
-// digest's marshaled state. Purely an optimization: anything off about it
-// makes Commit hash the part from disk.
+// The digest sidecar: <part>.hash keeps the SHA-256 Write computed while
+// it copied, so the Commit that follows needs no second read, as an 8-byte
+// big-endian count of the bytes hashed plus the digest's marshaled state.
+// Purely an optimization: anything off about it makes Commit hash the part
+// from disk.
 
 // loadPartDigest restores the digest covering exactly count bytes, or nil
-// (dropping the sidecar) when there is no matching state. count 0 always
-// starts a fresh digest.
+// (dropping the sidecar) when there is no matching state.
 func loadPartDigest(r *os.Root, rel string, count int64) hash.Hash {
 	h := sha256.New()
-	if count == 0 {
-		return h
-	}
 	side := partRel(rel) + partHashExt
 	data, err := r.ReadFile(side)
 	if err != nil {

@@ -51,10 +51,10 @@ func TestOrphansRemovesOldRowlessDirectoriesAndKeepsTheRest(t *testing.T) {
 func TestOrphansCleansStalePartsAndOrphanedSidecars(t *testing.T) {
 	f := openTest(t)
 	const id = "abcdefghjk"
-	if _, err := f.Append(id, "stale", strings.NewReader("ab"), 0, 4, "s"); err != nil {
+	if _, err := f.WriteRange(id, "stale", strings.NewReader("ab"), Range{0, 2}, 4, "s", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Append(id, "fresh", strings.NewReader("ab"), 0, 4, "s"); err != nil {
+	if _, err := f.WriteRange(id, "fresh", strings.NewReader("ab"), Range{0, 2}, 4, "s", nil); err != nil {
 		t.Fatal(err)
 	}
 	dir := shareDir(f, id)
@@ -69,10 +69,10 @@ func TestOrphansCleansStalePartsAndOrphanedSidecars(t *testing.T) {
 	if _, err := f.Orphans(func(string) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if size, _ := f.PartSize(id, "stale"); size != 0 || f.PartSession(id, "stale") != "" {
+	if _, ok := f.PartRanges(id, "stale", "s"); ok || exists(filepath.Join(dir, partRel("stale")+partSessionExt)) {
 		t.Fatal("a stale part and its sidecars must go")
 	}
-	if size, _ := f.PartSize(id, "fresh"); size != 2 || f.PartSession(id, "fresh") != "s" {
+	if st, ok := f.PartRanges(id, "fresh", "s"); !ok || st.Received != 2 {
 		t.Fatal("a fresh part is resume state and survives")
 	}
 	if exists(orphanHash) || exists(orphanSession) {

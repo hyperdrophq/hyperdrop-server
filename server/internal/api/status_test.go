@@ -98,8 +98,8 @@ func TestShareStatus(t *testing.T) {
 	}
 }
 
-// TestShareStatusMidUpload starts a resumable (offset-mode) upload partway
-// and checks the poll endpoint reports the on-disk .part bytes.
+// TestShareStatusMidUpload starts a ranged upload partway and checks the
+// poll endpoint reports the bytes staged in its .part.
 func TestShareStatusMidUpload(t *testing.T) {
 	h := newTestAPI(t)
 	rec := doReq(t, h, "POST", "/api/shares", testToken,

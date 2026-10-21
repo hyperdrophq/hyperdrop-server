@@ -39,108 +39,12 @@ func TestWriteStagesAWholeBodyAndReplacesAnEarlierPart(t *testing.T) {
 	}
 }
 
-func TestAppendResumesAtTheStagedSizeAndRefusesOtherOffsets(t *testing.T) {
-	f := openTest(t)
-	n, err := f.Append(testID, "big", strings.NewReader("abc"), 0, 6, "s1")
-	if err != nil || n != 3 {
-		t.Fatalf("first chunk: %d, %v", n, err)
-	}
-	_, err = f.Append(testID, "big", strings.NewReader("zz"), 1, 6, "s1")
-	var oe *OffsetError
-	if !errors.As(err, &oe) || oe.Offset != 3 {
-		t.Fatalf("wrong offset: %v", err)
-	}
-	if f.PartSession(testID, "big") != "s1" {
-		t.Fatalf("session = %q", f.PartSession(testID, "big"))
-	}
-	n, err = f.Append(testID, "big", strings.NewReader("def"), 3, 6, "s1")
-	if err != nil || n != 6 {
-		t.Fatalf("second chunk: %d, %v", n, err)
-	}
-	if size, sha := stagedHash(t, f, testID, "big"); size != 6 || sha != sha256Hex("abcdef") {
-		t.Fatalf("staged part: size %d, sha %s", size, sha)
-	}
-	if _, err := f.Append(testID, "x", strings.NewReader("a"), 0, 0, "s"); !errors.Is(err, ErrBadRequest) {
-		t.Fatalf("total must be positive: %v", err)
-	}
-	if _, err := f.Append(testID, "x", strings.NewReader("a"), 2, 1, "s"); !errors.Is(err, ErrBadRequest) {
-		t.Fatalf("offset past total: %v", err)
-	}
-}
-
-func TestAForeignSessionCannotSpliceIntoAnothersPartial(t *testing.T) {
-	f := openTest(t)
-	if _, err := f.Append(testID, "p", strings.NewReader("abc"), 0, 6, "owner"); err != nil {
-		t.Fatal(err)
-	}
-	_, err := f.Append(testID, "p", strings.NewReader("def"), 3, 6, "intruder")
-	var oe *OffsetError
-	if !errors.As(err, &oe) || oe.Offset != 0 {
-		t.Fatalf("a foreign resume is told 0: %v", err)
-	}
-	if size, _ := f.PartSize(testID, "p"); size != 3 {
-		t.Fatal("the refused resume must not touch the partial")
-	}
-	if n, err := f.Append(testID, "p", strings.NewReader("xy"), 0, 2, "intruder"); err != nil || n != 2 {
-		t.Fatalf("a foreign fresh start takes the path over: %d, %v", n, err)
-	}
-	if f.PartSession(testID, "p") != "intruder" {
-		t.Fatal("the new owner is stamped")
-	}
-}
-
-func TestAnOversizedBodyDiscardsThePartAndAFailedCopyKeepsIt(t *testing.T) {
-	f := openTest(t)
-	if _, err := f.Append(testID, "o", strings.NewReader("abcdefg"), 0, 3, "s"); !errors.Is(err, ErrBadRequest) {
-		t.Fatalf("oversize: %v", err)
-	}
-	if size, _ := f.PartSize(testID, "o"); size != 0 {
-		t.Fatal("an oversized body must be discarded")
-	}
-	failing := io.MultiReader(strings.NewReader("ab"), &failReader{})
-	if _, err := f.Append(testID, "k", failing, 0, 10, "s"); err == nil {
-		t.Fatal("copy error must surface")
-	}
-	if size, _ := f.PartSize(testID, "k"); size != 2 {
-		t.Fatalf("a failed copy keeps what landed: %d", size)
-	}
-	if exists(filepath.Join(shareDir(f, testID), partRel("k")+partHashExt)) {
-		t.Fatal("a failed copy must discard the digest sidecar")
-	}
-	if _, err := f.Append(testID, "k", strings.NewReader("cdefghij"), 2, 10, "s"); err != nil {
-		t.Fatal(err)
-	}
-	if size, sha := stagedHash(t, f, testID, "k"); size != 10 || sha != sha256Hex("abcdefghij") {
-		t.Fatalf("staged part after resume: size %d, sha %s", size, sha)
-	}
-}
-
-func TestDigestSidecarSurvivesAcrossChunksAndIsIgnoredWhenStale(t *testing.T) {
-	f := openTest(t)
-	if _, err := f.Append(testID, "d", strings.NewReader("abc"), 0, 6, "s"); err != nil {
-		t.Fatal(err)
-	}
-	side := filepath.Join(shareDir(f, testID), partRel("d")+partHashExt)
-	if !exists(side) {
-		t.Fatal("digest sidecar not saved after a clean partial")
-	}
-	if err := os.WriteFile(side, []byte("garbage"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Append(testID, "d", strings.NewReader("def"), 3, 6, "s"); err != nil {
-		t.Fatal(err)
-	}
-	if size, sha := stagedHash(t, f, testID, "d"); size != 6 || sha != sha256Hex("abcdef") {
-		t.Fatalf("a corrupt sidecar falls back to hashing the part: size %d, sha %s", size, sha)
-	}
-}
-
 func TestDiscardAgeAndRecentParts(t *testing.T) {
 	f := openTest(t)
 	if f.HasRecentPart(testID, time.Hour) {
 		t.Fatal("no parts yet")
 	}
-	if _, err := f.Append(testID, "r", strings.NewReader("ab"), 0, 4, "s"); err != nil {
+	if _, err := f.Write(testID, "r", strings.NewReader("ab")); err != nil {
 		t.Fatal(err)
 	}
 	age, ok := f.PartAge(testID, "r")
@@ -159,7 +63,7 @@ func TestDiscardAgeAndRecentParts(t *testing.T) {
 		t.Fatal("an old part is not recent")
 	}
 	f.Discard(testID, "r")
-	if size, _ := f.PartSize(testID, "r"); size != 0 || f.PartSession(testID, "r") != "" {
+	if size, _ := f.PartSize(testID, "r"); size != 0 || exists(part+partHashExt) {
 		t.Fatal("Discard left staging behind")
 	}
 	if _, ok := f.PartAge(testID, "r"); ok {
@@ -169,25 +73,9 @@ func TestDiscardAgeAndRecentParts(t *testing.T) {
 	f.Discard("bad", "x")      // invalid is fine
 }
 
-type failReader struct{}
-
-func (failReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
-
 func sha256Hex(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
-}
-
-// stagedHash reads rel's staged part off the disk and hashes it, so a
-// test can check what a later commit would record.
-func stagedHash(t *testing.T, f *FS, id, rel string) (size int64, sha string) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(shareDir(f, id), partRel(rel)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
-	return int64(len(data)), hex.EncodeToString(sum[:])
 }
 
 // blockingReader yields one chunk and then blocks until it is released, so

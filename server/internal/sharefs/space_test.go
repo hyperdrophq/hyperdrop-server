@@ -159,7 +159,6 @@ func TestACopyInProgressKeepsItsReservationAlive(t *testing.T) {
 		copy func(r io.Reader) error
 	}{
 		{"Write", func(r io.Reader) error { _, err := f.Write(testID, "w", r); return err }},
-		{"Append", func(r io.Reader) error { _, err := f.Append(testID, "a", r, 0, 6, "s"); return err }},
 	} {
 		if err := f.Reserve(testID, 1<<20); err != nil {
 			t.Fatal(err)

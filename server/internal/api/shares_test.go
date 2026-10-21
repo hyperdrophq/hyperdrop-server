@@ -33,7 +33,7 @@ func doReq(t *testing.T, h http.Handler, method, path, token, body string) *http
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if method == http.MethodPut && strings.HasPrefix(path, "/api/shares/") && strings.Contains(path, "/files/") {
-		req.Header.Set("Upload-Offset", "0")
+		req.Header.Set("Upload-Range", "0-"+strconv.Itoa(len(body)))
 		req.Header.Set("Upload-Total", strconv.Itoa(len(body)))
 		req.Header.Set("Upload-Session", "test-session")
 	}

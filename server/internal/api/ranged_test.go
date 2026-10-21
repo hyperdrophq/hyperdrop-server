@@ -177,15 +177,6 @@ func TestRangedBadRangesAre400(t *testing.T) {
 	}
 }
 
-func TestRangedWithUploadOffsetIs400(t *testing.T) {
-	h := newTestAPI(t)
-	id := createShare(t, h, "both")
-	rec := putRange(t, h, testToken, id, "b.bin", "sess-b", 0, 5, 5, []byte("hello"), "Upload-Offset", "0")
-	if rec.Code != 400 {
-		t.Fatalf("both headers = %d, want 400", rec.Code)
-	}
-}
-
 func TestRangedBodyLongerThanItsRangeIs400(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "long")
@@ -244,24 +235,6 @@ func TestRangedQuotaIsRefusedBeforeAByteLands(t *testing.T) {
 	}
 }
 
-// An old client's sequential upload meets a ranged part another session
-// left: it takes the path over, whole-file last-writer-wins, exactly as it
-// takes over a foreign sequential part.
-func TestASequentialUploadTakesOverAForeignRangedPart(t *testing.T) {
-	h := newTestAPI(t)
-	id := createShare(t, h, "mixed")
-	data := rangedBytes(20)
-	if rec := putRange(t, h, testToken, id, "m.bin", "sess-new", 0, 10, 20, data[:10]); rec.Code != 202 {
-		t.Fatalf("ranged chunk = %d", rec.Code)
-	}
-	if rec := doReqResume(t, h, "/api/shares/"+id+"/files/m.bin", "0123456789", "0", "10"); rec.Code != 201 {
-		t.Fatalf("sequential upload = %d %s", rec.Code, rec.Body)
-	}
-	if st := statusOf(t, h, id, "m.bin", "sess-new"); st.Total != 0 || st.Missing != nil {
-		t.Fatalf("the ranged part survived the takeover: %+v", st)
-	}
-}
-
 // A replace whose file is already committed by its own session (sessions are
 // derived from the file, so an unchanged file re-sent is exactly that) still
 // collapses the share: the commit is answered, and the replace runs.
@@ -316,17 +289,6 @@ func TestARangedReplacesOfAnUnchangedFileTakesTheSlugOnce(t *testing.T) {
 func TestStatusAnswersTheSessionsStagedPartBeforeItsCommit(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "restage")
-	path := "/api/shares/" + id + "/files/s.bin"
-	if rec := doReqResume(t, h, path, "0123456789", "0", "10"); rec.Code != 201 {
-		t.Fatalf("commit = %d %s", rec.Code, rec.Body)
-	}
-	if rec := doReqResume(t, h, path+"?replaceAll=1", "01234", "0", "10"); rec.Code != 202 {
-		t.Fatalf("partial = %d %s", rec.Code, rec.Body)
-	}
-	if st := statusOf(t, h, id, "s.bin", "test-session"); st.Complete || st.Offset != 5 {
-		t.Fatalf("sequential status = %+v, want the staged offset 5", st)
-	}
-
 	data := rangedBytes(200)
 	if rec := putRange(t, h, testToken, id, "r.bin", "sess-s", 0, 100, 100, data[:100]); rec.Code != 201 {
 		t.Fatalf("ranged commit = %d %s", rec.Code, rec.Body)
@@ -336,37 +298,6 @@ func TestStatusAnswersTheSessionsStagedPartBeforeItsCommit(t *testing.T) {
 	}
 	if st := statusOf(t, h, id, "r.bin", "sess-s"); st.Complete || st.Total != 200 || len(st.Missing) != 1 || st.Missing[0] != [2]int64{0, 100} {
 		t.Fatalf("ranged status = %+v, want the staged part", st)
-	}
-}
-
-// One session, one mode: a sequential resume never appends to the ranged
-// part its own session staged; it is told to start over, and the fresh
-// start replaces the ranged part.
-func TestASequentialResumeIntoTheSessionsRangedPartIsTold0(t *testing.T) {
-	h, b := newTestAPIBackend(t)
-	id := createShare(t, h, "onemode")
-	data := rangedBytes(20)
-	if rec := putRange(t, h, testToken, id, "o.bin", "test-session", 0, 10, 20, data[:10]); rec.Code != 202 {
-		t.Fatalf("ranged chunk = %d %s", rec.Code, rec.Body)
-	}
-	path := "/api/shares/" + id + "/files/o.bin"
-	rec := doReqResume(t, h, path, string(data[10:]), "10", "20")
-	var off struct{ Offset int64 }
-	unmarshal(t, rec, &off)
-	if rec.Code != 409 || off.Offset != 0 {
-		t.Fatalf("resume into a ranged part = %d %s, want 409 offset 0", rec.Code, rec.Body)
-	}
-	if rec := doReqResume(t, h, path, string(data), "0", "20"); rec.Code != 201 {
-		t.Fatalf("fresh sequential = %d %s", rec.Code, rec.Body)
-	}
-	fh, _, err := b.FS.Open(id, "o.bin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, _ := io.ReadAll(fh)
-	fh.Close()
-	if !bytes.Equal(got, data) {
-		t.Fatal("stored bytes differ")
 	}
 }
 
@@ -382,7 +313,7 @@ func TestALateChunkCannotRestageAnUploadBeingCommitted(t *testing.T) {
 	if rec := putRange(t, h, testToken, id, "l.bin", "sess-late", 0, 50, 100, data[:50]); rec.Code != 409 {
 		t.Fatalf("chunk during the commit = %d %s, want 409", rec.Code, rec.Body)
 	}
-	if b.FS.PartSession(id, "l.bin") != "" {
+	if _, ok := b.FS.PartRanges(id, "l.bin", "sess-late"); ok {
 		t.Fatal("a chunk during the commit staged a part")
 	}
 	end()

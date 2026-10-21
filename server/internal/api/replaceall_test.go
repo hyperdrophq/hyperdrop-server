@@ -68,7 +68,7 @@ func TestReplaceAllResumableUpload(t *testing.T) {
 	id := createShare(t, h, "one")
 	oldSlug := uploadGetSlug(t, h, id, "old.txt", "old")
 
-	// Two offset-mode chunks; replaceAll must apply on the committing PUT.
+	// Two ranged chunks; replaceAll must apply on the committing PUT.
 	put := "/api/shares/" + id + "/files/big.bin?replaceAll=1"
 	c1 := doReqResume(t, h, put, "AAAA", "0", "8")
 	if c1.Code != 202 {
