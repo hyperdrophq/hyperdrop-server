@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -346,22 +347,32 @@ func TestListWindowCostDoesNotScaleWithASharesFileCount(t *testing.T) {
 		t.Fatalf("the ordinary rows kept their files: %d %d", len(p.Shares[1].Files), len(p.Shares[2].Files))
 	}
 
-	var ds []time.Duration
-	for i := 0; i < 5; i++ {
-		s := time.Now()
-		if _, err := db.List(ListQuery{Owner: "alice", MaxFiles: 100}); err != nil {
-			t.Fatal(err)
+	// The page is timed against reading the whole 50,000-file share on the
+	// same machine, so the bound holds on a fast laptop and on a slow CI
+	// runner under -race alike: a page that scaled with the share's file
+	// count would cost about as much as the full read.
+	median := func(f func() error) time.Duration {
+		var ds []time.Duration
+		for i := 0; i < 5; i++ {
+			s := time.Now()
+			if err := f(); err != nil {
+				t.Fatal(err)
+			}
+			ds = append(ds, time.Since(s))
 		}
-		ds = append(ds, time.Since(s))
+		slices.Sort(ds)
+		return ds[len(ds)/2]
 	}
-	for i := 1; i < len(ds); i++ {
-		for j := i; j > 0 && ds[j] < ds[j-1]; j-- {
-			ds[j], ds[j-1] = ds[j-1], ds[j]
-		}
-	}
-	m := ds[len(ds)/2]
-	t.Logf("a page over a 50,000-file share: median %v", m.Round(time.Microsecond))
-	if m > 50*time.Millisecond {
-		t.Errorf("median %v exceeds 50ms", m)
+	page := median(func() error {
+		_, err := db.List(ListQuery{Owner: "alice", MaxFiles: 100})
+		return err
+	})
+	whole := median(func() error {
+		_, err := db.Share(big.ID)
+		return err
+	})
+	t.Logf("a page over a 50,000-file share: median %v; the whole share: %v", page.Round(time.Microsecond), whole.Round(time.Microsecond))
+	if page*4 > whole {
+		t.Errorf("a page costs %v, more than a quarter of reading the whole share (%v)", page, whole)
 	}
 }
