@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -454,5 +455,48 @@ func TestThePassPrunesOldDeviceLinks(t *testing.T) {
 	}
 	if !named {
 		t.Fatalf("Lines = %v, want the device-link sweep named with its count", res.Lines())
+	}
+}
+
+func TestPassCountsStoredFilesMissingFromDisk(t *testing.T) {
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	x.upload(t, d.ID, "a.txt", "a")
+	x.upload(t, d.ID, "dir/b.txt", "b")
+	x.upload(t, d.ID, "c.txt", "c")
+	if r := x.pass(x.now); !r.MissingChecked || r.MissingFiles != 0 {
+		t.Fatalf("intact volume: checked=%v missing=%d, want true 0", r.MissingChecked, r.MissingFiles)
+	}
+	if err := os.Remove(filepath.Join(x.shareDir(d.ID), "files", "dir", "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }}
+	if r := p.Run(); r.MissingFiles != 1 {
+		t.Fatalf("one file deleted: missing=%d, want 1", r.MissingFiles)
+	}
+	// A second pass inside the interval does not scan again.
+	if r := p.Run(); r.MissingChecked {
+		t.Fatal("scanned twice within a day")
+	}
+	p.Now = func() time.Time { return x.now.Add(MissingInterval) }
+	if r := p.Run(); !r.MissingChecked || r.MissingFiles != 1 {
+		t.Fatalf("a day later: checked=%v missing=%d, want true 1", r.MissingChecked, r.MissingFiles)
+	}
+}
+
+func TestMissingFilesIgnoresPendingRowsAndPublishesTheCount(t *testing.T) {
+	x := setup(t)
+	d := x.share(t, metadb.CreateOptions{})
+	x.upload(t, d.ID, "a.txt", "a")
+	if _, err := x.db.DeclareFile(d.ID, "pending.txt", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(x.shareDir(d.ID), "files", "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	var shared atomic.Int64
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }, MissingFiles: &shared}
+	if r := p.Run(); r.MissingFiles != 1 || shared.Load() != 1 {
+		t.Fatalf("missing=%d shared=%d, want 1 1 (the pending row is not counted)", r.MissingFiles, shared.Load())
 	}
 }

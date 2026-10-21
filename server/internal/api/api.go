@@ -141,6 +141,9 @@ type Deployment struct {
 	// DataDir is the root of the data volume: the rows, the bytes, the
 	// cookie secret and the CertMagic storage all live under it.
 	DataDir string
+	// MissingFiles, when set, holds the housekeeping pass's latest count of
+	// stored files missing from disk; /api/health reports it.
+	MissingFiles *atomic.Int64
 	// UpdateDir is where POST /api/server/update writes the binary a
 	// root-owned systemd path unit then installs. Empty disables the route and
 	// makes /api/health report no updateOverAPI, which is what a server

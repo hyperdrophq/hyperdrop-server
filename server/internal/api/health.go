@@ -28,9 +28,10 @@ const (
 // Reason codes. Stable strings: clients word them for the user, so renaming
 // one silently downgrades a warning to "something is wrong".
 const (
-	reasonDiskLow     = "disk-low"
-	reasonMemoryLow   = "memory-low"
-	reasonDBRecovered = "db-recovered"
+	reasonDiskLow      = "disk-low"
+	reasonMemoryLow    = "memory-low"
+	reasonDBRecovered  = "db-recovered"
+	reasonFilesMissing = "files-missing"
 )
 
 // Signal thresholds. Disk is measured against the file layer's own system
@@ -63,6 +64,9 @@ type healthInputs struct {
 	// Recovered is the marker a boot left after restoring the database
 	// from a backup; nil when none.
 	Recovered *metadb.Recovered
+	// MissingFiles is how many stored files the last integrity scan found
+	// absent from disk.
+	MissingFiles int
 }
 
 // healthLevels are the verdict's levels, least severe first.
@@ -107,6 +111,16 @@ func evaluateHealth(in healthInputs) healthVerdict {
 			in.Recovered.BackupAt.UTC().Format("2006-01-02")))
 	}
 
+	// Rows that name bytes the disk no longer holds: only a backup of the
+	// folder can bring them back.
+	if in.MissingFiles == 1 {
+		add(healthWarn, reasonFilesMissing,
+			"1 file is missing from HyperDrop's data folder. Restore it from a backup of the folder.")
+	} else if in.MissingFiles > 1 {
+		add(healthWarn, reasonFilesMissing, fmt.Sprintf(
+			"%d files are missing from HyperDrop's data folder. Restore them from a backup of the folder.", in.MissingFiles))
+	}
+
 	// Memory. Host-wide, which is what the server competes for.
 	if in.MemTotal > 0 {
 		frac := float64(in.MemAvailable) / float64(in.MemTotal)
@@ -134,6 +148,9 @@ func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) heal
 	in := healthInputs{
 		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,
 		MemTotal: memTotal, MemAvailable: memAvail,
+	}
+	if h.dep.MissingFiles != nil {
+		in.MissingFiles = int(h.dep.MissingFiles.Load())
 	}
 	if h.dep.DataDir != "" {
 		if rec, ok := metadb.ReadRecovered(h.dep.DataDir); ok {

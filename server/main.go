@@ -737,7 +737,8 @@ func main() {
 	// scheduled pass, and blocking the listener on it costs a minute of
 	// downtime per restart on a big volume. A pass that finds nothing to do
 	// logs nothing, so an idle server stays silent in the journal.
-	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir}
+	missingFiles := new(atomic.Int64)
+	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir, MissingFiles: missingFiles}
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes (below, after NewServer).
@@ -842,11 +843,12 @@ func main() {
 		releases = parsed
 	}
 	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
-		DataDir:   dataDir,
-		UpdateDir: updateDir,
-		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
-		LocalPort: localPort,
-		Platform:  bc.Platform,
+		DataDir:      dataDir,
+		MissingFiles: missingFiles,
+		UpdateDir:    updateDir,
+		Channel:      os.Getenv("HYPERDROP_CHANNEL"),
+		LocalPort:    localPort,
+		Platform:     bc.Platform,
 
 		LiveShareGrace: bc.LiveShareGrace,
 		PushRelay:      pushRelay,

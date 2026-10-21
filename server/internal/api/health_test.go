@@ -299,3 +299,21 @@ func TestUsageReportsARecoveredDatabase(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestHealthReportsMissingFiles(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		text string
+	}{
+		{1, "1 file is missing from HyperDrop's data folder. Restore it from a backup of the folder."},
+		{3, "3 files are missing from HyperDrop's data folder. Restore them from a backup of the folder."},
+	} {
+		v := evaluateHealth(healthInputs{MissingFiles: tc.n})
+		if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonFilesMissing || v.Reasons[0].Text != tc.text {
+			t.Fatalf("n=%d: %+v", tc.n, v)
+		}
+	}
+	if v := evaluateHealth(healthInputs{}); hasReason(v, reasonFilesMissing) {
+		t.Fatal("zero missing files raised a reason")
+	}
+}

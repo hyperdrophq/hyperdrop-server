@@ -3,7 +3,9 @@ package housekeep
 import (
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
@@ -28,6 +30,10 @@ const (
 	// BackupInterval is how old the newest backup may be before a pass
 	// writes another.
 	BackupInterval = 24 * time.Hour
+	// MissingInterval is how long a count of stored files missing from disk
+	// stands before a pass counts again. The first pass of a process always
+	// counts.
+	MissingInterval = 24 * time.Hour
 	// RecoveredMarkerAge is how long the recovered marker (a boot that
 	// restored the database from a backup) stays for the health verdict.
 	RecoveredMarkerAge = 7 * 24 * time.Hour
@@ -45,6 +51,11 @@ type Pass struct {
 	// reported on is as alive to the empty sweep as one whose part grew: the
 	// bytes are still being made. Nil means no such reports exist.
 	Alive func(shareID string, since time.Time) bool
+	// MissingFiles, when set, receives the latest count of stored files
+	// missing from disk, for the health verdict to read.
+	MissingFiles *atomic.Int64
+
+	lastMissing time.Time
 }
 
 // Result is what one pass did. Counts are zero and errors nil on a quiet
@@ -69,6 +80,11 @@ type Result struct {
 	OptimizeErr    error
 	BackedUp       bool
 	BackupErr      error
+	// MissingChecked is whether this pass counted stored files missing from
+	// disk (once a day, and on a process's first pass); MissingFiles is the
+	// count.
+	MissingChecked bool
+	MissingFiles   int
 }
 
 // Lines is what the caller logs: one line per thing that happened or
@@ -93,6 +109,9 @@ func (r Result) Lines() []string {
 	add(r.Empty, r.EmptyErr, "removed abandoned shares:", "empty sweep")
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
+	if r.MissingFiles > 0 {
+		out = append(out, fmt.Sprintf("integrity: %d stored file(s) missing from disk", r.MissingFiles))
+	}
 	if r.OptimizeErr != nil {
 		out = append(out, fmt.Sprintf("optimize: %v", r.OptimizeErr))
 	}
@@ -136,7 +155,43 @@ func (p *Pass) Run() Result {
 		r.BackedUp, r.BackupErr = p.backup(now)
 		p.expireRecovered(now)
 	}
+	if now.Sub(p.lastMissing) >= MissingInterval {
+		p.lastMissing = now
+		r.MissingChecked = true
+		r.MissingFiles = p.countMissing()
+		if p.MissingFiles != nil {
+			p.MissingFiles.Store(int64(r.MissingFiles))
+		}
+	}
 	return r
+}
+
+// countMissing stats every stored file's bytes and answers how many are
+// absent. Rows stream in batches, so memory does not grow with the volume.
+// A stat that fails for any reason but absence says nothing about the file
+// and is not counted; the first such failure of a pass is logged.
+func (p *Pass) countMissing() int {
+	missing := 0
+	var statErr error
+	err := p.DB.EachStoredFile(func(shareID, rel string) error {
+		gone, err := p.FS.FileMissing(shareID, rel)
+		switch {
+		case err != nil:
+			if statErr == nil {
+				statErr = fmt.Errorf("%s/%s: %w", shareID, rel, err)
+			}
+		case gone:
+			missing++
+		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("integrity scan: %v", err)
+	}
+	if statErr != nil {
+		log.Printf("integrity scan: some files could not be checked, first: %v", statErr)
+	}
+	return missing
 }
 
 // backup writes a copy when the newest one is older than BackupInterval.
