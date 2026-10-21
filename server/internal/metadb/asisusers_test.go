@@ -2,11 +2,11 @@ package metadb
 
 import "testing"
 
-// The operator subcommands open a volume as is, which may be one the
-// previous release made and so lack the columns only the serving open
-// adds; reading its accounts still works.
-func TestAnAsIsOpenOfThePreviousReleasesVolumeReadsItsAccounts(t *testing.T) {
-	dir, _ := previousVolume(t)
+// The operator subcommands open a volume as is, which may be one an earlier
+// build of stamp 1 made and so lack the columns only the serving open adds;
+// reading its accounts still works.
+func TestAnAsIsOpenOfAnOlderVolumeReadsItsAccounts(t *testing.T) {
+	dir, _ := olderVolume(t)
 	db, err := OpenAsIs(dir)
 	if err != nil {
 		t.Fatal(err)

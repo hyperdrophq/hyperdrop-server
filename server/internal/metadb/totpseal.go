@@ -20,12 +20,12 @@ import (
 //
 // The serving open seals every plaintext secret it finds (sealPlainTOTP),
 // in the transaction that checks the schema, and then rewrites the file so
-// no page keeps the plaintext. The stamp does not move: the previous
-// release opens and serves the volume, reads a sealed secret as a base32
-// secret that does not decode, and so refuses every TOTP code of an
+// no page keeps the plaintext. The stamp does not move: a server built
+// before the seal opens and serves the volume, reads a sealed secret as a
+// base32 secret that does not decode, and so refuses every TOTP code of an
 // account with a second factor rather than skipping it. Recovery codes,
 // stored as hashes, still sign in there, and the operator's reset2fa
-// clears the factor (TestThePreviousReleaseServesThisVolume).
+// clears the factor.
 
 // totpInfo separates this key from every other use of the volume secret.
 const totpInfo = "hyperdrop-totp-secret-v1"

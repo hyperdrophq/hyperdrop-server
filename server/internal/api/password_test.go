@@ -16,7 +16,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/sealpw"
 	"hyperdrop/server/internal/sharefs"
 )
@@ -204,18 +203,19 @@ func TestTheStoredCopyIsNotThePlaintext(t *testing.T) {
 	}
 }
 
-// reopenUnder closes b's database, runs fn against the same volume with the
-// published previous release's metadb, and answers a handler and backend
-// over the volume reopened by this tree.
-func reopenUnder(t *testing.T, dir string, b Backend, fn func(prev *prevrelease.DB)) (http.Handler, Backend) {
+// reopenUnder closes b's database, runs fn against the same volume's file
+// directly, as a writer that knows nothing of the sealed copies (a hand
+// edit, an operator tool), and answers a handler and backend over the
+// volume reopened by this tree.
+func reopenUnder(t *testing.T, dir string, b Backend, fn func(raw *sql.DB)) (http.Handler, Backend) {
 	t.Helper()
 	b.DB.Close()
-	prev, err := prevrelease.Open(dir)
+	raw, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
 	if err != nil {
-		t.Fatalf("prevrelease.Open: %v", err)
+		t.Fatal(err)
 	}
-	fn(prev)
-	prev.Close()
+	fn(raw)
+	raw.Close()
 	db, err := metadb.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -225,29 +225,12 @@ func reopenUnder(t *testing.T, dir string, b Backend, fn func(prev *prevrelease.
 	return New(nb, "2.0.0", testDomain(t), nil), nb
 }
 
-// prevKnowsSealed reports whether the published previous release
-// (prevrelease, frozen by freeze.sh) has the password_sealed columns, read
-// off a volume it makes. A release that has them writes the copy itself
-// beside every hash it writes; one that lacks them leaves this tree's copy
-// beside its new hash, where only the binding to that hash tells it is stale.
-func prevKnowsSealed(t *testing.T) bool {
+// rawExec runs one statement against the raw volume.
+func rawExec(t *testing.T, raw *sql.DB, q string, args ...any) {
 	t.Helper()
-	dir := t.TempDir()
-	prev, err := prevrelease.Open(dir)
-	if err != nil {
+	if _, err := raw.Exec(q, args...); err != nil {
 		t.Fatal(err)
 	}
-	prev.Close()
-	raw, err := sql.Open("sqlite", filepath.Join(dir, metadb.FileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	var n int
-	if err := raw.QueryRow(`SELECT count(*) FROM pragma_table_info('shares') WHERE name = 'password_sealed'`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n == 1
 }
 
 func bcryptOf(t *testing.T, pw string) string {
@@ -259,9 +242,9 @@ func bcryptOf(t *testing.T, pw string) string {
 	return string(h)
 }
 
-// The previous release changes the hash and leaves the copy: the copy no
-// longer opens beside the new hash, so the owner sees "set", never p1.
-func TestAPasswordChangedByThePreviousReleaseReadsAsSet(t *testing.T) {
+// A writer changes the hash and leaves the copy: the copy no longer opens
+// beside the new hash, so the owner sees "set", never p1.
+func TestAPasswordHashChangedBesideItsCopyReadsAsSet(t *testing.T) {
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
 	h := New(b, "2.0.0", testDomain(t), nil)
@@ -269,54 +252,21 @@ func TestAPasswordChangedByThePreviousReleaseReadsAsSet(t *testing.T) {
 	if pw, _ := sharePassword(t, h, testToken, id); pw != "p1" {
 		t.Fatalf("before = %q", pw)
 	}
-	h, _ = reopenUnder(t, dir, b, func(prev *prevrelease.DB) {
-		if _, err := prev.UpdateShare(id, prevrelease.UpdateOptions{SetPassword: true, PasswordHash: bcryptOf(t, "p2")}); err != nil {
-			t.Fatal(err)
-		}
+	h, _ = reopenUnder(t, dir, b, func(raw *sql.DB) {
+		rawExec(t, raw, `UPDATE shares SET password_hash = ? WHERE id = ?`, bcryptOf(t, "p2"), id)
 	})
 	pw, has := sharePassword(t, h, testToken, id)
 	if pw != "" || !has {
-		t.Fatalf("after the previous release changed it: password %q hasPassword %v", pw, has)
-	}
-}
-
-// A schedule the previous release applies never reads as the old password.
-// A release without password_sealed writes the scheduled hash and leaves the
-// share's old copy beside it, which reads as "set"; one with it moves the
-// scheduled copy with the hash, which reads as the new password.
-func TestAScheduleAppliedByThePreviousReleaseReadsAsSet(t *testing.T) {
-	want := ""
-	if prevKnowsSealed(t) {
-		want = "p2"
-	}
-	dir := t.TempDir()
-	b := testBackendAt(t, dir)
-	h := New(b, "2.0.0", testDomain(t), nil)
-	id := createShareWithPassword(t, h, "doc", "p1")
-	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"password":"p2","applyInSeconds":60}`); rec.Code != 200 {
-		t.Fatalf("schedule = %d %s", rec.Code, rec.Body)
-	}
-	h, _ = reopenUnder(t, dir, b, func(prev *prevrelease.DB) {
-		if n, err := prev.ApplyDue(time.Now().Add(2 * time.Minute)); err != nil || n != 1 {
-			t.Fatalf("prevrelease.ApplyDue = %d, %v", n, err)
-		}
-	})
-	pw, has := sharePassword(t, h, testToken, id)
-	if pw != want || !has {
-		t.Fatalf("after the previous release applied it: password %q hasPassword %v, want %q", pw, has, want)
+		t.Fatalf("after the hash changed: password %q hasPassword %v", pw, has)
 	}
 }
 
 // The boot sweep clears every copy that no longer opens beside its row's
-// hash (changed by the previous release, removed by it, sealed under another
-// server's secret, a schedule the previous release rewrote) and keeps the
-// copies that do. A previous release that has password_sealed clears the
-// copies it changes itself, so only the foreign one is left for the sweep.
+// hash (a hash changed or removed beside it, a copy sealed under another
+// server's secret, a schedule whose hash was rewritten) and keeps the copies
+// that do.
 func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
-	wantBefore, wantCleared := 8, 4
-	if prevKnowsSealed(t) {
-		wantBefore, wantCleared = 5, 1
-	}
+	const wantBefore, wantCleared = 8, 4
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
 	h := New(b, "2.0.0", testDomain(t), nil)
@@ -343,17 +293,10 @@ func TestTheBootSweepClearsCopiesThatNoLongerOpen(t *testing.T) {
 	if _, err := b.DB.UpdateShare(foreign, metadb.UpdateOptions{SetPassword: true, PasswordHash: fd.PasswordHash, PasswordSealed: other}); err != nil {
 		t.Fatal(err)
 	}
-	h, nb := reopenUnder(t, dir, b, func(prev *prevrelease.DB) {
-		if _, err := prev.UpdateShare(stale, prevrelease.UpdateOptions{SetPassword: true, PasswordHash: bcryptOf(t, "s2")}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := prev.UpdateShare(removed, prevrelease.UpdateOptions{SetPassword: true}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := prev.Schedule(rescheduled, prevrelease.Scheduled{Kind: prevrelease.ScheduledPassword,
-			ApplyAt: time.Now().Add(10 * time.Minute), PasswordHash: bcryptOf(t, "x2")}); err != nil {
-			t.Fatal(err)
-		}
+	h, nb := reopenUnder(t, dir, b, func(raw *sql.DB) {
+		rawExec(t, raw, `UPDATE shares SET password_hash = ? WHERE id = ?`, bcryptOf(t, "s2"), stale)
+		rawExec(t, raw, `UPDATE shares SET password_hash = NULL WHERE id = ?`, removed)
+		rawExec(t, raw, `UPDATE scheduled SET password_hash = ? WHERE share_id = ? AND kind = 'password'`, bcryptOf(t, "x2"), rescheduled)
 	})
 	before, err := nb.DB.SealedCopies()
 	if err != nil {

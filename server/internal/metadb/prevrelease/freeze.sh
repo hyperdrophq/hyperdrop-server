@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# freeze.sh <commit>: regenerate this package as the metadb of the server
+# freeze.sh <commit>: generate this package as the metadb of the server
 # release built from <commit> (the "Release server X.Y.Z" commit).
 #
 # Every non-test .go file of server/internal/metadb at <commit> is copied here
 # with its package clause renamed to prevrelease and a generated-code header,
 # and release.go records the commit and the version its server/main.go
 # declares. Only tests import this package, so the linker never ships it; it
-# is what lets TestThePreviousReleaseServesThisVolume run the published
-# release's statements against a volume this tree wrote. Re-run it at every
-# server release, on the commit of the release this tree rolls back to
-# (TestPrevReleaseIsTheNewestPublishedBelowTheContract names it). Never edit
-# the output by hand.
+# is what lets a rollback test run the published release's statements against
+# a volume this tree wrote. Every update path restarts the previous binary
+# when the new one does not come healthy, so from the second public release
+# on, a volume each release writes must be one the release before it serves.
+#
+# No release is frozen here until a public release has a successor: run this
+# on the first public release's commit before the second public release is
+# made, add the rollback test that opens, serves and edits a volume this tree
+# wrote with the frozen package, and re-run it at every server release after
+# that, on the commit of the release the tree rolls back to. Never edit the
+# output by hand.
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
@@ -69,10 +75,10 @@ $header
 // it, frozen for the rollback tests and imported by tests alone, so no
 // binary carries it. Every update path restarts the previous binary when
 // the new one does not come healthy, so a volume this tree writes must stay
-// one that release serves: TestThePreviousReleaseServesThisVolume
-// (server/internal/metadb) runs this package's statements against such a
-// volume. freeze.sh regenerates it from the release's commit at every server
-// release; it is never edited by hand.
+// one that release serves: the rollback test in server/internal/metadb runs
+// this package's statements against such a volume. freeze.sh regenerates it
+// from the release's commit at every server release; it is never edited by
+// hand.
 package prevrelease
 
 // Version is the server release this package's metadb was frozen from, and

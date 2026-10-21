@@ -28,8 +28,9 @@ Go 1.27 or newer. Every change carries a test that fails without it.
 - **A schema change must survive a rollback to the previous release.** An update path restarts
   the previous binary when the new one does not come healthy. A change the previous release
   ignores (a nullable column or a table no published statement names) is added at the same
-  schema stamp in `metadb/additive.go`; `TestThePreviousReleaseServesThisVolume` checks it against
-  the frozen previous release in `metadb/prevrelease`, which is generated and never edited.
+  schema stamp in `metadb/additive.go`. From the second public release on, a rollback test checks
+  it against the previous release's `metadb`, frozen by `metadb/prevrelease/freeze.sh`, which is
+  generated and never edited.
 - **A new public route** owes an entry in `server/internal/api/origins.go` (which origin serves
   it) and in `inboxcoverage_test.go` (proving a Receive Inbox stays hidden on it). Both tests fail
   open when forgotten, which is why they walk the router.

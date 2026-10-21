@@ -5,17 +5,21 @@ import (
 	"fmt"
 )
 
-// additiveColumns and additiveObjects are the columns and objects added at
-// stamp 1 after the first release of that stamp was published. Each is one
-// the previous release provably ignores (it names its columns in every
-// statement and never names a table or index it did not create;
-// TestThePreviousReleaseServesThisVolume pins it against prevrelease), so a
-// rollback to that release serves the volume. Every added column is
-// nullable, so a row that release inserts holds NULL there. schemaSQL places
-// each column last in its table, where ADD COLUMN puts it, and holds every
-// object, so a fresh volume and an added one have one shape
-// (TestAnAddedVolumeHasTheFreshShape). Only the serving open adds them;
-// OpenAsIs never alters a volume another server may be serving.
+// additiveColumns and additiveObjects are the columns and objects a stamp-1
+// volume made by an earlier build may lack. schemaSQL already holds every one
+// of them, so a fresh volume is created in its final shape in one step; the
+// serving open adds whichever an existing volume lacks, so a volume kept
+// across a reinstall ends in that same shape
+// (TestAnAddedVolumeHasTheFreshShape). Every added column is nullable and
+// placed last in its table in schemaSQL, where ADD COLUMN puts it. Only the
+// serving open adds them; OpenAsIs never alters a volume another server may
+// be serving.
+//
+// Once a public release exists, a column or object added here must be one
+// the previous public release provably ignores (it names its columns in
+// every statement and never names a table or index it did not create), so a
+// rollback to that release still serves the volume: prevrelease/freeze.sh
+// freezes that release's metadb for the test that proves it.
 var additiveColumns = []struct{ table, column, decl string }{
 	{"shares", "password_sealed", "BLOB"},
 	{"scheduled", "password_sealed", "BLOB"},
