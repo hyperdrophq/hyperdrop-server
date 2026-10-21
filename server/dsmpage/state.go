@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -84,7 +85,7 @@ func (p *page) serveState(w http.ResponseWriter, r *http.Request, user string) {
 func (p *page) readState() State {
 	conf := readConf(p.deps.ConfPath)
 	var st statusFile
-	if b, err := os.ReadFile(p.deps.StatusPath); err == nil {
+	if b, err := readCapped(p.deps.StatusPath); err == nil {
 		json.Unmarshal(b, &st)
 	}
 	s := State{
@@ -120,7 +121,7 @@ func messagesFor(st statusFile, s State) []Message {
 	}
 	if pe := st.AddressPending; pe != nil && pe.Address != "" {
 		var a *Action
-		if pe.ApprovalURL != "" {
+		if approvalURLOK(pe.ApprovalURL) {
 			a = &Action{Label: "Approve " + pe.Address, URL: pe.ApprovalURL}
 		}
 		add("address-pending", "Waiting to switch to "+pe.Address+": "+pe.Reason, "settings-page", a)
@@ -140,7 +141,7 @@ func messagesFor(st statusFile, s State) []Message {
 	if st.MissingFiles > 0 {
 		add("files-missing", missingFilesText(st.MissingFiles), "missing-files", nil)
 	}
-	if st.Reachable != nil && !*st.Reachable {
+	if st.Reachable != nil && !*st.Reachable && s.HTTPSPort > 0 {
 		port := strconv.Itoa(s.HTTPSPort)
 		add("not-reachable", "Running on port "+port+", not reachable from the internet yet. Check that your router forwards port 443 to "+port+".", "ports", nil)
 	}
@@ -192,7 +193,12 @@ func (p *page) readLog(folder string) string {
 	if err != nil {
 		return ""
 	}
-	f, err := os.Open(filepath.Join(dir, "logs", "server.log"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	f, err := root.Open("logs/server.log")
 	if err != nil {
 		return ""
 	}
@@ -229,11 +235,35 @@ func (p *page) readLog(folder string) string {
 	return text + "\n"
 }
 
+const confMaxBytes = 1 << 20
+
+// readCapped reads at most confMaxBytes of a file.
+func readCapped(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, confMaxBytes))
+}
+
+// approvalURLOK is true for the link the names service builds for an
+// address approval: https, on gethyperdrop.com or a subdomain, no userinfo,
+// under /account/.
+func approvalURLOK(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || !strings.HasPrefix(u.Path, "/account/") {
+		return false
+	}
+	h := u.Hostname()
+	return h == "gethyperdrop.com" || strings.HasSuffix(h, ".gethyperdrop.com")
+}
+
 // readConf reads the conf's HYPERDROP_KEY=value lines as text, keyed by KEY, unquoting a double-quoted
 // value; the first line of a key wins. It never runs the file.
 func readConf(path string) map[string]string {
 	out := map[string]string{}
-	b, err := os.ReadFile(path)
+	b, err := readCapped(path)
 	if err != nil {
 		return out
 	}

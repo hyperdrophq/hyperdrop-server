@@ -148,8 +148,12 @@ function renderSettings(state) {
   for (const m of state.messages) panel.append(messageNode(m, proxy.input));
 
   panel.append(el('h4', '', 'Address'));
-  const kind = state.address.kind === 'free' ? 'Free HyperDrop address' : state.address.kind === 'domain' ? 'My own domain' : 'None set';
-  panel.append(row(el('span', '', kind + ': '), el('b', '', state.address.kind ? addressText(state.address) : '')));
+  if (state.address.kind) {
+    const kind = state.address.kind === 'free' ? 'Free HyperDrop address' : 'My own domain';
+    panel.append(row(el('span', '', kind + ': '), el('b', '', addressText(state.address))));
+  } else {
+    panel.append(row(el('span', '', 'No address set')));
+  }
 
   panel.append(el('h4', '', 'Ports on this NAS'));
   panel.append(field('HTTPS port', state.httpsPort ? String(state.httpsPort) : '', true).row);

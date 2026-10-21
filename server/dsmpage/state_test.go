@@ -245,12 +245,12 @@ func TestStateNotReachable(t *testing.T) {
 func TestStateAddressPending(t *testing.T) {
 	r := newStateRig(t, freeConf)
 	r.run(rigBin)
-	r.status(`{"addressPending":{"address":"bob.hyperdrop.link","reason":"waiting for you to approve it","approvalURL":"https://bob.hyperdrop.link/approve/x"}}`)
+	r.status(`{"addressPending":{"address":"bob.hyperdrop.link","reason":"waiting for you to approve it","approvalURL":"https://alice.gethyperdrop.com/account/#code=x"}}`)
 	m := r.get().message("address-pending")
 	if m == nil || m.Text != "Waiting to switch to bob.hyperdrop.link: waiting for you to approve it" || !strings.HasSuffix(m.Link, "#settings-page") {
 		t.Fatalf("%+v", m)
 	}
-	if m.Action == nil || m.Action.Label != "Approve bob.hyperdrop.link" || m.Action.URL != "https://bob.hyperdrop.link/approve/x" {
+	if m.Action == nil || m.Action.Label != "Approve bob.hyperdrop.link" || m.Action.URL != "https://alice.gethyperdrop.com/account/#code=x" {
 		t.Fatalf("%+v", m.Action)
 	}
 	r.status(`{"addressPending":{"address":"bob.hyperdrop.link","reason":"r"}}`)
@@ -274,10 +274,75 @@ func TestStateLogTail(t *testing.T) {
 
 func TestStateLogIsBounded(t *testing.T) {
 	r := newStateRig(t, freeConf)
-	r.write("real/logs/server.log", strings.Repeat("x", 1<<20)+"\nend\n")
+	r.write("real/logs/server.log", "HEAD-MARKER"+strings.Repeat("x", 4<<20)+"\nend\n")
 	log := r.get().Log
-	if len(log) > 256<<10 || !strings.HasSuffix(log, "end\n") {
+	if len(log) > 256<<10 || strings.Contains(log, "HEAD-MARKER") || !strings.HasSuffix(log, "end\n") {
 		t.Fatalf("%d bytes", len(log))
+	}
+}
+
+func TestStateApprovalURLIsChecked(t *testing.T) {
+	for url, ok := range map[string]bool{
+		"https://alice.gethyperdrop.com/account/#code=x": true,
+		"https://gethyperdrop.com/account/#code=x":       true,
+		"javascript:alert(1)":                            false,
+		"http://alice.gethyperdrop.com/account/#code=x":  false,
+		"https://evil.example.com/account/#code=x":       false,
+		"https://notgethyperdrop.com/account/#code=x":    false,
+		"https://x@alice.gethyperdrop.com/account/":      false,
+		"https://alice.gethyperdrop.com/other/":          false,
+		"":                                               false,
+	} {
+		r := newStateRig(t, freeConf)
+		r.run(rigBin)
+		b, _ := json.Marshal(map[string]any{"addressPending": map[string]string{"address": "bob.hyperdrop.link", "reason": "r", "approvalURL": url}})
+		r.status(string(b))
+		m := r.get().message("address-pending")
+		if m == nil {
+			t.Fatalf("%q: the waiting message stays", url)
+		}
+		if (m.Action != nil) != ok {
+			t.Errorf("%q: action %+v, want action %v", url, m.Action, ok)
+		}
+	}
+}
+
+func TestStateLogSymlinksAreNotFollowed(t *testing.T) {
+	r := newStateRig(t, freeConf)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "server.log"), []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(r.root, "real", "logs")
+	if err := os.Remove(logs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, logs); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.get().Log; got != "" {
+		t.Fatalf("a linked logs folder was read: %q", got)
+	}
+	if err := os.Remove(logs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(logs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "server.log"), filepath.Join(logs, "server.log")); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.get().Log; got != "" {
+		t.Fatalf("a linked server.log was read: %q", got)
+	}
+}
+
+func TestStateUnknownHTTPSPortHasNoReachabilityMessage(t *testing.T) {
+	r := newStateRig(t, "HYPERDROP_DDNS_NAME=alice\n")
+	r.run(rigBin)
+	r.status(`{"reachable":false}`)
+	if m := r.get().message("not-reachable"); m != nil {
+		t.Fatalf("%+v", m)
 	}
 }
 
