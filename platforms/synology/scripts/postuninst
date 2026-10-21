@@ -18,6 +18,23 @@ COMMON_OPTIONAL_VAR=1
 # already gone, so the volume DSM names and then the one volume holding
 # @appdata/hyperdrop stand in. Only a directory named @appdata/hyperdrop is
 # ever deleted.
+# On DSM 7 the data is the shared folder, which DSM keeps after an uninstall.
+# Its contents go only when the folder holds HyperDrop's marker (and the one
+# the conf recorded, when it recorded one); the folder itself stays for the
+# admin to delete in Control Panel. The shared folder's name is read before
+# @appdata, which holds the conf, is removed.
+if [ "$DSM_MAJOR" = "7" ] && [ -n "$VAR" ]; then
+    HYPERDROP_SHARED_FOLDER=$(conf_get HYPERDROP_SHARED_FOLDER)
+    recorded=$(conf_get HYPERDROP_DATA_ID)
+    folder=$(data_path)
+    if [ -n "$folder" ] && [ -d "$folder" ] && [ -f "$folder/.hyperdrop" ]; then
+        held=$(head -n 1 "$folder/.hyperdrop")
+        if [ -z "$recorded" ] || [ "$held" = "$recorded" ]; then
+            find "$folder" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+        fi
+    fi
+fi
+
 real=""
 if [ -n "$VAR" ] && [ -d "$VAR" ]; then
     real=$(readlink -f "$VAR" 2>/dev/null)

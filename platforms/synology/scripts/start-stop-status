@@ -6,7 +6,6 @@
 # shellcheck source-path=SCRIPTDIR source=common
 . "$(dirname "$0")/common"
 CONF="$VAR/hyperdrop.conf"
-DATA="$VAR/data"
 LOG="$VAR/hyperdrop.log"
 PID="$VAR/hyperdrop.pid"
 SEED="$VAR/admin-password.seed"
@@ -28,6 +27,45 @@ server_pids() {
     done
 }
 
+# refuse_start records why the server was not started where the app reads it
+# and ends the script with a failure.
+refuse_start() {
+    printf '{"lastError":"%s","at":%s}\n' "$1" "$(date +%s)" | write_var status.json 600
+    exit 1
+}
+
+locked_text="The HyperDrop folder is locked or missing. Unlock it in Control Panel, Shared Folder."
+replaced_text="The HyperDrop folder is empty or was replaced. Restore it from a backup, or reinstall HyperDrop to start over."
+
+# check_data_id holds the data folder to the id this install recorded. The
+# first start of an empty folder records a new id in the folder's marker file
+# and in the conf; a folder that already holds a marker while the conf has no
+# id (a reinstall) is adopted; any other folder must hold the recorded id.
+# Only DSM's own entries (@eaDir, #recycle, #snapshot) leave a folder empty.
+check_data_id() {
+    marker="$DATA/.hyperdrop"
+    held=""
+    [ -f "$marker" ] && held=$(head -n 1 "$marker")
+    if [ -n "$HYPERDROP_DATA_ID" ]; then
+        [ "$held" = "$HYPERDROP_DATA_ID" ] || refuse_start "$replaced_text"
+        return 0
+    fi
+    if [ -n "$held" ]; then
+        HYPERDROP_DATA_ID="$held"
+    else
+        for entry in "$DATA"/* "$DATA"/.[!.]* "$DATA"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            case "${entry##*/}" in
+            @eaDir | '#recycle' | '#snapshot') ;;
+            *) refuse_start "$replaced_text" ;;
+            esac
+        done
+        HYPERDROP_DATA_ID=$(od -An -N16 -tx1 < /dev/urandom | tr -d ' \n')
+        printf '%s\n' "$HYPERDROP_DATA_ID" > "$marker" || refuse_start "$locked_text"
+    fi
+    conf_set HYPERDROP_DATA_ID "$HYPERDROP_DATA_ID"
+}
+
 case "$1" in
 start)
     # One server at a time: a second would fail to bind and then overwrite the
@@ -37,7 +75,22 @@ start)
         echo "$running" | head -n 1 > "$PID"
         exit 0
     fi
-    mkdir -p "$DATA"
+    # -r, not -f: a conf this user cannot READ would abort the whole script
+    # (`.` is a special builtin; its failure exits a POSIX shell), and the
+    # server's own "domain is required" refusal in the log beats silence.
+    # shellcheck source=/dev/null # the conf postinst wrote
+    [ -r "$CONF" ] && . "$CONF"
+    DATA=$(data_path)
+    if [ "$DSM_MAJOR" = "6" ]; then
+        mkdir -p "$DATA"
+    else
+        # The data is a DSM shared folder, and DSM recreates a deleted one
+        # empty at every start, so it must also hold this install's marker.
+        if [ -z "$DATA" ] || [ ! -d "$DATA" ] || [ ! -w "$DATA" ]; then
+            refuse_start "$locked_text"
+        fi
+        check_data_id
+    fi
     # The server's stderr, rotated here, at start. With
     # HYPERDROP_CHANNEL=synology the server logs to data/logs/server.log
     # alone, which it rotates itself, so this file holds only what the Go
@@ -46,12 +99,10 @@ start)
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
         mv "$LOG" "$LOG.old"
     fi
-    # -r, not -f: a conf this user cannot READ would abort the whole script
-    # (`.` is a special builtin; its failure exits a POSIX shell), and the
-    # server's own "domain is required" refusal in the log beats silence.
-    # shellcheck source=/dev/null # the conf postinst wrote
-    [ -r "$CONF" ] && . "$CONF"
     HYPERDROP_DATA="$DATA"
+    HYPERDROP_STATUS_FILE="$VAR/status.json"
+    HYPERDROP_ADDRESS_REQUEST="$VAR/address-request"
+    HYPERDROP_CONF="$CONF"
     HYPERDROP_BEHIND_NAT=1
     HYPERDROP_CHANNEL=synology
     # The app needs both this value and /api/health's CPU architecture to
@@ -64,7 +115,7 @@ start)
     # shellcheck disable=SC2012 # DSM volume names are /volume<N>, nothing to escape
     HYPERDROP_LINKED_SCAN=$(ls -d /volume[0-9]* 2>/dev/null | tr '\n' ':' | sed 's/:$//')
     export HYPERDROP_LINKED_SCAN
-    export HYPERDROP_DATA HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL HYPERDROP_PLATFORM
+    export HYPERDROP_DATA HYPERDROP_STATUS_FILE HYPERDROP_ADDRESS_REQUEST HYPERDROP_CONF HYPERDROP_BEHIND_NAT HYPERDROP_CHANNEL HYPERDROP_PLATFORM
     export HYPERDROP_DOMAIN HYPERDROP_DDNS_NAME HYPERDROP_HTTP_ADDR HYPERDROP_HTTPS_ADDR
     # The wizard's optional proxy address: empty, or absent from the conf,
     # leaves the PROXY protocol off.

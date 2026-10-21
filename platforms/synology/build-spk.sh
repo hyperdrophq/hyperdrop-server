@@ -6,8 +6,9 @@
 # arches.tsv.
 #
 # One script tree serves both generations: build_one stamps the generation
-# into scripts/common (@DSM@), and a generation with its own privilege file
-# (dsm<major>/privilege) ships that one instead of conf/privilege.
+# into scripts/common (@DSM@), and a generation with its own privilege or
+# resource file (dsm<major>/privilege, dsm<major>/resource) ships that one
+# instead of conf/privilege or conf/resource.
 #
 # HYPERDROP_SPK_CHANGELOG, when set, is the package's changelog: this
 # version's release notes as one line of plain text (platforms/synology/
@@ -68,6 +69,9 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     python3 wizards.py "$major" "$work/WIZARD_UIFILES"
     if [ -f "dsm$major/privilege" ]; then
         cp "dsm$major/privilege" "$work/conf/privilege"
+    fi
+    if [ -f "dsm$major/resource" ]; then
+        cp "dsm$major/resource" "$work/conf/resource"
     fi
     sed -e "s/@DSM@/$major/" scripts/common > "$work/scripts/common"
     sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$info_arch/" \
@@ -151,6 +155,12 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     fi
     if [ "$major" = "7" ] && ! grep -q wizard_shared_folder "$v/WIZARD_UIFILES/install_uifile.sh"; then
         echo "$spk: a DSM 7 package does not ask for a shared folder" >&2; exit 1
+    fi
+    if [ "$major" = "7" ] && ! grep -q '"data-share"' "$v/conf/resource"; then
+        echo "$spk: a DSM 7 package lacks the data-share resource" >&2; exit 1
+    fi
+    if [ "$major" = "6" ] && grep -q '"data-share"' "$v/conf/resource"; then
+        echo "$spk: a DSM 6 package carries the data-share resource" >&2; exit 1
     fi
     rm -rf "$v"
     trap - EXIT

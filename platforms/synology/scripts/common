@@ -42,6 +42,20 @@ data_dir() {
     [ -n "$VAR" ]
 }
 
+# data_path prints the directory the server keeps its data in and answers 1
+# when it names none. DSM 6 keeps it under VAR. On DSM 7 it is the shared
+# folder HYPERDROP_SHARED_FOLDER names, which DSM links under the package's
+# shares directory and may move to another volume, so the link is resolved
+# at every call. HYPERDROP_TEST_SHARES is the test seam for that directory.
+data_path() {
+    if [ "$DSM_MAJOR" = "6" ]; then
+        printf '%s\n' "$VAR/data"
+        return 0
+    fi
+    [ -n "${HYPERDROP_SHARED_FOLDER:-}" ] || return 1
+    readlink -f "${HYPERDROP_TEST_SHARES:-/var/packages/$PKG/shares}/$HYPERDROP_SHARED_FOLDER" 2>/dev/null
+}
+
 # kept_confs prints the conf of every install whose data outlived it. When
 # DSM names the install volume (DSM 6, every script) only that volume counts,
 # because the package reads its data from the volume it is installed on and

@@ -70,7 +70,7 @@ def template(dsm, upgrade):
                 if key == "wizard_admin_password":
                     sub["validator"]["allowBlank"] = "%HD_PWBLANK%"
                 if key == "wizard_shared_folder" and upgrade:
-                    sub["disabled"] = True
+                    sub["readOnly"] = True
     text = json.dumps(steps, indent=2)
     for p in BARE:
         text = text.replace('"%s"' % p, p)

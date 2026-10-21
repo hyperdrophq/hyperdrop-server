@@ -27,6 +27,12 @@ refuse() {
 
 reason=$(validate_answers) || refuse "$reason"
 
+# DSM resolves the data-share resource from the wizard answers of an upgrade
+# too, so a DSM 7 upgrade must name the folder it already has.
+if [ "$DSM_MAJOR" = "7" ] && [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && [ -z "$wizard_shared_folder" ] && data_dir; then
+    refuse "Pass the HyperDrop shared folder's name: wizard_shared_folder=$(conf_get HYPERDROP_SHARED_FOLDER)."
+fi
+
 # free_name_of FILE prints the free name a conf holds, and nothing without one.
 free_name_of() {
     [ -f "$1" ] || return 0
