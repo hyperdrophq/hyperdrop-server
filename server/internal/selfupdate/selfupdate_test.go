@@ -137,6 +137,9 @@ type rig struct {
 	canStage bool
 	channel  string
 	running  string
+	// unofficial builds the checker of a binary HyperDrop's build scripts
+	// did not make.
+	unofficial bool
 }
 
 func newRig(t *testing.T, running string) *rig {
@@ -150,7 +153,7 @@ func newRig(t *testing.T, running string) *rig {
 
 func (r *rig) checker() *Checker {
 	return New(Config{Base: r.srv.URL + "/", HTTP: r.srv.Client(), Version: r.running, Arch: "amd64",
-		Channel: r.channel, CanStage: func() bool { return r.canStage }, Frozen: func() bool { return r.frozen },
+		Channel: r.channel, Official: !r.unofficial, CanStage: func() bool { return r.canStage }, Frozen: func() bool { return r.frozen },
 		Store: r.store, Keys: []string{base64.StdEncoding.EncodeToString(releaseKey.Public().(ed25519.PublicKey))},
 		Stage: func(raw, sig []byte) error {
 			if r.stageErr != nil {
@@ -458,6 +461,50 @@ func TestABoxWithoutAnUpdateDirectoryIsManual(t *testing.T) {
 	off := New(Config{Version: "1.1.0", Store: r.store, CanStage: func() bool { return true }})
 	if off.Facts().SelfUpdate != updatenotice.Manual {
 		t.Fatal("a box that never checks is not manual")
+	}
+}
+
+// A build HyperDrop's scripts did not make (a fork, a plain go build) reads
+// the manifest and reminds its admins like a box that cannot install on its
+// own, and never downloads a release; the same box stamped official installs it.
+func TestOnlyAnOfficialBuildInstallsANewerRelease(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	r.unofficial = true
+	r.publish("1.1.0", "2026-11-01", releaseKey)
+	raw := r.publish("1.1.1", "2026-11-02", releaseKey)
+	c := r.checker()
+	if err := c.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range r.site.lockedHits() {
+		if h != "releases.json" {
+			t.Fatalf("an unofficial build fetched %s", h)
+		}
+	}
+	if _, ok := r.store.m[keyAttempt]; ok || len(r.staged) != 0 {
+		t.Fatalf("an unofficial build staged %d releases", len(r.staged))
+	}
+	f := c.Facts()
+	manual := updatenotice.Due(updatenotice.Facts{Running: "1.1.0", Latest: "1.1.1", SelfUpdate: updatenotice.Manual})
+	if f.SelfUpdate != updatenotice.Manual || f.Latest != "1.1.1" || !f.UpdateAvailable || f.CheckedAt.IsZero() ||
+		len(f.Notices) != 1 || f.Notices[0] != manual[0] {
+		t.Fatalf("%+v", f)
+	}
+	if why := c.Unsupported(); !strings.Contains(why, "not an official HyperDrop build") {
+		t.Fatalf("Unsupported = %q", why)
+	}
+
+	r.unofficial = false
+	r.site.resetHits()
+	official := r.checker()
+	if err := official.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.staged) != 1 || !bytes.Equal(r.staged[0], raw) {
+		t.Fatalf("the official build staged %d releases", len(r.staged))
+	}
+	if f := official.Facts(); f.SelfUpdate != updatenotice.On || official.Unsupported() != "" {
+		t.Fatalf("%+v %q", f, official.Unsupported())
 	}
 }
 

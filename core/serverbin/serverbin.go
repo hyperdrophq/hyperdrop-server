@@ -178,7 +178,10 @@ func ServerBinaryLoader(getenv func(string) string) func(string) ([]byte, error)
 
 // BuildServerBinary cross-compiles dir for linux/goarch and returns the
 // gzipped result. Static by construction: CGO off, so the binary does not
-// care whether the target has glibc, musl, or a package manager at all.
+// care whether the target has glibc, musl, or a package manager at all. It
+// stands in for a release binary (the e2e suite installs and self-updates
+// boxes with it), so it carries the release builds' official stamp
+// (main.official, platforms/lib.sh build_linux_servers).
 func BuildServerBinary(dir, goarch string) ([]byte, error) {
 	out, err := os.CreateTemp("", "hyperdrop-server-"+goarch+"-")
 	if err != nil {
@@ -188,7 +191,7 @@ func BuildServerBinary(dir, goarch string) ([]byte, error) {
 	out.Close()
 	defer os.Remove(outPath)
 
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", outPath, ".")
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.official=true", "-o", outPath, ".")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+goarch)
 	var stderr bytes.Buffer

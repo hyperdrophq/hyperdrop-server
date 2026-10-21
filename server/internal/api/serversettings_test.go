@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -56,7 +57,7 @@ func TestServerSettingsAreAdminOnly(t *testing.T) {
 }
 
 func TestPatchTurnsAutomaticUpdatesOffAndOn(t *testing.T) {
-	hd, _ := settingsHandler(t, Deployment{Releases: "https://releases.test/"}, true)
+	hd, _ := settingsHandler(t, Deployment{Releases: "https://releases.test/", Official: true}, true)
 	h := hd.routes()
 	rec := doReq(t, h, "PATCH", "/api/server/settings", testToken, `{"autoUpdate":false}`)
 	if d := readSettings(t, rec.Body.Bytes()); rec.Code != 200 || d.AutoUpdate || d.SelfUpdate != "off" {
@@ -85,8 +86,26 @@ func TestANASCannotTurnAutoUpdateOn(t *testing.T) {
 	}
 }
 
-func TestPatchRefusesABodyWithoutTheSwitch(t *testing.T) {
+// A build HyperDrop's scripts did not make reads the manifest but never
+// installs on its own, so the switch is refused with the reason, as on a box
+// that cannot stage a release. Update Server (POST /api/server/update) is
+// gated on the update directory alone and serves it like any build.
+func TestAnUnofficialBuildCannotTurnAutoUpdateOn(t *testing.T) {
 	hd, _ := settingsHandler(t, Deployment{Releases: "https://releases.test/"}, true)
+	h := hd.routes()
+	rec := doReq(t, h, "PATCH", "/api/server/settings", testToken, `{"autoUpdate":true}`)
+	var e struct{ Code, Error string }
+	json.Unmarshal(rec.Body.Bytes(), &e)
+	if rec.Code != 409 || e.Code != "self-update-unavailable" || !strings.Contains(e.Error, "not an official HyperDrop build") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if d := readSettings(t, doReq(t, h, "GET", "/api/server/settings", testToken, "").Body.Bytes()); d.SelfUpdate != "manual" {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestPatchRefusesABodyWithoutTheSwitch(t *testing.T) {
+	hd, _ := settingsHandler(t, Deployment{Releases: "https://releases.test/", Official: true}, true)
 	for _, body := range []string{`{}`, `{"autoUpdate":"yes"}`, `nope`} {
 		if rec := doReq(t, hd.routes(), "PATCH", "/api/server/settings", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: %d", body, rec.Code)

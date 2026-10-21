@@ -1,6 +1,7 @@
 // Package selfupdate keeps a Linux box on the newest signed release on its
 // own. Once a day it reads the website's server manifest; when a newer
-// release exists and automatic updates are on, it downloads the binary for
+// release exists, automatic updates are on and the running binary is an
+// official build (Config.Official), it downloads the binary for
 // this host's arch, checks the manifest's length and SHA-256, the
 // decompression bound and the release signature, and stages it through the
 // same function the update route uses, where the root installer's
@@ -89,6 +90,13 @@ type Config struct {
 	Stage    func(raw, sig []byte) error
 	Keys     []string
 	Now      func() time.Time
+
+	// Official is true in a binary HyperDrop's build scripts made. Any
+	// other build reads the manifest and reports what it finds, as a box
+	// that cannot install on its own does, and never installs a release
+	// itself: replacing a fork with the official build is its admin's
+	// choice (Update Server), never the daily check's.
+	Official bool
 }
 
 type attempt struct {
@@ -219,6 +227,9 @@ func (c *Checker) Start() {
 	if c.cfg.Base == "" {
 		return
 	}
+	if !c.cfg.Official && c.cfg.Channel != "synology" && c.cfg.CanStage() {
+		log.Printf("self-update: not an official HyperDrop build, so newer releases are reported and never installed on their own")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel, c.done = cancel, make(chan struct{})
 	go func() {
@@ -314,8 +325,9 @@ func (c *Checker) Settle() {
 }
 
 // Check reads the manifest and, when the box updates itself, installs the
-// newest release. An error is a check that did not complete (logged); a
-// failed install is also recorded and reported through Facts.
+// newest release (a build that is not official only reads it). An error is a
+// check that did not complete (logged); a failed install is also recorded
+// and reported through Facts.
 func (c *Checker) Check(ctx context.Context) error {
 	c.Settle()
 	if c.cfg.Base == "" {
@@ -458,13 +470,17 @@ func (c *Checker) Facts() Facts {
 }
 
 // Unsupported answers why automatic updates cannot be switched on this box
-// ("" when they can): Package Center owns a NAS's binary, and a box with no
-// installer unit or no manifest to read cannot install on its own.
+// ("" when they can): Package Center owns a NAS's binary, a box with no
+// installer unit or no manifest to read cannot install on its own, and a
+// build that is not official does not.
 func (c *Checker) Unsupported() string {
 	switch c.state("") {
 	case updatenotice.NAS:
 		return "this server is updated in Package Center"
 	case updatenotice.Manual:
+		if c.cfg.Base != "" && c.cfg.CanStage() && !c.cfg.Official {
+			return "this server is not an official HyperDrop build, so it does not install updates on its own"
+		}
 		return "this server cannot install updates on its own"
 	}
 	return ""
@@ -474,7 +490,7 @@ func (c *Checker) state(latest string) string {
 	switch {
 	case c.cfg.Channel == "synology":
 		return updatenotice.NAS
-	case c.cfg.Base == "" || !c.cfg.CanStage():
+	case c.cfg.Base == "" || !c.cfg.CanStage() || !c.cfg.Official:
 		return updatenotice.Manual
 	case !c.auto():
 		return updatenotice.Off
