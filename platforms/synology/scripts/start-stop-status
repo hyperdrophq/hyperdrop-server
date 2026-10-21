@@ -38,9 +38,11 @@ start)
         exit 0
     fi
     mkdir -p "$DATA"
-    # Rotated here, at start, only: while the server runs this file grows
-    # with everything it logs (the rotated copy it keeps itself is
-    # data/logs/server.log).
+    # The server's stderr, rotated here, at start. With
+    # HYPERDROP_CHANNEL=synology the server logs to data/logs/server.log
+    # alone, which it rotates itself, so this file holds only what the Go
+    # runtime writes to stderr (a panic's trace) and a refusal before the
+    # log opens.
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
         mv "$LOG" "$LOG.old"
     fi

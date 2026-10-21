@@ -613,17 +613,20 @@ func main() {
 		}
 	}
 
-	// Everything the serving process logs lands in its own rotating file
-	// beside the data as well as on stderr. Opened after the operator
-	// subcommands above, which run while another server process still owns
-	// the file.
+	// Everything the serving process logs, CertMagic included, lands in its
+	// own rotating file beside the data, and on stderr too except on a NAS
+	// (logSink). Opened after the operator subcommands above, which run while
+	// another server process still owns the file.
 	logs, err := logfile.Open(filepath.Join(dataDir, "logs"))
 	if err != nil {
 		log.Fatalf("opening the log directory: %v", err)
 	}
 	defer logs.Close()
+	sink := logSink(os.Getenv("HYPERDROP_CHANNEL"), logs)
 	log.SetFlags(log.LUTC | log.Ldate | log.Ltime)
-	log.SetOutput(io.MultiWriter(os.Stderr, logs))
+	log.SetOutput(sink)
+	certmagic.Default.Logger = certLogger(sink)
+	certmagic.DefaultACME.Logger = certmagic.Default.Logger
 
 	// SIGINT/SIGTERM (docker stop) trigger a graceful shutdown instead of
 	// truncating in-flight transfers.

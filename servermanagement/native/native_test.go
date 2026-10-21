@@ -267,8 +267,10 @@ func TestCheckReadsTheServerLogWhenABinaryIsInstalled(t *testing.T) {
 		}
 	}
 	// The installed service keeps its data under /var/lib/hyperdrop; the
-	// binary's own default is /data, which would answer an empty log.
-	if !strings.Contains(ran, "sudo -n env HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server logs --tail 300") {
+	// binary's own default is /data, which would answer an empty log. It
+	// reads it as the service account, through sudo for a non-root login.
+	if !strings.Contains(ran, "sudo -n "+provision.ServerLogCommand) ||
+		!strings.Contains(ran, "as_svc env HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server logs --tail 300") {
 		t.Fatalf("log command %q", ran)
 	}
 }

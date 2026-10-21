@@ -260,8 +260,33 @@ func prepareRemoteDir(ctx context.Context, session Session) error {
 	return nil
 }
 
-// ArchProbeCommand asks the target what it is. Kept as a constant so the
-// e2e harness and tests use the exact command the provisioner runs.
+// asServiceFunction is provision.sh's own as_svc definition: an operator
+// command drops to the service account whenever that account owns the data
+// directory, so root never opens a file in a tree the service controls. The
+// SSH commands below carry this same text, so the rule has one definition.
+// It holds no single quote, so it nests inside a single-quoted sh -c.
+var asServiceFunction = func() string {
+	start := strings.Index(Script, "\nas_svc() {\n")
+	end := strings.Index(Script[start+1:], "\n}\n")
+	if start < 0 || end < 0 {
+		panic("provision.sh defines no as_svc")
+	}
+	fn := Script[start+1 : start+1+end+3]
+	if strings.Contains(fn, "'") {
+		panic("provision.sh's as_svc holds a single quote")
+	}
+	return fn
+}()
+
+// AsServiceCommand is one sh -c command line that runs cmd through as_svc.
+// cmd must hold no single quote. A caller that is not root runs it as
+// itself.
+func AsServiceCommand(cmd string) string {
+	return "sh -c '" + asServiceFunction + "as_svc " + cmd + "'"
+}
+
+// ArchProbeCommand asks the target what it is. The e2e harness and tests use
+// the exact command the provisioner runs.
 // It also reports whether the volume already carries an admin account, in the
 // SAME command rather than a second one: on a link with the 0.5 s RTT measured
 // to a test VPS, a round trip is worth more than the tidiness of asking two
@@ -279,11 +304,13 @@ func prepareRemoteDir(ctx context.Context, session Session) error {
 // when `version` answered nothing, so an installed server whose version
 // cannot be read is told apart from a fresh box. The database line needs
 // no binary: it is how a box whose server was removed with its shares kept
-// is told apart from a fresh one.
-const ArchProbeCommand = "uname -m; if test -x /usr/local/bin/hyperdrop-server; then echo " + VersionMarker + "$(/usr/local/bin/hyperdrop-server version 2>/dev/null)" +
-	"; HYPERDROP_DATA=/var/lib/hyperdrop /usr/local/bin/hyperdrop-server admins 2>/dev/null | sed 's/^/" + AdminMarker + "/'; fi" +
-	"; test -f /var/lib/hyperdrop/domain && echo " + DomainMarker + "$(cat /var/lib/hyperdrop/domain) || true" +
-	"; test -f /var/lib/hyperdrop/hyperdrop.db && echo " + DataMarker + " || true"
+// is told apart from a fresh one. What it reads inside the data directory it
+// reads through as_svc.
+var ArchProbeCommand = asServiceFunction +
+	"uname -m; if test -x " + remoteBin + "; then echo " + VersionMarker + "$(" + remoteBin + " version 2>/dev/null)" +
+	"; as_svc env HYPERDROP_DATA=" + remoteDataDir + " " + remoteBin + " admins 2>/dev/null | sed 's/^/" + AdminMarker + "/'; fi" +
+	"; test -f " + remoteDataDir + "/domain && echo " + DomainMarker + "$(as_svc cat " + remoteDataDir + "/domain 2>/dev/null) || true" +
+	"; test -f " + remoteDataDir + "/hyperdrop.db && echo " + DataMarker + " || true"
 
 // VersionMarker prefixes what the installed server's `version` subcommand
 // printed; the line is there only when /usr/local/bin/hyperdrop-server is.
@@ -782,14 +809,16 @@ func parsePoll(line string) (total int64, status string, alive bool, ok bool) {
 }
 
 // InstalledServerBinary and InstalledDataDir are where provision.sh puts
-// the server and its data; ServerLogCommand reads the log's tail through
-// the binary, which needs the data directory named because its own default
-// is the container's /data.
+// the server and its data.
 const (
-	InstalledServerBinary = "/usr/local/bin/hyperdrop-server"
-	InstalledDataDir      = "/var/lib/hyperdrop"
-	ServerLogCommand      = "env HYPERDROP_DATA=" + InstalledDataDir + " " + InstalledServerBinary + " logs --tail 300"
+	InstalledServerBinary = remoteBin
+	InstalledDataDir      = remoteDataDir
 )
+
+// ServerLogCommand reads the log's tail through the binary, as the service
+// account, naming the data directory because the binary's own default is
+// the container's /data.
+var ServerLogCommand = AsServiceCommand("env HYPERDROP_DATA=" + InstalledDataDir + " " + InstalledServerBinary + " logs --tail 300")
 
 // SudoCheckCommand verifies passwordless sudo without side effects; -n
 // makes sudo fail instead of prompting (a prompt would hang a no-PTY exec).
