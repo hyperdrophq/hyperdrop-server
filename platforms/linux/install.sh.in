@@ -328,7 +328,9 @@ if [ -n "$HYPERDROP_ADMIN_USER" ]; then
         *[!a-z0-9._-]*) die "HYPERDROP_ADMIN_USER \"$HYPERDROP_ADMIN_USER\": a username is 3-32 characters of a-z, 0-9, dot, dash or underscore" ;;
     esac
     n=${#HYPERDROP_ADMIN_USER}
-    [ "$n" -ge 3 ] && [ "$n" -le 32 ] || die "HYPERDROP_ADMIN_USER \"$HYPERDROP_ADMIN_USER\": a username is 3-32 characters of a-z, 0-9, dot, dash or underscore"
+    if [ "$n" -lt 3 ] || [ "$n" -gt 32 ]; then
+        die "HYPERDROP_ADMIN_USER \"$HYPERDROP_ADMIN_USER\": a username is 3-32 characters of a-z, 0-9, dot, dash or underscore"
+    fi
 fi
 shown_user="${HYPERDROP_ADMIN_USER:-admin}"
 
