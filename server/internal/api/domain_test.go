@@ -135,12 +135,44 @@ func TestPutDomainAdoptSkipsThePointsHereCheck(t *testing.T) {
 			"there is nothing for adopt to fix")
 	}
 	rec := doReq(t, h, "PUT", "/api/domain", testToken,
-		`{"domain":"share.example.com","adopt":true}`)
+		`{"domain":"share.example.com","adopt":true,"currentPassword":"`+testAdminPassword+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("adopt = %d, want 200 (%s)", rec.Code, rec.Body)
 	}
 	if dom.Current() != "share.example.com" {
 		t.Fatalf("Current() = %q after adopt", dom.Current())
+	}
+}
+
+// Adopting points the server at a name nothing has shown resolves here, so a
+// bearer token alone is not enough: it takes the caller's password, and the
+// code when the account has a second factor, as PUT /api/connectivity does.
+func TestAdoptingADomainNeedsTheCallersStepUp(t *testing.T) {
+	h, dom := newDomainAPI(t, "203.0.113.7")
+	dom.Lookup = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("198.51.100.1")}, nil
+	}
+	dom.Manage = func(string) error { return nil }
+	adopt := `{"domain":"share.example.com","adopt":true`
+	wantStepUpRequired(t, "adopt with no password", doReq(t, h, "PUT", "/api/domain", testToken, adopt+`}`))
+	if rec := doReq(t, h, "PUT", "/api/domain", testToken, adopt+`,"currentPassword":"wrong"}`); rec.Code != 401 ||
+		errCode(t, rec.Body.String()) != "wrong-password" {
+		t.Fatalf("wrong password: %d %s, want 401 wrong-password", rec.Code, rec.Body)
+	}
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	withPassword := adopt + `,"currentPassword":"` + testAdminPassword + `"`
+	if rec := doReq(t, h, "PUT", "/api/domain", testToken, withPassword+`}`); rec.Code != 401 ||
+		errCode(t, rec.Body.String()) != "totp-required" {
+		t.Fatalf("no code: %d %s, want 401 totp-required", rec.Code, rec.Body)
+	}
+	if dom.Current() != "" {
+		t.Fatalf("a refused step-up adopted %q", dom.Current())
+	}
+	if rec := doReq(t, h, "PUT", "/api/domain", testToken, withPassword+`,"totp":"`+nextCode(t, secret)+`"}`); rec.Code != http.StatusOK {
+		t.Fatalf("password and code: %d %s, want 200", rec.Code, rec.Body)
+	}
+	if dom.Current() != "share.example.com" {
+		t.Fatalf("Current() = %q after a confirmed adopt", dom.Current())
 	}
 }
 

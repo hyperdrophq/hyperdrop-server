@@ -189,9 +189,7 @@ func TestDisablingNeedsThePasswordAndACode(t *testing.T) {
 	h, _, _ := newMultiUserAPI(t)
 	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
 
-	if rec := doReq(t, h, "DELETE", "/api/me/totp", testToken, `{}`); rec.Code != 400 {
-		t.Fatalf("disable with no password = %d, want 400", rec.Code)
-	}
+	wantStepUpRequired(t, "disable with no password", doReq(t, h, "DELETE", "/api/me/totp", testToken, `{}`))
 	if rec := doReq(t, h, "DELETE", "/api/me/totp", testToken,
 		`{"currentPassword":"`+testAdminPassword+`"}`); rec.Code != 401 {
 		t.Fatalf("disable with no code = %d, want 401", rec.Code)
@@ -212,10 +210,8 @@ func TestChangingThePasswordNeedsTheCurrentOneAndACode(t *testing.T) {
 	// Enrol alice, whose password is name+"-pw" by the seedUser convention.
 	secret, _ := enableTOTP(t, h, tok, "alice-pw")
 
-	if rec := doReq(t, h, "PATCH", "/api/me/password", tok,
-		`{"password":"brand-new"}`); rec.Code != 400 {
-		t.Fatalf("no current password = %d, want 400", rec.Code)
-	}
+	wantStepUpRequired(t, "no current password", doReq(t, h, "PATCH", "/api/me/password", tok,
+		`{"password":"brand-new"}`))
 	if rec := doReq(t, h, "PATCH", "/api/me/password", tok,
 		`{"currentPassword":"wrong","password":"brand-new"}`); rec.Code != 401 {
 		t.Fatalf("wrong current password = %d, want 401", rec.Code)

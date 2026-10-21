@@ -127,6 +127,12 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
 		return
 	}
+	// The note naming the entry the poster is taken from goes first, so a
+	// poster never lands described by an older poster's note.
+	if err := h.fs.SetPosterSource(v.ID, posterSourceSlug(v)); err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	// The file layer refuses bytes that do not decode as a JPEG: the poster
 	// is served to strangers as image/jpeg on every host, the app origin
 	// included.
@@ -142,18 +148,47 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// posterWithheld reports whether a share's stored poster stays off its
-// public card: a linked share with a revoked source. The poster is one frame
-// per share and names no entry, so nothing says which source it came from,
-// and a frame of a folder the owner may no longer share must not outlive the
-// revoke on the one route an anonymous bot fetches.
-func posterWithheld(v shareView) bool {
+// posterSourceSlug names the entry a poster set now is taken from: the
+// share's one entry when it holds exactly one, which is the only selection
+// a client makes a poster for. A share of several entries, or none, or a
+// live share (whose entries are the sharer's, not rows) answers "": the
+// poster names no entry.
+func posterSourceSlug(v shareView) string {
+	if v.LiveShare {
+		return ""
+	}
+	if n, _ := v.Totals(); n != 1 || len(v.Files) != 1 {
+		return ""
+	}
+	return v.Files[0].Slug
+}
+
+// posterShown reports whether a share's stored poster may go on its public
+// card, which is what an anonymous bot fetches and a chat provider caches.
+// Never once a linked source is revoked: a poster that names no entry cannot
+// be told apart from a frame of the revoked folder. And never once the entry
+// it names stops being shown: a stored file deleted, a linked entry hidden by
+// the source's filter, outside its fixed list, under a revoked source or
+// shadowed by an upload (linkedTileShown, the rule a gallery tile follows; a
+// source that cannot be read right now says nothing, as for a tile). A note
+// that cannot be read withholds it too.
+func (h *handler) posterShown(v shareView) bool {
 	for _, s := range v.Sources {
 		if s.Revoked() {
-			return true
+			return false
 		}
 	}
-	return false
+	slug, err := h.fs.PosterSource(v.ID)
+	switch {
+	case err != nil:
+		return false
+	case slug == "":
+		return true
+	case v.Linked():
+		return h.linkedTileShown(v, slug)
+	}
+	_, err = h.db.ResolveSlug(v.ID, slug)
+	return err == nil
 }
 
 // posterForOwner serves the share's stored preview to its authenticated
@@ -196,7 +231,7 @@ func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
 	// needed to answer. visibleShareVia rather than loadPublicShare, because a
 	// protected share is REFUSED here rather than shown the password form.
 	v, ok := h.visibleShareVia(r, h.viewMeta)
-	if !ok || v.PasswordHash != "" || posterWithheld(v) {
+	if !ok || v.PasswordHash != "" || !h.posterShown(v) {
 		http.NotFound(w, r)
 		return
 	}

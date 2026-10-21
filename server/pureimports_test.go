@@ -22,6 +22,7 @@ var pureCore = map[string]bool{
 	"hyperdrop/core/updatenotice":    true,
 	"hyperdrop/core/pushseal":        true,
 	"hyperdrop/core/uniquename":      true,
+	"hyperdrop/core/sharenamerule":   true,
 }
 
 // What a pure package may import beyond other pure core packages. Crypto is
