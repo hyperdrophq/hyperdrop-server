@@ -610,7 +610,7 @@ type shareOut struct {
 	// Linked is what each source's filter does, keyed by source: whether
 	// it is fixed to what it held when it was picked, and how many paths
 	// it hides. Present only for sources that have a filter; the lists
-	// themselves never travel (docs/linked-shares.md).
+	// themselves never travel.
 	Linked map[string]linked.SourceState `json:"linked,omitempty"`
 	// Notify says whether arrivals announce themselves on the owner's
 	// clients. A POINTER because it is present on inboxes only and

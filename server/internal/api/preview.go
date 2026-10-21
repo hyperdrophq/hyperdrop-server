@@ -67,9 +67,8 @@ type ogCard struct {
 	//
 	// This is the one place a preview hands over file CONTENT rather than
 	// metadata, so it is deliberately narrow: see videoCardFields for every
-	// condition, and docs/previews.md for the trade-off. The
-	// unfurler downloads the whole clip and caches a copy that outlives
-	// deleting the share.
+	// condition. The unfurler downloads the whole clip and caches a copy that
+	// outlives deleting the share.
 	Video       string
 	VideoType   string
 	VideoWidth  int

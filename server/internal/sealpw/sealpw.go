@@ -1,9 +1,8 @@
 // Package sealpw keeps a share's password readable by its owner on every
-// device (docs/api.md § Shares, the readable password). The server stores,
-// beside the bcrypt hash the public form checks, the password sealed with
-// AES-256-GCM under a key derived (HKDF-SHA256) from the volume's secret
-// (<data>/secret, volsecret), with the share id as associated data so a
-// sealed copy cannot be moved onto another share.
+// device. The server stores, beside the bcrypt hash the public form checks,
+// the password sealed with AES-256-GCM under a key derived (HKDF-SHA256) from
+// the volume's secret (<data>/secret, volsecret), with the share id as
+// associated data so a sealed copy cannot be moved onto another share.
 //
 // The bcrypt hash stored beside the copy is part of the associated data. An
 // older server that changes the password rewrites the hash and not the copy,

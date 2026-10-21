@@ -587,7 +587,7 @@ func main() {
 			// An integrity check of the data volume's database, printed.
 			os.Exit(runCheck("checkdb", dataDir, true))
 		case "logs":
-			// logs [--tail N]: the last N lines (default 500) of the server's
+			// logs [--tail N]: the last N lines (default 2000) of the server's
 			// own log, across its rotated files. Server Management runs it over
 			// SSH, which is how a box whose service is down still shows what
 			// it did last.
