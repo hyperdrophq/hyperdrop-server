@@ -1,7 +1,10 @@
 # Contributing
 
-Bug reports and pull requests are welcome. For anything larger than a fix, open an issue first so
-the design can be agreed before the code is written.
+Bug reports, questions and ideas are welcome as issues; security problems go to the address in
+[SECURITY.md](SECURITY.md). Pull requests with code are not accepted yet: the contribution terms
+are still being settled, so a patch is better described in an issue, and the fix is written here.
+
+The rest of this file is what a change must keep, for anyone reading or building the code.
 
 ## Checks
 

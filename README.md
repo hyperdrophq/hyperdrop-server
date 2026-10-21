@@ -118,7 +118,7 @@ Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 ## License
 
 The server and the Synology package are licensed under the GNU Affero General Public License,
-version 3 ([LICENSE](LICENSE)). If you run a modified server for other people, the AGPL asks you to
+version 3 only (`AGPL-3.0-only`, [LICENSE](LICENSE)). If you run a modified server for other people, the AGPL asks you to
 offer them its source. The third-party software the server links is listed with its licences in
 [`server/THIRD-PARTY-NOTICES.txt`](server/THIRD-PARTY-NOTICES.txt). The HyperDrop name and logo
 are not covered by the code licence; see [TRADEMARKS.md](TRADEMARKS.md).
