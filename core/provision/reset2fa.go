@@ -23,11 +23,11 @@ import (
 )
 
 // remoteDataDir is where provisioning puts the data volume on every VPS
-// install (provision.sh's DATA_DIR; ArchProbeCommand relies on it too).
+// install (provision.sh's DATA_DIR; ArchProbeCommand is built on it too).
 const remoteDataDir = "/var/lib/hyperdrop"
 
 // remoteBin is where provisioning puts the server binary on every VPS
-// install (provision.sh's BIN; ArchProbeCommand relies on it too).
+// install (provision.sh's BIN; ArchProbeCommand is built on it too).
 const remoteBin = "/usr/local/bin/hyperdrop-server"
 
 // remoteUnit is the systemd unit provisioning installs.
@@ -140,7 +140,7 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	if err := preflight(ctx, session, "the reset's first check", func() error {
 		var err error
 		pre, _, err = run(session, `command -v systemctl >/dev/null 2>&1 || { echo RESET-NO-SYSTEMD; exit 0; }; `+
-			`test -f `+remoteDataDir+`/secret && echo RESET-SECRET:$(base64 `+remoteDataDir+`/secret | tr -d "\n") || true`)
+			asServiceFunction+`test -f `+remoteDataDir+`/secret && echo RESET-SECRET:$(as_svc base64 `+remoteDataDir+`/secret | tr -d "\n") || true`)
 		return err
 	}); err != nil {
 		return Reset2FAResult{}, err
@@ -188,10 +188,11 @@ func Reset2FA(d Dialer, o Reset2FAOptions) (Reset2FAResult, error) {
 	}
 
 	step("edit")
-	// The server's own subcommand clears the factor from the rows; the unit
-	// is stopped so no login is mid-flight while it goes away. The data
-	// directory is named because the server's default is a container path.
-	lines, exit, err := run(session, "HYPERDROP_DATA="+remoteDataDir+" "+remoteBin+" reset2fa "+o.Account)
+	// The server's own subcommand clears the factor from the rows, as the
+	// service account; the unit is stopped so no login is mid-flight while it
+	// goes away. The data directory is named because the server's default is
+	// a container path.
+	lines, exit, err := run(session, asServiceFunction+"as_svc env HYPERDROP_DATA="+remoteDataDir+" "+remoteBin+" reset2fa "+o.Account)
 	switch {
 	case err != nil:
 		restart()

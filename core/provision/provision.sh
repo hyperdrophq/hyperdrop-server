@@ -10,9 +10,11 @@
 # inside an LXC container. The only host requirement is systemd.
 #
 # Inputs (env):
-#   HYPERDROP_ADMIN_PASSWORD  required: first-boot admin password (the server
-#                             creates the first admin account from it once; an
-#                             existing admin always wins)
+#   HYPERDROP_ADMIN_PASSWORD  required: first-boot admin password. It reaches
+#                             the server as a one-shot seed file in the data
+#                             directory (HYPERDROP_ADMIN_PASSWORD_FILE), which
+#                             the first boot reads and removes; an existing
+#                             admin always wins. Never written to server.env.
 #   HYPERDROP_ADMIN_USER  optional: the first admin's username (3-32 of
 #                             a-z 0-9 . _ -); empty means "admin". With
 #                             HYPERDROP_RESET_ADMIN=1 it names the admin to
@@ -47,6 +49,9 @@
 #   HYPERDROP-FAIL:<label>       failure (also exits non-zero)
 
 set -eu
+# Every path here is absolute; / is a directory the service account can
+# enter when a command drops to it.
+cd /
 
 # The staging directory the client created 0700 and owns; everything it
 # uploaded lives here. This script deletes only the payload and the run wrapper
@@ -73,6 +78,31 @@ CONF_DIR=/etc/hyperdrop
 ENV_FILE="$CONF_DIR/server.env"
 UNIT=/etc/systemd/system/hyperdrop.service
 SVC_USER=hyperdrop
+# The first admin's password, seeded once: written by the service account,
+# read and removed by the server's first boot.
+SEED="$DATA_DIR/admin-password.seed"
+
+# as_svc CMD... runs CMD as the service account whenever that account owns the
+# data directory, so root never opens a file in a tree the service controls
+# (a link planted there would otherwise aim a root write anywhere). It runs
+# CMD as the caller where it does not: a box whose service runs as root, or
+# a first install with no data yet. setpriv first, then runuser; a box with
+# neither (busybox) runs CMD as the caller. The account and directory default
+# to the installed ones, so the SSH clients run this same definition.
+as_svc() {
+    if [ "$(id -u)" = 0 ] && as_svc_uid=$(id -u "${SVC_USER:-hyperdrop}" 2>/dev/null) &&
+        [ "$(stat -c %u "${DATA_DIR:-/var/lib/hyperdrop}" 2>/dev/null)" = "$as_svc_uid" ]; then
+        if command -v setpriv >/dev/null 2>&1; then
+            setpriv --reuid="$as_svc_uid" --regid="$(id -g "${SVC_USER:-hyperdrop}")" --clear-groups -- "$@"
+            return
+        fi
+        if command -v runuser >/dev/null 2>&1; then
+            runuser -u "${SVC_USER:-hyperdrop}" -- "$@"
+            return
+        fi
+    fi
+    "$@"
+}
 
 fail() {
     echo "HYPERDROP-FAIL:$1" >&2
@@ -121,6 +151,10 @@ fi
 echo "HYPERDROP-STEP:1:preflight"
 [ "$(id -u)" = "0" ] || fail "must run as root"
 [ -n "${HYPERDROP_ADMIN_PASSWORD:-}" ] || fail "HYPERDROP_ADMIN_PASSWORD not set"
+# The password goes only where it is needed, the seed file or resetadmin,
+# and leaves the environment every other command here inherits.
+admin_password=$HYPERDROP_ADMIN_PASSWORD
+unset HYPERDROP_ADMIN_PASSWORD
 [ -f "$BIN_GZ" ] || fail "server binary missing at $BIN_GZ"
 
 # systemd is the one host dependency. Say so plainly rather than half
@@ -147,7 +181,7 @@ command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
 # install, where there is nothing to list either way; the data directory is
 # named because the server's default is a container path.
 has_admin() {
-    [ -x "$BIN" ] && HYPERDROP_DATA="$DATA_DIR" "$BIN" admins 2>/dev/null | grep -q .
+    [ -x "$BIN" ] && as_svc env HYPERDROP_DATA="$DATA_DIR" "$BIN" admins 2>/dev/null | grep -q .
 }
 if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
     fail "admin-exists"
@@ -192,96 +226,6 @@ echo "host: $(uname -s) $arch, systemd $(systemctl --version 2>/dev/null | head 
 # ------------------------------------------------------------------ install
 
 echo "HYPERDROP-STEP:2:install"
-if ! id -u "$SVC_USER" >/dev/null 2>&1; then
-    # --system is portable across shadow-utils and busybox variants; fall
-    # back to adduser for images that ship only that.
-    useradd --system --no-create-home --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SVC_USER" >/dev/null 2>&1 ||
-        useradd -r -M -d "$DATA_DIR" -s /bin/false "$SVC_USER" >/dev/null 2>&1 ||
-        adduser -S -H -h "$DATA_DIR" "$SVC_USER" >/dev/null 2>&1 ||
-        fail "could not create the $SVC_USER system user"
-fi
-mkdir -p "$(dirname "$BIN")" "$CONF_DIR" "$DATA_DIR"
-chmod 0700 "$CONF_DIR"
-chmod 0700 "$DATA_DIR"
-chown -R "$SVC_USER" "$DATA_DIR" 2>/dev/null || true
-
-gzip -dc "$BIN_GZ" > "$BIN.new" || fail "unpack server binary"
-chmod 0755 "$BIN.new"
-# NB: never run the binary bare to "smoke test" it: any argv it doesn't
-# recognise means "serve", and it would block here forever. The schema step
-# below exercises it with a subcommand that exits.
-# Keep the outgoing binary: if the new one can't serve, step 5 puts it back.
-if [ -f "$BIN" ]; then
-    cp -f "$BIN" "$BIN.old"
-fi
-mv -f "$BIN.new" "$BIN"
-# Give it the bin_t label (see the BIN comment above). restorecon is the
-# right tool; chcon is the fallback; neither existing is fine (no SELinux).
-restorecon -F "$BIN" >/dev/null 2>&1 || chcon -t bin_t "$BIN" >/dev/null 2>&1 || true
-
-# ------------------------------------------------------------------- schema
-
-echo "HYPERDROP-STEP:3:schema"
-# Downgrade guard, run BEFORE the service is touched: data written by a NEWER
-# server (exit 3) means this client is out of date: abort with the running
-# server still serving.
-rc=0
-HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema || rc=$?
-if [ "$rc" != "0" ]; then
-    # Restore the previous binary before bailing: the box keeps what worked.
-    if [ -f "$BIN.old" ]; then mv -f "$BIN.old" "$BIN"; fi
-    [ "$rc" = "3" ] && fail "app-outdated"
-    fail "schema-check"
-fi
-
-# Reset the admin password on a volume that already had one. After the schema
-# step, so the binary and the data are both known good, and before the service
-# starts, so no window exists where the old password still works.
-if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ]; then
-    echo "resetting the existing admin password"
-    HYPERDROP_DATA="$DATA_DIR" HYPERDROP_ADMIN_PASSWORD="$HYPERDROP_ADMIN_PASSWORD" \
-        HYPERDROP_ADMIN_USER="${HYPERDROP_ADMIN_USER:-}" \
-        "$BIN" resetadmin || fail "admin-reset"
-    # A reset that takes a new domain forgets the stored one and any free
-    # name: the server persists both and the stored domain outranks
-    # HYPERDROP_DOMAIN at boot, so without this the box keeps its old name.
-    if [ "${HYPERDROP_RESET_DOMAIN:-}" = "1" ]; then
-        echo "forgetting the previous domain"
-        rm -f "$DATA_DIR/domain" "$DATA_DIR/ddns"
-    fi
-fi
-
-# ------------------------------------------------------------------ service
-
-echo "HYPERDROP-STEP:4:service"
-# env_quote VALUE prints VALUE as one single-quoted EnvironmentFile value.
-# Every systemd release reads '...' literally up to the next quote, and a
-# value may run several quoted pieces together, so an embedded ' is closed,
-# written inside double quotes ("'", which no release unescapes) and the
-# single quote reopened. Double-quoted escapes are no use here: systemd
-# before v247 keeps the backslash of every escape but \". Unquoted, a
-# backslash would be dropped, surrounding spaces trimmed and a leading quote
-# would start a quoted value.
-env_quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")"
-}
-umask 077
-cat > "$ENV_FILE" <<EOF
-HYPERDROP_DATA=$DATA_DIR
-HYPERDROP_ADMIN_PASSWORD=$(env_quote "$HYPERDROP_ADMIN_PASSWORD")
-HYPERDROP_ADMIN_USER=${HYPERDROP_ADMIN_USER:-}
-HYPERDROP_IP=${HYPERDROP_IP:-}
-HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
-HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}
-HYPERDROP_BEHIND_NAT=${HYPERDROP_BEHIND_NAT:-}
-HYPERDROP_ALLOW_PRIVATE=${HYPERDROP_ALLOW_PRIVATE:-}
-HYPERDROP_ACME_EMAIL=${HYPERDROP_ACME_EMAIL:-}
-HYPERDROP_ACME_CA=${HYPERDROP_ACME_CA:-}
-HYPERDROP_UPDATE_DIR=$UPDATE_DIR
-EOF
-chmod 0600 "$ENV_FILE"
-umask 022
-
 # Binding :80/:443 as the unprivileged service user takes CAP_NET_BIND_SERVICE
 # as an ambient capability, which systemd can grant only from the bounding set
 # this box hands its processes. Some unprivileged containers drop it from that
@@ -309,6 +253,96 @@ if ! bind_cap_bounded; then
     caps=""
 fi
 
+if ! id -u "$SVC_USER" >/dev/null 2>&1; then
+    # --system is portable across shadow-utils and busybox variants; fall
+    # back to adduser for images that ship only that.
+    useradd --system --no-create-home --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SVC_USER" >/dev/null 2>&1 ||
+        useradd -r -M -d "$DATA_DIR" -s /bin/false "$SVC_USER" >/dev/null 2>&1 ||
+        adduser -S -H -h "$DATA_DIR" "$SVC_USER" >/dev/null 2>&1 ||
+        fail "could not create the $SVC_USER system user"
+fi
+# A new data directory belongs to the account the service runs as from the
+# start, so every operator command below runs as that account and everything
+# they create is the service's own.
+if [ ! -d "$DATA_DIR" ]; then
+    mkdir -p "$DATA_DIR"
+    chown "$svc_user" "$DATA_DIR"
+fi
+mkdir -p "$(dirname "$BIN")" "$CONF_DIR"
+chmod 0700 "$CONF_DIR"
+chmod 0700 "$DATA_DIR"
+
+gzip -dc "$BIN_GZ" > "$BIN.new" || fail "unpack server binary"
+chmod 0755 "$BIN.new"
+# NB: never run the binary bare to "smoke test" it: any argv it doesn't
+# recognise means "serve", and it would block here forever. The schema step
+# below exercises it with a subcommand that exits.
+# Keep the outgoing binary: if the new one can't serve, step 5 puts it back.
+if [ -f "$BIN" ]; then
+    cp -f "$BIN" "$BIN.old"
+fi
+mv -f "$BIN.new" "$BIN"
+# Give it the bin_t label (see the BIN comment above). restorecon is the
+# right tool; chcon is the fallback; neither existing is fine (no SELinux).
+restorecon -F "$BIN" >/dev/null 2>&1 || chcon -t bin_t "$BIN" >/dev/null 2>&1 || true
+
+# ------------------------------------------------------------------- schema
+
+echo "HYPERDROP-STEP:3:schema"
+# Downgrade guard, run BEFORE the service is touched: data written by a NEWER
+# server (exit 3) means this client is out of date: abort with the running
+# server still serving.
+rc=0
+as_svc env HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema || rc=$?
+if [ "$rc" != "0" ]; then
+    # Restore the previous binary before bailing: the box keeps what worked.
+    if [ -f "$BIN.old" ]; then mv -f "$BIN.old" "$BIN"; fi
+    [ "$rc" = "3" ] && fail "app-outdated"
+    fail "schema-check"
+fi
+
+# Reset the admin password on a volume that already had one. After the schema
+# step, so the binary and the data are both known good, and before the service
+# starts, so no window exists where the old password still works.
+if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ]; then
+    echo "resetting the existing admin password"
+    # Exported in a subshell rather than passed through env, whose argv
+    # every local user can read.
+    (
+        HYPERDROP_DATA="$DATA_DIR"
+        HYPERDROP_ADMIN_PASSWORD="$admin_password"
+        export HYPERDROP_DATA HYPERDROP_ADMIN_PASSWORD
+        as_svc "$BIN" resetadmin
+    ) || fail "admin-reset"
+    # A reset that takes a new domain forgets the stored one and any free
+    # name: the server persists both and the stored domain outranks
+    # HYPERDROP_DOMAIN at boot, so without this the box keeps its old name.
+    if [ "${HYPERDROP_RESET_DOMAIN:-}" = "1" ]; then
+        echo "forgetting the previous domain"
+        as_svc rm -f "$DATA_DIR/domain" "$DATA_DIR/ddns"
+    fi
+fi
+
+# ------------------------------------------------------------------ service
+
+echo "HYPERDROP-STEP:4:service"
+umask 077
+cat > "$ENV_FILE" <<EOF
+HYPERDROP_DATA=$DATA_DIR
+HYPERDROP_ADMIN_PASSWORD_FILE=$SEED
+HYPERDROP_ADMIN_USER=${HYPERDROP_ADMIN_USER:-}
+HYPERDROP_IP=${HYPERDROP_IP:-}
+HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
+HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}
+HYPERDROP_BEHIND_NAT=${HYPERDROP_BEHIND_NAT:-}
+HYPERDROP_ALLOW_PRIVATE=${HYPERDROP_ALLOW_PRIVATE:-}
+HYPERDROP_ACME_EMAIL=${HYPERDROP_ACME_EMAIL:-}
+HYPERDROP_ACME_CA=${HYPERDROP_ACME_CA:-}
+HYPERDROP_UPDATE_DIR=$UPDATE_DIR
+EOF
+chmod 0600 "$ENV_FILE"
+umask 022
+
 # keep_unit keeps the outgoing unit and the user it runs the service as, and
 # restore_unit puts both back: the unit, the data directory owned by that
 # user again, and systemd's view of it. A re-provision can change the service
@@ -335,14 +369,28 @@ restore_unit() {
 }
 keep_unit
 
-# The schema check above ran as ROOT and creates files in the data directory
-# (the schema stamp, the server secret). If the service then starts as a
-# non-root user it cannot read them ("open /var/lib/hyperdrop/secret:
-# permission denied") and restart-loops forever. Re-own everything now that
-# the final service user is known. (A box without the bind capability never
-# hits this: there the service runs as root too.)
-mkdir -p "$UPDATE_DIR"
-chown -R "$svc_user" "$DATA_DIR" 2>/dev/null || true
+# A re-provision that changes the service user (a box that ran as root gains
+# the bind capability, or the reverse) re-owns the whole data directory to
+# the new one, which the server cannot otherwise read ("open
+# /var/lib/hyperdrop/secret: permission denied", a restart loop). Otherwise
+# it is already the service's, operator commands included.
+if [ "$(stat -c %u "$DATA_DIR")" != "$(id -u "$svc_user")" ]; then
+    chown -R "$svc_user" "$DATA_DIR" ||
+        echo "could not hand every file in $DATA_DIR to $svc_user; the health check decides"
+fi
+as_svc mkdir -p "$UPDATE_DIR"
+
+# The first admin's password, for a volume that has no admin yet: written by
+# the service account, 0600, and read and removed by the server's first
+# boot, so it never sits in server.env or the service's environment. A volume
+# with an admin already gets no seed (has_admin refused it in preflight, or
+# resetadmin just set the password).
+if ! has_admin; then
+    # shellcheck disable=SC2016 # $1 is the inner shell's
+    printf '%s' "$admin_password" |
+        as_svc sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$SEED" ||
+        fail "could not write the admin password seed"
+fi
 
 # Soft Go memory ceiling, sized to the box: 60% of MemTotal with a 128 MiB
 # floor. On the 0.5 GB hosts this app actually runs on, default GC headroom

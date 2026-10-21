@@ -238,9 +238,12 @@ case "$arch" in
     *) die "arch-unsupported: HyperDrop Server is built for x86_64 and ARM64; this box is $arch" ;;
 esac
 
+# as_svc, the provisioner's own: an operator command runs as the service
+# account whenever that account owns the data directory.
+@AS_SERVICE@
 # An admin is whatever the server's own `admins` subcommand lists; a box with
 # no server binary yet has none.
-if [ -x /usr/local/bin/hyperdrop-server ] && HYPERDROP_DATA="$DATA_DIR" /usr/local/bin/hyperdrop-server admins 2>/dev/null | grep -q . && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
+if [ -x /usr/local/bin/hyperdrop-server ] && as_svc env HYPERDROP_DATA="$DATA_DIR" /usr/local/bin/hyperdrop-server admins 2>/dev/null | grep -q . && [ "${HYPERDROP_RESET_ADMIN:-}" != "1" ]; then
     explain admin-exists >&2
     exit 1
 fi

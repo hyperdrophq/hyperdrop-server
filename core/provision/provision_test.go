@@ -842,25 +842,6 @@ func TestBinaryChecksumTravelsToTheScript(t *testing.T) {
 	}
 }
 
-// The schema check runs as root and creates files in the data directory; on
-// a real VM the service then starts as an unprivileged user. Without a
-// re-chown after that check, the server cannot read its own secret and
-// restart-loops. Containers never catch this (service runs as root there).
-func TestScriptReownsDataDirAfterRootSchemaCheck(t *testing.T) {
-	schema := strings.Index(Script, "checkschema")
-	chown := strings.LastIndex(Script, `chown -R "$svc_user" "$DATA_DIR"`)
-	unit := strings.Index(Script, "cat > \"$UNIT\"")
-	if chown < 0 {
-		t.Fatal("no re-chown of the data directory to the service user")
-	}
-	if chown < schema {
-		t.Error("the data directory is re-owned before the root-run schema check, so root-created files stay root-owned")
-	}
-	if chown > unit {
-		t.Error("re-chown must happen before the unit starts the service")
-	}
-}
-
 // SELinux (RHEL family) labels a binary under /usr/local/lib as lib_t, which
 // leaves the service in the init_t domain where its OUTBOUND connections are
 // denied — silently, since those denials are dontaudit'ed. Let's Encrypt then
@@ -927,150 +908,139 @@ func TestScriptPassesTheFreeNameAndTheNATFlagToTheService(t *testing.T) {
 	}
 }
 
-// systemdEnvValue is systemd's reading of one EnvironmentFile value, the
-// text after KEY= up to the end of its line, following the states of its
-// env-file parser (src/basic/env-file.c): whitespace before the value is
-// skipped, an unquoted value loses a backslash before any character and its
-// trailing whitespace, '...' is literal, and quoted pieces run together.
-// Inside double quotes v247 and later unescape \" \\ \` and \$ and keep the
-// backslash before anything else; v241 to v246 unescape only \".
-func systemdEnvValue(t *testing.T, s string, v247 bool) string {
-	t.Helper()
-	const (
-		preValue = iota
-		value
-		valueEscape
-		single
-		double
-		doubleEscape
-	)
-	state := preValue
-	var out []byte
-	trailing := -1 // where an unquoted value's trailing whitespace starts
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '\n' || c == '\r' {
-			t.Fatalf("%q spans a line", s)
-		}
-		switch state {
-		case preValue:
-			switch c {
-			case '\'':
-				state = single
-			case '"':
-				state = double
-			case '\\':
-				state = valueEscape
-			case ' ', '\t':
-			default:
-				state = value
-				out = append(out, c)
-			}
-		case value:
-			switch {
-			case c == '\\':
-				state = valueEscape
-				trailing = -1
-			case c == ' ' || c == '\t':
-				if trailing < 0 {
-					trailing = len(out)
-				}
-				out = append(out, c)
-			default:
-				trailing = -1
-				out = append(out, c)
-			}
-		case valueEscape:
-			state = value
-			out = append(out, c)
-		case single:
-			if c == '\'' {
-				state = preValue
-			} else {
-				out = append(out, c)
-			}
-		case double:
-			switch c {
-			case '"':
-				state = preValue
-			case '\\':
-				state = doubleEscape
-			default:
-				out = append(out, c)
-			}
-		case doubleEscape:
-			state = double
-			unescaped := c == '"'
-			if v247 {
-				unescaped = strings.IndexByte("\"\\`$", c) >= 0
-			}
-			if !unescaped {
-				out = append(out, '\\')
-			}
-			out = append(out, c)
-		}
+// The first admin's password never reaches server.env or the service's
+// environment: server.env names the seed file, the service account writes
+// the seed after the data directory is settled as its own, and the restart
+// that reads it comes after.
+func TestTheAdminPasswordTravelsOnlyAsTheSeedFile(t *testing.T) {
+	if strings.Contains(Script, "HYPERDROP_ADMIN_PASSWORD=$") || strings.Contains(Script, "env_quote") {
+		t.Fatal("server.env still carries the password")
 	}
-	switch state {
-	case single, double, doubleEscape:
-		t.Fatalf("%q ends inside a quote", s)
-	case value:
-		if trailing >= 0 {
-			out = out[:trailing]
+	if !strings.Contains(Script, "HYPERDROP_ADMIN_PASSWORD_FILE=$SEED") || !strings.Contains(Script, `SEED="$DATA_DIR/admin-password.seed"`) {
+		t.Fatal("server.env does not name the seed file in the data directory")
+	}
+	if !strings.Contains(Script, "unset HYPERDROP_ADMIN_PASSWORD") {
+		t.Error("the password stays in the environment every command inherits")
+	}
+	seed := strings.Index(Script, `as_svc sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$SEED"`)
+	owned := strings.Index(Script, `chown -R "$svc_user" "$DATA_DIR"`)
+	restart := strings.Index(Script, "systemctl restart hyperdrop || fail")
+	if seed < 0 || owned < 0 || restart < 0 || seed < owned || seed > restart {
+		t.Fatalf("the seed must be written by the service account after the data directory is its own and before the restart (seed %d, chown %d, restart %d)", seed, owned, restart)
+	}
+	// The write itself: exactly the bytes, 0600, whatever the password holds.
+	fn := shellFunction(t, "as_svc")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admin-password.seed")
+	for _, pw := range []string{"plain", `a\b"c $x` + "`y` ", "it's", "trailing\n", "Zx9!@#%^&*()-_=+[]{};:,.<>/?|~"} {
+		cmd := exec.Command("sh", "-c", fn+`printf '%s' "$1" | as_svc sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$2"`, "sh", pw, path)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
 		}
-	}
-	return string(out)
-}
-
-// The model reads what systemd reads: the cases its env-file tests and the
-// v247 change pin.
-func TestSystemdEnvValueModel(t *testing.T) {
-	for _, c := range []struct {
-		in, v241, v247 string
-	}{
-		{`plain`, `plain`, `plain`},
-		{`  a b  `, `a b`, `a b`},
-		{`a\b`, `ab`, `ab`},
-		{`'a\b '`, `a\b `, `a\b `},
-		{`"a\$b"`, `a\$b`, `a$b`},
-		{`"a\"b"`, `a"b`, `a"b`},
-		{`'it'"'"'s'`, `it's`, `it's`},
-	} {
-		if got := systemdEnvValue(t, c.in, false); got != c.v241 {
-			t.Errorf("v241 reads %s as %q, want %q", c.in, got, c.v241)
-		}
-		if got := systemdEnvValue(t, c.in, true); got != c.v247 {
-			t.Errorf("v247 reads %s as %q, want %q", c.in, got, c.v247)
-		}
-	}
-}
-
-// The admin password reaches the server exactly as typed on every systemd
-// release the provisioner supports: server.env writes it single-quoted, the
-// one form every release reads literally.
-func TestTheAdminPasswordSurvivesTheEnvironmentFile(t *testing.T) {
-	start := strings.Index(Script, "env_quote() {")
-	end := strings.Index(Script[start:], "\n}\n")
-	if start < 0 || end < 0 {
-		t.Fatal("provision.sh has no env_quote function")
-	}
-	fn := Script[start : start+end+3]
-	if !strings.Contains(Script, `HYPERDROP_ADMIN_PASSWORD=$(env_quote "$HYPERDROP_ADMIN_PASSWORD")`) {
-		t.Fatal("server.env does not write the password through env_quote")
-	}
-	for _, pw := range []string{
-		"plain", "a$$b", `a\b`, `a"b`, "trailing ", `a\b"c `, `trailing\`, ` spaced `,
-		`'single`, `it's`, `''`, `end'`, `"double`, `'"'"'`,
-		"dollar$HOME and ${X}", "back`tick`", `\\\\`, "tab\there", "Zx9!@#%^&*()-_=+[]{};:,.<>/?|~",
-	} {
-		out, err := exec.Command("sh", "-c", fn+`env_quote "$1"`, "sh", pw).Output()
+		got, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("env_quote %q: %v", pw, err)
+			t.Fatal(err)
 		}
-		for _, v247 := range []bool{false, true} {
-			if got := systemdEnvValue(t, string(out), v247); got != pw {
-				t.Errorf("env_quote %q -> %s, which systemd (v247+: %v) reads as %q", pw, out, v247, got)
+		if string(got) != pw {
+			t.Errorf("seed holds %q, want %q", got, pw)
+		}
+		if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+			t.Errorf("seed mode %v, want 0600", st.Mode().Perm())
+		}
+	}
+}
+
+// shellFunction is one function definition from provision.sh.
+func shellFunction(t *testing.T, name string) string {
+	t.Helper()
+	start := strings.Index(Script, "\n"+name+"() {\n")
+	end := strings.Index(Script[start+1:], "\n}\n")
+	if start < 0 || end < 0 {
+		t.Fatalf("provision.sh has no %s function", name)
+	}
+	return Script[start+1:start+1+end+3]
+}
+
+// as_svc drops to the service account only as root and only when that
+// account owns the data directory: setpriv first, then runuser, and the
+// caller itself on a box with neither.
+func TestAsServiceDropsToTheAccountThatOwnsTheData(t *testing.T) {
+	fn := shellFunction(t, "as_svc")
+	if fn != asServiceFunction {
+		t.Fatal("the SSH commands carry a different as_svc than provision.sh")
+	}
+	run := func(t *testing.T, uid, owner string, tools ...string) string {
+		bin := t.TempDir()
+		stubs := map[string]string{
+			// id -u answers the caller's uid; id -u/-g hyperdrop answer 999/998.
+			"id":   `if [ "$#" = 1 ]; then echo ` + uid + `; elif [ "$1" = -g ]; then echo 998; else echo 999; fi`,
+			"stat": `echo ` + owner,
+		}
+		for _, tool := range tools {
+			stubs[tool] = `echo ` + tool + ` "$@"`
+		}
+		for name, body := range stubs {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+				t.Fatal(err)
 			}
 		}
+		cmd := exec.Command("/bin/sh", "-c", fn+"as_svc echo ran")
+		cmd.Env = []string{"PATH=" + bin}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	for _, c := range []struct {
+		name, uid, owner string
+		tools            []string
+		want             string
+	}{
+		{"root over the service's data, setpriv", "0", "999", []string{"setpriv", "runuser"},
+			"setpriv --reuid=999 --regid=998 --clear-groups -- echo ran"},
+		{"root over the service's data, runuser", "0", "999", []string{"runuser"},
+			"runuser -u hyperdrop -- echo ran"},
+		{"root over the service's data, neither tool", "0", "999", nil, "ran"},
+		{"root over root's data", "0", "0", []string{"setpriv"}, "ran"},
+		{"no data directory yet", "0", "", []string{"setpriv"}, "ran"},
+		{"a caller that is not root", "1000", "999", []string{"setpriv"}, "ran"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := run(t, c.uid, c.owner, c.tools...); got != c.want {
+				t.Errorf("ran %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Every operator command the provisioner and the SSH clients run against
+// the data directory goes through as_svc.
+func TestOperatorCommandsRunAsTheServiceAccount(t *testing.T) {
+	for _, want := range []string{
+		`as_svc env HYPERDROP_DATA="$DATA_DIR" "$BIN" admins`,
+		`as_svc env HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema`,
+		`as_svc "$BIN" resetadmin`,
+		`as_svc mkdir -p "$UPDATE_DIR"`,
+	} {
+		if !strings.Contains(Script, want) {
+			t.Errorf("provision.sh does not run %q", want)
+		}
+	}
+	for name, cmd := range map[string]string{
+		"the arch probe": ArchProbeCommand,
+		"the server log": ServerLogCommand,
+	} {
+		if !strings.Contains(cmd, asServiceFunction) || !strings.Contains(cmd, "as_svc env HYPERDROP_DATA=/var/lib/hyperdrop") {
+			t.Errorf("%s does not run through as_svc: %s", name, cmd)
+		}
+	}
+	if !strings.HasPrefix(ServerLogCommand, "sh -c '") {
+		t.Errorf("the server log is not one command sudo can run: %s", ServerLogCommand)
+	}
+	// The re-own happens only when the service user changes.
+	if !strings.Contains(Script, `if [ "$(stat -c %u "$DATA_DIR")" != "$(id -u "$svc_user")" ]; then`) {
+		t.Error("the data directory is re-owned on every run")
 	}
 }
 

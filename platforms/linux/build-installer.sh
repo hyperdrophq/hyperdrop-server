@@ -52,6 +52,13 @@ for key, value in [("@VERSION@", entry["version"])] + [
     if text.count(key) != 1:
         sys.exit(f"{template} must hold {key} exactly once")
     text = text.replace(key, value)
+# The provisioner's as_svc, verbatim, for the installer's own preflight.
+fn = re.search(r"^as_svc\(\) \{\n.*?^\}\n", script, re.S | re.M)
+if not fn:
+    sys.exit(f"{provisioner} defines no as_svc")
+if text.count("@AS_SERVICE@\n") != 1:
+    sys.exit(f"{template} must hold @AS_SERVICE@ on a line of its own, once")
+text = text.replace("@AS_SERVICE@\n", fn.group(0))
 if text.count("@PROVISIONER@\n") != 1:
     sys.exit(f"{template} must hold @PROVISIONER@ on a line of its own, once")
 text = text.replace("@PROVISIONER@\n", script)
