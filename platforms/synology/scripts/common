@@ -257,7 +257,9 @@ conf_get() {
 # when absent) and leaves every other line as it was. The proxy list is
 # written in double quotes, as it may hold spaces; every other value is
 # unquoted. The conf is read only when it is a plain file and is written
-# through write_var, so a link planted at it is replaced, never followed.
+# through write_var, so a link planted at it is replaced, never followed. The
+# new text is built aside first, so a failure leaves the conf untouched. The
+# callers validate the values first (validate_answers); conf_set does not.
 conf_set() {
     if [ "$1" = "HYPERDROP_TRUSTED_PROXIES" ]; then
         CONF_LINE="$1=\"$2\""
@@ -265,13 +267,18 @@ conf_set() {
         CONF_LINE="$1=$2"
     fi
     export CONF_LINE
+    aside=$(mktemp "$VAR/.conf_set.XXXXXX") || return 1
     src=/dev/null
     plain_file "$VAR/hyperdrop.conf" && src="$VAR/hyperdrop.conf"
     awk -v key="$1=" '
         index($0, key) == 1 { if (!done) print ENVIRON["CONF_LINE"]; done = 1; next }
         { print }
         END { if (!done) print ENVIRON["CONF_LINE"] }
-    ' "$src" | write_var hyperdrop.conf 600
+    ' "$src" > "$aside" || { rm -f "$aside"; return 1; }
+    write_var hyperdrop.conf 600 < "$aside"
+    status=$?
+    rm -f "$aside"
+    return $status
 }
 
 # own_data hands what an install script wrote as root to the package user,
@@ -289,7 +296,7 @@ own_data() {
     U=$(id -un "$PKG" 2>/dev/null || echo "")
     [ -n "$U" ] || return 0
     [ -d "$VAR/." ] && chown -h "$U" "$VAR/." 2>/dev/null
-    for f in "$VAR/hyperdrop.conf" "$VAR/admin-password.seed" "$VAR/admin-user.seed"; do
+    for f in "$VAR/hyperdrop.conf" "$VAR/admin-password.seed" "$VAR/admin-user.seed" "$VAR/address-request"; do
         plain_file "$f" && chown -h "$U" "$f" 2>/dev/null
     done
     # shellcheck disable=SC2012 # one directory, and ls is on every DSM
