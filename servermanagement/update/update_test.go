@@ -38,7 +38,10 @@ func TestNewerRelease(t *testing.T) {
 		{"0.4.0", 10, "0.4.0", 10, false},
 		{"0.4.0", 9, "0.4.0", 10, false},
 		{"0.4.1", 11, "0.4.0", 10, true},
-		{"0.3.9", 12, "0.4.0", 10, false},
+		// The build decides, so a release whose version starts over (a
+		// version reset) still reaches every installed copy.
+		{"0.3.9", 12, "0.4.0", 10, true},
+		{"0.4.1", 10, "0.4.0", 10, false},
 		{"junk", 12, "0.4.0", 10, false},
 	} {
 		if got := NewerRelease(c.v, c.b, c.cv, c.cb); got != c.want {
@@ -97,7 +100,7 @@ func TestCheckReadsTheNewestEntry(t *testing.T) {
 // Check answers false instead of hanging or panicking on the oversized body.
 func TestCheckRefusesAnOversizedManifest(t *testing.T) {
 	padding := strings.Repeat("x", 2<<20)
-	body := `{"releases":[{"version":"9.9.9","notes":["` + padding + `"]}]}`
+	body := `{"releases":[{"version":"9.9.9","build":99,"notes":["` + padding + `"]}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(body))
 	}))
@@ -120,7 +123,8 @@ func TestCachedChecksOnceAnHour(t *testing.T) {
 			w.WriteHeader(500)
 			return
 		}
-		w.Write([]byte(`{"releases":[{"version":"` + version + `","notes":["A"]}]}`))
+		build := map[string]string{"0.4.0": "6", "0.5.0": "7"}[version]
+		w.Write([]byte(`{"releases":[{"version":"` + version + `","build":` + build + `,"notes":["A"]}]}`))
 	}))
 	defer srv.Close()
 	clock := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)

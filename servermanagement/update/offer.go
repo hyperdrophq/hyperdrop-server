@@ -11,7 +11,7 @@ type Offer struct {
 
 // OfferFor is m's newest release for a Server Management at version and build
 // on goos/goarch; false when that release is no newer (NewerRelease: a
-// later version, or the same version with a higher build). Only
+// higher build). Only
 // the newest release is ever offered: it is Installable when PlanFor's
 // pick is that release itself, and a platform whose newest release carries
 // no signed archive is offered its download page rather than an older
