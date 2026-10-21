@@ -49,11 +49,24 @@ type Deps struct {
 	// ConfPath is the package's hyperdrop.conf, StatusPath the server's
 	// status file, SharesDir the folder holding the shared-folder links the
 	// data folder is reached through, ProcRoot the process table and
-	// ServerBinary the program a running server executes.
+	// ServerBinary the program a running server executes (and the one the
+	// Save worker runs).
 	ConfPath, StatusPath, SharesDir, ProcRoot, ServerBinary string
+	// VarDir is the package's var directory, which holds the Save lock, its
+	// job, last-change.json and address-request. Script is the package's
+	// start-stop-status.
+	VarDir, Script string
+	// Service stops, starts and checks the server (start-stop-status).
+	Service Service
+	// StartWorker starts the Save worker on the job file, handing it the
+	// lock, and returns without waiting for it.
+	StartWorker func(job string, lock *os.File) error
 }
 
-const packageVar = "/var/packages/hyperdrop/var"
+const (
+	packageVar    = "/var/packages/hyperdrop/var"
+	packageTarget = "/var/packages/hyperdrop/target"
+)
 
 func orDefault(v, def string) string {
 	if v == "" {
@@ -78,6 +91,11 @@ type page struct {
 // New returns the page's handler, routing on the request's URL path, which
 // is the CGI's PATH_INFO ("/" for the page itself).
 func New(d Deps) http.Handler {
+	return newPage(d)
+}
+
+// newPage fills d's defaults.
+func newPage(d Deps) *page {
 	if d.Environ == nil {
 		d.Environ = os.Environ
 	}
@@ -91,15 +109,24 @@ func New(d Deps) http.Handler {
 			return runGroups(ctx, idProgram(), user)
 		}
 	}
-	d.ConfPath = orDefault(d.ConfPath, packageVar+"/hyperdrop.conf")
-	d.StatusPath = orDefault(d.StatusPath, packageVar+"/status.json")
+	d.VarDir = orDefault(d.VarDir, packageVar)
+	d.ConfPath = orDefault(d.ConfPath, d.VarDir+"/hyperdrop.conf")
+	d.StatusPath = orDefault(d.StatusPath, d.VarDir+"/status.json")
 	d.SharesDir = orDefault(d.SharesDir, "/var/packages/hyperdrop/shares")
 	d.ProcRoot = orDefault(d.ProcRoot, "/proc")
-	d.ServerBinary = orDefault(d.ServerBinary, "/var/packages/hyperdrop/target/bin/hyperdrop-server")
+	d.ServerBinary = orDefault(d.ServerBinary, packageTarget+"/bin/hyperdrop-server")
+	d.Script = orDefault(d.Script, "/var/packages/hyperdrop/scripts/start-stop-status")
+	if d.StartWorker == nil {
+		bin := d.ServerBinary
+		d.StartWorker = func(job string, lock *os.File) error { return startWorker(bin, job, lock) }
+	}
 	p := &page{deps: d}
+	if p.deps.Service == nil {
+		p.deps.Service = newScriptService(p)
+	}
 	p.api = map[string]apiRoute{
 		"/api/state":        {http.MethodGet, p.serveState},
-		"/api/settings":     {http.MethodPost, notBuilt},
+		"/api/settings":     {http.MethodPost, p.serveSettings},
 		"/api/rescue":       {http.MethodPost, notBuilt},
 		"/api/storage":      {http.MethodGet, notBuilt},
 		"/api/storage/move": {http.MethodPost, notBuilt},

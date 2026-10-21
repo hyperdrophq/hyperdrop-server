@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"strings"
@@ -53,46 +52,6 @@ import (
 
 // errProxySource refuses a header whose source is not a TCP address.
 var errProxySource = errors.New("PROXY header source is not TCP over IPv4 or IPv6")
-
-// parseTrustedProxies parses HYPERDROP_TRUSTED_PROXIES: a comma-separated
-// list of addresses and CIDR prefixes, spaces tolerated. Empty means none. An
-// IPv4-mapped IPv6 entry is normalised to IPv4, the form a peer is matched
-// in. A malformed entry, or a catch-all that trusts every address on the
-// internet, is an error naming it: an unnoticed typo would silently leave the
-// lockout shared, and a catch-all lets anyone forge an address.
-func parseTrustedProxies(s string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
-	for _, entry := range strings.Split(s, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		var p netip.Prefix
-		if strings.Contains(entry, "/") {
-			pp, err := netip.ParsePrefix(entry)
-			if err != nil {
-				return nil, fmt.Errorf("HYPERDROP_TRUSTED_PROXIES entry %q is not an address or CIDR prefix", entry)
-			}
-			if a := pp.Addr(); a.Is4In6() && pp.Bits() >= 96 {
-				pp = netip.PrefixFrom(a.Unmap(), pp.Bits()-96)
-			}
-			p = pp.Masked()
-		} else {
-			a, err := netip.ParseAddr(entry)
-			if err != nil || a.Zone() != "" {
-				return nil, fmt.Errorf("HYPERDROP_TRUSTED_PROXIES entry %q is not an address or CIDR prefix", entry)
-			}
-			a = a.Unmap()
-			p = netip.PrefixFrom(a, a.BitLen())
-		}
-		if p.Bits() == 0 {
-			return nil, fmt.Errorf("HYPERDROP_TRUSTED_PROXIES entry %q trusts every address on the internet: "+
-				"list the proxy's own address instead", entry)
-		}
-		out = append(out, p)
-	}
-	return out, nil
-}
 
 // proxyTrusted reports whether a peer is a listed proxy.
 func proxyTrusted(trusted []netip.Prefix, a netip.Addr) bool {

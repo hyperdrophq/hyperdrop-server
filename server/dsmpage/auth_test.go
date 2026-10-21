@@ -162,8 +162,8 @@ func TestAPIForAnAdministratorReachesTheRoute(t *testing.T) {
 	f := &fakeDSM{user: "alice@example.com", groups: map[string][]string{"alice@example.com": {"users", "administrators"}}}
 	h := f.handler()
 	for _, rt := range apiRoutes {
-		if rt.path == "/api/state" {
-			continue // built: state_test.go
+		if rt.path == "/api/state" || rt.path == "/api/settings" {
+			continue // built: state_test.go, save_test.go
 		}
 		w := call(t, h, rt.method, rt.path, true)
 		if w.Code != http.StatusNotImplemented {

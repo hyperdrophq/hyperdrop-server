@@ -32,6 +32,9 @@ body { background: #fff; }
 .msg { border-radius: 4px; padding: 7px 10px; margin: 6px 0; font-size: 12.5px; }
 .msg.red { background: #fdecea; border: 1px solid #f2c2bf; color: #8a2a26; }
 .msg.amber { background: #fff6e5; border: 1px solid #f3d9a4; color: #7a5410; }
+.msg.green { background: #eaf7ef; border: 1px solid #bfe3cc; color: #1f6b3f; }
+.radio label { margin-right: 12px; }
+.row.actions { margin-top: 16px; }
 .log { background: #f7f9fb; border: 1px solid #dde3ea; border-radius: 3px; padding: 8px; max-height: 320px; overflow: auto; font: 11.5px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 .cap { font-size: 12px; color: #6b7682; margin: 8px 0 4px; }
 

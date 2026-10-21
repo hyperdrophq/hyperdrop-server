@@ -16,51 +16,8 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/api"
+	"hyperdrop/server/internal/conffile"
 )
-
-func TestParseTrustedProxies(t *testing.T) {
-	P := netip.MustParsePrefix
-	cases := []struct {
-		in   string
-		want []netip.Prefix
-	}{
-		{"", nil},
-		{"192.168.1.30", []netip.Prefix{P("192.168.1.30/32")}},
-		{"10.0.0.0/8, 192.168.1.30", []netip.Prefix{P("10.0.0.0/8"), P("192.168.1.30/32")}},
-		{"::ffff:192.168.1.30", []netip.Prefix{P("192.168.1.30/32")}},
-		{"::ffff:10.0.0.0/104", []netip.Prefix{P("10.0.0.0/8")}},
-		{" , 2001:db8::/32 ,", []netip.Prefix{P("2001:db8::/32")}},
-		{"127.0.0.1, ::1", []netip.Prefix{P("127.0.0.1/32"), P("::1/128")}},
-	}
-	for _, c := range cases {
-		got, err := parseTrustedProxies(c.in)
-		if err != nil {
-			t.Fatalf("parseTrustedProxies(%q): %v", c.in, err)
-		}
-		if fmt.Sprint(got) != fmt.Sprint(c.want) {
-			t.Errorf("parseTrustedProxies(%q) = %v, want %v", c.in, got, c.want)
-		}
-	}
-	for _, bad := range []string{"bogus", "10.0.0.0/8, bogus", "192.168.1.300", "10.0.0.0/33", "fe80::1%en0"} {
-		_, err := parseTrustedProxies(bad)
-		if err == nil {
-			t.Errorf("parseTrustedProxies(%q) accepted a malformed entry", bad)
-			continue
-		}
-		entry := strings.TrimSpace(bad[strings.LastIndex(bad, ",")+1:])
-		if !strings.Contains(err.Error(), entry) {
-			t.Errorf("parseTrustedProxies(%q) error %q does not name %q", bad, err, entry)
-		}
-	}
-	// A catch-all lets anyone forge an address, however it is spelled.
-	for _, all := range []string{"0.0.0.0/0", "::/0", "::ffff:0:0/96", "10.0.0.0/8, 0.0.0.0/0"} {
-		_, err := parseTrustedProxies(all)
-		entry := strings.TrimSpace(all[strings.LastIndex(all, ",")+1:])
-		if err == nil || !strings.Contains(err.Error(), entry) || !strings.Contains(err.Error(), "every address") {
-			t.Errorf("parseTrustedProxies(%q) = %v, want a refusal naming %q", all, err, entry)
-		}
-	}
-}
 
 func TestResolveBootParsesTrustedProxies(t *testing.T) {
 	env := map[string]string{"HYPERDROP_ALLOW_PRIVATE": "1"}
@@ -86,7 +43,7 @@ func TestResolveBootParsesTrustedProxies(t *testing.T) {
 }
 
 func TestProxyTrustedUnmapsAndTrustsNothingImplicitly(t *testing.T) {
-	trusted, _ := parseTrustedProxies("192.168.1.30")
+	trusted, _ := conffile.ParseTrustedProxies("192.168.1.30")
 	if !proxyTrusted(trusted, netip.MustParseAddr("::ffff:192.168.1.30")) {
 		t.Fatal("an IPv4-mapped peer must match its IPv4 entry")
 	}
@@ -174,7 +131,7 @@ func rawGet(addr string, prefix []byte) (string, error) {
 }
 
 func listed(t *testing.T, s string) func(net.Listener) net.Listener {
-	trusted, err := parseTrustedProxies(s)
+	trusted, err := conffile.ParseTrustedProxies(s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +206,7 @@ func TestProxyListenerRefusesHeadersWhenNothingIsListed(t *testing.T) {
 // watch, then TLS, the order main uses.
 func startTLSWatched(t *testing.T, list string) (addr string, w *proxyWatch) {
 	t.Helper()
-	trusted, err := parseTrustedProxies(list)
+	trusted, err := conffile.ParseTrustedProxies(list)
 	if err != nil {
 		t.Fatal(err)
 	}

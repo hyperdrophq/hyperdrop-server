@@ -57,6 +57,8 @@ type State struct {
 	Proxy     string    `json:"proxy"`
 	Messages  []Message `json:"messages"`
 	Log       string    `json:"log"`
+	// LastChange is the last Save's progress or outcome; nil before any.
+	LastChange *ChangeReport `json:"lastChange,omitempty"`
 }
 
 // statusFile is the part of the server's status file this page reads
@@ -103,6 +105,7 @@ func (p *page) readState() State {
 	}
 	s.Messages = messagesFor(st, s)
 	s.Log = p.readLog(conf["SHARED_FOLDER"])
+	s.LastChange = p.lastChange()
 	return s
 }
 
@@ -262,11 +265,16 @@ func approvalURLOK(raw string) bool {
 // readConf reads the conf's HYPERDROP_KEY=value lines as text, keyed by KEY, unquoting a double-quoted
 // value; the first line of a key wins. It never runs the file.
 func readConf(path string) map[string]string {
-	out := map[string]string{}
 	b, err := readCapped(path)
 	if err != nil {
-		return out
+		return map[string]string{}
 	}
+	return parseConf(b)
+}
+
+// parseConf is readConf on the conf's bytes.
+func parseConf(b []byte) map[string]string {
+	out := map[string]string{}
 	for _, line := range strings.Split(string(b), "\n") {
 		k, v, ok := strings.Cut(strings.TrimRight(line, "\r"), "=")
 		k = strings.TrimPrefix(k, "HYPERDROP_")

@@ -87,22 +87,6 @@ func TestTheConfFollowsTheCurrentAddress(t *testing.T) {
 	}
 }
 
-// conf_set's rules: the first key line is replaced, later ones dropped, a
-// missing one appended, and every other line kept as it was.
-func TestConfSetMatchesThePackage(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{"", "HYPERDROP_DOMAIN=a.example.com\n"},
-		{"A=1\n", "A=1\nHYPERDROP_DOMAIN=a.example.com\n"},
-		{"A=1", "A=1\nHYPERDROP_DOMAIN=a.example.com\n"},
-		{"HYPERDROP_DOMAIN=old\nB= 2 \nHYPERDROP_DOMAIN=dup\n", "HYPERDROP_DOMAIN=a.example.com\nB= 2 \n"},
-		{"# HYPERDROP_DOMAIN=x\nHYPERDROP_DOMAINS=y\n", "# HYPERDROP_DOMAIN=x\nHYPERDROP_DOMAINS=y\nHYPERDROP_DOMAIN=a.example.com\n"},
-	} {
-		if got := confSet(tc.in, "HYPERDROP_DOMAIN", "a.example.com"); got != tc.want {
-			t.Errorf("confSet(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 // The conf is edited only when it is a plain file: a link is left alone and
 // its target untouched.
 func TestTheConfIsNotEditedThroughALink(t *testing.T) {

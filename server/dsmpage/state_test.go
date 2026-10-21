@@ -43,6 +43,7 @@ func newStateRig(t *testing.T, conf string) *stateRig {
 		SharesDir:    filepath.Join(root, "shares"),
 		ProcRoot:     filepath.Join(root, "proc"),
 		ServerBinary: rigBin,
+		VarDir:       filepath.Join(root, "var"),
 	}
 	r.write("var/hyperdrop.conf", conf)
 	return r

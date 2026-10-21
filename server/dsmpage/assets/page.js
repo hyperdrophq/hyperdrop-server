@@ -128,15 +128,78 @@ function messageNode(m, proxyInput) {
   return box;
 }
 
-function addressText(a) {
-  if (a.kind === 'free') return a.value + '.hyperdrop.link';
-  return a.value;
+const HELP = 'https://gethyperdrop.com/docs/synology/#';
+const POLL_MS = 3000;
+let pollTimer = 0;
+
+// changeNode shows the last Save: applying, saved, undone or failed.
+function changeNode(c) {
+  const tone = { applying: 'amber', done: 'green' }[c.state] || 'red';
+  const dot = { applying: 'warn', done: 'ok' }[c.state] || 'bad';
+  const box = el('div', 'msg ' + tone);
+  box.setAttribute('role', 'status');
+  box.append(el('span', 'dot ' + dot), ' ', c.text);
+  return box;
+}
+
+function hint(text, anchor) {
+  const h = el('div', 'hint', text + ' ');
+  h.append(link('Help', HELP + anchor));
+  return h;
+}
+
+// addressFields draws the wizard's choice: a free HyperDrop address (the
+// name before .hyperdrop.link) or the owner's own domain.
+function addressFields(address) {
+  const kinds = [['free', 'Free HyperDrop address'], ['domain', 'My own domain']];
+  const radios = row();
+  radios.classList.add('radio');
+  const input = el('input', 'in');
+  input.id = 'f-address';
+  input.setAttribute('aria-label', 'Address');
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  const suffix = el('span', 'suffix', '.hyperdrop.link');
+  const current = address.kind === 'domain' ? 'domain' : 'free';
+  const kept = { free: '', domain: '' };
+  kept[current] = address.value || '';
+  let kind = current;
+  const show = () => {
+    input.value = kept[kind];
+    input.placeholder = kind === 'free' ? 'alice' : 'share.example.com';
+    suffix.hidden = kind !== 'free';
+  };
+  for (const [value, label] of kinds) {
+    const r = el('input');
+    r.type = 'radio';
+    r.name = 'kind';
+    r.value = value;
+    r.id = 'f-kind-' + value;
+    r.checked = value === current;
+    r.addEventListener('change', () => {
+      kept[kind] = input.value;
+      kind = value;
+      show();
+    });
+    const l = el('label', '', label);
+    l.htmlFor = r.id;
+    radios.append(r, l);
+  }
+  show();
+  return { radios, row: row(input, suffix), input, kind: () => kind };
+}
+
+// port answers the field as a number, or 0 for anything else, which the
+// server refuses with the wizard's text.
+function port(input) {
+  return /^[0-9]{1,5}$/.test(input.value.trim()) ? Number(input.value.trim()) : 0;
 }
 
 // renderSettings draws the Settings tab from GET /api/state.
 function renderSettings(state) {
   const panel = document.getElementById('panel-settings');
   panel.replaceChildren();
+  const applying = !!state.lastChange && state.lastChange.state === 'applying';
 
   panel.append(el('h4', '', 'Server'));
   const run = row(el('span', 'dot ' + (state.running ? 'ok' : 'bad')), el('b', '', state.running ? 'Running' : 'Stopped'));
@@ -145,23 +208,23 @@ function renderSettings(state) {
 
   const proxy = field('Proxy address', state.proxy);
   proxy.input.placeholder = 'empty: no proxy';
+  if (state.lastChange) panel.append(changeNode(state.lastChange));
   for (const m of state.messages) panel.append(messageNode(m, proxy.input));
 
   panel.append(el('h4', '', 'Address'));
-  if (state.address.kind) {
-    const kind = state.address.kind === 'free' ? 'Free HyperDrop address' : 'My own domain';
-    panel.append(row(el('span', '', kind + ': '), el('b', '', addressText(state.address))));
-  } else {
-    panel.append(row(el('span', '', 'No address set')));
-  }
+  const address = addressFields(state.address);
+  panel.append(address.radios, address.row);
 
   panel.append(el('h4', '', 'Ports on this NAS'));
-  panel.append(field('HTTPS port', state.httpsPort ? String(state.httpsPort) : '', true).row);
-  panel.append(field('HTTP port', state.httpPort ? String(state.httpPort) : '', true).row);
+  const https = field('HTTPS port', state.httpsPort ? String(state.httpsPort) : '', true);
+  const http = field('HTTP port', state.httpPort ? String(state.httpPort) : '', true);
+  panel.append(https.row, http.row, hint('Your router (or proxy) forwards 443 and 80 to these.', 'ports'));
 
   panel.append(el('h4', '', 'Proxy'));
-  panel.append(proxy.row);
+  panel.append(proxy.row, hint('Only when a proxy sends the PROXY protocol.', 'proxy-header'));
 
+  const save = el('button', 'btn primary', 'Save and restart');
+  save.type = 'button';
   const log = el('pre', 'log', state.log || 'The log is empty.');
   log.hidden = true;
   const open = el('button', 'btn', 'Open log');
@@ -170,21 +233,59 @@ function renderSettings(state) {
     log.hidden = !log.hidden;
     open.textContent = log.hidden ? 'Open log' : 'Hide log';
   });
-  panel.append(row(open), log);
+  const refused = el('div', 'msg red');
+  refused.setAttribute('role', 'alert');
+  refused.hidden = true;
+  const actions = row(save, open);
+  actions.classList.add('actions');
+  panel.append(actions, refused,
+    el('div', 'cap', "If HyperDrop can't start on the new settings, the old ones come back and the reason shows here."), log);
+
+  const inputs = Array.from(panel.querySelectorAll('input'));
+  for (const i of inputs) i.disabled = applying;
+  save.disabled = applying;
+
+  save.addEventListener('click', async () => {
+    refused.hidden = true;
+    save.disabled = true;
+    try {
+      await api('POST', '/api/settings', {
+        kind: address.kind(),
+        address: address.input.value.trim(),
+        httpPort: port(http.input),
+        httpsPort: port(https.input),
+        proxy: proxy.input.value.trim(),
+      });
+    } catch (e) {
+      refused.textContent = e.message;
+      refused.hidden = false;
+      save.disabled = false;
+      return;
+    }
+    load();
+  });
 }
 
+// load draws the Settings tab and, while a change is applying, draws it
+// again every POLL_MS until the change ends.
 async function load() {
+  clearTimeout(pollTimer);
   const loading = document.getElementById('loading');
+  let applying = false;
   try {
-    renderSettings(await api('GET', '/api/state'));
+    const state = await api('GET', '/api/state');
+    applying = !!state.lastChange && state.lastChange.state === 'applying';
+    renderSettings(state);
     showError('');
   } catch (e) {
     showError(e.message);
+    applying = !!document.querySelector('#panel-settings .msg.amber[role="status"]');
   } finally {
     loading.hidden = true;
     const current = document.querySelector('[role="tab"][aria-selected="true"]');
     selectTab(current ? current.dataset.panel : 'settings');
   }
+  if (applying) pollTimer = setTimeout(load, POLL_MS);
 }
 
 document.addEventListener('DOMContentLoaded', () => {

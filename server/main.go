@@ -51,6 +51,7 @@ import (
 	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/certpair"
+	"hyperdrop/server/internal/conffile"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/housekeep"
@@ -151,7 +152,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
 	bc.BehindNAT = behindNAT
-	trusted, err := parseTrustedProxies(getenv("HYPERDROP_TRUSTED_PROXIES"))
+	trusted, err := conffile.ParseTrustedProxies(getenv("HYPERDROP_TRUSTED_PROXIES"))
 	if err != nil {
 		return bc, err
 	}
@@ -629,6 +630,11 @@ func main() {
 			// (ui/index.cgi execs it once per request). It never opens the
 			// data volume, so it answers while the server is stopped.
 			os.Exit(dsmpage.Serve())
+		case "dsmpage-apply":
+			// dsmpage-apply <job>: the DSM page's Save, which the CGI starts
+			// in a session of its own because stopping, starting and
+			// watching the server outlasts the request.
+			os.Exit(dsmpage.RunApply(os.Args[2:]))
 		case "version", "--version", "-version":
 			// The over-the-air update installer runs this against a STAGED
 			// binary before it replaces a working one, so "does this file
