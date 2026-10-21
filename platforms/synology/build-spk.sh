@@ -95,16 +95,20 @@ done <<< "$builds"
 
 # Verify: members present, binaries static, checksum honest, every
 # placeholder stamped, and each package's generation the one its name says.
+# Each listing is read whole before it is searched: under pipefail, a reader
+# that stops at its first match (grep -q) leaves tar writing into a closed
+# pipe, and the SIGPIPE fails the check on a slow enough machine.
 for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
-    tar -tf "$spk" | grep -q '^INFO$' || { echo "$spk: no INFO" >&2; exit 1; }
-    tar -tf "$spk" | grep -q '^package.tgz$' || { echo "$spk: no payload" >&2; exit 1; }
+    members=$(tar -tf "$spk")
+    grep -qx 'INFO' <<<"$members" || { echo "$spk: no INFO" >&2; exit 1; }
+    grep -qx 'package.tgz' <<<"$members" || { echo "$spk: no payload" >&2; exit 1; }
     # DSM reads the uninstall wizard (the delete-data choice) from this exact
     # path; anywhere else it uninstalls without asking.
-    tar -tf "$spk" | grep -q '^WIZARD_UIFILES/uninstall_uifile$' \
+    grep -qx 'WIZARD_UIFILES/uninstall_uifile' <<<"$members" \
         || { echo "$spk: no WIZARD_UIFILES/uninstall_uifile" >&2; exit 1; }
     # preinst is what refuses a fresh install the server cannot start from;
     # without it an empty wizard installs a package that never starts.
-    tar -tf "$spk" | grep -q '^scripts/preinst$' \
+    grep -qx 'scripts/preinst' <<<"$members" \
         || { echo "$spk: no scripts/preinst" >&2; exit 1; }
     v=$(mktemp -d)
     # shellcheck disable=SC2064 # expanded when the trap is set, on purpose
@@ -112,7 +116,8 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     tar -xf "$spk" -C "$v"
     tar -xzf "$v/package.tgz" -C "$v" ./bin/hyperdrop-server ./bin/THIRD-PARTY-NOTICES.txt \
         || { echo "$spk: the payload lacks the binary or its notices" >&2; exit 1; }
-    file "$v/bin/hyperdrop-server" | grep -q 'statically linked' \
+    kind=$(file "$v/bin/hyperdrop-server")
+    grep -q 'statically linked' <<<"$kind" \
         || { echo "$spk: binary not static" >&2; exit 1; }
     want=$(sed -n 's/^checksum="\(.*\)"$/\1/p' "$v/INFO")
     got=$(md5one "$v/package.tgz")
