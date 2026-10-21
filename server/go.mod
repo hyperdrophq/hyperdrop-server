@@ -1,6 +1,6 @@
 module hyperdrop/server
 
-go 1.27.0
+go 1.27.3
 
 require (
 	github.com/caddyserver/certmagic v0.25.4
