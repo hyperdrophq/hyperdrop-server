@@ -3,6 +3,7 @@ package metadb
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb/prevrelease"
+	"hyperdrop/server/internal/volsecret"
 )
 
 // These tests run the PUBLISHED previous release's metadb (prevrelease,
@@ -406,7 +408,10 @@ func sealedRow(t *testing.T, dir, table, id string) (hash string, sealed []byte,
 // one it never writes: every such copy it did not delete is still there byte
 // for byte beside the hash it wrote, which is what lets a copy bound to its
 // hash tell it is stale. A column the previous release has is its own to
-// write, and this tree serves exactly what it wrote there.
+// write, and this tree serves exactly what it wrote there. A second
+// factor's TOTP secret, stored sealed in a column the previous release
+// reads as a plain secret, is the one value it misreads: it refuses every
+// TOTP code of that account and still takes its recovery codes.
 func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	since := sinceThePreviousRelease(t)
 	dir := t.TempDir()
@@ -425,7 +430,8 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ConfirmTOTP("alice", codeAt(t, secret, now), now); err != nil {
+	recovery, err := db.ConfirmTOTP("alice", codeAt(t, secret, now), now)
+	if err != nil {
 		t.Fatal(err)
 	}
 	mk := func(o CreateOptions) Share {
@@ -573,6 +579,33 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if u, err := prev.User("alice"); err != nil || !u.TwoFactorEnabled() || len(u.Tokens) != 3 {
 		t.Fatalf("alice: %+v, %v", u, err)
 	}
+	// alice's TOTP secret is stored sealed, which the previous release reads
+	// as a secret no code matches: it refuses her codes and a sign-in
+	// without one, never skipping the factor, and takes a recovery code,
+	// stored as a hash. root, with no second factor, signs in below.
+	{
+		u, err := prev.User("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		when := now.Add(2 * time.Minute)
+		code := codeAt(t, secret, when)
+		if _, err := prev.MintTokenIfPasswordIs("alice", "x", u.PasswordHash, code, when); !errors.Is(err, prevrelease.ErrTOTPInvalid) {
+			t.Fatalf("the previous release signed alice in with a TOTP code: %v", err)
+		}
+		if _, err := prev.MintTokenIfPasswordIs("alice", "x", u.PasswordHash, "", when); !errors.Is(err, prevrelease.ErrTOTPRequired) {
+			t.Fatalf("the previous release signed alice in without a code: %v", err)
+		}
+		if err := prev.VerifySecondFactor("alice", code, when); !errors.Is(err, prevrelease.ErrTOTPInvalid) {
+			t.Fatalf("the previous release took alice's TOTP code on a step-up: %v", err)
+		}
+		if err := prev.VerifySecondFactor("alice", recovery[0], when); err != nil {
+			t.Fatalf("the previous release refused alice's recovery code: %v", err)
+		}
+		if got, err := prev.User("alice"); err != nil || got.TOTPSecret != u.TOTPSecret || !got.TwoFactorEnabled() {
+			t.Fatalf("the refusals changed alice's factor: %+v, %v", got, err)
+		}
+	}
 	// It resolves a registered token, stamping its use and client on the row.
 	if _, err := prev.UserByToken(phoneRaw, prevrelease.ClientInfo{Version: "1.2.4", Platform: "ios"}); err != nil {
 		t.Fatal(err)
@@ -704,6 +737,9 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	if err := copyFile(backup, filepath.Join(restored, FileName)); err != nil {
 		t.Fatal(err)
 	}
+	if err := copyFile(filepath.Join(dir, volsecret.FileName), filepath.Join(restored, volsecret.FileName)); err != nil {
+		t.Fatal(err)
+	}
 	prev, err = prevrelease.Open(restored)
 	if err != nil {
 		t.Fatalf("the previous release refused a backup this tree wrote: %v", err)
@@ -734,6 +770,11 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	}
 	if targets, err := rdb.PushTargets("alice"); err != nil || len(targets) != 0 {
 		t.Fatalf("after the previous release's import: %+v, %v", targets, err)
+	}
+	// Its import carries the sealed secret over byte for byte, so it still
+	// opens for alice.
+	if err := rdb.VerifySecondFactor("alice", codeAt(t, secret, now.Add(3*time.Minute)), now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("alice's code after the previous release's import: %v", err)
 	}
 	if _, ok, err := rdb.PushState("alice", "inbox"); !ok || err != nil {
 		t.Fatalf("the restored push state: %v %v", ok, err)
@@ -779,6 +820,10 @@ func TestThePreviousReleaseServesThisVolume(t *testing.T) {
 	}
 	if _, err := db.Share(gone.ID); err == nil {
 		t.Fatal("gone is back")
+	}
+	// The sealed secret the previous release left opens again.
+	if err := db.VerifySecondFactor("alice", codeAt(t, secret, now.Add(3*time.Minute)), now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("alice's code back on this tree: %v", err)
 	}
 	// The registration the previous release kept is byte for byte what this
 	// tree wrote; the one it signed out is gone with its row.

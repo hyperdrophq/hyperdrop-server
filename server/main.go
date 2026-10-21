@@ -525,7 +525,7 @@ func runReset2FA(dataDir, account string) int {
 		fmt.Fprintf(os.Stderr, "reset2fa: %v\n", err)
 		return 1
 	}
-	if !u.TwoFactorEnabled() && u.TOTPSecret == "" {
+	if !u.TwoFactorEnabled() && u.TOTPStored == "" {
 		fmt.Println("RESET2FA-ALREADY-OFF")
 		return 0
 	}

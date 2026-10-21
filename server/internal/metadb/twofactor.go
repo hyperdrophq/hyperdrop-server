@@ -61,8 +61,14 @@ func replaceRecoveryCodes(tx *sql.Tx, name string) ([]string, error) {
 	return raw, nil
 }
 
+// StartTOTP begins an enrolment: it stores a fresh secret, sealed, and
+// answers it in plaintext, the one place the plaintext leaves the server.
 func (db *DB) StartTOTP(name string) (secret string, err error) {
 	secret, err = totp.GenerateSecret()
+	if err != nil {
+		return "", err
+	}
+	sealed, err := sealTOTP(db.totpKey, name, secret)
 	if err != nil {
 		return "", err
 	}
@@ -74,10 +80,13 @@ func (db *DB) StartTOTP(name string) (secret string, err error) {
 		if u.TwoFactorEnabled() {
 			return ErrTOTPAlreadyOn
 		}
-		_, err = tx.Exec(`UPDATE users SET totp_secret = ?, totp_confirmed_at = NULL, totp_last_step = 0 WHERE username = ?`, secret, name)
+		_, err = tx.Exec(`UPDATE users SET totp_secret = ?, totp_confirmed_at = NULL, totp_last_step = 0 WHERE username = ?`, sealed, name)
 		return err
 	})
-	return
+	if err != nil {
+		return "", err
+	}
+	return secret, nil
 }
 
 func (db *DB) ConfirmTOTP(name, code string, now time.Time) (codes []string, err error) {
@@ -86,10 +95,17 @@ func (db *DB) ConfirmTOTP(name, code string, now time.Time) (codes []string, err
 		if err != nil {
 			return err
 		}
-		if u.TOTPSecret == "" || u.TwoFactorEnabled() {
+		if u.TOTPStored == "" || u.TwoFactorEnabled() {
 			return ErrTOTPNotPending
 		}
-		step, ok := totp.Verify(u.TOTPSecret, code, now, u.TOTPLastStep)
+		secret, opened, err := db.openStoredTOTP(&u)
+		if err != nil {
+			return err
+		}
+		if !opened {
+			return ErrTOTPInvalid
+		}
+		step, ok := totp.Verify(secret, code, now, u.TOTPLastStep)
 		if !ok {
 			return ErrTOTPInvalid
 		}
@@ -150,18 +166,26 @@ func (db *DB) ResetRecoveryCodes(name string) (codes []string, err error) {
 }
 
 // checkSecondFactor accepts a TOTP code (advancing the spent step) or one
-// unused recovery code (spending it). With 2FA off it accepts anything.
-func checkSecondFactor(tx *sql.Tx, u *User, code string, now time.Time) error {
+// unused recovery code (spending it). With 2FA off it accepts anything. A
+// stored secret that does not open matches no TOTP code, and the recovery
+// codes still answer.
+func (db *DB) checkSecondFactor(tx *sql.Tx, u *User, code string, now time.Time) error {
 	if !u.TwoFactorEnabled() {
 		return nil
 	}
 	if code == "" {
 		return ErrTOTPRequired
 	}
-	if step, ok := totp.Verify(u.TOTPSecret, code, now, u.TOTPLastStep); ok {
-		u.TOTPLastStep = step
-		_, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE username = ?`, step, u.Username)
+	secret, opened, err := db.openStoredTOTP(u)
+	if err != nil {
 		return err
+	}
+	if opened {
+		if step, ok := totp.Verify(secret, code, now, u.TOTPLastStep); ok {
+			u.TOTPLastStep = step
+			_, err := tx.Exec(`UPDATE users SET totp_last_step = ? WHERE username = ?`, step, u.Username)
+			return err
+		}
 	}
 	res, err := tx.Exec(`DELETE FROM recovery_codes WHERE username = ? AND sha256 = ?`, u.Username, recoveryHash(code))
 	if err != nil {
@@ -180,6 +204,6 @@ func (db *DB) VerifySecondFactor(name, code string, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		return checkSecondFactor(tx, &u, code, now)
+		return db.checkSecondFactor(tx, &u, code, now)
 	})
 }

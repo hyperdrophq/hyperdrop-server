@@ -15,6 +15,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"hyperdrop/server/internal/volsecret"
 )
 
 // FileName is the database's name inside the data directory.
@@ -24,6 +26,10 @@ const FileName = "hyperdrop.db"
 type DB struct {
 	w *sql.DB // one connection; every write transaction starts BEGIN IMMEDIATE
 	r *sql.DB // read pool
+
+	// totpKey seals and opens second-factor secrets (totpseal.go); nil on a
+	// database opened as is.
+	totpKey *volsecret.Key
 
 	// writes counts the write transactions opened, so a test can prove a
 	// read path takes the write lock only when it has something to write.
@@ -49,11 +55,13 @@ func dsn(path string, immediate bool) string {
 }
 
 // Open opens or creates <dataDir>/hyperdrop.db, checks it and replaces a
-// damaged file with the newest good backup. It is what the serving process
-// calls.
+// damaged file with the newest good backup. It reads the volume secret,
+// creating it on a fresh volume, and seals every second-factor secret a row
+// holds in plaintext (totpseal.go). It is what the serving process calls.
 func Open(dataDir string) (*DB, error) { return open(dataDir, true) }
 
-// OpenAsIs opens the database without the integrity-and-recover pass. The
+// OpenAsIs opens the database without the integrity-and-recover pass and
+// without the volume secret, so it seals nothing. The
 // operator subcommands (checkschema, checkdb, admins, resetadmin, reset2fa)
 // use it because the provisioner runs them while the previous server still
 // serves the volume, and a recovery under a serving process would race it.
@@ -62,6 +70,14 @@ func OpenAsIs(dataDir string) (*DB, error) { return open(dataDir, false) }
 func open(dataDir string, serving bool) (*DB, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
+	}
+	var totpKey *volsecret.Key
+	if serving {
+		k, err := newTOTPKey(dataDir)
+		if err != nil {
+			return nil, err
+		}
+		totpKey = k
 	}
 	path := filepath.Join(dataDir, FileName)
 	// The serving process checks the file before it opens it, and a file
@@ -99,10 +115,15 @@ func open(dataDir string, serving bool) (*DB, error) {
 	// again.
 	r.SetMaxOpenConns(8)
 	r.SetMaxIdleConns(8)
-	db := &DB{w: w, r: r, subs: map[chan struct{}]struct{}{}}
-	if err := db.ensureSchema(serving); err != nil {
+	db := &DB{w: w, r: r, totpKey: totpKey, subs: map[chan struct{}]struct{}{}}
+	sealed, err := db.ensureSchema(serving)
+	if err != nil {
 		_ = db.Close() // the schema's error is the one the caller needs
 		return nil, err
+	}
+	if sealed > 0 {
+		log.Printf("database: sealed %d second-factor secrets", sealed)
+		db.scrubFreedPages()
 	}
 	if recovered {
 		if err := db.forgetJournal(time.Now()); err != nil {
@@ -132,11 +153,13 @@ func createOwnerOnly(path string) error {
 // ensureSchema stamps an empty database with the whole schema and accepts a
 // database at SchemaVersion and, when serving, adds the additive columns a
 // volume made by an earlier release of this stamp lacks (additive.go) and
-// re-keys the share names an earlier release keyed (rekeyNames). Any
-// other stamp is refused: a higher one was written by a newer server, and a
-// stamp-0 file that already holds tables is not ours.
-func (db *DB) ensureSchema(serving bool) error {
-	return db.write(func(tx *sql.Tx) error {
+// re-keys the share names an earlier release keyed (rekeyNames) and seals
+// the second-factor secrets a row holds in plaintext (sealPlainTOTP),
+// answering how many it sealed. Any other stamp is refused: a higher one was
+// written by a newer server, and a stamp-0 file that already holds tables is
+// not ours.
+func (db *DB) ensureSchema(serving bool) (sealed int, err error) {
+	err = db.write(func(tx *sql.Tx) error {
 		var v int
 		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
 			return err
@@ -149,7 +172,11 @@ func (db *DB) ensureSchema(serving bool) error {
 			if err := ensureAdditive(tx); err != nil {
 				return err
 			}
-			return rekeyNames(tx)
+			if err := rekeyNames(tx); err != nil {
+				return err
+			}
+			sealed, err = sealPlainTOTP(tx, db.totpKey)
+			return err
 		case v > SchemaVersion:
 			return fmt.Errorf("%w (stamp %d)", ErrSchemaTooNew, v)
 		case v < 0:
@@ -167,6 +194,7 @@ func (db *DB) ensureSchema(serving bool) error {
 		}
 		return stamp(tx, SchemaVersion)
 	})
+	return sealed, err
 }
 
 func stamp(tx *sql.Tx, v int) error {

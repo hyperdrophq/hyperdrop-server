@@ -131,7 +131,7 @@ func (h *handler) totpStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	// pending distinguishes "never started" from "started, never confirmed",
 	// which is what lets a client offer Resume rather than silently restarting.
-	out["pending"] = u.TOTPSecret != "" && !u.TwoFactorEnabled()
+	out["pending"] = u.TOTPStored != "" && !u.TwoFactorEnabled()
 	writeJSON(w, http.StatusOK, out)
 }
 

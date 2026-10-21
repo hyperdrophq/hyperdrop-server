@@ -43,14 +43,14 @@ type User struct {
 	NoEmbed           bool
 	SourceRoots       []string
 	Tokens            []Token
-	TOTPSecret        string     // "" = off
+	TOTPStored        string     // the secret as the row holds it, sealed (totpseal.go); "" = off
 	TOTPConfirmedAt   *time.Time // nil while enrolment is unfinished
 	TOTPLastStep      int64
 	RecoveryCodesLeft int
 }
 
 func (u User) IsAdmin() bool          { return u.Role == RoleAdmin }
-func (u User) TwoFactorEnabled() bool { return u.TOTPSecret != "" && u.TOTPConfirmedAt != nil }
+func (u User) TwoFactorEnabled() bool { return u.TOTPStored != "" && u.TOTPConfirmedAt != nil }
 func (u User) Active(now time.Time) bool {
 	return !u.Disabled && (u.AccountExpiresAt == nil || now.Before(*u.AccountExpiresAt))
 }
@@ -115,7 +115,7 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	}
 	u.CreatedAt = fromNS(created)
 	u.AccountExpiresAt = fromNSPtr(expires)
-	u.TOTPSecret = secret.String
+	u.TOTPStored = secret.String
 	u.TOTPConfirmedAt = fromNSPtr(confirmed)
 	rows, err := tx.Query(`SELECT root FROM user_source_roots WHERE username = ? ORDER BY root`, name)
 	if err != nil {
@@ -616,7 +616,7 @@ func (db *DB) MintTokenIfPasswordIs(name, label, passwordHash, code string, now 
 		if u.PasswordHash != passwordHash {
 			return ErrBadCredentials
 		}
-		if err := checkSecondFactor(tx, &u, code, now); err != nil {
+		if err := db.checkSecondFactor(tx, &u, code, now); err != nil {
 			return err
 		}
 		raw, err = insertToken(tx, name, label, now)

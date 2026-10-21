@@ -93,7 +93,7 @@ func TestRecoveryCodesAreSingleUseAndResettable(t *testing.T) {
 		t.Fatal("disable must be idempotent")
 	}
 	u, _ = db.User("alice")
-	if u.TwoFactorEnabled() || u.RecoveryCodesLeft != 0 || u.TOTPSecret != "" {
+	if u.TwoFactorEnabled() || u.RecoveryCodesLeft != 0 || u.TOTPStored != "" {
 		t.Fatalf("after disable: %+v", u)
 	}
 	if _, err := db.ResetRecoveryCodes("alice"); !errors.Is(err, ErrTOTPOff) {

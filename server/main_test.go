@@ -232,8 +232,8 @@ func TestRunReset2FADisablesAFactorAndReportsAlreadyOff(t *testing.T) {
 	if u, err = db.User("dana"); err != nil {
 		t.Fatal(err)
 	}
-	if u.TwoFactorEnabled() || u.TOTPSecret != "" || u.RecoveryCodesLeft != 0 {
-		t.Fatalf("the factor survived: enabled=%v secret=%q codes=%d", u.TwoFactorEnabled(), u.TOTPSecret, u.RecoveryCodesLeft)
+	if u.TwoFactorEnabled() || u.TOTPStored != "" || u.RecoveryCodesLeft != 0 {
+		t.Fatalf("the factor survived: enabled=%v secret=%q codes=%d", u.TwoFactorEnabled(), u.TOTPStored, u.RecoveryCodesLeft)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
