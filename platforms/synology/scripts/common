@@ -249,15 +249,42 @@ plain_file() {
     [ "$(ls -ld "$1" 2>/dev/null | awk '{print $2}')" = "1" ]
 }
 
-# write_var NAME MODE writes standard input to $VAR/NAME through a new file
-# renamed over it, so a link planted at NAME is replaced, never followed.
-write_var() {
-    tmp=$(mktemp "$VAR/.$1.XXXXXX") || return 1
-    if cat > "$tmp" && chmod "$2" "$tmp" && mv -f "$tmp" "$VAR/$1"; then
+# write_file PATH MODE writes standard input to PATH through a new file in
+# the same directory renamed over it, so a link planted at PATH is replaced,
+# never followed.
+write_file() {
+    tmp=$(mktemp "$(dirname "$1")/.${1##*/}.XXXXXX") || return 1
+    if cat > "$tmp" && chmod "$2" "$tmp" && mv -f "$tmp" "$1"; then
         return 0
     fi
     rm -f "$tmp"
     return 1
+}
+
+# write_var NAME MODE writes standard input to $VAR/NAME through write_file.
+write_var() {
+    write_file "$VAR/$1" "$2"
+}
+
+# write_port_conf makes DSM's port definition for the package list the ports
+# the conf names (5080 and 5443 when it names none), so DSM's firewall rules
+# and port-forward helper see the ports the server listens on. It rewrites
+# the package's copy and the one DSM keeps in services.d (owned by the package
+# user), each only when it is a plain file and its text would change.
+# Best-effort: a path this user cannot write is left as it is and the script
+# goes on. HYPERDROP_TEST_SERVICES_DIR is the test seam for services.d.
+write_port_conf() {
+    http=$(conf_get HYPERDROP_HTTP_ADDR)
+    https=$(conf_get HYPERDROP_HTTPS_ADDR)
+    ports="${http##*:},${https##*:}"
+    [ -n "${http##*:}" ] && [ -n "${https##*:}" ] || ports="5080,5443"
+    text=$(printf '[%s]\ntitle="HyperDrop"\ndesc="Self-hosted file sharing for the HyperDrop apps"\nport_forward="yes"\ndst.ports="%s/tcp"' "$PKG" "$ports")
+    for f in "$TARGET/port_conf/$PKG.sc" "${HYPERDROP_TEST_SERVICES_DIR:-/usr/local/etc/services.d}/$PKG.sc"; do
+        plain_file "$f" || continue
+        [ "$(cat "$f" 2>/dev/null)" = "$text" ] && continue
+        printf '%s\n' "$text" | write_file "$f" 644 2>/dev/null
+    done
+    return 0
 }
 
 # conf_get KEY prints the value KEY has in the conf, without its quotes, and

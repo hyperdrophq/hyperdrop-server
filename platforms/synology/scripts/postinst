@@ -95,5 +95,6 @@ fi
 # as root so they can create the data directory in @appdata). What it wrote
 # must end up READABLE by the service, or its dot-source of the conf aborts
 # the start script.
+write_port_conf
 own_data
 exit 0

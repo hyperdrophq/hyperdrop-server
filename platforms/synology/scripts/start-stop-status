@@ -108,6 +108,7 @@ start)
         fi
         check_data_id
     fi
+    write_port_conf
     # The server's stderr, rotated here, at start. With
     # HYPERDROP_CHANNEL=synology the server logs to data/logs/server.log
     # alone, which it rotates itself, so this file holds only what the Go

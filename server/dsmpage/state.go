@@ -142,6 +142,9 @@ func messagesFor(st statusFile, s State) []Message {
 			add("proxy-no-header", src.Addr+" is set as the proxy address but sends no PROXY header, so its connections fail. Turn on send-proxy-v2 in the proxy, or clear the proxy address.", "proxy-header", nil)
 		}
 	}
+	if s.HTTPPort > 0 && s.HTTPSPort > 0 && (s.HTTPPort != 5080 || s.HTTPSPort != 5443) {
+		add("firewall-ports", fmt.Sprintf("If DSM's firewall is on, allow ports %d and %d for HyperDrop.", s.HTTPPort, s.HTTPSPort), "firewall", nil)
+	}
 	if st.PublicProxy > 0 {
 		add("proxy-public", "Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network.", "proxy-header", nil)
 	}

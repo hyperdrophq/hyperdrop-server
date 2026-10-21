@@ -366,3 +366,21 @@ func TestStateNeedsAnAdmin(t *testing.T) {
 		t.Fatalf("%d", w.Code)
 	}
 }
+
+func TestStateAsksToOpenNonDefaultPortsInTheFirewall(t *testing.T) {
+	custom := strings.Replace(strings.Replace(freeConf, ":5080", ":8080", 1), ":5443", ":8443", 1)
+	r := newStateRig(t, custom)
+	r.run(rigBin)
+	m := r.get().message("firewall-ports")
+	if m == nil {
+		t.Fatal("custom ports owe a firewall message")
+	}
+	if m.Text != "If DSM's firewall is on, allow ports 8080 and 8443 for HyperDrop." || m.Link != docsBase+"firewall" {
+		t.Fatalf("%+v", m)
+	}
+	d := newStateRig(t, freeConf)
+	d.run(rigBin)
+	if d.get().message("firewall-ports") != nil {
+		t.Fatal("the default ports owe no firewall message")
+	}
+}
