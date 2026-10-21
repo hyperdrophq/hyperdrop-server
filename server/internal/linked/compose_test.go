@@ -27,7 +27,7 @@ func composeFixture(t *testing.T) *Roots {
 	mk("share/photos/sub/c.jpg", "ccc")
 	mk("share/photos/#recycle/x", "xxxx")
 	mk("share/doc.txt", "ddddd")
-	r, err := NewRoots(nil, []string{vol})
+	r, err := NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -302,7 +302,7 @@ func TestALinkThroughAHiddenNameIsNeitherListedNorOpened(t *testing.T) {
 	if strings.Join(rels, ",") != "a.txt,plain.txt" {
 		t.Fatalf("listed %v, want a.txt and plain.txt alone", rels)
 	}
-	r, err := NewRoots([]string{src}, nil)
+	r, err := NewRoots([]string{src}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

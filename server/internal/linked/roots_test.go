@@ -27,7 +27,7 @@ func TestScanListsReadableTopLevelDirsWithoutSystemNames(t *testing.T) {
 		os.Mkdir(filepath.Join(vol, d), 0o755)
 	}
 	os.WriteFile(filepath.Join(vol, "vdsm_repo.conf"), []byte("x"), 0o644)
-	r, err := NewRoots(nil, []string{vol})
+	r, err := NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,10 +45,10 @@ func TestFixedRootsAreNamedByBaseAndDuplicatesRefused(t *testing.T) {
 	b := filepath.Join(t.TempDir(), "media")
 	os.Mkdir(a, 0o755)
 	os.Mkdir(b, 0o755)
-	if _, err := NewRoots([]string{a, b}, nil); err == nil {
+	if _, err := NewRoots([]string{a, b}, nil, nil); err == nil {
 		t.Fatal("two roots named media were accepted")
 	}
-	r, err := NewRoots([]string{a}, nil)
+	r, err := NewRoots([]string{a}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestFixedRootsAreNamedByBaseAndDuplicatesRefused(t *testing.T) {
 func TestListIsCachedForAMinute(t *testing.T) {
 	vol := t.TempDir()
 	os.Mkdir(filepath.Join(vol, "a"), 0o755)
-	r, _ := NewRoots(nil, []string{vol})
+	r, _ := NewRoots(nil, []string{vol}, nil)
 	now := time.Unix(1000, 0)
 	r.Now = func() time.Time { return now }
 	if len(r.List()) != 1 {
@@ -82,7 +82,7 @@ func TestResolveAndOpenStayInsideTheRoot(t *testing.T) {
 	os.MkdirAll(filepath.Join(vol, "homes", "alice"), 0o755)
 	os.WriteFile(filepath.Join(vol, "homes", "alice", "secret"), []byte("s"), 0o644)
 	os.Symlink(filepath.Join(vol, "homes"), filepath.Join(vol, "photo", "escape"))
-	r, _ := NewRoots(nil, []string{vol})
+	r, _ := NewRoots(nil, []string{vol}, nil)
 
 	root, sub, err := r.Resolve("photo/2024")
 	if err != nil || root.Name != "photo" || sub != "2024" {
@@ -150,4 +150,84 @@ func TestValidHide(t *testing.T) {
 			t.Errorf("ValidHide(%q) = %v, want %v", rel, got, want)
 		}
 	}
+}
+
+func TestRootsNeverListTheDataFolder(t *testing.T) {
+	names := func(r *Roots) []string {
+		var out []string
+		for _, root := range r.List() {
+			out = append(out, root.Name)
+		}
+		return out
+	}
+	scan := t.TempDir()
+	data := filepath.Join(scan, "HyperDrop")
+	photos := filepath.Join(scan, "Photos")
+	os.Mkdir(photos, 0o755)
+	os.Mkdir(data, 0o755)
+	os.WriteFile(filepath.Join(data, "hyperdrop.db"), []byte("x"), 0o600)
+
+	t.Run("scanned", func(t *testing.T) {
+		r, err := NewRoots(nil, []string{scan}, []string{data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(r); len(got) != 1 || got[0] != "Photos" {
+			t.Fatalf("roots = %v, want [Photos]", got)
+		}
+		if _, _, err := r.Resolve("HyperDrop/hyperdrop.db"); !errors.Is(err, ErrNoRoot) {
+			t.Fatalf("Resolve into the data folder = %v, want ErrNoRoot", err)
+		}
+		if _, _, err := r.Open("HyperDrop/hyperdrop.db"); err == nil {
+			t.Fatal("Open reached the data folder")
+		}
+	})
+	t.Run("fixed root equal to it", func(t *testing.T) {
+		r, _ := NewRoots([]string{data, photos}, nil, []string{data})
+		if got := names(r); len(got) != 1 || got[0] != "Photos" {
+			t.Fatalf("roots = %v, want [Photos]", got)
+		}
+	})
+	t.Run("symlinked spelling", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(data, link); err != nil {
+			t.Skip(err)
+		}
+		r, _ := NewRoots([]string{link}, nil, []string{data})
+		if got := names(r); len(got) != 0 {
+			t.Fatalf("symlinked data folder listed: %v", got)
+		}
+		r, _ = NewRoots([]string{data}, nil, []string{link})
+		if got := names(r); len(got) != 0 {
+			t.Fatalf("data folder listed through an excluded symlink: %v", got)
+		}
+		r, _ = NewRoots([]string{photos}, nil, []string{link})
+		if got := names(r); len(got) != 1 {
+			t.Fatalf("roots = %v, want [Photos]", got)
+		}
+	})
+	t.Run("root containing it", func(t *testing.T) {
+		r, _ := NewRoots([]string{scan}, nil, []string{data})
+		if got := names(r); len(got) != 0 {
+			t.Fatalf("an ancestor of the data folder was listed: %v", got)
+		}
+	})
+	t.Run("root inside it", func(t *testing.T) {
+		inner := filepath.Join(data, "shares")
+		os.Mkdir(inner, 0o755)
+		r, _ := NewRoots([]string{inner}, nil, []string{data})
+		if got := names(r); len(got) != 0 {
+			t.Fatalf("a folder inside the data folder was listed: %v", got)
+		}
+	})
+	t.Run("FromEnv reads HYPERDROP_DATA", func(t *testing.T) {
+		env := map[string]string{"HYPERDROP_LINKED_SCAN": scan, "HYPERDROP_DATA": data}
+		r, err := FromEnv(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(r); len(got) != 1 || got[0] != "Photos" {
+			t.Fatalf("roots = %v, want [Photos]", got)
+		}
+	})
 }

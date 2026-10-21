@@ -20,7 +20,7 @@ func testRoots(t *testing.T, files map[string]string) *Roots {
 			t.Fatal(err)
 		}
 	}
-	r, err := NewRoots(nil, []string{vol})
+	r, err := NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

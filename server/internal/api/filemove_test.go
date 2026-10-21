@@ -180,7 +180,7 @@ func TestMoveFileRespectsTheSource(t *testing.T) {
 // recognise them, or the app's backfill of tiles answers 404 for every one.
 func TestThumbAcceptsALinkedEntry(t *testing.T) {
 	vol := seedLinkedVolume(t)
-	roots, err := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

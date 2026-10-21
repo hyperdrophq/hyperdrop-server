@@ -31,7 +31,7 @@ func TestHealthReportsSourcesOnlyWithARoot(t *testing.T) {
 	}
 	// A volume that holds no folder yet is scanned and answers no root,
 	// which is the same answer as a server configured with none.
-	empty, err := linked.NewRoots(nil, []string{t.TempDir()})
+	empty, err := linked.NewRoots(nil, []string{t.TempDir()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

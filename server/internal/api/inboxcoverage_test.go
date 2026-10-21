@@ -120,7 +120,7 @@ func TestAnInboxIsHiddenOnEveryPublicReadRoute(t *testing.T) {
 	// server roots gate every serve, so a linked probe cannot be added to a
 	// running handler.
 	vol := seedLinkedVolume(t)
-	roots, err := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
