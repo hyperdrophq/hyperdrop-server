@@ -200,8 +200,8 @@ cannot hold a connection open indefinitely.
 **Signatures.** Every official server binary has a release signature: a five-line text file
 
 ```
-hyperdrop-server-signature 2
-version 1.4.0
+hyperdrop-server-signature 3
+version 1.0.0
 arch amd64
 sha256 <64 lowercase hex of the uncompressed binary>
 signature <base64 Ed25519 signature over the first four lines and a newline>

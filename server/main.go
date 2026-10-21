@@ -62,7 +62,7 @@ import (
 	"hyperdrop/server/internal/updatesig"
 )
 
-const version = "1.4.0"
+const version = "1.0.0"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or

@@ -18,11 +18,11 @@ var (
 	vectorRaw  = []byte("hyperdrop test binary\n")
 )
 
-const vectorFile = "hyperdrop-server-signature 2\n" +
+const vectorFile = "hyperdrop-server-signature 3\n" +
 	"version 1.0.0\n" +
 	"arch amd64\n" +
 	"sha256 702689a4f1fefb4715e4314fc922f035ab121586a74c39cb17c85279940bfab6\n" +
-	"signature KHfHWVJ4Mnf/U0F4KxRydCzH23sqO5ZHMIcc3Mrp+T78et2p6X+YhVdOfRem01hIynEkPztq5KsoO2CJFMuoCQ==\n"
+	"signature /wYtAQ2eBbHRiADUZ2CfpPAbzrhQaiFHzvgnLRTKE7Zk9+xo4GN83YvaLgnN4JpWZE0Cj8s48Wm3uHq4BT+OAQ==\n"
 
 func TestTheVectorIsStable(t *testing.T) {
 	got, err := Sign(ed25519.NewKeyFromSeed(vectorSeed), "1.0.0", "amd64", vectorRaw)

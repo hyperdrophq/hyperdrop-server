@@ -14,11 +14,11 @@ import (
 // byte for byte.
 const (
 	vectorKey  = "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw="
-	vectorFile = "hyperdrop-server-signature 2\n" +
+	vectorFile = "hyperdrop-server-signature 3\n" +
 		"version 1.0.0\n" +
 		"arch amd64\n" +
 		"sha256 702689a4f1fefb4715e4314fc922f035ab121586a74c39cb17c85279940bfab6\n" +
-		"signature KHfHWVJ4Mnf/U0F4KxRydCzH23sqO5ZHMIcc3Mrp+T78et2p6X+YhVdOfRem01hIynEkPztq5KsoO2CJFMuoCQ==\n"
+		"signature /wYtAQ2eBbHRiADUZ2CfpPAbzrhQaiFHzvgnLRTKE7Zk9+xo4GN83YvaLgnN4JpWZE0Cj8s48Wm3uHq4BT+OAQ==\n"
 )
 
 var vectorRaw = []byte("hyperdrop test binary\n")
@@ -53,9 +53,9 @@ func TestEveryMismatchIsRefused(t *testing.T) {
 		"edited arch":  verify(strings.Replace(vectorFile, "arch amd64", "arch arm64", 1), vectorRaw, "arm64", "0.9.0"),
 		"edited ver":   verify(strings.Replace(vectorFile, "version 1.0.0", "version 9.9.9", 1), vectorRaw, "amd64", "0.9.0"),
 		"extra line":   verify(vectorFile+"x\n", vectorRaw, "amd64", "0.9.0"),
-		"garbled":      verify("hyperdrop-server-signature 2\nnonsense\n", vectorRaw, "amd64", "0.9.0"),
-		"wrong header": verify(strings.Replace(vectorFile, "signature 2", "signature 3", 1), vectorRaw, "amd64", "0.9.0"),
-		"retired line": verify(strings.Replace(vectorFile, "signature 2", "signature 1", 1), vectorRaw, "amd64", "0.9.0"),
+		"garbled":      verify("hyperdrop-server-signature 3\nnonsense\n", vectorRaw, "amd64", "0.9.0"),
+		"wrong header": verify(strings.Replace(vectorFile, "signature 3", "signature 4", 1), vectorRaw, "amd64", "0.9.0"),
+		"retired line": verify(strings.Replace(vectorFile, "signature 3", "signature 2", 1), vectorRaw, "amd64", "0.9.0"),
 	}
 	for name, err := range cases {
 		if err == nil {

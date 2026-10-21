@@ -26,7 +26,7 @@ var otherKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
 // signature is a signature file in core/serversig's format.
 func signature(key ed25519.PrivateKey, version, arch string, raw []byte) []byte {
 	sum := sha256.Sum256(raw)
-	st := "hyperdrop-server-signature 2\nversion " + version + "\narch " + arch + "\nsha256 " + hex.EncodeToString(sum[:]) + "\n"
+	st := "hyperdrop-server-signature 3\nversion " + version + "\narch " + arch + "\nsha256 " + hex.EncodeToString(sum[:]) + "\n"
 	return []byte(st + "signature " + base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(st))) + "\n")
 }
 
