@@ -1,8 +1,12 @@
 package api
 
 import (
+	"net/http"
+	"strconv"
 	"sync"
 	"time"
+
+	"hyperdrop/server/internal/metadb"
 )
 
 // Per-account throttle on share CREATION. Uploads are deliberately not
@@ -84,4 +88,19 @@ func (l *createLimiter) pruneLocked(now time.Time) {
 			delete(l.byUser, user)
 		}
 	}
+}
+
+// allowCreate spends one of u's creation tokens, or answers 429 rate-limited
+// with a Retry-After and reports false. An admin is exempt: they own the box.
+func (h *handler) allowCreate(w http.ResponseWriter, u metadb.User) bool {
+	if u.IsAdmin() || h.limits.create == nil {
+		return true
+	}
+	retry, ok := h.limits.create.allow(u.Username, time.Now())
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
+		writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
+			"too many shares created just now, wait a moment and try again")
+	}
+	return ok
 }

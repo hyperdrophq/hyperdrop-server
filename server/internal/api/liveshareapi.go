@@ -144,6 +144,12 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// A fresh live share draws on the same per-account creation budget as a
+	// stored one; a resume above re-registers a share the account already
+	// had and costs nothing.
+	if !h.allowCreate(w, u) {
+		return
+	}
 	hash, ok := hashPassword(w, req.Password)
 	if !ok {
 		return

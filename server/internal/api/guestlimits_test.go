@@ -211,3 +211,39 @@ func TestQuotaMessageStillNamesTheirOwnLimit(t *testing.T) {
 		t.Fatalf("quota error should describe their own limit: %q", e.Error)
 	}
 }
+
+// A live share draws on the same per-account creation budget: the open-share
+// cap stops at three at once, and this stops a create-and-stop loop.
+func TestLiveShareCreateRateLimitPerUser(t *testing.T) {
+	h, um, _ := newMultiUserAPI(t)
+	aliceTok := seedUser(t, um, "alice")
+	for i := 0; i < createBurst; i++ {
+		sh := createLiveShare(t, h, aliceTok, liveShareCreateBodyOne)
+		if rec := doReq(t, h, "DELETE", "/api/live-share/"+sh.ID, aliceTok, ""); rec.Code != http.StatusOK {
+			t.Fatalf("stop live share %d → %d: %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := doReq(t, h, "POST", "/api/live-share", aliceTok, liveShareCreateBodyOne)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over the burst → %d, want 429 (%s)", rec.Code, rec.Body)
+	}
+	var e struct{ Error, Code string }
+	unmarshal(t, rec, &e)
+	if e.Code != "rate-limited" {
+		t.Fatalf("code = %q, want rate-limited", e.Code)
+	}
+	if n, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || n < 1 {
+		t.Fatalf("Retry-After = %q", rec.Header().Get("Retry-After"))
+	}
+	// The budget is the account's, stored and live alike.
+	if rec := doReq(t, h, "POST", "/api/shares", aliceTok, `{}`); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("a stored share past the shared budget → %d, want 429", rec.Code)
+	}
+	// The admin is exempt.
+	for i := 0; i < createBurst+5; i++ {
+		sh := createLiveShare(t, h, testToken, liveShareCreateBodyOne)
+		if rec := doReq(t, h, "DELETE", "/api/live-share/"+sh.ID, testToken, ""); rec.Code != http.StatusOK {
+			t.Fatalf("admin stop %d → %d", i, rec.Code)
+		}
+	}
+}
