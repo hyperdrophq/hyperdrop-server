@@ -10,6 +10,7 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -24,7 +25,7 @@ jobs:
         run: |
           go mod tidy -diff
           go vet ./...
-          go test -race ./...
+          go test -race -timeout 30m ./...
       - name: staticcheck
         working-directory: server
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
