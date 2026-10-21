@@ -453,12 +453,33 @@ func runLogs(dataDir string, args []string) int {
 
 // runResetAdmin puts an administrator named by HYPERDROP_ADMIN_USER (empty:
 // the sole existing admin, or the default name on an empty volume) on the
-// volume with the password from HYPERDROP_ADMIN_PASSWORD. Every device token
-// of that account is revoked with it: they were minted under the password
-// being replaced.
-func runResetAdmin(dataDir, name, password string) int {
+// volume with the password held in the seed file HYPERDROP_ADMIN_PASSWORD_FILE
+// names, byte for byte. The file is removed once read, whatever the outcome,
+// so the password neither sits on disk after the command nor ever passes
+// through an environment or an argv another process could read. Every device
+// token of that account is revoked with it: they were minted under the
+// password being replaced.
+func runResetAdmin(dataDir, name, seed string) int {
+	if seed == "" {
+		fmt.Fprintln(os.Stderr, "resetadmin: HYPERDROP_ADMIN_PASSWORD_FILE is not set")
+		return 2
+	}
+	b, err := os.ReadFile(seed)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "resetadmin: no password seed at %s\n", seed)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "resetadmin:", err)
+		return 1
+	}
+	if err := os.Remove(seed); err != nil {
+		fmt.Fprintln(os.Stderr, "resetadmin: removing the password seed:", err)
+		return 1
+	}
+	password := string(b)
 	if password == "" {
-		fmt.Fprintln(os.Stderr, "resetadmin: HYPERDROP_ADMIN_PASSWORD is not set")
+		fmt.Fprintf(os.Stderr, "resetadmin: the password seed %s is empty\n", seed)
 		return 2
 	}
 	db, err := metadb.OpenAsIs(dataDir)
@@ -555,8 +576,8 @@ func main() {
 			// is refused while the old server is still serving.
 			os.Exit(runCheck("checkschema", dataDir, false))
 		case "resetadmin":
-			// Sets the admin account's password from
-			// HYPERDROP_ADMIN_PASSWORD.
+			// Sets the admin account's password from the seed file
+			// HYPERDROP_ADMIN_PASSWORD_FILE names, and removes the file.
 			//
 			// The recovery path for a data volume that outlived the password
 			// that created it: EnsureAdmin only seeds on a FIRST boot, so
@@ -566,7 +587,7 @@ func main() {
 			// over SSH, which is strictly more authority than the admin
 			// account it resets, so it grants nothing new. It deliberately
 			// keeps every share: only the password changes.
-			os.Exit(runResetAdmin(dataDir, os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD")))
+			os.Exit(runResetAdmin(dataDir, os.Getenv("HYPERDROP_ADMIN_USER"), os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")))
 		case "admins":
 			// Prints the username of every administrator on the data volume,
 			// one per line. The provisioner, the installer's preflight and

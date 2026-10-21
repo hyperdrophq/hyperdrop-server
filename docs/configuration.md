@@ -45,8 +45,8 @@ otherwise.
 | `HYPERDROP_HTTP_ADDR` | The plain-HTTP listen address: the ACME HTTP-01 challenge, `/api/health`, `/.well-known/hyperdrop-names` and a redirect to HTTPS in HTTPS mode; the whole server in development mode. | `:80` |
 | `HYPERDROP_HTTPS_ADDR` | The HTTPS listen address. Change both addresses only when the host already owns 80 and 443 (a Synology's own web server, say); the public ports at the router stay 80 and 443. | `:443` |
 | `HYPERDROP_ADMIN_USER` | The first administrator's username, used on the first boot of a volume that has no administrator (3 to 32 of `a-z 0-9 . _ -`; anything else refuses to start). Ignored once any administrator exists. For the `resetadmin` subcommand it names the administrator to reset (or a new one to create beside the existing ones); empty there means the sole administrator. | `admin` |
-| `HYPERDROP_ADMIN_PASSWORD` | The first administrator's password, read on the first boot of a volume with no administrator, for a server started by hand or in a container. A volume with no administrator and no password refuses to start. Removed from the process environment after the first-boot check, whether or not it was used. Also the password the `resetadmin` subcommand sets. | unset |
-| `HYPERDROP_ADMIN_PASSWORD_FILE` | A file holding that password, read in its place when the file exists. The installer and the Synology package use it so the password never enters a unit file or the server's environment. The server removes the file once the volume has an administrator, whether it created one from the file or found one already there (the log then says the seed was ignored). Only a volume with no administrator fails to boot on a seed it cannot read. | unset |
+| `HYPERDROP_ADMIN_PASSWORD` | The first administrator's password, read on the first boot of a volume with no administrator, for a server started by hand or in a container. A volume with no administrator and no password refuses to start. Removed from the process environment after the first-boot check, whether or not it was used. The `resetadmin` subcommand does not read it. | unset |
+| `HYPERDROP_ADMIN_PASSWORD_FILE` | A file holding that password, read in its place when the file exists. The installer and the Synology package use it so the password never enters a unit file or the server's environment. The server removes the file once the volume has an administrator, whether it created one from the file or found one already there (the log then says the seed was ignored). Only a volume with no administrator fails to boot on a seed it cannot read. The `resetadmin` subcommand reads the password it sets from this file too, byte for byte, and removes it. | unset |
 | `HYPERDROP_DISK_RESERVE` | Percent of the disk kept free for the system, 0 to 90 (anything else refuses to start). The reserve is the larger of this percentage and 1 GiB on a disk over 4 GiB. An upload that would dip into it is refused `507 no-space`. `0` turns the reserve off. | `10` |
 | `HYPERDROP_ABANDONED_UPLOAD_TTL` | How long after its last byte an interrupted upload is abandoned: its staged part and its pending file entry are removed, and a share left with nothing goes with them. A Go duration (`45m`, `12h`); an unparseable or non-positive value is ignored, so a typo cannot turn the sweep off. | `3h` |
 | `HYPERDROP_LIVE_SHARE_GRACE` | How long a live share outlives its sharer's connection before its links stop answering. A Go duration; an unparseable or non-positive value is ignored. | `5m` |
@@ -95,7 +95,7 @@ database alone opens no sealed value (see [`docs/security.md`](security.md#what-
 | `backups/hyperdrop-<UTC time>.db` | A copy of the database (`VACUUM INTO`) taken once a day by the housekeeping pass and before an update over the API; the newest three are kept. A database that fails its integrity check at boot is moved aside and the newest backup that passes is restored. |
 | `recovered.json` | Present for a week after a boot restored the database from a backup; `GET /api/usage` reports it as `db-recovered`. |
 | `update/` | Where a staged binary waits for the root updater (the Linux install sets `HYPERDROP_UPDATE_DIR` to it). |
-| `admin-password.seed` | The installer's one-shot admin password seed, removed by the first boot. |
+| `admin-password.seed` | The installer's one-shot admin password seed, removed by the first boot or by `resetadmin`. |
 | `import-parts/` | A bulk import's staging; nothing in this server writes it, and the housekeeping pass removes what is older than 24 hours. |
 
 **Schema.** A volume is served only at the schema stamp this binary knows (`metadb.SchemaVersion`).
@@ -126,7 +126,7 @@ controls.
 | `checkschema` | Opens the volume as it is (no recovery pass, nothing sealed) and runs the integrity check. Exit 0: this binary can serve it; 3: the volume is newer than this binary; 1: anything else. The installer runs it with the new binary before replacing a running server. In an empty directory it creates an empty database. |
 | `checkdb` | The same check, printing `ok` on success. |
 | `admins` | Prints each administrator's username, one per line; prints nothing and creates nothing when there is no database. |
-| `resetadmin` | Sets the password of the administrator `HYPERDROP_ADMIN_USER` names (or the sole administrator) to `HYPERDROP_ADMIN_PASSWORD`, creating that administrator when the name is new, and signs out every device of that account. Shares are kept. |
+| `resetadmin` | Sets the password of the administrator `HYPERDROP_ADMIN_USER` names (or the sole administrator) to the contents of the file `HYPERDROP_ADMIN_PASSWORD_FILE` names, which it removes once read, creating that administrator when the name is new, and signs out every device of that account. Shares are kept. |
 | `reset2fa <account>` | Clears the account's second factor and recovery codes. Run it with the service stopped. Prints `RESET2FA-DONE` or `RESET2FA-ALREADY-OFF`; exit 4 for an unknown account. |
 | `logs [--tail N]` | Prints the last N lines (default 2000, at most 5000) of the server's log across its rotated files. |
 | `verify-update <binary> <signature>` | Exits 0 only when the signature is a trusted release key's, names this binary's bytes and this host's architecture, and is not older than the running version (see [`docs/security.md`](security.md#updates)). |
@@ -171,8 +171,9 @@ It installs:
 On a volume with no administrator the admin password is written to
 `/var/lib/hyperdrop/admin-password.seed` (0600, by the service account), which the first boot
 reads and removes. The provisioner refuses to run over a server that already has an administrator
-unless `HYPERDROP_RESET_ADMIN=1` asks it to reset that administrator's password
-(`HYPERDROP_RESET_DOMAIN=1` alongside also forgets the stored domain, so `HYPERDROP_DOMAIN` applies
+unless `HYPERDROP_RESET_ADMIN=1` asks it to reset that administrator's password, which it does
+by writing the same seed file and running `resetadmin` with `HYPERDROP_ADMIN_PASSWORD_FILE` naming
+it (`HYPERDROP_RESET_DOMAIN=1` alongside also forgets the stored domain, so `HYPERDROP_DOMAIN` applies
 again). `HYPERDROP_UNINSTALL=1` removes the service, the updater and the binary;
 `HYPERDROP_PURGE=1` with it also removes the data and the `hyperdrop` user. These and
 `HYPERDROP_BIN_SHA256` (the expected hash of the uploaded binary) are the provisioner's inputs;

@@ -14,7 +14,10 @@
 #                             the server as a one-shot seed file in the data
 #                             directory (HYPERDROP_ADMIN_PASSWORD_FILE), which
 #                             the first boot reads and removes; an existing
-#                             admin always wins. Never written to server.env.
+#                             admin always wins, except under
+#                             HYPERDROP_RESET_ADMIN=1, where resetadmin reads
+#                             and removes the same seed. Never written to
+#                             server.env.
 #   HYPERDROP_ADMIN_USER  optional: the first admin's username (3-32 of
 #                             a-z 0-9 . _ -); empty means "admin". With
 #                             HYPERDROP_RESET_ADMIN=1 it names the admin to
@@ -78,8 +81,8 @@ CONF_DIR=/etc/hyperdrop
 ENV_FILE="$CONF_DIR/server.env"
 UNIT=/etc/systemd/system/hyperdrop.service
 SVC_USER=hyperdrop
-# The first admin's password, seeded once: written by the service account,
-# read and removed by the server's first boot.
+# The admin password's seed file: written by the service account and read and
+# removed by the server's first boot or by resetadmin.
 SEED="$DATA_DIR/admin-password.seed"
 
 # as_svc CMD... runs CMD as the service account whenever that account owns the
@@ -107,6 +110,15 @@ as_svc() {
 fail() {
     echo "HYPERDROP-FAIL:$1" >&2
     exit 1
+}
+
+# write_seed writes the admin password to $SEED byte for byte, as the service
+# account and 0600, through stdin so it never appears in an argv.
+write_seed() {
+    # shellcheck disable=SC2016 # $1 is the inner shell's
+    printf '%s' "$admin_password" |
+        as_svc sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$SEED" ||
+        fail "could not write the admin password seed"
 }
 
 # ---------------------------------------------------------------- uninstall
@@ -151,8 +163,8 @@ fi
 echo "HYPERDROP-STEP:1:preflight"
 [ "$(id -u)" = "0" ] || fail "must run as root"
 [ -n "${HYPERDROP_ADMIN_PASSWORD:-}" ] || fail "HYPERDROP_ADMIN_PASSWORD not set"
-# The password goes only where it is needed, the seed file or resetadmin,
-# and leaves the environment every other command here inherits.
+# The password goes only into the seed file, and leaves the environment every
+# command here inherits.
 admin_password=$HYPERDROP_ADMIN_PASSWORD
 unset HYPERDROP_ADMIN_PASSWORD
 [ -f "$BIN_GZ" ] || fail "server binary missing at $BIN_GZ"
@@ -306,14 +318,13 @@ fi
 # starts, so no window exists where the old password still works.
 if has_admin && [ "${HYPERDROP_RESET_ADMIN:-}" = "1" ]; then
     echo "resetting the existing admin password"
-    # Exported in a subshell rather than passed through env, whose argv
-    # every local user can read.
-    (
-        HYPERDROP_DATA="$DATA_DIR"
-        HYPERDROP_ADMIN_PASSWORD="$admin_password"
-        export HYPERDROP_DATA HYPERDROP_ADMIN_PASSWORD
-        as_svc "$BIN" resetadmin
-    ) || fail "admin-reset"
+    # resetadmin reads the seed and removes it, so the password is never in
+    # an argv or an environment another local process could read.
+    write_seed
+    if ! as_svc env HYPERDROP_DATA="$DATA_DIR" HYPERDROP_ADMIN_PASSWORD_FILE="$SEED" "$BIN" resetadmin; then
+        as_svc rm -f "$SEED"
+        fail "admin-reset"
+    fi
     # A reset that takes a new domain forgets the stored one and any free
     # name: the server persists both and the stored domain outranks
     # HYPERDROP_DOMAIN at boot, so without this the box keeps its old name.
@@ -386,10 +397,7 @@ as_svc mkdir -p "$UPDATE_DIR"
 # with an admin already gets no seed (has_admin refused it in preflight, or
 # resetadmin just set the password).
 if ! has_admin; then
-    # shellcheck disable=SC2016 # $1 is the inner shell's
-    printf '%s' "$admin_password" |
-        as_svc sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$SEED" ||
-        fail "could not write the admin password seed"
+    write_seed
 fi
 
 # Soft Go memory ceiling, sized to the box: 60% of MemTotal with a 128 MiB

@@ -940,18 +940,27 @@ func TestTheAdminPasswordTravelsOnlyAsTheSeedFile(t *testing.T) {
 	if !strings.Contains(Script, "unset HYPERDROP_ADMIN_PASSWORD") {
 		t.Error("the password stays in the environment every command inherits")
 	}
-	seed := strings.Index(Script, `as_svc sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$SEED"`)
+	seed := strings.Index(Script, "if ! has_admin; then\n    write_seed\nfi\n")
 	owned := strings.Index(Script, `chown -R "$svc_user" "$DATA_DIR"`)
 	restart := strings.Index(Script, "systemctl restart hyperdrop || fail")
 	if seed < 0 || owned < 0 || restart < 0 || seed < owned || seed > restart {
 		t.Fatalf("the seed must be written by the service account after the data directory is its own and before the restart (seed %d, chown %d, restart %d)", seed, owned, restart)
 	}
+	// A reset hands resetadmin the same seed, written before it runs, and
+	// never the password itself.
+	write := strings.Index(Script, "    write_seed\n    if ! as_svc env HYPERDROP_DATA=\"$DATA_DIR\" HYPERDROP_ADMIN_PASSWORD_FILE=\"$SEED\" \"$BIN\" resetadmin; then\n")
+	if write < 0 {
+		t.Error("a reset does not write the seed and name it to resetadmin")
+	}
+	if strings.Contains(Script, `HYPERDROP_ADMIN_PASSWORD="$admin_password"`) {
+		t.Error("the password reaches a command's environment")
+	}
 	// The write itself: exactly the bytes, 0600, whatever the password holds.
-	fn := shellFunction(t, "as_svc")
+	fn := shellFunction(t, "as_svc") + shellFunction(t, "fail") + shellFunction(t, "write_seed")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "admin-password.seed")
 	for _, pw := range []string{"plain", `a\b"c $x` + "`y` ", "it's", "trailing\n", "Zx9!@#%^&*()-_=+[]{};:,.<>/?|~"} {
-		cmd := exec.Command("sh", "-c", fn+`printf '%s' "$1" | as_svc sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$2"`, "sh", pw, path)
+		cmd := exec.Command("sh", "-c", fn+`admin_password=$1 SEED=$2; write_seed`, "sh", pw, path)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
@@ -1038,7 +1047,7 @@ func TestOperatorCommandsRunAsTheServiceAccount(t *testing.T) {
 	for _, want := range []string{
 		`as_svc env HYPERDROP_DATA="$DATA_DIR" "$BIN" admins`,
 		`as_svc env HYPERDROP_DATA="$DATA_DIR" "$BIN" checkschema`,
-		`as_svc "$BIN" resetadmin`,
+		`as_svc env HYPERDROP_DATA="$DATA_DIR" HYPERDROP_ADMIN_PASSWORD_FILE="$SEED" "$BIN" resetadmin`,
 		`as_svc mkdir -p "$UPDATE_DIR"`,
 	} {
 		if !strings.Contains(Script, want) {

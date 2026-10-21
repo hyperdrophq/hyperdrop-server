@@ -78,8 +78,16 @@ func TestRunResetAdminSetsThePassword(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if code := runResetAdmin(dir, "", "second-password"); code != 0 {
+	seed := filepath.Join(t.TempDir(), "admin-password.seed")
+	if err := os.WriteFile(seed, []byte("second-password"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runResetAdmin(dir, "", seed); code != 0 {
 		t.Fatalf("resetadmin exit = %d, want 0", code)
+	}
+	// The seed is gone once read: the password does not outlive the command.
+	if _, err := os.Lstat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the seed is still on disk: %v", err)
 	}
 	db, err = metadb.Open(dir)
 	if err != nil {
@@ -96,11 +104,26 @@ func TestRunResetAdminSetsThePassword(t *testing.T) {
 	}
 }
 
-// An empty password is refused before the volume is opened at all, so a
-// mis-configured unit cannot blank an administrator.
+// No seed, a missing seed and an empty one are each refused before the
+// volume is opened at all, so a mis-configured run cannot blank an
+// administrator.
 func TestRunResetAdminRefusesAnEmptyPassword(t *testing.T) {
-	if code := runResetAdmin(t.TempDir(), "", ""); code != 2 {
-		t.Fatalf("exit = %d, want 2", code)
+	empty := filepath.Join(t.TempDir(), "empty.seed")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, seed := range map[string]string{
+		"no seed named":  "",
+		"a missing seed": filepath.Join(t.TempDir(), "absent.seed"),
+		"an empty seed":  empty,
+	} {
+		dir := t.TempDir()
+		if code := runResetAdmin(dir, "", seed); code != 2 {
+			t.Errorf("%s: exit = %d, want 2", name, code)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, metadb.FileName)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: the volume was opened: %v", name, err)
+		}
 	}
 }
 
