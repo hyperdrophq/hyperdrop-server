@@ -738,6 +738,8 @@ func main() {
 	// downtime per restart on a big volume. A pass that finds nothing to do
 	// logs nothing, so an idle server stays silent in the journal.
 	missingFiles := new(atomic.Int64)
+	status := newStatusWriter(os.Getenv("HYPERDROP_STATUS_FILE"))
+	status.Set(Status{Version: version, StartedAt: time.Now().Unix()})
 	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir, MissingFiles: missingFiles}
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
@@ -745,8 +747,13 @@ func main() {
 	startHousekeeping := func() {
 		go func() {
 			for {
-				for _, line := range pass.Run().Lines() {
+				res := pass.Run()
+				for _, line := range res.Lines() {
 					log.Print(line)
+				}
+				if res.MissingChecked {
+					n := int(missingFiles.Load())
+					status.Update(func(s *Status) { s.MissingFiles = n })
 				}
 				time.Sleep(housekeep.Interval)
 			}
@@ -950,6 +957,8 @@ func main() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, store.ServerID(), dom)
+			reachable := reachableFrom(dom.Ports())
+			status.Update(func(s *Status) { s.Reachable = reachable })
 		}
 	}
 
@@ -1072,7 +1081,7 @@ func main() {
 	// The PROXY header precedes the TLS ClientHello, so the proxy listener
 	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
 	// (proxyproto.go says why).
-	tcpLn, err := net.Listen("tcp", bc.HTTPSAddr)
+	tcpLn, err := listenRecording(status, bc.HTTPSAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
 	}
@@ -1080,7 +1089,7 @@ func main() {
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
 	// Bound here rather than by ListenAndServe so both ports accept before
 	// the first port check asks the names service to dial them.
-	httpLn, err := net.Listen("tcp", bc.HTTPAddr)
+	httpLn, err := listenRecording(status, bc.HTTPAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
 	}
