@@ -144,6 +144,11 @@ type Deployment struct {
 	// MissingFiles, when set, holds the housekeeping pass's latest count of
 	// stored files missing from disk; /api/health reports it.
 	MissingFiles *atomic.Int64
+	// ProxyHeaders, when set, answers the HTTPS listener's current record of
+	// connections failing on the PROXY header: the private sources, most
+	// recently seen first, and how many came from public addresses. The
+	// health verdict reports it.
+	ProxyHeaders func() (private []ProxyHeaderSource, publicCount int)
 	// UpdateDir is where POST /api/server/update writes the binary a
 	// root-owned systemd path unit then installs. Empty disables the route and
 	// makes /api/health report no updateOverAPI, which is what a server

@@ -112,8 +112,9 @@ type bootConfig struct {
 	AbandonedWindow time.Duration
 	// TrustedProxies (HYPERDROP_TRUSTED_PROXIES, comma-separated addresses
 	// and CIDR prefixes) are the peers whose PROXY header the HTTPS listener
-	// requires and believes; empty turns PROXY protocol off. Nothing is
-	// trusted implicitly, loopback included. See proxyproto.go.
+	// requires and believes; empty lists none, so every peer's header is
+	// refused. Nothing is trusted implicitly, loopback included. See
+	// proxyproto.go.
 	TrustedProxies []netip.Prefix
 	// NamesURL (HYPERDROP_NAMES_URL) is the free-name service this server
 	// talks to; unset is the HyperDrop service (ddns.ParseBaseURL).
@@ -740,6 +741,16 @@ func main() {
 	missingFiles := new(atomic.Int64)
 	status := newStatusWriter(os.Getenv("HYPERDROP_STATUS_FILE"))
 	status.Set(Status{Version: version, StartedAt: time.Now().Unix()})
+	// The HTTPS listener's record of connections failing on the PROXY
+	// header, kept in the status file and the health verdict.
+	proxyHeaders := newProxyWatch(func(private []ProxySource, public int) {
+		status.Update(func(s *Status) { s.ProxySources, s.PublicProxy = private, public })
+	})
+	go func() {
+		for range time.Tick(time.Minute) {
+			proxyHeaders.Tick()
+		}
+	}()
 	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir, MissingFiles: missingFiles}
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
@@ -852,10 +863,18 @@ func main() {
 	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:      dataDir,
 		MissingFiles: missingFiles,
-		UpdateDir:    updateDir,
-		Channel:      os.Getenv("HYPERDROP_CHANNEL"),
-		LocalPort:    localPort,
-		Platform:     bc.Platform,
+		ProxyHeaders: func() ([]api.ProxyHeaderSource, int) {
+			private, public := proxyHeaders.Snapshot()
+			out := make([]api.ProxyHeaderSource, len(private))
+			for i, s := range private {
+				out[i] = api.ProxyHeaderSource{Addr: s.Addr, Kind: s.Kind}
+			}
+			return out, public
+		},
+		UpdateDir: updateDir,
+		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
+		LocalPort: localPort,
+		Platform:  bc.Platform,
 
 		LiveShareGrace: bc.LiveShareGrace,
 		PushRelay:      pushRelay,
@@ -1085,7 +1104,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
 	}
-	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies), tlsConfig)
+	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies, proxyHeaders), tlsConfig)
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
 	// Bound here rather than by ListenAndServe so both ports accept before
 	// the first port check asks the names service to dial them.

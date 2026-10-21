@@ -317,3 +317,62 @@ func TestHealthReportsMissingFiles(t *testing.T) {
 		t.Fatal("zero missing files raised a reason")
 	}
 }
+
+func TestHealthExplainsAProxyHeader(t *testing.T) {
+	untrusted := []ProxyHeaderSource{{Addr: "192.168.1.31", Kind: ProxyKindUntrustedHeader}}
+	trusted := []ProxyHeaderSource{{Addr: "192.168.1.10", Kind: ProxyKindTrustedNoHeader}}
+	for _, tc := range []struct {
+		name string
+		in   healthInputs
+		text string
+	}{
+		{"a private source on the NAS", healthInputs{ProxyPrivate: untrusted, ProxyPublic: 4, Synology: true},
+			"Connections from 192.168.1.31 start with a PROXY header, but no proxy address is set, so every secure connection fails. Set 192.168.1.31 as the proxy address on HyperDrop's DSM page."},
+		{"a private source on Linux", healthInputs{ProxyPrivate: untrusted},
+			"Connections from 192.168.1.31 start with a PROXY header, but no proxy address is set, so every secure connection fails. Set 192.168.1.31 as the proxy address: set it in HYPERDROP_TRUSTED_PROXIES."},
+		{"a listed proxy without a header", healthInputs{ProxyPrivate: trusted, Synology: true},
+			"192.168.1.10 is set as the proxy address but sends no PROXY header, so its connections fail. Turn on send-proxy-v2 in the proxy, or clear the proxy address."},
+		{"public sources only", healthInputs{ProxyPublic: 3, Synology: true},
+			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network."},
+	} {
+		v := evaluateHealth(tc.in)
+		if v.Level != healthCritical || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonProxyHeader || v.Reasons[0].Text != tc.text {
+			t.Errorf("%s: %+v", tc.name, v)
+		}
+	}
+	if v := evaluateHealth(healthInputs{}); hasReason(v, reasonProxyHeader) {
+		t.Fatal("no source raised a proxy reason")
+	}
+}
+
+// The most recently seen private source, the first, is the one named.
+func TestHealthNamesTheLatestProxySource(t *testing.T) {
+	v := evaluateHealth(healthInputs{ProxyPrivate: []ProxyHeaderSource{
+		{Addr: "10.0.0.2", Kind: ProxyKindTrustedNoHeader},
+		{Addr: "10.0.0.1", Kind: ProxyKindUntrustedHeader},
+	}})
+	if len(v.Reasons) != 1 || !strings.HasPrefix(v.Reasons[0].Text, "10.0.0.2 is set as the proxy address") {
+		t.Fatalf("%+v", v)
+	}
+}
+
+func TestUsageReportsAProxyHeader(t *testing.T) {
+	for _, tc := range []struct {
+		channel, want string
+	}{
+		{"synology", "on HyperDrop's DSM page."},
+		{"", "set it in HYPERDROP_TRUSTED_PROXIES."},
+	} {
+		h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{
+			DataDir: t.TempDir(), Channel: tc.channel,
+			ProxyHeaders: func() ([]ProxyHeaderSource, int) {
+				return []ProxyHeaderSource{{Addr: "192.168.1.31", Kind: ProxyKindUntrustedHeader}}, 2
+			},
+		}).routes()
+		rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, `"proxy-header"`) || !strings.Contains(body, tc.want) {
+			t.Fatalf("channel %q: %d %s", tc.channel, rec.Code, body)
+		}
+	}
+}

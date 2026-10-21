@@ -32,7 +32,26 @@ const (
 	reasonMemoryLow    = "memory-low"
 	reasonDBRecovered  = "db-recovered"
 	reasonFilesMissing = "files-missing"
+	reasonProxyHeader  = "proxy-header"
 )
+
+// The two ways a connection's PROXY header can be wrong, as the HTTPS
+// listener reports them.
+const (
+	// ProxyKindUntrustedHeader is a header from a peer that is not a listed
+	// proxy.
+	ProxyKindUntrustedHeader = "untrusted-header"
+	// ProxyKindTrustedNoHeader is a listed proxy whose connection sent bytes
+	// that are not a header.
+	ProxyKindTrustedNoHeader = "trusted-no-header"
+)
+
+// ProxyHeaderSource is a private address whose secure connections fail on
+// the PROXY header.
+type ProxyHeaderSource struct {
+	Addr string
+	Kind string
+}
 
 // Signal thresholds. Disk is measured against the file layer's own system
 // reserve (max(10%, 1 GB)) rather than a flat percentage, because that reserve
@@ -67,6 +86,14 @@ type healthInputs struct {
 	// MissingFiles is how many stored files the last integrity scan found
 	// absent from disk.
 	MissingFiles int
+	// ProxyPrivate are the private addresses whose secure connections fail
+	// on the PROXY header, most recently seen first; ProxyPublic counts the
+	// headers from public addresses, which are never named.
+	ProxyPrivate []ProxyHeaderSource
+	ProxyPublic  int
+	// Synology is true on the DSM package, where the proxy address is set on
+	// HyperDrop's DSM page rather than in the environment.
+	Synology bool
 }
 
 // healthLevels are the verdict's levels, least severe first.
@@ -121,6 +148,29 @@ func evaluateHealth(in healthInputs) healthVerdict {
 			"%d files are missing from HyperDrop's data folder. Restore them from a backup of the folder.", in.MissingFiles))
 	}
 
+	// A PROXY header the listener refuses fails every secure connection
+	// from that source before the server can say why anywhere else.
+	if len(in.ProxyPrivate) > 0 {
+		src := in.ProxyPrivate[0]
+		switch src.Kind {
+		case ProxyKindTrustedNoHeader:
+			add(healthCritical, reasonProxyHeader, fmt.Sprintf(
+				"%s is set as the proxy address but sends no PROXY header, so its connections fail. "+
+					"Turn on send-proxy-v2 in the proxy, or clear the proxy address.", src.Addr))
+		default:
+			where := " on HyperDrop's DSM page."
+			if !in.Synology {
+				where = ": set it in HYPERDROP_TRUSTED_PROXIES."
+			}
+			add(healthCritical, reasonProxyHeader, fmt.Sprintf(
+				"Connections from %s start with a PROXY header, but no proxy address is set, "+
+					"so every secure connection fails. Set %s as the proxy address%s", src.Addr, src.Addr, where))
+		}
+	} else if in.ProxyPublic > 0 {
+		add(healthCritical, reasonProxyHeader,
+			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network.")
+	}
+
 	// Memory. Host-wide, which is what the server competes for.
 	if in.MemTotal > 0 {
 		frac := float64(in.MemAvailable) / float64(in.MemTotal)
@@ -152,6 +202,10 @@ func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) heal
 	if h.dep.MissingFiles != nil {
 		in.MissingFiles = int(h.dep.MissingFiles.Load())
 	}
+	if h.dep.ProxyHeaders != nil {
+		in.ProxyPrivate, in.ProxyPublic = h.dep.ProxyHeaders()
+	}
+	in.Synology = h.dep.Channel == "synology"
 	if h.dep.DataDir != "" {
 		if rec, ok := metadb.ReadRecovered(h.dep.DataDir); ok {
 			in.Recovered = &rec
