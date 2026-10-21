@@ -18,10 +18,6 @@ const (
 	// upload, or a client that went offline mid-share, is never mistaken for
 	// a crash.
 	EmptyGrace = time.Hour
-	// IncomingMaxAge is how long abandoned incoming staging survives: long
-	// enough that a multi-day import over a slow line never loses its
-	// progress mid-run.
-	IncomingMaxAge = 24 * time.Hour
 	// DeviceLinkMaxAge is how long a device link's row is kept after its
 	// mint, whatever its state: long past its last use, which ends minutes
 	// after the mint.
@@ -65,7 +61,6 @@ type Result struct {
 	StalledErr   error
 	Empty        int
 	EmptyErr     error
-	Incoming     int
 	Changes      int
 	ChangesErr   error
 	// DeviceLinks counts the sign-in links swept a day after their mint.
@@ -96,7 +91,6 @@ func (r Result) Lines() []string {
 		out = append(out, fmt.Sprintf("stalled uploads: dropped %d partial(s) and %d pending file(s)", r.StalledParts, r.StalledRows))
 	}
 	add(r.Empty, r.EmptyErr, "removed abandoned shares:", "empty sweep")
-	add(r.Incoming, nil, "removed abandoned staged files:", "incoming staging sweep")
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
 	if r.OptimizeErr != nil {
@@ -135,7 +129,6 @@ func (p *Pass) Run() Result {
 	r.StalledParts, r.StalledRows, r.StalledErr = p.sweepStalled(now)
 	r.StalledParts += p.FS.SweepStaleParts()
 	r.Empty, r.EmptyErr = p.sweepEmpty(now)
-	r.Incoming = p.FS.SweepIncoming(IncomingMaxAge)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 	r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
 	r.OptimizeErr = p.DB.Optimize()

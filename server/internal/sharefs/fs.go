@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"hyperdrop/server/internal/shareid"
@@ -35,10 +34,6 @@ const (
 	// laptop or a dropped connection still resumes mid-file, short enough
 	// that a transfer nobody will finish stops holding disk.
 	DefaultAbandonedUpload = 3 * time.Hour
-
-	// KindImport names the directory a bulk import staged into, which
-	// SweepIncoming reclaims; nothing in this server writes it.
-	KindImport = "import-parts"
 )
 
 // AbandonedUploadWindow is that window: the FS's AbandonedWindow, or
@@ -87,8 +82,6 @@ type FS struct {
 	// only these, so an idle volume costs it no disk access.
 	stagedMu sync.Mutex
 	staged   map[string]bool
-
-	incomingDirty atomic.Bool
 }
 
 // Open prepares the data directory: shares/ exists, the secret exists, the
@@ -103,11 +96,6 @@ func Open(dataDir string) (*FS, error) {
 	}
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{}}
-	// Import staging on the volume must reach the sweep; the flag is
-	// memory-only, so it is armed from one boot-time stat.
-	if fi, err := os.Stat(filepath.Join(dataDir, KindImport)); err == nil && fi.IsDir() {
-		f.incomingDirty.Store(true)
-	}
 	return f, nil
 }
 

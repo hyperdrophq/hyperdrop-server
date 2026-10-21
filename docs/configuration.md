@@ -96,7 +96,6 @@ database alone opens no sealed value (see [`docs/security.md`](security.md#what-
 | `recovered.json` | Present for a week after a boot restored the database from a backup; `GET /api/usage` reports it as `db-recovered`. |
 | `update/` | Where a staged binary waits for the root updater (the Linux install sets `HYPERDROP_UPDATE_DIR` to it). |
 | `admin-password.seed` | The installer's one-shot admin password seed, removed by the first boot or by `resetadmin`. |
-| `import-parts/` | A bulk import's staging; nothing in this server writes it, and the housekeeping pass removes what is older than 24 hours. |
 
 **Schema.** A volume is served only at the schema stamp this binary knows (`metadb.SchemaVersion`).
 A newer stamp refuses to start, so an older binary never misreads a newer volume; a stamp-0 file

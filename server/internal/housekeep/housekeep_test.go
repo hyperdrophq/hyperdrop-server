@@ -346,32 +346,15 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 	}
 }
 
-func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {
+func TestJournalRowsAgeOut(t *testing.T) {
 	x := setup(t)
-	p := filepath.Join(x.dir, sharefs.KindImport, "alice", "aa", strings.Repeat("a", 64)+".part")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte("ab"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-2 * IncomingMaxAge)
-	if err := os.Chtimes(p, old, old); err != nil {
-		t.Fatal(err)
-	}
-	// Open arms the sweep when it finds import staging on the volume.
-	fs, err := sharefs.Open(x.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	x.fs = fs
 	d := x.share(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "a", "b")
 	time.Sleep(20 * time.Millisecond)
 	// The create and the upload touch one share back to back, so the
 	// journal holds the single row they coalesced into.
 	res := x.pass(time.Now().Add(metadb.ChangesRetention + time.Hour))
-	if res.Incoming != 1 || res.Changes < 1 || res.ChangesErr != nil || res.OptimizeErr != nil {
+	if res.Changes < 1 || res.ChangesErr != nil || res.OptimizeErr != nil {
 		t.Fatalf("aging: %+v", res)
 	}
 	if b, _ := x.db.Since("0", "alice", 10); !b.Reset {
