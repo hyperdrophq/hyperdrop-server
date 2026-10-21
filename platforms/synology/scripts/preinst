@@ -26,6 +26,72 @@ refuse() {
 }
 
 reason=$(validate_answers) || refuse "$reason"
+
+# free_name_of FILE prints the free name a conf holds, and nothing without one.
+free_name_of() {
+    [ -f "$1" ] || return 0
+    sed -n 's/^HYPERDROP_DDNS_NAME=//p' "$1" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+}
+
+# lookup_refusal NAME prints why the names registry says NAME can never be a
+# free name (a length, character, hyphen or reserved-word rule), and nothing
+# for a name that is taken or free, or when there is no answer: an
+# unreachable registry must not stop an install. No JSON tool is on a NAS, so
+# the body is read with sed.
+lookup_refusal() {
+    [ -z "$HYPERDROP_PREINST_NO_LOOKUP" ] || return 0
+    command -v curl > /dev/null 2>&1 || return 0
+    body=$(curl -fsS --max-time 8 "${HYPERDROP_NAMES_URL:-https://api.gethyperdrop.com}/v1/available?name=$1" 2> /dev/null) || return 0
+    case "$body" in
+    *'"available":false'* | *'"available": false'*) ;;
+    *) return 0 ;;
+    esac
+    why=$(printf '%s' "$body" | sed -n 's/.*"reason" *: *"\([^"]*\)".*/\1/p')
+    case "$why" in
+    length:* | characters:* | hyphen:* | reserved:*)
+        why=${why#*:}
+        why=${why# }
+        printf '%s\n' "$why"
+        ;;
+    esac
+    return 0
+}
+
+# A free name answer must not move a server that already has one to another
+# (the app changes it), and must be a name the registry could ever issue.
+address=$(answer_address)
+case "$address" in
+free*)
+    name=${address#free }
+    held=""
+    if [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ]; then
+        for c in $(kept_confs); do
+            held=$(free_name_of "$c")
+            [ -n "$held" ] && break
+        done
+    elif data_dir; then
+        held=$(free_name_of "$VAR/hyperdrop.conf")
+    fi
+    if [ -n "$held" ] && [ "$held" != "$name" ]; then
+        refuse "Change your free name in the HyperDrop app."
+    fi
+    why=$(lookup_refusal "$name")
+    [ -z "$why" ] || refuse "$name.hyperdrop.link cannot be used: $why."
+    ;;
+esac
+
+# On DSM 7 the shared folder the wizard names may already exist; it is
+# accepted only when it holds HyperDrop's own data (a reinstall).
+if [ "$DSM_MAJOR" = "7" ] && [ -n "$wizard_shared_folder" ]; then
+    for v in ${HYPERDROP_TEST_VOLUMES:-/volume[0-9]*}; do
+        f="$v/$wizard_shared_folder"
+        [ -d "$f" ] || continue
+        if [ ! -e "$f/hyperdrop.db" ] && [ ! -e "$f/.hyperdrop" ]; then
+            refuse "The shared folder $wizard_shared_folder already exists and does not hold HyperDrop data. Choose another name."
+        fi
+    done
+fi
+
 [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] || exit 0
 
 # A reinstall over kept data: the uninstall kept the data directory, and its
@@ -36,7 +102,7 @@ kept=$(kept_confs)
 # Package Center defines every wizard field, empty ones included; a terminal
 # install defines wizard_admin_password only when the caller passes it
 # (verified on DSM 6.2.3 and DSM 7.2.2), so that is when the hint says how.
-terminal="From a terminal, pass the answers to synopkg, for example: sudo wizard_admin_password='...' wizard_address=share.example.com /usr/syno/bin/synopkg install hyperdrop.spk; then sudo /usr/syno/bin/synopkg start hyperdrop. Step by step: gethyperdrop.com/docs/synology/#terminal"
+terminal="From a terminal, pass the answers to synopkg, for example: sudo wizard_admin_password='...' wizard_kind_domain=true wizard_address=share.example.com /usr/syno/bin/synopkg install hyperdrop.spk; then sudo /usr/syno/bin/synopkg start hyperdrop. Step by step: gethyperdrop.com/docs/synology/#terminal"
 if [ -z "$kept" ]; then
     if [ -z "$wizard_admin_password" ]; then
         msg="Enter an Admin password: you sign in to HyperDrop with it."
@@ -44,7 +110,7 @@ if [ -z "$kept" ]; then
         refuse "$msg"
     fi
     if [ -z "$(answer_address)" ]; then
-        refuse "Fill in one address field, Free address (for example alice) or Or your own domain (for example share.example.com)."
+        refuse "Enter an address: a free name like alice, or your own domain."
     fi
 fi
 exit 0
