@@ -57,6 +57,9 @@ type State struct {
 	Proxy     string    `json:"proxy"`
 	Messages  []Message `json:"messages"`
 	Log       string    `json:"log"`
+	// PendingAddress is an address change waiting in address-request; nil
+	// when none waits.
+	PendingAddress *Address `json:"pendingAddress,omitempty"`
 	// LastChange is the last Save's progress or outcome; nil before any.
 	LastChange *ChangeReport `json:"lastChange,omitempty"`
 }
@@ -105,6 +108,7 @@ func (p *page) readState() State {
 	}
 	s.Messages = messagesFor(st, s)
 	s.Log = p.readLog(conf["SHARED_FOLDER"])
+	s.PendingAddress = p.pendingAddress()
 	s.LastChange = p.lastChange()
 	return s
 }
@@ -161,7 +165,8 @@ func missingFilesText(n int) string {
 }
 
 // running is true when some process executes the server binary, the check
-// the package's start-stop-status makes.
+// the package's start-stop-status makes: the DSM page's CGI and its Save
+// worker run the same binary and are not the server.
 func (p *page) running() bool {
 	target := p.deps.ServerBinary
 	if t, err := filepath.EvalSymlinks(target); err == nil {
@@ -179,11 +184,25 @@ func (p *page) running() bool {
 		if err != nil {
 			continue
 		}
-		if strings.TrimSuffix(exe, " (deleted)") == target {
+		if strings.TrimSuffix(exe, " (deleted)") == target && !pageProcess(filepath.Join(p.deps.ProcRoot, e.Name(), "cmdline")) {
 			return true
 		}
 	}
 	return false
+}
+
+// pageProcess is true when the command line at path (NUL-separated) runs
+// the DSM page or its Save worker: its first argument is dsmpage or
+// dsmpage-apply.
+func pageProcess(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 4096))
+	args := strings.Split(string(b), "\x00")
+	return len(args) > 1 && (args[1] == "dsmpage" || args[1] == "dsmpage-apply")
 }
 
 // readLog answers the tail of the server log in the data folder the conf

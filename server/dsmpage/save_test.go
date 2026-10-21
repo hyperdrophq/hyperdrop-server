@@ -41,6 +41,7 @@ type fakeService struct {
 	r      *stateRig
 	starts []startOutcome
 	onStop func()
+	stops  []error // what each Stop answers, nil once used up
 
 	calls   []string
 	confs   []string // the conf each Start found
@@ -54,8 +55,14 @@ func (f *fakeService) Stop() error {
 	if f.onStop != nil {
 		f.onStop()
 	}
-	f.running, f.healthy = false, false
-	return nil
+	var err error
+	if len(f.stops) > 0 {
+		err, f.stops = f.stops[0], f.stops[1:]
+	}
+	if err == nil {
+		f.running, f.healthy = false, false
+	}
+	return err
 }
 
 func (f *fakeService) Start() error {
@@ -710,5 +717,165 @@ exec sleep 30
 	}
 	if _, busy, _ := takeLock(lockPath); !busy {
 		t.Fatal("the lock did not pass to the worker")
+	}
+}
+
+// The server that does not come up is never restored over: when it cannot
+// be stopped, the change fails and the new conf stays in place.
+func TestSaveFailsWhenTheFailedServerCannotBeStopped(t *testing.T) {
+	r := newSaveRig(t, freeConf)
+	r.svc.starts = []startOutcome{{runs: true, healthy: false}}
+	r.svc.stops = []error{nil, errors.New("exit status 1")}
+	res := r.save(newPorts)
+	if res.State != "failed" || res.Reason != "HyperDrop could not be stopped to put the previous settings back." {
+		t.Fatalf("result %+v", res)
+	}
+	if !slices.Equal(r.svc.calls, []string{"stop", "start", "stop"}) {
+		t.Fatalf("calls %v", r.svc.calls)
+	}
+	if got := r.read("var/hyperdrop.conf"); got != newPortsConf {
+		t.Fatalf("conf =\n%s", got)
+	}
+}
+
+// A lock the state poll holds for a moment does not refuse a Save.
+func TestSettingsPostWaitsBrieflyForTheLock(t *testing.T) {
+	r := newSaveRig(t, freeConf)
+	f, busy, err := takeLock(filepath.Join(r.root, "var", ".dsmpage.lock"))
+	if err != nil || busy {
+		t.Fatal(err, busy)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		f.Close()
+	}()
+	if w := r.post(`{"kind":"free","address":"alice","httpPort":8080,"httpsPort":8443,"proxy":""}`); w.Code != http.StatusAccepted {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// A worker that cannot take the lock leaves no job behind.
+func TestTheWorkerRemovesItsJobWhenTheLockIsTaken(t *testing.T) {
+	r := newSaveRig(t, freeConf)
+	f, _, err := takeLock(filepath.Join(r.root, "var", ".dsmpage.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	job := filepath.Join(r.root, "var", ".dsmpage-job.json")
+	r.write("var/.dsmpage-job.json", `{"kind":"free","address":"alice","httpPort":8080,"httpsPort":8443,"proxy":""}`)
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	if code := r.page().work(job, null.Fd(), r.svc, r.clk); code == 0 {
+		t.Fatal("the worker ran without the lock")
+	}
+	if r.exists("var/.dsmpage-job.json") || len(r.svc.calls) != 0 {
+		t.Fatalf("job left behind or service called: %v", r.svc.calls)
+	}
+}
+
+// A waiting address change is reported, so the page saves it again rather
+// than cancelling it.
+func TestStateReportsAPendingAddressAndSaveKeepsIt(t *testing.T) {
+	r := newSaveRig(t, freeConf)
+	if s := r.get(); s.PendingAddress != nil {
+		t.Fatalf("no request, reported %+v", s.PendingAddress)
+	}
+	r.write("var/address-request", "domain share.example.com\n")
+	s := r.get()
+	if s.PendingAddress == nil || *s.PendingAddress != (Address{"domain", "share.example.com"}) {
+		t.Fatalf("pending %+v", s.PendingAddress)
+	}
+	if s.Address != (Address{"free", "alice"}) {
+		t.Fatalf("address %+v", s.Address)
+	}
+	r.write("var/address-request", "free bobby\n")
+	if s := r.get(); s.PendingAddress == nil || *s.PendingAddress != (Address{"free", "bobby"}) {
+		t.Fatalf("pending %+v", s.PendingAddress)
+	}
+	for _, bad := range []string{"domain localhost\n", "free Bob\n", "domain bob.hyperdrop.link\n", "free bobby\nfree carol\n",
+		"domain " + strings.Repeat("a", 600) + ".example.com\n", "nonsense"} {
+		r.write("var/address-request", bad)
+		if s := r.get(); s.PendingAddress != nil {
+			t.Errorf("%.40q: reported %+v", bad, s.PendingAddress)
+		}
+	}
+	os.Remove(filepath.Join(r.root, "var", "address-request"))
+	if err := os.WriteFile(filepath.Join(r.root, "elsewhere"), []byte("domain share.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(r.root, "elsewhere"), filepath.Join(r.root, "var", "address-request")); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.get(); s.PendingAddress != nil {
+		t.Fatalf("a linked request was read: %+v", s.PendingAddress)
+	}
+	os.Remove(filepath.Join(r.root, "var", "address-request"))
+
+	// A ports-only Save sends the pending address and keeps the request.
+	r.write("var/address-request", "domain share.example.com\n")
+	if res := r.save(SettingsRequest{Kind: "domain", Address: "share.example.com", HTTPPort: 8080, HTTPSPort: 8443}); res.State != "done" {
+		t.Fatalf("result %+v", res)
+	}
+	if got := r.read("var/address-request"); got != "domain share.example.com\n" {
+		t.Fatalf("request %q", got)
+	}
+}
+
+// running counts the server, never the DSM page's CGI or its Save worker,
+// which run the same binary.
+func TestRunningSkipsTheDSMPageProcesses(t *testing.T) {
+	r := newStateRig(t, freeConf)
+	proc := func(pid, cmdline string) {
+		dir := filepath.Join(r.root, "proc", pid)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(rigBin, filepath.Join(dir, "exe")); err != nil {
+			t.Fatal(err)
+		}
+		r.write(filepath.Join("proc", pid, "cmdline"), cmdline)
+	}
+	proc("100", rigBin+"\x00dsmpage\x00")
+	proc("101", rigBin+"\x00dsmpage-apply\x00/var/packages/hyperdrop/var/.dsmpage-job.json\x00")
+	if r.get().Running {
+		t.Fatal("the page's own processes count as the server")
+	}
+	proc("102", rigBin+"\x00")
+	if !r.get().Running {
+		t.Fatal("the server is not seen")
+	}
+}
+
+// Healthy needs HyperDrop's own health answer: a 200 from anything else on
+// the port is not HyperDrop coming up.
+func TestHealthyRecognisesHyperDrop(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+		want bool
+	}{
+		{200, `{"status":"ok","serverID":"0123abcd","version":"1.0.1"}`, true},
+		{200, `<html>DSM</html>`, false},
+		{200, `{"status":"ok"}`, false},
+		{200, `{"serverID":""}`, false},
+		{503, `{"serverID":"0123abcd"}`, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.code)
+			w.Write([]byte(tc.body))
+		}))
+		port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+		r := newStateRig(t, "HYPERDROP_HTTP_ADDR=:"+port+"\n")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		got := newScriptService(newPage(r.deps)).Healthy(ctx)
+		cancel()
+		srv.Close()
+		if got != tc.want {
+			t.Errorf("%d %s: healthy %v, want %v", tc.code, tc.body, got, tc.want)
+		}
 	}
 }

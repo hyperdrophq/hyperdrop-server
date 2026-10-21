@@ -148,6 +148,10 @@ function hint(text, anchor) {
   return h;
 }
 
+function addressText(a) {
+  return a.kind === 'free' ? a.value + '.hyperdrop.link' : a.value;
+}
+
 // addressFields draws the wizard's choice: a free HyperDrop address (the
 // name before .hyperdrop.link) or the owner's own domain.
 function addressFields(address) {
@@ -211,9 +215,13 @@ function renderSettings(state) {
   if (state.lastChange) panel.append(changeNode(state.lastChange));
   for (const m of state.messages) panel.append(messageNode(m, proxy.input));
 
+  // A waiting address change fills the fields, so saving other settings
+  // sends it again and keeps it waiting.
   panel.append(el('h4', '', 'Address'));
-  const address = addressFields(state.address);
+  const pending = state.pendingAddress;
+  const address = addressFields(pending || state.address);
   panel.append(address.radios, address.row);
+  if (pending) panel.append(el('div', 'cap', 'Waiting to switch to ' + addressText(pending) + '.'));
 
   panel.append(el('h4', '', 'Ports on this NAS'));
   const https = field('HTTPS port', state.httpsPort ? String(state.httpsPort) : '', true);

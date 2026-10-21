@@ -36,6 +36,10 @@ const (
 	// health check; upPoll is how often both are checked.
 	upLimit = 60 * time.Second
 	upPoll  = 2 * time.Second
+	// lockTries and lockWait are how long a Save waits for a lock held
+	// for a moment, about 100 ms.
+	lockTries = 5
+	lockWait  = 20 * time.Millisecond
 	// healthTimeout bounds one health check.
 	healthTimeout = 2 * time.Second
 )
@@ -53,14 +57,15 @@ const (
 	badRequestText = "The request is not valid."
 	busyText       = "Another change is being applied. Wait for it to finish."
 
-	notStoppedText  = "HyperDrop could not be stopped, so nothing was changed."
-	readConfText    = "HyperDrop could not read its settings file, so nothing was changed."
-	writeConfText   = "HyperDrop could not save the new settings, so nothing was changed. Check free space on the volume."
-	restoreText     = "HyperDrop could not put the previous settings back. Check free space on the volume, then save again."
-	exitedText      = "HyperDrop stopped as soon as it started. Open the log to see why."
-	timeoutText     = "HyperDrop did not start in 60 seconds."
-	interruptedText = "The change was interrupted. Check the settings and save again."
-	workerText      = "HyperDrop could not start applying the change."
+	notStoppedText        = "HyperDrop could not be stopped, so nothing was changed."
+	readConfText          = "HyperDrop could not read its settings file, so nothing was changed."
+	writeConfText         = "HyperDrop could not save the new settings, so nothing was changed. Check free space on the volume."
+	notStoppedRestoreText = "HyperDrop could not be stopped to put the previous settings back."
+	restoreText           = "HyperDrop could not put the previous settings back. Check free space on the volume, then save again."
+	exitedText            = "HyperDrop stopped as soon as it started. Open the log to see why."
+	timeoutText           = "HyperDrop did not start in 60 seconds."
+	interruptedText       = "The change was interrupted. Check the settings and save again."
+	workerText            = "HyperDrop could not start applying the change."
 )
 
 // SettingsRequest is the body of POST /api/settings: the address (Kind
@@ -141,6 +146,11 @@ func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string
 		return
 	}
 	lock, busy, err := takeLock(p.lockPath())
+	// The state poll holds the lock shared for a moment: wait that out.
+	for try := 0; busy && try < lockTries; try++ {
+		time.Sleep(lockWait)
+		lock, busy, err = takeLock(p.lockPath())
+	}
 	if busy {
 		writeError(w, http.StatusConflict, busyText)
 		return
@@ -341,13 +351,20 @@ func RunApply(args []string) int {
 		return 2
 	}
 	p := newPage(Deps{})
-	lock, err := holdLock(p.lockPath(), 3)
+	return p.work(args[0], 3, p.deps.Service, realClock{})
+}
+
+// work holds the lock (inherited as fd, or taken here) and applies the job.
+// Without the lock nothing runs and the job is removed.
+func (p *page) work(job string, fd uintptr, svc Service, clk Clock) int {
+	lock, err := holdLock(p.lockPath(), fd)
 	if err != nil {
+		os.Remove(job)
 		fmt.Fprintf(os.Stderr, "dsmpage-apply: %v\n", err)
 		return 1
 	}
 	defer lock.Close()
-	if res := p.apply(args[0], p.deps.Service, realClock{}); res.State != "done" {
+	if res := p.apply(job, svc, clk); res.State != "done" {
 		return 1
 	}
 	return 0
@@ -441,7 +458,9 @@ func (p *page) Save(req SettingsRequest, svc Service, clk Clock) LastChange {
 	if ok {
 		return p.record(LastChange{State: "done", At: clk.Now().Unix()})
 	}
-	svc.Stop()
+	if err := svc.Stop(); err != nil {
+		return failed(notStoppedRestoreText)
+	}
 	if restore() != nil {
 		svc.Start()
 		return failed(restoreText)
@@ -529,6 +548,37 @@ func (p *page) readRequest() (string, bool) {
 	return text, err == nil
 }
 
+// requestLimit bounds address-request, as the server bounds it.
+const requestLimit = 512
+
+// pendingAddress is the address change waiting in address-request, read the
+// way the server reads it at boot: a regular file of its own of at most
+// requestLimit bytes, one line "free <name>" or "domain <fqdn>". Anything
+// else is nil.
+func (p *page) pendingAddress() *Address {
+	text, ok := p.readRequest()
+	if !ok || len(text) > requestLimit {
+		return nil
+	}
+	line, rest, _ := strings.Cut(text, "\n")
+	if strings.TrimSpace(rest) != "" {
+		return nil
+	}
+	kind, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+	switch kind {
+	case "free":
+		if ddns.ValidName(value) {
+			return &Address{"free", value}
+		}
+	case "domain":
+		d := strings.TrimSuffix(strings.ToLower(value), ".")
+		if domain.Valid(d) && d != ddns.Zone && !strings.HasSuffix(d, "."+ddns.Zone) {
+			return &Address{"domain", d}
+		}
+	}
+	return nil
+}
+
 // removePlain removes path when it is a regular file; a link or anything
 // else there is left alone.
 func removePlain(path string) error {
@@ -589,7 +639,9 @@ func (s *scriptService) run(arg string, limit time.Duration) error {
 func (s *scriptService) Running() bool { return s.p.running() }
 
 // Healthy is true when the server's plain-HTTP health route on loopback,
-// on the port the conf names now, answers 200.
+// on the port the conf names now, answers 200 with HyperDrop's own health
+// document, which carries its serverID: another program answering on the
+// port is not HyperDrop.
 func (s *scriptService) Healthy(ctx context.Context) bool {
 	port := portOf(readConf(s.p.deps.ConfPath)["HTTP_ADDR"])
 	if port == 0 {
@@ -603,7 +655,12 @@ func (s *scriptService) Healthy(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-	res.Body.Close()
-	return res.StatusCode == http.StatusOK
+	defer res.Body.Close()
+	var health struct {
+		ServerID string `json:"serverID"`
+	}
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&health) != nil {
+		return false
+	}
+	return health.ServerID != ""
 }
