@@ -118,8 +118,7 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 	}
 	// The app origin serves our own pages and nothing else (no upload ever
 	// lands there), so script asking from it IS ours: the listing and waiting
-	// pages poll /share/{id}/status with fetch(), and the note page reads its
-	// own envelope. Without the split (a development server with no domain) an
+	// pages poll /share/{id}/status with fetch(). Without the split (a development server with no domain) an
 	// uploaded page WOULD be same-origin with these, so the rule stays tight.
 	if o := h.origins(); o.Split() && hostOnly(r.Host) == o.App {
 		return true

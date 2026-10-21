@@ -19,8 +19,8 @@ import (
 // costs one round-trip instead of 500.
 //
 // Deliberately NOT a replacement for the per-file PUT: a large file still goes
-// on its own, because that path is resumable (offset mode) and a tar stream is
-// not. Resume granularity here is the batch: a client that loses one re-reads
+// on its own, because that path is resumable (ranged chunks) and a tar stream
+// is not. Resume granularity here is the batch: a client that loses one re-reads
 // the share's entries and re-sends only what's missing, which is cheap because
 // a batch is bounded.
 const (

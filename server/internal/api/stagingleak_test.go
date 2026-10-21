@@ -48,7 +48,7 @@ func TestOverLongNameIsRefusedBeforeAnyByteIsStaged(t *testing.T) {
 
 	share := createShare(t, h, "s")
 	if rec := doReq(t, h, "PUT", "/api/shares/"+share+"/files/dir/"+long, testToken, "body"); rec.Code != 400 {
-		t.Fatalf("sequential upload = %d %s", rec.Code, rec.Body)
+		t.Fatalf("whole-body upload = %d %s", rec.Code, rec.Body)
 	}
 	if rec := putRange(t, h, testToken, share, long, "test-session", 0, 4, 4, []byte("body")); rec.Code != 400 {
 		t.Fatalf("ranged upload = %d %s", rec.Code, rec.Body)

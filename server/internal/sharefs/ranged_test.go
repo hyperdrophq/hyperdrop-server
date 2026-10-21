@@ -383,7 +383,8 @@ func TestAWriteOverARangedPartDiscardsIt(t *testing.T) {
 	}
 }
 
-// Commit is the sequential commit; a ranged part's holes are only checked by
+// Commit is the commit of a part Write staged whole (a batch entry, an inbox
+// upload, an empty file); a ranged part's holes are only checked by
 // CommitRanged, so Commit never takes one, even one whose sparse length is
 // the expected size.
 func TestCommitRefusesARangedPart(t *testing.T) {

@@ -1302,8 +1302,8 @@ var (
 // listShares returns one page of the caller's own shares, newest first, every
 // role scoped the same way, an admin included. Response: {shares, total,
 // offset, totalBytes} - total counts everything the query matches (so
-// clients know how far the pages go), totalBytes is the account-scope
-// committed byte total, independent of any name filter.
+// clients know how far the pages go), and totalBytes is the committed bytes
+// of those same matches.
 func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	q := metadb.ListQuery{Name: r.URL.Query().Get("q"), Limit: metadb.DefaultListLimit,

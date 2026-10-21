@@ -225,8 +225,8 @@ func (h *handler) posterForOwner(w http.ResponseWriter, r *http.Request) {
 //
 // Unauthenticated by necessity, since the unfurler bots that fetch og:image
 // carry no cookies and no token. That is exactly why the gate below is a
-// REFUSAL rather than a redirect: a protected share, a note or an expired
-// share answers 404 and shows nothing. Anything else would put a frame of
+// REFUSAL rather than a redirect: a protected share, a Receive Inbox or an
+// expired share answers 404 and shows nothing. Anything else would put a frame of
 // someone's video into chat providers' preview caches, which outlive deleting
 // the share.
 func (h *handler) posterImage(w http.ResponseWriter, r *http.Request) {
