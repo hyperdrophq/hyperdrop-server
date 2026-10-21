@@ -4,7 +4,8 @@
 // origin. It serves the page and a small JSON API to DSM administrators.
 //
 // The process is short-lived and serves one request: it opens no data
-// volume, binds nothing and reads no HYPERDROP_DATA.
+// volume itself, binds nothing and reads no HYPERDROP_DATA. What it needs
+// from the volume it asks the server binary's own subcommands for.
 package dsmpage
 
 import (
@@ -12,9 +13,11 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/cgi"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -50,16 +53,16 @@ type Deps struct {
 	// status file, SharesDir the folder holding the shared-folder links the
 	// data folder is reached through, ProcRoot the process table and
 	// ServerBinary the program a running server executes (and the one the
-	// Save worker runs).
+	// worker and the admin rescue's subcommands run).
 	ConfPath, StatusPath, SharesDir, ProcRoot, ServerBinary string
-	// VarDir is the package's var directory, which holds the Save lock, its
-	// job, last-change.json and address-request. Script is the package's
-	// start-stop-status.
+	// VarDir is the package's var directory, which holds the worker's lock,
+	// its job, last-change.json, address-request and the admin rescue's
+	// password seed. Script is the package's start-stop-status.
 	VarDir, Script string
 	// Service stops, starts and checks the server (start-stop-status).
 	Service Service
-	// StartWorker starts the Save worker on the job file, handing it the
-	// lock, and returns without waiting for it.
+	// StartWorker starts the worker on the job file (a Save or an admin
+	// rescue), handing it the lock, and returns without waiting for it.
 	StartWorker func(job string, lock *os.File) error
 }
 
@@ -78,10 +81,8 @@ func orDefault(v, def string) string {
 // apiHandler serves one API route for the DSM administrator user.
 type apiHandler func(w http.ResponseWriter, r *http.Request, user string)
 
-type apiRoute struct {
-	method string
-	serve  apiHandler
-}
+// apiRoute is a route's handler for each method it answers.
+type apiRoute map[string]apiHandler
 
 type page struct {
 	deps Deps
@@ -125,11 +126,11 @@ func newPage(d Deps) *page {
 		p.deps.Service = newScriptService(p)
 	}
 	p.api = map[string]apiRoute{
-		"/api/state":        {http.MethodGet, p.serveState},
-		"/api/settings":     {http.MethodPost, p.serveSettings},
-		"/api/rescue":       {http.MethodPost, notBuilt},
-		"/api/storage":      {http.MethodGet, notBuilt},
-		"/api/storage/move": {http.MethodPost, notBuilt},
+		"/api/state":        {http.MethodGet: p.serveState},
+		"/api/settings":     {http.MethodPost: p.serveSettings},
+		"/api/rescue":       {http.MethodGet: p.serveAdmins, http.MethodPost: p.serveRescue},
+		"/api/storage":      {http.MethodGet: notBuilt},
+		"/api/storage/move": {http.MethodPost: notBuilt},
 	}
 	return p
 }
@@ -181,12 +182,13 @@ func (p *page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "No such request.")
 			return
 		}
-		if r.Method != rt.method {
-			h.Set("Allow", rt.method)
+		serve, ok := rt[r.Method]
+		if !ok {
+			h.Set("Allow", strings.Join(slices.Sorted(maps.Keys(rt)), ", "))
 			writeError(w, http.StatusMethodNotAllowed, "Wrong method for this request.")
 			return
 		}
-		rt.serve(w, r, user)
+		serve(w, r, user)
 		return
 	}
 

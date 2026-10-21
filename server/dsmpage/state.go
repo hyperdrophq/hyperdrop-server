@@ -210,14 +210,26 @@ func notServer(path string) bool {
 	return len(args) > 1 && (args[1] == "dsmpage" || args[1] == "dsmpage-apply")
 }
 
-// readLog answers the tail of the server log in the data folder the conf
-// names: its last logMaxLines lines within the last logMaxBytes bytes.
-func (p *page) readLog(folder string) string {
+// dataDir resolves the data folder the conf's shared folder name names, as
+// start-stop-status does: DSM's link to it under SharesDir, followed. ok is
+// false when the name is not one folder's or the link does not resolve, as
+// for a locked or missing folder.
+func (p *page) dataDir(folder string) (dir string, ok bool) {
 	if folder == "" || folder == "." || folder == ".." || strings.ContainsAny(folder, "/\x00") {
-		return ""
+		return "", false
 	}
 	dir, err := filepath.EvalSymlinks(filepath.Join(p.deps.SharesDir, folder))
 	if err != nil {
+		return "", false
+	}
+	return dir, true
+}
+
+// readLog answers the tail of the server log in the data folder the conf
+// names: its last logMaxLines lines within the last logMaxBytes bytes.
+func (p *page) readLog(folder string) string {
+	dir, ok := p.dataDir(folder)
+	if !ok {
 		return ""
 	}
 	root, err := os.OpenRoot(dir)

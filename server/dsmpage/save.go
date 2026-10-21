@@ -79,9 +79,10 @@ type SettingsRequest struct {
 	Proxy     string `json:"proxy"`
 }
 
-// LastChange is last-change.json: the state of the last Save ("applying",
-// "done", "undone" with the previous settings back, or "failed"), why it
-// was undone or failed, and when it started or ended.
+// LastChange is last-change.json: the state of the last Save or admin
+// rescue ("applying", "done", "undone" with the previous settings back, or
+// "failed"), why it was undone or failed or, for a done rescue, what it
+// did, and when it started or ended.
 type LastChange struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
@@ -94,6 +95,9 @@ func (c LastChange) Text() string {
 	case "applying":
 		return "Applying your change…"
 	case "done":
+		if c.Reason != "" {
+			return c.Reason
+		}
 		return "Saved."
 	case "undone":
 		return "Last change undone: " + c.Reason
@@ -145,6 +149,13 @@ func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	p.startJob(w, req)
+}
+
+// startJob takes the lock, writes job as the job file, records the change as
+// applying and starts the worker on it, answering 202, or 409 while another
+// change holds the lock.
+func (p *page) startJob(w http.ResponseWriter, job any) {
 	lock, busy, err := takeLock(p.lockPath())
 	// The state poll holds the lock shared for a moment: wait that out.
 	for try := 0; busy && try < lockTries; try++ {
@@ -160,8 +171,8 @@ func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string
 		return
 	}
 	defer lock.Close()
-	job, _ := json.Marshal(req)
-	if err := conffile.Write(p.jobPath(), string(job)); err != nil {
+	text, _ := json.Marshal(job)
+	if err := conffile.Write(p.jobPath(), string(text)); err != nil {
 		writeError(w, http.StatusInternalServerError, workerText)
 		return
 	}
@@ -175,18 +186,24 @@ func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string
 	writeJSON(w, http.StatusAccepted, map[string]string{"state": "applying"})
 }
 
-// decodeSettings reads exactly one JSON object of known fields.
+// decodeSettings reads the settings request.
 func decodeSettings(w http.ResponseWriter, r *http.Request) (SettingsRequest, error) {
 	var req SettingsRequest
+	return req, decodeBody(w, r, &req)
+}
+
+// decodeBody reads exactly one JSON object of v's known fields from a body
+// of at most settingsBodyLimit bytes.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, settingsBodyLimit))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		return req, err
+	if err := dec.Decode(v); err != nil {
+		return err
 	}
 	if dec.Decode(&struct{}{}) != io.EOF {
-		return req, errors.New("more than one JSON value")
+		return errors.New("more than one JSON value")
 	}
-	return req, nil
+	return nil
 }
 
 // address is the request's address as the package spells it in
@@ -370,15 +387,31 @@ func (p *page) work(job string, fd uintptr, svc Service, clk Clock) int {
 	return 0
 }
 
-// apply reads and removes the job file, then saves it.
+// apply reads and removes the job file, then runs it: an admin rescue when
+// its "job" is "rescue", else a Save.
 func (p *page) apply(job string, svc Service, clk Clock) LastChange {
 	text, err := conffile.Read(job)
 	os.Remove(job)
-	var req SettingsRequest
+	var kind struct {
+		Job string `json:"job"`
+	}
 	if err == nil {
+		err = json.Unmarshal([]byte(text), &kind)
+	}
+	strict := func(v any) error {
 		dec := json.NewDecoder(strings.NewReader(text))
 		dec.DisallowUnknownFields()
-		err = dec.Decode(&req)
+		return dec.Decode(v)
+	}
+	if err == nil && kind.Job == rescueJobKind {
+		var rj rescueJob
+		if err = strict(&rj); err == nil {
+			return p.Rescue(rj.RescueRequest, svc, clk)
+		}
+	}
+	var req SettingsRequest
+	if err == nil {
+		err = strict(&req)
 	}
 	if err != nil {
 		return p.record(LastChange{State: "failed", Reason: workerText, At: clk.Now().Unix()})

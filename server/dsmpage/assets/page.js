@@ -274,8 +274,111 @@ function renderSettings(state) {
   });
 }
 
-// load draws the Settings tab and, while a change is applying, draws it
-// again every POLL_MS until the change ends.
+// rescue holds the Admin rescue tab's administrators (or why they could not
+// be listed) and the account last chosen, kept across redraws.
+const rescue = { admins: [], error: '', account: '' };
+
+// loadAdmins fills rescue from GET /api/rescue.
+async function loadAdmins() {
+  try {
+    const data = await api('GET', '/api/rescue');
+    rescue.admins = Array.isArray(data.admins) ? data.admins : [];
+    rescue.error = '';
+  } catch (e) {
+    rescue.admins = [];
+    rescue.error = e.message;
+  }
+}
+
+// renderRescue draws the Admin rescue tab: an administrator, its new
+// password twice and whether to remove its second factor too.
+function renderRescue(lastChange) {
+  const panel = document.getElementById('panel-rescue');
+  panel.replaceChildren();
+  const applying = !!lastChange && lastChange.state === 'applying';
+
+  panel.append(el('h4', '', 'Get back into HyperDrop'));
+  panel.append(el('div', 'cap lead', 'For when no app can sign in as an administrator.'));
+  if (lastChange) panel.append(changeNode(lastChange));
+  if (rescue.error) {
+    const box = el('div', 'msg red', rescue.error);
+    box.setAttribute('role', 'alert');
+    panel.append(box);
+    return;
+  }
+
+  const account = el('select', 'in');
+  account.id = 'f-admin-account';
+  for (const name of rescue.admins) account.append(new Option(name, name, false, name === rescue.account));
+  account.addEventListener('change', () => { rescue.account = account.value; });
+  const accountLabel = el('label', 'k', 'Admin account');
+  accountLabel.htmlFor = account.id;
+  panel.append(row(accountLabel, account));
+
+  const password = field('New password', '');
+  const repeat = field('Repeat', '');
+  for (const f of [password, repeat]) {
+    f.input.type = 'password';
+    f.input.autocomplete = 'new-password';
+  }
+  panel.append(password.row, repeat.row);
+
+  const clear = el('input');
+  clear.type = 'checkbox';
+  clear.id = 'f-clear2fa';
+  const clearLabel = el('label', '', 'Also remove its second factor');
+  clearLabel.htmlFor = clear.id;
+  const clearRow = row(el('span', 'k'), clear, clearLabel);
+  clearRow.classList.add('check');
+  const note = el('div', 'hint');
+  const explain = () => {
+    note.textContent = 'Signs this account out everywhere.' +
+      (clear.checked ? ' The app asks for a new second factor at next sign-in.' : '');
+  };
+  clear.addEventListener('change', explain);
+  explain();
+  panel.append(clearRow, note);
+
+  const reset = el('button', 'btn danger', 'Reset this admin');
+  reset.type = 'button';
+  const actions = row(reset);
+  actions.classList.add('actions');
+  const refused = el('div', 'msg red');
+  refused.setAttribute('role', 'alert');
+  refused.hidden = true;
+  panel.append(actions, refused);
+
+  for (const i of panel.querySelectorAll('input, select')) i.disabled = applying || rescue.admins.length === 0;
+  reset.disabled = applying || rescue.admins.length === 0;
+
+  reset.addEventListener('click', async () => {
+    refused.hidden = true;
+    if (password.input.value !== repeat.input.value) {
+      refused.textContent = 'The two passwords are not the same.';
+      refused.hidden = false;
+      return;
+    }
+    reset.disabled = true;
+    rescue.account = account.value;
+    try {
+      await api('POST', '/api/rescue', {
+        account: account.value,
+        password: password.input.value,
+        clear2fa: clear.checked,
+      });
+    } catch (e) {
+      refused.textContent = e.message;
+      refused.hidden = false;
+      reset.disabled = false;
+      return;
+    }
+    load();
+  });
+}
+
+// load draws both tabs and, while a change is applying, draws them again
+// every POLL_MS until the change ends. The administrators are listed only
+// while no change applies, since a rescue rewrites them.
 async function load() {
   clearTimeout(pollTimer);
   const loading = document.getElementById('loading');
@@ -283,11 +386,13 @@ async function load() {
   try {
     const state = await api('GET', '/api/state');
     applying = !!state.lastChange && state.lastChange.state === 'applying';
+    if (!applying) await loadAdmins();
     renderSettings(state);
+    renderRescue(state.lastChange);
     showError('');
   } catch (e) {
     showError(e.message);
-    applying = !!document.querySelector('#panel-settings .msg.amber[role="status"]');
+    applying = !!document.querySelector('#panel-settings .msg.amber[role="status"], #panel-rescue .msg.amber[role="status"]');
   } finally {
     loading.hidden = true;
     const current = document.querySelector('[role="tab"][aria-selected="true"]');

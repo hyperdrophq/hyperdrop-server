@@ -237,3 +237,22 @@ func TestAReplacementTokenKeepsTheDevicesSignInTime(t *testing.T) {
 		t.Fatalf("tokens = %+v, want one created at %v", u.Tokens, secs(signedIn))
 	}
 }
+
+// A chosen password is measured in bytes, as bcrypt reads it.
+func TestCheckChosenPasswordBoundsTheLength(t *testing.T) {
+	for pw, want := range map[string]error{
+		"":                      ErrPasswordTooShort,
+		"seven77":               ErrPasswordTooShort,
+		"eight888":              nil,
+		"  spaces count too  ":  nil,
+		strings.Repeat("x", 72): nil,
+		strings.Repeat("x", 73): ErrPasswordTooLong,
+		strings.Repeat("é", 36): nil,
+		strings.Repeat("é", 37): ErrPasswordTooLong,
+	} {
+		got := CheckChosenPassword(pw)
+		if want == nil && got != nil || want != nil && !errors.Is(got, want) {
+			t.Errorf("CheckChosenPassword(%q) = %v, want %v", pw, got, want)
+		}
+	}
+}

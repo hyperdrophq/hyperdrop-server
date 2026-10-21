@@ -17,7 +17,7 @@ body { background: #fff; }
 .dsm h4 { margin: 14px 0 6px; font-size: 13px; color: #1d2833; border-bottom: 1px solid #e6ebf0; padding-bottom: 4px; }
 .dsm h4:first-child { margin-top: 0; }
 .row { display: flex; align-items: center; gap: 10px; margin: 6px 0; flex-wrap: wrap; }
-.row label.k { width: 110px; color: #55616d; }
+.row .k { width: 110px; color: #55616d; }
 .in { font: inherit; border: 1px solid #b9c3cd; border-radius: 3px; padding: 4px 7px; width: 170px; max-width: 100%; background: #fff; color: #2b3540; }
 .in.sm { width: 70px; }
 .suffix { color: #414b55; }
@@ -37,6 +37,7 @@ body { background: #fff; }
 .row.actions { margin-top: 16px; }
 .log { background: #f7f9fb; border: 1px solid #dde3ea; border-radius: 3px; padding: 8px; max-height: 320px; overflow: auto; font: 11.5px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 .cap { font-size: 12px; color: #6b7682; margin: 8px 0 4px; }
+.cap.lead { margin-top: 0; }
 
 [hidden] { display: none !important; }
 
