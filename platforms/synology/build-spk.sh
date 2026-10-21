@@ -62,6 +62,10 @@ build_one() { # $1 = DSM major, $2 = filename/feed family, $3 = GOARCH, $4 = GOA
     sum=$(md5one "$work/package.tgz")
     cp -R scripts conf WIZARD_UIFILES \
         PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG "$work/"
+    # The wizards are generated per generation from WIZARD_UIFILES/install_uifile
+    # (wizards.py); DSM sees only the scripts, never the static source.
+    rm -f "$work/WIZARD_UIFILES/install_uifile"
+    python3 wizards.py "$major" "$work/WIZARD_UIFILES"
     if [ -f "dsm$major/privilege" ]; then
         cp "dsm$major/privilege" "$work/conf/privilege"
     fi
@@ -106,6 +110,18 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
     # path; anywhere else it uninstalls without asking.
     grep -qx 'WIZARD_UIFILES/uninstall_uifile' <<<"$members" \
         || { echo "$spk: no WIZARD_UIFILES/uninstall_uifile" >&2; exit 1; }
+    # DSM runs the wizard scripts, which print the kept settings as defaults;
+    # the static install_uifile would shadow them with a fixed wizard.
+    listing=$(tar -tvf "$spk")
+    for w in install_uifile.sh upgrade_uifile.sh; do
+        grep -qx "WIZARD_UIFILES/$w" <<<"$members" \
+            || { echo "$spk: no WIZARD_UIFILES/$w" >&2; exit 1; }
+        grep -E "^-[r-][w-]x.* WIZARD_UIFILES/$w\$" <<<"$listing" >/dev/null \
+            || { echo "$spk: WIZARD_UIFILES/$w is not executable" >&2; exit 1; }
+    done
+    if grep -qx 'WIZARD_UIFILES/install_uifile' <<<"$members"; then
+        echo "$spk: the static WIZARD_UIFILES/install_uifile ships" >&2; exit 1
+    fi
     # preinst is what refuses a fresh install the server cannot start from;
     # without it an empty wizard installs a package that never starts.
     grep -qx 'scripts/preinst' <<<"$members" \
@@ -130,6 +146,12 @@ for spk in "$OUT"/hyperdrop-"$VERSION"-*.spk; do
         || { echo "$spk: scripts/common is not stamped for DSM $major" >&2; exit 1; }
     grep -q "^os_min_ver=\"$major\." "$v/INFO" \
         || { echo "$spk: os_min_ver is not DSM $major" >&2; exit 1; }
+    if [ "$major" = "6" ] && grep -q wizard_shared_folder "$v/WIZARD_UIFILES/install_uifile.sh"; then
+        echo "$spk: a DSM 6 package asks for a shared folder" >&2; exit 1
+    fi
+    if [ "$major" = "7" ] && ! grep -q wizard_shared_folder "$v/WIZARD_UIFILES/install_uifile.sh"; then
+        echo "$spk: a DSM 7 package does not ask for a shared folder" >&2; exit 1
+    fi
     rm -rf "$v"
     trap - EXIT
 done
