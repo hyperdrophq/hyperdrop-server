@@ -16,7 +16,8 @@ shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
 shellcheck core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh
 ```
 
-Go 1.27 or newer. Every change carries a test that fails without it.
+Go 1.27.3 or newer (the `go` line of `server/go.mod`). Every change carries a test that fails
+without it.
 
 ## Rules a change must keep
 
