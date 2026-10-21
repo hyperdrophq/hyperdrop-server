@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 )
 
@@ -27,9 +28,9 @@ type ProxySource struct {
 // AddressPending is a public address the server wants to use and is waiting
 // for the owner to approve.
 type AddressPending struct {
-	Address     string
-	Reason      string
-	ApprovalURL string
+	Address     string `json:"address"`
+	Reason      string `json:"reason,omitempty"`
+	ApprovalURL string `json:"approvalURL,omitempty"`
 }
 
 // Status is the small file a Synology package page reads while the server
@@ -121,22 +122,41 @@ func listenRecording(w *statusWriter, addr string) (net.Listener, error) {
 }
 
 // reachableFrom turns the port check's last verdicts into the status file's
-// answer: true when both ports answered as this install, false when either is
-// closed or taken, nil when there is no verdict to speak of.
-func reachableFrom(p domain.Ports, probed bool) *bool {
+// answer. HTTPS must be "ok" for true; a free name (under the ddns zone) also
+// needs port 80 "ok", an own domain ignores port 80. It is false when a
+// required port is closed or taken, and nil when nothing was probed or a
+// required port's verdict is unknown.
+func reachableFrom(host string, p domain.Ports, probed bool) *bool {
 	if !probed {
 		return nil
 	}
-	var v bool
-	switch {
-	case p.HTTPS == "ok" && p.HTTP == "ok":
-		v = true
-	case p.HTTPS == "closed" || p.HTTPS == "taken" || p.HTTP == "closed" || p.HTTP == "taken":
-		v = false
-	default:
+	required := []string{p.HTTPS}
+	if strings.HasSuffix(host, "."+ddns.Zone) {
+		required = append(required, p.HTTP)
+	}
+	unknown := false
+	for _, v := range required {
+		switch v {
+		case "closed", "taken":
+			f := false
+			return &f
+		case "ok":
+		default:
+			unknown = true
+		}
+	}
+	if unknown {
 		return nil
 	}
-	return &v
+	t := true
+	return &t
+}
+
+// reachableFromManager reads the domain manager's current host and last port
+// verdicts.
+func reachableFromManager(dom *domain.Manager) *bool {
+	p, probed := dom.Ports()
+	return reachableFrom(dom.Current(), p, probed)
 }
 
 // bindFailureText words a listen failure for the package page.

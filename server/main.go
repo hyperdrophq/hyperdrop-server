@@ -957,7 +957,7 @@ func main() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, store.ServerID(), dom)
-			reachable := reachableFrom(dom.Ports())
+			reachable := reachableFromManager(dom)
 			status.Update(func(s *Status) { s.Reachable = reachable })
 		}
 	}
