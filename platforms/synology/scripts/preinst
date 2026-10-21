@@ -83,6 +83,7 @@ esac
 # On DSM 7 the shared folder the wizard names may already exist; it is
 # accepted only when it holds HyperDrop's own data (a reinstall).
 if [ "$DSM_MAJOR" = "7" ] && [ -n "$wizard_shared_folder" ]; then
+    # HYPERDROP_TEST_VOLUMES is the test seam for the volume glob.
     for v in ${HYPERDROP_TEST_VOLUMES:-/volume[0-9]*}; do
         f="$v/$wizard_shared_folder"
         [ -d "$f" ] || continue
