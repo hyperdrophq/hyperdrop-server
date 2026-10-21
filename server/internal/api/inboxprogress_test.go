@@ -262,7 +262,7 @@ func TestProgressWritesNothingToTheJournal(t *testing.T) {
 }
 
 // A watch that names a journal cursor but no progress cursor waits for the
-// journal alone, as the route did before it carried progress.
+// journal alone and answers no progress.
 func TestAWatchWithoutProgressIgnoresIt(t *testing.T) {
 	hd, h := newTestProgressAPI(t, 500*time.Millisecond)
 	id := createInbox(t, h, `{"name":"inbox","receive":true}`)

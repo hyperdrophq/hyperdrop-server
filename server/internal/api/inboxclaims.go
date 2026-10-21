@@ -42,7 +42,7 @@ type inboxShareClaims struct {
 // declared, the visitor token grouping it with that sender's other files
 // (empty when the sender carries no cookie), the bytes received so far, and
 // whether the upload has ended. An ended claim still holds its name until
-// it is released, and is no longer listed as incoming.
+// it is released, and is not listed as incoming.
 type inboxClaim struct {
 	Total int64
 	By    string
