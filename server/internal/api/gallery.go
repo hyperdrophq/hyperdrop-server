@@ -158,7 +158,7 @@ func (h *handler) galleryPage(w http.ResponseWriter, r *http.Request, v shareVie
 		data = []byte("[]")
 	}
 	count, total := v.Totals()
-	renderPage(w, 0, false, galleryTmpl, galleryData{
+	h.renderPage(w, framable, 0, false, galleryTmpl, galleryData{
 		ID: v.ID, Title: shareTitle(v), Count: count, TotalSize: humanSize(total),
 		Items:    template.JS(data), // #nosec G203 -- json.Marshal escapes <, > and &, see Items
 		ZipURL:   h.payloadURL("/zip/" + v.ID),

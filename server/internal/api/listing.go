@@ -207,7 +207,7 @@ func (h *handler) sharePage(w http.ResponseWriter, r *http.Request) {
 		Gallery: galleryBackURL(v),
 		Offline: v.LiveShare && !h.liveShareReg.Online(v.ID),
 		OG:      h.shareCard(r, v).tags()}
-	renderPage(w, 0, false, listingTmpl, data)
+	h.renderPage(w, framable, 0, false, listingTmpl, data)
 }
 
 // humanSize renders a file's size on the public listing page. Binary, unlike

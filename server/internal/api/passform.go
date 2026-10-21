@@ -209,7 +209,7 @@ func (h *handler) renderPasswordForm(w http.ResponseWriter, r *http.Request, id,
 	// The form is a page response: the browser that answers it carries the
 	// cookie onto the page it unlocks.
 	h.mintVisitor(w, r)
-	renderPage(w, code, false, passwordFormTmpl, map[string]any{
+	h.renderPage(w, unframed, code, false, passwordFormTmpl, map[string]any{
 		"ID": id, "Next": next, "Error": errMsg, "OG": h.protectedCard(r, id).tags(),
 		"Action": h.passwordFormAction(r, id),
 	})
@@ -230,5 +230,5 @@ func (h *handler) renderLockedOut(w http.ResponseWriter, until, now time.Time) {
 	} else {
 		wait = "a minute"
 	}
-	renderPage(w, http.StatusTooManyRequests, false, lockedOutTmpl, map[string]string{"Wait": wait})
+	h.renderPage(w, framable, http.StatusTooManyRequests, false, lockedOutTmpl, map[string]string{"Wait": wait})
 }

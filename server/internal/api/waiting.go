@@ -55,5 +55,5 @@ func (h *handler) renderWaiting(w http.ResponseWriter, v shareView, f *fileView,
 			d.Title = "Files"
 		}
 	}
-	renderPage(w, 0, true, waitingTmpl, d)
+	h.renderPage(w, framable, 0, true, waitingTmpl, d)
 }

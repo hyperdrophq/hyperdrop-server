@@ -84,5 +84,5 @@ func (h *handler) notFoundPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		tmpl = nil
 	}
-	renderPage(w, http.StatusNotFound, true, tmpl, nil)
+	h.renderPage(w, framable, http.StatusNotFound, true, tmpl, nil)
 }
