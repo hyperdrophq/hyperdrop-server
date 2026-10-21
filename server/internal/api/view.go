@@ -7,7 +7,6 @@ import (
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/mimetype"
-	"hyperdrop/server/internal/shareid"
 )
 
 // fileView is one file as the API sees it: a row, or a linked entry from a
@@ -131,9 +130,18 @@ func (v shareView) StoredFiles() []fileView {
 	return out
 }
 
+// FileByPath finds an entry by its relpath. A stored entry matches the
+// spelling exactly; a linked entry keeps the server filesystem's bytes, so
+// it also matches any spelling with the same NFC (relPath).
 func (v shareView) FileByPath(rel string) (fileView, bool) {
 	for _, f := range v.Files {
 		if f.Path == rel {
+			return f, true
+		}
+	}
+	want := relPath(rel)
+	for _, f := range v.Files {
+		if f.Linked && relPath(f.Path) == want {
 			return f, true
 		}
 	}
@@ -214,7 +222,7 @@ func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
 		walk := h.walks.get(d.ID, walkKey(d)+h.sourcesOpen(d), compose)
 		l, readable = walk.listing, walk.readable
 		slugs = func(rels []string) (map[string]string, error) {
-			return walk.slugs(rels, !h.fs.ReadOnly(), func(missing []string) (map[string]string, error) {
+			return walk.slugs(rels, func(missing []string) (map[string]string, error) {
 				return h.linkedSlugs(d.ID, missing)
 			})
 		}
@@ -262,27 +270,9 @@ func (h *handler) linkedView(d metadb.Share, v *shareView, cached bool) {
 }
 
 // linkedSlugs answers a slug for every listed linked entry, minting and
-// STORING one for each entry that has none.
-//
-// A read-only server stores nothing. The freeze exists so that a frozen
-// volume does not change, and a slug minted here is exactly such a change. The
-// missing slugs are filled for this response alone, which keeps the listing
-// and the page renderable; the entry gets its LASTING link once the freeze
-// lifts, which is the rule a linked entry has always followed.
+// storing one for each entry that has none.
 func (h *handler) linkedSlugs(shareID string, rels []string) (map[string]string, error) {
-	if !h.fs.ReadOnly() {
-		return h.db.AssignSlugs(shareID, rels)
-	}
-	slugs, err := h.db.Slugs(shareID, rels)
-	if err != nil {
-		return nil, err
-	}
-	for _, rel := range rels {
-		if _, ok := slugs[rel]; !ok {
-			slugs[rel] = shareid.NewSlug()
-		}
-	}
-	return slugs, nil
+	return h.db.AssignSlugs(shareID, rels)
 }
 
 // viewFrom lifts a row already read into its view: the row, then the walk.

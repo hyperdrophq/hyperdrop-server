@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"path"
 
-	"golang.org/x/text/unicode/norm"
-
 	"hyperdrop/server/internal/linked"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
@@ -34,9 +32,7 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &body) {
 		return
 	}
-	// Both halves take the wire rule (core/relpath): a Mac spells an
-	// accented name decomposed, and the stored path is NFC.
-	from, to := norm.NFC.String(body.From), norm.NFC.String(body.To)
+	from, to := relPath(body.From), relPath(body.To)
 	if !shareid.ValidRelPath(from) || !shareid.ValidRelPath(to) {
 		writeError(w, http.StatusBadRequest, "from and to must be clean relative paths")
 		return
@@ -84,21 +80,24 @@ func (h *handler) moveFile(w http.ResponseWriter, r *http.Request) {
 // entry standing at, beneath or above a destination (400 path-taken), and a
 // destination the source lists under that name (400 path-taken, the upload
 // rule, asked of `to` itself: every destination sits beneath it, and the
-// walked entries answer for those).
+// walked entries answer for those). A linked entry is compared in NFC, the
+// spelling from and to arrive in (relPath).
 func (h *handler) linkedMoveRefusal(v shareView, from, to string) error {
 	var dests []string
 	linkedPaths := make(map[string]bool)
 	for _, f := range v.Files {
+		p := f.Path
 		if f.Linked {
-			linkedPaths[f.Path] = true
+			p = relPath(p)
+			linkedPaths[p] = true
 		}
-		if !linked.Under(f.Path, from) {
+		if !linked.Under(p, from) {
 			continue
 		}
 		if f.Linked {
 			return errShareLinked
 		}
-		dests = append(dests, to+f.Path[len(from):])
+		dests = append(dests, to+p[len(from):])
 	}
 	taken := func(dest string) error {
 		return refuse(http.StatusBadRequest, "path-taken", "a source already lists under the name "+dest)

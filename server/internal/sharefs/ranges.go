@@ -69,8 +69,8 @@ func receivedBytes(have []Range) (n int64) {
 	return n
 }
 
-// contiguousPrefix is how many bytes from 0 are staged with no gap: where a
-// sequential reader of the part could carry on from.
+// contiguousPrefix is how many bytes from 0 are staged with no gap: the
+// status route's offset.
 func contiguousPrefix(have []Range) int64 {
 	if len(have) > 0 && have[0].Start == 0 {
 		return have[0].End
@@ -106,8 +106,8 @@ type rangesState struct {
 }
 
 // hasRangesSidecar reports whether rel's part is a ranged one: a ranges
-// sidecar exists, readable or not, so a damaged one never lets a sequential
-// writer treat the sparse part as its own.
+// sidecar exists, readable or not, so a damaged one never lets Commit take
+// the sparse part for one Write staged.
 func hasRangesSidecar(r *os.Root, rel string) bool {
 	_, err := r.Stat(partRel(rel) + partRangesExt)
 	return err == nil

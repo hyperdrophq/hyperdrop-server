@@ -67,9 +67,6 @@ type FS struct {
 
 	secret []byte
 
-	readOnly  atomic.Bool
-	importing atomic.Bool
-
 	// inflight counts the bytes of ranged chunks still arriving (PartSize).
 	inflight inflightBytes
 
@@ -182,20 +179,6 @@ func (f *FS) ensureRoot(id string) (*os.Root, error) {
 	return os.OpenRoot(dir)
 }
 
-// SetReadOnly freezes the volume: every mutation is refused until it is
-// cleared, while reads keep answering.
-func (f *FS) SetReadOnly(v bool) { f.readOnly.Store(v) }
-
-// ReadOnly reports whether mutations are refused.
-func (f *FS) ReadOnly() bool { return f.readOnly.Load() }
-
-// SetImporting marks a bulk import in progress, which suspends the sweeps
-// that would mistake half-imported shares for abandoned ones.
-func (f *FS) SetImporting(v bool) { f.importing.Store(v) }
-
-// Importing reports whether a bulk import is in progress.
-func (f *FS) Importing() bool { return f.importing.Load() }
-
 // keyedLocks hands out one T per key, counted so the map never keeps an
 // entry nobody holds. The zero value is ready to use.
 type keyedLocks[T any] struct {
@@ -233,7 +216,7 @@ func (k *keyedLocks[T]) acquire(key string) (l *T, done func()) {
 
 type pathLock struct {
 	// mu is held exclusively by every operation on a whole part (Write,
-	// Append, Commit, CommitRanged, Discard, RemoveFile) and shared by ranged
+	// Commit, CommitRanged, Discard, RemoveFile) and shared by ranged
 	// chunk writes, which run in parallel.
 	mu sync.RWMutex
 	// meta serializes a ranged write's check of the part and its record of a

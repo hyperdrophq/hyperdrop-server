@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"strconv"
@@ -10,7 +11,9 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-func TestResumedUploadRechecksAdmissionBeforeWriting(t *testing.T) {
+// Every chunk re-admits its upload's declared total against the quota and
+// its own bytes against the disk, before a byte of it lands.
+func TestEveryChunkRechecksAdmissionBeforeWriting(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		quota, free int64
@@ -21,7 +24,6 @@ func TestResumedUploadRechecksAdmissionBeforeWriting(t *testing.T) {
 		{"quota growth", 2, 1000, "101", 507, "quota"},
 		{"disk growth", 0, 0, "101", 507, "no-space"},
 		{"same total with room only for remainder", 2, 11, "2", 201, ""},
-		{"admissible growth", 3, 12, "3", 201, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := testBackend(t)
@@ -33,17 +35,17 @@ func TestResumedUploadRechecksAdmissionBeforeWriting(t *testing.T) {
 			rec := doReq(t, h, "POST", "/api/shares", token, `{"name":"test"}`)
 			var created struct{ ID string }
 			unmarshal(t, rec, &created)
-			put := func(offset, total, body string) *httptest.ResponseRecorder {
+			put := func(start int, total, body string) *httptest.ResponseRecorder {
 				req := httptest.NewRequest("PUT", "/api/shares/"+created.ID+"/files/large.bin", strings.NewReader(body))
 				req.Header.Set("Authorization", "Bearer "+token)
 				req.Header.Set("Upload-Session", "admission-test")
-				req.Header.Set("Upload-Offset", offset)
+				req.Header.Set("Upload-Range", fmt.Sprintf("%d-%d", start, start+len(body)))
 				req.Header.Set("Upload-Total", total)
 				r := httptest.NewRecorder()
 				h.ServeHTTP(r, req)
 				return r
 			}
-			if first := put("0", "2", "x"); first.Code != 202 {
+			if first := put(0, "2", "x"); first.Code != 202 {
 				t.Fatalf("first=%d %s", first.Code, first.Body)
 			}
 			b.FS.ReservePercent = 10
@@ -54,13 +56,13 @@ func TestResumedUploadRechecksAdmissionBeforeWriting(t *testing.T) {
 			if tc.want == 201 {
 				body = strings.Repeat("x", total-1)
 			}
-			got := put("1", tc.total, body)
+			got := put(1, tc.total, body)
 			if got.Code != tc.want || (tc.code != "" && !strings.Contains(got.Body.String(), `"code":"`+tc.code+`"`)) {
-				t.Errorf("resume=%d %s; want %d %s", got.Code, got.Body, tc.want, tc.code)
+				t.Errorf("second chunk=%d %s; want %d %s", got.Code, got.Body, tc.want, tc.code)
 			}
 			if tc.want != 201 {
 				if size, err := b.FS.PartSize(created.ID, "large.bin"); err != nil || size != 1 {
-					t.Errorf("refused resume changed partial: %d %v", size, err)
+					t.Errorf("refused chunk changed partial: %d %v", size, err)
 				}
 			} else if file, err := b.DB.File(created.ID, "large.bin"); err != nil || file.Pending || file.Size != int64(total) {
 				t.Errorf("commit=%+v %v", file, err)

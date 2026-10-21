@@ -2,18 +2,25 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// doReqSession is doReqResume plus the Upload-Session header.
-func doReqSession(t *testing.T, h http.Handler, path, body, offset, total, session string) *httptest.ResponseRecorder {
+// doReqSession sends body as one Upload-Range chunk starting at start, of an
+// upload of total bytes, under session.
+func doReqSession(t *testing.T, h http.Handler, path, body, start, total, session string) *httptest.ResponseRecorder {
 	t.Helper()
+	from, err := strconv.Atoi(start)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest("PUT", path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+testToken)
-	req.Header.Set("Upload-Offset", offset)
+	req.Header.Set("Upload-Range", fmt.Sprintf("%d-%d", from, from+len(body)))
 	req.Header.Set("Upload-Total", total)
 	if session != "" {
 		req.Header.Set("Upload-Session", session)
@@ -23,24 +30,34 @@ func doReqSession(t *testing.T, h http.Handler, path, body, offset, total, sessi
 	return rec
 }
 
-func TestAForeignSessionResumeAnswersOffsetZero(t *testing.T) {
+// A chunk under another session never lands beside a foreign partial: it
+// takes the path over whole, and the first session's resume point is 0.
+func TestAForeignSessionsChunkTakesThePathOverWhole(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "x")
 	put := "/api/shares/" + id + "/files/a.bin"
 	if rec := doReqSession(t, h, put, "1234", "0", "10", "sess-a"); rec.Code != 202 {
 		t.Fatalf("setup status = %d; body %s", rec.Code, rec.Body)
 	}
-	// B adopts A's offset: refused with B's own resume point, 0.
 	rec := doReqSession(t, h, put, "5678", "4", "10", "sess-b")
-	if rec.Code != 409 {
-		t.Fatalf("status = %d, want 409; body %s", rec.Code, rec.Body)
+	if rec.Code != 202 {
+		t.Fatalf("status = %d, want 202; body %s", rec.Code, rec.Body)
 	}
 	var body struct {
-		Offset int64 `json:"offset"`
+		Missing [][2]int64 `json:"missing"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &body)
-	if body.Offset != 0 {
-		t.Errorf("offset = %d, want 0", body.Offset)
+	if len(body.Missing) != 2 || body.Missing[0] != [2]int64{0, 4} {
+		t.Errorf("missing = %v, want sess-a's bytes missing again", body.Missing)
+	}
+	var st struct {
+		Offset   int64 `json:"offset"`
+		Complete bool  `json:"complete"`
+	}
+	rec = doReq(t, h, "GET", "/api/shares/"+id+"/uploads/a.bin?session=sess-a", testToken, "")
+	json.Unmarshal(rec.Body.Bytes(), &st)
+	if st.Offset != 0 || st.Complete {
+		t.Errorf("sess-a status = %+v, want offset 0", st)
 	}
 }
 

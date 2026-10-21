@@ -44,8 +44,8 @@ var beforeRecord func() error
 //
 // The part belongs to one session and one total. A chunk under another
 // session or another total discards whatever is staged and starts the part
-// again, the ranged form of whole-file last-writer-wins; so does a part the
-// sequential route staged, which has no ranges sidecar. onCreate runs once
+// again, whole-file last-writer-wins; so does a part Write staged, which has
+// no ranges sidecar. onCreate runs once
 // for a fresh part, before its first byte, under the meta lock: the caller
 // declares the file's row there, so a row always precedes the bytes.
 //
@@ -53,9 +53,6 @@ var beforeRecord func() error
 // early records what landed; a body longer than its range records nothing
 // and is refused. Complete in the answer tells the caller to commit.
 func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, session string, onCreate func() error) (RangeState, error) {
-	if f.ReadOnly() {
-		return RangeState{}, ErrReadOnly
-	}
 	if !shareid.ValidRelPath(rel) {
 		return RangeState{}, ErrBadPath
 	}
@@ -208,16 +205,12 @@ func (f *FS) PartRanges(id, rel, session string) (RangeState, bool) {
 	return stateOf(st), true
 }
 
-// CommitRanged commits rel's ranged part the way Commit commits a
-// sequential one, record included, once every byte of total is recorded
-// under session. The
-// hash is one read of the assembled part. ErrNotFound when no ranged part of
+// CommitRanged commits rel's ranged part the way Commit commits a part
+// Write staged, record included, once every byte of total is recorded
+// under session. The hash is one read of the assembled part. ErrNotFound when no ranged part of
 // that session and total is staged (a sibling chunk committed it first, or
 // it was swept); ErrBadRequest while ranges are missing.
 func (f *FS) CommitRanged(id, rel string, total int64, session string, record Record) (Committed, error) {
-	if f.ReadOnly() {
-		return Committed{}, ErrReadOnly
-	}
 	if !shareid.ValidRelPath(rel) {
 		return Committed{}, ErrBadPath
 	}

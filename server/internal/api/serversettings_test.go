@@ -2,16 +2,12 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
-
-	"hyperdrop/server/internal/selfupdate"
 )
 
 type settingsDoc struct {
@@ -110,38 +106,6 @@ func TestPatchRefusesABodyWithoutTheSwitch(t *testing.T) {
 		if rec := doReq(t, hd.routes(), "PATCH", "/api/server/settings", testToken, body); rec.Code != 400 {
 			t.Errorf("%s: %d", body, rec.Code)
 		}
-	}
-}
-
-// The self-updater stages without passing a route's gate, so staging
-// itself refuses a frozen volume, and the checker sees the volume frozen
-// while it is read-only or importing.
-func TestStageReleaseRefusesAFrozenVolume(t *testing.T) {
-	_, dir := updateAPI(t)
-	b := testBackend(t)
-	h := newHandler(b, "9.9.9", testDomain(t), nil, Deployment{})
-	h.dep.UpdateDir = dir
-	body := elfBody(64)
-	sig := testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)
-	for _, freeze := range []func(bool){b.FS.SetReadOnly, b.FS.SetImporting} {
-		freeze(true)
-		err := h.stageRelease(body, sig)
-		var refused *stageError
-		if !errors.As(err, &refused) || refused.status != http.StatusConflict || refused.code != "read-only" ||
-			!errors.Is(err, selfupdate.ErrFrozen) {
-			t.Fatalf("staged on a frozen volume: %v", err)
-		}
-		if !h.frozen() {
-			t.Fatal("the checker would not see the volume frozen")
-		}
-		assertNothingStaged(t, dir)
-		freeze(false)
-	}
-	if h.frozen() {
-		t.Fatal("a thawed volume reads frozen")
-	}
-	if err := h.stageRelease(body, sig); err != nil {
-		t.Fatal(err)
 	}
 }
 

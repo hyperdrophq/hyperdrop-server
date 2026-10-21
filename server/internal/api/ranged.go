@@ -15,7 +15,7 @@ import (
 
 // uploadPut is one upload PUT after uploadFile's shared checks: the share,
 // the path, the session, the replace it asks for, the account and the
-// decoded body. uploadRanged and uploadSequential each take one.
+// decoded body.
 type uploadPut struct {
 	id, rel, session, replaces string
 	replaceAll                 bool

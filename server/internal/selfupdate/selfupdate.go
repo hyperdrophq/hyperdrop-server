@@ -85,7 +85,6 @@ type Config struct {
 	Arch     string // runtime.GOARCH
 	Channel  string // "synology": Package Center owns the binary
 	CanStage func() bool
-	Frozen   func() bool
 	Store    Store
 	Stage    func(raw, sig []byte) error
 	Keys     []string
@@ -156,9 +155,6 @@ func New(cfg Config) *Checker {
 	if cfg.CanStage == nil {
 		cfg.CanStage = func() bool { return false }
 	}
-	if cfg.Frozen == nil {
-		cfg.Frozen = func() bool { return false }
-	}
 	return &Checker{cfg: cfg, nudge: make(chan struct{}, 1)}
 }
 
@@ -206,11 +202,6 @@ func sameOrigin(base string) func(*http.Request, []*http.Request) error {
 		return nil
 	}
 }
-
-// ErrFrozen is what Stage answers while the volume must not change (an
-// import or read-only mode). It is not a failure: the release installs on
-// the first check after the volume thaws.
-var ErrFrozen = errors.New("this server is not accepting changes right now")
 
 // permanent is an install failure waiting will not fix: the published
 // bytes or signature do not hold, the release lacks this arch, or staging
@@ -353,11 +344,11 @@ func (c *Checker) maybeInstall(ctx context.Context, m releasemanifest.Manifest) 
 		c.forget(keyRetrying)
 		return nil
 	}
-	if c.state(r.Version) != updatenotice.On || c.pending() || c.cfg.Frozen() {
+	if c.state(r.Version) != updatenotice.On || c.pending() {
 		return nil
 	}
 	err := c.install(ctx, r)
-	if err == nil || errors.Is(err, ErrFrozen) {
+	if err == nil {
 		return nil
 	}
 	var p permanent
@@ -411,11 +402,6 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	if st.Version != r.Version {
 		return permanent{fmt.Errorf("%s is signed as %s", name, st.Version)}
 	}
-	// The volume can freeze during the download (an import starting); that
-	// waits for the next check rather than counting as a failure.
-	if c.cfg.Frozen() {
-		return ErrFrozen
-	}
 	// Recorded BEFORE staging: a crash between the two leaves an attempt
 	// that Settle resolves, never a staged binary nobody accounts for.
 	if err := c.save(keyAttempt, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()}); err != nil {
@@ -423,9 +409,6 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	}
 	if err := c.cfg.Stage(raw, sig); err != nil {
 		c.forget(keyAttempt)
-		if errors.Is(err, ErrFrozen) {
-			return err
-		}
 		return permanent{fmt.Errorf("staging %s: %w", r.Version, err)}
 	}
 	c.forget(keyRetrying)
@@ -456,12 +439,6 @@ func (c *Checker) Facts() Facts {
 		f.LastAutoUpdate = &d
 	}
 	nf := updatenotice.Facts{Running: c.cfg.Version, Latest: f.Latest, SelfUpdate: f.SelfUpdate}
-	// A frozen box stays on (it installs once it thaws) but installs
-	// nothing meanwhile, so its admin is reminded as on a box updated by
-	// hand.
-	if f.SelfUpdate == updatenotice.On && f.UpdateAvailable && c.cfg.Frozen() {
-		nf.SelfUpdate = updatenotice.Manual
-	}
 	if f.Failed != nil {
 		nf.FailedVersion, nf.FailedReason = f.Failed.Version, f.Failed.Reason
 	}

@@ -231,13 +231,11 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	}
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
-		upd.Enabled = func() bool { return !b.FS.Importing() && !b.FS.ReadOnly() }
 	}
 	h.updates = selfupdate.New(selfupdate.Config{
 		Base: dep.Releases, Version: version, Arch: runtime.GOARCH, Channel: dep.Channel,
 		Official: dep.Official,
 		CanStage: func() bool { return h.dep.UpdateDir != "" },
-		Frozen:   h.frozen,
 		Store:    b.DB,
 		Stage:    h.stageRelease,
 		Keys:     updatesig.TrustedKeys,
@@ -274,54 +272,47 @@ func (h *handler) routes() http.Handler {
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the
 	// way a password change does. Literal segment before the {id} wildcard,
-	// same ServeMux rule as /api/shares/watch. The revoke is wrapped in
-	// refuseReadOnly like the password change: a frozen volume must not
-	// change, and a revocation that silently comes back is worse than a 409.
+	// same ServeMux rule as /api/shares/watch.
 	// The LAN-shortcut discovery source: any signed-in account (guests
 	// upload too), never the open health route (LAN topology stays off the
 	// unauthenticated surface).
 	mux.Handle("GET /api/local-addresses", h.auth(h.localAddresses))
 	mux.Handle("GET /api/me/tokens", h.read(h.listMyTokens))
-	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
-	// Signing a phone in from this device, scoped to the calling token. The
-	// mint, renew, approve and deny each change the account's link, so each
-	// is wrapped in refuseReadOnly like the revoke and refused on a frozen
-	// volume; the status read is served. Each {id} follows the literal
-	// device-links segment, so the /renew, /approve and /deny segments never
-	// meet the wildcard.
-	mux.Handle("POST /api/me/device-links", h.write(h.mintDeviceLink))
+	mux.Handle("DELETE /api/me/tokens/{id}", h.auth(h.revokeMyToken))
+	// Signing a phone in from this device, scoped to the calling token. Each
+	// {id} follows the literal device-links segment, so the /renew, /approve
+	// and /deny segments never meet the wildcard.
+	mux.Handle("POST /api/me/device-links", h.auth(h.mintDeviceLink))
 	mux.Handle("GET /api/me/device-links/{id}", h.read(h.deviceLinkStatus))
-	mux.Handle("POST /api/me/device-links/{id}/renew", h.write(h.renewDeviceLink))
-	mux.Handle("POST /api/me/device-links/{id}/approve", h.write(h.approveDeviceLink))
-	mux.Handle("POST /api/me/device-links/{id}/deny", h.write(h.denyDeviceLink))
-	mux.Handle("PATCH /api/me/password", h.write(h.changeOwnPassword))
+	mux.Handle("POST /api/me/device-links/{id}/renew", h.auth(h.renewDeviceLink))
+	mux.Handle("POST /api/me/device-links/{id}/approve", h.auth(h.approveDeviceLink))
+	mux.Handle("POST /api/me/device-links/{id}/deny", h.auth(h.denyDeviceLink))
+	mux.Handle("PATCH /api/me/password", h.auth(h.changeOwnPassword))
 	// A device's push registration and a computer's console activity sit on
-	// the calling token's row: token bookkeeping, served while frozen.
+	// the calling token's row.
 	mux.Handle("GET /api/me/push", h.read(h.getPush))
 	mux.Handle("PUT /api/me/push", h.auth(h.putPush))
 	mux.Handle("DELETE /api/me/push", h.auth(h.deletePush))
 	mux.Handle("PUT /api/me/activity", h.auth(h.putActivity))
-	// Optional TOTP second factor, self-scope. Every mutating one is wrapped
-	// in refuseReadOnly for the password change's reason: a frozen volume
-	// must not change, and protection that silently comes back off is worse
-	// than a 409. The literal /confirm and /recovery segments sit under the same
-	// /api/me/totp path with distinct methods, so no wildcard is involved.
+	// Optional TOTP second factor, self-scope. The literal /confirm and
+	// /recovery segments sit under the same /api/me/totp path with distinct
+	// methods, so no wildcard is involved.
 	mux.Handle("GET /api/me/totp", h.read(h.totpStatus))
-	mux.Handle("POST /api/me/totp", h.write(h.totpStart))
-	mux.Handle("POST /api/me/totp/confirm", h.write(h.totpConfirm))
-	mux.Handle("DELETE /api/me/totp", h.write(h.totpDisable))
-	mux.Handle("POST /api/me/totp/recovery", h.write(h.totpRecovery))
-	mux.Handle("DELETE /api/users/{name}/totp", h.adminWrite(h.adminResetTOTP))
+	mux.Handle("POST /api/me/totp", h.auth(h.totpStart))
+	mux.Handle("POST /api/me/totp/confirm", h.auth(h.totpConfirm))
+	mux.Handle("DELETE /api/me/totp", h.auth(h.totpDisable))
+	mux.Handle("POST /api/me/totp/recovery", h.auth(h.totpRecovery))
+	mux.Handle("DELETE /api/users/{name}/totp", h.admin(h.adminResetTOTP))
 	// Replacing the server's own binary. Admin, and step-up authenticated
 	// inside the handler (password + a second factor), because it grants root
 	// on the box and a bearer token alone must not.
-	mux.Handle("POST /api/server/update", h.adminWrite(h.updateServer))
+	mux.Handle("POST /api/server/update", h.admin(h.updateServer))
 	// Whether the server updates itself, and the switch. The switch is a
 	// bearer-only admin write: the box only ever installs a release its own
 	// binary verifies.
 	mux.Handle("GET /api/server/settings", h.admin(h.serverSettings))
-	mux.Handle("PATCH /api/server/settings", h.adminWrite(h.patchServerSettings))
-	mux.Handle("POST /api/shares", h.write(h.createShare))
+	mux.Handle("PATCH /api/server/settings", h.admin(h.patchServerSettings))
+	mux.Handle("POST /api/shares", h.auth(h.createShare))
 	mux.Handle("GET /api/shares", h.read(h.listShares))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
 	// regardless of registration order (pinned by a test).
@@ -329,60 +320,57 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/changes", h.read(h.shareChanges))
 	// Literal segments, same ServeMux rule as /watch: POST /api/shares/{id}
 	// does not exist, but a future one must not swallow these.
-	mux.Handle("POST /api/shares/delete", h.write(h.deleteShares))
-	mux.Handle("POST /api/shares/edit", h.write(h.editShares))
+	mux.Handle("POST /api/shares/delete", h.auth(h.deleteShares))
+	mux.Handle("POST /api/shares/edit", h.auth(h.editShares))
 	mux.Handle("GET /api/shares/{id}", h.read(h.getShare))
 	mux.Handle("GET /api/sources", h.read(h.listSources))
 	mux.Handle("GET /api/sources/browse", h.read(h.browseSource))
 	mux.Handle("GET /api/sources/file", h.read(h.serveSource))
-	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.write(h.uploadFile))
-	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.write(h.deleteFile))
-	mux.Handle("POST /api/shares/{id}/move", h.write(h.moveFile))
-	mux.Handle("POST /api/shares/{id}/folders", h.write(h.createFolder))
-	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.write(h.deleteFolder))
-	mux.Handle("POST /api/shares/{id}/batch", h.write(h.uploadBatch))
-	mux.Handle("PUT /api/shares/{id}/poster", h.write(h.setPoster))
+	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
+	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.auth(h.deleteFile))
+	mux.Handle("POST /api/shares/{id}/move", h.auth(h.moveFile))
+	mux.Handle("POST /api/shares/{id}/folders", h.auth(h.createFolder))
+	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.auth(h.deleteFolder))
+	mux.Handle("POST /api/shares/{id}/batch", h.auth(h.uploadBatch))
+	mux.Handle("PUT /api/shares/{id}/poster", h.auth(h.setPoster))
 	// A media share's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
-	mux.Handle("POST /api/shares/{id}/thumbs", h.write(h.setThumbBatch))
-	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.write(h.setThumb))
-	mux.Handle("PUT /api/shares/{id}/gallery", h.write(h.setGallery))
+	mux.Handle("POST /api/shares/{id}/thumbs", h.auth(h.setThumbBatch))
+	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.auth(h.setThumb))
+	mux.Handle("PUT /api/shares/{id}/gallery", h.auth(h.setGallery))
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/thumbs/{slug}", h.auth(h.thumbForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
-	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.write(h.reportPreparing))
-	mux.Handle("PATCH /api/shares/{id}", h.write(h.updateShare))
-	mux.Handle("DELETE /api/shares/{id}", h.write(h.deleteShare))
+	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.auth(h.reportPreparing))
+	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
+	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
-	// Creation is wrapped in refuseReadOnly like every other share mint. The
-	// job routes and DELETE are NOT wrapped: an in-flight live share keeps
-	// serving (and can still be stopped) while the server is frozen.
-	mux.Handle("POST /api/live-share", h.write(h.createLiveShare))
+	mux.Handle("POST /api/live-share", h.auth(h.createLiveShare))
 	mux.Handle("GET /api/live-share/{id}/jobs", h.auth(h.liveSharePollJobs))
 	mux.Handle("POST /api/live-share/jobs/{job}", h.auth(h.liveShareSendJob))
 	mux.Handle("POST /api/live-share/jobs/{job}/error", h.auth(h.liveShareFailJob))
-	mux.Handle("PATCH /api/live-share/{id}", h.write(h.patchLiveShare))
+	mux.Handle("PATCH /api/live-share/{id}", h.auth(h.patchLiveShare))
 	mux.Handle("DELETE /api/live-share/{id}", h.auth(h.deleteLiveShare))
 	mux.Handle("GET /api/users", h.adminRead(h.listUsers))
-	mux.Handle("POST /api/users", h.adminWrite(h.createUser))
+	mux.Handle("POST /api/users", h.admin(h.createUser))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
-	mux.Handle("PATCH /api/users/{name}", h.adminWrite(h.updateUser))
-	mux.Handle("DELETE /api/users/{name}", h.adminWrite(h.deleteUser))
+	mux.Handle("PATCH /api/users/{name}", h.admin(h.updateUser))
+	mux.Handle("DELETE /api/users/{name}", h.admin(h.deleteUser))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	mux.Handle("GET /api/admin/log", h.admin(h.adminLog))
-	// The upload speed probe counts and discards its body, so it is neither
-	// admin-only (guests upload too) nor refused in read-only mode.
+	// The upload speed probe counts and discards its body; it is not
+	// admin-only, since guests upload too.
 	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
-	mux.Handle("PUT /api/domain", h.adminWrite(h.putDomain))
+	mux.Handle("PUT /api/domain", h.admin(h.putDomain))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
 	mux.Handle("GET /api/connectivity", h.admin(h.ddnsOnly(h.getConnectivity)))
-	mux.Handle("PUT /api/connectivity", h.adminWrite(h.ddnsOnly(h.putConnectivity)))
-	mux.Handle("POST /api/connectivity/check", h.adminWrite(h.ddnsOnly(h.checkConnectivity)))
+	mux.Handle("PUT /api/connectivity", h.admin(h.ddnsOnly(h.putConnectivity)))
+	mux.Handle("POST /api/connectivity/check", h.admin(h.ddnsOnly(h.checkConnectivity)))
 	mux.Handle("GET /api/ddns/available", h.admin(h.ddnsOnly(h.availableDDNS)))
-	mux.Handle("PUT /api/ddns", h.adminWrite(h.putDDNS))
-	mux.Handle("DELETE /api/ddns", h.adminWrite(h.deleteDDNS))
+	mux.Handle("PUT /api/ddns", h.admin(h.putDDNS))
+	mux.Handle("DELETE /api/ddns", h.admin(h.deleteDDNS))
 	// Public routes are spelled as words. The prefix is a couple of characters
 	// against a link whose UUIDv4 slug is 36, so the abbreviation bought
 	// nothing and cost every recipient a guess. Every one of these is
@@ -403,11 +391,11 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipShare))
 	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
 	// The inbox surface: the upload page and the one ANONYMOUS
-	// write path the server has. The PUT wears the same write gates as
-	// every authed write; auth itself is the request id plus the password
-	// cookie when the request is protected.
+	// write path the server has. Its auth is the request id plus the
+	// password cookie when the request is protected, checked inside the
+	// handler.
 	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
-	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.anonWrite(h.inboxUpload))
+	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.inboxUpload)
 	// The front page: how to join this server (join.go). The root pattern
 	// with {$} matches "/" alone, so the fallback below keeps every other
 	// unknown path.
@@ -536,12 +524,6 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// og:url embeds it in every unfurl.
 	if d := h.advertisedDomain(); d != "" {
 		out["domain"] = d
-	}
-	// A frozen server answers reads and refuses every write. A client's
-	// LAN-shortcut probe reads this to know that the box it can reach is not
-	// one it can upload to.
-	if h.fs.ReadOnly() {
-		out["readOnly"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -890,7 +872,7 @@ type linkedSourceEdit struct {
 }
 
 func (e linkedSourceEdit) edit(source string) metadb.FilterEdit {
-	out := metadb.FilterEdit{Source: source, Hide: e.Hide, Show: e.Show}
+	out := metadb.FilterEdit{Source: source, Hide: relPaths(e.Hide), Show: relPaths(e.Show)}
 	if e.Fixed != nil {
 		out.SetFixed, out.Fixed = true, *e.Fixed
 	}
@@ -1095,6 +1077,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, badJSONMessage(err))
 			return
 		}
+	}
+	req.Entry = relPath(req.Entry)
+	for i := range req.Files {
+		req.Files[i].Path = relPath(req.Files[i].Path)
 	}
 	if len(req.Files) > maxManifestFiles {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
@@ -1370,7 +1356,8 @@ func (h *handler) listShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// commitUpload commits a sequentially staged part of size bytes (see commitWith).
+// commitUpload commits a part Write staged whole, of size bytes (see
+// commitWith): a batch entry's or an inbox upload's.
 func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, error) {
 	var check func() error
 	if in.Anonymous {
@@ -1393,8 +1380,8 @@ func (h *handler) commitUpload(in metadb.CommitInput, size int64) (metadb.File, 
 }
 
 // commitWith is the second half of every upload whose bytes are staged:
-// commit renames the staged part into files/ (Commit for a sequential part,
-// CommitRanged for a ranged one) and writes the row through record, under
+// commit renames the staged part into files/ (Commit for a part Write
+// staged, CommitRanged for a ranged one) and writes the row through record, under
 // the path's lock. The rename comes first because a crash between leaves a
 // pending row and a file nothing serves, which the client's retry
 // overwrites and the stalled sweep removes; the other order would leave a
@@ -1438,13 +1425,11 @@ func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) 
 	return f, nil
 }
 
-// declareOwn declares rel's pending row before an upload's first byte and
-// answers the func that withdraws it when the upload fails, so a lost
+// declareOwn declares rel's pending row before a batch entry's first byte
+// and answers the func that withdraws it when the entry fails, so a lost
 // connection leaves no entry nothing will ever fill. Only a row this request
 // created is withdrawn: one the creation manifest declared keeps its slug
-// for the retry. A part a failed sequential upload keeps as resume state
-// outlives its row, and the stale-part sweep takes it once nothing has
-// written to it for the abandoned-upload window.
+// for the retry.
 func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err error) {
 	_, heldErr := h.db.File(id, rel)
 	ours := errors.Is(heldErr, metadb.ErrNotFound)
@@ -1460,7 +1445,7 @@ func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err e
 
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rel := r.PathValue("path")
+	rel := relPathParam(r)
 	v, u, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
@@ -1474,7 +1459,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	// oldpath's public slug and oldpath is removed, so links keep working.
 	// ?replaceAll=1: on commit the new file becomes the share's ONLY file
 	// (slug inheritance per metadb.ReplaceAll): whole-share replacement.
-	replaces := r.URL.Query().Get("replaces")
+	replaces := relPath(r.URL.Query().Get("replaces"))
 	replaceAll := r.URL.Query().Get("replaceAll") == "1"
 	if replaces != "" && replaceAll {
 		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
@@ -1486,7 +1471,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Optional transport compression: the body is decompressed while being
-	// received, so everything downstream (offsets, sizes, hashes, and the
+	// received, so everything downstream (ranges, sizes, hashes, and the
 	// Upload-Total a decoded body is checked against) stays in original bytes.
 	body, cleanup, _, err := decodeBody(w, r)
 	if err != nil {
@@ -1500,105 +1485,12 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p := uploadPut{id: id, rel: rel, session: session, replaces: replaces,
-		replaceAll: replaceAll, u: u, body: body}
-	// A ranged chunk: Upload-Range instead of Upload-Offset.
-	if r.Header.Get("Upload-Range") != "" {
-		if r.Header.Get("Upload-Offset") != "" {
-			writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Offset are mutually exclusive")
-			return
-		}
-		h.uploadRanged(w, r, p)
+	if r.Header.Get("Upload-Range") == "" {
+		writeError(w, http.StatusBadRequest, "Upload-Range and Upload-Total are required")
 		return
 	}
-	h.uploadSequential(w, r, p)
-}
-
-// uploadSequential is the Upload-Offset form of the upload PUT (docs/api.md
-// § Resumable uploads): Upload-Offset + Upload-Total append to the pending
-// .part and commit once the declared total arrives.
-func (h *handler) uploadSequential(w http.ResponseWriter, r *http.Request, p uploadPut) {
-	id, rel, body := p.id, p.rel, p.body
-	offH, totH := r.Header.Get("Upload-Offset"), r.Header.Get("Upload-Total")
-	if offH == "" || totH == "" {
-		writeError(w, http.StatusBadRequest, "Upload-Offset and Upload-Total are required")
-		return
-	}
-	offset, err1 := strconv.ParseInt(offH, 10, 64)
-	total, err2 := strconv.ParseInt(totH, 10, 64)
-	if err1 != nil || err2 != nil || offset < 0 || total < 0 || offset > total {
-		writeError(w, http.StatusBadRequest, "invalid Upload-Offset/Upload-Total")
-		return
-	}
-	// withdraw takes back the pending row a fresh upload declares below
-	// when the request fails (see declareOwn); a resume declares nothing.
-	withdraw := func() {}
-	// finish commits the complete upload of size bytes, applies ?replaces=
-	// or ?replaceAll=1, and answers 201.
-	finish := func(size int64) {
-		entry, err := h.commitUpload(metadb.CommitInput{ShareID: id, Path: rel, UploadSession: p.session,
-			Replaces: p.replaces, ReplaceAll: p.replaceAll}, size)
-		if err != nil {
-			withdraw()
-			writeRefusal(w, err)
-			return
-		}
-		entry, err = h.applyReplaces(id, rel, p.replaces, p.replaceAll, entry)
-		if err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		h.writeUploadDone(w, entry)
-	}
-	if total == 0 {
-		var probe [1]byte
-		if n, readErr := body.Read(probe[:]); n != 0 || !errors.Is(readErr, io.EOF) {
-			writeError(w, http.StatusBadRequest, "body exceeds Upload-Total")
-			return
-		}
-		if _, err := h.fs.Write(id, rel, body); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-		finish(0)
-		return
-	}
-	// Every request re-admits its declared total against quota, including
-	// resumes that change it. Disk space only needs to cover the remainder;
-	// bytes already staged are already reflected in the free-space probe.
-	if err := h.ownerRoom(p.u, id, rel, total); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	hold, err := h.fs.AdmitWrite(id, total-offset)
-	if err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	defer hold.Release()
-	if offset == 0 {
-		// The pending row first, so a share whose only file is arriving is
-		// never seen empty by the sweep that removes empty shares. A path
-		// the manifest already declared keeps its row and its slug.
-		if withdraw, err = h.declareOwn(id, rel, total); err != nil {
-			writeRefusal(w, err)
-			return
-		}
-	}
-	n, err := h.fs.Append(id, rel, hold.Reader(body), offset, total, p.session)
-	var oe *sharefs.OffsetError
-	switch {
-	case errors.As(err, &oe):
-		withdraw()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": oe.Offset})
-	case err != nil:
-		withdraw()
-		writeRefusal(w, err)
-	case n < total:
-		writeJSON(w, http.StatusAccepted, map[string]any{"offset": n})
-	default:
-		finish(total)
-	}
+	h.uploadRanged(w, r, uploadPut{id: id, rel: rel, session: session, replaces: replaces,
+		replaceAll: replaceAll, u: u, body: body})
 }
 
 // applyReplaces runs the ?replaces= slug transfer (or the ?replaceAll=1
@@ -1681,15 +1573,15 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 }
 
 // uploadStatus tells a resuming client where an upload stands for its
-// session. The session's own staged part answers first (a ranged part's
-// missing ranges, or a sequential part's offset), so a session re-sending a
-// file it committed before reads the new bytes, not the old commit; then
-// this session's commit (so a commit whose answer was lost is never read as
-// another device's part); then another session's part, which is resumed
-// from 0; then any commit; then nothing staged.
+// session. The session's own ranged part answers first (its missing
+// ranges), so a session re-sending a file it committed before reads the new
+// bytes, not the old commit; then this session's commit (so a commit whose
+// answer was lost is never read as another device's part); then another
+// session's part, which is resumed from 0; then any commit; then nothing
+// staged.
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rel := r.PathValue("path")
+	rel := relPathParam(r)
 	v, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
@@ -1709,11 +1601,6 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	own := pending > 0 && h.fs.PartSession(id, rel) == session
-	if own {
-		writeJSON(w, http.StatusOK, map[string]any{"offset": pending, "complete": false})
-		return
-	}
 	f, held, err := h.statusFile(v, id, rel)
 	if err != nil {
 		writeRefusal(w, err)
@@ -1725,7 +1612,7 @@ func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if pending > 0 {
 		// A partial belongs to the session that staged it; anyone else's
-		// resume point is 0 (the PUT would refuse their append anyway).
+		// resume point is 0 (their first chunk starts a fresh part).
 		writeJSON(w, http.StatusOK, map[string]any{"offset": 0, "complete": false})
 		return
 	}

@@ -14,9 +14,6 @@ import (
 // and only a decodable JPEG lands, because what lands here is served to
 // strangers as image/jpeg, on the app origin as well as the file origin.
 func (f *FS) SetPoster(id string, data []byte) error {
-	if f.ReadOnly() {
-		return ErrReadOnly
-	}
 	if len(data) == 0 || len(data) > SidecarMaxBytes {
 		return ErrBadRequest
 	}

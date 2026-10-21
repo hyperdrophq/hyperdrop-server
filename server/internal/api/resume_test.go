@@ -16,24 +16,25 @@ import (
 	"hyperdrop/server/internal/sharefs"
 )
 
-// doReqResume issues a PUT with Upload-Offset/Upload-Total headers.
-func doReqResume(t *testing.T, h http.Handler, path, body, offset, total string) *httptest.ResponseRecorder {
+// doReqResume sends body as one Upload-Range chunk starting at start, of an
+// upload of total bytes, under the session test-session.
+func doReqResume(t *testing.T, h http.Handler, path, body, start, total string) *httptest.ResponseRecorder {
 	t.Helper()
-	return doReqResumeAs(t, h, path, testToken, body, offset, total)
+	return doReqResumeAs(t, h, path, testToken, body, start, total)
 }
 
 // doReqResumeAs is doReqResume for a caller other than the admin.
-func doReqResumeAs(t *testing.T, h http.Handler, path, token, body, offset, total string) *httptest.ResponseRecorder {
+func doReqResumeAs(t *testing.T, h http.Handler, path, token, body, start, total string) *httptest.ResponseRecorder {
 	t.Helper()
+	from, err := strconv.Atoi(start)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest("PUT", path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Upload-Session", "test-session")
-	if offset != "" {
-		req.Header.Set("Upload-Offset", offset)
-	}
-	if total != "" {
-		req.Header.Set("Upload-Total", total)
-	}
+	req.Header.Set("Upload-Range", fmt.Sprintf("%d-%d", from, from+len(body)))
+	req.Header.Set("Upload-Total", total)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -44,17 +45,17 @@ func TestResumableUploadPartialThenCommit(t *testing.T) {
 	id := createShare(t, h, "big")
 	put := "/api/shares/" + id + "/files/big.bin"
 
-	// First chunk short of total → 202 with the new offset.
+	// First chunk short of total → 202 with what is still missing.
 	rec := doReqResume(t, h, put, "hello ", "0", "11")
 	if rec.Code != 202 {
 		t.Fatalf("partial status = %d, want 202; body %s", rec.Code, rec.Body)
 	}
 	var partial struct {
-		Offset int64 `json:"offset"`
+		Missing [][2]int64 `json:"missing"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &partial)
-	if partial.Offset != 6 {
-		t.Fatalf("offset = %d, want 6", partial.Offset)
+	if len(partial.Missing) != 1 || partial.Missing[0] != [2]int64{6, 11} {
+		t.Fatalf("missing = %v, want [[6 11]]", partial.Missing)
 	}
 
 	// Status while pending.
@@ -104,44 +105,6 @@ func TestZeroByteUploadUsesTheSameRequiredProtocol(t *testing.T) {
 	}
 }
 
-func TestResumableUploadOffsetMismatch409(t *testing.T) {
-	h := newTestAPI(t)
-	id := createShare(t, h, "x")
-	put := "/api/shares/" + id + "/files/a.bin"
-	if rec := doReqResume(t, h, put, "1234", "0", "10"); rec.Code != 202 {
-		t.Fatalf("setup status = %d", rec.Code)
-	}
-	rec := doReqResume(t, h, put, "56", "2", "10")
-	if rec.Code != 409 {
-		t.Fatalf("status = %d, want 409; body %s", rec.Code, rec.Body)
-	}
-	var body struct {
-		Offset int64 `json:"offset"`
-	}
-	json.Unmarshal(rec.Body.Bytes(), &body)
-	if body.Offset != 4 {
-		t.Errorf("offset = %d, want 4", body.Offset)
-	}
-}
-
-func TestResumableUploadHeaderValidation(t *testing.T) {
-	h := newTestAPI(t)
-	id := createShare(t, h, "x")
-	put := "/api/shares/" + id + "/files/a.bin"
-	for _, tc := range []struct{ name, offset, total string }{
-		{"offset only", "0", ""},
-		{"total only", "", "10"},
-		{"junk offset", "abc", "10"},
-		{"negative offset", "-1", "10"},
-		{"zero total", "0", "0"},
-		{"offset beyond total", "11", "10"},
-	} {
-		if rec := doReqResume(t, h, put, "x", tc.offset, tc.total); rec.Code != 400 {
-			t.Errorf("%s: status = %d, want 400 (body %s)", tc.name, rec.Code, rec.Body)
-		}
-	}
-}
-
 func TestUploadStatusUnknownShare404(t *testing.T) {
 	h := newTestAPI(t)
 	if rec := doReq(t, h, "GET", "/api/shares/zzzzzzzzzz/uploads/a.bin?session=test-session", testToken, ""); rec.Code != 404 {
@@ -173,7 +136,7 @@ func TestUploadStatusRequiresAuth(t *testing.T) {
 	}
 }
 
-func TestUploadRequiresOffsetTotalAndSession(t *testing.T) {
+func TestUploadRequiresRangeTotalAndSession(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "x")
 	put := "/api/shares/" + id + "/files/a.bin"
@@ -182,7 +145,9 @@ func TestUploadRequiresOffsetTotalAndSession(t *testing.T) {
 		headers map[string]string
 	}{
 		{"no headers", nil},
-		{"no session", map[string]string{"Upload-Offset": "0", "Upload-Total": "5"}},
+		{"no session", map[string]string{"Upload-Range": "0-5", "Upload-Total": "5"}},
+		{"no range", map[string]string{"Upload-Session": "test-session", "Upload-Total": "5"}},
+		{"no total", map[string]string{"Upload-Session": "test-session", "Upload-Range": "0-5"}},
 	} {
 		req := httptest.NewRequest("PUT", put, strings.NewReader("fresh"))
 		req.Header.Set("Authorization", "Bearer "+testToken)
@@ -274,35 +239,6 @@ func TestAResumedUploadKeepsItsPart(t *testing.T) {
 	}
 }
 
-// dyingReader hands out a few bytes and then fails, the way a client that
-// goes away mid-body reads to the server.
-type dyingReader struct {
-	head string
-	n    int
-}
-
-func (d *dyingReader) Read(p []byte) (int, error) {
-	if d.n >= len(d.head) {
-		return 0, errors.New("connection lost")
-	}
-	n := copy(p, d.head[d.n:])
-	d.n += n
-	return n, nil
-}
-
-// putDying issues a PUT whose body dies partway through.
-func putDying(t *testing.T, h http.Handler, path, head string, total int) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest("PUT", path, &dyingReader{head: head})
-	req.Header.Set("Authorization", "Bearer "+testToken)
-	req.Header.Set("Upload-Session", "test-session")
-	req.Header.Set("Upload-Offset", "0")
-	req.Header.Set("Upload-Total", strconv.Itoa(total))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
-}
-
 // sharePaths is every path GET /api/shares/{id} lists.
 func sharePaths(t *testing.T, h http.Handler, token, id string) []string {
 	t.Helper()
@@ -348,7 +284,7 @@ func TestARefusedOverwriteKeepsThePreviousVersion(t *testing.T) {
 	req := httptest.NewRequest("PUT", put, body)
 	req.Header.Set("Authorization", "Bearer "+alice)
 	req.Header.Set("Upload-Session", "test-session")
-	req.Header.Set("Upload-Offset", "5")
+	req.Header.Set("Upload-Range", "5-10")
 	req.Header.Set("Upload-Total", "10")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -397,7 +333,7 @@ func TestAnOverwriteRefusedByAParallelUploadKeepsThePreviousVersion(t *testing.T
 		req := httptest.NewRequest("PUT", "/api/shares/"+id+"/files/a.txt",
 			&inboxHeldBody{Reader: strings.NewReader(strings.Repeat("B", 60)), entered: entered, release: release})
 		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("Upload-Offset", "0")
+		req.Header.Set("Upload-Range", "0-60")
 		req.Header.Set("Upload-Total", "60")
 		req.Header.Set("Upload-Session", "sess-overwrite")
 		rec := httptest.NewRecorder()
@@ -423,36 +359,6 @@ func TestAnOverwriteRefusedByAParallelUploadKeepsThePreviousVersion(t *testing.T
 	defer fh.Close()
 	if data, _ := io.ReadAll(fh); string(data) != strings.Repeat("A", 40) {
 		t.Fatalf("a.txt holds %q", data)
-	}
-}
-
-// A PUT that declares a path and then fails withdraws the row it declared,
-// so a lost connection leaves no entry nothing will ever fill. A row the
-// creation manifest declared is not this request's and stays.
-func TestAFailedPUTWithdrawsOnlyTheRowItDeclared(t *testing.T) {
-	h := newTestAPI(t)
-	id := createShare(t, h, "mixed")
-	rec := doReq(t, h, "POST", "/api/shares", testToken,
-		`{"name":"manifested","files":[{"path":"declared.bin","size":6}]}`)
-	if rec.Code != 201 {
-		t.Fatalf("create with manifest = %d %s", rec.Code, rec.Body)
-	}
-	var created struct {
-		ID string `json:"id"`
-	}
-	unmarshal(t, rec, &created)
-
-	if rec := putDying(t, h, "/api/shares/"+id+"/files/lost.bin", "ab", 6); rec.Code < 400 {
-		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
-	}
-	if paths := sharePaths(t, h, testToken, id); len(paths) != 0 {
-		t.Errorf("share lists %v after a failed PUT of an undeclared path", paths)
-	}
-	if rec := putDying(t, h, "/api/shares/"+created.ID+"/files/declared.bin", "ab", 6); rec.Code < 400 {
-		t.Fatalf("a body that died = %d %s, want an error", rec.Code, rec.Body)
-	}
-	if paths := sharePaths(t, h, testToken, created.ID); len(paths) != 1 || paths[0] != "declared.bin" {
-		t.Errorf("manifest entry = %v, want declared.bin still waiting for its bytes", paths)
 	}
 }
 

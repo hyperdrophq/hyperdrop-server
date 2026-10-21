@@ -121,12 +121,6 @@ func TestCustomUpdateSurvivesRestartHonorsRetryAndVerifiesBothHosts(t *testing.T
 	if calls != before+2 {
 		t.Fatal("changed IP did not update both records")
 	}
-	u.Enabled = func() bool { return false }
-	ip = "1.1.1.1"
-	_ = u.Tick(context.Background())
-	if calls != before+2 {
-		t.Fatal("a disabled updater updated DNS")
-	}
 }
 
 func TestRequestRedirectsCannotForwardSecrets(t *testing.T) {

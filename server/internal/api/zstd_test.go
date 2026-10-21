@@ -44,7 +44,7 @@ func TestZstdUpload(t *testing.T) {
 	content := strings.Repeat("compressible text ", 200)
 
 	rec := putRaw(t, h, "/api/shares/"+id+"/files/a.txt", zstdBytes(t, content),
-		map[string]string{"Content-Encoding": "zstd", "Upload-Offset": "0",
+		map[string]string{"Content-Encoding": "zstd", "Upload-Range": "0-" + strconv.Itoa(len(content)),
 			"Upload-Total": strconv.Itoa(len(content))})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d body %s", rec.Code, rec.Body)
@@ -63,29 +63,29 @@ func TestZstdUpload(t *testing.T) {
 	}
 }
 
-func TestZstdUploadOffsetModeAndResume(t *testing.T) {
+func TestZstdChunksResumeInOriginalBytes(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "z")
 	content := strings.Repeat("resumable compressible ", 300)
 	half := len(content) / 2
 	total := strconv.Itoa(len(content))
 
-	// Chunk 1: its own zstd stream, offsets in ORIGINAL bytes.
+	// Chunk 1: its own zstd stream, its range in ORIGINAL bytes.
 	r1 := putRaw(t, h, "/api/shares/"+id+"/files/big.txt", zstdBytes(t, content[:half]),
-		map[string]string{"Content-Encoding": "zstd", "Upload-Offset": "0", "Upload-Total": total})
+		map[string]string{"Content-Encoding": "zstd", "Upload-Range": "0-" + strconv.Itoa(half), "Upload-Total": total})
 	if r1.Code != http.StatusAccepted {
 		t.Fatalf("chunk1 status %d body %s", r1.Code, r1.Body)
 	}
 	var part struct {
-		Offset int64 `json:"offset"`
+		Missing [][2]int64 `json:"missing"`
 	}
 	unmarshal(t, r1, &part)
-	if part.Offset != int64(half) {
-		t.Fatalf("offset after chunk1 = %d, want %d (original bytes)", part.Offset, half)
+	if len(part.Missing) != 1 || part.Missing[0] != [2]int64{int64(half), int64(len(content))} {
+		t.Fatalf("missing after chunk1 = %v, want [[%d %d]] (original bytes)", part.Missing, half, len(content))
 	}
-	// Chunk 2: fresh independent zstd stream from the offset.
+	// Chunk 2: a fresh independent zstd stream for the rest.
 	r2 := putRaw(t, h, "/api/shares/"+id+"/files/big.txt", zstdBytes(t, content[half:]),
-		map[string]string{"Content-Encoding": "zstd", "Upload-Offset": strconv.Itoa(half), "Upload-Total": total})
+		map[string]string{"Content-Encoding": "zstd", "Upload-Range": strconv.Itoa(half) + "-" + total, "Upload-Total": total})
 	if r2.Code != http.StatusCreated {
 		t.Fatalf("chunk2 status %d body %s", r2.Code, r2.Body)
 	}
@@ -103,10 +103,10 @@ func TestZstdUploadOffsetModeAndResume(t *testing.T) {
 	}
 }
 
-func TestZstdOffsetModeChecksFreeDisk(t *testing.T) {
-	// In offset mode the true remaining size is total-offset regardless of
-	// the transport encoding, so the per-PUT free-disk check must fire even
-	// though the zstd wire length says nothing about the stored size.
+func TestZstdChunkChecksFreeDiskInOriginalBytes(t *testing.T) {
+	// A chunk's stored size is its range's length whatever the transport
+	// encoding, so the per-PUT free-disk check must fire even though the
+	// zstd wire length says nothing about the stored size.
 	b := testBackend(t)
 	b.FS.ReservePercent = 10 // reserve = 10 GB of the 100 GB disk
 	b.FS.DiskSpace = func(string) (int64, int64, error) { return 15 << 30, 100 << 30, nil }
@@ -115,7 +115,7 @@ func TestZstdOffsetModeChecksFreeDisk(t *testing.T) {
 
 	rec := putRaw(t, h, "/api/shares/"+id+"/files/big.bin", zstdBytes(t, "x"),
 		map[string]string{"Content-Encoding": "zstd",
-			"Upload-Offset": "0", "Upload-Total": strconv.FormatInt(6<<30, 10)})
+			"Upload-Range": "0-" + strconv.FormatInt(6<<30, 10), "Upload-Total": strconv.FormatInt(6<<30, 10)})
 	if rec.Code != http.StatusInsufficientStorage {
 		t.Fatalf("status = %d body %s, want 507", rec.Code, rec.Body)
 	}
@@ -163,7 +163,7 @@ func TestZstdWindowIsBounded(t *testing.T) {
 		zw.Close()
 		return buf.Bytes()
 	}
-	headers := map[string]string{"Content-Encoding": "zstd", "Upload-Offset": "0", "Upload-Total": "4"}
+	headers := map[string]string{"Content-Encoding": "zstd", "Upload-Range": "0-4", "Upload-Total": "4"}
 	// A frame header declaring a 512 MiB window (exponent 19 over the 1 KiB
 	// base), then one 4-byte raw block.
 	block := []byte{byte(1 | 4<<3), 0, 0, 'a', 'b', 'c', 'd'}

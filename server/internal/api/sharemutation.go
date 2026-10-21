@@ -167,6 +167,10 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 			return shareView{}, err
 		}
 	}
+	if req.Entry != nil {
+		entry := relPath(*req.Entry)
+		req.Entry = &entry
+	}
 	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
 		return shareView{}, refuse(http.StatusBadRequest, "", "entry must be a relative path inside the share")
 	}

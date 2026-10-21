@@ -62,11 +62,11 @@ func sha256Of(r io.Reader) (string, error) {
 // overwrites and the stalled sweep removes.
 //
 // expect is the size the caller was promised, and a part that differs is
-// refused with ErrBadRequest and left staged, so a truncated transfer is
-// caught here rather than published as the whole file and resumes from what
-// landed. A negative expect skips the check, for the callers that have no
+// refused with ErrBadRequest and left staged for the caller to discard, so a
+// truncated transfer is caught here rather than published as the whole
+// file. A negative expect skips the check, for the callers that have no
 // declared size to hold the part to. A ranged part (CommitRanged's) answers
-// ErrNotFound: no sequential part is staged.
+// ErrNotFound: no part Write staged is there.
 func (f *FS) Commit(id, rel string, expect int64, record Record) (Committed, error) {
 	return f.CommitChecked(id, rel, expect, nil, record)
 }
@@ -77,9 +77,6 @@ func (f *FS) Commit(id, rel string, expect int64, record Record) (Committed, err
 // not depend on the bytes (a path an anonymous upload must not replace) is
 // decided there rather than by record, after the rename.
 func (f *FS) CommitChecked(id, rel string, expect int64, check func() error, record Record) (Committed, error) {
-	if f.ReadOnly() {
-		return Committed{}, ErrReadOnly
-	}
 	if !shareid.ValidRelPath(rel) {
 		return Committed{}, ErrBadPath
 	}
@@ -119,7 +116,7 @@ func (f *FS) commitPart(root *os.Root, rel string, expect int64, check func() er
 	if expect >= 0 && c.Size != expect {
 		return Committed{}, fmt.Errorf("%w: staged %d bytes, expected %d", ErrBadRequest, c.Size, expect)
 	}
-	if h := loadPartDigest(root, rel, c.Size); h != nil && c.Size > 0 {
+	if h := loadPartDigest(root, rel, c.Size); h != nil {
 		c.SHA256 = hex.EncodeToString(h.Sum(nil))
 	} else if c.SHA256, err = hashPart(root, rel); err != nil {
 		return Committed{}, err

@@ -49,12 +49,6 @@ func TestCommitHashesSniffsAndRenamesIntoFiles(t *testing.T) {
 	if data, _ := os.ReadFile(final); string(data) != "v2" {
 		t.Fatalf("replaced content: %q", data)
 	}
-	f.SetReadOnly(true)
-	restage := func() { f.SetReadOnly(false); stage(t, f, testID, "ro", "x"); f.SetReadOnly(true) }
-	restage()
-	if _, err := f.Commit(testID, "ro", -1, nil); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("read-only: %v", err)
-	}
 }
 
 // A part that does not match the size the caller was promised is a
@@ -80,38 +74,24 @@ func TestCommitRefusesAPartThatIsNotTheDeclaredSize(t *testing.T) {
 
 func TestCommitHashesFromTheSidecarOrTheDisk(t *testing.T) {
 	f := openTest(t)
-	// Two clean chunks: the digest sidecar carries across them and Commit
-	// reads the hash from it.
-	if _, err := f.Append(testID, "d", strings.NewReader("abc"), 0, 6, "s"); err != nil {
+	// Write saves the digest it computed and Commit reads the hash from it.
+	if _, err := f.Write(testID, "d", strings.NewReader("abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	side := filepath.Join(shareDir(f, testID), partRel("d")+partHashExt)
 	if !exists(side) {
-		t.Fatal("digest sidecar not saved after the first chunk")
-	}
-	if _, err := f.Append(testID, "d", strings.NewReader("def"), 3, 6, "s"); err != nil {
-		t.Fatal(err)
-	}
-	if !exists(side) {
-		t.Fatal("digest sidecar must carry across chunks")
+		t.Fatal("digest sidecar not saved by Write")
 	}
 	if c, err := f.Commit(testID, "d", -1, nil); err != nil || c.SHA256 != sha256Hex("abcdef") {
 		t.Fatalf("hash from the sidecar: %+v, %v", c, err)
 	}
-	// A corrupt sidecar is dropped when the next chunk loads it, and Commit
-	// hashes the part from disk.
-	if _, err := f.Append(testID, "e", strings.NewReader("abc"), 0, 6, "s"); err != nil {
+	// A corrupt sidecar is dropped, and Commit hashes the part from disk.
+	if _, err := f.Write(testID, "e", strings.NewReader("abcdef")); err != nil {
 		t.Fatal(err)
 	}
 	side = filepath.Join(shareDir(f, testID), partRel("e")+partHashExt)
 	if err := os.WriteFile(side, []byte("garbage"), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := f.Append(testID, "e", strings.NewReader("def"), 3, 6, "s"); err != nil {
-		t.Fatal(err)
-	}
-	if exists(side) {
-		t.Fatal("a corrupt sidecar must be dropped, not carried")
 	}
 	if c, err := f.Commit(testID, "e", -1, nil); err != nil || c.SHA256 != sha256Hex("abcdef") {
 		t.Fatalf("hash from the disk: %+v, %v", c, err)

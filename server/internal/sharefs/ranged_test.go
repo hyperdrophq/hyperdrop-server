@@ -333,15 +333,15 @@ func TestADifferentTotalUnderTheSameSessionDiscardsThePart(t *testing.T) {
 	}
 }
 
-func TestWriteRangeDiscardsASequentialPart(t *testing.T) {
+func TestWriteRangeDiscardsAPartWriteStaged(t *testing.T) {
 	f := openTest(t)
 	data := payload(20)
-	if _, err := f.Append(testID, "big.bin", bytes.NewReader(data[:10]), 0, 20, "s1"); err != nil {
+	if _, err := f.Write(testID, "big.bin", bytes.NewReader(data[:10])); err != nil {
 		t.Fatal(err)
 	}
 	st := write(t, f, data, Range{10, 20}, "s1")
 	if st.Received != 10 || st.Missing[0] != (Range{0, 10}) {
-		t.Fatalf("the sequential bytes were adopted: %+v", st)
+		t.Fatalf("the bytes Write staged were adopted: %+v", st)
 	}
 }
 
@@ -368,31 +368,15 @@ func TestAChunkIntoAPartTheSameSessionRestartedIsRefused(t *testing.T) {
 	}
 }
 
-// A session stays in one mode: a sequential resume never appends to a ranged
-// part at its sparse length, even under the session that staged it.
-func TestASequentialResumeIntoARangedPartIsTold0(t *testing.T) {
-	f := openTest(t)
-	data := payload(20)
-	write(t, f, data, Range{0, 10}, "s1")
-	_, err := f.Append(testID, "big.bin", bytes.NewReader(data[10:]), 10, 20, "s1")
-	var oe *OffsetError
-	if !errors.As(err, &oe) || oe.Offset != 0 {
-		t.Fatalf("resume into a ranged part = %v, want offset 0", err)
-	}
-	if st, ok := f.PartRanges(testID, "big.bin", "s1"); !ok || st.Received != 10 {
-		t.Fatalf("a refused resume touched the ranged part: %+v %v", st, ok)
-	}
-}
-
-func TestASequentialStartOverARangedPartDiscardsIt(t *testing.T) {
+func TestAWriteOverARangedPartDiscardsIt(t *testing.T) {
 	f := openTest(t)
 	data := payload(20)
 	write(t, f, data, Range{10, 20}, "s1")
-	if n, err := f.Append(testID, "big.bin", bytes.NewReader(data[:5]), 0, 20, "s1"); err != nil || n != 5 {
-		t.Fatalf("fresh sequential start = %d %v", n, err)
+	if n, err := f.Write(testID, "big.bin", bytes.NewReader(data[:5])); err != nil || n != 5 {
+		t.Fatalf("Write over a ranged part = %d %v", n, err)
 	}
 	if _, ok := f.PartRanges(testID, "big.bin", "s1"); ok {
-		t.Fatal("the ranges sidecar survived a sequential start")
+		t.Fatal("the ranges sidecar survived a Write")
 	}
 	if n, _ := f.PartSize(testID, "big.bin"); n != 5 {
 		t.Fatalf("part size %d, want 5", n)

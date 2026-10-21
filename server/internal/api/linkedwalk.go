@@ -217,10 +217,9 @@ func (c *linkedWalks) shrink(shares, entries int) {
 }
 
 // slugs answers a slug for every rel, asking fill only for the rels this
-// walk has not yet been handed one for. keep says fill's answers are lasting
-// (stored in linked_slugs) and may be kept for the next reader; a read-only
-// server's fill mints slugs good for one response, which are never kept.
-func (w *linkedWalk) slugs(rels []string, keep bool, fill func([]string) (map[string]string, error)) (map[string]string, error) {
+// walk has not yet been handed one for. fill's answers are lasting (stored
+// in linked_slugs), so they are kept for the next reader.
+func (w *linkedWalk) slugs(rels []string, fill func([]string) (map[string]string, error)) (map[string]string, error) {
 	w.mu.Lock()
 	known := w.known
 	w.mu.Unlock()
@@ -242,14 +241,12 @@ func (w *linkedWalk) slugs(rels []string, keep bool, fill func([]string) (map[st
 		merged = make(map[string]string, len(got))
 	}
 	maps.Copy(merged, got)
-	if keep {
-		w.mu.Lock()
-		if len(w.known) > len(known) {
-			// Another reader kept slugs meanwhile: keep theirs too.
-			maps.Copy(merged, w.known)
-		}
-		w.known = merged
-		w.mu.Unlock()
+	w.mu.Lock()
+	if len(w.known) > len(known) {
+		// Another reader kept slugs meanwhile: keep theirs too.
+		maps.Copy(merged, w.known)
 	}
+	w.known = merged
+	w.mu.Unlock()
 	return merged, nil
 }

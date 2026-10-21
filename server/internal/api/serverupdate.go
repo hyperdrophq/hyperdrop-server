@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/metadb"
-	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/updatesig"
 )
 
@@ -41,14 +40,6 @@ type stageError struct {
 }
 
 func (e *stageError) Error() string { return e.msg }
-
-// Unwrap lets the self-updater match a frozen volume's refusal.
-func (e *stageError) Unwrap() error {
-	if e.code == "read-only" {
-		return selfupdate.ErrFrozen
-	}
-	return nil
-}
 
 // stage puts a release binary and its signature where the root installer
 // watches: the bytes land in a part file, anything that is not a signed Linux
@@ -135,23 +126,13 @@ func stagingFailed(step string, err error) error {
 }
 
 // stageRelease is stage for a binary already in memory: the self-updater's
-// verified download. It passes no route's gate, so it refuses a frozen
-// volume itself, as the route's write gate would, under the staging lock so
-// the answer holds for the staging it guards; the refusal matches
-// selfupdate.ErrFrozen, which the checker retries rather than records.
+// verified download, staged under the same lock as the route's.
 func (h *handler) stageRelease(raw, sig []byte) error {
 	h.stageMu.Lock()
 	defer h.stageMu.Unlock()
-	if h.frozen() {
-		return &stageError{http.StatusConflict, "read-only", selfupdate.ErrFrozen.Error()}
-	}
 	_, err := h.stageLocked(bytes.NewReader(raw), sig)
 	return err
 }
-
-// frozen reports whether the volume must not change: read-only, or a bulk
-// import in progress. The self-updater installs nothing while it is.
-func (h *handler) frozen() bool { return h.fs.ReadOnly() || h.fs.Importing() }
 
 // elfMagic starts every Linux executable. Checked so an obvious mistake (an
 // uploaded macOS build, a text file, a truncated download) is refused before it

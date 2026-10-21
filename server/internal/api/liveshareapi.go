@@ -106,6 +106,7 @@ func (h *handler) createLiveShare(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	req.Entry = relPath(req.Entry)
 	if req.Name != "" {
 		clean, err := cleanShareName(req.Name)
 		if err != nil {
@@ -261,8 +262,9 @@ type liveShareFileInput struct {
 	MTime time.Time `json:"mtime"`
 }
 
-// liveShareManifestRefusal applies the checks create and PATCH ask of the
-// files one request names, and answers the set of their paths: at most
+// liveShareManifestRefusal puts every path of the files one request names
+// through relPath, in place, then applies the checks create and PATCH ask
+// of them, and answers the set of their paths: at most
 // liveShareManifestMaxFiles of them (413 manifest-too-big), each a valid
 // relpath with a size that is not negative, none named twice. They mirror
 // metadb.CreateShare's own manifest checks: a negative size or a duplicate
@@ -275,6 +277,9 @@ func liveShareManifestRefusal(files []liveShareFileInput) (map[string]bool, erro
 			fmt.Sprintf("%d files; a live share describes at most %d", len(files), liveShareManifestMaxFiles))
 	}
 	seen := make(map[string]bool, len(files))
+	for i := range files {
+		files[i].Path = relPath(files[i].Path)
+	}
 	for _, f := range files {
 		if !shareid.ValidRelPath(f.Path) {
 			return nil, refuse(http.StatusBadRequest, "", "bad file path "+f.Path)
@@ -341,6 +346,10 @@ func (h *handler) patchLiveShare(w http.ResponseWriter, r *http.Request) {
 	if req.ExpiresInSeconds != nil && *req.ExpiresInSeconds < 0 {
 		writeError(w, http.StatusBadRequest, "negative duration")
 		return
+	}
+	if req.Entry != nil {
+		entry := relPath(*req.Entry)
+		req.Entry = &entry
 	}
 	if req.Entry != nil && *req.Entry != "" && !shareid.ValidRelPath(*req.Entry) {
 		writeRefusal(w, errLiveShareEntry)

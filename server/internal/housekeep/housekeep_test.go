@@ -127,10 +127,10 @@ func TestStalledUploadsLoseTheirPartsAndRows(t *testing.T) {
 	x := setup(t)
 	window := sharefs.DefaultAbandonedUpload
 	d := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "dead", Size: 4}, {Path: "live", Size: 4}, {Path: "never", Size: 4}}})
-	if _, err := x.fs.Append(d.ID, "dead", strings.NewReader("ab"), 0, 4, "s"); err != nil {
+	if _, err := x.fs.WriteRange(d.ID, "dead", strings.NewReader("ab"), sharefs.Range{Start: 0, End: 2}, 4, "s", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.fs.Append(d.ID, "live", strings.NewReader("abc"), 0, 4, "s"); err != nil {
+	if _, err := x.fs.WriteRange(d.ID, "live", strings.NewReader("abc"), sharefs.Range{Start: 0, End: 3}, 4, "s", nil); err != nil {
 		t.Fatal(err)
 	}
 	sizeBefore, _ := x.fs.PartSize(d.ID, "dead")
@@ -249,7 +249,7 @@ func TestAPartNoPendingRowLeadsToIsSweptPastTheWindow(t *testing.T) {
 	d := x.share(t, metadb.CreateOptions{})
 	x.upload(t, d.ID, "kept", "bytes")
 	for rel, body := range map[string]string{"orphan": "ab", "kept": "abcd", "fresh": "abc"} {
-		if _, err := x.fs.Append(d.ID, rel, strings.NewReader(body), 0, 10, "session"); err != nil {
+		if _, err := x.fs.WriteRange(d.ID, rel, strings.NewReader(body), sharefs.Range{Start: 0, End: int64(len(body))}, 10, "session", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -322,7 +322,7 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 	full := x.share(t, metadb.CreateOptions{})
 	x.upload(t, full.ID, "a", "b")
 	uploading := x.share(t, metadb.CreateOptions{Files: []metadb.PendingFile{{Path: "u", Size: 4}}})
-	if _, err := x.fs.Append(uploading.ID, "u", strings.NewReader("ab"), 0, 4, "s"); err != nil {
+	if _, err := x.fs.WriteRange(uploading.ID, "u", strings.NewReader("ab"), sharefs.Range{Start: 0, End: 2}, 4, "s", nil); err != nil {
 		t.Fatal(err)
 	}
 	folderFirst := x.share(t, metadb.CreateOptions{})
@@ -343,10 +343,6 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 		if _, err := x.db.Share(id); err != nil {
 			t.Fatalf("%s was swept", name)
 		}
-	}
-	x.fs.SetImporting(true)
-	if res := x.pass(x.now.Add(48 * time.Hour)); res.Empty != 0 {
-		t.Fatal("an import in progress suspends the empty sweep")
 	}
 }
 

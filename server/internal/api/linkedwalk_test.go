@@ -69,9 +69,8 @@ func TestLinkedWalksExpireAndStayBounded(t *testing.T) {
 	}
 }
 
-// The slugs a walk was handed are kept for its next reader only when they
-// are lasting; a read-only server's one-response slugs never are.
-func TestLinkedWalkKeepsOnlyLastingSlugs(t *testing.T) {
+// The slugs a walk was handed are kept for its next reader.
+func TestLinkedWalkKeepsTheSlugsItWasHanded(t *testing.T) {
 	w := &linkedWalk{done: make(chan struct{})}
 	fills := 0
 	fill := func(rels []string) (map[string]string, error) {
@@ -82,15 +81,12 @@ func TestLinkedWalkKeepsOnlyLastingSlugs(t *testing.T) {
 		}
 		return out, nil
 	}
-	if _, err := w.slugs([]string{"a"}, false, fill); err != nil {
+	if _, err := w.slugs([]string{"a"}, fill); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.slugs([]string{"a"}, true, fill); err != nil {
-		t.Fatal(err)
-	}
-	got, err := w.slugs([]string{"a"}, true, fill)
-	if err != nil || got["a"] != "slug-a" || fills != 2 {
-		t.Fatalf("slugs = %v %v after %d fills, want slug-a after 2", got, err, fills)
+	got, err := w.slugs([]string{"a"}, fill)
+	if err != nil || got["a"] != "slug-a" || fills != 1 {
+		t.Fatalf("slugs = %v %v after %d fills, want slug-a after 1", got, err, fills)
 	}
 }
 
