@@ -7,9 +7,11 @@
 # Package Center hands wizard values only to a fresh install
 # (SYNOPKG_PKG_STATUS=INSTALL), and only a fresh install must have them; an
 # upgrade runs on the conf it already has. A terminal install or upgrade
-# (synopkg install) passes the caller's environment through, so answers can
-# ride there as wizard_* variables on either, and whatever postinst would
-# write is checked on every status.
+# (synopkg install) takes its answers as the caller's wizard_* variables on
+# either: DSM 7 exports the wizard script's defaults over them, and the
+# script prints each answer the caller set as its default (wizards.py), so
+# the caller's answer reaches this script. Whatever postinst would write is
+# checked on every status.
 #
 # The reason goes to SYNOPKG_TEMP_LOGFILE, the ONLY channel Package Center
 # reads back: stderr is discarded, and without it the installer shows only
