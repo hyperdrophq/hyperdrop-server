@@ -18,7 +18,8 @@ shellcheck core/provision/provision.sh platforms/linux/install.sh.in platforms/l
 platforms/synology/build-spk.sh "$(mktemp -d)"
 ```
 
-Go 1.27 or newer, shellcheck 0.9.0. Every change carries a test that fails without it.
+Go 1.27.3 or newer (the `go` line of `server/go.mod`), shellcheck 0.9.0. Every change carries a
+test that fails without it.
 
 This repository is published from HyperDrop's main repository, and that project's own CI runs
 these checks on the published tree before every publish; this repository carries no CI of its

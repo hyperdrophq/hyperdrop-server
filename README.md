@@ -45,7 +45,8 @@ holds a viewer's cookies (`server/internal/api/origins.go`). The HTTP API is des
 
 ## Build
 
-Go 1.27 or newer.
+Go 1.27.3 or newer, the `go` line of `server/go.mod`: older 1.27 releases build a server whose
+standard library carries known vulnerabilities (net/http, crypto/tls, crypto/x509, html/template).
 
 ```sh
 git clone https://github.com/hyperdrophq/hyperdrop-server.git

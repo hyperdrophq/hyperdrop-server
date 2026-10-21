@@ -1,4 +1,4 @@
-FROM golang:1.27-alpine AS build
+FROM golang:1.27.3-alpine@sha256:f2c872bcee949b7be9c490efd02b48a8a2fbf947cdf533f1c58525ec9d8170fd AS build
 # Built from the repository root (docker build -f server/Dockerfile .): the
 # server imports the client core's pure packages through replace ../core. A
 # core holding only those packages requires no module and has no go.sum, so the
