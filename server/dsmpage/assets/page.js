@@ -79,10 +79,100 @@ function setUpTabs() {
   }
 }
 
+// el(tag, className, text) builds an element; text goes in as textContent.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function row(...children) {
+  const r = el('div', 'row');
+  r.append(...children);
+  return r;
+}
+
+function field(label, value, small) {
+  const input = el('input', small ? 'in sm' : 'in');
+  input.value = value;
+  const id = 'f-' + label.toLowerCase().replace(/[^a-z]+/g, '-');
+  input.id = id;
+  const k = el('label', 'k', label);
+  k.htmlFor = id;
+  return { input, row: row(k, input) };
+}
+
+// link(text, href) opens only an https address.
+function link(text, href) {
+  const a = el('a', '', text);
+  if (/^https:\/\//.test(href)) a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  return a;
+}
+
+function messageNode(m, proxyInput) {
+  const red = m.code !== 'not-reachable' && m.code !== 'address-pending' && m.code !== 'files-missing';
+  const box = el('div', 'msg ' + (red ? 'red' : 'amber'));
+  box.append(el('span', 'dot ' + (red ? 'bad' : 'warn')), ' ', m.text, ' ');
+  if (m.action && m.action.fill !== undefined && m.action.fill !== '') {
+    const b = el('button', 'btn', m.action.label);
+    b.type = 'button';
+    b.addEventListener('click', () => { proxyInput.value = m.action.fill; proxyInput.focus(); });
+    box.append(b, ' ');
+  } else if (m.action && m.action.url) {
+    box.append(link(m.action.label, m.action.url), ' ');
+  }
+  if (m.link) box.append(link('Help', m.link));
+  return box;
+}
+
+function addressText(a) {
+  if (a.kind === 'free') return a.value + '.hyperdrop.link';
+  return a.value;
+}
+
+// renderSettings draws the Settings tab from GET /api/state.
+function renderSettings(state) {
+  const panel = document.getElementById('panel-settings');
+  panel.replaceChildren();
+
+  panel.append(el('h4', '', 'Server'));
+  const run = row(el('span', 'dot ' + (state.running ? 'ok' : 'bad')), el('b', '', state.running ? 'Running' : 'Stopped'));
+  if (state.version) run.append(' version ' + state.version);
+  panel.append(run);
+
+  const proxy = field('Proxy address', state.proxy);
+  proxy.input.placeholder = 'empty: no proxy';
+  for (const m of state.messages) panel.append(messageNode(m, proxy.input));
+
+  panel.append(el('h4', '', 'Address'));
+  const kind = state.address.kind === 'free' ? 'Free HyperDrop address' : state.address.kind === 'domain' ? 'My own domain' : 'None set';
+  panel.append(row(el('span', '', kind + ': '), el('b', '', state.address.kind ? addressText(state.address) : '')));
+
+  panel.append(el('h4', '', 'Ports on this NAS'));
+  panel.append(field('HTTPS port', state.httpsPort ? String(state.httpsPort) : '', true).row);
+  panel.append(field('HTTP port', state.httpPort ? String(state.httpPort) : '', true).row);
+
+  panel.append(el('h4', '', 'Proxy'));
+  panel.append(proxy.row);
+
+  const log = el('pre', 'log', state.log || 'The log is empty.');
+  log.hidden = true;
+  const open = el('button', 'btn', 'Open log');
+  open.type = 'button';
+  open.addEventListener('click', () => {
+    log.hidden = !log.hidden;
+    open.textContent = log.hidden ? 'Open log' : 'Hide log';
+  });
+  panel.append(row(open), log);
+}
+
 async function load() {
   const loading = document.getElementById('loading');
   try {
-    await api('GET', '/api/state');
+    renderSettings(await api('GET', '/api/state'));
     showError('');
   } catch (e) {
     showError(e.message);

@@ -46,6 +46,20 @@ type Deps struct {
 	Authenticate func(ctx context.Context, env []string) (string, error)
 	// Groups answers the DSM groups a user belongs to (id -Gn).
 	Groups func(ctx context.Context, user string) ([]string, error)
+	// ConfPath is the package's hyperdrop.conf, StatusPath the server's
+	// status file, SharesDir the folder holding the shared-folder links the
+	// data folder is reached through, ProcRoot the process table and
+	// ServerBinary the program a running server executes.
+	ConfPath, StatusPath, SharesDir, ProcRoot, ServerBinary string
+}
+
+const packageVar = "/var/packages/hyperdrop/var"
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 // apiHandler serves one API route for the DSM administrator user.
@@ -77,9 +91,14 @@ func New(d Deps) http.Handler {
 			return runGroups(ctx, idProgram(), user)
 		}
 	}
+	d.ConfPath = orDefault(d.ConfPath, packageVar+"/hyperdrop.conf")
+	d.StatusPath = orDefault(d.StatusPath, packageVar+"/status.json")
+	d.SharesDir = orDefault(d.SharesDir, "/var/packages/hyperdrop/shares")
+	d.ProcRoot = orDefault(d.ProcRoot, "/proc")
+	d.ServerBinary = orDefault(d.ServerBinary, "/var/packages/hyperdrop/target/bin/hyperdrop-server")
 	p := &page{deps: d}
 	p.api = map[string]apiRoute{
-		"/api/state":        {http.MethodGet, notBuilt},
+		"/api/state":        {http.MethodGet, p.serveState},
 		"/api/settings":     {http.MethodPost, notBuilt},
 		"/api/rescue":       {http.MethodPost, notBuilt},
 		"/api/storage":      {http.MethodGet, notBuilt},
