@@ -10,7 +10,7 @@ const (
 	Scheme  = "hyperdrop-server-management"
 	Version = "1.0.0"
 	// Build moves up by one per release, never back.
-	Build = 14
+	Build = 15
 	// ManifestURL is the release manifest the update notice reads.
 	ManifestURL  = "https://gethyperdrop.com/downloads/server-management/releases.json"
 	DownloadPage = "https://gethyperdrop.com/downloads/server-management/"
