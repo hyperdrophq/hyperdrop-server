@@ -314,7 +314,7 @@ func TestInboxPasswordGate(t *testing.T) {
 func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
-	_, release, _ := hd.claims.claim(id, "big.bin", heldBy(func(string) bool { return false }), 1000, "")
+	up, _ := hd.claims.claim(id, metadb.DefaultAdminName, "big.bin", heldBy(func(string) bool { return false }), 1000, "")
 	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if !strings.Contains(rec.Body.String(), `"incoming"`) ||
 		!strings.Contains(rec.Body.String(), `"big.bin"`) ||
@@ -325,7 +325,7 @@ func TestIncomingSurfacesOnAuthedReads(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"big.bin"`) {
 		t.Fatalf("listing incoming: %s", rec.Body)
 	}
-	release()
+	up.Release()
 	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	if strings.Contains(rec.Body.String(), `"incoming"`) {
 		t.Fatalf("incoming should clear on release: %s", rec.Body)
@@ -497,8 +497,8 @@ func TestUploadedByIsInboxOnly(t *testing.T) {
 func TestIncomingCarriesTheSender(t *testing.T) {
 	h, hd := newTestAPIParts(t)
 	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
-	_, release, _ := hd.claims.claim(id, "big.bin", heldBy(func(string) bool { return false }), 1000, "SENDER0123456789012345")
-	defer release()
+	up, _ := hd.claims.claim(id, metadb.DefaultAdminName, "big.bin", heldBy(func(string) bool { return false }), 1000, "SENDER0123456789012345")
+	defer up.Release()
 	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
 	var out struct {
 		Incoming []struct {

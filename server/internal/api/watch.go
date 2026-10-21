@@ -36,9 +36,19 @@ const (
 	watchMaxTotal = 256
 )
 
-// watchShares blocks until the caller's share listing changes. The response is
-// a NOTIFICATION, not data: clients re-read GET /api/shares, so the listing
-// shape has no second place to drift.
+// watchShares blocks until the caller's share listing changes, or, for a
+// caller following upload progress, until the uploads into its inboxes
+// move. A listing change is a NOTIFICATION, not data: clients re-read
+// GET /api/shares (or the change feed), so the listing shape has no second
+// place to drift. Upload progress is the one thing the watch answers as
+// data, because it is never journaled and so has no other place to be
+// read from as it moves (inboxprogress.go).
+//
+// A caller follows progress by sending `progress` (the cursor the last
+// answer carried); a call with no `since` always does. Its answers carry
+// `progress`, the cursor to send next, and when that differs from the one
+// sent, `uploads`: EVERY inbox of the caller's with an upload in flight, so
+// an inbox missing from it has none.
 func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	// The key is the authenticated account, never request input: it keys a
@@ -52,20 +62,33 @@ func (h *handler) watchShares(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.watch.watchSem.release(owner)
 
-	cursor, changed, err := h.waitForChange(r.Context(), r.URL.Query().Get("since"), owner)
+	q := r.URL.Query()
+	since, progress := q.Get("since"), q.Get("progress")
+	follow := since == "" || q.Has("progress")
+	cursor, changed, err := h.waitForChange(r.Context(), since, owner, progress, follow)
 	if err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "changed": changed})
+	out := map[string]any{"cursor": cursor, "changed": changed}
+	if follow {
+		next, uploads, _ := h.claims.progressSince(owner, progress)
+		out["progress"] = next
+		if len(uploads) > 0 {
+			out["uploads"] = uploads
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // waitForChange parks until something of the caller's changed since the
 // cursor, the timeout passes, the request ends or the server drains. The
 // cursor is the journal's own (metadb.Cursor); a client that holds no
 // cursor is answered at once with the current one, so it can start
-// watching without a first re-walk.
-func (h *handler) waitForChange(ctx context.Context, since, owner string) (cursor string, changed bool, err error) {
+// watching without a first re-walk. With follow set, owner's upload
+// progress moving past the progress cursor ends the wait too, the journal
+// cursor unchanged.
+func (h *handler) waitForChange(ctx context.Context, since, owner, progress string, follow bool) (cursor string, changed bool, err error) {
 	if since == "" {
 		cursor, err = h.db.Cursor()
 		return cursor, false, err
@@ -74,6 +97,12 @@ func (h *handler) waitForChange(ctx context.Context, since, owner string) (curso
 	// and the subscription would otherwise be missed until the timeout.
 	wake, cancel := h.db.Subscribe()
 	defer cancel()
+	var moved <-chan struct{}
+	if follow {
+		var cancelProgress func()
+		moved, cancelProgress = h.claims.subscribe(owner)
+		defer cancelProgress()
+	}
 	changedSince := func() (string, bool, error) {
 		b, err := h.db.Since(since, owner, 1)
 		if err != nil {
@@ -87,6 +116,9 @@ func (h *handler) waitForChange(ctx context.Context, since, owner string) (curso
 	if cursor, changed, err = changedSince(); err != nil || changed {
 		return cursor, changed, err
 	}
+	if follow && h.claims.progressMoved(owner, progress) {
+		return since, false, nil
+	}
 	timeout := h.watch.watchTimeout
 	if timeout <= 0 {
 		timeout = defaultWatchTimeout
@@ -98,6 +130,10 @@ func (h *handler) waitForChange(ctx context.Context, since, owner string) (curso
 		case <-wake:
 			if cursor, changed, err = changedSince(); err != nil || changed {
 				return cursor, changed, err
+			}
+		case <-moved:
+			if h.claims.progressMoved(owner, progress) {
+				return changedSince()
 			}
 		case <-timer.C:
 			return since, false, nil

@@ -224,13 +224,14 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		return taken
 	}
-	chosen, release, ok := h.claims.claim(v.ID, name, held, r.ContentLength, by)
+	up, ok := h.claims.claim(v.ID, v.Owner, name, held, r.ContentLength, by)
 	if !ok {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "receive-full",
 			"this inbox holds too many files with this name")
 		return
 	}
-	defer release()
+	defer up.Release()
+	chosen := up.Name
 	hold, err := h.fs.AdmitWrite(v.ID, r.ContentLength)
 	if err != nil {
 		writeRefusal(w, err)
@@ -241,10 +242,14 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
-	n, err := h.fs.Write(v.ID, chosen, hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength)))
+	n, err := h.fs.Write(v.ID, chosen, up.Reader(hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))))
 	if err == nil && n != r.ContentLength {
 		err = fmt.Errorf("%w: body shorter than Content-Length", sharefs.ErrBadRequest)
 	}
+	// The upload leaves the owner's incoming list before its last journal
+	// write, the commit or the withdrawal below, so the row that write
+	// resolves never shows it still arriving.
+	up.Finish()
 	if err != nil {
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)

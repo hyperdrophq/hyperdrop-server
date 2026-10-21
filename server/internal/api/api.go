@@ -623,10 +623,11 @@ type shareOut struct {
 	// absent when it is not pinned. Clients order pinned shares first, the
 	// most recent pin on top.
 	PinnedAt *time.Time `json:"pinnedAt,omitempty"`
-	// Incoming lists a request's uploads IN FLIGHT (claimed name, staged
-	// bytes, sender's declared total), so the owner watches an upload
+	// Incoming lists a request's uploads IN FLIGHT (claimed name, bytes
+	// received, sender's declared total), so the owner watches an upload
 	// happen rather than only its result. Authed reads fill it (getShare,
-	// the inbox listing); it is never on any public surface.
+	// the inbox listing, the change feed), and the owner's watch answers it
+	// as it moves (inboxprogress.go); it is never on any public surface.
 	Incoming []incomingOut `json:"incoming,omitempty"`
 	// Pending mirrors scheduled password/expiry changes: hashes stay
 	// server-only, clients see only kind/when/set-vs-clear.
@@ -666,19 +667,14 @@ type incomingOut struct {
 }
 
 // incomingFor maps an inbox's in-flight uploads for the authed DTOs: the
-// claimed names with each staged part measured. Best effort by nature (a
-// racing commit reads 0 for one poll); nil for an ordinary share so the
-// field stays absent.
+// claimed names with the bytes each has received; nil for an ordinary
+// share, and for an inbox nobody is uploading into, so the field stays
+// absent.
 func (h *handler) incomingFor(v shareView) []incomingOut {
 	if !v.Inbox {
 		return nil
 	}
 	out := h.claims.incoming(v.ID)
-	for i := range out {
-		if n, err := h.fs.PartSize(v.ID, out[i].Name); err == nil {
-			out[i].Bytes = n
-		}
-	}
 	if len(out) == 0 {
 		return nil
 	}

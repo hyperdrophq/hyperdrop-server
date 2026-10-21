@@ -22,13 +22,13 @@ func heldBy(pred func(string) bool) func([]string) map[string]bool {
 func TestClaimRenamesCollisionsAndReleases(t *testing.T) {
 	c := newInboxClaims()
 	taken := heldBy(func(p string) bool { return p == "a.jpg" })
-	first, releaseFirst, _ := c.claim("share1", "a.jpg", taken, 10, "sender-one")
-	if first != "a 2.jpg" {
-		t.Fatalf("first claim = %q, want a 2.jpg", first)
+	first, _ := c.claim("share1", "alice", "a.jpg", taken, 10, "sender-one")
+	if first.Name != "a 2.jpg" {
+		t.Fatalf("first claim = %q, want a 2.jpg", first.Name)
 	}
-	second, _, _ := c.claim("share1", "a.jpg", taken, 20, "sender-two")
-	if second != "a 3.jpg" {
-		t.Fatalf("second claim = %q, want a 3.jpg", second)
+	second, _ := c.claim("share1", "alice", "a.jpg", taken, 20, "sender-two")
+	if second.Name != "a 3.jpg" {
+		t.Fatalf("second claim = %q, want a 3.jpg", second.Name)
 	}
 	in := c.incoming("share1")
 	if len(in) != 2 || in[0].Name != "a 2.jpg" || in[0].Total != 10 || in[0].By != "sender-one" {
@@ -37,10 +37,10 @@ func TestClaimRenamesCollisionsAndReleases(t *testing.T) {
 	if in[1].Name != "a 3.jpg" || in[1].Total != 20 || in[1].By != "sender-two" {
 		t.Fatalf("incoming = %+v", in)
 	}
-	releaseFirst()
-	again, _, _ := c.claim("share1", "a.jpg", taken, 30, "")
-	if again != "a 2.jpg" {
-		t.Fatalf("claim after release = %q, want a 2.jpg", again)
+	first.Release()
+	again, _ := c.claim("share1", "alice", "a.jpg", taken, 30, "")
+	if again.Name != "a 2.jpg" {
+		t.Fatalf("claim after release = %q, want a 2.jpg", again.Name)
 	}
 	// A share nobody is uploading into has no entry at all.
 	if in := c.incoming("share2"); len(in) != 0 {
@@ -58,10 +58,10 @@ func TestClaimNumbersBeforeTheExtension(t *testing.T) {
 		{"archive.tar.gz", "archive.tar 2.gz"},
 		{".hidden", ".hidden 2"},
 	} {
-		got, release, _ := c.claim("share1", tc.name, heldBy(func(p string) bool { return p == tc.name }), 1, "")
-		release()
-		if got != tc.want {
-			t.Errorf("claim(%q) over itself = %q, want %q", tc.name, got, tc.want)
+		up, _ := c.claim("share1", "alice", tc.name, heldBy(func(p string) bool { return p == tc.name }), 1, "")
+		up.Release()
+		if up.Name != tc.want {
+			t.Errorf("claim(%q) over itself = %q, want %q", tc.name, up.Name, tc.want)
 		}
 	}
 }
@@ -78,7 +78,7 @@ func TestClaimGivesUpPastTheNameWalk(t *testing.T) {
 		asked += len(candidates)
 		return heldBy(func(string) bool { return true })(candidates)
 	}
-	if _, _, ok := c.claim("share1", "a.jpg", all, 1, ""); ok {
+	if _, ok := c.claim("share1", "alice", "a.jpg", all, 1, ""); ok {
 		t.Fatal("a claim with every candidate taken succeeded")
 	}
 	if reads != 2 || asked != inboxNameWalk {
@@ -99,11 +99,12 @@ func TestClaimNumbersANameAtTheByteLimit(t *testing.T) {
 		strings.Repeat("é", (shareid.MaxNameBytes-4)/2) + "x.pdf",
 		strings.Repeat("b", shareid.MaxNameBytes),
 	} {
-		got, release, ok := c.claim("share1", name, heldBy(func(p string) bool { return p == name }), 1, "")
+		up, ok := c.claim("share1", "alice", name, heldBy(func(p string) bool { return p == name }), 1, "")
 		if !ok {
 			t.Fatalf("claim over a %d-byte name refused", len(name))
 		}
-		release()
+		up.Release()
+		got := up.Name
 		if !shareid.ValidRelPath(got) || !utf8.ValidString(got) || !strings.Contains(got, " 2") ||
 			strings.HasSuffix(name, ".pdf") != strings.HasSuffix(got, " 2.pdf") {
 			t.Errorf("claim over a %d-byte name = %q (%d bytes)", len(name), got, len(got))

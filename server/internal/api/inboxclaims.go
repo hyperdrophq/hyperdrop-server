@@ -1,9 +1,12 @@
 package api
 
 import (
+	"io"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"hyperdrop/core/uniquename"
@@ -11,24 +14,45 @@ import (
 )
 
 // inboxClaims is the set of inbox uploads in flight, per share: the names
-// claimed and how much each declared. A claim renames a colliding basename
-// (a blind share: a second sender must never overwrite the first) and keeps
-// two same-name uploads off one staging part. Request state, not row
-// state: a pending row is written only once the name is settled.
+// claimed, how much each declared and how many bytes each has received. A
+// claim renames a colliding basename (a blind share: a second sender must
+// never overwrite the first) and keeps two same-name uploads off one
+// staging part. Request state, not row state: a pending row is written only
+// once the name is settled. It also carries the owners' upload progress
+// (inboxprogress.go), which is transient by nature and never reaches the
+// database or the journal.
 type inboxClaims struct {
 	mu      sync.Mutex
-	byShare map[string]map[string]inboxClaim
+	byShare map[string]*inboxShareClaims
+	// now is the clock the byte ticks are paced by; a test sets it.
+	now func() time.Time
+	progress
+}
+
+// inboxShareClaims is one inbox's uploads in flight, under the account that
+// owns the inbox, and when its byte progress last woke that account's
+// watchers.
+type inboxShareClaims struct {
+	owner  string
+	claims map[string]*inboxClaim
+	ticked time.Time
 }
 
 // inboxClaim is one in-flight anonymous upload: the size its sender
-// declared and the visitor token grouping it with that sender's other
-// files. By is empty when the sender carries no cookie.
+// declared, the visitor token grouping it with that sender's other files
+// (empty when the sender carries no cookie), the bytes received so far, and
+// whether the upload has ended. An ended claim still holds its name until
+// it is released, and is no longer listed as incoming.
 type inboxClaim struct {
 	Total int64
 	By    string
+	bytes atomic.Int64
+	done  bool
 }
 
-func newInboxClaims() *inboxClaims { return &inboxClaims{byShare: map[string]map[string]inboxClaim{}} }
+func newInboxClaims() *inboxClaims {
+	return &inboxClaims{byShare: map[string]*inboxShareClaims{}, now: time.Now, progress: newProgress()}
+}
 
 // inboxNameWalk bounds how many numbered candidates a claim tries: a link
 // flooded with one name refuses the next such file rather than walk every
@@ -47,16 +71,20 @@ const inboxNameWalk = 1000
 // neither because it is free. held is asked twice at most, for name alone
 // and then for every numbered candidate at once, so a name sent a thousand
 // times costs one read rather than a thousand under the lock. It answers
-// false when the first inboxNameWalk candidates are all taken. The release
-// removes the claim.
-func (c *inboxClaims) claim(shareID, name string, held func(candidates []string) map[string]bool, total int64, by string) (chosen string, release func(), ok bool) {
+// false when the first inboxNameWalk candidates are all taken. A claim
+// taken is progress: owner's watchers wake.
+func (c *inboxClaims) claim(shareID, owner, name string, held func(candidates []string) map[string]bool, total int64, by string) (*inboxUpload, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	live := c.byShare[shareID]
 	free := func(candidate string) bool {
-		_, claimed := live[candidate]
+		if live == nil {
+			return true
+		}
+		_, claimed := live.claims[candidate]
 		return !claimed
 	}
+	chosen := ""
 	if free(name) && !held([]string{name})[name] {
 		chosen = name
 	} else {
@@ -77,21 +105,83 @@ func (c *inboxClaims) claim(shareID, name string, held func(candidates []string)
 		}
 	}
 	if chosen == "" {
-		return "", nil, false
+		return nil, false
 	}
 	if live == nil {
-		live = map[string]inboxClaim{}
+		live = &inboxShareClaims{owner: owner, claims: map[string]*inboxClaim{}}
 		c.byShare[shareID] = live
 	}
-	live[chosen] = inboxClaim{Total: total, By: by}
-	return chosen, func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		delete(c.byShare[shareID], chosen)
-		if len(c.byShare[shareID]) == 0 {
-			delete(c.byShare, shareID)
-		}
-	}, true
+	cl := &inboxClaim{Total: total, By: by}
+	live.claims[chosen] = cl
+	live.ticked = c.now()
+	c.bumpLocked(live.owner)
+	return &inboxUpload{c: c, shareID: shareID, Name: chosen, cl: cl}, true
+}
+
+// inboxUpload is one claim as its upload holds it: the name it lands under,
+// the byte counter its body feeds, and its end.
+type inboxUpload struct {
+	c       *inboxClaims
+	shareID string
+	cl      *inboxClaim
+	// Name is the claimed name, the one the upload lands under.
+	Name string
+}
+
+// Reader counts what r hands on as this upload's received bytes.
+func (u *inboxUpload) Reader(r io.Reader) io.Reader { return &countingReader{r: r, u: u} }
+
+// Finish ends the upload: it leaves the inbox's incoming list, and the
+// owner's watchers wake to see it go. Called before the upload's last
+// journal write (its commit, or the withdrawal of its pending row), so
+// every row resolved after that write is without it. Safe to call more
+// than once.
+func (u *inboxUpload) Finish() {
+	u.c.mu.Lock()
+	defer u.c.mu.Unlock()
+	u.finishLocked()
+}
+
+func (u *inboxUpload) finishLocked() {
+	if u.cl.done {
+		return
+	}
+	u.cl.done = true
+	if sc := u.c.byShare[u.shareID]; sc != nil {
+		u.c.bumpLocked(sc.owner)
+	}
+}
+
+// Release gives the name back, finishing the upload first when it has not
+// ended. The inbox's entry goes with its last claim.
+func (u *inboxUpload) Release() {
+	u.c.mu.Lock()
+	defer u.c.mu.Unlock()
+	u.finishLocked()
+	sc := u.c.byShare[u.shareID]
+	if sc == nil || sc.claims[u.Name] != u.cl {
+		return
+	}
+	delete(sc.claims, u.Name)
+	if len(sc.claims) == 0 {
+		delete(u.c.byShare, u.shareID)
+	}
+}
+
+// countingReader adds every byte read to its upload's count, and paces the
+// owner's progress wake (tick).
+type countingReader struct {
+	r io.Reader
+	u *inboxUpload
+}
+
+func (cr *countingReader) Read(p []byte) (int, error) {
+	n, err := cr.r.Read(p)
+	if n > 0 {
+		cr.u.cl.bytes.Add(int64(n))
+		cr.u.c.tick(cr.u.shareID)
+	}
+	return n, err
 }
 
 // numberedName is uniquename.Numbered(name, n) for one path segment, its stem
@@ -144,13 +234,24 @@ func commonPrefix(names []string) string {
 	return p
 }
 
-// incoming lists the claims in flight for a share, in name order.
+// incoming lists the uploads in flight into a share, in name order: every
+// claim not yet ended, with the bytes it has received.
 func (c *inboxClaims) incoming(shareID string) []incomingOut {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]incomingOut, 0, len(c.byShare[shareID]))
-	for name, cl := range c.byShare[shareID] {
-		out = append(out, incomingOut{Name: name, Total: cl.Total, By: cl.By})
+	return c.incomingLocked(c.byShare[shareID])
+}
+
+func (c *inboxClaims) incomingLocked(sc *inboxShareClaims) []incomingOut {
+	if sc == nil {
+		return []incomingOut{}
+	}
+	out := make([]incomingOut, 0, len(sc.claims))
+	for name, cl := range sc.claims {
+		if cl.done {
+			continue
+		}
+		out = append(out, incomingOut{Name: name, Bytes: cl.bytes.Load(), Total: cl.Total, By: cl.By})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
