@@ -61,10 +61,11 @@ and token checks, never a `401`: a fault must not read as a revoked token or a w
 
 **Response compression.** The authenticated `GET` routes that answer JSON lists (`GET /api/me`, the
 share list and share reads, the change feed, the users list, token and source listings and the
-rest of the routes marked *compressed* below) and the public pages `GET /share/{id}` and
-`GET /share/{id}/status` honour `Accept-Encoding`: `zstd` when offered, else `gzip`, never a coding
-offered with `q=0`, and never for a request carrying `Range`. A compressed response has
-`Vary: Accept-Encoding` and no `Content-Length`. `/view` negotiates for text files only (see
+rest of the routes marked *compressed* below) and the server's public pages (the share page, the
+status poll, the Receive Inbox page, the front page and the not-found page) honour
+`Accept-Encoding`: `zstd` when offered, else `gzip`, never a coding offered with `q=0`, and never
+for a request carrying `Range`. A compressed response has `Vary: Accept-Encoding` and no
+`Content-Length`. `/view` and `/site` negotiate for text files only (see
 [§ Public routes](#public-routes)); `/download` and `/zip` are never content-encoded, so their
 `Content-Length` is exact.
 
@@ -76,14 +77,15 @@ request fails. Time the server spends elsewhere (writing to disk, relaying to a 
 not counted, so a body that keeps arriving at any usable rate never fails, and a cut upload resumes
 like any dropped connection.
 
-**Every response** carries `X-Content-Type-Options: nosniff`.
+**Every response a route writes** carries `X-Content-Type-Options: nosniff` (the redirects between
+the two origins, which carry no content, do not).
 
 **Ids and paths.** A share id is 10 base58 characters. A file's public **slug** is a UUIDv4,
 minted when the server first learns the file and kept for the life of the entry. A relative path
 (*relpath*) names a file inside a share: `/`-separated, clean, relative, with no `.` or `..`
-segment, no NUL and within the server's length limits; anything else is a `400`. Every relpath a
-request names is normalized to Unicode NFC on arrival, so the composed and decomposed spellings of
-`café` are one path on every route. A path that addresses the server's own disk (a linked share's
+segment, no NUL or backslash, at most 4,096 bytes with segments of at most 255; anything else is a
+`400`. Every relpath a request names is normalized to Unicode NFC on arrival, so the composed and
+decomposed spellings of `café` are one path on every route. A path that addresses the server's own disk (a linked share's
 source) is the exception and is matched byte for byte.
 
 ## Versions and the client header
@@ -251,7 +253,7 @@ bucket. Uploads are not rate-limited: an account's quota bounds the bytes.
 | `GET /api/me` | *Compressed.* The calling account (below). Never judged against the version window. |
 | `GET /api/me/tokens` | *Compressed.* `{"tokens":[{"id","label","createdAt","lastUsedAt","current","clientVersion","clientPlatform","viaToken"}]}`, oldest first. Ids and labels only, never a token. `current` marks the calling token; `lastUsedAt` moves at most hourly; `clientVersion`/`clientPlatform` are what that token's `X-HyperDrop-Client` last named; `viaToken` is the id of the token that approved this one through a device link. Each is omitted when empty. |
 | `DELETE /api/me/tokens/{id}` | Signs one device of the account out → `204`. Revoking the calling token is a sign-out. Another account's id → `404 not-found`. Revoking **another** token from a token younger than 24 hours → `403 device-too-new`, so a token stolen minutes ago cannot sign the owner's other devices out. |
-| `PATCH /api/me/password` `{"password","currentPassword","totp","signOutOthers"}` | Changes the caller's password. Step-up required. The new password's length is checked before the step-up, so a refused one spends no code. `signOutOthers` absent or `true`: every other token of the account is revoked and the answer is `{"token","signedOutOthers":true}`, a fresh token for the calling device, which keeps its label and its age. `false`: every token survives and the answer is `{"signedOutOthers":false}`, with no token. Any password change clears a pending invite. |
+| `PATCH /api/me/password` `{"password","currentPassword","totp","signOutOthers"}` | Changes the caller's password. Step-up required. The new password's length is checked before the step-up, so a refused one spends no code. `signOutOthers` absent or `true`: every token of the account is revoked, the calling one included, and the answer is `{"token","signedOutOthers":true}`, a fresh token for the calling device to store in place of its old one; it keeps the old token's label and age. `false`: every token survives and the answer is `{"signedOutOthers":false}`, with no token. Any password change clears a pending invite. |
 | `GET /api/local-addresses` | `{"addresses":["192.168.1.20:443",…]}`: the server's private, non-loopback IPv4 interface addresses joined with its HTTPS port, so a client on the same network can upload over the LAN. A client should treat each as a hint and use it only after a TLS handshake for the server's public name succeeds against it. Any signed-in account; `null` on a server with no domain or no such address. Not on the unauthenticated health route, so the LAN layout is not disclosed to strangers. |
 
 Push registration (`GET`/`PUT`/`DELETE /api/me/push`) and `PUT /api/me/activity` are described in
@@ -313,8 +315,8 @@ Rules on those edits:
   every public link of its shares answers `404`. Content stays on disk; resuming restores the
   links.
 - **`noEmbed`**: see [§ The access gate](#the-access-gate).
-- A `507` that is not a quota refusal (`no-space`) names real disk figures only to an
-  administrator; a `user` gets a generic sentence.
+- A `507 no-space` refusing a share's `reserveBytes` names real disk figures only to an
+  administrator; a `user` gets a generic sentence, since a user can trigger it at will.
 
 ## Shares
 
@@ -404,8 +406,8 @@ linked bytes, without the declared sizes of pending files.
 |---|---|
 | `name` | The title on the share's pages and the zip's file name. Trimmed; at most 120 characters, no `/`, no control character (`400` otherwise). Required for an inbox. |
 | `folder` | Display hint. |
-| `password` | Non-empty: every public route of the share asks for it. Stored as a bcrypt hash, plus a sealed copy the owner can read back. |
-| `expiresInSeconds` | Positive: the share expires that long from now (capped at a century). Zero or absent: never. |
+| `password` | Non-empty: every public route of the share asks for it. At most 72 bytes (what bcrypt reads). Stored as a bcrypt hash, plus a sealed copy the owner can read back. |
+| `expiresInSeconds` | Positive: the share expires that long from now (capped at a century). Zero, negative or absent: never. |
 | `reserveBytes` | The total the client is about to upload. Checked against the owner's quota (`507 quota`) and then reserved against free disk, so two uploads cannot both start into room for one (`507 no-space`); a refused share is not created. A reservation idle for 15 minutes is released. |
 | `files` | `[{"path","size"}]`, the files the share will hold, at most 10,000 (`413 manifest-too-big`). Each becomes a pending entry with its slug minted now, so every link works before a byte is sent ([§ Early links](#early-links)). Each path is validated like an upload's and must be unique; sizes must not be negative (`400` otherwise, and nothing is created). A share that needs no per-file link before upload can skip it. |
 | `entry`, `media`, `listing` | What the View link opens ([below](#what-the-view-link-opens)). |
@@ -1202,8 +1204,8 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
 | `GET /favicon.ico`, `GET /icon.svg` | The tab icon every page links: static, `Cache-Control: public, max-age=604800`, with an ETag. |
-| `GET /` and `GET /join` | The server's front page: a sentence saying files on this server are shared with the HyperDrop apps, and how to join the server, naming its address. An invite link is `/join#<code>`: the code rides in the URL fragment, which the browser never sends to the server, and the page's own script shows the sign-in it carries only when the code names this same server. `no-store`, never framed. |
-| `GET /` (anything else) | A not-found page (`404`). |
+| `GET /{$}` (the bare `/`) and `GET /join` | The server's front page: a sentence saying files on this server are shared through the HyperDrop apps, with a link to them; `/join` also names the server's address and offers to open it in the app. An invite link is `/join#<code>`: the code rides in the URL fragment, which the browser never sends to the server, and the page's own script shows the sign-in it carries only when the code names this same server. `no-store`, never framed. |
+| `GET /` | Any other path: a not-found page (`404`). |
 
 A request for an unknown share or file on the page and payload routes gets that not-found page;
 the image routes, the status poll and the inbox upload answer a plain `404`.
