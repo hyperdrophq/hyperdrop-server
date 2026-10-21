@@ -60,6 +60,29 @@ kept_confs() {
     return 0
 }
 
+# answer_address prints the address the wizard answered as "free <name>" or
+# "domain <fqdn>" (the domain lowercased, the only spelling the server takes),
+# and nothing when the field is empty. The wizard's radio says which kind;
+# an install from a terminal sets no radio, and then a dot makes it a domain.
+answer_address() {
+    [ -n "$wizard_address" ] || return 0
+    if [ "$wizard_kind_free" = "true" ]; then
+        kind="free"
+    elif [ "$wizard_kind_domain" = "true" ]; then
+        kind="domain"
+    else
+        case "$wizard_address" in
+        *.*) kind="domain" ;;
+        *) kind="free" ;;
+        esac
+    fi
+    if [ "$kind" = "domain" ]; then
+        printf 'domain %s\n' "$(printf '%s' "$wizard_address" | tr '[:upper:]' '[:lower:]')"
+    else
+        printf 'free %s\n' "$wizard_address"
+    fi
+}
+
 # validate_answers checks every wizard answer postinst writes, printing the
 # first refusal and answering 1. start-stop-status SOURCES the conf, so each
 # value is held to characters that can neither leave its line nor its quotes,
@@ -67,36 +90,51 @@ kept_confs() {
 # names service's free-name shape, the server's username rule, a port, and
 # for the proxy list IP addresses and CIDR ranges.
 validate_answers() {
-    if [ -n "$wizard_domain" ] && [ -n "$wizard_ddns_name" ]; then
-        echo "Fill in only one address: a Free address or Or your own domain, not both."
-        return 1
-    fi
-    if [ -n "$wizard_domain" ]; then
-        case "$wizard_domain" in
-        *[!A-Za-z0-9.-]* | [.-]* | *[.-] | *..* | *.-* | *-.*)
-            echo "Your own domain must be a domain name such as share.example.com."
-            return 1
+    if [ -n "$wizard_address" ]; then
+        case "$(answer_address)" in
+        domain*)
+            domain_bad="A domain name, for example share.example.com."
+            case "$wizard_address" in
+            *[!A-Za-z0-9.-]* | [.-]* | *[.-] | *..* | *.-* | *-.*)
+                echo "$domain_bad"
+                return 1
+                ;;
+            *.*) ;;
+            *)
+                echo "$domain_bad"
+                return 1
+                ;;
+            esac
+            if [ "${#wizard_address}" -gt 253 ]; then
+                echo "$domain_bad"
+                return 1
+            fi
             ;;
-        *.*) ;;
         *)
-            echo "Your own domain must be a domain name such as share.example.com."
-            return 1
+            name_bad="5-32 lowercase letters, digits and single hyphens, for example alice."
+            case "$wizard_address" in
+            *[!a-z0-9-]* | -* | *- | *--*)
+                echo "$name_bad"
+                return 1
+                ;;
+            esac
+            if [ "${#wizard_address}" -lt 5 ] || [ "${#wizard_address}" -gt 32 ]; then
+                echo "$name_bad"
+                return 1
+            fi
             ;;
         esac
-        if [ "${#wizard_domain}" -gt 253 ]; then
-            echo "Your own domain must be a domain name such as share.example.com."
-            return 1
-        fi
     fi
-    if [ -n "$wizard_ddns_name" ]; then
-        case "$wizard_ddns_name" in
-        *[!a-z0-9-]* | -* | *- | *--*)
-            echo "A Free address is 5 to 32 lowercase letters, digits and single hyphens, for example alice."
+    if [ -n "$wizard_shared_folder" ]; then
+        folder_bad="The shared folder name is 1 to 32 letters, digits, spaces, dashes or underscores, and does not start with a space."
+        case "$wizard_shared_folder" in
+        *[!A-Za-z0-9\ _-]* | [\ .]*)
+            echo "$folder_bad"
             return 1
             ;;
         esac
-        if [ "${#wizard_ddns_name}" -lt 5 ] || [ "${#wizard_ddns_name}" -gt 32 ]; then
-            echo "A Free address is 5 to 32 lowercase letters, digits and single hyphens, for example alice."
+        if [ "${#wizard_shared_folder}" -gt 32 ]; then
+            echo "$folder_bad"
             return 1
         fi
     fi
@@ -206,6 +244,34 @@ write_var() {
     fi
     rm -f "$tmp"
     return 1
+}
+
+# conf_get KEY prints the value KEY has in the conf, without its quotes, and
+# nothing when the conf or the key is absent.
+conf_get() {
+    [ -f "$VAR/hyperdrop.conf" ] || return 0
+    sed -n "s/^$1=//p" "$VAR/hyperdrop.conf" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+}
+
+# conf_set KEY VALUE rewrites the one line KEY has in the conf (adding it
+# when absent) and leaves every other line as it was. The proxy list is
+# written in double quotes, as it may hold spaces; every other value is
+# unquoted. The conf is read only when it is a plain file and is written
+# through write_var, so a link planted at it is replaced, never followed.
+conf_set() {
+    if [ "$1" = "HYPERDROP_TRUSTED_PROXIES" ]; then
+        CONF_LINE="$1=\"$2\""
+    else
+        CONF_LINE="$1=$2"
+    fi
+    export CONF_LINE
+    src=/dev/null
+    plain_file "$VAR/hyperdrop.conf" && src="$VAR/hyperdrop.conf"
+    awk -v key="$1=" '
+        index($0, key) == 1 { if (!done) print ENVIRON["CONF_LINE"]; done = 1; next }
+        { print }
+        END { if (!done) print ENVIRON["CONF_LINE"] }
+    ' "$src" | write_var hyperdrop.conf 600
 }
 
 # own_data hands what an install script wrote as root to the package user,
