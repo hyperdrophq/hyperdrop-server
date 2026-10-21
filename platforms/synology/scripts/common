@@ -209,6 +209,112 @@ validate_answers() {
     }
 }
 
+# refuse prints why an install or upgrade stops and stops it. The reason goes
+# to SYNOPKG_TEMP_LOGFILE, the ONLY channel Package Center reads back: stderr
+# is discarded, and without it the installer shows only its own bare "Failed
+# to install the package". A terminal synopkg shows it in its JSON message.
+refuse() {
+    printf '%s\n' "$1" >&2
+    [ -n "$SYNOPKG_TEMP_LOGFILE" ] && printf '%s\n' "$1" > "$SYNOPKG_TEMP_LOGFILE"
+    exit 1
+}
+
+# free_name_of FILE prints the free name a conf holds, and nothing without one.
+free_name_of() {
+    [ -f "$1" ] || return 0
+    sed -n 's/^HYPERDROP_DDNS_NAME=//p' "$1" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+}
+
+# lookup_refusal NAME prints why the names registry says NAME can never be a
+# free name (a length, character, hyphen or reserved-word rule), and nothing
+# for a name that is taken or free, or when there is no answer: an
+# unreachable registry must not stop an install. No JSON tool is on a NAS, so
+# the body is read with sed.
+lookup_refusal() {
+    [ -z "$HYPERDROP_PREINST_NO_LOOKUP" ] || return 0
+    command -v curl > /dev/null 2>&1 || return 0
+    body=$(curl -fsS --max-time 8 "${HYPERDROP_NAMES_URL:-https://api.gethyperdrop.com}/v1/available?name=$1" 2> /dev/null) || return 0
+    case "$body" in
+    *'"available":false'* | *'"available": false'*) ;;
+    *) return 0 ;;
+    esac
+    why=$(printf '%s' "$body" | sed -n 's/.*"reason" *: *"\([^"]*\)".*/\1/p')
+    case "$why" in
+    length:* | characters:* | hyphen:* | reserved:*)
+        why=${why#*:}
+        why=${why# }
+        printf '%s\n' "$why"
+        ;;
+    esac
+    return 0
+}
+
+# answers_refusal prints the first reason the wizard answers cannot be
+# installed or upgraded to and answers 1, or prints nothing and answers 0.
+# preinst runs it on every status and preupgrade on an upgrade, because DSM 7
+# removes the installed version between the two: a refusal in preupgrade
+# leaves it in place. HYPERDROP_TEST_VOLUMES is the test seam for the volume
+# glob.
+answers_refusal() {
+    validate_answers || return 1
+
+    # DSM resolves the data-share resource from the wizard answers of an
+    # upgrade too, so a DSM 7 upgrade must name the folder it already has.
+    if [ "$DSM_MAJOR" = "7" ] && [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && data_dir; then
+        kept_folder=$(conf_get HYPERDROP_SHARED_FOLDER)
+        if [ -z "$wizard_shared_folder" ]; then
+            echo "Pass the HyperDrop shared folder's name: wizard_shared_folder=$kept_folder."
+            return 1
+        fi
+        if [ -n "$kept_folder" ] && [ "$wizard_shared_folder" != "$kept_folder" ]; then
+            echo "The shared folder cannot change in an upgrade. Move it from HyperDrop's DSM page."
+            return 1
+        fi
+    fi
+
+    # A free name answer must not move a server that already has one to
+    # another (the app changes it), and must be a name the registry could
+    # ever issue.
+    address=$(answer_address)
+    case "$address" in
+    free*)
+        name=${address#free }
+        held=""
+        if [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ]; then
+            for c in $(kept_confs); do
+                held=$(free_name_of "$c")
+                [ -n "$held" ] && break
+            done
+        elif data_dir; then
+            held=$(free_name_of "$VAR/hyperdrop.conf")
+        fi
+        if [ -n "$held" ] && [ "$held" != "$name" ]; then
+            echo "Change your free name in the HyperDrop app."
+            return 1
+        fi
+        why=$(lookup_refusal "$name")
+        if [ -n "$why" ]; then
+            echo "$name.hyperdrop.link cannot be used: $why."
+            return 1
+        fi
+        ;;
+    esac
+
+    # On DSM 7 the shared folder the wizard names may already exist; it is
+    # accepted only when it holds HyperDrop's marker (a reinstall).
+    if [ "$DSM_MAJOR" = "7" ] && [ -n "$wizard_shared_folder" ]; then
+        for v in ${HYPERDROP_TEST_VOLUMES:-/volume[0-9]*}; do
+            f="$v/$wizard_shared_folder"
+            [ -d "$f" ] || continue
+            if [ ! -e "$f/.hyperdrop" ]; then
+                echo "The shared folder $wizard_shared_folder already exists and does not hold HyperDrop data. Choose another name."
+                return 1
+            fi
+        done
+    fi
+    return 0
+}
+
 valid_bits() { # $1 = bits or empty, $2 = max
     [ -z "$1" ] && return 0
     case "$1" in *[!0-9]* | 0*) return 1 ;; esac
