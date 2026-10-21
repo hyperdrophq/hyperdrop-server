@@ -344,10 +344,6 @@ func TestEmptySharesAreSweptAfterTheGraceUnlessSomethingKeepsThem(t *testing.T) 
 			t.Fatalf("%s was swept", name)
 		}
 	}
-	x.fs.SetImporting(true)
-	if res := x.pass(x.now.Add(48 * time.Hour)); res.Empty != 0 {
-		t.Fatal("an import in progress suspends the empty sweep")
-	}
 }
 
 func TestIncomingStagingAndJournalRowsAgeOut(t *testing.T) {

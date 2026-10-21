@@ -92,9 +92,6 @@ func (f *FS) diskFullErr() error {
 // inode, the digest sidecar's write fails harmlessly and the Commit that
 // follows answers ErrNotFound through root.
 func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
-	if f.ReadOnly() {
-		return 0, ErrReadOnly
-	}
 	if !shareid.ValidRelPath(rel) {
 		return 0, ErrBadPath
 	}
@@ -137,9 +134,6 @@ func (f *FS) Write(id, rel string, r io.Reader) (int64, error) {
 // inode, the digest sidecar's write fails harmlessly and the Commit that
 // follows answers ErrNotFound through root.
 func (f *FS) Append(id, rel string, r io.Reader, offset, total int64, session string) (int64, error) {
-	if f.ReadOnly() {
-		return 0, ErrReadOnly
-	}
 	if !shareid.ValidRelPath(rel) {
 		return 0, ErrBadPath
 	}

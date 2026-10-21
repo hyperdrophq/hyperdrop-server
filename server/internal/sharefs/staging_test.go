@@ -37,10 +37,6 @@ func TestWriteStagesAWholeBodyAndReplacesAnEarlierPart(t *testing.T) {
 	if exists(filepath.Join(shareDir(f, testID), filesDirName)) {
 		t.Fatal("staging must not create files/")
 	}
-	f.SetReadOnly(true)
-	if _, err := f.Write(testID, "b", strings.NewReader("x")); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("read-only: %v", err)
-	}
 }
 
 func TestAppendResumesAtTheStagedSizeAndRefusesOtherOffsets(t *testing.T) {

@@ -13,7 +13,6 @@ var (
 	ErrNoSpace    = errors.New("not enough space on the server")
 	ErrNoThumb    = errors.New("no thumbnail")
 	ErrNoPoster   = errors.New("no poster")
-	ErrReadOnly   = errors.New("server is frozen and not accepting changes")
 )
 
 // OffsetError rejects a resumable append whose offset does not match the

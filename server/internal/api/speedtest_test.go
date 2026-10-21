@@ -92,16 +92,6 @@ func TestSpeedTestRefusesABodyOverTheCap(t *testing.T) {
 	}
 }
 
-// Nothing is written, so a frozen file layer still answers.
-func TestSpeedTestAnswersWhileTheFileLayerIsReadOnly(t *testing.T) {
-	b := testBackend(t)
-	h := New(b, "2.0.0", testDomain(t), nil)
-	b.FS.SetReadOnly(true)
-	if rec := speedTestReq(t, h, testToken, strings.NewReader("abc")); rec.Code != 200 {
-		t.Fatalf("read-only speedtest = %d: %s", rec.Code, rec.Body)
-	}
-}
-
 // Two probes at once would measure each other, so the second is refused
 // with a code the client can word, and the first finishes undisturbed.
 func TestSpeedTestRunsOneAtATime(t *testing.T) {

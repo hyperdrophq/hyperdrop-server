@@ -93,16 +93,8 @@ func TestRootsRefuseAMissingShareAndEnsureRootCreatesIt(t *testing.T) {
 	}
 }
 
-func TestModeFlagsAndTheAbandonedWindow(t *testing.T) {
+func TestTheAbandonedWindow(t *testing.T) {
 	f := openTest(t)
-	if f.ReadOnly() || f.Importing() {
-		t.Fatal("flags must start clear")
-	}
-	f.SetReadOnly(true)
-	f.SetImporting(true)
-	if !f.ReadOnly() || !f.Importing() {
-		t.Fatal("flags did not set")
-	}
 	if f.AbandonedUploadWindow() != DefaultAbandonedUpload {
 		t.Fatalf("unset window = %v", f.AbandonedUploadWindow())
 	}

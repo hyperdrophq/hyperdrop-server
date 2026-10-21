@@ -97,10 +97,6 @@ func TestThumbsRoundTripAndAreValidated(t *testing.T) {
 	if _, err := f.ThumbSlugs("bad"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
-	f.SetReadOnly(true)
-	if err := f.SetThumb(testID, slugA, pic, nil); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("read-only: %v", err)
-	}
 }
 
 // One sidecar written twice at once lands as one of the two bodies whole:

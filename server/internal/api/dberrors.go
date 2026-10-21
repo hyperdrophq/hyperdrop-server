@@ -104,8 +104,6 @@ func refusalOf(err error) *refusal {
 		status = http.StatusBadRequest
 	case errors.Is(err, sharefs.ErrDiskFull), errors.Is(err, sharefs.ErrNoSpace):
 		status, code = http.StatusInsufficientStorage, "no-space"
-	case errors.Is(err, sharefs.ErrReadOnly):
-		status, code = http.StatusConflict, "read-only"
 	default:
 		return internalError(err)
 	}

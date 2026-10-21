@@ -49,12 +49,6 @@ func TestCommitHashesSniffsAndRenamesIntoFiles(t *testing.T) {
 	if data, _ := os.ReadFile(final); string(data) != "v2" {
 		t.Fatalf("replaced content: %q", data)
 	}
-	f.SetReadOnly(true)
-	restage := func() { f.SetReadOnly(false); stage(t, f, testID, "ro", "x"); f.SetReadOnly(true) }
-	restage()
-	if _, err := f.Commit(testID, "ro", -1, nil); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("read-only: %v", err)
-	}
 }
 
 // A part that does not match the size the caller was promised is a

@@ -31,7 +31,6 @@ type Updater struct {
 	Connected  func(string) error // adopt and manage certificates after approved publication
 	Domain     func() string
 	ServerID   func() string
-	Enabled    func() bool
 	ProbeHost  func(context.Context, string, string) HostStatus
 	// PrivateRecipes is the operator's HYPERDROP_DDNS_ALLOW_PRIVATE=1: only
 	// then may a recipe's allowPrivate reach private or reserved addresses.
@@ -295,9 +294,6 @@ func (u *Updater) Tick(ctx context.Context) error {
 // persist that precede it, so the lock and the body are two separate
 // functions rather than Tick calling itself.
 func (u *Updater) postLocked(ctx context.Context) error {
-	if u.Enabled != nil && !u.Enabled() {
-		return nil
-	}
 	st := u.store.Snapshot()
 	if st.Cancelled {
 		return u.releaseLocked(ctx)

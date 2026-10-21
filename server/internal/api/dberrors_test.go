@@ -40,7 +40,6 @@ func TestRefusalOfMapsEverySentinelItOwns(t *testing.T) {
 		{metadb.ErrTOTPAlreadyOn, http.StatusConflict, "totp-already-on"},
 		{metadb.ErrTOTPOff, http.StatusConflict, "totp-off"},
 		{metadb.ErrBadRequest, http.StatusBadRequest, ""},
-		{sharefs.ErrReadOnly, http.StatusConflict, "read-only"},
 		{errors.New("disk on fire"), http.StatusInternalServerError, ""},
 	} {
 		r := refusalOf(fmt.Errorf("wrapped: %w", tc.err))

@@ -231,13 +231,11 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	}
 	if upd != nil {
 		upd.ServerID = b.FS.ServerID
-		upd.Enabled = func() bool { return !b.FS.Importing() && !b.FS.ReadOnly() }
 	}
 	h.updates = selfupdate.New(selfupdate.Config{
 		Base: dep.Releases, Version: version, Arch: runtime.GOARCH, Channel: dep.Channel,
 		Official: dep.Official,
 		CanStage: func() bool { return h.dep.UpdateDir != "" },
-		Frozen:   h.frozen,
 		Store:    b.DB,
 		Stage:    h.stageRelease,
 		Keys:     updatesig.TrustedKeys,
@@ -274,54 +272,47 @@ func (h *handler) routes() http.Handler {
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the
 	// way a password change does. Literal segment before the {id} wildcard,
-	// same ServeMux rule as /api/shares/watch. The revoke is wrapped in
-	// refuseReadOnly like the password change: a frozen volume must not
-	// change, and a revocation that silently comes back is worse than a 409.
+	// same ServeMux rule as /api/shares/watch.
 	// The LAN-shortcut discovery source: any signed-in account (guests
 	// upload too), never the open health route (LAN topology stays off the
 	// unauthenticated surface).
 	mux.Handle("GET /api/local-addresses", h.auth(h.localAddresses))
 	mux.Handle("GET /api/me/tokens", h.read(h.listMyTokens))
-	mux.Handle("DELETE /api/me/tokens/{id}", h.write(h.revokeMyToken))
-	// Signing a phone in from this device, scoped to the calling token. The
-	// mint, renew, approve and deny each change the account's link, so each
-	// is wrapped in refuseReadOnly like the revoke and refused on a frozen
-	// volume; the status read is served. Each {id} follows the literal
-	// device-links segment, so the /renew, /approve and /deny segments never
-	// meet the wildcard.
-	mux.Handle("POST /api/me/device-links", h.write(h.mintDeviceLink))
+	mux.Handle("DELETE /api/me/tokens/{id}", h.auth(h.revokeMyToken))
+	// Signing a phone in from this device, scoped to the calling token. Each
+	// {id} follows the literal device-links segment, so the /renew, /approve
+	// and /deny segments never meet the wildcard.
+	mux.Handle("POST /api/me/device-links", h.auth(h.mintDeviceLink))
 	mux.Handle("GET /api/me/device-links/{id}", h.read(h.deviceLinkStatus))
-	mux.Handle("POST /api/me/device-links/{id}/renew", h.write(h.renewDeviceLink))
-	mux.Handle("POST /api/me/device-links/{id}/approve", h.write(h.approveDeviceLink))
-	mux.Handle("POST /api/me/device-links/{id}/deny", h.write(h.denyDeviceLink))
-	mux.Handle("PATCH /api/me/password", h.write(h.changeOwnPassword))
+	mux.Handle("POST /api/me/device-links/{id}/renew", h.auth(h.renewDeviceLink))
+	mux.Handle("POST /api/me/device-links/{id}/approve", h.auth(h.approveDeviceLink))
+	mux.Handle("POST /api/me/device-links/{id}/deny", h.auth(h.denyDeviceLink))
+	mux.Handle("PATCH /api/me/password", h.auth(h.changeOwnPassword))
 	// A device's push registration and a computer's console activity sit on
-	// the calling token's row: token bookkeeping, served while frozen.
+	// the calling token's row.
 	mux.Handle("GET /api/me/push", h.read(h.getPush))
 	mux.Handle("PUT /api/me/push", h.auth(h.putPush))
 	mux.Handle("DELETE /api/me/push", h.auth(h.deletePush))
 	mux.Handle("PUT /api/me/activity", h.auth(h.putActivity))
-	// Optional TOTP second factor, self-scope. Every mutating one is wrapped
-	// in refuseReadOnly for the password change's reason: a frozen volume
-	// must not change, and protection that silently comes back off is worse
-	// than a 409. The literal /confirm and /recovery segments sit under the same
-	// /api/me/totp path with distinct methods, so no wildcard is involved.
+	// Optional TOTP second factor, self-scope. The literal /confirm and
+	// /recovery segments sit under the same /api/me/totp path with distinct
+	// methods, so no wildcard is involved.
 	mux.Handle("GET /api/me/totp", h.read(h.totpStatus))
-	mux.Handle("POST /api/me/totp", h.write(h.totpStart))
-	mux.Handle("POST /api/me/totp/confirm", h.write(h.totpConfirm))
-	mux.Handle("DELETE /api/me/totp", h.write(h.totpDisable))
-	mux.Handle("POST /api/me/totp/recovery", h.write(h.totpRecovery))
-	mux.Handle("DELETE /api/users/{name}/totp", h.adminWrite(h.adminResetTOTP))
+	mux.Handle("POST /api/me/totp", h.auth(h.totpStart))
+	mux.Handle("POST /api/me/totp/confirm", h.auth(h.totpConfirm))
+	mux.Handle("DELETE /api/me/totp", h.auth(h.totpDisable))
+	mux.Handle("POST /api/me/totp/recovery", h.auth(h.totpRecovery))
+	mux.Handle("DELETE /api/users/{name}/totp", h.admin(h.adminResetTOTP))
 	// Replacing the server's own binary. Admin, and step-up authenticated
 	// inside the handler (password + a second factor), because it grants root
 	// on the box and a bearer token alone must not.
-	mux.Handle("POST /api/server/update", h.adminWrite(h.updateServer))
+	mux.Handle("POST /api/server/update", h.admin(h.updateServer))
 	// Whether the server updates itself, and the switch. The switch is a
 	// bearer-only admin write: the box only ever installs a release its own
 	// binary verifies.
 	mux.Handle("GET /api/server/settings", h.admin(h.serverSettings))
-	mux.Handle("PATCH /api/server/settings", h.adminWrite(h.patchServerSettings))
-	mux.Handle("POST /api/shares", h.write(h.createShare))
+	mux.Handle("PATCH /api/server/settings", h.admin(h.patchServerSettings))
+	mux.Handle("POST /api/shares", h.auth(h.createShare))
 	mux.Handle("GET /api/shares", h.read(h.listShares))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
 	// regardless of registration order (pinned by a test).
@@ -329,60 +320,57 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/shares/changes", h.read(h.shareChanges))
 	// Literal segments, same ServeMux rule as /watch: POST /api/shares/{id}
 	// does not exist, but a future one must not swallow these.
-	mux.Handle("POST /api/shares/delete", h.write(h.deleteShares))
-	mux.Handle("POST /api/shares/edit", h.write(h.editShares))
+	mux.Handle("POST /api/shares/delete", h.auth(h.deleteShares))
+	mux.Handle("POST /api/shares/edit", h.auth(h.editShares))
 	mux.Handle("GET /api/shares/{id}", h.read(h.getShare))
 	mux.Handle("GET /api/sources", h.read(h.listSources))
 	mux.Handle("GET /api/sources/browse", h.read(h.browseSource))
 	mux.Handle("GET /api/sources/file", h.read(h.serveSource))
-	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.write(h.uploadFile))
-	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.write(h.deleteFile))
-	mux.Handle("POST /api/shares/{id}/move", h.write(h.moveFile))
-	mux.Handle("POST /api/shares/{id}/folders", h.write(h.createFolder))
-	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.write(h.deleteFolder))
-	mux.Handle("POST /api/shares/{id}/batch", h.write(h.uploadBatch))
-	mux.Handle("PUT /api/shares/{id}/poster", h.write(h.setPoster))
+	mux.Handle("PUT /api/shares/{id}/files/{path...}", h.auth(h.uploadFile))
+	mux.Handle("DELETE /api/shares/{id}/files/{path...}", h.auth(h.deleteFile))
+	mux.Handle("POST /api/shares/{id}/move", h.auth(h.moveFile))
+	mux.Handle("POST /api/shares/{id}/folders", h.auth(h.createFolder))
+	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.auth(h.deleteFolder))
+	mux.Handle("POST /api/shares/{id}/batch", h.auth(h.uploadBatch))
+	mux.Handle("PUT /api/shares/{id}/poster", h.auth(h.setPoster))
 	// A media share's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
-	mux.Handle("POST /api/shares/{id}/thumbs", h.write(h.setThumbBatch))
-	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.write(h.setThumb))
-	mux.Handle("PUT /api/shares/{id}/gallery", h.write(h.setGallery))
+	mux.Handle("POST /api/shares/{id}/thumbs", h.auth(h.setThumbBatch))
+	mux.Handle("PUT /api/shares/{id}/thumbs/{slug}", h.auth(h.setThumb))
+	mux.Handle("PUT /api/shares/{id}/gallery", h.auth(h.setGallery))
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/thumbs/{slug}", h.auth(h.thumbForOwner))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
-	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.write(h.reportPreparing))
-	mux.Handle("PATCH /api/shares/{id}", h.write(h.updateShare))
-	mux.Handle("DELETE /api/shares/{id}", h.write(h.deleteShare))
+	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.auth(h.reportPreparing))
+	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
+	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
-	// Creation is wrapped in refuseReadOnly like every other share mint. The
-	// job routes and DELETE are NOT wrapped: an in-flight live share keeps
-	// serving (and can still be stopped) while the server is frozen.
-	mux.Handle("POST /api/live-share", h.write(h.createLiveShare))
+	mux.Handle("POST /api/live-share", h.auth(h.createLiveShare))
 	mux.Handle("GET /api/live-share/{id}/jobs", h.auth(h.liveSharePollJobs))
 	mux.Handle("POST /api/live-share/jobs/{job}", h.auth(h.liveShareSendJob))
 	mux.Handle("POST /api/live-share/jobs/{job}/error", h.auth(h.liveShareFailJob))
-	mux.Handle("PATCH /api/live-share/{id}", h.write(h.patchLiveShare))
+	mux.Handle("PATCH /api/live-share/{id}", h.auth(h.patchLiveShare))
 	mux.Handle("DELETE /api/live-share/{id}", h.auth(h.deleteLiveShare))
 	mux.Handle("GET /api/users", h.adminRead(h.listUsers))
-	mux.Handle("POST /api/users", h.adminWrite(h.createUser))
+	mux.Handle("POST /api/users", h.admin(h.createUser))
 	mux.Handle("GET /api/users/{name}", h.admin(h.getUser))
-	mux.Handle("PATCH /api/users/{name}", h.adminWrite(h.updateUser))
-	mux.Handle("DELETE /api/users/{name}", h.adminWrite(h.deleteUser))
+	mux.Handle("PATCH /api/users/{name}", h.admin(h.updateUser))
+	mux.Handle("DELETE /api/users/{name}", h.admin(h.deleteUser))
 	mux.Handle("GET /api/usage", h.admin(h.usage))
 	mux.Handle("GET /api/admin/log", h.admin(h.adminLog))
-	// The upload speed probe counts and discards its body, so it is neither
-	// admin-only (guests upload too) nor refused in read-only mode.
+	// The upload speed probe counts and discards its body; it is not
+	// admin-only, since guests upload too.
 	mux.Handle("POST /api/speedtest", h.auth(h.speedTest))
 	mux.Handle("GET /api/domain", h.admin(h.getDomain))
-	mux.Handle("PUT /api/domain", h.adminWrite(h.putDomain))
+	mux.Handle("PUT /api/domain", h.admin(h.putDomain))
 	mux.Handle("GET /api/ddns", h.admin(h.getDDNS))
 	mux.Handle("GET /api/connectivity", h.admin(h.ddnsOnly(h.getConnectivity)))
-	mux.Handle("PUT /api/connectivity", h.adminWrite(h.ddnsOnly(h.putConnectivity)))
-	mux.Handle("POST /api/connectivity/check", h.adminWrite(h.ddnsOnly(h.checkConnectivity)))
+	mux.Handle("PUT /api/connectivity", h.admin(h.ddnsOnly(h.putConnectivity)))
+	mux.Handle("POST /api/connectivity/check", h.admin(h.ddnsOnly(h.checkConnectivity)))
 	mux.Handle("GET /api/ddns/available", h.admin(h.ddnsOnly(h.availableDDNS)))
-	mux.Handle("PUT /api/ddns", h.adminWrite(h.putDDNS))
-	mux.Handle("DELETE /api/ddns", h.adminWrite(h.deleteDDNS))
+	mux.Handle("PUT /api/ddns", h.admin(h.putDDNS))
+	mux.Handle("DELETE /api/ddns", h.admin(h.deleteDDNS))
 	// Public routes are spelled as words. The prefix is a couple of characters
 	// against a link whose UUIDv4 slug is 36, so the abbreviation bought
 	// nothing and cost every recipient a guess. Every one of these is
@@ -403,11 +391,11 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipShare))
 	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
 	// The inbox surface: the upload page and the one ANONYMOUS
-	// write path the server has. The PUT wears the same write gates as
-	// every authed write; auth itself is the request id plus the password
-	// cookie when the request is protected.
+	// write path the server has. Its auth is the request id plus the
+	// password cookie when the request is protected, checked inside the
+	// handler.
 	mux.HandleFunc("GET /receive/{id}", compressText(h.brandedNotFound(h.inboxPage)))
-	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.anonWrite(h.inboxUpload))
+	mux.HandleFunc("PUT /receive/{id}/files/{name}", h.inboxUpload)
 	// The front page: how to join this server (join.go). The root pattern
 	// with {$} matches "/" alone, so the fallback below keeps every other
 	// unknown path.
@@ -536,12 +524,6 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// og:url embeds it in every unfurl.
 	if d := h.advertisedDomain(); d != "" {
 		out["domain"] = d
-	}
-	// A frozen server answers reads and refuses every write. A client's
-	// LAN-shortcut probe reads this to know that the box it can reach is not
-	// one it can upload to.
-	if h.fs.ReadOnly() {
-		out["readOnly"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
 }

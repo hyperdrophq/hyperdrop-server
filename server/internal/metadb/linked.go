@@ -257,10 +257,7 @@ func (db *DB) Filters(shareID string) (out map[string]Filter, err error) {
 }
 
 // Slugs returns the slug of every listed linked entry that HAS one, and
-// answers nothing for the rest. It writes nothing, which is what a read-only
-// server needs: a slug minted while the source is frozen would exist on the
-// source alone, and a link handed out from it dies the moment the destination
-// takes over.
+// answers nothing for the rest. It writes nothing.
 func (db *DB) Slugs(shareID string, rels []string) (out map[string]string, err error) {
 	out = make(map[string]string, len(rels))
 	if !shareid.ValidID(shareID) {

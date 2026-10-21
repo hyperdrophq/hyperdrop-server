@@ -31,9 +31,6 @@ func thumbRel(slug string) string { return filepath.Join(thumbsDirName, slug+".j
 // file the share still holds, so durability across a power loss buys
 // nothing worth an fsync per tile of a 1,500-photo gallery.
 func (f *FS) SetThumb(id, slug string, data []byte, holds func() bool) error {
-	if f.ReadOnly() {
-		return ErrReadOnly
-	}
 	if !ValidSlug(slug) {
 		return ErrNotFound
 	}

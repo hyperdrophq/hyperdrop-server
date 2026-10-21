@@ -53,8 +53,4 @@ func TestConnectivityIsAdminOnlyAndConfigurationRequiresPassword(t *testing.T) {
 	if s.Snapshot().Custom.Secrets["token"] != "sensitive-provider-token" {
 		t.Fatal("credential was not persisted")
 	}
-	b.FS.SetReadOnly(true)
-	if rec := doReq(t, h, "PUT", "/api/connectivity", testToken, string(data)); rec.Code != 409 {
-		t.Fatalf("read-only config: %d", rec.Code)
-	}
 }

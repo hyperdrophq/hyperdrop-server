@@ -53,9 +53,6 @@ var beforeRecord func() error
 // early records what landed; a body longer than its range records nothing
 // and is refused. Complete in the answer tells the caller to commit.
 func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, session string, onCreate func() error) (RangeState, error) {
-	if f.ReadOnly() {
-		return RangeState{}, ErrReadOnly
-	}
 	if !shareid.ValidRelPath(rel) {
 		return RangeState{}, ErrBadPath
 	}
@@ -215,9 +212,6 @@ func (f *FS) PartRanges(id, rel, session string) (RangeState, bool) {
 // that session and total is staged (a sibling chunk committed it first, or
 // it was swept); ErrBadRequest while ranges are missing.
 func (f *FS) CommitRanged(id, rel string, total int64, session string, record Record) (Committed, error) {
-	if f.ReadOnly() {
-		return Committed{}, ErrReadOnly
-	}
 	if !shareid.ValidRelPath(rel) {
 		return Committed{}, ErrBadPath
 	}

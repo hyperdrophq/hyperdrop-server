@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,7 +132,6 @@ type rig struct {
 	staged   [][]byte
 	stageErr error
 	now      time.Time
-	frozen   bool
 	canStage bool
 	channel  string
 	running  string
@@ -153,7 +151,7 @@ func newRig(t *testing.T, running string) *rig {
 
 func (r *rig) checker() *Checker {
 	return New(Config{Base: r.srv.URL + "/", HTTP: r.srv.Client(), Version: r.running, Arch: "amd64",
-		Channel: r.channel, Official: !r.unofficial, CanStage: func() bool { return r.canStage }, Frozen: func() bool { return r.frozen },
+		Channel: r.channel, Official: !r.unofficial, CanStage: func() bool { return r.canStage },
 		Store: r.store, Keys: []string{base64.StdEncoding.EncodeToString(releaseKey.Public().(ed25519.PublicKey))},
 		Stage: func(raw, sig []byte) error {
 			if r.stageErr != nil {
@@ -390,44 +388,6 @@ func TestARolledBackInstallIsAnnouncedBeforeTheNextCheck(t *testing.T) {
 	}
 }
 
-func TestAFrozenVolumeIsNeverUpdated(t *testing.T) {
-	r := newRig(t, "1.1.0")
-	r.publish("1.1.1", "2026-11-02", releaseKey)
-	r.frozen = true
-	r.checker().Check(context.Background())
-	if len(r.staged) != 0 {
-		t.Fatal("staged on a frozen volume")
-	}
-}
-
-// A frozen box still updates itself once it thaws, so it reports on; but
-// while frozen it installs nothing, so its admin is reminded as on a box
-// updated by hand.
-func TestAFrozenVolumeWithAnUpdateIsRemindedAsManual(t *testing.T) {
-	r := newRig(t, "1.0.1")
-	r.publish("1.0.1", "2026-10-01", releaseKey)
-	r.publish("1.1.0", "2026-11-01", releaseKey)
-	r.frozen = true
-	c := r.checker()
-	if err := c.Check(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	f := c.Facts()
-	if len(r.staged) != 0 || f.SelfUpdate != updatenotice.On || !f.UpdateAvailable ||
-		len(f.Notices) != 1 || f.Notices[0].Key != "release:1.1.0" {
-		t.Fatalf("%d %+v", len(r.staged), f)
-	}
-	manual := updatenotice.Due(updatenotice.Facts{Running: "1.0.1", Latest: "1.1.0",
-		SelfUpdate: updatenotice.Manual})
-	if f.Notices[0] != manual[0] {
-		t.Fatalf("frozen reminder %+v, want the manual one %+v", f.Notices[0], manual[0])
-	}
-	r.frozen = false
-	if f := c.Facts(); f.Notices != nil {
-		t.Fatalf("a thawed box that updates itself is reminded: %+v", f.Notices)
-	}
-}
-
 func TestANASNeverDownloadsAndIsReminded(t *testing.T) {
 	r := newRig(t, "1.0.1")
 	r.channel = "synology"
@@ -544,42 +504,6 @@ func TestAStagingRefusalIsAFailureAndForgetsTheAttempt(t *testing.T) {
 	}
 	if f := c.Facts(); f.SelfUpdate != updatenotice.Failed || !strings.Contains(f.Failed.Reason, "disk full") {
 		t.Fatalf("%+v", f)
-	}
-}
-
-// The volume can freeze while the release downloads (an import starting):
-// nothing is staged and nothing recorded, and the release installs on the
-// first check after the volume thaws.
-func TestAFreezeDuringTheDownloadWaitsInsteadOfFailing(t *testing.T) {
-	for _, during := range []string{"checker", "stage"} {
-		t.Run(during, func(t *testing.T) {
-			r := newRig(t, "1.1.0")
-			r.publish("1.1.1", "2026-11-02", releaseKey)
-			c := r.checker()
-			if during == "checker" {
-				// Frozen reads false at maybeInstall and true once downloaded.
-				calls := 0
-				c.cfg.Frozen = func() bool { calls++; return calls > 1 }
-			} else {
-				r.stageErr = fmt.Errorf("staging: %w", ErrFrozen)
-			}
-			if err := c.Check(context.Background()); err != nil {
-				t.Fatalf("a freeze is reported as a failed check: %v", err)
-			}
-			for _, k := range []string{keyAttempt, keyFailed, keyRetrying} {
-				if _, ok := r.store.m[k]; ok {
-					t.Fatalf("%s recorded for a freeze", k)
-				}
-			}
-			if f := c.Facts(); f.SelfUpdate == updatenotice.Failed || f.Failed != nil {
-				t.Fatalf("%+v", f)
-			}
-			c.cfg.Frozen = func() bool { return false }
-			r.stageErr = nil
-			if err := c.Check(context.Background()); err != nil || len(r.staged) != 1 {
-				t.Fatalf("not installed after the thaw: %v %d", err, len(r.staged))
-			}
-		})
 	}
 }
 
