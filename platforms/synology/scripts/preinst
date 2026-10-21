@@ -1,18 +1,20 @@
 #!/bin/sh
-# Refuse a fresh install the server could not start from, before DSM copies
-# anything. The wizard's "required" validators do not stop Next on DSM 6 or
-# DSM 7, so without this an empty wizard installs a package that never
-# starts, and Package Center answers with an unrelated script error.
+# Refuse an install or upgrade whose answers the server could not start from,
+# before DSM copies anything. The wizard's "required" validators do not stop
+# Next on DSM 6 or DSM 7, so without this an empty wizard installs a package
+# that never starts, and Package Center answers with an unrelated script
+# error.
 #
-# Package Center hands wizard values only to a fresh install
-# (SYNOPKG_PKG_STATUS=INSTALL), and only a fresh install must have them; an
+# The install wizard's answers reach a fresh install
+# (SYNOPKG_PKG_STATUS=INSTALL), and the upgrade wizard's reach an upgrade;
+# only a fresh install must have an Admin password and an address, since an
 # upgrade runs on the conf it already has. A terminal install or upgrade
-# (synopkg install) takes its answers as the caller's wizard_* variables on
-# either: DSM 7 exports the wizard script's defaults over them, and the
-# script prints each answer the caller set as its default (wizards.py), so
-# the caller's answer reaches this script. Whatever postinst would write is
-# checked on every status, by answers_refusal in scripts/common, which
-# preupgrade runs first on an upgrade.
+# (synopkg install) takes its answers as the caller's wizard_* variables:
+# DSM 7 exports the wizard script's defaults over them, and the script prints
+# each answer the caller gave as its default (wizards.py), so the caller's
+# answer reaches this script. Every answer postinst would write is checked on
+# both statuses by answers_refusal in scripts/common, which preupgrade runs
+# first on an upgrade.
 # shellcheck disable=SC2034 # read by scripts/common
 COMMON_OPTIONAL_VAR=1
 # shellcheck source-path=SCRIPTDIR source=common

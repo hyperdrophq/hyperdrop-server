@@ -116,8 +116,10 @@ SCRIPT = r"""#!/bin/sh
 # A terminal synopkg install on DSM 7 runs this script too, with the
 # caller's wizard_* answers in its environment, and then exports every
 # default printed here as its wizard_* variable over the caller's own. So an
-# answer the caller set is the default, ahead of the kept settings and the
-# plain defaults.
+# answer the caller gave is the default, ahead of the kept settings and the
+# plain defaults. An empty answer counts as none, except the proxy's: an
+# empty proxy answer clears the proxy. fill keeps only an answer's first
+# line.
 # shellcheck disable=SC2154 # the wizard_* answers come from the caller
 
 __PLAINFILE__
@@ -188,9 +190,9 @@ if [ -n "$CONF" ]; then
 __REQUEST__fi
 
 # The caller's kind follows scripts/common's answer_address: the radio says
-# which, and an address set without one is a domain when it has a dot.
-if [ -n "${wizard_address+set}" ]; then
-    address=$wizard_address
+# which, and an address given without one is a domain when it has a dot.
+if [ -n "${wizard_address:-}" ]; then
+    address=$(printf '%s\n' "$wizard_address" | head -n 1)
     case "$address" in
     *.*)
         free=false
@@ -209,9 +211,9 @@ elif [ "${wizard_kind_domain-}" = "true" ]; then
     free=false
     domain=true
 fi
-[ -z "${wizard_admin_user+set}" ] || admin=$wizard_admin_user
-__FOLDERANSWER__[ -z "${wizard_http_port+set}" ] || http=$wizard_http_port
-[ -z "${wizard_https_port+set}" ] || https=$wizard_https_port
+[ -z "${wizard_admin_user:-}" ] || admin=$wizard_admin_user
+__FOLDERANSWER__[ -z "${wizard_http_port:-}" ] || http=$wizard_http_port
+[ -z "${wizard_https_port:-}" ] || https=$wizard_https_port
 [ -z "${wizard_trusted_proxies+set}" ] || proxy=$wizard_trusted_proxies
 
 sed \
@@ -227,7 +229,7 @@ sed \
 __TEMPLATE__HD_TEMPLATE
 """
 
-FOLDER_ANSWER = '[ -z "${wizard_shared_folder+set}" ] || folder=$wizard_shared_folder\n'
+FOLDER_ANSWER = '[ -z "${wizard_shared_folder:-}" ] || folder=$wizard_shared_folder\n'
 
 # SEAM wraps the real conf locations in the test seam.
 SEAM = (
