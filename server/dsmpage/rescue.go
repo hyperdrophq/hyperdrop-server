@@ -106,6 +106,9 @@ func (p *page) serveAdmins(w http.ResponseWriter, r *http.Request, user string) 
 
 // serveRescue checks the request and starts the worker that applies it.
 func (p *page) serveRescue(w http.ResponseWriter, r *http.Request, user string) {
+	if p.moveHeld(w) {
+		return
+	}
 	var req RescueRequest
 	if decodeBody(w, r, &req) != nil {
 		writeError(w, http.StatusBadRequest, badRequestText)

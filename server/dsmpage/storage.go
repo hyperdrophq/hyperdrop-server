@@ -24,6 +24,7 @@ const (
 	startJobKind       = "start"
 
 	stoppedForMoveState = "stopped-for-move"
+	finishMoveText      = "Finish the move first: start HyperDrop on the Storage tab."
 	runningAgainText    = "HyperDrop is running again."
 	stoppedForMoveText  = "HyperDrop is stopped for a move."
 )
@@ -42,6 +43,15 @@ func volumeOf(path string) (name, dir string) {
 		}
 	}
 	return "", path
+}
+
+// moveHeld answers 409 and true while HyperDrop waits on a storage move.
+func (p *page) moveHeld(w http.ResponseWriter) bool {
+	if c := p.lastChange(); c != nil && c.HoldsMove {
+		writeError(w, http.StatusConflict, finishMoveText)
+		return true
+	}
+	return false
 }
 
 // jobFile is a job that carries nothing but its kind.

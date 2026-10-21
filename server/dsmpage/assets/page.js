@@ -128,6 +128,7 @@ function messageNode(m, proxyInput) {
   return box;
 }
 
+const FINISH_MOVE = 'Finish the move first: start HyperDrop on the Storage tab.';
 const HELP = 'https://gethyperdrop.com/docs/synology/#';
 const POLL_MS = 3000;
 let pollTimer = 0;
@@ -204,6 +205,7 @@ function renderSettings(state) {
   const panel = document.getElementById('panel-settings');
   panel.replaceChildren();
   const applying = !!state.lastChange && state.lastChange.state === 'applying';
+  const moving = !!state.lastChange && !!state.lastChange.holdsMove;
 
   panel.append(el('h4', '', 'Server'));
   const stoppedForMove = !!state.lastChange && state.lastChange.state === 'stopped-for-move';
@@ -252,8 +254,9 @@ function renderSettings(state) {
     el('div', 'cap', "If HyperDrop can't start on the new settings, the old ones come back and the reason shows here."), log);
 
   const inputs = Array.from(panel.querySelectorAll('input'));
-  for (const i of inputs) i.disabled = applying;
-  save.disabled = applying;
+  for (const i of inputs) i.disabled = applying || moving;
+  save.disabled = applying || moving;
+  if (moving) panel.append(el('div', 'msg amber', FINISH_MOVE));
 
   save.addEventListener('click', async () => {
     refused.hidden = true;
@@ -285,9 +288,10 @@ function humanBytes(n) {
 }
 
 // storageStopped is true while HyperDrop waits for its folder to be moved:
-// stopped for it, or a start that failed because DSM had not finished.
+// stopped for it (or a stop cut short), or a start that failed because DSM
+// had not finished.
 function storageStopped(c) {
-  return !!c && (c.state === 'stopped-for-move' || (c.job === 'start' && c.state === 'failed'));
+  return !!c && (!!c.holdsMove || (c.job === 'start' && c.state === 'failed'));
 }
 
 // storageCall posts a storage request and draws the tabs again.
@@ -380,6 +384,7 @@ function renderRescue(lastChange) {
   const panel = document.getElementById('panel-rescue');
   panel.replaceChildren();
   const applying = !!lastChange && lastChange.state === 'applying';
+  const moving = !!lastChange && !!lastChange.holdsMove;
 
   panel.append(el('h4', '', 'Get back into HyperDrop'));
   panel.append(el('div', 'cap lead', 'For when no app can sign in as an administrator.'));
@@ -443,8 +448,9 @@ function renderRescue(lastChange) {
   refused.hidden = true;
   panel.append(actions, refused);
 
-  for (const i of panel.querySelectorAll('input, select')) i.disabled = applying;
-  reset.disabled = applying;
+  for (const i of panel.querySelectorAll('input, select')) i.disabled = applying || moving;
+  reset.disabled = applying || moving;
+  if (moving) panel.append(el('div', 'msg amber', FINISH_MOVE));
 
   reset.addEventListener('click', async () => {
     refused.hidden = true;
@@ -482,11 +488,18 @@ async function load() {
     const state = await api('GET', '/api/state');
     applying = !!state.lastChange && state.lastChange.state === 'applying';
     if (!applying) await loadAdmins();
-    const storage = await api('GET', '/api/storage');
     renderSettings(state);
-    renderStorage(storage, state.lastChange);
     renderRescue(state.lastChange);
     showError('');
+    try {
+      renderStorage(await api('GET', '/api/storage'), state.lastChange);
+    } catch (e) {
+      const panel = document.getElementById('panel-storage');
+      panel.replaceChildren(el('h4', '', 'Storage'));
+      const box = el('div', 'msg red', e.message);
+      box.setAttribute('role', 'alert');
+      panel.append(box);
+    }
   } catch (e) {
     showError(e.message);
     applying = !!document.querySelector('#panel-settings .msg.amber[role="status"], #panel-storage .msg.amber[role="status"], #panel-rescue .msg.amber[role="status"]');

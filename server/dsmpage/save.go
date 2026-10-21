@@ -118,6 +118,9 @@ func (c LastChange) Text() string {
 type ChangeReport struct {
 	LastChange
 	Text string `json:"text"`
+	// HoldsMove is true while HyperDrop waits on a storage move: a Save or
+	// an admin rescue would start it in the middle of DSM's copy.
+	HoldsMove bool `json:"holdsMove,omitempty"`
 }
 
 // Service controls the package's server.
@@ -149,6 +152,9 @@ func (p *page) requestPath() string        { return p.varPath("address-request")
 // The CGI closes its copy of the lock when it exits and never unlocks it:
 // the worker holds the same lock through the descriptor it inherited.
 func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string) {
+	if p.moveHeld(w) {
+		return
+	}
 	req, err := decodeSettings(w, r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, badRequestText)
@@ -596,7 +602,8 @@ func (p *page) lastChange() *ChangeReport {
 	default:
 		return nil
 	}
-	return &ChangeReport{LastChange: c, Text: c.Text()}
+	held := c.State == stoppedForMoveState || (c.State == "failed" && c.Job == stopForMoveJobKind && c.Reason == interruptedText)
+	return &ChangeReport{LastChange: c, Text: c.Text(), HoldsMove: held}
 }
 
 // readRequest reads a waiting address request, when there is one.

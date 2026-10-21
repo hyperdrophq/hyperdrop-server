@@ -62,7 +62,8 @@ type Deps struct {
 	// Service stops, starts and checks the server (start-stop-status).
 	Service Service
 	// StartWorker starts the worker on the job file (a Save, an admin
-	// rescue or one half of a storage move), handing it the lock, and returns without waiting for it.
+	// rescue or one half of a storage move), handing it the lock, and
+	// returns without waiting for it.
 	StartWorker func(job string, lock *os.File) error
 }
 
