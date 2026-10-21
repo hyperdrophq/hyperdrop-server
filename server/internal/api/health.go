@@ -88,7 +88,7 @@ type healthInputs struct {
 	MissingFiles int
 	// ProxyPrivate are the private addresses whose secure connections fail
 	// on the PROXY header, most recently seen first; ProxyPublic counts the
-	// headers from public addresses, which are never named.
+	// recent headers from public addresses, which are never named.
 	ProxyPrivate []ProxyHeaderSource
 	ProxyPublic  int
 	// Synology is true on the DSM package, where the proxy address is set on
@@ -158,16 +158,18 @@ func evaluateHealth(in healthInputs) healthVerdict {
 				"%s is set as the proxy address but sends no PROXY header, so its connections fail. "+
 					"Turn on send-proxy-v2 in the proxy, or clear the proxy address.", src.Addr))
 		default:
-			where := " on HyperDrop's DSM page."
-			if !in.Synology {
-				where = ": set it in HYPERDROP_TRUSTED_PROXIES."
+			fix := "in HYPERDROP_TRUSTED_PROXIES."
+			if in.Synology {
+				fix = "as the proxy address on HyperDrop's DSM page."
 			}
 			add(healthCritical, reasonProxyHeader, fmt.Sprintf(
-				"Connections from %s start with a PROXY header, but no proxy address is set, "+
-					"so every secure connection fails. Set %s as the proxy address%s", src.Addr, src.Addr, where))
+				"Connections from %s start with a PROXY header, but %s is not set as a proxy address, "+
+					"so every secure connection fails. Set %s %s", src.Addr, src.Addr, src.Addr, fix))
 		}
 	} else if in.ProxyPublic > 0 {
-		add(healthCritical, reasonProxyHeader,
+		// Anyone on the internet can send a header, and the listener
+		// reports public ones only once several arrive within an hour.
+		add(healthWarn, reasonProxyHeader,
 			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network.")
 	}
 

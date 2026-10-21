@@ -189,13 +189,13 @@ func (l *proxyListener) Accept() (net.Conn, error) {
 // closed: both fail with ErrNoProxyProtocol.
 type sentConn struct {
 	net.Conn
-	got bool
+	got atomic.Bool
 }
 
 func (c *sentConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if n > 0 {
-		c.got = true
+	if n > 0 && !c.got.Load() {
+		c.got.Store(true)
 	}
 	return n, err
 }
@@ -209,18 +209,17 @@ type watchedConn struct {
 	peer  netip.Addr
 	sent  *sentConn // nil unless the peer is listed
 	watch *proxyWatch
-	read  bool
+	read  atomic.Bool
 }
 
 func (c *watchedConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if !c.read {
-		c.read = true
+	if !c.read.Load() && c.read.CompareAndSwap(false, true) {
 		switch {
 		case err == nil:
 		case errors.Is(err, proxyproto.ErrSuperfluousProxyHeader):
 			c.watch.Observe(c.peer, err)
-		case errors.Is(err, proxyproto.ErrNoProxyProtocol) && c.sent != nil && c.sent.got:
+		case errors.Is(err, proxyproto.ErrNoProxyProtocol) && c.sent != nil && c.sent.got.Load():
 			c.watch.Observe(c.peer, err)
 		}
 	}

@@ -164,11 +164,17 @@ func TestProxyWatchReportsChangesNotEveryConnection(t *testing.T) {
 	for range 100 {
 		w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
 	}
-	w.Observe(netip.MustParseAddr("203.0.113.9"), proxyproto.ErrSuperfluousProxyHeader)
-	if *changes != 2 {
-		t.Fatalf("repeat connections made %d reports, want 2 (the first public header only)", *changes)
+	if *changes != 1 {
+		t.Fatalf("repeat connections made %d reports, want 1", *changes)
 	}
-	for range 100 {
+	// The public count is reported when it reaches proxyPublicMin.
+	for range proxyPublicMin {
+		w.Observe(netip.MustParseAddr("203.0.113.9"), proxyproto.ErrSuperfluousProxyHeader)
+	}
+	if *changes != 2 {
+		t.Fatalf("the public count made %d reports, want 2", *changes)
+	}
+	for range 100 - proxyPublicMin {
 		w.Observe(netip.MustParseAddr("203.0.113.9"), proxyproto.ErrSuperfluousProxyHeader)
 	}
 	if *changes != 2 {
@@ -182,15 +188,51 @@ func TestProxyWatchReportsChangesNotEveryConnection(t *testing.T) {
 		t.Fatalf("ticks made %d reports, want 3", *changes)
 	}
 	private, public := w.Snapshot()
-	if private[0].Count != 101 || public != 101 {
-		t.Fatalf("counts %d and %d, want 101 and 101", private[0].Count, public)
+	if private[0].Count != 101 || public != 100 {
+		t.Fatalf("counts %d and %d, want 101 and 100", private[0].Count, public)
+	}
+}
+
+// One or two stray public headers report nothing; three within an hour do,
+// until an hour passes with none.
+func TestProxyWatchCountsPublicHeadersOverAnHour(t *testing.T) {
+	w, now, _, changes := testWatch(t)
+	stray := func() { w.Observe(netip.MustParseAddr("198.51.100.4"), proxyproto.ErrSuperfluousProxyHeader) }
+	stray()
+	*now = now.Add(20 * time.Minute)
+	stray()
+	if _, public := w.Snapshot(); public != 0 || *changes != 0 {
+		t.Fatalf("two public headers: count %d, %d reports; want none", public, *changes)
+	}
+	*now = now.Add(20 * time.Minute)
+	stray()
+	if _, public := w.Snapshot(); public != 3 || *changes != 1 {
+		t.Fatalf("three public headers within an hour: count %d, %d reports; want 3 and 1", public, *changes)
+	}
+	// The first has left the window: two remain, which report nothing.
+	*now = now.Add(21 * time.Minute)
+	w.Tick()
+	if _, public := w.Snapshot(); public != 0 || *changes != 2 {
+		t.Fatalf("two left in the window: count %d, %d reports; want 0 and 2", public, *changes)
+	}
+	// Three spread over more than an hour never report.
+	w2, now2, _, changes2 := testWatch(t)
+	for range 3 {
+		w2.Observe(netip.MustParseAddr("198.51.100.4"), proxyproto.ErrSuperfluousProxyHeader)
+		*now2 = now2.Add(31 * time.Minute)
+		w2.Tick()
+	}
+	if _, public := w2.Snapshot(); public != 0 || *changes2 != 0 {
+		t.Fatalf("three headers over 93 minutes: count %d, %d reports", public, *changes2)
 	}
 }
 
 func TestProxyWatchForgetsSilentSources(t *testing.T) {
 	w, now, _, changes := testWatch(t)
 	w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
-	w.Observe(netip.MustParseAddr("203.0.113.9"), proxyproto.ErrSuperfluousProxyHeader)
+	for range proxyPublicMin {
+		w.Observe(netip.MustParseAddr("203.0.113.9"), proxyproto.ErrSuperfluousProxyHeader)
+	}
 	*now = now.Add(proxyWatchForget - time.Minute)
 	w.Observe(netip.MustParseAddr("192.168.1.32"), proxyproto.ErrSuperfluousProxyHeader)
 	before := *changes
@@ -202,6 +244,32 @@ func TestProxyWatchForgetsSilentSources(t *testing.T) {
 	}
 	if *changes != before+1 {
 		t.Fatalf("forgetting made %d reports, want 1", *changes-before)
+	}
+}
+
+// The status file is written outside the watch's lock, newest state last.
+func TestProxyWatchReportsOutsideItsLockInOrder(t *testing.T) {
+	var w *proxyWatch
+	var got []int
+	w = newProxyWatch(func(private []ProxySource, _ int) {
+		w.Snapshot() // deadlocks if called under the watch's lock
+		got = append(got, len(private))
+	})
+	w.logf = func(string, ...any) {}
+	done := make(chan struct{})
+	go func() {
+		w.Observe(netip.MustParseAddr("192.168.1.1"), proxyproto.ErrSuperfluousProxyHeader)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the report ran under the watch's lock")
+	}
+	w.deliver(proxyReport{seq: 3, private: make([]ProxySource, 3)})
+	w.deliver(proxyReport{seq: 2, private: make([]ProxySource, 2)})
+	if !slices.Equal(got, []int{1, 3}) {
+		t.Fatalf("delivered %v, want [1 3]: an older snapshot was written after a newer one", got)
 	}
 }
 

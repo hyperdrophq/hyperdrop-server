@@ -322,21 +322,23 @@ func TestHealthExplainsAProxyHeader(t *testing.T) {
 	untrusted := []ProxyHeaderSource{{Addr: "192.168.1.31", Kind: ProxyKindUntrustedHeader}}
 	trusted := []ProxyHeaderSource{{Addr: "192.168.1.10", Kind: ProxyKindTrustedNoHeader}}
 	for _, tc := range []struct {
-		name string
-		in   healthInputs
-		text string
+		name  string
+		in    healthInputs
+		level string
+		text  string
 	}{
-		{"a private source on the NAS", healthInputs{ProxyPrivate: untrusted, ProxyPublic: 4, Synology: true},
-			"Connections from 192.168.1.31 start with a PROXY header, but no proxy address is set, so every secure connection fails. Set 192.168.1.31 as the proxy address on HyperDrop's DSM page."},
-		{"a private source on Linux", healthInputs{ProxyPrivate: untrusted},
-			"Connections from 192.168.1.31 start with a PROXY header, but no proxy address is set, so every secure connection fails. Set 192.168.1.31 as the proxy address: set it in HYPERDROP_TRUSTED_PROXIES."},
-		{"a listed proxy without a header", healthInputs{ProxyPrivate: trusted, Synology: true},
+		{"a private source on the NAS", healthInputs{ProxyPrivate: untrusted, ProxyPublic: 4, Synology: true}, healthCritical,
+			"Connections from 192.168.1.31 start with a PROXY header, but 192.168.1.31 is not set as a proxy address, so every secure connection fails. Set 192.168.1.31 as the proxy address on HyperDrop's DSM page."},
+		{"a private source on Linux", healthInputs{ProxyPrivate: untrusted}, healthCritical,
+			"Connections from 192.168.1.31 start with a PROXY header, but 192.168.1.31 is not set as a proxy address, so every secure connection fails. Set 192.168.1.31 in HYPERDROP_TRUSTED_PROXIES."},
+		{"a listed proxy without a header", healthInputs{ProxyPrivate: trusted, Synology: true}, healthCritical,
 			"192.168.1.10 is set as the proxy address but sends no PROXY header, so its connections fail. Turn on send-proxy-v2 in the proxy, or clear the proxy address."},
-		{"public sources only", healthInputs{ProxyPublic: 3, Synology: true},
+		// Anyone on the internet can send one: a warning, not critical.
+		{"public sources only", healthInputs{ProxyPublic: 3, Synology: true}, healthWarn,
 			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network."},
 	} {
 		v := evaluateHealth(tc.in)
-		if v.Level != healthCritical || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonProxyHeader || v.Reasons[0].Text != tc.text {
+		if v.Level != tc.level || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonProxyHeader || v.Reasons[0].Text != tc.text {
 			t.Errorf("%s: %+v", tc.name, v)
 		}
 	}
@@ -361,7 +363,7 @@ func TestUsageReportsAProxyHeader(t *testing.T) {
 		channel, want string
 	}{
 		{"synology", "on HyperDrop's DSM page."},
-		{"", "set it in HYPERDROP_TRUSTED_PROXIES."},
+		{"", "Set 192.168.1.31 in HYPERDROP_TRUSTED_PROXIES."},
 	} {
 		h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{
 			DataDir: t.TempDir(), Channel: tc.channel,
