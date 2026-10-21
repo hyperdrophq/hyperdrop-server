@@ -451,13 +451,26 @@ listing, the change feed, an edit's answer or any public route.
 
 | Call | Behaviour |
 |---|---|
-| `GET /api/shares/watch?since=<cursor>` | Long poll. Without `since` → at once `{"cursor","changed":false}`. With `since` → as soon as any of the account's shares changed past it `{"cursor","changed":true}`, otherwise after 50 seconds `{"cursor","changed":false}`. An unparseable or stale cursor answers `changed:true` at once. Loop with the returned cursor; re-read the list (or the change feed) on `changed`. At most 4 parked requests per account and 256 per server: past either, `429 too-many-watchers` with `Retry-After: 5`, and a client should fall back to polling. |
+| `GET /api/shares/watch?since=<cursor>&progress=<cursor>` | Long poll. Without `since` → at once `{"cursor","changed":false,"progress"}`, with `uploads` while any of the account's inboxes has an upload in flight (upload progress, below). With `since` → as soon as any of the account's shares changed past it `{"cursor","changed":true}`, otherwise after 50 seconds `{"cursor","changed":false}`. An unparseable or stale cursor answers `changed:true` at once. Loop with the returned cursor; re-read the list (or the change feed) on `changed`. At most 4 parked requests per account and 256 per server: past either, `429 too-many-watchers` with `Retry-After: 5`, and a client should fall back to polling. |
 | `GET /api/shares/changes?since=<cursor>&limit=N` | *Compressed.* The changes themselves: `{"changes":[{"share":<share>}|{"deleted":"<id>"}…],"cursor","more"}`, one entry per changed share, newest state only, rows windowed at 100 files. `limit` default 500, at most 2,000; `more:true` means call again with the returned cursor, which never skips an entry that did not fit. A missing, unparseable, pruned (the journal keeps 30 days) or unknown cursor → `{"reset":true,"cursor"}`: re-read the whole list, then follow from that cursor. |
 
 The cursor is opaque: compare it for equality only. The two routes share it, and it survives a
 restart. It is the server-wide sequence of the change journal, so it advances on any account's
 change: it shows how often the server's shares change, never what changed, whose, or which.
 Inbox rows in the change feed carry `incoming` as it stood when the answer was built.
+
+**Upload progress rides the watch.** A watch that sends `progress=<cursor>` (the `progress` the
+last answer carried; a call without `since` always follows it) is also answered when the uploads
+into the caller's OWN inboxes move, with `changed:false` and the journal cursor unchanged. Every
+such answer carries `progress`, the cursor to send next, opaque like `cursor`. When it differs
+from the one sent, the answer carries
+`"uploads":[{"share":"<id>","incoming":[{"name","bytes","total","by"}]}]`: EVERY inbox of the
+caller's with an upload in flight, each `incoming` in the inbox row's shape, so an inbox it does
+not name has none (and the field is absent when none has). The progress cursor moves when a
+name is claimed, when an upload ends, and while bytes arrive at most once a second per inbox.
+None of it is written to the database or the journal. A progress cursor this server process did
+not issue (one from before a restart, or an unparseable one) is answered at once. A call with a
+`since` and no `progress` waits for the journal alone.
 
 ### Editing a share
 
@@ -757,7 +770,9 @@ even then, so nothing a stranger uploads ever renders as a page on any origin.
 An inbox's share view always carries `notify` (`true` or `false`, never absent), and `seenAt`
 once set. The owner's reads (`GET /api/shares/{id}` and the inbox listing) add `incoming`, the
 uploads in flight: `[{"name","bytes","total","by"}]`, `bytes` being what has landed so far and
-`total` what the sender declared; claiming and releasing a name wakes the owner's watch. `by`, and
+`total` what the sender declared. The owner's watch answers the same entries as they move
+([§ Watching for changes](#watching-for-changes)), and an upload leaves `incoming` before its
+commit is journaled, so a row read after an upload ends never shows it arriving. `by`, and
 `uploadedBy` on a committed file, group one sender's files: they carry the sender's grouping
 token (below), empty for a sender without one. None of this appears on any public route.
 
