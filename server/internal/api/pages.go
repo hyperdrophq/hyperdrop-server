@@ -62,14 +62,64 @@ func page(name, file string) *template.Template {
 	return template.Must(t.Parse(string(src)))
 }
 
+// pageFraming says whether a page of ours may be shown inside another site's
+// frame.
+type pageFraming bool
+
+const (
+	// framable is every page an owner may put in an <iframe> on their own
+	// site: a listing, a gallery, a Receive Inbox, and the pages those reach.
+	framable pageFraming = true
+	// unframed is a page worth clickjacking: the password form, which takes
+	// a password, and the join page, which shows a sign-in. Each refuses
+	// every frame.
+	unframed pageFraming = false
+)
+
+// pageCSP is the Content-Security-Policy of every page this server renders.
+//
+// It restricts what a page needs no part of, so it changes nothing a page
+// does: no <base> (base-uri), no plugin content (object-src), and forms
+// that post only to this server. The one form, the password form, renders
+// on either origin and always posts to the app origin (passwordFormAction).
+// The unlock's 303 and the redirects after it can end on files.<domain>: a
+// single-file share's /share/{id} goes on to its /view, which originRouter's
+// 308 carries there. Chrome checks form-action on every hop of that chain
+// and refuses the submit when one leaves the list, so both origins are
+// named whichever one the form rendered on. Without the split there is one
+// origin, 'self'.
+//
+// Script and style sources are not restricted: every page runs inline
+// script and style.
+func pageCSP(o Origins, f pageFraming) string {
+	csp := "base-uri 'none'; object-src 'none'; form-action 'self'"
+	if o.Split() {
+		csp += " https://" + o.App + " https://" + o.File
+	}
+	if f == unframed {
+		csp += "; frame-ancestors 'none'"
+	}
+	return csp
+}
+
 // renderPage writes one page response: the HTML content type, noindex (no
-// page this server renders is meant for a search index), no-store when the
-// page reports a state that changes under it, the status (0 for 200), and
-// tmpl executed over data; a nil tmpl writes the headers alone, which is
-// what a HEAD gets. An Execute failure is logged under the template's name.
-func renderPage(w http.ResponseWriter, status int, noStore bool, tmpl *template.Template, data any) {
+// page this server renders is meant for a search index), the page policy
+// (pageCSP; an unframed page also sends X-Frame-Options for a browser that
+// predates frame-ancestors), no-store when the page reports a state that
+// changes under it, the status (0 for 200), and tmpl executed over data; a
+// nil tmpl writes the headers alone, which is what a HEAD gets. An Execute
+// failure is logged under the template's name.
+//
+// The policy replaces any Content-Security-Policy already on the response:
+// a page of ours rendered where a file would have been served (the password
+// form or the 404 in place of a /view) is our page, not the upload.
+func (h *handler) renderPage(w http.ResponseWriter, f pageFraming, status int, noStore bool, tmpl *template.Template, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	noIndex(w)
+	w.Header().Set("Content-Security-Policy", pageCSP(h.origins(), f))
+	if f == unframed {
+		w.Header().Set("X-Frame-Options", "DENY")
+	}
 	if noStore {
 		w.Header().Set("Cache-Control", "no-store")
 	}

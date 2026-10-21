@@ -19,5 +19,5 @@ func (h *handler) renderUnavailable(w http.ResponseWriter, v shareView) {
 	if d.Title == "" {
 		d.Title = "Files"
 	}
-	renderPage(w, 0, true, unavailableTmpl, d)
+	h.renderPage(w, framable, 0, true, unavailableTmpl, d)
 }

@@ -169,7 +169,7 @@ func (h *handler) withImage(c ogCard, r *http.Request, v shareView) ogCard {
 
 // renderCard writes the standalone card page in place of a file or zip.
 func (h *handler) renderCard(w http.ResponseWriter, c ogCard) {
-	renderPage(w, 0, false, cardTmpl, map[string]any{
+	h.renderPage(w, framable, 0, false, cardTmpl, map[string]any{
 		"Title": c.Title, "Description": c.Description, "URL": c.URL, "Tags": c.tags(),
 	})
 }
