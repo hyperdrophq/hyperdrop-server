@@ -132,27 +132,6 @@ type stepUpCreds struct {
 	TOTP            string `json:"totp"`
 }
 
-// writeStepUpRequired is the refusal for an admin-granting edit sent without
-// the caller's password. Coded, so a client can ask for it and retry.
-func writeStepUpRequired(w http.ResponseWriter) {
-	writeErrorCode(w, http.StatusForbidden, "step-up-required",
-		"confirm with your own password (and authenticator code): this change gives an account administrator access")
-}
-
-// requireStepUp re-authenticates the caller for an admin-granting edit and
-// writes the failure response itself, returning false when the caller must
-// stop. A wrong password is 401 wrong-password, a missing or wrong code is 401
-// totp-required or totp-invalid (all three coded, so a client asks again
-// rather than giving up), a code, once accepted, cannot be replayed, and
-// wrong guesses count on the login lockout (stepUp).
-func (h *handler) requireStepUp(w http.ResponseWriter, r *http.Request, c stepUpCreds) bool {
-	if c.CurrentPassword == "" {
-		writeStepUpRequired(w)
-		return false
-	}
-	return h.stepUp(w, r, c.CurrentPassword, c.TOTP, true)
-}
-
 // grantsAdminIdentity reports whether an edit of target hands out an admin
 // identity: a promotion to admin, or a new password on an account that is
 // already an admin (the caller's own included).
@@ -207,7 +186,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Role = nil
-	if role == metadb.RoleAdmin && !h.requireStepUp(w, r, req.stepUpCreds) {
+	if role == metadb.RoleAdmin && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	password, generated := req.Password, false
@@ -300,7 +279,7 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 			"code":  "revokes-shares", "shares": losses})
 		return
 	}
-	if stepUp && !h.requireStepUp(w, r, req.stepUpCreds) {
+	if stepUp && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
 	// The password is set in the transaction that applies the settings, so

@@ -44,6 +44,8 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 		// two things that are correctly different. ACME then proves it: the
 		// certificate issues, or it does not.
 		Adopt bool `json:"adopt,omitempty"`
+		// The caller's step-up, read only with Adopt (stepUpCreds).
+		stepUpCreds
 	}
 	if !decodeJSONBody(w, r, 1<<16, &req) {
 		return
@@ -57,11 +59,19 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	var np *domain.ErrNotPointing
 	apply := func() error { return set(context.WithoutCancel(r.Context()), req.Domain) }
 	var applyErr error
+	if h.ddns != nil && strings.HasSuffix(strings.ToLower(strings.TrimSuffix(req.Domain, ".")), "."+ddns.Zone) {
+		writeError(w, 400, "connect managed domains through account approval")
+		return
+	}
+	// Adopting moves every link and the certificate onto a name nothing has
+	// shown resolves to this server, so it takes the caller's own password
+	// (and code), the step-up PUT /api/connectivity takes: a bearer token
+	// alone must not be able to point the server at a name its holder
+	// controls. Checked before anything is applied.
+	if req.Adopt && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+		return
+	}
 	if h.ddns != nil {
-		if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(req.Domain, ".")), "."+ddns.Zone) {
-			writeError(w, 400, "connect managed domains through account approval")
-			return
-		}
 		applyErr = h.ddns.ChangeDomain(context.WithoutCancel(r.Context()), apply)
 	} else {
 		applyErr = apply()

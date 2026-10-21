@@ -8,8 +8,8 @@ import (
 	"hyperdrop/server/internal/metadb"
 )
 
-// wantStepUpRequired asserts the coded refusal an admin-granting edit earns
-// when it carries no caller password.
+// wantStepUpRequired asserts the coded refusal a route that needs the
+// caller's own password earns when the request carries none.
 func wantStepUpRequired(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	if rec.Code != 403 || !strings.Contains(rec.Body.String(), `"step-up-required"`) {
@@ -154,4 +154,24 @@ func TestAStolenAdminTokenCannotReachTheUpdateRoute(t *testing.T) {
 		t.Fatalf("a user account on the update route: %d %s, want 403", rec.Code, rec.Body)
 	}
 	assertNothingStaged(t, dir)
+}
+
+// Every route that needs the caller's own password refuses a request without
+// one the same way, so a client asks for it the same way everywhere.
+func TestEveryRouteRefusesAMissingPasswordAsStepUpRequired(t *testing.T) {
+	h := newTestAPI(t)
+	wantStepUpRequired(t, "POST /api/me/totp", doReq(t, h, "POST", "/api/me/totp", testToken, `{}`))
+	// Turning the factor off and new recovery codes have something to do
+	// only once a factor is on.
+	enableTOTP(t, h, testToken, testAdminPassword)
+	for _, c := range []struct{ method, path, body string }{
+		{"DELETE", "/api/me/totp", `{"code":"123456"}`},
+		{"POST", "/api/me/totp/recovery", `{"code":"123456"}`},
+		{"PATCH", "/api/me/password", `{"password":"brand-new-pass"}`},
+		{"POST", "/api/me/device-links", `{}`},
+		{"PUT", "/api/connectivity", `{"config":{"mode":"external","domain":"share.example.com"}}`},
+		{"POST", "/api/users", `{"username":"carol","role":"admin"}`},
+	} {
+		wantStepUpRequired(t, c.method+" "+c.path, doReq(t, h, c.method, c.path, testToken, c.body))
+	}
 }

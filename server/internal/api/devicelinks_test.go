@@ -81,9 +81,7 @@ func TestAFreshDeviceCannotMintALink(t *testing.T) {
 
 func TestTheDesktopMintsWithItsPasswordAndCode(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "POST", "/api/me/device-links", testToken, `{}`); rec.Code != 400 {
-		t.Fatalf("no password: %d %s, want 400", rec.Code, rec.Body)
-	}
+	wantStepUpRequired(t, "no password", doReq(t, h, "POST", "/api/me/device-links", testToken, `{}`))
 	if rec := doReq(t, h, "POST", "/api/me/device-links", testToken, `{"currentPassword":"wrong"}`); rec.Code != 401 ||
 		errCode(t, rec.Body.String()) != "wrong-password" {
 		t.Fatalf("wrong password: %d %s, want 401 wrong-password", rec.Code, rec.Body)

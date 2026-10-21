@@ -77,10 +77,8 @@ func TestAnExplicitSignOutOthersRevokes(t *testing.T) {
 // Keeping devices must not become a way around the current-password check.
 func TestKeepingDevicesStillNeedsTheCurrentPassword(t *testing.T) {
 	h := newTestAPI(t)
-	if rec := doReq(t, h, "PATCH", "/api/me/password", testToken,
-		`{"password":"brand-new","signOutOthers":false}`); rec.Code != 400 {
-		t.Fatalf("no current password = %d, want 400", rec.Code)
-	}
+	wantStepUpRequired(t, "no current password", doReq(t, h, "PATCH", "/api/me/password", testToken,
+		`{"password":"brand-new","signOutOthers":false}`))
 	if rec := doReq(t, h, "PATCH", "/api/me/password", testToken,
 		`{"currentPassword":"wrong","password":"brand-new","signOutOthers":false}`); rec.Code != 401 {
 		t.Fatalf("wrong current password = %d, want 401", rec.Code)

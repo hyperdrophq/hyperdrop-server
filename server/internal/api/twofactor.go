@@ -37,13 +37,21 @@ func decodeTwoFactorBody(w http.ResponseWriter, r *http.Request) (twoFactorBody,
 	return b, decodeOptionalJSONBody(w, r, 64<<10, &b)
 }
 
+// writeStepUpRequired is the one refusal of a route that needs the caller's
+// own password and was sent none: 403 step-up-required, coded so a client
+// asks for the password (and code) and sends the request again.
+func writeStepUpRequired(w http.ResponseWriter) {
+	writeErrorCode(w, http.StatusForbidden, "step-up-required",
+		"confirm with your own password (and authenticator code)")
+}
+
 // requireCurrentPassword re-authenticates the caller by password alone, for
 // the one step-up that runs before the account can have a second factor
 // (enrolment's start), and writes the failure response itself, returning
 // false when the caller must stop.
 func (h *handler) requireCurrentPassword(w http.ResponseWriter, r *http.Request, password string) bool {
 	if password == "" {
-		writeError(w, http.StatusBadRequest, "the current password is required")
+		writeStepUpRequired(w)
 		return false
 	}
 	return h.stepUp(w, r, password, "", false)
@@ -51,10 +59,14 @@ func (h *handler) requireCurrentPassword(w http.ResponseWriter, r *http.Request,
 
 // requireCurrentPasswordAndCode re-authenticates the caller by password and,
 // when the account has a second factor, its code, and writes the failure
-// response itself, returning false when the caller must stop.
+// response itself, returning false when the caller must stop. No password is
+// 403 step-up-required, a wrong one 401 wrong-password, a missing or wrong
+// code 401 totp-required or totp-invalid (all coded, so a client asks again
+// rather than giving up); a code, once accepted, cannot be replayed, and
+// wrong guesses count on the login lockout (stepUp).
 func (h *handler) requireCurrentPasswordAndCode(w http.ResponseWriter, r *http.Request, password, code string) bool {
 	if password == "" {
-		writeError(w, http.StatusBadRequest, "the current password is required")
+		writeStepUpRequired(w)
 		return false
 	}
 	return h.stepUp(w, r, password, code, true)
@@ -269,7 +281,7 @@ func (h *handler) adminResetTOTP(w http.ResponseWriter, r *http.Request) {
 	// step-up.
 	disable := h.db.DisableNonAdminTOTP
 	if target.IsAdmin() {
-		if !h.requireStepUp(w, r, creds) {
+		if !h.requireCurrentPasswordAndCode(w, r, creds.CurrentPassword, creds.TOTP) {
 			return
 		}
 		disable = h.db.DisableTOTP

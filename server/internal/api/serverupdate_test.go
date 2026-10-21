@@ -90,9 +90,7 @@ func TestUpdateRefusesAnAdminWithNoSecondFactor(t *testing.T) {
 func TestUpdateRefusesTheTokenAlone(t *testing.T) {
 	h, dir := updateAPI(t)
 	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
-	if rec := postUpdate(t, h, testToken, "", nextCode(t, secret), elfBody(64)); rec.Code != 400 {
-		t.Fatalf("no password = %d, want 400", rec.Code)
-	}
+	wantStepUpRequired(t, "no password", postUpdate(t, h, testToken, "", nextCode(t, secret), elfBody(64)))
 	if rec := postUpdate(t, h, testToken, "wrong-password", nextCode(t, secret), elfBody(64)); rec.Code != 401 {
 		t.Fatalf("wrong password = %d, want 401", rec.Code)
 	}
