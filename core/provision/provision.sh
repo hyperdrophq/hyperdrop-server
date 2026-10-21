@@ -231,8 +231,9 @@ echo "HYPERDROP-STEP:2:install"
 # this box hands its processes. Some unprivileged containers drop it from that
 # set entirely, and a unit that asks for it there never starts, so the
 # bounding set decides: with the capability the service runs as $SVC_USER
-# holding it alone; without it, as root with nothing to ask for, binding the
-# low ports wherever the box lets an unprivileged process bind them.
+# holding it alone; without it, as root holding no capability at all (the
+# unit's bounding set keeps only the one this box lacks), binding the low
+# ports wherever the box lets an unprivileged process bind them.
 #
 # bind_cap_bounded reads the set from /proc/self/status: CapBnd is a hex mask
 # and CAP_NET_BIND_SERVICE is capability 10, so bit 10 of its last four hex
@@ -245,8 +246,7 @@ bind_cap_bounded() {
     [ $(( 0x$low >> 10 & 1 )) = 1 ]
 }
 svc_user="$SVC_USER"
-caps="AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
+caps="AmbientCapabilities=CAP_NET_BIND_SERVICE"
 if ! bind_cap_bounded; then
     echo "CAP_NET_BIND_SERVICE is not in this box's bounding set: running the service as root"
     svc_user=root
@@ -432,22 +432,42 @@ WorkingDirectory=$DATA_DIR
 Restart=always
 RestartSec=2
 $caps
+# The sandbox. Each directive holds in an unprivileged and a privileged LXC
+# container (Proxmox, nesting on or off) and on a VM, from systemd 239 to
+# 255: all of them have the mount namespace these need. A release older than
+# a directive (ProtectHostname 242, ProtectKernelLogs 244, ProtectClock 245)
+# logs it as unknown and runs without it, and a container image may switch
+# some off for every service with a drop-in of its own (the linuxcontainers
+# images' lxc generator turns off the kernel-tunable and cgroup ones, and in
+# a privileged container the device, home and system ones too); the unit
+# then runs with the rest. The server makes only @system-service calls
+# (SQLite, uploads, zips, live relays), and a call outside the set fails
+# with EPERM rather than killing it. It opens only IP, Unix and netlink
+# sockets (netlink for its interface addresses), and never maps memory both
+# writable and executable.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
 ReadWritePaths=$DATA_DIR
 # Everything the server writes is its own alone.
 UMask=0077
-# Process attributes and seccomp filters, which need no mount namespace and
-# which systemd leaves out where the kernel offers no seccomp, so they hold
-# in a container as on a machine. The server opens only IP, Unix and
-# netlink sockets (netlink for its interface addresses).
 LockPersonality=true
+MemoryDenyWriteExecute=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
 RestrictNamespaces=true
 SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 StandardOutput=journal
 StandardError=journal

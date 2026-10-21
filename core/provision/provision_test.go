@@ -702,6 +702,18 @@ func TestScriptUnitIsHardenedWithRootFallback(t *testing.T) {
 		"RestrictNamespaces=true",
 		"SystemCallArchitectures=native",
 		"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
+		"PrivateDevices=true",
+		"ProtectKernelTunables=true",
+		"ProtectKernelModules=true",
+		"ProtectKernelLogs=true",
+		"ProtectControlGroups=true",
+		"ProtectClock=true",
+		"ProtectHostname=true",
+		"MemoryDenyWriteExecute=true",
+		"SystemCallFilter=@system-service",
+		"SystemCallErrorNumber=EPERM",
+		"ProtectHome=true",
+		"PrivateTmp=true",
 	} {
 		if !strings.Contains(Script, want) {
 			t.Errorf("unit missing %q", want)
@@ -709,6 +721,12 @@ func TestScriptUnitIsHardenedWithRootFallback(t *testing.T) {
 	}
 	if !strings.Contains(Script, "if ! bind_cap_bounded; then") || !strings.Contains(Script, "svc_user=root") {
 		t.Error("root fallback missing — the unit would fail to start where the bounding set lacks the capability")
+	}
+	// The bounding set is written whoever the service runs as, so a root
+	// service on a box without the bind capability holds no capability at all.
+	if !strings.Contains(Script, "$caps\n") || strings.Contains(Script, "caps=\"AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet") ||
+		!strings.Contains(Script, "\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\n") {
+		t.Error("the unit's bounding set depends on the service user")
 	}
 	if !strings.Contains(Script, "no-systemd") {
 		t.Error("preflight must refuse a host without systemd by name")
