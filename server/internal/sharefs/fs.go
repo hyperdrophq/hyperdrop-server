@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"hyperdrop/server/internal/shareid"
+	"hyperdrop/server/internal/volsecret"
 )
 
 const (
@@ -23,7 +24,7 @@ const (
 	partSessionExt = ".session"
 	partRangesExt  = ".ranges"
 	partPrevExt    = ".prev"
-	secretFileName = "secret"
+	secretFileName = volsecret.FileName
 
 	// SidecarMaxBytes bounds one thumbnail or poster on the way in.
 	SidecarMaxBytes = 4 << 20
@@ -99,7 +100,7 @@ func Open(dataDir string) (*FS, error) {
 	if err := os.MkdirAll(filepath.Join(dataDir, sharesDirName), 0o700); err != nil {
 		return nil, err
 	}
-	secret, err := loadOrCreateSecret(dataDir)
+	secret, err := volsecret.LoadOrCreate(dataDir)
 	if err != nil {
 		return nil, err
 	}
