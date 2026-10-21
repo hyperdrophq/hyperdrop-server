@@ -291,7 +291,7 @@ function humanBytes(n) {
 // stopped for it (or a stop cut short), or a start that failed because DSM
 // had not finished.
 function storageStopped(c) {
-  return !!c && (!!c.holdsMove || (c.job === 'start' && c.state === 'failed'));
+  return !!c && !!c.holdsMove;
 }
 
 // storageCall posts a storage request and draws the tabs again.

@@ -602,7 +602,7 @@ func (p *page) lastChange() *ChangeReport {
 	default:
 		return nil
 	}
-	held := c.State == stoppedForMoveState || (c.State == "failed" && c.Job == stopForMoveJobKind && c.Reason == interruptedText)
+	held := c.State == stoppedForMoveState || (c.State == "failed" && (c.Job == startJobKind || c.Job == stopForMoveJobKind && c.Reason == interruptedText))
 	return &ChangeReport{LastChange: c, Text: c.Text(), HoldsMove: held}
 }
 
