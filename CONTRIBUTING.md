@@ -1,7 +1,8 @@
 # Contributing
 
-Bug reports, questions and ideas are welcome as issues; security problems go to the address in
-[SECURITY.md](SECURITY.md). Pull requests with code are not accepted yet: the contribution terms
+Bug reports, questions and ideas are welcome as
+[issues](https://github.com/hyperdrophq/hyperdrop-server/issues); security problems are reported
+privately, as [SECURITY.md](SECURITY.md) describes. Pull requests with code are not accepted yet: the contribution terms
 are still being settled, so a patch is better described in an issue, and the fix is written here.
 
 The rest of this file is what a change must keep, for anyone reading or building the code.
@@ -12,6 +13,7 @@ The rest of this file is what a change must keep, for anyone reading or building
 (cd core && go vet ./... && go test ./...)
 (cd server && go mod tidy -diff && go vet ./... && go test -race ./...)
 shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
+shellcheck core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh
 ```
 
 Go 1.27 or newer. Every change carries a test that fails without it.

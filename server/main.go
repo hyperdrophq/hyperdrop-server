@@ -64,6 +64,12 @@ import (
 
 const version = "1.4.0"
 
+// official is "true" in the binaries HyperDrop's own build scripts make
+// (-ldflags "-X main.official=true"). A build without it, such as a fork or
+// a plain `go build`, still checks for newer releases and reminds its admins,
+// but never replaces itself with one on its own.
+var official string
+
 // isPublicIPv4 reports whether s is an IPv4 literal the domain can be
 // expected to resolve to. Certificates are issued for the DOMAIN, never for
 // the address, so this is only the "does your DNS point here" reference
@@ -821,6 +827,7 @@ func main() {
 		LiveShareGrace: bc.LiveShareGrace,
 		PushRelay:      pushRelay,
 		Releases:       releases,
+		Official:       official == "true",
 	})
 	pass.Alive = mux.PreparingReportedSince
 	startHousekeeping()

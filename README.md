@@ -37,6 +37,8 @@ holds a viewer's cookies (`server/internal/api/origins.go`). The API is describe
 | `server/` | The server (`package main`) and its internal packages |
 | `core/` | The small, pure decision packages the server shares with every HyperDrop client (no I/O) |
 | `platforms/synology/` | The DSM 7 and DSM 6.2 package sources and `build-spk.sh` |
+| `core/provision/provision.sh` | The provisioner every Linux install runs: the service account, the systemd units, the root updater |
+| `platforms/linux/` | The one-line Linux installer's template (`install.sh.in`) and its generator (`build-installer.sh`) |
 | `docs/` | The API contract and the behaviour notes the code refers to |
 
 ## Build
@@ -44,12 +46,15 @@ holds a viewer's cookies (`server/internal/api/origins.go`). The API is describe
 Go 1.27 or newer.
 
 ```sh
-cd server
+git clone https://github.com/hyperdrophq/hyperdrop-server.git
+cd hyperdrop-server/server
 go build -o hyperdrop-server .
 go vet ./... && go test ./...
 ```
 
 Release builds are static: `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" .`
+HyperDrop's official releases also pass `-X main.official=true`, which lets a server install newer
+releases on its own (see "Release check" below); a build without it never replaces itself.
 
 ## Run it locally
 
@@ -77,11 +82,13 @@ listed in [`docs/api.md` § Server configuration](docs/api.md#server-configurati
 - **Certificates**: ACME (Let's Encrypt by default) for the domain and its `files.` origin, and a
   separate certificate for its public IPv4.
 - **Release check**: a few minutes after boot and then once a day it reads the official release
-  manifest from `gethyperdrop.com` and, on a Linux install with the root updater unit and unless an
-  admin turned automatic updates off, installs a newer release whose Ed25519 signature verifies
-  against the keys in `server/internal/updatesig`. Turn it off with
-  `HYPERDROP_SERVER_RELEASES=` (empty). A build of your own that keeps this on is replaced by the
-  next official release.
+  manifest from `gethyperdrop.com` and tells the server's admins when a newer release is out. An
+  official build (one HyperDrop's release scripts link with `-X main.official=true`) on a Linux
+  install with the root updater unit, unless an admin turned automatic updates off, also installs
+  that release once its Ed25519 signature verifies against the keys in
+  `server/internal/updatesig`. A build of your own only reports the release and never replaces
+  itself; an admin can still install the official release over it with Update Server in the
+  HyperDrop apps. Turn the check off with `HYPERDROP_SERVER_RELEASES=` (empty).
 - **Push relay**: when an account signs in a phone, the server sends end-to-end encrypted
   notifications through HyperDrop's relay (the relay sees only ciphertext). Turn it off with
   `HYPERDROP_PUSH_RELAY=` (empty).
@@ -102,6 +109,18 @@ listed in [`docs/api.md` § Server configuration](docs/api.md#server-configurati
 The supported installs are the HyperDrop apps' Server Management, the one-line Linux installer
 at <https://gethyperdrop.com/downloads/server/>, and the Synology package from the same page.
 They install official signed builds.
+
+The one-line installer (`curl -fsSL https://gethyperdrop.com/install.sh | sudo sh`) is generated
+from files this repository carries: `platforms/linux/install.sh.in` with `core/provision/provision.sh` embedded
+verbatim, the same provisioner Server Management uploads over SSH, and the SHA-256 of each
+architecture's download taken from the newest entry of the server manifest. The installer
+downloads that release and refuses a binary whose checksum does not match. To generate one from
+this tree:
+
+```sh
+curl -fsSLO https://gethyperdrop.com/downloads/server/releases.json
+platforms/linux/build-installer.sh --manifest releases.json --out install.sh
+```
 
 ## Build the Synology package
 

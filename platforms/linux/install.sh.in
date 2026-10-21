@@ -81,6 +81,7 @@ ask() {
     [ -n "$cur" ] && return 0
     have_tty || die "$3 is not set and there is no terminal to ask on: set it in the environment"
     printf '%s ' "$2" > /dev/tty
+    # shellcheck disable=SC2034 # read by the eval below
     IFS= read -r ans < /dev/tty || ans=""
     eval "$1=\$ans"
 }
@@ -140,6 +141,7 @@ prepare_stage() {
     if [ -L "$STAGE_DIR" ]; then
         die "$STAGE_DIR is a symlink; remove it and try again"
     fi
+    # shellcheck disable=SC3067 # test -O is in dash, busybox sh and bash alike
     if [ -e "$STAGE_DIR" ] && { [ ! -d "$STAGE_DIR" ] || [ ! -O "$STAGE_DIR" ]; }; then
         die "$STAGE_DIR exists and is not a directory owned by root; remove it and try again"
     fi
@@ -368,6 +370,7 @@ export HYPERDROP_BIN_SHA256
 for passthrough in HYPERDROP_ADMIN_USER HYPERDROP_BEHIND_NAT HYPERDROP_RESET_ADMIN HYPERDROP_ALLOW_PRIVATE HYPERDROP_ACME_EMAIL HYPERDROP_ACME_CA; do
     eval "val=\${$passthrough:-}"
     if [ -n "$val" ]; then
+        # shellcheck disable=SC2163 # exports the variable passthrough names
         export "$passthrough"
     fi
 done

@@ -164,6 +164,10 @@ type Deployment struct {
 	// self-updater reads daily (HYPERDROP_SERVER_RELEASES, already parsed);
 	// "" never checks.
 	Releases string
+	// Official is true in a binary HyperDrop's build scripts made. Only an
+	// official build installs a newer release on its own; any build reads
+	// the manifest and reminds its admins, and any build takes Update Server.
+	Official bool
 	// LiveShareGrace is how long a live share outlives its sharer's
 	// connection; 0 means defaultLiveShareGrace.
 	LiveShareGrace time.Duration
@@ -231,6 +235,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	}
 	h.updates = selfupdate.New(selfupdate.Config{
 		Base: dep.Releases, Version: version, Arch: runtime.GOARCH, Channel: dep.Channel,
+		Official: dep.Official,
 		CanStage: func() bool { return h.dep.UpdateDir != "" },
 		Frozen:   h.frozen,
 		Store:    b.DB,
