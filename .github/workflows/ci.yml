@@ -44,3 +44,15 @@ jobs:
         run: shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
       - name: build the packages
         run: platforms/synology/build-spk.sh "$RUNNER_TEMP/spk"
+
+  installer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh
+      - name: generate the installer
+        run: |
+          python3 -c 'import json; s = "0" * 64; print(json.dumps({"releases": [{"version": "0.0.0", "linux": {"amd64": {"sha256": s}, "arm64": {"sha256": s}}}]}))' > "$RUNNER_TEMP/releases.json"
+          platforms/linux/build-installer.sh --manifest "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/install.sh"
+          shellcheck "$RUNNER_TEMP/install.sh"
