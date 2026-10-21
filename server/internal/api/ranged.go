@@ -97,9 +97,8 @@ func allDigits(s string) bool {
 }
 
 // uploadRanged stages one chunk of a ranged upload and commits the file once
-// every byte is in (docs/api.md § Ranged uploads). A failed chunk leaves the
-// file's pending row to the stalled sweep: other chunks of the same upload
-// may be landing beside it. A ranged part is committed only through
+// every byte is in. A failed chunk leaves the file's pending row to the
+// stalled sweep: other chunks of the same upload may be landing beside it. A ranged part is committed only through
 // CommitRanged, which checks that no range is missing.
 func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadPut) {
 	total, err := strconv.ParseInt(r.Header.Get("Upload-Total"), 10, 64)

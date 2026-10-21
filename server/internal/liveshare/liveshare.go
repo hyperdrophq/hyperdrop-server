@@ -1,7 +1,7 @@
 // Package liveshare holds shares relayed by their owner's client. A
 // disconnected relay stays in memory for a short resume grace; nothing here
 // touches disk, deliberately: the server relays and stores no file bytes. See
-// docs/live-shares.md.
+// docs/api.md § Live shares.
 package liveshare
 
 import (

@@ -1,6 +1,7 @@
-// Package updatesig verifies a server binary's release signature, the file
-// core/serversig writes (the format is documented there and pinned on both
-// sides by a shared test vector).
+// Package updatesig verifies a server binary's release signature: five lines,
+// a header, the version, the architecture, the binary's SHA-256 and an
+// Ed25519 signature over the first four, the format pinned by a test vector
+// shared with HyperDrop's release signer.
 //
 // It is the boundary between "whoever can stage a binary" and "root on this
 // box". The root updater installs a staged binary only after the binary
@@ -22,8 +23,8 @@ import (
 	"strings"
 )
 
-// TrustedKeys are the release public keys, base64. The private half lives on
-// the release Mac (core/serversig.DefaultKeyPath). A rotation adds the new key
+// TrustedKeys are the release public keys, base64. The private halves never
+// leave HyperDrop's release process. A rotation adds the new key
 // here and keeps the old one for at least one release, so a box running the
 // release before it still verifies what the release after it signed.
 var TrustedKeys = []string{
