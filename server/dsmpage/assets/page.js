@@ -206,7 +206,9 @@ function renderSettings(state) {
   const applying = !!state.lastChange && state.lastChange.state === 'applying';
 
   panel.append(el('h4', '', 'Server'));
-  const run = row(el('span', 'dot ' + (state.running ? 'ok' : 'bad')), el('b', '', state.running ? 'Running' : 'Stopped'));
+  const stoppedForMove = !!state.lastChange && state.lastChange.state === 'stopped-for-move';
+  const run = row(el('span', 'dot ' + (state.running ? 'ok' : 'bad')),
+    el('b', '', state.running ? 'Running' : (stoppedForMove ? 'Stopped for a move' : 'Stopped')));
   if (state.version) run.append(' version ' + state.version);
   panel.append(run);
 
@@ -272,6 +274,87 @@ function renderSettings(state) {
     }
     load();
   });
+}
+
+// humanBytes writes a byte count as KB, MB, GB or TB.
+function humanBytes(n) {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return (i === 0 || n >= 100 ? Math.round(n) : n.toFixed(1)) + ' ' + units[i];
+}
+
+// storageStopped is true while HyperDrop waits for its folder to be moved:
+// stopped for it, or a start that failed because DSM had not finished.
+function storageStopped(c) {
+  return !!c && (c.state === 'stopped-for-move' || (c.job === 'start' && c.state === 'failed'));
+}
+
+// storageCall posts a storage request and draws the tabs again.
+async function storageCall(path, button, refused) {
+  refused.hidden = true;
+  button.disabled = true;
+  try {
+    await api('POST', path);
+  } catch (e) {
+    refused.textContent = e.message;
+    refused.hidden = false;
+    button.disabled = false;
+    return;
+  }
+  load();
+}
+
+// renderStorage draws the Storage tab from GET /api/storage: where the data
+// folder is and the guided move to another volume.
+function renderStorage(storage, lastChange) {
+  const panel = document.getElementById('panel-storage');
+  panel.replaceChildren();
+  const applying = !!lastChange && lastChange.state === 'applying';
+
+  panel.append(el('h4', '', 'Storage'));
+  if (!storage.available) {
+    panel.append(el('div', 'cap lead', 'HyperDrop keeps its files in its own folder on this NAS.'));
+    return;
+  }
+  if (storage.locked) {
+    const box = el('div', 'msg red', storage.text);
+    box.setAttribute('role', 'alert');
+    panel.append(el('div', 'cap lead', storage.folder), box);
+  } else {
+    const where = storage.volume ? storage.folder + ' on ' + storage.volume.replace('/volume', 'Volume ') : storage.folder;
+    const free = typeof storage.freeBytes === 'number' ? ', ' + humanBytes(storage.freeBytes) + ' free' : '';
+    panel.append(el('div', '', where + free));
+  }
+  if (lastChange && (lastChange.job === 'stop-for-move' || lastChange.job === 'start')) panel.append(changeNode(lastChange));
+
+  const refused = el('div', 'msg red');
+  refused.setAttribute('role', 'alert');
+  refused.hidden = true;
+  if (storageStopped(lastChange)) {
+    const steps = el('ol', 'steps');
+    for (const text of [
+      'In Control Panel, open Shared Folder.',
+      'Select ' + storage.folder + ' and click Edit.',
+      'Under Location, choose the new volume and click Save. DSM copies the files; this can take a while.',
+      'When DSM has finished, come back here and click Start HyperDrop.',
+    ]) steps.append(el('li', '', text));
+    const start = el('button', 'btn primary', 'Start HyperDrop');
+    start.type = 'button';
+    start.disabled = applying;
+    start.addEventListener('click', () => storageCall('/api/storage/start', start, refused));
+    const actions = row(start);
+    actions.classList.add('actions');
+    panel.append(steps, hint('Moving a shared folder is done in DSM.', 'move-storage'), actions, refused);
+    return;
+  }
+  const stop = el('button', 'btn', 'Stop HyperDrop for a move');
+  stop.type = 'button';
+  stop.disabled = applying;
+  stop.addEventListener('click', () => storageCall('/api/storage/stop', stop, refused));
+  const actions = row(stop);
+  actions.classList.add('actions');
+  panel.append(actions, refused, hint('To keep your files on another volume, stop HyperDrop first.', 'move-storage'));
 }
 
 // rescue holds the Admin rescue tab's administrators (or why they could not
@@ -399,12 +482,14 @@ async function load() {
     const state = await api('GET', '/api/state');
     applying = !!state.lastChange && state.lastChange.state === 'applying';
     if (!applying) await loadAdmins();
+    const storage = await api('GET', '/api/storage');
     renderSettings(state);
+    renderStorage(storage, state.lastChange);
     renderRescue(state.lastChange);
     showError('');
   } catch (e) {
     showError(e.message);
-    applying = !!document.querySelector('#panel-settings .msg.amber[role="status"], #panel-rescue .msg.amber[role="status"]');
+    applying = !!document.querySelector('#panel-settings .msg.amber[role="status"], #panel-storage .msg.amber[role="status"], #panel-rescue .msg.amber[role="status"]');
   } finally {
     loading.hidden = true;
     const current = document.querySelector('[role="tab"][aria-selected="true"]');

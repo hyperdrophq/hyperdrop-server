@@ -61,8 +61,8 @@ type Deps struct {
 	VarDir, Script string
 	// Service stops, starts and checks the server (start-stop-status).
 	Service Service
-	// StartWorker starts the worker on the job file (a Save or an admin
-	// rescue), handing it the lock, and returns without waiting for it.
+	// StartWorker starts the worker on the job file (a Save, an admin
+	// rescue or one half of a storage move), handing it the lock, and returns without waiting for it.
 	StartWorker func(job string, lock *os.File) error
 }
 
@@ -126,11 +126,12 @@ func newPage(d Deps) *page {
 		p.deps.Service = newScriptService(p)
 	}
 	p.api = map[string]apiRoute{
-		"/api/state":        {http.MethodGet: p.serveState},
-		"/api/settings":     {http.MethodPost: p.serveSettings},
-		"/api/rescue":       {http.MethodGet: p.serveAdmins, http.MethodPost: p.serveRescue},
-		"/api/storage":      {http.MethodGet: notBuilt},
-		"/api/storage/move": {http.MethodPost: notBuilt},
+		"/api/state":         {http.MethodGet: p.serveState},
+		"/api/settings":      {http.MethodPost: p.serveSettings},
+		"/api/rescue":        {http.MethodGet: p.serveAdmins, http.MethodPost: p.serveRescue},
+		"/api/storage":       {http.MethodGet: p.serveStorage},
+		"/api/storage/stop":  {http.MethodPost: p.serveStopForMove},
+		"/api/storage/start": {http.MethodPost: p.serveStartAfterMove},
 	}
 	return p
 }
@@ -219,10 +220,6 @@ func (p *page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		w.Write(body)
 	}
-}
-
-func notBuilt(w http.ResponseWriter, r *http.Request, user string) {
-	writeError(w, http.StatusNotImplemented, "not built yet")
 }
 
 // writeJSON answers v as JSON with the status code.

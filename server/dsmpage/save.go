@@ -80,10 +80,12 @@ type SettingsRequest struct {
 }
 
 // LastChange is last-change.json: the state of the last Save or admin
-// rescue ("applying", "done", "undone" with the previous settings back, or
+// rescue ("applying", "done", "undone" with the previous settings back,
+// "stopped-for-move" while HyperDrop waits for its folder to be moved, or
 // "failed"), why it was undone or failed or, for a done rescue, what it
-// did, and when it started or ended. Job is "rescue" for an admin rescue
-// and empty for a Save.
+// did, and when it started or ended. Job is "rescue" for an admin rescue,
+// "stop-for-move" or "start" for the halves of a storage move and empty for
+// a Save.
 type LastChange struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
@@ -100,7 +102,12 @@ func (c LastChange) Text() string {
 		if c.Reason != "" {
 			return c.Reason
 		}
+		if c.Job == startJobKind {
+			return runningAgainText
+		}
 		return "Saved."
+	case stoppedForMoveState:
+		return stoppedForMoveText
 	case "undone":
 		return "Last change undone: " + c.Reason
 	}
@@ -389,8 +396,8 @@ func (p *page) work(job string, fd uintptr, svc Service, clk Clock) int {
 	return 0
 }
 
-// apply reads and removes the job file, then runs it: an admin rescue when
-// its "job" is "rescue", else a Save.
+// apply reads and removes the job file, then runs it: an admin rescue or
+// one half of a storage move when its "job" says so, else a Save.
 func (p *page) apply(job string, svc Service, clk Clock) LastChange {
 	text, err := conffile.Read(job)
 	os.Remove(job)
@@ -404,6 +411,14 @@ func (p *page) apply(job string, svc Service, clk Clock) LastChange {
 		dec := json.NewDecoder(strings.NewReader(text))
 		dec.DisallowUnknownFields()
 		return dec.Decode(v)
+	}
+	if err == nil && (kind.Job == stopForMoveJobKind || kind.Job == startJobKind) {
+		var jf jobFile
+		if err = strict(&jf); err == nil && kind.Job == stopForMoveJobKind {
+			return p.StopForMove(svc, clk)
+		} else if err == nil {
+			return p.StartAfterMove(svc, clk)
+		}
 	}
 	if err == nil && kind.Job == rescueJobKind {
 		var rj rescueJob
@@ -577,7 +592,7 @@ func (p *page) lastChange() *ChangeReport {
 			removePlain(p.jobPath())
 			removePlain(p.seedPath())
 		}
-	case "done", "undone", "failed":
+	case "done", "undone", "failed", stoppedForMoveState:
 	default:
 		return nil
 	}

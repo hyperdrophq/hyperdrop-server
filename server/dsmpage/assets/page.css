@@ -33,6 +33,8 @@ body { background: #fff; }
 .msg.red { background: #fdecea; border: 1px solid #f2c2bf; color: #8a2a26; }
 .msg.amber { background: #fff6e5; border: 1px solid #f3d9a4; color: #7a5410; }
 .msg.green { background: #eaf7ef; border: 1px solid #bfe3cc; color: #1f6b3f; }
+.steps { margin: 8px 0; padding-left: 20px; }
+.steps li { margin: 3px 0; }
 .radio label { margin-right: 12px; }
 .row.actions { margin-top: 16px; }
 .log { background: #f7f9fb; border: 1px solid #dde3ea; border-radius: 3px; padding: 8px; max-height: 320px; overflow: auto; font: 11.5px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }

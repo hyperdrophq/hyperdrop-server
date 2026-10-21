@@ -58,7 +58,8 @@ var apiRoutes = []struct{ method, path string }{
 	{"GET", "/api/rescue"},
 	{"POST", "/api/rescue"},
 	{"GET", "/api/storage"},
-	{"POST", "/api/storage/move"},
+	{"POST", "/api/storage/stop"},
+	{"POST", "/api/storage/start"},
 }
 
 func call(t *testing.T, h http.Handler, method, path string, token bool) *httptest.ResponseRecorder {
@@ -155,23 +156,6 @@ func TestAPIForANonAdministratorAnswers403OnEveryRoute(t *testing.T) {
 			if got := errorText(t, w); got != "Only DSM administrators can use this page." {
 				t.Errorf("%s %s: error %q", rt.method, rt.path, got)
 			}
-		}
-	}
-}
-
-func TestAPIForAnAdministratorReachesTheRoute(t *testing.T) {
-	f := &fakeDSM{user: "alice@example.com", groups: map[string][]string{"alice@example.com": {"users", "administrators"}}}
-	h := f.handler()
-	for _, rt := range apiRoutes {
-		if rt.path == "/api/state" || rt.path == "/api/settings" || rt.path == "/api/rescue" {
-			continue // built: state_test.go, save_test.go, rescue_test.go
-		}
-		w := call(t, h, rt.method, rt.path, true)
-		if w.Code != http.StatusNotImplemented {
-			t.Errorf("%s %s: %d, want 501", rt.method, rt.path, w.Code)
-		}
-		if got := errorText(t, w); got != "not built yet" {
-			t.Errorf("%s %s: error %q", rt.method, rt.path, got)
 		}
 	}
 }
