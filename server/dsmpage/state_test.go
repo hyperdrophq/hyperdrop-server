@@ -378,6 +378,11 @@ func TestStateAsksToOpenNonDefaultPortsInTheFirewall(t *testing.T) {
 	if m.Text != "If DSM's firewall is on, allow ports 8080 and 8443 for HyperDrop." || m.Link != docsBase+"firewall" {
 		t.Fatalf("%+v", m)
 	}
+	// The ports come from the conf, so a stopped server shows the message too.
+	st := newStateRig(t, custom)
+	if st.get().message("firewall-ports") == nil {
+		t.Fatal("a stopped server with custom ports owes the firewall message")
+	}
 	d := newStateRig(t, freeConf)
 	d.run(rigBin)
 	if d.get().message("firewall-ports") != nil {
