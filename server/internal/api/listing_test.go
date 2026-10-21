@@ -312,7 +312,7 @@ func TestSingleFileShareWithoutListingStillRedirects(t *testing.T) {
 // A share of one UNVIEWABLE file is the case that gains a page it never had.
 func TestSingleUnviewableFileWithListingServesTheListing(t *testing.T) {
 	h := newTestAPI(t)
-	id, _ := shareWithFiles(t, h, "pkg", map[string]string{"app.pkg": "bin"})
+	id, _ := shareWithFiles(t, h, "bin", map[string]string{unviewable: "\x00\x01\xff"})
 	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"listing":true}`); rec.Code != 200 {
 		t.Fatalf("PATCH listing: %d %s", rec.Code, rec.Body.String())
 	}
@@ -322,7 +322,7 @@ func TestSingleUnviewableFileWithListingServesTheListing(t *testing.T) {
 		t.Fatalf("status = %d, want the listing page", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "app.pkg") {
+	if !strings.Contains(body, unviewable) {
 		t.Errorf("the listing must name the file: %s", body)
 	}
 }

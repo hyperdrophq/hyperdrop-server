@@ -19,14 +19,20 @@ func uploadEcho(t *testing.T, h http.Handler, id, rel, body string) map[string]a
 	return out
 }
 
+// unviewable names a file by an extension no mime table maps, so its type is
+// sniffed from bytes that read as application/octet-stream on every host.
+// A real extension would not do: the type comes from the host's table first,
+// and Debian's maps .pkg to an +xml type.
+const unviewable = "app.unviewable"
+
 func TestUploadEchoViewable(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "v")
 	if out := uploadEcho(t, h, id, "a.txt", "text"); out["viewable"] != true {
 		t.Errorf("a.txt viewable = %v, want true", out["viewable"])
 	}
-	if out := uploadEcho(t, h, id, "app.pkg", "\x00\x01\xff"); out["viewable"] != false {
-		t.Errorf("app.pkg viewable = %v, want false", out["viewable"])
+	if out := uploadEcho(t, h, id, unviewable, "\x00\x01\xff"); out["viewable"] != false {
+		t.Errorf("%s viewable = %v, want false", unviewable, out["viewable"])
 	}
 }
 
@@ -66,7 +72,7 @@ func TestViewRouteAttachmentForNonViewable(t *testing.T) {
 	h := newTestAPI(t)
 	id := createShare(t, h, "v")
 	txt := uploadEcho(t, h, id, "a.txt", "text")
-	bin := uploadEcho(t, h, id, "app.pkg", "\x00\x01\xff")
+	bin := uploadEcho(t, h, id, unviewable, "\x00\x01\xff")
 
 	get := func(slug string) string {
 		rec := doReq(t, h, "GET", "/view/"+id+"/"+slug, "", "")

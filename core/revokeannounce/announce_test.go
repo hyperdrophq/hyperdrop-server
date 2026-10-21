@@ -1,6 +1,7 @@
 package revokeannounce
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -68,5 +69,36 @@ func TestARestoreForgetsTheKeySoALaterRevokeAnnouncesAgain(t *testing.T) {
 	_, out := Evaluate(st, []Source{{ShareID: "d1", Source: "photo", At: at("2026-09-23T11:30:00Z")}}, usable, now)
 	if len(out) != 1 {
 		t.Fatal("the second revoke was not announced")
+	}
+}
+
+// A revoke is one instant whatever location its time carries: the state is
+// stored as JSON, which reads an offset-0 time back as UTC and another
+// offset as a fixed zone, so a key compared by its time.Time value would
+// announce the same revoke again on every evaluation.
+func TestARevokeIsTheSameInstantInEveryLocation(t *testing.T) {
+	now := at("2026-09-23T12:00:00Z")
+	for _, loc := range []*time.Location{time.FixedZone("GMT", 0), time.FixedZone("ICT", 7*3600), time.UTC} {
+		t.Run(loc.String(), func(t *testing.T) {
+			revoked := []Source{{ShareID: "d1", Source: "photo", At: at("2026-09-23T11:00:00.5Z").In(loc)}}
+			st, out := Evaluate(State{}, revoked, usable, now)
+			if len(out) != 1 {
+				t.Fatalf("announced %d, want 1", len(out))
+			}
+			raw, err := json.Marshal(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored State
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			for _, in := range []*time.Location{loc, time.UTC, time.FixedZone("EST", -5*3600)} {
+				moved := []Source{{ShareID: "d1", Source: "photo", At: revoked[0].At.In(in)}}
+				if _, again := Evaluate(stored, moved, usable, now); len(again) != 0 {
+					t.Fatalf("stored in %s, read in %s: announced again", loc, in)
+				}
+			}
+		})
 	}
 }

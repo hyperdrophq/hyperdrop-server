@@ -22,7 +22,9 @@ type Source struct {
 }
 
 // Key identifies one revoke: the same source revoked again later is a
-// different key.
+// different key. Keys are compared as values, so At is always UTC and
+// whole seconds (instant): a time.Time compares its location too, and the
+// stored state reads an instant back in a different one.
 type Key struct {
 	ShareID string    `json:"share"`
 	Source  string    `json:"source"`
@@ -51,8 +53,11 @@ type Announcement struct {
 }
 
 func keyOf(s Source) Key {
-	return Key{ShareID: s.ShareID, Source: s.Source, At: s.At.Truncate(time.Second)}
+	return Key{ShareID: s.ShareID, Source: s.Source, At: instant(s.At)}
 }
+
+// instant is t as a Key holds it: UTC, whole seconds, no monotonic reading.
+func instant(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 
 // Evaluate folds the revoked sources and this device's activity into the
 // next state and the announcements due right now. Nothing is said, and
@@ -65,6 +70,7 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 	}
 	seen := make(map[Key]bool, len(st.Announced))
 	for _, k := range st.Announced {
+		k.At = instant(k.At)
 		seen[k] = true
 	}
 	present := make(map[Key]bool, len(revoked))
@@ -110,7 +116,7 @@ func Evaluate(st State, revoked []Source, act inboxannounce.Activity, now time.T
 	}
 	sort.Slice(next.Announced, func(i, j int) bool {
 		a, b := next.Announced[i], next.Announced[j]
-		if a.At != b.At {
+		if !a.At.Equal(b.At) {
 			return a.At.Before(b.At)
 		}
 		return a.ShareID+a.Source < b.ShareID+b.Source
