@@ -135,7 +135,7 @@ func (h *handler) reportPreparing(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rel := r.PathValue("path")
+	rel := relPathParam(r)
 	if !shareid.ValidRelPath(rel) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return

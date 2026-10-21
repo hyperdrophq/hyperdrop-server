@@ -59,12 +59,11 @@ func siteResolve(files fileLookup, sc siteCtx) resolution {
 }
 
 // siteSpellings is rel as the request spelled it, then composed (NFC), then
-// decomposed (NFD), each spelling once. The client mints every uploaded
-// relpath as NFC (core/relpath), a linked entry keeps the server
-// filesystem's bytes, which a folder copied from a Mac often holds
-// decomposed, and a browser sends whatever the page's author typed: two
-// spellings of café.css would otherwise be two different files to this
-// lookup.
+// decomposed (NFD), each spelling once. Every relpath the server records is
+// NFC (relPath), a linked entry keeps the server filesystem's bytes, which a
+// folder copied from a Mac often holds decomposed, and a browser sends
+// whatever the page's author typed: two spellings of café.css would
+// otherwise be two different files to this lookup.
 func siteSpellings(rel string) []string {
 	out := []string{rel}
 	for _, s := range []string{norm.NFC.String(rel), norm.NFD.String(rel)} {

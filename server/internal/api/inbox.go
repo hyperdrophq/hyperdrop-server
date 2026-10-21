@@ -10,8 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"golang.org/x/text/unicode/norm"
-
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
@@ -163,10 +161,10 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusForbidden, "closed", "this inbox is no longer accepting files")
 		return
 	}
-	// One path segment, NFC like every relpath on the wire. The wildcard is
-	// {name}, but ServeMux hands it the percent-DECODED value, so a %2F
+	// One path segment, through relPath like every relpath. The wildcard
+	// is {name}, but ServeMux hands it the percent-DECODED value, so a %2F
 	// arrives as a slash and must be refused here.
-	name := norm.NFC.String(r.PathValue("name"))
+	name := relPath(r.PathValue("name"))
 	if name == "" || strings.Contains(name, "/") || !shareid.ValidRelPath(name) || !displayableName(name) {
 		writeError(w, http.StatusBadRequest, "bad file name")
 		return

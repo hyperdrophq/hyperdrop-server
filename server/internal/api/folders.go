@@ -3,8 +3,6 @@ package api
 import (
 	"net/http"
 
-	"golang.org/x/text/unicode/norm"
-
 	"hyperdrop/server/internal/shareid"
 )
 
@@ -23,7 +21,7 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &body) {
 		return
 	}
-	rel := norm.NFC.String(body.Path)
+	rel := relPath(body.Path)
 	if !shareid.ValidRelPath(rel) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return
@@ -54,7 +52,7 @@ func (h *handler) deleteFolder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rel := norm.NFC.String(r.PathValue("path"))
+	rel := relPathParam(r)
 	if !shareid.ValidRelPath(rel) {
 		writeError(w, http.StatusBadRequest, "path must be a clean relative path")
 		return

@@ -130,9 +130,18 @@ func (v shareView) StoredFiles() []fileView {
 	return out
 }
 
+// FileByPath finds an entry by its relpath. A stored entry matches the
+// spelling exactly; a linked entry keeps the server filesystem's bytes, so
+// it also matches any spelling with the same NFC (relPath).
 func (v shareView) FileByPath(rel string) (fileView, bool) {
 	for _, f := range v.Files {
 		if f.Path == rel {
+			return f, true
+		}
+	}
+	want := relPath(rel)
+	for _, f := range v.Files {
+		if f.Linked && relPath(f.Path) == want {
 			return f, true
 		}
 	}

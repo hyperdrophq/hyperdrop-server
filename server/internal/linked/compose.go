@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Composing a linked share's listing: a share whose content is a folder or a
@@ -19,7 +21,7 @@ import (
 // SourceSpec is one source of a linked share and what it shows of its walk:
 // Fixed nil is live (whatever the folder holds), non-nil is only those
 // paths; Hidden applies either way, prefix-matched on a segment boundary.
-// Paths are source-relative.
+// Paths are source-relative, and a filter compares them in NFC (nfc).
 type SourceSpec struct {
 	Path   string
 	Fixed  *[]string
@@ -32,10 +34,26 @@ type SourceSpec struct {
 
 func (s SourceSpec) filtered() bool { return s.Fixed != nil || len(s.Hidden) > 0 }
 
+// nfc is the spelling a filter compares in. A hidden path is recorded in
+// NFC, the server's rule for every relpath it is sent, while the walk hands
+// out the filesystem's own bytes, which a folder copied from a Mac often
+// holds decomposed, and a fixed list records the walk's bytes.
+func nfc(s string) string { return norm.NFC.String(s) }
+
+// fixedSet is a fixed list as a set of NFC names.
+func fixedSet(fixed []string) map[string]bool {
+	out := make(map[string]bool, len(fixed))
+	for _, rel := range fixed {
+		out[nfc(rel)] = true
+	}
+	return out
+}
+
 // shows reports whether the source's filter keeps rel, a source-relative
 // name: in the fixed list when there is one, and under no hidden path.
 func (s SourceSpec) shows(rel string) bool {
-	if s.Fixed != nil && !slices.Contains(*s.Fixed, rel) {
+	want := nfc(rel)
+	if s.Fixed != nil && !slices.ContainsFunc(*s.Fixed, func(f string) bool { return nfc(f) == want }) {
 		return false
 	}
 	return !Skipped(s.Hidden, rel)
@@ -262,7 +280,7 @@ type Opener struct {
 }
 
 // openSource is one source's boundary as Opener opened it, or the error
-// opening it gave. fixed is its fixed list as a set.
+// opening it gave. fixed is its fixed list as a set (fixedSet).
 type openSource struct {
 	root  *os.Root
 	sub   string
@@ -303,7 +321,7 @@ func (o *Opener) open(rel string) (*os.File, os.FileInfo, *openSource, error) {
 		return nil, nil, nil, os.ErrNotExist
 	}
 	// spec.shows, over the fixed list as a set.
-	if (src.fixed != nil && !src.fixed[name]) || Skipped(spec.Hidden, name) {
+	if (src.fixed != nil && !src.fixed[nfc(name)]) || Skipped(spec.Hidden, name) {
 		return nil, nil, nil, os.ErrNotExist
 	}
 	target := path.Join(src.sub, inner)
@@ -342,10 +360,7 @@ func (o *Opener) source(spec SourceSpec) *openSource {
 	}
 	src := &openSource{}
 	if spec.Fixed != nil {
-		src.fixed = make(map[string]bool, len(*spec.Fixed))
-		for _, rel := range *spec.Fixed {
-			src.fixed[rel] = true
-		}
+		src.fixed = fixedSet(*spec.Fixed)
 	}
 	src.root, src.sub, src.err = o.roots.Open(spec.Path)
 	if src.err == nil {
@@ -395,17 +410,19 @@ func Filtered(spec SourceSpec, entries []Entry) []Entry {
 	}
 	var fixed map[string]bool
 	if spec.Fixed != nil {
-		fixed = make(map[string]bool, len(*spec.Fixed))
-		for _, rel := range *spec.Fixed {
-			fixed[rel] = true
-		}
+		fixed = fixedSet(*spec.Fixed)
+	}
+	hidden := make([]string, len(spec.Hidden))
+	for i, h := range spec.Hidden {
+		hidden[i] = nfc(h)
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, e := range entries {
-		if fixed != nil && !fixed[e.Rel] {
+		rel := nfc(e.Rel)
+		if fixed != nil && !fixed[rel] {
 			continue
 		}
-		if Skipped(spec.Hidden, e.Rel) {
+		if skipped(hidden, rel) {
 			continue
 		}
 		out = append(out, e)
@@ -413,9 +430,21 @@ func Filtered(spec SourceSpec, entries []Entry) []Entry {
 	return out
 }
 
-// Skipped reports whether rel is one of hidden or lies under one of them.
-// A segment boundary, so hiding "a" takes "a/b.txt" and never "ab.txt".
+// Skipped reports whether rel is one of hidden or lies under one of them,
+// compared in NFC. A segment boundary, so hiding "a" takes "a/b.txt" and
+// never "ab.txt".
 func Skipped(hidden []string, rel string) bool {
+	rel = nfc(rel)
+	for _, h := range hidden {
+		if Under(rel, nfc(h)) {
+			return true
+		}
+	}
+	return false
+}
+
+// skipped is Skipped over names already in NFC.
+func skipped(hidden []string, rel string) bool {
 	for _, h := range hidden {
 		if Under(rel, h) {
 			return true

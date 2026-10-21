@@ -872,7 +872,7 @@ type linkedSourceEdit struct {
 }
 
 func (e linkedSourceEdit) edit(source string) metadb.FilterEdit {
-	out := metadb.FilterEdit{Source: source, Hide: e.Hide, Show: e.Show}
+	out := metadb.FilterEdit{Source: source, Hide: relPaths(e.Hide), Show: relPaths(e.Show)}
 	if e.Fixed != nil {
 		out.SetFixed, out.Fixed = true, *e.Fixed
 	}
@@ -1077,6 +1077,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, badJSONMessage(err))
 			return
 		}
+	}
+	req.Entry = relPath(req.Entry)
+	for i := range req.Files {
+		req.Files[i].Path = relPath(req.Files[i].Path)
 	}
 	if len(req.Files) > maxManifestFiles {
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, "manifest-too-big",
@@ -1441,7 +1445,7 @@ func (h *handler) declareOwn(id, rel string, size int64) (withdraw func(), err e
 
 func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rel := r.PathValue("path")
+	rel := relPathParam(r)
 	v, u, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return
@@ -1455,7 +1459,7 @@ func (h *handler) uploadFile(w http.ResponseWriter, r *http.Request) {
 	// oldpath's public slug and oldpath is removed, so links keep working.
 	// ?replaceAll=1: on commit the new file becomes the share's ONLY file
 	// (slug inheritance per metadb.ReplaceAll): whole-share replacement.
-	replaces := r.URL.Query().Get("replaces")
+	replaces := relPath(r.URL.Query().Get("replaces"))
 	replaceAll := r.URL.Query().Get("replaceAll") == "1"
 	if replaces != "" && replaceAll {
 		writeError(w, http.StatusBadRequest, "replaces and replaceAll are mutually exclusive")
@@ -1577,7 +1581,7 @@ func (h *handler) writeUploadDone(w http.ResponseWriter, f metadb.File) {
 // staged.
 func (h *handler) uploadStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rel := r.PathValue("path")
+	rel := relPathParam(r)
 	v, _, ok := h.ownedShareMeta(w, r)
 	if !ok {
 		return

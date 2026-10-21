@@ -79,6 +79,7 @@ func (h *handler) uploadBatch(w http.ResponseWriter, r *http.Request) {
 				"batch may only contain regular files (got type "+string(rune(hdr.Typeflag))+" for "+hdr.Name+")"))
 			return
 		}
+		hdr.Name = relPath(hdr.Name)
 		if len(committed) >= batchMaxFiles {
 			writeBatchResult(w, committed, refuse(http.StatusRequestEntityTooLarge, "",
 				"batch holds more than the limit of files"))
