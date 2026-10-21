@@ -472,8 +472,11 @@ func (c *Checker) state(latest string) string {
 	case !c.auto():
 		return updatenotice.Off
 	}
+	// A failure holds back the release it names, and only while that is the
+	// newest the manifest offers: a newer release is tried, and a failed
+	// release the manifest no longer offers holds back nothing.
 	var f Failure
-	if c.load(keyFailed, &f) && (latest == "" || !releasemanifest.Less(f.Version, latest)) {
+	if c.load(keyFailed, &f) && (latest == "" || f.Version == latest) {
 		return updatenotice.Failed
 	}
 	return updatenotice.On
