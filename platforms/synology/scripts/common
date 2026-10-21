@@ -258,14 +258,11 @@ lookup_refusal() {
 answers_refusal() {
     validate_answers || return 1
 
-    # DSM resolves the data-share resource from the wizard answers of an
-    # upgrade too, so a DSM 7 upgrade must name the folder it already has.
-    if [ "$DSM_MAJOR" = "7" ] && [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && data_dir; then
+    # A DSM 7 upgrade keeps the shared folder it has: a name that differs
+    # from the conf's is refused, and no name (an update that runs without
+    # the wizard) keeps the current one.
+    if [ "$DSM_MAJOR" = "7" ] && [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && [ -n "$wizard_shared_folder" ] && data_dir; then
         kept_folder=$(conf_get HYPERDROP_SHARED_FOLDER)
-        if [ -z "$wizard_shared_folder" ]; then
-            echo "Pass the HyperDrop shared folder's name: wizard_shared_folder=$kept_folder."
-            return 1
-        fi
         if [ -n "$kept_folder" ] && [ "$wizard_shared_folder" != "$kept_folder" ]; then
             echo "The shared folder cannot change in an upgrade. Move it from HyperDrop's DSM page."
             return 1
