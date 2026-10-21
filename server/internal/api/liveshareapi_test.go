@@ -656,6 +656,7 @@ func newTestHandlerLiveShare(t *testing.T, cfg liveshare.Config) *handler {
 // client learns it without a second route.
 func TestLiveSharePollCarriesVisitors(t *testing.T) {
 	h := newTestLiveShareHandler(t)
+	h.liveSharePollPark = time.Millisecond // no job is offered: answer "nothing yet" at once
 	mux := h.routes()
 	sh := createLiveShare(t, mux, testToken, liveShareCreateBody)
 	var tok [32]byte
