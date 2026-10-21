@@ -82,11 +82,13 @@ type SettingsRequest struct {
 // LastChange is last-change.json: the state of the last Save or admin
 // rescue ("applying", "done", "undone" with the previous settings back, or
 // "failed"), why it was undone or failed or, for a done rescue, what it
-// did, and when it started or ended.
+// did, and when it started or ended. Job is "rescue" for an admin rescue
+// and empty for a Save.
 type LastChange struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
 	At     int64  `json:"at"`
+	Job    string `json:"job,omitempty"`
 }
 
 // Text is the sentence the page shows for the change.
@@ -149,13 +151,13 @@ func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	p.startJob(w, req)
+	p.startJob(w, "", req)
 }
 
-// startJob takes the lock, writes job as the job file, records the change as
-// applying and starts the worker on it, answering 202, or 409 while another
-// change holds the lock.
-func (p *page) startJob(w http.ResponseWriter, job any) {
+// startJob takes the lock, writes job as the job file, records a change of
+// kind as applying and starts the worker on it, answering 202, or 409 while
+// another change holds the lock.
+func (p *page) startJob(w http.ResponseWriter, kind string, job any) {
 	lock, busy, err := takeLock(p.lockPath())
 	// The state poll holds the lock shared for a moment: wait that out.
 	for try := 0; busy && try < lockTries; try++ {
@@ -176,10 +178,10 @@ func (p *page) startJob(w http.ResponseWriter, job any) {
 		writeError(w, http.StatusInternalServerError, workerText)
 		return
 	}
-	p.record(LastChange{State: "applying", At: time.Now().Unix()})
+	p.record(LastChange{State: "applying", At: time.Now().Unix(), Job: kind})
 	if err := p.deps.StartWorker(p.jobPath(), lock); err != nil {
 		os.Remove(p.jobPath())
-		p.record(LastChange{State: "failed", Reason: workerText, At: time.Now().Unix()})
+		p.record(LastChange{State: "failed", Reason: workerText, At: time.Now().Unix(), Job: kind})
 		writeError(w, http.StatusInternalServerError, workerText)
 		return
 	}
@@ -553,7 +555,9 @@ func (p *page) record(c LastChange) LastChange {
 }
 
 // lastChange reads last-change.json. A change still "applying" while no
-// worker holds the lock was cut short and is reported as failed.
+// worker holds the lock was cut short and is reported as failed, and the
+// job and the rescue's seed it may have left are removed, since either can
+// hold a password.
 func (p *page) lastChange() *ChangeReport {
 	text, err := conffile.Read(p.lastChangePath())
 	if err != nil {
@@ -567,6 +571,11 @@ func (p *page) lastChange() *ChangeReport {
 	case "applying":
 		if !lockHeld(p.lockPath()) {
 			c.State, c.Reason = "failed", interruptedText
+			if c.Job == rescueJobKind {
+				c.Reason = interruptedRescueText
+			}
+			removePlain(p.jobPath())
+			removePlain(p.seedPath())
 		}
 	case "done", "undone", "failed":
 	default:

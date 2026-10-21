@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -43,16 +44,29 @@ const (
 )
 
 const (
-	lockedText      = "The HyperDrop folder is locked or missing. Unlock it in Control Panel, Shared Folder."
-	adminsText      = "HyperDrop could not read its administrators."
-	notAdminSuffix  = " is not an administrator."
-	tooShortText    = "A password needs at least 8 characters."
-	tooLongText     = "A password can be at most 72 bytes long."
-	seedText        = "HyperDrop could not write the new password down for the reset. Check free space on the volume."
-	resetFailedText = "HyperDrop could not reset the password"
-	factorText      = "The password was reset, but the second factor was not removed"
-	tooSlowText     = "it did not finish in 60 seconds."
+	lockedText            = "The HyperDrop folder is locked or missing. Unlock it in Control Panel, Shared Folder."
+	adminsText            = "HyperDrop could not read its administrators."
+	notAdminSuffix        = " is not an administrator."
+	seedText              = "HyperDrop could not write the new password down for the reset. Check free space on the volume."
+	resetFailedText       = "HyperDrop could not reset the password"
+	factorText            = "The password was reset, but the second factor was not removed"
+	tooSlowText           = "it did not finish in 60 seconds."
+	interruptedRescueText = "The reset was interrupted. Check the account and try again."
 )
+
+// The password refusals name the bounds the server holds every chosen
+// password to.
+var (
+	tooShortText = fmt.Sprintf("A password needs at least %d characters.", metadb.MinPasswordBytes)
+	tooLongText  = fmt.Sprintf("A password can be at most %d bytes long.", metadb.MaxPasswordBytes)
+)
+
+// Admin is one administrator as GET /api/rescue lists it: its name and
+// whether it can sign in ("active", "suspended" or "expired").
+type Admin struct {
+	Name     string `json:"name"`
+	Standing string `json:"standing"`
+}
 
 // RescueRequest is the body of POST /api/rescue: an administrator, its new
 // password and whether to remove its second factor too.
@@ -87,7 +101,7 @@ func (p *page) serveAdmins(w http.ResponseWriter, r *http.Request, user string) 
 		writeError(w, http.StatusInternalServerError, adminsText)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string][]string{"admins": admins})
+	writeJSON(w, http.StatusOK, map[string][]Admin{"admins": admins})
 }
 
 // serveRescue checks the request and starts the worker that applies it.
@@ -106,20 +120,30 @@ func (p *page) serveRescue(w http.ResponseWriter, r *http.Request, user string) 
 		writeError(w, code, msg)
 		return
 	}
-	p.startJob(w, rescueJob{Job: rescueJobKind, RescueRequest: req})
+	p.startJob(w, rescueJobKind, rescueJob{Job: rescueJobKind, RescueRequest: req})
 }
 
-// rescueRefusal answers why req cannot run against the data folder dir, and
-// the status code for it, or "": the account must be an administrator now,
-// so a rescue never creates an account or resets a user's, and the password
-// must pass the rule the server holds every chosen password to.
-func (p *page) rescueRefusal(req RescueRequest, dir string) (string, int) {
+// accountRefusal answers why account cannot be reset on the volume in dir,
+// and the status code for it, or "": it must be an administrator now, so a
+// rescue never creates an account or resets a user's. An administrator who
+// cannot sign in may still be reset.
+func (p *page) accountRefusal(account, dir string) (string, int) {
 	admins, err := p.admins(dir)
 	if err != nil {
 		return adminsText, http.StatusInternalServerError
 	}
-	if !slices.Contains(admins, req.Account) {
-		return req.Account + notAdminSuffix, http.StatusBadRequest
+	if !slices.ContainsFunc(admins, func(a Admin) bool { return a.Name == account }) {
+		return account + notAdminSuffix, http.StatusBadRequest
+	}
+	return "", 0
+}
+
+// rescueRefusal answers why req cannot run against the data folder dir, and
+// the status code for it, or "": accountRefusal, then the rule the server
+// holds every chosen password to.
+func (p *page) rescueRefusal(req RescueRequest, dir string) (string, int) {
+	if msg, code := p.accountRefusal(req.Account, dir); msg != "" {
+		return msg, code
 	}
 	switch err := metadb.CheckChosenPassword(req.Password); {
 	case errors.Is(err, metadb.ErrPasswordTooShort):
@@ -132,13 +156,13 @@ func (p *page) rescueRefusal(req RescueRequest, dir string) (string, int) {
 
 // Rescue resets an administrator and answers the outcome, which it also
 // records: it checks req against the volume before anything stops, stops
-// the server, runs resetadmin and, when asked, reset2fa, then starts the
-// server and waits for it as Save does. The server is started again
-// whatever the reset did; a reset that failed is "failed" with the
-// subcommand's reason.
+// the server, checks the account again, runs resetadmin and, when asked,
+// reset2fa, then starts the server and waits for it as Save does. The
+// server is started again whatever the reset did; a reset that failed is
+// "failed" with its reason.
 func (p *page) Rescue(req RescueRequest, svc Service, clk Clock) LastChange {
 	failed := func(reason string) LastChange {
-		return p.record(LastChange{State: "failed", Reason: reason, At: clk.Now().Unix()})
+		return p.record(LastChange{State: "failed", Reason: reason, At: clk.Now().Unix(), Job: rescueJobKind})
 	}
 	dir, ok := p.rescueDir()
 	if !ok {
@@ -147,7 +171,7 @@ func (p *page) Rescue(req RescueRequest, svc Service, clk Clock) LastChange {
 	if msg, _ := p.rescueRefusal(req, dir); msg != "" {
 		return failed(msg)
 	}
-	p.record(LastChange{State: "applying", At: clk.Now().Unix()})
+	p.record(LastChange{State: "applying", At: clk.Now().Unix(), Job: rescueJobKind})
 
 	if err := svc.Stop(); err != nil {
 		svc.Start()
@@ -162,13 +186,18 @@ func (p *page) Rescue(req RescueRequest, svc Service, clk Clock) LastChange {
 	case !up:
 		return failed(done + " " + upReason)
 	}
-	return p.record(LastChange{State: "done", Reason: done, At: clk.Now().Unix()})
+	return p.record(LastChange{State: "done", Reason: done, At: clk.Now().Unix(), Job: rescueJobKind})
 }
 
 // reset runs resetadmin with the password in its seed file and, when asked,
 // reset2fa, against the data folder dir of a stopped server. It answers ""
-// or why it failed.
+// or why it failed. The account is checked once more first: the server
+// changed the volume until it stopped, and resetadmin creates an
+// administrator for a name it does not know.
 func (p *page) reset(dir string, req RescueRequest) string {
+	if msg, _ := p.accountRefusal(req.Account, dir); msg != "" {
+		return msg
+	}
 	seed := p.seedPath()
 	// resetadmin removes the seed once it has read it; one it never read
 	// goes here.
@@ -179,39 +208,41 @@ func (p *page) reset(dir string, req RescueRequest) string {
 	if _, err := p.runServer(dir, []string{
 		"HYPERDROP_ADMIN_USER=" + req.Account,
 		"HYPERDROP_ADMIN_PASSWORD_FILE=" + seed,
-	}, "resetadmin"); err != nil {
-		return resetFailedText + ": " + hide(err.Error(), req.Password)
+	}, req.Password, "resetadmin"); err != nil {
+		return resetFailedText + ": " + err.Error()
 	}
 	if req.Clear2FA {
-		if _, err := p.runServer(dir, nil, "reset2fa", req.Account); err != nil {
-			return factorText + ": " + hide(err.Error(), req.Password)
+		if _, err := p.runServer(dir, nil, req.Password, "reset2fa", req.Account); err != nil {
+			return factorText + ": " + err.Error()
 		}
 	}
 	return ""
 }
 
 // admins answers the administrators on the volume in dir, from the server
-// binary's admins subcommand, which reads the volume as it is and so runs
+// binary's `admins --standing`, which reads the volume as it is and so runs
 // beside a running server.
-func (p *page) admins(dir string) ([]string, error) {
-	out, err := p.runServer(dir, nil, "admins")
+func (p *page) admins(dir string) ([]Admin, error) {
+	out, err := p.runServer(dir, nil, "", "admins", "--standing")
 	if err != nil {
 		return nil, err
 	}
-	names := []string{}
+	admins := []Admin{}
 	for _, line := range strings.Split(out, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			names = append(names, line)
+		name, standing, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if name != "" {
+			admins = append(admins, Admin{Name: name, Standing: standing})
 		}
 	}
-	return names, nil
+	return admins, nil
 }
 
 // runServer runs the server binary with args against the data folder dir
 // and answers its output. Its environment is PATH, HYPERDROP_DATA and env,
 // its standard input /dev/null, and it has subcommandLimit to finish. A
-// failure's error is the first line of what it wrote to standard error.
-func (p *page) runServer(dir string, env []string, args ...string) (string, error) {
+// failure's error is the first line of what it wrote to standard error,
+// with every occurrence of secret hidden before the line is cut out.
+func (p *page) runServer(dir string, env []string, secret string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), subcommandLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.deps.ServerBinary, args...)
@@ -224,7 +255,7 @@ func (p *page) runServer(dir string, env []string, args ...string) (string, erro
 		if ctx.Err() != nil {
 			return "", errors.New(args[0] + ": " + tooSlowText)
 		}
-		if line := firstLine(stderr.b); line != "" {
+		if line := firstLine(hide(stderr.b, secret)); line != "" {
 			return "", errors.New(line)
 		}
 		return "", errors.New(args[0] + ": " + err.Error())
@@ -264,10 +295,10 @@ func firstLine(b []byte) string {
 	return ""
 }
 
-// hide replaces every occurrence of secret in s.
-func hide(s, secret string) string {
+// hide replaces every occurrence of secret in b.
+func hide(b []byte, secret string) []byte {
 	if secret == "" {
-		return s
+		return b
 	}
-	return strings.ReplaceAll(s, secret, "[hidden]")
+	return bytes.ReplaceAll(b, []byte(secret), []byte("[hidden]"))
 }

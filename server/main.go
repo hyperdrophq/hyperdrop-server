@@ -504,8 +504,19 @@ func runResetAdmin(dataDir, name, seed string) int {
 // preflight and the app's arch probe run to learn whether a volume already
 // holds an administrator: one username per line, nothing when there is no
 // database yet. It never creates a database: a probe against a directory an
-// install then abandons must leave nothing behind.
-func runAdmins(dataDir string) int {
+// install then abandons must leave nothing behind. With --standing each
+// line is the name, a tab and whether the account can sign in: "active",
+// "suspended" or "expired" (the DSM page's admin rescue labels the last two).
+func runAdmins(dataDir string, args []string) int {
+	standing := false
+	switch {
+	case len(args) == 0:
+	case len(args) == 1 && args[0] == "--standing":
+		standing = true
+	default:
+		fmt.Fprintln(os.Stderr, "admins: usage: hyperdrop-server admins [--standing]")
+		return 2
+	}
 	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0
@@ -524,8 +535,25 @@ func runAdmins(dataDir string) int {
 		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
 		return 1
 	}
+	now := time.Now()
 	for _, n := range names {
-		fmt.Println(n)
+		if !standing {
+			fmt.Println(n)
+			continue
+		}
+		u, err := db.User(n)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "admins: %v\n", err)
+			return 1
+		}
+		state := "active"
+		switch {
+		case u.Disabled:
+			state = "suspended"
+		case !u.Active(now):
+			state = "expired"
+		}
+		fmt.Printf("%s\t%s\n", n, state)
 	}
 	return 0
 }
@@ -596,7 +624,8 @@ func main() {
 			// one per line. The provisioner, the installer's preflight and
 			// the app's arch probe read it to learn whether the volume
 			// already holds an administrator; empty output means it does not.
-			os.Exit(runAdmins(dataDir))
+			// --standing adds whether each one can sign in.
+			os.Exit(runAdmins(dataDir, os.Args[2:]))
 		case "reset2fa":
 			// reset2fa <account>: clears one account's second factor and
 			// recovery codes, for an operator who lost the authenticator that

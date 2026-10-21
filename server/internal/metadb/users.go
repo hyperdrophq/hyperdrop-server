@@ -86,8 +86,8 @@ const (
 )
 
 var (
-	ErrPasswordTooShort = errors.New("a password needs at least 8 characters")
-	ErrPasswordTooLong  = errors.New("a password can be at most 72 bytes long")
+	ErrPasswordTooShort = fmt.Errorf("a password needs at least %d characters", MinPasswordBytes)
+	ErrPasswordTooLong  = fmt.Errorf("a password can be at most %d bytes long", MaxPasswordBytes)
 )
 
 // CheckChosenPassword refuses a chosen password outside the bounds.

@@ -2,6 +2,7 @@ package dsmpage
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -204,11 +205,20 @@ func twoFactor(t *testing.T, db *metadb.DB, name string) bool {
 
 func TestRescueListsTheAdministrators(t *testing.T) {
 	r := newRescueRig(t)
+	db, err := metadb.OpenAsIs(r.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	if _, err := db.CreateUser("carol", oldPassword, metadb.RoleAdmin, metadb.Settings{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
 	w := r.getRescue()
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"admins":["admin","alice"]}` {
+	if want := `{"admins":[{"name":"admin","standing":"active"},{"name":"alice","standing":"active"},{"name":"carol","standing":"suspended"}]}`; w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if runs := r.runs(); !strings.Contains(runs, "args:admins\n") || !strings.Contains(runs, "env:HYPERDROP_DATA="+r.data+"\n") {
+	if runs := r.runs(); !strings.Contains(runs, "args:admins --standing\n") || !strings.Contains(runs, "env:HYPERDROP_DATA="+r.data+"\n") {
 		t.Fatalf("runs:\n%s", runs)
 	}
 	if len(r.svc.calls) != 0 {
@@ -464,6 +474,98 @@ func TestTheWorkerRefusesAJobOfAnUnknownKind(t *testing.T) {
 	}
 	if len(r.svc.calls) != 0 || r.exists("var/job.json") {
 		t.Fatalf("service %v", r.svc.calls)
+	}
+}
+
+// The account is checked again once the server is stopped, the moment
+// before resetadmin, which creates an administrator for a name it does not
+// know.
+func TestRescueChecksTheAccountAgainOnceTheServerStops(t *testing.T) {
+	r := newRescueRig(t)
+	r.svc.onStop = func() {
+		db, err := metadb.OpenAsIs(r.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := db.DeleteUser("alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := r.rescue(RescueRequest{Account: "alice", Password: newPassword, Clear2FA: true})
+	if res.State != "failed" || res.Reason != "alice is not an administrator." {
+		t.Fatalf("worker %+v", res)
+	}
+	if !slices.Equal(r.svc.calls, []string{"stop", "start"}) {
+		t.Fatalf("service %v", r.svc.calls)
+	}
+	if runs := r.runs(); strings.Contains(runs, "args:resetadmin") || strings.Contains(runs, "args:reset2fa") {
+		t.Fatalf("runs:\n%s", runs)
+	}
+	if _, err := r.db().User("alice"); !errors.Is(err, metadb.ErrUserNotFound) {
+		t.Fatalf("alice exists again: %v", err)
+	}
+	if r.exists("var/.dsmpage-admin.seed") {
+		t.Fatal("a seed was written")
+	}
+}
+
+// A password at the end of an error line, trailing spaces and all, is
+// hidden before the line is trimmed.
+func TestRescueHidesThePasswordAtTheEndOfAnErrorLine(t *testing.T) {
+	r := newRescueRig(t)
+	r.wrap(`if [ "$1" = resetadmin ]; then printf 'resetadmin: refused %s\n' "$(cat "$HYPERDROP_ADMIN_PASSWORD_FILE")" >&2; exit 1; fi`)
+	res := r.rescue(RescueRequest{Account: "alice", Password: newPassword})
+	if res.State != "failed" || res.Reason != "HyperDrop could not reset the password: resetadmin: refused [hidden]" {
+		t.Fatalf("worker %+v", res)
+	}
+}
+
+// A worker that died mid-change leaves neither its job nor the seed behind,
+// since either may hold a password, and the page says which change it was.
+func TestAnInterruptedChangeLeavesNoPasswordOnDisk(t *testing.T) {
+	r := newRescueRig(t)
+	r.write("var/last-change.json", `{"state":"applying","reason":"","at":1,"job":"rescue"}`)
+	r.write("var/.dsmpage-job.json", `{"job":"rescue","account":"alice","password":"`+newPassword+`","clear2fa":false}`)
+	r.write("var/.dsmpage-admin.seed", newPassword)
+	s := r.get()
+	if s.LastChange == nil || s.LastChange.State != "failed" || s.LastChange.Text != "Change failed: The reset was interrupted. Check the account and try again." {
+		t.Fatalf("state reports %+v", s.LastChange)
+	}
+	if r.exists("var/.dsmpage-job.json") || r.exists("var/.dsmpage-admin.seed") {
+		t.Fatal("the password stayed on disk")
+	}
+
+	// A Save keeps its own text, and only plain files are removed.
+	other := filepath.Join(r.root, "elsewhere")
+	r.write("elsewhere", "kept")
+	if err := os.Symlink(other, filepath.Join(r.root, "var", ".dsmpage-job.json")); err != nil {
+		t.Fatal(err)
+	}
+	r.write("var/last-change.json", `{"state":"applying","reason":"","at":1}`)
+	if s := r.get(); s.LastChange == nil || s.LastChange.Reason != "The change was interrupted. Check the settings and save again." {
+		t.Fatalf("state reports %+v", s.LastChange)
+	}
+	if !r.exists("var/.dsmpage-job.json") || r.read("elsewhere") != "kept" {
+		t.Fatal("a link at the job's path was followed or removed")
+	}
+}
+
+// While a worker holds the lock, its job and seed are its own.
+func TestAChangeInProgressKeepsItsFiles(t *testing.T) {
+	r := newRescueRig(t)
+	lock, busy, err := takeLock(filepath.Join(r.root, "var", ".dsmpage.lock"))
+	if err != nil || busy {
+		t.Fatal(err, busy)
+	}
+	defer lock.Close()
+	r.write("var/last-change.json", `{"state":"applying","reason":"","at":1,"job":"rescue"}`)
+	r.write("var/.dsmpage-admin.seed", newPassword)
+	if s := r.get(); s.LastChange == nil || s.LastChange.State != "applying" {
+		t.Fatalf("state reports %+v", s.LastChange)
+	}
+	if !r.exists("var/.dsmpage-admin.seed") {
+		t.Fatal("a running change lost its seed")
 	}
 }
 

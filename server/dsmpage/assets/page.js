@@ -275,8 +275,9 @@ function renderSettings(state) {
 }
 
 // rescue holds the Admin rescue tab's administrators (or why they could not
-// be listed) and the account last chosen, kept across redraws.
-const rescue = { admins: [], error: '', account: '' };
+// be listed) and the account last chosen, kept across redraws. admins is
+// null until the first listing, which waits while a change applies.
+const rescue = { admins: null, error: '', account: '' };
 
 // loadAdmins fills rescue from GET /api/rescue.
 async function loadAdmins() {
@@ -285,7 +286,7 @@ async function loadAdmins() {
     rescue.admins = Array.isArray(data.admins) ? data.admins : [];
     rescue.error = '';
   } catch (e) {
-    rescue.admins = [];
+    rescue.admins = null;
     rescue.error = e.message;
   }
 }
@@ -307,9 +308,20 @@ function renderRescue(lastChange) {
     return;
   }
 
+  if (rescue.admins === null) return;
+  if (rescue.admins.length === 0) {
+    panel.append(el('div', 'msg amber', 'This HyperDrop has no administrator yet.'));
+    return;
+  }
+
+  // An administrator who cannot sign in is listed with the reason, since a
+  // new password alone does not let it in.
   const account = el('select', 'in');
   account.id = 'f-admin-account';
-  for (const name of rescue.admins) account.append(new Option(name, name, false, name === rescue.account));
+  for (const a of rescue.admins) {
+    const label = a.name + ({ suspended: ' (suspended)', expired: ' (expired)' }[a.standing] || '');
+    account.append(new Option(label, a.name, false, a.name === rescue.account));
+  }
   account.addEventListener('change', () => { rescue.account = account.value; });
   const accountLabel = el('label', 'k', 'Admin account');
   accountLabel.htmlFor = account.id;
@@ -348,8 +360,8 @@ function renderRescue(lastChange) {
   refused.hidden = true;
   panel.append(actions, refused);
 
-  for (const i of panel.querySelectorAll('input, select')) i.disabled = applying || rescue.admins.length === 0;
-  reset.disabled = applying || rescue.admins.length === 0;
+  for (const i of panel.querySelectorAll('input, select')) i.disabled = applying;
+  reset.disabled = applying;
 
   reset.addEventListener('click', async () => {
     refused.hidden = true;
