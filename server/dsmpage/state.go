@@ -108,7 +108,7 @@ func (p *page) readState() State {
 	}
 	s.Messages = messagesFor(st, s)
 	s.Log = p.readLog(conf["SHARED_FOLDER"])
-	s.PendingAddress = p.pendingAddress()
+	s.PendingAddress = p.pendingAddress(conf)
 	s.LastChange = p.lastChange()
 	return s
 }
@@ -184,23 +184,28 @@ func (p *page) running() bool {
 		if err != nil {
 			continue
 		}
-		if strings.TrimSuffix(exe, " (deleted)") == target && !pageProcess(filepath.Join(p.deps.ProcRoot, e.Name(), "cmdline")) {
+		if strings.TrimSuffix(exe, " (deleted)") == target && !notServer(filepath.Join(p.deps.ProcRoot, e.Name(), "cmdline")) {
 			return true
 		}
 	}
 	return false
 }
 
-// pageProcess is true when the command line at path (NUL-separated) runs
-// the DSM page or its Save worker: its first argument is dsmpage or
-// dsmpage-apply.
-func pageProcess(path string) bool {
+// notServer is true unless the command line at path (NUL-separated) is a
+// server's: the DSM page and its Save worker run the same binary with the
+// first argument dsmpage or dsmpage-apply, and a command line that cannot be
+// read or is empty belongs to a process that has exited, since a live
+// server's always holds its program name.
+func notServer(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return true
 	}
 	defer f.Close()
 	b, _ := io.ReadAll(io.LimitReader(f, 4096))
+	if len(b) == 0 {
+		return true
+	}
 	args := strings.Split(string(b), "\x00")
 	return len(args) > 1 && (args[1] == "dsmpage" || args[1] == "dsmpage-apply")
 }

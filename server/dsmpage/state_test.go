@@ -69,6 +69,7 @@ func (r *stateRig) run(exe string) {
 	if err := os.Symlink(exe, link); err != nil {
 		r.t.Fatal(err)
 	}
+	r.write("proc/4242/cmdline", strings.TrimSuffix(exe, " (deleted)")+"\x00")
 }
 
 func (r *stateRig) get() State {

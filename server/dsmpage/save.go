@@ -554,8 +554,9 @@ const requestLimit = 512
 // pendingAddress is the address change waiting in address-request, read the
 // way the server reads it at boot: a regular file of its own of at most
 // requestLimit bytes, one line "free <name>" or "domain <fqdn>". Anything
-// else is nil.
-func (p *page) pendingAddress() *Address {
+// else is nil, and so is a request for the address conf already holds,
+// which is stale.
+func (p *page) pendingAddress(conf map[string]string) *Address {
 	text, ok := p.readRequest()
 	if !ok || len(text) > requestLimit {
 		return nil
@@ -567,12 +568,12 @@ func (p *page) pendingAddress() *Address {
 	kind, value, _ := strings.Cut(strings.TrimSpace(line), " ")
 	switch kind {
 	case "free":
-		if ddns.ValidName(value) {
+		if ddns.ValidName(value) && confAddress(conf) != "free "+value {
 			return &Address{"free", value}
 		}
 	case "domain":
 		d := strings.TrimSuffix(strings.ToLower(value), ".")
-		if domain.Valid(d) && d != ddns.Zone && !strings.HasSuffix(d, "."+ddns.Zone) {
+		if domain.Valid(d) && d != ddns.Zone && !strings.HasSuffix(d, "."+ddns.Zone) && confAddress(conf) != "domain "+d {
 			return &Address{"domain", d}
 		}
 	}

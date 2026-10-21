@@ -815,6 +815,12 @@ func TestStateReportsAPendingAddressAndSaveKeepsIt(t *testing.T) {
 	}
 	os.Remove(filepath.Join(r.root, "var", "address-request"))
 
+	// A request for the conf's own address is stale, not waiting.
+	r.write("var/address-request", "free alice\n")
+	if s := r.get(); s.PendingAddress != nil {
+		t.Fatalf("a request for the current address reported %+v", s.PendingAddress)
+	}
+
 	// A ports-only Save sends the pending address and keeps the request.
 	r.write("var/address-request", "domain share.example.com\n")
 	if res := r.save(SettingsRequest{Kind: "domain", Address: "share.example.com", HTTPPort: 8080, HTTPSPort: 8443}); res.State != "done" {
@@ -843,6 +849,15 @@ func TestRunningSkipsTheDSMPageProcesses(t *testing.T) {
 	proc("101", rigBin+"\x00dsmpage-apply\x00/var/packages/hyperdrop/var/.dsmpage-job.json\x00")
 	if r.get().Running {
 		t.Fatal("the page's own processes count as the server")
+	}
+	// A process that exits between the two reads leaves an empty cmdline.
+	proc("103", "")
+	if r.get().Running {
+		t.Fatal("a process with no command line counts as the server")
+	}
+	os.Remove(filepath.Join(r.root, "proc", "103", "cmdline"))
+	if r.get().Running {
+		t.Fatal("a process whose command line cannot be read counts as the server")
 	}
 	proc("102", rigBin+"\x00")
 	if !r.get().Running {
