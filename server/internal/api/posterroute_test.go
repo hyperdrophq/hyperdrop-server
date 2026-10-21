@@ -139,3 +139,52 @@ func TestTheStaticVideoTileIsServed(t *testing.T) {
 		t.Errorf("tile suspiciously small: %d bytes", rec.Body.Len())
 	}
 }
+
+// A poster set on a one-file share names that file, so deleting the file
+// takes the frame off the public card: the card route answers 404 and the
+// share's card falls back to the play tile. A second file added later does
+// not change which file the poster came from.
+func TestDeletingThePostersFileWithholdsThePoster(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "clip")
+	uploadGetSlug(t, h, id, "clip.mp4", "video bytes")
+	if code := putPoster(t, h, id, posterJPEG(t, "frame")); code != http.StatusNoContent {
+		t.Fatalf("PUT poster = %d", code)
+	}
+	uploadGetSlug(t, h, id, "other.mp4", "more video bytes")
+	if rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("poster with its file present = %d, want 200", rec.Code)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/clip.mp4", testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("poster after its file was deleted = %d, want 404", rec.Code)
+	}
+	body := doReqWithHeader(t, h, "GET", "/share/"+id, "User-Agent", "Twitterbot/1.0").Body.String()
+	if strings.Contains(body, "/card/"+id+"/poster.jpg") || !strings.Contains(body, "/card-video.png") {
+		t.Errorf("card after the poster's file was deleted, want the play tile:\n%s", body)
+	}
+	// The owner's own thumbnail is not a public card and stays.
+	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/poster", testToken, ""); rec.Code != http.StatusOK {
+		t.Errorf("owner poster = %d, want 200", rec.Code)
+	}
+}
+
+// A poster set while the share holds several files names none of them, so
+// deleting one of those files leaves it on the card.
+func TestAPosterOfSeveralFilesNamesNone(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "clips")
+	uploadGetSlug(t, h, id, "a.mp4", "video a")
+	uploadGetSlug(t, h, id, "b.mp4", "video b")
+	if code := putPoster(t, h, id, posterJPEG(t, "frame")); code != http.StatusNoContent {
+		t.Fatalf("PUT poster = %d", code)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/files/a.mp4", testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("poster = %d, want 200", rec.Code)
+	}
+}

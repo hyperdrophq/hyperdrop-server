@@ -379,6 +379,38 @@ func TestALinkedTileAndPosterFollowHideRevokeAndRestore(t *testing.T) {
 	want("restored", 200, 200)
 }
 
+// A poster set while a linked share shows one entry names that entry, so
+// hiding it through the source's filter withholds the poster, as a revoke
+// does, and showing it again brings the poster back.
+func TestHidingThePostersLinkedEntryWithholdsThePoster(t *testing.T) {
+	h, _, _ := linkedTestAPI(t)
+	bob := grantedUser(t, h, "bob", "photo/2024")
+	var made revokedView
+	unmarshal(t, doReq(t, h, "POST", "/api/shares", bob, `{"source":"photo/2024","name":"trip"}`), &made)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, bob, `{"linked":{"photo/2024":{"hide":["b.jpg"]}}}`); rec.Code != 200 {
+		t.Fatalf("hide b: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "PUT", "/api/shares/"+made.ID+"/poster", bob, string(aJPEG(t, 8, 6))); rec.Code != 204 {
+		t.Fatalf("poster: %d %s", rec.Code, rec.Body)
+	}
+	poster := "/card/" + made.ID + "/poster.jpg"
+	want := func(step string, code int) {
+		t.Helper()
+		if rec := doReq(t, h, "GET", poster, "", ""); rec.Code != code {
+			t.Errorf("%s: poster = %d, want %d", step, rec.Code, code)
+		}
+	}
+	want("published", 200)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, bob, `{"linked":{"photo/2024":{"hide":["a.jpg"]}}}`); rec.Code != 200 {
+		t.Fatalf("hide a: %d %s", rec.Code, rec.Body)
+	}
+	want("its entry hidden", 404)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+made.ID, bob, `{"linked":{"photo/2024":{"show":["a.jpg","b.jpg"]}}}`); rec.Code != 200 {
+		t.Fatalf("show: %d %s", rec.Code, rec.Body)
+	}
+	want("shown again", 200)
+}
+
 // A narrowing and a share gaining a source can commit in either order, each
 // admitted against the allowlist the other is replacing. Both halves look
 // again after their own commit, so the source ends revoked whichever came
