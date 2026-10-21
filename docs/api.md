@@ -406,7 +406,7 @@ linked bytes, without the declared sizes of pending files.
 |---|---|
 | `name` | The title on the share's pages and the zip's file name. Trimmed; at most 120 characters, no `/`, no control character (`400` otherwise). Required for an inbox. |
 | `folder` | Display hint. |
-| `password` | Non-empty: every public route of the share asks for it. At most 72 bytes (what bcrypt reads). Stored as a bcrypt hash, plus a sealed copy the owner can read back. |
+| `password` | Non-empty: every public route of the share asks for it. At most 72 bytes (what bcrypt reads; more is `400 password-too-long` on every route that sets a share password), with no minimum. Stored as a bcrypt hash, plus a sealed copy the owner can read back. |
 | `expiresInSeconds` | Positive: the share expires that long from now (capped at a century). Zero, negative or absent: never. |
 | `reserveBytes` | The total the client is about to upload. Checked against the owner's quota (`507 quota`) and then reserved against free disk, so two uploads cannot both start into room for one (`507 no-space`); a refused share is not created. A reservation idle for 15 minutes is released. |
 | `files` | `[{"path","size"}]`, the files the share will hold, at most 10,000 (`413 manifest-too-big`). Each becomes a pending entry with its slug minted now, so every link works before a byte is sent ([§ Early links](#early-links)). Each path is validated like an upload's and must be unique; sizes must not be negative (`400` otherwise, and nothing is created). A share that needs no per-file link before upload can skip it. |
@@ -1363,7 +1363,7 @@ same store condition answers with the same status and code on every route that m
 | `not-empty` | 409 | Deleting a folder that still holds files. |
 | `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |
-| `password-too-long` | 400 | A chosen password over 72 bytes. |
+| `password-too-long` | 400 | A chosen password or a share password over 72 bytes. |
 | `password-too-short` | 400 | A chosen password under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
 | `push-off` | 409 | Push notifications are off on this server. |
