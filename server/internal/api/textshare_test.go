@@ -94,6 +94,8 @@ func TestATextShareHoldsOneFileAndKeepsWhatItOpensAs(t *testing.T) {
 		"listing": `{"listing":true}`,
 		"media":   `{"media":true}`,
 		"entry":   `{"entry":"renamed.txt"}`,
+		"sources": `{"sources":["docs"]}`,
+		"linked":  `{"linked":{"docs":{"fixed":true}}}`,
 	} {
 		rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body)
 		if rec.Code != 409 || errCode(t, rec.Body.String()) != "text-share" {

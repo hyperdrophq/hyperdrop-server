@@ -53,12 +53,16 @@ func filterSize(tx *sql.Tx, shareID string) (int, error) {
 // held one, in which case every key is that source's. The removed sources'
 // keys go first, and only then does rekey (nil for none) move the staying
 // entries onto the names the new list produces, so a staying entry whose new
-// bare name reads like a removed source's prefix keeps its slug.
+// bare name reads like a removed source's prefix keeps its slug. A text
+// share takes no source (ErrTextShare).
 func (db *DB) SetSources(shareID string, sources []string, rekey func(string) string, edits []FilterEdit) (d Share, removed []string, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
+		}
+		if h.text && len(sources) > 0 {
+			return ErrTextShare
 		}
 		removed, err = setSources(tx, shareID, sources, rekey)
 		if err != nil {

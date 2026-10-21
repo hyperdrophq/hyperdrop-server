@@ -133,6 +133,9 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 	if v.Text && (req.Entry != nil || req.Media != nil || req.Listing != nil) {
 		return shareView{}, refuse(http.StatusConflict, "text-share", "a text share opens as its file: entry, media and listing cannot change")
 	}
+	if v.Text && (len(req.Linked) > 0 || req.Sources != nil) {
+		return shareView{}, refuse(http.StatusConflict, "text-share", "a text share is one text file: it takes no server folder")
+	}
 	opens := linkOpens{Listing: v.Listing, Entry: v.Entry != "", Gallery: v.Media}
 	if err := opens.with(req.Listing, req.Media, req.Entry).refuse(); err != nil {
 		return shareView{}, err

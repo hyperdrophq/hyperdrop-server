@@ -530,7 +530,8 @@ share whatever `entry` says (see [§ Public routes](#public-routes)).
 ### Text shares
 
 `text:true` on create makes a **text share**: one text file the link opens as that file. A second
-path, a file delete, a folder, a move and `entry`, `media` or `listing` → `409 text-share`; a
+path, a file delete, a folder, a move and `entry`, `media`, `listing`, `sources` or `linked` →
+`409 text-share`; a
 manifest of more than one file, or `text` beside `receive`, `entry`, `media`, `listing` or a source
 → `400`. The one content change is a replacement (`?replaces=` or `?replaceAll=1`), so a link
 already sent survives an edit. Name, password and expiry work as on any share.
@@ -1396,7 +1397,7 @@ same store condition answers with the same status and code on every route that m
 | `source-too-big-to-fix` | 400 | Fixing a source whose walk passes 10,000 entries. |
 | `speedtest-busy` | 429 | Another upload probe is running. |
 | `step-up-required` | 403 | The call needs the caller's current password (and code). |
-| `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery or listing. |
+| `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery, listing or server folder. |
 | `thumb-too-large` | 413 | A gallery tile over 512 KiB. |
 | `too-many-folders` | 400 | A share already holds 1,000 folder records. |
 | `too-many-live-shares` | 429 | The account already runs 3 live shares. |

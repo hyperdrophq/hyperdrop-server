@@ -159,3 +159,21 @@ func TestPathsWithPrefix(t *testing.T) {
 		}
 	}
 }
+
+// A text share takes no linked source: the store refuses the write that
+// would give it one, whatever route asks.
+func TestATextShareTakesNoSource(t *testing.T) {
+	db := openTest(t)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "note", Owner: "alice", Text: true})
+	if _, _, err := db.SetSources(sh.ID, []string{"docs"}, nil, nil); !errors.Is(err, ErrTextShare) {
+		t.Fatalf("SetSources = %v, want ErrTextShare", err)
+	}
+	got, err := db.Share(sh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sources) != 0 {
+		t.Fatalf("the refused write left sources %v", got.Sources)
+	}
+}
