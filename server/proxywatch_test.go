@@ -38,14 +38,14 @@ func TestProxyWatchNamesOnlyPrivateSources(t *testing.T) {
 	for i := range 20 {
 		w.Observe(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), proxyproto.ErrSuperfluousProxyHeader)
 	}
-	w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
+	w.Observe(netip.MustParseAddr("10.20.30.40"), proxyproto.ErrSuperfluousProxyHeader)
 
 	private, public := w.Snapshot()
 	if public != 20 {
 		t.Fatalf("publicCount = %d, want 20", public)
 	}
-	if len(private) != 1 || private[0].Addr != "192.168.1.31" || private[0].Kind != api.ProxyKindUntrustedHeader || private[0].Count != 1 {
-		t.Fatalf("private = %+v, want only 192.168.1.31", private)
+	if len(private) != 1 || private[0].Addr != "10.20.30.40" || private[0].Kind != api.ProxyKindUntrustedHeader || private[0].Count != 1 {
+		t.Fatalf("private = %+v, want only 10.20.30.40", private)
 	}
 	for _, p := range private {
 		if strings.HasPrefix(p.Addr, "203.0.113.") {
@@ -126,23 +126,23 @@ func TestProxyWatchKinds(t *testing.T) {
 func TestProxyWatchLogsOncePerSourcePerHour(t *testing.T) {
 	w, now, logs, _ := testWatch(t)
 	for range 50 {
-		w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
+		w.Observe(netip.MustParseAddr("10.20.30.40"), proxyproto.ErrSuperfluousProxyHeader)
 		w.Observe(netip.MustParseAddr("203.0.113.9"), proxyproto.ErrSuperfluousProxyHeader)
 	}
 	if len(*logs) != 2 {
 		t.Fatalf("%d log lines for two sources within an hour, want 2: %q", len(*logs), *logs)
 	}
 	// The log is the one place a public address is named.
-	if !strings.Contains((*logs)[1], "203.0.113.9") || !strings.Contains((*logs)[0], "192.168.1.31") {
+	if !strings.Contains((*logs)[1], "203.0.113.9") || !strings.Contains((*logs)[0], "10.20.30.40") {
 		t.Fatalf("log lines do not name their source: %q", *logs)
 	}
 	*now = now.Add(59 * time.Minute)
-	w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
+	w.Observe(netip.MustParseAddr("10.20.30.40"), proxyproto.ErrSuperfluousProxyHeader)
 	if len(*logs) != 2 {
 		t.Fatalf("logged again within the hour: %q", *logs)
 	}
 	*now = now.Add(2 * time.Minute)
-	w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
+	w.Observe(netip.MustParseAddr("10.20.30.40"), proxyproto.ErrSuperfluousProxyHeader)
 	if len(*logs) != 3 {
 		t.Fatalf("not logged again after the hour: %q", *logs)
 	}
@@ -157,12 +157,12 @@ func TestProxyWatchLogsOncePerSourcePerHour(t *testing.T) {
 
 func TestProxyWatchReportsChangesNotEveryConnection(t *testing.T) {
 	w, now, _, changes := testWatch(t)
-	w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
+	w.Observe(netip.MustParseAddr("10.20.30.40"), proxyproto.ErrSuperfluousProxyHeader)
 	if *changes != 1 {
 		t.Fatalf("a new source made %d reports, want 1", *changes)
 	}
 	for range 100 {
-		w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
+		w.Observe(netip.MustParseAddr("10.20.30.40"), proxyproto.ErrSuperfluousProxyHeader)
 	}
 	if *changes != 1 {
 		t.Fatalf("repeat connections made %d reports, want 1", *changes)
@@ -229,18 +229,18 @@ func TestProxyWatchCountsPublicHeadersOverAnHour(t *testing.T) {
 
 func TestProxyWatchForgetsSilentSources(t *testing.T) {
 	w, now, _, changes := testWatch(t)
-	w.Observe(netip.MustParseAddr("192.168.1.31"), proxyproto.ErrSuperfluousProxyHeader)
+	w.Observe(netip.MustParseAddr("10.20.30.40"), proxyproto.ErrSuperfluousProxyHeader)
 	for range proxyPublicMin {
 		w.Observe(netip.MustParseAddr("203.0.113.9"), proxyproto.ErrSuperfluousProxyHeader)
 	}
 	*now = now.Add(proxyWatchForget - time.Minute)
-	w.Observe(netip.MustParseAddr("192.168.1.32"), proxyproto.ErrSuperfluousProxyHeader)
+	w.Observe(netip.MustParseAddr("10.20.30.41"), proxyproto.ErrSuperfluousProxyHeader)
 	before := *changes
 	*now = now.Add(2 * time.Minute)
 	w.Tick()
 	private, public := w.Snapshot()
-	if got := addrs(private); !slices.Equal(got, []string{"192.168.1.32"}) || public != 0 {
-		t.Fatalf("after a silent day: private %v, public %d; want only 192.168.1.32", got, public)
+	if got := addrs(private); !slices.Equal(got, []string{"10.20.30.41"}) || public != 0 {
+		t.Fatalf("after a silent day: private %v, public %d; want only 10.20.30.41", got, public)
 	}
 	if *changes != before+1 {
 		t.Fatalf("forgetting made %d reports, want 1", *changes-before)

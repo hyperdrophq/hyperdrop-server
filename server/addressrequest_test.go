@@ -75,9 +75,13 @@ type addressRig struct {
 	store   *ddns.Store
 	st      *statusWriter
 	names   *namesFake
+	reqs    *addressRequests
 	path    string
 	records map[string][]net.IP
-	mu      sync.Mutex
+	// onLookup, when set, runs before each lookup the resolver answers,
+	// outside the rig's lock.
+	onLookup func(host string)
+	mu       sync.Mutex
 }
 
 func newAddressRig(t *testing.T, current string) *addressRig {
@@ -98,6 +102,9 @@ func newAddressRig(t *testing.T, current string) *addressRig {
 	}
 	dom.BehindNAT = true
 	dom.Lookup = func(_ context.Context, host string) ([]net.IP, error) {
+		if r.onLookup != nil {
+			r.onLookup(host)
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if ips, ok := r.records[host]; ok {
@@ -126,6 +133,7 @@ func newAddressRig(t *testing.T, current string) *addressRig {
 		return ddns.HostStatus{Host: host, DNS: "current", HTTPS: "valid"}
 	}
 	r.up, r.store = up, store
+	r.reqs = &addressRequests{path: r.path, dom: dom, up: up, st: r.st}
 	return r
 }
 
@@ -151,9 +159,9 @@ func (r *addressRig) request(t *testing.T, line string) {
 
 func (r *addressRig) apply(t *testing.T) bool {
 	t.Helper()
-	done, err := applyAddressRequest(context.Background(), r.path, r.dom, r.up, r.st)
+	done, err := r.reqs.apply(context.Background())
 	if err != nil {
-		t.Logf("applyAddressRequest: %v", err)
+		t.Logf("apply: %v", err)
 	}
 	return done
 }
@@ -327,7 +335,7 @@ func TestAFreeNameRequestWaitsForApprovalThenSwitches(t *testing.T) {
 	r.names.approvalURL = "https://gethyperdrop.com/account/#code=second"
 	r.names.mu.Unlock()
 	_ = r.up.Tick(context.Background())
-	syncAddressApproval(r.up, r.st)
+	r.reqs.syncApproval()
 	if got := r.st.Current().AddressPending; got == nil || got.ApprovalURL != "https://gethyperdrop.com/account/#code=second" {
 		t.Fatalf("pending = %+v, want the rotated link", got)
 	}
@@ -479,7 +487,7 @@ func TestTheAddressRequestWatchStopsOnShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		watchAddressRequest(ctx, r.path, r.dom, r.up, r.st, time.Hour, time.Millisecond)
+		r.reqs.watch(ctx, time.Hour, time.Millisecond)
 		close(stopped)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -506,7 +514,7 @@ func TestTheAddressRequestWatchRetries(t *testing.T) {
 	defer cancel()
 	stopped := make(chan struct{})
 	go func() {
-		watchAddressRequest(ctx, r.path, r.dom, r.up, r.st, 5*time.Millisecond, time.Millisecond)
+		r.reqs.watch(ctx, 5*time.Millisecond, time.Millisecond)
 		close(stopped)
 	}()
 	r.pointBoth("share.example.com", testPublicIP)
@@ -517,5 +525,171 @@ func TestTheAddressRequestWatchRetries(t *testing.T) {
 	}
 	if got := r.dom.Current(); got != "share.example.com" {
 		t.Fatalf("current = %q", got)
+	}
+}
+
+// appSetsDomain is what PUT /api/domain does with adopt:true, through the
+// deployment's address-change hook.
+func (r *addressRig) appSetsDomain(t *testing.T, d string) {
+	t.Helper()
+	r.reqs.AppChange(func() bool {
+		return r.up.ChangeDomain(context.Background(), func() error { return r.dom.Adopt(d) }) == nil
+	})
+	if got := r.dom.Current(); got != d {
+		t.Fatalf("the app's change: current = %q", got)
+	}
+}
+
+// appChoosesFreeName is what PUT /api/ddns does, through the hook.
+func (r *addressRig) appChoosesFreeName(t *testing.T, name string) {
+	t.Helper()
+	r.reqs.AppChange(func() bool {
+		return r.up.Choose(context.Background(), name, "server-1") == nil
+	})
+	if got := r.dom.Current(); got != ddns.FQDN(name) {
+		t.Fatalf("the app's change: current = %q", got)
+	}
+}
+
+func (f *namesFake) count(call string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+// The last writer wins: a domain set in the app replaces a free name DSM
+// asked for, and the name is never claimed again.
+func TestAnAppDomainChangeReplacesAWaitingFreeNameRequest(t *testing.T) {
+	r := newAddressRig(t, "old.example.com")
+	r.request(t, "free bobby\n")
+	if r.apply(t) {
+		t.Fatal("done while waiting for approval")
+	}
+	claims := r.names.count("POST /v1/claim")
+
+	r.appSetsDomain(t, "other.example.com")
+	if !r.requestGone(t) {
+		t.Fatal("the app's change left the request in place")
+	}
+	if got := r.st.Current().AddressPending; got != nil {
+		t.Fatalf("pending = %+v after the app's change", got)
+	}
+	r.names.mu.Lock()
+	r.names.approved = true
+	r.names.mu.Unlock()
+	if !r.apply(t) {
+		t.Fatal("not done with the request gone")
+	}
+	_ = r.up.Tick(context.Background())
+	if n := r.names.count("POST /v1/claim"); n != claims {
+		t.Fatalf("bobby was claimed again: %d claims, %d before the app's change", n, claims)
+	}
+	if got := r.dom.Current(); got != "other.example.com" {
+		t.Fatalf("current = %q", got)
+	}
+}
+
+// A request read before the app's change is never acted on: here the app
+// claims a free name while the watch is proving the domain, which then
+// resolves, and the app's name is never released.
+func TestAnAppFreeNameReplacesADomainRequestMidAttempt(t *testing.T) {
+	r := newAddressRig(t, "old.example.com")
+	r.names.approved = true
+	r.request(t, "domain share.example.com\n")
+	if r.apply(t) {
+		t.Fatal("done while the domain points elsewhere")
+	}
+
+	r.pointBoth("share.example.com", testPublicIP)
+	var once sync.Once
+	r.onLookup = func(string) { once.Do(func() { r.appChoosesFreeName(t, "carol") }) }
+	if r.apply(t) {
+		t.Fatal("a superseded attempt reported done")
+	}
+	r.onLookup = nil
+	r.dom.RecordCertEvent("cert_obtained", map[string]any{"identifier": "share.example.com"})
+	r.apply(t)
+
+	if got := r.dom.Current(); got != "carol.hyperdrop.link" {
+		t.Fatalf("current = %q, want the app's free name", got)
+	}
+	if got := r.names.releasedTokens(); len(got) != 0 {
+		t.Fatalf("released %v", got)
+	}
+	if got := r.store.Snapshot().Name; got != "carol" {
+		t.Fatalf("free name = %q", got)
+	}
+	if !r.requestGone(t) {
+		t.Fatal("the app's change left the request in place")
+	}
+	if got := r.st.Current().AddressPending; got != nil {
+		t.Fatalf("pending = %+v", got)
+	}
+}
+
+// The same, sequentially: the app's free name, then the domain resolving.
+func TestAnAppFreeNameReplacesAWaitingDomainRequest(t *testing.T) {
+	r := newAddressRig(t, "old.example.com")
+	r.names.approved = true
+	r.request(t, "domain share.example.com\n")
+	if r.apply(t) {
+		t.Fatal("done while the domain points elsewhere")
+	}
+	r.appChoosesFreeName(t, "carol")
+	r.pointBoth("share.example.com", testPublicIP)
+	r.dom.RecordCertEvent("cert_obtained", map[string]any{"identifier": "share.example.com"})
+	if !r.apply(t) {
+		t.Fatal("not done with the request gone")
+	}
+	if got := r.dom.Current(); got != "carol.hyperdrop.link" {
+		t.Fatalf("current = %q", got)
+	}
+	if got := r.names.releasedTokens(); len(got) != 0 {
+		t.Fatalf("released %v", got)
+	}
+}
+
+// A change the app could not make leaves the request waiting.
+func TestARefusedAppChangeKeepsTheRequest(t *testing.T) {
+	r := newAddressRig(t, "old.example.com")
+	r.request(t, "domain share.example.com\n")
+	r.apply(t)
+	r.reqs.AppChange(func() bool { return false })
+	if r.requestGone(t) {
+		t.Fatal("a refused app change removed the request")
+	}
+	if r.st.Current().AddressPending == nil {
+		t.Fatal("a refused app change cleared the waiting status")
+	}
+}
+
+// Only the file that was read is removed: one DSM wrote while the attempt
+// ran is the next request.
+func TestANewerRequestIsNotRemoved(t *testing.T) {
+	r := newAddressRig(t, "share.example.com")
+	r.request(t, "domain share.example.com\n")
+	l := r.reqs.load()
+	// Written beside the first and renamed over it, as the package writes.
+	if err := os.WriteFile(r.path+".new", []byte("domain other.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(r.path+".new", r.path); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := r.reqs.applyLoaded(context.Background(), l); !done || err != nil {
+		t.Fatalf("done = %v, err = %v", done, err)
+	}
+	if r.requestGone(t) {
+		t.Fatal("the newer request was removed")
+	}
+	b, _ := os.ReadFile(r.path)
+	if string(b) != "domain other.example.com\n" {
+		t.Fatalf("request = %q", b)
 	}
 }

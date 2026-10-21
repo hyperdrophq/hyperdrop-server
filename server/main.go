@@ -778,6 +778,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading domain state: %v", err)
 	}
+	// The Synology package's conf names the current address, whichever path
+	// changes it.
+	conf := &confAddress{path: os.Getenv("HYPERDROP_CONF")}
+	dom.Changed = conf.Sync
 	// Installation environment is a seed. Runtime domain changes must
 	// survive a restart, including switching a managed name to custom DDNS.
 	if persisted := dom.Current(); persisted != "" {
@@ -823,6 +827,16 @@ func main() {
 				log.Fatalf("configuring domain %s: %v", domainName, err)
 			}
 		}
+	}
+
+	// The persisted domain wins over the conf's seed, so the conf may name an
+	// older address until now.
+	conf.Sync(dom.Current())
+	// An address change asked for on DSM; unset, as on every server but the
+	// Synology package, nothing is asked.
+	var addressReqs *addressRequests
+	if path := os.Getenv("HYPERDROP_ADDRESS_REQUEST"); path != "" {
+		addressReqs = &addressRequests{path: path, dom: dom, up: updater, st: status}
 	}
 
 	// Set by the systemd unit provisioning writes, beside the root-owned
@@ -877,10 +891,11 @@ func main() {
 			}
 			return "", ""
 		},
-		UpdateDir: updateDir,
-		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
-		LocalPort: localPort,
-		Platform:  bc.Platform,
+		AddressChange: addressReqs.AppChange,
+		UpdateDir:     updateDir,
+		Channel:       os.Getenv("HYPERDROP_CHANNEL"),
+		LocalPort:     localPort,
+		Platform:      bc.Platform,
 
 		LiveShareGrace: bc.LiveShareGrace,
 		PushRelay:      pushRelay,
@@ -1141,10 +1156,9 @@ func main() {
 	// An address change asked for on DSM waits for certificate management
 	// and the updater's adoption hook above, and runs beside the listeners:
 	// it may wait for DNS or approval for as long as it takes, and the old
-	// address serves meanwhile. Unset, as on every server but the Synology
-	// package, nothing is asked.
-	if path := os.Getenv("HYPERDROP_ADDRESS_REQUEST"); path != "" {
-		go watchAddressRequest(ctx, path, dom, updater, status, addressRetry, addressRefresh)
+	// address serves meanwhile.
+	if addressReqs != nil {
+		go addressReqs.watch(ctx, addressRetry, addressRefresh)
 	}
 	serveUntilShutdown(ctx, mux.Drain,
 		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},

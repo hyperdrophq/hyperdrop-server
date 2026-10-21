@@ -69,7 +69,14 @@ func (h *handler) putDDNS(w http.ResponseWriter, r *http.Request) {
 	// Periodic address monitoring runs once this request is done, whether
 	// the claim succeeded or not: a failed claim or publication is retried.
 	defer h.ddns.Start(context.Background())
-	if err := choose(ctx, req.Name, h.fs.ServerID()); err != nil {
+	var err error
+	// A claim waiting for account approval is the app's choice too.
+	h.addressChange(func() bool {
+		err = choose(ctx, req.Name, h.fs.ServerID())
+		var serviceErr *ddns.ServiceError
+		return err == nil || errors.As(err, &serviceErr) && serviceErr.Code == "account-required"
+	})
+	if err != nil {
 		var serviceErr *ddns.ServiceError
 		if errors.As(err, &serviceErr) {
 			if serviceErr.Code == "account-required" {
@@ -119,7 +126,9 @@ func (h *handler) deleteDDNS(w http.ResponseWriter, r *http.Request) {
 		if name := r.URL.Query().Get("pendingName"); name != "" {
 			release = func() error { return h.ddns.CancelCandidate(context.WithoutCancel(r.Context()), name) }
 		}
-		if err := release(); err != nil {
+		var err error
+		h.addressChange(func() bool { err = release(); return err == nil })
+		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}

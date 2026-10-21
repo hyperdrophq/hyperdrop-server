@@ -319,7 +319,7 @@ func TestHealthReportsMissingFiles(t *testing.T) {
 }
 
 func TestHealthExplainsAProxyHeader(t *testing.T) {
-	untrusted := []ProxyHeaderSource{{Addr: "192.168.1.31", Kind: ProxyKindUntrustedHeader}}
+	untrusted := []ProxyHeaderSource{{Addr: "10.20.30.40", Kind: ProxyKindUntrustedHeader}}
 	trusted := []ProxyHeaderSource{{Addr: "192.168.1.10", Kind: ProxyKindTrustedNoHeader}}
 	for _, tc := range []struct {
 		name  string
@@ -328,9 +328,9 @@ func TestHealthExplainsAProxyHeader(t *testing.T) {
 		text  string
 	}{
 		{"a private source on the NAS", healthInputs{ProxyPrivate: untrusted, ProxyPublic: 4, Synology: true}, healthCritical,
-			"Connections from 192.168.1.31 start with a PROXY header, but 192.168.1.31 is not set as a proxy address, so every secure connection fails. Set 192.168.1.31 as the proxy address on HyperDrop's DSM page."},
+			"Connections from 10.20.30.40 start with a PROXY header, but 10.20.30.40 is not set as a proxy address, so every secure connection fails. Set 10.20.30.40 as the proxy address on HyperDrop's DSM page."},
 		{"a private source on Linux", healthInputs{ProxyPrivate: untrusted}, healthCritical,
-			"Connections from 192.168.1.31 start with a PROXY header, but 192.168.1.31 is not set as a proxy address, so every secure connection fails. Set 192.168.1.31 in HYPERDROP_TRUSTED_PROXIES."},
+			"Connections from 10.20.30.40 start with a PROXY header, but 10.20.30.40 is not set as a proxy address, so every secure connection fails. Set 10.20.30.40 in HYPERDROP_TRUSTED_PROXIES."},
 		{"a listed proxy without a header", healthInputs{ProxyPrivate: trusted, Synology: true}, healthCritical,
 			"192.168.1.10 is set as the proxy address but sends no PROXY header, so its connections fail. Turn on send-proxy-v2 in the proxy, or clear the proxy address."},
 		// Anyone on the internet can send one: a warning, not critical.
@@ -363,12 +363,12 @@ func TestUsageReportsAProxyHeader(t *testing.T) {
 		channel, want string
 	}{
 		{"synology", "on HyperDrop's DSM page."},
-		{"", "Set 192.168.1.31 in HYPERDROP_TRUSTED_PROXIES."},
+		{"", "Set 10.20.30.40 in HYPERDROP_TRUSTED_PROXIES."},
 	} {
 		h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{
 			DataDir: t.TempDir(), Channel: tc.channel,
 			ProxyHeaders: func() ([]ProxyHeaderSource, int) {
-				return []ProxyHeaderSource{{Addr: "192.168.1.31", Kind: ProxyKindUntrustedHeader}}, 2
+				return []ProxyHeaderSource{{Addr: "10.20.30.40", Kind: ProxyKindUntrustedHeader}}, 2
 			},
 		}).routes()
 		rec := doReq(t, h, "GET", "/api/usage", testToken, "")

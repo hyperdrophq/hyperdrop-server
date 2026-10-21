@@ -153,6 +153,11 @@ type Deployment struct {
 	// DSM that waits until the new address is proven, and why; both empty
 	// when none is pending. The health verdict reports it.
 	AddressPending func() (address, reason string)
+	// AddressChange, when set, runs every address change the app makes
+	// (PUT /api/domain, PUT and DELETE /api/ddns): change applies it and
+	// reports whether it was accepted, and an accepted one replaces an
+	// address change still waiting from DSM.
+	AddressChange func(change func() (accepted bool))
 	// UpdateDir is where POST /api/server/update writes the binary a
 	// root-owned systemd path unit then installs. Empty disables the route and
 	// makes /api/health report no updateOverAPI, which is what a server

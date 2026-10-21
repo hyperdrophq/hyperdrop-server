@@ -10,7 +10,8 @@ package main
 // approved and published. Until then the old address keeps serving and the
 // request waits, its reason in the status file and the health verdict, so a
 // typo never moves links or the certificate to a name that does not
-// resolve here.
+// resolve here. The last writer wins: an address change the app makes
+// replaces a waiting request.
 
 import (
 	"context"
@@ -21,6 +22,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -48,7 +50,12 @@ const (
 	addressRenameText  = "Change your free name in the HyperDrop app."
 )
 
-var errAddressInvalid = errors.New("the requested address is not valid")
+var (
+	errAddressInvalid = errors.New("the requested address is not valid")
+	// errAddressSuperseded: an address change made in the app since the
+	// request was read replaced it, so nothing read before it is acted on.
+	errAddressSuperseded = errors.New("an address change made in the app replaced the request")
+)
 
 // addressRequest is a parsed request: a free name (the bare name) or an own
 // domain (lowercase, without a trailing dot).
@@ -57,38 +64,113 @@ type addressRequest struct {
 	name string
 }
 
-// readAddressRequest reads the request at path. The file must be a regular
-// file of its own: a link, a directory or anything else is
-// errAddressInvalid, and a link's target is never opened.
-func readAddressRequest(path string) (addressRequest, error) {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return addressRequest{}, err
+// addressRequests carries out the request at path. Every step that changes
+// the address, the request file or its status runs under mu and only while
+// gen is still the one the request was read under; AppChange holds mu across
+// the app's own change and advances gen when that change is accepted, so
+// the two never interleave and the later one wins.
+type addressRequests struct {
+	path string
+	dom  *domain.Manager
+	up   *ddns.Updater
+	st   *statusWriter
+
+	mu  sync.Mutex
+	gen uint64
+}
+
+// loadedAddressRequest is one reading of the request file: what it asked,
+// the generation it was read under and the file it was read from (nil when
+// there is none), which is the only file a later step removes.
+type loadedAddressRequest struct {
+	req  addressRequest
+	err  error
+	gen  uint64
+	info os.FileInfo
+}
+
+// AppChange runs change, an address change made in the app, ordered against
+// the request's own steps. When change reports it accepted, the waiting
+// request is dropped: its file is removed when it is a regular file, its
+// status cleared, and a request read before it is never acted on. A nil
+// receiver runs change alone.
+func (a *addressRequests) AppChange(change func() bool) {
+	if a == nil {
+		change()
+		return
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !change() {
+		return
+	}
+	a.gen++
+	if fi, err := os.Lstat(a.path); err == nil && fi.Mode().IsRegular() {
+		if err := os.Remove(a.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("address request: removing %s: %v", a.path, err)
+		} else {
+			log.Printf("address request: replaced by an address change in the app")
+		}
+	}
+	a.st.Update(func(s *Status) { s.AddressPending = nil })
+}
+
+// act runs fn under mu unless an app change was accepted since gen.
+func (a *addressRequests) act(gen uint64, fn func() error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gen != gen {
+		return errAddressSuperseded
+	}
+	return fn()
+}
+
+// load reads the request file. The file must be a regular file of its own:
+// a link, a directory or anything else is errAddressInvalid, and a link's
+// target is never opened.
+func (a *addressRequests) load() loadedAddressRequest {
+	a.mu.Lock()
+	l := loadedAddressRequest{gen: a.gen}
+	a.mu.Unlock()
+	fi, err := os.Lstat(a.path)
+	if err != nil {
+		l.err = err
+		return l
+	}
+	l.info = fi
 	if !fi.Mode().IsRegular() {
-		return addressRequest{}, errAddressInvalid
+		l.err = errAddressInvalid
+		return l
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(a.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, syscall.ELOOP) {
-		return addressRequest{}, errAddressInvalid
+		l.err = errAddressInvalid
+		return l
 	}
 	if err != nil {
-		return addressRequest{}, err
+		l.err = err
+		return l
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil {
-		return addressRequest{}, err
-	} else if !fi.Mode().IsRegular() {
-		return addressRequest{}, errAddressInvalid
+	if fi, err = f.Stat(); err != nil {
+		l.err = err
+		return l
+	}
+	l.info = fi
+	if !fi.Mode().IsRegular() {
+		l.err = errAddressInvalid
+		return l
 	}
 	b, err := io.ReadAll(io.LimitReader(f, addressRequestLimit+1))
-	if err != nil {
-		return addressRequest{}, err
+	switch {
+	case err != nil:
+		l.err = err
+	case len(b) > addressRequestLimit:
+		l.err = errAddressInvalid
+	default:
+		l.req, l.err = parseAddressRequest(string(b))
 	}
-	if len(b) > addressRequestLimit {
-		return addressRequest{}, errAddressInvalid
-	}
-	return parseAddressRequest(string(b))
+	return l
 }
 
 // parseAddressRequest accepts exactly one line, "free <name>" with a name
@@ -117,59 +199,84 @@ func parseAddressRequest(s string) (addressRequest, error) {
 	return addressRequest{}, errAddressInvalid
 }
 
-// applyAddressRequest makes one attempt at the request at path. done is true
-// when nothing is left to do: no request, the address switched, or the
-// request refused (its file deleted and the reason in the status file's
-// lastError). Otherwise the request stays, with its reason in the status
-// file's addressPending, for the next attempt.
-func applyAddressRequest(ctx context.Context, path string, dom *domain.Manager, up *ddns.Updater, st *statusWriter) (done bool, err error) {
-	req, err := readAddressRequest(path)
+// apply makes one attempt at the request. done is true when nothing is left
+// to do: no request, the address switched, or the request refused (its file
+// deleted and the reason in the status file's lastError). Otherwise the
+// request stays, with its reason in the status file's addressPending, for
+// the next attempt; errAddressSuperseded means an app change replaced what
+// was read, and the file is read again.
+func (a *addressRequests) apply(ctx context.Context) (done bool, err error) {
+	return a.applyLoaded(ctx, a.load())
+}
+
+func (a *addressRequests) applyLoaded(ctx context.Context, l loadedAddressRequest) (bool, error) {
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		st.Update(func(s *Status) { s.AddressPending = nil })
-		return true, nil
-	case errors.Is(err, errAddressInvalid):
-		return refuseAddress(path, st, addressInvalidText)
-	case err != nil:
-		return false, err
+	case errors.Is(l.err, fs.ErrNotExist):
+		err := a.act(l.gen, func() error {
+			a.st.Update(func(s *Status) { s.AddressPending = nil })
+			return nil
+		})
+		return err == nil, err
+	case errors.Is(l.err, errAddressInvalid):
+		return a.refuse(l, addressInvalidText)
+	case l.err != nil:
+		return false, l.err
 	}
 	ctx, cancel := context.WithTimeout(ctx, addressApplyLimit)
 	defer cancel()
-	if req.free {
-		return applyFreeName(ctx, path, req.name, dom, up, st)
+	if l.req.free {
+		return a.applyFreeName(ctx, l)
 	}
-	return applyDomain(ctx, path, req.name, dom, up, st)
+	return a.applyDomain(ctx, l)
 }
 
-// applyDomain moves to the own domain d once it is proven, in the order the
+// applyDomain moves to the own domain once it is proven, in the order the
 // app's switch takes: adopt the domain (cancelling a free name still
 // waiting for approval, as PUT /api/domain does), then, once the domain has
 // its certificate, release a free name this server holds (DELETE
 // /api/ddns). A request for the current domain is done once no free name is
 // held beside it.
-func applyDomain(ctx context.Context, path, d string, dom *domain.Manager, up *ddns.Updater, st *statusWriter) (bool, error) {
-	if dom.Current() != d {
-		if reason := proveDomain(ctx, dom, up, d); reason != "" {
-			return waitAddress(st, AddressPending{Address: d, Reason: reason}), nil
+func (a *addressRequests) applyDomain(ctx context.Context, l loadedAddressRequest) (bool, error) {
+	d := l.req.name
+	if a.dom.Current() != d {
+		if reason := proveDomain(ctx, a.dom, a.up, d); reason != "" {
+			return a.wait(l, AddressPending{Address: d, Reason: reason}, nil)
 		}
-		adopt := func() error { return dom.Adopt(d) }
-		if err := up.ChangeDomain(ctx, adopt); err != nil {
-			return waitAddress(st, AddressPending{Address: d, Reason: sentence(d+" could not be set up yet: ", err)}), err
+		err := a.act(l.gen, func() error {
+			if err := a.up.ChangeDomain(ctx, func() error { return a.dom.Adopt(d) }); err != nil {
+				return err
+			}
+			log.Printf("address request: switched to %s", d)
+			return nil
+		})
+		if errors.Is(err, errAddressSuperseded) {
+			return false, err
 		}
-		log.Printf("address request: switched to %s", d)
+		if err != nil {
+			return a.wait(l, AddressPending{Address: d, Reason: sentence(d+" could not be set up yet: ", err)}, err)
+		}
 	}
-	held := up.Store().Snapshot()
+	held := a.up.Store().Snapshot()
 	if held.Name == "" || held.Token == "" || held.Pending {
-		return finishAddress(path, st)
+		return a.finish(l)
 	}
-	if dom.CertStatus()[d].State != "issued" {
-		return waitAddress(st, AddressPending{Address: d, Reason: d + " has no certificate yet."}), nil
+	if a.dom.CertStatus()[d].State != "issued" {
+		return a.wait(l, AddressPending{Address: d, Reason: d + " has no certificate yet."}, nil)
 	}
-	if err := up.Release(ctx); err != nil {
-		return waitAddress(st, AddressPending{Address: d, Reason: sentence(ddns.FQDN(held.Name)+" could not be disconnected yet: ", err)}), err
+	err := a.act(l.gen, func() error {
+		if err := a.up.Release(ctx); err != nil {
+			return err
+		}
+		log.Printf("address request: disconnected %s", ddns.FQDN(held.Name))
+		return nil
+	})
+	if errors.Is(err, errAddressSuperseded) {
+		return false, err
 	}
-	log.Printf("address request: disconnected %s", ddns.FQDN(held.Name))
-	return finishAddress(path, st)
+	if err != nil {
+		return a.wait(l, AddressPending{Address: d, Reason: sentence(ddns.FQDN(held.Name)+" could not be disconnected yet: ", err)}, err)
+	}
+	return a.finish(l)
 }
 
 // proveDomain answers why d cannot be adopted yet, or "" once d and its file
@@ -197,48 +304,66 @@ func proveDomain(ctx context.Context, dom *domain.Manager, up *ddns.Updater, d s
 // PUT /api/ddns takes: the current own domain keeps serving until the name
 // is approved and published, when the updater adopts it. A different free
 // name is changed in the app, never here.
-func applyFreeName(ctx context.Context, path, name string, dom *domain.Manager, up *ddns.Updater, st *statusWriter) (bool, error) {
+func (a *addressRequests) applyFreeName(ctx context.Context, l loadedAddressRequest) (bool, error) {
+	name := l.req.name
 	fqdn := ddns.FQDN(name)
-	current := dom.Current()
+	current := a.dom.Current()
 	if current == fqdn {
-		return finishAddress(path, st)
+		return a.finish(l)
 	}
-	if held := up.Store().Snapshot(); (held.Name != "" && held.Name != name) || strings.HasSuffix(current, "."+ddns.Zone) {
-		return refuseAddress(path, st, addressRenameText)
+	if held := a.up.Store().Snapshot(); (held.Name != "" && held.Name != name) || strings.HasSuffix(current, "."+ddns.Zone) {
+		return a.refuse(l, addressRenameText)
 	}
 	serverID := ""
-	if up.ServerID != nil {
-		serverID = up.ServerID()
+	if a.up.ServerID != nil {
+		serverID = a.up.ServerID()
 	}
-	err := up.Choose(ctx, name, serverID)
+	var chooseErr error
+	err := a.act(l.gen, func() error {
+		chooseErr = a.up.Choose(ctx, name, serverID)
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
 	var serviceErr *ddns.ServiceError
 	switch {
-	case errors.As(err, &serviceErr) && serviceErr.Code == "account-required":
-		return waitAddress(st, AddressPending{
+	case errors.As(chooseErr, &serviceErr) && serviceErr.Code == "account-required":
+		return a.wait(l, AddressPending{
 			Address:     fqdn,
 			Reason:      fqdn + " is waiting for approval in your HyperDrop account.",
-			ApprovalURL: liveApprovalURL(up),
-		}), nil
-	case errors.Is(err, ddns.ErrNameTaken):
-		return refuseAddress(path, st, fqdn+" is taken. Choose another name.")
-	case errors.Is(err, ddns.ErrNameRefused):
-		return refuseAddress(path, st, fqdn+" is not a name HyperDrop gives out. Choose another name.")
-	case err != nil:
-		return waitAddress(st, AddressPending{Address: fqdn, Reason: sentence(fqdn+" could not be claimed yet: ", err)}), err
+			ApprovalURL: liveApprovalURL(a.up),
+		}, nil)
+	case errors.Is(chooseErr, ddns.ErrNameTaken):
+		return a.refuse(l, fqdn+" is taken. Choose another name.")
+	case errors.Is(chooseErr, ddns.ErrNameRefused):
+		return a.refuse(l, fqdn+" is not a name HyperDrop gives out. Choose another name.")
+	case chooseErr != nil:
+		return a.wait(l, AddressPending{Address: fqdn, Reason: sentence(fqdn+" could not be claimed yet: ", chooseErr)}, chooseErr)
 	}
-	if dom.Current() == fqdn {
-		return finishAddress(path, st)
+	if a.dom.Current() == fqdn {
+		return a.finish(l)
 	}
 	// A name this server already holds and publishes, beside an own domain,
-	// is adopted as it is at boot.
-	if held := up.Store().Snapshot(); held.Name == name && !held.Pending && held.LastUpdate != 0 && held.LastError == "" {
-		if err := dom.Adopt(fqdn); err != nil {
-			return waitAddress(st, AddressPending{Address: fqdn, Reason: sentence(fqdn+" could not be set up yet: ", err)}), err
+	// is adopted as it is at boot, under the updater's lock like any domain
+	// change.
+	if held := a.up.Store().Snapshot(); held.Name == name && !held.Pending && held.LastUpdate != 0 && held.LastError == "" {
+		err := a.act(l.gen, func() error {
+			if err := a.up.ChangeDomain(ctx, func() error { return a.dom.Adopt(fqdn) }); err != nil {
+				return err
+			}
+			log.Printf("address request: switched to %s", fqdn)
+			return nil
+		})
+		if errors.Is(err, errAddressSuperseded) {
+			return false, err
 		}
-		log.Printf("address request: switched to %s", fqdn)
-		return finishAddress(path, st)
+		if err != nil {
+			return a.wait(l, AddressPending{Address: fqdn, Reason: sentence(fqdn+" could not be set up yet: ", err)}, err)
+		}
+		return a.finish(l)
 	}
-	return waitAddress(st, AddressPending{Address: fqdn, Reason: fqdn + " is not published yet."}), nil
+	return a.wait(l, AddressPending{Address: fqdn, Reason: fqdn + " is not published yet."}, nil)
 }
 
 // liveApprovalURL is the approval link of the free name waiting for
@@ -251,15 +376,17 @@ func liveApprovalURL(up *ddns.Updater) string {
 	return s.Enrollment.ApprovalURL
 }
 
-// syncAddressApproval copies the live approval link into a waiting free-name
+// syncApproval copies the live approval link into a waiting free-name
 // request's status: the updater's own retries renew it between attempts.
-func syncAddressApproval(up *ddns.Updater, st *statusWriter) {
-	s := up.Store().Snapshot()
+func (a *addressRequests) syncApproval() {
+	s := a.up.Store().Snapshot()
 	if !s.Pending {
 		return
 	}
-	link := liveApprovalURL(up)
-	st.Update(func(status *Status) {
+	link := liveApprovalURL(a.up)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.st.Update(func(status *Status) {
 		p := status.AddressPending
 		if p == nil || p.Address != ddns.FQDN(s.Name) || p.ApprovalURL == link {
 			return
@@ -270,13 +397,17 @@ func syncAddressApproval(up *ddns.Updater, st *statusWriter) {
 	})
 }
 
-// watchAddressRequest attempts the request at path until it is done or ctx
-// ends: again every retry, and sooner when the waiting address has become
-// the current one (the updater adopts an approved free name on its own).
-// Every refresh it renews the status file's approval link.
-func watchAddressRequest(ctx context.Context, path string, dom *domain.Manager, up *ddns.Updater, st *statusWriter, retry, refresh time.Duration) {
+// watch attempts the request until it is done or ctx ends: again every
+// retry, at once when an app change replaced what it read, and sooner when
+// the waiting address has become the current one (the updater adopts an
+// approved free name on its own). Every refresh it renews the status file's
+// approval link.
+func (a *addressRequests) watch(ctx context.Context, retry, refresh time.Duration) {
 	for {
-		done, err := applyAddressRequest(ctx, path, dom, up, st)
+		done, err := a.apply(ctx)
+		if errors.Is(err, errAddressSuperseded) {
+			continue
+		}
 		if err != nil && ctx.Err() == nil {
 			log.Printf("address request: %v", err)
 		}
@@ -290,46 +421,80 @@ func watchAddressRequest(ctx context.Context, path string, dom *domain.Manager, 
 				return
 			case <-time.After(refresh):
 			}
-			syncAddressApproval(up, st)
-			if p := st.Current().AddressPending; p != nil && p.Address == dom.Current() {
+			a.syncApproval()
+			if p := a.st.Current().AddressPending; p != nil && p.Address == a.dom.Current() {
 				break wait
 			}
 		}
 	}
 }
 
-// waitAddress records p as the request's reason for waiting, logging it
-// when it changes, and answers false: not done.
-func waitAddress(st *statusWriter, p AddressPending) bool {
-	if cur := st.Current().AddressPending; cur == nil || cur.Address != p.Address || cur.Reason != p.Reason {
-		log.Printf("address request: waiting to switch to %s: %s", p.Address, p.Reason)
+// wait records p as the request's reason for waiting, logging it when it
+// changes, and answers not done with err.
+func (a *addressRequests) wait(l loadedAddressRequest, p AddressPending, err error) (bool, error) {
+	if actErr := a.act(l.gen, func() error {
+		if cur := a.st.Current().AddressPending; cur == nil || cur.Address != p.Address || cur.Reason != p.Reason {
+			log.Printf("address request: waiting to switch to %s: %s", p.Address, p.Reason)
+		}
+		a.st.Update(func(s *Status) { s.AddressPending = &p })
+		return nil
+	}); actErr != nil {
+		return false, actErr
 	}
-	st.Update(func(s *Status) { s.AddressPending = &p })
-	return false
+	return false, err
 }
 
-// finishAddress deletes the carried-out request and clears its status.
-func finishAddress(path string, st *statusWriter) (bool, error) {
-	st.Update(func(s *Status) { s.AddressPending = nil })
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return true, err
-	}
-	return true, nil
-}
-
-// refuseAddress deletes a request the server will not carry out and records
-// why as the status file's lastError.
-func refuseAddress(path string, st *statusWriter, reason string) (bool, error) {
-	log.Printf("address request: refused: %s", reason)
-	st.Update(func(s *Status) {
-		s.AddressPending = nil
-		s.LastError = reason
-		s.At = time.Now().Unix()
+// finish deletes the carried-out request and clears its status.
+func (a *addressRequests) finish(l loadedAddressRequest) (bool, error) {
+	err := a.act(l.gen, func() error {
+		a.st.Update(func(s *Status) { s.AddressPending = nil })
+		return a.removeLoaded(l)
 	})
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return true, err
+	if errors.Is(err, errAddressSuperseded) {
+		return false, err
 	}
-	return true, nil
+	return true, err
+}
+
+// refuse deletes a request the server will not carry out and records why as
+// the status file's lastError.
+func (a *addressRequests) refuse(l loadedAddressRequest, reason string) (bool, error) {
+	err := a.act(l.gen, func() error {
+		log.Printf("address request: refused: %s", reason)
+		a.st.Update(func(s *Status) {
+			s.AddressPending = nil
+			s.LastError = reason
+			s.At = time.Now().Unix()
+		})
+		return a.removeLoaded(l)
+	})
+	if errors.Is(err, errAddressSuperseded) {
+		return false, err
+	}
+	return true, err
+}
+
+// removeLoaded removes the request file only while it is still the file l
+// was read from (the same inode, unmodified): a request written since is
+// the next one to carry out.
+func (a *addressRequests) removeLoaded(l loadedAddressRequest) error {
+	if l.info == nil {
+		return nil
+	}
+	now, err := os.Lstat(a.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(now, l.info) || !now.ModTime().Equal(l.info.ModTime()) {
+		return nil
+	}
+	if err := os.Remove(a.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // sentence is prefix followed by err's text, ending in one full stop.
