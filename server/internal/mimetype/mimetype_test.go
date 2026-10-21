@@ -1,6 +1,8 @@
 package mimetype
 
 import (
+	"bytes"
+	"mime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,5 +170,64 @@ func TestGalleryPlayableRefusesTypesViewableAccepts(t *testing.T) {
 		if GalleryPlayable(mt) {
 			t.Errorf("GalleryPlayable(%q) must refuse what only Viewable accepts", mt)
 		}
+	}
+}
+
+// detectBytes is Detect over content written to a file named name.
+func detectBytes(t *testing.T, name string, content []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got := Detect(f, name)
+	if pos, _ := f.Seek(0, 1); pos != 0 {
+		t.Fatalf("%s: position %d after Detect, want 0", name, pos)
+	}
+	return got
+}
+
+// An extension mapped to an XML or JSON type is believed only for content
+// that is text: Debian's mime table maps .pkg, a macOS installer, to an
+// +xml type, and that installer must not get a View link. Text in those
+// types, and every other type, keeps what its extension says.
+func TestAStructuredTextTypeNeedsTextContent(t *testing.T) {
+	if err := mime.AddExtensionType(".pkg", "application/vnd.apple.installer+xml"); err != nil {
+		t.Fatal(err)
+	}
+	installer := append([]byte("xar!\x00\x1c\x00\x01"), bytes.Repeat([]byte{0x78, 0xda, 0x00, 0x9c}, 200)...)
+	if got := detectBytes(t, "Setup.pkg", installer); got != "application/octet-stream" || Viewable(got) {
+		t.Errorf("binary .pkg = %q (viewable %v), want application/octet-stream, not viewable", got, Viewable(got))
+	}
+	xmlPkg := []byte(`<?xml version="1.0"?><installer-gui-script/>`)
+	if got := detectBytes(t, "dist.pkg", xmlPkg); got != "application/vnd.apple.installer+xml" {
+		t.Errorf("XML .pkg = %q, want its mapped type", got)
+	}
+	if got := detectBytes(t, "data.json", []byte{0x7b, 0x00, 0x01, 0x7d}); got != "application/octet-stream" {
+		t.Errorf("binary .json = %q, want application/octet-stream", got)
+	}
+	// A multi-byte character cut by the 512-byte window is still text.
+	cut := append(bytes.Repeat([]byte("a"), 511), []byte("é")...)
+	if got := detectBytes(t, "big.json", cut); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("UTF-8 .json cut mid-character = %q, want application/json", got)
+	}
+	utf16 := []byte{0xFF, 0xFE, '<', 0, 'a', 0, '/', 0, '>', 0}
+	if got := detectBytes(t, "doc.xml", utf16); !strings.Contains(got, "xml") {
+		t.Errorf("UTF-16 .xml = %q, want an XML type", got)
+	}
+	if got := detectBytes(t, "empty.xml", nil); !strings.Contains(got, "xml") {
+		t.Errorf("empty .xml = %q, want an XML type", got)
+	}
+	// Every other type is decided by its extension, whatever the bytes.
+	if got := detectBytes(t, "f.pdf", []byte{0, 1, 2, 3}); got != "application/pdf" {
+		t.Errorf("binary .pdf = %q, want application/pdf", got)
+	}
+	if got := detectBytes(t, "f.png", []byte{0, 1, 2, 3}); got != "image/png" {
+		t.Errorf("binary .png = %q, want image/png", got)
 	}
 }

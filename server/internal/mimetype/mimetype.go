@@ -4,27 +4,89 @@
 package mimetype
 
 import (
+	"bytes"
 	"io"
 	"mime"
 	"net/http"
 	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 // Detect resolves by extension first, sniffing content only as fallback.
-// The reader's position is restored to the start.
+// An extension that names a structured text type is confirmed against the
+// content (Confirm). The reader's position is restored to the start.
 func Detect(f io.ReadSeeker, name string) string {
 	if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
-		return ct
+		return Confirm(f, ct)
 	}
-	buf := make([]byte, 512)
-	n, _ := f.Read(buf)
-	f.Seek(0, 0)
+	buf := make([]byte, sniffLen)
+	n, _ := io.ReadFull(f, buf)
+	f.Seek(0, io.SeekStart)
 	ct := http.DetectContentType(buf[:n])
 	if strings.HasPrefix(ct, "text/plain") {
 		return "text/plain; charset=utf-8"
 	}
 	return ct
+}
+
+// sniffLen is how much of a file the content checks read, the prefix
+// http.DetectContentType considers.
+const sniffLen = 512
+
+// Confirm answers mimeType, or application/octet-stream when mimeType is an
+// XML or JSON type (application/xml, application/json, text/xml, any +xml or
+// +json) and the file's first 512 bytes are not text. A name alone decides
+// those types, and a mime table can map an extension that also names a binary
+// format to one of them (Debian's maps .pkg, a macOS installer, to
+// application/vnd.apple.installer+xml): served inline, such a file is an XML
+// parse error where a download was meant. Text is UTF-8 (ASCII included)
+// with no NUL byte, or anything after a UTF-16 byte order mark. Every other
+// type is answered unread. The reader's position is restored to the start.
+func Confirm(f io.ReadSeeker, mimeType string) string {
+	if !structuredText(mimeType) {
+		return mimeType
+	}
+	buf := make([]byte, sniffLen)
+	n, _ := io.ReadFull(f, buf)
+	f.Seek(0, io.SeekStart)
+	if !looksLikeText(buf[:n], n == sniffLen) {
+		return "application/octet-stream"
+	}
+	return mimeType
+}
+
+// structuredText reports whether a type is one Confirm checks.
+func structuredText(mimeType string) bool {
+	mt := BaseType(mimeType)
+	switch mt {
+	case "application/xml", "application/json", "text/xml":
+		return true
+	}
+	return strings.HasSuffix(mt, "+xml") || strings.HasSuffix(mt, "+json")
+}
+
+// looksLikeText is Confirm's test of a file's first bytes. cut says the
+// prefix may end inside a multi-byte character, which is then not held
+// against it.
+func looksLikeText(b []byte, cut bool) bool {
+	if len(b) >= 2 && (b[0] == 0xFE && b[1] == 0xFF || b[0] == 0xFF && b[1] == 0xFE) {
+		return true
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	if cut {
+		// Drop an incomplete last character, at most three bytes long.
+		last := len(b) - 1
+		for last > 0 && len(b)-last < utf8.UTFMax && !utf8.RuneStart(b[last]) {
+			last--
+		}
+		if !utf8.FullRune(b[last:]) {
+			b = b[:last]
+		}
+	}
+	return utf8.Valid(b)
 }
 
 // ByName guesses a MIME type from the filename's extension alone, for

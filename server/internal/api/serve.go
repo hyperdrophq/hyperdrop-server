@@ -30,8 +30,15 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 	defer rs.Close()
 	name := path.Base(f.Path)
 	mimeType, sha256 := f.Mime, f.SHA256
-	if mimeType == "" {
+	switch {
+	case mimeType == "":
 		mimeType = mimetype.Detect(rs, name)
+	case f.Linked:
+		// A linked entry's type is its name's, never sniffed by the walk;
+		// the bytes are open here, so an XML or JSON name over binary
+		// content is caught before it is served inline as one.
+		mimeType = mimetype.Confirm(rs, mimeType)
+		inline = inline && mimetype.Viewable(mimeType)
 	}
 	sandboxDocument(w, mimeType)
 	// An `hev1` HEVC movie is rewritten to `hvc1` on the way out of the

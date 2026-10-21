@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -86,5 +88,33 @@ func TestViewRouteAttachmentForNonViewable(t *testing.T) {
 	}
 	if d := get(bin["slug"].(string)); !strings.HasPrefix(d, "attachment") {
 		t.Errorf("non-viewable disposition = %q, want attachment", d)
+	}
+}
+
+// A name that maps to a JSON or XML type over binary content is neither
+// viewable nor served inline as that type, stored or linked; the same name
+// over text keeps its type.
+func TestABinaryFileUnderAStructuredTextNameIsNotViewable(t *testing.T) {
+	binary := "{\x00\x01\x02\xff}"
+	h := newTestAPI(t)
+	id := createShare(t, h, "mixed")
+	if echo := uploadEcho(t, h, id, "blob.json", binary); echo["viewable"] != false {
+		t.Errorf("binary .json upload viewable = %v, want false", echo["viewable"])
+	}
+	if echo := uploadEcho(t, h, id, "data.json", `{"a":1}`); echo["viewable"] != true {
+		t.Errorf("JSON .json upload viewable = %v, want true", echo["viewable"])
+	}
+
+	lh, b, vol := linkedTestAPI(t)
+	if err := os.WriteFile(filepath.Join(vol, "photo", "2024", "blob.json"), []byte(binary), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lid := linkedShare(t, b, "photo/2024")
+	e := linkedEntry(t, lh, lid, "blob.json")
+	rec := doReq(t, lh, "GET", "/view/"+lid+"/"+e.Slug, "", "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/octet-stream" ||
+		!strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("linked binary .json /view = %d %q %q, want an octet-stream attachment", rec.Code,
+			rec.Header().Get("Content-Type"), rec.Header().Get("Content-Disposition"))
 	}
 }
