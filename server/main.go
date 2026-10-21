@@ -48,6 +48,7 @@ import (
 
 	"github.com/caddyserver/certmagic"
 
+	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/certpair"
 	"hyperdrop/server/internal/ddns"
@@ -623,6 +624,11 @@ func main() {
 			// not whoever can write the staging directory, decide what runs
 			// as root.
 			os.Exit(runVerifyUpdate(os.Args[2:]))
+		case "dsmpage":
+			// The CGI behind the package's page in DSM 7's main menu
+			// (ui/index.cgi execs it once per request). It never opens the
+			// data volume, so it answers while the server is stopped.
+			os.Exit(dsmpage.Serve())
 		case "version", "--version", "-version":
 			// The over-the-air update installer runs this against a STAGED
 			// binary before it replaces a working one, so "does this file

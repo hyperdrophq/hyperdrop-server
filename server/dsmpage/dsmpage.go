@@ -1,0 +1,190 @@
+// Package dsmpage is HyperDrop's page in DSM 7's main menu: a CGI program
+// (`hyperdrop-server dsmpage`, run by the package's ui/index.cgi) that DSM's
+// own web server runs once per request, as the package user, on DSM's
+// origin. It serves the page and a small JSON API to DSM administrators.
+//
+// The process is short-lived and serves one request: it opens no data
+// volume, binds nothing and reads no HYPERDROP_DATA.
+package dsmpage
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/cgi"
+	"os"
+	"strings"
+)
+
+// ScriptPath is the address DSM serves the CGI at, the url in the package's
+// ui/config. The page loads its assets and calls its API under it.
+const ScriptPath = "/webman/3rdparty/hyperdrop/index.cgi"
+
+//go:embed assets
+var assets embed.FS
+
+// assetTypes are the files under /assets/ and their content types. The
+// page itself (assets/index.html) is served only at "/".
+var assetTypes = map[string]string{
+	"page.js":  "text/javascript; charset=utf-8",
+	"page.css": "text/css; charset=utf-8",
+}
+
+// csp allows the page its own scripts, styles, images and API calls and
+// nothing else: no inline code, no other origin, no framing by another site.
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
+	"connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+
+// Deps are the DSM programs the page runs. A nil field takes the real one.
+type Deps struct {
+	// Environ is the CGI request's environment (os.Environ).
+	Environ func() []string
+	// Authenticate answers the DSM user signed in to the request whose
+	// environment it is given (authenticate.cgi), or "" for none.
+	Authenticate func(ctx context.Context, env []string) (string, error)
+	// Groups answers the DSM groups a user belongs to (id -Gn).
+	Groups func(ctx context.Context, user string) ([]string, error)
+}
+
+// apiHandler serves one API route for the DSM administrator user.
+type apiHandler func(w http.ResponseWriter, r *http.Request, user string)
+
+type apiRoute struct {
+	method string
+	serve  apiHandler
+}
+
+type page struct {
+	deps Deps
+	api  map[string]apiRoute
+}
+
+// New returns the page's handler, routing on the request's URL path, which
+// is the CGI's PATH_INFO ("/" for the page itself).
+func New(d Deps) http.Handler {
+	if d.Environ == nil {
+		d.Environ = os.Environ
+	}
+	if d.Authenticate == nil {
+		d.Authenticate = func(ctx context.Context, env []string) (string, error) {
+			return runAuthenticate(ctx, authenticateCGI, env)
+		}
+	}
+	if d.Groups == nil {
+		d.Groups = func(ctx context.Context, user string) ([]string, error) {
+			return runGroups(ctx, idProgram(), user)
+		}
+	}
+	p := &page{deps: d}
+	p.api = map[string]apiRoute{
+		"/api/state":        {http.MethodGet, notBuilt},
+		"/api/settings":     {http.MethodPost, notBuilt},
+		"/api/rescue":       {http.MethodPost, notBuilt},
+		"/api/storage":      {http.MethodGet, notBuilt},
+		"/api/storage/move": {http.MethodPost, notBuilt},
+	}
+	return p
+}
+
+// Serve answers the one CGI request in this process's environment and
+// returns the exit code.
+func Serve() int {
+	if err := cgi.Serve(onPathInfo(New(Deps{}), os.Getenv)); err != nil {
+		fmt.Fprintf(os.Stderr, "dsmpage: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// onPathInfo routes a CGI request on PATH_INFO, the part of the address
+// after ScriptPath, which net/http/cgi leaves inside the full URL path.
+func onPathInfo(h http.Handler, getenv func(string) string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = getenv("PATH_INFO")
+		if r2.URL.Path == "" {
+			r2.URL.Path = "/"
+		}
+		r2.URL.RawPath = ""
+		h.ServeHTTP(w, r2)
+	})
+}
+
+// ServeHTTP serves the page and its assets to anyone, since they carry no
+// data and the browser loads them without DSM's token header, and every
+// /api/ route only after requireDSMAdmin, which runs before the route or
+// method is even looked at.
+func (p *page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", csp)
+	h.Set("Referrer-Policy", "no-referrer")
+
+	path := r.URL.Path
+	if strings.HasPrefix(path, "/api/") {
+		user, code, err := p.requireDSMAdmin(r)
+		if err != nil {
+			writeError(w, code, err.Error())
+			return
+		}
+		rt, ok := p.api[path]
+		if !ok {
+			writeError(w, http.StatusNotFound, "No such request.")
+			return
+		}
+		if r.Method != rt.method {
+			h.Set("Allow", rt.method)
+			writeError(w, http.StatusMethodNotAllowed, "Wrong method for this request.")
+			return
+		}
+		rt.serve(w, r, user)
+		return
+	}
+
+	name, ctype := "", ""
+	switch {
+	case path == "/":
+		name, ctype = "index.html", "text/html; charset=utf-8"
+	case strings.HasPrefix(path, "/assets/"):
+		name = strings.TrimPrefix(path, "/assets/")
+		ctype = assetTypes[name]
+	}
+	if ctype == "" {
+		http.Error(w, "Not found.", http.StatusNotFound)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		h.Set("Allow", "GET, HEAD")
+		http.Error(w, "Method not allowed.", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := assets.ReadFile("assets/" + name)
+	if err != nil {
+		http.Error(w, "Not found.", http.StatusNotFound)
+		return
+	}
+	h.Set("Content-Type", ctype)
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		w.Write(body)
+	}
+}
+
+func notBuilt(w http.ResponseWriter, r *http.Request, user string) {
+	writeError(w, http.StatusNotImplemented, "not built yet")
+}
+
+// writeJSON answers v as JSON with the status code.
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// writeError answers {"error": msg}, msg being one sentence the page shows.
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
