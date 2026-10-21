@@ -1172,15 +1172,10 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := reqUser(r)
-	// Rate-limited per account, admin exempt (they own the box). Quotas cap
-	// how much a guest can STORE; this caps how fast they can create.
-	if !u.IsAdmin() && h.limits.create != nil {
-		if retry, ok := h.limits.create.allow(u.Username, time.Now()); !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Round(time.Second)/time.Second)))
-			writeErrorCode(w, http.StatusTooManyRequests, "rate-limited",
-				"too many shares created just now, wait a moment and try again")
-			return
-		}
+	// Quotas cap how much a guest can STORE; this caps how fast they can
+	// create.
+	if !h.allowCreate(w, u) {
+		return
 	}
 	opts := metadb.CreateOptions{Name: req.Name, Owner: u.Username, Folder: req.Folder,
 		Entry:   req.Entry,
