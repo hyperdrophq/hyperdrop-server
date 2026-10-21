@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"hyperdrop/server/internal/metadb/prevrelease"
 	"hyperdrop/server/internal/volsecret"
 )
 
@@ -140,17 +139,18 @@ func TestASealedSecretMovedToAnotherAccountDoesNotOpen(t *testing.T) {
 	}
 }
 
-// A volume the previous release enrolled holds plaintext secrets. OpenAsIs
-// leaves them; the serving open seals every one, confirmed and pending, in
-// place, a second serving open changes nothing, and no byte of the
-// database keeps a plaintext secret.
+// A volume a 1.4.0 or older server enrolled holds plaintext secrets; the
+// test writes them into the rows directly. OpenAsIs leaves them; the serving
+// open seals every one, confirmed and pending, in place, a second serving
+// open changes nothing, and no byte of the database keeps a plaintext
+// secret.
 func TestTheServingOpenSealsPlaintextSecrets(t *testing.T) {
 	dir := t.TempDir()
-	prev, err := prevrelease.Open(dir)
+	db0, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := prev.EnsureAdmin("root", "pw-root"); err != nil {
+	if err := db0.EnsureAdmin("root", "pw-root"); err != nil {
 		t.Fatal(err)
 	}
 	// Enough enrolled accounts that the users table spans several pages and
@@ -159,28 +159,39 @@ func TestTheServingOpenSealsPlaintextSecrets(t *testing.T) {
 	secrets := map[string]string{}
 	for i := range enrolled {
 		name := fmt.Sprintf("user%03d", i)
-		if _, err := prev.CreateUser(name, "pw", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+		if _, err := db0.CreateUser(name, "pw", RoleUser, Settings{}); err != nil {
 			t.Fatal(err)
 		}
-		s, err := prev.StartTOTP(name)
+		s, err := db0.StartTOTP(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := prev.ConfirmTOTP(name, codeAt(t, s, at), at); err != nil {
+		if _, err := db0.ConfirmTOTP(name, codeAt(t, s, at), at); err != nil {
 			t.Fatal(err)
 		}
 		secrets[name] = s
 	}
-	if _, err := prev.CreateUser("pending", "pw", prevrelease.RoleUser, prevrelease.Settings{}); err != nil {
+	if _, err := db0.CreateUser("pending", "pw", RoleUser, Settings{}); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := prev.StartTOTP("pending")
+	pending, err := db0.StartTOTP("pending")
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev.Close()
+	db0.Close()
+	raw := rawDB(t, dir)
+	plain := map[string]string{"pending": pending}
+	for name, s := range secrets {
+		plain[name] = s
+	}
+	for name, s := range plain {
+		if _, err := raw.Exec(`UPDATE users SET totp_secret = ? WHERE username = ?`, s, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
 	if storedTOTP(t, dir, "user000") != secrets["user000"] {
-		t.Fatal("the previous release does not store the secret in plaintext; this test proves nothing")
+		t.Fatal("the row does not hold the secret in plaintext; this test proves nothing")
 	}
 
 	op, err := OpenAsIs(dir)
@@ -221,7 +232,7 @@ func TestTheServingOpenSealsPlaintextSecrets(t *testing.T) {
 		t.Fatalf("sign-in with a sealed secret: %v", err)
 	}
 	if _, err := db.ConfirmTOTP("pending", codeAt(t, pending, later), later); err != nil {
-		t.Fatalf("finishing an enrolment the previous release started: %v", err)
+		t.Fatalf("finishing an enrolment started before the seal: %v", err)
 	}
 	db.Close()
 	if bytes.Contains(volumeBytes(t, dir), []byte(secrets["user001"])) {

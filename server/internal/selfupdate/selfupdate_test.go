@@ -272,6 +272,27 @@ func TestANewerReleaseRetriesAfterAFailure(t *testing.T) {
 	}
 }
 
+// A failure recorded for a release the manifest no longer offers (one above
+// everything it lists) holds back nothing: the newest listed release is
+// installed and the box reports no failure.
+func TestAFailureOfAReleaseNoLongerOfferedHoldsNothingBack(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	raw := r.publish("1.1.1", "2026-11-02", releaseKey)
+	c := r.checker()
+	if err := c.save(keyFailed, Failure{Version: "1.4.0", At: r.now, Reason: "disk full."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.staged) != 1 || !bytes.Equal(r.staged[0], raw) {
+		t.Fatal("the newest listed release was not staged")
+	}
+	if f := c.Facts(); f.SelfUpdate != updatenotice.On || f.Failed != nil {
+		t.Fatalf("a failure of a release the manifest no longer lists is still reported: %+v", f)
+	}
+}
+
 func TestAnUnreachableSiteIsNotAFailure(t *testing.T) {
 	r := newRig(t, "1.1.0")
 	r.site.setDown("*")

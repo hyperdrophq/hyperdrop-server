@@ -1,8 +1,6 @@
 package metadb
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"testing"
 	"time"
 )
@@ -24,12 +22,6 @@ func (db *DB) writeCount() int64 { return db.writes.Load() }
 
 // at is a fixed instant tests use so stored times compare exactly.
 var at = time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
-
-// hashOf is the SHA-256 of a body, as a file row carries it.
-func hashOf(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
-}
 
 // fileSlug answers the slug a share minted for one of its paths.
 func fileSlug(t *testing.T, db *DB, id, path string) string {

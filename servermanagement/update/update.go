@@ -79,19 +79,18 @@ func Newer(candidate, current string) bool {
 }
 
 // NewerRelease reports whether the release at version and build is newer
-// than the one at current and currentBuild: a later version (Newer), or the
-// same version with a higher build, since a release may move its build
-// alone. A version failing to parse answers false.
+// than the one at current and currentBuild: a higher build, the number every
+// release moves up by one and never back, whatever its version says. A
+// version failing to parse answers false, so a build with no release
+// version is offered nothing.
 func NewerRelease(version string, build int, current string, currentBuild int) bool {
-	if Newer(version, current) {
-		return true
-	}
-	c, ok := parseVersion(version)
-	if !ok {
+	if _, ok := parseVersion(version); !ok {
 		return false
 	}
-	b, ok := parseVersion(current)
-	return ok && c == b && build > currentBuild
+	if _, ok := parseVersion(current); !ok {
+		return false
+	}
+	return build > currentBuild
 }
 
 func parseVersion(v string) ([3]int, bool) {
