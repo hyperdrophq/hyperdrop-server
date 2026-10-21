@@ -2,16 +2,24 @@
 
 ## Reporting a vulnerability
 
-Please report a vulnerability privately to **support@gethyperdrop.com** with "security" in the
-subject, not in a public issue. Include what an attacker needs (an account? a share link?
-nothing?), the request that shows it, and what they gain. Reporters are credited in the release
-notes unless they prefer not to be named.
+Please report a vulnerability privately, never in a public issue, in either of two ways:
+
+- through GitHub's private vulnerability reporting: the **Security** tab of
+  [github.com/hyperdrophq/hyperdrop-server](https://github.com/hyperdrophq/hyperdrop-server), then
+  **Report a vulnerability**
+  ([direct link](https://github.com/hyperdrophq/hyperdrop-server/security/advisories/new));
+- by email to **security@gethyperdrop.com**.
+
+Include what an attacker needs (an account? a share link? nothing?), the request that shows it,
+and what they gain. Reporters are credited in the release notes unless they prefer not to be
+named.
 
 ## Supported versions
 
-Only the newest release receives fixes. Servers update themselves (see README, "Release check"),
-so a fix reaches a Linux server that installs its own updates within about a day of its release; a
-Synology package is updated through Package Center.
+Only the newest release receives fixes. Official builds update themselves (see README, "Release
+check"), so a fix reaches a Linux server that installs its own updates within about a day of its
+release; a Synology package is updated through Package Center, and a build of your own by
+whoever built it.
 
 ## How releases are trusted
 
