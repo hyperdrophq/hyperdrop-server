@@ -17,11 +17,12 @@ BIN="$TARGET/bin/hyperdrop-server"
 # pid, so the file can name a dead process while the real server keeps running
 # and holding the port. An upgrade replaces the binary under a running
 # process, and /proc then reports its path with a " (deleted)" suffix.
-# The same binary also runs the DSM page (`dsmpage`) and its Save worker
-# (`dsmpage-apply`, which runs this script): a process whose first argument
-# names either is not the server. Nor is one whose command line is empty or
-# unreadable: it has exited since its exe was read, as a live server's
-# command line always holds its program name.
+# The server is started with no argument, and the same binary also runs the
+# DSM page (`dsmpage`), its Save worker (`dsmpage-apply`, which runs this
+# script) and the operator subcommands (`admins`, `resetadmin`, ...): a
+# process with any argument is not the server. Nor is one whose command line
+# is empty or unreadable: it has exited since its exe was read, as a live
+# server's command line always holds its program name.
 server_pids() {
     target=$(readlink -f "$BIN" 2>/dev/null || echo "$BIN")
     for entry in /proc/[0-9]*; do
@@ -30,13 +31,43 @@ server_pids() {
             "$target")
                 args=$(tr '\000' '\n' < "$entry/cmdline" 2>/dev/null)
                 [ -n "$args" ] || continue
-                case "$(printf '%s\n' "$args" | sed -n 2p)" in
-                    dsmpage | dsmpage-apply) ;;
-                    *) echo "${entry#/proc/}" ;;
-                esac
+                [ -z "$(printf '%s\n' "$args" | sed -n 2p)" ] && echo "${entry#/proc/}"
                 ;;
         esac
     done
+}
+
+# alive PID answers 0 while PID runs. kill -0 also reaches a child that has
+# exited and not been reaped; its command line on Linux is empty.
+alive() {
+    kill -0 "$1" 2>/dev/null || return 1
+    [ ! -d /proc/self ] || [ -n "$(tr -d '\000' < "/proc/$1/cmdline" 2>/dev/null)" ]
+}
+
+# start_failed SINCE ends a start whose server exited at once. The reason is
+# the lastError the server left in the status file at or after SINCE (a
+# failed bind), else a pointer to its log. It goes to SYNOPKG_TEMP_LOGFILE,
+# which Package Center shows, only when that is a plain file or absent: a
+# link there is never followed.
+start_failed() {
+    reason=""
+    if [ -f "$VAR/status.json" ]; then
+        st=$(cat "$VAR/status.json" 2>/dev/null)
+        at=$(printf '%s\n' "$st" | sed -n 's/.*"at":\([0-9][0-9]*\).*/\1/p')
+        if [ -n "$at" ] && [ "$at" -ge "$1" ]; then
+            reason=$(printf '%s\n' "$st" | sed -n 's/.*"lastError":"\([^"]*\)".*/\1/p')
+        fi
+    fi
+    [ -n "$reason" ] || reason="HyperDrop stopped as soon as it started. Its log is $DATA/logs/server.log."
+    printf '%s\n' "$reason" >&2
+    if [ -n "$SYNOPKG_TEMP_LOGFILE" ]; then
+        if plain_file "$SYNOPKG_TEMP_LOGFILE"; then
+            printf '%s\n' "$reason" > "$SYNOPKG_TEMP_LOGFILE"
+        elif [ ! -e "$SYNOPKG_TEMP_LOGFILE" ] && [ ! -L "$SYNOPKG_TEMP_LOGFILE" ]; then
+            (set -C && printf '%s\n' "$reason" > "$SYNOPKG_TEMP_LOGFILE") 2>/dev/null
+        fi
+    fi
+    exit 1
 }
 
 # refuse_start records why the server was not started where the app reads it
@@ -152,8 +183,20 @@ start)
     else
         rm -f "$USER_SEED"
     fi
+    # A server that cannot start (a port in use, a bad conf) exits within
+    # its first seconds, so the start is judged after watching it for up to
+    # HYPERDROP_TEST_START_WAIT seconds (5; the test seam). One still running
+    # then is a start that succeeded.
+    since=$(date +%s)
     "$BIN" >> "$LOG" 2>&1 &
-    echo $! > "$PID"
+    pid=$!
+    echo "$pid" > "$PID"
+    n=0
+    while [ "$n" -lt "${HYPERDROP_TEST_START_WAIT:-5}" ]; do
+        sleep 1
+        n=$((n+1))
+        alive "$pid" || start_failed "$since"
+    done
     exit 0
     ;;
 stop)
@@ -162,8 +205,8 @@ stop)
     # records the pid of "$BIN" itself). The pid file alone is not trusted:
     # it can be stale, and a recycled pid may belong to an unrelated process.
     # No server may survive a stop, or the next start cannot bind the port.
-    # The DSM page's CGI and its Save worker run this binary too and are not
-    # servers: they keep running.
+    # The DSM page's CGI, its Save worker and the operator subcommands run
+    # this binary too and are not servers: they keep running.
     for pid in $(server_pids); do
         kill "$pid" 2>/dev/null
     done

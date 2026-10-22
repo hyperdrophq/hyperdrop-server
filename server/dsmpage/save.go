@@ -682,7 +682,8 @@ func newScriptService(p *page) *scriptService {
 }
 
 // Stop waits up to the script's own 30 seconds and its kill, Start for the
-// script alone: the server it starts runs on in the background.
+// script alone, which watches the server it starts for its first seconds
+// and fails when it exits; the server runs on in the background.
 func (s *scriptService) Stop() error  { return s.run("stop", 90*time.Second) }
 func (s *scriptService) Start() error { return s.run("start", 60*time.Second) }
 

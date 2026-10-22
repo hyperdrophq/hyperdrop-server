@@ -263,6 +263,20 @@ func TestSaveStartRefusedWithoutAReason(t *testing.T) {
 	}
 }
 
+// The start script fails a start whose server exited at once, after the
+// server recorded why: the change is undone with the server's reason.
+func TestSaveStartRefusedWithTheServersReason(t *testing.T) {
+	r := newSaveRig(t, freeConf)
+	r.svc.starts = []startOutcome{{err: errors.New("exit status 1"), lastError: "Port 8443 is already in use by another app."}, {runs: true, healthy: true}}
+	res := r.save(newPorts)
+	if res.State != "undone" || res.Reason != "Port 8443 is already in use by another app." {
+		t.Fatalf("result %+v", res)
+	}
+	if !slices.Equal(r.svc.calls, []string{"stop", "start", "stop", "start"}) {
+		t.Fatalf("calls %v", r.svc.calls)
+	}
+}
+
 // A reason in the status file from before this start is not this start's.
 func TestSaveIgnoresAnOlderLastError(t *testing.T) {
 	r := newSaveRig(t, freeConf)
@@ -849,6 +863,13 @@ func TestRunningSkipsTheDSMPageProcesses(t *testing.T) {
 	proc("101", rigBin+"\x00dsmpage-apply\x00/var/packages/hyperdrop/var/.dsmpage-job.json\x00")
 	if r.get().Running {
 		t.Fatal("the page's own processes count as the server")
+	}
+	// The server always starts with no argument; an operator subcommand of
+	// the same binary is not the server.
+	proc("104", rigBin+"\x00admins\x00--standing\x00")
+	proc("105", rigBin+"\x00resetadmin\x00")
+	if r.get().Running {
+		t.Fatal("an operator subcommand counts as the server")
 	}
 	// A process that exits between the two reads leaves an empty cmdline.
 	proc("103", "")

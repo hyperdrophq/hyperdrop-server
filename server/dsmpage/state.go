@@ -195,10 +195,11 @@ func (p *page) running() bool {
 }
 
 // notServer is true unless the command line at path (NUL-separated) is a
-// server's: the DSM page and its Save worker run the same binary with the
-// first argument dsmpage or dsmpage-apply, and a command line that cannot be
-// read or is empty belongs to a process that has exited, since a live
-// server's always holds its program name.
+// server's: the start script runs the server with no argument, while the
+// DSM page, its Save worker and the operator subcommands run the same binary
+// with one, and a command line that cannot be read or is empty belongs to a
+// process that has exited, since a live server's always holds its program
+// name.
 func notServer(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -209,8 +210,7 @@ func notServer(path string) bool {
 	if len(b) == 0 {
 		return true
 	}
-	args := strings.Split(string(b), "\x00")
-	return len(args) > 1 && (args[1] == "dsmpage" || args[1] == "dsmpage-apply")
+	return strings.Contains(strings.TrimSuffix(string(b), "\x00"), "\x00")
 }
 
 // dataDir resolves the data folder the conf's shared folder name names, as
