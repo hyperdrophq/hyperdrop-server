@@ -103,7 +103,8 @@ type resolution struct {
 // it may serve. Everything AFTER resolution is shared between /view,
 // /download and /site, deliberately: a file addressed by relpath has to be
 // indistinguishable from the same file addressed by slug, down to the sandbox
-// header and the ETag.
+// header and the ETag. The one difference is the icon link a page may be
+// given, which names the icon by the route's own address.
 type fileRoute struct {
 	// inline serves the bytes for the browser to render rather than save.
 	inline bool
@@ -130,6 +131,10 @@ type fileRoute struct {
 	// regardless.
 	gate    func(w http.ResponseWriter, r *http.Request, v shareView) (proven, done bool)
 	resolve func(*http.Request, fileLookup) resolution
+	// iconAddr addresses a share's icon file through this route, for the
+	// link a page that names no icon of its own is given (pageicon.go).
+	// Unset on a route that serves no page.
+	iconAddr func(v shareView, icon fileView) string
 }
 
 // slugResolve addresses a file by its public slug: /view and /download.
@@ -336,7 +341,17 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 		h.serveLiveShareFile(w, r, v, f, inline)
 		return
 	}
-	h.serveStoredFile(w, r, v, f, inline)
+	var icon func() string
+	if rt.iconAddr != nil {
+		icon = func() string {
+			ic, ok := pageIcon(files, f.Path)
+			if !ok {
+				return ""
+			}
+			return rt.iconAddr(v, ic) + "?v=" + iconVersion(ic)
+		}
+	}
+	h.serveStoredFile(w, r, v, f, inline, icon)
 }
 
 // embedDests are the Sec-Fetch-Dest values of subresource loads: the ways a
@@ -417,7 +432,8 @@ func (h *handler) bearerOwnsOnce(r *http.Request, v shareView) func() bool {
 }
 
 func (h *handler) viewFile(w http.ResponseWriter, r *http.Request) {
-	h.serveFile(w, r, fileRoute{inline: true, noEmbed: true, resolve: slugResolve})
+	h.serveFile(w, r, fileRoute{inline: true, noEmbed: true, resolve: slugResolve,
+		iconAddr: func(v shareView, icon fileView) string { return "/view/" + v.ID + "/" + icon.Slug }})
 }
 
 func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {

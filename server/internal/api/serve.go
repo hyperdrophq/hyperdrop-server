@@ -1,11 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"hyperdrop/server/internal/hevctag"
 	"hyperdrop/server/internal/mimetype"
@@ -21,7 +23,16 @@ import (
 // A linked entry opens through its source's root rather than the share's
 // (openEntry), which is the only difference between serving a folder the
 // server already held and serving uploaded bytes.
-func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool) {
+//
+// An HTML page served inline is always revalidated (Cache-Control:
+// no-cache), since what it is sent as depends on the share's icon as well
+// as its own bytes. icon, when set, answers the address of the share's icon
+// for that page, or "" for none; a page that declares no icon of its own is
+// sent with a link to it (pageicon.go). Such a rewritten page is its own
+// representation: its own length, an entity tag naming the link, no
+// Last-Modified (the page's date cannot see the icon change), and Range
+// answered from the rewritten bytes.
+func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shareView, f fileView, inline bool, icon func() string) {
 	rs, fi, err := h.openEntry(v, f)
 	if err != nil {
 		http.NotFound(w, r)
@@ -53,13 +64,33 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 			body, retagged = hevctag.Reader(rs, offs), true
 		}
 	}
+	modTime := fi.ModTime()
+	iconLink := ""
+	if inline && isHTML(mimeType) {
+		revalidate(w)
+		if icon != nil && rewritablePage(mimeType) {
+			if href := icon(); href != "" {
+				if page, link, ok := withPageIcon(rs, fi.Size(), href); ok {
+					body, iconLink, modTime = page, link, time.Time{}
+				}
+			}
+		}
+	}
 	negotiable := canNegotiateFile(r, mimeType, inline)
 	enc := ""
 	if negotiable {
 		enc = negotiateEncoding(r.Header.Get("Accept-Encoding"))
 	}
+	if iconLink != "" && sha256 == "" {
+		// A linked page has no content hash; its size and date name the
+		// bytes the link is spliced into.
+		sha256 = fmt.Sprintf("%x-%x", fi.Size(), fi.ModTime().UnixNano())
+	}
 	if sha256 != "" {
 		tag := sha256
+		if iconLink != "" {
+			tag += iconLinkTag(iconLink)
+		}
 		if retagged {
 			// A rewritten body is a DIFFERENT representation from the stored
 			// file and owes a different entity tag, for the reason the
@@ -86,12 +117,22 @@ func (h *handler) serveStoredFile(w http.ResponseWriter, r *http.Request, v shar
 			// have been sent zstd.
 			w.Header().Add("Vary", "Accept-Encoding")
 		}
-		http.ServeContent(w, r, "", fi.ModTime(), body)
+		http.ServeContent(w, r, "", modTime, body)
 		return
 	}
 	cw := &compressingWriter{ResponseWriter: w, encoding: enc}
 	defer cw.finish()
-	http.ServeContent(cw, r, "", fi.ModTime(), body)
+	http.ServeContent(cw, r, "", modTime, body)
+}
+
+// revalidate makes a response cacheable only on revalidation, keeping a
+// "private" a protected share's response already carries.
+func revalidate(w http.ResponseWriter) {
+	if cc := w.Header().Get("Cache-Control"); cc != "" {
+		w.Header().Set("Cache-Control", cc+", no-cache")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
 }
 
 // sandboxCSP puts an uploaded page in an opaque origin. It keeps the things

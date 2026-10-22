@@ -413,7 +413,8 @@ func (h *handler) siteFile(w http.ResponseWriter, r *http.Request) {
 			sc, proven, done = h.siteGate(w, r, v)
 			return proven, done
 		},
-		resolve: func(_ *http.Request, files fileLookup) resolution { return siteResolve(files, sc) },
+		resolve:  func(_ *http.Request, files fileLookup) resolution { return siteResolve(files, sc) },
+		iconAddr: func(_ shareView, icon fileView) string { return siteAddr(sc.base, icon.Path) },
 	})
 }
 
