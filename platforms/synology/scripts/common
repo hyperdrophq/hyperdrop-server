@@ -353,9 +353,11 @@ answers_refusal() {
             echo "Change your free name in the HyperDrop app."
             return 1
         fi
-        # On an upgrade the registry is asked here twice, by preupgrade and
-        # by preinst; an unanswered lookup never blocks either.
-        why=$(lookup_refusal "$name")
+        # The name the server already holds is its own and is not asked
+        # about. On an upgrade the registry is asked here twice, by
+        # preupgrade and by preinst; an unanswered lookup never blocks either.
+        why=""
+        [ "$name" = "$held" ] || why=$(lookup_refusal "$name")
         if [ -n "$why" ]; then
             echo "$name.hyperdrop.link cannot be used: $why."
             return 1
