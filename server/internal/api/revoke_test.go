@@ -418,7 +418,7 @@ func TestHidingThePostersLinkedEntryWithholdsThePoster(t *testing.T) {
 // narrowing finds the share (revokeLateSources).
 func TestASourceAddedAcrossANarrowingEndsRevoked(t *testing.T) {
 	vol := seedLinkedVolume(t)
-	roots, err := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

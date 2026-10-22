@@ -12,6 +12,7 @@ package linked
 import (
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -42,7 +43,10 @@ const cacheTTL = time.Minute
 type Roots struct {
 	fixed []Root
 	scan  []string
-	Now   func() time.Time
+	// exclude are folders no root may be, contain or lie inside: the
+	// server's own data folder.
+	exclude []string
+	Now     func() time.Time
 
 	mu     sync.Mutex
 	cached []Root
@@ -78,8 +82,16 @@ func ValidHide(rel string) bool {
 	return true
 }
 
-func NewRoots(fixed, scan []string) (*Roots, error) {
+// NewRoots builds the root set from fixed directories and scanned volumes. A
+// directory that equals, contains or lies inside any exclude path is never
+// listed, so a linked share cannot reach what the server keeps for itself.
+func NewRoots(fixed, scan, exclude []string) (*Roots, error) {
 	r := &Roots{scan: scan, Now: time.Now}
+	for _, dir := range exclude {
+		if dir = strings.TrimSpace(dir); dir != "" {
+			r.exclude = append(r.exclude, filepath.Clean(dir))
+		}
+	}
 	seen := map[string]bool{}
 	for _, dir := range fixed {
 		dir = filepath.Clean(dir)
@@ -89,12 +101,49 @@ func NewRoots(fixed, scan []string) (*Roots, error) {
 		}
 		seen[name] = true
 		r.fixed = append(r.fixed, Root{Name: name, Dir: dir})
+		if r.excluded(dir) {
+			log.Printf("linked roots: %s is, holds or lies inside the server's data folder and is never listed", dir)
+		}
 	}
 	return r, nil
 }
 
 func FromEnv(getenv func(string) string) (*Roots, error) {
-	return NewRoots(splitList(getenv("HYPERDROP_LINKED_ROOTS")), splitList(getenv("HYPERDROP_LINKED_SCAN")))
+	data := getenv("HYPERDROP_DATA")
+	if data == "" {
+		data = "/data"
+	}
+	return NewRoots(splitList(getenv("HYPERDROP_LINKED_ROOTS")), splitList(getenv("HYPERDROP_LINKED_SCAN")), []string{data})
+}
+
+// realPath is dir with symlinks resolved, or dir cleaned when it cannot be.
+func realPath(dir string) string {
+	if p, err := filepath.EvalSymlinks(dir); err == nil {
+		return p
+	}
+	return filepath.Clean(dir)
+}
+
+// within reports whether child is parent or lies below it.
+func within(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// excluded reports whether dir equals, contains or lies inside an excluded
+// folder, comparing the resolved spellings of both.
+func (r *Roots) excluded(dir string) bool {
+	if len(r.exclude) == 0 {
+		return false
+	}
+	d := realPath(dir)
+	for _, x := range r.exclude {
+		x = realPath(x)
+		if within(x, d) || within(d, x) {
+			return true
+		}
+	}
+	return false
 }
 
 func splitList(v string) []string {
@@ -129,7 +178,9 @@ func (r *Roots) List() []Root {
 	}
 	byName := map[string]Root{}
 	for _, f := range r.fixed {
-		byName[f.Name] = f
+		if !r.excluded(f.Dir) {
+			byName[f.Name] = f
+		}
 	}
 	for _, vol := range r.scan {
 		ents, err := os.ReadDir(vol)
@@ -145,6 +196,9 @@ func (r *Roots) List() []Root {
 				continue
 			}
 			dir := filepath.Join(vol, name)
+			if r.excluded(dir) {
+				continue
+			}
 			f, err := os.Open(dir)
 			if err != nil {
 				continue

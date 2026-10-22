@@ -75,6 +75,32 @@ var nameRe = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
 func ValidUsername(name string) bool { return nameRe.MatchString(name) }
 func ValidRole(role string) bool     { return role == RoleAdmin || role == RoleUser }
 
+// MinPasswordBytes and MaxPasswordBytes bound a password a person chooses
+// (a new account's, an admin setting one, a password change, the DSM page's
+// admin rescue). bcrypt reads at most 72 bytes and refuses more. A password
+// already set is never measured: an account whose password predates the
+// rule signs in as before.
+const (
+	MinPasswordBytes = 8
+	MaxPasswordBytes = 72
+)
+
+var (
+	ErrPasswordTooShort = fmt.Errorf("a password needs at least %d characters", MinPasswordBytes)
+	ErrPasswordTooLong  = fmt.Errorf("a password can be at most %d bytes long", MaxPasswordBytes)
+)
+
+// CheckChosenPassword refuses a chosen password outside the bounds.
+func CheckChosenPassword(pw string) error {
+	switch {
+	case len(pw) < MinPasswordBytes:
+		return ErrPasswordTooShort
+	case len(pw) > MaxPasswordBytes:
+		return ErrPasswordTooLong
+	}
+	return nil
+}
+
 // GeneratePassword returns 16 random base58 characters.
 func GeneratePassword() string { return shareid.RandomBase58(16) }
 

@@ -17,7 +17,7 @@ import (
 func lookupTestAPI(t *testing.T) (http.Handler, *handler, string) {
 	t.Helper()
 	vol := seedLinkedVolume(t)
-	roots, err := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

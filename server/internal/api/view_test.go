@@ -60,7 +60,7 @@ func TestLinkedViewShadowsStoredPathsAndAssignsSlugs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vol, "b.txt"), []byte("bb"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := linked.NewRoots([]string{vol}, nil)
+	roots, err := linked.NewRoots([]string{vol}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestLinkedViewShadowsStoredPathsAndAssignsSlugs(t *testing.T) {
 }
 
 func TestLinkedViewMarksAMissingSourceUnavailable(t *testing.T) {
-	roots, err := linked.NewRoots([]string{t.TempDir()}, nil)
+	roots, err := linked.NewRoots([]string{t.TempDir()}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

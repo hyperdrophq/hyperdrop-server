@@ -28,6 +28,16 @@ func (h *handler) domainOut() map[string]any {
 	return out
 }
 
+// addressChange runs change, one of the app's address changes, through the
+// deployment's hook when it has one.
+func (h *handler) addressChange(change func() bool) {
+	if h.dep.AddressChange == nil {
+		change()
+		return
+	}
+	h.dep.AddressChange(change)
+}
+
 func (h *handler) getDomain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.domainOut())
 }
@@ -71,11 +81,14 @@ func (h *handler) putDomain(w http.ResponseWriter, r *http.Request) {
 	if req.Adopt && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	if h.ddns != nil {
-		applyErr = h.ddns.ChangeDomain(context.WithoutCancel(r.Context()), apply)
-	} else {
-		applyErr = apply()
-	}
+	h.addressChange(func() bool {
+		if h.ddns != nil {
+			applyErr = h.ddns.ChangeDomain(context.WithoutCancel(r.Context()), apply)
+		} else {
+			applyErr = apply()
+		}
+		return applyErr == nil
+	})
 	switch err := applyErr; {
 	case errors.Is(err, domain.ErrBadDomain):
 		writeError(w, http.StatusBadRequest, err.Error())

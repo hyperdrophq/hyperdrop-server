@@ -64,16 +64,16 @@ func SynologyForwardRules(httpPort, httpsPort int, freeName bool) []string {
 const SynologyForwardHelp = "The HTTPS certificate is issued once the address and the 443 forward are in place; the first start can take a few minutes. Ports 443 or 80 already used by DSM or another device: " + SynologyReverseProxyURL
 
 // SynologyWizardSummary is what to type into the package's install wizard,
-// under the wizard's own field names. A free name goes in the Free address
-// field, never the domain box. An empty adminUser keeps the wizard's
-// default.
+// under the wizard's own field names: the address kind (the radio) and the
+// Address field carry a free name or a domain. An empty adminUser keeps the
+// wizard's default.
 func SynologyWizardSummary(adminUser, domain, freeName string) string {
 	if adminUser == "" {
 		adminUser = "admin"
 	}
-	address := "Or your own domain: " + domain
+	address := "My own domain, Address: " + domain
 	if freeName != "" {
-		address = "Free address: " + freeName
+		address = "Free HyperDrop address, Address: " + freeName
 	}
 	return fmt.Sprintf("Admin username: %s. Admin password: choose one, you sign in with it next. %s. HTTP port: %d. HTTPS port: %d. "+
 		"Proxy address (optional): leave it empty unless a proxy sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS.",

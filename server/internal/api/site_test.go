@@ -320,7 +320,7 @@ func TestSiteOpensALinkedPageWhoseNameIsDecomposed(t *testing.T) {
 		os.MkdirAll(filepath.Dir(filepath.Join(vol, p)), 0o755)
 		os.WriteFile(filepath.Join(vol, p), []byte(body), 0o644)
 	}
-	roots, err := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,22 +64,16 @@ type userSettingsReq struct {
 // errBadRole is the 400 a role outside the two known ones earns.
 var errBadRole = refuse(http.StatusBadRequest, "bad-role", `role must be "admin" or "user"`)
 
-// minPasswordBytes and maxPasswordBytes bound a password a person chooses
-// (a new account's, an admin setting one, a password change). bcrypt reads
-// at most 72 bytes and refuses more. A password already set is never
-// measured: an account whose password predates the rule signs in as before.
-const (
-	minPasswordBytes = 8
-	maxPasswordBytes = 72
-)
+// maxPasswordBytes is the most of a password bcrypt reads.
+const maxPasswordBytes = metadb.MaxPasswordBytes
 
-// checkChosenPassword refuses a chosen password outside the bounds.
+// checkChosenPassword refuses a chosen password outside metadb's bounds.
 func checkChosenPassword(pw string) error {
-	switch {
-	case len(pw) < minPasswordBytes:
-		return refuse(http.StatusBadRequest, "password-too-short", "a password needs at least 8 characters")
-	case len(pw) > maxPasswordBytes:
-		return refuse(http.StatusBadRequest, "password-too-long", "a password can be at most 72 bytes long")
+	switch err := metadb.CheckChosenPassword(pw); {
+	case errors.Is(err, metadb.ErrPasswordTooShort):
+		return refuse(http.StatusBadRequest, "password-too-short", err.Error())
+	case errors.Is(err, metadb.ErrPasswordTooLong):
+		return refuse(http.StatusBadRequest, "password-too-long", err.Error())
 	}
 	return nil
 }

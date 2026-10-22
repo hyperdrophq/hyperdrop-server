@@ -299,3 +299,110 @@ func TestUsageReportsARecoveredDatabase(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestHealthReportsMissingFiles(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		text string
+	}{
+		{1, "1 file is missing from HyperDrop's data folder. Restore it from a backup of the folder."},
+		{3, "3 files are missing from HyperDrop's data folder. Restore them from a backup of the folder."},
+	} {
+		v := evaluateHealth(healthInputs{MissingFiles: tc.n})
+		if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonFilesMissing || v.Reasons[0].Text != tc.text {
+			t.Fatalf("n=%d: %+v", tc.n, v)
+		}
+	}
+	if v := evaluateHealth(healthInputs{}); hasReason(v, reasonFilesMissing) {
+		t.Fatal("zero missing files raised a reason")
+	}
+}
+
+func TestHealthExplainsAProxyHeader(t *testing.T) {
+	untrusted := []ProxyHeaderSource{{Addr: "10.20.30.40", Kind: ProxyKindUntrustedHeader}}
+	trusted := []ProxyHeaderSource{{Addr: "192.168.1.10", Kind: ProxyKindTrustedNoHeader}}
+	for _, tc := range []struct {
+		name  string
+		in    healthInputs
+		level string
+		text  string
+	}{
+		{"a private source on the NAS", healthInputs{ProxyPrivate: untrusted, ProxyPublic: 4, Synology: true}, healthCritical,
+			"Connections from 10.20.30.40 start with a PROXY header, but 10.20.30.40 is not set as a proxy address, so every secure connection fails. Set 10.20.30.40 as the proxy address on HyperDrop's DSM page."},
+		{"a private source on Linux", healthInputs{ProxyPrivate: untrusted}, healthCritical,
+			"Connections from 10.20.30.40 start with a PROXY header, but 10.20.30.40 is not set as a proxy address, so every secure connection fails. Set 10.20.30.40 in HYPERDROP_TRUSTED_PROXIES."},
+		{"a listed proxy without a header", healthInputs{ProxyPrivate: trusted, Synology: true}, healthCritical,
+			"192.168.1.10 is set as the proxy address but sends no PROXY header, so its connections fail. Turn on send-proxy-v2 in the proxy, or clear the proxy address."},
+		// Anyone on the internet can send one: a warning, not critical.
+		{"public sources only", healthInputs{ProxyPublic: 3, Synology: true}, healthWarn,
+			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network."},
+	} {
+		v := evaluateHealth(tc.in)
+		if v.Level != tc.level || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonProxyHeader || v.Reasons[0].Text != tc.text {
+			t.Errorf("%s: %+v", tc.name, v)
+		}
+	}
+	if v := evaluateHealth(healthInputs{}); hasReason(v, reasonProxyHeader) {
+		t.Fatal("no source raised a proxy reason")
+	}
+}
+
+// The most recently seen private source, the first, is the one named.
+func TestHealthNamesTheLatestProxySource(t *testing.T) {
+	v := evaluateHealth(healthInputs{ProxyPrivate: []ProxyHeaderSource{
+		{Addr: "10.0.0.2", Kind: ProxyKindTrustedNoHeader},
+		{Addr: "10.0.0.1", Kind: ProxyKindUntrustedHeader},
+	}})
+	if len(v.Reasons) != 1 || !strings.HasPrefix(v.Reasons[0].Text, "10.0.0.2 is set as the proxy address") {
+		t.Fatalf("%+v", v)
+	}
+}
+
+func TestUsageReportsAProxyHeader(t *testing.T) {
+	for _, tc := range []struct {
+		channel, want string
+	}{
+		{"synology", "on HyperDrop's DSM page."},
+		{"", "Set 10.20.30.40 in HYPERDROP_TRUSTED_PROXIES."},
+	} {
+		h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{
+			DataDir: t.TempDir(), Channel: tc.channel,
+			ProxyHeaders: func() ([]ProxyHeaderSource, int) {
+				return []ProxyHeaderSource{{Addr: "10.20.30.40", Kind: ProxyKindUntrustedHeader}}, 2
+			},
+		}).routes()
+		rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, `"proxy-header"`) || !strings.Contains(body, tc.want) {
+			t.Fatalf("channel %q: %d %s", tc.channel, rec.Code, body)
+		}
+	}
+}
+
+func TestHealthReportsAPendingAddress(t *testing.T) {
+	v := evaluateHealth(healthInputs{
+		PendingAddress: "share.example.com",
+		PendingReason:  "share.example.com does not point at this NAS yet.",
+	})
+	want := "Waiting to switch to share.example.com: share.example.com does not point at this NAS yet."
+	if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonAddressPending || v.Reasons[0].Text != want {
+		t.Fatalf("%+v", v)
+	}
+	if v := evaluateHealth(healthInputs{}); hasReason(v, reasonAddressPending) {
+		t.Fatal("no pending address raised a reason")
+	}
+}
+
+func TestUsageReportsAPendingAddress(t *testing.T) {
+	h := newHandler(testBackend(t), "2.0.0", testDomain(t), nil, Deployment{
+		DataDir: t.TempDir(),
+		AddressPending: func() (string, string) {
+			return "bob.hyperdrop.link", "bob.hyperdrop.link is waiting for approval in your HyperDrop account."
+		},
+	}).routes()
+	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `"address-pending"`) || !strings.Contains(body, "Waiting to switch to bob.hyperdrop.link") {
+		t.Fatalf("%d %s", rec.Code, body)
+	}
+}

@@ -48,8 +48,10 @@ import (
 
 	"github.com/caddyserver/certmagic"
 
+	"hyperdrop/server/dsmpage"
 	"hyperdrop/server/internal/api"
 	"hyperdrop/server/internal/certpair"
+	"hyperdrop/server/internal/conffile"
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/housekeep"
@@ -112,8 +114,9 @@ type bootConfig struct {
 	AbandonedWindow time.Duration
 	// TrustedProxies (HYPERDROP_TRUSTED_PROXIES, comma-separated addresses
 	// and CIDR prefixes) are the peers whose PROXY header the HTTPS listener
-	// requires and believes; empty turns PROXY protocol off. Nothing is
-	// trusted implicitly, loopback included. See proxyproto.go.
+	// requires and believes; empty lists none, so every peer's header is
+	// refused. Nothing is trusted implicitly, loopback included. See
+	// proxyproto.go.
 	TrustedProxies []netip.Prefix
 	// NamesURL (HYPERDROP_NAMES_URL) is the free-name service this server
 	// talks to; unset is the HyperDrop service (ddns.ParseBaseURL).
@@ -149,7 +152,7 @@ func resolveBoot(getenv func(string) string) (bootConfig, error) {
 	}
 	behindNAT := getenv("HYPERDROP_BEHIND_NAT") == "1"
 	bc.BehindNAT = behindNAT
-	trusted, err := parseTrustedProxies(getenv("HYPERDROP_TRUSTED_PROXIES"))
+	trusted, err := conffile.ParseTrustedProxies(getenv("HYPERDROP_TRUSTED_PROXIES"))
 	if err != nil {
 		return bc, err
 	}
@@ -501,8 +504,19 @@ func runResetAdmin(dataDir, name, seed string) int {
 // preflight and the app's arch probe run to learn whether a volume already
 // holds an administrator: one username per line, nothing when there is no
 // database yet. It never creates a database: a probe against a directory an
-// install then abandons must leave nothing behind.
-func runAdmins(dataDir string) int {
+// install then abandons must leave nothing behind. With --standing each
+// line is the name, a tab and whether the account can sign in: "active",
+// "suspended" or "expired" (the DSM page's admin rescue labels the last two).
+func runAdmins(dataDir string, args []string) int {
+	standing := false
+	switch {
+	case len(args) == 0:
+	case len(args) == 1 && args[0] == "--standing":
+		standing = true
+	default:
+		fmt.Fprintln(os.Stderr, "admins: usage: hyperdrop-server admins [--standing]")
+		return 2
+	}
 	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0
@@ -521,8 +535,25 @@ func runAdmins(dataDir string) int {
 		fmt.Fprintf(os.Stderr, "admins: %v\n", err)
 		return 1
 	}
+	now := time.Now()
 	for _, n := range names {
-		fmt.Println(n)
+		if !standing {
+			fmt.Println(n)
+			continue
+		}
+		u, err := db.User(n)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "admins: %v\n", err)
+			return 1
+		}
+		state := "active"
+		switch {
+		case u.Disabled:
+			state = "suspended"
+		case !u.Active(now):
+			state = "expired"
+		}
+		fmt.Printf("%s\t%s\n", n, state)
 	}
 	return 0
 }
@@ -567,7 +598,9 @@ func runReset2FA(dataDir, account string) int {
 func main() {
 	dataDir := orDefault(os.Getenv("HYPERDROP_DATA"), "/data")
 	// The operator subcommands each run against the data volume and exit
-	// without serving. Any other argument falls through and starts a server.
+	// without serving; dsmpage and dsmpage-apply are the Synology package
+	// page's CGI and its worker. Any other argument falls through and starts
+	// a server.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "checkschema":
@@ -593,7 +626,8 @@ func main() {
 			// one per line. The provisioner, the installer's preflight and
 			// the app's arch probe read it to learn whether the volume
 			// already holds an administrator; empty output means it does not.
-			os.Exit(runAdmins(dataDir))
+			// --standing adds whether each one can sign in.
+			os.Exit(runAdmins(dataDir, os.Args[2:]))
 		case "reset2fa":
 			// reset2fa <account>: clears one account's second factor and
 			// recovery codes, for an operator who lost the authenticator that
@@ -622,6 +656,16 @@ func main() {
 			// not whoever can write the staging directory, decide what runs
 			// as root.
 			os.Exit(runVerifyUpdate(os.Args[2:]))
+		case "dsmpage":
+			// The CGI behind the package's page in DSM 7's main menu
+			// (ui/index.cgi execs it once per request). It never opens the
+			// data volume, so it answers while the server is stopped.
+			os.Exit(dsmpage.Serve())
+		case "dsmpage-apply":
+			// dsmpage-apply <job>: the DSM page's Save, which the CGI starts
+			// in a session of its own because stopping, starting and
+			// watching the server outlasts the request.
+			os.Exit(dsmpage.RunApply(os.Args[2:]))
 		case "version", "--version", "-version":
 			// The over-the-air update installer runs this against a STAGED
 			// binary before it replaces a working one, so "does this file
@@ -737,15 +781,33 @@ func main() {
 	// scheduled pass, and blocking the listener on it costs a minute of
 	// downtime per restart on a big volume. A pass that finds nothing to do
 	// logs nothing, so an idle server stays silent in the journal.
-	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir}
+	missingFiles := new(atomic.Int64)
+	status := newStatusWriter(os.Getenv("HYPERDROP_STATUS_FILE"))
+	status.Set(Status{Version: version, StartedAt: time.Now().Unix()})
+	// The HTTPS listener's record of connections failing on the PROXY
+	// header, kept in the status file and the health verdict.
+	proxyHeaders := newProxyWatch(func(private []ProxySource, public int) {
+		status.Update(func(s *Status) { s.ProxySources, s.PublicProxy = private, public })
+	})
+	go func() {
+		for range time.Tick(time.Minute) {
+			proxyHeaders.Tick()
+		}
+	}()
+	pass := &housekeep.Pass{DB: db, FS: store, DataDir: dataDir, MissingFiles: missingFiles}
 	// The pass starts once the API exists, because its empty sweep asks the
 	// API's preparing tracker whether a sender is still making a share's
 	// bytes (below, after NewServer).
 	startHousekeeping := func() {
 		go func() {
 			for {
-				for _, line := range pass.Run().Lines() {
+				res := pass.Run()
+				for _, line := range res.Lines() {
 					log.Print(line)
+				}
+				if res.MissingChecked {
+					n := int(missingFiles.Load())
+					status.Update(func(s *Status) { s.MissingFiles = n })
 				}
 				time.Sleep(housekeep.Interval)
 			}
@@ -759,6 +821,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("reading domain state: %v", err)
 	}
+	// The Synology package's conf names the current address, whichever path
+	// changes it.
+	conf := &confAddress{path: os.Getenv("HYPERDROP_CONF")}
+	dom.Changed = conf.Sync
 	// Installation environment is a seed. Runtime domain changes must
 	// survive a restart, including switching a managed name to custom DDNS.
 	if persisted := dom.Current(); persisted != "" {
@@ -806,6 +872,16 @@ func main() {
 		}
 	}
 
+	// The persisted domain wins over the conf's seed, so the conf may name an
+	// older address until now.
+	conf.Sync(dom.Current())
+	// An address change asked for on DSM; unset, as on every server but the
+	// Synology package, nothing is asked.
+	var addressReqs *addressRequests
+	if path := os.Getenv("HYPERDROP_ADDRESS_REQUEST"); path != "" {
+		addressReqs = &addressRequests{path: path, dom: dom, up: updater, st: status}
+	}
+
 	// Set by the systemd unit provisioning writes, beside the root-owned
 	// installer unit that watches it. Without it the binary belongs to a
 	// container image or a package manager, so the update route stays off and
@@ -842,11 +918,27 @@ func main() {
 		releases = parsed
 	}
 	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
-		DataDir:   dataDir,
-		UpdateDir: updateDir,
-		Channel:   os.Getenv("HYPERDROP_CHANNEL"),
-		LocalPort: localPort,
-		Platform:  bc.Platform,
+		DataDir:      dataDir,
+		MissingFiles: missingFiles,
+		ProxyHeaders: func() ([]api.ProxyHeaderSource, int) {
+			private, public := proxyHeaders.Snapshot()
+			out := make([]api.ProxyHeaderSource, len(private))
+			for i, s := range private {
+				out[i] = api.ProxyHeaderSource{Addr: s.Addr, Kind: s.Kind}
+			}
+			return out, public
+		},
+		AddressPending: func() (string, string) {
+			if p := status.Current().AddressPending; p != nil {
+				return p.Address, p.Reason
+			}
+			return "", ""
+		},
+		AddressChange: addressReqs.AppChange,
+		UpdateDir:     updateDir,
+		Channel:       os.Getenv("HYPERDROP_CHANNEL"),
+		LocalPort:     localPort,
+		Platform:      bc.Platform,
 
 		LiveShareGrace: bc.LiveShareGrace,
 		PushRelay:      pushRelay,
@@ -948,6 +1040,8 @@ func main() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			probeNetwork(ctx, netprobe.RouterExternalIP, namesClient, store.ServerID(), dom)
+			reachable := reachableFromManager(dom)
+			status.Update(func(s *Status) { s.Reachable = reachable })
 		}
 	}
 
@@ -1070,15 +1164,15 @@ func main() {
 	// The PROXY header precedes the TLS ClientHello, so the proxy listener
 	// sits BELOW TLS: TCP, then PROXY, then TLS. Port 80 stays unwrapped
 	// (proxyproto.go says why).
-	tcpLn, err := net.Listen("tcp", bc.HTTPSAddr)
+	tcpLn, err := listenRecording(status, bc.HTTPSAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPSAddr, err)
 	}
-	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies), tlsConfig)
+	ln := tls.NewListener(wrapProxyListener(tcpLn, bc.TrustedProxies, proxyHeaders), tlsConfig)
 	log.Printf("hyperdrop-server %s serving HTTPS for %s", version, subject)
 	// Bound here rather than by ListenAndServe so both ports accept before
 	// the first port check asks the names service to dial them.
-	httpLn, err := net.Listen("tcp", bc.HTTPAddr)
+	httpLn, err := listenRecording(status, bc.HTTPAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", bc.HTTPAddr, err)
 	}
@@ -1101,6 +1195,13 @@ func main() {
 				}
 			}
 		}()
+	}
+	// An address change asked for on DSM waits for certificate management
+	// and the updater's adoption hook above, and runs beside the listeners:
+	// it may wait for DNS or approval for as long as it takes, and the old
+	// address serves meanwhile.
+	if addressReqs != nil {
+		go addressReqs.watch(ctx, addressRetry, addressRefresh)
 	}
 	serveUntilShutdown(ctx, mux.Drain,
 		serverRun{httpSrv, func() error { return httpSrv.Serve(httpLn) }},

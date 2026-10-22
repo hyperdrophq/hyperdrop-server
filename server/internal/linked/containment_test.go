@@ -23,7 +23,7 @@ func containmentFixture(t *testing.T) (*Roots, string) {
 			t.Fatal(err)
 		}
 	}
-	roots, err := NewRoots([]string{dir}, nil)
+	roots, err := NewRoots([]string{dir}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestConfiguredRootAliasAndSingleFileNamingRemainSupported(t *testing.T) {
 	if err := os.Symlink(dir, configured); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := NewRoots([]string{configured, filepath.Join(dir, "allowed")}, nil)
+	roots, err := NewRoots([]string{configured, filepath.Join(dir, "allowed")}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

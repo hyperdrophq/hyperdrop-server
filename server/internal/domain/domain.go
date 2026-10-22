@@ -56,6 +56,10 @@ type Manager struct {
 	// no probe available. Adopt and a freshly issued certificate fire it on
 	// its own goroutine so a change re-checks the network it now serves.
 	ReprobeNAT func()
+	// Changed, when set, is told every domain Set or Adopt commits, while
+	// the manager's lock is held, so it sees commits in order and must not
+	// call back into the Manager.
+	Changed func(domain string)
 
 	mu      sync.Mutex
 	current string
@@ -258,6 +262,9 @@ func (m *Manager) commitLocked(d string) error {
 		return err
 	}
 	m.current = d
+	if m.Changed != nil {
+		m.Changed(d)
+	}
 	return nil
 }
 

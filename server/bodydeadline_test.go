@@ -222,7 +222,7 @@ func TestAStalledBodyFailsBehindTheProxyListener(t *testing.T) {
 	}
 	trusted := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	out := make(chan bodyResult, 1)
-	serveBodyTest(t, tls.NewListener(wrapProxyListener(tcp, trusted), tlsTestConfig(t, "http/1.1")),
+	serveBodyTest(t, tls.NewListener(wrapProxyListener(tcp, trusted, nil), tlsTestConfig(t, "http/1.1")),
 		bodyDeadline{idle: 200 * time.Millisecond, grace: time.Hour}, readingHandler(out, 0))
 
 	raw, err := net.Dial("tcp", tcp.Addr().String())

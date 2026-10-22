@@ -1032,6 +1032,9 @@ signals, each failing one adding a reason with a stable code and a sentence:
 | Disk | `disk-low` | free space under twice the reserve | free space under the reserve, where uploads fail |
 | Memory | `memory-low` | under 15% available | under 8% |
 | Restored database | `db-recovered` | the last boot restored the database from a backup (for a week; the text names the backup's date) | never |
+| Missing files | `files-missing` | a daily pass (and the boot) found stored files absent from disk; the text counts them and says to restore the data folder from a backup | never |
+| PROXY header | `proxy-header` | 3 or more PROXY headers from public addresses within the last hour; the text never names them | a private source sent a header it may not (an unlisted proxy) or a listed proxy sent none; the text names the address and the fix |
+| Address change waiting | `address-pending` | an address change asked for on the Synology package (`HYPERDROP_ADDRESS_REQUEST`) waits until the new address is proven; the text names it and why | never |
 
 There is no share-count ceiling: nothing the server holds in memory grows with the number of
 shares.

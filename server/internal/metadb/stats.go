@@ -197,3 +197,46 @@ func (db *DB) DeleteExpiredShare(id string, now time.Time) (bool, error) {
 func (db *DB) DeleteEmptyShare(id string, olderThan time.Time) (bool, error) {
 	return db.deleteShareIf(id, emptyShareCond, toNS(olderThan))
 }
+
+// storedFileBatch is how many rows EachStoredFile reads per transaction, so a
+// walk over a big volume never holds one read open for its whole length.
+const storedFileBatch = 1000
+
+// EachStoredFile calls fn for every committed file row (pending uploads are
+// not stored files yet), in primary-key order, a batch per read transaction.
+// It stops at the first error fn returns.
+func (db *DB) EachStoredFile(fn func(shareID, relPath string) error) error {
+	type ref struct{ share, path string }
+	var after ref
+	for {
+		var batch []ref
+		err := db.read(func(tx *sql.Tx) error {
+			rows, err := tx.Query(`SELECT share_id, path FROM files
+				WHERE pending = 0 AND (share_id, path) > (?, ?)
+				ORDER BY share_id, path LIMIT ?`, after.share, after.path, storedFileBatch)
+			if err != nil {
+				return err
+			}
+			return eachRow(rows, func() error {
+				var r ref
+				if err := rows.Scan(&r.share, &r.path); err != nil {
+					return err
+				}
+				batch = append(batch, r)
+				return nil
+			})
+		})
+		if err != nil {
+			return err
+		}
+		for _, r := range batch {
+			if err := fn(r.share, r.path); err != nil {
+				return err
+			}
+		}
+		if len(batch) < storedFileBatch {
+			return nil
+		}
+		after = batch[len(batch)-1]
+	}
+}

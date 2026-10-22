@@ -28,10 +28,33 @@ const (
 // Reason codes. Stable strings: clients word them for the user, so renaming
 // one silently downgrades a warning to "something is wrong".
 const (
-	reasonDiskLow     = "disk-low"
-	reasonMemoryLow   = "memory-low"
-	reasonDBRecovered = "db-recovered"
+	reasonDiskLow      = "disk-low"
+	reasonMemoryLow    = "memory-low"
+	reasonDBRecovered  = "db-recovered"
+	reasonFilesMissing = "files-missing"
+	reasonProxyHeader  = "proxy-header"
+	// reasonAddressPending is an address change requested from DSM that
+	// waits until the new address is proven.
+	reasonAddressPending = "address-pending"
 )
+
+// The two ways a connection's PROXY header can be wrong, as the HTTPS
+// listener reports them.
+const (
+	// ProxyKindUntrustedHeader is a header from a peer that is not a listed
+	// proxy.
+	ProxyKindUntrustedHeader = "untrusted-header"
+	// ProxyKindTrustedNoHeader is a listed proxy whose connection sent bytes
+	// that are not a header.
+	ProxyKindTrustedNoHeader = "trusted-no-header"
+)
+
+// ProxyHeaderSource is a private address whose secure connections fail on
+// the PROXY header.
+type ProxyHeaderSource struct {
+	Addr string
+	Kind string
+}
 
 // Signal thresholds. Disk is measured against the file layer's own system
 // reserve (max(10%, 1 GB)) rather than a flat percentage, because that reserve
@@ -63,6 +86,22 @@ type healthInputs struct {
 	// Recovered is the marker a boot left after restoring the database
 	// from a backup; nil when none.
 	Recovered *metadb.Recovered
+	// MissingFiles is how many stored files the last integrity scan found
+	// absent from disk.
+	MissingFiles int
+	// ProxyPrivate are the private addresses whose secure connections fail
+	// on the PROXY header, most recently seen first; ProxyPublic counts the
+	// recent headers from public addresses, which are never named.
+	ProxyPrivate []ProxyHeaderSource
+	ProxyPublic  int
+	// Synology is true on the DSM package, where the proxy address is set on
+	// HyperDrop's DSM page rather than in the environment.
+	Synology bool
+	// PendingAddress is an address change requested from DSM that is not
+	// carried out yet, and PendingReason the sentence saying what it waits
+	// for; both empty when none is pending.
+	PendingAddress string
+	PendingReason  string
 }
 
 // healthLevels are the verdict's levels, least severe first.
@@ -107,6 +146,47 @@ func evaluateHealth(in healthInputs) healthVerdict {
 			in.Recovered.BackupAt.UTC().Format("2006-01-02")))
 	}
 
+	// Rows that name bytes the disk no longer holds: only a backup of the
+	// folder can bring them back.
+	if in.MissingFiles == 1 {
+		add(healthWarn, reasonFilesMissing,
+			"1 file is missing from HyperDrop's data folder. Restore it from a backup of the folder.")
+	} else if in.MissingFiles > 1 {
+		add(healthWarn, reasonFilesMissing, fmt.Sprintf(
+			"%d files are missing from HyperDrop's data folder. Restore them from a backup of the folder.", in.MissingFiles))
+	}
+
+	// A PROXY header the listener refuses fails every secure connection
+	// from that source before the server can say why anywhere else.
+	if len(in.ProxyPrivate) > 0 {
+		src := in.ProxyPrivate[0]
+		switch src.Kind {
+		case ProxyKindTrustedNoHeader:
+			add(healthCritical, reasonProxyHeader, fmt.Sprintf(
+				"%s is set as the proxy address but sends no PROXY header, so its connections fail. "+
+					"Turn on send-proxy-v2 in the proxy, or clear the proxy address.", src.Addr))
+		default:
+			fix := "in HYPERDROP_TRUSTED_PROXIES."
+			if in.Synology {
+				fix = "as the proxy address on HyperDrop's DSM page."
+			}
+			add(healthCritical, reasonProxyHeader, fmt.Sprintf(
+				"Connections from %s start with a PROXY header, but %s is not set as a proxy address, "+
+					"so every secure connection fails. Set %s %s", src.Addr, src.Addr, src.Addr, fix))
+		}
+	} else if in.ProxyPublic > 0 {
+		// Anyone on the internet can send a header, and the listener
+		// reports public ones only once several arrive within an hour.
+		add(healthWarn, reasonProxyHeader,
+			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network.")
+	}
+
+	// The old address keeps serving until the requested one is proven.
+	if in.PendingAddress != "" {
+		add(healthWarn, reasonAddressPending, fmt.Sprintf(
+			"Waiting to switch to %s: %s", in.PendingAddress, in.PendingReason))
+	}
+
 	// Memory. Host-wide, which is what the server competes for.
 	if in.MemTotal > 0 {
 		frac := float64(in.MemAvailable) / float64(in.MemTotal)
@@ -134,6 +214,16 @@ func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) heal
 	in := healthInputs{
 		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,
 		MemTotal: memTotal, MemAvailable: memAvail,
+	}
+	if h.dep.MissingFiles != nil {
+		in.MissingFiles = int(h.dep.MissingFiles.Load())
+	}
+	if h.dep.ProxyHeaders != nil {
+		in.ProxyPrivate, in.ProxyPublic = h.dep.ProxyHeaders()
+	}
+	in.Synology = h.dep.Channel == "synology"
+	if h.dep.AddressPending != nil {
+		in.PendingAddress, in.PendingReason = h.dep.AddressPending()
 	}
 	if h.dep.DataDir != "" {
 		if rec, ok := metadb.ReadRecovered(h.dep.DataDir); ok {

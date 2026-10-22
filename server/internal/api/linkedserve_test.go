@@ -31,7 +31,7 @@ func seedLinkedVolume(t *testing.T) string {
 func linkedTestAPI(t *testing.T) (http.Handler, Backend, string) {
 	t.Helper()
 	vol := seedLinkedVolume(t)
-	roots, err := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

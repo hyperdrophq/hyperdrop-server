@@ -166,7 +166,7 @@ func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
 	// leave nothing behind on one an install then abandons.
 	empty := t.TempDir()
 	exit := -1
-	out, errOut := captureOutput(t, func() { exit = runAdmins(empty) })
+	out, errOut := captureOutput(t, func() { exit = runAdmins(empty, nil) })
 	if exit != 0 || out != "" || errOut != "" {
 		t.Fatalf("empty dir: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
@@ -189,7 +189,7 @@ func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	out, errOut = captureOutput(t, func() { exit = runAdmins(dir) })
+	out, errOut = captureOutput(t, func() { exit = runAdmins(dir, nil) })
 	if exit != 0 || out != "dana\n" || errOut != "" {
 		t.Fatalf("one admin: exit %d, stdout %q, stderr %q", exit, out, errOut)
 	}
@@ -205,9 +205,47 @@ func TestRunAdminsListsAdminsAndIsSilentWithoutADatabase(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	out, errOut = captureOutput(t, func() { exit = runAdmins(dir) })
+	out, errOut = captureOutput(t, func() { exit = runAdmins(dir, nil) })
 	if exit != 0 || out != "carol\ndana\n" || errOut != "" {
 		t.Fatalf("two admins: exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+}
+
+// --standing adds whether each administrator can sign in: the DSM page's
+// admin rescue labels the ones that cannot.
+func TestRunAdminsStandingNamesAdminsThatCannotSignIn(t *testing.T) {
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("dana", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	yes, past := true, time.Now().Add(-time.Hour)
+	for name, s := range map[string]metadb.Settings{
+		"carol": {Disabled: &yes},
+		"erin":  {AccountExpiresAt: &past},
+		"frank": {Disabled: &yes, AccountExpiresAt: &past},
+	} {
+		if _, err := db.CreateUser(name, "pw", metadb.RoleAdmin, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.CreateUser("bob", "pw", metadb.RoleUser, metadb.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	exit := -1
+	out, errOut := captureOutput(t, func() { exit = runAdmins(dir, []string{"--standing"}) })
+	if want := "carol\tsuspended\ndana\tactive\nerin\texpired\nfrank\tsuspended\n"; exit != 0 || out != want || errOut != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exit, out, errOut)
+	}
+	out, _ = captureOutput(t, func() { exit = runAdmins(dir, []string{"--nope"}) })
+	if exit != 2 || out != "" {
+		t.Fatalf("unknown flag: exit %d, stdout %q", exit, out)
 	}
 }
 

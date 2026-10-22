@@ -20,7 +20,7 @@ func TestLinkedGrantAndSelectedSourceContainSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	roots, err := linked.NewRoots([]string{dir}, nil)
+	roots, err := linked.NewRoots([]string{dir}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestExactFileGrantCannotBecomeASiblingAlias(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	roots, err := linked.NewRoots([]string{dir}, nil)
+	roots, err := linked.NewRoots([]string{dir}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

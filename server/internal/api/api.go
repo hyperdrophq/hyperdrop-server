@@ -141,6 +141,23 @@ type Deployment struct {
 	// DataDir is the root of the data volume: the rows, the bytes, the
 	// cookie secret and the CertMagic storage all live under it.
 	DataDir string
+	// MissingFiles, when set, holds the housekeeping pass's latest count of
+	// stored files missing from disk; /api/health reports it.
+	MissingFiles *atomic.Int64
+	// ProxyHeaders, when set, answers the HTTPS listener's current record of
+	// connections failing on the PROXY header: the private sources, most
+	// recently seen first, and how many came from public addresses. The
+	// health verdict reports it.
+	ProxyHeaders func() (private []ProxyHeaderSource, publicCount int)
+	// AddressPending, when set, answers the address change requested from
+	// DSM that waits until the new address is proven, and why; both empty
+	// when none is pending. The health verdict reports it.
+	AddressPending func() (address, reason string)
+	// AddressChange, when set, runs every address change the app makes
+	// (PUT /api/domain, PUT and DELETE /api/ddns): change applies it and
+	// reports whether it was accepted, and an accepted one replaces an
+	// address change still waiting from DSM.
+	AddressChange func(change func() (accepted bool))
 	// UpdateDir is where POST /api/server/update writes the binary a
 	// root-owned systemd path unit then installs. Empty disables the route and
 	// makes /api/health report no updateOverAPI, which is what a server

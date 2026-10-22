@@ -112,7 +112,7 @@ func TestALinkedEntryIsMatchedInNFC(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	roots, err := linked.NewRoots(nil, []string{vol})
+	roots, err := linked.NewRoots(nil, []string{vol}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
