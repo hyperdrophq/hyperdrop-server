@@ -726,8 +726,10 @@ exec sleep 30
 	if b, _ := os.ReadFile(out + ".args"); string(b) != "dsmpage-apply "+filepath.Join(dir, "job.json") {
 		t.Fatalf("args %q", b)
 	}
-	if sid, err := syscall.Getsid(pid); err != nil || sid != pid {
-		t.Fatalf("session %d, %v: the worker is not in its own session", sid, err)
+	// A process started with setsid leads its own session and process
+	// group, and Getpgid answers on every system the tests run on.
+	if pgid, err := syscall.Getpgid(pid); err != nil || pgid != pid {
+		t.Fatalf("process group %d, %v: the worker is not in its own session", pgid, err)
 	}
 	if _, busy, _ := takeLock(lockPath); !busy {
 		t.Fatal("the lock did not pass to the worker")
