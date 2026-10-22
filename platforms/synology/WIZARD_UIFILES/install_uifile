@@ -2,7 +2,7 @@
   {
     "step_title": "HyperDrop settings",
     "invalid_next_disabled": true,
-    "activeate": "{ var p = arguments[0], f = p.getForm(), a = f.findField('wizard_address'), free = f.findField('wizard_kind_free'); var s = document.getElementById('hd-suffix'); if (!s) { s = document.createElement('span'); s.id = 'hd-suffix'; s.textContent = '.hyperdrop.link'; s.style.cssText = 'position:absolute;top:0;font-size:13px;line-height:28px;white-space:nowrap;color:#414b55;'; var host = a.el.dom.parentNode; host.style.position = 'relative'; host.appendChild(s); } var place = function(){ s.style.left = (a.el.dom.offsetLeft + a.el.dom.offsetWidth + 8) + 'px'; }; var sync = function(){ var on = free.getValue(); s.style.display = on ? '' : 'none'; a.el.dom.placeholder = on ? 'alice' : 'share.example.com'; if (a.getValue()) { a.validate(); } }; if (!p.hdBound) { free.on('check', sync); p.hdBound = true; } setTimeout(function(){ place(); sync(); }, 0); }",
+    "activeate": "{ var p = arguments[0], f = p.getForm(), a = f.findField('wizard_address'), free = f.findField('wizard_kind_free'); var s = document.getElementById('hd-suffix'); if (!s) { s = document.createElement('span'); s.id = 'hd-suffix'; s.textContent = '.hyperdrop.link'; s.style.cssText = 'position:absolute;top:0;font-size:13px;line-height:28px;white-space:nowrap;color:#414b55;'; var host = a.el.dom.parentNode; host.style.position = 'relative'; host.appendChild(s); } var place = function(){ s.style.left = (a.el.dom.offsetLeft + a.el.dom.offsetWidth + 8) + 'px'; }; var sync = function(){ var on = free.getValue(); s.style.display = on ? '' : 'none'; var hint = on ? 'alice' : 'share.example.com'; a.emptyText = hint; a.el.dom.placeholder = hint; if (a.applyEmptyText) { a.applyEmptyText(); } if (a.getValue()) { a.validate(); } }; if (!p.hdBound) { free.on('check', sync); a.on('change', sync); a.on('blur', sync); a.on('keyup', sync); p.hdBound = true; } setTimeout(function(){ place(); sync(); }, 0); }",
     "items": [
       {
         "type": "textfield",
@@ -87,13 +87,13 @@
             "key": "wizard_http_port",
             "desc": "HTTP port",
             "defaultValue": "5080",
-            "validator": {"regex": {"expr": "/^[1-9][0-9]{0,4}$/", "errorText": "A port number from 1 to 65535."}}
+            "validator": {"regex": {"expr": "/^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/", "errorText": "A port number from 1 to 65535."}}
           },
           {
             "key": "wizard_https_port",
             "desc": "HTTPS port",
             "defaultValue": "5443",
-            "validator": {"regex": {"expr": "/^[1-9][0-9]{0,4}$/", "errorText": "A port number from 1 to 65535."}}
+            "validator": {"regex": {"expr": "/^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/", "errorText": "A port number from 1 to 65535."}}
           }
         ]
       },

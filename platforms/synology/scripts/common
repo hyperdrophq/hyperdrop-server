@@ -219,6 +219,24 @@ refuse() {
     exit 1
 }
 
+# reset_log empties the temp log DSM shows as a script's error, so a refusal
+# left by an earlier run is not shown after a later success. A link or a
+# file linked from elsewhere is left alone.
+reset_log() {
+    [ -n "$SYNOPKG_TEMP_LOGFILE" ] || return 0
+    ! plain_file "$SYNOPKG_TEMP_LOGFILE" || : > "$SYNOPKG_TEMP_LOGFILE"
+}
+
+# refuse_answers REASON refuses an install or upgrade over answers_refusal's
+# reason. DSM 6 stops the installed package before preupgrade and does not
+# start it again after a refusal, so an upgrade's refusal says so.
+refuse_answers() {
+    if [ "$DSM_MAJOR" = "6" ] && [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ]; then
+        refuse "$1 HyperDrop is stopped: start it again in Package Center."
+    fi
+    refuse "$1"
+}
+
 # free_name_of FILE prints the free name a conf holds, and nothing without one.
 free_name_of() {
     [ -f "$1" ] || return 0
