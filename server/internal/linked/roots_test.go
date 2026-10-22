@@ -1,9 +1,12 @@
 package linked
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +155,34 @@ func TestValidHide(t *testing.T) {
 	}
 }
 
+// A configured root the data folder excludes is never listed, and the
+// operator is told so once, when the roots are built.
+func TestAnExcludedFixedRootIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	vol := t.TempDir()
+	data := filepath.Join(vol, "HyperDrop")
+	photos := filepath.Join(vol, "Photos")
+	for _, d := range []string{data, photos} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := NewRoots([]string{vol, photos}, nil, []string{data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.List()
+	r.List()
+	if got := strings.Count(buf.String(), vol); got != 1 || !strings.Contains(buf.String(), "data folder") {
+		t.Fatalf("log = %q, want one line naming %s", buf.String(), vol)
+	}
+	if strings.Contains(buf.String(), photos) {
+		t.Fatalf("log names a root that is listed: %q", buf.String())
+	}
+}
+
 func TestRootsNeverListTheDataFolder(t *testing.T) {
 	names := func(r *Roots) []string {
 		var out []string
@@ -180,6 +211,26 @@ func TestRootsNeverListTheDataFolder(t *testing.T) {
 		}
 		if _, _, err := r.Open("HyperDrop/hyperdrop.db"); err == nil {
 			t.Fatal("Open reached the data folder")
+		}
+	})
+	t.Run("names sharing its prefix", func(t *testing.T) {
+		vol := t.TempDir()
+		for _, n := range []string{"HyperDrop", "HyperDrop2", "HyperDrop-old"} {
+			if err := os.Mkdir(filepath.Join(vol, n), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		excl := filepath.Join(vol, "HyperDrop")
+		r, err := NewRoots(nil, []string{vol}, []string{excl})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(r); !slices.Equal(got, []string{"HyperDrop-old", "HyperDrop2"}) {
+			t.Fatalf("scanned roots = %v, want [HyperDrop-old HyperDrop2]", got)
+		}
+		r, _ = NewRoots([]string{excl, filepath.Join(vol, "HyperDrop2"), filepath.Join(vol, "HyperDrop-old")}, nil, []string{excl})
+		if got := names(r); !slices.Equal(got, []string{"HyperDrop-old", "HyperDrop2"}) {
+			t.Fatalf("fixed roots = %v, want [HyperDrop-old HyperDrop2]", got)
 		}
 	})
 	t.Run("fixed root equal to it", func(t *testing.T) {

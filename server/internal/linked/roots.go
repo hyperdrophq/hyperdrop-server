@@ -12,6 +12,7 @@ package linked
 import (
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -100,6 +101,9 @@ func NewRoots(fixed, scan, exclude []string) (*Roots, error) {
 		}
 		seen[name] = true
 		r.fixed = append(r.fixed, Root{Name: name, Dir: dir})
+		if r.excluded(dir) {
+			log.Printf("linked roots: %s is, holds or lies inside the server's data folder and is never listed", dir)
+		}
 	}
 	return r, nil
 }
