@@ -238,10 +238,16 @@ refuse_answers() {
     refuse "$1"
 }
 
+# conf_value_of FILE KEY prints the value KEY has in the conf FILE, without
+# its quotes, and nothing when the file or the key is absent.
+conf_value_of() {
+    [ -f "$1" ] || return 0
+    sed -n "s/^$2=//p" "$1" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+}
+
 # free_name_of FILE prints the free name a conf holds, and nothing without one.
 free_name_of() {
-    [ -f "$1" ] || return 0
-    sed -n 's/^HYPERDROP_DDNS_NAME=//p' "$1" | sed -n '1{s/^"\(.*\)"$/\1/;p;}'
+    conf_value_of "$1" HYPERDROP_DDNS_NAME
 }
 
 # lookup_refusal NAME prints why the names registry says NAME can never be a
@@ -284,6 +290,27 @@ answers_refusal() {
         kept_folder=$(conf_get HYPERDROP_SHARED_FOLDER)
         if [ -n "$kept_folder" ] && [ "$wizard_shared_folder" != "$kept_folder" ]; then
             echo "The shared folder cannot change in an upgrade. Move it from HyperDrop's DSM page."
+            return 1
+        fi
+    fi
+
+    # A DSM 7 reinstall over kept data keeps that data's shared folder: the
+    # merged conf goes on naming it, so another name would have DSM create a
+    # folder the server never reads. The install wizard pre-fills the kept
+    # name, and a name any kept conf holds is accepted.
+    if [ "$DSM_MAJOR" = "7" ] && [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ] && [ -n "$wizard_shared_folder" ]; then
+        kept_folder=""
+        for c in $(kept_confs); do
+            f=$(conf_value_of "$c" HYPERDROP_SHARED_FOLDER)
+            [ -n "$f" ] || continue
+            if [ "$f" = "$wizard_shared_folder" ]; then
+                kept_folder=""
+                break
+            fi
+            [ -n "$kept_folder" ] || kept_folder=$f
+        done
+        if [ -n "$kept_folder" ]; then
+            echo "The shared folder cannot change in a reinstall. Use $kept_folder, or uninstall with Delete data first."
             return 1
         fi
     fi
