@@ -171,18 +171,8 @@ func (p *page) serveSettings(w http.ResponseWriter, r *http.Request, user string
 // kind as applying and starts the worker on it, answering 202, or 409 while
 // another change holds the lock.
 func (p *page) startJob(w http.ResponseWriter, kind string, job any) {
-	lock, busy, err := takeLock(p.lockPath())
-	// The state poll holds the lock shared for a moment: wait that out.
-	for try := 0; busy && try < lockTries; try++ {
-		time.Sleep(lockWait)
-		lock, busy, err = takeLock(p.lockPath())
-	}
-	if busy {
-		writeError(w, http.StatusConflict, busyText)
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, workerText)
+	lock, ok := p.takeChangeLock(w)
+	if !ok {
 		return
 	}
 	defer lock.Close()
@@ -199,6 +189,26 @@ func (p *page) startJob(w http.ResponseWriter, kind string, job any) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"state": "applying"})
+}
+
+// takeChangeLock takes the lock one change holds at a time, answering 409
+// while another change holds it (or 500 when it cannot be opened) and false.
+func (p *page) takeChangeLock(w http.ResponseWriter) (*os.File, bool) {
+	lock, busy, err := takeLock(p.lockPath())
+	// The state poll holds the lock shared for a moment: wait that out.
+	for try := 0; busy && try < lockTries; try++ {
+		time.Sleep(lockWait)
+		lock, busy, err = takeLock(p.lockPath())
+	}
+	if busy {
+		writeError(w, http.StatusConflict, busyText)
+		return nil, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, workerText)
+		return nil, false
+	}
+	return lock, true
 }
 
 // decodeSettings reads the settings request.
@@ -403,7 +413,7 @@ func (p *page) work(job string, fd uintptr, svc Service, clk Clock) int {
 }
 
 // apply reads and removes the job file, then runs it: an admin rescue or
-// one half of a storage move when its "job" says so, else a Save.
+// the wait after a storage move when its "job" says so, else a Save.
 func (p *page) apply(job string, svc Service, clk Clock) LastChange {
 	text, err := conffile.Read(job)
 	os.Remove(job)
@@ -418,12 +428,10 @@ func (p *page) apply(job string, svc Service, clk Clock) LastChange {
 		dec.DisallowUnknownFields()
 		return dec.Decode(v)
 	}
-	if err == nil && (kind.Job == stopForMoveJobKind || kind.Job == startJobKind) {
-		var jf jobFile
-		if err = strict(&jf); err == nil && kind.Job == stopForMoveJobKind {
-			return p.StopForMove(svc, clk)
-		} else if err == nil {
-			return p.StartAfterMove(svc, clk)
+	if err == nil && kind.Job == startJobKind {
+		var sj startAfterMoveJob
+		if err = strict(&sj); err == nil {
+			return p.StartAfterMove(svc, clk, time.Unix(sj.Since, 0))
 		}
 	}
 	if err == nil && kind.Job == rescueJobKind {
@@ -527,20 +535,27 @@ func (p *page) Save(req SettingsRequest, svc Service, clk Clock) LastChange {
 	return p.record(LastChange{State: "undone", Reason: reason, At: clk.Now().Unix()})
 }
 
-// startAndWait starts the server and checks every upPoll, for up to upLimit,
-// that it runs and answers its health check. A server that is not running
-// at a check has exited and is not waited for. On failure it answers the
-// reason the start left in the status file, or what it saw.
+// startAndWait starts the server and waits for it (waitUp). A server that
+// is not running at a check has exited. On failure it answers the reason
+// the start left in the status file, or what it saw.
 func (p *page) startAndWait(svc Service, clk Clock) (string, bool) {
 	since := clk.Now()
-	deadline := since.Add(upLimit)
 	if err := svc.Start(); err != nil {
 		return p.startError(since, exitedText), false
 	}
+	return p.waitUp(svc, clk, since, exitedText)
+}
+
+// waitUp checks every upPoll, for up to upLimit, that the server runs and
+// answers its health check. A server that is not running at a check is not
+// waited for: the answer is the reason a start at or after since left in
+// the status file, else notRunning.
+func (p *page) waitUp(svc Service, clk Clock, since time.Time, notRunning string) (string, bool) {
+	deadline := clk.Now().Add(upLimit)
 	for {
 		clk.Sleep(upPoll)
 		if !svc.Running() {
-			return p.startError(since, exitedText), false
+			return p.startError(since, notRunning), false
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), healthTimeout)
 		healthy := svc.Healthy(ctx)

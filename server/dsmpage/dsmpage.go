@@ -62,7 +62,7 @@ type Deps struct {
 	// Service stops, starts and checks the server (start-stop-status).
 	Service Service
 	// StartWorker starts the worker on the job file (a Save, an admin
-	// rescue or one half of a storage move), handing it the lock, and
+	// rescue or the wait after a storage move), handing it the lock, and
 	// returns without waiting for it.
 	StartWorker func(job string, lock *os.File) error
 }
@@ -127,12 +127,13 @@ func newPage(d Deps) *page {
 		p.deps.Service = newScriptService(p)
 	}
 	p.api = map[string]apiRoute{
-		"/api/state":         {http.MethodGet: p.serveState},
-		"/api/settings":      {http.MethodPost: p.serveSettings},
-		"/api/rescue":        {http.MethodGet: p.serveAdmins, http.MethodPost: p.serveRescue},
-		"/api/storage":       {http.MethodGet: p.serveStorage},
-		"/api/storage/stop":  {http.MethodPost: p.serveStopForMove},
-		"/api/storage/start": {http.MethodPost: p.serveStartAfterMove},
+		"/api/state":               {http.MethodGet: p.serveState},
+		"/api/settings":            {http.MethodPost: p.serveSettings},
+		"/api/rescue":              {http.MethodGet: p.serveAdmins, http.MethodPost: p.serveRescue},
+		"/api/storage":             {http.MethodGet: p.serveStorage},
+		"/api/storage/stop":        {http.MethodPost: p.serveStopForMove},
+		"/api/storage/stop-failed": {http.MethodPost: p.serveStopFailed},
+		"/api/storage/start":       {http.MethodPost: p.serveStartAfterMove},
 	}
 	return p
 }

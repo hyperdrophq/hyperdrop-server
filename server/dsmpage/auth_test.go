@@ -59,6 +59,7 @@ var apiRoutes = []struct{ method, path string }{
 	{"POST", "/api/rescue"},
 	{"GET", "/api/storage"},
 	{"POST", "/api/storage/stop"},
+	{"POST", "/api/storage/stop-failed"},
 	{"POST", "/api/storage/start"},
 }
 
@@ -270,6 +271,19 @@ func TestThePageReferencesItsOwnAddress(t *testing.T) {
 	js := call(t, h, "GET", "/assets/page.js", false).Body.String()
 	for _, want := range []string{ScriptPath, "/webman/login.cgi", "SynoToken", "X-SYNO-TOKEN",
 		"Sign in to DSM again.", "same-origin"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("page.js does not mention %s", want)
+		}
+	}
+}
+
+// A move's stop and start go through DSM's own package control, as Package
+// Center's do, with the administrator's session: only that clears DSM's
+// running state for the folder edit and refreshes the folder's link.
+func TestThePageHasDSMStopAndStartThePackageForAMove(t *testing.T) {
+	js := call(t, (&fakeDSM{}).handler(), "GET", "/assets/page.js", false).Body.String()
+	for _, want := range []string{"/webapi/entry.cgi", "SYNO.Core.Package.Control", "'hyperdrop'",
+		"'stop'", "'start'", "/api/storage/stop", "/api/storage/stop-failed", "/api/storage/start"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("page.js does not mention %s", want)
 		}

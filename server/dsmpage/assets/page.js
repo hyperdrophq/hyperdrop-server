@@ -294,17 +294,106 @@ function storageStopped(c) {
   return !!c && !!c.holdsMove;
 }
 
-// storageCall posts a storage request and draws the tabs again.
-async function storageCall(path, button, refused) {
-  refused.hidden = true;
+// DSM counts a package as running until DSM itself stops it, and refuses to
+// move a running package's shared folder; only DSM's own start points the
+// package at the folder's new place. So a move's stop and start are DSM's
+// package control, the calls Package Center makes, sent with the signed-in
+// administrator's session. The CGI runs as the package user and cannot.
+const DSM_API = '/webapi/entry.cgi';
+const PACKAGE = 'hyperdrop';
+// DSM's error codes for a session that has expired or a token it no longer
+// accepts: the token is fetched again and the call made once more.
+const DSM_SESSION_CODES = [106, 107, 119];
+// stopWaitTries bounds the wait, after DSM's stop, for the CGI to see no
+// server running.
+const STOP_WAIT_TRIES = 20;
+
+// dsmPackage asks DSM to stop or start HyperDrop and answers '' once DSM
+// has, or a sentence saying why not.
+async function dsmPackage(method) {
+  const verb = method === 'stop' ? 'stop' : 'start';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!token || attempt > 0) {
+      await fetchToken().catch(() => { token = ''; });
+      if (!token) return SIGN_IN;
+    }
+    const body = new URLSearchParams({
+      api: 'SYNO.Core.Package.Control', version: '1', method, id: JSON.stringify(PACKAGE),
+    });
+    let data = null;
+    try {
+      const res = await fetch(DSM_API, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'X-SYNO-TOKEN': token }, body,
+      });
+      data = await res.json();
+    } catch (_) {
+      return 'DSM did not answer, so HyperDrop may not ' + verb + '. Check Package Center.';
+    }
+    if (data && data.success === true) return '';
+    const code = data && data.error && typeof data.error.code === 'number' ? data.error.code : 0;
+    if (DSM_SESSION_CODES.includes(code) && attempt === 0) continue;
+    if (DSM_SESSION_CODES.includes(code)) return SIGN_IN;
+    // A package script's refusal comes back as DSM's error message, the
+    // sentence Package Center shows.
+    const said = data && data.error && data.error.errors && typeof data.error.errors.message === 'string'
+      ? data.error.errors.message.trim() : '';
+    if (said) return 'DSM could not ' + verb + ' HyperDrop: ' + said;
+    return 'DSM could not ' + verb + ' HyperDrop' + (code ? ' (error ' + code + ')' : '') + '.';
+  }
+  return SIGN_IN;
+}
+
+// storageRefusal is the sentence the Storage tab shows under its button
+// after a stop or start went wrong, kept across the redraw that follows.
+let storageRefusal = '';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// stopForMove records the hold with the CGI, has DSM stop HyperDrop and
+// waits until no server runs. When DSM does not stop it, the CGI is told,
+// which clears the hold.
+async function stopForMove(button) {
+  storageRefusal = '';
   button.disabled = true;
+  button.textContent = 'Stopping HyperDrop…';
   try {
-    await api('POST', path);
+    await api('POST', '/api/storage/stop');
   } catch (e) {
-    refused.textContent = e.message;
-    refused.hidden = false;
-    button.disabled = false;
+    storageRefusal = e.message;
+    load();
     return;
+  }
+  const failure = await dsmPackage('stop');
+  if (failure) {
+    storageRefusal = failure;
+    await api('POST', '/api/storage/stop-failed').catch(() => {});
+    load();
+    return;
+  }
+  for (let i = 0; i < STOP_WAIT_TRIES; i++) {
+    try {
+      if (!(await api('GET', '/api/state')).running) break;
+    } catch (_) { break; }
+    await sleep(POLL_MS);
+  }
+  load();
+}
+
+// startAfterMove has DSM start HyperDrop, then the CGI wait for it to come
+// up as a Save does. A start DSM refused is still waited for: the CGI
+// records why HyperDrop is not running, from what the start left behind.
+async function startAfterMove(button) {
+  storageRefusal = '';
+  button.disabled = true;
+  button.textContent = 'Starting HyperDrop…';
+  const failure = await dsmPackage('start');
+  try {
+    await api('POST', '/api/storage/start');
+    if (failure === SIGN_IN) storageRefusal = failure;
+  } catch (e) {
+    storageRefusal = failure || e.message;
   }
   load();
 }
@@ -332,9 +421,9 @@ function renderStorage(storage, lastChange) {
   }
   if (lastChange && (lastChange.job === 'stop-for-move' || lastChange.job === 'start')) panel.append(changeNode(lastChange));
 
-  const refused = el('div', 'msg red');
+  const refused = el('div', 'msg red', storageRefusal);
   refused.setAttribute('role', 'alert');
-  refused.hidden = true;
+  refused.hidden = !storageRefusal;
   if (storageStopped(lastChange)) {
     const steps = el('ol', 'steps');
     for (const text of [
@@ -346,7 +435,7 @@ function renderStorage(storage, lastChange) {
     const start = el('button', 'btn primary', 'Start HyperDrop');
     start.type = 'button';
     start.disabled = applying;
-    start.addEventListener('click', () => storageCall('/api/storage/start', start, refused));
+    start.addEventListener('click', () => startAfterMove(start));
     const actions = row(start);
     actions.classList.add('actions');
     panel.append(steps, hint('Moving a shared folder is done in DSM.', 'move-storage'), actions, refused);
@@ -355,7 +444,7 @@ function renderStorage(storage, lastChange) {
   const stop = el('button', 'btn', 'Stop HyperDrop for a move');
   stop.type = 'button';
   stop.disabled = applying;
-  stop.addEventListener('click', () => storageCall('/api/storage/stop', stop, refused));
+  stop.addEventListener('click', () => stopForMove(stop));
   const actions = row(stop);
   actions.classList.add('actions');
   panel.append(actions, refused, hint('To keep your files on another volume, stop HyperDrop first.', 'move-storage'));

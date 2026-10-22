@@ -2,24 +2,34 @@ package dsmpage
 
 // The Storage tab. HyperDrop's data lives in a DSM shared folder, and DSM
 // itself moves a shared folder to another volume (Control Panel, Shared
-// Folder, Edit, Location). This page guides that move rather than doing it:
-// POST /api/storage/stop stops HyperDrop and records "stopped-for-move",
-// the owner moves the folder in DSM, and POST /api/storage/start starts
-// HyperDrop again and waits for it as a Save does. Both are jobs of the
-// worker Save uses, under the same lock. The start script resolves the
-// folder through DSM's link at every start, so HyperDrop follows the folder
-// to its new volume.
+// Folder, Edit, Location). This page guides that move rather than doing it.
+//
+// DSM refuses to move a package's shared folder while it counts the package
+// as running, and only a package start of its own points the package's link
+// (/var/packages/hyperdrop/shares/<folder>) at the folder's new place. So the
+// package is stopped and started by DSM itself: the page's script calls
+// DSM's package control (SYNO.Core.Package.Control, the calls Package Center
+// makes) with the administrator's own session, which the CGI, running as
+// the package user, cannot do. The CGI keeps the move's record:
+// POST /api/storage/stop records "stopped-for-move" before the page asks
+// DSM to stop, POST /api/storage/stop-failed clears that hold when DSM did
+// not stop, and POST /api/storage/start, sent once DSM has started the
+// package, has the worker Save uses wait for HyperDrop as a Save does. All
+// three take the lock Save holds. The start script resolves the folder
+// through DSM's link at every start, so HyperDrop follows the folder to its
+// new volume.
 
 import (
 	"net/http"
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
-	// stopForMoveJobKind and startJobKind are the job files' "job" for the
-	// two halves of a move.
+	// stopForMoveJobKind and startJobKind are the last change's "job" for
+	// the two halves of a move; startJobKind is also the worker's job kind.
 	stopForMoveJobKind = "stop-for-move"
 	startJobKind       = "start"
 
@@ -27,6 +37,7 @@ const (
 	finishMoveText      = "Finish the move first: start HyperDrop on the Storage tab."
 	runningAgainText    = "HyperDrop is running again."
 	stoppedForMoveText  = "HyperDrop is stopped for a move."
+	notStartedText      = "HyperDrop did not start. Open the log to see why."
 )
 
 // volumeDir matches the directory DSM mounts a volume on.
@@ -54,9 +65,12 @@ func (p *page) moveHeld(w http.ResponseWriter) bool {
 	return false
 }
 
-// jobFile is a job that carries nothing but its kind.
-type jobFile struct {
-	Job string `json:"job"`
+// startAfterMoveJob is the worker's job for the start after a move: Since is
+// when HyperDrop stopped for it (or an earlier start failed), so a reason a
+// start left in the status file before then is not this start's.
+type startAfterMoveJob struct {
+	Job   string `json:"job"`
+	Since int64  `json:"since"`
 }
 
 // serveStorage answers where the data folder lives: {"folder", "path",
@@ -83,34 +97,57 @@ func (p *page) serveStorage(w http.ResponseWriter, r *http.Request, user string)
 	writeJSON(w, http.StatusOK, out)
 }
 
-// serveStopForMove starts the worker that stops HyperDrop for a move.
+// serveStopForMove records "stopped-for-move" under the lock and answers
+// {"state": "stopped-for-move"}. It stops nothing: the page asks DSM to stop
+// the package next, and the hold is in place before HyperDrop goes down, so
+// no Save or admin rescue can start it during the move.
 func (p *page) serveStopForMove(w http.ResponseWriter, r *http.Request, user string) {
-	p.startJob(w, stopForMoveJobKind, jobFile{Job: stopForMoveJobKind})
-}
-
-// serveStartAfterMove starts the worker that starts HyperDrop again.
-func (p *page) serveStartAfterMove(w http.ResponseWriter, r *http.Request, user string) {
-	p.startJob(w, startJobKind, jobFile{Job: startJobKind})
-}
-
-// StopForMove stops the server and records "stopped-for-move". A server
-// that does not stop is started again and the change "failed".
-func (p *page) StopForMove(svc Service, clk Clock) LastChange {
-	p.record(LastChange{State: "applying", At: clk.Now().Unix(), Job: stopForMoveJobKind})
-	if err := svc.Stop(); err != nil {
-		svc.Start()
-		return p.record(LastChange{State: "failed", Reason: notStoppedText, At: clk.Now().Unix(), Job: stopForMoveJobKind})
+	lock, ok := p.takeChangeLock(w)
+	if !ok {
+		return
 	}
-	return p.record(LastChange{State: stoppedForMoveState, At: clk.Now().Unix(), Job: stopForMoveJobKind})
+	defer lock.Close()
+	c := p.record(LastChange{State: stoppedForMoveState, At: time.Now().Unix(), Job: stopForMoveJobKind})
+	writeJSON(w, http.StatusOK, map[string]string{"state": c.State})
 }
 
-// StartAfterMove starts the server and waits for it as Save does. A server
-// that does not come up leaves the change "failed" with the reason the
-// start left, such as the start script's refusal of a folder DSM is still
-// moving.
-func (p *page) StartAfterMove(svc Service, clk Clock) LastChange {
+// serveStopFailed is the page's report that DSM did not stop the package:
+// a "stopped-for-move" hold becomes a failed stop, which holds nothing.
+// Any other last change is left as it is.
+func (p *page) serveStopFailed(w http.ResponseWriter, r *http.Request, user string) {
+	lock, ok := p.takeChangeLock(w)
+	if !ok {
+		return
+	}
+	defer lock.Close()
+	state := ""
+	if c := p.lastChange(); c != nil {
+		state = c.State
+		if c.State == stoppedForMoveState && c.Job == stopForMoveJobKind {
+			state = p.record(LastChange{State: "failed", Reason: notStoppedText, At: time.Now().Unix(), Job: stopForMoveJobKind}).State
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"state": state})
+}
+
+// serveStartAfterMove starts the worker that waits for HyperDrop once the
+// page has had DSM start the package.
+func (p *page) serveStartAfterMove(w http.ResponseWriter, r *http.Request, user string) {
+	since := time.Now().Unix()
+	if c := p.lastChange(); c != nil && c.HoldsMove && c.At > 0 && c.At < since {
+		since = c.At
+	}
+	p.startJob(w, startJobKind, startAfterMoveJob{Job: startJobKind, Since: since})
+}
+
+// StartAfterMove waits for the server DSM started as Save waits for the
+// one it starts, and starts nothing itself. A server that does not come up
+// leaves the change "failed" with the reason a start left in the status
+// file at or after since, such as the start script's refusal of a folder
+// DSM is still moving.
+func (p *page) StartAfterMove(svc Service, clk Clock, since time.Time) LastChange {
 	p.record(LastChange{State: "applying", At: clk.Now().Unix(), Job: startJobKind})
-	if reason, ok := p.startAndWait(svc, clk); !ok {
+	if reason, ok := p.waitUp(svc, clk, since, notStartedText); !ok {
 		return p.record(LastChange{State: "failed", Reason: reason, At: clk.Now().Unix(), Job: startJobKind})
 	}
 	return p.record(LastChange{State: "done", At: clk.Now().Unix(), Job: startJobKind})
