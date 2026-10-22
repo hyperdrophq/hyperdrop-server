@@ -484,6 +484,38 @@ func TestPassCountsStoredFilesMissingFromDisk(t *testing.T) {
 	}
 }
 
+// A share deleted after the scan read its rows is gone on purpose, and its
+// files are not counted as missing.
+func TestMissingFilesSkipsAShareDeletedDuringTheScan(t *testing.T) {
+	x := setup(t)
+	kept := x.share(t, metadb.CreateOptions{})
+	x.upload(t, kept.ID, "a.txt", "a")
+	x.upload(t, kept.ID, "b.txt", "b")
+	gone := x.share(t, metadb.CreateOptions{})
+	x.upload(t, gone.ID, "c.txt", "c")
+	x.upload(t, gone.ID, "d.txt", "d")
+	if err := os.Remove(filepath.Join(x.shareDir(kept.ID), "files", "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	p := &Pass{DB: x.db, FS: x.fs, Now: func() time.Time { return x.now }}
+	deleted := false
+	p.beforeStat = func(shareID, rel string) {
+		if shareID != gone.ID || deleted {
+			return
+		}
+		deleted = true
+		if err := x.db.DeleteShare(gone.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(x.shareDir(gone.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := p.Run(); r.MissingFiles != 1 || !deleted {
+		t.Fatalf("missing=%d deleted=%v, want 1 true (only kept/b.txt)", r.MissingFiles, deleted)
+	}
+}
+
 func TestMissingFilesIgnoresPendingRowsAndPublishesTheCount(t *testing.T) {
 	x := setup(t)
 	d := x.share(t, metadb.CreateOptions{})

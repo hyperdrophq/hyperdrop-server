@@ -56,6 +56,9 @@ type Pass struct {
 	MissingFiles *atomic.Int64
 
 	lastMissing time.Time
+	// beforeStat, when set, runs before the integrity scan stats a file: the
+	// tests' seam between reading a batch of rows and the disk.
+	beforeStat func(shareID, rel string)
 }
 
 // Result is what one pass did. Counts are zero and errors nil on a quiet
@@ -167,13 +170,18 @@ func (p *Pass) Run() Result {
 }
 
 // countMissing stats every stored file's bytes and answers how many are
-// absent. Rows stream in batches, so memory does not grow with the volume.
-// A stat that fails for any reason but absence says nothing about the file
-// and is not counted; the first such failure of a pass is logged.
+// absent. Rows stream in batches, so memory does not grow with the volume,
+// and an absent file counts only once a one-row lookup shows its row still
+// stands committed. A stat or lookup that fails for any reason but absence
+// says nothing about the file and is not counted; the first such failure of
+// a pass is logged.
 func (p *Pass) countMissing() int {
 	missing := 0
 	var statErr error
 	err := p.DB.EachStoredFile(func(shareID, rel string) error {
+		if p.beforeStat != nil {
+			p.beforeStat(shareID, rel)
+		}
 		gone, err := p.FS.FileMissing(shareID, rel)
 		switch {
 		case err != nil:
@@ -181,7 +189,15 @@ func (p *Pass) countMissing() int {
 				statErr = fmt.Errorf("%s/%s: %w", shareID, rel, err)
 			}
 		case gone:
-			missing++
+			// The rows were read a batch ago: a file whose row has since
+			// gone (its share or the file deleted) or gone back to pending
+			// (a replace) is not missing.
+			f, err := p.DB.File(shareID, rel)
+			if err == nil && !f.Pending {
+				missing++
+			} else if err != nil && !errors.Is(err, metadb.ErrNotFound) && statErr == nil {
+				statErr = fmt.Errorf("%s/%s: %w", shareID, rel, err)
+			}
 		}
 		return nil
 	})
