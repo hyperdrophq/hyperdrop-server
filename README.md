@@ -84,7 +84,7 @@ listed in [`docs/configuration.md`](docs/configuration.md#environment-variables)
 
 - **Certificates**: ACME (Let's Encrypt by default) for the domain and its `files.` origin, and a
   separate certificate for its public IPv4.
-- **Release check**: a few minutes after boot and then once a day it reads the official release
+- **Release check**: 2 to 32 minutes after boot and then about once a day it reads the official release
   manifest from `gethyperdrop.com` and tells the server's admins when a newer release is out. An
   official build (one HyperDrop's release scripts link with `-X main.official=true`) on a Linux
   install with the root updater unit, unless an admin turned automatic updates off, also installs

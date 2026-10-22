@@ -69,7 +69,7 @@ itself as a cross-site embed).
 
 A Receive Inbox is the server's one anonymous write path, so what it holds was written by
 strangers. Its content is never served on a public route: the public reads resolve their share
-through one gate that refuses an inbox (`visibleShare`), and the few routes that need the unrefused
+through one gate that refuses an inbox (`visibleShareVia`), and the few routes that need the unrefused
 lookup check the inbox case themselves: the file routes (which let the owner's bearer download
 through and nothing else), the unlock form and the inbox's own pages. `/view` answers `404` for an inbox's file even with the owner's bearer, so nothing a
 stranger uploads renders as a page on any origin. A test walks the router and drives a real inbox

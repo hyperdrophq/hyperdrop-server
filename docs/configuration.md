@@ -56,7 +56,7 @@ otherwise.
 | `HYPERDROP_CHANNEL` | The install manager that owns the binary, reported as `channel` by `GET /api/health`. `synology` means Package Center: the update route refuses and clients send the admin there. It also sends the log to the log file alone instead of the file and stderr. | unset |
 | `HYPERDROP_PLATFORM` | The package family, reported as `platform` by `GET /api/health` when it is `dsm7` or `dsm6` (the Synology package sets it from the DSM major version); other values are not reported. | unset |
 | `HYPERDROP_UPDATE_DIR` | The directory `POST /api/server/update` and the self-updater stage a new binary in, which the root-owned updater unit watches (below). Unset turns the update route off and `GET /api/health` reports no `updateOverAPI`. | unset |
-| `HYPERDROP_SERVER_RELEASES` | The directory whose `releases.json` (the server release manifest) the server reads a few minutes after boot and then daily, to remind its admins of a newer release and, on an official build, to install it. An absolute `https` URL without credentials, query or fragment (plain `http` only to a loopback host). Set and empty turns the check off; a malformed value also turns it off, with a log line. | `https://gethyperdrop.com/downloads/server/` |
+| `HYPERDROP_SERVER_RELEASES` | The directory whose `releases.json` (the server release manifest) the server reads 2 to 32 minutes after boot and then about once a day, to remind its admins of a newer release and, on an official build, to install it. An absolute `https` URL without credentials, query or fragment (plain `http` only to a loopback host). Set and empty turns the check off; a malformed value also turns it off, with a log line. | `https://gethyperdrop.com/downloads/server/` |
 | `HYPERDROP_PUSH_RELAY` | The relay push notifications are sent through (see [`docs/api.md` § Push notifications](api.md#push-notifications)): an `https` origin with no path, query, fragment or credentials (`http` only with `HYPERDROP_ALLOW_PRIVATE=1`). Set and empty turns push off; a malformed value also turns it off, with a log line. | `https://api.gethyperdrop.com` |
 | `HYPERDROP_NAMES_URL` | The names service a free name is claimed and kept current through, and which dials the server's ports back from outside: an absolute `https` URL without credentials, query or fragment (`http` only to a loopback host, or anywhere with `HYPERDROP_ALLOW_PRIVATE=1`). The name's bearer token travels on every request, so a malformed value refuses to start. | `https://api.gethyperdrop.com` |
 | `HYPERDROP_DDNS_ALLOW_PRIVATE` | `1` lets a custom DDNS recipe that asks for it (`allowPrivate`) send requests to private and reserved addresses. Without it such a recipe is refused when saved, and a stored one only reaches public addresses. | unset |
@@ -175,7 +175,7 @@ by writing the same seed file and running `resetadmin` with `HYPERDROP_ADMIN_PAS
 it (`HYPERDROP_RESET_DOMAIN=1` alongside also forgets the stored domain, so `HYPERDROP_DOMAIN` applies
 again). `HYPERDROP_UNINSTALL=1` removes the service, the updater and the binary;
 `HYPERDROP_PURGE=1` with it also removes the data and the `hyperdrop` user. These and
-`HYPERDROP_BIN_SHA256` (the expected hash of the uploaded binary) are the provisioner's inputs;
+`HYPERDROP_BIN_SHA256` (the expected SHA-256 of the uploaded `.gz`) are the provisioner's inputs;
 the server itself does not read them.
 
 Logs go to journald (`journalctl -u hyperdrop`) and to `logs/server.log` in the data directory.

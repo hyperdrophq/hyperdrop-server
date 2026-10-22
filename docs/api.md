@@ -104,7 +104,7 @@ wire contract. A minor version adds routes and fields; a patch never changes the
   skipped that check gets a `400`, never a silently ignored field.
 
 **`X-HyperDrop-Client: <version> <platform>`.** An authenticated request may name the client that
-sends it, for example `X-HyperDrop-Client: 1.4.0 linux`: a version of 1-4, 1-5 and 1-6 digits and
+sends it, for example `X-HyperDrop-Client: 1.0.0 linux`: a version of 1-4, 1-5 and 1-6 digits and
 a platform of 1 to 16 lowercase letters and digits. A value off that shape is ignored. The server
 records it on the calling token (shown as `clientVersion`/`clientPlatform` in
 `GET /api/me/tokens` and as `latestClient` on accounts) and judges it against its own window
@@ -1000,7 +1000,7 @@ suspended owner, no-embed), falling back to the live registry when no stored sha
 `GET /api/health` takes no authentication and answers on every host and on port 80 as well:
 
 ```json
-{"status":"ok","version":"1.4.0","serverID":"…","arch":"amd64",
+{"status":"ok","version":"1.0.0","serverID":"…","arch":"amd64",
  "domain":"share.example.com","updateOverAPI":true,"sources":true}
 ```
 
