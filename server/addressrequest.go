@@ -20,6 +20,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -46,8 +47,9 @@ const (
 )
 
 const (
-	addressInvalidText = "The requested address is not valid."
-	addressRenameText  = "Change your free name in the HyperDrop app."
+	addressInvalidText   = "The requested address is not valid."
+	addressRenameText    = "Change your free name in the HyperDrop app."
+	namesUnreachableText = "HyperDrop cannot reach the HyperDrop names service yet."
 )
 
 var (
@@ -339,7 +341,15 @@ func (a *addressRequests) applyFreeName(ctx context.Context, l loadedAddressRequ
 	case errors.Is(chooseErr, ddns.ErrNameRefused):
 		return a.refuse(l, fqdn+" is not a name HyperDrop gives out. Choose another name.")
 	case chooseErr != nil:
-		return a.wait(l, AddressPending{Address: fqdn, Reason: sentence(fqdn+" could not be claimed yet: ", chooseErr)}, chooseErr)
+		reason := sentence(fqdn+" could not be claimed yet: ", chooseErr)
+		// A request that never got an answer (no route, a refused or cut
+		// connection, a certificate for another name) is told as one
+		// sentence; the transport's own error is returned, and watch logs it.
+		var unanswered *url.Error
+		if errors.As(chooseErr, &unanswered) {
+			reason = namesUnreachableText
+		}
+		return a.wait(l, AddressPending{Address: fqdn, Reason: reason}, chooseErr)
 	}
 	if a.dom.Current() == fqdn {
 		return a.finish(l)

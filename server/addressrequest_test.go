@@ -29,12 +29,21 @@ type namesFake struct {
 	approvalURL string
 	calls       []string
 	released    []string // the bearer tokens DELETE /v1/name carried
+	// drop closes every connection without an answer, as an unreachable
+	// names service looks to the server.
+	drop bool
 }
 
 func (f *namesFake) handler(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	if f.drop {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+		return
+	}
 	switch {
 	case r.URL.Path == "/v1/claim" && !f.approved:
 		w.WriteHeader(http.StatusPreconditionRequired)
@@ -354,6 +363,31 @@ func TestAFreeNameRequestWaitsForApprovalThenSwitches(t *testing.T) {
 	}
 	if got := r.st.Current().AddressPending; got != nil {
 		t.Fatalf("pending = %+v after the switch", got)
+	}
+}
+
+// A names service the server cannot reach is named in a plain sentence; the
+// transport's own error is what apply returns, which the watch logs.
+func TestAFreeNameRequestToAnUnreachableNamesServiceSaysSoPlainly(t *testing.T) {
+	r := newAddressRig(t, "old.example.com")
+	r.names.drop = true
+	r.request(t, "free bobby\n")
+	done, err := r.reqs.apply(context.Background())
+	if done {
+		t.Fatal("done while the names service is unreachable")
+	}
+	if err == nil || !strings.Contains(err.Error(), "/v1/claim") {
+		t.Fatalf("apply returned %v, want the transport error", err)
+	}
+	want := AddressPending{
+		Address: "bobby.hyperdrop.link",
+		Reason:  "HyperDrop cannot reach the HyperDrop names service yet.",
+	}
+	if got := r.st.Current().AddressPending; got == nil || *got != want {
+		t.Fatalf("pending = %+v, want %+v", got, want)
+	}
+	if r.requestGone(t) {
+		t.Fatal("a waiting request was deleted")
 	}
 }
 
