@@ -3,7 +3,6 @@ package dsmpage
 import (
 	"bytes"
 	"context"
-	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -26,10 +25,15 @@ const commandTimeout = 5 * time.Second
 // to id beyond the "--" that precedes it.
 var dsmUser = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
 
+// pageError is a refusal whose text is the sentence the page shows as it is.
+type pageError string
+
+func (e pageError) Error() string { return string(e) }
+
 var (
-	errSignIn   = errors.New("Sign in to DSM again.")
-	errNotAdmin = errors.New("Only DSM administrators can use this page.")
-	errGroups   = errors.New("Could not read your DSM groups. Try again.")
+	errSignIn   error = pageError("Sign in to DSM again.")
+	errNotAdmin error = pageError("Only DSM administrators can use this page.")
+	errGroups   error = pageError("Could not read your DSM groups. Try again.")
 )
 
 // requireDSMAdmin answers the DSM user behind the request when that user is

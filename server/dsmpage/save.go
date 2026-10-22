@@ -358,7 +358,7 @@ func holdLock(path string, fd uintptr) (*os.File, error) {
 	}
 	f, busy, err := takeLock(path)
 	if busy {
-		return nil, errors.New(busyText)
+		return nil, pageError(busyText)
 	}
 	return f, err
 }
