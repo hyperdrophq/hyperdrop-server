@@ -598,7 +598,9 @@ func runReset2FA(dataDir, account string) int {
 func main() {
 	dataDir := orDefault(os.Getenv("HYPERDROP_DATA"), "/data")
 	// The operator subcommands each run against the data volume and exit
-	// without serving. Any other argument falls through and starts a server.
+	// without serving; dsmpage and dsmpage-apply are the Synology package
+	// page's CGI and its worker. Any other argument falls through and starts
+	// a server.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "checkschema":
