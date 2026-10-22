@@ -177,6 +177,24 @@ validate_answers() {
             return 1
         fi
     done
+    # The two ports must differ, an unanswered one standing for the port the
+    # conf the answers merge into names, or for the package default.
+    if [ -n "$wizard_http_port" ] || [ -n "$wizard_https_port" ]; then
+        merged=""
+        if [ -n "$VAR" ] && plain_file "$VAR/hyperdrop.conf"; then
+            merged="$VAR/hyperdrop.conf"
+        elif [ "$SYNOPKG_PKG_STATUS" = "INSTALL" ]; then
+            merged=$(kept_confs | sed -n 1p)
+        fi
+        http=${wizard_http_port:-$(conf_value_of "$merged" HYPERDROP_HTTP_ADDR)}
+        https=${wizard_https_port:-$(conf_value_of "$merged" HYPERDROP_HTTPS_ADDR)}
+        http=${http##*:}
+        https=${https##*:}
+        if [ "${http:-5080}" = "${https:-5443}" ]; then
+            echo "The HTTP and HTTPS ports must differ."
+            return 1
+        fi
+    fi
     [ -n "$wizard_trusted_proxies" ] || return 0
     # Proxy address: IP addresses or CIDR ranges separated by commas (spaces
     # allowed). The whole value is held to the address characters first,
@@ -423,8 +441,9 @@ write_var() {
 # rewrites the package's copy through a new file and the one DSM keeps in
 # services.d in place, because that directory belongs to root while the file
 # in it belongs to the package user; each only when it is a plain file and its
-# text would change. A port that is not a number from 1 to 65535 leaves both
-# files as they are, as DSM parses them. Best-effort: a path this user cannot
+# text would change. A port that is not a number from 1 to 65535, or two
+# equal ports, which the server cannot listen on, leave both files as they
+# are, as DSM parses them. Best-effort: a path this user cannot
 # write is left as it is and the script goes on. HYPERDROP_TEST_SERVICES_DIR
 # is the test seam for services.d.
 write_port_conf() {
@@ -439,6 +458,7 @@ write_port_conf() {
         *) { [ "${#port}" -le 5 ] && [ "$port" -le 65535 ]; } || return 0 ;;
         esac
     done
+    [ "${http:-5080}" != "${https:-5443}" ] || return 0
     ports="${http:-5080},${https:-5443}"
     text=$(printf '[%s]\ntitle="HyperDrop"\ndesc="Self-hosted file sharing for the HyperDrop apps"\nport_forward="yes"\ndst.ports="%s/tcp"' "$PKG" "$ports")
     f="$TARGET/port_conf/$PKG.sc"
