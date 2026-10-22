@@ -113,8 +113,9 @@ func TestStoppingForAMoveRecordsTheHoldAndTouchesNoService(t *testing.T) {
 	}
 }
 
-func TestADSMStopThatFailedClearsTheHold(t *testing.T) {
+func TestADSMStopThatLeftHyperDropRunningClearsTheHold(t *testing.T) {
 	r := newSaveRig(t, freeConf)
+	r.deps.Service = r.svc
 	if w := r.storage(http.MethodPost, "/api/storage/stop"); w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
@@ -122,10 +123,41 @@ func TestADSMStopThatFailedClearsTheHold(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
+	if m := decodeMap(t, w); m["state"] != "failed" {
+		t.Fatalf("%v", m)
+	}
 	if c := r.lastChange(); c.State != "failed" || c.Reason != notStoppedText || c.Job != "stop-for-move" {
 		t.Fatalf("%+v", c)
 	}
 	if rep := r.get().LastChange; rep == nil || rep.HoldsMove {
+		t.Fatalf("%+v", rep)
+	}
+	if len(r.workers) != 0 || len(r.svc.calls) != 0 {
+		t.Fatalf("workers %v calls %v", r.workers, r.svc.calls)
+	}
+}
+
+// A stop DSM did not confirm (no answer, an unreadable one) may still have
+// happened: with no server running the hold stays, so nothing starts
+// HyperDrop in the middle of a move.
+func TestAStopFailureWithNoServerRunningKeepsTheHold(t *testing.T) {
+	r := newSaveRig(t, freeConf)
+	r.deps.Service = r.svc
+	r.svc.running, r.svc.healthy = false, false
+	if w := r.storage(http.MethodPost, "/api/storage/stop"); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w := r.storage(http.MethodPost, "/api/storage/stop-failed")
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if m := decodeMap(t, w); m["state"] != "stopped-for-move" {
+		t.Fatalf("%v", m)
+	}
+	if c := r.lastChange(); c.State != "stopped-for-move" || c.Job != "stop-for-move" {
+		t.Fatalf("%+v", c)
+	}
+	if rep := r.get().LastChange; rep == nil || !rep.HoldsMove {
 		t.Fatalf("%+v", rep)
 	}
 	if len(r.workers) != 0 || len(r.svc.calls) != 0 {

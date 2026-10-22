@@ -304,12 +304,13 @@ const PACKAGE = 'hyperdrop';
 // DSM's error codes for a session that has expired or a token it no longer
 // accepts: the token is fetched again and the call made once more.
 const DSM_SESSION_CODES = [106, 107, 119];
-// stopWaitTries bounds the wait, after DSM's stop, for the CGI to see no
+// STOP_WAIT_TRIES bounds the wait, after DSM's stop, for the CGI to see no
 // server running.
 const STOP_WAIT_TRIES = 20;
 
 // dsmPackage asks DSM to stop or start HyperDrop and answers '' once DSM
-// has, or a sentence saying why not.
+// has, or a sentence saying why not. No answer, or one that is not JSON,
+// leaves it unknown whether DSM acted.
 async function dsmPackage(method) {
   const verb = method === 'stop' ? 'stop' : 'start';
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -327,7 +328,7 @@ async function dsmPackage(method) {
       });
       data = await res.json();
     } catch (_) {
-      return 'DSM did not answer, so HyperDrop may not ' + verb + '. Check Package Center.';
+      return 'DSM did not answer the ' + verb + '.';
     }
     if (data && data.success === true) return '';
     const code = data && data.error && typeof data.error.code === 'number' ? data.error.code : 0;
@@ -352,8 +353,10 @@ function sleep(ms) {
 }
 
 // stopForMove records the hold with the CGI, has DSM stop HyperDrop and
-// waits until no server runs. When DSM does not stop it, the CGI is told,
-// which clears the hold.
+// waits until no server runs. When DSM does not confirm the stop (a refusal
+// or no answer), the CGI is told and decides: it clears the hold while a
+// server still runs and keeps it when none does, and the tab is drawn from
+// what it decided.
 async function stopForMove(button) {
   storageRefusal = '';
   button.disabled = true;
@@ -367,8 +370,11 @@ async function stopForMove(button) {
   }
   const failure = await dsmPackage('stop');
   if (failure) {
-    storageRefusal = failure;
-    await api('POST', '/api/storage/stop-failed').catch(() => {});
+    // A report that does not arrive leaves the hold in place, with the move
+    // steps and Start still offered, so its own error is not shown.
+    const after = await api('POST', '/api/storage/stop-failed').catch(() => null);
+    const held = !!after && after.state === 'stopped-for-move';
+    storageRefusal = failure + (held ? ' HyperDrop is not running, so the move can go ahead.' : '');
     load();
     return;
   }

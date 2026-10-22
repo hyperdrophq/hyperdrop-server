@@ -111,9 +111,13 @@ func (p *page) serveStopForMove(w http.ResponseWriter, r *http.Request, user str
 	writeJSON(w, http.StatusOK, map[string]string{"state": c.State})
 }
 
-// serveStopFailed is the page's report that DSM did not stop the package:
-// a "stopped-for-move" hold becomes a failed stop, which holds nothing.
-// Any other last change is left as it is.
+// serveStopFailed is the page's report that DSM did not confirm the stop
+// (it refused, or its answer never arrived or could not be read), and
+// answers the resulting state. A "stopped-for-move" hold becomes a failed
+// stop, which holds nothing, only while a server still runs: with none
+// running the stop may have happened after all, and the hold stays so
+// nothing starts HyperDrop during a move. Any other last change is left as
+// it is.
 func (p *page) serveStopFailed(w http.ResponseWriter, r *http.Request, user string) {
 	lock, ok := p.takeChangeLock(w)
 	if !ok {
@@ -123,7 +127,7 @@ func (p *page) serveStopFailed(w http.ResponseWriter, r *http.Request, user stri
 	state := ""
 	if c := p.lastChange(); c != nil {
 		state = c.State
-		if c.State == stoppedForMoveState && c.Job == stopForMoveJobKind {
+		if c.State == stoppedForMoveState && c.Job == stopForMoveJobKind && p.deps.Service.Running() {
 			state = p.record(LastChange{State: "failed", Reason: notStoppedText, At: time.Now().Unix(), Job: stopForMoveJobKind}).State
 		}
 	}
