@@ -56,14 +56,17 @@ type ProxyHeaderSource struct {
 	Kind string
 }
 
-// Signal thresholds. Disk is measured against the file layer's own system
-// reserve (max(10%, 1 GB)) rather than a flat percentage, because that reserve
-// is already the line below which uploads start failing: warning at twice it
-// means "you have about as much room again as the server insists on keeping".
+// Signal thresholds. Disk is measured as the room left for new shares, the
+// free space above the file layer's own system reserve, which is the number
+// the apps show as available. It warns when that room is under
+// diskWarnRoomBytes or under diskWarnRoomFraction of the disk, whichever is
+// smaller, so a small disk is not warned about at all times and a large one
+// only when it is nearly full.
 const (
-	diskWarnReserveMultiple = 2.0
-	memWarnFraction         = 0.15
-	memCriticalFraction     = 0.08
+	diskWarnRoomBytes    int64 = 50_000_000_000
+	diskWarnRoomFraction       = 0.05
+	memWarnFraction            = 0.15
+	memCriticalFraction        = 0.08
 )
 
 type healthReason struct {
@@ -80,6 +83,7 @@ type healthVerdict struct {
 // pure function of numbers and can be table-tested without a server.
 type healthInputs struct {
 	FreeBytes    int64
+	TotalBytes   int64
 	ReserveBytes int64
 	MemTotal     int64
 	MemAvailable int64
@@ -125,17 +129,15 @@ func evaluateHealth(in healthInputs) healthVerdict {
 	}
 
 	// Disk. Below the reserve, uploads are already failing.
-	if in.ReserveBytes > 0 {
-		switch {
-		case in.FreeBytes < in.ReserveBytes:
-			add(healthCritical, reasonDiskLow, fmt.Sprintf(
-				"only %s of disk left, below the %s this server keeps free: new shares are being refused",
-				byteText(in.FreeBytes), byteText(in.ReserveBytes)))
-		case float64(in.FreeBytes) < float64(in.ReserveBytes)*diskWarnReserveMultiple:
-			add(healthWarn, reasonDiskLow, fmt.Sprintf(
-				"%s of disk left. Below %s, this server stops accepting shares",
-				byteText(in.FreeBytes), byteText(in.ReserveBytes)))
-		}
+	room := in.FreeBytes - in.ReserveBytes
+	warnBelow := min(diskWarnRoomBytes, int64(float64(in.TotalBytes)*diskWarnRoomFraction))
+	switch {
+	case in.ReserveBytes > 0 && room < 0:
+		add(healthCritical, reasonDiskLow, fmt.Sprintf(
+			"No room left for new shares: %s of disk free, below the %s this server keeps free. New shares are being refused",
+			byteText(in.FreeBytes), byteText(in.ReserveBytes)))
+	case room < warnBelow:
+		add(healthWarn, reasonDiskLow, fmt.Sprintf("Only %s left for new shares", byteText(room)))
 	}
 
 	// A restored database: the shares made after the backup are gone, and
@@ -212,7 +214,7 @@ func byteText(n int64) string { return bytefmt.Decimal(n) }
 // healthVerdict gathers the live numbers and evaluates them.
 func (h *handler) healthVerdict(sp sharefs.Space, memTotal, memAvail int64) healthVerdict {
 	in := healthInputs{
-		FreeBytes: sp.Free, ReserveBytes: sp.Reserve,
+		FreeBytes: sp.Free, TotalBytes: sp.Total, ReserveBytes: sp.Reserve,
 		MemTotal: memTotal, MemAvailable: memAvail,
 	}
 	if h.dep.MissingFiles != nil {

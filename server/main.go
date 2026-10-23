@@ -751,14 +751,11 @@ func main() {
 	if err := seedAdmin(db); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
-	store.ReservePercent = 10
-	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
-		pct, err := strconv.Atoi(v)
-		if err != nil || pct < 0 || pct > 90 {
-			log.Fatalf("HYPERDROP_DISK_RESERVE: invalid value %q (want 0-90)", v)
-		}
-		store.ReservePercent = pct
+	pct, err := diskReservePercent(os.Getenv("HYPERDROP_DISK_RESERVE"))
+	if err != nil {
+		log.Fatalf("HYPERDROP_DISK_RESERVE: %v", err)
 	}
+	store.ReservePercent = pct
 
 	// The boot pass lists shares/ once and removes what no row names, then
 	// reclaims stale staging. Rows are the truth; a directory without one is a
@@ -1433,4 +1430,18 @@ func readSignature(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, updatesig.MaxSize+1))
+}
+
+// diskReservePercent reads HYPERDROP_DISK_RESERVE: unset, the flat 1 GiB
+// reserve (sharefs.FlatReserve); otherwise a percentage of the disk from 0
+// (no reserve) to 90.
+func diskReservePercent(v string) (int, error) {
+	if v == "" {
+		return sharefs.FlatReserve, nil
+	}
+	pct, err := strconv.Atoi(v)
+	if err != nil || pct < 0 || pct > 90 {
+		return 0, fmt.Errorf("invalid value %q (want 0-90)", v)
+	}
+	return pct, nil
 }

@@ -39,6 +39,24 @@ func TestSpaceReportsTheDiskAndTheReserve(t *testing.T) {
 	}
 }
 
+// The default reserve is a flat 1 GiB whatever the disk's size, at most a
+// quarter of a small disk.
+func TestTheFlatReserveIsOneGiB(t *testing.T) {
+	f := openTest(t)
+	f.ReservePercent = FlatReserve
+	for _, c := range []struct{ total, want int64 }{
+		{8 << 40, 1 << 30},   // 8 TiB
+		{4 << 40, 1 << 30},   // 4 TiB
+		{100 << 30, 1 << 30}, // 100 GiB
+		{2 << 30, 512 << 20}, // a 2 GiB volume keeps a quarter
+	} {
+		f.DiskSpace = fixedDisk(c.total/2, c.total)
+		if s, err := f.Space(); err != nil || s.Reserve != c.want {
+			t.Errorf("reserve on %d bytes = %d, want %d (%v)", c.total, s.Reserve, c.want, err)
+		}
+	}
+}
+
 func TestReserveAdmitsAgainstFreeMinusOtherHoldsAndTheReserve(t *testing.T) {
 	f := openTest(t)
 	f.DiskSpace = fixedDisk(100, 1000)

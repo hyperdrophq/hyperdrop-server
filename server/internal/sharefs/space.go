@@ -13,12 +13,17 @@ const (
 	// reservationIdle: a hold with no upload activity this long is dropped
 	// by the housekeeping sweep, so a crashed client cannot pin space.
 	reservationIdle = 15 * time.Minute
-	// reserveFloorBytes: on real disks the percentage reserve gets an
-	// absolute floor, because logs, package caches and journal growth do
-	// not scale with disk size. Applied only above 4 GiB, so small test
-	// filesystems keep the pure percentage.
+	// reserveFloorBytes is the flat reserve, and the floor under a
+	// percentage one on disks above 4 GiB: logs, package caches and journal
+	// growth do not scale with disk size.
 	reserveFloorBytes int64 = 1 << 30
 )
+
+// FlatReserve as ReservePercent keeps a flat reserveFloorBytes free, at most
+// a quarter of the disk, whatever the disk's size. It is the server's
+// default: a percentage of a large disk holds back far more than the system
+// needs.
+const FlatReserve = -1
 
 type reservation struct {
 	bytes        int64
@@ -39,8 +44,9 @@ func statfsSpace(dir string) (free, total int64, err error) {
 // Space is the disk holding the data directory.
 type Space struct {
 	Total, Used, Free int64
-	// Reserve is the bytes kept free for the system: the larger of the
-	// percentage and, on real disks, the 1 GiB floor.
+	// Reserve is the bytes kept free for the system: 1 GiB (FlatReserve),
+	// or the larger of the configured percentage and, on disks above 4 GiB,
+	// the 1 GiB floor.
 	Reserve int64
 }
 
@@ -56,6 +62,9 @@ func (f *FS) Space() (Space, error) {
 
 // systemReserve is the bytes kept free for the system.
 func (f *FS) systemReserve(total int64) int64 {
+	if f.ReservePercent == FlatReserve {
+		return min(reserveFloorBytes, total/4)
+	}
 	if f.ReservePercent <= 0 {
 		return 0
 	}
@@ -135,7 +144,7 @@ type WriteHold struct {
 // negative size means unknown and skips the check; a failing probe never
 // blocks.
 func (f *FS) AdmitWrite(shareID string, bytes int64) (*WriteHold, error) {
-	if f.ReservePercent <= 0 || bytes < 0 || f.DiskSpace == nil {
+	if f.ReservePercent == 0 || bytes < 0 || f.DiskSpace == nil {
 		return nil, nil
 	}
 	free, total, err := f.DiskSpace(f.dataDir)
