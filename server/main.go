@@ -1057,7 +1057,19 @@ func main() {
 	// Keep the ordinary fallback stable. The selector below handles direct-IP
 	// NAT connections separately, without mutating live CertMagic configuration.
 	certmagic.Default.DefaultServerName = subject
-	magic := certmagic.NewDefault()
+	// The cache is this process's own rather than CertMagic's default, which
+	// is unreachable, so a subject can be removed from maintenance: the IP
+	// certificate of an address the box no longer has. Like the default
+	// cache, it builds each certificate's config fresh out of
+	// certmagic.Default.
+	var certCache *certmagic.Cache
+	certCache = certmagic.NewCache(certmagic.CacheOptions{
+		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) {
+			return certmagic.New(certCache, certmagic.Default), nil
+		},
+		Logger: certmagic.Default.Logger,
+	})
+	magic := certmagic.New(certCache, certmagic.Default)
 	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
 	bootstrapTLS.observe(publicIP)
 	domainACME := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
@@ -1125,6 +1137,9 @@ func main() {
 			}
 			bootstrapTLS.observe(ip)
 			return nil
+		}, func(ip string) {
+			certCache.RemoveManaged([]certmagic.SubjectIssuer{{Subject: ip}})
+			log.Printf("tls: the public IP changed; stopped managing the certificate for %s", ip)
 		})
 	}
 
