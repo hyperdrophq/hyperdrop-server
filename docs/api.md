@@ -1029,7 +1029,7 @@ signals, each failing one adding a reason with a stable code and a sentence:
 
 | Signal | `code` | Warn | Critical |
 |---|---|---|---|
-| Disk | `disk-low` | free space under twice the reserve | free space under the reserve, where uploads fail |
+| Disk | `disk-low` | room for new shares (free space minus the reserve) under 50 GB or under 5% of the disk, whichever is smaller | free space under the reserve, where uploads fail |
 | Memory | `memory-low` | under 15% available | under 8% |
 | Restored database | `db-recovered` | the last boot restored the database from a backup (for a week; the text names the backup's date) | never |
 | Missing files | `files-missing` | a daily pass (and the boot) found stored files absent from disk; the text counts them and says to restore the data folder from a backup | never |
