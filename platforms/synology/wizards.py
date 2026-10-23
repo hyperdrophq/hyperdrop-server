@@ -45,6 +45,15 @@ UNINSTALL_DSM7 = (
     "leaves the empty folder, which Control Panel can delete."
 )
 
+# The update page opens with KEPT, because it shows on every update and its
+# fields are filled with the settings already in use.
+KEPT = (
+    "Your settings are kept. Nothing here needs to change: click Next to install "
+    "the update. Change a value only to move HyperDrop to another address, other "
+    "ports or a proxy."
+)
+KEPT_DSM7 = " You can also change them at any time on the HyperDrop page in DSM's main menu."
+
 
 def load(name):
     with open(os.path.join(SRC, name)) as f:
@@ -62,9 +71,12 @@ def template(dsm, upgrade):
             if upgrade and ("wizard_admin_user" in keys or "wizard_admin_password" in keys):
                 continue
             keep.append(item)
+        if upgrade:
+            step["step_title"] = "Update HyperDrop"
+            keep.insert(0, {"desc": KEPT + (KEPT_DSM7 if dsm == "7" else "")})
         step["items"] = keep
         for item in keep:
-            for sub in item["subitems"]:
+            for sub in item.get("subitems", []):
                 key = sub["key"]
                 if key in PLACEHOLDERS:
                     sub["defaultValue"] = PLACEHOLDERS[key]
