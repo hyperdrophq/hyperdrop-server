@@ -187,3 +187,18 @@ func TestWatchIsNotSwallowedByTheShareIDRoute(t *testing.T) {
 		t.Fatalf("not the watch response: %s", rec.Body.String())
 	}
 }
+
+// One person's devices each hold a watch, and a device waking from sleep
+// holds a new one while its old connection lingers until the park ends: a
+// dozen held watches still leave room for the next.
+func TestWatchFitsAPersonsDevicesAndTheirReconnects(t *testing.T) {
+	h, _ := newTestWatchAPI(t, 3*time.Second)
+	_, first := getWatch(t, h, testToken, "")
+	for i := 0; i < 12; i++ {
+		go getWatch(t, h, testToken, first.Cursor)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if code, b := getWatch(t, h, testToken, first.Cursor); code != http.StatusOK {
+		t.Fatalf("the 13th watch: %d %q, want 200", code, b.Code)
+	}
+}
