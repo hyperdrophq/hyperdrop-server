@@ -62,11 +62,12 @@ type ProxyHeaderSource struct {
 // diskWarnRoomBytes or under diskWarnRoomFraction of the disk, whichever is
 // smaller, so a small disk is not warned about at all times and a large one
 // only when it is nearly full.
+const diskWarnRoomBytes int64 = 50_000_000_000
+
 const (
-	diskWarnRoomBytes    int64 = 50_000_000_000
-	diskWarnRoomFraction       = 0.05
-	memWarnFraction            = 0.15
-	memCriticalFraction        = 0.08
+	diskWarnRoomFraction = 0.05
+	memWarnFraction      = 0.15
+	memCriticalFraction  = 0.08
 )
 
 type healthReason struct {
