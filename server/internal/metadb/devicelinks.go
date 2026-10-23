@@ -20,8 +20,8 @@ import (
 //
 // A link is live while its state is minted, claimed or approved and its
 // expiry is ahead: 30 s unclaimed, renewed with a new secret for at most
-// 3 minutes from the mint, then 60 s from the claim to the poll that
-// collects the token. The raw secret and poll secret are answered once and
+// 3 minutes from the mint, then 5 minutes from the claim to the poll that
+// collects the token, room for typing the number and an authenticator code. The raw secret and poll secret are answered once and
 // never stored; the row keeps their hashes and the caller's keyed mark of
 // the minting address. One live link per account: a mint deletes the
 // account's others.
@@ -29,7 +29,7 @@ import (
 const (
 	deviceLinkTTL      = 30 * time.Second
 	deviceLinkWindow   = 3 * time.Minute
-	deviceLinkClaimTTL = 60 * time.Second
+	deviceLinkClaimTTL = 5 * time.Minute
 )
 
 const (
@@ -49,11 +49,15 @@ type DeviceLink struct {
 	ExpiresAt, WindowEndsAt            time.Time
 	ClaimLabel, ClaimPlatform          string
 	ClaimSameAddr                      bool
+	// SteppedUp: the mint proved the account's password (and code), so
+	// the approval asks for nothing more than the number.
+	SteppedUp bool
 }
 
 // DeviceLinkClaim is what the claiming phone is answered: the pair it polls
 // with, the number it shows, and whom it is signing in through.
 type DeviceLinkClaim struct {
+	LinkID              string // the link claimed, for the server's own bookkeeping
 	ClaimID, PollSecret string
 	Number              int
 	Approver, Username  string // the minting token's label; the account
@@ -75,18 +79,18 @@ func (r deviceLinkRow) live(now time.Time) bool {
 }
 
 const deviceLinkCols = `id, username, minted_by_token, state, expires_at, window_ends_at,
-	claim_label, claim_platform, claim_same_addr, minted_addr, claim_poll_hash, claim_number`
+	claim_label, claim_platform, claim_same_addr, minted_addr, claim_poll_hash, claim_number, stepped_up`
 
 // deviceLinkWhere reads the one row matching where, or ErrDeviceLinkInvalid.
 func deviceLinkWhere(tx *sql.Tx, where string, args ...any) (deviceLinkRow, error) {
 	var r deviceLinkRow
 	var expires, window int64
 	var label, platform, pollHash sql.NullString
-	var sameAddr sql.NullBool
+	var sameAddr, steppedUp sql.NullBool
 	var number sql.NullInt64
 	err := tx.QueryRow(`SELECT `+deviceLinkCols+` FROM device_links WHERE `+where, args...).Scan(
 		&r.ID, &r.Username, &r.MintedByToken, &r.State, &expires, &window,
-		&label, &platform, &sameAddr, &r.mintedAddr, &pollHash, &number)
+		&label, &platform, &sameAddr, &r.mintedAddr, &pollHash, &number, &steppedUp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return deviceLinkRow{}, ErrDeviceLinkInvalid
 	}
@@ -96,6 +100,7 @@ func deviceLinkWhere(tx *sql.Tx, where string, args ...any) (deviceLinkRow, erro
 	r.ExpiresAt, r.WindowEndsAt = fromNS(expires), fromNS(window)
 	r.ClaimLabel, r.ClaimPlatform, r.ClaimSameAddr = label.String, platform.String, sameAddr.Bool
 	r.pollHash, r.number = pollHash.String, int(number.Int64)
+	r.SteppedUp = steppedUp.Bool
 	return r, nil
 }
 
@@ -131,8 +136,9 @@ func randomLinkNumber() int {
 // the account's other live links, and answers it with its raw secret.
 // addrMark is the caller's keyed mark of the request's address (an HMAC
 // under the volume secret), stored as given: an address hashed without a
-// key is no secret, since the IPv4 space can be enumerated.
-func (db *DB) MintDeviceLink(name, tokenID, addrMark string, now time.Time) (link DeviceLink, secret string, err error) {
+// key is no secret, since the IPv4 space can be enumerated. steppedUp
+// records that the caller proved the password (and code) for this mint.
+func (db *DB) MintDeviceLink(name, tokenID, addrMark string, steppedUp bool, now time.Time) (link DeviceLink, secret string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		var n int
 		if err := tx.QueryRow(`SELECT count(*) FROM tokens WHERE id = ? AND username = ?`, tokenID, name).Scan(&n); err != nil {
@@ -148,11 +154,16 @@ func (db *DB) MintDeviceLink(name, tokenID, addrMark string, now time.Time) (lin
 		link = DeviceLink{
 			ID: randomHex(16), Username: name, MintedByToken: tokenID, State: linkMinted,
 			ExpiresAt: now.Add(deviceLinkTTL).UTC(), WindowEndsAt: now.Add(deviceLinkWindow).UTC(),
+			SteppedUp: steppedUp,
+		}
+		var stepped any
+		if steppedUp {
+			stepped = 1
 		}
 		_, err := tx.Exec(`INSERT INTO device_links(id, username, minted_by_token, secret_hash, minted_addr,
-			state, expires_at, window_ends_at, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			state, expires_at, window_ends_at, created_at, stepped_up) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			link.ID, name, tokenID, TokenHash(secret), addrMark,
-			linkMinted, toNS(link.ExpiresAt), toNS(link.WindowEndsAt), toNS(now))
+			linkMinted, toNS(link.ExpiresAt), toNS(link.WindowEndsAt), toNS(now), stepped)
 		return err
 	})
 	if err != nil {
@@ -212,7 +223,7 @@ func (db *DB) DeviceLinkFor(name, tokenID, id string, now time.Time) (link Devic
 }
 
 // ClaimDeviceLink is a phone presenting a link's secret. The first claim of
-// a live unclaimed link wins and starts its 60 s; a claim of a link already
+// a live unclaimed link wins and starts its 5 minutes; a claim of a link already
 // claimed or approved burns it, so a leaked code shows itself instead of
 // racing the owner's phone. addrMark is the claiming request's address,
 // marked as MintDeviceLink's was.
@@ -235,6 +246,7 @@ func (db *DB) ClaimDeviceLink(secret, label, platform, addrMark string, now time
 		if err := tx.QueryRow(`SELECT label FROM tokens WHERE id = ?`, r.MintedByToken).Scan(&claim.Approver); err != nil {
 			return err
 		}
+		claim.LinkID = r.ID
 		claim.ClaimID, claim.PollSecret, claim.Number, claim.Username = randomHex(16), randomSecret(), randomLinkNumber(), r.Username
 		_, err = tx.Exec(`UPDATE device_links SET state = ?, expires_at = ?, claim_id = ?, claim_poll_hash = ?,
 			claim_label = ?, claim_platform = ?, claim_number = ?, claim_same_addr = ?, claimed_at = ? WHERE id = ?`,
@@ -249,6 +261,34 @@ func (db *DB) ClaimDeviceLink(secret, label, platform, addrMark string, now time
 		return DeviceLinkClaim{}, err
 	}
 	return claim, nil
+}
+
+// MatchDeviceLinkNumber checks the number typed on the minting device
+// against a live claimed link without approving it, answering whether the
+// link was stepped up. Another number burns the link and answers
+// ErrDeviceLinkWrongNumber, as ApproveDeviceLink does, so the number is
+// judged before anything else the approval asks for.
+func (db *DB) MatchDeviceLinkNumber(name, tokenID, id string, number int, now time.Time) (steppedUp bool, err error) {
+	wrong := false
+	err = db.write(func(tx *sql.Tx) error {
+		r, err := ownDeviceLink(tx, name, tokenID, id)
+		if err != nil {
+			return err
+		}
+		if r.State != linkClaimed || !r.live(now) {
+			return ErrDeviceLinkInvalid
+		}
+		if number != r.number {
+			wrong = true
+			return setLinkState(tx, id, linkBurned)
+		}
+		steppedUp = r.SteppedUp
+		return nil
+	})
+	if err == nil && wrong {
+		return false, ErrDeviceLinkWrongNumber
+	}
+	return steppedUp, err
 }
 
 // ApproveDeviceLink is the minting device approving a live claimed link

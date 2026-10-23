@@ -118,6 +118,31 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 	return true
 }
 
+// stepUpCode checks the caller's second-factor code alone, for a route
+// whose caller proved nothing else and needs nothing more than the code, on
+// the same lockout keys as stepUp: a wrong code counts, a missing one is
+// 401 totp-required and counts nothing, and an accepted code cannot be
+// replayed. A right code clears nothing, so guesses spread around right
+// codes still add up.
+func (h *handler) stepUpCode(w http.ResponseWriter, r *http.Request, code string) bool {
+	u := reqUser(r)
+	now := time.Now()
+	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))
+	if !ok {
+		writeStepUpLockedOut(w, until, now)
+		return false
+	}
+	defer att.abandon()
+	if err := h.db.VerifySecondFactor(u.Username, code, now); err != nil {
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeStepUpLockedOut) {
+			return false
+		}
+		writeRefusal(w, err)
+		return false
+	}
+	return true
+}
+
 // stepUpAccountKey is the login lockout's key for an account's step-ups,
 // beside the per-address keys. Login never reads it, so guesses made with
 // a stolen token cannot lock the owner out of signing in.

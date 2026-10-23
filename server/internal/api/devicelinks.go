@@ -5,18 +5,23 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"hyperdrop/server/internal/metadb"
 )
 
 // The desktop's half of signing a phone in (metadb.MintDeviceLink has the
-// link's life): the signed-in device mints a link under its password and
-// code, renews its secret while the code is on screen, follows the phone's
-// claim, and approves it with the number the phone shows or denies it.
-// Every route reads and moves only links the CALLING token minted, so
-// another device of the same account, like another account, gets
-// device-link-invalid.
+// link's life): the signed-in device mints a link, renews its secret while
+// the code is on screen, follows the phone's claim, and approves it with
+// the number the phone shows or denies it. The mint asks no password:
+// whoever holds the signed-in desktop holds the account. A password sent
+// anyway is checked as every step-up checks it and marks the link stepped
+// up. An account with a second factor approves a link that was not stepped
+// up with its code beside the number, so a stolen desktop token alone
+// cannot add a phone to it. Every route reads and moves only links the
+// CALLING token minted, so another device of the same account, like another
+// account, gets device-link-invalid.
 
 // freshDeviceAge is how long a device token must have been signed in before
 // it may revoke another token (DELETE /api/me/tokens/{id}) or mint a device
@@ -65,6 +70,82 @@ func (h *handler) linkAddrMark(r *http.Request) string {
 	return hex.EncodeToString(m[:])
 }
 
+// linkAddrClaimFor is how long a claim's address is kept: as long as the
+// claim itself lives.
+const linkAddrClaimFor = 5 * time.Minute
+
+// linkAddrBook keeps the address each device link was claimed from, by
+// link id, so the minting desktop can show it beside the phone's name. It
+// lives in memory only, never in the database, its journal or a backup: an
+// entry is dropped when the link is denied or spent, when the desktop reads
+// the link in any other state, and once its claim has run out. A restart
+// forgets every entry, and the desktop then shows no address.
+type linkAddrBook struct {
+	mu sync.Mutex
+	m  map[string]linkAddr
+}
+
+type linkAddr struct {
+	claimID, addr string
+	until         time.Time
+}
+
+// keep records the address link id was claimed from at now, under the
+// claim claimID.
+func (b *linkAddrBook) keep(id, claimID, addr string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	if b.m == nil {
+		b.m = map[string]linkAddr{}
+	}
+	b.m[id] = linkAddr{claimID, addr, now.Add(linkAddrClaimFor)}
+}
+
+// get answers id's address while its claim lives.
+func (b *linkAddrBook) get(id string, now time.Time) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweep(now)
+	a, ok := b.m[id]
+	return a.addr, ok
+}
+
+// forget drops id's address.
+func (b *linkAddrBook) forget(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.m, id)
+}
+
+// forgetClaim drops the address of the link claimed as claimID.
+func (b *linkAddrBook) forgetClaim(claimID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, a := range b.m {
+		if a.claimID == claimID {
+			delete(b.m, id)
+		}
+	}
+}
+
+// has reports whether an address is kept for id, whatever its age.
+func (b *linkAddrBook) has(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.m[id]
+	return ok
+}
+
+// sweep drops every entry whose claim has run out; b.mu is held.
+func (b *linkAddrBook) sweep(now time.Time) {
+	for id, a := range b.m {
+		if !now.Before(a.until) {
+			delete(b.m, id)
+		}
+	}
+}
+
 // deviceLinkOut is a minted or renewed link: its raw secret is answered here
 // once and never again.
 type deviceLinkOut struct {
@@ -75,8 +156,9 @@ type deviceLinkOut struct {
 }
 
 // mintDeviceLink starts a link from the calling token. The age check runs
-// before the step-up, so a fresh token is refused without a password guess
-// being checked or counted.
+// first, so a fresh token is refused without a password guess being checked
+// or counted. A body without a password mints at once; one with a password
+// is a step-up, checked with the code as every step-up is.
 func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 	tok := h.callerToken(r)
 	if tok.ID == "" {
@@ -94,10 +176,11 @@ func (h *handler) mintDeviceLink(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
 	}
-	if !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
+	steppedUp := req.CurrentPassword != ""
+	if steppedUp && !h.requireCurrentPasswordAndCode(w, r, req.CurrentPassword, req.TOTP) {
 		return
 	}
-	link, secret, err := h.db.MintDeviceLink(reqUser(r).Username, tok.ID, h.linkAddrMark(r), time.Now())
+	link, secret, err := h.db.MintDeviceLink(reqUser(r).Username, tok.ID, h.linkAddrMark(r), steppedUp, time.Now())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -118,13 +201,21 @@ func (h *handler) renewDeviceLink(w http.ResponseWriter, r *http.Request) {
 }
 
 // deviceLinkStatus is what the desktop shows while it waits: the state and,
-// once a phone claimed the link, the name and system it gave and whether it
-// claimed from the desktop's own address.
+// once a phone claimed the link, the name and system it gave, whether it
+// claimed from the desktop's own address, and while the claim waits the
+// address it claimed from.
 func (h *handler) deviceLinkStatus(w http.ResponseWriter, r *http.Request) {
-	link, err := h.db.DeviceLinkFor(reqUser(r).Username, h.callerToken(r).ID, r.PathValue("id"), time.Now())
+	now := time.Now()
+	link, err := h.db.DeviceLinkFor(reqUser(r).Username, h.callerToken(r).ID, r.PathValue("id"), now)
 	if err != nil {
 		writeRefusal(w, err)
 		return
+	}
+	var addr string
+	if link.State == "claimed" || link.State == "approved" {
+		addr, _ = h.linkAddrs.get(link.ID, now)
+	} else {
+		h.linkAddrs.forget(link.ID)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		State       string    `json:"state"`
@@ -132,16 +223,21 @@ func (h *handler) deviceLinkStatus(w http.ResponseWriter, r *http.Request) {
 		Label       string    `json:"label,omitempty"`
 		Platform    string    `json:"platform,omitempty"`
 		SameNetwork bool      `json:"sameNetwork,omitempty"`
-	}{link.State, link.ExpiresAt, link.ClaimLabel, link.ClaimPlatform, link.ClaimSameAddr})
+		Address     string    `json:"address,omitempty"`
+	}{link.State, link.ExpiresAt, link.ClaimLabel, link.ClaimPlatform, link.ClaimSameAddr, addr})
 }
 
 // approveDeviceLink approves the calling token's claimed link with the
 // number the phone shows; another two-digit number burns it. A missing
 // number, or one that is not two digits, is a 400 that leaves the link as
-// it was, since no phone ever shows one.
+// it was, since no phone ever shows one. The number is judged first; then
+// an account with a second factor gives its code for a link minted without
+// the step-up, and a missing or wrong code leaves the link claimed for
+// another try.
 func (h *handler) approveDeviceLink(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Number *int `json:"number"`
+		Number *int   `json:"number"`
+		TOTP   string `json:"totp"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &req) {
 		return
@@ -150,7 +246,16 @@ func (h *handler) approveDeviceLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the number is two digits, 10 to 99")
 		return
 	}
-	if err := h.db.ApproveDeviceLink(reqUser(r).Username, h.callerToken(r).ID, r.PathValue("id"), *req.Number, time.Now()); err != nil {
+	name, tokenID, id := reqUser(r).Username, h.callerToken(r).ID, r.PathValue("id")
+	steppedUp, err := h.db.MatchDeviceLinkNumber(name, tokenID, id, *req.Number, time.Now())
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	if !steppedUp && reqUser(r).TwoFactorEnabled() && !h.stepUpCode(w, r, req.TOTP) {
+		return
+	}
+	if err := h.db.ApproveDeviceLink(name, tokenID, id, *req.Number, time.Now()); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -163,6 +268,7 @@ func (h *handler) denyDeviceLink(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.linkAddrs.forget(r.PathValue("id"))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -226,6 +332,7 @@ func (h *handler) claimDeviceLink(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	h.linkAddrs.keep(claim.LinkID, claim.ClaimID, clientIP(r), now)
 	writeJSON(w, http.StatusAccepted, struct {
 		ClaimID    string `json:"claimId"`
 		PollSecret string `json:"pollSecret"`
@@ -269,5 +376,6 @@ func (h *handler) pollDeviceLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	att.succeeded(deviceLinkTarget)
+	h.linkAddrs.forgetClaim(req.ClaimID)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
 }

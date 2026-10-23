@@ -103,6 +103,9 @@ func olderVolume(t *testing.T) (dir, id string) {
 		}
 	}
 	for _, c := range additiveColumns {
+		if slices.Contains(addedObjects, [2]string{"table", c.table}) {
+			continue // dropped with its table
+		}
 		if _, err := raw.Exec(`ALTER TABLE ` + c.table + ` DROP COLUMN ` + c.column); err != nil {
 			t.Fatalf("drop %s.%s: %v", c.table, c.column, err)
 		}
@@ -477,5 +480,31 @@ func TestOperatorOpensNeverAlterAVolume(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A volume of a release that already had device_links but not its
+// stepped_up column gains the column on the serving open, and its links
+// read as not stepped up.
+func TestDeviceLinksGainSteppedUpWhenServed(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, err := rawDB(t, dir).Exec(`ALTER TABLE device_links DROP COLUMN stepped_up`); err != nil {
+		t.Fatal(err)
+	}
+	if hasColumn(t, dir, "device_links", "stepped_up") {
+		t.Fatal("the column survived its drop")
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if !hasColumn(t, dir, "device_links", "stepped_up") {
+		t.Fatal("the serving open did not add device_links.stepped_up")
 	}
 }

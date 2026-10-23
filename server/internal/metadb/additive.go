@@ -30,6 +30,7 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"tokens", "push_muted", "TEXT"},
 	{"tokens", "active_at", "INTEGER"},
 	{"tokens", "via_token", "TEXT REFERENCES tokens(id) ON DELETE SET NULL"},
+	{"device_links", "stepped_up", "INTEGER"},
 }
 
 // additiveObjects run after additiveColumns; each is idempotent.
@@ -55,17 +56,27 @@ var additiveObjects = []string{
   claim_platform  TEXT,
   claim_number    INTEGER,
   claim_same_addr INTEGER,
-  claimed_at      INTEGER
+  claimed_at      INTEGER,
+  stepped_up      INTEGER
 ) STRICT, WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS device_links_user ON device_links(username)`,
 }
 
 // ensureAdditive adds every additive column and object the volume lacks,
 // inside the caller's transaction, so a crash leaves all of them or none;
-// one already there is left alone, which makes it safe on every boot.
+// one already there is left alone, which makes it safe on every boot. A
+// column of a table the volume lacks is skipped: that table is itself an
+// additive object, created afterwards with the column already in it.
 func ensureAdditive(tx *sql.Tx) error {
 	for _, c := range additiveColumns {
-		var n int
+		var tables, n int
+		if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+			c.table).Scan(&tables); err != nil {
+			return err
+		}
+		if tables == 0 {
+			continue
+		}
 		if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`,
 			c.table, c.column).Scan(&n); err != nil {
 			return err

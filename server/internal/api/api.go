@@ -36,6 +36,9 @@ import (
 )
 
 type handler struct {
+	// linkAddrs holds the address each claimed device link was claimed
+	// from, in memory only, for the minting desktop to show.
+	linkAddrs linkAddrBook
 	// db holds the rows, fs the bytes, roots the server folders a linked
 	// share may point at (nil disables linked shares).
 	db      *metadb.DB

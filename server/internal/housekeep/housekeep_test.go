@@ -437,7 +437,7 @@ func TestThePassPrunesOldDeviceLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := x.db.MintDeviceLink("alice", alice.Tokens[0].ID, "203.0.113.7", x.now); err != nil {
+	if _, _, err := x.db.MintDeviceLink("alice", alice.Tokens[0].ID, "203.0.113.7", false, x.now); err != nil {
 		t.Fatal(err)
 	}
 	if res := x.pass(x.now.Add(23 * time.Hour)); res.DeviceLinks != 0 || res.DeviceLinksErr != nil {

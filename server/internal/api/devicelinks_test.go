@@ -31,6 +31,7 @@ type mintedLink struct {
 
 type linkStatus struct {
 	State       string    `json:"state"`
+	Address     string    `json:"address"`
 	ExpiresAt   time.Time `json:"expiresAt"`
 	Label       string    `json:"label"`
 	Platform    string    `json:"platform"`
@@ -81,7 +82,6 @@ func TestAFreshDeviceCannotMintALink(t *testing.T) {
 
 func TestTheDesktopMintsWithItsPasswordAndCode(t *testing.T) {
 	h := newTestAPI(t)
-	wantStepUpRequired(t, "no password", doReq(t, h, "POST", "/api/me/device-links", testToken, `{}`))
 	if rec := doReq(t, h, "POST", "/api/me/device-links", testToken, `{"currentPassword":"wrong"}`); rec.Code != 401 ||
 		errCode(t, rec.Body.String()) != "wrong-password" {
 		t.Fatalf("wrong password: %d %s, want 401 wrong-password", rec.Code, rec.Body)
@@ -581,5 +581,203 @@ func TestALinkKeepsAKeyedMarkOfTheAddress(t *testing.T) {
 	claimLink(t, h, link.Secret, "Pixel 9", "[2001:db8:9:9:aaaa::2]:1000")
 	if st := readDeviceLink(t, h, testToken, link.ID); !st.SameNetwork {
 		t.Fatalf("a phone in the desktop's /64: %+v, want the same network", st)
+	}
+}
+
+// Signing a phone in asks no password of the desktop: whoever has the
+// signed-in desktop has the account. An account with a second factor gives
+// its code at the approval instead, beside the number.
+
+func TestMintNeedsNoPassword(t *testing.T) {
+	h := newTestAPI(t)
+	for _, body := range []string{`{}`} {
+		rec := doReq(t, h, "POST", "/api/me/device-links", testToken, body)
+		if rec.Code != 201 {
+			t.Fatalf("mint with %q: %d %s, want 201", body, rec.Code, rec.Body)
+		}
+	}
+	enableTOTP(t, h, testToken, testAdminPassword)
+	if rec := doReq(t, h, "POST", "/api/me/device-links", testToken, `{}`); rec.Code != 201 {
+		t.Fatalf("a 2FA account's mint without a password: %d %s, want 201", rec.Code, rec.Body)
+	}
+}
+
+// approve posts an approval of link with body and answers the response.
+func approve(t *testing.T, h http.Handler, token, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doReq(t, h, "POST", "/api/me/device-links/"+id+"/approve", token, body)
+}
+
+func numberBody(n int, code string) string {
+	if code == "" {
+		return `{"number":` + strconv.Itoa(n) + `}`
+	}
+	return `{"number":` + strconv.Itoa(n) + `,"totp":"` + code + `"}`
+}
+
+func TestApproveAsksTheCodeOfATwoFactorAccount(t *testing.T) {
+	h := newTestAPI(t)
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	link := mintBare(t, h, testToken)
+	const phone = "198.51.100.20:5000"
+	claim := claimLink(t, h, link.Secret, "Pixel 9", phone)
+
+	rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, ""))
+	if rec.Code != 401 || errCode(t, rec.Body.String()) != "totp-required" {
+		t.Fatalf("no code: %d %s, want 401 totp-required", rec.Code, rec.Body)
+	}
+	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "claimed" {
+		t.Fatalf("after a missing code: %+v, want claimed", st)
+	}
+	rec = approve(t, h, testToken, link.ID, numberBody(claim.Number, "000000"))
+	if rec.Code != 401 || errCode(t, rec.Body.String()) != "totp-invalid" {
+		t.Fatalf("wrong code: %d %s, want 401 totp-invalid", rec.Code, rec.Body)
+	}
+	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "claimed" {
+		t.Fatalf("after a wrong code: %+v, want claimed", st)
+	}
+	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, nextCode(t, secret))); rec.Code != 204 {
+		t.Fatalf("number and code: %d %s, want 204", rec.Code, rec.Body)
+	}
+	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), phone); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), `"token"`) {
+		t.Fatalf("the phone's poll after the approval: %d %s, want its token", rec.Code, rec.Body)
+	}
+}
+
+// mintBare mints a link with no password, as a 1.1 client does.
+func mintBare(t *testing.T, h http.Handler, token string) mintedLink {
+	t.Helper()
+	rec := doReq(t, h, "POST", "/api/me/device-links", token, `{}`)
+	if rec.Code != 201 {
+		t.Fatalf("mint: %d %s", rec.Code, rec.Body)
+	}
+	var link mintedLink
+	unmarshal(t, rec, &link)
+	return link
+}
+
+func TestApproveChecksTheNumberBeforeTheCode(t *testing.T) {
+	h := newTestAPI(t)
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	link := mintBare(t, h, testToken)
+	claim := claimLink(t, h, link.Secret, "Pixel 9", "198.51.100.20:5000")
+	wrong := 10 + (claim.Number-10+1)%90
+	rec := approve(t, h, testToken, link.ID, numberBody(wrong, nextCode(t, secret)))
+	if rec.Code != 409 || errCode(t, rec.Body.String()) != "device-link-wrong-number" {
+		t.Fatalf("wrong number with a right code: %d %s, want 409 device-link-wrong-number", rec.Code, rec.Body)
+	}
+	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "burned" {
+		t.Fatalf("after a wrong number: %+v, want burned", st)
+	}
+}
+
+func TestASteppedUpLinkApprovesWithTheNumberAlone(t *testing.T) {
+	h := newTestAPI(t)
+	secret, _ := enableTOTP(t, h, testToken, testAdminPassword)
+	rec := doReq(t, h, "POST", "/api/me/device-links", testToken,
+		`{"currentPassword":"`+testAdminPassword+`","totp":"`+nextCode(t, secret)+`"}`)
+	if rec.Code != 201 {
+		t.Fatalf("a 1.0 client's mint: %d %s", rec.Code, rec.Body)
+	}
+	var link mintedLink
+	unmarshal(t, rec, &link)
+	claim := claimLink(t, h, link.Secret, "Pixel 9", "198.51.100.20:5000")
+	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, "")); rec.Code != 204 {
+		t.Fatalf("a stepped-up link approved with the number alone: %d %s, want 204", rec.Code, rec.Body)
+	}
+}
+
+func TestAnAccountWithoutAFactorIgnoresTheCode(t *testing.T) {
+	h := newTestAPI(t)
+	link := mintBare(t, h, testToken)
+	claim := claimLink(t, h, link.Secret, "Pixel 9", "198.51.100.20:5000")
+	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, "123456")); rec.Code != 204 {
+		t.Fatalf("number and a code on an account without a factor: %d %s, want 204", rec.Code, rec.Body)
+	}
+}
+
+func TestWrongApprovalCodesCountOnTheLockout(t *testing.T) {
+	h := newTestAPI(t)
+	enableTOTP(t, h, testToken, testAdminPassword)
+	link := mintBare(t, h, testToken)
+	claim := claimLink(t, h, link.Secret, "Pixel 9", "198.51.100.20:5000")
+	var rec *httptest.ResponseRecorder
+	for i := 0; i < 12; i++ {
+		rec = approve(t, h, testToken, link.ID, numberBody(claim.Number, "000000"))
+		if rec.Code == 429 {
+			break
+		}
+		if rec.Code != 401 {
+			t.Fatalf("wrong code %d: %d %s, want 401", i+1, rec.Code, rec.Body)
+		}
+	}
+	if rec.Code != 429 {
+		t.Fatalf("after 12 wrong codes: %d %s, want 429", rec.Code, rec.Body)
+	}
+	if st := readDeviceLink(t, h, testToken, link.ID); st.State != "claimed" {
+		t.Fatalf("after the lockout: %+v, want claimed", st)
+	}
+}
+
+func TestStatusAnswersTheClaimingAddress(t *testing.T) {
+	h, hd := newTestAPIParts(t)
+	link := mintBare(t, h, testToken)
+	if st := readDeviceLink(t, h, testToken, link.ID); st.Address != "" {
+		t.Fatalf("before the claim: address %q, want none", st.Address)
+	}
+	claim := claimLink(t, h, link.Secret, "Pixel 9", "203.0.113.7:5000")
+	if st := readDeviceLink(t, h, testToken, link.ID); st.Address != "203.0.113.7" {
+		t.Fatalf("after the claim: address %q, want 203.0.113.7", st.Address)
+	}
+	// A restart forgets the address; the approval does not need it.
+	hd.linkAddrs.forget(link.ID)
+	if st := readDeviceLink(t, h, testToken, link.ID); st.Address != "" || st.State != "claimed" {
+		t.Fatalf("after a restart: %+v, want claimed with no address", st)
+	}
+	if rec := approve(t, h, testToken, link.ID, numberBody(claim.Number, "")); rec.Code != 204 {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestTheAddressIsForgottenWhenTheLinkEnds(t *testing.T) {
+	h, hd := newTestAPIParts(t)
+	denied := mintBare(t, h, testToken)
+	claimLink(t, h, denied.Secret, "Pixel 9", "203.0.113.7:5000")
+	if rec := doReq(t, h, "POST", "/api/me/device-links/"+denied.ID+"/deny", testToken, ""); rec.Code != 204 {
+		t.Fatalf("deny: %d %s", rec.Code, rec.Body)
+	}
+	if hd.linkAddrs.has(denied.ID) {
+		t.Fatal("a denied link's address is still kept")
+	}
+
+	spent := mintBare(t, h, testToken)
+	claim := claimLink(t, h, spent.Secret, "Pixel 9", "203.0.113.8:5000")
+	if rec := approve(t, h, testToken, spent.ID, numberBody(claim.Number, "")); rec.Code != 204 {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body)
+	}
+	if rec := phoneReq(t, h, "/api/auth/device-link/poll", pollBody(claim), "203.0.113.8:5000"); rec.Code != 200 {
+		t.Fatalf("poll: %d %s", rec.Code, rec.Body)
+	}
+	if hd.linkAddrs.has(spent.ID) {
+		t.Fatal("a spent link's address is still kept")
+	}
+	if st := readDeviceLink(t, h, testToken, spent.ID); st.Address != "" {
+		t.Fatalf("a spent link answers address %q", st.Address)
+	}
+}
+
+func TestAKeptAddressRunsOutWithTheClaim(t *testing.T) {
+	var b linkAddrBook
+	now := time.Now()
+	b.keep("a", "c", "203.0.113.7", now)
+	if got, ok := b.get("a", now.Add(5*time.Minute-time.Second)); !ok || got != "203.0.113.7" {
+		t.Fatalf("at 4:59: %q %v", got, ok)
+	}
+	if _, ok := b.get("a", now.Add(5*time.Minute)); ok {
+		t.Fatal("at 5:00 the address is still answered")
+	}
+	if b.has("a") {
+		t.Fatal("a read past the claim's end kept the entry")
 	}
 }

@@ -85,7 +85,7 @@ func linkAccount(t *testing.T) (db *DB, desktop, laptop Token) {
 // mintLink mints a link from the desktop at at and answers it with its secret.
 func mintLink(t *testing.T, db *DB, tok Token) (DeviceLink, string) {
 	t.Helper()
-	link, secret, err := db.MintDeviceLink("alice", tok.ID, "203.0.113.7", at)
+	link, secret, err := db.MintDeviceLink("alice", tok.ID, "203.0.113.7", false, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,11 +261,11 @@ func TestAnApprovedLinkPolledAfterItsWindowMintsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ApproveDeviceLink("alice", desktop.ID, link.ID, claim.Number, claimAt.Add(59*time.Second)); err != nil {
+	if err := db.ApproveDeviceLink("alice", desktop.ID, link.ID, claim.Number, claimAt.Add(4*time.Minute+59*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	n := tokenCount(t, db)
-	if _, _, _, err := db.SpendDeviceLink(claim.ClaimID, claim.PollSecret, claimAt.Add(61*time.Second)); !errors.Is(err, ErrDeviceLinkInvalid) {
+	if _, _, _, err := db.SpendDeviceLink(claim.ClaimID, claim.PollSecret, claimAt.Add(5*time.Minute+time.Second)); !errors.Is(err, ErrDeviceLinkInvalid) {
 		t.Fatalf("late spend: %v", err)
 	}
 	if tokenCount(t, db) != n {
@@ -405,11 +405,11 @@ func TestPruneRemovesLinksOlderThanADay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, _, err := db.MintDeviceLink("alice", desktop.ID, "203.0.113.7", at)
+	old, _, err := db.MintDeviceLink("alice", desktop.ID, "203.0.113.7", false, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh, _, err := db.MintDeviceLink("bob", bob.Tokens[0].ID, "203.0.113.8", at.Add(2*time.Hour))
+	fresh, _, err := db.MintDeviceLink("bob", bob.Tokens[0].ID, "203.0.113.8", false, at.Add(2*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,5 +423,83 @@ func TestPruneRemovesLinksOlderThanADay(t *testing.T) {
 	}
 	if _, err := db.DeviceLinkFor("bob", bob.Tokens[0].ID, fresh.ID, now); err != nil {
 		t.Fatalf("kept link: %v", err)
+	}
+}
+
+func TestMintRecordsSteppedUp(t *testing.T) {
+	db, desktop, _ := linkAccount(t)
+	for _, steppedUp := range []bool{true, false} {
+		link, _, err := db.MintDeviceLink("alice", desktop.ID, "203.0.113.7", steppedUp, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.DeviceLinkFor("alice", desktop.ID, link.ID, at)
+		if err != nil || got.SteppedUp != steppedUp {
+			t.Fatalf("minted stepped up %v: %+v, %v", steppedUp, got, err)
+		}
+	}
+}
+
+func TestMatchDeviceLinkNumber(t *testing.T) {
+	db, desktop, _ := linkAccount(t)
+	link, secret := mintLink(t, db, desktop)
+	if _, err := db.MatchDeviceLinkNumber("alice", desktop.ID, link.ID, 42, at.Add(time.Second)); !errors.Is(err, ErrDeviceLinkInvalid) {
+		t.Fatalf("an unclaimed link: %v", err)
+	}
+	claim, err := db.ClaimDeviceLink(secret, "Pixel 9", "android", "203.0.113.7", at.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	steppedUp, err := db.MatchDeviceLinkNumber("alice", desktop.ID, link.ID, claim.Number, at.Add(2*time.Second))
+	if err != nil || steppedUp {
+		t.Fatalf("the right number: stepped up %v, %v", steppedUp, err)
+	}
+	if s := linkState(t, db, desktop, link.ID, at.Add(3*time.Second)); s != "claimed" {
+		t.Fatalf("a matched number moved the link to %q", s)
+	}
+	if _, err := db.MatchDeviceLinkNumber("alice", desktop.ID, link.ID, otherNumber(claim.Number), at.Add(4*time.Second)); !errors.Is(err, ErrDeviceLinkWrongNumber) {
+		t.Fatalf("a wrong number: %v", err)
+	}
+	if s := linkState(t, db, desktop, link.ID, at.Add(5*time.Second)); s != "burned" {
+		t.Fatalf("a wrong number left the link %q", s)
+	}
+}
+
+func TestAMatchedSteppedUpLinkSaysSo(t *testing.T) {
+	db, desktop, _ := linkAccount(t)
+	link, secret, err := db.MintDeviceLink("alice", desktop.ID, "203.0.113.7", true, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := db.ClaimDeviceLink(secret, "Pixel 9", "android", "203.0.113.7", at.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steppedUp, err := db.MatchDeviceLinkNumber("alice", desktop.ID, link.ID, claim.Number, at.Add(2*time.Second)); err != nil || !steppedUp {
+		t.Fatalf("stepped up %v, %v", steppedUp, err)
+	}
+}
+
+func TestAClaimLastsFiveMinutes(t *testing.T) {
+	db, desktop, _ := linkAccount(t)
+	link, secret := mintLink(t, db, desktop)
+	claimAt := at.Add(time.Second)
+	if _, err := db.ClaimDeviceLink(secret, "Pixel 9", "android", "203.0.113.7", claimAt); err != nil {
+		t.Fatal(err)
+	}
+	if s := linkState(t, db, desktop, link.ID, claimAt.Add(5*time.Minute-time.Second)); s != "claimed" {
+		t.Fatalf("at 4:59 the claim is %q", s)
+	}
+	if s := linkState(t, db, desktop, link.ID, claimAt.Add(5*time.Minute)); s != "expired" {
+		t.Fatalf("at 5:00 the claim is %q", s)
+	}
+}
+
+func TestAClaimAnswersItsLinkID(t *testing.T) {
+	db, desktop, _ := linkAccount(t)
+	link, secret := mintLink(t, db, desktop)
+	claim, err := db.ClaimDeviceLink(secret, "Pixel 9", "android", "203.0.113.7", at.Add(time.Second))
+	if err != nil || claim.LinkID != link.ID {
+		t.Fatalf("claim's link id %q, want %q (%v)", claim.LinkID, link.ID, err)
 	}
 }

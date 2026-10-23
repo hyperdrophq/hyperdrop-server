@@ -257,7 +257,8 @@ CREATE TABLE device_links (                      -- a desktop signing a phone in
   claim_platform  TEXT,
   claim_number    INTEGER,
   claim_same_addr INTEGER,
-  claimed_at      INTEGER
+  claimed_at      INTEGER,
+  stepped_up      INTEGER                        -- 1 when the mint proved the password (and code); NULL = not; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX device_links_user ON device_links(username);
 `

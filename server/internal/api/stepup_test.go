@@ -168,7 +168,6 @@ func TestEveryRouteRefusesAMissingPasswordAsStepUpRequired(t *testing.T) {
 		{"DELETE", "/api/me/totp", `{"code":"123456"}`},
 		{"POST", "/api/me/totp/recovery", `{"code":"123456"}`},
 		{"PATCH", "/api/me/password", `{"password":"brand-new-pass"}`},
-		{"POST", "/api/me/device-links", `{}`},
 		{"PUT", "/api/connectivity", `{"config":{"mode":"external","domain":"share.example.com"}}`},
 		{"POST", "/api/users", `{"username":"carol","role":"admin"}`},
 	} {
