@@ -168,12 +168,12 @@ types that number on the first device to approve.
 
 | Call | Behaviour |
 |---|---|
-| `POST /api/me/device-links` `{"currentPassword","totp"}` | Mints a link for the calling token. Needs the step-up ([below](#step-up)). Refused `403 device-too-new` for a token younger than 24 hours, before the password is read. → `201 {"id","secret","expiresAt","windowEndsAt"}`. The `secret` (32 random bytes, base64url) is answered once; the server keeps its hash. A link lives **30 s** unclaimed; `windowEndsAt` is 3 minutes after the mint, the last moment it can be renewed. Minting removes every other live link of the account. |
-| `GET /api/me/device-links/{id}` | *Compressed.* The link's state, for the token that minted it: `{"state","expiresAt","label","platform","sameNetwork"}`. `state` is `minted`, `claimed`, `approved`, `spent`, `burned` or `expired`. Once a phone claimed it, `label` and `platform` are what the phone sent, and `sameNetwork` is `true` when it claimed from the minting device's address (an IPv6 address compared by its /64); each is omitted when empty. Another token's link → `404 device-link-invalid`. |
+| `POST /api/me/device-links` `{"currentPassword"?,"totp"?}` | Mints a link for the calling token. No password is needed; the body may be `{}`. A body with `currentPassword` is checked as a [step-up](#step-up) and marks the link stepped up, so its approval takes the number alone. Refused `403 device-too-new` for a token younger than 24 hours, before anything else is read. → `201 {"id","secret","expiresAt","windowEndsAt"}`. The `secret` (32 random bytes, base64url) is answered once; the server keeps its hash. A link lives **30 s** unclaimed; `windowEndsAt` is 3 minutes after the mint, the last moment it can be renewed. Minting removes every other live link of the account. |
+| `GET /api/me/device-links/{id}` | *Compressed.* The link's state, for the token that minted it: `{"state","expiresAt","label","platform","sameNetwork","address"}`. `state` is `minted`, `claimed`, `approved`, `spent`, `burned` or `expired`. Once a phone claimed it, `label` and `platform` are what the phone sent, and `sameNetwork` is `true` when it claimed from the minting device's address (an IPv6 address compared by its /64), and `address` is the address the phone claimed from, answered while the link is claimed or approved and kept in memory only (absent after a restart); each is omitted when empty. Another token's link → `404 device-link-invalid`. |
 | `POST /api/me/device-links/{id}/renew` | A minted, unclaimed link gets a new `secret` and a new 30 s, never past `windowEndsAt` → `200`, the mint's shape. The old secret stops working. Anything else → `404 device-link-invalid`. |
-| `POST /api/me/device-links/{id}/approve` `{"number"}` | Approves a claimed link with the number the phone shows → `204`. A `number` outside 10-99 → `400` (no code), the link unchanged. A different number → `409 device-link-wrong-number`, and the link is **burned**. Not claimed, or past its claim window → `404 device-link-invalid`. |
+| `POST /api/me/device-links/{id}/approve` `{"number","totp"}` | Approves a claimed link with the number the phone shows → `204`. A `number` outside 10-99 → `400` (no code), the link unchanged. A different number → `409 device-link-wrong-number`, and the link is **burned**. Then, on an account with a second factor, a link not stepped up needs its code in `totp`: missing → `401 totp-required`, wrong → `401 totp-invalid`, the link left claimed; wrong codes count as step-up guesses. Not claimed, or past its claim window → `404 device-link-invalid`. |
 | `POST /api/me/device-links/{id}/deny` | Burns a link that is not yet spent → `204`; otherwise `404 device-link-invalid`. |
-| `POST /api/auth/device-link/claim` `{"secret","label"}` | No auth. The phone presents the scanned secret. The first claim of a live link wins and starts a 60 s window to finish → `202 {"claimId","pollSecret","number","approver","username"}`: `number` (10-99) is what the phone shows, `approver` the label of the device that minted the link. The phone's platform is read from its `X-HyperDrop-Client`. A second claim of a link already claimed or approved **burns** it. Unknown, expired, burned, spent or malformed → `404 device-link-invalid`. |
+| `POST /api/auth/device-link/claim` `{"secret","label"}` | No auth. The phone presents the scanned secret. The first claim of a live link wins and starts a 5-minute window to finish → `202 {"claimId","pollSecret","number","approver","username"}`: `number` (10-99) is what the phone shows, `approver` the label of the device that minted the link. The phone's platform is read from its `X-HyperDrop-Client`. A second claim of a link already claimed or approved **burns** it. Unknown, expired, burned, spent or malformed → `404 device-link-invalid`. |
 | `POST /api/auth/device-link/poll` `{"claimId","pollSecret"}` | No auth. → `202 {}` while the claim waits for approval (not counted on any lockout), then `200 {"token","user"}`, exactly as login, once approved. The token is minted in the transaction that marks the link spent, so a link yields at most one token. Anything else → `404 device-link-invalid`; a suspended account → `403 account-disabled`. |
 
 Every `device-link-invalid` from the two unauthenticated routes counts on the sign-in lockout. The
@@ -209,7 +209,7 @@ An operator who lost their only factor clears it on the box with `hyperdrop-serv
 
 The calls that would let a stolen token take over an account or the server ask for the caller's
 own password again, and a code when the caller has a second factor: changing one's password,
-minting a device link, starting, turning off or re-keying the second factor, the admin-granting
+starting, turning off or re-keying the second factor, the admin-granting
 account edits ([below](#accounts-admin)), `PUT /api/domain` with `adopt`, `PUT /api/connectivity`
 and `POST /api/server/update`. The body carries `currentPassword` and `totp` (`code` on the
 second-factor routes). The answers are the same everywhere:
@@ -233,7 +233,7 @@ account, or the same share). The counters live in memory and a restart clears th
 |---|---|
 | A password at sign-in; an invite; a device-link secret or poll | the address |
 | A second-factor code at sign-in | the address and the account |
-| A step-up password or code; an enrolment's confirm code | the address and the account |
+| A step-up password or code; an enrolment's confirm code; a device-link approval's code | the address and the account |
 | A share's password (`POST /unlock/{id}`, `?pw=`) | the address, on a separate counter |
 
 Sign-in and step-up share the address counter, so ten wrong step-ups from one address also lock
