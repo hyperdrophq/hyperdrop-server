@@ -42,14 +42,20 @@ func (s *bootstrapCertificateSelector) GetCertificate(hello *tls.ClientHelloInfo
 // public IPv4. Observation is credential-free; only a validated public address
 // is offered to ACME. ACME still proves inbound reachability on forwarded ports.
 // Retry observation/registration independently of account enrollment so an
-// offline first boot cannot permanently strand the setup wizard.
-func bootstrapIPCertificate(ctx context.Context, retryInterval, refreshInterval time.Duration, observe func(context.Context) (string, error), manage func(string) error) {
+// offline first boot cannot permanently strand the setup wizard. When the
+// public IP changes, the previous IP's certificate is dropped once the new
+// one is managed: renewing it would fail for an address that is no longer
+// this box's, again and again.
+func bootstrapIPCertificate(ctx context.Context, retryInterval, refreshInterval time.Duration, observe func(context.Context) (string, error), manage func(string) error, drop func(string)) {
 	managedIP := ""
 	for ctx.Err() == nil {
 		interval := retryInterval
 		ip, err := observe(ctx)
 		if err == nil && isPublicIPv4(ip) {
 			if ip == managedIP || manage(ip) == nil {
+				if managedIP != "" && managedIP != ip {
+					drop(managedIP)
+				}
 				managedIP = ip
 				interval = refreshInterval
 			}

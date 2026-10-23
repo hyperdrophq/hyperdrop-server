@@ -452,7 +452,7 @@ listing, the change feed, an edit's answer or any public route.
 
 | Call | Behaviour |
 |---|---|
-| `GET /api/shares/watch?since=<cursor>&progress=<cursor>` | Long poll. Without `since` → at once `{"cursor","changed":false,"progress"}`, with `uploads` while any of the account's inboxes has an upload in flight (upload progress, below). With `since` → as soon as any of the account's shares changed past it `{"cursor","changed":true}`, otherwise after 50 seconds `{"cursor","changed":false}`. An unparseable or stale cursor answers `changed:true` at once. Loop with the returned cursor; re-read the list (or the change feed) on `changed`. At most 4 parked requests per account and 256 per server: past either, `429 too-many-watchers` with `Retry-After: 5`, and a client should fall back to polling. |
+| `GET /api/shares/watch?since=<cursor>&progress=<cursor>` | Long poll. Without `since` → at once `{"cursor","changed":false,"progress"}`, with `uploads` while any of the account's inboxes has an upload in flight (upload progress, below). With `since` → as soon as any of the account's shares changed past it `{"cursor","changed":true}`, otherwise after 50 seconds `{"cursor","changed":false}`. An unparseable or stale cursor answers `changed:true` at once. Loop with the returned cursor; re-read the list (or the change feed) on `changed`. At most 16 parked requests per account and 256 per server: past either, `429 too-many-watchers` with `Retry-After: 5`, and a client should fall back to polling. |
 | `GET /api/shares/changes?since=<cursor>&limit=N` | *Compressed.* The changes themselves: `{"changes":[{"share":<share>}|{"deleted":"<id>"}…],"cursor","more"}`, one entry per changed share, newest state only, rows windowed at 100 files. `limit` default 500, at most 2,000; `more:true` means call again with the returned cursor, which never skips an entry that did not fit. A missing, unparseable, pruned (the journal keeps 30 days) or unknown cursor → `{"reset":true,"cursor"}`: re-read the whole list, then follow from that cursor. |
 
 The cursor is opaque: compare it for equality only. The two routes share it, and it survives a
@@ -1029,7 +1029,7 @@ signals, each failing one adding a reason with a stable code and a sentence:
 
 | Signal | `code` | Warn | Critical |
 |---|---|---|---|
-| Disk | `disk-low` | free space under twice the reserve | free space under the reserve, where uploads fail |
+| Disk | `disk-low` | room for new shares (free space minus the reserve) under 50 GB or under 5% of the disk, whichever is smaller | free space under the reserve, where uploads fail |
 | Memory | `memory-low` | under 15% available | under 8% |
 | Restored database | `db-recovered` | the last boot restored the database from a backup (for a week; the text names the backup's date) | never |
 | Missing files | `files-missing` | a daily pass (and the boot) found stored files absent from disk; the text counts them and says to restore the data folder from a backup | never |

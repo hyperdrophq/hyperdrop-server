@@ -562,7 +562,7 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"mode": "vps", "totalBytes": sp.Total, "usedBytes": sp.Used,
 		"freeBytes": sp.Free, "hyperdropBytes": bytes,
-		"reservePercent": h.fs.ReservePercent, "reserveBytes": sp.Reserve,
+		"reservePercent": max(h.fs.ReservePercent, 0), "reserveBytes": sp.Reserve,
 	}
 	// Server health beyond disk: clients turn these into "your server
 	// needs attention" warnings instead of looking broken.

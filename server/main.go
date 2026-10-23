@@ -751,14 +751,11 @@ func main() {
 	if err := seedAdmin(db); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
-	store.ReservePercent = 10
-	if v := os.Getenv("HYPERDROP_DISK_RESERVE"); v != "" {
-		pct, err := strconv.Atoi(v)
-		if err != nil || pct < 0 || pct > 90 {
-			log.Fatalf("HYPERDROP_DISK_RESERVE: invalid value %q (want 0-90)", v)
-		}
-		store.ReservePercent = pct
+	pct, err := diskReservePercent(os.Getenv("HYPERDROP_DISK_RESERVE"))
+	if err != nil {
+		log.Fatalf("HYPERDROP_DISK_RESERVE: %v", err)
 	}
+	store.ReservePercent = pct
 
 	// The boot pass lists shares/ once and removes what no row names, then
 	// reclaims stale staging. Rows are the truth; a directory without one is a
@@ -1060,7 +1057,19 @@ func main() {
 	// Keep the ordinary fallback stable. The selector below handles direct-IP
 	// NAT connections separately, without mutating live CertMagic configuration.
 	certmagic.Default.DefaultServerName = subject
-	magic := certmagic.NewDefault()
+	// The cache is this process's own rather than CertMagic's default, which
+	// is unreachable, so a subject can be removed from maintenance: the IP
+	// certificate of an address the box no longer has. Like the default
+	// cache, it builds each certificate's config fresh out of
+	// certmagic.Default.
+	var certCache *certmagic.Cache
+	certCache = certmagic.NewCache(certmagic.CacheOptions{
+		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) {
+			return certmagic.New(certCache, certmagic.Default), nil
+		},
+		Logger: certmagic.Default.Logger,
+	})
+	magic := certmagic.New(certCache, certmagic.Default)
 	bootstrapTLS := &bootstrapCertificateSelector{getCertificate: magic.GetCertificate}
 	bootstrapTLS.observe(publicIP)
 	domainACME := certmagic.NewACMEIssuer(magic, certmagic.DefaultACME)
@@ -1128,6 +1137,9 @@ func main() {
 			}
 			bootstrapTLS.observe(ip)
 			return nil
+		}, func(ip string) {
+			certCache.RemoveManaged([]certmagic.SubjectIssuer{{Subject: ip}})
+			log.Printf("tls: the public IP changed; stopped managing the certificate for %s", ip)
 		})
 	}
 
@@ -1345,6 +1357,10 @@ const (
 	h2StreamWindow = 8 << 20
 )
 
+// serverErrorLog is every HTTP server's error log: abandoned TLS handshakes
+// are counted per address and hour (handshakeLog), the rest logged as is.
+var serverErrorLog = log.New(newHandshakeLog(time.Now), "", 0)
+
 // newServer applies header timeouts and no whole-request timeout: uploads and
 // downloads can legitimately run for many minutes. A request body is read
 // under serverBodyDeadline instead (bodydeadline.go), which fails a body that
@@ -1353,6 +1369,7 @@ const (
 // windows apply where HTTP/2 is negotiated (the HTTPS server).
 func newServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: serverBodyDeadline.wrap(h),
+		ErrorLog:          serverErrorLog,
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		HTTP2: &http.HTTP2Config{
 			MaxReceiveBufferPerConnection: h2ConnWindow,
@@ -1433,4 +1450,18 @@ func readSignature(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, updatesig.MaxSize+1))
+}
+
+// diskReservePercent reads HYPERDROP_DISK_RESERVE: unset, the flat 1 GiB
+// reserve (sharefs.FlatReserve); otherwise a percentage of the disk from 0
+// (no reserve) to 90.
+func diskReservePercent(v string) (int, error) {
+	if v == "" {
+		return sharefs.FlatReserve, nil
+	}
+	pct, err := strconv.Atoi(v)
+	if err != nil || pct < 0 || pct > 90 {
+		return 0, fmt.Errorf("invalid value %q (want 0-90)", v)
+	}
+	return pct, nil
 }

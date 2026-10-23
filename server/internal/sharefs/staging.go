@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"hyperdrop/server/internal/bytefmt"
 	"io"
 	"io/fs"
 	"os"
@@ -72,10 +73,13 @@ func (f *FS) copyToFile(dst *os.File, src io.Reader) (int64, error) {
 	return n, f.mapDiskErr(err)
 }
 
-// diskFullErr wraps ErrDiskFull with the reserve percentage; the API sends
-// err.Error() to clients verbatim.
+// diskFullErr wraps ErrDiskFull with the reserve; the API sends err.Error()
+// to clients verbatim.
 func (f *FS) diskFullErr() error {
-	if f.ReservePercent > 0 {
+	switch {
+	case f.ReservePercent == FlatReserve:
+		return fmt.Errorf("%w: the server keeps up to %s of disk in reserve", ErrDiskFull, bytefmt.Decimal(reserveFloorBytes))
+	case f.ReservePercent > 0:
 		return fmt.Errorf("%w: the server keeps %d%% of disk in reserve", ErrDiskFull, f.ReservePercent)
 	}
 	return ErrDiskFull

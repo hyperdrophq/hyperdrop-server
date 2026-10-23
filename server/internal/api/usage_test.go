@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/sharefs"
 	"strings"
 	"testing"
 )
@@ -128,5 +129,27 @@ func TestNoSpaceCarriesACode(t *testing.T) {
 	}
 	if out.Code != "no-space" {
 		t.Errorf("code = %q, want %q (body %s)", out.Code, "no-space", rec.Body)
+	}
+}
+
+// Under the default flat reserve, usage reports no percentage and the
+// reserve in bytes, and a refused upload still names the reserve.
+func TestTheFlatReserveIsReportedAndNamed(t *testing.T) {
+	b := newTestAPIWithDisk(t, 260)
+	b.FS.ReservePercent = sharefs.FlatReserve
+	h := New(b, "2.0.0", testDomain(t), nil)
+	rec := doReq(t, h, "GET", "/api/usage", testToken, "")
+	var u struct {
+		ReservePercent int   `json:"reservePercent"`
+		ReserveBytes   int64 `json:"reserveBytes"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &u)
+	if u.ReservePercent != 0 || u.ReserveBytes != 250 {
+		t.Fatalf("usage reserve = %+v, want 0%% and 250 bytes (a quarter of the 1000-byte disk)", u)
+	}
+	id := createShare(t, h, "big")
+	rec = doReq(t, h, "PUT", "/api/shares/"+id+"/files/big.bin", testToken, strings.Repeat("x", 20))
+	if rec.Code != 507 || !strings.Contains(rec.Body.String(), "in reserve") || strings.Contains(rec.Body.String(), "-1%") {
+		t.Fatalf("refusal = %d %s, want 507 naming the reserve", rec.Code, rec.Body)
 	}
 }

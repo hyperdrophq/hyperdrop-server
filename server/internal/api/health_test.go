@@ -37,12 +37,32 @@ func TestHealthVerdict(t *testing.T) {
 	}{
 		{
 			name:  "a healthy server",
-			in:    healthInputs{FreeBytes: 50 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			in:    healthInputs{FreeBytes: 50 * gb, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthOK,
 		},
 		{
 			name:  "disk approaching the reserve",
-			in:    healthInputs{FreeBytes: 3 * gb / 2, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			in:    healthInputs{FreeBytes: 3 * gb / 2, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			level: healthWarn, code: reasonDiskLow,
+		},
+		{
+			name:  "a big disk with hundreds of gigabytes left",
+			in:    healthInputs{FreeBytes: 606 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			level: healthOK,
+		},
+		{
+			name:  "a big disk under 50 GB of room for shares",
+			in:    healthInputs{FreeBytes: 40 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			level: healthWarn, code: reasonDiskLow,
+		},
+		{
+			name:  "a small disk with more than 5% of room",
+			in:    healthInputs{FreeBytes: 8 * gb, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			level: healthOK,
+		},
+		{
+			name:  "a small disk under 5% of room",
+			in:    healthInputs{FreeBytes: 5 * gb, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthWarn, code: reasonDiskLow,
 		},
 		{
@@ -91,7 +111,7 @@ func TestHealthVerdict(t *testing.T) {
 func TestHealthVerdictTakesTheWorstAndKeepsEveryReason(t *testing.T) {
 	const gb = int64(1) << 30
 	got := evaluateHealth(healthInputs{
-		FreeBytes: 3 * gb / 2, ReserveBytes: gb, // warn
+		FreeBytes: 3 * gb / 2, TotalBytes: 100 * gb, ReserveBytes: gb, // warn
 		MemTotal: 1000, MemAvailable: 50, // critical
 	})
 	if got.Level != healthCritical {
@@ -404,5 +424,21 @@ func TestUsageReportsAPendingAddress(t *testing.T) {
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(body, `"address-pending"`) || !strings.Contains(body, "Waiting to switch to bob.hyperdrop.link") {
 		t.Fatalf("%d %s", rec.Code, body)
+	}
+}
+
+// The warning and the critical line speak of the room left for new shares,
+// the number the apps show as available.
+func TestTheDiskReasonsNameTheRoomForNewShares(t *testing.T) {
+	const gb = int64(1) << 30
+	warn := evaluateHealth(healthInputs{FreeBytes: 41 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb})
+	if len(warn.Reasons) != 1 || warn.Reasons[0].Text != "Only "+byteText(40*gb)+" left for new shares" {
+		t.Fatalf("warn reasons %+v", warn.Reasons)
+	}
+	crit := evaluateHealth(healthInputs{FreeBytes: gb / 2, TotalBytes: 4000 * gb, ReserveBytes: gb})
+	want := "No room left for new shares: " + byteText(gb/2) + " of disk free, below the " + byteText(gb) +
+		" this server keeps free. New shares are being refused"
+	if len(crit.Reasons) != 1 || crit.Reasons[0].Text != want {
+		t.Fatalf("critical reasons %+v, want %q", crit.Reasons, want)
 	}
 }

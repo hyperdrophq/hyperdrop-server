@@ -53,7 +53,8 @@ type FS struct {
 	// HYPERDROP_ABANDONED_UPLOAD_TTL); 0 keeps the default.
 	AbandonedWindow time.Duration
 
-	// ReservePercent is the share of the disk kept free for the system;
+	// ReservePercent is the share of the disk kept free for the system,
+	// FlatReserve for a flat 1 GiB, 0 for none;
 	// uploads that would dip into it fail with ErrDiskFull. 0 disables it.
 	ReservePercent int
 	// DiskSpace probes free and total bytes of the filesystem holding dir.

@@ -24,12 +24,14 @@ const (
 	// "nothing happened". Comfortably under the 60 s that proxies and load
 	// balancers commonly cut idle connections at.
 	defaultWatchTimeout = 50 * time.Second
-	// watchMaxPerOwner bounds one account's held connections: a Mac may hold
-	// the app's watcher plus a stray CLI, and a person may own more than one
-	// Mac. Past it the server REFUSES rather than queues: a held connection
-	// is the point, so a queued caller would wait for a disconnect that may
-	// never come. Refusing lets the client fall back to polling instead.
-	watchMaxPerOwner = 4
+	// watchMaxPerOwner bounds one account's held connections. Every running
+	// app holds one (each Mac, PC and Linux desktop, each phone in use, a
+	// stray CLI), and a device back from sleep holds a new one while its old
+	// connection lingers until the park ends. Past it the server REFUSES
+	// rather than queues: a held connection is the point, so a queued caller
+	// would wait for a disconnect that may never come. Refusing lets the
+	// client fall back to polling instead.
+	watchMaxPerOwner = 16
 	// watchMaxTotal bounds the server. This is the guest-containment model:
 	// an invited account must not be able to exhaust a 1-vCPU box, and a
 	// parked request costs a goroutine and a socket for as long as it holds.
