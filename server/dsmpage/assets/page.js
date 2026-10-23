@@ -232,8 +232,8 @@ function renderSettings(state) {
   const http = field('HTTP port', state.httpPort ? String(state.httpPort) : '', true);
   panel.append(https.row, http.row, hint('Your router (or proxy) forwards 443 and 80 to these.', 'ports'));
 
-  panel.append(el('h4', '', 'Proxy'));
-  panel.append(proxy.row, hint('Only when a proxy sends the PROXY protocol.', 'proxy-header'));
+  panel.append(el('h4', '', 'Proxy in front of HyperDrop'));
+  panel.append(proxy.row, hint("Only for a pass-through proxy that sends the PROXY protocol, such as HAProxy or nginx stream. Leave empty otherwise; DSM's Reverse Proxy is not supported.", 'proxy'));
 
   const save = el('button', 'btn primary', 'Save and restart');
   save.type = 'button';

@@ -76,7 +76,7 @@ func SynologyWizardSummary(adminUser, domain, freeName string) string {
 		address = "Free HyperDrop address, Address: " + freeName
 	}
 	return fmt.Sprintf("Admin username: %s. Admin password: choose one, you sign in with it next. %s. HTTP port: %d. HTTPS port: %d. "+
-		"Proxy address (optional): leave it empty unless a proxy sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS.",
+		"Proxy address (optional): leave it empty unless a pass-through proxy that sends the PROXY protocol sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS. DSM's Reverse Proxy is not supported.",
 		adminUser, address, SynologyHTTPPort, SynologyHTTPSPort)
 }
 

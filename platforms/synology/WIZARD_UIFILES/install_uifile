@@ -102,7 +102,7 @@
       },
       {
         "type": "textfield",
-        "desc": "Leave empty when the router forwards straight to this NAS. If a proxy forwards ports 443 and 80 to HyperDrop, enter its address (127.0.0.1 when it runs on this NAS); it must send the PROXY protocol on port 443.",
+        "desc": "Leave empty when the router forwards straight to this NAS. Fill in only for a pass-through proxy in front of HyperDrop that sends the PROXY protocol on port 443, such as HAProxy or nginx stream: its address, 127.0.0.1 when it runs on this NAS. DSM's Reverse Proxy is not supported.",
         "subitems": [
           {
             "key": "wizard_trusted_proxies",

@@ -56,7 +56,7 @@ func TestSynologyDownloadURLIsTheSynologySectionOfTheSite(t *testing.T) {
 func TestSynologyWizardSummaryNamesTheWizardsFields(t *testing.T) {
 	s := SynologyWizardSummary("alice", "share.example.com", "")
 	want := "Admin username: alice. Admin password: choose one, you sign in with it next. My own domain, Address: share.example.com. HTTP port: 5080. HTTPS port: 5443. " +
-		"Proxy address (optional): leave it empty unless a proxy sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS."
+		"Proxy address (optional): leave it empty unless a pass-through proxy that sends the PROXY protocol sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS. DSM's Reverse Proxy is not supported."
 	if s != want {
 		t.Fatalf("%q", s)
 	}
@@ -68,7 +68,7 @@ func TestSynologyWizardSummaryNamesTheWizardsFields(t *testing.T) {
 func TestSynologyWizardSummaryWithAFreeName(t *testing.T) {
 	s := SynologyWizardSummary("", "share.example.com", "alice")
 	want := "Admin username: admin. Admin password: choose one, you sign in with it next. Free HyperDrop address, Address: alice. HTTP port: 5080. HTTPS port: 5443. " +
-		"Proxy address (optional): leave it empty unless a proxy sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS."
+		"Proxy address (optional): leave it empty unless a pass-through proxy that sends the PROXY protocol sits in front of HyperDrop; then its address, 127.0.0.1 if it runs on the NAS. DSM's Reverse Proxy is not supported."
 	if s != want {
 		t.Fatalf("%q", s)
 	}
