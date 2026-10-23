@@ -1357,6 +1357,10 @@ const (
 	h2StreamWindow = 8 << 20
 )
 
+// serverErrorLog is every HTTP server's error log: abandoned TLS handshakes
+// are counted per address and hour (handshakeLog), the rest logged as is.
+var serverErrorLog = log.New(newHandshakeLog(time.Now), "", 0)
+
 // newServer applies header timeouts and no whole-request timeout: uploads and
 // downloads can legitimately run for many minutes. A request body is read
 // under serverBodyDeadline instead (bodydeadline.go), which fails a body that
@@ -1365,6 +1369,7 @@ const (
 // windows apply where HTTP/2 is negotiated (the HTTPS server).
 func newServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: serverBodyDeadline.wrap(h),
+		ErrorLog:          serverErrorLog,
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		HTTP2: &http.HTTP2Config{
 			MaxReceiveBufferPerConnection: h2ConnWindow,

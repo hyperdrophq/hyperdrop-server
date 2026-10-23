@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"os"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -23,10 +24,18 @@ func logSink(channel string, logs io.Writer) io.Writer {
 
 // certLogger is CertMagic's logger over the same sink, so certificate and
 // ACME events land in server.log beside everything else; its own default
-// writes to stderr alone.
+// writes to stderr alone. Its lines start like the server's own: the UTC
+// time as "2006/01/02 15:04:05", then the level and the message, fields
+// separated by single spaces.
 func certLogger(w io.Writer) *zap.Logger {
+	cfg := zap.NewProductionEncoderConfig()
+	cfg.EncodeTime = func(t time.Time, enc zapcore.PrimitiveArrayEncoder) {
+		enc.AppendString(t.UTC().Format("2006/01/02 15:04:05"))
+	}
+	cfg.EncodeLevel = zapcore.CapitalLevelEncoder
+	cfg.ConsoleSeparator = " "
 	return zap.New(zapcore.NewCore(
-		zapcore.NewConsoleEncoder(zap.NewProductionEncoderConfig()),
+		zapcore.NewConsoleEncoder(cfg),
 		zapcore.AddSync(w),
 		zap.InfoLevel,
 	))

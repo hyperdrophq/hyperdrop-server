@@ -7,6 +7,9 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
 
 	"hyperdrop/server/internal/shareid"
 )
@@ -90,6 +93,10 @@ func logResponses(next http.Handler) http.Handler {
 			pattern = "(unmatched)"
 		}
 		line := fmt.Sprintf("http status=%d method=%s route=%s", rec.status, r.Method, pattern)
+		if pattern == catchAllRoute || pattern == "(unmatched)" {
+			unmatched.log(line, r)
+			return
+		}
 		if rec.code != "" {
 			line += " code=" + rec.code
 		}
@@ -98,6 +105,86 @@ func logResponses(next http.Handler) http.Handler {
 		}
 		log.Print(line)
 	})
+}
+
+// catchAllRoute is the pattern of the not-found page, which answers every
+// path the server has no route for.
+const catchAllRoute = "GET /"
+
+// unmatchedWindow is how long a source's requests for paths the server does
+// not have are counted rather than logged.
+const unmatchedWindow = time.Minute
+
+// unmatchedSourcesMax bounds the sources remembered at once; past it the
+// oldest windows are forgotten, so a sweep across many addresses cannot grow
+// the map.
+const unmatchedSourcesMax = 1024
+
+// unmatchedLog writes the requests for paths the server does not have (the
+// not-found page, a method no route takes) with the address and user agent
+// they came from, which is what tells a scanner from a broken client, at
+// most once a minute per address: the first one logs, the rest of that
+// minute are counted, and the next line after it carries the count as
+// suppressed=N. The path is never logged.
+type unmatchedLog struct {
+	mu      sync.Mutex
+	now     func() time.Time
+	sources map[string]*unmatchedSource
+}
+
+type unmatchedSource struct {
+	since      time.Time
+	suppressed int
+}
+
+var unmatched = &unmatchedLog{now: time.Now, sources: map[string]*unmatchedSource{}}
+
+// resetUnmatchedLog forgets every source and reads the time from now.
+func resetUnmatchedLog(now func() time.Time) {
+	unmatched.mu.Lock()
+	defer unmatched.mu.Unlock()
+	unmatched.now, unmatched.sources = now, map[string]*unmatchedSource{}
+}
+
+func (u *unmatchedLog) log(line string, r *http.Request) {
+	peer := clientIP(r)
+	u.mu.Lock()
+	now := u.now()
+	src := u.sources[peer]
+	if src != nil && now.Sub(src.since) < unmatchedWindow {
+		src.suppressed++
+		u.mu.Unlock()
+		return
+	}
+	suppressed := 0
+	if src != nil {
+		suppressed = src.suppressed
+	}
+	if len(u.sources) >= unmatchedSourcesMax {
+		for k, v := range u.sources {
+			if now.Sub(v.since) >= unmatchedWindow {
+				delete(u.sources, k)
+			}
+		}
+	}
+	if len(u.sources) < unmatchedSourcesMax || src != nil {
+		u.sources[peer] = &unmatchedSource{since: now}
+	}
+	u.mu.Unlock()
+	line += fmt.Sprintf(" peer=%s ua=%q", peer, userAgentText(r.UserAgent()))
+	if suppressed > 0 {
+		line += fmt.Sprintf(" suppressed=%d", suppressed)
+	}
+	log.Print(line)
+}
+
+// userAgentText is a user agent as a log can carry it: at most 120
+// characters, double quotes turned single so the quoted field stays one.
+func userAgentText(ua string) string {
+	if len(ua) > 120 {
+		ua = ua[:120]
+	}
+	return strings.ReplaceAll(ua, `"`, "'")
 }
 
 // recoverPanics turns a handler panic into a logged 500 rather than a
