@@ -7,6 +7,7 @@ package dnssetup
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 
@@ -70,6 +71,15 @@ func Wait(ctx context.Context, w *Waiter, names []string, ip netip.Addr, onAttem
 		if err := w.WaitForA(ctx, name, ip, onAttempt); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// CheckServerIP refuses a server that reported no public address: a custom
+// domain needs the HTTPS setup, which a plain-HTTP server does not have.
+func CheckServerIP(ip string) error {
+	if ip == "" {
+		return errors.New("the server has no public IP (plain-HTTP mode) — a custom domain needs the HTTPS setup")
 	}
 	return nil
 }
