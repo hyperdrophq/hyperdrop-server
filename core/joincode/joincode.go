@@ -139,6 +139,16 @@ func ForInvite(baseURL, invite string) string {
 	return code
 }
 
+// InvitePageLink is the /join page link an invite carries for the server at
+// baseURL, or "" when ForInvite makes no code.
+func InvitePageLink(baseURL, invite string) string {
+	code := ForInvite(baseURL, invite)
+	if code == "" {
+		return ""
+	}
+	return PageLink(baseURL, code)
+}
+
 // Link is the code as a hyperdrop:// link, what a button opens and a QR
 // code will encode.
 func Link(code string) string {

@@ -271,3 +271,13 @@ func TestDeviceLinkPageIsTheEncodedCodeOnTheJoinPage(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestInvitePageLinkIsTheInviteOnTheJoinPageOrEmpty(t *testing.T) {
+	code := ForInvite("https://203.0.113.9", "hd_i_abc")
+	if got := InvitePageLink("https://203.0.113.9", "hd_i_abc"); got != PageLink("https://203.0.113.9", code) {
+		t.Fatalf("InvitePageLink = %q", got)
+	}
+	if InvitePageLink("https://203.0.113.9", "") != "" {
+		t.Fatal("no invite makes no link")
+	}
+}
