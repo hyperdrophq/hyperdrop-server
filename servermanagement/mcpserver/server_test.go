@@ -102,10 +102,13 @@ type fakeRunner struct {
 	// fail makes Provision and ResetSecondFactor fail with an error whose
 	// message carries the SSH password and the admin password.
 	fail bool
+	// autoUpdate is the automatic-update choice the last Provision carried.
+	autoUpdate atomic.Bool
 }
 
 func (f *fakeRunner) Provision(ctx context.Context, form flow.InstallForm, onEvent func(flow.Event), ask func(flow.Question) flow.Answer) (flow.Installed, error) {
 	f.calls.Add(1)
+	f.autoUpdate.Store(form.AutoUpdate)
 	if form.Password != "" && form.Password != sshPW {
 		return flow.Installed{}, errors.New("wrong ssh password")
 	}
@@ -647,6 +650,24 @@ func TestInstallAnswersAJobIDAtOnce(t *testing.T) {
 		t.Fatalf("launched %s", id)
 	}
 	w.get(t, start.JobID).Cancel()
+}
+
+// install_server's auto_update reaches the install, and left out it is off.
+func TestInstallCarriesTheAutomaticUpdateChoice(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		w := newWorld(t, nil)
+		args := map[string]any{"host": "box.example.com", "auth": "agent", "domain": "hd.example.com"}
+		if on {
+			args["auto_update"] = true
+		}
+		var start started
+		w.ok(t, "install_server", args, &start)
+		w.until(t, start.JobID, "the credentials", waitingOn(jobs.WaitCredentials))
+		if got := w.runner.autoUpdate.Load(); got != on {
+			t.Errorf("auto_update %v reached the install as %v", on, got)
+		}
+		w.get(t, start.JobID).Cancel()
+	}
 }
 
 // A start refuses what it cannot run before any job exists.

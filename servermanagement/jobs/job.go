@@ -149,6 +149,8 @@ type Params struct {
 	FreeName   string
 	AdminUser  string
 	ResetAdmin bool
+	// AutoUpdate is an install's automatic-update choice for a new server.
+	AutoUpdate bool
 	// Account is the account a two-factor reset acts on.
 	Account string
 	// Purge makes a removal also delete the data directory and the service

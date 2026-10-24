@@ -40,26 +40,37 @@ func apiBase(in flow.Installed) string {
 // first, as every client does, and an incompatible server is refused before
 // the password is sent.
 func (a *Actions) SignIn(ctx context.Context, server, user, password string) (flow.Installed, error) {
-	c, err := a.client(server, "")
+	c, err := a.compatibleClient(ctx, server)
 	if err != nil {
 		return flow.Installed{}, err
-	}
-	compat, err := c.CheckCompat(ctx)
-	if err != nil {
-		return flow.Installed{}, &flow.CodedError{Message: fmt.Sprintf("cannot reach %s: %v", server, err)}
-	}
-	if compat.Code == "client-outdated" {
-		return flow.Installed{}, &flow.CodedError{Code: compat.Code,
-			Message: "this server runs a newer HyperDrop than this Server Management knows: update HyperDrop Server Management (https://gethyperdrop.com/downloads/server-management/) and try again"}
-	}
-	if compat.Code != "ok" {
-		return flow.Installed{}, &flow.CodedError{Code: compat.Code, Message: compat.Message}
 	}
 	token, me, err := c.Login(ctx, user, password, "Server Management", "")
 	if err != nil {
 		return flow.Installed{}, &flow.CodedError{Message: err.Error()}
 	}
 	return flow.Installed{BaseURL: server, APIBase: server, Username: me.Username, Password: password, Token: token}, nil
+}
+
+// compatibleClient is a client for server once its version is one this
+// Server Management works with; anything else is refused before a password
+// is sent.
+func (a *Actions) compatibleClient(ctx context.Context, server string) (*api.Client, error) {
+	c, err := a.client(server, "")
+	if err != nil {
+		return nil, err
+	}
+	compat, err := c.CheckCompat(ctx)
+	if err != nil {
+		return nil, &flow.CodedError{Message: fmt.Sprintf("cannot reach %s: %v", server, err)}
+	}
+	if compat.Code == "client-outdated" {
+		return nil, &flow.CodedError{Code: compat.Code,
+			Message: "this server runs a newer HyperDrop than this Server Management knows: update HyperDrop Server Management (https://gethyperdrop.com/downloads/server-management/) and try again"}
+	}
+	if compat.Code != "ok" {
+		return nil, &flow.CodedError{Code: compat.Code, Message: compat.Message}
+	}
+	return c, nil
 }
 
 // SignOut revokes the run's token on the server.

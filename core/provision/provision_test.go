@@ -886,6 +886,40 @@ func TestScriptInstallsBinaryWhereSELinuxLabelsItExecutable(t *testing.T) {
 // the one we installed over. A NAT'd NAS is installed at 192.168.1.50 and
 // serves links at share.example.com; asking for a cert for the LAN address
 // would never succeed.
+// A new server's automatic-update choice travels as HYPERDROP_AUTO_UPDATE=1
+// only when chosen, into server.env as 1 or nothing; a value the server
+// could not read fails the install instead of a boot.
+func TestTheAutomaticUpdateChoiceReachesTheServer(t *testing.T) {
+	has := func(req Request) bool {
+		for _, a := range envAssigns(req) {
+			if a == "HYPERDROP_AUTO_UPDATE=1" {
+				return true
+			}
+		}
+		return false
+	}
+	if has(Request{}) || !has(Request{AutoUpdate: true}) {
+		t.Error("HYPERDROP_AUTO_UPDATE=1 is not sent exactly when AutoUpdate is chosen")
+	}
+	if !strings.Contains(Script, "HYPERDROP_AUTO_UPDATE=${HYPERDROP_AUTO_UPDATE:-}") {
+		t.Error("server.env does not carry HYPERDROP_AUTO_UPDATE")
+	}
+	start := strings.Index(Script, `case "${HYPERDROP_AUTO_UPDATE:-}" in`)
+	end := strings.Index(Script[start:], "\nesac\n")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh does not check HYPERDROP_AUTO_UPDATE")
+	}
+	check := Script[start : start+end+len("\nesac\n")]
+	for raw, want := range map[string]string{"": "", "0": "", "off": "", "false": "", "1": "1", "on": "1", "true": "1", "yes": "FAIL"} {
+		cmd := exec.Command("sh", "-c", "fail() { echo FAIL; exit 1; }\n"+check+`echo "$HYPERDROP_AUTO_UPDATE"`)
+		cmd.Env = append(os.Environ(), "HYPERDROP_AUTO_UPDATE="+raw)
+		out, _ := cmd.Output()
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("HYPERDROP_AUTO_UPDATE=%q: %q, want %q", raw, got, want)
+		}
+	}
+}
+
 func TestEnvUsesThePublicAddressNotTheSSHHost(t *testing.T) {
 	run := Command(Request{Host: "192.168.1.50", AdminPassword: "t",
 		PublicAddress: "share.example.com"})

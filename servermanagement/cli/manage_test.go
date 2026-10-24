@@ -56,6 +56,56 @@ func TestResetPrintsTheWizardsDoneWording(t *testing.T) {
 	}
 }
 
+// auto-update with nothing prints the switch, with on or off turns it, and
+// answers the box's switch as JSON; anything else is a usage error.
+func TestAutoUpdateReadsAndTurnsTheSwitchOverSSH(t *testing.T) {
+	h := newHarness(t, "")
+	if code := h.run("auto-update", "--ssh-agent", "--host", "h"); code != 0 {
+		t.Fatalf("exit = %d, stderr %q", code, h.stderr)
+	}
+	if got := h.stdout.String(); got != "Automatic updates are off: an administrator installs each update of the server (1.1.1) from HyperDrop.\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	h.stdout.Reset()
+	if code := h.run("auto-update", "on", "--ssh-agent", "--host", "h", "--json"); code != 0 {
+		t.Fatalf("exit = %d, stderr %q", code, h.stderr)
+	}
+	if got := oneObject(t, h.stdout); got["autoUpdate"] != true || got["version"] != "1.1.1" {
+		t.Fatalf("answer = %v", got)
+	}
+	if len(h.jobs.autoSets) != 1 || !h.jobs.autoSets[0] || h.jobs.autoForms[1].Host != "h" {
+		t.Fatalf("sets %v forms %v", h.jobs.autoSets, h.jobs.autoForms)
+	}
+	h.stdout.Reset()
+	if code := h.run("auto-update", "maybe", "--ssh-agent", "--host", "h", "--json"); code != 2 {
+		t.Fatalf("exit = %d", code)
+	}
+	if got := oneObject(t, h.stdout); got["code"] != "usage" || len(h.jobs.autoForms) != 2 {
+		t.Fatalf("answer = %v, forms %d", got, len(h.jobs.autoForms))
+	}
+}
+
+// A listed box whose server changed is refused before anything dials, and
+// with no terminal and no stdin flag the SSH password is refused.
+func TestAutoUpdateRefusesAChangedServerAndAMissingPassword(t *testing.T) {
+	h := newHarness(t, "")
+	seed(t, h, listed)
+	h.jobs.status = native.Status{State: "changed", ServerID: "new-sid", Version: "4.2.0"}
+	if code := h.run("auto-update", "on", "--ssh-agent", "--host", "203.0.113.9", "--json"); code != 1 {
+		t.Fatalf("exit = %d, stdout %q", code, h.stdout)
+	}
+	if got := oneObject(t, h.stdout); got["code"] != "server-changed" || len(h.jobs.autoForms) != 0 {
+		t.Fatalf("answer = %v, forms %d", got, len(h.jobs.autoForms))
+	}
+	h = newHarness(t, "")
+	if code := h.run("auto-update", "on", "--host", "h", "--json"); code != 1 {
+		t.Fatalf("exit = %d, stdout %q", code, h.stdout)
+	}
+	if got := oneObject(t, h.stdout); got["code"] != "password-needed" || len(h.jobs.autoForms) != 0 {
+		t.Fatalf("answer = %v, forms %d", got, len(h.jobs.autoForms))
+	}
+}
+
 func TestRemoveConfirmMismatchDialsNothing(t *testing.T) {
 	h := newHarness(t, "")
 	if code := h.run("remove", "--ssh-agent", "--host", "h", "--confirm", "wrong", "--json"); code != 2 {

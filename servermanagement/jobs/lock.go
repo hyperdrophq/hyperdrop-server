@@ -67,13 +67,14 @@ func LockTarget(configDir string, t flow.ConnectForm, what string) (unlock func(
 
 // TargetLocked is a flow.Actions (the wizard's) whose SSH work holds its
 // target's lock (LockTarget) while it runs: Provision, ResetSecondFactor,
-// Uninstall and AddExisting each refuse job-running, before any dial, while
-// another job holds the target. Check holds the busy lock alone
-// (HoldBusy). Every other action is Actions' own.
+// Uninstall, AutoUpdateOverSSH and AddExisting each refuse job-running,
+// before any dial, while another job holds the target. Check holds the busy
+// lock alone (HoldBusy). Every other action is Actions' own.
 type TargetLocked struct {
 	flow.Actions
 	ConfigDir string
-	// Guard, when set, runs for ResetSecondFactor and Uninstall once the
+	// Guard, when set, runs for ResetSecondFactor, Uninstall and
+	// AutoUpdateOverSSH once the
 	// target's lock is held and before any SSH work; its error is the
 	// action's (the wizard's refuses a listed server whose identity changed).
 	Guard func(ctx context.Context, f flow.ConnectForm) error
@@ -127,6 +128,18 @@ func (a TargetLocked) Uninstall(ctx context.Context, f flow.ConnectForm, purge b
 		return err
 	}
 	return a.Actions.Uninstall(ctx, f, purge, onEvent)
+}
+
+func (a TargetLocked) AutoUpdateOverSSH(ctx context.Context, f flow.ConnectForm, set *bool, onEvent func(flow.Event)) (flow.AutoUpdateState, error) {
+	unlock, err := LockTarget(a.ConfigDir, f, SwitchingAutoUpdate(f.Host))
+	if err != nil {
+		return flow.AutoUpdateState{}, err
+	}
+	defer unlock()
+	if err := a.guard(ctx, f); err != nil {
+		return flow.AutoUpdateState{}, err
+	}
+	return a.Actions.AutoUpdateOverSSH(ctx, f, set, onEvent)
 }
 
 func (a TargetLocked) AddExisting(ctx context.Context, f flow.ConnectForm) (servers.Row, error) {

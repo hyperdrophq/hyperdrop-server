@@ -25,7 +25,9 @@ type Kind string
 // second factor off over SSH, Remove uninstalls a server over SSH, Agents
 // connects an AI agent to Server Management's MCP server, Add adds a server
 // installed elsewhere to the list, and Check checks a listed server over
-// SSH and records the identity it answers with.
+// SSH and records the identity it answers with, and Updates turns a listed
+// server's automatic updates on or off, signed in as an administrator or
+// over SSH.
 const (
 	Servers  Kind = "servers"
 	Choose   Kind = "choose"
@@ -36,6 +38,7 @@ const (
 	Agents   Kind = "agents"
 	Add      Kind = "add"
 	Check    Kind = "check"
+	Updates  Kind = "updates"
 )
 
 // Flow is the wizard. Every method takes the lock, mutates, and emits the
@@ -127,6 +130,9 @@ type run struct {
 	nameHelp    string
 	domainHelp  string
 	adminTyped  string
+	// autoUpdate is the "Install server updates automatically" toggle,
+	// "on" or "" (the default).
+	autoUpdate string
 
 	// install
 	form       InstallForm
@@ -160,6 +166,15 @@ type run struct {
 	account   string
 	resetting bool
 	reset     *ResetResult
+
+	// updates: updHow is how the switch is reached ("admin" or "ssh"),
+	// updState the switch as last read or saved, updChoice the on/off choice
+	// ("on" or "off"), updServerID the identity the row recorded, which the
+	// administrator's sign-in is held to. That sign-in is installed.
+	updHow      string
+	updState    *AutoUpdateState
+	updChoice   string
+	updServerID string
 
 	// remove: purge is the confirm screen's toggle ("on" deletes the data
 	// directory and the service user), confirmHost the host typed to
@@ -220,6 +235,7 @@ var firstStep = map[Kind]string{
 	Agents:   "agents",
 	Add:      "add-connect",
 	Check:    "check-connect",
+	Updates:  "updates-how",
 }
 
 // New is a flow of kind. The launch context prefills the connection's
@@ -509,6 +525,8 @@ func (f *Flow) Act(ctx context.Context, in Input) {
 		if in.Action == "finish" {
 			f.finishRun(ctx)
 		}
+	case "updates-how", "updates-signin", "updates-connect", "updates-set", "updates-done":
+		f.updatesAct(ctx, step, in)
 	case "done":
 		f.doneAct(ctx, in)
 	}
@@ -764,6 +782,9 @@ func (f *Flow) readDomain(v map[string]string) {
 	if u, ok := v["adminUser"]; ok {
 		f.adminTyped = u
 	}
+	if a, ok := v["autoUpdate"]; ok {
+		f.autoUpdate = a
+	}
 }
 
 // domainOnly validates the custom domain field alone.
@@ -791,6 +812,7 @@ func (f *Flow) installForm() (InstallForm, bool) {
 		ok = false
 	}
 	form.AdminUser = user
+	form.AutoUpdate = f.autoUpdate == "on"
 	if f.domainKind == "free" {
 		name := NormalizeName(f.nameTyped)
 		if !LooksLikeAName(name) {
@@ -859,6 +881,15 @@ func (f *Flow) confirmText() string {
 		f.connect.Host, f.connect.User, as, form.AdminUser)
 }
 
+// confirmUpdates is the confirm step's line on the new server's
+// automatic-update choice.
+func (f *Flow) confirmUpdates() string {
+	if form, _ := f.installFormQuiet(); form.AutoUpdate {
+		return "On: the server installs each new signed HyperDrop release on its own."
+	}
+	return "Off: an administrator installs each update from HyperDrop."
+}
+
 // installFormQuiet is installForm without touching the field errors, for
 // rendering.
 func (f *Flow) installFormQuiet() (InstallForm, bool) {
@@ -909,6 +940,9 @@ func (f *Flow) railFor(step string) []RailItem {
 	if f.kind == Synology && step == "approve" {
 		at = "nas-signin"
 	}
+	if step == "updates-signin" || step == "updates-connect" {
+		at = "updates-access"
+	}
 	back := map[string]string{}
 	if f.installed == nil && !f.installing {
 		switch step {
@@ -927,6 +961,8 @@ func (f *Flow) railFor(step string) []RailItem {
 		items = synologyRail
 	case Remove:
 		items = removeRail
+	case Updates:
+		items = updatesRail
 	}
 	out := make([]RailItem, len(items))
 	state := "done"
@@ -988,6 +1024,8 @@ var flowPanels = map[Kind]Panel{
 	Synology: {Title: "Set up on a Synology NAS", Text: []string{"Walks you through installing the HyperDrop package from Package Center, then signs in to hand you a join code."}},
 	Recover:  {Title: "Reset two-factor", Text: []string{"Turns two-factor off for one account over SSH when the authenticator and the recovery codes are both gone."}},
 	Remove:   {Title: "Remove HyperDrop", Text: []string{"Uninstalls the server over SSH. Your shares can be kept or deleted."}},
+	Updates: {Title: "Automatic updates", Text: []string{"Turns a server's automatic updates on or off, signed in as an administrator or over its SSH login.",
+		"With them on, the server installs each new signed HyperDrop release on its own."}},
 }
 
 // panel is the current step's panel. The list, the welcome, the agents
@@ -1046,6 +1084,8 @@ func (f *Flow) render() Screen {
 		f.renderSynology(&s)
 	case "remove-connect", "remove-confirm", "remove-running", "remove-done":
 		f.renderRemove(&s)
+	case "updates-how", "updates-signin", "updates-connect", "updates-set", "updates-done":
+		f.renderUpdates(&s)
 	case "connect":
 		s.Title = "Connect over SSH"
 		s.Fields = f.connectFields()
@@ -1065,12 +1105,14 @@ func (f *Flow) render() Screen {
 		s.Fields = append(f.addressFields(), []Field{
 			{ID: "adminUser", Kind: KindText, Label: "Administrator username", Value: f.adminTyped, Error: f.errs["adminUser"],
 				Help: "The first account on the server. You sign in with it in the app."},
+			{ID: "autoUpdate", Kind: KindToggle, Label: AutoUpdateLabel, Value: f.autoUpdate, Help: AutoUpdateHelp},
 		}...)
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "check-name", Label: "Check availability", Enter: true},
 			{ID: "install", Label: "Continue", Primary: true}}
 	case "confirm":
 		s.Title = "Ready to install"
-		s.Fields = []Field{{ID: "summary", Kind: KindNote, Label: "", Value: f.confirmText()}}
+		s.Fields = []Field{{ID: "summary", Kind: KindNote, Label: "", Value: f.confirmText()},
+			{ID: "updates", Kind: KindNote, Label: "Automatic server updates", Value: f.confirmUpdates()}}
 		s.Actions = []Action{{ID: "back", Label: "Back"}, {ID: "install-now", Label: "Install now", Primary: true}}
 	case "install":
 		s.Title = "Install"
@@ -1134,6 +1176,13 @@ func (f *Flow) render() Screen {
 	}
 	return s
 }
+
+// AutoUpdateLabel and AutoUpdateHelp are the install's automatic-update
+// toggle, off unless ticked.
+const (
+	AutoUpdateLabel = "Install server updates automatically"
+	AutoUpdateHelp  = "The server installs each new signed HyperDrop release on its own, restarting for a moment. You can change this later in HyperDrop or Server Management."
+)
 
 // savePassword is the line under the title of a screen that reveals the
 // admin password.

@@ -63,7 +63,7 @@ const (
 var maxRaw int64 = 256 << 20
 
 const (
-	keyAuto     = "selfupdate.auto"     // "off" when an admin turned it off; absent = on
+	keyAuto     = "selfupdate.auto"     // "off" when turned off or a new volume started off; absent = on
 	keyAttempt  = "selfupdate.attempt"  // Attempt, while a staged release waits for the installer
 	keyFailed   = "selfupdate.failed"   // Failure
 	keyDone     = "selfupdate.done"     // Done
@@ -274,16 +274,68 @@ func jitter(limit time.Duration) time.Duration {
 // SetAuto turns automatic updates on or off. Turning them on forgets a
 // failure, so the next check (started now) tries the newest release again.
 func (c *Checker) SetAuto(on bool) error {
-	if !on {
-		return c.cfg.Store.SetSetting(keyAuto, "off")
-	}
-	if err := c.cfg.Store.DeleteSetting(keyAuto); err != nil {
+	if err := Switch(c.cfg.Store, on); err != nil {
 		return err
 	}
-	c.forget(keyFailed)
-	c.forget(keyRetrying)
-	c.Nudge()
+	if on {
+		c.Nudge()
+	}
 	return nil
+}
+
+// Switch turns automatic updates on or off in s, as SetAuto does, for a
+// process that runs no Checker: the operator's auto-update command, beside
+// a running server that learns of it through Reread.
+func Switch(s Store, on bool) error {
+	if !on {
+		return s.SetSetting(keyAuto, "off")
+	}
+	for _, key := range []string{keyAuto, keyFailed, keyRetrying} {
+		if err := s.DeleteSetting(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AutoIn reports whether automatic updates are on in s.
+func AutoIn(s Store) (bool, error) {
+	v, ok, err := s.Setting(keyAuto)
+	if err != nil {
+		return false, err
+	}
+	return !ok || v != "off", nil
+}
+
+// Reread checks now when automatic updates are on, for a switch another
+// process turned in the store (the operator's command, then SIGUSR1).
+func (c *Checker) Reread() {
+	if c.auto() {
+		c.Nudge()
+	}
+}
+
+// ParseChoice reads HYPERDROP_AUTO_UPDATE, whether a new volume starts with
+// automatic updates on: "1", "on" or "true" turns them on; unset, "", "0",
+// "off" or "false" leaves them off. Anything else is an error.
+func ParseChoice(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "on", "true":
+		return true, nil
+	case "", "0", "off", "false":
+		return false, nil
+	}
+	return false, fmt.Errorf("%q is not on or off (1, on, true; 0, off, false)", raw)
+}
+
+// StartWith records a new volume's choice. Off is stored; on is the switch's
+// absence, which is also how every volume made before the choice existed
+// reads, so such a volume keeps updating itself.
+func StartWith(s Store, on bool) error {
+	if on {
+		return nil
+	}
+	return s.SetSetting(keyAuto, "off")
 }
 
 // Settle resolves what the last staging left: a running version at or

@@ -23,6 +23,10 @@
 #                             HYPERDROP_RESET_ADMIN=1 it names the admin to
 #                             reset (or to create beside the existing ones);
 #                             empty then targets the sole admin.
+#   HYPERDROP_AUTO_UPDATE  optional: 1 (or on, true) makes a NEW server install
+#                             each release on its own; empty (or 0, off, false)
+#                             leaves that off. The server records it only when
+#                             it creates the volume's first administrator.
 #   HYPERDROP_RESET_DOMAIN  with HYPERDROP_RESET_ADMIN=1, forget the domain and free
 #                             name the volume stored so HYPERDROP_DOMAIN applies again
 #   HYPERDROP_BIN_SHA256  optional: sha256 of the uploaded .gz; verified
@@ -168,6 +172,13 @@ echo "HYPERDROP-STEP:1:preflight"
 admin_password=$HYPERDROP_ADMIN_PASSWORD
 unset HYPERDROP_ADMIN_PASSWORD
 [ -f "$BIN_GZ" ] || fail "server binary missing at $BIN_GZ"
+# The server refuses to boot on a choice it cannot read, so the install
+# refuses it first, and server.env holds 1 or nothing.
+case "${HYPERDROP_AUTO_UPDATE:-}" in
+"" | 0 | off | false) HYPERDROP_AUTO_UPDATE= ;;
+1 | on | true) HYPERDROP_AUTO_UPDATE=1 ;;
+*) fail "HYPERDROP_AUTO_UPDATE is \"$HYPERDROP_AUTO_UPDATE\": use 1 to turn automatic updates on, or leave it empty" ;;
+esac
 
 # systemd is the one host dependency. Say so plainly rather than half
 # installing and leaving a binary nothing ever starts.
@@ -342,6 +353,7 @@ cat > "$ENV_FILE" <<EOF
 HYPERDROP_DATA=$DATA_DIR
 HYPERDROP_ADMIN_PASSWORD_FILE=$SEED
 HYPERDROP_ADMIN_USER=${HYPERDROP_ADMIN_USER:-}
+HYPERDROP_AUTO_UPDATE=${HYPERDROP_AUTO_UPDATE:-}
 HYPERDROP_IP=${HYPERDROP_IP:-}
 HYPERDROP_DOMAIN=${HYPERDROP_DOMAIN:-}
 HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}

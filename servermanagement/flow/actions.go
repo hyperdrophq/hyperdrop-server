@@ -41,12 +41,15 @@ type CheckResult struct {
 
 // InstallForm is a provisioning run: the connection plus the domain. Domain
 // is the full name (a free name arrives as <name>.hyperdrop.link).
+// AutoUpdate is the new server's automatic-update choice, which a server
+// that already has an administrator ignores, keeping the switch it has.
 type InstallForm struct {
 	ConnectForm
 	Domain     string
 	FreeName   bool
 	AdminUser  string
 	ResetAdmin bool
+	AutoUpdate bool
 }
 
 // Event is one progress line of a run: step, phase, output, done,
@@ -119,6 +122,16 @@ type ResetResult struct {
 	AlreadyOff bool
 }
 
+// AutoUpdateState is a server's automatic-update switch: On, and
+// Unavailable, the sentence that says why the server cannot install updates
+// on its own (a NAS, a build or a box without the updater), empty when it
+// can. Version is the server's version when the way it was read names it.
+type AutoUpdateState struct {
+	On          bool
+	Unavailable string
+	Version     string
+}
+
 // CodedError is a coded refusal with its machine code.
 type CodedError struct {
 	Code    string `json:"code"`
@@ -176,6 +189,20 @@ type Actions interface {
 	JoinCode(ctx context.Context, server, user, password string) (code, link string, err error)
 	// PublicIP is this network's public IPv4, as the names service sees it.
 	PublicIP(ctx context.Context) (string, error)
+	// AdminSignIn signs in to server as user with the password and, for an
+	// account with a second factor, its authenticator code, holding the token
+	// in memory. A server whose health names another serverID than
+	// expectServerID (the listed row's; "" checks nothing) is refused
+	// server-changed before the password is sent. An account that is not an
+	// administrator is signed out again and refused with code not-admin; a
+	// missing or wrong code is refused totp-required or totp-invalid.
+	AdminSignIn(ctx context.Context, server, expectServerID, user, password, code string) (Installed, error)
+	// AutoUpdateAsAdmin reads the server's automatic-update switch over in's
+	// sign-in, or turns it on or off when set is not nil.
+	AutoUpdateAsAdmin(ctx context.Context, in Installed, set *bool) (AutoUpdateState, error)
+	// AutoUpdateOverSSH reads the box's automatic-update switch over SSH, or
+	// turns it on or off when set is not nil. Each step arrives on onEvent.
+	AutoUpdateOverSSH(ctx context.Context, f ConnectForm, set *bool, onEvent func(Event)) (AutoUpdateState, error)
 	// AddExisting adds a server installed elsewhere to Server Management's list:
 	// it checks the SSH connection, probes the server's identity and saves
 	// the row, which holds no secret.

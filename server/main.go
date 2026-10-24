@@ -558,6 +558,48 @@ func runAdmins(dataDir string, args []string) int {
 	return 0
 }
 
+// runAutoUpdate powers `auto-update [on|off]`. It never creates a database:
+// a volume that does not exist yet has no switch to read or turn.
+func runAutoUpdate(dataDir string, args []string) int {
+	on, set := false, len(args) == 1
+	switch {
+	case len(args) == 0:
+	case set && args[0] == "on":
+		on = true
+	case set && args[0] == "off":
+	default:
+		fmt.Fprintln(os.Stderr, "auto-update: usage: hyperdrop-server auto-update [on|off]")
+		return 2
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
+		fmt.Fprintf(os.Stderr, "auto-update: no HyperDrop database in %s: %v\n", dataDir, err)
+		return 1
+	}
+	db, err := metadb.OpenAsIs(dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	if set {
+		if err := selfupdate.Switch(db, on); err != nil {
+			fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
+			return 1
+		}
+	}
+	on, err = selfupdate.AutoIn(db)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
+		return 1
+	}
+	if on {
+		fmt.Println("on")
+	} else {
+		fmt.Println("off")
+	}
+	return 0
+}
+
 // runReset2FA powers `reset2fa <account>`: it clears the account's second
 // factor and recovery codes. The client runs it over SSH with the unit
 // stopped, so no login is mid-flight while the factor goes away; the stdout
@@ -638,6 +680,14 @@ func main() {
 				account = os.Args[2]
 			}
 			os.Exit(runReset2FA(dataDir, account))
+		case "auto-update":
+			// auto-update [on|off]: prints "on" or "off", or turns automatic
+			// updates on or off on the data volume, as an admin's switch in
+			// the apps does. Server Management runs it over SSH as the
+			// service account, beside the running server, then sends that
+			// server SIGUSR1 so a switch turned on checks at once. Whoever
+			// runs it already holds the box, which is more than any admin.
+			os.Exit(runAutoUpdate(dataDir, os.Args[2:]))
 		case "checkdb":
 			// An integrity check of the data volume's database, printed.
 			os.Exit(runCheck("checkdb", dataDir, true))
@@ -747,8 +797,13 @@ func main() {
 	// Accounts live on the data volume beside the shares they own. The first
 	// administrator is bootstrapped from HYPERDROP_ADMIN_USER (empty: "admin")
 	// and HYPERDROP_ADMIN_PASSWORD on first boot; once any admin exists both
-	// env values are ignored (renames and password changes win).
-	if err := seedAdmin(db); err != nil {
+	// env values are ignored (renames and password changes win), and so is
+	// HYPERDROP_AUTO_UPDATE, the new volume's automatic-update choice.
+	autoUpdate, err := selfupdate.ParseChoice(os.Getenv("HYPERDROP_AUTO_UPDATE"))
+	if err != nil {
+		log.Fatalf("HYPERDROP_AUTO_UPDATE: %v", err)
+	}
+	if err := seedAdmin(db, autoUpdate); err != nil {
 		log.Fatalf("admin bootstrap: %v", err)
 	}
 	pct, err := diskReservePercent(os.Getenv("HYPERDROP_DISK_RESERVE"))
@@ -943,6 +998,7 @@ func main() {
 		Official:       official == "true",
 	})
 	pass.Alive = mux.PreparingReportedSince
+	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
 	startHousekeeping()
 	// A readable password copy that no longer opens beside its row's hash
 	// (the previous release changed or removed the hash, or the copy came
@@ -1237,7 +1293,10 @@ func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string,
 
 // seedAdmin bootstraps the first administrator from HYPERDROP_ADMIN_USER and
 // the password (EnsureAdmin ignores both once any admin exists), then lets
-// the password go. It is read once, from the file HYPERDROP_ADMIN_PASSWORD_FILE
+// the password go. A volume with no administrator is a new one, so it first
+// records autoUpdate, the volume's automatic-update choice, before the
+// administrator exists: a boot that stops between the two records it again,
+// and a volume that already has an administrator keeps the switch it has. It is read once, from the file HYPERDROP_ADMIN_PASSWORD_FILE
 // names when that is set and the file exists, else from
 // HYPERDROP_ADMIN_PASSWORD.
 //
@@ -1252,7 +1311,7 @@ func bootTake(ctx context.Context, updater *ddns.Updater, name, serverID string,
 // The variable is unset either way, which keeps it out of every later
 // os.Getenv and of anything this process starts; the copy the kernel shows in
 // /proc/<pid>/environ is the one passed at exec, and it stays.
-func seedAdmin(db *metadb.DB) error {
+func seedAdmin(db *metadb.DB, autoUpdate bool) error {
 	defer os.Unsetenv("HYPERDROP_ADMIN_PASSWORD")
 	password := os.Getenv("HYPERDROP_ADMIN_PASSWORD")
 	seed := os.Getenv("HYPERDROP_ADMIN_PASSWORD_FILE")
@@ -1280,6 +1339,9 @@ func seedAdmin(db *metadb.DB) error {
 		case !errors.Is(err, fs.ErrNotExist):
 			return fmt.Errorf("reading the admin password seed: %w", err)
 		}
+	}
+	if err := selfupdate.StartWith(db, autoUpdate); err != nil {
+		return fmt.Errorf("recording the automatic-update choice: %w", err)
 	}
 	if err := db.EnsureAdmin(os.Getenv("HYPERDROP_ADMIN_USER"), password); err != nil {
 		return err

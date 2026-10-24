@@ -53,7 +53,8 @@ func TestInstallAsksForConfirmationFirst(t *testing.T) {
 		t.Fatalf("screen %q forms %d", s.Screen, len(fk.forms))
 	}
 	want := "Install HyperDrop Server on 203.0.113.9 (user root) as share.example.com, with administrator ops."
-	if len(s.Fields) != 1 || s.Fields[0].Kind != KindNote || s.Fields[0].Value != want {
+	if len(s.Fields) != 2 || s.Fields[0].Kind != KindNote || s.Fields[0].Value != want ||
+		field(s, "updates").Value != "Off: an administrator installs each update from HyperDrop." {
 		t.Fatalf("fields %+v", s.Fields)
 	}
 	if railItem(s, "install").State != "current" || railItem(s, "domain").State != "done" {
@@ -71,6 +72,42 @@ func TestInstallAsksForConfirmationFirst(t *testing.T) {
 	f.Wait()
 	if len(fk.forms) != 1 || fk.forms[0].Domain != "share.example.com" {
 		t.Fatalf("forms %+v", fk.forms)
+	}
+}
+
+// The address step offers the automatic-update choice unticked; ticked, the
+// confirmation says so and the install carries it.
+func TestTheAutomaticUpdateChoiceIsOffUnlessTicked(t *testing.T) {
+	fk := okFake()
+	rec := &recorder{}
+	f := toDomain(t, fk, rec)
+	box := field(rec.last(), "autoUpdate")
+	if box.Kind != KindToggle || box.Value != "" || box.Label != "Install server updates automatically" ||
+		box.Help != "The server installs each new signed HyperDrop release on its own, restarting for a moment. You can change this later in HyperDrop or Server Management." {
+		t.Fatalf("autoUpdate %+v", box)
+	}
+	values := map[string]string{"kind": "custom", "domain": "share.example.com", "adminUser": "ops", "autoUpdate": "on"}
+	f.Act(context.Background(), Input{Action: "install", Values: values})
+	if s := rec.last(); s.Screen != "confirm" || field(s, "updates").Value != "On: the server installs each new signed HyperDrop release on its own." {
+		t.Fatalf("%q %+v", s.Screen, s.Fields)
+	}
+	f.Act(context.Background(), Input{Action: "back"})
+	if v := field(rec.last(), "autoUpdate").Value; v != "on" {
+		t.Fatalf("back lost the choice: %q", v)
+	}
+	startRun(f, values)
+	f.Wait()
+	if len(fk.forms) != 1 || !fk.forms[0].AutoUpdate {
+		t.Fatalf("forms %+v", fk.forms)
+	}
+
+	fk = okFake()
+	rec = &recorder{}
+	f = toDomain(t, fk, rec)
+	startRun(f, map[string]string{"kind": "custom", "domain": "share.example.com", "adminUser": "ops"})
+	f.Wait()
+	if len(fk.forms) != 1 || fk.forms[0].AutoUpdate {
+		t.Fatalf("an unticked install chose automatic updates: %+v", fk.forms)
 	}
 }
 

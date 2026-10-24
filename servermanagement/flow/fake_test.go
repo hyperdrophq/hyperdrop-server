@@ -62,6 +62,21 @@ type fake struct {
 	// checkErr and addErr; checked records every form Check was handed.
 	checkFn func(ConnectForm) error
 	checked []ConnectForm
+	// adminExpect records the identity each AdminSignIn is held to.
+	adminExpect []string
+	// adminIn and adminErr answer AdminSignIn, adminCodes records each code
+	// it was handed; auto is the switch AutoUpdateAsAdmin and
+	// AutoUpdateOverSSH read and turn, autoErr their error, autoSteps the
+	// steps the SSH one reports, autoSets every value either was asked to
+	// set, and autoForms the forms the SSH one was handed.
+	adminIn    Installed
+	adminErr   error
+	adminCodes []string
+	auto       AutoUpdateState
+	autoErr    error
+	autoSteps  []Event
+	autoSets   []bool
+	autoForms  []ConnectForm
 }
 
 func (f *fake) look(call string) {
@@ -200,6 +215,49 @@ func (f *fake) SignIn(_ context.Context, server, user, password string) (Install
 	in := f.signedIn
 	in.Password = password
 	return in, nil
+}
+
+func (f *fake) AdminSignIn(_ context.Context, server, expect, user, _, code string) (Installed, error) {
+	f.note("adminsignin " + server + " " + user)
+	f.mu.Lock()
+	f.adminExpect = append(f.adminExpect, expect)
+	f.mu.Unlock()
+	f.mu.Lock()
+	f.adminCodes = append(f.adminCodes, code)
+	f.mu.Unlock()
+	if f.adminErr != nil {
+		return Installed{}, f.adminErr
+	}
+	return f.adminIn, nil
+}
+
+func (f *fake) setAuto(set *bool) (AutoUpdateState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.autoErr != nil {
+		return AutoUpdateState{}, f.autoErr
+	}
+	if set != nil {
+		f.autoSets = append(f.autoSets, *set)
+		f.auto.On = *set
+	}
+	return f.auto, nil
+}
+
+func (f *fake) AutoUpdateAsAdmin(_ context.Context, in Installed, set *bool) (AutoUpdateState, error) {
+	f.note("autoupdate-admin @" + in.Token)
+	return f.setAuto(set)
+}
+
+func (f *fake) AutoUpdateOverSSH(_ context.Context, c ConnectForm, set *bool, onEvent func(Event)) (AutoUpdateState, error) {
+	f.note("autoupdate-ssh " + c.Host)
+	f.mu.Lock()
+	f.autoForms = append(f.autoForms, c)
+	f.mu.Unlock()
+	for _, e := range f.autoSteps {
+		onEvent(e)
+	}
+	return f.setAuto(set)
 }
 
 func (f *fake) AddExisting(_ context.Context, c ConnectForm) (servers.Row, error) {

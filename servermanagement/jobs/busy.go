@@ -55,6 +55,12 @@ func Doing(kind Kind, host string) string {
 // holds the busy lock.
 func Checking(host string) string { return "a check of " + host + " is running" }
 
+// SwitchingAutoUpdate is the sentence a change of host's automatic-update
+// switch records.
+func SwitchingAutoUpdate(host string) string {
+	return "a change of " + host + "'s automatic updates is running"
+}
+
 // HoldBusy holds <configDir>/busy.lock shared until unlock, recording what
 // (Doing's sentence; empty records nothing) for LockUpdate to name. Any
 // number of holders, in this process or others, hold it at once. While a

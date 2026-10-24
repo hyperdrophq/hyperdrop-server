@@ -132,6 +132,7 @@ Commands:
   check       dial a box over SSH and read its kernel and sudo verdict
   reset-2fa   turn an account's second factor off over SSH
   remove      uninstall HyperDrop from a box over SSH
+  auto-update print, or turn on or off, whether a box's server installs updates on its own, over SSH
   servers     list, add or forget the servers this install knows
   update      replace this Server Management with the newest signed release
   mcp         serve Server Management's MCP server on stdin and stdout for an AI agent
