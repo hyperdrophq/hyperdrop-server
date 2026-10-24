@@ -140,18 +140,33 @@ at worst a stray file, never a row pointing at nothing:
   or mint a device link, so a freshly stolen token cannot lock the owner out of their other
   devices.
 - **Invites** (`hd_i_`, 256 bits, 7 days, one use) and **device-link secrets** are stored as
-  hashes. An invite does not sign in an account with a second factor. A device link takes the
-  account's password (and code) to mint, lives 30 seconds unclaimed, and needs the number the phone
-  shows typed on the minting device; a second claim burns it.
+  hashes. An invite does not sign in an account with a second factor.
+- **Device links** sign a phone in from a device already signed in. Minting one asks no password:
+  a device token older than 24 hours is enough. A mint that sends the password (and code) anyway is
+  checked as a step-up and marks the link stepped up. A link lives 30 seconds unclaimed, renewed
+  with a new secret for at most 3 minutes from the mint; the first phone to claim it has 5 minutes
+  to finish, and a second claim burns it. Approval takes the number the phone shows, typed on the
+  minting device, and a wrong number burns the link. On an account with a second factor, a link
+  that was not stepped up also takes the current code at approval, so a stolen device token alone
+  cannot add a phone there. The trade-off: on an account without a second factor, a device token
+  older than 24 hours can add a phone without the password. The number on the phone still has to
+  be typed on the minting device, which ties the approval to the phone that claimed but does not
+  stop whoever holds the token, since they can claim and type it themselves. Changing the password
+  signs every other device out (unless the change asks to keep them), phones added this way
+  included. The address the phone claimed from is kept in memory only, for the minting device to
+  show beside the phone's name during the claim's 5 minutes, and a restart forgets it; the database
+  keeps only HMAC marks of the minting and claiming addresses, to tell whether both came from the
+  same network.
 - **Recovery codes** are stored as SHA-256 and work once.
 - **Second factors** are TOTP (SHA-1, 6 digits, 30 s) with one step of skew either side, and a code
   is never accepted twice: the newest accepted step is stored, and verification and its spend
   happen in the same transaction as what they authorize.
-- **Step-up.** Changing a password, minting a device link, managing the second factor, granting an
-  administrator identity, adopting a domain without proof, configuring DDNS and updating the server
-  ask for the caller's password (and code) again, so a bearer token alone cannot take over an
-  account or the box. Updating the server's binary additionally requires the caller to have a
-  second factor.
+- **Step-up.** Changing a password, managing the second factor, granting an administrator
+  identity, adopting a domain without proof, configuring DDNS and updating the server ask for the
+  caller's password (and code) again, so a bearer token alone cannot take over an account or the
+  box. Updating the server's binary additionally requires the caller to have a second factor.
+  Minting a device link is not on this list: it takes the password only when the caller sends it,
+  and otherwise its approval takes the code on an account with a second factor (above).
 - **Administrators cannot lock themselves out**, and the server always keeps an active,
   never-expiring administrator.
 
@@ -212,7 +227,12 @@ signature verifies only for the exact bytes, this host's architecture, and a ver
 the one running, so an old signed binary cannot be replayed to downgrade a server.
 
 **Staging is not installing.** The server process runs as an unprivileged user under a strict
-systemd sandbox and cannot replace its own binary. An update, whether an administrator uploads it
+systemd sandbox and cannot replace its own binary. One exception: on a host whose capability
+bounding set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers), the service cannot be
+granted that capability to bind ports 80 and 443, so the provisioner runs it as root instead, with
+an empty capability set and the same sandbox, whose read-only file system (`ProtectSystem=strict`,
+only the data directory writable) is then what keeps it from writing root's files, the installed
+binary included. An update, whether an administrator uploads it
 (`POST /api/server/update`, which needs the step-up with a second factor and checks the signature
 before staging) or the self-updater downloads it (an official build only, checking the manifest's
 length and SHA-256 and then the signature), is written to `<data>/update/staged.bin` with its
