@@ -32,6 +32,11 @@ holds a viewer's cookies (`server/internal/api/origins.go`). The HTTP API is des
 [`docs/configuration.md`](docs/configuration.md), and the security model in
 [`docs/security.md`](docs/security.md).
 
+**You can check that a release is this source.** Every release tagged here rebuilds byte for byte
+into the binaries gethyperdrop.com publishes, and `platforms/linux/verify-release.sh <version>`
+proves it, for the downloads and for the binary installed on your own server:
+[`docs/reproducible-builds.md`](docs/reproducible-builds.md).
+
 ## Layout
 
 | Path | What it is |
@@ -40,8 +45,8 @@ holds a viewer's cookies (`server/internal/api/origins.go`). The HTTP API is des
 | `core/` | The small, pure decision packages the server shares with every HyperDrop client (no I/O) |
 | `platforms/synology/` | The DSM 7 and DSM 6.2 package sources and `build-spk.sh` |
 | `core/provision/provision.sh` | The provisioner every Linux install runs: the service account, the systemd units, the root updater |
-| `platforms/linux/` | The one-line Linux installer's template (`install.sh.in`) and its generator (`build-installer.sh`) |
-| `docs/` | The HTTP API reference, the configuration and the security model |
+| `platforms/linux/` | The one-line Linux installer's template (`install.sh.in`) and its generator (`build-installer.sh`); the release build (`build-server.sh`) and the check of a release against this source (`verify-release.sh`) |
+| `docs/` | The HTTP API reference, the configuration, the security model and reproducible builds |
 
 ## Build
 
@@ -55,9 +60,11 @@ go build -o hyperdrop-server .
 go vet ./... && go test ./...
 ```
 
-Release builds are static: `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" .`
-HyperDrop's official releases also pass `-X main.official=true`, which lets a server install newer
-releases on its own (see "Release check" below); a build without it never replaces itself.
+HyperDrop's releases are built with `platforms/linux/build-server.sh OUTDIR`, which pins the Go
+toolchain and every build setting so the same source always builds the same bytes
+([`docs/reproducible-builds.md`](docs/reproducible-builds.md)). It also passes
+`-X main.official=true`, which lets a server install newer releases on its own (see "Release
+check" below); a build without it never replaces itself.
 
 ## Run it locally
 

@@ -176,12 +176,22 @@ func ServerBinaryLoader(getenv func(string) string) func(string) ([]byte, error)
 	}
 }
 
+// ReleaseBuildFlags and ReleaseBuildEnv are platforms/linux/build-server.sh's
+// build, the one every published server binary comes from: no source path,
+// no version-control stamp, every variable that changes the bytes fixed.
+// That script also pins the toolchain to server/go.mod's go line; this build
+// runs on the installed go.
+var (
+	ReleaseBuildFlags = []string{"-trimpath", "-buildvcs=false", "-ldflags", "-s -w -X main.official=true"}
+	ReleaseBuildEnv   = []string{"CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=", "GOEXPERIMENT=", "GOFIPS140=off", "GOAMD64=v1", "GOARM64=v8.0"}
+)
+
 // BuildServerBinary cross-compiles dir for linux/goarch and returns the
 // gzipped result. Static by construction: CGO off, so the binary does not
 // care whether the target has glibc, musl, or a package manager at all. It
 // stands in for a release binary (the e2e suite installs and self-updates
-// boxes with it), so it carries the release builds' official stamp
-// (main.official, platforms/lib.sh build_linux_servers).
+// boxes with it), so it is built as a release is, official stamp included
+// (main.official).
 func BuildServerBinary(dir, goarch string) ([]byte, error) {
 	out, err := os.CreateTemp("", "hyperdrop-server-"+goarch+"-")
 	if err != nil {
@@ -191,9 +201,10 @@ func BuildServerBinary(dir, goarch string) ([]byte, error) {
 	out.Close()
 	defer os.Remove(outPath)
 
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.official=true", "-o", outPath, ".")
+	args := append(append([]string{"build"}, ReleaseBuildFlags...), "-o", outPath, ".")
+	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+goarch)
+	cmd.Env = append(append(os.Environ(), ReleaseBuildEnv...), "GOARCH="+goarch)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

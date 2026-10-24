@@ -15,6 +15,7 @@ The rest of this file is what a change must keep, for anyone reading or building
 (cd server && go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./... && go run golang.org/x/vuln/cmd/govulncheck@latest ./...)
 shellcheck platforms/synology/build-spk.sh platforms/synology/scripts/*
 shellcheck core/provision/provision.sh platforms/linux/install.sh.in platforms/linux/build-installer.sh
+shellcheck platforms/linux/build-server.sh platforms/linux/verify-release.sh
 platforms/synology/build-spk.sh "$(mktemp -d)"
 ```
 
