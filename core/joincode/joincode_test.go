@@ -244,3 +244,16 @@ func TestADeviceLinkCodeNeedsItsServerIDAndSecret(t *testing.T) {
 		t.Fatalf("Decode without a secret = %v, want ErrInvalid", err)
 	}
 }
+
+func TestForInviteIsTheEncodedInviteOrEmpty(t *testing.T) {
+	want, err := Encode(Credentials{Server: "https://203.0.113.9", Token: "hd_i_abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ForInvite("https://203.0.113.9", "hd_i_abc"); got != want {
+		t.Fatalf("ForInvite = %q, want %q", got, want)
+	}
+	if ForInvite("https://203.0.113.9", "") != "" || ForInvite("", "hd_i_abc") != "" {
+		t.Fatal("no invite or no address makes no code")
+	}
+}

@@ -126,6 +126,19 @@ func Encode(c Credentials) (string, error) {
 	return Prefix + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// ForInvite is the code an invite carries for the server at baseURL, or ""
+// when there is no invite, the address is unknown or the code cannot be made.
+func ForInvite(baseURL, invite string) string {
+	if invite == "" {
+		return ""
+	}
+	code, err := Encode(Credentials{Server: baseURL, Token: invite})
+	if err != nil {
+		return ""
+	}
+	return code
+}
+
 // Link is the code as a hyperdrop:// link, what a button opens and a QR
 // code will encode.
 func Link(code string) string {
