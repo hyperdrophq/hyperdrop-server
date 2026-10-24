@@ -45,14 +45,60 @@ UNINSTALL_DSM7 = (
     "leaves the empty folder, which Control Panel can delete."
 )
 
-# The update page opens with KEPT, because it shows on every update and its
-# fields are filled with the settings already in use.
+# The update page is titled UPDATE_TITLE and opens with KEPT, because it shows
+# on every update and its fields are filled with the settings already in use.
+# DSM's window title already reads "HyperDrop - Update", so the step title
+# does not repeat it.
+UPDATE_TITLE = "Your settings are kept"
 KEPT = (
-    "Your settings are kept. Nothing here needs to change: click Next to install "
-    "the update. Change a value only to move HyperDrop to another address, other "
-    "ports or a proxy."
+    "Nothing here needs to change: click Next to install the update. Change a "
+    "value only to move HyperDrop to another address, other ports or a proxy."
 )
 KEPT_DSM7 = " You can also change them at any time on the HyperDrop page in DSM's main menu."
+# The shared folder stays on the DSM 7 update page, read-only, because DSM
+# resolves the data-share resource from an update's answers too.
+FOLDER_KEPT = (
+    "The shared folder HyperDrop keeps its shares in. An update cannot change it; "
+    "to move it to another volume, see Storage on the HyperDrop page."
+)
+
+# UPDATE_VIEW runs when the update page activates. It shows the settings as
+# plain read-only values under VIEW, with the explanations and the address
+# kind's radios hidden, until Change settings makes them editable under EDIT.
+# Hidden and read-only fields are still submitted, so Next installs the update
+# with the kept settings. A form that does not validate opens editable. The
+# page's own JSON is the editable page, so a DSM where this script fails shows
+# that page instead. It is appended to the install page's activate script,
+# whose p, f, a, free, s and place it uses.
+VIEW = "Nothing needs to change: click Next to install the update with these settings."
+EDIT = "Change a value only to move HyperDrop to another address, other ports or a proxy, then click Next."
+UPDATE_VIEW = """ if (p.hdEdit === undefined) { p.hdEdit = false; }
+ var lead = p.items.get(0);
+ var tight = function() { if (!free.getValue()) { return; } var cs = window.getComputedStyle(a.el.dom), m = document.createElement('span'); m.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;'; m.style.fontSize = cs.fontSize; m.style.fontFamily = cs.fontFamily; m.style.fontWeight = cs.fontWeight; m.textContent = a.getValue(); document.body.appendChild(m); s.style.left = (a.el.dom.offsetLeft + m.offsetWidth) + 'px'; document.body.removeChild(m); };
+ var mode = function(edit) {
+  p.hdEdit = edit;
+  p.items.each(function(i, n) {
+   if (n === 0) { return; }
+   var name = i.getName ? i.getName() : '';
+   if (i.getXType() === 'syno_displayfield' || i.el.dom.type === 'radio') { i.setVisible(edit); return; }
+   var fixed = name === 'wizard_shared_folder', flat = fixed || !edit;
+   if (!fixed) { i.setReadOnly(!edit); }
+   i.el.setStyle({borderColor: flat ? 'transparent' : '', backgroundColor: flat ? 'transparent' : '', boxShadow: flat ? 'none' : '', paddingLeft: flat ? '0' : ''});
+   if (name === 'wizard_trusted_proxies') { i.el.dom.placeholder = edit ? '' : 'None'; }
+  });
+  var d = lead.el.dom;
+  d.textContent = edit ? __EDIT__ : __VIEW__ + ' ';
+  if (!edit) { var link = document.createElement('a'); link.href = '#'; link.textContent = 'Change settings'; link.onclick = function(e) { e.preventDefault(); mode(true); }; d.appendChild(link); }
+  p.doLayout();
+  if (edit) { place(); } else { tight(); }
+ };
+ setTimeout(function(){ mode(p.hdEdit || !f.isValid()); }, 0);
+"""
+
+
+def update_view(dsm):
+    view = VIEW + (KEPT_DSM7 if dsm == "7" else "")
+    return UPDATE_VIEW.replace("__VIEW__", json.dumps(view)).replace("__EDIT__", json.dumps(EDIT))
 
 
 def load(name):
@@ -72,8 +118,10 @@ def template(dsm, upgrade):
                 continue
             keep.append(item)
         if upgrade:
-            step["step_title"] = "Update HyperDrop"
+            step["step_title"] = UPDATE_TITLE
             keep.insert(0, {"desc": KEPT + (KEPT_DSM7 if dsm == "7" else "")})
+            body = step["activeate"].rstrip()
+            step["activeate"] = body[:-1].rstrip() + update_view(dsm) + "}"
         step["items"] = keep
         for item in keep:
             for sub in item.get("subitems", []):
@@ -84,6 +132,7 @@ def template(dsm, upgrade):
                     sub["validator"]["allowBlank"] = "%HD_PWBLANK%"
                 if key == "wizard_shared_folder" and upgrade:
                     sub["readOnly"] = True
+                    item["desc"] = FOLDER_KEPT
     text = json.dumps(steps, indent=2)
     for p in BARE:
         text = text.replace('"%s"' % p, p)
