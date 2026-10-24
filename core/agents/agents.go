@@ -90,23 +90,46 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 // OpenURL hands a link to this system's opener.
 func OpenURL(u string) error { return openURL(runtime.GOOS, u) }
 
+// OpenerCommand is the command that hands a link to this system's opener.
+func OpenerCommand(u string) *exec.Cmd { return openerCommand(runtime.GOOS, u) }
+
+func openerCommand(goos, u string) *exec.Cmd {
+	switch goos {
+	case "darwin":
+		return exec.Command("open", u)
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	}
+	return exec.Command("xdg-open", u)
+}
+
 // openURL hands a link to the platform's opener and reaps the opener in the
 // background once it exits.
 func openURL(goos, u string) error {
-	var cmd *exec.Cmd
-	switch goos {
-	case "darwin":
-		cmd = exec.Command("open", u)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-	default:
-		cmd = exec.Command("xdg-open", u)
-	}
+	cmd := openerCommand(goos, u)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	go cmd.Wait()
 	return nil
+}
+
+// WaitOpener runs an opener command and waits up to bound for it to exit,
+// so a caller learns whether a window opened: a non-zero exit (xdg-open with
+// no browser to hand the link to) is an error at once. An opener still
+// running at bound counts as opened and is reaped in the background.
+func WaitOpener(cmd *exec.Cmd, bound time.Duration) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		return err
+	case <-time.After(bound):
+		return nil
+	}
 }
 
 func (e Env) now() time.Time {
