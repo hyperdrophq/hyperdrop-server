@@ -64,7 +64,7 @@ import (
 	"hyperdrop/server/internal/updatesig"
 )
 
-const version = "1.1.0"
+const version = "1.1.1"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or
@@ -558,8 +558,14 @@ func runAdmins(dataDir string, args []string) int {
 	return 0
 }
 
+// notOfficialUpdates is why a build that is not official never installs a
+// release on its own, as the API's self-update-unavailable says it.
+const notOfficialUpdates = "this server is not an official HyperDrop build, so it does not install updates on its own"
+
 // runAutoUpdate powers `auto-update [on|off]`. It never creates a database:
-// a volume that does not exist yet has no switch to read or turn.
+// a volume that does not exist yet has no switch to read or turn. A build
+// that is not official prints "unavailable: <why>" after the switch and
+// refuses to turn it (exit 3).
 func runAutoUpdate(dataDir string, args []string) int {
 	on, set := false, len(args) == 1
 	switch {
@@ -570,6 +576,10 @@ func runAutoUpdate(dataDir string, args []string) int {
 	default:
 		fmt.Fprintln(os.Stderr, "auto-update: usage: hyperdrop-server auto-update [on|off]")
 		return 2
+	}
+	if set && official != "true" {
+		fmt.Fprintln(os.Stderr, "auto-update:", notOfficialUpdates)
+		return 3
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, metadb.FileName)); err != nil {
 		fmt.Fprintf(os.Stderr, "auto-update: no HyperDrop database in %s: %v\n", dataDir, err)
@@ -596,6 +606,9 @@ func runAutoUpdate(dataDir string, args []string) int {
 		fmt.Println("on")
 	} else {
 		fmt.Println("off")
+	}
+	if official != "true" {
+		fmt.Println("unavailable:", notOfficialUpdates)
 	}
 	return 0
 }
@@ -683,7 +696,8 @@ func main() {
 		case "auto-update":
 			// auto-update [on|off]: prints "on" or "off", or turns automatic
 			// updates on or off on the data volume, as an admin's switch in
-			// the apps does. Server Management runs it over SSH as the
+			// the apps does; a build that is not official says so on a second
+			// line and refuses the switch, as the API does. Server Management runs it over SSH as the
 			// service account, beside the running server, then sends that
 			// server SIGUSR1 so a switch turned on checks at once. Whoever
 			// runs it already holds the box, which is more than any admin.
