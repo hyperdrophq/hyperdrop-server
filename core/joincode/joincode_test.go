@@ -257,3 +257,17 @@ func TestForInviteIsTheEncodedInviteOrEmpty(t *testing.T) {
 		t.Fatal("no invite or no address makes no code")
 	}
 }
+
+func TestDeviceLinkPageIsTheEncodedCodeOnTheJoinPage(t *testing.T) {
+	got, err := DeviceLinkPage("https://s.example/", "ann", "srv-1", "dl-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := Encode(Credentials{Server: "https://s.example", User: "ann", ServerID: "srv-1", DeviceLink: "dl-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != PageLink("https://s.example", code) {
+		t.Fatalf("got %q", got)
+	}
+}

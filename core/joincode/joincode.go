@@ -151,6 +151,18 @@ func PageLink(server, code string) string {
 	return strings.TrimRight(strings.TrimSpace(server), "/") + "/join#" + code
 }
 
+// DeviceLinkPage is the /join page link a phone opens to sign in from a
+// minted device link: the code carries the server, the signed-in account, the
+// server's identity and the link's secret.
+func DeviceLinkPage(server, user, serverID, secret string) (string, error) {
+	server = strings.TrimRight(strings.TrimSpace(server), "/")
+	code, err := Encode(Credentials{Server: server, User: user, ServerID: serverID, DeviceLink: secret})
+	if err != nil {
+		return "", err
+	}
+	return PageLink(server, code), nil
+}
+
 // ServerLink opens the app's Join step with the server filled in and
 // nothing else: what a server's own front page offers when no code is at
 // hand.
