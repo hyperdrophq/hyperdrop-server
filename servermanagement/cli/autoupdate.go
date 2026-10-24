@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"hyperdrop/servermanagement/flow"
@@ -12,8 +13,9 @@ import (
 // autoUpdateAnswer is auto-update's --json answer: the switch as the box
 // holds it after the command, and the server's version.
 type autoUpdateAnswer struct {
-	AutoUpdate bool   `json:"autoUpdate"`
-	Version    string `json:"version"`
+	AutoUpdate  bool   `json:"autoUpdate"`
+	Version     string `json:"version"`
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // runAutoUpdate is `auto-update [on|off] [ssh flags] [--json]
@@ -54,11 +56,17 @@ func runAutoUpdate(ctx context.Context, jobs Jobs, list servers.Store, env Env, 
 	if err != nil {
 		return fail(env, jsonMode, "auto-update-failed", err)
 	}
-	return answer(env, jsonMode, autoUpdateAnswer{AutoUpdate: st.On, Version: st.Version}, autoUpdateText(st))
+	if st.Unavailable != "" && set != nil {
+		return fail(env, jsonMode, "self-update-unavailable", errors.New(st.Unavailable))
+	}
+	return answer(env, jsonMode, autoUpdateAnswer{AutoUpdate: st.On, Version: st.Version, Unavailable: st.Unavailable}, autoUpdateText(st))
 }
 
 // autoUpdateText is auto-update's answer on a terminal.
 func autoUpdateText(st flow.AutoUpdateState) string {
+	if st.Unavailable != "" {
+		return st.Unavailable
+	}
 	if st.On {
 		return fmt.Sprintf("Automatic updates are on: the server (%s) installs each new signed HyperDrop release on its own.", st.Version)
 	}

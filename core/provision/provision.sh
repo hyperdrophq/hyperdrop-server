@@ -185,6 +185,10 @@ esac
 [ -d /run/systemd/system ] || fail "no-systemd"
 command -v systemctl >/dev/null 2>&1 || fail "no-systemd"
 command -v gzip >/dev/null 2>&1 || fail "need gzip to unpack the server binary"
+# The root updater reads a staged binary with GNU dd's no-following,
+# non-blocking, byte-counted read, which BusyBox and BSD dd lack.
+dd if=/dev/null of=/dev/null count=0 iflag=nofollow,nonblock,count_bytes 2>/dev/null ||
+    fail "need GNU coreutils dd: the update installer reads a staged binary with iflag=nofollow,nonblock,count_bytes"
 
 # An admin account that outlived the password which created it.
 #
@@ -541,6 +545,15 @@ data=$(pwd -P)
 if ! cd -P update 2>/dev/null || [ "$(pwd -P)" != "$data/update" ]; then
     rm -f "$data/update" 2>/dev/null || true
     log "staging directory refused: $DATA_DIR/update is not a directory"
+    exit 0
+fi
+
+# A dd without that read would copy nothing, and every update would be
+# refused as an empty file; the box says why instead, and the staged files
+# are consumed all the same.
+if ! dd if=/dev/null of=/dev/null count=0 iflag=nofollow,nonblock,count_bytes 2>/dev/null; then
+    rm -rf staged.bin staged.sig
+    log "staged binary ignored: this box's dd lacks iflag=nofollow,nonblock,count_bytes (GNU coreutils), so it cannot be read safely"
     exit 0
 fi
 

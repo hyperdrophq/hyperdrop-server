@@ -729,6 +729,9 @@ func TestOnlyANewVolumeRecordsTheAutomaticUpdateChoice(t *testing.T) {
 // auto-update prints the switch, turns it on or off, and never creates a
 // database.
 func TestRunAutoUpdateReadsAndTurnsTheSwitch(t *testing.T) {
+	was := official
+	official = "true"
+	t.Cleanup(func() { official = was })
 	empty := t.TempDir()
 	exit := -1
 	_, errOut := captureOutput(t, func() { exit = runAutoUpdate(empty, nil) })
@@ -763,6 +766,20 @@ func TestRunAutoUpdateReadsAndTurnsTheSwitch(t *testing.T) {
 		if exit != 2 || !strings.Contains(errOut, "usage") {
 			t.Errorf("%v: exit %d, stderr %q", args, exit, errOut)
 		}
+	}
+
+	// A build that is not official says why and turns nothing.
+	official = ""
+	out, _ := captureOutput(t, func() { exit = runAutoUpdate(dir, nil) })
+	if exit != 0 || out != "on\nunavailable: "+notOfficialUpdates+"\n" {
+		t.Fatalf("not official: exit %d, stdout %q", exit, out)
+	}
+	_, errOut = captureOutput(t, func() { exit = runAutoUpdate(dir, []string{"off"}) })
+	if exit != 3 || !strings.Contains(errOut, "not an official") {
+		t.Fatalf("not official, off: exit %d, stderr %q", exit, errOut)
+	}
+	if out, _ := captureOutput(t, func() { exit = runAutoUpdate(dir, nil) }); !strings.HasPrefix(out, "on\n") {
+		t.Fatalf("a refused switch changed the volume: %q", out)
 	}
 }
 

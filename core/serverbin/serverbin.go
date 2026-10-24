@@ -183,7 +183,7 @@ func ServerBinaryLoader(getenv func(string) string) func(string) ([]byte, error)
 // runs on the installed go.
 var (
 	ReleaseBuildFlags = []string{"-trimpath", "-buildvcs=false", "-ldflags", "-s -w -X main.official=true"}
-	ReleaseBuildEnv   = []string{"CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=", "GOEXPERIMENT=", "GOFIPS140=off", "GOAMD64=v1", "GOARM64=v8.0"}
+	ReleaseBuildEnv   = []string{"GOWORK=off", "CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=", "GOEXPERIMENT=", "GOFIPS140=off", "GOAMD64=v1", "GOARM64=v8.0"}
 )
 
 // BuildServerBinary cross-compiles dir for linux/goarch and returns the

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"hyperdrop/core/api"
+	"hyperdrop/core/releasemanifest"
 )
 
 // autoUpdateBox answers the first check as a box running version, with the
@@ -71,6 +74,33 @@ func TestAutoUpdateRefusesAServerTooOldBeforeRunningTheSubcommand(t *testing.T) 
 	s = autoUpdateBox("", "k", "on")
 	if _, err := AutoUpdate(resetDialer{s}, AutoUpdateOptions{Host: "h", User: "root"}); err == nil || s.ran(" auto-update") {
 		t.Fatalf("a box with no server: %v, %q", err, s.execs)
+	}
+}
+
+// A build that is not official reports why next to the switch, and refuses
+// to turn it.
+func TestAutoUpdateCarriesWhyAServerCannotUpdateItself(t *testing.T) {
+	s := autoUpdateBox(AutoUpdateSince, "k", "on")
+	s.answers[1].lines = []string{"on", "unavailable: this server is not an official HyperDrop build, so it does not install updates on its own"}
+	res, err := AutoUpdate(resetDialer{s}, AutoUpdateOptions{Host: "h", User: "root"})
+	if err != nil || !res.On || !strings.Contains(res.Unavailable, "not an official") {
+		t.Fatalf("read: %+v, %v", res, err)
+	}
+	on := true
+	s = &resetSession{}
+	s.answer("AUTO-NO-SYSTEMD", 0, "AUTO-VERSION:"+AutoUpdateSince)
+	s.answer(" auto-update", 3, "auto-update: this server is not an official HyperDrop build, so it does not install updates on its own")
+	_, err = AutoUpdate(resetDialer{s}, AutoUpdateOptions{Host: "h", User: "root", Set: &on})
+	if !errors.Is(err, ErrAutoUpdateUnavailable) || !strings.Contains(err.Error(), "not an official") || s.ran("SIGUSR1") {
+		t.Fatalf("set: %v, %q", err, s.execs)
+	}
+}
+
+// Server Management refuses every server older than AutoUpdateSince over SSH,
+// so it is never above the server this tree releases.
+func TestAutoUpdateSinceIsNoNewerThanTheReleasedServer(t *testing.T) {
+	if releasemanifest.Less(api.ExpectedServerVersion, AutoUpdateSince) {
+		t.Fatalf("AutoUpdateSince %s is above the server this tree releases, %s", AutoUpdateSince, api.ExpectedServerVersion)
 	}
 }
 

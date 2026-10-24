@@ -10,7 +10,8 @@
 # changes the binary's bytes is fixed here rather than taken from the
 # machine: the Go toolchain is exactly the version server/go.mod's go line
 # names (GOTOOLCHAIN fetches it when the installed go differs, which needs
-# go 1.21 or newer), every build variable is set, the source path is trimmed,
+# go 1.21 or newer), every build variable is set (a go.work outside the
+# checkout is ignored, GOWORK=off), the source path is trimmed,
 # and no version-control stamp is linked, so the same source builds the same
 # bytes in any checkout, on any machine. The .gz is not part of that promise:
 # gzip implementations differ, so a binary is compared uncompressed.
@@ -28,6 +29,7 @@ go_line=$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' "$root/server/go.mod")
 toolchain="go$go_line"
 
 GOTOOLCHAIN=$toolchain
+GOWORK=off
 CGO_ENABLED=0
 GOOS=linux
 GOFLAGS=
@@ -35,7 +37,7 @@ GOEXPERIMENT=
 GOFIPS140=off
 GOAMD64=v1
 GOARM64=v8.0
-export GOTOOLCHAIN CGO_ENABLED GOOS GOFLAGS GOEXPERIMENT GOFIPS140 GOAMD64 GOARM64
+export GOTOOLCHAIN GOWORK CGO_ENABLED GOOS GOFLAGS GOEXPERIMENT GOFIPS140 GOAMD64 GOARM64
 
 have=$(cd "$root/server" && go env GOVERSION) || {
   echo "build-server.sh: go env GOVERSION failed; the build needs go 1.21 or newer to fetch $toolchain" >&2

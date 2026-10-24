@@ -149,7 +149,11 @@ func TestAutoUpdateAsAdminReadsAndTurnsTheSwitch(t *testing.T) {
 // version with volume secret secret, and the subcommand with state.
 type autoSession struct {
 	version, secret, state string
-	cmds                   []string
+	// unavailable is the subcommand's second line; refuse makes a switch
+	// exit 3 with it, as a build that is not official does.
+	unavailable string
+	refuse      bool
+	cmds        []string
 }
 
 func (s *autoSession) Upload([]byte, string) error { return nil }
@@ -161,7 +165,14 @@ func (s *autoSession) Execute(cmd string, onLine func(string)) (int, error) {
 		onLine("AUTO-VERSION:" + s.version)
 		onLine("AUTO-SECRET:" + base64.StdEncoding.EncodeToString([]byte(s.secret)))
 	case strings.Contains(cmd, " auto-update"):
+		if s.refuse && (strings.Contains(cmd, "auto-update on") || strings.Contains(cmd, "auto-update off")) {
+			onLine("auto-update: " + s.unavailable)
+			return 3, nil
+		}
 		onLine(s.state)
+		if s.unavailable != "" {
+			onLine("unavailable: " + s.unavailable)
+		}
 	}
 	return 0, nil
 }
@@ -202,5 +213,45 @@ func TestAutoUpdateOverSSHHoldsAListedBoxToItsIdentity(t *testing.T) {
 	sess.secret, sess.version = "k", "1.1.0"
 	if _, err := a.AutoUpdateOverSSH(context.Background(), form, nil, func(flow.Event) {}); err == nil || !strings.Contains(err.Error(), "too old") {
 		t.Fatalf("an old server: %v", err)
+	}
+}
+
+// A box whose server never installs updates on its own reads as unavailable
+// over SSH, with the server's reason, and a switch is refused the same way.
+func TestAutoUpdateOverSSHSaysWhyAServerCannotUpdateItself(t *testing.T) {
+	a := New(t.TempDir(), t.TempDir(), 9)
+	why := "this server is not an official HyperDrop build, so it does not install updates on its own"
+	sess := &autoSession{version: provision.AutoUpdateSince, secret: "k", state: "on", unavailable: why}
+	a.Dial = func(*provision.HostKeys) provision.Dialer { return autoDialer{sess} }
+	form := flow.ConnectForm{Host: "203.0.113.9", Port: 22, User: "root", Auth: "agent"}
+	st, err := a.AutoUpdateOverSSH(context.Background(), form, nil, func(flow.Event) {})
+	if err != nil || st.Unavailable != "This server is not an official HyperDrop build, so it does not install updates on its own." {
+		t.Fatalf("read: %+v, %v", st, err)
+	}
+	sess.refuse = true
+	off := false
+	st, err = a.AutoUpdateOverSSH(context.Background(), form, &off, func(flow.Event) {})
+	if err != nil || !strings.Contains(st.Unavailable, "not an official") {
+		t.Fatalf("set: %+v, %v", st, err)
+	}
+}
+
+// The password reaches only an https address, or plain http on this machine.
+func TestAdminSignInSendsThePasswordOnlyOverTLS(t *testing.T) {
+	a := New(t.TempDir(), t.TempDir(), 9)
+	s := &settingsServer{role: "admin"}
+	s.start(t, a)
+	_, err := a.AdminSignIn(context.Background(), "http://share.example.com", "", "admin", "pw", "")
+	var ce *flow.CodedError
+	if !errors.As(err, &ce) || ce.Code != "needs-https" || len(s.logins) != 0 {
+		t.Fatalf("plain http: %v, logins %v", err, s.logins)
+	}
+	for server, want := range map[string]bool{
+		"https://share.example.com": true, "http://localhost:8081": true, "http://127.0.0.1:8081": true,
+		"http://[::1]:8081": true, "http://share.example.com": false, "http://192.0.2.4": false, "ftp://x": false,
+	} {
+		if got := overTLS(server); got != want {
+			t.Errorf("overTLS(%q) = %v, want %v", server, got, want)
+		}
 	}
 }

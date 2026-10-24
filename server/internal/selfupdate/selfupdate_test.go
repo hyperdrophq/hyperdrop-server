@@ -529,6 +529,18 @@ func TestANewVolumeStartsWithItsChoice(t *testing.T) {
 	if got, err := AutoIn(&memStore{m: map[string]string{}}); err != nil || !got {
 		t.Errorf("a volume with no switch stored: AutoIn = %v, %v; want on", got, err)
 	}
+	// A first boot that stored off and stopped before its administrator, then
+	// a retry that chose on.
+	s := &memStore{m: map[string]string{}}
+	if err := StartWith(s, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := StartWith(s, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := AutoIn(s); err != nil || !got {
+		t.Errorf("a retried first boot that chose on: AutoIn = %v, %v", got, err)
+	}
 }
 
 func TestParseChoice(t *testing.T) {

@@ -10,10 +10,13 @@
 # must be VERSION. --installed PATH also compares a binary installed on a box
 # (a Linux install keeps it at /usr/local/bin/hyperdrop-server). --base is
 # where the release is published (default https://gethyperdrop.com/downloads/server).
-# On Linux the binary built here also checks the release signature of the
-# published binary for this machine's architecture (verify-update).
+# The release signature of the published binary is checked under the release
+# keys for this machine's architecture (the server's own verify-update: the
+# binary built here on Linux, go run elsewhere); the other architecture's
+# signature is named, not checked, and the output says so.
 #
-# Exit 0 when every sum matches, 1 when one does not, 2 on a usage error.
+# Exit 0 when every sum matches and every signature checked is valid, 1 when
+# one is not, 2 on a usage error.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -50,13 +53,17 @@ else
   exit 2
 fi
 
-host_arch=""
-if [ "$(uname -s)" = Linux ]; then
-  case "$(uname -m)" in
-    x86_64 | amd64) host_arch=amd64 ;;
-    aarch64 | arm64) host_arch=arm64 ;;
-  esac
-fi
+host_arch=$(cd "$root/server" && GOWORK=off go env GOARCH)
+host_os=$(cd "$root/server" && GOWORK=off go env GOOS)
+# verify_signature BINARY SIG: the server's own verify-update, which checks
+# the signature for the architecture it runs on.
+verify_signature() {
+  if [ "$host_os" = linux ]; then
+    "$work/built/hyperdrop-server-linux-$host_arch" verify-update "$1" "$2"
+  else
+    (cd "$root/server" && GOWORK=off go run . verify-update "$1" "$2")
+  fi
+}
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -77,25 +84,23 @@ for arch in amd64 arm64; do
   echo "  published binary        $published"
   echo "  release signature names ${signed:-nothing}"
   if [ "$built" = "$published" ] && [ "$published" = "$signed" ]; then
-    echo "  MATCH"
+    echo "  sums MATCH"
   else
-    echo "  MISMATCH"
+    echo "  sums MISMATCH"
     failed=1
   fi
   if [ "$arch" = "$host_arch" ]; then
-    if "$work/built/hyperdrop-server-linux-$arch" verify-update "$work/published-$arch" "$work/$name.sig"; then
-      echo "  release signature valid (checked by the binary built here)"
+    if verify_signature "$work/published-$arch" "$work/$name.sig"; then
+      echo "  release signature valid under the release keys"
     else
       echo "  release signature INVALID"
       failed=1
     fi
+  else
+    echo "  release signature not checked here: verify-update checks only its own architecture, so run this on a $arch machine for it"
   fi
   eval "built_$arch=\$built"
 done
-if [ -z "$host_arch" ]; then
-  echo ""
-  echo "The release signatures were not checked: that needs a Linux machine on amd64 or arm64."
-fi
 
 if [ -n "$installed" ]; then
   mine=$(sum "$installed")

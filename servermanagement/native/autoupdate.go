@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,10 @@ import (
 // held to the identity its row recorded before the password is sent, as
 // every client holds a server it signed in to.
 func (a *Actions) AdminSignIn(ctx context.Context, server, expectServerID, user, password, code string) (flow.Installed, error) {
+	if !overTLS(server) {
+		return flow.Installed{}, &flow.CodedError{Code: "needs-https",
+			Message: "Sign in at the server's https:// address: over plain http the password and code would cross the network unencrypted."}
+	}
 	c, err := a.compatibleClient(ctx, server)
 	if err != nil {
 		return flow.Installed{}, err
@@ -51,6 +56,25 @@ func (a *Actions) AdminSignIn(ctx context.Context, server, expectServerID, user,
 			Message: me.Username + " is not an administrator of this server. Sign in with an administrator's account, or use SSH."}
 	}
 	return in, nil
+}
+
+// overTLS reports whether server is an https URL, or plain http to this
+// machine itself (a development server), the only addresses a password is
+// sent to.
+func overTLS(server string) bool {
+	u, err := url.Parse(server)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 // AutoUpdateAsAdmin reads GET /api/server/settings, or turns the switch
@@ -116,8 +140,15 @@ func (a *Actions) AutoUpdateOverSSH(ctx context.Context, f flow.ConnectForm, set
 		Host: f.Host, Port: f.Port, User: f.User, Auth: auth, Set: set, ExpectServerID: expect,
 		OnStep: numbered([]string{"connect", "check", "switch", "notify"}, onEvent),
 	})
+	if errors.Is(err, provision.ErrAutoUpdateUnavailable) {
+		return flow.AutoUpdateState{Version: res.Version, Unavailable: unavailableText(strings.TrimPrefix(err.Error(), provision.ErrAutoUpdateUnavailable.Error()+": "))}, nil
+	}
 	if err != nil {
 		return flow.AutoUpdateState{}, p.sshError(err)
 	}
-	return flow.AutoUpdateState{On: res.On, Version: res.Version}, nil
+	st := flow.AutoUpdateState{On: res.On, Version: res.Version}
+	if res.Unavailable != "" {
+		st.Unavailable = unavailableText(res.Unavailable)
+	}
+	return st, nil
 }

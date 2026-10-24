@@ -330,10 +330,11 @@ func ParseChoice(raw string) (bool, error) {
 
 // StartWith records a new volume's choice. Off is stored; on is the switch's
 // absence, which is also how every volume made before the choice existed
-// reads, so such a volume keeps updating itself.
+// reads, so such a volume keeps updating itself. On clears an off an earlier,
+// unfinished first boot stored.
 func StartWith(s Store, on bool) error {
 	if on {
-		return nil
+		return s.DeleteSetting(keyAuto)
 	}
 	return s.SetSetting(keyAuto, "off")
 }

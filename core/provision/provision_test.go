@@ -1148,6 +1148,7 @@ func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		tools := updaterTools(t, dir)
 		staged := filepath.Join(dir, "update", "staged.bin")
 		if err := plant(staged); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -1156,7 +1157,9 @@ func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		out, err := exec.CommandContext(ctx, "sh", "-c", updaterScript(t, dir)).CombinedOutput()
+		cmd := exec.CommandContext(ctx, "sh", "-c", updaterScript(t, dir))
+		cmd.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
 			t.Fatalf("%s: the updater failed: %v\n%s", name, err, out)
@@ -1175,15 +1178,47 @@ func TestTheUpdaterConsumesAnOddStagedFileAndRefusesIt(t *testing.T) {
 	}
 }
 
-// A staged binary that is fine but cannot be copied for verification (a
-// full disk) is consumed and logged as such, not as a refused file.
-func TestTheUpdaterNamesACopyThatFailed(t *testing.T) {
+// A box whose dd lacks the no-following, non-blocking read consumes the
+// staged files and says why, instead of refusing every update as empty.
+func TestTheUpdaterNamesADdItCannotUse(t *testing.T) {
 	dir := t.TempDir()
 	for _, d := range []string{"bin", "update", "tools"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(dir, "tools", "dd"), []byte("#!/bin/sh\necho 'dd: unknown iflag' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"staged.bin", "staged.sig"} {
+		if err := os.WriteFile(filepath.Join(dir, "update", f), []byte("\x7fELF"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sh", "-c", updaterScript(t, dir))
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "tools")+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the updater failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "GNU coreutils") {
+		t.Errorf("the updater did not name the dd it needs:\n%s", out)
+	}
+	if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) != 0 {
+		t.Errorf("the staging directory still holds %v", left)
+	}
+}
+
+// A staged binary that is fine but cannot be copied for verification (a
+// full disk) is consumed and logged as such, not as a refused file.
+func TestTheUpdaterNamesACopyThatFailed(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"bin", "update"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updaterTools(t, dir)
 	// GNU stat's -c %s, which the updater reads sizes with, and a cp that
 	// fails as on a full disk.
 	tools := map[string]string{
@@ -1241,8 +1276,9 @@ func updaterTools(t *testing.T, dir string) string {
 // The service account can re-point anything in the staging directory at any
 // moment, so whatever stands at staged.bin when root reads it, root copies at
 // most MAX_BIN+1 bytes, never waits on it and never runs it unverified. The
-// race is played out by a stat that re-points staged.bin right after
-// answering for it, the moment after any check made on the path.
+// race is played out by a hook on stat and dd, the tools that touch the path:
+// the first one to name staged.bin re-points it, after a stat has answered
+// for the file and before a dd opens it.
 func TestTheUpdaterReadsAStagedFileOnceAndBounded(t *testing.T) {
 	const maxBin = 65536
 	realCp, err := exec.LookPath("cp")
@@ -1275,17 +1311,30 @@ func TestTheUpdaterReadsAStagedFileOnceAndBounded(t *testing.T) {
 				}
 			}
 			tools := updaterTools(t, dir)
+			realDd, err := filepath.EvalSymlinks(filepath.Join(tools, "dd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(tools, "dd")); err != nil {
+				t.Fatal(err)
+			}
 			staged := filepath.Join(dir, "update", "staged.bin")
 			written := filepath.Join(dir, "written")
 			verified := filepath.Join(dir, "verified")
+			swapped := filepath.Join(dir, "swapped")
+			// repoint re-points staged.bin once, the first time it runs.
+			repoint := "repoint() {\n  [ -n " + shellQuote(c.swap) + " ] && [ ! -e " + shellQuote(swapped) + " ] || return 0\n" +
+				"  : > " + shellQuote(swapped) + "\n  rm -f " + shellQuote(staged) + "; " + c.swap + " " + shellQuote(staged) + "\n}\n"
 			scripts := map[string]string{
 				// cp records the size of every file it writes.
 				filepath.Join(tools, "cp"): "#!/bin/sh\n" + shellQuote(realCp) + " \"$@\"\nrc=$?\n" +
 					"for last; do :; done\nwc -c < \"$last\" >> " + shellQuote(written) + "\nexit $rc\n",
 				// GNU stat's -c %s; on staged.bin it then re-points the path.
-				filepath.Join(tools, "stat"): "#!/bin/sh\n[ \"$1\" = -c ] || exit 1\nwc -c < \"$3\" | tr -d ' '\n" +
-					"if [ -n " + shellQuote(c.swap) + " ] && [ \"$3\" = " + shellQuote(staged) + " ]; then\n" +
-					"    rm -f \"$3\"; " + c.swap + " \"$3\"\nfi\n",
+				filepath.Join(tools, "stat"): "#!/bin/sh\n" + repoint + "[ \"$1\" = -c ] || exit 1\nwc -c < \"$3\" | tr -d ' '\n" +
+					"[ \"$3\" = " + shellQuote(staged) + " ] && repoint\nexit 0\n",
+				// GNU dd; on staged.bin it first re-points the path.
+				filepath.Join(tools, "dd"): "#!/bin/sh\n" + repoint + "for a; do case \"$a\" in if=staged.bin | if=" + staged + ") repoint ;; esac; done\n" +
+					"exec " + shellQuote(realDd) + " \"$@\"\n",
 				// The installed binary, refusing every signature.
 				filepath.Join(dir, "bin", "hyperdrop-server"): "#!/bin/sh\n[ \"$1\" = verify-update ] && wc -c < \"$2\" >> " +
 					shellQuote(verified) + "\nexit 1\n",
@@ -1320,13 +1369,14 @@ func TestTheUpdaterReadsAStagedFileOnceAndBounded(t *testing.T) {
 					t.Errorf("root wrote a %s-byte copy, over MAX_BIN+1 (%d):\n%s", field, maxBin+1, out)
 				}
 			}
-			if c.swap == "" {
-				if !strings.Contains(string(out), "staged binary refused") {
-					t.Errorf("the updater did not refuse it:\n%s", out)
-				}
-				if _, err := os.Stat(verified); err == nil {
-					t.Errorf("the refused file reached verify-update:\n%s", out)
-				}
+			if _, err := os.Stat(swapped); c.swap != "" && err != nil {
+				t.Fatalf("the hook never re-pointed staged.bin:\n%s", out)
+			}
+			if !strings.Contains(string(out), "staged binary refused") {
+				t.Errorf("the updater did not refuse it:\n%s", out)
+			}
+			if _, err := os.Stat(verified); err == nil {
+				t.Errorf("the refused file reached verify-update:\n%s", out)
 			}
 			if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) != 0 {
 				t.Errorf("the staging directory still holds %v", left)

@@ -23,6 +23,10 @@ import (
 // refused before the subcommand is ever run.
 const AutoUpdateSince = "1.1.1"
 
+// ErrAutoUpdateUnavailable: the box's server never installs an update on its
+// own (a build that is not official), so it refuses to turn the switch.
+var ErrAutoUpdateUnavailable = errors.New("this server cannot install updates on its own")
+
 // ErrAutoUpdateTooOld: the box runs a server older than AutoUpdateSince.
 var ErrAutoUpdateTooOld = errors.New("this server is too old to change automatic updates over SSH: update it first (Update Server in HyperDrop), or change the switch in HyperDrop signed in as an administrator")
 
@@ -49,6 +53,10 @@ type AutoUpdateResult struct {
 	On bool
 	// Version is the installed server's version.
 	Version string
+	// Unavailable, when set, is why this server never installs an update on
+	// its own whatever the switch says (a build that is not official); such a
+	// server refuses to turn the switch, as its API does.
+	Unavailable string
 }
 
 // AutoUpdate connects over SSH, checks the box (systemd, its identity, a
@@ -129,11 +137,24 @@ func AutoUpdate(d Dialer, o AutoUpdateOptions) (AutoUpdateResult, error) {
 		}
 	}
 	lines, exit, err := run(session, asServiceFunction+"as_svc env HYPERDROP_DATA="+remoteDataDir+" "+remoteBin+" auto-update"+arg)
-	if err != nil || exit != 0 {
+	switch {
+	case err != nil:
 		return AutoUpdateResult{}, remoteFail("reading the automatic-update switch", lines, exit, err)
+	case exit == 3:
+		return AutoUpdateResult{Version: version}, fmt.Errorf("%w: %s", ErrAutoUpdateUnavailable, strings.TrimPrefix(lastLine(lines), "auto-update: "))
+	case exit != 0:
+		return AutoUpdateResult{}, remoteFail("reading the automatic-update switch", lines, exit, nil)
 	}
-	res := AutoUpdateResult{Version: version}
-	switch strings.TrimSpace(lastLine(lines)) {
+	res, state := AutoUpdateResult{Version: version}, ""
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		if rest, ok := strings.CutPrefix(l, "unavailable: "); ok {
+			res.Unavailable = rest
+		} else if l == "on" || l == "off" {
+			state = l
+		}
+	}
+	switch state {
 	case "on":
 		res.On = true
 	case "off":

@@ -30,7 +30,7 @@ commit that is not public.
 ## Check a release
 
 You need Go 1.21 or newer (the build fetches the exact toolchain it pins, below), `curl`, `gzip`
-and `sha256sum` or `shasum`. On Linux the check also verifies the release signature.
+and `sha256sum` or `shasum`.
 
 ```sh
 git clone https://github.com/hyperdrophq/hyperdrop-server.git
@@ -40,8 +40,12 @@ platforms/linux/verify-release.sh 1.1.1
 ```
 
 It builds both architectures, downloads the release and prints, for each architecture, the sum
-of the binary built here, of the one published and the one the signature names, then `MATCH` or
-`MISMATCH`. It exits 0 only when everything matches.
+of the binary built here, of the one published and the one the signature names, then `sums MATCH`
+or `sums MISMATCH`. It also checks the release signature under the release keys, with the
+server's own `verify-update`, for the architecture of the machine it runs on (an Apple silicon Mac
+or an ARM64 Linux box checks arm64, an Intel or AMD one amd64), and says that the other
+architecture's signature was not checked there. It exits 0 only when every sum matches and every
+signature it checked is valid.
 
 ## Check your own server
 
@@ -62,8 +66,9 @@ fixes everything that changes the bytes rather than taking it from the machine:
 
 - the Go toolchain: exactly the version the `go` line of `server/go.mod` names, through
   `GOTOOLCHAIN` (an installed go 1.21 or newer downloads it from the Go project when it differs);
-- `CGO_ENABLED=0`, `GOOS=linux`, `GOARCH`, `GOAMD64=v1`, `GOARM64=v8.0`, `GOFIPS140=off`, and an
-  empty `GOFLAGS` and `GOEXPERIMENT`;
+- `CGO_ENABLED=0`, `GOOS=linux`, `GOARCH`, `GOAMD64=v1`, `GOARM64=v8.0`, `GOFIPS140=off`,
+  `GOWORK=off` (no Go workspace outside the checkout can replace a module), and an empty `GOFLAGS`
+  and `GOEXPERIMENT`;
 - `go build -trimpath -buildvcs=false -ldflags '-s -w -X main.official=true'`: no file paths of
   the machine that built it and no version-control stamp, so any checkout of the same source
   builds the same bytes. `main.official` marks a HyperDrop release, the only kind that installs
@@ -76,8 +81,9 @@ is not compared: gzip implementations differ.
 
 The release is built in HyperDrop's main repository with this same script, signed there (the
 signing key never leaves the release machine) and published on gethyperdrop.com. When this
-repository is next published, the commit that added the release's signatures is exported here,
-rebuilt with `build-server.sh`, and compared with the SHA-256 each signature names. Only when
-every architecture matches is that tree pushed as the tag `v<version>`; otherwise no tag is
-pushed and the publish fails. Before every publish, the project's CI also checks that this
+repository is next published, the commit that added the release's signatures is exported here and
+rebuilt with `build-server.sh`, and each release signature must verify, under the release keys,
+over the binary just built. Only when every architecture verifies is that tree pushed as the tag
+`v<version>`; otherwise no tag is pushed and the publish fails. Every later publish rebuilds the
+existing tag the same way and fails if it no longer reproduces the release. Before every publish, the project's CI also checks that this
 repository's tree builds the same binaries as the main repository's.
