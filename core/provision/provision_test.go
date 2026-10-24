@@ -1072,7 +1072,8 @@ func TestOperatorCommandsRunAsTheServiceAccount(t *testing.T) {
 }
 
 // updaterScript is the root installer provision.sh writes, with its two
-// directories moved under dir so it can run unprivileged.
+// directories moved under dir (the data directory becomes dir itself, so the
+// staging directory is dir/update) so it can run unprivileged.
 func updaterScript(t *testing.T, dir string) string {
 	t.Helper()
 	const open = "cat > \"$UPDATER\" <<'UPDEOF'\n"
@@ -1083,7 +1084,7 @@ func updaterScript(t *testing.T, dir string) string {
 	}
 	body := Script[start+len(open) : end+1]
 	body = strings.ReplaceAll(body, "/usr/local/bin", filepath.Join(dir, "bin"))
-	return strings.ReplaceAll(body, "/var/lib/hyperdrop/update", filepath.Join(dir, "update"))
+	return strings.ReplaceAll(body, "/var/lib/hyperdrop", dir)
 }
 
 // The service account writes the staging directory, so the root installer
@@ -1174,6 +1175,211 @@ func TestTheUpdaterNamesACopyThatFailed(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) != 0 {
 		t.Errorf("the staging directory still holds %v", left)
+	}
+}
+
+// updaterTools is a directory for the updater's PATH holding GNU dd, which
+// the updater's no-follow, non-blocking read needs, under its own name: the
+// system's dd when it is GNU's, Homebrew's gdd otherwise. Without either the
+// test is skipped.
+func updaterTools(t *testing.T, dir string) string {
+	t.Helper()
+	tools := filepath.Join(dir, "tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dd", "gdd"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		if out, _ := exec.Command(path, "--version").Output(); strings.Contains(string(out), "coreutils") {
+			if err := os.Symlink(path, filepath.Join(tools, "dd")); err != nil {
+				t.Fatal(err)
+			}
+			return tools
+		}
+	}
+	t.Skip("no GNU dd on this system")
+	return ""
+}
+
+// The service account can re-point anything in the staging directory at any
+// moment, so whatever stands at staged.bin when root reads it, root copies at
+// most MAX_BIN+1 bytes, never waits on it and never runs it unverified. The
+// race is played out by a stat that re-points staged.bin right after
+// answering for it, the moment after any check made on the path.
+func TestTheUpdaterReadsAStagedFileOnceAndBounded(t *testing.T) {
+	const maxBin = 65536
+	realCp, err := exec.LookPath("cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		plant func(staged string) error
+		swap  string // what the racing stat leaves at staged.bin
+	}{
+		"a link to /dev/zero": {plant: func(p string) error { return os.Symlink("/dev/zero", p) }},
+		"a FIFO":              {plant: func(p string) error { return exec.Command("mkfifo", p).Run() }},
+		"a file over the limit": {plant: func(p string) error {
+			return os.WriteFile(p, make([]byte, 4*maxBin), 0o644)
+		}},
+		"a file re-pointed at /dev/zero after a check": {
+			plant: func(p string) error { return os.WriteFile(p, []byte("\x7fELF staged"), 0o644) },
+			swap:  "ln -s /dev/zero",
+		},
+		"a file replaced by a FIFO after a check": {
+			plant: func(p string) error { return os.WriteFile(p, []byte("\x7fELF staged"), 0o644) },
+			swap:  "mkfifo",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, d := range []string{"bin", "update"} {
+				if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tools := updaterTools(t, dir)
+			staged := filepath.Join(dir, "update", "staged.bin")
+			written := filepath.Join(dir, "written")
+			verified := filepath.Join(dir, "verified")
+			scripts := map[string]string{
+				// cp records the size of every file it writes.
+				filepath.Join(tools, "cp"): "#!/bin/sh\n" + shellQuote(realCp) + " \"$@\"\nrc=$?\n" +
+					"for last; do :; done\nwc -c < \"$last\" >> " + shellQuote(written) + "\nexit $rc\n",
+				// GNU stat's -c %s; on staged.bin it then re-points the path.
+				filepath.Join(tools, "stat"): "#!/bin/sh\n[ \"$1\" = -c ] || exit 1\nwc -c < \"$3\" | tr -d ' '\n" +
+					"if [ -n " + shellQuote(c.swap) + " ] && [ \"$3\" = " + shellQuote(staged) + " ]; then\n" +
+					"    rm -f \"$3\"; " + c.swap + " \"$3\"\nfi\n",
+				// The installed binary, refusing every signature.
+				filepath.Join(dir, "bin", "hyperdrop-server"): "#!/bin/sh\n[ \"$1\" = verify-update ] && wc -c < \"$2\" >> " +
+					shellQuote(verified) + "\nexit 1\n",
+			}
+			for path, body := range scripts {
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.plant(staged); err != nil {
+				t.Fatal(err)
+			}
+			script := strings.Replace(updaterScript(t, dir), "MAX_BIN=268435456", fmt.Sprintf("MAX_BIN=%d", maxBin), 1)
+			// A file-size limit far above MAX_BIN keeps an unbounded copy
+			// from filling the disk the test runs on.
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sh", "-c", "ulimit -f 8192\n"+script)
+			cmd.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"))
+			cmd.WaitDelay = time.Second
+			out, err := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatalf("the updater hung:\n%s", out)
+			}
+			if err != nil {
+				t.Fatalf("the updater failed: %v\n%s", err, out)
+			}
+			sizes, _ := os.ReadFile(written)
+			for _, field := range strings.Fields(string(sizes)) {
+				var n int
+				if _, err := fmt.Sscan(field, &n); err != nil || n > maxBin+1 {
+					t.Errorf("root wrote a %s-byte copy, over MAX_BIN+1 (%d):\n%s", field, maxBin+1, out)
+				}
+			}
+			if c.swap == "" {
+				if !strings.Contains(string(out), "staged binary refused") {
+					t.Errorf("the updater did not refuse it:\n%s", out)
+				}
+				if _, err := os.Stat(verified); err == nil {
+					t.Errorf("the refused file reached verify-update:\n%s", out)
+				}
+			}
+			if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) != 0 {
+				t.Errorf("the staging directory still holds %v", left)
+			}
+		})
+	}
+}
+
+// A regular staged file within the limit is copied whole for verification,
+// so the bounded read refuses nothing a release could be.
+func TestTheUpdaterCopiesAStagedBinaryWholeForVerification(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"bin", "update"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := updaterTools(t, dir)
+	verified := filepath.Join(dir, "verified")
+	installed := "#!/bin/sh\n[ \"$1\" = verify-update ] && cmp -s \"$2\" " +
+		shellQuote(filepath.Join(dir, "want.bin")) + " && cmp -s \"$3\" " +
+		shellQuote(filepath.Join(dir, "want.sig")) + " && echo match > " + shellQuote(verified) + "\nexit 1\n"
+	body := append([]byte("\x7fELF"), make([]byte, 200000)...)
+	for path, b := range map[string][]byte{
+		filepath.Join(dir, "bin", "hyperdrop-server"): []byte(installed),
+		filepath.Join(dir, "update", "staged.bin"):    body,
+		filepath.Join(dir, "want.bin"):                body,
+		filepath.Join(dir, "update", "staged.sig"):    []byte("a signature"),
+		filepath.Join(dir, "want.sig"):                []byte("a signature"),
+	} {
+		if err := os.WriteFile(path, b, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sh", "-c", updaterScript(t, dir))
+	cmd.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the updater failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(verified); err != nil {
+		t.Errorf("verify-update did not see the staged binary and signature whole:\n%s", out)
+	}
+	if left, _ := os.ReadDir(filepath.Join(dir, "update")); len(left) != 0 {
+		t.Errorf("the staging directory still holds %v", left)
+	}
+}
+
+// A staging directory replaced by a link is refused before anything is read
+// through it, and only the link is removed, never what it points at.
+func TestTheUpdaterRefusesALinkedStagingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"bin", "elsewhere"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := updaterTools(t, dir)
+	target := filepath.Join(dir, "elsewhere", "staged.bin")
+	if err := os.WriteFile(target, []byte("\x7fELF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "elsewhere"), filepath.Join(dir, "update")); err != nil {
+		t.Fatal(err)
+	}
+	verified := filepath.Join(dir, "verified")
+	installed := "#!/bin/sh\necho called > " + shellQuote(verified) + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "bin", "hyperdrop-server"), []byte(installed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", updaterScript(t, dir))
+	cmd.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the updater failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "staging directory refused") {
+		t.Errorf("the updater did not refuse the linked directory:\n%s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "update")); !os.IsNotExist(err) {
+		t.Errorf("the link survived: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("root removed the file the link pointed at: %v", err)
+	}
+	if _, err := os.Stat(verified); err == nil {
+		t.Errorf("a file read through the link reached the installed binary:\n%s", out)
 	}
 }
 

@@ -221,9 +221,12 @@ signature beside it, and the database is backed up first.
 **The root updater decides.** A systemd path unit notices the staged file and runs the root-owned
 `/usr/local/lib/hyperdrop/update.sh`, which:
 
-1. copies the staged binary (refusing anything that is not a regular file within 256 MiB) and its
-   signature into a root-owned location, out of the service account's reach, and removes the
-   staged files;
+1. enters `<data>/update` once, refusing it when it is not a real directory there (a link in its
+   place is removed), and names the staged files relative to it from then on; copies at most one
+   byte over each limit (256 MiB for the binary) of the staged binary and its signature into a
+   root-owned location, out of the service account's reach, opening each once without following a
+   link or waiting on a FIFO; removes the staged files; and refuses a copy that is empty or over
+   its limit, so nothing the service account re-points after a check reaches root;
 2. runs `hyperdrop-server verify-update` **with the binary already installed** on that copy: the
    keys compiled into the root-owned installed binary, not anything the service account or the API
    can write, decide what runs as root;

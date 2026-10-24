@@ -506,8 +506,8 @@ cat > "$UPDATER" <<'UPDEOF'
 # Installs a staged HyperDrop server binary. Run as root by hyperdrop-update.service.
 set -eu
 BIN=/usr/local/bin/hyperdrop-server
-STAGED=/var/lib/hyperdrop/update/staged.bin
-SIG=/var/lib/hyperdrop/update/staged.sig
+DATA_DIR=/var/lib/hyperdrop
+STAGED=$DATA_DIR/update/staged.bin
 # The largest staged binary and signature taken: the update route's and
 # updatesig's own limits.
 MAX_BIN=268435456
@@ -516,43 +516,58 @@ MAX_SIG=4096
 
 log() { echo "hyperdrop-update: $1"; }
 
-# staged_file PATH MAX: PATH is a regular file, not a link, of at most MAX
-# bytes. The service account writes this directory, so anything else (a
-# directory, a link, a FIFO, a file meant to fill the disk) is refused before
-# root reads it.
-staged_file() {
-    [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    size=$(stat -c %s "$1" 2>/dev/null) || return 1
-    [ "$size" -le "$2" ]
+# The service account owns the data directory and the staging directory in
+# it, so it can re-point any path through either at any moment. Root enters
+# the staging directory once, only when it is a real directory in its place,
+# and names every staged file relative to it from then on: the working
+# directory stays the directory entered, whatever the path names later. A
+# link in its place is removed (rm without -r never removes a directory),
+# which consumes the trigger; the service recreates the directory when it
+# next stages.
+cd -P "$DATA_DIR"
+data=$(pwd -P)
+if ! cd -P update 2>/dev/null || [ "$(pwd -P)" != "$data/update" ]; then
+    rm -f "$data/update" 2>/dev/null || true
+    log "staging directory refused: $DATA_DIR/update is not a directory"
+    exit 0
+fi
+
+# copy_staged NAME DEST MAX: copies at most MAX+1 bytes of NAME into the
+# root-owned DEST, then answers 0 when DEST is a regular file of 1 to MAX
+# bytes, 1 when it is not and 2 when the copy could not be written. dd opens
+# NAME once, without following a link (a link to /dev/zero would be read
+# without end) and without blocking (a FIFO with no writer would hold the
+# unit until its timeout), so a link, a directory or a missing file copies
+# nothing. Only DEST is checked, since nothing but root can change it. cp
+# writes it: under SELinux this script's domain may not write a file through
+# the shell's own redirection.
+copy_staged() {
+    dd if="$1" bs=65536 count=$(($3 + 1)) iflag=nofollow,nonblock,count_bytes 2>/dev/null |
+        cp /dev/stdin "$2" 2>/dev/null || return 2
+    [ -f "$2" ] && [ ! -L "$2" ] || return 1
+    size=$(wc -c < "$2" | tr -d ' ')
+    [ "$size" -ge 1 ] && [ "$size" -le "$3" ]
 }
 
 # Consume both FIRST, whatever happens next: a staged file that survives a
 # failed install would be retried on every path-unit trigger, forever, so
-# nothing between here and the removal may stop the script. The copies are
-# root-owned, so what is verified below is what gets installed, and the trap
-# removes them on every exit. A missing signature leaves TMPSIG as mktemp
-# made it, empty, which verifies as unsigned. Every write here goes through
-# cp: under SELinux this script's domain may not write a file through the
-# shell's own redirection.
+# nothing between here and the removal may stop the script. What is verified
+# below is the root-owned copy, so it is what gets installed, and the trap
+# removes the copies on every exit. A signature that is missing or refused
+# leaves TMPSIG empty, which verifies as unsigned.
 TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
 TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
 trap 'rm -f "$TMP" "$TMPSIG"' EXIT
 staged=0
-if ! staged_file "$STAGED" "$MAX_BIN"; then
-    staged=refused
-elif cp "$STAGED" "$TMP"; then
-    staged=1
-fi
-if staged_file "$SIG" "$MAX_SIG"; then
-    cp "$SIG" "$TMPSIG" 2>/dev/null || true
-fi
-rm -rf "$STAGED" "$SIG"
+copy_staged staged.bin "$TMP" "$MAX_BIN" || staged=$?
+copy_staged staged.sig "$TMPSIG" "$MAX_SIG" || cp /dev/null "$TMPSIG" 2>/dev/null || true
+rm -rf staged.bin staged.sig
 case "$staged" in
-refused)
-    log "staged binary refused: not a regular file within $MAX_BIN bytes"
+1)
+    log "staged binary refused: not a regular file of 1 to $MAX_BIN bytes"
     exit 0
     ;;
-0)
+2)
     log "staged binary could not be copied for verification (is the disk full?); ignoring it"
     exit 0
     ;;
