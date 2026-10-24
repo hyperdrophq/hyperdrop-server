@@ -87,6 +87,9 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 	return out, err
 }
 
+// OpenURL hands a link to this system's opener.
+func OpenURL(u string) error { return openURL(runtime.GOOS, u) }
+
 // openURL hands a link to the platform's opener and reaps the opener in the
 // background once it exits.
 func openURL(goos, u string) error {
