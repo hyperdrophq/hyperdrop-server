@@ -87,11 +87,12 @@ listed in [`docs/configuration.md`](docs/configuration.md#environment-variables)
 - **Release check**: 2 to 32 minutes after boot and then about once a day it reads the official release
   manifest from `gethyperdrop.com` and tells the server's admins when a newer release is out. An
   official build (one HyperDrop's release scripts link with `-X main.official=true`) on a Linux
-  install with the root updater unit, unless an admin turned automatic updates off, also installs
-  that release once its Ed25519 signature verifies against the keys in
+  install with the root updater unit, when automatic updates are on, also installs that release once its Ed25519 signature verifies against the keys in
   `server/internal/updatesig`. A build of your own only reports the release and never replaces
   itself; an admin can still install the official release over it with Update Server in the
   HyperDrop apps. Turn the check off with `HYPERDROP_SERVER_RELEASES=` (empty).
+  A new server starts with automatic updates off unless it is installed with
+  `HYPERDROP_AUTO_UPDATE=1` ([`docs/configuration.md`](docs/configuration.md#environment-variables)).
 - **Push relay**: when an account signs in a phone, the server sends end-to-end encrypted
   notifications through HyperDrop's relay (the relay sees only ciphertext). Turn it off with
   `HYPERDROP_PUSH_RELAY=` (empty).

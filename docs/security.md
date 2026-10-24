@@ -214,7 +214,8 @@ the one running, so an old signed binary cannot be replayed to downgrade a serve
 **Staging is not installing.** The server process runs as an unprivileged user under a strict
 systemd sandbox and cannot replace its own binary. An update, whether an administrator uploads it
 (`POST /api/server/update`, which needs the step-up with a second factor and checks the signature
-before staging) or the self-updater downloads it (an official build only, checking the manifest's
+before staging) or the self-updater downloads it (an official build with automatic updates on, which a new server
+starts without unless its install chose them; checking the manifest's
 length and SHA-256 and then the signature), is written to `<data>/update/staged.bin` with its
 signature beside it, and the database is backed up first.
 
