@@ -341,9 +341,10 @@ func listedRow(list servers.Store, f flow.ConnectForm) (servers.Row, bool) {
 
 type installIn struct {
 	sshIn
-	Domain    string `json:"domain,omitempty" jsonschema:"a domain the user owns, whose DNS they can edit; give this or free_name"`
-	FreeName  string `json:"free_name,omitempty" jsonschema:"a free <name>.hyperdrop.link address: 5 to 32 letters, digits and hyphens; give this or domain"`
-	AdminUser string `json:"admin_user,omitempty" jsonschema:"the administrator account's username (default admin)"`
+	Domain     string `json:"domain,omitempty" jsonschema:"a domain the user owns, whose DNS they can edit; give this or free_name"`
+	FreeName   string `json:"free_name,omitempty" jsonschema:"a free <name>.hyperdrop.link address: 5 to 32 letters, digits and hyphens; give this or domain"`
+	AdminUser  string `json:"admin_user,omitempty" jsonschema:"the administrator account's username (default admin)"`
+	AutoUpdate bool   `json:"auto_update,omitempty" jsonschema:"true makes a new server install each signed HyperDrop release on its own; false or left out leaves that off. Ask the user; a box that already runs HyperDrop keeps its setting"`
 }
 
 type resetIn struct {
@@ -363,7 +364,7 @@ type startOut struct {
 }
 
 func (t *tools) installServer(_ context.Context, req *mcp.CallToolRequest, in installIn) (*mcp.CallToolResult, startOut, error) {
-	return t.start(req, jobs.KindInstall, in.sshIn, jobs.Params{Domain: in.Domain, FreeName: in.FreeName, AdminUser: in.AdminUser})
+	return t.start(req, jobs.KindInstall, in.sshIn, jobs.Params{Domain: in.Domain, FreeName: in.FreeName, AdminUser: in.AdminUser, AutoUpdate: in.AutoUpdate})
 }
 
 func (t *tools) resetTwoFactor(_ context.Context, req *mcp.CallToolRequest, in resetIn) (*mcp.CallToolResult, startOut, error) {

@@ -66,6 +66,11 @@ type fakeJobs struct {
 	resetAlreadyOff bool
 	uninstalls      []flow.ConnectForm
 	adds            []flow.ConnectForm
+	// autoOn is the box's automatic-update switch, autoSets every value
+	// AutoUpdateOverSSH was asked to set, and autoForms its forms.
+	autoOn    bool
+	autoSets  []bool
+	autoForms []flow.ConnectForm
 }
 
 func (f *fakeJobs) Check(_ context.Context, form flow.ConnectForm) (flow.CheckResult, error) {
@@ -133,6 +138,17 @@ func (f *fakeJobs) ResetSecondFactor(_ context.Context, form flow.ConnectForm, a
 	defer f.mu.Unlock()
 	f.resets = append(f.resets, form)
 	return flow.ResetResult{Account: account, AlreadyOff: f.resetAlreadyOff}, nil
+}
+
+func (f *fakeJobs) AutoUpdateOverSSH(_ context.Context, form flow.ConnectForm, set *bool, _ func(flow.Event)) (flow.AutoUpdateState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.autoForms = append(f.autoForms, form)
+	if set != nil {
+		f.autoSets = append(f.autoSets, *set)
+		f.autoOn = *set
+	}
+	return flow.AutoUpdateState{On: f.autoOn, Version: "1.1.1"}, nil
 }
 
 func (f *fakeJobs) Uninstall(_ context.Context, form flow.ConnectForm, _ bool, _ func(flow.Event)) error {

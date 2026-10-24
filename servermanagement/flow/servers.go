@@ -190,6 +190,8 @@ func (f *Flow) serversAct(ctx context.Context, in Input) {
 		f.startFromRow(Recover, row)
 	case "row-remove":
 		f.startFromRow(Remove, row)
+	case "row-updates":
+		f.startFromRow(Updates, row)
 	}
 }
 
@@ -244,7 +246,8 @@ func (f *Flow) forget(row servers.Row) {
 // startFromRow starts a flow of kind on row's connection: its host, port,
 // login, how it signs in and its key file. A password or passphrase is
 // typed on the form, never stored. A reset proposes the row's
-// administrator as the account.
+// administrator as the account, and the automatic-update flow signs in at
+// the row's domain (else its host) as that administrator.
 func (f *Flow) startFromRow(kind Kind, row servers.Row) {
 	f.mu.Lock()
 	f.begin(kind, nil)
@@ -263,6 +266,9 @@ func (f *Flow) startFromRow(kind Kind, row servers.Row) {
 	if kind == Recover {
 		f.account = row.AdminUser
 	}
+	if kind == Updates {
+		f.signinServer, f.signinUser = "https://"+rowTitle(row), row.AdminUser
+	}
 	f.checkTitle = rowTitle(row)
 	f.mu.Unlock()
 	f.show()
@@ -272,7 +278,7 @@ func (f *Flow) startFromRow(kind Kind, row servers.Row) {
 // connected with a link to manage them, and the running version.
 func (f *Flow) serversPanel() Panel {
 	p := Panel{Title: "Server Management",
-		Text: []string{"Servers you installed or added here. Users, updates and domains are managed in HyperDrop Desktop."}}
+		Text: []string{"Servers you installed or added here. Users, updates and domains are managed in HyperDrop Desktop; a server's automatic updates can be turned on or off here too."}}
 	chip := &PanelChip{Text: "No AI agent connected"}
 	if len(f.connected) > 0 {
 		chip.Text = "AI agent: " + strings.Join(f.connected, ", ") + " connected"
@@ -347,7 +353,7 @@ func (f *Flow) serverRow(r servers.Row) ServerRow {
 		out.Actions = []Action{check, forget}
 	default:
 		out.Actions = []Action{check, {ID: "row-reset:" + r.ID, Label: "Reset 2FA"},
-			{ID: "row-remove:" + r.ID, Label: "Remove"}, forget}
+			{ID: "row-updates:" + r.ID, Label: "Automatic updates…"}, {ID: "row-remove:" + r.ID, Label: "Remove"}, forget}
 	}
 	if probed && st.State != "unreachable" && f.AppInstalled && f.OpenLink != nil {
 		out.Actions = append(out.Actions, Action{ID: "open-app", Label: "Open HyperDrop"})

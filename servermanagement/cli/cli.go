@@ -44,6 +44,7 @@ type Jobs interface {
 	JoinCode(ctx context.Context, server, user, password string) (string, string, error)
 	ResetSecondFactor(ctx context.Context, f flow.ConnectForm, account string, onEvent func(flow.Event)) (flow.ResetResult, error)
 	Uninstall(ctx context.Context, f flow.ConnectForm, purge bool, onEvent func(flow.Event)) error
+	AutoUpdateOverSSH(ctx context.Context, f flow.ConnectForm, set *bool, onEvent func(flow.Event)) (flow.AutoUpdateState, error)
 	// Identity probes a listed server's health alone; LatestRelease names
 	// the newest released server, or nothing when that is unknown.
 	Identity(ctx context.Context, r servers.Row) native.Status
@@ -77,7 +78,7 @@ type Env struct {
 // Commands names the subcommands main routes away from the window: every
 // one Run implements, and mcp, the MCP server on stdio, which main serves
 // itself.
-var Commands = []string{"install", "check", "reset-2fa", "remove", "servers", "update", "mcp"}
+var Commands = []string{"install", "check", "reset-2fa", "remove", "auto-update", "servers", "update", "mcp"}
 
 // command runs one subcommand with the arguments after its name and answers
 // the exit code.
@@ -85,12 +86,13 @@ type command func(ctx context.Context, jobs Jobs, list servers.Store, env Env, a
 
 // commands are the subcommands this build implements.
 var commands = map[string]command{
-	"check":     runCheck,
-	"install":   runInstall,
-	"reset-2fa": runReset,
-	"remove":    runRemove,
-	"servers":   runServers,
-	"update":    runUpdate,
+	"check":       runCheck,
+	"install":     runInstall,
+	"reset-2fa":   runReset,
+	"remove":      runRemove,
+	"auto-update": runAutoUpdate,
+	"servers":     runServers,
+	"update":      runUpdate,
 }
 
 // Run executes args[0] with the rest as flags and answers the exit code.

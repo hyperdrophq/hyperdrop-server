@@ -151,6 +151,24 @@ func TestInstallPassesResetAdmin(t *testing.T) {
 	}
 }
 
+// --auto-update reaches the form; without it a new server does not update
+// itself.
+func TestInstallPassesAutoUpdate(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		h := installHarness(t, "")
+		args := []string{"install", "--host", "203.0.113.5", "--ssh-agent", "--domain", "hd.example.com", "--reveal", "--json"}
+		if on {
+			args = append(args, "--auto-update")
+		}
+		if code := h.run(args...); code != 0 {
+			t.Fatalf("exit = %d, stdout %q", code, h.stdout)
+		}
+		if got := h.jobs.provisions[0].AutoUpdate; got != on {
+			t.Fatalf("--auto-update %v reached the form as %v", on, got)
+		}
+	}
+}
+
 // askOnce is a Provision that asks q once and records the answer.
 func askOnce(h *harness, q flow.Question, got *flow.Answer) {
 	h.jobs.provision = func(_ flow.InstallForm, _ func(flow.Event), ask func(flow.Question) flow.Answer) (flow.Installed, error) {

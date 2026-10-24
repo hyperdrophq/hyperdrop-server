@@ -68,9 +68,10 @@ type installAnswer struct {
 }
 
 // runInstall is `install [ssh flags] (--domain D | --free-name NAME)
-// [--admin-user N] [--reset-admin] [--reveal] [--json] [--progress=json]`:
-// it installs the newest server over SSH, claims a free name, and hands
-// back the admin password and join code. The flags are checked first.
+// [--admin-user N] [--reset-admin] [--auto-update] [--reveal] [--json]
+// [--progress=json]`: it installs the newest server over SSH, claims a free
+// name, and hands back the admin password and join code. A new server
+// installs updates on its own only with --auto-update. The flags are checked first.
 // With stdout not a terminal and no --reveal, or an SSH secret nothing on
 // this command line can supply and no --reveal, the install runs as a job
 // (installJob) whose window asks for that secret and shows the hand-back;
@@ -87,18 +88,19 @@ func runInstall(ctx context.Context, jobs Jobs, _ servers.Store, env Env, args [
 	out := addOutputFlags(fs)
 	sshf := addSSHFlags(fs)
 	var domain, freeName, adminUser string
-	var resetAdmin, reveal bool
+	var resetAdmin, autoUpdate, reveal bool
 	fs.StringVar(&domain, "domain", "", "a domain you own, whose A records point at the box")
 	fs.StringVar(&freeName, "free-name", "", "a free <name>.hyperdrop.link name to claim")
 	fs.StringVar(&adminUser, "admin-user", "", "the first administrator's account name")
 	fs.BoolVar(&resetAdmin, "reset-admin", false, "set a new admin password on a box that already has an admin")
+	fs.BoolVar(&autoUpdate, "auto-update", false, "have a new server install each signed HyperDrop release on its own (off without it; a box that already runs HyperDrop keeps its setting)")
 	fs.BoolVar(&reveal, "reveal", false, "print the admin password and join code when stdout is not a terminal, instead of showing them in the Server Management window")
 	if err := parse(env, fs, out, args); err != nil {
 		return fail(env, jsonMode, "usage", err)
 	}
 	jsonMode = out.json
 
-	form := flow.InstallForm{AdminUser: adminUser, ResetAdmin: resetAdmin}
+	form := flow.InstallForm{AdminUser: adminUser, ResetAdmin: resetAdmin, AutoUpdate: autoUpdate}
 	name := ""
 	switch {
 	case (domain == "") == (freeName == ""):
@@ -133,7 +135,7 @@ func runInstall(ctx context.Context, jobs Jobs, _ servers.Store, env Env, args [
 		return formFailure(env, jsonMode, err)
 	}
 	if windowed {
-		return installJob(ctx, env, jsonMode, out.progress, installRequest(cf, domain, name, adminUser, resetAdmin))
+		return installJob(ctx, env, jsonMode, out.progress, installRequest(cf, domain, name, adminUser, resetAdmin, autoUpdate))
 	}
 	form.ConnectForm = cf
 	unlock, err := lockTarget(env, cf, jobKindInstall)
@@ -410,9 +412,9 @@ func (h *handBack) deliver(ctx context.Context, jobs Jobs, env Env, jsonMode boo
 
 // installRequest is the install job for target: a domain, or the free
 // name's <name>.
-func installRequest(target flow.ConnectForm, domain, name, adminUser string, resetAdmin bool) JobRequest {
+func installRequest(target flow.ConnectForm, domain, name, adminUser string, resetAdmin, autoUpdate bool) JobRequest {
 	return JobRequest{Kind: jobs.KindInstall, Target: target, Agent: agentFor("install"),
-		Params: jobs.Params{Domain: domain, FreeName: name, AdminUser: adminUser, ResetAdmin: resetAdmin}}
+		Params: jobs.Params{Domain: domain, FreeName: name, AdminUser: adminUser, ResetAdmin: resetAdmin, AutoUpdate: autoUpdate}}
 }
 
 // installJobAnswer is install's --json answer when the install ran as a

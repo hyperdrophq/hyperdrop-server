@@ -46,6 +46,11 @@ func (f *flowActions) Uninstall(context.Context, flow.ConnectForm, bool, func(fl
 	return nil
 }
 
+func (f *flowActions) AutoUpdateOverSSH(context.Context, flow.ConnectForm, *bool, func(flow.Event)) (flow.AutoUpdateState, error) {
+	f.record("AutoUpdateOverSSH")
+	return flow.AutoUpdateState{On: true}, nil
+}
+
 func (f *flowActions) AddExisting(_ context.Context, c flow.ConnectForm) (servers.Row, error) {
 	f.record("AddExisting")
 	return servers.Row{Host: c.Host}, nil
@@ -91,6 +96,10 @@ func TestTargetLockedHoldsTheTargetForItsSSHWork(t *testing.T) {
 			return err
 		},
 		"Uninstall": func() error { return a.Uninstall(ctx, target, false, nil) },
+		"AutoUpdateOverSSH": func() error {
+			_, err := a.AutoUpdateOverSSH(ctx, target, nil, nil)
+			return err
+		},
 		"AddExisting": func() error {
 			_, err := a.AddExisting(ctx, target)
 			return err
@@ -140,9 +149,9 @@ func TestTargetLockedHoldsTheTargetForItsSSHWork(t *testing.T) {
 	free()
 }
 
-// A TargetLocked's Guard runs for a second-factor reset and a removal,
-// after the target's lock is taken and before any SSH work: its refusal is
-// the action's error and nothing dials. An install and an adding of an
+// A TargetLocked's Guard runs for a second-factor reset, a removal and a
+// change of automatic updates, after the target's lock is taken and before
+// any SSH work: its refusal is the action's error and nothing dials. An install and an adding of an
 // existing server never consult it, and a nil Guard lets every action
 // through.
 func TestTargetLockedGuardsResetAndRemove(t *testing.T) {
@@ -168,10 +177,13 @@ func TestTargetLockedGuardsResetAndRemove(t *testing.T) {
 	if err := a.Uninstall(ctx, target, false, nil); err != refusal {
 		t.Fatalf("remove = %v, want the guard's refusal", err)
 	}
+	if _, err := a.AutoUpdateOverSSH(ctx, target, nil, nil); err != refusal {
+		t.Fatalf("automatic updates = %v, want the guard's refusal", err)
+	}
 	if len(inner.calls) != 0 {
 		t.Fatalf("SSH work ran past the guard: %v", inner.calls)
 	}
-	if len(guarded) != 2 || guarded[0] != target || guarded[1] != target {
+	if len(guarded) != 3 || guarded[0] != target || guarded[1] != target || guarded[2] != target {
 		t.Fatalf("guarded %v", guarded)
 	}
 	for i, held := range heldInGuard {
@@ -185,7 +197,7 @@ func TestTargetLockedGuardsResetAndRemove(t *testing.T) {
 	if _, err := a.AddExisting(ctx, target); err != nil {
 		t.Fatalf("add: %v", err)
 	}
-	if len(guarded) != 2 {
+	if len(guarded) != 3 {
 		t.Fatalf("an install or an add consulted the guard: %v", guarded)
 	}
 	a.Guard = func(context.Context, flow.ConnectForm) error { return nil }

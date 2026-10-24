@@ -214,7 +214,7 @@ func TestTheListPanelAndHeader(t *testing.T) {
 	f.Wait()
 	s := rec.last()
 	want := Panel{Title: "Server Management",
-		Text:   []string{"Servers you installed or added here. Users, updates and domains are managed in HyperDrop Desktop."},
+		Text:   []string{"Servers you installed or added here. Users, updates and domains are managed in HyperDrop Desktop; a server's automatic updates can be turned on or off here too."},
 		Chip:   &PanelChip{Text: "AI agent: Claude Code connected", Action: "choose-agents", ActionLabel: "Manage agents"},
 		Footer: "Version 0.5.0"}
 	if !reflect.DeepEqual(s.Panel, want) {
@@ -312,19 +312,19 @@ func TestAChangedRowOffersCheckForgetAndOpenOnly(t *testing.T) {
 	f.Wait()
 	s := rec.last()
 	for id, want := range map[string][]string{
-		"aaa111": {"row-check:aaa111", "row-reset:aaa111", "row-remove:aaa111", "row-forget:aaa111", "open-app"},
-		"ccc333": {"row-check:ccc333", "row-reset:ccc333", "row-remove:ccc333", "row-forget:ccc333"},
+		"aaa111": {"row-check:aaa111", "row-reset:aaa111", "row-updates:aaa111", "row-remove:aaa111", "row-forget:aaa111", "open-app"},
+		"ccc333": {"row-check:ccc333", "row-reset:ccc333", "row-updates:ccc333", "row-remove:ccc333", "row-forget:ccc333"},
 		"ddd444": {"row-check:ddd444", "row-forget:ddd444", "open-app"},
 	} {
 		if got := rowActionIDs(serverRow(s, id)); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s offers %v, want %v", id, got, want)
 		}
 	}
-	if a := serverRow(s, "aaa111").Actions; a[0].Label != "Check" || a[1].Label != "Reset 2FA" || a[2].Label != "Remove" ||
-		a[3].Label != "Forget" || a[4].Label != "Open HyperDrop" {
+	if a := serverRow(s, "aaa111").Actions; a[0].Label != "Check" || a[1].Label != "Reset 2FA" || a[2].Label != "Automatic updates…" ||
+		a[3].Label != "Remove" || a[4].Label != "Forget" || a[5].Label != "Open HyperDrop" {
 		t.Fatalf("labels %+v", a)
 	}
-	for _, act := range []string{"row-reset:ddd444", "row-remove:ddd444", "row-reset:nosuch"} {
+	for _, act := range []string{"row-reset:ddd444", "row-remove:ddd444", "row-updates:ddd444", "row-reset:nosuch"} {
 		f.Act(context.Background(), Input{Action: act})
 		if got := rec.last().Screen; got != "servers" {
 			t.Fatalf("%s moved the list to %q", act, got)
