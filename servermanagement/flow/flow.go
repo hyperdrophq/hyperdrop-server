@@ -169,10 +169,12 @@ type run struct {
 
 	// updates: updHow is how the switch is reached ("admin" or "ssh"),
 	// updState the switch as last read or saved, updChoice the on/off choice
-	// ("on" or "off"). The administrator's sign-in is installed.
-	updHow    string
-	updState  *AutoUpdateState
-	updChoice string
+	// ("on" or "off"), updServerID the identity the row recorded, which the
+	// administrator's sign-in is held to. That sign-in is installed.
+	updHow      string
+	updState    *AutoUpdateState
+	updChoice   string
+	updServerID string
 
 	// remove: purge is the confirm screen's toggle ("on" deletes the data
 	// directory and the service user), confirmHost the host typed to

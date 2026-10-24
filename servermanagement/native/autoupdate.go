@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -15,11 +16,23 @@ import (
 
 // AdminSignIn signs in as SignIn does, with the authenticator code an
 // account with a second factor needs, and keeps the sign-in only for an
-// administrator: anyone else's is signed out at once.
-func (a *Actions) AdminSignIn(ctx context.Context, server, user, password, code string) (flow.Installed, error) {
+// administrator: anyone else's is signed out at once. A listed server is
+// held to the identity its row recorded before the password is sent, as
+// every client holds a server it signed in to.
+func (a *Actions) AdminSignIn(ctx context.Context, server, expectServerID, user, password, code string) (flow.Installed, error) {
 	c, err := a.compatibleClient(ctx, server)
 	if err != nil {
 		return flow.Installed{}, err
+	}
+	if expectServerID != "" {
+		id, err := c.ServerID(ctx)
+		if err != nil {
+			return flow.Installed{}, &flow.CodedError{Message: fmt.Sprintf("cannot reach %s: %v", server, err)}
+		}
+		if id != expectServerID {
+			return flow.Installed{}, &flow.CodedError{Code: "server-changed",
+				Message: server + " now answers as a different HyperDrop server than the one listed here, so the password was not sent. Check the server on the list first."}
+		}
 	}
 	token, me, err := c.Login(ctx, user, password, "Server Management", code)
 	switch {

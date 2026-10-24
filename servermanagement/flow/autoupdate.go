@@ -102,7 +102,7 @@ func (f *Flow) updatesSignIn(ctx context.Context, v map[string]string) {
 		f.show()
 		return
 	}
-	server, user := normalizeServer(f.signinServer), f.signinUser
+	server, user, expect := normalizeServer(f.signinServer), f.signinUser, f.updServerID
 	f.say("", "")
 	f.mu.Unlock()
 
@@ -112,7 +112,7 @@ func (f *Flow) updatesSignIn(ctx context.Context, v map[string]string) {
 	f.mu.Lock()
 	f.signOutFailed(outErr)
 	f.mu.Unlock()
-	in, err := f.a.AdminSignIn(ctx, server, user, password, code)
+	in, err := f.a.AdminSignIn(ctx, server, expect, user, password, code)
 	if err != nil {
 		f.mu.Lock()
 		f.busyText = ""

@@ -191,10 +191,12 @@ type Actions interface {
 	PublicIP(ctx context.Context) (string, error)
 	// AdminSignIn signs in to server as user with the password and, for an
 	// account with a second factor, its authenticator code, holding the token
-	// in memory. An account that is not an administrator is signed out again
-	// and refused with code not-admin; a missing or wrong code is refused
-	// totp-required or totp-invalid.
-	AdminSignIn(ctx context.Context, server, user, password, code string) (Installed, error)
+	// in memory. A server whose health names another serverID than
+	// expectServerID (the listed row's; "" checks nothing) is refused
+	// server-changed before the password is sent. An account that is not an
+	// administrator is signed out again and refused with code not-admin; a
+	// missing or wrong code is refused totp-required or totp-invalid.
+	AdminSignIn(ctx context.Context, server, expectServerID, user, password, code string) (Installed, error)
 	// AutoUpdateAsAdmin reads the server's automatic-update switch over in's
 	// sign-in, or turns it on or off when set is not nil.
 	AutoUpdateAsAdmin(ctx context.Context, in Installed, set *bool) (AutoUpdateState, error)

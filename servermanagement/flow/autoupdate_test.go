@@ -58,6 +58,9 @@ func TestAutomaticUpdatesSignedInAsAnAdministrator(t *testing.T) {
 	if calls := fk.callList(); calls[len(calls)-1] != "adminsignin https://share.example.com admin" {
 		t.Fatalf("a typed address without a scheme was not given https: %v", calls)
 	}
+	if got := fk.adminExpect[len(fk.adminExpect)-1]; got != "s1" {
+		t.Fatalf("the sign-in is held to %q, not the identity row aaa111 recorded", got)
+	}
 	fk.adminErr = &CodedError{Code: "not-admin", Message: "bob is not an administrator"}
 	f.Act(context.Background(), Input{Action: "sign-in", Values: map[string]string{"server": "share.example.com", "user": "bob", "password": "pw"}})
 	if s := rec.last(); field(s, "user").Error != "bob is not an administrator" {

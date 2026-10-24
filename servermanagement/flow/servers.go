@@ -268,6 +268,7 @@ func (f *Flow) startFromRow(kind Kind, row servers.Row) {
 	}
 	if kind == Updates {
 		f.signinServer, f.signinUser = "https://"+rowTitle(row), row.AdminUser
+		f.updServerID = row.ServerID
 	}
 	f.checkTitle = rowTitle(row)
 	f.mu.Unlock()

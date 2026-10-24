@@ -81,7 +81,7 @@ func TestAdminSignInKeepsOnlyAnAdministrator(t *testing.T) {
 	a := New(t.TempDir(), t.TempDir(), 9)
 	s := &settingsServer{role: "user"}
 	s.start(t, a)
-	_, err := a.AdminSignIn(context.Background(), "https://share.example.com", "bob", "pw", "")
+	_, err := a.AdminSignIn(context.Background(), "https://share.example.com", "sid", "bob", "pw", "")
 	var ce *flow.CodedError
 	if !errors.As(err, &ce) || ce.Code != "not-admin" || !strings.Contains(ce.Message, "bob is not an administrator") {
 		t.Fatalf("err = %v", err)
@@ -91,16 +91,31 @@ func TestAdminSignInKeepsOnlyAnAdministrator(t *testing.T) {
 	}
 
 	s.role, s.totpNeed = "admin", true
-	_, err = a.AdminSignIn(context.Background(), "https://share.example.com", "admin", "pw", "")
+	_, err = a.AdminSignIn(context.Background(), "https://share.example.com", "sid", "admin", "pw", "")
 	if !errors.As(err, &ce) || ce.Code != "totp-required" {
 		t.Fatalf("err = %v", err)
 	}
-	in, err := a.AdminSignIn(context.Background(), "https://share.example.com", "admin", "pw", "123456")
+	in, err := a.AdminSignIn(context.Background(), "https://share.example.com", "sid", "admin", "pw", "123456")
 	if err != nil || in.Token != "tok" || in.Password != "" || in.Username != "admin" {
 		t.Fatalf("in %+v, %v", in, err)
 	}
 	if got := s.logins[len(s.logins)-1]; got["totp"] != "123456" || got["password"] != "pw" {
 		t.Fatalf("login body %v", got)
+	}
+}
+
+// A listed server that answers as another install gets no password.
+func TestAdminSignInRefusesAChangedServerBeforeThePassword(t *testing.T) {
+	a := New(t.TempDir(), t.TempDir(), 9)
+	s := &settingsServer{role: "admin"}
+	s.start(t, a)
+	_, err := a.AdminSignIn(context.Background(), "https://share.example.com", "another-sid", "admin", "pw", "")
+	var ce *flow.CodedError
+	if !errors.As(err, &ce) || ce.Code != "server-changed" {
+		t.Fatalf("err = %v", err)
+	}
+	if len(s.logins) != 0 {
+		t.Fatalf("the password reached a changed server: %v", s.logins)
 	}
 }
 

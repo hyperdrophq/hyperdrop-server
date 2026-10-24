@@ -94,7 +94,7 @@ var since = time.Date(2026, time.September, 27, 10, 0, 0, 0, time.Local)
 func listRows() []servers.Row {
 	return []servers.Row{
 		{ID: "aaa111", Host: "203.0.113.7", Port: 22, User: "root", Auth: "key", KeyPath: "/home/me/.ssh/id_ed25519",
-			Domain: "share.example.com", AdminUser: "admin", Version: "4.2.0", State: "installed", Since: since},
+			Domain: "share.example.com", AdminUser: "admin", Version: "4.2.0", State: "installed", Since: since, ServerID: "s1"},
 		{ID: "bbb222", Host: "198.51.100.20", Port: 2222, User: "deploy", Auth: "agent",
 			Domain: "files.myhome.net", Version: "4.1.0", State: "added", Since: time.Date(2026, time.September, 12, 9, 0, 0, 0, time.Local)},
 		{ID: "ccc333", Host: "192.0.2.44", Port: 22, User: "root", Auth: "password", State: "installed",

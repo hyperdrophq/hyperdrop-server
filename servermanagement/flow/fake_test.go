@@ -62,6 +62,8 @@ type fake struct {
 	// checkErr and addErr; checked records every form Check was handed.
 	checkFn func(ConnectForm) error
 	checked []ConnectForm
+	// adminExpect records the identity each AdminSignIn is held to.
+	adminExpect []string
 	// adminIn and adminErr answer AdminSignIn, adminCodes records each code
 	// it was handed; auto is the switch AutoUpdateAsAdmin and
 	// AutoUpdateOverSSH read and turn, autoErr their error, autoSteps the
@@ -215,8 +217,11 @@ func (f *fake) SignIn(_ context.Context, server, user, password string) (Install
 	return in, nil
 }
 
-func (f *fake) AdminSignIn(_ context.Context, server, user, _, code string) (Installed, error) {
+func (f *fake) AdminSignIn(_ context.Context, server, expect, user, _, code string) (Installed, error) {
 	f.note("adminsignin " + server + " " + user)
+	f.mu.Lock()
+	f.adminExpect = append(f.adminExpect, expect)
+	f.mu.Unlock()
 	f.mu.Lock()
 	f.adminCodes = append(f.adminCodes, code)
 	f.mu.Unlock()
