@@ -59,15 +59,12 @@ type ProxyHeaderSource struct {
 // Signal thresholds. Disk is measured as the room left for new shares, the
 // free space above the file layer's own system reserve, which is the number
 // the apps show as available. It warns when that room is under
-// diskWarnRoomBytes or under diskWarnRoomFraction of the disk, whichever is
-// smaller, so a small disk is not warned about at all times and a large one
-// only when it is nearly full.
-const diskWarnRoomBytes int64 = 50_000_000_000
+// diskWarnRoomBytes, whatever the disk's size.
+const diskWarnRoomBytes int64 = 100_000_000
 
 const (
-	diskWarnRoomFraction = 0.05
-	memWarnFraction      = 0.15
-	memCriticalFraction  = 0.08
+	memWarnFraction     = 0.15
+	memCriticalFraction = 0.08
 )
 
 type healthReason struct {
@@ -131,13 +128,12 @@ func evaluateHealth(in healthInputs) healthVerdict {
 
 	// Disk. Below the reserve, uploads are already failing.
 	room := in.FreeBytes - in.ReserveBytes
-	warnBelow := min(diskWarnRoomBytes, int64(float64(in.TotalBytes)*diskWarnRoomFraction))
 	switch {
 	case in.ReserveBytes > 0 && room < 0:
 		add(healthCritical, reasonDiskLow, fmt.Sprintf(
 			"No room left for new shares: %s of disk free, below the %s this server keeps free. New shares are being refused",
 			byteText(in.FreeBytes), byteText(in.ReserveBytes)))
-	case room < warnBelow:
+	case room < diskWarnRoomBytes:
 		add(healthWarn, reasonDiskLow, fmt.Sprintf("Only %s left for new shares", byteText(room)))
 	}
 

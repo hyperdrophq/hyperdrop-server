@@ -41,29 +41,24 @@ func TestHealthVerdict(t *testing.T) {
 			level: healthOK,
 		},
 		{
-			name:  "disk approaching the reserve",
-			in:    healthInputs{FreeBytes: 3 * gb / 2, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			name:  "disk under 100 MB above the reserve",
+			in:    healthInputs{FreeBytes: gb + 99_999_999, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthWarn, code: reasonDiskLow,
 		},
 		{
-			name:  "a big disk with hundreds of gigabytes left",
-			in:    healthInputs{FreeBytes: 606 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			name:  "disk exactly 100 MB above the reserve",
+			in:    healthInputs{FreeBytes: gb + 100_000_000, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthOK,
 		},
 		{
-			name:  "a big disk under 50 GB of room for shares",
-			in:    healthInputs{FreeBytes: 40 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
-			level: healthWarn, code: reasonDiskLow,
-		},
-		{
-			name:  "a small disk with more than 5% of room",
-			in:    healthInputs{FreeBytes: 8 * gb, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			name:  "a big disk with a few gigabytes of room for shares",
+			in:    healthInputs{FreeBytes: 5 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
 			level: healthOK,
 		},
 		{
-			name:  "a small disk under 5% of room",
-			in:    healthInputs{FreeBytes: 5 * gb, TotalBytes: 100 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
-			level: healthWarn, code: reasonDiskLow,
+			name:  "a small disk nearly full but over 100 MB of room",
+			in:    healthInputs{FreeBytes: gb + 200_000_000, TotalBytes: 8 * gb, ReserveBytes: gb, MemTotal: gb, MemAvailable: gb / 2},
+			level: healthOK,
 		},
 		{
 			name:  "disk below the reserve, where uploads already fail",
@@ -105,13 +100,20 @@ func TestHealthVerdict(t *testing.T) {
 	}
 }
 
+// roomy gives in a disk with plenty of room, so a test of another signal
+// sees that signal's reason alone.
+func roomy(in healthInputs) healthInputs {
+	in.FreeBytes, in.TotalBytes, in.ReserveBytes = 50<<30, 100<<30, 1<<30
+	return in
+}
+
 // The verdict takes the WORST of its signals, and reports each one: an owner
 // with two problems has to see both, or fixing the disk leaves them
 // surprised by the memory.
 func TestHealthVerdictTakesTheWorstAndKeepsEveryReason(t *testing.T) {
 	const gb = int64(1) << 30
 	got := evaluateHealth(healthInputs{
-		FreeBytes: 3 * gb / 2, TotalBytes: 100 * gb, ReserveBytes: gb, // warn
+		FreeBytes: gb + 50_000_000, TotalBytes: 100 * gb, ReserveBytes: gb, // warn
 		MemTotal: 1000, MemAvailable: 50, // critical
 	})
 	if got.Level != healthCritical {
@@ -299,8 +301,8 @@ func TestHealthDoesNotAdoptUnapprovedOrReleasedManagedDomain(t *testing.T) {
 }
 
 func TestARecoveredDatabaseIsAWarnReason(t *testing.T) {
-	v := evaluateHealth(healthInputs{Recovered: &metadb.Recovered{At: time.Date(2026, 9, 30, 8, 0, 0, 0, time.UTC),
-		BackupAt: time.Date(2026, 9, 29, 3, 0, 0, 0, time.UTC), Backup: "b"}})
+	v := evaluateHealth(roomy(healthInputs{Recovered: &metadb.Recovered{At: time.Date(2026, 9, 30, 8, 0, 0, 0, time.UTC),
+		BackupAt: time.Date(2026, 9, 29, 3, 0, 0, 0, time.UTC), Backup: "b"}}))
 	if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != "db-recovered" {
 		t.Fatalf("%+v", v)
 	}
@@ -328,7 +330,7 @@ func TestHealthReportsMissingFiles(t *testing.T) {
 		{1, "1 file is missing from HyperDrop's data folder. Restore it from a backup of the folder."},
 		{3, "3 files are missing from HyperDrop's data folder. Restore them from a backup of the folder."},
 	} {
-		v := evaluateHealth(healthInputs{MissingFiles: tc.n})
+		v := evaluateHealth(roomy(healthInputs{MissingFiles: tc.n}))
 		if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonFilesMissing || v.Reasons[0].Text != tc.text {
 			t.Fatalf("n=%d: %+v", tc.n, v)
 		}
@@ -357,7 +359,7 @@ func TestHealthExplainsAProxyHeader(t *testing.T) {
 		{"public sources only", healthInputs{ProxyPublic: 3, Synology: true}, healthWarn,
 			"Connections from the internet start with a PROXY header. A proxy in front of HyperDrop must be on this network."},
 	} {
-		v := evaluateHealth(tc.in)
+		v := evaluateHealth(roomy(tc.in))
 		if v.Level != tc.level || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonProxyHeader || v.Reasons[0].Text != tc.text {
 			t.Errorf("%s: %+v", tc.name, v)
 		}
@@ -369,10 +371,10 @@ func TestHealthExplainsAProxyHeader(t *testing.T) {
 
 // The most recently seen private source, the first, is the one named.
 func TestHealthNamesTheLatestProxySource(t *testing.T) {
-	v := evaluateHealth(healthInputs{ProxyPrivate: []ProxyHeaderSource{
+	v := evaluateHealth(roomy(healthInputs{ProxyPrivate: []ProxyHeaderSource{
 		{Addr: "10.0.0.2", Kind: ProxyKindTrustedNoHeader},
 		{Addr: "10.0.0.1", Kind: ProxyKindUntrustedHeader},
-	}})
+	}}))
 	if len(v.Reasons) != 1 || !strings.HasPrefix(v.Reasons[0].Text, "10.0.0.2 is set as the proxy address") {
 		t.Fatalf("%+v", v)
 	}
@@ -400,10 +402,10 @@ func TestUsageReportsAProxyHeader(t *testing.T) {
 }
 
 func TestHealthReportsAPendingAddress(t *testing.T) {
-	v := evaluateHealth(healthInputs{
+	v := evaluateHealth(roomy(healthInputs{
 		PendingAddress: "share.example.com",
 		PendingReason:  "share.example.com does not point at this NAS yet.",
-	})
+	}))
 	want := "Waiting to switch to share.example.com: share.example.com does not point at this NAS yet."
 	if v.Level != healthWarn || len(v.Reasons) != 1 || v.Reasons[0].Code != reasonAddressPending || v.Reasons[0].Text != want {
 		t.Fatalf("%+v", v)
@@ -431,8 +433,8 @@ func TestUsageReportsAPendingAddress(t *testing.T) {
 // the number the apps show as available.
 func TestTheDiskReasonsNameTheRoomForNewShares(t *testing.T) {
 	const gb = int64(1) << 30
-	warn := evaluateHealth(healthInputs{FreeBytes: 41 * gb, TotalBytes: 4000 * gb, ReserveBytes: gb})
-	if len(warn.Reasons) != 1 || warn.Reasons[0].Text != "Only "+byteText(40*gb)+" left for new shares" {
+	warn := evaluateHealth(healthInputs{FreeBytes: gb + 50_000_000, TotalBytes: 4000 * gb, ReserveBytes: gb})
+	if len(warn.Reasons) != 1 || warn.Reasons[0].Text != "Only "+byteText(50_000_000)+" left for new shares" {
 		t.Fatalf("warn reasons %+v", warn.Reasons)
 	}
 	crit := evaluateHealth(healthInputs{FreeBytes: gb / 2, TotalBytes: 4000 * gb, ReserveBytes: gb})
