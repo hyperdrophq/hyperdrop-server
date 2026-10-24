@@ -20,6 +20,7 @@ import (
 	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
+	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/totp"
 
 	_ "modernc.org/sqlite"
@@ -690,6 +691,81 @@ func TestTheBootClaimIsBounded(t *testing.T) {
 	}
 }
 
+// A new volume records its install's automatic-update choice with its first
+// administrator; a volume that already has one keeps its switch, so a box
+// installed before the choice existed keeps updating itself.
+func TestOnlyANewVolumeRecordsTheAutomaticUpdateChoice(t *testing.T) {
+	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
+	for _, on := range []bool{false, true} {
+		t.Setenv("HYPERDROP_ADMIN_PASSWORD", "pw")
+		db, err := metadb.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := seedAdmin(db, on); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := selfupdate.AutoIn(db); err != nil || got != on {
+			t.Errorf("a new volume installed with %v: automatic updates %v, %v", on, got, err)
+		}
+		db.Close()
+	}
+	db, err := metadb.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.EnsureAdmin("owner", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedAdmin(db, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := selfupdate.AutoIn(db); err != nil || !got {
+		t.Errorf("a volume that already had an administrator: automatic updates %v, %v; want on", got, err)
+	}
+}
+
+// auto-update prints the switch, turns it on or off, and never creates a
+// database.
+func TestRunAutoUpdateReadsAndTurnsTheSwitch(t *testing.T) {
+	empty := t.TempDir()
+	exit := -1
+	_, errOut := captureOutput(t, func() { exit = runAutoUpdate(empty, nil) })
+	if exit != 1 || !strings.Contains(errOut, "no HyperDrop database") {
+		t.Fatalf("no database: exit %d, stderr %q", exit, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(empty, metadb.FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the command created a database: %v", err)
+	}
+	dir := t.TempDir()
+	db, err := metadb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureAdmin("owner", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		args []string
+		want string
+	}{{nil, "on\n"}, {[]string{"off"}, "off\n"}, {nil, "off\n"}, {[]string{"on"}, "on\n"}, {nil, "on\n"}} {
+		out, errOut := captureOutput(t, func() { exit = runAutoUpdate(dir, step.args) })
+		if exit != 0 || out != step.want || errOut != "" {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q; want %q", step.args, exit, out, errOut, step.want)
+		}
+	}
+	for _, args := range [][]string{{"yes"}, {"on", "off"}} {
+		_, errOut := captureOutput(t, func() { exit = runAutoUpdate(dir, args) })
+		if exit != 2 || !strings.Contains(errOut, "usage") {
+			t.Errorf("%v: exit %d, stderr %q", args, exit, errOut)
+		}
+	}
+}
+
 // The first admin is seeded from the environment once, and the password
 // leaves the environment with it.
 func TestSeedingTheAdminDropsThePasswordFromTheEnvironment(t *testing.T) {
@@ -700,7 +776,7 @@ func TestSeedingTheAdminDropsThePasswordFromTheEnvironment(t *testing.T) {
 	defer db.Close()
 	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
 	t.Setenv("HYPERDROP_ADMIN_PASSWORD", `a\b"c `)
-	if err := seedAdmin(db); err != nil {
+	if err := seedAdmin(db, true); err != nil {
 		t.Fatal(err)
 	}
 	if v, set := os.LookupEnv("HYPERDROP_ADMIN_PASSWORD"); set {
@@ -728,7 +804,7 @@ func TestTheAdminSeedFileIsReadOnceAndRemoved(t *testing.T) {
 	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
 	t.Setenv("HYPERDROP_ADMIN_PASSWORD", "")
 	t.Setenv("HYPERDROP_ADMIN_PASSWORD_FILE", seed)
-	if err := seedAdmin(db); err != nil {
+	if err := seedAdmin(db, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
@@ -741,7 +817,7 @@ func TestTheAdminSeedFileIsReadOnceAndRemoved(t *testing.T) {
 	if err := os.WriteFile(seed, []byte("another"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := seedAdmin(db); err != nil {
+	if err := seedAdmin(db, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
@@ -751,7 +827,7 @@ func TestTheAdminSeedFileIsReadOnceAndRemoved(t *testing.T) {
 		t.Fatal("a seed over an existing administrator changed the password")
 	}
 	// No seed file at all: the password comes from the environment.
-	if err := seedAdmin(db); err != nil {
+	if err := seedAdmin(db, true); err != nil {
 		t.Fatalf("no seed file: %v", err)
 	}
 }
@@ -774,7 +850,7 @@ func TestAnUnreadableSeedStopsOnlyTheFirstBoot(t *testing.T) {
 	t.Setenv("HYPERDROP_ADMIN_USER", "owner")
 	t.Setenv("HYPERDROP_ADMIN_PASSWORD", "from-the-environment")
 	t.Setenv("HYPERDROP_ADMIN_PASSWORD_FILE", seed)
-	if err := seedAdmin(db); err == nil || !strings.Contains(err.Error(), "admin password seed") {
+	if err := seedAdmin(db, true); err == nil || !strings.Contains(err.Error(), "admin password seed") {
 		t.Fatalf("the first boot with an unreadable seed: %v, want the seed named", err)
 	}
 	if names, _ := db.AdminNames(); len(names) != 0 {
@@ -783,7 +859,7 @@ func TestAnUnreadableSeedStopsOnlyTheFirstBoot(t *testing.T) {
 	if err := db.EnsureAdmin("owner", "kept-password"); err != nil {
 		t.Fatal(err)
 	}
-	if err := seedAdmin(db); err != nil {
+	if err := seedAdmin(db, true); err != nil {
 		t.Fatalf("a boot with an administrator stopped on the seed: %v", err)
 	}
 	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {

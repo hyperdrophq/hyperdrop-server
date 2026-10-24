@@ -131,6 +131,10 @@ func (s *Server) Drain() {
 	s.h.updates.Stop()
 }
 
+// RereadSelfUpdate checks for a release now when automatic updates are on:
+// the operator's auto-update command turned the switch in the database.
+func (s *Server) RereadSelfUpdate() { s.h.updates.Reread() }
+
 // Deployment is where this server is INSTALLED, as distinct from what it
 // serves: the paths and names that come from the box rather than from a
 // request.

@@ -514,6 +514,66 @@ func TestTurningAutoUpdateOffStopsInstallsAndOnClearsAFailure(t *testing.T) {
 	}
 }
 
+// A new volume stores off unless its install chose on; on is the switch's
+// absence, which is how a volume made before the choice existed reads.
+func TestANewVolumeStartsWithItsChoice(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		s := &memStore{m: map[string]string{}}
+		if err := StartWith(s, on); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := AutoIn(s); err != nil || got != on {
+			t.Errorf("StartWith(%v): AutoIn = %v, %v", on, got, err)
+		}
+	}
+	if got, err := AutoIn(&memStore{m: map[string]string{}}); err != nil || !got {
+		t.Errorf("a volume with no switch stored: AutoIn = %v, %v; want on", got, err)
+	}
+}
+
+func TestParseChoice(t *testing.T) {
+	for raw, want := range map[string]bool{"": false, "0": false, "off": false, "false": false, " OFF ": false,
+		"1": true, "on": true, "true": true, "On": true} {
+		if got, err := ParseChoice(raw); err != nil || got != want {
+			t.Errorf("ParseChoice(%q) = %v, %v; want %v", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"yes", "2", "enabled"} {
+		if _, err := ParseChoice(raw); err == nil {
+			t.Errorf("ParseChoice(%q) accepted", raw)
+		}
+	}
+}
+
+// The operator's Switch turns the store exactly as SetAuto does, and a
+// running Checker that rereads it checks at once only when it is on.
+func TestASwitchTurnedOutsideTheServerIsRereadOnlyWhenOn(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	c := r.checker()
+	r.store.m[keyFailed] = `{"version":"1.1.1"}`
+	if err := Switch(r.store, false); err != nil {
+		t.Fatal(err)
+	}
+	c.Reread()
+	select {
+	case <-c.nudge:
+		t.Fatal("a switch turned off asked for a check")
+	default:
+	}
+	if err := Switch(r.store, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.store.m[keyFailed]; ok {
+		t.Fatal("turning on kept the failure")
+	}
+	c.Reread()
+	select {
+	case <-c.nudge:
+	default:
+		t.Fatal("a switch turned on did not ask for a check")
+	}
+}
+
 func TestAStagingRefusalIsAFailureAndForgetsTheAttempt(t *testing.T) {
 	r := newRig(t, "1.1.0")
 	r.publish("1.1.1", "2026-11-02", releaseKey)

@@ -128,6 +128,11 @@ type Request struct {
 	// succeed and then fail at login with a password nobody holds. Shares are
 	// kept either way; only the password changes.
 	ResetAdmin bool
+	// AutoUpdate is the new server's automatic-update choice
+	// (HYPERDROP_AUTO_UPDATE=1), off when false. The server records it only
+	// when it creates the volume's first administrator, so a reinstall over
+	// an existing server keeps the switch that server has.
+	AutoUpdate bool
 	// ResetDomain makes the script forget the domain and the free name the
 	// volume stored, so HYPERDROP_DOMAIN seeds the server again: the stored
 	// domain outranks the environment at boot (a runtime change survives a
@@ -840,6 +845,9 @@ func envAssigns(req Request) []string {
 	}
 	if req.ResetDomain {
 		env = append(env, "HYPERDROP_RESET_DOMAIN=1")
+	}
+	if req.AutoUpdate {
+		env = append(env, "HYPERDROP_AUTO_UPDATE=1")
 	}
 	if req.binarySHA256 != "" {
 		env = append(env, "HYPERDROP_BIN_SHA256="+shellQuote(req.binarySHA256))
