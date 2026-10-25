@@ -121,6 +121,10 @@ func (b *ticketBook) sweep(now time.Time) {
 	}
 }
 
+// hasTicket reports whether the request carries a download ticket, live or
+// not.
+func hasTicket(r *http.Request) bool { return r.URL.Query().Get("t") != "" }
+
 // ticketOwns reports whether the request presents a live download ticket
 // issued to the share's owner for the file it names, whose issuing token is
 // still live (metadb.TokenLive) and, for a web session, while the web

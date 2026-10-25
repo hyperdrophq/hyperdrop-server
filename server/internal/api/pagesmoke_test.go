@@ -17,7 +17,7 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 		{"not-found", notFoundTmpl}, {"join", joinTmpl}, {"pw", passwordFormTmpl},
 		{"locked", lockedOutTmpl}, {"card", cardTmpl},
 		{"receive", inboxTmpl}, {"waiting", waitingTmpl},
-		{"unavailable", unavailableTmpl},
+		{"unavailable", unavailableTmpl}, {"ticket-refused", ticketRefusedTmpl},
 	} {
 		if tc.tmpl == nil || tc.tmpl.Name() != tc.name {
 			t.Errorf("%s: template missing or misnamed", tc.name)
@@ -26,7 +26,7 @@ func TestEveryPageEmbedsAndKeepsItsBrand(t *testing.T) {
 	// The pages whose light palette is the shared one ask for it rather than
 	// carrying a copy, and none of them re-defines the wordmark. notfound.html
 	// is deliberately absent: its palette genuinely differs (--paper #f7f7fa).
-	for _, f := range []string{"listing.html", "waiting.html", "inbox.html", "gallery.html", "unavailable.html"} {
+	for _, f := range []string{"listing.html", "waiting.html", "inbox.html", "gallery.html", "unavailable.html", "ticketrefused.html"} {
 		b, err := pageFS.ReadFile("pages/" + f)
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)

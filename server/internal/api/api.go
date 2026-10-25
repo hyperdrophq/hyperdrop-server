@@ -457,7 +457,7 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /view/{id}/{path...}", h.brandedNotFound(h.viewFile))
 	mux.HandleFunc("GET /site/{id}", h.brandedNotFound(h.siteRoot))
 	mux.HandleFunc("GET /site/{id}/{path...}", h.brandedNotFound(h.siteFile))
-	mux.HandleFunc("GET /download/{id}/{path...}", h.brandedNotFound(h.downloadFile))
+	mux.HandleFunc("GET /download/{id}/{path...}", h.downloadRefusals(h.downloadFile))
 	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipShare))
 	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
 	// The inbox surface: the upload page and the one ANONYMOUS

@@ -258,6 +258,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	// minted, /view stays exactly as public as it was, and an uploaded sandboxed
 	// page cannot ride this, since it never holds a token.
 	if !proven && !(rt.allowBearer && v.PasswordHash != "" && ownerFetch()) {
+		// A refused ticket is the owner's download, not a visitor's, so it
+		// gets the ticket's refusal rather than the password form; a share
+		// access cookie still opens the file.
+		if rt.allowBearer && v.PasswordHash != "" && hasTicket(r) && !h.validAccess(r, v.ID, v.PasswordGen) {
+			http.NotFound(w, r)
+			return
+		}
 		if v, ok = h.enforceAccess(w, r, v); !ok {
 			return
 		}

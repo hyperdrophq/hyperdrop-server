@@ -27,7 +27,7 @@ func (r *readFromRecorder) ReadFrom(src io.Reader) (int64, error) {
 func TestFileBodiesReachTheRealWritersReadFrom(t *testing.T) {
 	inner := &readFromRecorder{ResponseRecorder: httptest.NewRecorder()}
 	var w http.ResponseWriter = &statusRecorder{ResponseWriter: inner}
-	w = &brandedNotFoundWriter{h: &handler{}, w: w, r: httptest.NewRequest("GET", "/view/x/y", nil)}
+	w = &brandedNotFoundWriter{w: w, r: httptest.NewRequest("GET", "/view/x/y", nil), page: (&handler{}).notFoundPage}
 	if _, err := io.CopyN(w, strings.NewReader("file bytes"), 10); err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -394,5 +395,95 @@ func TestTicketDiesWithItsWebSession(t *testing.T) {
 	}
 	if served(off) {
 		t.Fatal("a ticket while the web client is off downloaded the file")
+	}
+}
+
+// A refused ticket is a navigation on the files origin that replaced the web
+// client, so it answers a page leading back to the app origin's /app/: the
+// same 404 and the same page whatever the refusal was (a spent ticket, a
+// share that does not exist, a protected share), so it tells no one more
+// than the refusal did.
+func TestARefusedTicketAnswersAPageBackToTheApp(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	id, slug := protectedShareWithFile(t, h)
+	other, _ := protectedShareWithFile(t, h)
+	u := ticketURL(t, h, testToken, id, slug)
+	if got := req(t, h, "GET", "files.share.example.com", u); got.Code != 200 {
+		t.Fatalf("first use = %d", got.Code)
+	}
+	spent := req(t, h, "GET", "files.share.example.com", u)
+	if spent.Code != 404 {
+		t.Fatalf("spent ticket = %d, want 404", spent.Code)
+	}
+	body := spent.Body.String()
+	if !strings.Contains(body, `href="https://share.example.com/app/"`) || !strings.Contains(body, "Back to HyperDrop") {
+		t.Fatalf("refusal page has no link back to the app origin:\n%s", body)
+	}
+	if strings.Contains(body, "files.share.example.com/app") {
+		t.Fatal("the link back names the files origin")
+	}
+	for k, want := range map[string]string{
+		"Content-Type":  "text/html; charset=utf-8",
+		"Cache-Control": "no-store",
+	} {
+		if got := spent.Header().Get(k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	if csp := spent.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "base-uri 'none'") {
+		t.Errorf("Content-Security-Policy = %q, want the page policy", csp)
+	}
+	for name, path := range map[string]string{
+		"an unknown share":     "/download/nosuchshare/" + slug + "?t=junk",
+		"another share's slug": "/download/" + other + "/" + slug + "?t=junk",
+		"an unknown file":      "/download/" + id + "/" + otherSlug + "?t=junk",
+	} {
+		got := req(t, h, "GET", "files.share.example.com", path)
+		if got.Code != 404 || got.Body.String() != body {
+			t.Errorf("%s: %d, the same page as a spent ticket: %v", name, got.Code, got.Body.String() == body)
+		}
+	}
+	if got := req(t, h, "HEAD", "files.share.example.com", u); got.Code != 404 || got.Body.Len() != 0 {
+		t.Errorf("HEAD = %d with %d bytes, want 404 and no body", got.Code, got.Body.Len())
+	}
+}
+
+// With no domain the app and the files are one host, so the link back is
+// root-relative. An inbox's refused ticket answers the same page.
+func TestARefusedTicketLinksBackOnTheSameHostWithoutADomain(t *testing.T) {
+	h := newTestAPI(t)
+	id, slug := inboxWithFile(t, h)
+	got := doReq(t, h, "GET", "/download/"+id+"/"+slug+"?t=junk", "", "")
+	if got.Code != 404 || !strings.Contains(got.Body.String(), `href="/app/"`) {
+		t.Fatalf("refused ticket = %d:\n%s", got.Code, got.Body)
+	}
+	plain := doReq(t, h, "GET", "/download/"+id+"/"+slug, "", "")
+	if plain.Code != 404 || !strings.Contains(plain.Body.String(), "This link isn’t here") ||
+		strings.Contains(plain.Body.String(), "/app/") {
+		t.Fatalf("anonymous inbox download = %d:\n%s", plain.Code, plain.Body)
+	}
+}
+
+// A download without a ticket keeps every answer of /download: the branded 404, the
+// password form, the owner's bytes.
+func TestADownloadWithoutATicketKeepsItsAnswers(t *testing.T) {
+	h := withDomain(t, "share.example.com")
+	pid, pslug := protectedShareWithFile(t, h)
+	missing := req(t, h, "GET", "files.share.example.com", "/download/nosuchshare/"+pslug)
+	if missing.Code != 404 || !strings.Contains(missing.Body.String(), "This link isn’t here") ||
+		strings.Contains(missing.Body.String(), "/app/") {
+		t.Fatalf("unknown share = %d:\n%s", missing.Code, missing.Body)
+	}
+	form := req(t, h, "GET", "files.share.example.com", "/download/"+pid+"/"+pslug)
+	if form.Code != 200 || !strings.Contains(form.Body.String(), `type="password"`) {
+		t.Fatalf("protected download = %d, want the password form:\n%s", form.Code, form.Body)
+	}
+	r := httptest.NewRequest("GET", "/download/"+pid+"/"+pslug, nil)
+	r.Host = "files.share.example.com"
+	r.Header.Set("Authorization", "Bearer "+testToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != 200 || rec.Body.String() != "data" {
+		t.Fatalf("owner's bearer download = %d %q", rec.Code, rec.Body)
 	}
 }

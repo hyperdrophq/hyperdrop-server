@@ -16,9 +16,12 @@ import (
 // anonymous upload endpoint, API, thumbnails and preview assets keep their
 // machine-readable or asset-shaped failures.
 type brandedNotFoundWriter struct {
-	h        *handler
-	w        http.ResponseWriter
-	r        *http.Request
+	w http.ResponseWriter
+	r *http.Request
+	// page writes the answer that stands in for the 404.
+	page func(http.ResponseWriter, *http.Request)
+	// anyBody replaces a 404 that declared a JSON body too.
+	anyBody  bool
 	wrote    bool
 	replaced bool
 }
@@ -34,9 +37,9 @@ func (w *brandedNotFoundWriter) WriteHeader(code int) {
 	// writeErrorCode's error code is the answer, and burying it under the
 	// branded page would hand a CLI a web page instead. Only a bare 404
 	// becomes the page.
-	if code == http.StatusNotFound && !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+	if code == http.StatusNotFound && (w.anyBody || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json")) {
 		w.replaced = true
-		w.h.notFoundPage(w.w, w.r)
+		w.page(w.w, w.r)
 		return
 	}
 	w.w.WriteHeader(code)
@@ -69,7 +72,23 @@ func (w *brandedNotFoundWriter) ReadFrom(src io.Reader) (int64, error) {
 
 func (h *handler) brandedNotFound(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		next(&brandedNotFoundWriter{h: h, w: w, r: r}, r)
+		next(&brandedNotFoundWriter{w: w, r: r, page: h.notFoundPage}, r)
+	}
+}
+
+// downloadRefusals is brandedNotFound for /download, where a request that
+// carries a download ticket (`t=`) is the web client's navigation onto the
+// files origin, which replaced the web client's page. Every 404 it gets,
+// the owner-facing JSON ones included, becomes the ticket page, which leads
+// back to the app. A request without a ticket answers as brandedNotFound's.
+func (h *handler) downloadRefusals(next http.HandlerFunc) http.HandlerFunc {
+	branded := h.brandedNotFound(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !hasTicket(r) {
+			branded(w, r)
+			return
+		}
+		next(&brandedNotFoundWriter{w: w, r: r, page: h.ticketRefusedPage, anyBody: true}, r)
 	}
 }
 
@@ -85,4 +104,28 @@ func (h *handler) notFoundPage(w http.ResponseWriter, r *http.Request) {
 		tmpl = nil
 	}
 	h.renderPage(w, framable, http.StatusNotFound, true, tmpl, nil)
+}
+
+// The page a refused download ticket answers. It is the same 404 for every
+// refusal (a spent or expired ticket, one a restart forgot, a token that is
+// no longer live, a share or file that is gone), so it says nothing the
+// branded 404 does not, and it names no share.
+var ticketRefusedTmpl = page("ticket-refused", "ticketrefused.html")
+
+type ticketRefusedData struct {
+	// AppURL is the web client on the app origin, never files.<domain>:
+	// the bare domain's /app/, or a root-relative /app/ with no split.
+	AppURL string
+}
+
+func (h *handler) ticketRefusedPage(w http.ResponseWriter, r *http.Request) {
+	tmpl := ticketRefusedTmpl
+	if r.Method == http.MethodHead {
+		tmpl = nil
+	}
+	app := "/app/"
+	if o := h.origins(); o.Split() {
+		app = "https://" + o.App + app
+	}
+	h.renderPage(w, framable, http.StatusNotFound, true, tmpl, ticketRefusedData{AppURL: app})
 }
