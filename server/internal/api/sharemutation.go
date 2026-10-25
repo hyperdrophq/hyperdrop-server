@@ -163,7 +163,7 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		}
 	} else if req.inboxOnly() {
 		return shareView{}, refuse(http.StatusBadRequest, "",
-			"closed, note, notify and seenAt apply to Receive Inboxes only")
+			"closed, note, notify, seenAt, maxBytes and maxFiles apply to Receive Inboxes only")
 	}
 	// After the inbox refusal above, so an inbox is turned away for
 	// being one rather than for having no pictures to show.
@@ -171,6 +171,9 @@ func (h *handler) applyEdit(v shareView, u metadb.User, req shareUpdate,
 		if err := galleryRefusal(v); err != nil {
 			return shareView{}, err
 		}
+	}
+	if (req.MaxBytes != nil && *req.MaxBytes < 0) || (req.MaxFiles != nil && *req.MaxFiles < 0) {
+		return shareView{}, refuse(http.StatusBadRequest, "", "negative cap")
 	}
 	if req.Note != nil {
 		if err := inboxNoteRefusal(*req.Note); err != nil {

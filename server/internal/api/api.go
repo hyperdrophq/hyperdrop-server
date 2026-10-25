@@ -984,6 +984,12 @@ type shareUpdate struct {
 	// Notify/SeenAt are inbox fields like Closed and Note.
 	Notify *bool      `json:"notify"`
 	SeenAt *time.Time `json:"seenAt"`
+	// MaxBytes/MaxFiles set an inbox's own caps: absent = unchanged, 0 = no
+	// cap of its own, negative = refused. A file cap above the server's bound
+	// is stored as the bound. Lowering a cap below what the inbox holds
+	// deletes nothing; the inbox reads full.
+	MaxBytes *int64 `json:"maxBytes"`
+	MaxFiles *int   `json:"maxFiles"`
 	// Sources replaces the share's sources, validated exactly like create.
 	// Refused on an inbox. An empty list is a share with no sources.
 	Sources *[]string `json:"sources"`
@@ -1038,13 +1044,15 @@ func (u shareUpdate) any() bool {
 	return u.Password != nil || u.ExpiresInSeconds != nil || u.CancelPending != "" ||
 		u.Name != nil || u.Entry != nil || u.Closed != nil || u.Note != nil ||
 		u.Notify != nil || u.SeenAt != nil || u.Media != nil || u.Listing != nil ||
-		u.Sources != nil || len(u.Linked) > 0 || u.Pinned != nil
+		u.Sources != nil || len(u.Linked) > 0 || u.Pinned != nil ||
+		u.MaxBytes != nil || u.MaxFiles != nil
 }
 
 // inboxOnly reports whether the request touches a field that exists only on
 // an inbox.
 func (u shareUpdate) inboxOnly() bool {
-	return u.Closed != nil || u.Note != nil || u.Notify != nil || u.SeenAt != nil
+	return u.Closed != nil || u.Note != nil || u.Notify != nil || u.SeenAt != nil ||
+		u.MaxBytes != nil || u.MaxFiles != nil
 }
 
 // publishOnly reports whether the request touches a field that only a
@@ -1090,6 +1098,12 @@ func (u shareUpdate) options(name, passwordHash string,
 	}
 	if u.SeenAt != nil {
 		o.SeenAt = u.SeenAt
+	}
+	if u.MaxBytes != nil {
+		o.SetMaxBytes, o.MaxBytes = true, *u.MaxBytes
+	}
+	if u.MaxFiles != nil {
+		o.SetMaxFiles, o.MaxFiles = true, min(*u.MaxFiles, metadb.InboxMaxFiles)
 	}
 	if u.Pinned != nil {
 		o.SetPinned, o.Pinned, o.PinnedAt = true, *u.Pinned, u.pinAt

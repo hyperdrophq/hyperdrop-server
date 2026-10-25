@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -613,5 +614,90 @@ func TestAnAnonymousCommitNeverMovesTheOwnersFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != "owner's" {
 		t.Fatalf("the path holds %q", data)
+	}
+}
+
+func TestPatchSetsAndClearsInboxLimits(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"maxBytes":1000,"maxFiles":3}`)
+	if rec.Code != 200 {
+		t.Fatalf("set = %d %s", rec.Code, rec.Body)
+	}
+	read := func() (map[string]any, string) {
+		rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+		var m map[string]any
+		json.Unmarshal(rec.Body.Bytes(), &m)
+		return m, rec.Body.String()
+	}
+	m, body := read()
+	if m["maxBytes"] != float64(1000) || m["maxFiles"] != float64(3) {
+		t.Fatalf("after set: %s", body)
+	}
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"maxBytes":0}`); rec.Code != 200 {
+		t.Fatalf("clear = %d %s", rec.Code, rec.Body)
+	}
+	m, body = read()
+	if _, ok := m["maxBytes"]; ok || m["maxFiles"] != float64(3) {
+		t.Fatalf("after clear: %s", body)
+	}
+}
+
+func TestPatchLimitBelowContentsFillsTheInbox(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	for _, n := range []string{"a.txt", "b.txt"} {
+		if rec := doReq(t, h, "PUT", "/receive/"+id+"/files/"+n, "", "x"); rec.Code != 201 {
+			t.Fatalf("put %s = %d %s", n, rec.Code, rec.Body)
+		}
+	}
+	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"maxFiles":1}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"full":true`) {
+		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
+	}
+	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if strings.Count(rec.Body.String(), `"relPath"`) != 2 && strings.Count(rec.Body.String(), "txt") < 2 {
+		t.Fatalf("files not intact: %s", rec.Body)
+	}
+	rec = doReq(t, h, "PUT", "/receive/"+id+"/files/c.txt", "", "x")
+	if rec.Code != 413 || !strings.Contains(rec.Body.String(), "receive-full") {
+		t.Fatalf("put after = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPatchLimitsRefusedOnAShareOrNegative(t *testing.T) {
+	h := newTestAPI(t)
+	plain := createShare(t, h, "plain")
+	before := doReq(t, h, "GET", "/api/shares/"+plain, testToken, "").Body.String()
+	for _, body := range []string{`{"maxBytes":5}`, `{"maxFiles":5}`} {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+plain, testToken, body); rec.Code != 400 {
+			t.Errorf("%s on share = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if after := doReq(t, h, "GET", "/api/shares/"+plain, testToken, "").Body.String(); after != before {
+		t.Errorf("share changed:\n%s\n%s", before, after)
+	}
+	id := createInbox(t, h, `{"name":"inbox","receive":true,"maxBytes":50}`)
+	for _, body := range []string{`{"maxFiles":-1}`, `{"maxBytes":-1,"maxFiles":2}`} {
+		if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 400 {
+			t.Errorf("%s = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if !strings.Contains(rec.Body.String(), `"maxBytes":50`) || strings.Contains(rec.Body.String(), `"maxFiles"`) {
+		t.Errorf("inbox changed: %s", rec.Body)
+	}
+}
+
+func TestPatchMaxFilesAboveTheBoundStoresTheBound(t *testing.T) {
+	h := newTestAPI(t)
+	id := createInbox(t, h, `{"name":"inbox","receive":true}`)
+	body := fmt.Sprintf(`{"maxFiles":%d}`, metadb.InboxMaxFiles+1)
+	if rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, body); rec.Code != 200 {
+		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
+	if !strings.Contains(rec.Body.String(), fmt.Sprintf(`"maxFiles":%d`, metadb.InboxMaxFiles)) {
+		t.Fatalf("read: %s", rec.Body)
 	}
 }

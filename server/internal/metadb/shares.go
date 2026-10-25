@@ -401,6 +401,10 @@ type UpdateOptions struct {
 	Closed         bool
 	SetNote        bool
 	Note           string
+	SetMaxBytes    bool
+	MaxBytes       int64 // 0 = no byte cap of its own
+	SetMaxFiles    bool
+	MaxFiles       int // 0 = the server's bound
 	SetNotify      bool
 	Notify         bool       // true = announce; stored inverted
 	SeenAt         *time.Time // kept only when later than the stored one
@@ -418,7 +422,7 @@ func (o UpdateOptions) Empty() bool { return !o.editsFields() && o.SeenAt == nil
 // own list, so an update carrying only those leaves modified_at alone.
 func (o UpdateOptions) editsFields() bool {
 	return o.SetPassword || o.SetExpiry || o.SetName || o.SetEntry || o.SetMedia || o.SetListing ||
-		o.SetClosed || o.SetNote || o.SetNotify || o.SetFolder
+		o.SetClosed || o.SetNote || o.SetMaxBytes || o.SetMaxFiles || o.SetNotify || o.SetFolder
 }
 
 // applyUpdate writes o onto the row inside tx. The opens-as CHECK constraint
@@ -473,6 +477,16 @@ func applyUpdate(tx *sql.Tx, id string, h shareHead, o UpdateOptions, now time.T
 	}
 	if o.SetNote {
 		if err := set("note", o.Note); err != nil {
+			return err
+		}
+	}
+	if o.SetMaxBytes {
+		if err := set("max_bytes", o.MaxBytes); err != nil {
+			return err
+		}
+	}
+	if o.SetMaxFiles {
+		if err := set("max_files", o.MaxFiles); err != nil {
 			return err
 		}
 	}
