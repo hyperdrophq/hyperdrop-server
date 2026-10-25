@@ -80,6 +80,10 @@ type Result struct {
 	// DeviceLinks counts the sign-in links swept a day after their mint.
 	DeviceLinks    int
 	DeviceLinksErr error
+	// WebSessions counts the web sessions swept past their idle or
+	// absolute limit.
+	WebSessions    int
+	WebSessionsErr error
 	OptimizeErr    error
 	BackedUp       bool
 	BackupErr      error
@@ -112,6 +116,7 @@ func (r Result) Lines() []string {
 	add(r.Empty, r.EmptyErr, "removed abandoned shares:", "empty sweep")
 	add(r.Changes, r.ChangesErr, "pruned journal rows:", "change journal")
 	add(r.DeviceLinks, r.DeviceLinksErr, "removed old links:", "device links")
+	add(r.WebSessions, r.WebSessionsErr, "removed expired sessions:", "web sessions")
 	if r.MissingFiles > 0 {
 		out = append(out, fmt.Sprintf("integrity: %d stored file(s) missing from disk", r.MissingFiles))
 	}
@@ -153,6 +158,7 @@ func (p *Pass) Run() Result {
 	r.Empty, r.EmptyErr = p.sweepEmpty(now)
 	r.Changes, r.ChangesErr = p.DB.PruneChanges(now.Add(-metadb.ChangesRetention))
 	r.DeviceLinks, r.DeviceLinksErr = p.DB.PruneDeviceLinks(now.Add(-DeviceLinkMaxAge))
+	r.WebSessions, r.WebSessionsErr = p.DB.PruneWebSessions(now)
 	r.OptimizeErr = p.DB.Optimize()
 	if p.DataDir != "" {
 		r.BackedUp, r.BackupErr = p.backup(now)

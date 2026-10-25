@@ -23,13 +23,14 @@ var pureCore = map[string]bool{
 	"hyperdrop/core/pushseal":        true,
 	"hyperdrop/core/uniquename":      true,
 	"hyperdrop/core/sharenamerule":   true,
+	"hyperdrop/core/webbundle":       true,
 }
 
 // What a pure package may import beyond other pure core packages. Crypto is
 // I/O-free; crypto/rand reads the kernel's generator, which is not a file,
 // network or process, so it is allowed too.
 var pureStd = map[string]bool{
-	"crypto/ecdh": true, "crypto/hpke": true, "crypto/rand": true, "encoding/base64": true,
+	"bytes": true, "io": true, "crypto/ecdh": true, "crypto/ed25519": true, "crypto/hpke": true, "crypto/rand": true, "encoding/base64": true,
 	"crypto/sha256": true, "encoding/hex": true, "encoding/json": true, "errors": true, "fmt": true,
 	"slices": true, "sort": true, "strconv": true, "strings": true, "time": true, "unicode": true,
 	"unicode/utf8": true,

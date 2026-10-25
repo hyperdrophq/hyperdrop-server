@@ -132,8 +132,11 @@ type Facts struct {
 
 // Checker is the daily check and the state behind it.
 type Checker struct {
-	cfg       Config
-	mu        sync.Mutex
+	cfg Config
+	mu  sync.Mutex
+	// installMu serializes the pending check with the install it guards, so
+	// two callers never both stage a release.
+	installMu sync.Mutex
 	manifest  *releasemanifest.Manifest
 	checkedAt time.Time
 	nudge     chan struct{}
@@ -150,7 +153,7 @@ func New(cfg Config) *Checker {
 	if cfg.HTTP != nil {
 		hc = *cfg.HTTP
 	}
-	hc.CheckRedirect = sameOrigin(cfg.Base)
+	hc.CheckRedirect = SameOrigin(cfg.Base)
 	cfg.HTTP = &hc
 	if cfg.CanStage == nil {
 		cfg.CanStage = func() bool { return false }
@@ -187,10 +190,11 @@ func ParseBase(raw string) (string, error) {
 	return u.String(), nil
 }
 
-// sameOrigin refuses a redirect that leaves the base's scheme and host: the
-// manifest is unsigned, so a hop to plain http or to another host could
-// invent a release, its date and the reminders that follow from them.
-func sameOrigin(base string) func(*http.Request, []*http.Request) error {
+// SameOrigin is a CheckRedirect that refuses a redirect leaving the base's
+// scheme and host: a release manifest is unsigned, so a hop to plain http or
+// to another host could invent a release, its date and the reminders that
+// follow from them.
+func SameOrigin(base string) func(*http.Request, []*http.Request) error {
 	b, err := url.Parse(base)
 	return func(req *http.Request, via []*http.Request) error {
 		if err != nil || req.URL.Scheme != b.Scheme || req.URL.Host != b.Host {
@@ -377,18 +381,65 @@ func (c *Checker) Check(ctx context.Context) error {
 	if c.cfg.Base == "" {
 		return nil
 	}
+	m, err := c.fetchManifest(ctx)
+	if err != nil {
+		return err
+	}
+	return c.maybeInstall(ctx, m)
+}
+
+// fetchManifest reads and parses the server manifest and remembers it for
+// Facts.
+func (c *Checker) fetchManifest(ctx context.Context) (releasemanifest.Manifest, error) {
 	body, err := c.get(ctx, c.cfg.Base+"releases.json", maxManifest)
 	if err != nil {
-		return fmt.Errorf("reading the server releases at %s: %w", c.cfg.Base, err)
+		return releasemanifest.Manifest{}, fmt.Errorf("reading the server releases at %s: %w", c.cfg.Base, err)
 	}
 	m, err := releasemanifest.Parse(body)
 	if err != nil {
-		return err
+		return releasemanifest.Manifest{}, err
 	}
 	c.mu.Lock()
 	c.manifest, c.checkedAt = &m, c.cfg.Now()
 	c.mu.Unlock()
-	return c.maybeInstall(ctx, m)
+	return m, nil
+}
+
+// ErrUnsupported is InstallLatest on a box that cannot install a release
+// itself; the error's text is the reason.
+var ErrUnsupported = errors.New("this server cannot install a release itself")
+
+// ErrPending is InstallLatest while a staged release still waits for the
+// installer.
+var ErrPending = errors.New("a release is already staged and waiting for the installer")
+
+// InstallLatest is an administrator's update now: it reads the manifest and
+// installs the newest release through the same download, verification and
+// staging as the daily check, whether or not automatic updates are on. It
+// answers the version it staged, or "" when the box already runs the newest.
+// A box that cannot install on its own answers ErrUnsupported.
+func (c *Checker) InstallLatest(ctx context.Context) (string, error) {
+	c.Settle()
+	if why := c.Unsupported(); why != "" {
+		return "", fmt.Errorf("%w: %s", ErrUnsupported, why)
+	}
+	m, err := c.fetchManifest(ctx)
+	if err != nil {
+		return "", err
+	}
+	r, ok := m.Newest()
+	if !ok || !releasemanifest.Less(c.cfg.Version, r.Version) {
+		return "", nil
+	}
+	c.installMu.Lock()
+	defer c.installMu.Unlock()
+	if c.pending() {
+		return "", ErrPending
+	}
+	if err := c.install(ctx, r); err != nil {
+		return "", err
+	}
+	return r.Version, nil
 }
 
 func (c *Checker) maybeInstall(ctx context.Context, m releasemanifest.Manifest) error {
@@ -397,7 +448,12 @@ func (c *Checker) maybeInstall(ctx context.Context, m releasemanifest.Manifest) 
 		c.forget(keyRetrying)
 		return nil
 	}
-	if c.state(r.Version) != updatenotice.On || c.pending() {
+	if c.state(r.Version) != updatenotice.On {
+		return nil
+	}
+	c.installMu.Lock()
+	defer c.installMu.Unlock()
+	if c.pending() {
 		return nil
 	}
 	err := c.install(ctx, r)

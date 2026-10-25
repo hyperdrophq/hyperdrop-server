@@ -20,6 +20,8 @@ type serverSettingsOut struct {
 	Failed          *selfupdate.Failure   `json:"failed,omitempty"`
 	LastAutoUpdate  *selfupdate.Done      `json:"lastAutoUpdate,omitempty"`
 	Notices         []updatenotice.Notice `json:"notices,omitempty"`
+	// WebApp is the web client's switch and bundle (webswitch.go).
+	WebApp webAppOut `json:"webApp"`
 }
 
 func wireTime(t time.Time) *time.Time {
@@ -47,23 +49,34 @@ func settingsOut(f selfupdate.Facts) serverSettingsOut {
 	return out
 }
 
-func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, settingsOut(h.updates.Facts()))
+// settings is the GET document.
+func (h *handler) settings() serverSettingsOut {
+	out := settingsOut(h.updates.Facts())
+	out.WebApp = h.webAppSettings()
+	return out
 }
 
-// patchServerSettings turns automatic updates on or off. The admin's bearer
-// is enough: the box can only ever install a release its own binary
-// verifies, and every admin surface shows the switch's state.
+func (h *handler) serverSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.settings())
+}
+
+// patchServerSettings turns automatic updates, the web client, or both, on
+// or off; at least one is named. The admin's bearer is enough: the box can
+// only ever install a release its own binary verifies, and every admin
+// surface shows each switch's state. Automatic updates are refused where
+// the box cannot install on its own (Unsupported), before either switch
+// moves; the web client switches on every box.
 func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoUpdate *bool `json:"autoUpdate"`
+		WebApp     *bool `json:"webApp"`
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err == nil {
 		err = decodeRequest(body, &in)
 	}
-	if err != nil || in.AutoUpdate == nil {
-		msg := `expected {"autoUpdate": true or false}`
+	if err != nil || (in.AutoUpdate == nil && in.WebApp == nil) {
+		msg := `expected {"autoUpdate": true or false, "webApp": true or false}, at least one of them`
 		if err != nil {
 			if named := badJSONMessage(err); named != "invalid JSON" {
 				msg = named
@@ -72,13 +85,21 @@ func (h *handler) patchServerSettings(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", msg)
 		return
 	}
-	if why := h.updates.Unsupported(); why != "" {
-		writeErrorCode(w, http.StatusConflict, "self-update-unavailable", why)
-		return
+	if in.AutoUpdate != nil {
+		if why := h.updates.Unsupported(); why != "" {
+			writeErrorCode(w, http.StatusConflict, "self-update-unavailable", why)
+			return
+		}
+		if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
-	if err := h.updates.SetAuto(*in.AutoUpdate); err != nil {
-		writeRefusal(w, err)
-		return
+	if in.WebApp != nil {
+		if err := h.setWebSwitch(*in.WebApp); err != nil {
+			writeRefusal(w, err)
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, settingsOut(h.updates.Facts()))
+	writeJSON(w, http.StatusOK, h.settings())
 }

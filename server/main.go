@@ -62,9 +62,10 @@ import (
 	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/updatesig"
+	"hyperdrop/server/internal/webapp"
 )
 
-const version = "1.1.1"
+const version = "1.2.0"
 
 // official is "true" in the binaries HyperDrop's own build scripts make
 // (-ldflags "-X main.official=true"). A build without it, such as a fork or
@@ -779,6 +780,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	wc, err := resolveWeb(os.LookupEnv, bc.AllowPrivate)
+	if err != nil {
+		log.Fatal(err)
+	}
 	publicIP := bc.PublicIP
 	httpAddr := bc.HTTPAddr
 	if len(bc.TrustedProxies) > 0 {
@@ -983,6 +988,26 @@ func main() {
 		}
 		releases = parsed
 	}
+	// The web client's installs under the data directory, and the fetch that
+	// keeps them current from the web release manifest. A store that cannot
+	// be opened leaves /app saying the web version is not installed rather
+	// than keeping the shares offline, and the settings say why.
+	if wc.BaseErr != nil {
+		log.Printf("%v; this server will not fetch the web version", wc.BaseErr)
+	}
+	var webFetcher *webapp.Fetcher
+	webFailed := ""
+	web, err := webapp.Open(dataDir, wc.Keys, version)
+	if err != nil {
+		log.Printf("the web version is unavailable: %v", err)
+		web, webFailed = nil, err.Error()
+	} else {
+		if wc.DevDir != "" {
+			log.Printf("serving the web version unsigned from %s (HYPERDROP_WEB_DEV_DIR)", wc.DevDir)
+			web.UseDevDir(wc.DevDir)
+		}
+		webFetcher = webapp.NewFetcher(web, wc.Base, nil)
+	}
 	mux := api.NewServer(api.Backend{DB: db, FS: store, Roots: roots}, version, dom, updater, api.Deployment{
 		DataDir:      dataDir,
 		MissingFiles: missingFiles,
@@ -1010,7 +1035,13 @@ func main() {
 		PushRelay:      pushRelay,
 		Releases:       releases,
 		Official:       official == "true",
+		Web:            web,
+		WebFailed:      webFailed,
+		WebFetcher:     webFetcher,
 	})
+	if webFetcher != nil {
+		webFetcher.Start(ctx)
+	}
 	pass.Alive = mux.PreparingReportedSince
 	watchSelfUpdateSwitch(ctx, mux.RereadSelfUpdate)
 	startHousekeeping()

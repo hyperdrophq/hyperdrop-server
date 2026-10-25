@@ -18,8 +18,10 @@ import (
 	"hyperdrop/server/internal/shareid"
 )
 
-// Token is one device's bearer credential. The raw token is never stored,
-// only its SHA-256.
+// Token is one device's bearer credential, or a browser's web session
+// (Kind TokenKindWeb, websessions.go). The raw value is never stored, only
+// its hash: a device token's SHA-256 (TokenHash), a web session's
+// WebSessionHash.
 type Token struct {
 	ID             string
 	SHA256         string
@@ -29,6 +31,17 @@ type Token struct {
 	ClientVersion  string
 	ClientPlatform string
 	ViaToken       string // the id of the token that approved this one; "" when none or gone
+	// Kind is TokenKindWeb for a web session and "" for a device token. The
+	// five fields after it are a web session's and zero on a device token.
+	Kind          string
+	IdleUntil     time.Time // the session ends at this instant unless used
+	ExpiresAt     time.Time // the session ends at this instant whatever its use
+	ElevatedUntil time.Time // admin changes are allowed until this instant; zero = never
+	Keep          bool      // kept on the signer's own computer: 30 days, sliding
+	// Slid is set on the Token UserByWebSession answers when that lookup
+	// moved a kept session's limits, so the caller re-sets the cookie's
+	// lifetime with them; it is never stored.
+	Slid bool
 }
 
 // User is one account and everything it owns except its shares.
@@ -124,6 +137,56 @@ const userCols = `username, password_hash, role, created_at, disabled, account_e
 // tokensOf is the rest of scanUser's token query, after the columns.
 const tokensOf = ` FROM tokens WHERE username = ? ORDER BY created_at, id` // #nosec G101 -- a SQL fragment naming the tokens table
 
+// tokenCols are the token columns scanUser reads, in scanToken's order.
+var tokenCols = []string{"id", "sha256", "label", "created_at", "last_used_at", "client_version", "client_platform",
+	"via_token", "kind", "idle_until", "expires_at", "elevated_until", "keep"}
+
+// asIsTokenCols is tokenCols for a volume opened as is, which may predate the
+// additive columns only the serving open adds: each one the volume lacks
+// reads as NULL, so its tokens read as device tokens with no approver.
+func asIsTokenCols(tx *sql.Tx) (string, error) {
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info('tokens')`)
+	if err != nil {
+		return "", err
+	}
+	have, err := scanStrings(rows)
+	if err != nil {
+		return "", err
+	}
+	cols := make([]string, len(tokenCols))
+	for i, c := range tokenCols {
+		cols[i] = c
+		if !slices.Contains(have, c) {
+			cols[i] = "NULL"
+		}
+	}
+	return strings.Join(cols, ", "), nil
+}
+
+// scanToken reads one row of scanUser's token query.
+func scanToken(rows *sql.Rows) (Token, error) {
+	var tok Token
+	var c int64
+	var lu, idle, expires, elevated, keep sql.NullInt64
+	var via, kind sql.NullString
+	if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform, &via,
+		&kind, &idle, &expires, &elevated, &keep); err != nil {
+		return Token{}, err
+	}
+	tok.ViaToken, tok.Kind = via.String, kind.String
+	tok.CreatedAt = fromNS(c)
+	for _, f := range []struct {
+		v  sql.NullInt64
+		to *time.Time
+	}{{lu, &tok.LastUsedAt}, {idle, &tok.IdleUntil}, {expires, &tok.ExpiresAt}, {elevated, &tok.ElevatedUntil}} {
+		if f.v.Valid {
+			*f.to = fromNS(f.v.Int64)
+		}
+	}
+	tok.Keep = keep.Int64 == 1
+	return tok, nil
+}
+
 // scanUser reads one users row and its child rows. Runs inside the caller's tx.
 func scanUser(tx *sql.Tx, name string) (User, error) {
 	var u User
@@ -150,28 +213,23 @@ func scanUser(tx *sql.Tx, name string) (User, error) {
 	if u.SourceRoots, err = scanStrings(rows); err != nil {
 		return User{}, err
 	}
-	rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, via_token`+tokensOf, name)
-	if err != nil && strings.Contains(err.Error(), "no such column: via_token") {
-		// A volume opened as is may predate via_token, which only the
-		// serving open adds; its tokens then have no approver. The serving
-		// path never meets this, so it pays for no schema probe.
-		rows, err = tx.Query(`SELECT id, sha256, label, created_at, last_used_at, client_version, client_platform, NULL`+tokensOf, name)
+	rows, err = tx.Query(`SELECT `+strings.Join(tokenCols, ", ")+tokensOf, name)
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		// A volume opened as is may predate the additive token columns
+		// (asIsTokenCols). The serving path never meets this, so it pays
+		// for no schema probe.
+		var cols string
+		if cols, err = asIsTokenCols(tx); err == nil {
+			rows, err = tx.Query(`SELECT `+cols+tokensOf, name)
+		}
 	}
 	if err != nil {
 		return User{}, err
 	}
 	err = eachRow(rows, func() error {
-		var tok Token
-		var c int64
-		var lu sql.NullInt64
-		var via sql.NullString
-		if err := rows.Scan(&tok.ID, &tok.SHA256, &tok.Label, &c, &lu, &tok.ClientVersion, &tok.ClientPlatform, &via); err != nil {
+		tok, err := scanToken(rows)
+		if err != nil {
 			return err
-		}
-		tok.ViaToken = via.String
-		tok.CreatedAt = fromNS(c)
-		if lu.Valid {
-			tok.LastUsedAt = fromNS(lu.Int64)
 		}
 		u.Tokens = append(u.Tokens, tok)
 		return nil
@@ -634,6 +692,15 @@ func (db *DB) MintTokenCreatedAt(name, label string, createdAt time.Time) (raw s
 // second factor (if enrolled) accepts code. Login uses it so a password
 // change between Authenticate and the mint cannot be raced.
 func (db *DB) MintTokenIfPasswordIs(name, label, passwordHash, code string, now time.Time) (raw string, err error) {
+	return db.mintIfPasswordIs(name, passwordHash, code, now, func(tx *sql.Tx) (string, error) {
+		return insertToken(tx, name, label, now)
+	})
+}
+
+// mintIfPasswordIs runs mint inside the transaction that checks the
+// account's password hash is still passwordHash and its second factor (if
+// enrolled) accepts code, the guarded mint every sign-in shares.
+func (db *DB) mintIfPasswordIs(name, passwordHash, code string, now time.Time, mint func(tx *sql.Tx) (string, error)) (raw string, err error) {
 	err = db.write(func(tx *sql.Tx) error {
 		u, err := scanUser(tx, name)
 		if err != nil {
@@ -645,13 +712,15 @@ func (db *DB) MintTokenIfPasswordIs(name, label, passwordHash, code string, now 
 		if err := db.checkSecondFactor(tx, &u, code, now); err != nil {
 			return err
 		}
-		raw, err = insertToken(tx, name, label, now)
+		raw, err = mint(tx)
 		return err
 	})
 	return
 }
 
-// UserByToken resolves a bearer token. The token's last-used stamp moves at
+// UserByToken resolves a bearer token, never a web session: a web row holds
+// a different hash of its value (WebSessionHash), and a row of kind 'web' is
+// refused whatever it holds. The token's last-used stamp moves at
 // most once an hour, so a busy client does not write on every request. The
 // token row and the user are read together in one transaction. client is
 // this request's X-HyperDrop-Client header, parsed; a non-empty value that
@@ -663,7 +732,7 @@ func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	var storedVersion string
 	err := db.read(func(tx *sql.Tx) error {
 		var name string
-		if err := tx.QueryRow(`SELECT username, last_used_at, client_version FROM tokens WHERE sha256 = ?`, h).
+		if err := tx.QueryRow(`SELECT username, last_used_at, client_version FROM tokens WHERE sha256 = ? AND kind IS NOT ?`, h, TokenKindWeb).
 			Scan(&name, &lastUsed, &storedVersion); err != nil {
 			return err
 		}
@@ -681,38 +750,76 @@ func (db *DB) UserByToken(raw string, client ClientInfo) (User, error) {
 	if !u.Active(now) {
 		return User{}, ErrInactive
 	}
-	stampUse := !lastUsed.Valid || now.Sub(fromNS(lastUsed.Int64)) > lastUsedGranularity
-	newClient := !client.Empty() && client.Version != storedVersion
-	stamp := toNS(secs(now))
-	if stampUse || newClient {
-		// Best-effort bookkeeping, both columns in one write transaction.
-		_ = db.write(func(tx *sql.Tx) error {
-			if stampUse {
-				if _, err := tx.Exec(`UPDATE tokens SET last_used_at = ? WHERE sha256 = ?`, stamp, h); err != nil {
-					return err
-				}
-			}
-			if newClient {
-				if _, err := tx.Exec(`UPDATE tokens SET client_version = ?, client_platform = ? WHERE sha256 = ?`,
-					client.Version, client.Platform, h); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
+	use := useAt(now, lastUsed, storedVersion, client)
+	if use.due() {
+		// Best-effort bookkeeping, in one write transaction.
+		_ = db.write(func(tx *sql.Tx) error { return use.record(tx, h) })
 	}
-	for i := range u.Tokens {
-		if u.Tokens[i].SHA256 != h {
-			continue
-		}
-		if stampUse {
-			u.Tokens[i].LastUsedAt = fromNS(stamp)
-		}
-		if newClient {
-			u.Tokens[i].ClientVersion, u.Tokens[i].ClientPlatform = client.Version, client.Platform
-		}
-	}
+	patchToken(&u, h, use.apply)
 	return u, nil
+}
+
+// tokenUse is what a lookup records of a token's use, UserByToken's and
+// UserByWebSession's alike: the last-used stamp, moved at most once per
+// lastUsedGranularity, and the client header when it names another version
+// than the row holds.
+type tokenUse struct {
+	stamp     bool
+	at        int64
+	newClient bool
+	client    ClientInfo
+}
+
+// useAt is the use a lookup at now records of a row last used at lastUsed
+// from storedVersion, by a request that named client.
+func useAt(now time.Time, lastUsed sql.NullInt64, storedVersion string, client ClientInfo) tokenUse {
+	return tokenUse{
+		stamp:     !lastUsed.Valid || now.Sub(fromNS(lastUsed.Int64)) > lastUsedGranularity,
+		at:        toNS(secs(now)),
+		newClient: !client.Empty() && client.Version != storedVersion,
+		client:    client,
+	}
+}
+
+// due reports whether the use has anything to write.
+func (t tokenUse) due() bool { return t.stamp || t.newClient }
+
+// record writes the use onto the row whose hash is hash. Runs inside tx.
+func (t tokenUse) record(tx *sql.Tx, hash string) error {
+	if t.stamp {
+		if _, err := tx.Exec(`UPDATE tokens SET last_used_at = ? WHERE sha256 = ?`, t.at, hash); err != nil {
+			return err
+		}
+	}
+	if t.newClient {
+		if _, err := tx.Exec(`UPDATE tokens SET client_version = ?, client_platform = ? WHERE sha256 = ?`,
+			t.client.Version, t.client.Platform, hash); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// apply is record on a row already read.
+func (t tokenUse) apply(tok *Token) {
+	if t.stamp {
+		tok.LastUsedAt = fromNS(t.at)
+	}
+	if t.newClient {
+		tok.ClientVersion, tok.ClientPlatform = t.client.Version, t.client.Platform
+	}
+}
+
+// patchToken runs change on u's token row whose hash is hash and answers
+// the row, zero when u holds none.
+func patchToken(u *User, hash string, change func(*Token)) Token {
+	for i := range u.Tokens {
+		if u.Tokens[i].SHA256 == hash {
+			change(&u.Tokens[i])
+			return u.Tokens[i]
+		}
+	}
+	return Token{}
 }
 
 // ErrNoSuchToken is a revoke naming no token of the account.
@@ -734,6 +841,37 @@ func (db *DB) RevokeToken(name, tokenID string) error {
 		}
 		return nil
 	})
+}
+
+// TokenLive reports whether tokenID is still one of account name's tokens
+// at now, and its kind: a device token while its row exists, a web session
+// while it is also inside its idle and absolute limits, and either only
+// while the account is active. One lookup by the tokens table's key; it
+// writes nothing.
+func (db *DB) TokenLive(name, tokenID string, now time.Time) (kind string, live bool, err error) {
+	err = db.read(func(tx *sql.Tx) error {
+		var idle, expires, accountExpires sql.NullInt64
+		var disabled bool
+		err := tx.QueryRow(`SELECT coalesce(t.kind, ''), t.idle_until, t.expires_at, u.disabled, u.account_expires_at
+			FROM tokens t JOIN users u ON u.username = t.username WHERE t.id = ? AND t.username = ?`, tokenID, name).
+			Scan(&kind, &idle, &expires, &disabled, &accountExpires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		u := User{Disabled: disabled, AccountExpiresAt: fromNSPtr(accountExpires)}
+		live = u.Active(now)
+		if kind == TokenKindWeb {
+			live = live && idle.Valid && expires.Valid && now.Before(fromNS(idle.Int64)) && now.Before(fromNS(expires.Int64))
+		}
+		return nil
+	})
+	if err != nil || !live {
+		return "", false, err
+	}
+	return kind, true, nil
 }
 
 // BcryptCost is the work factor of every password hash the server makes:

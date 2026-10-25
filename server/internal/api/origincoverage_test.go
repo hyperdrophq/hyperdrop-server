@@ -57,6 +57,8 @@ var routeOrigins = map[string]originClass{
 	"/":                            anyHost,
 	"/{$}":                         onApp,
 	"/join":                        onApp,
+	"/app":                         onApp,
+	"/app/{path...}":               onApp,
 	"/favicon.ico":                 anyHost,
 	"/icon.svg":                    anyHost,
 	"/card.png":                    anyHost,

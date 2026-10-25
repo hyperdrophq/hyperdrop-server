@@ -226,6 +226,18 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, rt fileRoute
 	}
 	noEmbed := rt.noEmbed && v.ownerNoEmbed && !(rt.siteExempt && v.Entry != "")
 	ownerFetch := h.bearerOwnsOnce(r, v)
+	if rt.allowBearer {
+		// A download ticket (the web client's single-use stand-in for a
+		// bearer on this origin) opens exactly what the owner's bearer does.
+		bearer := ownerFetch
+		var done, owns bool
+		ownerFetch = func() bool {
+			if !done {
+				owns, done = bearer() || h.ticketOwns(r, v), true
+			}
+			return owns
+		}
+	}
 	// An inbox is invisible on every public read. The ONE exception
 	// is its owner's own bearer fetch on the download route (Quick Look,
 	// `hyperdrop fetch`): that read is authenticated, not public, and without
@@ -410,6 +422,9 @@ func (h *handler) embeddedByOwnPage(r *http.Request) bool {
 // question the count answers is "is anyone pulling this right now", and no
 // token but the owner's is the owner. An admin's token unlocks no other
 // account's protected share, so it reaches only what any visitor reaches.
+// A web session is never an owner here: its value is no bearer token
+// (UserByToken never matches it), and these routes read no session cookie,
+// since the web client reads no bytes with one.
 func (h *handler) bearerOwns(r *http.Request, v shareView) bool {
 	tok := bearerToken(r)
 	if tok == "" {

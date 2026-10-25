@@ -21,6 +21,26 @@ const (
 	pwBlockFor   = 12 * time.Hour
 )
 
+// webAccountFailLimit is the wrong web sign-ins an account takes from every
+// address together within pwFailWindow before its web sign-in waits for
+// webAccountWait (webSignInKey). It is higher than an address's limit, and
+// its wait shorter than an address's block, because whoever spreads guesses
+// over addresses can make the owner wait as well; the installed apps' login
+// never reads it.
+const (
+	webAccountFailLimit = 20
+	webAccountWait      = pwFailWindow
+)
+
+// keyLimit is key's limit and block: the web sign-in's account counter's,
+// or every other key's.
+func keyLimit(key string) (limit int, block time.Duration) {
+	if isWebSignInKey(key) {
+		return webAccountFailLimit, webAccountWait
+	}
+	return pwFailLimit, pwBlockFor
+}
+
 // pwMaxKeys bounds the limiter's address keys. Past it a new address takes
 // the place of a sampled entry: the one carrying the fewest live failures,
 // or, when every sampled entry is blocked, the one whose block ends soonest,
@@ -32,10 +52,10 @@ const (
 // instead, and the map holds no more entries than the bound. pwPruneEvery is
 // how often stale entries are swept, whatever the map's size.
 //
-// An account's keys (totp:, account:) are not counted against the bound
-// and are never evicted: they are made only for an account the caller
-// proved the password of, or holds a token for, so there are at most as
-// many as there are accounts.
+// An account's keys (totp:, account:, web:) are not counted against the
+// bound and are never evicted: they are made only for an account the caller
+// proved the password of, holds a token for, or that exists (webSignInKey),
+// so there are at most as many as there are accounts.
 const (
 	pwMaxKeys    = 1 << 16
 	pwEvictProbe = 8
@@ -78,9 +98,9 @@ func newPWLimiter() *pwLimiter {
 }
 
 // isAccountKey reports whether key names an account (totpLoginKey,
-// stepUpAccountKey) rather than an address.
+// stepUpAccountKey, webSignInKey) rather than an address.
 func isAccountKey(key string) bool {
-	return strings.HasPrefix(key, "totp:") || strings.HasPrefix(key, "account:")
+	return strings.HasPrefix(key, "totp:") || strings.HasPrefix(key, "account:") || strings.HasPrefix(key, webAccountPrefix)
 }
 
 // entries is the map key lives in. Runs under l.mu.
@@ -146,7 +166,7 @@ func (l *pwLimiter) admit(now time.Time, keys ...string) (*pwAttempt, time.Time,
 		if !a.blockedUntil.IsZero() {
 			*a = pwAttempts{inFlight: a.inFlight} // the served block is over; start fresh
 		}
-		if a.live(now)+a.inFlight >= pwFailLimit {
+		if limit, _ := keyLimit(k); a.live(now)+a.inFlight >= limit {
 			return nil, now.Add(pwBusyRetry), false
 		}
 	}
@@ -203,6 +223,14 @@ func (l *pwLimiter) evictOne(now time.Time) bool {
 	return true
 }
 
+// blocked reports whether key is blocked at now.
+func (l *pwLimiter) blocked(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	a := l.entries(key)[key]
+	return a != nil && now.Before(a.blockedUntil)
+}
+
 // release returns one in-flight guess of key, dropping an entry left with
 // nothing to say. Runs under l.mu.
 func (l *pwLimiter) release(key string) {
@@ -256,8 +284,8 @@ func (a *pwAttempt) failed(target string) (time.Time, bool) {
 			}
 		}
 		e.failures = append(kept, pwFailure{at: a.now, target: target})
-		if len(e.failures) >= pwFailLimit && e.blockedUntil.IsZero() {
-			e.blockedUntil = a.now.Add(pwBlockFor)
+		if limit, block := keyLimit(k); len(e.failures) >= limit && e.blockedUntil.IsZero() {
+			e.blockedUntil = a.now.Add(block)
 		}
 		if a.now.Before(e.blockedUntil) && e.blockedUntil.After(until) {
 			until = e.blockedUntil

@@ -4,6 +4,8 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+
+	"hyperdrop/server/internal/webapp"
 )
 
 // The server's front page (/) and its join page (/join), one template. An
@@ -32,6 +34,8 @@ type joinPageData struct {
 	// because html/template replaces an href of an unknown scheme with a
 	// placeholder otherwise.
 	ServerLink template.URL
+	// The web client is served at /app (webState on), so both pages link it.
+	WebApp bool
 }
 
 func (h *handler) joinPage(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +48,7 @@ func (h *handler) joinPage(w http.ResponseWriter, r *http.Request) {
 		Join:       r.URL.Path == "/join",
 		Server:     server,
 		ServerLink: template.URL(serverJoinLink(server)), // #nosec G203 -- a fixed hyperdrop: prefix and a query-escaped origin
+		WebApp:     h.webState() == webapp.StateOn,
 	})
 }
 

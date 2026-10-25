@@ -42,7 +42,12 @@ CREATE TABLE tokens (                            -- device tokens; the raw token
   push_tag        TEXT,                          -- opaque to the server, echoed in each message; NULL reads as ''; ADDITIVE at stamp 1 (additive.go)
   push_muted      TEXT,                          -- comma-separated kinds this device does not want; NULL reads as ''; ADDITIVE at stamp 1 (additive.go)
   active_at       INTEGER,                       -- a computer's last reported console activity; NULL = none; ADDITIVE at stamp 1 (additive.go)
-  via_token       TEXT REFERENCES tokens(id) ON DELETE SET NULL  -- the token that approved this device's sign-in; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  via_token       TEXT REFERENCES tokens(id) ON DELETE SET NULL, -- the token that approved this device's sign-in; NULL = none; ADDITIVE at stamp 1 (additive.go)
+  kind            TEXT,                          -- 'web' = a browser's sign-in session (websessions.go); NULL = a device token; ADDITIVE at stamp 1 (additive.go)
+  idle_until      INTEGER,                       -- a web session ends at this instant unless used; NULL on a device token; ADDITIVE at stamp 1 (additive.go)
+  expires_at      INTEGER,                       -- a web session ends at this instant whatever its use; NULL on a device token; ADDITIVE at stamp 1 (additive.go)
+  elevated_until  INTEGER,                       -- a web session may make admin changes until this instant; NULL = never; ADDITIVE at stamp 1 (additive.go)
+  keep            INTEGER                        -- 1 = a web session kept on the signer's own computer, sliding; ADDITIVE at stamp 1 (additive.go)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tokens_push ON tokens(username) WHERE push_handle IS NOT NULL;  -- ADDITIVE at stamp 1 (additive.go)

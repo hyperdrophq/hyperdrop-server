@@ -1,6 +1,11 @@
 package api
 
-import "net/http"
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"unicode/utf8"
+)
 
 // A text share is one text file: the note the app or the CLI published. It
 // opens as that file, so it takes no entry, gallery or listing; it holds that
@@ -46,4 +51,70 @@ func textShareReplacing(v shareView, replaces string, replaceAll bool) bool {
 	}
 	_, ok := v.FileByPath(replaces)
 	return ok
+}
+
+// textReadMaxBytes is the largest note GET /api/shares/{id}/text answers:
+// the in-place edit limit every app holds (core/judge.TextEditMaxBytes,
+// 256 KiB), so a note the editor can open is a note this route reads.
+const textReadMaxBytes int64 = 256 * 1024
+
+// shareText answers GET /api/shares/{id}/text: the owner's text share's one
+// file as {"name","text"}, name being the file's relpath, so the web client's
+// note editor opens with the current words. The text is wrapped in JSON
+// rather than served as the file: on the app origin it is data the page
+// reads, never a document the browser renders. Owner only (anyone else, an
+// admin included, gets the 404 an unknown share gets); a share that is not
+// a text share is 409 not-text-share, a text share holding no file yet 404,
+// its file still uploading 409 file-pending, over textReadMaxBytes 413
+// text-too-large, and bytes that are not UTF-8 409 text-not-utf8.
+func (h *handler) shareText(w http.ResponseWriter, r *http.Request) {
+	v, _, ok := h.ownedShare(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !v.Text {
+		writeErrorCode(w, http.StatusConflict, "not-text-share", "this share is not a text share")
+		return
+	}
+	if len(v.Files) != 1 {
+		writeErrorCode(w, http.StatusNotFound, "not-found", "the text share holds no text yet")
+		return
+	}
+	f := v.Files[0]
+	if f.Pending {
+		writeErrorCode(w, http.StatusConflict, "file-pending", "the text is still uploading")
+		return
+	}
+	tooLarge := func() {
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, "text-too-large",
+			fmt.Sprintf("the text is over %d KiB", textReadMaxBytes/1024))
+	}
+	if f.Size > textReadMaxBytes {
+		tooLarge()
+		return
+	}
+	file, _, err := h.openEntry(v, f)
+	if err != nil {
+		writeErrorCode(w, http.StatusNotFound, "not-found", "the text share's file is missing")
+		return
+	}
+	defer file.Close()
+	b, err := io.ReadAll(io.LimitReader(file, textReadMaxBytes+1))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "reading the text failed")
+		return
+	}
+	if int64(len(b)) > textReadMaxBytes {
+		tooLarge()
+		return
+	}
+	if !utf8.Valid(b) {
+		writeErrorCode(w, http.StatusConflict, "text-not-utf8", "the text is not UTF-8")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Name string `json:"name"`
+		Text string `json:"text"`
+	}{f.Path, string(b)})
 }

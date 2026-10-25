@@ -33,12 +33,18 @@ import (
 	"hyperdrop/server/internal/sharefs"
 	"hyperdrop/server/internal/shareid"
 	"hyperdrop/server/internal/updatesig"
+	"hyperdrop/server/internal/webapp"
 )
 
 type handler struct {
 	// linkAddrs holds the address each claimed device link was claimed
 	// from, in memory only, for the minting desktop to show.
 	linkAddrs linkAddrBook
+	// tickets holds the download tickets the web client trades its session
+	// for, in memory only.
+	tickets ticketBook
+	// signIns holds the browsers' phone sign-in requests, in memory only.
+	signIns webSignIns
 	// db holds the rows, fs the bytes, roots the server folders a linked
 	// share may point at (nil disables linked shares).
 	db      *metadb.DB
@@ -104,6 +110,9 @@ type handler struct {
 	committing rangedCommits
 	// prep holds the senders' preparing reports on pending files (preparing.go).
 	prep *prepTracker
+	// webSwitchUnread is true while the web client's switch cannot be read
+	// (webOn), so the log says so once.
+	webSwitchUnread atomic.Bool
 }
 
 // Server is the api surface plus Drain, the shutdown hook: main calls it on
@@ -198,6 +207,16 @@ type Deployment struct {
 	// PushRelay is the relay notifications go through (ParsePushRelay's
 	// answer for HYPERDROP_PUSH_RELAY); "" turns push off.
 	PushRelay string
+	// Web is the web client's installs under DataDir, which /app serves;
+	// nil serves nothing and installs nothing.
+	Web *webapp.Store
+	// WebFailed is why Web could not be opened ("" when it was), which
+	// GET /api/server/settings reports as webApp.failed.
+	WebFailed string
+	// WebFetcher fetches the web client's bundle into Web from the web
+	// release manifest; nil when nothing fetches. Turning the web client on
+	// nudges it.
+	WebFetcher *webapp.Fetcher
 }
 
 // NewServer is New plus the install-side settings dep carries. It starts the
@@ -292,6 +311,24 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/device-link/claim", h.claimDeviceLink)
 	mux.HandleFunc("POST /api/auth/device-link/poll", h.pollDeviceLink)
 	mux.Handle("DELETE /api/auth/token", h.auth(h.logout))
+	// The web client's session (websession.go): the sign-in sets the
+	// session cookie, and the other three are for that session alone.
+	// Literal /elevate segment, no wildcard.
+	// Signing out answers whatever the switch and the bundle say, so a
+	// session can always end; the others refuse while the web client is
+	// not served (webServed).
+	mux.HandleFunc("POST /api/web/session", h.webServed(h.webSignIn))
+	mux.Handle("GET /api/web/session", h.webAuth(h.webServed(h.webSessionInfo)))
+	mux.HandleFunc("DELETE /api/web/session", h.webSignOut)
+	mux.Handle("POST /api/web/session/elevate", h.webAuth(h.webServed(h.webElevate)))
+	// Signing a browser in with a phone (phonesignin.go): the browser's two
+	// routes are unauthenticated and refuse while the web client is not
+	// served; the phone claims, approves and denies with its device token.
+	mux.HandleFunc("POST /api/web/phone-sign-in", h.webServed(h.createWebSignIn))
+	mux.HandleFunc("POST /api/web/phone-sign-in/poll", h.webServed(h.pollWebSignIn))
+	mux.Handle("POST /api/me/web-sign-ins/claim", h.auth(h.claimWebSignIn))
+	mux.Handle("POST /api/me/web-sign-ins/{id}/approve", h.auth(h.approveWebSignIn))
+	mux.Handle("POST /api/me/web-sign-ins/{id}/deny", h.auth(h.denyWebSignIn))
 	mux.Handle("GET /api/me", h.read(h.me))
 	// Device-token management, self-scope only: tokens never expire, so
 	// "sign out the lost laptop" must exist without nuking every device the
@@ -331,11 +368,18 @@ func (h *handler) routes() http.Handler {
 	// inside the handler (password + a second factor), because it grants root
 	// on the box and a bearer token alone must not.
 	mux.Handle("POST /api/server/update", h.admin(h.updateServer))
+	// The server fetches and stages its newest release itself (the web
+	// client has no binary to upload); the same step-up, in the body.
+	mux.Handle("POST /api/server/update/latest", h.admin(h.updateLatest))
 	// Whether the server updates itself, and the switch. The switch is a
 	// bearer-only admin write: the box only ever installs a release its own
 	// binary verifies.
 	mux.Handle("GET /api/server/settings", h.admin(h.serverSettings))
 	mux.Handle("PATCH /api/server/settings", h.admin(h.patchServerSettings))
+	// Installing the web client's bundle by hand (webswitch.go), for a box
+	// that cannot reach the web manifest: the archive is the body, verified
+	// against the web release keys like a fetched one.
+	mux.Handle("PUT /api/server/web", h.admin(h.installWebBundle))
 	mux.Handle("POST /api/shares", h.auth(h.createShare))
 	mux.Handle("GET /api/shares", h.read(h.listShares))
 	// A literal segment, so ServeMux prefers it over the {id} wildcard below
@@ -365,9 +409,11 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("GET /api/downloads", h.auth(h.shareDownloads))
 	mux.Handle("GET /api/shares/{id}/poster", h.auth(h.posterForOwner))
 	mux.Handle("GET /api/shares/{id}/thumbs/{slug}", h.auth(h.thumbForOwner))
+	mux.Handle("GET /api/shares/{id}/text", h.read(h.shareText))
 	mux.Handle("GET /api/shares/{id}/uploads/{path...}", h.auth(h.uploadStatus))
 	mux.Handle("PUT /api/shares/{id}/preparing/{path...}", h.auth(h.reportPreparing))
 	mux.Handle("PATCH /api/shares/{id}", h.auth(h.updateShare))
+	mux.Handle("POST /api/shares/{id}/download-ticket", h.auth(h.downloadTicket))
 	mux.Handle("DELETE /api/shares/{id}", h.auth(h.deleteShare))
 	// Live Shares (server/internal/liveshare): relay-only, nothing lands on disk.
 	mux.Handle("POST /api/live-share", h.auth(h.createLiveShare))
@@ -425,6 +471,12 @@ func (h *handler) routes() http.Handler {
 	// unknown path.
 	mux.HandleFunc("GET /{$}", compressText(h.joinPage))
 	mux.HandleFunc("GET /join", compressText(h.joinPage))
+	// The web client (internal/webapp): its installed bundle while the
+	// switch is on, and the server's own page saying why not otherwise.
+	// Pinned to the app origin with the other pages (isPagePath).
+	app := webapp.Handler(h.dep.Web, h.webState, h.webCSP)
+	mux.Handle("GET /app", app)
+	mux.Handle("GET /app/{path...}", app)
 	// The browser-facing fallback. The root pattern is least specific, so every
 	// route above keeps precedence while an unknown GET on either the free or
 	// custom domain gets a real page instead of net/http's plain-text default.
@@ -450,10 +502,16 @@ func noSniff(next http.Handler) http.Handler {
 	})
 }
 
-// userKey carries the authenticated user through the request context.
+// userKey carries the authenticated user through the request context,
+// tokenKey the caller's own token row (its device token, or its web
+// session), and adminRouteKey marks a request h.admin let through.
 type ctxKey int
 
-const userKey ctxKey = 0
+const (
+	userKey ctxKey = iota
+	tokenKey
+	adminRouteKey
+)
 
 // reqUser returns the authenticated user an auth-wrapped handler runs as.
 func reqUser(r *http.Request) metadb.User {
@@ -462,17 +520,56 @@ func reqUser(r *http.Request) metadb.User {
 }
 
 // auth refuses a client outside this server's version window (409, before
-// the token is looked up), resolves the bearer token to its user (401
-// unknown, 403 inactive, a 500 when the database cannot answer, which a
-// client must not read as a revoked token) and stores it in the request
-// context.
+// the token is looked up), resolves the caller to its user (401 unknown,
+// 403 inactive, a 500 when the database cannot answer, which a client must
+// not read as a revoked token) and stores the user and the caller's own
+// token row in the request context. A request with an Authorization header
+// is judged by its bearer token alone; one without is judged by its web
+// session cookie, when webCookieAccepted accepts the request, and is
+// otherwise unknown. A cookie caller is refused 401 web-session-refused,
+// before its session is looked up, on a route cookieRoutes does not class
+// cookieJSON, and every answer to it carries Cache-Control: no-store. While
+// the web client's switch is off every cookie caller is unknown. A
+// request the user made moves the session's idle limit; one marked
+// X-HyperDrop-Background: 1 (the change-feed watch, a poll) does not. When
+// that move slides a kept session (at most once a minute), the answer sets
+// the cookie again with a fresh 30-day Max-Age.
 func (h *handler) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client := metadb.ParseClientHeader(r.Header.Get("X-HyperDrop-Client"))
 		if h.refuseClientOutsideWindow(w, r, client.Version) {
 			return
 		}
-		u, err := h.db.UserByToken(bearerToken(r), client)
+		var u metadb.User
+		var tok metadb.Token
+		var err error
+		cookie, cookieErr := r.Cookie(webCookie)
+		switch {
+		case r.Header.Get("Authorization") != "":
+			raw := bearerToken(r)
+			if u, err = h.db.UserByToken(raw, client); err == nil {
+				tok = tokenNamed(u, metadb.TokenHash(raw))
+			}
+		case cookieErr == nil && h.webCookieAccepted(r):
+			w.Header().Set("Cache-Control", "no-store")
+			if cookieRoutes[r.Pattern] != cookieJSON {
+				writeErrorCode(w, http.StatusUnauthorized, "web-session-refused", "this route does not take the web client's session")
+				return
+			}
+			if !h.webOn() {
+				// Turning the switch off revokes every session, and one a
+				// sign-in minted after that revoke is refused here.
+				err = metadb.ErrBadCredentials
+				break
+			}
+			u, tok, err = h.db.UserByWebSession(cookie.Value, client, time.Now(), r.Header.Get("X-HyperDrop-Background") != "1")
+			if err == nil && tok.Slid {
+				// A kept session's cookie slides with its row.
+				setWebCookie(w, cookie.Value, true)
+			}
+		default:
+			err = metadb.ErrBadCredentials
+		}
 		switch {
 		case errors.Is(err, metadb.ErrBadCredentials):
 			writeError(w, http.StatusUnauthorized, "invalid or missing token")
@@ -481,18 +578,49 @@ func (h *handler) auth(next http.HandlerFunc) http.Handler {
 			writeRefusal(w, err)
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
+		ctx := context.WithValue(context.WithValue(r.Context(), userKey, u), tokenKey, tok)
+		next(w, r.WithContext(ctx))
 	})
 }
 
-// admin guards an /api route for the admin role.
+// tokenNamed is u's token row whose hash is hash, zero when none is.
+func tokenNamed(u metadb.User, hash string) metadb.Token {
+	for _, tok := range u.Tokens {
+		if tok.SHA256 == hash {
+			return tok
+		}
+	}
+	return metadb.Token{}
+}
+
+// admin guards an /api route for the admin role. A write (any method but
+// GET and HEAD) from a web session also needs the session elevated
+// (POST /api/web/session/elevate): 403 web-elevation-required otherwise,
+// a code of its own so a client tells it from a route's step-up
+// (step-up-required). A device token needs no elevation. The request goes
+// on marked adminRouteKey, so the route's own step-up asks an elevated
+// session the password alone (webElevated), unless the route names the
+// caller's own account ({name}): a change to the caller's own account asks
+// the code from every caller, as PATCH /api/me/password does. Account
+// names compare exactly, as the users table's key does.
 func (h *handler) admin(next http.HandlerFunc) http.Handler {
 	return h.auth(func(w http.ResponseWriter, r *http.Request) {
-		if !reqUser(r).IsAdmin() {
+		u := reqUser(r)
+		if !u.IsAdmin() {
 			writeError(w, http.StatusForbidden, "admin only")
 			return
 		}
-		next(w, r)
+		if tok := h.callerToken(r); r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			tok.Kind == metadb.TokenKindWeb && !tok.ElevatedUntil.After(time.Now()) {
+			writeErrorCode(w, http.StatusForbidden, "web-elevation-required",
+				"confirm your password to make admin changes from the web")
+			return
+		}
+		if r.PathValue("name") == u.Username {
+			next(w, r)
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), adminRouteKey, true)))
 	})
 }
 
@@ -548,6 +676,10 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	// og:url embeds it in every unfurl.
 	if d := h.advertisedDomain(); d != "" {
 		out["domain"] = d
+	}
+	// Whether /app serves the web client, so an app can offer to open it.
+	if h.webState() == webapp.StateOn {
+		out["web"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
 }

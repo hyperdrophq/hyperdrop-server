@@ -244,3 +244,87 @@ func TestADeviceLinkCodeNeedsItsServerIDAndSecret(t *testing.T) {
 		t.Fatalf("Decode without a secret = %v, want ErrInvalid", err)
 	}
 }
+
+func TestWebSignInCodeRoundTrip(t *testing.T) {
+	in := Credentials{Server: "https://share.example.com", ServerID: "srv-1", WebSignIn: "c2VjcmV0"}
+	code, err := Encode(in)
+	if err != nil || !strings.HasPrefix(code, WebSignInPrefix) {
+		t.Fatalf("Encode = %q, %v", code, err)
+	}
+	for _, form := range []string{code, Link(code), PageLink(in.Server, code), " " + code + "\n"} {
+		got, err := Decode(form)
+		if err != nil || got != in {
+			t.Fatalf("Decode(%q) = %+v, %v; want %+v", form, got, err, in)
+		}
+	}
+	p, err := DecodePrefill(code)
+	if err != nil || p != (Prefill{Server: in.Server, ServerID: "srv-1", WebSignIn: "c2VjcmV0"}) {
+		t.Fatalf("DecodePrefill = %+v, %v", p, err)
+	}
+	// A web sign-in code carries no account, password, invite or device
+	// link, whatever the caller hands Encode beside the secret.
+	for _, c := range []Credentials{
+		{Server: in.Server, WebSignIn: "x"},                                     // no serverID
+		{Server: in.Server, ServerID: "srv-1", WebSignIn: "x", User: "u"},       // an account
+		{Server: in.Server, ServerID: "srv-1", WebSignIn: "x", Password: "p"},   // a password
+		{Server: in.Server, ServerID: "srv-1", WebSignIn: "x", Token: "hd_i_x"}, // an invite
+		{Server: in.Server, ServerID: "srv-1", WebSignIn: "x", DeviceLink: "y"}, // a device link
+		{Server: "ftp://share.example.com", ServerID: "srv-1", WebSignIn: "x"},  // not http
+	} {
+		if _, err := Encode(c); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Encode(%+v) = %v, want ErrInvalid", c, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"no secret":   `{"s":"https://s.example","i":"srv"}`,
+		"no serverID": `{"s":"https://s.example","w":"x"}`,
+		"an account":  `{"s":"https://s.example","i":"srv","w":"x","u":"d"}`,
+	} {
+		raw := WebSignInPrefix + base64.RawURLEncoding.EncodeToString([]byte(body))
+		if _, err := Decode(raw); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: Decode = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// The server builds its hdweb1 codes without linking this package. This
+// fixture is the server's own output, pinned in
+// server/internal/api/phonesignin_test.go (TestWebSignInCodeFixture), so
+// the two spellings cannot drift apart.
+func TestServerWebSignInCodeDecodes(t *testing.T) {
+	const fixture = "hdweb1.eyJzIjoiaHR0cHM6Ly9zaGFyZS5leGFtcGxlLmNvbSIsImkiOiJzcnYtMSIsInciOiJjMlZqY21WMCJ9"
+	got, err := Decode(fixture)
+	want := Credentials{Server: "https://share.example.com", ServerID: "srv-1", WebSignIn: "c2VjcmV0"}
+	if err != nil || got != want {
+		t.Fatalf("Decode(server fixture) = %+v, %v; want %+v", got, err, want)
+	}
+	if code, err := Encode(want); err != nil || code != fixture {
+		t.Fatalf("Encode = %q, %v; want the server's %q", code, err, fixture)
+	}
+	src, err := os.ReadFile(filepath.Join("..", "..", "server", "internal", "api", "phonesignin_test.go"))
+	if err != nil {
+		t.Skip("server source not beside core:", err)
+	}
+	if !strings.Contains(string(src), `"`+fixture+`"`) {
+		t.Fatal("server/internal/api/phonesignin_test.go no longer pins this fixture")
+	}
+}
+
+// Every older code kind still decodes as it did, and none of them is read
+// as a web sign-in.
+func TestOlderCodesAreNotWebSignIns(t *testing.T) {
+	for _, c := range []Credentials{
+		{Server: "https://s.example", User: "u", Password: "p"},
+		{Server: "https://s.example", Token: "hd_i_x"},
+		{Server: "https://s.example", User: "u", ServerID: "srv", DeviceLink: "x"},
+	} {
+		code, err := Encode(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Decode(code)
+		if err != nil || got != c || got.WebSignIn != "" {
+			t.Fatalf("Decode(%q) = %+v, %v; want %+v", code, got, err, c)
+		}
+	}
+}

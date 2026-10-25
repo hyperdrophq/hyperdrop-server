@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"hyperdrop/server/internal/shareid"
 )
 
 const accessTTL = 12 * time.Hour
@@ -155,15 +157,50 @@ func (h *handler) cookieHonoured(r *http.Request) bool {
 
 func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id string, gen int) {
 	exp := time.Now().Add(accessTTL)
-	http.SetCookie(w, &http.Cookie{
-		Name: h.cookieName(id), Value: h.signAccess(id, gen, exp),
-		Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	c := h.accessCookie(r, id, h.signAccess(id, gen, exp))
+	c.Expires = exp
+	http.SetCookie(w, c)
+}
+
+// accessCookie is the hd_<id> cookie with the attributes every Set-Cookie
+// of it carries, its setting and its clearing alike: a browser clears a
+// cookie only when the clear names the same name, domain and path.
+func (h *handler) accessCookie(r *http.Request, id, value string) *http.Cookie {
+	return &http.Cookie{
+		Name: h.cookieName(id), Value: value,
+		Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: h.cookieSecure(r),
 		// The password is entered on the app origin but the files download
 		// from files.<domain>, so the cookie is scoped to the registrable
 		// domain and reaches both. Empty (host-only) when there is no split.
 		Domain: h.origins().CookieDomain(),
-	})
+	}
+}
+
+// maxAccessClears bounds the clearing lines one answer carries; a browser
+// holds fewer cookies than this for one domain.
+const maxAccessClears = 256
+
+// clearAccessCookies answers a clearing Set-Cookie for every share access
+// cookie (hd_<share id>) the request carries, so a browser signed out of
+// the web client keeps no protected share unlocked. Only names in the
+// access cookie's shape are cleared: hd_visitor and an inbox's hdv_<id>
+// grouping cookie are not keys to anything.
+func (h *handler) clearAccessCookies(w http.ResponseWriter, r *http.Request) {
+	seen := map[string]bool{}
+	for _, c := range r.Cookies() {
+		id, ok := strings.CutPrefix(c.Name, "hd_")
+		if !ok || !shareid.ValidID(id) || seen[id] {
+			continue
+		}
+		if len(seen) == maxAccessClears {
+			return
+		}
+		seen[id] = true
+		clear := h.accessCookie(r, id, "")
+		clear.MaxAge = -1
+		http.SetCookie(w, clear)
+	}
 }
 
 // cookieSecure reports whether a cookie set on this response is marked

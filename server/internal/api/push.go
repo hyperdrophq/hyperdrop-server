@@ -54,7 +54,7 @@ type pushRegistrationIn struct {
 // unregistered and the phone registers again. The handle is a capability and
 // is never answered.
 func (h *handler) getPush(w http.ResponseWriter, r *http.Request) {
-	reg, ok, err := h.db.PushOf(metadb.TokenHash(bearerToken(r)))
+	reg, ok, err := h.db.PushOf(h.callerToken(r).SHA256)
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -102,7 +102,7 @@ func (h *handler) putPush(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "invalid", "muted: up to 16 notification kinds")
 		return
 	}
-	err = h.db.SetPush(metadb.TokenHash(bearerToken(r)), metadb.PushRegistration{
+	err = h.db.SetPush(h.callerToken(r).SHA256, metadb.PushRegistration{
 		Relay: in.Relay, Handle: in.Handle, PublicKey: key, Tag: in.Tag, Muted: in.Muted})
 	switch {
 	case errors.Is(err, metadb.ErrBadPush):
@@ -119,7 +119,7 @@ func (h *handler) putPush(w http.ResponseWriter, r *http.Request) {
 
 // deletePush removes the calling device's registration.
 func (h *handler) deletePush(w http.ResponseWriter, r *http.Request) {
-	if err := h.db.ClearPush(metadb.TokenHash(bearerToken(r))); err != nil {
+	if err := h.db.ClearPush(h.callerToken(r).SHA256); err != nil {
 		writeRefusal(w, err)
 		return
 	}
@@ -144,7 +144,7 @@ func (h *handler) putActivity(w http.ResponseWriter, r *http.Request) {
 		t := time.Now().Add(-time.Duration(in.IdleSeconds) * time.Second)
 		at = &t
 	}
-	if err := h.db.SetConsoleActivity(metadb.TokenHash(bearerToken(r)), at); err != nil {
+	if err := h.db.SetConsoleActivity(h.callerToken(r).SHA256, at); err != nil {
 		writeRefusal(w, err)
 		return
 	}

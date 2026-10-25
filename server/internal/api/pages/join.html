@@ -89,6 +89,7 @@
     font-size: 16px;
     line-height: 1.55;
   }
+  .lead.web { margin: 22px 0 0; }
   ol.steps {
     list-style: none;
     counter-reset: step;
@@ -224,6 +225,9 @@
 {{else}}
   <h1>Files on this server are shared through the HyperDrop app</h1>
   <p class="lead">Read more at <a class="more" href="https://gethyperdrop.com" rel="noopener">gethyperdrop.com</a>.</p>
+{{end}}
+{{if .WebApp}}
+  <p class="lead web"><a class="more" href="/app/">Use HyperDrop in this browser</a></p>
 {{end}}
   <div class="brand">Powered by <strong><a class="brand-link" href="https://gethyperdrop.com" rel="noopener">HyperDrop</a></strong></div>
 </main>

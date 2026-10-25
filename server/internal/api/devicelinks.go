@@ -29,18 +29,14 @@ import (
 // it proves the password and code, and it is the owner's recovery path.
 var freshDeviceAge = 24 * time.Hour
 
-// callerToken is the calling token's own row, zero when the bearer names
-// none of the account's tokens. A route that judges the caller by its row
-// refuses a zero one (writeNoCallerToken) rather than reading its zero
-// sign-in time as a device signed in for centuries.
+// callerToken is the calling token's own row as auth found it, the device
+// token or the web session, zero when the request carries none of the
+// account's tokens. A route that judges the caller by its row refuses a
+// zero one (writeNoCallerToken) rather than reading its zero sign-in time as
+// a device signed in for centuries.
 func (h *handler) callerToken(r *http.Request) metadb.Token {
-	hash := metadb.TokenHash(bearerToken(r))
-	for _, tok := range reqUser(r).Tokens {
-		if tok.SHA256 == hash {
-			return tok
-		}
-	}
-	return metadb.Token{}
+	tok, _ := r.Context().Value(tokenKey).(metadb.Token)
+	return tok
 }
 
 // writeNoCallerToken answers a request whose bearer names none of the

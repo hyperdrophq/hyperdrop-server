@@ -115,10 +115,11 @@ func isPagePath(path string) bool {
 	// rule in originRouter never bites it.
 	// The front page and the invite's /join page are ours too: the join
 	// page reads a sign-in out of its fragment, which must never render
-	// where an uploaded page could be served as the same origin.
+	// where an uploaded page could be served as the same origin. /app is
+	// the web client, whose session cookie is host-only on the app origin.
 	return strings.HasPrefix(path, "/share/") || path == "/share" ||
 		strings.HasPrefix(path, "/unlock/") || strings.HasPrefix(path, "/receive/") ||
-		path == "/" || path == "/join"
+		path == "/" || path == "/join" || path == "/app" || strings.HasPrefix(path, "/app/")
 }
 
 // Misrouted reports whether a request for path arriving with this Host
@@ -134,10 +135,10 @@ func (o Origins) Misrouted(path, host string) (string, bool) {
 	}
 	// Only the two categories that matter are pinned. Everything else (the
 	// whole /api surface, /card.png) answers on any host, deliberately: the API
-	// is Bearer-authenticated and reads no cookie, so an uploaded page calling
-	// it has no more power than curl, while pinning it WOULD break the client
-	// dialling the bare IP before DNS resolves (post-install login, the LAN
-	// shortcut).
+	// is Bearer-authenticated, and reads the web session cookie only on the
+	// app host (webCookieAccepted), so an uploaded page calling it has no more
+	// power than curl, while pinning it WOULD break the client dialling the
+	// bare IP before DNS resolves (post-install login, the LAN shortcut).
 	var want string
 	switch {
 	case isPayloadPath(path):

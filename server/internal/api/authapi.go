@@ -82,49 +82,67 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, 64<<10, &req) {
 		return
 	}
-	if req.Username == "" || req.Password == "" {
-		writeError(w, http.StatusBadRequest, "username and password are required")
+	u, token, ok := h.signIn(w, r, att, req.Username, req.Password, writeLoginLockedOut, func(u metadb.User) (string, error) {
+		return h.db.MintTokenIfPasswordIs(u.Username, req.Label, u.PasswordHash, req.TOTP, now)
+	})
+	if !ok {
 		return
 	}
-	u, err := h.authenticate(r.Context(), req.Username, req.Password)
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
+}
+
+// signIn is every sign-in's check of a username and password, on the
+// attempt att the caller admitted on the login lockout: the bcrypt cap, the
+// password counted under the attempt's keys, the account's code key, and
+// mint, the guarded mint that checks the second factor in its own critical
+// section and answers the credential. A guess that locks the caller out is
+// answered by lockedOut. It answers the account and that credential, or
+// writes the refusal itself and reports false.
+func (h *handler) signIn(w http.ResponseWriter, r *http.Request, att *pwAttempt, username, password string,
+	lockedOut func(http.ResponseWriter, time.Time, time.Time), mint func(u metadb.User) (string, error)) (metadb.User, string, bool) {
+	if username == "" || password == "" {
+		writeError(w, http.StatusBadRequest, "username and password are required")
+		return metadb.User{}, "", false
+	}
+	u, err := h.authenticate(r.Context(), username, password)
 	switch {
 	case errors.Is(err, metadb.ErrBadCredentials):
-		if !lockedOutBy(w, att, loginTarget(req.Username), writeLoginLockedOut) {
+		if !lockedOutBy(w, att, loginTarget(username), lockedOut) {
 			writeRefusal(w, err)
 		}
-		return
+		return metadb.User{}, "", false
 	case err != nil:
 		writeAuthenticateError(w, r, err)
-		return
+		return metadb.User{}, "", false
 	}
 	// The code is guessed only by someone holding the password, so it also
 	// counts under the account, from every address: an account key that the
 	// password alone cannot reach keeps a stranger from locking the owner out.
 	if until, ok := att.extend(totpLoginKey(u.Username)); !ok {
-		writeLoginLockedOut(w, until, now)
-		return
+		lockedOut(w, until, att.now)
+		return metadb.User{}, "", false
 	}
 	// The guarded mint: a password change landing between the Authenticate
-	// above and this mint must invalidate the login, not hand out a token
-	// authorized by the replaced password. The second factor is checked in
-	// that same critical section, so its spend cannot be raced.
-	token, err := h.db.MintTokenIfPasswordIs(u.Username, req.Label, u.PasswordHash, req.TOTP, now)
+	// above and this mint must invalidate the sign-in, not hand out a
+	// credential authorized by the replaced password. The second factor is
+	// checked in that same critical section, so its spend cannot be raced.
+	raw, err := mint(u)
 	if err != nil {
 		// A wrong code counts exactly like a wrong password. A MISSING code
 		// is not counted: the caller has not guessed anything yet (this does
 		// tell them the password was right, as every 2FA prompt anywhere
 		// does).
-		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, writeLoginLockedOut) {
-			return
+		if errors.Is(err, metadb.ErrTOTPInvalid) && lockedOutBy(w, att, u.Username, lockedOut) {
+			return metadb.User{}, "", false
 		}
 		writeRefusal(w, err)
-		return
+		return metadb.User{}, "", false
 	}
-	// Cleared only once the WHOLE login succeeded. Clearing it on the
+	// Cleared only once the WHOLE sign-in succeeded. Clearing it on the
 	// password alone would let a caller holding a correct password reset the
 	// counter on every attempt and guess codes forever.
 	att.succeeded(u.Username)
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": h.toUserOut(u)})
+	return u, raw, true
 }
 
 // loginTarget is what a wrong sign-in is aimed at on the login lockout: the
@@ -276,8 +294,8 @@ func (h *handler) listMyTokens(w http.ResponseWriter, r *http.Request) {
 // to a password change, which signs out everything. Self-scope: the id is
 // looked up in the CALLER's own token list, so another user's id is simply
 // unknown here. Revoking the calling token is always allowed (it is a
-// logout); revoking another is refused while the caller is younger than
-// freshDeviceAge.
+// logout, and clears a web session's cookie); revoking another is refused
+// while the caller is younger than freshDeviceAge.
 func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	id := r.PathValue("id")
@@ -294,12 +312,18 @@ func (h *handler) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, err)
 		return
 	}
+	// A web session revoking its own row is signed out, so its cookie goes
+	// with it, as at DELETE /api/web/session.
+	if id == caller.ID && caller.Kind == metadb.TokenKindWeb {
+		clearWebCookie(w)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // changeOwnPassword sets a new password, which revokes every token the user
 // has, including the calling one, and returns a freshly minted replacement
-// so the calling device stays signed in.
+// so the calling device stays signed in: a token to a device, a new session
+// cookie to a web session.
 func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	u := reqUser(r)
 	var req struct {
@@ -345,13 +369,26 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": false})
 		return
 	}
+	caller := h.callerToken(r)
+	// A browser never holds a device token: a web session's replacement is
+	// a new web session of the same kind, label and sign-in time, set as the
+	// cookie, and the answer carries no token.
+	if caller.Kind == metadb.TokenKindWeb {
+		raw, err := h.db.SetPasswordMintingWebSession(u.Username, req.Password, caller.Label, caller.Keep, caller.CreatedAt, time.Now())
+		if err != nil {
+			writeRefusal(w, err)
+			return
+		}
+		setWebCookie(w, raw, caller.Keep)
+		writeJSON(w, http.StatusOK, map[string]any{"signedOutOthers": true})
+		return
+	}
 	// The replacement token keeps the calling device's label and sign-in
 	// time: the mint below is a continuation of this device's session, not a
 	// new anonymous one. A blank row in the token list defeats the list's
 	// purpose, and the device's age is what freshDeviceAge reads. A bearer
 	// naming no row has no sign-in time to keep, so its replacement is
 	// signed in now.
-	caller := h.callerToken(r)
 	signedIn := caller.CreatedAt
 	if signedIn.IsZero() {
 		signedIn = time.Now()

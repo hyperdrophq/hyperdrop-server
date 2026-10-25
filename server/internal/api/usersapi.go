@@ -232,6 +232,15 @@ func (h *handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "send either resetPassword or password, not both")
 		return
 	}
+	// A web session setting its own account's password here would sign
+	// itself out and receive an invite for that account: its own password
+	// changes through PATCH /api/me/password, which re-issues the cookie.
+	if (req.ResetPassword || req.Password != "") && name == reqUser(r).Username &&
+		h.callerToken(r).Kind == metadb.TokenKindWeb {
+		writeErrorCode(w, http.StatusForbidden, "use-change-password",
+			"change your own password in Account, Change password")
+		return
+	}
 	if req.Password != "" {
 		if err := checkChosenPassword(req.Password); err != nil {
 			writeRefusal(w, err)

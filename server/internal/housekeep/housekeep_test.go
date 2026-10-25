@@ -3,6 +3,7 @@ package housekeep
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -426,6 +427,23 @@ func TestAFreshPreparingReportKeepsAnEmptyShare(t *testing.T) {
 		t.Fatalf("a share nobody reports on survived: %+v", res)
 	}
 	gone(t, x, declared.ID)
+}
+
+func TestThePassPrunesExpiredWebSessions(t *testing.T) {
+	x := setup(t)
+	if _, err := x.db.MintWebSession("alice", "Web browser · Firefox on Linux", false, x.now); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.pass(x.now.Add(29 * time.Minute)); res.WebSessions != 0 || res.WebSessionsErr != nil {
+		t.Fatalf("within the idle limit: %+v", res)
+	}
+	res := x.pass(x.now.Add(31 * time.Minute))
+	if res.WebSessions != 1 || res.WebSessionsErr != nil {
+		t.Fatalf("past the idle limit: %+v", res)
+	}
+	if !slices.ContainsFunc(res.Lines(), func(l string) bool { return strings.Contains(l, "web sessions") && strings.Contains(l, "1") }) {
+		t.Fatalf("lines %q name no web session", res.Lines())
+	}
 }
 
 func TestThePassPrunesOldDeviceLinks(t *testing.T) {

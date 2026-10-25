@@ -63,13 +63,32 @@ func (h *handler) requireCurrentPassword(w http.ResponseWriter, r *http.Request,
 // 403 step-up-required, a wrong one 401 wrong-password, a missing or wrong
 // code 401 totp-required or totp-invalid (all coded, so a client asks again
 // rather than giving up); a code, once accepted, cannot be replayed, and
-// wrong guesses count on the login lockout (stepUp).
+// wrong guesses count on the login lockout (stepUp). On an admin route, an
+// elevated web session (webElevated) is asked the password alone.
 func (h *handler) requireCurrentPasswordAndCode(w http.ResponseWriter, r *http.Request, password, code string) bool {
 	if password == "" {
 		writeStepUpRequired(w)
 		return false
 	}
-	return h.stepUp(w, r, password, code, true)
+	return h.stepUp(w, r, password, code, !h.webElevated(r))
+}
+
+// webElevated reports whether the request is on an admin route (h.admin
+// marked it adminRouteKey) from a web session elevated now
+// (POST /api/web/session/elevate). The elevation proved the account's
+// password and second factor within webElevateFor, so an admin route's own
+// step-up does not ask that session for a code again: one admin change
+// from the web never needs two codes. Every other route's step-up (the
+// caller's own password, its second factor, its recovery codes) asks the
+// code of every caller. The elevation itself always asks for the code
+// (webElevate calls stepUp directly), so it cannot extend itself on the
+// password alone.
+func (h *handler) webElevated(r *http.Request) bool {
+	if onAdmin, _ := r.Context().Value(adminRouteKey).(bool); !onAdmin {
+		return false
+	}
+	tok := h.callerToken(r)
+	return tok.Kind == metadb.TokenKindWeb && tok.ElevatedUntil.After(time.Now())
 }
 
 // stepUp checks the caller's own password and, with withCode, the second
@@ -123,8 +142,12 @@ func (h *handler) stepUp(w http.ResponseWriter, r *http.Request, password, code 
 // the same lockout keys as stepUp: a wrong code counts, a missing one is
 // 401 totp-required and counts nothing, and an accepted code cannot be
 // replayed. A right code clears nothing, so guesses spread around right
-// codes still add up.
+// codes still add up. On an admin route, an elevated web session
+// (webElevated) is not asked.
 func (h *handler) stepUpCode(w http.ResponseWriter, r *http.Request, code string) bool {
+	if h.webElevated(r) {
+		return true
+	}
 	u := reqUser(r)
 	now := time.Now()
 	att, until, ok := h.limits.login.admit(now, addrKey(clientIP(r)), stepUpAccountKey(u.Username))

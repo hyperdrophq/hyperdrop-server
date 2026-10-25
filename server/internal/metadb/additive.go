@@ -30,6 +30,11 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"tokens", "push_muted", "TEXT"},
 	{"tokens", "active_at", "INTEGER"},
 	{"tokens", "via_token", "TEXT REFERENCES tokens(id) ON DELETE SET NULL"},
+	{"tokens", "kind", "TEXT"},
+	{"tokens", "idle_until", "INTEGER"},
+	{"tokens", "expires_at", "INTEGER"},
+	{"tokens", "elevated_until", "INTEGER"},
+	{"tokens", "keep", "INTEGER"},
 	{"device_links", "stepped_up", "INTEGER"},
 }
 
