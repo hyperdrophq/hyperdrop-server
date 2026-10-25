@@ -401,6 +401,7 @@ func (h *handler) routes() http.Handler {
 	mux.Handle("DELETE /api/shares/{id}/folders/{path...}", h.auth(h.deleteFolder))
 	mux.Handle("POST /api/shares/{id}/batch", h.auth(h.uploadBatch))
 	mux.Handle("PUT /api/shares/{id}/poster", h.auth(h.setPoster))
+	mux.Handle("DELETE /api/shares/{id}/poster", h.auth(h.clearPoster))
 	// A media share's gallery sidecars. Neither is a file entry, so both
 	// carry their own size cap and neither touches the quota.
 	mux.Handle("POST /api/shares/{id}/thumbs", h.auth(h.setThumbBatch))

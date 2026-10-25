@@ -98,6 +98,7 @@ var cookieRoutes = map[string]cookieClass{
 	"DELETE /api/shares/{id}/folders/{path...}": cookieJSON,
 	"POST /api/shares/{id}/batch":               cookieJSON,
 	"PUT /api/shares/{id}/poster":               cookieJSON,
+	"DELETE /api/shares/{id}/poster":            cookieJSON,
 	"POST /api/shares/{id}/thumbs":              cookieJSON,
 	"PUT /api/shares/{id}/thumbs/{slug}":        cookieJSON,
 	"PUT /api/shares/{id}/gallery":              cookieJSON,

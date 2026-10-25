@@ -154,6 +154,22 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// clearPoster removes the share's link-preview image: DELETE
+// /api/shares/{id}/poster. Owner-scoped, and 204 whether or not a poster was
+// stored. The public card reads the file, so it falls back to its brand or
+// generic image at once.
+func (h *handler) clearPoster(w http.ResponseWriter, r *http.Request) {
+	v, _, ok := h.ownedShareMeta(w, r)
+	if !ok {
+		return
+	}
+	if err := h.fs.RemovePoster(v.ID); err != nil {
+		writeRefusal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // posterSourceSlug names the entry a poster set now is taken from: the
 // share's one entry when it holds exactly one, which is the only selection
 // a client makes a poster for. A share of several entries, or none, or a

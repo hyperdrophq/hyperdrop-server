@@ -60,3 +60,23 @@ func (f *FS) HasPoster(id string) bool {
 	fi, err := root.Stat(posterFileName)
 	return err == nil && fi.Size() > 0
 }
+
+// RemovePoster deletes the preview image and the note naming the entry it was
+// taken from. A share with no poster, or no directory, is not an error.
+func (f *FS) RemovePoster(id string) error {
+	defer f.lockPath(id, posterFileName)()
+	release := f.rlockShare(id)
+	defer release()
+	root, err := f.root(id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(posterFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return f.SetPosterSource(id, "")
+}

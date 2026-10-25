@@ -44,3 +44,25 @@ func TestPosterRoundTrip(t *testing.T) {
 		t.Fatal("a share with no directory has no poster")
 	}
 }
+
+func TestRemovePosterDeletesTheFileAndItsNote(t *testing.T) {
+	f := openTest(t)
+	if err := f.SetPoster(testID, jpegBytes(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetPosterSource(testID, "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemovePoster(testID); err != nil {
+		t.Fatal(err)
+	}
+	if f.HasPoster(testID) {
+		t.Fatal("HasPoster after remove")
+	}
+	if slug, err := f.PosterSource(testID); err != nil || slug != "" {
+		t.Fatalf("PosterSource = %q, %v", slug, err)
+	}
+	if err := f.RemovePoster(testID); err != nil {
+		t.Fatalf("second remove: %v", err)
+	}
+}

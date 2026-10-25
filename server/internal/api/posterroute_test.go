@@ -223,3 +223,46 @@ func TestAProtectedInboxCardRevealsNothingItReceived(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletePosterClearsTheCard(t *testing.T) {
+	h := newTestAPI(t)
+	id := createShare(t, h, "clip")
+	uploadGetSlug(t, h, id, "clip.mp4", "not really video")
+	if code := putPoster(t, h, id, posterJPEG(t, "jpeg")); code != http.StatusNoContent {
+		t.Fatalf("PUT poster = %d", code)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/poster", testToken, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE poster = %d %s", rec.Code, rec.Body)
+	}
+	rec := doReq(t, h, "GET", "/api/shares/"+id+"/poster", testToken, "")
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"not-found"`) {
+		t.Fatalf("GET poster = %d %s", rec.Code, rec.Body)
+	}
+	if rec := doReq(t, h, "GET", "/card/"+id+"/poster.jpg", "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("card poster = %d", rec.Code)
+	}
+	page := doReqUA(t, h, "/share/"+id, telegramUA)
+	if got := metaContent(page.Body.String(), "og:image"); strings.Contains(got, "poster.jpg") {
+		t.Fatalf("og:image = %q still the poster", got)
+	}
+}
+
+func TestDeletePosterIsIdempotentAndOwnerScoped(t *testing.T) {
+	h, um := newTestAPIWithUsers(t)
+	other := seedUser(t, um, "guest")
+	id := createShare(t, h, "clip")
+	for i := 0; i < 2; i++ {
+		if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/poster", testToken, ""); rec.Code != http.StatusNoContent {
+			t.Fatalf("DELETE without a poster = %d", rec.Code)
+		}
+	}
+	if code := putPoster(t, h, id, posterJPEG(t, "jpeg")); code != http.StatusNoContent {
+		t.Fatalf("PUT poster = %d", code)
+	}
+	if rec := doReq(t, h, "DELETE", "/api/shares/"+id+"/poster", other, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("foreign DELETE = %d, want 404", rec.Code)
+	}
+	if rec := doReq(t, h, "GET", "/api/shares/"+id+"/poster", testToken, ""); rec.Code != http.StatusOK {
+		t.Fatalf("the foreign DELETE removed the poster: %d", rec.Code)
+	}
+}

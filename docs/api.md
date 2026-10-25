@@ -813,6 +813,7 @@ them renders from the full-size files as square tiles in name order.
 | Call | Behaviour |
 |---|---|
 | `PUT /api/shares/{id}/poster` | Stores the share's poster: a raw JPEG body, at most 4 MiB → `204`. Empty or larger → `413` (no code); a body that does not decode as a JPEG → `400`, since the public card route serves it as `image/jpeg`. Stored while the share holds one entry, the poster records that entry, and the public card stops showing it once the entry is deleted or hidden. |
+| `DELETE /api/shares/{id}/poster` | Removes the poster → `204` whether or not one was stored; another account's share → `404`. The public card then answers `404` and `og:image` falls back to the brand or generic tile. |
 | `GET /api/shares/{id}/poster` | The poster as `image/jpeg` (`Cache-Control: private, max-age=3600`), for the owner's own thumbnails, protected shares included. None → `404 not-found`. |
 | `PUT /api/shares/{id}/thumbs/{slug}` | Stores one file's gallery tile: a raw JPEG, at most 512 KiB (`413 thumb-too-large`) → `204`. A slug the share does not hold → `404 not-found`; a body that is not a JPEG → `400`. |
 | `POST /api/shares/{id}/thumbs` | Many tiles in one request: a tar of `<slug>.jpg` entries (`zstd` accepted), at most 2,000 entries and 256 MiB. An entry over 512 KiB, naming a slug the share does not hold, or not a JPEG is skipped → `200 {"stored":N,"skipped":[names]}`. Past a cap → `413` and a broken stream → `400`, both of the same shape, `stored` counting the tiles already written. |
@@ -1629,6 +1630,7 @@ administrator.
 | `PUT /api/shares/{id}/gallery` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `POST /api/shares/{id}/download-ticket` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/downloads` | token | [Editing a share](#editing-a-share) |
+| `DELETE /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/thumbs/{slug}` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/text` | token | [Text shares](#text-shares) |
