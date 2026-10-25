@@ -36,13 +36,14 @@ const Header = "hyperdrop-web"
 const DevKeysEnv = "HYPERDROP_WEB_DEV_KEYS"
 
 // TrustedKeys are the web release keys' public halves, base64: the
-// signatures a server accepts for a bundle. It is empty until the first
-// release, when the owner's release key (made with
-// `hyperdrop-sign-server -web -genkey`, private half at
-// ~/.config/hyperdrop/release/web-release-ed25519.key) is added. A rotation
-// adds the new key and keeps the old one for at least a release. A
-// development key never belongs here; it is trusted only through DevKeysEnv.
-var TrustedKeys = []string{}
+// signatures a server accepts for a bundle. The owner's release key is made
+// with `hyperdrop-sign-server -web -genkey`, its private half at
+// ~/.config/hyperdrop/release/web-release-ed25519.key. A rotation adds the
+// new key and keeps the old one for at least a release. A development key
+// never belongs here; it is trusted only through DevKeysEnv.
+var TrustedKeys = []string{
+	"ZhR4KDPlsTTmc8VqgFOcB13EsJOcfW9YSE1X9ptSqqg=",
+}
 
 var (
 	// ErrMalformed reports an input that cannot be read one way: a bad
