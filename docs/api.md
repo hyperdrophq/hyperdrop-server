@@ -159,6 +159,59 @@ base58 characters.
 | `POST /api/auth/invite` `{"token","label"}` | No auth. Spends a one-time **invite** for a device token, answered exactly as login. An invite (`hd_i_` and 64 hex, stored as its SHA-256) is minted with every account an administrator creates and with every password an administrator sets, lives 7 days, and is cleared by any password change; an account holds one at a time. Unknown, spent or expired → `404 invite-invalid` (one answer for all three); an account with a confirmed second factor → `403 invite-needs-code`, and the invite is not spent; a suspended account → `403 account-disabled`. `token` missing → `400` (no code). |
 | `DELETE /api/auth/token` | Signs the calling token out → `204` (also when it is already gone). Its push registration goes with it. |
 
+### Web sessions
+
+The web client never holds a device token. It signs in to a **web session**, carried only in the
+cookie `__Host-hd_web` (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`, so it never
+reaches `files.<domain>`). A session's value is `hd_w_` followed by 64 hex characters; the server
+stores a domain-separated hash of it (SHA-256 of `hyperdrop-web-session` and a newline before the
+value), so it never works as a bearer token. A session is a row of the account's token list,
+labelled `Web browser · <browser> on <system>`, revocable there and ended by a password change
+like any device. A **public** session (the default) is a browser-session cookie that ends 30
+minutes after its last use or 12 hours after sign-in, whichever comes first; a **kept** one
+(`keep`, "this is my computer") lives 30 days after its last use, its cookie with
+`Max-Age=2592000`. A request marked `X-HyperDrop-Background: 1` does not count as a use. A use
+moves a session's deadlines at most once a minute; when it moves a kept one's, the answer sets the
+cookie again with a fresh `Max-Age=2592000`. Every `Set-Cookie` of the session cookie, a clear
+(`Max-Age=0`) included, carries all of `HttpOnly; Secure; SameSite=Strict; Path=/`: a browser
+ignores a clear of a `__Host-` cookie without `Secure`.
+
+A request **without** an `Authorization` header is judged by the cookie only when it arrived on the
+app host (any host when the server has no domain), carries `X-HyperDrop-Client: <contract> web`,
+its `Origin`, when present, is the app origin, and its `Sec-Fetch-Site`, when present, is
+`same-origin`; otherwise it is `401` like a missing token. A request with an `Authorization` header
+is judged by its bearer token alone.
+
+A web session takes only the routes that answer JSON a browser may hold. A route that answers file
+bytes or other non-JSON content on the app origin (`GET /api/sources/file`, the owner's poster and
+tile reads, `GET /api/admin/log`), and a route that mints or answers a bearer token or exists for
+installed apps alone (the device links, a phone's claim, approval and denial of a browser's
+sign-in, push registration, console activity, `DELETE
+/api/auth/token`, `POST /api/server/update`, `PUT /api/server/web`, the Live Share routes, `GET /api/local-addresses`),
+answers a web session `401 web-session-refused` before the session is looked up, so the refusal
+does not count as a use. Every answer to a web session carries `Cache-Control: no-store`. An admin
+**write** (any method but `GET` and `HEAD` on an admin route) from a web session needs the session
+elevated (`POST /api/web/session/elevate`, below): `403 web-elevation-required` otherwise, a code
+of its own, distinct from a route's [step-up](#step-up) (`step-up-required`). A route that asks for
+`currentPassword` still asks for it, and checks it, but on **admin routes** an elevated session is
+not asked for the second-factor code (the elevation proved it within the last 10 minutes), so one
+admin change from the web needs one code. An admin route aimed at the caller's own account
+(`PATCH /api/users/{name}` with the caller's own name) and every other route's step-up (changing
+your own password, turning your second factor off, new recovery codes) ask for the code from every
+caller, elevated or not. The elevation itself always asks for the code. An admin read needs no
+elevation, and a device token never does. Revoking the calling web session through `DELETE
+/api/me/tokens/{id}` also clears its cookie. A password change made from a web session answers no
+token: see `PATCH /api/me/password`. A web session's `PATCH /api/users/{name}` naming its own
+account with `password` or `resetPassword` → `403 use-change-password`, and nothing changes: the
+own password changes through `PATCH /api/me/password`. A bearer caller is not refused.
+
+| Call | Behaviour |
+|---|---|
+| `POST /api/web/session` `{"username","password","totp","keep"}` | No auth; the request must meet the cookie's conditions above (`403 web-session-refused` otherwise). → `200 {"user":<account>,"session":{"keep","expiresAt","idleSeconds"}}` and the cookie, `Cache-Control: no-store`; never a token. Answers and lockouts are login's, plus a per-account counter only this route reads: [§ Lockouts and rate limits](#lockouts-and-rate-limits). The web client turned off → `403 web-off`; not served ([§ The web client](#the-web-client)) → `503 web-unavailable`. |
+| `GET /api/web/session` | Web session only (`400 web-session-only` for a bearer). → `200 {"user","session":{"keep","expiresAt","idleUntil","elevatedUntil"}}`, `elevatedUntil` only while elevated. No bundle served → `503 web-unavailable`. |
+| `DELETE /api/web/session` | Web session only (`400 web-session-only` for a bearer); the request must meet the cookie's conditions above (`401` otherwise). Deletes the session the cookie names, if any, clears the cookie and clears every share access cookie (`hd_<share id>`) the request carries, with the attributes its unlock set → `204`, whatever the cookie names (a session signed out, expired or revoked, none at all) and whether or not the web client is served. Never judged against the version window. |
+| `POST /api/web/session/elevate` `{"currentPassword","totp"}` | Web session only. A [step-up](#step-up) (`totp` on an account with a second factor) → `200 {"elevatedUntil"}`, 10 minutes from now. No bundle served → `503 web-unavailable`. |
+
 ### Signing in a phone from a signed-in device
 
 A signed-in device can let a second device (typically a phone) sign in to the same account
@@ -179,6 +232,28 @@ types that number on the first device to approve.
 Every `device-link-invalid` from the two unauthenticated routes counts on the sign-in lockout. The
 row keeps only hashes of the secrets and an HMAC (under the volume secret) of each device's
 address. Link rows are removed a day after their mint.
+
+### Signing a browser in with a phone
+
+The other way round: a browser that has no account to mint from (a public computer) signs in to
+a web session with a phone already signed in to the account, without typing the password. The
+browser asks for a **sign-in request** and shows its code as a QR code; the phone claims it with
+its device token, the browser then shows a two-digit number, and the phone's owner types that
+number on the phone, which approves (with the account's code when it has a second factor). The
+browser's next poll sets the session cookie. Requests live in memory only: a restart forgets
+every one, and so does turning the web client off.
+
+The code is `hdweb1.` followed by unpadded base64url of `{"s":<the server's address>,"i":<its
+serverID>,"w":<the request's secret>}`. A phone checks `s` and `i` against the server it is
+signed in to before it sends the secret anywhere.
+
+| Call | Behaviour |
+|---|---|
+| `POST /api/web/phone-sign-in` `{}` | No auth; the request must meet the cookie's conditions ([§ Web sessions](#web-sessions); `403 web-session-refused` otherwise) and the address must not be locked out. → `201 {"id","pollSecret","code","expiresAt"}`, `Cache-Control: no-store`: `code` the hdweb1 code above, `expiresAt` 2 minutes from now, when an unclaimed request lapses and the browser asks for a new one. An address key (an IPv6 address by its /64) holds at most 3 live requests, and an IPv6 /48 at most 32 across its /64s: past either → `429 locked-out`, `Retry-After` naming when the oldest of those lapses. A server holding 4,096 → `503` (no code) with `Retry-After`. The web client turned off → `403 web-off`; not served → `503 web-unavailable`. |
+| `POST /api/web/phone-sign-in/poll` `{"id","pollSecret"}` | No auth; the same conditions and refusals as the request. → `202 {"state":"waiting"}` until a phone claims it, `202 {"state":"claimed","number","username"}` (the number to show, 10-99, and the account whose phone claimed it, which only the holder of `pollSecret` reads) until it is approved, then `200 {"user","session":{"keep","expiresAt","idleSeconds"}}` and the cookie, exactly as `POST /api/web/session` answers a public session: never kept, never a token. The session is labelled `Web browser · <browser> on <system>` from the `User-Agent` the request was made with, and records the approving device as `viaToken`. The poll that collects it spends the request, so a request yields at most one session. Unknown, lapsed, burned, denied or spent, a wrong `pollSecret`, or an approving device signed out since → `410 web-sign-in-expired`. The account suspended or expired since the approval → `403 account-disabled`, and the request is spent; an account deleted since takes the approving device with it, so → `410`. A poll is never counted on the lockout. |
+| `POST /api/me/web-sign-ins/claim` `{"secret"}` | A device token (a web session is refused `401 web-session-refused`) signed in for 24 hours (`403 device-too-new` otherwise). The first claim of a waiting request draws its number and gives it 5 minutes from the claim to be approved and collected → `200 {"id","browser","address","sameNetwork"}`: `browser` the summary of the browser's `User-Agent` (`Chrome on Windows`), `address` the address it asked from, `sameNetwork` `true` when the phone claims from the browser's address key. A claim of a request already claimed **burns** it, and a claim burns every other request the account claimed, so an account approves one at a time. Unknown, lapsed or burned → `410 web-sign-in-expired`. |
+| `POST /api/me/web-sign-ins/{id}/approve` `{"number","totp"}` | The token that claimed it. A `number` outside 10-99 → `400` (no code), the request unchanged. A different number → `409 device-link-wrong-number`, and the request is **burned**. Then an account with a second factor gives its code in `totp`: missing → `401 totp-required`, wrong → `401 totp-invalid`, the request left claimed; wrong codes count as step-up guesses. → `204`. Not claimed by this token, or past its 5 minutes → `410 web-sign-in-expired`. |
+| `POST /api/me/web-sign-ins/{id}/deny` | The token that claimed it: burns the request → `204`; otherwise `410 web-sign-in-expired`. |
 
 ### Two-factor authentication
 
@@ -232,9 +307,11 @@ account, or the same share). The counters live in memory and a restart clears th
 | What is guessed | Keys counted |
 |---|---|
 | A password at sign-in; an invite; a device-link secret or poll | the address |
+| A phone sign-in request or its poll | nothing is counted (both secrets are 32 random bytes), but a locked-out address is refused, an address holds at most 3 live requests and an IPv6 /48 at most 32 |
 | A second-factor code at sign-in | the address and the account |
 | A step-up password or code; an enrolment's confirm code; a device-link approval's code | the address and the account |
 | A share's password (`POST /unlock/{id}`, `?pw=`) | the address, on a separate counter |
+| A password or code at the web sign-in | the address and the code's account key as at sign-in, plus the account from every address: 20 wrong within an hour make that account's web sign-in wait an hour (a name no account has waits alike); a wait on the account's keys, this one or the codes, says "for this account", one on the address "from your address"; the apps' sign-in never reads it |
 
 Sign-in and step-up share the address counter, so ten wrong step-ups from one address also lock
 that address out of sign-in.
@@ -254,7 +331,7 @@ bucket. Uploads are not rate-limited: an account's quota bounds the bytes.
 | `GET /api/me` | *Compressed.* The calling account (below). Never judged against the version window. |
 | `GET /api/me/tokens` | *Compressed.* `{"tokens":[{"id","label","createdAt","lastUsedAt","current","clientVersion","clientPlatform","viaToken"}]}`, oldest first. Ids and labels only, never a token. `current` marks the calling token; `lastUsedAt` moves at most hourly; `clientVersion`/`clientPlatform` are what that token's `X-HyperDrop-Client` last named; `viaToken` is the id of the token that approved this one through a device link. Each is omitted when empty. |
 | `DELETE /api/me/tokens/{id}` | Signs one device of the account out → `204`. Revoking the calling token is a sign-out. Another account's id → `404 not-found`. Revoking **another** token from a token younger than 24 hours → `403 device-too-new`, so a token stolen minutes ago cannot sign the owner's other devices out. |
-| `PATCH /api/me/password` `{"password","currentPassword","totp","signOutOthers"}` | Changes the caller's password. Step-up required. The new password's length is checked before the step-up, so a refused one spends no code. `signOutOthers` absent or `true`: every token of the account is revoked, the calling one included, and the answer is `{"token","signedOutOthers":true}`, a fresh token for the calling device to store in place of its old one; it keeps the old token's label and age. `false`: every token survives and the answer is `{"signedOutOthers":false}`, with no token. Any password change clears a pending invite. |
+| `PATCH /api/me/password` `{"password","currentPassword","totp","signOutOthers"}` | Changes the caller's password. Step-up required. The new password's length is checked before the step-up, so a refused one spends no code. `signOutOthers` absent or `true`: every token of the account is revoked, the calling one included, and the answer is `{"token","signedOutOthers":true}`, a fresh token for the calling device to store in place of its old one; it keeps the old token's label and age. From a [web session](#web-sessions) the answer is `{"signedOutOthers":true}` with no token, and the browser gets a new session of the same kind, label and sign-in time in a new cookie. `false`: every token survives and the answer is `{"signedOutOthers":false}`, with no token. Any password change clears a pending invite. |
 | `GET /api/local-addresses` | `{"addresses":["192.168.1.20:443",…]}`: the server's private, non-loopback IPv4 interface addresses joined with its HTTPS port, so a client on the same network can upload over the LAN. A client should treat each as a hint and use it only after a TLS handshake for the server's public name succeeds against it. Any signed-in account; `null` on a server with no domain or no such address. Not on the unauthenticated health route, so the LAN layout is not disclosed to strangers. |
 
 Push registration (`GET`/`PUT`/`DELETE /api/me/push`) and `PUT /api/me/activity` are described in
@@ -536,6 +613,14 @@ manifest of more than one file, or `text` beside `receive`, `entry`, `media`, `l
 → `400`. The one content change is a replacement (`?replaces=` or `?replaceAll=1`), so a link
 already sent survives an edit. Name, password and expiry work as on any share.
 
+`GET /api/shares/{id}/text` → `200 {"name","text"}`: the owner's text share's one file, `name` its
+relative path and `text` its contents, for an editor that opens with the current words. It is JSON
+(`Cache-Control: no-store`), never the file itself, so on the app origin the text stays data. Owner
+only (another account's share, an administrator's included, `404 not-found`); a share that is not a
+text share `409 not-text-share`; a text share with no file yet `404 not-found`; its file still
+uploading `409 file-pending`; a file over 256 KiB, the apps' in-place edit limit,
+`413 text-too-large`; bytes that are not UTF-8 `409 text-not-utf8`.
+
 ## Uploads
 
 A file reaches a share through one of two routes: the **ranged PUT**, which is resumable and
@@ -733,6 +818,7 @@ them renders from the full-size files as square tiles in name order.
 | `POST /api/shares/{id}/thumbs` | Many tiles in one request: a tar of `<slug>.jpg` entries (`zstd` accepted), at most 2,000 entries and 256 MiB. An entry over 512 KiB, naming a slug the share does not hold, or not a JPEG is skipped → `200 {"stored":N,"skipped":[names]}`. Past a cap → `413` and a broken stream → `400`, both of the same shape, `stored` counting the tiles already written. |
 | `GET /api/shares/{id}/thumbs/{slug}` | One tile as `image/jpeg`, for the owner, protected shares included. No tile → `404 not-found`. |
 | `PUT /api/shares/{id}/gallery` `{"items":[{"slug","w","h","durationMs","takenAt"}]}` | Records gallery metadata, merged by slug: a slug the request names takes the request's values whole, every other row stays. A width or height outside 1-131,072 or a duration outside 1 ms-24 h is stored as unknown. Items naming a slug the share does not hold are dropped → `200 {"items":N,"dropped":M}`. At most 4 MiB (`413 body-too-large`). A row goes when its file leaves the share. |
+| `POST /api/shares/{id}/download-ticket` `{"slug"}` | A single-use URL for one file of the caller's own share, for a client whose credential does not reach the files origin (the web client's session cookie) → `200 {"url"}`: `https://files.<domain>/download/<id>/<slug>?t=<ticket>` (the request's own origin when the server has no split origins). The ticket is 32 random bytes kept in memory only, valid 2 minutes, spent by its first use, and bound to the account, the share, the slug and the token that asked for it (the web session or the device token): it is honoured only while that token is still signed in (a web session inside its limits and while the web client is on), so a sign-out, a revoke, a password change or the switch leaves an unspent ticket dead. At most 64 live tickets an account and 4,096 a server, past either `429 too-many-tickets` with `Retry-After: 5`. `/download` honours it exactly where it honours the owner's bearer (an inbox's files and a password-protected share included); every other route ignores `t`. Another account's share (an admin's too), an unknown share or a slug the share does not hold → `404 not-found`; a file still uploading → `409 file-pending`. A HEAD with the ticket honours it without spending it. |
 
 The public side of previews is described in [§ Link previews](#link-previews).
 
@@ -1014,6 +1100,7 @@ suspended owner, no-embed), falling back to the live registry when no stored sha
 | `channel` | The install manager that owns the binary (`synology`: update it in Package Center). |
 | `platform` | `dsm7` or `dsm6` on a Synology package. |
 | `sources` | `true` when the server has at least one linked-share root. |
+| `web` | `true` when `/app` serves the [web client](#the-web-client): its switch is on and a bundle this server serves is installed. |
 
 It deliberately carries nothing about load, disk or accounts.
 
@@ -1043,8 +1130,8 @@ shares.
 
 | Call | Behaviour |
 |---|---|
-| `GET /api/server/settings` | Admin. `{"autoUpdate","selfUpdate","updateAvailable"}`, plus when known `latest` (the newest released version), `checkedAt`, `failed:{"version","reason","at"}`, `lastAutoUpdate:{"from","to","at"}` (for 14 days) and `notices:[{"key","title","body"}]`, the update reminders due now. `selfUpdate` is what the server will do: `on` (it installs releases itself), `off` (an administrator turned that off), `failed` (the newest release failed to install), `manual` (it cannot install on its own: no root updater, the release check is off, or the build is not official) or `nas` (Package Center updates it). |
-| `PATCH /api/server/settings` `{"autoUpdate":bool}` | Admin, the bearer alone: the box only ever installs a release its own binary verifies, whatever this says. → the `GET` document. Turning it on clears a recorded failure and checks at once. A body that is not exactly that → `400 invalid`; a Synology package, a server that cannot install on its own, or a build that is not official → `409 self-update-unavailable`. |
+| `GET /api/server/settings` | Admin. `{"autoUpdate","selfUpdate","updateAvailable"}`, plus when known `latest` (the newest released version), `checkedAt`, `failed:{"version","reason","at"}`, `lastAutoUpdate:{"from","to","at"}` (for 14 days) and `notices:[{"key","title","body"}]`, the update reminders due now. `selfUpdate` is what the server will do: `on` (it installs releases itself), `off` (an administrator turned that off), `failed` (the newest release failed to install), `manual` (it cannot install on its own: no root updater, the release check is off, or the build is not official) or `nas` (Package Center updates it). `webApp` is the [web client](#the-web-client): `{"enabled","installed"}`, plus when known `version` and `build` (the installed bundle), `latest` (the version the last read of the web manifest picked, or the current install's when that is newer and still served), `checkedAt` and `failed` (why the last fetch failed). |
+| `PATCH /api/server/settings` `{"autoUpdate":bool,"webApp":bool}` | Admin, the bearer alone: the box only ever installs a release its own binary verifies, whatever this says. Either field may be left out, not both. → the `GET` document. Turning `autoUpdate` on clears a recorded failure and checks at once. Turning `webApp` off signs every web session out; turning it on fetches the web manifest at once. A body that names neither or is otherwise malformed → `400 invalid`; `autoUpdate` on a Synology package, a server that cannot install on its own, or a build that is not official → `409 self-update-unavailable`, and then neither switch moves. `webApp` switches on every server. |
 | `POST /api/server/update` | Admin, never judged against the version window (it is how a server that is too old is fixed). The body is the new server binary, uncompressed, at most 256 MiB. Headers: `X-HyperDrop-Password` and `X-HyperDrop-TOTP` (the step-up, carried in headers because the body is the binary), `X-HyperDrop-Signature` (the release signature file, standard base64), and optionally `X-HyperDrop-Arch`. → `202 {"staged":true,"bytes","startedAt"}`; the swap, the restart and the health check happen after the response, so watch `GET /api/health` for the new `version`. |
 
 `POST /api/server/update` refuses, in this order: no update directory here →
@@ -1056,6 +1143,39 @@ binary → `400 not-a-server-binary`; no signature → `400 unsigned-binary`; a 
 verify (another key, other bytes, another architecture, an older version) → `400 bad-signature`;
 the database backup taken before every update failed → `500 backup-failed`. How the staged binary
 is then verified and installed as root is in [`docs/security.md` § Updates](security.md#updates).
+
+| | |
+|---|---|
+| `POST /api/server/update/latest` | Admin, for a client with no binary to send (the web client). The body is JSON `{"currentPassword","totp"}`, decoded strictly. The server reads its release manifest and stages the newest release through the same download, length, SHA-256, decompression-bound and release-signature checks as its daily self-update, whether or not automatic updates are on. Refuses, in this order: a box that cannot install a release itself (a NAS, no root updater, an unofficial build) → `501 update-unsupported` with the reason; the caller has no second factor → `403 totp-setup-required`; the step-up refusals (an elevated web session skips only the code); a release already staged and waiting for the installer → `409 update-in-progress`; the manifest or the release could not be fetched or verified → `502 update-failed`. Already on the newest → `200 {"updated":false,"reason":"already current"}`; staged → `202 {"version"}`, and the swap, restart and health check follow the response as for `POST /api/server/update`. |
+
+### The web client
+
+The server serves the web client, a separate product, at `/app` on the app origin: a signed
+bundle of static files it installs into its data directory (`web/`). It reads the web release
+manifest (`HYPERDROP_WEB_RELEASES`, [`docs/configuration.md`](configuration.md)) 30 seconds after
+boot, then about once a day and whenever an administrator turns the web client on, on every
+install whatever its automatic-update switch says, and installs the newest bundle whose contract
+has the server's own `MAJOR.MINOR`, else the newest one minor below; never one of a newer minor,
+and never one older than a current install that still serves the server (it moves to an older
+bundle only when the current one no longer serves the server's contract; `PUT /api/server/web`
+may install an older one). A
+bundle's Ed25519 signature covers its version, build, contract, SHA-256 and size, and must be made
+by a web release key. The install before the current one is kept; older ones are removed.
+
+An administrator's switch, on unless turned off, decides whether `/app` serves it: `webApp` in
+`GET /api/server/settings` and `PATCH /api/server/settings` (above). Turning it off signs every
+web session out, and while it is off every web session is refused as an unknown one (`401`) and
+the sign-in answers `403 web-off`. While no bundle is installed, or while the installed bundle's
+contract is one this server no longer serves (after a server update, until a newer bundle is
+fetched), the web session routes answer `503 web-unavailable`. In all three cases `/app` answers
+the server's own page saying which (`503`). `DELETE /api/web/session` answers `204` whatever the
+switch and the bundle say, so a session can always end. `GET /api/health`
+reports `"web":true` while `/app` serves the web client.
+
+| Call | Behaviour |
+|---|---|
+| `GET /app`, `GET /app/{path...}` | No auth. `/app` → `308` to `/app/`. A path naming a file of the bundle answers it (its `.gz` sibling, `Content-Encoding: gzip`, when the request accepts gzip); a path with no extension that names no file answers `index.html`, the client's router; anything else → `404`. `index.html` is `Cache-Control: no-store`, `assets/…` `immutable`. Every answer carries `Content-Security-Policy` (the page's own script and WebAssembly, no inline script or style, images and media also from `files.<domain>`), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin` and a `Permissions-Policy`. `GET` and `HEAD` only. |
+| `PUT /api/server/web?version=V&build=N&contract=C` | Admin, the bearer alone. Installs a bundle by hand, for a server that cannot reach the manifest: the body is the archive (`hyperdrop-web-<version>.tar.gz`, at most 64 MiB), `X-HyperDrop-Signature` its signature file's base64. Verified exactly as a fetched bundle → `200 {"version","build"}`. A signature that does not verify for these parameters, a parameter that is malformed or an archive that is not a plain tree of files with `index.html` at its root → `400 web-bundle-invalid`; a contract this server does not serve → `409 web-bundle-outside-window`; over 64 MiB → `413 body-too-large`; a server with no place to install it → `503 web-unavailable`. |
 
 ### The server's domain
 
@@ -1177,7 +1297,7 @@ Uploaded bytes are served only from `files.<domain>`; the server's own pages onl
 | Origin | Routes |
 |---|---|
 | `files.<domain>` | `/view/…`, `/download/…`, `/zip/…`, `/site/…`, `/thumb/…` |
-| `<domain>` | `/share/{id}`, `/unlock/{id}`, `/receive/…`, `/` and `/join` |
+| `<domain>` | `/share/{id}`, `/unlock/{id}`, `/receive/…`, `/`, `/join` and `/app…` |
 | any host | `/api/…`, `/share/{id}/status`, `/card…`, `/favicon.ico`, `/icon.svg`, `/.well-known/hyperdrop-names`, and the not-found page |
 
 A `GET` or `HEAD` on the wrong host (including the bare IP address) is answered `308` to the same
@@ -1228,7 +1348,8 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
 | `GET /favicon.ico`, `GET /icon.svg` | The tab icon every page links: static, `Cache-Control: public, max-age=604800`, with an ETag. |
-| `GET /{$}` (the bare `/`) and `GET /join` | The server's front page: a sentence saying files on this server are shared through the HyperDrop apps, with a link to them; `/join` also names the server's address and offers to open it in the app. An invite link is `/join#<code>`: the code rides in the URL fragment, which the browser never sends to the server, and the page's own script shows the sign-in it carries only when the code names this same server. `no-store`, never framed. |
+| `GET /{$}` (the bare `/`) and `GET /join` | The server's front page: a sentence saying files on this server are shared through the HyperDrop apps, with a link to them; `/join` also names the server's address and offers to open it in the app. An invite link is `/join#<code>`: the code rides in the URL fragment, which the browser never sends to the server, and the page's own script shows the sign-in it carries only when the code names this same server. Both link `/app/` ("Use HyperDrop in this browser") while it serves the [web client](#the-web-client). `no-store`, never framed. |
+| `GET /app`, `GET /app/{path...}` | The [web client](#the-web-client). |
 | `GET /` | Any other path: a not-found page (`404`). |
 
 A request for an unknown share or file on the page and payload routes gets that not-found page;
@@ -1377,6 +1498,7 @@ same store condition answers with the same status and code on every route that m
 | `not-empty` | 409 | Deleting a folder that still holds files. |
 | `not-found` | 404 | The share (or the file, folder, token, tile or poster the route names) does not exist for this account. To a client mid-upload, the share was deleted or expired meanwhile. |
 | `not-gallery-playable` | 400 | `media:true` on a share holding a file browsers cannot play. |
+| `not-text-share` | 409 | `GET /api/shares/{id}/text` on a share that is not a text share. |
 | `password-too-long` | 400 | A chosen password or a share password over 72 bytes. |
 | `password-too-short` | 400 | A chosen password under 8 bytes. |
 | `path-taken` | 400 | A file or folder already stands at the destination, or a linked source lists that name. |
@@ -1395,15 +1517,19 @@ same store condition answers with the same status and code on every route that m
 | `share-linked` | 409 | Deleting or moving an entry a linked source serves. |
 | `source-exclusive` | 400 | A linked source on a Receive Inbox. |
 | `source-forbidden` | 403 | A linked-share path outside what the caller may share; `?all=1` from a non-administrator. |
+| `file-pending` | 409 | A download ticket, or a text share's text, asked for a file that is still uploading. |
 | `source-missing` | 404 | A linked-share path that resolves to nothing, or the owner's download of a share whose source cannot be read. |
 | `source-revoked` | 409 | Fixing a source the owner's access no longer covers. |
 | `source-too-big-to-fix` | 400 | Fixing a source whose walk passes 10,000 entries. |
 | `speedtest-busy` | 429 | Another upload probe is running. |
 | `step-up-required` | 403 | The call needs the caller's current password (and code). |
 | `text-share` | 409 | A text share takes no second file, delete, folder, move, page, gallery, listing or server folder. |
+| `text-not-utf8` | 409 | `GET /api/shares/{id}/text`: the text share's file is not UTF-8. |
+| `text-too-large` | 413 | `GET /api/shares/{id}/text`: the text share's file is over 256 KiB. |
 | `thumb-too-large` | 413 | A gallery tile over 512 KiB. |
 | `too-many-folders` | 400 | A share already holds 1,000 folder records. |
 | `too-many-live-shares` | 429 | The account already runs 3 live shares. |
+| `too-many-tickets` | 429 | `POST /api/shares/{id}/download-ticket`: the account holds 64 live download tickets, or the server 4,096; `Retry-After: 5`. |
 | `too-many-watchers` | 429 | Too many parked watch requests for the account or the server; `Retry-After: 5`. |
 | `totp-already-on` | 409 | Starting an enrolment while a second factor is confirmed. |
 | `totp-invalid` | 401 | A wrong, replayed or unknown code. |
@@ -1413,10 +1539,21 @@ same store condition answers with the same status and code on every route that m
 | `totp-self-reset` | 403 | An administrator aimed the second-factor reset at their own account. |
 | `totp-setup-required` | 403 | `POST /api/server/update` needs the caller to have a second factor. |
 | `unsigned-binary` | 400 | `POST /api/server/update` without a signature. |
-| `update-unsupported` | 501 | This install cannot be updated over the API (no root updater): update it the way it was installed. |
+| `update-failed` | 502 | `POST /api/server/update/latest`: the release manifest or the newest release could not be fetched or did not verify; the server log has the cause. |
+| `update-in-progress` | 409 | `POST /api/server/update/latest`: a release is already staged and waiting for the installer. |
+| `update-unsupported` | 501 | This install cannot be updated over the API (no root updater), or cannot install a release itself (`POST /api/server/update/latest`): update it the way it was installed. |
+| `use-change-password` | 403 | A web session set its own account's password through `PATCH /api/users/{name}`: use `PATCH /api/me/password`. |
 | `user-exists` | 409 | The username is taken. |
 | `user-has-shares` | 409 | The account still owns a share after the delete pass. |
 | `user-not-found` | 404 | No such account. |
+| `web-bundle-invalid` | 400 | `PUT /api/server/web`: the signature does not verify for the version, build and contract named, a parameter is malformed, or the archive is not a web bundle. |
+| `web-bundle-outside-window` | 409 | `PUT /api/server/web`: the bundle speaks a contract this server does not serve. |
+| `web-elevation-required` | 403 | An admin write from a web session that is not elevated: `POST /api/web/session/elevate`, then send it again. |
+| `web-off` | 403 | The web client is turned off on this server. |
+| `web-session-only` | 400 | A web session route called with a bearer token. |
+| `web-session-refused` | 403, 401 | A web sign-in or phone sign-in request from another host or origin, or without the web client header (`403`); a web session on a route that does not take one (`401`). |
+| `web-sign-in-expired` | 410 | A phone sign-in request that is unknown, lapsed, burned, denied, spent or another device's: the browser asks for a new code. |
+| `web-unavailable` | 503 | The web client is not served here: no bundle is installed, or the installed one speaks a contract this server no longer serves (a web session route), or the server has no place to install one (`PUT /api/server/web`). |
 | `wrong-password` | 401 | The current password given for a step-up is wrong. |
 
 `PUT /api/ddns` relays the names service's own refusals (`503`, or `429` when rate-limited) with
@@ -1437,6 +1574,15 @@ administrator.
 | `POST /api/auth/device-link/claim` | none | [Signing in a phone](#signing-in-a-phone-from-a-signed-in-device) |
 | `POST /api/auth/device-link/poll` | none | [Signing in a phone](#signing-in-a-phone-from-a-signed-in-device) |
 | `DELETE /api/auth/token` | token | [Signing in](#signing-in) |
+| `POST /api/web/session` | none | [Web sessions](#web-sessions) |
+| `GET /api/web/session` | web session | [Web sessions](#web-sessions) |
+| `DELETE /api/web/session` | web session | [Web sessions](#web-sessions) |
+| `POST /api/web/session/elevate` | web session | [Web sessions](#web-sessions) |
+| `POST /api/web/phone-sign-in` | none | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
+| `POST /api/web/phone-sign-in/poll` | none | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
+| `POST /api/me/web-sign-ins/claim` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
+| `POST /api/me/web-sign-ins/{id}/approve` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
+| `POST /api/me/web-sign-ins/{id}/deny` | token | [Signing a browser in with a phone](#signing-a-browser-in-with-a-phone) |
 | `GET /api/me` | token | [Your account](#your-account) |
 | `GET /api/local-addresses` | token | [Your account](#your-account) |
 | `GET /api/me/tokens` | token | [Your account](#your-account) |
@@ -1460,6 +1606,7 @@ administrator.
 | `POST /api/server/update` | admin | [Updating the server](#updating-the-server) |
 | `GET /api/server/settings` | admin | [Updating the server](#updating-the-server) |
 | `PATCH /api/server/settings` | admin | [Updating the server](#updating-the-server) |
+| `PUT /api/server/web` | admin | [The web client](#the-web-client) |
 | `POST /api/shares` | token | [Creating a share](#creating-a-share) |
 | `GET /api/shares` | token | [Listing shares](#listing-shares) |
 | `GET /api/shares/watch` | token | [Watching for changes](#watching-for-changes) |
@@ -1480,9 +1627,11 @@ administrator.
 | `POST /api/shares/{id}/thumbs` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `PUT /api/shares/{id}/thumbs/{slug}` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `PUT /api/shares/{id}/gallery` | token | [Previews and gallery records](#previews-and-gallery-records) |
+| `POST /api/shares/{id}/download-ticket` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/downloads` | token | [Editing a share](#editing-a-share) |
 | `GET /api/shares/{id}/poster` | token | [Previews and gallery records](#previews-and-gallery-records) |
 | `GET /api/shares/{id}/thumbs/{slug}` | token | [Previews and gallery records](#previews-and-gallery-records) |
+| `GET /api/shares/{id}/text` | token | [Text shares](#text-shares) |
 | `GET /api/shares/{id}/uploads/{path...}` | token | [Uploads](#uploads) |
 | `PUT /api/shares/{id}/preparing/{path...}` | token | [Uploads](#uploads) |
 | `PATCH /api/shares/{id}` | token | [Editing a share](#editing-a-share) |
@@ -1528,4 +1677,6 @@ administrator.
 | `PUT /receive/{id}/files/{name}` | none | [Receive Inboxes](#the-public-upload-page) |
 | `GET /{$}` | none | [Public routes](#the-routes) |
 | `GET /join` | none | [Public routes](#the-routes) |
+| `GET /app` | none | [The web client](#the-web-client) |
+| `GET /app/{path...}` | none | [The web client](#the-web-client) |
 | `GET /` | none | [Public routes](#the-routes) |
