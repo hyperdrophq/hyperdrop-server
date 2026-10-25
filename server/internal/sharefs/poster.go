@@ -65,6 +65,7 @@ func (f *FS) HasPoster(id string) bool {
 // taken from. A share with no poster, or no directory, is not an error.
 func (f *FS) RemovePoster(id string) error {
 	defer f.lockPath(id, posterFileName)()
+	defer f.lockPath(id, posterSourceFileName)()
 	release := f.rlockShare(id)
 	defer release()
 	root, err := f.root(id)
@@ -78,5 +79,8 @@ func (f *FS) RemovePoster(id string) error {
 	if err := root.Remove(posterFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return f.SetPosterSource(id, "")
+	if err := root.Remove(posterSourceFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
