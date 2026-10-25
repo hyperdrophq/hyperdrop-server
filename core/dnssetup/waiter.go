@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -86,4 +87,16 @@ func (w *Waiter) WaitForA(ctx context.Context, domain string, ip netip.Addr, pro
 		case <-ticker.C:
 		}
 	}
+}
+
+// Resolves reports, from one look at the resolvers and without waiting,
+// whether every name's A records already include ip.
+func (w *Waiter) Resolves(ctx context.Context, names []string, ip netip.Addr) bool {
+	for _, name := range names {
+		addrs, _ := w.LookupA(ctx, name)
+		if !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.Unmap() == ip.Unmap() }) {
+			return false
+		}
+	}
+	return true
 }

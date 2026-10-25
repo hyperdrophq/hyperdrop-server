@@ -152,6 +152,29 @@ func Encode(c Credentials) (string, error) {
 	return Prefix + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// ForInvite is the code an invite carries for the server at baseURL, or ""
+// when there is no invite, the address is unknown or the code cannot be made.
+func ForInvite(baseURL, invite string) string {
+	if invite == "" {
+		return ""
+	}
+	code, err := Encode(Credentials{Server: baseURL, Token: invite})
+	if err != nil {
+		return ""
+	}
+	return code
+}
+
+// InvitePageLink is the /join page link an invite carries for the server at
+// baseURL, or "" when ForInvite makes no code.
+func InvitePageLink(baseURL, invite string) string {
+	code := ForInvite(baseURL, invite)
+	if code == "" {
+		return ""
+	}
+	return PageLink(baseURL, code)
+}
+
 // Link is the code as a hyperdrop:// link, what a button opens and a QR
 // code will encode.
 func Link(code string) string {
@@ -162,6 +185,18 @@ func Link(code string) string {
 // URL, "/join", and the code in the fragment.
 func PageLink(server, code string) string {
 	return strings.TrimRight(strings.TrimSpace(server), "/") + "/join#" + code
+}
+
+// DeviceLinkPage is the /join page link a phone opens to sign in from a
+// minted device link: the code carries the server, the signed-in account, the
+// server's identity and the link's secret.
+func DeviceLinkPage(server, user, serverID, secret string) (string, error) {
+	server = strings.TrimRight(strings.TrimSpace(server), "/")
+	code, err := Encode(Credentials{Server: server, User: user, ServerID: serverID, DeviceLink: secret})
+	if err != nil {
+		return "", err
+	}
+	return PageLink(server, code), nil
 }
 
 // ServerLink opens the app's Join step with the server filled in and

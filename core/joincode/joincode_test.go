@@ -328,3 +328,40 @@ func TestOlderCodesAreNotWebSignIns(t *testing.T) {
 		}
 	}
 }
+
+func TestForInviteIsTheEncodedInviteOrEmpty(t *testing.T) {
+	want, err := Encode(Credentials{Server: "https://203.0.113.9", Token: "hd_i_abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ForInvite("https://203.0.113.9", "hd_i_abc"); got != want {
+		t.Fatalf("ForInvite = %q, want %q", got, want)
+	}
+	if ForInvite("https://203.0.113.9", "") != "" || ForInvite("", "hd_i_abc") != "" {
+		t.Fatal("no invite or no address makes no code")
+	}
+}
+
+func TestDeviceLinkPageIsTheEncodedCodeOnTheJoinPage(t *testing.T) {
+	got, err := DeviceLinkPage("https://s.example/", "ann", "srv-1", "dl-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := Encode(Credentials{Server: "https://s.example", User: "ann", ServerID: "srv-1", DeviceLink: "dl-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != PageLink("https://s.example", code) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestInvitePageLinkIsTheInviteOnTheJoinPageOrEmpty(t *testing.T) {
+	code := ForInvite("https://203.0.113.9", "hd_i_abc")
+	if got := InvitePageLink("https://203.0.113.9", "hd_i_abc"); got != PageLink("https://203.0.113.9", code) {
+		t.Fatalf("InvitePageLink = %q", got)
+	}
+	if InvitePageLink("https://203.0.113.9", "") != "" {
+		t.Fatal("no invite makes no link")
+	}
+}
