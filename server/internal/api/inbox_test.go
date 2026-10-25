@@ -652,12 +652,12 @@ func TestPatchLimitBelowContentsFillsTheInbox(t *testing.T) {
 		}
 	}
 	rec := doReq(t, h, "PATCH", "/api/shares/"+id, testToken, `{"maxFiles":1}`)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"full":true`) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"fileCount":2`) {
 		t.Fatalf("patch = %d %s", rec.Code, rec.Body)
 	}
-	rec = doReq(t, h, "GET", "/api/shares/"+id, testToken, "")
-	if strings.Count(rec.Body.String(), `"relPath"`) != 2 && strings.Count(rec.Body.String(), "txt") < 2 {
-		t.Fatalf("files not intact: %s", rec.Body)
+	rec = doReq(t, h, "GET", "/receive/"+id, "", "")
+	if !strings.Contains(rec.Body.String(), "is full") {
+		t.Fatalf("upload page does not say full: %s", rec.Body)
 	}
 	rec = doReq(t, h, "PUT", "/receive/"+id+"/files/c.txt", "", "x")
 	if rec.Code != 413 || !strings.Contains(rec.Body.String(), "receive-full") {
