@@ -16,6 +16,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"hyperdrop/server/internal/shareid"
 	"hyperdrop/server/internal/volsecret"
 )
 
@@ -157,12 +158,17 @@ func createOwnerOnly(path string) error {
 // ensureSchema stamps an empty database with the whole schema and accepts a
 // database at SchemaVersion and, when serving, adds the additive columns a
 // volume made by an earlier release of this stamp lacks (additive.go) and
-// re-keys the share names an earlier release keyed (rekeyNames) and seals
-// the second-factor secrets a row holds in plaintext (sealPlainTOTP),
+// re-keys the share names an earlier release keyed (rekeyNames) and the
+// file and folder rows whose fold_key is missing or stale (rekeyFolds), and
+// seals the second-factor secrets a row holds in plaintext (sealPlainTOTP),
 // answering how many it sealed. Any other stamp is refused: a higher one was
 // written by a newer server, and a stamp-0 file that already holds tables is
-// not ours.
+// not ours. Serving, it builds FoldPath's table first, which every write
+// that sets a path reads.
 func (db *DB) ensureSchema(serving bool) (sealed int, err error) {
+	if serving {
+		shareid.PrepareFold()
+	}
 	err = db.write(func(tx *sql.Tx) error {
 		var v int
 		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
@@ -177,6 +183,9 @@ func (db *DB) ensureSchema(serving bool) (sealed int, err error) {
 				return err
 			}
 			if err := rekeyNames(tx); err != nil {
+				return err
+			}
+			if err := rekeyFolds(tx); err != nil {
 				return err
 			}
 			sealed, err = sealPlainTOTP(tx, db.totpKey)

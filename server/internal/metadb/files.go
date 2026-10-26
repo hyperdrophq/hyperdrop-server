@@ -195,8 +195,8 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 // insertPending adds a pending row, with a fresh slug, for a path declared
 // at now and not yet uploaded.
 func insertPending(tx *sql.Tx, shareID, path string, size int64, now time.Time) error {
-	_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at) VALUES(?, ?, ?, ?, 1, ?)`,
-		shareID, path, newSlug(), size, toNS(now))
+	_, err := tx.Exec(`INSERT INTO files(share_id, path, slug, size, pending, declared_at, fold_key) VALUES(?, ?, ?, ?, 1, ?, ?)`,
+		shareID, path, newSlug(), size, toNS(now), foldKey(path))
 	return err
 }
 
@@ -299,8 +299,8 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 		// index treats as absent.
 		sha := nullIfEmpty(in.SHA256)
 		if newPath {
-			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session)
-				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`, in.ShareID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession)
+			_, err = tx.Exec(`INSERT INTO files(share_id, path, slug, size, sha256, mime, pending, committed_at, added_at, upload_session, fold_key)
+				VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`, in.ShareID, in.Path, newSlug(), in.Size, sha, in.Mime, ns, ns, in.UploadSession, foldKey(in.Path))
 		} else {
 			added := toNSPtr(old.AddedAt)
 			if added == nil {
@@ -562,12 +562,12 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 		}
 		rename := func(p string) string { return to + strings.TrimPrefix(p, from) }
 		for _, m := range moving {
-			if _, err := tx.Exec(`UPDATE files SET path = ? WHERE share_id = ? AND path = ?`, rename(m.Path), shareID, m.Path); err != nil {
+			if _, err := tx.Exec(`UPDATE files SET path = ?1, fold_key = ?2 WHERE share_id = ?3 AND path = ?4`, rename(m.Path), foldKey(rename(m.Path)), shareID, m.Path); err != nil {
 				return err
 			}
 		}
 		for _, p := range movingFolders {
-			if _, err := tx.Exec(`UPDATE folders SET path = ? WHERE share_id = ? AND path = ?`, rename(p), shareID, p); err != nil {
+			if _, err := tx.Exec(`UPDATE folders SET path = ?1, fold_key = ?2 WHERE share_id = ?3 AND path = ?4`, rename(p), foldKey(rename(p)), shareID, p); err != nil {
 				return err
 			}
 		}

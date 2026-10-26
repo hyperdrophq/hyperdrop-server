@@ -36,6 +36,8 @@ var additiveColumns = []struct{ table, column, decl string }{
 	{"tokens", "elevated_until", "INTEGER"},
 	{"tokens", "keep", "INTEGER"},
 	{"device_links", "stepped_up", "INTEGER"},
+	{"files", "fold_key", "TEXT"},
+	{"folders", "fold_key", "TEXT"},
 }
 
 // additiveObjects run after additiveColumns; each is idempotent.
@@ -65,6 +67,8 @@ var additiveObjects = []string{
   stepped_up      INTEGER
 ) STRICT, WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS device_links_user ON device_links(username)`,
+	`CREATE INDEX IF NOT EXISTS files_fold ON files(share_id, fold_key)`,
+	`CREATE INDEX IF NOT EXISTS folders_fold ON folders(share_id, fold_key)`,
 }
 
 // ensureAdditive adds every additive column and object the volume lacks,

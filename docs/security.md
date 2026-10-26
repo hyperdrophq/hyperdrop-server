@@ -84,8 +84,13 @@ name is renamed, never overwritten. Bytes are stored by name, so on a data volum
 case-insensitively (probed once at startup) a name the volume takes for a stored one collides too:
 `Report.pdf` beside `report.pdf` becomes `Report 2.pdf`, and an owner's write names the stored
 spelling, so a share's rows record one row per file the volume holds. The rule covers what is
-written while it applies, not rows a server without it wrote, and a lookup gives up past 4,096 stored
-spellings of one name. The page's grouping cookie carries no authority.
+written while it applies, not rows a server without it wrote. The lookup reads an indexed key
+every row carries, the case-folded form of its path, so its cost does not depend on what else the
+share holds or on names built to resemble a stored one; the server recomputes any missing or stale
+key each time it starts, which covers rows an earlier release wrote after a rollback. A lookup that
+cannot answer (a row with no key, or more than 32 stored spellings of one name the volume keeps
+apart) fails closed: an anonymous upload is numbered or refused, and an owner's write is refused
+with 409, never written over a stored file. The page's grouping cookie carries no authority.
 
 ## Linked shares and the server's disk
 

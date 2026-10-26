@@ -97,7 +97,7 @@ func TestASpellingLookupDoesNotGrowWithTheShare(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		before := walkSeeks.Load()
+		before := foldSeeks.Load()
 		for _, rel := range []string{"report 7.PDF", "REPORT new.pdf", "other.txt"} {
 			if _, err := db.Spelling(sh.ID, rel, ""); err != nil {
 				t.Fatal(err)
@@ -106,7 +106,7 @@ func TestASpellingLookupDoesNotGrowWithTheShare(t *testing.T) {
 		if got, err := db.Spelling(sh.ID, "report 7.PDF", ""); err != nil || got != "Report 7.pdf" {
 			t.Fatalf("Spelling = %q, %v", got, err)
 		}
-		seeks[n] = walkSeeks.Load() - before
+		seeks[n] = foldSeeks.Load() - before
 	}
 	t.Logf("seeks by share size: %v", seeks)
 	if seeks[50000] > seeks[1000]+4 {
@@ -142,7 +142,7 @@ func TestPathsHeldOnAFullInboxCostsTheStem(t *testing.T) {
 	for n := 2; n <= 1000; n++ {
 		candidates = append(candidates, numbered("report.pdf", n))
 	}
-	before, start := walkSeeks.Load(), time.Now()
+	before, start := foldSeeks.Load(), time.Now()
 	one, err := db.PathsHeld(sh.ID, []string{"report.pdf"})
 	if err != nil || !one["report.pdf"] {
 		t.Fatalf("held %v, %v", one, err)
@@ -151,7 +151,7 @@ func TestPathsHeldOnAFullInboxCostsTheStem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seeks, took := walkSeeks.Load()-before, time.Since(start)
+	seeks, took := foldSeeks.Load()-before, time.Since(start)
 	t.Logf("a name and its numbered candidates on a full inbox: %d seeks, %v", seeks, took)
 	if !many["report 10.pdf"] || many["report 11.pdf"] {
 		t.Fatalf("held 10=%v 11=%v", many["report 10.pdf"], many["report 11.pdf"])

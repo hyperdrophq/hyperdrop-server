@@ -121,6 +121,7 @@ CREATE TABLE files (
   added_at       INTEGER,
   upload_session TEXT NOT NULL DEFAULT '',       -- the inbox's per-sender grouping
   declared_at    INTEGER,                        -- when the pending row was declared
+  fold_key       TEXT,                           -- shareid.FoldPath(path), the case-folding lookup's key; ADDITIVE at stamp 1 (additive.go)
   PRIMARY KEY (share_id, path)
 ) STRICT, WITHOUT ROWID;
 
@@ -128,12 +129,16 @@ CREATE UNIQUE INDEX files_slug ON files(share_id, slug);
 CREATE INDEX files_sha ON files(sha256) WHERE sha256 IS NOT NULL;  -- the committed-file walk
 CREATE INDEX files_pending ON files(declared_at) WHERE pending = 1;
 CREATE INDEX files_committed ON files(share_id, committed_at) WHERE pending = 0;  -- the pusher's inbox reads; ADDITIVE at stamp 1 (additive.go)
+CREATE INDEX files_fold ON files(share_id, fold_key);  -- the case-folding lookups (casefold.go); ADDITIVE at stamp 1 (additive.go)
 
 CREATE TABLE folders (                           -- explicit empty-folder records
   share_id TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,
   path    TEXT NOT NULL,
+  fold_key TEXT,                                   -- shareid.FoldPath(path), as on files; ADDITIVE at stamp 1 (additive.go)
   PRIMARY KEY (share_id, path)
 ) STRICT, WITHOUT ROWID;
+
+CREATE INDEX folders_fold ON folders(share_id, fold_key);  -- ADDITIVE at stamp 1 (additive.go)
 
 CREATE TABLE scheduled (                         -- one scheduled change per field
   share_id       TEXT NOT NULL REFERENCES shares ON DELETE CASCADE,

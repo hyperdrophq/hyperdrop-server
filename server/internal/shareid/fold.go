@@ -35,50 +35,19 @@ func FoldPath(rel string) string {
 	return b.String()
 }
 
-// FoldStep is one way a stored name can spell the next runes of a key: the
-// rune R, whose own key is the next N runes of it.
-type FoldStep struct {
-	R rune
-	N int
-}
-
-// FoldSteps answers every rune whose key begins key, with how many of key's
-// runes that key covers: the alphabet a search for the stored spellings of
-// a key walks.
-func FoldSteps(key []rune) []FoldStep {
-	foldOnce.Do(buildFold)
-	var out []FoldStep
-	for n := 1; n <= maxKeyRunes && n <= len(key); n++ {
-		k := string(key[:n])
-		if n == 1 && runeKey(key[0]) == k {
-			out = append(out, FoldStep{R: key[0], N: 1})
-		}
-		for _, r := range foldSpellers[k] {
-			out = append(out, FoldStep{R: r, N: n})
-		}
-	}
-	return out
-}
-
-// PrepareFold builds the rune tables FoldPath and FoldSteps read (about
-// 80 ms), so a server on a folding volume pays it at startup rather than in
-// the first request that folds, which may hold a lock.
+// PrepareFold builds the rune table FoldPath reads (about 80 ms), so a
+// server pays it at startup rather than in the first write or request that
+// folds a name outside ASCII, which may hold a lock.
 func PrepareFold() { foldOnce.Do(buildFold) }
-
-// maxKeyRunes is the most runes one rune's key holds (ΐ folds to three).
-const maxKeyRunes = 3
 
 var (
 	foldOnce sync.Once
 	// foldKeys is every rune whose key is not the rune itself.
 	foldKeys map[rune]string
-	// foldSpellers is, for each such key, the runes that fold to it.
-	foldSpellers map[string][]rune
 )
 
 func buildFold() {
 	foldKeys = map[rune]string{}
-	foldSpellers = map[string][]rune{}
 	c := cases.Fold()
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if r >= 0xD800 && r <= 0xDFFF {
@@ -89,7 +58,6 @@ func buildFold() {
 			continue
 		}
 		foldKeys[r] = k
-		foldSpellers[k] = append(foldSpellers[k], r)
 	}
 }
 

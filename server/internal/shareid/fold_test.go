@@ -1,6 +1,7 @@
 package shareid
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -36,32 +37,15 @@ func TestFoldPathKeysEveryPairAFoldingVolumeMerges(t *testing.T) {
 	}
 }
 
-// FoldSteps answers every rune that can spell the start of a key, so a walk
-// over stored names misses no spelling of it.
-func TestFoldStepsSpellEveryRuneOfAKey(t *testing.T) {
+// A key keeps its path's segments: only "/" keys to a "/", and no rune keys
+// to nothing, so a key's first n segments are the key of the path's first n
+// segments, which is how the store reads a folder's spelling off a row
+// beneath it.
+func TestAKeyKeepsItsPathsSegments(t *testing.T) {
 	foldOnce.Do(buildFold)
 	for r, k := range foldKeys {
-		if n := utf8.RuneCountInString(k); n > maxKeyRunes {
-			t.Fatalf("%q folds to %d runes, more than maxKeyRunes", r, n)
-		}
-	}
-	for _, word := range []string{"straße", "ﬁle", "İstanbul", "Kelvin", "ǅemal", "plain"} {
-		key := []rune(FoldPath(word))
-		for _, r := range []rune(word) {
-			found := false
-			for _, s := range FoldSteps(key) {
-				if s.R == r {
-					found = true
-					key = key[s.N:]
-					break
-				}
-			}
-			if !found {
-				t.Fatalf("%q: no step spells %q", word, r)
-			}
-		}
-		if len(key) != 0 {
-			t.Fatalf("%q: %d key runes left", word, len(key))
+		if strings.Contains(k, "/") || k == "" || !utf8.ValidString(k) {
+			t.Fatalf("%q keys to %q", r, k)
 		}
 	}
 }

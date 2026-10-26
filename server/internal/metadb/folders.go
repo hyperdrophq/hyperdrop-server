@@ -45,7 +45,7 @@ func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 		if n >= MaxFolders {
 			return ErrTooManyFolders
 		}
-		if _, err := tx.Exec(`INSERT INTO folders(share_id, path) VALUES(?, ?)`, shareID, rel); err != nil {
+		if _, err := tx.Exec(`INSERT INTO folders(share_id, path, fold_key) VALUES(?, ?, ?)`, shareID, rel, foldKey(rel)); err != nil {
 			return err
 		}
 		d, err = finishShareWrite(tx, h, shareID, 0)
