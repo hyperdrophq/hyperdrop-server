@@ -169,10 +169,12 @@ It installs:
   control-group, clock and hostname protections, `UMask=0077`, `LockPersonality`,
   `MemoryDenyWriteExecute`, `RestrictRealtime`, `RestrictSUIDSGID`, `RestrictNamespaces`,
   `SystemCallArchitectures=native`, `SystemCallFilter=@system-service` (`EPERM` otherwise),
-  `RestrictAddressFamilies` to IPv4, IPv6, Unix and netlink, `Restart=always` and
+  `RestrictAddressFamilies` to IPv4, IPv6, Unix and netlink, `InaccessiblePaths` over the host's
+  D-Bus, systemd, Docker, containerd and Podman control sockets, `Restart=always` and
   `GOMEMLIMIT` at 60% of the host's memory (at least 128 MiB). On a host whose capability bounding
-  set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers) the service runs as root without
-  the ambient capability, keeping the rest of the sandbox;
+  set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers) the unit asks for no ambient
+  capability and the service still runs as `hyperdrop`, binding 80 and 443 only where the host's
+  `ip_unprivileged_port_start` lets any account bind them;
 - the root updater: `hyperdrop-update.path` watches `update/staged.bin` and starts
   `hyperdrop-update.service`, which runs `/usr/local/lib/hyperdrop/update.sh` as root (see
   [`docs/security.md` § Updates](security.md#updates)).

@@ -267,7 +267,9 @@ systemd sandbox and cannot replace its own binary. It runs as that user on every
 capability bounding set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers), the unit
 cannot grant that capability, and the service binds ports 80 and 443 only where the host's
 `ip_unprivileged_port_start` lets any account bind them, which is also the only place root could
-without the capability. The sandbox hides the host's control sockets outright
+without the capability. A box whose unit still runs the service as root moves to that user when
+it is installed again (the install re-owns the data directory); an update keeps such a unit as it
+is. The sandbox hides the host's control sockets outright
 (`InaccessiblePaths` over `/run/dbus`, `/run/systemd/private`, the Docker, containerd and Podman
 sockets), since a read-only file system does not stop a `connect()` to a socket. An update,
 whether an administrator uploads it
