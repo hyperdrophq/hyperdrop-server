@@ -82,7 +82,7 @@ func TestConcurrentSameNameSendersNeverOverwriteEachOther(t *testing.T) {
 }
 
 // Two uploads that each fit the disk alone cannot both be admitted while the
-// first is still landing: its admission holds its bytes, so a stranger's
+// first is still landing: its admission holds its window, so a stranger's
 // parallel uploads cannot eat the system reserve between them.
 func TestParallelUploadsCannotTogetherPassTheDiskReserve(t *testing.T) {
 	b := testBackend(t)
@@ -95,8 +95,8 @@ func TestParallelUploadsCannotTogetherPassTheDiskReserve(t *testing.T) {
 	done := make(chan int)
 	go func() {
 		req := httptest.NewRequest("PUT", "/receive/"+id+"/files/first",
-			&inboxHeldBody{Reader: strings.NewReader(strings.Repeat("x", 100)), entered: entered, release: release})
-		req.ContentLength = 100
+			&inboxHeldBody{Reader: strings.NewReader(strings.Repeat("x", 70)), entered: entered, release: release})
+		req.ContentLength = 70
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		done <- rec.Code

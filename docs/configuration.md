@@ -113,7 +113,8 @@ is added at the same stamp by the serving process, so a rollback to the previous
 serves the volume.
 
 **Housekeeping.** One pass runs at startup and then every five minutes. It releases upload
-reservations idle for 15 minutes, applies scheduled password and expiry changes that are due,
+reservations past their 15-minute life (a reservation's life restarts each time its share's
+uploads have landed 64 MiB of new bytes since the last restart), applies scheduled password and expiry changes that are due,
 deletes expired shares (rows first, then the directory), removes abandoned uploads, deletes shares
 older than an hour that hold no committed file and show no recent upload activity (never a Receive Inbox, a linked share or a share
 with a folder record), prunes change-journal rows older than 30 days and device-link rows a day after

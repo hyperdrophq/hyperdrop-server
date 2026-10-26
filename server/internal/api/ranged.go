@@ -173,12 +173,12 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		return
 	}
 	// Every chunk re-admits the declared total against the quota, and its
-	// own bytes against the disk; the share's reservation covers the rest.
+	// own bytes against the disk, drawing on the share's reservation first.
 	if err := h.ownerRoom(p.u, p.id, p.rel, total); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	hold, err := h.fs.AdmitWrite(p.id, rg.Len())
+	hold, err := h.fs.AdmitWrite(p.id, p.u.Username, rg.Len())
 	if err != nil {
 		writeRefusal(w, err)
 		return
@@ -211,6 +211,11 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		// the upload stands and send again".
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil:
+		// The ranges that landed stay as resume state, whether the body
+		// dropped or its next window was refused (507 no-space): a sibling
+		// chunk may be landing beside them, and the client resumes from
+		// what the status route reports once there is room. An upload
+		// nobody resumes is the stalled sweep's, part and pending row.
 		writeRefusal(w, err)
 	case st.Complete:
 		finish(func(record sharefs.Record) (sharefs.Committed, error) {

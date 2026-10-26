@@ -53,6 +53,10 @@ type FS struct {
 	// HYPERDROP_ABANDONED_UPLOAD_TTL); 0 keeps the default.
 	AbandonedWindow time.Duration
 
+	// WriteWindow overrides defaultWriteWindow, the most of an admitted
+	// write that is promised to other uploads at once; 0 keeps the default.
+	WriteWindow int64
+
 	// ReservePercent is the share of the disk kept free for the system,
 	// FlatReserve for a flat 1 GiB, 0 for none;
 	// uploads that would dip into it fail with ErrDiskFull. 0 disables it.
@@ -75,7 +79,7 @@ type FS struct {
 
 	resMu        sync.Mutex
 	reservations map[string]reservation
-	// holds are the writes AdmitWrite admitted and that are still landing.
+	// holds are the writes admitted and still landing.
 	holds map[*WriteHold]struct{}
 
 	// stagedMu guards staged: the shares a part was staged in since boot, or

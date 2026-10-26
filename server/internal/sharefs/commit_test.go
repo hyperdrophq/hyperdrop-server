@@ -225,7 +225,7 @@ func TestRenameMovesFilesAndSubtrees(t *testing.T) {
 func TestRemoveShareTakesTheDirectoryAndAStaleCommitCannotResurrectIt(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a", "x")
-	if err := f.Reserve(testID, 10); err != nil {
+	if err := f.Reserve(testID, "alice", 10); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.RemoveShare(testID); err != nil {
@@ -260,7 +260,7 @@ func TestRemoveShareTakesTheDirectoryAndAStaleCommitCannotResurrectIt(t *testing
 func TestRemoveShareReleasesTheHoldEvenWhenTheDirectoryStays(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a", "x")
-	if err := f.Reserve(testID, 10); err != nil {
+	if err := f.Reserve(testID, "alice", 10); err != nil {
 		t.Fatal(err)
 	}
 	shares := filepath.Join(f.DataDir(), sharesDirName)
