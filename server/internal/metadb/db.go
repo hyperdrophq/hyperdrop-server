@@ -35,6 +35,9 @@ type DB struct {
 	// read path takes the write lock only when it has something to write.
 	writes atomic.Int64
 
+	// fold is whether the data volume folds case (casefold.go).
+	fold atomic.Bool
+
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}
 }

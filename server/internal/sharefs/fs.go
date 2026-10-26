@@ -3,9 +3,12 @@ package sharefs
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,6 +86,47 @@ type FS struct {
 	// only these, so an idle volume costs it no disk access.
 	stagedMu sync.Mutex
 	staged   map[string]bool
+
+	// foldsCase is whether the volume under shares/ matches names
+	// case-insensitively (probeFoldsCase), read once at Open.
+	foldsCase bool
+}
+
+// FoldsCase reports whether the data volume stores report.pdf and
+// Report.pdf as one file. Bytes are stored by name (files/<rel>), so on
+// such a volume every decision about whether two relpaths collide compares
+// them under shareid.FoldPath: the path locks here, and the database's and
+// the inbox's name checks, which the API sets from this answer.
+func (f *FS) FoldsCase() bool { return f.foldsCase }
+
+// SetFoldsCase overrides what Open's probe found, before anything is
+// served: a test runs the folded decisions on a volume that does not fold.
+func (f *FS) SetFoldsCase(folds bool) { f.foldsCase = folds }
+
+// probeFoldsCase makes a file in dir, looks for it under its upper-case
+// name and removes it: the volume folds case when that name finds the same
+// file. ext4's casefold is a per-directory attribute that new directories
+// inherit, so dir is the directory every share's directory is made in.
+func probeFoldsCase(dir string) (bool, error) {
+	f, err := os.CreateTemp(dir, ".casefold-probe-*")
+	if err != nil {
+		return false, err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	fi, err := f.Stat()
+	f.Close()
+	if err != nil {
+		return false, err
+	}
+	other, err := os.Lstat(filepath.Join(dir, strings.ToUpper(filepath.Base(name))))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(fi, other), nil
 }
 
 // Open prepares the data directory: shares/ exists, the secret exists, the
@@ -95,7 +139,11 @@ func Open(dataDir string) (*FS, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace,
+	folds, err := probeFoldsCase(filepath.Join(dataDir, sharesDirName))
+	if err != nil {
+		return nil, err
+	}
+	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, foldsCase: folds,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{}}
 	return f, nil
 }
@@ -213,8 +261,13 @@ type pathLock struct {
 	meta sync.Mutex
 }
 
-// pathLockFor is the {share, relpath} lock. done gives the reference back.
+// pathLockFor is the {share, relpath} lock, the relpath folded on a volume
+// that folds case, where two spellings are one file. done gives the
+// reference back.
 func (f *FS) pathLockFor(id, rel string) (l *pathLock, done func()) {
+	if f.foldsCase {
+		rel = shareid.FoldPath(rel)
+	}
 	return f.pathLocks.acquire(id + "\x00" + rel)
 }
 

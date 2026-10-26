@@ -21,6 +21,11 @@ func (db *DB) AddFolder(shareID, rel string) (d Share, err error) {
 		if err != nil {
 			return err
 		}
+		// On a volume that folds case a folder folding onto an entry is that
+		// entry, which the check below then refuses.
+		if rel, err = db.spell(tx, shareID, rel, ""); err != nil {
+			return err
+		}
 		lo, hi := beneath(rel)
 		var taken bool
 		if err := tx.QueryRow(`SELECT

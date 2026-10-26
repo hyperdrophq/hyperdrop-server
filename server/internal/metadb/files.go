@@ -133,31 +133,35 @@ func (db *DB) PathsWithPrefix(shareID, prefix string) (paths map[string]bool, er
 	if !shareid.ValidID(shareID) {
 		return nil, ErrNotFound
 	}
-	err = db.read(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND path >= ? ORDER BY path`, shareID, prefix)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		paths = map[string]bool{}
-		for rows.Next() {
-			var p string
-			if err := rows.Scan(&p); err != nil {
-				return err
-			}
-			if !strings.HasPrefix(p, prefix) {
-				break
-			}
-			paths[p] = true
-		}
-		return rows.Err()
-	})
+	err = db.read(func(tx *sql.Tx) error { paths, err = pathsWithPrefix(tx, shareID, prefix); return err })
 	return
+}
+
+// pathsWithPrefix is PathsWithPrefix inside a transaction.
+func pathsWithPrefix(tx *sql.Tx, shareID, prefix string) (map[string]bool, error) {
+	rows, err := tx.Query(`SELECT path FROM files WHERE share_id = ? AND path >= ? ORDER BY path`, shareID, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	paths := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(p, prefix) {
+			break
+		}
+		paths[p] = true
+	}
+	return paths, rows.Err()
 }
 
 // DeclareFile adds a pending entry (an early link) to an existing share. A
 // path that already exists keeps its slug and its bytes; only a missing path
-// gets a row.
+// gets a row. On a volume that folds case the path takes the share's own
+// spelling first (Spelling), so a path folding onto a file is that file.
 func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) {
 	if !shareid.ValidRelPath(path) || size < 0 {
 		return File{}, fmt.Errorf("%w: declare %q", ErrBadRequest, path)
@@ -165,6 +169,9 @@ func (db *DB) DeclareFile(shareID, path string, size int64) (f File, err error) 
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, shareID)
 		if err != nil {
+			return err
+		}
+		if path, err = db.spell(tx, shareID, path, ""); err != nil {
 			return err
 		}
 		if f, err = scanFile(tx, shareID, path); err == nil {
@@ -230,7 +237,9 @@ func checkLimits(tx *sql.Tx, h shareHead, in CommitInput, oldSize int64, becomin
 
 // CommitFile records that the bytes for one path are in place. An existing
 // row (pending or committed) keeps its slug and addedAt; a new path gets
-// both. The caller has already renamed the staged part into files/.
+// both. On a volume that folds case the path takes the share's own spelling
+// first (Spelling): the bytes landed in the file it folds onto. The caller
+// has already renamed the staged part into files/.
 func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 	if !shareid.ValidRelPath(in.Path) || in.Size < 0 {
 		return File{}, fmt.Errorf("%w: commit %q", ErrBadRequest, in.Path)
@@ -238,6 +247,9 @@ func (db *DB) CommitFile(in CommitInput) (f File, err error) {
 	err = db.commit(func(tx *sql.Tx) error {
 		h, err := readHead(tx, in.ShareID)
 		if err != nil {
+			return err
+		}
+		if in.Path, err = db.spell(tx, in.ShareID, in.Path, ""); err != nil {
 			return err
 		}
 		old, err := scanFile(tx, in.ShareID, in.Path)
@@ -490,6 +502,22 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 		h, err := readHead(tx, shareID)
 		if err != nil {
 			return err
+		}
+		// On a volume that folds case, to takes the spelling of what stays
+		// (Spelling), so a destination folding onto a staying entry meets it
+		// exactly below; and a destination folding beneath from is beneath
+		// it on disk. A rename that changes only case folds onto from
+		// itself and is a rename.
+		if db.folds() {
+			if to, err = db.spell(tx, shareID, to, from); err != nil {
+				return err
+			}
+			if ft, ff := shareid.FoldPath(to), shareid.FoldPath(from); ft != ff && under(ft, ff) {
+				return ErrIntoItself
+			}
+		}
+		if under(to, from) {
+			return ErrIntoItself
 		}
 		cur, err := scanShare(tx, shareID, 0)
 		if err != nil {

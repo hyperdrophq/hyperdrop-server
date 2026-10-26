@@ -279,6 +279,11 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 	if err := validateCreate(o); err != nil {
 		return Share{}, err
 	}
+	if db.folds() {
+		if o, err = foldManifest(o); err != nil {
+			return Share{}, err
+		}
+	}
 	err = db.commit(func(tx *sql.Tx) error {
 		if _, err := scanUser(tx, o.Owner); err != nil {
 			return fmt.Errorf("%w: owner %q", ErrBadRequest, o.Owner)
