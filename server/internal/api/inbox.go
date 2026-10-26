@@ -146,6 +146,18 @@ func (h *handler) inboxPage(w http.ResponseWriter, r *http.Request) {
 // the uploads in flight (429) -> the name claim -> disk room -> the row,
 // which charges the bytes to the inbox's OWNER and enforces the link's own
 // caps inside its transaction. The body is read under an idle deadline.
+// writeInboxRefusal answers a stranger's refused upload as writeRefusal
+// does, except that a quota refusal, wherever it arises (the check before
+// the body, or the commit's), says the same words and names nothing of the
+// account.
+func writeInboxRefusal(w http.ResponseWriter, err error) {
+	if errors.Is(err, metadb.ErrQuota) {
+		writeErrorCode(w, http.StatusInsufficientStorage, "quota", "this file does not fit the inbox owner's storage")
+		return
+	}
+	writeRefusal(w, err)
+}
+
 func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.visibleInbox(r)
 	if !ok {
@@ -199,12 +211,8 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = h.ownerRoom(owner, v.ID, "", r.ContentLength)
 	}
-	if errors.Is(err, metadb.ErrQuota) {
-		writeErrorCode(w, http.StatusInsufficientStorage, "quota", "this file does not fit the inbox owner's storage")
-		return
-	}
 	if err != nil {
-		writeRefusal(w, err)
+		writeInboxRefusal(w, err)
 		return
 	}
 	// Keyed like the lockouts: a host holding an IPv6 /64 holds 2^64
@@ -251,12 +259,12 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	chosen := up.Name
 	hold, err := h.fs.AdmitAnonymousWrite(v.ID, r.ContentLength)
 	if err != nil {
-		writeRefusal(w, err)
+		writeInboxRefusal(w, err)
 		return
 	}
 	defer hold.Release()
 	if _, err := h.db.DeclareFile(v.ID, chosen, r.ContentLength); err != nil {
-		writeRefusal(w, err)
+		writeInboxRefusal(w, err)
 		return
 	}
 	n, err := h.fs.Write(v.ID, chosen, up.Reader(hold.Reader(http.MaxBytesReader(w, io.NopCloser(body), r.ContentLength))))
@@ -270,7 +278,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
-		writeRefusal(w, err)
+		writeInboxRefusal(w, err)
 		return
 	}
 	// The caps above are advisory: two admitted uploads can race past them
@@ -282,7 +290,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 		// with the row, or it would sit outside every cap and sweep.
 		h.fs.Discard(v.ID, chosen)
 		_ = h.db.RemovePending(v.ID, chosen)
-		writeRefusal(w, err)
+		writeInboxRefusal(w, err)
 		return
 	}
 	// No slug, no links: an uploader gets nothing it could fetch back.
