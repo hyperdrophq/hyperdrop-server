@@ -266,8 +266,10 @@ signature beside it, and the database is backed up first.
    directory, never anything read from the staging directory), taking the box's values from the
    installed unit; every refreshed unit must load, the path unit that delivers the next update
    must stay enabled and active, and a changed service unit must serve, or every refreshed file
-   goes back and is not tried again in that form, while the new binary, which already served,
-   stays.
+   goes back. Only a file shown to have failed is recorded, with the binary that rendered it, so
+   staging that binary again leaves that file alone while every other file, and any later binary,
+   tries again. The new binary stays when it serves under the files put back, and rolls back
+   otherwise.
 
 A staged file is never executed before its signature has verified. A server whose installed
 binary cannot verify the release keys cannot take an update over the API; it is updated over SSH.

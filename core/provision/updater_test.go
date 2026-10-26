@@ -21,10 +21,11 @@ func fakeServer(version string, healthy bool) string {
 // updaterBox is a box for a whole run of the root updater: dir/bin holds the
 // installed binary, dir/update the staged pair, dir/etc server.env, and the
 // tools directory stubs what the run would otherwise do to the machine.
-// systemctl is systemctlStub, sleep returns at once, od reads every file as
-// an ELF (the fake binaries are scripts), and curl records the URL it was
-// asked and answers what the installed binary's health answers, failing
-// while the service unit in dir/systemd carries BROKEN-UNIT.
+// systemctl is systemctlStub, sleep returns at once, date ticks a second per
+// read, od reads every file as an ELF (the fake binaries are scripts), and
+// curl records the URL it was asked and answers what the installed binary's
+// health answers, failing while the service unit in dir/systemd carries
+// BROKEN-UNIT.
 // systemctlStub records every call in DIR/calls. daemon-reload fails as many
 // times as DIR/fail-reloads counts. show answers DIR/show/<unit>.<property>
 // when that file exists, and otherwise as a healthy box would: a unit whose
@@ -75,6 +76,10 @@ func newUpdaterBox(t *testing.T, installed string) *updaterBox {
 	stubs := map[string]string{
 		"systemctl": strings.ReplaceAll(systemctlStub, "DIR", dir),
 		"sleep":     "#!/bin/sh\n:\n",
+		// A clock that moves a second each time it is read, so the
+		// updater's health waits end after their ticks, not real time.
+		"date": "#!/bin/sh\nn=$(cat " + shellQuote(filepath.Join(dir, "clock")) + " 2>/dev/null || echo 1000)\necho $((n + 1)) > " +
+			shellQuote(filepath.Join(dir, "clock")) + "\necho \"$n\"\n",
 		"od":        "#!/bin/sh\ncat > /dev/null\necho ' 7f 45 4c 46'\n",
 		"curl": "#!/bin/sh\nfor a; do url=$a; done\necho \"$url\" >> " + shellQuote(filepath.Join(dir, "urls")) +
 			"\n! grep -q BROKEN-UNIT " + shellQuote(filepath.Join(dir, "systemd", "hyperdrop.service")) + " 2>/dev/null || exit 22" +

@@ -278,13 +278,14 @@ func (b *updaterBox) keptAll(before map[string]string) {
 	b.noLeftovers()
 }
 
-// A refreshed service unit that never serves is put back with the other
-// system files, and the new binary, which served under the old unit, stays:
-// a unit this box refuses for good (a container that forbids a mount) must
-// not hold the box on its version. The refused unit is recorded, so a
-// release carrying the same unit leaves the installed one alone, and a
-// release whose unit differs is tried. The box takes each next update with
-// the updater it kept.
+// A refreshed service unit that never serves, while the new binary serves
+// again under the unit put back, is put back with the other system files,
+// and the new binary stays: a unit this box refuses for good (a container
+// that forbids a mount) must not hold the box on its version. The refused
+// unit is recorded with the binary that rendered it, so staging that binary
+// again leaves the installed unit alone, a later binary tries the identical
+// unit once more, and a unit that differs is tried. The box takes each next
+// update with the updater it kept.
 func TestARefreshedUnitThatNeverServesIsPutBackAndTheBinaryStays(t *testing.T) {
 	b := refreshBox(t)
 	before := b.snapshot()
@@ -299,21 +300,31 @@ func TestARefreshedUnitThatNeverServesIsPutBackAndTheBinaryStays(t *testing.T) {
 	if b.read("bin/hyperdrop-server") != release {
 		t.Error("the new binary was rolled back")
 	}
-	if refused := b.read("lib/refused"); !strings.HasPrefix(refused, "hyperdrop.service ") {
-		t.Errorf("the refused unit was not recorded: %q", refused)
+	if refused := b.read("lib/refused"); !strings.HasPrefix(refused, "hyperdrop.service 1.0.1 ") {
+		t.Errorf("the refused unit was not recorded with its binary: %q", refused)
 	}
 
 	os.Remove(filepath.Join(b.dir, "calls"))
-	out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.2", broken))
-	if !strings.Contains(out, "hyperdrop.service as 1.0.2 renders it failed on this box before") ||
-		!strings.Contains(out, "update complete: 1.0.2 is serving") {
-		t.Fatalf("the same unit was tried again:\n%s", out)
+	out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.1", broken))
+	if !strings.Contains(out, "hyperdrop.service as 1.0.1 renders it failed on this box before") ||
+		!strings.Contains(out, "update complete: 1.0.1 is serving") {
+		t.Fatalf("the same unit was tried again by the same binary:\n%s", out)
 	}
 	if n := strings.Count(b.read("calls"), "restart hyperdrop\n"); n != 1 {
 		t.Errorf("the service restarted %d times for a unit refused before", n)
 	}
 	if b.snapshot()["hyperdrop.service"] != before["hyperdrop.service"] {
 		t.Error("the refused unit was installed")
+	}
+
+	os.Remove(filepath.Join(b.dir, "calls"))
+	out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.2", broken))
+	if !strings.Contains(out, "1.0.2 never served under its refreshed hyperdrop.service") ||
+		!strings.Contains(out, "update complete: 1.0.2 is serving") {
+		t.Fatalf("a later binary did not try the identical unit once more:\n%s", out)
+	}
+	if refused := b.read("lib/refused"); !strings.Contains(refused, "\nhyperdrop.service 1.0.2 ") {
+		t.Errorf("the second refusal was not recorded: %q", refused)
 	}
 
 	out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.3", Script))
@@ -370,15 +381,31 @@ func TestARefreshedUnitStillWaitingOnAReloadIsPutBack(t *testing.T) {
 
 // The update units deliver the next update, so a refreshed one that systemd
 // does not load, or a refreshed path unit that is not active again, is put
-// back with everything else, and the box still takes its next update.
+// back with everything else, and the box still takes its next update. A
+// unit is recorded as refused only on evidence against it: the unit that
+// does not load, or the path unit when it alone of the two update units
+// changed. With both changed, a path unit that is not active again names
+// neither, so nothing is recorded and the next release tries both.
 func TestARefreshedUpdateUnitThatDoesNotWorkIsPutBack(t *testing.T) {
-	for name, c := range map[string]struct{ anchor, line, failed string }{
-		"an update service that does not load": {"TimeoutStartSec=20min\n", "# BROKEN-LOAD\n", "hyperdrop-update.service"},
-		"a path unit that does not load":       {"PathExists=$UPDATE_DIR/staged.bin\n", "# BROKEN-LOAD\n", "hyperdrop-update.path"},
-		"a path unit that is not active":       {"PathExists=$UPDATE_DIR/staged.bin\n", "# BROKEN-PATH\n", "hyperdrop-update.path"},
+	for name, c := range map[string]struct {
+		anchor, line, failed string
+		serviceUnchanged     bool
+		refused              string
+	}{
+		"an update service that does not load": {anchor: "TimeoutStartSec=30min\n", line: "# BROKEN-LOAD\n",
+			failed: "hyperdrop-update.service", refused: "hyperdrop-update.service"},
+		"a path unit that does not load": {anchor: "PathExists=$UPDATE_DIR/staged.bin\n", line: "# BROKEN-LOAD\n",
+			failed: "hyperdrop-update.path", refused: "hyperdrop-update.path"},
+		"a path unit that is not active, changed alone": {anchor: "PathExists=$UPDATE_DIR/staged.bin\n", line: "# BROKEN-PATH\n",
+			failed: "hyperdrop-update.path", serviceUnchanged: true, refused: "hyperdrop-update.path"},
+		"a path unit that is not active, changed with the service": {anchor: "PathExists=$UPDATE_DIR/staged.bin\n", line: "# BROKEN-PATH\n",
+			failed: "hyperdrop-update.path"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := refreshBox(t)
+			if c.serviceUnchanged {
+				b.write("systemd/hyperdrop-update.service", rendered(t, Script, b)["hyperdrop-update.service"], 0o644)
+			}
 			before := b.snapshot()
 			out := b.run(b.releaseWith("1.0.1", vary(t, Script, c.anchor, c.line)))
 			if !strings.Contains(out, "system files kept: systemd did not take") || !strings.Contains(out, c.failed) ||
@@ -386,8 +413,12 @@ func TestARefreshedUpdateUnitThatDoesNotWorkIsPutBack(t *testing.T) {
 				t.Fatalf("output:\n%s", out)
 			}
 			b.keptAll(before)
-			if !strings.Contains(b.read("lib/refused"), c.failed+" ") {
-				t.Errorf("%s was not recorded as refused: %q", c.failed, b.read("lib/refused"))
+			refused := b.read("lib/refused")
+			if c.refused == "" && refused != "" {
+				t.Errorf("recorded with no evidence against a unit: %q", refused)
+			}
+			if c.refused != "" && (!strings.HasPrefix(refused, c.refused+" 1.0.1 ") || strings.Count(refused, "\n") != 1) {
+				t.Errorf("want %s alone recorded as refused: %q", c.refused, refused)
 			}
 			if strings.Contains(c.failed, ".path") && strings.Count(b.read("calls"), "restart hyperdrop-update.path") != 2 {
 				t.Errorf("the path unit was not re-armed after it was put back:\n%s", b.read("calls"))
@@ -397,6 +428,29 @@ func TestARefreshedUpdateUnitThatDoesNotWorkIsPutBack(t *testing.T) {
 				t.Fatalf("the box did not take its next update:\n%s", out)
 			}
 		})
+	}
+}
+
+// A new binary that serves once and then fails, under the refreshed unit
+// and again under the unit put back, is what failed, not the unit: the
+// binary rolls back and nothing is recorded as refused.
+func TestABinaryThatFailsUnderBothUnitsRollsBackAndRefusesNothing(t *testing.T) {
+	b := refreshBox(t)
+	before := b.snapshot()
+	calls := shellQuote(filepath.Join(b.dir, "calls"))
+	// Healthy until the service has been restarted a second time.
+	release := strings.Replace(b.releaseWith("1.0.1", Script), "health) ",
+		"health) [ \"$(grep -c '^restart hyperdrop$' "+calls+")\" -lt 2 ] || exit 1; ", 1)
+	out := b.run(release)
+	if !strings.Contains(out, "rollback complete: 1.0.0 is serving again") {
+		t.Fatalf("output:\n%s", out)
+	}
+	b.keptAll(before)
+	if b.read("bin/hyperdrop-server") != fakeServer("1.0.0", true) {
+		t.Error("the binary was not rolled back")
+	}
+	if refused := b.read("lib/refused"); refused != "" {
+		t.Errorf("a unit was blamed for a binary that failed: %q", refused)
 	}
 }
 
@@ -464,6 +518,31 @@ func TestARenderThatHangsTimesOut(t *testing.T) {
 			}
 			b.keptAll(before)
 		})
+	}
+}
+
+// A health wait ends by the clock, not by its count of ticks, so a probe that
+// spends its whole two seconds each time cannot stretch it threefold.
+func TestAHealthWaitIsBoundedByTheClock(t *testing.T) {
+	start := strings.Index(Script, "\nwait_healthy() {")
+	end := strings.Index(Script[start+1:], "\n}\n")
+	if start < 0 || end < 0 {
+		t.Fatal("provision.sh has no wait_healthy")
+	}
+	dir := t.TempDir()
+	clock, probes := filepath.Join(dir, "clock"), filepath.Join(dir, "probes")
+	// Every tick costs three seconds of clock, as a probe that times out and
+	// the sleep after it do.
+	program := "date() { n=$(cat " + shellQuote(clock) + " 2>/dev/null || echo 0); echo \"$n\"; }\n" +
+		"sleep() { n=$(cat " + shellQuote(clock) + " 2>/dev/null || echo 0); echo $((n + 3)) > " + shellQuote(clock) + "; }\n" +
+		"probe_health() { echo x >> " + shellQuote(probes) + "; }\n" +
+		Script[start+1:start+1+end+3] + "wait_healthy 1.0.1 90 && exit 1\nexit 0\n"
+	if out, err := exec.Command("sh", "-c", program).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, _ := os.ReadFile(probes)
+	if n := strings.Count(string(got), "x"); n > 31 {
+		t.Errorf("a 90 s wait probed %d times at three seconds a tick", n)
 	}
 }
 

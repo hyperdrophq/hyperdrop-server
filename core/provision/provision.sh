@@ -481,13 +481,14 @@ probe_health() {
     fi
 }
 
+# wait_healthy is bounded by the clock rather than by its ticks, each of
+# which spends up to a 2 s probe and a 1 s sleep.
 wait_healthy() { # $1 = version to require, $2 = seconds to wait
-    i=0
-    while [ "$i" -lt "$2" ]; do
+    deadline=$(($(date +%s) + $2))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
         if probe_health "$1" | grep -q "\"version\":\"$1\""; then
             return 0
         fi
-        i=$((i + 1))
         sleep 1
     done
     return 1
@@ -545,8 +546,10 @@ restore_kept() {
 }
 
 # REFUSED lists the rendered system files that failed on this box, one
-# "name sha256" per line, so a release carrying the same text is not tried
-# again while one whose text differs is. Root-owned, beside this script.
+# "name version sha256" per line: the binary that rendered it and the text.
+# Staging that binary again leaves the installed file alone, while a later
+# binary tries even an identical text once more, so one slow start never
+# refuses a fix for good. Root-owned, beside this script.
 REFUSED=/usr/local/lib/hyperdrop/refused
 
 # file_sum prints a file's SHA-256, or nothing on a box without sha256sum.
@@ -554,15 +557,16 @@ file_sum() {
     sha256sum "$1" 2>/dev/null | cut -d' ' -f1
 }
 
-# refuse records the rendered files a list names as refused on this box.
+# refuse records the rendered files a list names as refused on this box by
+# $NEW_VERSION.
 refuse() {
     command -v sha256sum >/dev/null 2>&1 || return 0
     for entry in $1; do
         sum=$(file_sum "$REFRESH/out/${entry%%:*}")
         [ -n "$sum" ] || continue
-        if ! grep -qx "${entry%%:*} $sum" "$REFUSED" 2>/dev/null; then
-            { cat "$REFUSED" 2>/dev/null; echo "${entry%%:*} $sum"; } | cp /dev/stdin "$REFUSED.new" &&
-                mv -f "$REFUSED.new" "$REFUSED"
+        if ! grep -qx "${entry%%:*} $NEW_VERSION $sum" "$REFUSED" 2>/dev/null; then
+            { cat "$REFUSED" 2>/dev/null; echo "${entry%%:*} $NEW_VERSION $sum"; } |
+                cp /dev/stdin "$REFUSED.new" && mv -f "$REFUSED.new" "$REFUSED"
         fi
     done
 }
@@ -625,7 +629,7 @@ refresh_system_files() {
         [ -f "$REFRESH/out/$name" ] && [ -f "$dest" ] || continue
         ! cmp -s "$REFRESH/out/$name" "$dest" || continue
         sum=$(file_sum "$REFRESH/out/$name")
-        if [ -n "$sum" ] && grep -qx "$name $sum" "$REFUSED" 2>/dev/null; then
+        if [ -n "$sum" ] && grep -qx "$name $NEW_VERSION $sum" "$REFUSED" 2>/dev/null; then
             log "system files: $name as $NEW_VERSION renders it failed on this box before; the installed one stays"
             continue
         fi
@@ -694,31 +698,40 @@ refresh_system_files() {
     case "$changed " in
     *" hyperdrop-update.path:"*) systemctl restart hyperdrop-update.path || true ;;
     esac
-    # The path unit delivers the next update: it must stay as it was.
+    # The path unit delivers the next update: it must stay as it was. Only a
+    # path unit refreshed without the service it starts is plainly at fault
+    # when it is not; otherwise nothing is recorded and the next release
+    # tries again.
+    path_failed=""
     if [ "$(unit_prop hyperdrop-update.path UnitFileState)" != "$path_enabled" ] ||
         [ "$(unit_prop hyperdrop-update.path ActiveState)" != "$path_active" ]; then
-        for entry in $changed; do
-            case "${entry%%:*}" in hyperdrop-update.path | hyperdrop-update.service) failed="$failed $entry" ;; esac
-        done
+        path_failed=" hyperdrop-update.path"
+        case "$changed " in
+        *" hyperdrop-update.service:"*) ;;
+        *" hyperdrop-update.path:"*) failed="$failed hyperdrop-update.path:/etc/systemd/system/hyperdrop-update.path" ;;
+        esac
     fi
-    if [ -n "$failed" ]; then
+    if [ -n "$failed$path_failed" ]; then
         refuse "$failed"
         put_back "$changed"
-        log "system files kept: systemd did not take$(kept_names "$failed")"
+        log "system files kept: systemd did not take$(kept_names "$failed")$path_failed"
         return 0
     fi
     # A new service unit is proved the way a new binary is: it must serve. One
-    # that does not is put back with the rest, and the new binary, which
-    # served under the old unit, stays.
+    # that does not is put back with the rest, and the service restarts under
+    # the units it had. Only when the new binary serves again there, as it did
+    # before the refresh, is the unit at fault: then it is recorded and the new
+    # binary stays. A binary that fails there too is what failed, and it rolls
+    # back with nothing recorded.
     case "$changed " in
     *" hyperdrop.service:"*)
         systemctl restart hyperdrop || true
         if ! wait_healthy "$NEW_VERSION" 90; then
-            refuse " hyperdrop.service:/etc/systemd/system/hyperdrop.service"
             put_back "$changed"
-            log "system files kept: $NEW_VERSION never served under its refreshed hyperdrop.service; the installed units stay and $NEW_VERSION with them"
             systemctl restart hyperdrop || true
             wait_healthy "$NEW_VERSION" 90 || return 1
+            refuse " hyperdrop.service:/etc/systemd/system/hyperdrop.service"
+            log "system files kept: $NEW_VERSION never served under its refreshed hyperdrop.service; the installed units stay and $NEW_VERSION with them"
             return 0
         fi
         ;;
@@ -740,9 +753,11 @@ UPDEOF
 }
 
 # A oneshot has no start timeout of its own. The installer's longest honest
-# run is four 90 s health waits, two one-minute renders and six 30 s
-# systemd-analyze checks, about twelve minutes, so twenty end only a run that
-# hangs.
+# run, reaching roll_back_binary after a refreshed unit that never served, is
+# four health waits of at most 93 s (90 s by the clock and one last tick),
+# four service restarts each waiting out systemd's default 90 s stop timeout,
+# two renders of at most 65 s (60 s and the 5 s kill) and six systemd-analyze
+# checks of at most 35 s: about 18 minutes. Thirty end only a run that hangs.
 render_update_service() {
     cat <<EOF
 [Unit]
@@ -750,7 +765,7 @@ Description=Install a staged HyperDrop server binary
 [Service]
 Type=oneshot
 ExecStart=$UPDATER
-TimeoutStartSec=20min
+TimeoutStartSec=30min
 EOF
 }
 
