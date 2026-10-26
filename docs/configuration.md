@@ -171,7 +171,11 @@ It installs:
   `SystemCallArchitectures=native`, `SystemCallFilter=@system-service` (`EPERM` otherwise),
   `RestrictAddressFamilies` to IPv4, IPv6, Unix and netlink, `InaccessiblePaths` over the host's
   D-Bus, systemd, Docker, containerd and Podman control sockets, `Restart=always` and
-  `GOMEMLIMIT` at 60% of the host's memory (at least 128 MiB). On a host whose capability bounding
+  `GOMEMLIMIT` at 60% of the host's memory (at least 128 MiB). A container image may switch some
+  of these off for every service with a drop-in of its own (the linuxcontainers images' `lxc`
+  generator turns off `NoNewPrivileges`, `ProtectKernelTunables` and `ProtectControlGroups`, and
+  more in a privileged container); the unit then runs with the rest, the bounding set,
+  `RestrictSUIDSGID`, the system call filter and `InaccessiblePaths` among them. On a host whose capability bounding
   set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers) the unit asks for no ambient
   capability and the service still runs as `hyperdrop`, binding 80 and 443 only where the host's
   `ip_unprivileged_port_start` lets any account bind them;
