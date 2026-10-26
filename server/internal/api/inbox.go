@@ -190,6 +190,23 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 			"this file does not fit what the inbox accepts")
 		return
 	}
+	// The owner's quota is checked before a slot, a claim, a hold or a row
+	// is taken: an upload the account cannot hold costs nothing. A
+	// colliding name is renamed rather than overwritten, so the upload
+	// replaces no file's bytes. The refusal tells a stranger nothing of
+	// what the account holds.
+	owner, err := h.db.User(v.Owner)
+	if err == nil {
+		err = h.ownerRoom(owner, v.ID, "", r.ContentLength)
+	}
+	if errors.Is(err, metadb.ErrQuota) {
+		writeErrorCode(w, http.StatusInsufficientStorage, "quota", "this file does not fit the inbox owner's storage")
+		return
+	}
+	if err != nil {
+		writeRefusal(w, err)
+		return
+	}
 	// Keyed like the lockouts: a host holding an IPv6 /64 holds 2^64
 	// addresses, and one per upload would take every slot.
 	releaseSlot, ok := h.inboxSlots.take(v.ID, addrKey(clientIP(r)))
@@ -232,7 +249,7 @@ func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer up.Release()
 	chosen := up.Name
-	hold, err := h.fs.AdmitWrite(v.ID, r.ContentLength)
+	hold, err := h.fs.AdmitAnonymousWrite(v.ID, r.ContentLength)
 	if err != nil {
 		writeRefusal(w, err)
 		return
