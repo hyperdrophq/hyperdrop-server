@@ -84,14 +84,18 @@ decided again inside the commit transaction. The disk is admitted up front, wher
 must fit what is usable then, and held as a bounded rolling window: an upload promises other
 uploads only its next 64 MiB at most, admitted again as its bytes land, and anonymous uploads
 together hold at most half the usable space, so a stranger dripping a huge body holds one window
-rather than the disk. A refusal names no disk figure. A colliding name is renamed, never
+rather than the disk. A refusal names nothing of what the disk holds or what other uploads are
+promised; only the configured system reserve is stated. A colliding name is renamed, never
 overwritten. The page's grouping cookie carries no authority.
 
 A signed-in account is bounded the same way. Its reservations and its writes in progress, across
 all its shares, hold at most half the usable space: a reservation past that is clamped, a window
 past it refused. A write draws on its share's reservation when it is admitted, so a small
 reservation hides no larger stream, and a reservation lives only while its share's uploads land
-64 MiB of new bytes per 15 minutes, which re-sending the same range does not count.
+64 MiB of new bytes per 15 minutes, which re-sending the same range does not count. The half is
+per account, so several accounts with no quota can together take what the anonymous pool
+leaves: that is a trust the administrator grants by creating them, and a quota is how to limit
+it.
 
 ## Linked shares and the server's disk
 
