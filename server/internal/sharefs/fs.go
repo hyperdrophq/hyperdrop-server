@@ -106,6 +106,9 @@ func Open(dataDir string) (*FS, error) {
 	if err != nil {
 		return nil, err
 	}
+	if folds {
+		shareid.PrepareFold()
+	}
 	f := &FS{dataDir: dataDir, secret: secret, DiskSpace: statfsSpace, foldsCase: folds,
 		reservations: map[string]reservation{}, holds: map[*WriteHold]struct{}{}, staged: map[string]bool{}}
 	return f, nil

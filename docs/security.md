@@ -81,9 +81,11 @@ formatting character; a `Content-Length` before the first byte; the inbox's own 
 (at most 10,000 files); 16 uploads in flight per inbox, 8 per address and 64 per server; the
 owner's quota and the disk reserve, all decided again inside the commit transaction. A colliding
 name is renamed, never overwritten. Bytes are stored by name, so on a data volume that matches names
-case-insensitively (probed once at startup) a name that differs only in case collides too:
-`Report.pdf` beside `report.pdf` becomes `Report 2.pdf`, and every other write folds the same way, so
-two rows never name one file. The page's grouping cookie carries no authority.
+case-insensitively (probed once at startup) a name the volume takes for a stored one collides too:
+`Report.pdf` beside `report.pdf` becomes `Report 2.pdf`, and an owner's write names the stored
+spelling, so a share's rows record one row per file the volume holds. The rule covers what is
+written while it applies, not rows a server without it wrote, and a lookup gives up past 4,096 stored
+spellings of one name. The page's grouping cookie carries no authority.
 
 ## Linked shares and the server's disk
 
@@ -99,9 +101,10 @@ refuses to leave the root. The walk never enters a symlinked directory, lists a 
 when its target is a regular file inside the same source, and skips every name starting with `.`,
 `@` or `#`. An open reaches an entry the same way: down real directories only, each opened from its
 parent's handle and checked to be the directory that was examined, so a folder swapped for a link
-to a hidden folder after it was listed serves nothing. Every open of served bytes is non-blocking
-and checks the opened handle is the regular file it examined, so a FIFO swapped in cannot hold a
-request open. A linked share never deletes, moves or writes anything in the folder; deleting the share
+to a hidden folder after it was listed serves nothing. Every open of a share's served bytes (stored
+and linked files, a video card's header read, gallery tiles, the poster) is non-blocking and reads
+only an opened handle that is a regular file (for a stored or linked file, the one it examined), so
+a FIFO swapped in cannot hold a request open. A linked share never deletes, moves or writes anything in the folder; deleting the share
 leaves the folder untouched.
 
 ## Ids and paths

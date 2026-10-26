@@ -16,9 +16,11 @@ import (
 // them, prefixes included: a path a write names takes the spelling the share
 // already holds for each prefix the volume takes for the same name
 // (Spelling), so a new file joins the file or folder it lands in on disk
-// exactly as an exact repeat of its name would, and two rows never name one
-// file. shareid.FoldPath only finds the candidates; the volume decides
-// (SetFoldCase's sameName), since volumes fold differently and a name the
+// exactly as an exact repeat of its name would, and no write records a
+// second row for a file the share holds a row for (short of a name with
+// more than maxWalkStates stored spellings, past which the walk stops).
+// shareid.FoldPath only finds the candidates; the volume decides
+// (SetFoldCase's samePath), since volumes fold differently and a name the
 // volume keeps apart, spelled as another, would replace that other file. On
 // a volume that does not fold, names that differ only in case are distinct
 // and the store compares them byte for byte.
@@ -29,26 +31,28 @@ import (
 // Each step is one indexed seek, so a lookup costs a few seeks per rune of
 // the name and per stored spelling of it, never a read of the share.
 
-// SetFoldCase tells the store the data volume folds case, with sameName the
-// volume's own answer to whether two path segments are one name; nil says
-// it does not fold. The API sets it from the file layer before it serves.
-func (db *DB) SetFoldCase(sameName func(a, b string) bool) {
-	if sameName == nil {
+// SetFoldCase tells the store the data volume folds case, with samePath the
+// volume's own answer to whether, in a share, the relpath held (one the
+// share holds) and incoming are one entry, their parents being one folder
+// already; nil says it does not fold. The API sets it from the file layer
+// (sharefs.FS.SamePath) before it serves.
+func (db *DB) SetFoldCase(samePath func(shareID, held, incoming string) bool) {
+	if samePath == nil {
 		db.sameName.Store(nil)
 		return
 	}
-	db.sameName.Store(&sameName)
+	db.sameName.Store(&samePath)
 }
 
 func (db *DB) folds() bool { return db.sameName.Load() != nil }
 
-// same asks the volume whether segments a and b are one name.
-func (db *DB) same(a, b string) bool {
-	if a == b {
+// same asks the volume whether, in shareID, held and incoming are one entry.
+func (db *DB) same(shareID, held, incoming string) bool {
+	if held == incoming {
 		return true
 	}
 	f := db.sameName.Load()
-	return f != nil && (*f)(a, b)
+	return f != nil && (*f)(shareID, held, incoming)
 }
 
 // Spelling answers rel as the share spells it: on a volume that folds case,
@@ -92,7 +96,7 @@ func (db *DB) spell(tx *sql.Tx, shareID, rel, moving string) (string, error) {
 		chosen := ""
 		for _, exactFirst := range []bool{true, false} {
 			for _, c := range cands {
-				if (c == base+seg) != exactFirst || (!exactFirst && !db.same(c[len(base):], seg)) {
+				if (c == base+seg) != exactFirst || (!exactFirst && !db.same(shareID, c, base+seg)) {
 					continue
 				}
 				held, err := holds(tx, shareID, c, moving)
@@ -198,15 +202,16 @@ func holds(tx *sql.Tx, shareID, p, moving string) (bool, error) {
 	return false, nil
 }
 
-// underFolded reports whether p lies strictly beneath rel as the volume
-// compares names: more segments, the first ones each the same name.
-func (db *DB) underFolded(p, rel string) bool {
+// underFolded reports whether, in shareID, p lies strictly beneath rel as
+// the volume compares names: more segments, the first ones each the same
+// name.
+func (db *DB) underFolded(shareID, p, rel string) bool {
 	ps, rs := strings.Split(p, "/"), strings.Split(rel, "/")
 	if len(ps) <= len(rs) {
 		return false
 	}
-	for i, r := range rs {
-		if !db.same(ps[i], r) {
+	for i := range rs {
+		if !db.same(shareID, strings.Join(rs[:i+1], "/"), strings.Join(ps[:i+1], "/")) {
 			return false
 		}
 	}
@@ -229,8 +234,8 @@ func (db *DB) foldManifest(o CreateOptions) (CreateOptions, error) {
 			key = joinPath(key, shareid.FoldPath(seg))
 			chosen := ""
 			for _, c := range prefixes[key] {
-				parent, name := splitLast(c)
-				if parent == out && db.same(name, seg) {
+				parent, _ := splitLast(c)
+				if parent == out && db.same("", c, joinPath(out, seg)) {
 					chosen = c
 					break
 				}

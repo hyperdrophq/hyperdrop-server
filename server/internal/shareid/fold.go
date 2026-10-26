@@ -60,6 +60,11 @@ func FoldSteps(key []rune) []FoldStep {
 	return out
 }
 
+// PrepareFold builds the rune tables FoldPath and FoldSteps read (about
+// 80 ms), so a server on a folding volume pays it at startup rather than in
+// the first request that folds, which may hold a lock.
+func PrepareFold() { foldOnce.Do(buildFold) }
+
 // maxKeyRunes is the most runes one rune's key holds (ΐ folds to three).
 const maxKeyRunes = 3
 

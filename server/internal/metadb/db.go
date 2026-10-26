@@ -36,8 +36,8 @@ type DB struct {
 	writes atomic.Int64
 
 	// sameName is set when the data volume folds case: it answers whether
-	// the volume takes two path segments for one name (casefold.go).
-	sameName atomic.Pointer[func(a, b string) bool]
+	// the volume takes two relpaths of a share for one entry (casefold.go).
+	sameName atomic.Pointer[func(shareID, held, incoming string) bool]
 
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}

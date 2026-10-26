@@ -58,6 +58,33 @@ func TestSameNameAnswersWhatTheVolumeDoes(t *testing.T) {
 	}
 }
 
+// SamePath asks about the stored files themselves when the held entry has
+// bytes: the incoming spelling names that file, a different one, or none.
+func TestSamePathAsksAboutTheStoredFile(t *testing.T) {
+	f := openTest(t)
+	stage(t, f, testID, "Docs/Report.pdf", "r")
+	if _, err := f.Commit(testID, "Docs/Report.pdf", -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	folds := f.FoldsCase()
+	for _, c := range []struct {
+		held, incoming string
+		want           bool
+	}{
+		{"Docs/Report.pdf", "Docs/report.PDF", folds},
+		{"Docs", "docs", folds},
+		{"Docs/Report.pdf", "Docs/other.pdf", false},
+	} {
+		if got := f.SamePath(testID, c.held, c.incoming); got != c.want {
+			t.Errorf("SamePath(%q, %q) = %v, want %v", c.held, c.incoming, got, c.want)
+		}
+	}
+	// A held entry with no bytes yet is asked with a scratch pair.
+	if got := f.SamePath(testID, "Docs/pending.pdf", "Docs/PENDING.pdf"); got != f.SameName("pending.pdf", "PENDING.pdf") {
+		t.Errorf("a pending entry: SamePath = %v", got)
+	}
+}
+
 // A probe a crash interrupted is removed at the next Open.
 func TestOpenRemovesWhatAnInterruptedProbeLeft(t *testing.T) {
 	dir := t.TempDir()

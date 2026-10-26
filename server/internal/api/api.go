@@ -280,7 +280,7 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 	// asks the volume before it spells one name as another, and the inbox's
 	// claims in flight, as the file layer's path locks do.
 	if b.FS != nil && b.FS.FoldsCase() {
-		b.DB.SetFoldCase(b.FS.SameName)
+		b.DB.SetFoldCase(b.FS.SamePath)
 		h.claims.fold = true
 	}
 	h.updates = selfupdate.New(selfupdate.Config{

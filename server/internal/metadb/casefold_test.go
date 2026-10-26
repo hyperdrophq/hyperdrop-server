@@ -29,7 +29,7 @@ func TestTheVolumeDecidesWhetherANameIsAStoredOne(t *testing.T) {
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			db := openTest(t)
-			db.SetFoldCase(v.same)
+			db.SetFoldCase(bySegment(v.same))
 			mustUser(t, db, "alice")
 			sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
 			for _, p := range []string{"straße.pdf", "strasse.pdf"} {
@@ -53,7 +53,7 @@ func TestTheVolumeDecidesWhetherANameIsAStoredOne(t *testing.T) {
 func TestTurkishIsLandAsTheVolumeComparesThem(t *testing.T) {
 	db := openTest(t)
 	same := volumeSame(t)
-	db.SetFoldCase(same)
+	db.SetFoldCase(bySegment(same))
 	mustUser(t, db, "alice")
 	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
 	var stored []string
@@ -84,7 +84,7 @@ func TestASpellingLookupDoesNotGrowWithTheShare(t *testing.T) {
 	seeks := map[int]int64{}
 	for _, n := range []int{1000, 50000} {
 		db := openTest(t)
-		db.SetFoldCase(fullFold)
+		db.SetFoldCase(bySegment(fullFold))
 		mustUser(t, db, "alice")
 		sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
 		if err := db.commit(func(tx *sql.Tx) error {
@@ -114,9 +114,74 @@ func TestASpellingLookupDoesNotGrowWithTheShare(t *testing.T) {
 	}
 }
 
+// The inbox asks PathsHeld under its claims' lock, so on a full inbox the
+// folded answer for a name and for its thousand numbered candidates costs
+// the walk of the name's stem plus the rows that begin with it, whatever
+// else the inbox holds.
+func TestPathsHeldOnAFullInboxCostsTheStem(t *testing.T) {
+	db := openTest(t)
+	db.SetFoldCase(bySegment(fullFold))
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "in", Owner: "alice", Inbox: true})
+	if err := db.commit(func(tx *sql.Tx) error {
+		for i := range InboxMaxFiles - 10 {
+			if err := insertPending(tx, sh.ID, fmt.Sprintf("IMG_%05d.jpg", i), 1, time.Now()); err != nil {
+				return err
+			}
+		}
+		for i := 1; i <= 10; i++ {
+			if err := insertPending(tx, sh.ID, numbered("Report.pdf", i), 1, time.Now()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var candidates []string
+	for n := 2; n <= 1000; n++ {
+		candidates = append(candidates, numbered("report.pdf", n))
+	}
+	before, start := walkSeeks.Load(), time.Now()
+	one, err := db.PathsHeld(sh.ID, []string{"report.pdf"})
+	if err != nil || !one["report.pdf"] {
+		t.Fatalf("held %v, %v", one, err)
+	}
+	many, err := db.PathsHeld(sh.ID, candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeks, took := walkSeeks.Load()-before, time.Since(start)
+	t.Logf("a name and its numbered candidates on a full inbox: %d seeks, %v", seeks, took)
+	if !many["report 10.pdf"] || many["report 11.pdf"] {
+		t.Fatalf("held 10=%v 11=%v", many["report 10.pdf"], many["report 11.pdf"])
+	}
+	if seeks > 200 {
+		t.Fatalf("%d seeks", seeks)
+	}
+}
+
+func numbered(name string, n int) string {
+	if n == 1 {
+		return name
+	}
+	stem, ext, _ := strings.Cut(name, ".")
+	return fmt.Sprintf("%s %d.%s", stem, n, ext)
+}
+
 // fullFold is a volume that folds the way APFS and casefold ext4 do: every
 // pair with one key is one name.
 func fullFold(a, b string) bool { return shareid.FoldPath(a) == shareid.FoldPath(b) }
+
+// bySegment is a volume's answer for two relpaths whose parents are one
+// folder: its answer for their last segments.
+func bySegment(same func(a, b string) bool) func(shareID, held, incoming string) bool {
+	return func(_, held, incoming string) bool {
+		_, h := splitLast(held)
+		_, i := splitLast(incoming)
+		return same(h, i)
+	}
+}
 
 // upcaseFold is a volume that compares names through a one-to-one upcase
 // table, as exFAT does: straße and strasse are two names.
@@ -168,7 +233,7 @@ func paths(t *testing.T, db *DB, id string) string {
 // file and a folder is spelled one way.
 func TestAFoldingStoreSpellsAPathTheWayTheShareHoldsIt(t *testing.T) {
 	db := openTest(t)
-	db.SetFoldCase(fullFold)
+	db.SetFoldCase(bySegment(fullFold))
 	mustUser(t, db, "alice")
 	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice", Files: []PendingFile{{Path: "Docs/Report.pdf", Size: 1}}})
 	for rel, want := range map[string]string{
@@ -231,7 +296,7 @@ func TestPathsHeldFoldsWhenTheStoreDoes(t *testing.T) {
 	candidates := []string{"REPORT.pdf", "report 2.pdf", "report 3.pdf"}
 	for _, folds := range []bool{false, true} {
 		if folds {
-			db.SetFoldCase(fullFold)
+			db.SetFoldCase(bySegment(fullFold))
 		} else {
 			db.SetFoldCase(nil)
 		}

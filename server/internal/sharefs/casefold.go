@@ -26,7 +26,12 @@ func (f *FS) FoldsCase() bool { return f.foldsCase }
 // served: a test runs the folded decisions on a volume that does not fold.
 // SameName then compares names by shareid.FoldPath rather than asking the
 // volume, which would keep them apart.
-func (f *FS) SetFoldsCase(folds bool) { f.foldsCase, f.simulated = folds, folds }
+func (f *FS) SetFoldsCase(folds bool) {
+	f.foldsCase, f.simulated = folds, folds
+	if folds {
+		shareid.PrepareFold()
+	}
+}
 
 // SameName reports whether the data volume takes the path segments a and b
 // for one name. FoldPath only finds candidates (two names with one key may
@@ -67,6 +72,39 @@ func (f *FS) SameName(a, b string) bool {
 		return true
 	}
 	return os.SameFile(fi, other)
+}
+
+// SamePath reports whether the data volume takes the relpaths held and
+// incoming of share id, which differ at most in their last segment's
+// spelling, for one entry. When held has bytes on disk (a stored file, or
+// a folder holding one) the volume is asked about those exact files:
+// incoming names the same file or directory, or it does not. Otherwise
+// (a pending row, a folder that is only a record) SameName asks with a
+// scratch pair.
+func (f *FS) SamePath(id, held, incoming string) bool {
+	if held == incoming {
+		return true
+	}
+	if !f.simulated && shareid.ValidRelPath(held) && shareid.ValidRelPath(incoming) {
+		if root, err := f.root(id); err == nil {
+			defer root.Close()
+			if hfi, err := root.Lstat(fileRel(held)); err == nil {
+				ifi, err := root.Lstat(fileRel(incoming))
+				if errors.Is(err, fs.ErrNotExist) {
+					return false
+				}
+				return err != nil || os.SameFile(hfi, ifi)
+			}
+		}
+	}
+	return f.SameName(lastSegment(held), lastSegment(incoming))
+}
+
+func lastSegment(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
 }
 
 // validSegment is one relpath segment, which names nothing but itself

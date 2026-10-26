@@ -512,7 +512,7 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 			if to, err = db.spell(tx, shareID, to, from); err != nil {
 				return err
 			}
-			if db.underFolded(to, from) {
+			if db.underFolded(shareID, to, from) {
 				return ErrIntoItself
 			}
 		}
