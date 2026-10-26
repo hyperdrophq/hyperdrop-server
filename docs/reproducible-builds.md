@@ -84,6 +84,10 @@ signing key never leaves the release machine) and published on gethyperdrop.com.
 repository is next published, the commit that added the release's signatures is exported here and
 rebuilt with `build-server.sh`, and each release signature must verify, under the release keys,
 over the binary just built. Only when every architecture verifies is that tree pushed as the tag
-`v<version>`; otherwise no tag is pushed and the publish fails. Every later publish rebuilds the
+`v<version>`; otherwise no tag is pushed and the publish fails. The tagged commit's message records
+that rebuild: the Go version and the SHA-256 of each uncompressed binary built, which are the sums
+the release signatures name (the download page lists the `.gz` files' own) and the ones
+`verify-release.sh` should reproduce (`git log -1 v<version>`, or the
+tag's page on GitHub). The first tags, `v1.1.1` and `v1.2.0`, predate that record and carry none. Every later publish rebuilds the
 existing tag the same way and fails if it no longer reproduces the release. Before every publish, the project's CI also checks that this
 repository's tree builds the same binaries as the main repository's.
