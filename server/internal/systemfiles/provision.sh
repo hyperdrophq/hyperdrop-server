@@ -84,6 +84,10 @@ UPDATER=/usr/local/lib/hyperdrop/update.sh
 CONF_DIR=/etc/hyperdrop
 ENV_FILE="$CONF_DIR/server.env"
 UNIT=/etc/systemd/system/hyperdrop.service
+# The over-the-air update units: a path unit watching the staging directory
+# and the oneshot it starts, which runs $UPDATER.
+UPDATE_SERVICE=/etc/systemd/system/hyperdrop-update.service
+UPDATE_PATH=/etc/systemd/system/hyperdrop-update.path
 SVC_USER=hyperdrop
 # The admin password's seed file: written by the service account and read and
 # removed by the server's first boot or by resetadmin.
@@ -125,6 +129,554 @@ write_seed() {
         fail "could not write the admin password seed"
 }
 
+# ------------------------------------------------------------- system files
+#
+# The system files are the service unit, the root updater and its two units.
+# The install writes them from the functions below, and so does a normal
+# update: the root updater runs the NEW binary's `system-files`, which prints
+# this script as the binary embeds it, and runs it with
+# HYPERDROP_SYSTEM_FILES naming a root-owned directory, where it renders the
+# four files and exits. The two paths share every line of text, so an install
+# and a refresh write the same bytes for the same box. The box's own values
+# come from box_service_values on an install (the bounding set, MemTotal) and
+# from installed_service_values on a refresh (the installed unit), never from
+# anything the service can write.
+
+# The service runs as $SVC_USER, never root. Binding :80/:443 takes
+# CAP_NET_BIND_SERVICE as an ambient capability, which systemd can grant only
+# from the bounding set this box hands its processes. Some unprivileged
+# containers drop it from that set entirely, and a unit that asks for it there
+# never starts, so the bounding set decides only whether the unit asks: without
+# it the service binds the low ports wherever the box's
+# ip_unprivileged_port_start lets any account bind them. Root would gain
+# nothing there: the kernel asks for the capability, not uid 0, and the unit's
+# bounding set leaves root none, while uid 0 would still pass the owner checks
+# on root's own files and sockets.
+#
+# bind_cap_bounded reads the set from /proc/self/status: CapBnd is a hex mask
+# and CAP_NET_BIND_SERVICE is capability 10, so bit 10 of its last four hex
+# digits (the whole mask can exceed the shell's integer range).
+bind_cap_bounded() {
+    bnd=$(awk '/^CapBnd:/ {print $2}' /proc/self/status 2>/dev/null)
+    [ -n "$bnd" ] || return 1
+    low=$bnd
+    [ "${#bnd}" -gt 4 ] && low=${bnd#"${bnd%????}"}
+    [ $(( 0x$low >> 10 & 1 )) = 1 ]
+}
+AMBIENT=AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+# box_service_values sets the service user, the ambient capability line and
+# the memory ceiling for this box.
+box_service_values() {
+    svc_user="$SVC_USER"
+    caps="$AMBIENT"
+    if ! bind_cap_bounded; then
+        caps=""
+        unpriv=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || echo unknown)
+        echo "CAP_NET_BIND_SERVICE is not in this box's bounding set: the service runs without it and binds :80 and :443 only where ip_unprivileged_port_start (here $unpriv) is 80 or lower"
+    fi
+    # Soft Go memory ceiling, sized to the box: 60% of MemTotal with a 128 MiB
+    # floor. On the 0.5 GB hosts this app actually runs on, default GC headroom
+    # (heap grows to ~2x the live set) is the difference between fitting and the
+    # kernel OOM-killing the server mid-upload; measured at 300k shares the
+    # server sits at ~270 MB RSS without a limit and the index itself needs
+    # ~100-150 MB. A soft limit trades headroom for GC cycles, so the floor
+    # keeps it comfortably above any real live set on a small volume. Missing
+    # /proc/meminfo (never on systemd Linux, but belt and braces) falls back to
+    # 256 MiB.
+    mem_total_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+    if [ -n "$mem_total_kb" ]; then
+        gomemlimit_mib=$((mem_total_kb * 60 / 100 / 1024))
+        if [ "$gomemlimit_mib" -lt 128 ]; then
+            gomemlimit_mib=128
+        fi
+    else
+        gomemlimit_mib=256
+    fi
+}
+
+# installed_service_values reads the same three values back from the installed
+# unit, which only root can write. It fails, and the refresh keeps that unit,
+# when the unit is missing, runs the service as anyone but $SVC_USER (moving
+# a box to another user re-owns its data, which only an install does) or
+# carries no memory ceiling this script writes.
+installed_service_values() {
+    [ -f "$UNIT" ] || return 1
+    svc_user=$(sed -n 's/^User=//p' "$UNIT" | tail -n 1)
+    [ "$svc_user" = "$SVC_USER" ] || return 1
+    caps=""
+    if grep -qx "$AMBIENT" "$UNIT"; then
+        caps="$AMBIENT"
+    fi
+    gomemlimit_mib=$(sed -n 's/^Environment=GOMEMLIMIT=\([0-9][0-9]*\)MiB$/\1/p' "$UNIT" | tail -n 1)
+    [ -n "$gomemlimit_mib" ]
+}
+
+# render_unit prints the service unit for $svc_user, $caps and
+# $gomemlimit_mib.
+render_unit() {
+    cat <<EOF
+[Unit]
+Description=HyperDrop file share server
+Documentation=https://github.com/hyperdrophq/hyperdrop-server
+After=network-online.target
+Wants=network-online.target
+# Restart=always means always. The default rate limit (5 starts / 10 s) turns
+# a TRANSIENT crash loop (a disk hiccup, a network blip during ACME) into a
+# permanently dead server that only an SSH session can revive, which is the
+# opposite of what this appliance owes its owner. RestartSec=2 already bounds
+# the loop to one attempt every two seconds.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$svc_user
+ExecStart=$BIN
+EnvironmentFile=$ENV_FILE
+Environment=GOMEMLIMIT=${gomemlimit_mib}MiB
+WorkingDirectory=$DATA_DIR
+Restart=always
+RestartSec=2
+$caps
+# The sandbox. Each directive holds in an unprivileged and a privileged LXC
+# container (Proxmox, nesting on or off) and on a VM, from systemd 239 to
+# 255: all of them have the mount namespace these need. A release older than
+# a directive (ProtectHostname 242, ProtectKernelLogs 244, ProtectClock 245)
+# logs it as unknown and runs without it, and a container image may switch
+# some off for every service with a drop-in of its own (the linuxcontainers
+# images' lxc generator turns off the kernel-tunable and cgroup ones, and in
+# a privileged container the device, home and system ones too); the unit
+# then runs with the rest. The server makes only @system-service calls
+# (SQLite, uploads, zips, live relays), and a call outside the set fails
+# with EPERM rather than killing it. It opens only IP, Unix and netlink
+# sockets (netlink for its interface addresses), and never maps memory both
+# writable and executable.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ReadWritePaths=$DATA_DIR
+# Everything the server writes is its own alone.
+UMask=0077
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# A read-only mount does not stop a connect() to a socket on it, so the
+# host's control sockets (D-Bus, systemd's private bus, the container
+# runtimes') are hidden outright; "-" skips a path this box does not have.
+# The server talks to none of them, and /run itself stays, since resolv.conf
+# may point into it.
+InaccessiblePaths=-/run/dbus -/run/systemd/private -/var/run/docker.sock -/run/docker.sock -/run/containerd -/run/podman
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# The service CANNOT update itself and deliberately gains no privilege to: it
+# runs as $svc_user under ProtectSystem=strict with only $DATA_DIR writable, so
+# it can neither write $BIN nor call systemctl. What it CAN do is write a file.
+#
+# So: a path unit (root) watches for that file and a oneshot (root) does the
+# swap. Restart=always then brings the service back on the new binary, which is
+# why nothing here needs to signal the running process at all.
+#
+# Staging a binary must not be the same as root on this box: the API route and
+# the service account can both write the staging directory. So the installer
+# runs nothing it staged until the binary ALREADY installed (root-owned, the
+# release public keys compiled in) has verified the release signature staged
+# beside it (`hyperdrop-server verify-update`). The route additionally demands
+# the admin password AND a second factor.
+render_updater() {
+    cat <<'UPDEOF'
+#!/bin/sh
+# Installs a staged HyperDrop server binary. Run as root by hyperdrop-update.service.
+set -eu
+BIN=/usr/local/bin/hyperdrop-server
+DATA_DIR=/var/lib/hyperdrop
+STAGED=$DATA_DIR/update/staged.bin
+# The largest staged binary and signature taken: the update route's and
+# updatesig's own limits.
+MAX_BIN=268435456
+MAX_SIG=4096
+[ -e "$STAGED" ] || [ -L "$STAGED" ] || exit 0
+
+log() { echo "hyperdrop-update: $1"; }
+
+# The service account owns the data directory and the staging directory in
+# it, so it can re-point any path through either at any moment. Root enters
+# the staging directory once, only when it is a real directory in its place,
+# and names every staged file relative to it from then on: the working
+# directory stays the directory entered, whatever the path names later. A
+# link in its place is removed (rm without -r never removes a directory),
+# which consumes the trigger; the service recreates the directory when it
+# next stages.
+cd -P "$DATA_DIR"
+data=$(pwd -P)
+if ! cd -P update 2>/dev/null || [ "$(pwd -P)" != "$data/update" ]; then
+    rm -f "$data/update" 2>/dev/null || true
+    log "staging directory refused: $DATA_DIR/update is not a directory"
+    exit 0
+fi
+
+# A dd without that read would copy nothing, and every update would be
+# refused as an empty file; the box says why instead, and the staged files
+# are consumed all the same.
+if ! dd if=/dev/null of=/dev/null count=0 iflag=nofollow,nonblock,count_bytes 2>/dev/null; then
+    rm -rf staged.bin staged.sig
+    log "staged binary ignored: this box's dd lacks iflag=nofollow,nonblock,count_bytes (GNU coreutils), so it cannot be read safely"
+    exit 0
+fi
+
+# copy_staged NAME DEST MAX: copies at most MAX+1 bytes of NAME into the
+# root-owned DEST, then answers 0 when DEST is a regular file of 1 to MAX
+# bytes, 1 when it is not and 2 when the copy could not be written. dd opens
+# NAME once, without following a link (a link to /dev/zero would be read
+# without end) and without blocking (a FIFO with no writer would hold the
+# unit until its timeout), so a link, a directory or a missing file copies
+# nothing. Only DEST is checked, since nothing but root can change it. cp
+# writes it: under SELinux this script's domain may not write a file through
+# the shell's own redirection.
+copy_staged() {
+    dd if="$1" bs=65536 count=$(($3 + 1)) iflag=nofollow,nonblock,count_bytes 2>/dev/null |
+        cp /dev/stdin "$2" 2>/dev/null || return 2
+    [ -f "$2" ] && [ ! -L "$2" ] || return 1
+    size=$(wc -c < "$2" | tr -d ' ')
+    [ "$size" -ge 1 ] && [ "$size" -le "$3" ]
+}
+
+# Consume both FIRST, whatever happens next: a staged file that survives a
+# failed install would be retried on every path-unit trigger, forever, so
+# nothing between here and the removal may stop the script. What is verified
+# below is the root-owned copy, so it is what gets installed, and the trap
+# removes the copies on every exit. A signature that is missing or refused
+# leaves TMPSIG empty, which verifies as unsigned.
+TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
+TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
+# REFRESH is the root-owned directory the system files are rendered in, once
+# the new binary serves (refresh_system_files below).
+REFRESH=""
+trap 'rm -f "$TMP" "$TMPSIG"; [ -z "$REFRESH" ] || rm -rf "$REFRESH"' EXIT
+staged=0
+copy_staged staged.bin "$TMP" "$MAX_BIN" || staged=$?
+copy_staged staged.sig "$TMPSIG" "$MAX_SIG" || cp /dev/null "$TMPSIG" 2>/dev/null || true
+rm -rf staged.bin staged.sig
+case "$staged" in
+1)
+    log "staged binary refused: not a regular file of 1 to $MAX_BIN bytes"
+    exit 0
+    ;;
+2)
+    log "staged binary could not be copied for verification (is the disk full?); ignoring it"
+    exit 0
+    ;;
+esac
+
+# The release signature decides, checked by the binary already installed and
+# BEFORE anything staged executes.
+if ! "$BIN" verify-update "$TMP" "$TMPSIG"; then
+    log "staged binary refused: no valid HyperDrop release signature for this host"
+    rm -f "$TMP" "$TMPSIG"
+    exit 0
+fi
+rm -f "$TMPSIG"
+
+if ! head -c 4 "$TMP" | od -An -tx1 | tr -d ' \n' | grep -qi '^7f454c46'; then
+    log "staged file is not an ELF binary, ignoring"
+    rm -f "$TMP"
+    exit 0
+fi
+chmod 0755 "$TMP"
+# The new binary must at least RUN here before it replaces a working one.
+# `version` prints and exits, serving nothing and touching no volume: any
+# argument the server does not understand would instead fall through and start
+# a server, and this script would hang holding the update forever.
+if ! "$TMP" version >/dev/null 2>&1; then
+    log "staged binary does not run on this host, ignoring"
+    rm -f "$TMP"
+    exit 0
+fi
+
+NEW_VERSION=$("$TMP" version 2>/dev/null || true)
+
+# The outgoing binary is kept as a hard link: the very file that was serving,
+# so no copy can come out truncated on a full disk. An updater that cannot
+# keep it changes nothing.
+rm -f "$BIN.old"
+if ! ln "$BIN" "$BIN.old"; then
+    log "could not keep the installed binary for a rollback; the update is abandoned and $BIN is unchanged"
+    exit 0
+fi
+OLD_VERSION=$("$BIN.old" version 2>/dev/null || true)
+mv -f "$TMP" "$BIN"
+# Outside /usr/local/bin a binary is labelled lib_t and SELinux denies the
+# service's outbound connections SILENTLY (no certificate, no explanation), so
+# the label is forced back exactly as the install step does.
+command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
+
+log "installed a new binary, restarting"
+systemctl restart hyperdrop || true
+
+# Healthy means SERVING, not merely active: the health route is asked over
+# HTTP (served unredirected on HYPERDROP_HTTP_ADDR, :80 unless server.env
+# moves it) and must report the expected version, so a process that binds
+# and wedges, or an old binary still flapping in and out, never passes as the
+# new one. `is-active` alone cannot tell any of those apart. The window
+# outlasts the binary's own 60 s boot self-check, so a wedged start has
+# already exited (and flapped) before this gives up.
+ENV_FILE=/etc/hyperdrop/server.env
+# health_url answers the loopback URL of the health route on the address the
+# server listens on: HYPERDROP_HTTP_ADDR from the root-owned server.env, as
+# host:port or :port, :80 when it is absent or names no numeric port. An
+# unspecified host is asked on 127.0.0.1. provision.sh carries the same
+# definition for its own health step.
+health_url() {
+    addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+    case "$addr" in
+    \"*\") addr=${addr#\"}; addr=${addr%\"} ;;
+    \'*\') addr=${addr#\'}; addr=${addr%\'} ;;
+    esac
+    case "$addr" in *:*) ;; *) addr=:80 ;; esac
+    port=${addr##*:}
+    host=${addr%:*}
+    host=${host#\[}
+    host=${host%\]}
+    case "$port" in '' | *[!0-9]*) port=80 ;; esac
+    case "$host" in
+    '' | 0.0.0.0 | ::) host=127.0.0.1 ;;
+    *:*) host="[$host]" ;;
+    esac
+    echo "http://$host:$port/api/health"
+}
+probe_health() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 2 "$(health_url)" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- -T 2 "$(health_url)" 2>/dev/null
+    else
+        # No HTTP client on the box: degrade to process liveness.
+        systemctl is-active --quiet hyperdrop && printf '"version":"%s"' "$1"
+    fi
+}
+
+wait_healthy() { # $1 = version to require, $2 = seconds to wait
+    i=0
+    while [ "$i" -lt "$2" ]; do
+        if probe_health "$1" | grep -q "\"version\":\"$1\""; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+    return 1
+}
+
+# roll_back_binary puts the kept binary back and restarts it; $1 names what
+# never served. The kept binary is the one that was serving a moment ago, and
+# it must still run before it replaces the new one: a box restarted onto a
+# binary that cannot even print its version crash-loops until someone reaches
+# it over SSH, while the new binary at least runs.
+roll_back_binary() {
+    [ -f "$BIN.old" ] || return 0
+    if ! "$BIN.old" version >/dev/null 2>&1; then
+        log "$1 never served, and the kept binary does not run, so $NEW_VERSION stays installed"
+        systemctl restart hyperdrop || true
+        return 0
+    fi
+    log "$1 never served, rolling back"
+    mv -f "$BIN.old" "$BIN"
+    command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
+    systemctl restart hyperdrop || true
+    if wait_healthy "$OLD_VERSION" 90; then
+        log "rollback complete: $OLD_VERSION is serving again"
+    else
+        log "rollback restarted the old binary but it has not answered health yet"
+    fi
+}
+
+# The system files, each "name:path": this script and the three units the
+# provisioner writes, which refresh_system_files rewrites.
+SYSTEM_FILES="hyperdrop.service:/etc/systemd/system/hyperdrop.service hyperdrop-update.service:/etc/systemd/system/hyperdrop-update.service hyperdrop-update.path:/etc/systemd/system/hyperdrop-update.path update.sh:/usr/local/lib/hyperdrop/update.sh"
+
+# kept_names prints the names in a list of system files; drop_kept removes
+# their kept copies and restore_kept renames those copies back into place. A
+# copy still linked to the file in place is removed instead, since a rename
+# between two links to one file does nothing.
+kept_names() {
+    for entry in $1; do
+        printf ' %s' "${entry%%:*}"
+    done
+}
+drop_kept() {
+    for entry in $1; do
+        rm -f "${entry#*:}.old"
+    done
+}
+restore_kept() {
+    for entry in $1; do
+        if [ "${entry#*:}" -ef "${entry#*:}.old" ]; then
+            rm -f "${entry#*:}.old"
+        elif [ -f "${entry#*:}.old" ]; then
+            mv -f "${entry#*:}.old" "${entry#*:}"
+        fi
+    done
+}
+
+# refresh_system_files rewrites the system files from the new binary once it
+# serves, so a fix to the sandbox or to this script reaches the box through a
+# normal update. The text comes only from the binary verify-update accepted:
+# root runs `"$BIN" system-files`, which prints the provisioner the binary
+# embeds, into a root-owned directory, and runs that provisioner's render
+# mode, which takes the box's values from the installed unit alone. Nothing
+# is read from the staging directory or anywhere else the service can write.
+# A binary without the subcommand falls through to serving, finds no
+# configuration in its empty environment and exits, and the files stay as
+# they are. Every replaced file is kept as a hard link and the new one renamed
+# into place, so this run goes on reading the script it started from and the
+# refreshed script runs from the next update. It answers 1 only when the
+# refreshed service unit never served, with every system file put back.
+refresh_system_files() {
+    if ! command -v timeout >/dev/null 2>&1; then
+        log "system files kept: this box has no timeout command"
+        return 0
+    fi
+    if ! REFRESH=$(mktemp -d /usr/local/lib/hyperdrop/.refresh.XXXXXX); then
+        REFRESH=""
+        log "system files kept: no directory to render them in"
+        return 0
+    fi
+    (cd "$REFRESH" && env -i PATH="$PATH" HYPERDROP_DATA="$REFRESH/data" timeout 60 "$BIN" system-files 2>/dev/null) |
+        cp /dev/stdin "$REFRESH/provision.sh" 2>/dev/null || true
+    if ! head -n 1 "$REFRESH/provision.sh" 2>/dev/null | grep -qx '#!/bin/sh' || ! mkdir "$REFRESH/out" ||
+        ! env -i PATH="$PATH" HYPERDROP_SYSTEM_FILES="$REFRESH/out" timeout 60 sh "$REFRESH/provision.sh" >/dev/null 2>&1; then
+        log "system files kept: $NEW_VERSION did not render them"
+        return 0
+    fi
+    if [ -f "$REFRESH/out/update.sh" ] && ! sh -n "$REFRESH/out/update.sh" 2>/dev/null; then
+        log "system files kept: the updater $NEW_VERSION rendered does not parse"
+        return 0
+    fi
+    changed=""
+    for entry in $SYSTEM_FILES; do
+        if [ -f "$REFRESH/out/${entry%%:*}" ] && [ -f "${entry#*:}" ] &&
+            ! cmp -s "$REFRESH/out/${entry%%:*}" "${entry#*:}"; then
+            changed="$changed $entry"
+        fi
+    done
+    [ -n "$changed" ] || return 0
+    # Every outgoing file is kept before any is replaced, as a hard link, so a
+    # rollback is a rename and needs no room on the disk.
+    for entry in $changed; do
+        rm -f "${entry#*:}.old"
+        if ! ln "${entry#*:}" "${entry#*:}.old"; then
+            drop_kept "$changed"
+            log "system files kept: could not keep ${entry#*:} for a rollback"
+            return 0
+        fi
+    done
+    for entry in $changed; do
+        dest=${entry#*:}
+        mode=0644
+        [ "${entry%%:*}" != update.sh ] || mode=0755
+        if ! cp "$REFRESH/out/${entry%%:*}" "$dest.new" 2>/dev/null || ! chmod "$mode" "$dest.new" ||
+            ! mv -f "$dest.new" "$dest"; then
+            rm -f "$dest.new"
+            restore_kept "$changed"
+            systemctl daemon-reload || true
+            log "system files kept: could not write $dest"
+            return 0
+        fi
+        command -v restorecon >/dev/null 2>&1 && restorecon "$dest" 2>/dev/null || true
+    done
+    systemctl daemon-reload || true
+    # A new service unit is proved the way a new binary is: it must serve.
+    case "$changed " in
+    *" hyperdrop.service:"*)
+        systemctl restart hyperdrop || true
+        if ! wait_healthy "$NEW_VERSION" 90; then
+            log "the refreshed system files never served:$(kept_names "$changed"); putting them back"
+            restore_kept "$changed"
+            systemctl daemon-reload || true
+            return 1
+        fi
+        ;;
+    esac
+    drop_kept "$changed"
+    log "system files refreshed:$(kept_names "$changed")"
+}
+
+if wait_healthy "$NEW_VERSION" 90; then
+    if refresh_system_files; then
+        log "update complete: $NEW_VERSION is serving"
+        exit 0
+    fi
+    roll_back_binary "$NEW_VERSION under its refreshed service unit"
+    exit 0
+fi
+roll_back_binary "new binary"
+UPDEOF
+}
+
+# A oneshot has no start timeout of its own. The installer's longest honest
+# run is three 90 s health waits and two one-minute renders, so ten minutes ends only a run that hangs.
+render_update_service() {
+    cat <<EOF
+[Unit]
+Description=Install a staged HyperDrop server binary
+[Service]
+Type=oneshot
+ExecStart=$UPDATER
+TimeoutStartSec=10min
+EOF
+}
+
+# PathExists rather than PathChanged: the file is created by an atomic rename,
+# and PathExists re-triggers for as long as it is there, so a trigger that
+# races the rename still fires once the file is really in place.
+render_update_path() {
+    cat <<EOF
+[Unit]
+Description=Watch for a staged HyperDrop server binary
+[Path]
+PathExists=$UPDATE_DIR/staged.bin
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# The refresh's render mode: the four files into $HYPERDROP_SYSTEM_FILES, and
+# nothing else on the box. cp writes them: under SELinux the updater's domain
+# may not write a file through the shell's own redirection.
+# shellcheck disable=SC2216 # cp reads /dev/stdin
+if [ -n "${HYPERDROP_SYSTEM_FILES:-}" ]; then
+    out=$HYPERDROP_SYSTEM_FILES
+    render_updater | cp /dev/stdin "$out/update.sh"
+    render_update_service | cp /dev/stdin "$out/hyperdrop-update.service"
+    render_update_path | cp /dev/stdin "$out/hyperdrop-update.path"
+    if installed_service_values; then
+        render_unit | cp /dev/stdin "$out/hyperdrop.service"
+    else
+        echo "the installed service unit is not one this provisioner writes; it is kept"
+    fi
+    exit 0
+fi
+
 # ---------------------------------------------------------------- uninstall
 
 if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
@@ -134,8 +686,9 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
     # The over-the-air update units are root-owned and would otherwise outlive
     # the uninstall, leaving a path unit watching a directory that is gone.
     systemctl disable --now hyperdrop-update.path >/dev/null 2>&1 || true
-    rm -f "$UNIT" "$UNIT.old" /etc/systemd/system/hyperdrop-update.path \
-          /etc/systemd/system/hyperdrop-update.service "$UPDATER"
+    rm -f "$UNIT" "$UNIT.old" "$UPDATE_PATH" "$UPDATE_PATH.old" \
+          "$UPDATE_SERVICE" "$UPDATE_SERVICE.old" "$UPDATER" "$UPDATER.old"
+    rm -rf "$(dirname "$UPDATER")"/.refresh.*
     rmdir "$(dirname "$UPDATER")" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed hyperdrop >/dev/null 2>&1 || true
@@ -253,34 +806,7 @@ echo "host: $(uname -s) $arch, systemd $(systemctl --version 2>/dev/null | head 
 # ------------------------------------------------------------------ install
 
 echo "HYPERDROP-STEP:2:install"
-# The service runs as $SVC_USER, never root. Binding :80/:443 takes
-# CAP_NET_BIND_SERVICE as an ambient capability, which systemd can grant only
-# from the bounding set this box hands its processes. Some unprivileged
-# containers drop it from that set entirely, and a unit that asks for it there
-# never starts, so the bounding set decides only whether the unit asks: without
-# it the service binds the low ports wherever the box's
-# ip_unprivileged_port_start lets any account bind them. Root would gain
-# nothing there: the kernel asks for the capability, not uid 0, and the unit's
-# bounding set leaves root none, while uid 0 would still pass the owner checks
-# on root's own files and sockets.
-#
-# bind_cap_bounded reads the set from /proc/self/status: CapBnd is a hex mask
-# and CAP_NET_BIND_SERVICE is capability 10, so bit 10 of its last four hex
-# digits (the whole mask can exceed the shell's integer range).
-bind_cap_bounded() {
-    bnd=$(awk '/^CapBnd:/ {print $2}' /proc/self/status 2>/dev/null)
-    [ -n "$bnd" ] || return 1
-    low=$bnd
-    [ "${#bnd}" -gt 4 ] && low=${bnd#"${bnd%????}"}
-    [ $(( 0x$low >> 10 & 1 )) = 1 ]
-}
-svc_user="$SVC_USER"
-caps="AmbientCapabilities=CAP_NET_BIND_SERVICE"
-if ! bind_cap_bounded; then
-    caps=""
-    unpriv=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || echo unknown)
-    echo "CAP_NET_BIND_SERVICE is not in this box's bounding set: the service runs without it and binds :80 and :443 only where ip_unprivileged_port_start (here $unpriv) is 80 or lower"
-fi
+box_service_values
 
 if ! id -u "$SVC_USER" >/dev/null 2>&1; then
     # --system is portable across shadow-utils and busybox variants; fall
@@ -423,344 +949,17 @@ if ! has_admin; then
     write_seed
 fi
 
-# Soft Go memory ceiling, sized to the box: 60% of MemTotal with a 128 MiB
-# floor. On the 0.5 GB hosts this app actually runs on, default GC headroom
-# (heap grows to ~2x the live set) is the difference between fitting and the
-# kernel OOM-killing the server mid-upload; measured at 300k shares the
-# server sits at ~270 MB RSS without a limit and the index itself needs
-# ~100-150 MB. A soft limit trades headroom for GC cycles, so the floor
-# keeps it comfortably above any real live set on a small volume. Missing
-# /proc/meminfo (never on systemd Linux, but belt and braces) falls back to
-# 256 MiB.
-mem_total_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
-if [ -n "$mem_total_kb" ]; then
-    gomemlimit_mib=$((mem_total_kb * 60 / 100 / 1024))
-    [ "$gomemlimit_mib" -lt 128 ] && gomemlimit_mib=128
-else
-    gomemlimit_mib=256
-fi
-
-cat > "$UNIT" <<EOF
-[Unit]
-Description=HyperDrop file share server
-Documentation=https://github.com/hyperdrophq/hyperdrop-server
-After=network-online.target
-Wants=network-online.target
-# Restart=always means always. The default rate limit (5 starts / 10 s) turns
-# a TRANSIENT crash loop (a disk hiccup, a network blip during ACME) into a
-# permanently dead server that only an SSH session can revive, which is the
-# opposite of what this appliance owes its owner. RestartSec=2 already bounds
-# the loop to one attempt every two seconds.
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=$svc_user
-ExecStart=$BIN
-EnvironmentFile=$ENV_FILE
-Environment=GOMEMLIMIT=${gomemlimit_mib}MiB
-WorkingDirectory=$DATA_DIR
-Restart=always
-RestartSec=2
-$caps
-# The sandbox. Each directive holds in an unprivileged and a privileged LXC
-# container (Proxmox, nesting on or off) and on a VM, from systemd 239 to
-# 255: all of them have the mount namespace these need. A release older than
-# a directive (ProtectHostname 242, ProtectKernelLogs 244, ProtectClock 245)
-# logs it as unknown and runs without it, and a container image may switch
-# some off for every service with a drop-in of its own (the linuxcontainers
-# images' lxc generator turns off the kernel-tunable and cgroup ones, and in
-# a privileged container the device, home and system ones too); the unit
-# then runs with the rest. The server makes only @system-service calls
-# (SQLite, uploads, zips, live relays), and a call outside the set fails
-# with EPERM rather than killing it. It opens only IP, Unix and netlink
-# sockets (netlink for its interface addresses), and never maps memory both
-# writable and executable.
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectKernelLogs=true
-ProtectControlGroups=true
-ProtectClock=true
-ProtectHostname=true
-ReadWritePaths=$DATA_DIR
-# Everything the server writes is its own alone.
-UMask=0077
-LockPersonality=true
-MemoryDenyWriteExecute=true
-RestrictRealtime=true
-RestrictSUIDSGID=true
-RestrictNamespaces=true
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SystemCallErrorNumber=EPERM
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
-# A read-only mount does not stop a connect() to a socket on it, so the
-# host's control sockets (D-Bus, systemd's private bus, the container
-# runtimes') are hidden outright; "-" skips a path this box does not have.
-# The server talks to none of them, and /run itself stays, since resolv.conf
-# may point into it.
-InaccessiblePaths=-/run/dbus -/run/systemd/private -/var/run/docker.sock -/run/docker.sock -/run/containerd -/run/podman
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-EOF
+render_unit > "$UNIT"
 
 # ------------------------------------------------- over-the-air update unit
-#
-# The service CANNOT update itself and deliberately gains no privilege to: it
-# runs as $svc_user under ProtectSystem=strict with only $DATA_DIR writable, so
-# it can neither write $BIN nor call systemctl. What it CAN do is write a file.
-#
-# So: a path unit (root) watches for that file and a oneshot (root) does the
-# swap. Restart=always then brings the service back on the new binary, which is
-# why nothing here needs to signal the running process at all.
-#
-# Staging a binary must not be the same as root on this box: the API route and
-# the service account can both write the staging directory. So the installer
-# runs nothing it staged until the binary ALREADY installed (root-owned, the
-# release public keys compiled in) has verified the release signature staged
-# beside it (`hyperdrop-server verify-update`). The route additionally demands
-# the admin password AND a second factor.
+
 mkdir -p "$(dirname "$UPDATER")"
-cat > "$UPDATER" <<'UPDEOF'
-#!/bin/sh
-# Installs a staged HyperDrop server binary. Run as root by hyperdrop-update.service.
-set -eu
-BIN=/usr/local/bin/hyperdrop-server
-DATA_DIR=/var/lib/hyperdrop
-STAGED=$DATA_DIR/update/staged.bin
-# The largest staged binary and signature taken: the update route's and
-# updatesig's own limits.
-MAX_BIN=268435456
-MAX_SIG=4096
-[ -e "$STAGED" ] || [ -L "$STAGED" ] || exit 0
-
-log() { echo "hyperdrop-update: $1"; }
-
-# The service account owns the data directory and the staging directory in
-# it, so it can re-point any path through either at any moment. Root enters
-# the staging directory once, only when it is a real directory in its place,
-# and names every staged file relative to it from then on: the working
-# directory stays the directory entered, whatever the path names later. A
-# link in its place is removed (rm without -r never removes a directory),
-# which consumes the trigger; the service recreates the directory when it
-# next stages.
-cd -P "$DATA_DIR"
-data=$(pwd -P)
-if ! cd -P update 2>/dev/null || [ "$(pwd -P)" != "$data/update" ]; then
-    rm -f "$data/update" 2>/dev/null || true
-    log "staging directory refused: $DATA_DIR/update is not a directory"
-    exit 0
-fi
-
-# A dd without that read would copy nothing, and every update would be
-# refused as an empty file; the box says why instead, and the staged files
-# are consumed all the same.
-if ! dd if=/dev/null of=/dev/null count=0 iflag=nofollow,nonblock,count_bytes 2>/dev/null; then
-    rm -rf staged.bin staged.sig
-    log "staged binary ignored: this box's dd lacks iflag=nofollow,nonblock,count_bytes (GNU coreutils), so it cannot be read safely"
-    exit 0
-fi
-
-# copy_staged NAME DEST MAX: copies at most MAX+1 bytes of NAME into the
-# root-owned DEST, then answers 0 when DEST is a regular file of 1 to MAX
-# bytes, 1 when it is not and 2 when the copy could not be written. dd opens
-# NAME once, without following a link (a link to /dev/zero would be read
-# without end) and without blocking (a FIFO with no writer would hold the
-# unit until its timeout), so a link, a directory or a missing file copies
-# nothing. Only DEST is checked, since nothing but root can change it. cp
-# writes it: under SELinux this script's domain may not write a file through
-# the shell's own redirection.
-copy_staged() {
-    dd if="$1" bs=65536 count=$(($3 + 1)) iflag=nofollow,nonblock,count_bytes 2>/dev/null |
-        cp /dev/stdin "$2" 2>/dev/null || return 2
-    [ -f "$2" ] && [ ! -L "$2" ] || return 1
-    size=$(wc -c < "$2" | tr -d ' ')
-    [ "$size" -ge 1 ] && [ "$size" -le "$3" ]
-}
-
-# Consume both FIRST, whatever happens next: a staged file that survives a
-# failed install would be retried on every path-unit trigger, forever, so
-# nothing between here and the removal may stop the script. What is verified
-# below is the root-owned copy, so it is what gets installed, and the trap
-# removes the copies on every exit. A signature that is missing or refused
-# leaves TMPSIG empty, which verifies as unsigned.
-TMP=$(mktemp /usr/local/bin/.hyperdrop-server.new.XXXXXX)
-TMPSIG=$(mktemp /usr/local/bin/.hyperdrop-server.sig.XXXXXX)
-trap 'rm -f "$TMP" "$TMPSIG"' EXIT
-staged=0
-copy_staged staged.bin "$TMP" "$MAX_BIN" || staged=$?
-copy_staged staged.sig "$TMPSIG" "$MAX_SIG" || cp /dev/null "$TMPSIG" 2>/dev/null || true
-rm -rf staged.bin staged.sig
-case "$staged" in
-1)
-    log "staged binary refused: not a regular file of 1 to $MAX_BIN bytes"
-    exit 0
-    ;;
-2)
-    log "staged binary could not be copied for verification (is the disk full?); ignoring it"
-    exit 0
-    ;;
-esac
-
-# The release signature decides, checked by the binary already installed and
-# BEFORE anything staged executes.
-if ! "$BIN" verify-update "$TMP" "$TMPSIG"; then
-    log "staged binary refused: no valid HyperDrop release signature for this host"
-    rm -f "$TMP" "$TMPSIG"
-    exit 0
-fi
-rm -f "$TMPSIG"
-
-if ! head -c 4 "$TMP" | od -An -tx1 | tr -d ' \n' | grep -qi '^7f454c46'; then
-    log "staged file is not an ELF binary, ignoring"
-    rm -f "$TMP"
-    exit 0
-fi
-chmod 0755 "$TMP"
-# The new binary must at least RUN here before it replaces a working one.
-# `version` prints and exits, serving nothing and touching no volume: any
-# argument the server does not understand would instead fall through and start
-# a server, and this script would hang holding the update forever.
-if ! "$TMP" version >/dev/null 2>&1; then
-    log "staged binary does not run on this host, ignoring"
-    rm -f "$TMP"
-    exit 0
-fi
-
-NEW_VERSION=$("$TMP" version 2>/dev/null || true)
-
-# The outgoing binary is kept as a hard link: the very file that was serving,
-# so no copy can come out truncated on a full disk. An updater that cannot
-# keep it changes nothing.
-rm -f "$BIN.old"
-if ! ln "$BIN" "$BIN.old"; then
-    log "could not keep the installed binary for a rollback; the update is abandoned and $BIN is unchanged"
-    exit 0
-fi
-OLD_VERSION=$("$BIN.old" version 2>/dev/null || true)
-mv -f "$TMP" "$BIN"
-# Outside /usr/local/bin a binary is labelled lib_t and SELinux denies the
-# service's outbound connections SILENTLY (no certificate, no explanation), so
-# the label is forced back exactly as the install step does.
-command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
-
-log "installed a new binary, restarting"
-systemctl restart hyperdrop || true
-
-# Healthy means SERVING, not merely active: the health route is asked over
-# HTTP (served unredirected on HYPERDROP_HTTP_ADDR, :80 unless server.env
-# moves it) and must report the expected version, so a process that binds
-# and wedges, or an old binary still flapping in and out, never passes as the
-# new one. `is-active` alone cannot tell any of those apart. The window
-# outlasts the binary's own 60 s boot self-check, so a wedged start has
-# already exited (and flapped) before this gives up.
-ENV_FILE=/etc/hyperdrop/server.env
-# health_url answers the loopback URL of the health route on the address the
-# server listens on: HYPERDROP_HTTP_ADDR from the root-owned server.env, as
-# host:port or :port, :80 when it is absent or names no numeric port. An
-# unspecified host is asked on 127.0.0.1. provision.sh carries the same
-# definition for its own health step.
-health_url() {
-    addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
-    case "$addr" in
-    \"*\") addr=${addr#\"}; addr=${addr%\"} ;;
-    \'*\') addr=${addr#\'}; addr=${addr%\'} ;;
-    esac
-    case "$addr" in *:*) ;; *) addr=:80 ;; esac
-    port=${addr##*:}
-    host=${addr%:*}
-    host=${host#\[}
-    host=${host%\]}
-    case "$port" in '' | *[!0-9]*) port=80 ;; esac
-    case "$host" in
-    '' | 0.0.0.0 | ::) host=127.0.0.1 ;;
-    *:*) host="[$host]" ;;
-    esac
-    echo "http://$host:$port/api/health"
-}
-probe_health() {
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsS --max-time 2 "$(health_url)" 2>/dev/null
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO- -T 2 "$(health_url)" 2>/dev/null
-    else
-        # No HTTP client on the box: degrade to process liveness.
-        systemctl is-active --quiet hyperdrop && printf '"version":"%s"' "$1"
-    fi
-}
-
-wait_healthy() { # $1 = version to require, $2 = seconds to wait
-    i=0
-    while [ "$i" -lt "$2" ]; do
-        if probe_health "$1" | grep -q "\"version\":\"$1\""; then
-            return 0
-        fi
-        i=$((i + 1))
-        sleep 1
-    done
-    return 1
-}
-
-if wait_healthy "$NEW_VERSION" 90; then
-    log "update complete: $NEW_VERSION is serving"
-    exit 0
-fi
-
-# The kept binary is the one that was serving a moment ago, and it must still
-# run before it replaces the new one: a box restarted onto a binary that
-# cannot even print its version crash-loops until someone reaches it over
-# SSH, while the new binary at least runs.
-if [ -f "$BIN.old" ]; then
-    if ! "$BIN.old" version >/dev/null 2>&1; then
-        log "new binary never served, and the kept binary does not run, so $NEW_VERSION stays installed"
-        exit 0
-    fi
-    log "new binary never served, rolling back"
-    mv -f "$BIN.old" "$BIN"
-    command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
-    systemctl restart hyperdrop || true
-    if wait_healthy "$OLD_VERSION" 90; then
-        log "rollback complete: $OLD_VERSION is serving again"
-    else
-        log "rollback restarted the old binary but it has not answered health yet"
-    fi
-fi
-UPDEOF
+render_updater > "$UPDATER"
 chmod 0755 "$UPDATER"
+render_update_service > "$UPDATE_SERVICE"
+render_update_path > "$UPDATE_PATH"
 
-# A oneshot has no start timeout of its own. The installer's longest honest
-# run is two 90 s health waits, so ten minutes ends only a run that hangs.
-cat > /etc/systemd/system/hyperdrop-update.service <<EOF
-[Unit]
-Description=Install a staged HyperDrop server binary
-[Service]
-Type=oneshot
-ExecStart=$UPDATER
-TimeoutStartSec=10min
-EOF
 
-# PathExists rather than PathChanged: the file is created by an atomic rename,
-# and PathExists re-triggers for as long as it is there, so a trigger that
-# races the rename still fires once the file is really in place.
-cat > /etc/systemd/system/hyperdrop-update.path <<EOF
-[Unit]
-Description=Watch for a staged HyperDrop server binary
-[Path]
-PathExists=$UPDATE_DIR/staged.bin
-[Install]
-WantedBy=multi-user.target
-EOF
-
-systemctl daemon-reload || fail "systemctl daemon-reload"
 systemctl enable hyperdrop >/dev/null 2>&1 || fail "systemctl enable"
 systemctl enable --now hyperdrop-update.path >/dev/null 2>&1 || \
     echo "hyperdrop-update.path could not be enabled; updates will need SSH"

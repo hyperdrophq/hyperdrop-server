@@ -260,7 +260,12 @@ signature beside it, and the database is backed up first.
    it cannot), swaps the new one in, restarts the service, and waits up to 90 seconds for
    `/api/health`, on the HTTP address `/etc/hyperdrop/server.env` sets, to report the new version;
    otherwise it puts the previous binary back and restarts that, provided the previous binary
-   still runs.
+   still runs;
+5. once the new binary serves, refreshes the service unit, itself and its two units from the
+   provisioner that binary embeds (`hyperdrop-server system-files`, run by root into a root-owned
+   directory, never anything read from the staging directory), taking the box's values from the
+   installed unit; a changed service unit must serve too, or every refreshed file and the binary
+   go back.
 
 A staged file is never executed before its signature has verified. A server whose installed
 binary cannot verify the release keys cannot take an update over the API; it is updated over SSH.

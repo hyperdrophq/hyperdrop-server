@@ -23,7 +23,8 @@ func fakeServer(version string, healthy bool) string {
 // tools directory stubs what the run would otherwise do to the machine.
 // systemctl records its calls, sleep returns at once, od reads every file as
 // an ELF (the fake binaries are scripts), and curl records the URL it was
-// asked and answers what the installed binary's health answers.
+// asked and answers what the installed binary's health answers, failing
+// while the service unit in dir/systemd carries BROKEN-UNIT.
 type updaterBox struct {
 	t     *testing.T
 	dir   string
@@ -33,7 +34,7 @@ type updaterBox struct {
 func newUpdaterBox(t *testing.T, installed string) *updaterBox {
 	t.Helper()
 	dir := t.TempDir()
-	for _, d := range []string{"bin", "update", "etc"} {
+	for _, d := range []string{"bin", "update", "etc", "systemd", "lib"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -45,6 +46,7 @@ func newUpdaterBox(t *testing.T, installed string) *updaterBox {
 		"sleep":     "#!/bin/sh\n:\n",
 		"od":        "#!/bin/sh\ncat > /dev/null\necho ' 7f 45 4c 46'\n",
 		"curl": "#!/bin/sh\nfor a; do url=$a; done\necho \"$url\" >> " + shellQuote(filepath.Join(dir, "urls")) +
+			"\n! grep -q BROKEN-UNIT " + shellQuote(filepath.Join(dir, "systemd", "hyperdrop.service")) + " 2>/dev/null || exit 22" +
 			"\nexec " + shellQuote(bin) + " health\n",
 	}
 	for name, body := range stubs {
@@ -82,9 +84,16 @@ func (b *updaterBox) stat(rel string) os.FileInfo {
 // run stages binary and runs the updater, answering its output.
 func (b *updaterBox) run(staged string) string {
 	b.t.Helper()
+	return b.runUpdater(updaterScript(b.t, b.dir), staged)
+}
+
+// runUpdater stages binary and runs the updater script given, answering its
+// output.
+func (b *updaterBox) runUpdater(script, staged string) string {
+	b.t.Helper()
 	b.write("update/staged.sig", "a signature", 0o600)
 	b.write("update/staged.bin", staged, 0o600)
-	cmd := exec.Command("sh", "-c", updaterScript(b.t, b.dir))
+	cmd := exec.Command("sh", "-c", script)
 	cmd.Env = append(os.Environ(), "PATH="+b.tools+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -241,31 +250,12 @@ func TestHealthURLReadsTheHTTPAddressServerEnvSets(t *testing.T) {
 	}
 }
 
-// renderUnit runs provision.sh's choice of service user and capabilities
-// against a status file whose CapBnd is mask, then writes the unit it would
-// install, and answers that unit.
+// renderUnit is the unit an install writes on a box whose CapBnd is mask.
 func renderUnit(t *testing.T, mask string) string {
 	t.Helper()
-	start := strings.Index(Script, "bind_cap_bounded() {")
-	end := strings.Index(Script, "\nif ! id -u \"$SVC_USER\"")
-	open := strings.Index(Script, "cat > \"$UNIT\" <<EOF\n")
-	close := strings.Index(Script[open:], "\nEOF\n")
-	if start < 0 || end < start || open < 0 || close < 0 {
-		t.Fatal("provision.sh has no service user choice or unit")
-	}
 	dir := t.TempDir()
-	status := filepath.Join(dir, "status")
-	if err := os.WriteFile(status, []byte("Name:\tsh\nCapBnd:\t"+mask+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	unit := filepath.Join(dir, "unit")
-	choice := strings.ReplaceAll(Script[start:end+1], "/proc/self/status", status)
-	script := "set -eu\nSVC_USER=hyperdrop BIN=/bin/x ENV_FILE=/etc/x DATA_DIR=/var/x gomemlimit_mib=256 UNIT=" +
-		shellQuote(unit) + "\n" + choice + Script[open:open+close+5]
-	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	got, err := os.ReadFile(unit)
+	installSystemFiles(t, Script, dir, mask, "1024000")
+	got, err := os.ReadFile(filepath.Join(dir, "systemd", "hyperdrop.service"))
 	if err != nil {
 		t.Fatal(err)
 	}

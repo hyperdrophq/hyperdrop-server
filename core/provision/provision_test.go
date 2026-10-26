@@ -571,7 +571,7 @@ func TestScriptInstallsBinaryUnderSystemd(t *testing.T) {
 // too-new data dir takes the running server down with it.
 func TestScriptChecksSchemaBeforeRestartingService(t *testing.T) {
 	schema := strings.Index(Script, "checkschema")
-	restart := strings.Index(Script, "systemctl restart hyperdrop")
+	restart := strings.Index(Script, `systemctl restart hyperdrop || fail "systemctl restart"`)
 	if schema < 0 || restart < 0 {
 		t.Fatalf("checkschema=%d restart=%d", schema, restart)
 	}
@@ -719,7 +719,7 @@ func TestScriptUnitIsHardened(t *testing.T) {
 			t.Errorf("unit missing %q", want)
 		}
 	}
-	if !strings.Contains(Script, "if ! bind_cap_bounded; then\n    caps=\"\"") {
+	if !strings.Contains(Script, "    if ! bind_cap_bounded; then\n        caps=\"\"") {
 		t.Error("the ambient capability is not dropped where the bounding set lacks it — the unit would fail to start there")
 	}
 	// The bounding set is written whatever the box's own set holds, so a
@@ -756,7 +756,7 @@ func TestScriptSizesGOMEMLIMITToTheBox(t *testing.T) {
 	if !strings.Contains(Script, "/^MemTotal:/{print $2}") {
 		t.Error("GOMEMLIMIT is not computed from /proc/meminfo")
 	}
-	if !strings.Contains(Script, `-lt 128 ] && gomemlimit_mib=128`) {
+	if !strings.Contains(Script, "-lt 128 ]; then\n            gomemlimit_mib=128\n") {
 		t.Error("no floor: a tiny box would get a limit below any real live set and GC-thrash")
 	}
 	// The computation must happen before the heredoc that interpolates it.
@@ -954,7 +954,7 @@ func TestScriptPassesTheFreeNameAndTheNATFlagToTheService(t *testing.T) {
 		}
 	}
 	env := strings.Index(Script, "HYPERDROP_DDNS_NAME=${HYPERDROP_DDNS_NAME:-}")
-	unit := strings.Index(Script, "cat > \"$UNIT\"")
+	unit := strings.Index(Script, "render_unit > \"$UNIT\"")
 	if env < 0 || unit < 0 || env > unit {
 		t.Errorf("the env file must be written before the unit that loads it (env=%d unit=%d)", env, unit)
 	}
@@ -1105,22 +1105,34 @@ func TestOperatorCommandsRunAsTheServiceAccount(t *testing.T) {
 	}
 }
 
-// updaterScript is the root installer provision.sh writes, with its three
-// directories moved under dir (the data directory becomes dir itself, so the
-// staging directory is dir/update, and the configuration is dir/etc) so it
-// can run unprivileged.
+// updaterScript is the root installer provision.sh writes, with its
+// directories moved under dir (boxPaths) so it can run unprivileged.
 func updaterScript(t *testing.T, dir string) string {
 	t.Helper()
-	const open = "cat > \"$UPDATER\" <<'UPDEOF'\n"
+	const open = "render_updater() {\n    cat <<'UPDEOF'\n"
 	start := strings.Index(Script, open)
 	end := strings.Index(Script, "\nUPDEOF\n")
 	if start < 0 || end < start {
 		t.Fatal("provision.sh writes no updater")
 	}
-	body := Script[start+len(open) : end+1]
-	body = strings.ReplaceAll(body, "/usr/local/bin", filepath.Join(dir, "bin"))
-	body = strings.ReplaceAll(body, "/etc/hyperdrop", filepath.Join(dir, "etc"))
-	return strings.ReplaceAll(body, "/var/lib/hyperdrop", dir)
+	return boxPaths(Script[start+len(open):end+1], dir)
+}
+
+// boxPaths moves every directory provision.sh and its updater name under dir:
+// the data directory becomes dir itself (so the staging directory is
+// dir/update), the binaries dir/bin, the updater's own directory dir/lib, the
+// units dir/systemd and the configuration dir/etc.
+func boxPaths(script, dir string) string {
+	for _, p := range [][2]string{
+		{"/usr/local/lib/hyperdrop", filepath.Join(dir, "lib")},
+		{"/usr/local/bin", filepath.Join(dir, "bin")},
+		{"/etc/systemd/system", filepath.Join(dir, "systemd")},
+		{"/etc/hyperdrop", filepath.Join(dir, "etc")},
+		{"/var/lib/hyperdrop", dir},
+	} {
+		script = strings.ReplaceAll(script, p[0], p[1])
+	}
+	return script
 }
 
 // The service account writes the staging directory, so the root installer
@@ -1520,7 +1532,7 @@ func TestTheRollbackRestoresTheUnitAndItsUser(t *testing.T) {
 	if rollback < 0 || !strings.Contains(Script[rollback:], "restore_unit") {
 		t.Fatal("the health rollback does not restore the unit")
 	}
-	if strings.Index(Script, "\nkeep_unit\n") > strings.Index(Script, `cat > "$UNIT"`) {
+	if strings.Index(Script, "\nkeep_unit\n") > strings.Index(Script, `render_unit > "$UNIT"`) {
 		t.Fatal("the unit is kept after it is rewritten")
 	}
 
