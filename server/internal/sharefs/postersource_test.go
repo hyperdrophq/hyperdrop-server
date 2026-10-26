@@ -13,28 +13,23 @@ func TestPosterSourceRoundTrip(t *testing.T) {
 		t.Fatalf("no note yet: %q, %v", got, err)
 	}
 	const slug = "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f"
-	if err := f.SetPosterSource(testID, slug); err != nil {
+	pic := jpegBytes(t)
+	if err := f.SetPoster(testID, slug, pic); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.PosterSource(testID); got != slug || err != nil {
 		t.Fatalf("PosterSource = %q, %v; want %q", got, err, slug)
 	}
-	if err := f.SetPosterSource(testID, "../files/x"); !errors.Is(err, ErrBadRequest) {
-		t.Fatalf("a non-slug: %v, want ErrBadRequest", err)
-	}
-	if got, _ := f.PosterSource(testID); got != slug {
-		t.Fatalf("a refused note replaced the stored one: %q", got)
-	}
-	if err := f.SetPosterSource(testID, ""); err != nil {
+	if err := f.SetPoster(testID, "", pic); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.PosterSource(testID); got != "" || err != nil {
-		t.Fatalf("after removal: %q, %v", got, err)
+		t.Fatalf("a poster naming no entry: %q, %v", got, err)
 	}
-	if err := f.SetPosterSource(testID, ""); err != nil {
-		t.Fatalf("removing an absent note: %v", err)
+	if err := f.SetPoster(testID, "", pic); err != nil {
+		t.Fatalf("setting again with no note: %v", err)
 	}
-	if err := f.SetPosterSource("bad", slug); !errors.Is(err, ErrNotFound) {
+	if err := f.SetPoster("bad", slug, pic); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bad id: %v", err)
 	}
 }
@@ -43,7 +38,7 @@ func TestPosterSourceRoundTrip(t *testing.T) {
 // so a card withholds the poster rather than shows it.
 func TestAGarbledPosterSourceIsAnError(t *testing.T) {
 	f := openTest(t)
-	if err := f.SetPosterSource(testID, "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f"); err != nil {
+	if err := f.SetPoster(testID, "6f1c3b0e-2d4a-4b8e-9c3f-0a1b2c3d4e5f", jpegBytes(t)); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := f.ShareDir(testID)

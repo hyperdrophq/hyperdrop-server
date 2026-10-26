@@ -121,7 +121,7 @@ func TestConcurrentSidecarWritesNeverInterleave(t *testing.T) {
 			func(data []byte) error { return f.SetThumb(testID, slugA, data, nil) },
 			func() ([]byte, error) { return f.Thumb(testID, slugA) }},
 		{"poster",
-			func(data []byte) error { return f.SetPoster(testID, data) },
+			func(data []byte) error { return f.SetPoster(testID, "", data) },
 			func() ([]byte, error) { return f.Poster(testID) }},
 	} {
 		var wg sync.WaitGroup

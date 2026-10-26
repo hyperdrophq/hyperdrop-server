@@ -7,22 +7,29 @@ import (
 	"io/fs"
 )
 
-// SetPoster stores or replaces the share's link-preview image, a sidecar
-// beside the files rather than one of them: it takes no slug, no listing
-// row, no zip entry and no quota byte. Bounded by SidecarMaxBytes so a
-// client cannot fill a share directory with something no quota accounts for,
-// and only a decodable JPEG lands, because what lands here is served to
-// strangers as image/jpeg, on the app origin as well as the file origin.
-func (f *FS) SetPoster(id string, data []byte) error {
+// SetPoster stores or replaces the share's link-preview image together with
+// the note naming the entry it is taken from (sourceSlug, "" for a poster that
+// names no entry), a sidecar beside the files rather than one of them: it
+// takes no slug, no listing row, no zip entry and no quota byte. Bounded by
+// SidecarMaxBytes so a client cannot fill a share directory with something no
+// quota accounts for, and only a decodable JPEG lands, because what lands here
+// is served to strangers as image/jpeg, on the app origin as well as the file
+// origin. A refused image changes neither file.
+//
+// The note is written before the image, and both under the share's poster
+// lock, which RemovePoster holds too: an image never lands beside an older
+// poster's note, nor beside no note after a removal ran between the two writes.
+func (f *FS) SetPoster(id, sourceSlug string, data []byte) error {
 	if len(data) == 0 || len(data) > SidecarMaxBytes {
 		return ErrBadRequest
 	}
 	if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil {
 		return ErrBadRequest
 	}
-	// Two writers of the poster would otherwise interleave through
-	// replaceFile's deterministic temporary name.
-	defer f.lockPath(id, posterFileName)()
+	if sourceSlug != "" && !ValidSlug(sourceSlug) {
+		return ErrBadRequest
+	}
+	defer f.lockPoster(id)()
 	release := f.rlockShare(id)
 	defer release()
 	root, err := f.ensureRoot(id)
@@ -30,7 +37,18 @@ func (f *FS) SetPoster(id string, data []byte) error {
 		return err
 	}
 	defer root.Close()
+	if err := writePosterSource(root, sourceSlug); err != nil {
+		return err
+	}
 	return replaceFile(root, posterFileName, data, false)
+}
+
+// lockPoster takes the share's poster lock, which covers the image and its
+// note as one: every writer of either holds it, so replaceFile's
+// deterministic temporary names never interleave and the pair changes
+// together. Returns the unlock func.
+func (f *FS) lockPoster(id string) func() {
+	return f.lockPath(id, posterFileName)
 }
 
 // Poster returns the stored preview image, or ErrNoPoster.
@@ -64,8 +82,7 @@ func (f *FS) HasPoster(id string) bool {
 // RemovePoster deletes the preview image and the note naming the entry it was
 // taken from. A share with no poster, or no directory, is not an error.
 func (f *FS) RemovePoster(id string) error {
-	defer f.lockPath(id, posterFileName)()
-	defer f.lockPath(id, posterSourceFileName)()
+	defer f.lockPoster(id)()
 	release := f.rlockShare(id)
 	defer release()
 	root, err := f.root(id)

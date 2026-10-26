@@ -133,16 +133,11 @@ func (h *handler) setPoster(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "poster too large or empty")
 		return
 	}
-	// The note naming the entry the poster is taken from goes first, so a
-	// poster never lands described by an older poster's note.
-	if err := h.fs.SetPosterSource(v.ID, posterSourceSlug(v)); err != nil {
-		writeRefusal(w, err)
-		return
-	}
-	// The file layer refuses bytes that do not decode as a JPEG: the poster
-	// is served to strangers as image/jpeg on every host, the app origin
-	// included.
-	switch err := h.fs.SetPoster(v.ID, data); {
+	// The file layer stores the image and the note naming the entry it is
+	// taken from as one change, and refuses bytes that do not decode as a
+	// JPEG: the poster is served to strangers as image/jpeg on every host, the
+	// app origin included.
+	switch err := h.fs.SetPoster(v.ID, posterSourceSlug(v), data); {
 	case errors.Is(err, sharefs.ErrNotFound):
 		writeError(w, http.StatusNotFound, "share not found")
 	case errors.Is(err, sharefs.ErrBadRequest):

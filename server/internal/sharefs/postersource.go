@@ -3,6 +3,7 @@ package sharefs
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"strings"
 )
 
@@ -10,37 +11,17 @@ import (
 // entry the poster was taken from.
 const posterSourceFileName = "poster.slug"
 
-// SetPosterSource records which of the share's entries the poster is taken
+// writePosterSource records which of the share's entries the poster is taken
 // from, so a public card can withhold the poster once that entry stops being
-// shown. "" removes the note: the poster names no entry. The caller writes
-// the note before the poster it describes. Like the poster it takes no slug,
-// no listing row, no zip entry and no quota byte.
-func (f *FS) SetPosterSource(id, slug string) error {
-	if slug != "" && !ValidSlug(slug) {
-		return ErrBadRequest
-	}
-	defer f.lockPath(id, posterSourceFileName)()
-	release := f.rlockShare(id)
-	defer release()
+// shown. "" removes the note: the poster names no entry. The caller holds the
+// poster lock and has validated the slug.
+func writePosterSource(root *os.Root, slug string) error {
 	if slug == "" {
-		root, err := f.root(id)
-		if errors.Is(err, ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		defer root.Close()
 		if err := root.Remove(posterSourceFileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	root, err := f.ensureRoot(id)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 	return replaceFile(root, posterSourceFileName, []byte(slug), false)
 }
 
