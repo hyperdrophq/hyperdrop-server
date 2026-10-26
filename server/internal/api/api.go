@@ -464,6 +464,9 @@ func (h *handler) routes() http.Handler {
 	// The access hop: an app-origin unlock passes through it so the file
 	// origin sets its own host-only access cookie (accesshop.go).
 	mux.HandleFunc("GET /access/{id}", h.brandedNotFound(h.accessHop))
+	// Its clear: the web sign-out's file-origin half. The literal segment
+	// takes precedence over {id}, and "clear" is never a share id.
+	mux.HandleFunc("GET /access/clear", h.accessClear)
 	// The inbox surface: the upload page and the one ANONYMOUS
 	// write path the server has. Its auth is the request id plus the
 	// password cookie when the request is protected, checked inside the

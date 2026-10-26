@@ -5,11 +5,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"hyperdrop/server/internal/domain"
+	"hyperdrop/server/internal/shareid"
 )
 
 const (
@@ -298,5 +300,94 @@ func TestWithoutASplitTheUnlockTakesNoHop(t *testing.T) {
 	}
 	if rec := browse(t, h, "GET", "localhost:8081", view, "", c); rec.Code != 200 || rec.Body.String() != "protected bytes" {
 		t.Fatalf("file = %d %.200s", rec.Code, rec.Body)
+	}
+}
+
+// GET /access/clear on the file origin clears every access cookie the
+// request carries there, with the attributes the hop set it with, and
+// touches no grouping cookie. It answers a picture, so the web client's
+// <img> loads it without an error.
+func TestAccessClearClearsTheFileOriginsAccessCookies(t *testing.T) {
+	_, h := splitHandler(t)
+	id, slug := hopShare(t, h, "s3cret")
+	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret&next=/view/"+id+"/"+slug)
+	hop, _ := hopTarget(t, unlock, id)
+	landed := browse(t, h, "GET", hopFile, hop, "")
+	fileCookie := accessCookieOf(landed, id)
+	if fileCookie == nil {
+		t.Fatal("the hop set no cookie")
+	}
+	var setAttrs []string
+	for _, line := range landed.Header().Values("Set-Cookie") {
+		if strings.HasPrefix(line, "hd_"+id+"=") {
+			for _, a := range strings.Split(line, "; ")[1:] {
+				if !strings.HasPrefix(a, "Expires=") {
+					setAttrs = append(setAttrs, a)
+				}
+			}
+		}
+	}
+
+	r := httptest.NewRequest("GET", "/access/clear", nil)
+	r.Host = hopFile
+	r.Header.Set("Sec-Fetch-Dest", "image")
+	r.Header.Set("Sec-Fetch-Site", "same-site")
+	r.AddCookie(fileCookie)
+	r.AddCookie(&http.Cookie{Name: visitorCookie, Value: "v"})
+	r.AddCookie(&http.Cookie{Name: visitorCookieName(id), Value: "v"})
+	r.AddCookie(&http.Cookie{Name: "hd_short", Value: "v"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/gif" || !strings.HasPrefix(rec.Body.String(), "GIF89a") {
+		t.Fatalf("clear = %d %q %q, want a 200 GIF", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("clear Cache-Control = %q, want no-store", cc)
+	}
+	lines := rec.Header().Values("Set-Cookie")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "hd_"+id+"=;") {
+		t.Fatalf("clear set %q, want one clear of hd_%s", lines, id)
+	}
+	if !strings.Contains(lines[0], "Max-Age=0") {
+		t.Fatalf("clear %q has no Max-Age=0", lines[0])
+	}
+	var clearAttrs []string
+	for _, a := range strings.Split(lines[0], "; ")[1:] {
+		if a != "Max-Age=0" {
+			clearAttrs = append(clearAttrs, a)
+		}
+	}
+	slices.Sort(setAttrs)
+	slices.Sort(clearAttrs)
+	if !slices.Equal(setAttrs, clearAttrs) {
+		t.Fatalf("clear attributes %q, want the hop's %q", clearAttrs, setAttrs)
+	}
+}
+
+// The clear is a file-origin path: on the app origin it gets the 308 every
+// payload path gets, and nothing is cleared there.
+func TestAccessClearIsMisroutedOnTheAppOrigin(t *testing.T) {
+	_, h := splitHandler(t)
+	rec := browse(t, h, "GET", hopApp, "/access/clear", "", &http.Cookie{Name: "hd_Qx7mK2pR9v", Value: "x"})
+	if rec.Code != http.StatusPermanentRedirect || rec.Header().Get("Location") != "https://"+hopFile+"/access/clear" {
+		t.Fatalf("clear on the app origin = %d %q, want 308 to the file origin", rec.Code, rec.Header().Get("Location"))
+	}
+	if lines := rec.Header().Values("Set-Cookie"); len(lines) != 0 {
+		t.Fatalf("clear on the app origin set %q", lines)
+	}
+}
+
+// "clear" can never be a share id, and the literal route takes precedence
+// over the hop's wildcard, so the two patterns never meet.
+func TestAccessClearIsNotTheHop(t *testing.T) {
+	if shareid.ValidID("clear") {
+		t.Fatal(`"clear" is a valid share id, so /access/clear could name a share`)
+	}
+	_, h := splitHandler(t)
+	rec := browse(t, h, "GET", hopFile, "/access/clear?token=x&next=/share/x", "")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/gif" || rec.Header().Get("Location") != "" {
+		t.Fatalf("/access/clear = %d %q Location %q, want the clear, not the hop", rec.Code,
+			rec.Header().Get("Content-Type"), rec.Header().Get("Location"))
 	}
 }

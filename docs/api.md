@@ -209,7 +209,7 @@ own password changes through `PATCH /api/me/password`. A bearer caller is not re
 |---|---|
 | `POST /api/web/session` `{"username","password","totp","keep"}` | No auth; the request must meet the cookie's conditions above (`403 web-session-refused` otherwise). → `200 {"user":<account>,"session":{"keep","expiresAt","idleSeconds"}}` and the cookie, `Cache-Control: no-store`; never a token. Answers and lockouts are login's, plus a per-account counter only this route reads: [§ Lockouts and rate limits](#lockouts-and-rate-limits). The web client turned off → `403 web-off`; not served ([§ The web client](#the-web-client)) → `503 web-unavailable`. |
 | `GET /api/web/session` | Web session only (`400 web-session-only` for a bearer). → `200 {"user","session":{"keep","expiresAt","idleUntil","elevatedUntil"}}`, `elevatedUntil` only while elevated. No bundle served → `503 web-unavailable`. |
-| `DELETE /api/web/session` | Web session only (`400 web-session-only` for a bearer); the request must meet the cookie's conditions above (`401` otherwise). Deletes the session the cookie names, if any, clears the cookie and clears every share access cookie (`hd_<share id>`) the request carries, with the attributes its unlock set (the page origin's copies: the files origin's are host-only there and last until they expire) → `204`, whatever the cookie names (a session signed out, expired or revoked, none at all) and whether or not the web client is served. Never judged against the version window. |
+| `DELETE /api/web/session` | Web session only (`400 web-session-only` for a bearer); the request must meet the cookie's conditions above (`401` otherwise). Deletes the session the cookie names, if any, clears the cookie and clears every share access cookie (`hd_<share id>`) the request carries, with the attributes its unlock set (the page origin's copies; the web client then loads `GET /access/clear` on the files origin, which clears that origin's) → `204`, whatever the cookie names (a session signed out, expired or revoked, none at all) and whether or not the web client is served. Never judged against the version window. |
 | `POST /api/web/session/elevate` `{"currentPassword","totp"}` | Web session only. A [step-up](#step-up) (`totp` on an account with a second factor) → `200 {"elevatedUntil"}`, 10 minutes from now. No bundle served → `503 web-unavailable`. |
 
 ### Signing in a phone from a signed-in device
@@ -1297,7 +1297,7 @@ Uploaded bytes are served only from `files.<domain>`; the server's own pages onl
 
 | Origin | Routes |
 |---|---|
-| `files.<domain>` | `/view/…`, `/download/…`, `/zip/…`, `/site/…`, `/thumb/…`, `/access/{id}` |
+| `files.<domain>` | `/view/…`, `/download/…`, `/zip/…`, `/site/…`, `/thumb/…`, `/access/…` |
 | `<domain>` | `/share/{id}`, `/unlock/{id}`, `/receive/…`, `/`, `/join` and `/app…` |
 | any host | `/api/…`, `/share/{id}/status`, `/card…`, `/favicon.ico`, `/icon.svg`, `/.well-known/hyperdrop-names`, and the not-found page |
 
@@ -1346,6 +1346,7 @@ page, every payload response, the tiles and the poster carry `X-Robots-Tag: noin
 | `GET /share/{id}/status` | Upload progress for the waiting page: see [§ Early links](#early-links). |
 | `POST /unlock/{id}` | The password form's target. Form fields `password` and `next` (where to go afterwards: an address of this share's own public routes, with no scheme, host, backslash, dot segment or control character, else `/share/{id}`, or `/receive/{id}` for an inbox). A correct password sets the access cookie and `303`s to `next` (through `GET /access/{id}` when the server has a domain, below); a wrong one renders the form again with `401`. A share with no password → `404`; a body over 64 KiB or not a form → `400`. |
 | `GET /access/{id}?token=<t>&next=<address>` | The access hop, on `files.<domain>`, for browsers only. A correct password on the page origin (`POST /unlock/{id}`, or `?pw=` on a top-level navigation there) sets that origin's access cookie and `303`s here with a one-minute `token`; this route sets the files origin's own access cookie and `303`s onward to `next`, relative for a files-origin address and `https://<domain>…` for a page. A token for another share, expired, tampered, issued under an older password, or an access cookie or site grant value sets nothing, and the `303` then reaches the password form. `next` passes the same filter as `/unlock`'s, else `/share/{id}`. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. A Receive Inbox → `404`; a linked share with a revoked source → the unavailable page. Without a domain there is no hop. |
+| `GET /access/clear` | On `files.<domain>`: clears every access cookie (`hd_<share id>`) the request carries there, with the attributes the hop set, and answers a 1×1 `image/gif`, `Cache-Control: no-store`; it reads no share and sets nothing else. The web client loads it as a picture after `DELETE /api/web/session`, which clears the page origin's copies. The cookies are `SameSite=Lax`, so a cross-site page cannot make a browser send them here, and a same-site host can at worst sign a visitor out of the shares they unlocked. |
 | `GET /receive/{id}`, `PUT /receive/{id}/files/{name}` | A Receive Inbox's upload page and its anonymous upload: [§ Receive Inboxes](#receive-inboxes). |
 | `GET /card.png`, `GET /card-video.png` | The static preview images (1200×630): the brand card and a play tile. |
 | `GET /card/{id}/poster.jpg` | The share's poster frame for link previews. Never for a password-protected share, a share whose poster's entry was deleted or hidden, or one with a revoked source (`404`). |
@@ -1683,6 +1684,7 @@ administrator.
 | `GET /zip/{id}` | none | [Public routes](#the-routes) |
 | `POST /unlock/{id}` | none | [Public routes](#the-routes) |
 | `GET /access/{id}` | none | [Public routes](#the-routes) |
+| `GET /access/clear` | none | [Public routes](#the-routes) |
 | `GET /receive/{id}` | none | [Receive Inboxes](#the-public-upload-page) |
 | `PUT /receive/{id}/files/{name}` | none | [Receive Inboxes](#the-public-upload-page) |
 | `GET /{$}` | none | [Public routes](#the-routes) |

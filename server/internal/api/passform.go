@@ -199,8 +199,11 @@ func (h *handler) accessCookie(r *http.Request, id, value string) *http.Cookie {
 const maxAccessClears = 256
 
 // clearAccessCookies answers a clearing Set-Cookie for every share access
-// cookie (hd_<share id>) the request carries, so a browser signed out of
-// the web client keeps no protected share unlocked. Only names in the
+// cookie (hd_<share id>) the request carries. The cookie is host-only, so
+// this clears the copies of the origin answering: the web sign-out runs it
+// on the app origin and GET /access/clear on the file origin, so a browser
+// signed out of the web client keeps no protected share unlocked on
+// either. Only names in the
 // access cookie's shape are cleared: hd_visitor and an inbox's hdv_<id>
 // grouping cookie are not keys to anything.
 func (h *handler) clearAccessCookies(w http.ResponseWriter, r *http.Request) {

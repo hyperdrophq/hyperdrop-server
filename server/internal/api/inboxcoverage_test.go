@@ -86,6 +86,8 @@ var routeExposure = map[string]inboxExposure{
 	// Sets the file origin's access cookie and forwards; an inbox has no
 	// file-origin surface, so it answers 404 for one.
 	"GET /access/{id}": hidden,
+	// Clears the access cookies the request carries and reads no share.
+	"GET /access/clear": notShareScoped,
 }
 
 // Every registered public route is classified, and every classification is a

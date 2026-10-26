@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -94,8 +96,33 @@ func (h *handler) onward(r *http.Request, next string) string {
 	return next
 }
 
-// isAccessPath reports whether a path is the access hop, which belongs on the
-// file origin: the cookie it sets is that origin's own.
+// clearPixel is a 1x1 transparent GIF, so the web client's <img> that asks
+// for the clear loads without an error event.
+var clearPixel, _ = base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+
+// accessClear is GET /access/clear on the file origin: the half of a web
+// sign-out the app origin cannot do. The access cookie is host-only, so the
+// file origin's copies never reach DELETE /api/web/session; the web client
+// asks for this address as a picture after that sign-out, and the answer
+// clears every hd_<id> the request carries here (clearAccessCookies). It
+// reads no body and sets nothing else.
+//
+// A GET with that side effect is safe: the cookies are SameSite=Lax, so a
+// cross-site page cannot make the browser send them here, and a same-site
+// host under the domain that asks for it can at worst sign a visitor out of
+// the shares they unlocked, which the visitor undoes with the password.
+func (h *handler) accessClear(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	h.clearAccessCookies(w, r)
+	w.Header().Set("Content-Type", "image/gif")
+	w.Header().Set("Content-Length", strconv.Itoa(len(clearPixel)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(clearPixel)
+}
+
+// isAccessPath reports whether a path is the access hop or its clear, which
+// belong on the file origin: the cookies they set and clear are that
+// origin's own.
 func isAccessPath(path string) bool {
 	return strings.HasPrefix(path, accessHopPrefix)
 }
