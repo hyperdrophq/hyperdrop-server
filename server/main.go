@@ -61,6 +61,7 @@ import (
 	"hyperdrop/server/internal/netprobe"
 	"hyperdrop/server/internal/selfupdate"
 	"hyperdrop/server/internal/sharefs"
+	"hyperdrop/server/internal/systemfiles"
 	"hyperdrop/server/internal/updatesig"
 	"hyperdrop/server/internal/webapp"
 )
@@ -721,6 +722,13 @@ func main() {
 			// not whoever can write the staging directory, decide what runs
 			// as root.
 			os.Exit(runVerifyUpdate(os.Args[2:]))
+		case "system-files":
+			// Prints the provisioner this binary embeds and exits, touching
+			// nothing. The root updater runs it with the binary it has just
+			// verified, as root, and renders the service unit, itself and
+			// its units from what it prints, so a normal update refreshes
+			// what the install wrote.
+			os.Exit(systemfiles.Run(os.Stdout))
 		case "dsmpage":
 			// The CGI behind the package's page in DSM 7's main menu
 			// (ui/index.cgi execs it once per request). It never opens the
