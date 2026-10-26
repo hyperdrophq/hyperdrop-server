@@ -140,12 +140,6 @@ func (h *handler) inboxPage(w http.ResponseWriter, r *http.Request) {
 		Limits: inboxLimits(maxFiles, v.MaxBytes)})
 }
 
-// inboxUpload serves PUT /receive/{id}/files/{name}: the anonymous upload.
-// Gate order: inbox exists (404) -> password cookie (401 JSON, the page
-// re-establishes it) -> open (403) -> name valid -> caps -> a slot among
-// the uploads in flight (429) -> the name claim -> disk room -> the row,
-// which charges the bytes to the inbox's OWNER and enforces the link's own
-// caps inside its transaction. The body is read under an idle deadline.
 // writeInboxRefusal answers a stranger's refused upload as writeRefusal
 // does, except that a quota refusal, wherever it arises (the check before
 // the body, or the commit's), says the same words and names nothing of the
@@ -158,6 +152,13 @@ func writeInboxRefusal(w http.ResponseWriter, err error) {
 	writeRefusal(w, err)
 }
 
+// inboxUpload serves PUT /receive/{id}/files/{name}: the anonymous upload.
+// Gate order: inbox exists (404) -> password cookie (401 JSON, the page
+// re-establishes it) -> open (403) -> name valid -> caps -> the owner's
+// quota (507) -> a slot among the uploads in flight (429) -> the name
+// claim -> disk room -> the row, which charges the bytes to the inbox's
+// OWNER and enforces the link's own caps inside its transaction. The body
+// is read under an idle deadline.
 func (h *handler) inboxUpload(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.visibleInbox(r)
 	if !ok {
