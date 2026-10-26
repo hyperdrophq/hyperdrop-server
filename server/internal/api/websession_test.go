@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/metadb"
 	"hyperdrop/server/internal/webapp"
@@ -32,11 +33,22 @@ type webFixture struct {
 	db          *metadb.DB
 	dir         string
 	split       bool
+	appHost     string
 	web         *webapp.Store
 	aliceDevice string
 }
 
 func newWebFixture(t *testing.T, split bool) webFixture {
+	t.Helper()
+	if split {
+		return newWebFixtureOn(t, webAppHost, nil)
+	}
+	return newWebFixtureOn(t, "", nil)
+}
+
+// newWebFixtureOn is newWebFixture with the origin split live on appHost
+// (none when it is empty) and upd as the server's ddns updater.
+func newWebFixtureOn(t *testing.T, appHost string, upd *ddns.Updater) webFixture {
 	t.Helper()
 	dir := t.TempDir()
 	b := testBackendAt(t, dir)
@@ -44,8 +56,9 @@ func newWebFixture(t *testing.T, split bool) webFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	split := appHost != ""
 	if split {
-		if err := dom.Adopt(webAppHost); err != nil {
+		if err := dom.Adopt(appHost); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -58,22 +71,22 @@ func newWebFixture(t *testing.T, split bool) webFixture {
 		t.Fatal(err)
 	}
 	web.UseDevDir(dev)
-	hd := newHandler(b, "2.0.0", dom, nil, Deployment{Web: web})
-	return webFixture{h: hd.routes(), hd: hd, db: b.DB, dir: dir, split: split, web: web,
+	hd := newHandler(b, "2.0.0", dom, upd, Deployment{Web: web})
+	return webFixture{h: hd.routes(), hd: hd, db: b.DB, dir: dir, split: split, appHost: appHost, web: web,
 		aliceDevice: seedUser(t, b.DB, "alice")}
 }
 
 // host and origin are what the web app's own requests carry.
 func (f webFixture) host() string {
 	if f.split {
-		return webAppHost
+		return f.appHost
 	}
 	return "example.com"
 }
 
 func (f webFixture) origin() string {
 	if f.split {
-		return "https://" + webAppHost
+		return "https://" + f.appHost
 	}
 	return "http://example.com"
 }
@@ -139,11 +152,40 @@ func webCookieOf(t *testing.T, rec *httptest.ResponseRecorder) string {
 	return ""
 }
 
+// setCookieLines is rec's Set-Cookie lines without a sign-out's hd_clear,
+// which accesshop_test.go asserts on its own.
+func setCookieLines(rec *httptest.ResponseRecorder) []string {
+	var out []string
+	for _, line := range rec.Header().Values("Set-Cookie") {
+		if !strings.HasPrefix(line, accessClearCookie+"=") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// wantSignedOut fails unless rec is a sign-out's answer on f: 200 with the
+// file origin's clear on a split server, 204 on one origin.
+func wantSignedOut(t *testing.T, f webFixture, rec *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	if !f.split {
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: sign out = %d %s, want 204", what, rec.Code, rec.Body)
+		}
+		return
+	}
+	var out map[string]string
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil ||
+		!strings.HasPrefix(out["accessClear"], "https://files."+f.appHost+"/access/clear?t=") {
+		t.Fatalf("%s: sign out = %d %s, want 200 with the file origin's clear", what, rec.Code, rec.Body)
+	}
+}
+
 // cookieAttributes is the one Set-Cookie line's attributes, after its
 // name=value.
 func cookieAttributes(t *testing.T, rec *httptest.ResponseRecorder) (nameValue string, attrs []string) {
 	t.Helper()
-	lines := rec.Header().Values("Set-Cookie")
+	lines := setCookieLines(rec)
 	if len(lines) != 1 {
 		t.Fatalf("Set-Cookie = %q, want one", lines)
 	}
@@ -159,7 +201,7 @@ func cookieAttributes(t *testing.T, rec *httptest.ResponseRecorder) (nameValue s
 func wantCookieCleared(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	const want = "__Host-hd_web=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
-	if got := rec.Header().Values("Set-Cookie"); len(got) != 1 || got[0] != want {
+	if got := setCookieLines(rec); len(got) != 1 || got[0] != want {
 		t.Fatalf("Set-Cookie = %q, want [%q]", got, want)
 	}
 }
@@ -490,9 +532,7 @@ func TestSignOutRevokesServerSide(t *testing.T) {
 	f := newWebFixture(t, true)
 	raw := f.signIn(t, true)
 	rec := f.req(t, "DELETE", "/api/web/session", raw, "")
-	if rec.Code != 204 {
-		t.Fatalf("sign out: %d %s", rec.Code, rec.Body)
-	}
+	wantSignedOut(t, f, rec, "sign out")
 	wantCookieCleared(t, rec)
 	if rec := f.req(t, "GET", "/api/web/session", raw, ""); rec.Code != 401 {
 		t.Fatalf("the cookie replayed after sign out: %d %s, want 401", rec.Code, rec.Body)
@@ -550,11 +590,9 @@ func TestSignOutClearsShareAccessCookies(t *testing.T) {
 		r.AddCookie(&http.Cookie{Name: visitorCookieName(made.ID), Value: "v"})
 		r.AddCookie(&http.Cookie{Name: "hd_short", Value: "v"})
 	})
-	if out.Code != 204 {
-		t.Fatalf("sign out = %d %s", out.Code, out.Body)
-	}
+	wantSignedOut(t, f, out, "sign out")
 	var clears []string
-	for _, line := range out.Header().Values("Set-Cookie") {
+	for _, line := range setCookieLines(out) {
 		if !strings.HasPrefix(line, webCookie+"=") {
 			clears = append(clears, line)
 		}

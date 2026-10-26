@@ -230,9 +230,7 @@ func TestWebRoutesRefuseWithoutABundle(t *testing.T) {
 		t.Fatalf("elevating with nothing installed: %d %s", rec.Code, rec.Body)
 	}
 	// Signing out always works.
-	if rec := f.req(t, "DELETE", "/api/web/session", cookie, ""); rec.Code != 204 {
-		t.Fatalf("signing out with nothing installed: %d %s", rec.Code, rec.Body)
-	}
+	wantSignedOut(t, f, f.req(t, "DELETE", "/api/web/session", cookie, ""), "signing out with nothing installed")
 	if rec := f.req(t, "GET", "/api/me", cookie, ""); rec.Code != 401 {
 		t.Fatalf("the session after signing out: %d", rec.Code)
 	}
@@ -288,9 +286,7 @@ func TestSignOutIsIdempotent(t *testing.T) {
 		"no cookie":             "",
 	} {
 		rec := f.req(t, "DELETE", "/api/web/session", cookie, "")
-		if rec.Code != 204 {
-			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
-		}
+		wantSignedOut(t, f, rec, name)
 		if nv, attrs := cookieAttributes(t, rec); nv != webCookie+"=" || !slices.Contains(attrs, "Max-Age=0") {
 			t.Fatalf("%s: the cookie %q %q", name, nv, attrs)
 		}

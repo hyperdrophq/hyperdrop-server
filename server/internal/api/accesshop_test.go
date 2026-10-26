@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"hyperdrop/server/internal/ddns"
 	"hyperdrop/server/internal/domain"
 	"hyperdrop/server/internal/shareid"
 )
@@ -303,57 +304,132 @@ func TestWithoutASplitTheUnlockTakesNoHop(t *testing.T) {
 	}
 }
 
-// GET /access/clear on the file origin clears every access cookie the
-// request carries there, with the attributes the hop set it with, and
-// touches no grouping cookie. It answers a picture, so the web client's
-// <img> loads it without an error.
-func TestAccessClearClearsTheFileOriginsAccessCookies(t *testing.T) {
-	_, h := splitHandler(t)
-	id, slug := hopShare(t, h, "s3cret")
-	unlock := browse(t, h, "POST", hopApp, "/unlock/"+id, "password=s3cret&next=/view/"+id+"/"+slug)
-	hop, _ := hopTarget(t, unlock, id)
-	landed := browse(t, h, "GET", hopFile, hop, "")
-	fileCookie := accessCookieOf(landed, id)
-	if fileCookie == nil {
-		t.Fatal("the hop set no cookie")
+// unlockedOnTheFileOrigin unlocks a fresh protected share on f's app origin,
+// takes the hop, and answers the share's id, the file origin's access
+// cookie and the attributes that cookie was set with.
+func unlockedOnTheFileOrigin(t *testing.T, f webFixture) (string, *http.Cookie, []string) {
+	t.Helper()
+	id, slug := hopShare(t, f.h, "s3cret")
+	unlock := browse(t, f.h, "POST", f.appHost, "/unlock/"+id, "password=s3cret&next=/view/"+id+"/"+slug)
+	if unlock.Code != http.StatusSeeOther {
+		t.Fatalf("unlock = %d", unlock.Code)
 	}
-	var setAttrs []string
+	u, err := url.Parse(unlock.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	landed := browse(t, f.h, "GET", u.Host, u.RequestURI(), "")
+	c := accessCookieOf(landed, id)
+	if c == nil {
+		t.Fatalf("the hop set no cookie: %d %q", landed.Code, landed.Header().Values("Set-Cookie"))
+	}
+	var attrs []string
 	for _, line := range landed.Header().Values("Set-Cookie") {
 		if strings.HasPrefix(line, "hd_"+id+"=") {
 			for _, a := range strings.Split(line, "; ")[1:] {
 				if !strings.HasPrefix(a, "Expires=") {
-					setAttrs = append(setAttrs, a)
+					attrs = append(attrs, a)
 				}
 			}
 		}
 	}
+	return id, c, attrs
+}
 
-	r := httptest.NewRequest("GET", "/access/clear", nil)
-	r.Host = hopFile
+// signOutAnswer is a web sign-out's accessClear URL, "" when the answer has
+// none, and the hd_clear cookie it sets, or nil.
+func signOutAnswer(t *testing.T, f webFixture, edit ...func(*http.Request)) (string, *http.Cookie) {
+	t.Helper()
+	raw := f.signIn(t, false)
+	rec := f.req(t, "DELETE", "/api/web/session", raw, "", edit...)
+	var clear *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == accessClearCookie {
+			clear = c
+		}
+	}
+	if rec.Code == http.StatusNoContent {
+		return "", clear
+	}
+	if rec.Code != 200 {
+		t.Fatalf("sign out = %d %s", rec.Code, rec.Body)
+	}
+	var out map[string]string
+	unmarshal(t, rec, &out)
+	if len(out) != 1 || out["accessClear"] == "" {
+		t.Fatalf("sign out answered %s, want only accessClear", rec.Body)
+	}
+	return out["accessClear"], clear
+}
+
+// clearOn sends what the web client's <img> sends to the clear URL target on
+// the file origin, carrying cookies.
+func clearOn(t *testing.T, h http.Handler, host, target string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", target, nil)
+	r.Host = host
 	r.Header.Set("Sec-Fetch-Dest", "image")
 	r.Header.Set("Sec-Fetch-Site", "same-site")
-	r.AddCookie(fileCookie)
-	r.AddCookie(&http.Cookie{Name: visitorCookie, Value: "v"})
-	r.AddCookie(&http.Cookie{Name: visitorCookieName(id), Value: "v"})
-	r.AddCookie(&http.Cookie{Name: "hd_short", Value: "v"})
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
-
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/gif" || !strings.HasPrefix(rec.Body.String(), "GIF89a") {
-		t.Fatalf("clear = %d %q %q, want a 200 GIF", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+		t.Fatalf("clear = %d %q, want a 200 GIF whatever it clears", rec.Code, rec.Header().Get("Content-Type"))
 	}
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("clear Cache-Control = %q, want no-store", cc)
 	}
-	lines := rec.Header().Values("Set-Cookie")
-	if len(lines) != 1 || !strings.HasPrefix(lines[0], "hd_"+id+"=;") {
-		t.Fatalf("clear set %q, want one clear of hd_%s", lines, id)
+	return rec
+}
+
+// A web sign-out on a split server hands the browser the file origin's clear
+// URL and the one-minute hd_clear cookie its token is bound to; loading that
+// URL clears every access cookie the file origin holds, with the attributes
+// the hop set it with, and leaves the grouping cookies alone.
+func TestASignOutClearsTheFileOriginsAccessCookies(t *testing.T) {
+	f := newWebFixture(t, true)
+	id, fileCookie, setAttrs := unlockedOnTheFileOrigin(t, f)
+
+	clearURL, clearCookie := signOutAnswer(t, f)
+	u, err := url.Parse(clearURL)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(lines[0], "Max-Age=0") {
-		t.Fatalf("clear %q has no Max-Age=0", lines[0])
+	if u.Scheme != "https" || u.Host != "files."+webAppHost || u.Path != "/access/clear" || u.Query().Get("t") == "" {
+		t.Fatalf("accessClear = %q, want https://files.%s/access/clear?t=…", clearURL, webAppHost)
+	}
+	if clearCookie == nil {
+		t.Fatal("the sign-out set no hd_clear cookie")
+	}
+	if clearCookie.Domain != webAppHost || clearCookie.Path != "/access/clear" || clearCookie.MaxAge != 60 ||
+		!clearCookie.HttpOnly || !clearCookie.Secure {
+		t.Errorf("hd_clear = %+v, want Domain=%s Path=/access/clear Max-Age=60 HttpOnly Secure", clearCookie, webAppHost)
+	}
+
+	rec := clearOn(t, f.h, u.Host, u.RequestURI(), fileCookie, clearCookie,
+		&http.Cookie{Name: visitorCookie, Value: "v"}, &http.Cookie{Name: visitorCookieName(id), Value: "v"},
+		&http.Cookie{Name: "hd_short", Value: "v"})
+	var accessClears, clearClears []string
+	for _, line := range rec.Header().Values("Set-Cookie") {
+		switch {
+		case strings.HasPrefix(line, "hd_"+id+"=;"):
+			accessClears = append(accessClears, line)
+		case strings.HasPrefix(line, accessClearCookie+"=;"):
+			clearClears = append(clearClears, line)
+		default:
+			t.Errorf("clear set %q", line)
+		}
+	}
+	if len(accessClears) != 1 || len(clearClears) != 1 {
+		t.Fatalf("clear set %q, want one clear of hd_%s and one of hd_clear", rec.Header().Values("Set-Cookie"), id)
+	}
+	if !strings.Contains(accessClears[0], "Max-Age=0") {
+		t.Fatalf("clear %q has no Max-Age=0", accessClears[0])
 	}
 	var clearAttrs []string
-	for _, a := range strings.Split(lines[0], "; ")[1:] {
+	for _, a := range strings.Split(accessClears[0], "; ")[1:] {
 		if a != "Max-Age=0" {
 			clearAttrs = append(clearAttrs, a)
 		}
@@ -362,6 +438,85 @@ func TestAccessClearClearsTheFileOriginsAccessCookies(t *testing.T) {
 	slices.Sort(clearAttrs)
 	if !slices.Equal(setAttrs, clearAttrs) {
 		t.Fatalf("clear attributes %q, want the hop's %q", clearAttrs, setAttrs)
+	}
+}
+
+// Without the sign-out's own pair (its token in the address, its nonce in
+// the hd_clear cookie, both unexpired) the clear clears nothing, so another
+// site that links to it, a sibling host that loads it, or a token minted by
+// someone else's sign-out signs nobody out of anything.
+func TestTheAccessClearClearsNothingWithoutTheSignOutsPair(t *testing.T) {
+	f := newWebFixture(t, true)
+	id, fileCookie, _ := unlockedOnTheFileOrigin(t, f)
+	clearURL, clearCookie := signOutAnswer(t, f)
+	u, _ := url.Parse(clearURL)
+	good := u.Query().Get("t")
+	otherURL, otherCookie := signOutAnswer(t, f)
+	o, _ := url.Parse(otherURL)
+	gen := func() int {
+		v, err := f.hd.viewMeta(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.PasswordGen
+	}()
+	soon := time.Now().Add(time.Minute)
+	for name, c := range map[string]struct {
+		token  string
+		cookie *http.Cookie
+	}{
+		"no token":                   {"", clearCookie},
+		"no hd_clear cookie":         {good, nil},
+		"another sign-out's token":   {o.Query().Get("t"), clearCookie},
+		"another sign-out's cookie":  {good, otherCookie},
+		"an expired token":           {f.hd.signAccessClear(clearCookie.Value, time.Now().Add(-time.Second)), clearCookie},
+		"a tampered token":           {tamper(good), clearCookie},
+		"a hop token":                {f.hd.signAccessHop(id, gen, soon), clearCookie},
+		"the access cookie's value":  {f.hd.signAccess(id, gen, soon), clearCookie},
+		"a site grant":               {f.hd.signGrant(id, gen, soon), clearCookie},
+		"a token over another scope": {f.hd.signScoped(accessHopScope, clearCookie.Value, 0, soon), clearCookie},
+	} {
+		cookies := []*http.Cookie{fileCookie}
+		if c.cookie != nil {
+			cookies = append(cookies, c.cookie)
+		}
+		rec := clearOn(t, f.h, "files."+webAppHost, "/access/clear?t="+url.QueryEscape(c.token), cookies...)
+		if lines := rec.Header().Values("Set-Cookie"); len(lines) != 0 {
+			t.Errorf("%s: the clear set %q", name, lines)
+		}
+	}
+	// A top-level navigation with the right pair still clears: the pair, not
+	// the request's shape, is what the clear checks.
+	rec := browse(t, f.h, "GET", "files."+webAppHost, u.RequestURI(), "", fileCookie, clearCookie)
+	if len(rec.Header().Values("Set-Cookie")) != 2 {
+		t.Fatalf("the sign-out's own pair cleared %q", rec.Header().Values("Set-Cookie"))
+	}
+}
+
+// One host serves both halves without a domain: the sign-out's own answer
+// clears every access cookie, so it hands out no clear and stays a 204.
+func TestASingleOriginSignOutHandsOutNoClear(t *testing.T) {
+	f := newWebFixture(t, false)
+	clearURL, clearCookie := signOutAnswer(t, f)
+	if clearURL != "" || clearCookie != nil {
+		t.Fatalf("single-origin sign-out answered %q and %v", clearURL, clearCookie)
+	}
+}
+
+// The clear follows the server's own split, not what /api/health
+// advertises: a free name whose registration is still pending is no
+// advertised domain, but the server already splits on it and the hop
+// already set file-origin cookies there.
+func TestAPendingFreeNameSignOutStillHandsOutTheClear(t *testing.T) {
+	upd, _ := testDDNS(t)
+	name := ddns.FQDN("pending-name")
+	f := newWebFixtureOn(t, name, upd)
+	if got := healthField(t, f.h, "domain"); got != nil {
+		t.Fatalf("health advertises %v for a pending free name; the test needs it absent", got)
+	}
+	clearURL, clearCookie := signOutAnswer(t, f)
+	if want := "https://files." + name + "/access/clear?t="; !strings.HasPrefix(clearURL, want) || clearCookie == nil {
+		t.Fatalf("pending-name sign-out answered %q (cookie %v), want %s…", clearURL, clearCookie, want)
 	}
 }
 
@@ -385,9 +540,8 @@ func TestAccessClearIsNotTheHop(t *testing.T) {
 		t.Fatal(`"clear" is a valid share id, so /access/clear could name a share`)
 	}
 	_, h := splitHandler(t)
-	rec := browse(t, h, "GET", hopFile, "/access/clear?token=x&next=/share/x", "")
-	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/gif" || rec.Header().Get("Location") != "" {
-		t.Fatalf("/access/clear = %d %q Location %q, want the clear, not the hop", rec.Code,
-			rec.Header().Get("Content-Type"), rec.Header().Get("Location"))
+	rec := clearOn(t, h, hopFile, "/access/clear?token=x&next=/share/x")
+	if rec.Header().Get("Location") != "" {
+		t.Fatalf("/access/clear redirected to %q, want the clear, not the hop", rec.Header().Get("Location"))
 	}
 }

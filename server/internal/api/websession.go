@@ -207,9 +207,10 @@ func (h *handler) webSessionInfo(w http.ResponseWriter, r *http.Request) {
 
 // webSignOut deletes the session the cookie names and clears the cookie
 // and every share access cookie the browser sent (clearAccessCookies). Those
-// are the app origin's host-only copies; the web client then asks the file
-// origin's GET /access/clear for the rest, so a public computer keeps no
-// unlocked share after a sign-out. It answers 204
+// are the app origin's host-only copies. On a split server it answers 200
+// {"accessClear": <url>} (accessClearURL), the file origin's clear the web
+// client then loads for the rest, so a public computer keeps no unlocked
+// share after a sign-out; on one origin it answers 204. Both answers come
 // whatever the cookie names: a session already gone (signed
 // out, expired, revoked by the off switch) is already signed out. It runs
 // outside h.auth, with no version window, switch or account check, so a
@@ -234,6 +235,10 @@ func (h *handler) webSignOut(w http.ResponseWriter, r *http.Request) {
 	}
 	clearWebCookie(w)
 	h.clearAccessCookies(w, r)
+	if u := h.accessClearURL(w, r); u != "" {
+		writeJSON(w, http.StatusOK, map[string]string{"accessClear": u})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

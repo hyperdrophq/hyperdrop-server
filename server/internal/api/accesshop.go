@@ -100,20 +100,96 @@ func (h *handler) onward(r *http.Request, next string) string {
 // for the clear loads without an error event.
 var clearPixel, _ = base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 
-// accessClear is GET /access/clear on the file origin: the half of a web
-// sign-out the app origin cannot do. The access cookie is host-only, so the
-// file origin's copies never reach DELETE /api/web/session; the web client
-// asks for this address as a picture after that sign-out, and the answer
-// clears every hd_<id> the request carries here (clearAccessCookies). It
-// reads no body and sets nothing else.
+// The access clear is the half of a web sign-out the app origin cannot do:
+// the access cookie is host-only, so the file origin's copies never reach
+// DELETE /api/web/session. On a split server that sign-out answers
+// accessClearURL, the clear's address with a token in it, and sets the
+// hd_clear cookie holding the token's nonce; the web client loads the
+// address as a picture and the file origin clears its access cookies.
 //
-// A GET with that side effect is safe: the cookies are SameSite=Lax, so a
-// cross-site page cannot make the browser send them here, and a same-site
-// host under the domain that asks for it can at worst sign a visitor out of
-// the shares they unlocked, which the visitor undoes with the password.
+// The clear clears only for that PAIR. The token is an HMAC under its own
+// scope (accessClearScope) over the nonce and a one-minute expiry, and the
+// nonce is 16 random bytes minted per sign-out that only the signing-out
+// browser holds, in a cookie scoped to the clear's path. A token alone is
+// worth nothing: anyone can sign out and get one, but it opens no other
+// browser's clear. So a page on another site that links to the clear, a
+// sibling host that loads it as a picture, or a token from somebody else's
+// sign-out clears nothing; a request without the pair gets the same picture
+// and no Set-Cookie at all.
+
+// accessClearScope prefixes the message a clear token is signed over, so it
+// never verifies as an access cookie, a site grant or a hop token, and none
+// of those verifies as a clear token.
+const accessClearScope = "access-clear|"
+
+// accessClearCookie carries a sign-out's nonce to the file origin's clear.
+// Its name is not in the access cookie's shape, so no clear of hd_<id>
+// touches it.
+const accessClearCookie = "hd_clear"
+
+// accessClearTTL is how long a clear token verifies and its cookie lives:
+// the one picture request that follows the sign-out.
+const accessClearTTL = time.Minute
+
+// accessClearPath is the clear's route, and its cookie's Path.
+const accessClearPath = accessHopPrefix + "clear"
+
+// signAccessClear returns a clear token for nonce: "<expUnix>.<hexMAC>".
+func (h *handler) signAccessClear(nonce string, exp time.Time) string {
+	return h.signScoped(accessClearScope, nonce, 0, exp)
+}
+
+// accessClearURL is the address a web sign-out hands the browser to clear
+// the file origin's access cookies, and sets the hd_clear cookie its token
+// is bound to: Domain=<the configured domain>, so files.<domain> receives
+// it, Path=/access/clear, one minute, HttpOnly, SameSite=Lax, Secure. It is
+// "" without a split, where the sign-out's own answer clears every access
+// cookie, and when the random source fails, which costs the clear and not
+// the sign-out. It follows the server's own split (h.origins()), not the
+// domain /api/health advertises, which a free name still being registered
+// leaves empty while the hop already sets cookies on its file origin.
+func (h *handler) accessClearURL(w http.ResponseWriter, r *http.Request) string {
+	o := h.origins()
+	if !o.Split() {
+		return ""
+	}
+	nonce := h.setGroupingCookie(w, r, accessClearCookie, accessClearPath, o.App, accessClearTTL)
+	if nonce == "" {
+		return ""
+	}
+	token := h.signAccessClear(nonce, time.Now().Add(accessClearTTL))
+	return "https://" + o.File + accessClearPath + "?" + url.Values{"t": {token}}.Encode()
+}
+
+// accessClearPaired reports whether the request carries a sign-out's pair:
+// a token in t that verifies for the nonce in one of its hd_clear cookies.
+// Every cookie of the name is tried, for the reason validAccess gives.
+func (h *handler) accessClearPaired(r *http.Request) bool {
+	token := r.URL.Query().Get("t")
+	if token == "" {
+		return false
+	}
+	for _, c := range r.CookiesNamed(accessClearCookie) {
+		if validVisitor(c.Value) && h.scopedValueValid(accessClearScope, token, c.Value, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// accessClear is GET /access/clear on the file origin. With a sign-out's
+// pair it clears every hd_<id> the request carries here (clearAccessCookies)
+// and the hd_clear cookie itself; without one it clears nothing. Either way
+// it answers the same 1x1 GIF, reads no body and sets nothing else.
 func (h *handler) accessClear(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	h.clearAccessCookies(w, r)
+	if h.accessClearPaired(r) {
+		h.clearAccessCookies(w, r)
+		http.SetCookie(w, &http.Cookie{
+			Name: accessClearCookie, Path: accessClearPath, Domain: h.origins().App,
+			MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: h.cookieSecure(r),
+		})
+	}
 	w.Header().Set("Content-Type", "image/gif")
 	w.Header().Set("Content-Length", strconv.Itoa(len(clearPixel)))
 	w.WriteHeader(http.StatusOK)
