@@ -173,12 +173,12 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		return
 	}
 	// Every chunk re-admits the declared total against the quota, and its
-	// own bytes against the disk; the share's reservation covers the rest.
+	// own bytes against the disk, drawing on the share's reservation first.
 	if err := h.ownerRoom(p.u, p.id, p.rel, total); err != nil {
 		writeRefusal(w, err)
 		return
 	}
-	hold, err := h.fs.AdmitWrite(p.id, rg.Len())
+	hold, err := h.fs.AdmitWrite(p.id, p.u.Username, rg.Len())
 	if err != nil {
 		writeRefusal(w, err)
 		return

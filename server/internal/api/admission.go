@@ -32,12 +32,12 @@ func (h *handler) ownerRoom(u metadb.User, shareID, rel string, bytes int64) err
 }
 
 // admitBytes is what a batch entry runs before it stages: the owner's room
-// for rel, then the disk's (sharefs.AdmitWrite, which counts the share's own
-// reservation as already paid for and holds a rolling window of the bytes
-// until the caller releases them).
+// for rel, then the disk's (sharefs.AdmitWrite, which draws on the share's
+// reservation and holds a rolling window of the rest, charged to the
+// account, until the caller releases it).
 func (h *handler) admitBytes(u metadb.User, shareID, rel string, bytes int64) (*sharefs.WriteHold, error) {
 	if err := h.ownerRoom(u, shareID, rel, bytes); err != nil {
 		return nil, err
 	}
-	return h.fs.AdmitWrite(shareID, bytes)
+	return h.fs.AdmitWrite(shareID, u.Username, bytes)
 }

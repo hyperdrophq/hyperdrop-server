@@ -1411,7 +1411,7 @@ func (h *handler) createShare(w http.ResponseWriter, r *http.Request) {
 	if req.ReserveBytes > 0 {
 		err := h.ownerRoom(u, d.ID, "", req.ReserveBytes)
 		if err == nil {
-			err = h.fs.Reserve(d.ID, req.ReserveBytes)
+			err = h.fs.Reserve(d.ID, u.Username, req.ReserveBytes)
 		}
 		if err != nil {
 			_ = h.db.DeleteShare(d.ID)
@@ -1556,7 +1556,7 @@ func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) 
 	id, rel := in.ShareID, in.Path
 	var f metadb.File
 	refused := false
-	c, err := commit(func(c sharefs.Committed) error {
+	_, err := commit(func(c sharefs.Committed) error {
 		in.Size, in.SHA256, in.Mime = c.Size, c.SHA256, c.Mime
 		var err error
 		f, err = h.db.CommitFile(in)
@@ -1582,7 +1582,6 @@ func (h *handler) commitWith(in metadb.CommitInput, commit func(sharefs.Record) 
 		}
 		return metadb.File{}, err
 	}
-	h.fs.ConsumeReservation(id, c.Size)
 	h.prep.forgetFile(id, rel)
 	return f, nil
 }

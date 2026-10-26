@@ -75,7 +75,7 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 	// count the same bytes.
 	counted := &countingWriter{w: io.NewOffsetWriter(dst, rg.Start), b: &f.inflight, key: inflightKey(id, rel)}
 	defer counted.release()
-	n, copyErr := CopyBuffer(counted, io.LimitReader(f.touching(id, r), rg.Len()))
+	n, copyErr := CopyBuffer(counted, io.LimitReader(r, rg.Len()))
 	if syncErr := dst.Sync(); syncErr != nil {
 		return RangeState{}, f.mapDiskErr(syncErr)
 	}
@@ -91,10 +91,11 @@ func (f *FS) WriteRange(id, rel string, r io.Reader, rg Range, total int64, sess
 		}
 	}
 	counted.release()
-	st, err := f.recordRange(l, root, rel, ident, session, Range{rg.Start, rg.Start + n})
+	st, fresh, err := f.recordRange(l, root, rel, ident, session, Range{rg.Start, rg.Start + n})
 	if err != nil {
 		return RangeState{}, err
 	}
+	f.landed(id, fresh)
 	if copyErr != nil {
 		return st, f.mapDiskErr(copyErr)
 	}
@@ -160,28 +161,32 @@ func (f *FS) openRangedPart(l *pathLock, id, rel string, total int64, session st
 }
 
 // recordRange adds got to the ranges sidecar when the part is still the one
-// the chunk wrote into.
-func (f *FS) recordRange(l *pathLock, root *os.Root, rel string, ident os.FileInfo, session string, got Range) (RangeState, error) {
+// the chunk wrote into, and answers how many of got's bytes the sidecar did
+// not hold yet: the chunk's new progress, which a re-sent range has none of.
+func (f *FS) recordRange(l *pathLock, root *os.Root, rel string, ident os.FileInfo, session string, got Range) (RangeState, int64, error) {
 	l.meta.Lock()
 	defer l.meta.Unlock()
 	fi, err := root.Stat(partRel(rel))
 	if err != nil || !os.SameFile(fi, ident) || readPartSession(root, rel) != session {
-		return RangeState{}, ErrPartChanged
+		return RangeState{}, 0, ErrPartChanged
 	}
 	st, ok := readRanges(root, rel)
 	if !ok {
-		return RangeState{}, ErrPartChanged
+		return RangeState{}, 0, ErrPartChanged
 	}
+	var fresh int64
 	if got.Len() > 0 {
+		before := receivedBytes(st.Have)
 		st.Have = addRange(st.Have, got)
 		if len(st.Have) > MaxRanges {
-			return RangeState{}, fmt.Errorf("%w: the upload holds more than %d separate ranges; send the gaps between them", ErrBadRequest, MaxRanges)
+			return RangeState{}, 0, fmt.Errorf("%w: the upload holds more than %d separate ranges; send the gaps between them", ErrBadRequest, MaxRanges)
 		}
 		if err := writeRanges(root, rel, st); err != nil {
-			return RangeState{}, f.mapDiskErr(err)
+			return RangeState{}, 0, f.mapDiskErr(err)
 		}
+		fresh = receivedBytes(st.Have) - before
 	}
-	return stateOf(st), nil
+	return stateOf(st), fresh, nil
 }
 
 // PartRanges answers where session's ranged upload of rel stands, false

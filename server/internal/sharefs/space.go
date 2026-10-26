@@ -3,6 +3,7 @@ package sharefs
 import (
 	"fmt"
 	"io"
+	"log"
 	"syscall"
 	"time"
 
@@ -27,22 +28,46 @@ const (
 // needs.
 const FlatReserve = -1
 
-var (
-	// writeWindow is the most an admitted write promises other uploads at
-	// once: its next bytes, re-admitted window by window as they land.
-	writeWindow int64 = 64 << 20
-	// reservationProgress is what a share's uploads must land per
-	// reservationIdle to keep its reservation live.
-	reservationProgress int64 = 64 << 20
+const (
+	// defaultWriteWindow is the most an admitted write promises other
+	// uploads at once: its next bytes, admitted again window by window as
+	// they land (FS.WriteWindow overrides it).
+	defaultWriteWindow int64 = 64 << 20
+	// minWindow is the smallest window a write is given while more than
+	// that is left to land: below it the room is taken as full, so a crowded
+	// pool cannot turn one upload into a probe per byte.
+	minWindow int64 = 1 << 20
 )
 
+// reservationProgress is what a share's uploads must newly land per
+// reservationIdle to keep its reservation live. A variable so a test can
+// lower it.
+var reservationProgress int64 = 64 << 20
+
+// reservation is a share's budget for the upload its creation announced. A
+// write admitted into the share draws on it at once, and what it cannot
+// cover holds rolling windows like any other write.
 type reservation struct {
+	// owner is the account whose ledger the reservation is charged to.
+	owner string
+	// bytes is what is left to draw.
 	bytes int64
 	// lastActivity is when the reservation was made or last earned its
-	// life: reservationProgress bytes landing since the previous refresh.
+	// life: reservationProgress new bytes landing since the previous
+	// refresh.
 	lastActivity time.Time
-	// landed counts the bytes landed since lastActivity.
+	// landed counts the new bytes landed since lastActivity.
 	landed int64
+}
+
+func (r reservation) live() bool { return time.Since(r.lastActivity) <= reservationIdle }
+
+// writeWindow is the FS's window.
+func (f *FS) writeWindow() int64 {
+	if f.WriteWindow > 0 {
+		return f.WriteWindow
+	}
+	return defaultWriteWindow
 }
 
 // statfsSpace reads the filesystem stats for dir. Field widths differ
@@ -90,27 +115,92 @@ func (f *FS) systemReserve(total int64) int64 {
 	return r
 }
 
-// reservedByOthersLocked is reservedByOthers for a caller holding resMu.
-func (f *FS) reservedByOthersLocked(shareID string) int64 {
+// errHeld is the refusal of a window other uploads' promises leave no room
+// for. Like the two below it names no figure, since strangers and guests
+// read it; the figures go to the server log (logRefusal).
+var errHeld = fmt.Errorf("%w: other uploads in progress hold the space this upload needs next; try again in a while", ErrNoSpace)
+
+// errAccountHeld refuses a signed-in window past the account's half.
+var errAccountHeld = fmt.Errorf("%w: this account's uploads in progress already hold as much of the server's free space as one account may; try again once they land", ErrNoSpace)
+
+// errAnonHeld refuses a stranger's window past the anonymous half.
+var errAnonHeld = fmt.Errorf("%w: uploads to inboxes in progress hold as much of the server's free space as they may; try again in a while", ErrNoSpace)
+
+// liveReservationLocked is the share's reservation while it is live. One
+// past reservationIdle that the sweep has not reached yet is deleted here,
+// never revived. The caller holds resMu.
+func (f *FS) liveReservationLocked(shareID string) (reservation, bool) {
+	r, ok := f.reservations[shareID]
+	if ok && !r.live() {
+		delete(f.reservations, shareID)
+		return reservation{}, false
+	}
+	return r, ok
+}
+
+// promisedLocked is what uploads hold right now, apart from the reservation
+// of except ("" for none): every live reservation's budget plus what every
+// write still landing holds, its drawn budget and its window. The caller
+// holds resMu.
+func (f *FS) promisedLocked(except string) int64 {
 	var sum int64
 	for id, r := range f.reservations {
-		if id != shareID && time.Since(r.lastActivity) <= reservationIdle {
+		if id != except && r.live() {
 			sum += r.bytes
+		}
+	}
+	for h := range f.holds {
+		sum += h.covered + h.held
+	}
+	return sum
+}
+
+// ledgerLocked is what one account holds against everyone else: its live
+// reservations' budgets, less the reservation of except, plus what its
+// signed-in writes still landing hold. Strangers' writes into the account's
+// inboxes are the anonymous pool's, never the account's. The caller holds
+// resMu.
+func (f *FS) ledgerLocked(owner, except string) int64 {
+	var sum int64
+	for id, r := range f.reservations {
+		if id != except && r.owner == owner && r.live() {
+			sum += r.bytes
+		}
+	}
+	for h := range f.holds {
+		if !h.anon && h.owner == owner {
+			sum += h.covered + h.held
 		}
 	}
 	return sum
 }
 
-// Reserve admits an upload of bytes for the share against the disk: free
-// space minus what other uploads in progress were promised minus the
-// system reserve. Re-reserving replaces the share's existing hold. A failing
-// probe never blocks; the write itself fails if the disk is truly full.
+// anonHeldLocked is what strangers' writes hold. The caller holds resMu.
+func (f *FS) anonHeldLocked() int64 {
+	var sum int64
+	for h := range f.holds {
+		if h.anon {
+			sum += h.held
+		}
+	}
+	return sum
+}
+
+// Reserve admits an upload of bytes for the owner's share against the disk:
+// the whole upload must fit free space minus what other uploads in
+// progress hold minus the system reserve. What is recorded is clamped to
+// the owner's room: one account holds at most half the usable space (free
+// minus the system reserve) across all its reservations and writes, so the
+// clamp never refuses, and a reservation clamped to nothing records none.
+// Re-reserving replaces the share's existing reservation. A failing probe
+// never blocks and records the whole reservation; the write itself fails if
+// the disk is truly full.
 //
 // The sum of other holds and the recording of this one happen under ONE
 // resMu hold: as separate steps, two creations racing into the last usable
 // bytes each sum "nothing promised yet" and are both admitted. The disk
 // probe stays outside the lock; a syscall's answer does not change with it.
-func (f *FS) Reserve(shareID string, bytes int64) error {
+func (f *FS) Reserve(shareID, owner string, bytes int64) error {
 	if bytes <= 0 {
 		return nil
 	}
@@ -123,9 +213,11 @@ func (f *FS) Reserve(shareID string, bytes int64) error {
 	}
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
+	keep := bytes
 	if haveProbe {
+		usableDisk := free - f.systemReserve(total)
 		promised := f.promisedLocked(shareID)
-		usable := free - promised - f.systemReserve(total)
+		usable := usableDisk - promised
 		if bytes > usable {
 			if promised > 0 {
 				return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s",
@@ -134,51 +226,65 @@ func (f *FS) Reserve(shareID string, bytes int64) error {
 			return fmt.Errorf("%w: it has %s usable and this upload needs %s. Free up space, or move to a bigger server",
 				ErrNoSpace, fmtBytes(max(usable, 0)), fmtBytes(bytes))
 		}
+		keep = min(bytes, max(half(usableDisk)-f.ledgerLocked(owner, shareID), 0))
 	}
-	f.reservations[shareID] = reservation{bytes: bytes, lastActivity: time.Now()}
+	if keep <= 0 {
+		delete(f.reservations, shareID)
+		return nil
+	}
+	f.reservations[shareID] = reservation{owner: owner, bytes: keep, lastActivity: time.Now()}
 	return nil
 }
 
-// WriteHold is one admitted write still landing. It promises other uploads
-// only a window of its bytes (held, at most writeWindow), never all it has
-// left: an upload that stalls or trickles holds one window, not the disk.
-// The free-space probe already reflects the bytes it has written, so its
-// window shrinks by them as they pass through Reader, and the next window is
-// admitted against a fresh probe when this one is spent. A nil hold (a write
-// no check applied to) is valid and holds nothing.
+// WriteHold is one admitted write still landing. What it promises other
+// uploads is what it drew from its share's reservation (covered) and a
+// window of the rest (held, at most the FS's write window), never all it
+// has left: an upload that stalls or trickles holds one window, not the
+// disk. The free-space probe already reflects the bytes it has written, so
+// covered and then the window shrink by them as they pass through Reader,
+// and the next window is admitted against a fresh probe when both are
+// spent. A nil hold (a write no check applied to) is valid and holds
+// nothing.
 type WriteHold struct {
 	f       *FS
 	shareID string
+	// owner is the account whose ledger the hold is charged to, "" for a
+	// stranger's write.
+	owner string
 	// anon marks a write from a stranger (a Receive Inbox upload), whose
-	// windows together stay within half the usable space (anonRoomLocked).
+	// windows together stay within half the usable space.
 	anon bool
-	// left is the bytes still to land; held is the window promised now.
-	left, held int64
+	// left is the bytes still to land; covered is what is still unlanded of
+	// what the write drew from the reservation; held is the window promised
+	// now.
+	left, covered, held int64
 }
 
-// AdmitWrite admits a write of a known size into the share against the disk:
-// the whole write must fit free space minus the system reserve, minus other
-// shares' reservations and the windows other writes hold, so an upload that
-// can never fit is refused at once. The sum and the recording of this
-// write's first window happen under one resMu hold, so parallel writes
-// cannot each pass on a free space the others are about to fill. A write
-// into a share that holds a live reservation is covered by it and holds
-// nothing extra for the others. A negative size means unknown and skips the
-// check; a failing probe never blocks.
-func (f *FS) AdmitWrite(shareID string, bytes int64) (*WriteHold, error) {
-	return f.admitWrite(shareID, bytes, false)
+// AdmitWrite admits the owner's write of a known size into the share
+// against the disk: the whole write must fit free space minus the system
+// reserve minus what other uploads hold, so an upload that can never fit is
+// refused at once. The write draws on the share's live reservation up to
+// its size, and holds a window of what that does not cover within the
+// owner's room: one account holds at most half the usable space (free minus
+// the system reserve) across its reservations and writes, and a room too
+// small for a window is refused with ErrNoSpace. The sums and the recording
+// happen under one resMu hold, so parallel writes cannot each pass on a
+// free space the others are about to fill. A negative size means unknown
+// and skips the check; a failing probe never blocks.
+func (f *FS) AdmitWrite(shareID, owner string, bytes int64) (*WriteHold, error) {
+	return f.admitWrite(shareID, owner, bytes, false)
 }
 
-// AdmitAnonymousWrite is AdmitWrite for a stranger's write: its windows and
-// every other anonymous write's together promise at most half the disk's
-// usable space (free minus the system reserve), at admission and at each
-// window, so dripping inbox uploads cannot crowd out the owner's own. A
-// window past that half is refused with ErrNoSpace.
+// AdmitAnonymousWrite is AdmitWrite for a stranger's write: it draws on no
+// reservation and is charged to no account, and its windows and every other
+// anonymous write's together promise at most half the usable space, at
+// admission and at each window, so dripping inbox uploads cannot crowd out
+// the owner's own.
 func (f *FS) AdmitAnonymousWrite(shareID string, bytes int64) (*WriteHold, error) {
-	return f.admitWrite(shareID, bytes, true)
+	return f.admitWrite(shareID, "", bytes, true)
 }
 
-func (f *FS) admitWrite(shareID string, bytes int64, anon bool) (*WriteHold, error) {
+func (f *FS) admitWrite(shareID, owner string, bytes int64, anon bool) (*WriteHold, error) {
 	if f.ReservePercent == 0 || bytes < 0 || f.DiskSpace == nil {
 		return nil, nil
 	}
@@ -192,52 +298,73 @@ func (f *FS) admitWrite(shareID string, bytes int64, anon bool) (*WriteHold, err
 	if bytes > usable-f.promisedLocked(shareID) {
 		return nil, f.diskFullErr()
 	}
-	h := &WriteHold{f: f, shareID: shareID, anon: anon, left: bytes}
-	window := min(bytes, writeWindow)
-	if anon {
-		if err := f.anonRoomLocked(window, usable); err != nil {
-			return nil, err
+	h := &WriteHold{f: f, shareID: shareID, owner: owner, anon: anon, left: bytes}
+	var r reservation
+	haveRes := false
+	if !anon {
+		r, haveRes = f.liveReservationLocked(shareID)
+		if haveRes {
+			h.covered = min(bytes, r.bytes)
 		}
+	}
+	window, err := h.windowLocked(usable)
+	if err != nil {
+		f.logRefusal(h, usable)
+		return nil, err
+	}
+	if haveRes {
+		r.bytes -= h.covered
+		f.reservations[shareID] = r
 	}
 	h.held = window
 	f.holds[h] = struct{}{}
 	return h, nil
 }
 
-// anonRoomLocked refuses an anonymous window that would take the anonymous
-// writes' windows past half the usable space. The caller holds resMu and
-// has not yet recorded the window.
-func (f *FS) anonRoomLocked(window, usable int64) error {
-	var anon int64
-	for h := range f.holds {
-		if h.anon {
-			anon += h.held
-		}
-	}
-	if share := max(usable, 0) / 2; anon+window > share {
-		return fmt.Errorf("%w: uploads to inboxes may hold %s of the %s usable right now, and %s of it is already promised to other inbox uploads in progress",
-			ErrNoSpace, fmtBytes(share), fmtBytes(max(usable, 0)), fmtBytes(anon))
-	}
-	return nil
+// half is the most one pool may promise of usable bytes: the anonymous
+// pool, or any one account.
+func half(usable int64) int64 {
+	usable = max(usable, 0)
+	return usable - usable/2
 }
 
-// promisedLocked is what other uploads hold right now: the other shares'
-// live reservations, plus the window of every write held outside a reserved
-// share, whichever share it writes. The caller holds resMu.
-func (f *FS) promisedLocked(shareID string) int64 {
-	sum := f.reservedByOthersLocked(shareID)
-	for h := range f.holds {
-		if r, ok := f.reservations[h.shareID]; ok && time.Since(r.lastActivity) <= reservationIdle {
-			continue
-		}
-		sum += h.held
+// windowLocked is the window the hold may take next on usable bytes: what
+// is left past its drawn budget, at most the write window and the room its
+// pool has left (the anonymous pool's, or the account's). A room under
+// minWindow, or under what is left when less is left, refuses it. The
+// caller holds resMu, and the hold's own window is spent or not yet
+// recorded.
+func (h *WriteHold) windowLocked(usable int64) (int64, error) {
+	f := h.f
+	want := min(h.left-h.covered, f.writeWindow())
+	if want <= 0 {
+		return 0, nil
 	}
-	return sum
+	room, refusal := half(usable)-f.ledgerLocked(h.owner, ""), errAccountHeld
+	if h.anon {
+		room, refusal = half(usable)-f.anonHeldLocked(), errAnonHeld
+	}
+	if room < min(want, minWindow) {
+		return 0, refusal
+	}
+	return min(want, room), nil
 }
 
-// Reader passes r through, spending the hold's window by the bytes read and
-// admitting the next one before reading past it. A refused window fails the
-// read with an error wrapping ErrNoSpace.
+// logRefusal records the figures behind a refused window, which the
+// refusal itself never names. The caller holds resMu.
+func (f *FS) logRefusal(h *WriteHold, usable int64) {
+	pool, held := "account", f.ledgerLocked(h.owner, "")
+	if h.anon {
+		pool, held = "anonymous", f.anonHeldLocked()
+	}
+	log.Printf("disk: refused a write window in share %s: %d bytes left to land, %d usable, %d promised, %d held by the %s pool",
+		h.shareID, h.left, usable, f.promisedLocked(""), held, pool)
+}
+
+// Reader passes r through, spending the hold's drawn budget and then its
+// window by the bytes read, and admitting the next window before reading
+// past it. A refused window fails the read with an error wrapping
+// ErrNoSpace.
 func (h *WriteHold) Reader(r io.Reader) io.Reader {
 	if h == nil {
 		return r
@@ -245,39 +372,49 @@ func (h *WriteHold) Reader(r io.Reader) io.Reader {
 	return holdReader{r: r, h: h}
 }
 
-// Release ends the hold, whether the write landed or failed.
+// Release ends the hold, whether the write landed or failed. What it drew
+// from the reservation and did not land goes back to the reservation while
+// that is live, so a failed write leaves the budget for its retry.
 func (h *WriteHold) Release() {
 	if h == nil {
 		return
 	}
-	h.f.resMu.Lock()
-	delete(h.f.holds, h)
-	h.f.resMu.Unlock()
+	f := h.f
+	f.resMu.Lock()
+	defer f.resMu.Unlock()
+	if _, ok := f.holds[h]; !ok {
+		return
+	}
+	delete(f.holds, h)
+	if h.covered > 0 {
+		if r, ok := f.liveReservationLocked(h.shareID); ok {
+			r.bytes += h.covered
+			f.reservations[h.shareID] = r
+		}
+		h.covered = 0
+	}
 }
 
-// nextWindow admits the hold's next window, min(left, writeWindow), against
-// a fresh probe: it must fit what the disk has usable less every other
-// promise, and an anonymous one within the anonymous half too. The probe runs
-// outside resMu, the sum and the record under it. A failing probe never
-// blocks.
+// nextWindow admits the hold's next window against a fresh probe: it must
+// fit what the disk has usable less every promise, and the account's or the
+// anonymous room. The probe runs outside resMu, the sum and the record under
+// it. A failing probe never blocks.
 func (h *WriteHold) nextWindow() error {
 	free, total, err := h.f.DiskSpace(h.f.dataDir)
 	h.f.resMu.Lock()
 	defer h.f.resMu.Unlock()
-	window := min(h.left, writeWindow)
 	if err != nil {
-		h.held = window
+		h.held = min(h.left, h.f.writeWindow())
 		return nil
 	}
 	usable := free - h.f.systemReserve(total)
-	if promised := h.f.promisedLocked(h.shareID); window > usable-promised {
-		return fmt.Errorf("%w: it has %s usable right now (%s already promised to other uploads in progress) and this upload needs %s more",
-			ErrNoSpace, fmtBytes(max(usable-promised, 0)), fmtBytes(promised), fmtBytes(window))
+	window, werr := h.windowLocked(usable)
+	if werr == nil && window > usable-h.f.promisedLocked("") {
+		werr = errHeld
 	}
-	if h.anon {
-		if err := h.f.anonRoomLocked(window, usable); err != nil {
-			return err
-		}
+	if werr != nil {
+		h.f.logRefusal(h, usable)
+		return werr
 	}
 	h.held = window
 	return nil
@@ -289,108 +426,75 @@ type holdReader struct {
 }
 
 func (t holdReader) Read(p []byte) (int, error) {
-	t.h.f.resMu.Lock()
-	held, left := t.h.held, t.h.left
-	t.h.f.resMu.Unlock()
-	if held == 0 && left > 0 {
+	f := t.h.f
+	f.resMu.Lock()
+	allowed, left := t.h.covered+t.h.held, t.h.left
+	f.resMu.Unlock()
+	if allowed == 0 && left > 0 {
 		if err := t.h.nextWindow(); err != nil {
 			return 0, err
 		}
-		t.h.f.resMu.Lock()
-		held = t.h.held
-		t.h.f.resMu.Unlock()
+		f.resMu.Lock()
+		allowed = t.h.held
+		f.resMu.Unlock()
 	}
-	// A read never runs past the window. Once nothing is left to land, a
-	// read goes on uncapped: all it can find is an overrun the caller
-	// refuses.
-	if held > 0 && int64(len(p)) > held {
-		p = p[:held]
+	// A read never runs past what the hold may write now. Once nothing is
+	// left to land, a read goes on uncapped: all it can find is an overrun
+	// the caller refuses.
+	if allowed > 0 && int64(len(p)) > allowed {
+		p = p[:allowed]
 	}
 	n, err := t.r.Read(p)
 	if n > 0 {
-		t.h.f.resMu.Lock()
-		t.h.left = max(t.h.left-int64(n), 0)
-		t.h.held = max(t.h.held-int64(n), 0)
-		t.h.f.resMu.Unlock()
+		f.resMu.Lock()
+		spent := int64(n)
+		c := min(spent, t.h.covered)
+		t.h.covered -= c
+		t.h.held = max(t.h.held-(spent-c), 0)
+		t.h.left = max(t.h.left-spent, 0)
+		f.resMu.Unlock()
 	}
 	return n, err
 }
 
-// TouchReservation records landed bytes of the share's uploads. The
-// reservation's life is refreshed only once reservationProgress bytes have
-// landed since the previous refresh, so an upload too slow to earn it loses
-// the reservation after reservationIdle and goes on with each write admitted
-// on its own.
-func (f *FS) TouchReservation(shareID string, landed int64) {
-	if landed <= 0 {
-		return
-	}
-	f.resMu.Lock()
-	if r, ok := f.reservations[shareID]; ok {
-		if r.landed += landed; r.landed >= reservationProgress {
-			r.lastActivity, r.landed = time.Now(), 0
-		}
-		f.reservations[shareID] = r
-	}
-	f.resMu.Unlock()
-}
-
-// reservationToucher records the bytes flowing through it against the
-// share's reservation, so a body streaming fast enough keeps its hold for as
-// long as it runs.
-type reservationToucher struct {
-	r  io.Reader
-	f  *FS
-	id string
-}
-
-func (t *reservationToucher) Read(p []byte) (int, error) {
-	n, err := t.r.Read(p)
-	t.f.TouchReservation(t.id, int64(n))
-	return n, err
-}
-
-// touching wraps a body so the share's reservation is earned while it copies.
-func (f *FS) touching(id string, r io.Reader) io.Reader {
-	return &reservationToucher{r: r, f: f, id: id}
-}
-
-// ConsumeReservation shrinks a share's hold by bytes that have landed on
-// disk, so committed files are not double-counted, on disk and in the hold,
-// against other uploads' admission. The hold is deleted at 0. It leaves the
-// reservation's life alone: those bytes already counted as progress while
-// they copied, and a commit alone (a 1-byte file) earns nothing.
-func (f *FS) ConsumeReservation(shareID string, bytes int64) {
+// landed records new bytes of the share's uploads: bytes into a fresh part,
+// or the bytes of a range the part's ranges did not hold yet. Rewritten
+// bytes never count. The reservation's life is refreshed only once
+// reservationProgress new bytes have landed since the previous refresh, so
+// an upload too slow to earn it loses the reservation after reservationIdle
+// and goes on with each write admitted on its own. A reservation already
+// past reservationIdle is deleted, never revived.
+func (f *FS) landed(shareID string, bytes int64) {
 	if bytes <= 0 {
 		return
 	}
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
-	r, ok := f.reservations[shareID]
+	r, ok := f.liveReservationLocked(shareID)
 	if !ok {
 		return
 	}
-	if r.bytes -= bytes; r.bytes <= 0 {
-		delete(f.reservations, shareID)
-		return
+	if r.landed += bytes; r.landed >= reservationProgress {
+		r.lastActivity, r.landed = time.Now(), 0
 	}
 	f.reservations[shareID] = r
 }
 
-// ReleaseReservation releases a share's hold.
+// ReleaseReservation releases a share's reservation.
 func (f *FS) ReleaseReservation(shareID string) {
 	f.resMu.Lock()
 	delete(f.reservations, shareID)
 	f.resMu.Unlock()
 }
 
-// SweepReservations shares idle holds and reports how many went.
+// SweepReservations drops the reservations past reservationIdle and reports
+// how many went.
 func (f *FS) SweepReservations() int {
 	f.resMu.Lock()
 	defer f.resMu.Unlock()
 	n := 0
 	for id, r := range f.reservations {
-		if time.Since(r.lastActivity) > reservationIdle {
+		if !r.live() {
 			delete(f.reservations, id)
 			n++
 		}
