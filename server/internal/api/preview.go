@@ -19,6 +19,7 @@ import (
 	"image/png"
 	"log"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -106,11 +107,18 @@ const ogVideoMaxBytes = 20 << 20
 //
 // Password-protected shares never reach here: they get protectedCard, whose
 // whole point is revealing nothing.
-func videoCardFields(f fileView, filePath string) (mime string, info mp4Info, ok bool) {
+//
+// open hands the stored bytes over, through the file layer's open; a file it
+// cannot open is a playable card without its header facts.
+func videoCardFields(f fileView, open func() (*os.File, error)) (mime string, info mp4Info, ok bool) {
 	if mimetype.BaseType(f.Mime) != "video/mp4" || f.Pending || f.Size <= 0 || f.Size > ogVideoMaxBytes {
 		return "", mp4Info{}, false
 	}
-	return "video/mp4", readMP4Info(filePath), true
+	if file, err := open(); err == nil {
+		info = readMP4Info(file)
+		file.Close()
+	}
+	return "video/mp4", info, true
 }
 
 const cardFooter = "Shared via HyperDrop"
@@ -197,11 +205,10 @@ func (h *handler) fileCard(r *http.Request, v shareView, f fileView) ogCard {
 	// instead of a static tile. The duration goes in the description whether
 	// or not the video qualifies for inline play: it is header metadata, the
 	// same class of fact as the size.
-	filePath, err := h.entryPath(v, f)
-	if err != nil {
-		return card
-	}
-	mime, info, ok := videoCardFields(f, filePath)
+	mime, info, ok := videoCardFields(f, func() (*os.File, error) {
+		file, _, err := h.fs.Open(v.ID, f.Path)
+		return file, err
+	})
 	if info.Duration > 0 {
 		card.Description = typeLabel(f.Mime, f.Path) + " · " + humanDuration(info.Duration) +
 			" · " + humanSize(f.Size) + " · " + cardFooter

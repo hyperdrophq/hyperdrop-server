@@ -262,6 +262,23 @@ func (f *FS) Open(id, rel string) (*os.File, os.FileInfo, error) {
 // window a test swaps a file in.
 var afterTypeCheck func()
 
+// readSidecar reads a served sidecar (a gallery tile, the poster and the
+// slug it was taken from) the way Open reads a stored file: non-blocking,
+// and only when the opened handle is a regular file, so a FIFO where one
+// was answers fs.ErrNotExist at once. At most SidecarMaxBytes are read, the
+// most any sidecar holds.
+func readSidecar(root *os.Root, name string) ([]byte, error) {
+	fh, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	if fi, err := fh.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fs.ErrNotExist
+	}
+	return io.ReadAll(io.LimitReader(fh, SidecarMaxBytes))
+}
+
 // Stat answers a stored file's info without opening it: a regular file
 // only, through the share's root, ErrNotFound for anything else.
 func (f *FS) Stat(id, rel string) (os.FileInfo, error) {

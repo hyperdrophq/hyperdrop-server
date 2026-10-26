@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"os"
 )
 
 // MP4 header metadata for link previews: display size and duration, read
@@ -35,15 +34,10 @@ const mp4MaxBoxes = 4096
 
 var errMP4Malformed = errors.New("malformed mp4")
 
-// readMP4Info reads display size and duration from an MP4/QuickTime file.
-// Any error (not an MP4, truncated, weird) yields a zero mp4Info: a preview
-// then just omits the fields.
-func readMP4Info(path string) mp4Info {
-	f, err := os.Open(path)
-	if err != nil {
-		return mp4Info{}
-	}
-	defer f.Close()
+// readMP4Info reads display size and duration from an MP4/QuickTime file's
+// bytes. Any error (not an MP4, truncated, weird) yields a zero mp4Info: a
+// preview then just omits the fields.
+func readMP4Info(f io.ReaderAt) mp4Info {
 	var info mp4Info
 	visited := 0
 	if err := walkMP4(f, 0, mp4ScanLimit, &visited, &info); err != nil && info.Width == 0 {

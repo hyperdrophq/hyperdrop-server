@@ -38,7 +38,7 @@ func (f *FS) PosterSource(id string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
-	data, err := root.ReadFile(posterSourceFileName)
+	data, err := readSidecar(root, posterSourceFileName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

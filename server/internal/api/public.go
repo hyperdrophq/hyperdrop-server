@@ -195,16 +195,6 @@ func (o *entryOpener) Close() {
 	}
 }
 
-// entryPath is where one file's bytes live on disk: under the share for a
-// stored file, under its source's root for a linked entry. Only the mp4
-// header probe needs a path rather than a reader.
-func (h *handler) entryPath(v shareView, f fileView) (string, error) {
-	if !f.Linked {
-		return h.fs.FilePath(v.ID, f.Path)
-	}
-	return "", os.ErrNotExist
-}
-
 // serveFile resolves the request path against the share metadata, then
 // streams the file from disk (with Range support). View (inline=true) lets
 // the browser render what it can; types a browser can't render are served as

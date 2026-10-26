@@ -11,6 +11,47 @@ import (
 	"time"
 )
 
+// A gallery tile and a poster are served bytes too: a FIFO standing where
+// one was answers as no tile or no poster, at once.
+func TestTilesAndPostersNeverWaitOnAFIFO(t *testing.T) {
+	f := openTest(t)
+	if err := f.SetThumb(testID, slugA, jpegBytes(t), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetPoster(testID, slugA, jpegBytes(t)); err != nil {
+		t.Fatal(err)
+	}
+	dir := shareDir(f, testID)
+	for _, p := range []string{filepath.Join(dir, thumbRel(slugA)), filepath.Join(dir, posterFileName), filepath.Join(dir, posterSourceFileName)} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if w, err := os.OpenFile(p, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				w.Close()
+			}
+		})
+	}
+	done := make(chan [3]error, 1)
+	go func() {
+		_, a := f.Thumb(testID, slugA)
+		_, b := f.Poster(testID)
+		_, c := f.PosterSource(testID)
+		done <- [3]error{a, b, c}
+	}()
+	select {
+	case errs := <-done:
+		if !errors.Is(errs[0], ErrNoThumb) || !errors.Is(errs[1], ErrNoPoster) || errs[2] != nil {
+			t.Fatalf("errs = %v", errs)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a read is still waiting on a FIFO")
+	}
+}
+
 func TestOpenRefusesAFIFOSwappedInWithoutWaiting(t *testing.T) {
 	f := openTest(t)
 	stage(t, f, testID, "a.txt", "abc")
