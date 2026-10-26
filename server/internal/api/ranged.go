@@ -211,6 +211,11 @@ func (h *handler) uploadRanged(w http.ResponseWriter, r *http.Request, p uploadP
 		// the upload stands and send again".
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil:
+		// The ranges that landed stay as resume state, whether the body
+		// dropped or its next window was refused (507 no-space): a sibling
+		// chunk may be landing beside them, and the client resumes from
+		// what the status route reports once there is room. An upload
+		// nobody resumes is the stalled sweep's, part and pending row.
 		writeRefusal(w, err)
 	case st.Complete:
 		finish(func(record sharefs.Record) (sharefs.Committed, error) {
