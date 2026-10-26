@@ -428,6 +428,17 @@ func TestASignOutClearsTheFileOriginsAccessCookies(t *testing.T) {
 	if !strings.Contains(accessClears[0], "Max-Age=0") {
 		t.Fatalf("clear %q has no Max-Age=0", accessClears[0])
 	}
+	// A browser drops a cookie only for a clear naming the same domain and
+	// path it was set with.
+	gone, err := http.ParseSetCookie(clearClears[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gone.Domain != clearCookie.Domain || gone.Path != clearCookie.Path || gone.MaxAge >= 0 ||
+		gone.Secure != clearCookie.Secure || gone.HttpOnly != clearCookie.HttpOnly || gone.SameSite != clearCookie.SameSite {
+		t.Fatalf("hd_clear clear %q, want the Domain %q, Path %q and flags of %+v with Max-Age=0",
+			clearClears[0], clearCookie.Domain, clearCookie.Path, clearCookie)
+	}
 	var clearAttrs []string
 	for _, a := range strings.Split(accessClears[0], "; ")[1:] {
 		if a != "Max-Age=0" {

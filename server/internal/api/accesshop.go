@@ -110,12 +110,19 @@ var clearPixel, _ = base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///yH
 // The clear clears only for that PAIR. The token is an HMAC under its own
 // scope (accessClearScope) over the nonce and a one-minute expiry, and the
 // nonce is 16 random bytes minted per sign-out that only the signing-out
-// browser holds, in a cookie scoped to the clear's path. A token alone is
-// worth nothing: anyone can sign out and get one, but it opens no other
-// browser's clear. So a page on another site that links to the clear, a
-// sibling host that loads it as a picture, or a token from somebody else's
-// sign-out clears nothing; a request without the pair gets the same picture
-// and no Set-Cookie at all.
+// browser holds, in a cookie scoped to the clear's path. A request without
+// the pair gets the same picture and no Set-Cookie at all.
+//
+// A cross-site page cannot trigger the clear: it can get a token (any
+// caller can sign out and be answered one) but cannot put the nonce cookie
+// in the visitor's browser. A host under the same registrable domain that
+// can set cookies there can: another *.hyperdrop.link server, since that
+// zone is not a public suffix, can mint a pair through this server's
+// sign-out, set hd_clear with Domain=hyperdrop.link, and load the clear. The
+// cost is only that the visitor enters the share's password again; the
+// clear opens nothing. The clear is handed out for every sign-out, ended
+// session or not, because an idle sign-out on a public computer often
+// finds its session already gone and must still clear the file origin.
 
 // accessClearScope prefixes the message a clear token is signed over, so it
 // never verifies as an access cookie, a site grant or a hop token, and none
