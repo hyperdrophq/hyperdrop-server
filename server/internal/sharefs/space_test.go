@@ -138,16 +138,26 @@ func TestAdmitWriteAndIdleSweep(t *testing.T) {
 	r.lastActivity = time.Now().Add(-2 * reservationIdle)
 	f.reservations["abcdefghjm"] = r
 	f.resMu.Unlock()
-	f.TouchReservation("nothere")
+	f.TouchReservation("nothere", reservationProgress)
 	if n := f.SweepReservations(); n != 1 {
 		t.Fatalf("swept %d", n)
 	}
 	if err := f.Reserve("abcdefghjk", 1); err != nil {
 		t.Fatal(err)
 	}
-	f.TouchReservation("abcdefghjk")
+	f.resMu.Lock()
+	r = f.reservations["abcdefghjk"]
+	r.lastActivity = time.Now().Add(-reservationIdle + time.Minute)
+	f.reservations["abcdefghjk"] = r
+	f.resMu.Unlock()
+	f.TouchReservation("abcdefghjk", reservationProgress)
+	f.resMu.Lock()
+	r = f.reservations["abcdefghjk"]
+	r.lastActivity = r.lastActivity.Add(-reservationIdle + time.Minute)
+	f.reservations["abcdefghjk"] = r
+	f.resMu.Unlock()
 	if n := f.SweepReservations(); n != 0 {
-		t.Fatalf("a touched hold survives: swept %d", n)
+		t.Fatalf("a hold that earned its life survives: swept %d", n)
 	}
 }
 
@@ -167,11 +177,11 @@ func (c *chunkReader) Read(p []byte) (int, error) {
 
 func TestACopyInProgressKeepsItsReservationAlive(t *testing.T) {
 	f := openTest(t)
-	// Every chunk refreshes the hold, which is what the interval bounds in
-	// production and what makes the refresh observable here.
-	restore := touchInterval
-	t.Cleanup(func() { touchInterval = restore })
-	touchInterval = 0
+	// Two bytes earn a refresh here, as reservationProgress bytes do in
+	// production, so the copy's six bytes refresh the hold.
+	restore := reservationProgress
+	t.Cleanup(func() { reservationProgress = restore })
+	reservationProgress = 2
 	for _, tc := range []struct {
 		name string
 		copy func(r io.Reader) error
