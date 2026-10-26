@@ -108,14 +108,25 @@ func TestUnknownHostIsRoutedToTheCanonicalOrigin(t *testing.T) {
 	}
 }
 
-// The cookie has to reach both hosts, or unlocking a protected share on the
-// listing page would not let its files download.
-func TestAccessCookieDomainCoversBothOrigins(t *testing.T) {
-	if got := OriginsFor("share.example.com").CookieDomain(); got != "share.example.com" {
-		t.Errorf("CookieDomain = %q, want share.example.com", got)
+// The visitor cookie has to reach both hosts, or a page view and the payload
+// request it leads to would count as two visitors.
+func TestVisitorCookieDomainCoversBothOrigins(t *testing.T) {
+	if got := OriginsFor("share.example.com").VisitorCookieDomain(); got != "share.example.com" {
+		t.Errorf("VisitorCookieDomain = %q, want share.example.com", got)
 	}
-	if got := OriginsFor("").CookieDomain(); got != "" {
-		t.Errorf("CookieDomain with no domain = %q, want empty (host-only)", got)
+	if got := OriginsFor("").VisitorCookieDomain(); got != "" {
+		t.Errorf("VisitorCookieDomain with no domain = %q, want empty (host-only)", got)
+	}
+}
+
+// The access hop belongs on the file origin, whose cookie it sets.
+func TestTheAccessHopIsAFileOriginPath(t *testing.T) {
+	o := OriginsFor("share.example.com")
+	if want, mis := o.Misrouted("/access/abc", "share.example.com"); !mis || want != "files.share.example.com" {
+		t.Errorf("/access on the app origin = (%q,%v), want the file origin", want, mis)
+	}
+	if _, mis := o.Misrouted("/access/abc", "files.share.example.com"); mis {
+		t.Error("/access on the file origin is misrouted")
 	}
 }
 

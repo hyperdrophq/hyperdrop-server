@@ -22,8 +22,10 @@ import (
 
 // visitorCookie is minted on page responses (the share page, the site root
 // redirect, the inbox page, the password form) and read on every counted
-// route. Path=/ and Domain=<registrable domain> so it rides the hop to
-// files.<domain>; host-only when there is no split.
+// route. Path=/ and Domain=<the configured domain>, so it rides the 308 to
+// files.<domain> and every other host under that domain receives it too;
+// host-only when there is no split (Origins.VisitorCookieDomain says why
+// that is acceptable for this cookie and for no access cookie).
 const visitorCookie = "hd_visitor"
 
 // visitorCookieTTL is a year: long enough that the same person opening the
@@ -168,7 +170,7 @@ func (h *handler) mintVisitor(w http.ResponseWriter, r *http.Request) [32]byte {
 	if tok, ok := h.cookieToken(r); ok {
 		return tok
 	}
-	v := h.setGroupingCookie(w, r, visitorCookie, "/", h.origins().CookieDomain(), visitorCookieTTL)
+	v := h.setGroupingCookie(w, r, visitorCookie, "/", h.origins().VisitorCookieDomain(), visitorCookieTTL)
 	if v == "" {
 		return h.visitorHash("ipua", clientIP(r), r.UserAgent())
 	}

@@ -68,7 +68,7 @@ func (h *handler) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		h.renderPasswordForm(w, r, sh, next, "Incorrect password. Try again.", http.StatusUnauthorized)
 		return
 	}
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	h.unlockedRedirect(w, r, sh, next)
 }
 
 // unlockNext is where a correct password sends the visitor: `next` when it
@@ -305,7 +305,7 @@ func (h *handler) enforceAccess(w http.ResponseWriter, r *http.Request, v shareV
 			// place.
 			if r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
 				r.Header.Get("Sec-Fetch-Dest") == "document" {
-				http.Redirect(w, r, withoutPassword(r.URL), http.StatusSeeOther)
+				h.unlockedRedirect(w, r, v, withoutPassword(r.URL))
 				return shareView{}, false
 			}
 			return v, true

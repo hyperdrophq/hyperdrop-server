@@ -104,9 +104,10 @@ func TestEveryResponseCarriesNoSniff(t *testing.T) {
 	}
 }
 
-// A share unlocked on the app origin has to stay unlocked when its files
-// download from the file origin, so the cookie is scoped to cover both.
-func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
+// The access cookie is host-only on the origin that set it, so no other host
+// under the domain receives it; the file origin gets its own through the
+// access hop (accesshop_test.go).
+func TestAccessCookieIsHostOnly(t *testing.T) {
 	h := withDomain(t, "share.example.com")
 	id := createShareWithPassword(t, h, "secret", "pw123")
 
@@ -115,18 +116,14 @@ func TestAccessCookieIsScopedToCoverBothOrigins(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
 
-	var found *http.Cookie
-	for _, c := range rec.Result().Cookies() {
-		if strings.HasPrefix(c.Name, "hd_") {
-			found = c
-		}
-	}
+	found := accessCookieOf(rec, id)
 	if found == nil {
 		t.Fatalf("no access cookie set (code %d)", rec.Code)
 	}
-	if found.Domain != "share.example.com" {
-		t.Errorf("cookie Domain = %q, want share.example.com so files.* receives it", found.Domain)
+	if found.Domain != "" {
+		t.Errorf("cookie Domain = %q, want none: a sibling host under the domain must never receive it", found.Domain)
 	}
+	wantNoAccessDomain(t, rec, "?pw= on the app origin")
 }
 
 // Script on the file origin would read a share the viewer had unlocked by

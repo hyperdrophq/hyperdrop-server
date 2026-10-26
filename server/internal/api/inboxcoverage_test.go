@@ -83,6 +83,9 @@ var routeExposure = map[string]inboxExposure{
 	"GET /receive/{id}":              inboxOwn,
 	"PUT /receive/{id}/files/{name}": inboxOwn,
 	"POST /unlock/{id}":              inboxOwn,
+	// Sets the file origin's access cookie and forwards; an inbox has no
+	// file-origin surface, so it answers 404 for one.
+	"GET /access/{id}": hidden,
 }
 
 // Every registered public route is classified, and every classification is a

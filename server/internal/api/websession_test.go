@@ -538,8 +538,8 @@ func TestSignOutClearsShareAccessCookies(t *testing.T) {
 			access = c
 		}
 	}
-	if access == nil || !slices.Contains(setAttrs, "Domain=share.example.com") {
-		t.Fatalf("unlock set %q", unlocked.Header().Values("Set-Cookie"))
+	if access == nil || slices.ContainsFunc(setAttrs, func(a string) bool { return strings.HasPrefix(a, "Domain=") }) {
+		t.Fatalf("unlock set %q, want a host-only access cookie", unlocked.Header().Values("Set-Cookie"))
 	}
 
 	raw := f.signIn(t, false)

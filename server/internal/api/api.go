@@ -461,6 +461,9 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /download/{id}/{path...}", h.downloadRefusals(h.downloadFile))
 	mux.HandleFunc("GET /zip/{id}", h.brandedNotFound(h.zipShare))
 	mux.HandleFunc("POST /unlock/{id}", h.brandedNotFound(h.passwordSubmit))
+	// The access hop: an app-origin unlock passes through it so the file
+	// origin sets its own host-only access cookie (accesshop.go).
+	mux.HandleFunc("GET /access/{id}", h.brandedNotFound(h.accessHop))
 	// The inbox surface: the upload page and the one ANONYMOUS
 	// write path the server has. Its auth is the request id plus the
 	// password cookie when the request is protected, checked inside the

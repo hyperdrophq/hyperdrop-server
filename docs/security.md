@@ -33,7 +33,12 @@ certificate. A second origin is the only fix; no response header is.
 - The `/api/` surface answers on any host on purpose: it reads no cookie, only a bearer token, so a
   page on another origin has no more power over it than any HTTP client, and pinning it would
   break a client that reaches the server by IP before DNS resolves.
-- The access cookie carries `Domain=<domain>` so it reaches the files origin, and is honoured there
+- The access cookie names no `Domain`: it is host-only on each origin, so no other host under the
+  domain receives it, which matters when the domain is an apex whose `www`, blog or CNAMEd hosts
+  belong to someone else. A correct password on the page origin sets that origin's copy and passes
+  the browser through `GET /access/{id}` on the files origin with a one-minute token signed for that
+  share and password generation, which sets the files origin's own copy and forwards only to the
+  share's own routes. On the files origin the cookie is honoured
   only for the request shapes a person produces (a navigation, an image or media load, "save link
   as"; never a frame, script, style or `fetch()`), so an uploaded page cannot use the visitor's
   cookies to read another protected share's bytes

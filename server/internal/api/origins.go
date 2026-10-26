@@ -56,12 +56,15 @@ func OriginsFor(domain string) Origins {
 // Split reports whether payloads are served from a separate hostname.
 func (o Origins) Split() bool { return o.App != "" && o.File != "" }
 
-// CookieDomain is the Domain attribute for the share access cookie. It has to
-// cover BOTH hosts, because a viewer unlocks a protected share on the app origin
-// and then downloads its files from the file origin, so the cookie is scoped to
-// the registrable domain rather than being host-only. Empty means host-only,
-// which is right when there is no split.
-func (o Origins) CookieDomain() string {
+// VisitorCookieDomain is the Domain attribute of the hd_visitor grouping
+// cookie: the configured domain, which every host under it receives. A page
+// on the app origin mints the cookie, and the payload request it leads to on
+// files.<domain> must carry the same one, or one visitor counts twice. The
+// cookie grants nothing (no gate reads it), so a sibling host learns only a
+// random token. No access cookie names a Domain: hd_<id> is host-only on
+// each origin (accesshop.go). Empty means host-only, which is right when
+// there is no split.
+func (o Origins) VisitorCookieDomain() string {
 	if !o.Split() {
 		return ""
 	}
@@ -141,7 +144,7 @@ func (o Origins) Misrouted(path, host string) (string, bool) {
 	// bare IP before DNS resolves (post-install login, the LAN shortcut).
 	var want string
 	switch {
-	case isPayloadPath(path):
+	case isPayloadPath(path) || isAccessPath(path):
 		want = o.File
 	case isPagePath(path):
 		want = o.App

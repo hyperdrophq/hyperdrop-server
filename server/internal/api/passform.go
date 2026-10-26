@@ -38,6 +38,23 @@ func (h *handler) signGrant(id string, gen int, exp time.Time) string {
 	return h.signScoped(grantScope, id, gen, exp)
 }
 
+// accessHopScope prefixes the message an access hop token (accesshop.go) is
+// signed over, so it never verifies as an access cookie or a site grant, and
+// neither of those verifies as a hop token.
+const accessHopScope = "access-hop|"
+
+// signAccessHop returns an access hop token: the cookie's shape, share id,
+// password generation and expiry, signed over the hop's own message.
+func (h *handler) signAccessHop(id string, gen int, exp time.Time) string {
+	return h.signScoped(accessHopScope, id, gen, exp)
+}
+
+// accessHopValid reports whether value is a hop token this server issued for
+// this share at this password generation, and is unexpired.
+func (h *handler) accessHopValid(value, id string, gen int) bool {
+	return h.scopedValueValid(accessHopScope, value, id, gen)
+}
+
 // signScoped signs scope+"id|exp|gen" and returns "<expUnix>.<hexMAC>".
 // "|" is a safe delimiter here because share IDs are 10-char base58
 // (crypto/rand) and never contain it.
@@ -165,15 +182,15 @@ func (h *handler) setAccessCookie(w http.ResponseWriter, r *http.Request, id str
 // accessCookie is the hd_<id> cookie with the attributes every Set-Cookie
 // of it carries, its setting and its clearing alike: a browser clears a
 // cookie only when the clear names the same name, domain and path.
+//
+// It names no Domain, so it is host-only on the origin that answered: no
+// other host under the server's domain ever receives it. The file origin
+// gets its own copy through the access hop (accesshop.go).
 func (h *handler) accessCookie(r *http.Request, id, value string) *http.Cookie {
 	return &http.Cookie{
 		Name: h.cookieName(id), Value: value,
 		Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: h.cookieSecure(r),
-		// The password is entered on the app origin but the files download
-		// from files.<domain>, so the cookie is scoped to the registrable
-		// domain and reaches both. Empty (host-only) when there is no split.
-		Domain: h.origins().CookieDomain(),
 	}
 }
 

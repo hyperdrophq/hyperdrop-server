@@ -235,8 +235,12 @@ func TestAPlainSiteLinkOnAProtectedShareAsksForThePassword(t *testing.T) {
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	post := httptest.NewRecorder()
 	h.ServeHTTP(post, r)
-	if post.Code != 303 || post.Header().Get("Location") != plain {
-		t.Fatalf("unlock = %d %q, want 303 back to %s", post.Code, post.Header().Get("Location"), plain)
+	hop, q := hopTarget(t, post, id)
+	if q.Get("next") != plain {
+		t.Fatalf("unlock hop next = %q, want %s", q.Get("next"), plain)
+	}
+	if landed := browse(t, h, "GET", hopFile, hop, ""); landed.Code != 303 || landed.Header().Get("Location") != plain {
+		t.Fatalf("access hop = %d %q, want 303 back to %s", landed.Code, landed.Header().Get("Location"), plain)
 	}
 }
 
