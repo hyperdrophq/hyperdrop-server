@@ -1,12 +1,14 @@
 package serversig
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -30,6 +32,13 @@ type Verified struct {
 // uncompressed binary, for arch. keys are base64 Ed25519 public keys
 // (TrustedKeys in production).
 func Verify(keys []string, sig, raw []byte, arch string) (Verified, error) {
+	return VerifyReader(keys, sig, bytes.NewReader(raw), arch)
+}
+
+// VerifyReader is Verify over a binary read from raw as a stream, hashed as
+// it is read and never held in memory. The signature file is checked before
+// anything is read from raw, and an error reading raw is answered as is.
+func VerifyReader(keys []string, sig []byte, raw io.Reader, arch string) (Verified, error) {
 	if len(sig) == 0 {
 		return Verified{}, errors.New("the server binary is not signed")
 	}
@@ -61,8 +70,11 @@ func Verify(keys []string, sig, raw []byte, arch string) (Verified, error) {
 	if !signedByAny(keys, signed, signature) {
 		return Verified{}, errors.New("the server binary is not signed by a HyperDrop release key")
 	}
-	sum := sha256.Sum256(raw)
-	if hex.EncodeToString(sum[:]) != fields["sha256"] {
+	h := sha256.New()
+	if _, err := io.Copy(h, raw); err != nil {
+		return Verified{}, err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != fields["sha256"] {
 		return Verified{}, errors.New("the server binary is not the one its signature names")
 	}
 	if fields["arch"] != arch {

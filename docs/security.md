@@ -248,16 +248,19 @@ signature verifies only for the exact bytes, this host's architecture, and a ver
 the one running, so an old signed binary cannot be replayed to downgrade a server.
 
 **Staging is not installing.** The server process runs as an unprivileged user under a strict
-systemd sandbox and cannot replace its own binary. One exception: on a host whose capability
-bounding set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers), the service cannot be
-granted that capability to bind ports 80 and 443, so the provisioner runs it as root instead, with
-an empty capability set and the same sandbox, whose read-only file system (`ProtectSystem=strict`,
-only the data directory writable) is then what keeps it from writing root's files, the installed
-binary included. An update, whether an administrator uploads it
+systemd sandbox and cannot replace its own binary. It runs as that user on every host: where the
+capability bounding set lacks `CAP_NET_BIND_SERVICE` (some unprivileged containers), the unit
+cannot grant that capability, and the service binds ports 80 and 443 only where the host's
+`ip_unprivileged_port_start` lets any account bind them, which is also the only place root could
+without the capability. The sandbox hides the host's control sockets outright
+(`InaccessiblePaths` over `/run/dbus`, `/run/systemd/private`, the Docker, containerd and Podman
+sockets), since a read-only file system does not stop a `connect()` to a socket. An update,
+whether an administrator uploads it
 (`POST /api/server/update`, which needs the step-up with a second factor and checks the signature
 before staging) or the self-updater downloads it (an official build with automatic updates on, which a new server
 starts without unless its install chose them; checking the manifest's
-length and SHA-256 and then the signature), is written to `<data>/update/staged.bin` with its
+length and SHA-256 and then the signature, over a decompressing stream bounded at 128 MiB, so the
+binary is never held in memory), is written to `<data>/update/staged.bin` with its
 signature beside it, and the database is backed up first.
 
 **The root updater decides.** A systemd path unit notices the staged file and runs the root-owned
@@ -273,9 +276,20 @@ signature beside it, and the database is backed up first.
    keys compiled into the root-owned installed binary, not anything the service account or the API
    can write, decide what runs as root;
 3. checks it is an ELF binary that runs on this host (`version`);
-4. swaps it in, keeping the previous binary, restarts the service, and waits up to 90 seconds for
-   `/api/health` to report the new version; otherwise it puts the previous binary back and restarts
-   that.
+4. keeps the previous binary as a hard link to the file that was serving (and changes nothing when
+   it cannot), swaps the new one in, restarts the service, and waits up to 90 seconds for
+   `/api/health`, on the HTTP address `/etc/hyperdrop/server.env` sets, to report the new version;
+   otherwise it puts the previous binary back and restarts that, provided the previous binary
+   still runs;
+5. once the new binary serves, refreshes the service unit, itself and its two units from the
+   provisioner that binary embeds (`hyperdrop-server system-files`, run by root into a root-owned
+   directory, never anything read from the staging directory), taking the box's values from the
+   installed unit; every refreshed unit must load, the path unit that delivers the next update
+   must stay enabled and active, and a changed service unit must serve, or every refreshed file
+   goes back. Only a file shown to have failed is recorded, with the binary that rendered it, so
+   staging that binary again leaves that file alone while every other file, and any later binary,
+   tries again. The new binary stays when it serves under the files put back, and rolls back
+   otherwise.
 
 A staged file is never executed before its signature has verified. A server whose installed
 binary cannot verify the release keys cannot take an update over the API; it is updated over SSH.

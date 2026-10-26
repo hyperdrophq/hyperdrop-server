@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -157,5 +158,44 @@ func TestCheckSignatureRefusesAVersionOtherThanTheManifests(t *testing.T) {
 	err := CheckSignature("x.gz", gz(raw), sig, "1.0.1", "amd64", []string{serversig.PublicKey(key)}, MaxRaw)
 	if err == nil || !strings.Contains(err.Error(), "is signed as 1.0.0") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A gzip of zeros expanding past MaxRaw is refused while it streams: the
+// check allocates nothing near the bound.
+func TestCheckSignatureRefusesABombWithBoundedMemory(t *testing.T) {
+	key := newKey(t)
+	var b bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	zeros := make([]byte, 1<<20)
+	for written := int64(0); written <= MaxRaw; written += int64(len(zeros)) {
+		zw.Write(zeros)
+	}
+	zw.Close()
+	if b.Len() > 1<<20 {
+		t.Fatalf("the bomb is %d bytes; the test wants a small download", b.Len())
+	}
+	sig, _ := serversig.Sign(key, "1.0.1", "amd64", []byte("not the bomb"))
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err := CheckSignature("x.gz", b.Bytes(), sig, "1.0.1", "amd64", []string{serversig.PublicKey(key)}, MaxRaw)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "decompresses to more than") {
+		t.Fatalf("err = %v", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 16<<20 {
+		t.Fatalf("the check allocated %d bytes for a %d byte bound", grew, MaxRaw)
+	}
+}
+
+// A genuine release verifies through the stream.
+func TestCheckSignatureAcceptsASignedRelease(t *testing.T) {
+	key := newKey(t)
+	raw := bytes.Repeat([]byte("server 1.0.1 "), 50000)
+	sig, _ := serversig.Sign(key, "1.0.1", "amd64", raw)
+	if err := CheckSignature("x.gz", gz(raw), sig, "1.0.1", "amd64", []string{serversig.PublicKey(key)}, MaxRaw); err != nil {
+		t.Fatal(err)
 	}
 }

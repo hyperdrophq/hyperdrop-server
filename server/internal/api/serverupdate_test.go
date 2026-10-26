@@ -325,7 +325,7 @@ func TestStageReleaseStagesAVerifiedBinary(t *testing.T) {
 	h := newHandler(testBackend(t), "9.9.9", testDomain(t), nil, Deployment{})
 	h.dep.UpdateDir = dir
 	body := elfBody(64)
-	if err := h.stageRelease(body, testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)); err != nil {
+	if err := h.stageRelease(bytes.NewReader(body), testSignature(testReleaseKey, "9.9.9", runtime.GOARCH, body)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, stagedName)); err != nil {
@@ -335,7 +335,7 @@ func TestStageReleaseStagesAVerifiedBinary(t *testing.T) {
 		t.Fatalf("no signature staged: %v", err)
 	}
 	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
-	if err := h.stageRelease(body, testSignature(other, "9.9.9", runtime.GOARCH, body)); err == nil {
+	if err := h.stageRelease(bytes.NewReader(body), testSignature(other, "9.9.9", runtime.GOARCH, body)); err == nil {
 		t.Fatal("a foreign signature staged")
 	}
 }

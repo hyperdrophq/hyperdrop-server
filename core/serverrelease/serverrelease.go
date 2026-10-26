@@ -28,8 +28,9 @@ const (
 	maxSignature = 4 << 10
 	// MaxBinary bounds a gzipped binary; a real release is about 8 MB.
 	MaxBinary = 64 << 20
-	// MaxRaw bounds what a binary may decompress to.
-	MaxRaw = 256 << 20
+	// MaxRaw bounds what a binary may decompress to; a real release is
+	// about 20 MB raw.
+	MaxRaw = 128 << 20
 )
 
 // ErrUnpublished is a version the manifest does not list.
@@ -119,31 +120,64 @@ func CheckDigest(name string, gz []byte, f File) error {
 	return releasemanifest.CheckDigest(name, gz, f)
 }
 
-// CheckSignature decompresses gz within maxRaw and verifies sig over the raw
-// binary for arch, signed as version by one of keys. The manifest's checksum
-// covers only the gzipped bytes, so the bound is what stops the download host
-// from making them expand without limit.
+// CheckSignature verifies sig over the raw binary gz decompresses to, for
+// arch, signed as version by one of keys, decompressing as a stream that
+// fails once it passes maxRaw. The manifest's checksum covers only the
+// gzipped bytes, so the bound is what stops the download host from making
+// them expand without limit, and the stream is what keeps the check from
+// holding them.
 func CheckSignature(name string, gz, sig []byte, version, arch string, keys []string, maxRaw int64) error {
 	zr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
 		return fmt.Errorf("%s is not a gzip file: %w", name, err)
 	}
 	defer zr.Close()
-	raw, err := io.ReadAll(io.LimitReader(zr, maxRaw+1))
-	if err != nil {
-		return fmt.Errorf("%s could not decompress: %w", name, err)
-	}
-	if int64(len(raw)) > maxRaw {
+	v, err := serversig.VerifyReader(keys, sig, &boundedReader{r: zr, left: maxRaw}, arch)
+	var unpack *unpackError
+	switch {
+	case errors.As(err, &unpack) && unpack.err == nil:
 		return fmt.Errorf("%s decompresses to more than the %d byte limit", name, maxRaw)
-	}
-	v, err := serversig.Verify(keys, sig, raw, arch)
-	if err != nil {
+	case errors.As(err, &unpack):
+		return fmt.Errorf("%s could not decompress: %w", name, unpack.err)
+	case err != nil:
 		return err
 	}
 	if v.Version != version {
 		return fmt.Errorf("%s is signed as %s", name, v.Version)
 	}
 	return nil
+}
+
+// unpackError is a decompression that failed (err) or passed its bound (err
+// nil).
+type unpackError struct{ err error }
+
+func (e *unpackError) Error() string {
+	if e.err == nil {
+		return "decompresses past its bound"
+	}
+	return e.err.Error()
+}
+
+// boundedReader reads at most left bytes of r and fails the read that would
+// go past them.
+type boundedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.r.Read(p)
+	if b.left -= int64(n); b.left < 0 {
+		return 0, &unpackError{}
+	}
+	if err != nil && err != io.EOF {
+		return n, &unpackError{err}
+	}
+	return n, err
 }
 
 func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error) {

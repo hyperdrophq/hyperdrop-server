@@ -29,7 +29,7 @@ const (
 // maxRawBytes bounds how large a binary may decompress to. A test lowers it
 // so refusing an oversized decompression does not require producing (or
 // allocating) a payload anywhere near the real bound.
-var maxRawBytes int64 = 256 << 20
+var maxRawBytes int64 = serverrelease.MaxRaw
 
 // File is one binary's published size and checksum.
 type File = serverrelease.File
