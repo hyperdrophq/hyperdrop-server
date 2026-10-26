@@ -79,8 +79,12 @@ through every public route, proving each probe against an ordinary share that do
 Anonymous uploads are bounded: one path segment per name, with no control or bidirectional
 formatting character; a `Content-Length` before the first byte; the inbox's own byte and file caps
 (at most 10,000 files); 16 uploads in flight per inbox, 8 per address and 64 per server; the
-owner's quota and the disk reserve, all decided again inside the commit transaction. A colliding
-name is renamed, never overwritten. The page's grouping cookie carries no authority.
+owner's quota, checked before the first byte; and the disk. The quota and the inbox's caps are
+decided again inside the commit transaction. The disk is admitted up front, where the whole file
+must fit what is usable then, and held as a bounded rolling window: an upload promises other
+uploads only its next 64 MiB, admitted again as its bytes land, and anonymous uploads together
+hold at most half the usable space, so a stranger dripping a huge body holds one window rather
+than the disk. A colliding name is renamed, never overwritten. The page's grouping cookie carries no authority.
 
 ## Linked shares and the server's disk
 

@@ -486,7 +486,7 @@ linked bytes, without the declared sizes of pending files.
 | `folder` | Display hint. |
 | `password` | Non-empty: every public route of the share asks for it. At most 72 bytes (what bcrypt reads; more is `400 password-too-long` on every route that sets a share password), with no minimum. Stored as a bcrypt hash, plus a sealed copy the owner can read back. |
 | `expiresInSeconds` | Positive: the share expires that long from now (capped at a century). Zero, negative or absent: never. |
-| `reserveBytes` | The total the client is about to upload. Checked against the owner's quota (`507 quota`) and then reserved against free disk, so two uploads cannot both start into room for one (`507 no-space`); a refused share is not created. A reservation idle for 15 minutes is released. |
+| `reserveBytes` | The total the client is about to upload. Checked against the owner's quota (`507 quota`) and then reserved against free disk, so two uploads cannot both start into room for one (`507 no-space`); a refused share is not created. A reservation whose share's uploads land less than 64 MiB in 15 minutes is released, and the upload goes on with each write admitted on its own. |
 | `files` | `[{"path","size"}]`, the files the share will hold, at most 10,000 (`413 manifest-too-big`). Each becomes a pending entry with its slug minted now, so every link works before a byte is sent ([§ Early links](#early-links)). Each path is validated like an upload's and must be unique; sizes must not be negative (`400` otherwise, and nothing is created). A share that needs no per-file link before upload can skip it. |
 | `entry`, `media`, `listing` | What the View link opens ([below](#what-the-view-link-opens)). |
 | `text` | A text share ([below](#text-shares)). |
@@ -891,10 +891,13 @@ the name and note.
 5. no `Content-Encoding` (`400`) and a `Content-Length` (`411`), so the caps are checked before
    the first byte;
 6. the caps: the inbox's file count and `maxBytes` (`413 receive-full`);
-7. a slot among the anonymous uploads in flight: at most 16 into one inbox, 8 from one address
+7. the owner's quota (`507 quota`), before anything is staged or declared;
+8. a slot among the anonymous uploads in flight: at most 16 into one inbox, 8 from one address
    (an IPv6 address by its /64) and 64 on the server (`429 rate-limited` with `Retry-After: 10`,
    refused rather than queued);
-8. the disk reserve (`507 no-space`) and, at commit, the owner's quota (`507 quota`) and the caps
+9. the disk (`507 no-space`): the whole file must fit what is usable now, and while it lands it
+   holds a rolling 64 MiB window, admitted again as its bytes arrive, with anonymous uploads
+   together holding at most half the usable space; and, at commit, the owner's quota and the caps
    again (`413 receive-full`), so a file over a cap never commits.
 
 A `{name}` the inbox already holds, or one another upload in flight has claimed, is renamed
