@@ -146,8 +146,7 @@ write_seed() {
 # CAP_NET_BIND_SERVICE as an ambient capability, which systemd can grant only
 # from the bounding set this box hands its processes. Some unprivileged
 # containers drop it from that set entirely, and a unit that asks for it there
-# never serves (it starts, and every bind of the low ports is refused), so the
-# bounding set decides only whether the unit asks: without
+# never starts, so the bounding set decides only whether the unit asks: without
 # it the service binds the low ports wherever the box's
 # ip_unprivileged_port_start lets any account bind them. Root would gain
 # nothing there: the kernel asks for the capability, not uid 0, and the unit's
@@ -245,12 +244,10 @@ $caps
 # a directive (ProtectHostname 242, ProtectKernelLogs 244, ProtectClock 245)
 # logs it as unknown and runs without it, and a container image may switch
 # some off for every service with a drop-in of its own (the linuxcontainers
-# images' lxc generator turns off NoNewPrivileges and the kernel-tunable and
-# cgroup ones, and in a privileged container the device, home and system ones
-# too); the unit then runs with the rest, the bounding set, RestrictSUIDSGID,
-# the system call filter and InaccessiblePaths among them. The server makes
-# only @system-service calls (SQLite, uploads, zips, live relays), and a call
-# outside the set fails
+# images' lxc generator turns off the kernel-tunable and cgroup ones, and in
+# a privileged container the device, home and system ones too); the unit
+# then runs with the rest. The server makes only @system-service calls
+# (SQLite, uploads, zips, live relays), and a call outside the set fails
 # with EPERM rather than killing it. It opens only IP, Unix and netlink
 # sockets (netlink for its interface addresses), and never maps memory both
 # writable and executable.
