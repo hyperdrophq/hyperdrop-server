@@ -124,12 +124,13 @@ func stagingFailed(step string, err error) error {
 	return &stageError{http.StatusInternalServerError, "", "the update could not be staged on the server; the server log has the cause"}
 }
 
-// stageRelease is stage for a binary already in memory: the self-updater's
-// verified download, staged under the same lock as the route's.
-func (h *handler) stageRelease(raw, sig []byte) error {
+// stageRelease is stage for the self-updater's verified download, read as
+// a decompressing stream straight into the part file and staged under the
+// same lock as the route's.
+func (h *handler) stageRelease(raw io.Reader, sig []byte) error {
 	h.stageMu.Lock()
 	defer h.stageMu.Unlock()
-	_, err := h.stageLocked(bytes.NewReader(raw), sig)
+	_, err := h.stageLocked(raw, sig)
 	return err
 }
 

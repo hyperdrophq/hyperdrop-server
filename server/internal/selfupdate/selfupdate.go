@@ -59,8 +59,10 @@ const (
 	maxBinary   = 64 << 20 // gzipped; a real release is around 8 MB
 )
 
-// maxRaw bounds what a download may decompress to.
-var maxRaw int64 = 256 << 20
+// maxRaw bounds what a download may decompress to. A real release is about
+// 20 MB raw, and the bound is checked as the stream is read, so nothing near
+// it is ever held in memory.
+const maxRaw int64 = 128 << 20
 
 const (
 	keyAuto     = "selfupdate.auto"     // "off" when turned off or a new volume started off; absent = on
@@ -86,9 +88,12 @@ type Config struct {
 	Channel  string // "synology": Package Center owns the binary
 	CanStage func() bool
 	Store    Store
-	Stage    func(raw, sig []byte) error
-	Keys     []string
-	Now      func() time.Time
+	// Stage writes the binary it reads from raw into the staging directory
+	// and verifies the file it wrote; raw is a stream, never the binary held
+	// in memory.
+	Stage func(raw io.Reader, sig []byte) error
+	Keys  []string
+	Now   func() time.Time
 
 	// Official is true in a binary HyperDrop's build scripts made. Any
 	// other build reads the manifest and reports what it finds, as a box
@@ -500,11 +505,19 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	if err != nil {
 		return fmt.Errorf("downloading the signature of %s: %w", name, err)
 	}
-	raw, err := gunzip(gz)
+	// The signature is checked over the decompressed stream, and staging
+	// decompresses it again into a file it verifies: the binary is never held
+	// in memory, and a download refused here never reaches the staging
+	// directory or the database backup.
+	zr, err := gunzip(gz)
 	if err != nil {
 		return permanent{fmt.Errorf("%s %w", name, err)}
 	}
-	st, err := updatesig.Verify(c.cfg.Keys, sig, bytes.NewReader(raw), c.cfg.Arch, c.cfg.Version)
+	st, err := updatesig.Verify(c.cfg.Keys, sig, zr, c.cfg.Arch, c.cfg.Version)
+	var unpack *unpackError
+	if errors.As(err, &unpack) {
+		return permanent{fmt.Errorf("%s %w", name, unpack)}
+	}
 	if err != nil {
 		return permanent{err}
 	}
@@ -516,7 +529,10 @@ func (c *Checker) install(ctx context.Context, r releasemanifest.Release) error 
 	if err := c.save(keyAttempt, attempt{From: c.cfg.Version, Version: r.Version, At: c.cfg.Now()}); err != nil {
 		return err
 	}
-	if err := c.cfg.Stage(raw, sig); err != nil {
+	if zr, err = gunzip(gz); err == nil {
+		err = c.cfg.Stage(zr, sig)
+	}
+	if err != nil {
 		c.forget(keyAttempt)
 		return permanent{fmt.Errorf("staging %s: %w", r.Version, err)}
 	}
@@ -645,20 +661,39 @@ func (c *Checker) get(ctx context.Context, u string, limit int64) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
-// gunzip refuses data that is not gzip and a decompression past maxRaw: the
-// manifest's checksum covers the gzip bytes only.
-func gunzip(gz []byte) ([]byte, error) {
+// gunzip answers gz decompressed as a stream, refusing data that is not gzip.
+// A read of the stream fails with *unpackError on corrupt data and once it
+// passes maxRaw: the manifest's checksum covers the gzip bytes only.
+func gunzip(gz []byte) (io.Reader, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
 		return nil, fmt.Errorf("is not a gzip file: %w", err)
 	}
-	defer zr.Close()
-	raw, err := io.ReadAll(io.LimitReader(zr, maxRaw+1))
-	if err != nil {
-		return nil, fmt.Errorf("could not decompress: %w", err)
+	return &unpacker{zr: zr, left: maxRaw}, nil
+}
+
+// unpackError is a decompression that failed or passed maxRaw.
+type unpackError struct{ msg string }
+
+func (e *unpackError) Error() string { return e.msg }
+
+// unpacker reads at most left bytes of zr and fails the read that would go
+// past them.
+type unpacker struct {
+	zr   io.Reader
+	left int64
+}
+
+func (u *unpacker) Read(p []byte) (int, error) {
+	if int64(len(p)) > u.left+1 {
+		p = p[:u.left+1]
 	}
-	if int64(len(raw)) > maxRaw {
-		return nil, fmt.Errorf("decompresses to more than the %d byte limit", maxRaw)
+	n, err := u.zr.Read(p)
+	if u.left -= int64(n); u.left < 0 {
+		return 0, &unpackError{fmt.Sprintf("decompresses to more than the %d byte limit", maxRaw)}
 	}
-	return raw, nil
+	if err != nil && err != io.EOF {
+		return n, &unpackError{"could not decompress: " + err.Error()}
+	}
+	return n, err
 }

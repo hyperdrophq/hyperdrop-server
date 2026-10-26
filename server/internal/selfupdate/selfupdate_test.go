@@ -10,8 +10,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -153,12 +155,13 @@ func (r *rig) checker() *Checker {
 	return New(Config{Base: r.srv.URL + "/", HTTP: r.srv.Client(), Version: r.running, Arch: "amd64",
 		Channel: r.channel, Official: !r.unofficial, CanStage: func() bool { return r.canStage },
 		Store: r.store, Keys: []string{base64.StdEncoding.EncodeToString(releaseKey.Public().(ed25519.PublicKey))},
-		Stage: func(raw, sig []byte) error {
+		Stage: func(body io.Reader, sig []byte) error {
 			if r.stageErr != nil {
 				return r.stageErr
 			}
+			raw, err := io.ReadAll(body)
 			r.staged = append(r.staged, raw)
-			return nil
+			return err
 		},
 		Now: func() time.Time { return r.now }})
 }
@@ -619,8 +622,12 @@ func TestARedirectOffTheBaseIsRefused(t *testing.T) {
 	t.Cleanup(origin.Close)
 	c := New(Config{Base: origin.URL + "/", HTTP: origin.Client(), Version: "1.1.0", Arch: "amd64",
 		CanStage: func() bool { return true }, Store: r.store,
-		Stage: func(raw, sig []byte) error { r.staged = append(r.staged, raw); return nil },
-		Now:   func() time.Time { return r.now }})
+		Stage: func(body io.Reader, sig []byte) error {
+			raw, err := io.ReadAll(body)
+			r.staged = append(r.staged, raw)
+			return err
+		},
+		Now: func() time.Time { return r.now }})
 	err := c.Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "refusing a redirect") {
 		t.Fatalf("err = %v", err)
@@ -658,5 +665,80 @@ func TestParseBase(t *testing.T) {
 		if _, err := ParseBase(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// zeroBomb is a gzip of n zero bytes, a few hundred KB for a bound in the
+// hundreds of MB.
+func zeroBomb(t *testing.T, n int64) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	zeros := make([]byte, 1<<20)
+	for left := n; left > 0; left -= int64(len(zeros)) {
+		chunk := zeros
+		if left < int64(len(chunk)) {
+			chunk = chunk[:left]
+		}
+		zw.Write(chunk)
+	}
+	zw.Close()
+	return b.Bytes()
+}
+
+// The manifest's checksum covers only the gzip, so a download that expands
+// past maxRaw is refused while it streams: nothing near the bound is ever
+// held in memory, and nothing reaches the staging function.
+func TestADecompressionBombIsRefusedWithBoundedMemory(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	bomb := zeroBomb(t, maxRaw+1<<20)
+	if len(bomb) > 1<<20 {
+		t.Fatalf("the bomb is %d bytes; the test wants a small download", len(bomb))
+	}
+	name := "hyperdrop-server-1.1.1-linux-amd64.gz"
+	sum := sha256.Sum256(bomb)
+	r.site.mu.Lock()
+	r.site.files[name] = bomb
+	r.site.files[name+".sig"] = signature(releaseKey, "1.1.1", "amd64", []byte("not the bomb"))
+	r.site.entries = []map[string]any{{"version": "1.1.1", "date": "2026-11-02",
+		"linux": map[string]any{"amd64": map[string]any{"length": len(bomb), "sha256": hex.EncodeToString(sum[:])}}}}
+	r.site.mu.Unlock()
+	c := r.checker()
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err := c.Check(context.Background())
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "decompresses to more than") {
+		t.Fatalf("err = %v", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 16<<20 {
+		t.Fatalf("the check allocated %d bytes for a %d byte bound", grew, maxRaw)
+	}
+	if len(r.staged) != 0 {
+		t.Fatal("a bomb reached staging")
+	}
+	if f := c.Facts(); f.SelfUpdate != updatenotice.Failed {
+		t.Fatalf("%+v", f)
+	}
+}
+
+// The staging function reads the verified binary as a stream.
+func TestTheStagedStreamIsTheSignedBinary(t *testing.T) {
+	r := newRig(t, "1.1.0")
+	raw := r.publish("1.1.1", "2026-11-02", releaseKey)
+	var got []byte
+	c := r.checker()
+	c.cfg.Stage = func(body io.Reader, sig []byte) error {
+		b, err := io.ReadAll(body)
+		got = b
+		return err
+	}
+	if err := c.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("staged %q, want %q", got, raw)
 	}
 }
