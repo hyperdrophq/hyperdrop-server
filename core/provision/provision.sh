@@ -442,16 +442,22 @@ systemctl restart hyperdrop || true
 # already exited (and flapped) before this gives up.
 ENV_FILE=/etc/hyperdrop/server.env
 # health_url answers the loopback URL of the health route on the address the
-# server listens on: HYPERDROP_HTTP_ADDR from the root-owned server.env, as
-# host:port or :port, :80 when it is absent or names no numeric port. An
-# unspecified host is asked on 127.0.0.1. provision.sh carries the same
-# definition for its own health step.
+# server listens on: HYPERDROP_HTTP_ADDR as systemd hands it to the service,
+# from the root-owned server.env when that sets it (an EnvironmentFile=
+# overrides Environment=) and otherwise from the unit's Environment=, a
+# `systemctl edit` drop-in included; as host:port or :port, :80 when it is
+# absent or names no numeric port. An unspecified host is asked on
+# 127.0.0.1. provision.sh carries the same definition for its own health
+# step.
 health_url() {
-    addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
-    case "$addr" in
-    \"*\") addr=${addr#\"}; addr=${addr%\"} ;;
-    \'*\') addr=${addr#\'}; addr=${addr%\'} ;;
-    esac
+    if grep -q '^HYPERDROP_HTTP_ADDR=' "$ENV_FILE" 2>/dev/null; then
+        addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" | tail -n 1)
+    else
+        addr=$(systemctl show -p Environment --value hyperdrop 2>/dev/null | tr ' ' '\n' |
+            sed -n 's/^["'"'"']\{0,1\}HYPERDROP_HTTP_ADDR=//p' | tail -n 1)
+    fi
+    addr=${addr#[\"\']}
+    addr=${addr%[\"\']}
     case "$addr" in *:*) ;; *) addr=:80 ;; esac
     port=${addr##*:}
     host=${addr%:*}
@@ -969,16 +975,20 @@ systemctl restart hyperdrop || fail "systemctl restart"
 
 echo "HYPERDROP-STEP:5:health"
 # health_url answers the loopback URL of the health route on the address the
-# server listens on: HYPERDROP_HTTP_ADDR from the root-owned server.env, as
-# host:port or :port, :80 when it is absent or names no numeric port. An
-# unspecified host is asked on 127.0.0.1. The updater above carries the same
-# definition.
+# server listens on: HYPERDROP_HTTP_ADDR as systemd hands it to the service,
+# from server.env when that sets it (an EnvironmentFile= overrides
+# Environment=) and otherwise from the unit's Environment=, a drop-in
+# included; :80 when it is absent or names no numeric port. The updater above
+# carries the same definition.
 health_url() {
-    addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
-    case "$addr" in
-    \"*\") addr=${addr#\"}; addr=${addr%\"} ;;
-    \'*\') addr=${addr#\'}; addr=${addr%\'} ;;
-    esac
+    if grep -q '^HYPERDROP_HTTP_ADDR=' "$ENV_FILE" 2>/dev/null; then
+        addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" | tail -n 1)
+    else
+        addr=$(systemctl show -p Environment --value hyperdrop 2>/dev/null | tr ' ' '\n' |
+            sed -n 's/^["'"'"']\{0,1\}HYPERDROP_HTTP_ADDR=//p' | tail -n 1)
+    fi
+    addr=${addr#[\"\']}
+    addr=${addr%[\"\']}
     case "$addr" in *:*) ;; *) addr=:80 ;; esac
     port=${addr##*:}
     host=${addr%:*}
