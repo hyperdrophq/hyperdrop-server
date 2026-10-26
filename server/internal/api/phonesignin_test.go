@@ -239,8 +239,8 @@ func TestPhoneSignInWrongNumberBurns(t *testing.T) {
 		wrong = out.Number%89 + 11
 	}
 	rec := approveWebSignIn(t, f, f.aliceDevice, claim.ID, wrong, "")
-	if rec.Code != 409 || errCode(t, rec.Body.String()) != "device-link-wrong-number" {
-		t.Fatalf("a wrong number: %d %s, want 409 device-link-wrong-number", rec.Code, rec.Body)
+	if rec.Code != 409 || errCode(t, rec.Body.String()) != "device-link-wrong-number" || !strings.Contains(rec.Body.String(), "the number the browser shows") {
+		t.Fatalf("a wrong number: %d %s, want 409 device-link-wrong-number naming the browser", rec.Code, rec.Body)
 	}
 	rec = approveWebSignIn(t, f, f.aliceDevice, claim.ID, out.Number, "")
 	wantExpired(t, "the right number after a wrong one", rec.Code, rec.Body.String())

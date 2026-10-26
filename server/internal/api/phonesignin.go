@@ -495,7 +495,7 @@ func (h *handler) approveWebSignIn(w http.ResponseWriter, r *http.Request) {
 		writeWebSignInExpired(w)
 		return
 	case wrong:
-		writeRefusal(w, metadb.ErrDeviceLinkWrongNumber)
+		writeErrorCode(w, http.StatusConflict, "device-link-wrong-number", "that is not the number the browser shows")
 		return
 	}
 	if u.TwoFactorEnabled() && !h.stepUpCode(w, r, req.TOTP) {
