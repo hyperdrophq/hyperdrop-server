@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // systemFiles maps each system file's name in the refresh's output directory
@@ -249,39 +250,229 @@ func TestAHealthyUpdateRefreshesTheSystemFiles(t *testing.T) {
 	if fi := b.stat("lib/update.sh"); fi.Mode().Perm() != 0o755 {
 		t.Errorf("the updater is %v", fi.Mode())
 	}
-	if calls := b.read("calls"); strings.Count(calls, "restart hyperdrop") != 2 || !strings.Contains(calls, "daemon-reload") {
+	if calls := b.read("calls"); strings.Count(calls, "restart hyperdrop\n") != 2 || !strings.Contains(calls, "restart hyperdrop-update.path\n") || !strings.Contains(calls, "daemon-reload") {
 		t.Errorf("calls:\n%s", calls)
 	}
 	b.noLeftovers()
 }
 
-// A refreshed service unit that never serves puts back the system files and
-// the binary, and the box takes its next update with the updater it kept.
-func TestARefreshedUnitThatNeverServesRollsBackBoth(t *testing.T) {
-	b := refreshBox(t)
-	before := b.snapshot()
-	broken := strings.Replace(Script, "\nRestartSec=2\n", "\nRestartSec=2\n# BROKEN-UNIT\n", 1)
-	out := b.run(b.releaseWith("1.0.1", broken))
-	if !strings.Contains(out, "the refreshed system files never served") ||
-		!strings.Contains(out, "rollback complete: 1.0.0 is serving again") {
-		t.Fatalf("no rollback:\n%s", out)
+// vary answers script with one line added after the first occurrence of
+// anchor, failing the test when the anchor is gone.
+func vary(t *testing.T, script, anchor, line string) string {
+	t.Helper()
+	if !strings.Contains(script, anchor) {
+		t.Fatalf("provision.sh has no %q", anchor)
 	}
+	return strings.Replace(script, anchor, anchor+line, 1)
+}
+
+// keptAll fails the test unless every system file is what before holds and
+// nothing of the refresh is left behind.
+func (b *updaterBox) keptAll(before map[string]string) {
+	b.t.Helper()
 	for file, body := range b.snapshot() {
 		if body != before[file] {
-			t.Errorf("%s was not put back:\n%s", file, body)
+			b.t.Errorf("%s was not put back:\n%s", file, body)
 		}
 	}
-	if b.read("bin/hyperdrop-server") != fakeServer("1.0.0", true) {
-		t.Error("the binary was not put back")
-	}
 	b.noLeftovers()
+}
 
-	out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.2", Script))
-	if !strings.Contains(out, "update complete: 1.0.2 is serving") {
-		t.Fatalf("the box did not take its next update:\n%s", out)
+// A refreshed service unit that never serves is put back with the other
+// system files, and the new binary, which served under the old unit, stays:
+// a unit this box refuses for good (a container that forbids a mount) must
+// not hold the box on its version. The refused unit is recorded, so a
+// release carrying the same unit leaves the installed one alone, and a
+// release whose unit differs is tried. The box takes each next update with
+// the updater it kept.
+func TestARefreshedUnitThatNeverServesIsPutBackAndTheBinaryStays(t *testing.T) {
+	b := refreshBox(t)
+	before := b.snapshot()
+	broken := vary(t, Script, "\nRestartSec=2\n", "# BROKEN-UNIT\n")
+	release := b.releaseWith("1.0.1", broken)
+	out := b.run(release)
+	if !strings.Contains(out, "1.0.1 never served under its refreshed hyperdrop.service") ||
+		!strings.Contains(out, "update complete: 1.0.1 is serving") || strings.Contains(out, "rolling back") {
+		t.Fatalf("output:\n%s", out)
+	}
+	b.keptAll(before)
+	if b.read("bin/hyperdrop-server") != release {
+		t.Error("the new binary was rolled back")
+	}
+	if refused := b.read("lib/refused"); !strings.HasPrefix(refused, "hyperdrop.service ") {
+		t.Errorf("the refused unit was not recorded: %q", refused)
+	}
+
+	os.Remove(filepath.Join(b.dir, "calls"))
+	out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.2", broken))
+	if !strings.Contains(out, "hyperdrop.service as 1.0.2 renders it failed on this box before") ||
+		!strings.Contains(out, "update complete: 1.0.2 is serving") {
+		t.Fatalf("the same unit was tried again:\n%s", out)
+	}
+	if n := strings.Count(b.read("calls"), "restart hyperdrop\n"); n != 1 {
+		t.Errorf("the service restarted %d times for a unit refused before", n)
+	}
+	if b.snapshot()["hyperdrop.service"] != before["hyperdrop.service"] {
+		t.Error("the refused unit was installed")
+	}
+
+	out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.3", Script))
+	if !strings.Contains(out, "system files refreshed: hyperdrop.service") || !strings.Contains(out, "update complete: 1.0.3 is serving") {
+		t.Fatalf("a release with another unit was not tried:\n%s", out)
 	}
 	if b.snapshot()["hyperdrop.service"] != rendered(t, Script, b)["hyperdrop.service"] {
 		t.Error("the next update did not refresh the unit")
+	}
+}
+
+// A daemon-reload that fails leaves systemd holding the old units, so the
+// files go back to match them before anything restarts, and the new binary
+// stays.
+func TestAFailedDaemonReloadPutsTheFilesBack(t *testing.T) {
+	b := refreshBox(t)
+	before := b.snapshot()
+	b.write("fail-reloads", "1", 0o644)
+	release := b.releaseWith("1.0.1", Script)
+	out := b.run(release)
+	if !strings.Contains(out, "system files kept: systemd did not reload them") || !strings.Contains(out, "update complete: 1.0.1 is serving") {
+		t.Fatalf("output:\n%s", out)
+	}
+	b.keptAll(before)
+	if b.read("bin/hyperdrop-server") != release {
+		t.Error("the new binary was rolled back")
+	}
+	if n := strings.Count(b.read("calls"), "restart hyperdrop\n"); n != 1 {
+		t.Errorf("the service restarted %d times, so it ran units systemd never reloaded", n)
+	}
+	if n := strings.Count(b.read("calls"), "daemon-reload"); n != 2 {
+		t.Errorf("%d reloads, want the failed one and the one after putting the files back", n)
+	}
+}
+
+// A refreshed unit systemd has not taken, still waiting on a reload, is put
+// back before the service restarts on it.
+func TestARefreshedUnitStillWaitingOnAReloadIsPutBack(t *testing.T) {
+	b := refreshBox(t)
+	before := b.snapshot()
+	if err := os.MkdirAll(filepath.Join(b.dir, "show"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b.write("show/hyperdrop.service.NeedDaemonReload", "yes\n", 0o644)
+	out := b.run(b.releaseWith("1.0.1", Script))
+	if !strings.Contains(out, "system files kept: systemd did not take hyperdrop.service") {
+		t.Fatalf("output:\n%s", out)
+	}
+	b.keptAll(before)
+	if n := strings.Count(b.read("calls"), "restart hyperdrop\n"); n != 1 {
+		t.Errorf("the service restarted %d times", n)
+	}
+}
+
+// The update units deliver the next update, so a refreshed one that systemd
+// does not load, or a refreshed path unit that is not active again, is put
+// back with everything else, and the box still takes its next update.
+func TestARefreshedUpdateUnitThatDoesNotWorkIsPutBack(t *testing.T) {
+	for name, c := range map[string]struct{ anchor, line, failed string }{
+		"an update service that does not load": {"TimeoutStartSec=20min\n", "# BROKEN-LOAD\n", "hyperdrop-update.service"},
+		"a path unit that does not load":       {"PathExists=$UPDATE_DIR/staged.bin\n", "# BROKEN-LOAD\n", "hyperdrop-update.path"},
+		"a path unit that is not active":       {"PathExists=$UPDATE_DIR/staged.bin\n", "# BROKEN-PATH\n", "hyperdrop-update.path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := refreshBox(t)
+			before := b.snapshot()
+			out := b.run(b.releaseWith("1.0.1", vary(t, Script, c.anchor, c.line)))
+			if !strings.Contains(out, "system files kept: systemd did not take") || !strings.Contains(out, c.failed) ||
+				!strings.Contains(out, "update complete: 1.0.1 is serving") {
+				t.Fatalf("output:\n%s", out)
+			}
+			b.keptAll(before)
+			if !strings.Contains(b.read("lib/refused"), c.failed+" ") {
+				t.Errorf("%s was not recorded as refused: %q", c.failed, b.read("lib/refused"))
+			}
+			if strings.Contains(c.failed, ".path") && strings.Count(b.read("calls"), "restart hyperdrop-update.path") != 2 {
+				t.Errorf("the path unit was not re-armed after it was put back:\n%s", b.read("calls"))
+			}
+			out = b.runUpdater(b.read("lib/update.sh"), b.releaseWith("1.0.2", Script))
+			if !strings.Contains(out, "system files refreshed") || !strings.Contains(out, "update complete: 1.0.2 is serving") {
+				t.Fatalf("the box did not take its next update:\n%s", out)
+			}
+		})
+	}
+}
+
+// A rendered unit systemd-analyze refuses, where it accepts the installed
+// one, never reaches the box; where it refuses both (a quirk of this box's
+// systemd), it decides nothing.
+func TestSystemdAnalyzeRefusesAWorseUnitOnly(t *testing.T) {
+	analyze := "#!/bin/sh\n[ \"$1\" = verify ] && ! grep -q BROKEN-VERIFY \"$2\" && ! grep -q BROKEN-ALL \"$2\"\n"
+	t.Run("a unit worse than the installed one", func(t *testing.T) {
+		b := refreshBox(t)
+		before := b.snapshot()
+		b.write("tools/systemd-analyze", analyze, 0o755)
+		out := b.run(b.releaseWith("1.0.1", vary(t, Script, "\nRestartSec=2\n", "# BROKEN-VERIFY\n")))
+		if !strings.Contains(out, "systemd-analyze refuses hyperdrop.service") || !strings.Contains(out, "system files refreshed: hyperdrop-update.service") {
+			t.Fatalf("output:\n%s", out)
+		}
+		if b.snapshot()["hyperdrop.service"] != before["hyperdrop.service"] {
+			t.Error("the refused unit was installed")
+		}
+	})
+	t.Run("a check this box fails for every unit", func(t *testing.T) {
+		b := refreshBox(t)
+		b.write("tools/systemd-analyze", "#!/bin/sh\nexit 1\n", 0o755)
+		out := b.run(b.releaseWith("1.0.1", Script))
+		if !strings.Contains(out, "system files refreshed: hyperdrop.service") {
+			t.Fatalf("output:\n%s", out)
+		}
+	})
+}
+
+// A system-files call or a render that hangs is cut off by its timeout, and
+// the files stay.
+func TestARenderThatHangsTimesOut(t *testing.T) {
+	real := ""
+	for _, name := range []string{"timeout", "gtimeout"} {
+		if p, err := exec.LookPath(name); err == nil {
+			real = p
+			break
+		}
+	}
+	if real == "" {
+		t.Skip("no GNU timeout on this system")
+	}
+	// timeout as the updater calls it, with every limit cut to a second.
+	shortTimeout := "#!/bin/sh\nwhile [ \"${1#-}\" != \"$1\" ]; do shift 2; done\nshift\nexec " + shellQuote(real) + " -k 1 1 \"$@\"\n"
+	for name, release := range map[string]func(b *updaterBox) string{
+		"system-files": func(b *updaterBox) string {
+			return strings.Replace(fakeServer("1.0.1", true), "esac\n", "system-files) exec /bin/sleep 60 ;;\nesac\n", 1)
+		},
+		"the render": func(b *updaterBox) string {
+			return b.releaseWith("1.0.1", vary(t, Script, "    out=$HYPERDROP_SYSTEM_FILES\n", "    exec /bin/sleep 60\n"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := refreshBox(t)
+			before := b.snapshot()
+			b.write("tools/timeout", shortTimeout, 0o755)
+			start := time.Now()
+			out := b.run(release(b))
+			if !strings.Contains(out, "system files kept: 1.0.1 did not render them") || !strings.Contains(out, "update complete") {
+				t.Fatalf("output:\n%s", out)
+			}
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("the hang held the updater for %v", took)
+			}
+			b.keptAll(before)
+		})
+	}
+}
+
+// The install loads the units it wrote before it enables and starts them: a
+// unit file systemd has not reloaded is one it does not run.
+func TestTheInstallReloadsSystemdAfterWritingTheUnits(t *testing.T) {
+	const want = "render_update_path > \"$UPDATE_PATH\"\n\nsystemctl daemon-reload || fail \"systemctl daemon-reload\"\nsystemctl enable hyperdrop "
+	if !strings.Contains(Script, want) {
+		t.Fatal("the install does not reload systemd between writing the units and enabling them")
 	}
 }
 

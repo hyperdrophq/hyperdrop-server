@@ -544,6 +544,44 @@ restore_kept() {
     done
 }
 
+# REFUSED lists the rendered system files that failed on this box, one
+# "name sha256" per line, so a release carrying the same text is not tried
+# again while one whose text differs is. Root-owned, beside this script.
+REFUSED=/usr/local/lib/hyperdrop/refused
+
+# file_sum prints a file's SHA-256, or nothing on a box without sha256sum.
+file_sum() {
+    sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+}
+
+# refuse records the rendered files a list names as refused on this box.
+refuse() {
+    command -v sha256sum >/dev/null 2>&1 || return 0
+    for entry in $1; do
+        sum=$(file_sum "$REFRESH/out/${entry%%:*}")
+        [ -n "$sum" ] || continue
+        if ! grep -qx "${entry%%:*} $sum" "$REFUSED" 2>/dev/null; then
+            { cat "$REFUSED" 2>/dev/null; echo "${entry%%:*} $sum"; } | cp /dev/stdin "$REFUSED.new" &&
+                mv -f "$REFUSED.new" "$REFUSED"
+        fi
+    done
+}
+
+# unit_prop prints one property of a unit as systemd holds it now.
+unit_prop() { # $1 = unit, $2 = property
+    systemctl show -p "$2" --value "$1" 2>/dev/null
+}
+
+# put_back restores every file a list names from its kept link and has
+# systemd load them again, re-arming the path unit when it was among them.
+put_back() {
+    restore_kept "$1"
+    systemctl daemon-reload || true
+    case "$1 " in
+    *" hyperdrop-update.path:"*) systemctl restart hyperdrop-update.path || true ;;
+    esac
+}
+
 # refresh_system_files rewrites the system files from the new binary once it
 # serves, so a fix to the sandbox or to this script reaches the box through a
 # normal update. The text comes only from the binary verify-update accepted:
@@ -555,8 +593,14 @@ restore_kept() {
 # configuration in its empty environment and exits, and the files stay as
 # they are. Every replaced file is kept as a hard link and the new one renamed
 # into place, so this run goes on reading the script it started from and the
-# refreshed script runs from the next update. It answers 1 only when the
-# refreshed service unit never served, with every system file put back.
+# refreshed script runs from the next update.
+#
+# A refreshed file has to work before the kept copies go: systemd must load
+# every refreshed unit, the path unit that delivers the next update must be
+# as enabled and active as it was, and a refreshed service unit must serve.
+# A file that fails is put back and recorded in $REFUSED, and the new binary,
+# which already served, stays. It answers 1 only when the new binary no
+# longer serves even under the files put back.
 refresh_system_files() {
     if ! command -v timeout >/dev/null 2>&1; then
         log "system files kept: this box has no timeout command"
@@ -567,23 +611,41 @@ refresh_system_files() {
         log "system files kept: no directory to render them in"
         return 0
     fi
-    (cd "$REFRESH" && env -i PATH="$PATH" HYPERDROP_DATA="$REFRESH/data" timeout 60 "$BIN" system-files 2>/dev/null) |
+    (cd "$REFRESH" && env -i PATH="$PATH" HYPERDROP_DATA="$REFRESH/data" timeout -k 5 60 "$BIN" system-files 2>/dev/null) |
         cp /dev/stdin "$REFRESH/provision.sh" 2>/dev/null || true
     if ! head -n 1 "$REFRESH/provision.sh" 2>/dev/null | grep -qx '#!/bin/sh' || ! mkdir "$REFRESH/out" ||
-        ! env -i PATH="$PATH" HYPERDROP_SYSTEM_FILES="$REFRESH/out" timeout 60 sh "$REFRESH/provision.sh" >/dev/null 2>&1; then
+        ! env -i PATH="$PATH" HYPERDROP_SYSTEM_FILES="$REFRESH/out" timeout -k 5 60 sh "$REFRESH/provision.sh" >/dev/null 2>&1; then
         log "system files kept: $NEW_VERSION did not render them"
-        return 0
-    fi
-    if [ -f "$REFRESH/out/update.sh" ] && ! sh -n "$REFRESH/out/update.sh" 2>/dev/null; then
-        log "system files kept: the updater $NEW_VERSION rendered does not parse"
         return 0
     fi
     changed=""
     for entry in $SYSTEM_FILES; do
-        if [ -f "$REFRESH/out/${entry%%:*}" ] && [ -f "${entry#*:}" ] &&
-            ! cmp -s "$REFRESH/out/${entry%%:*}" "${entry#*:}"; then
-            changed="$changed $entry"
+        name=${entry%%:*}
+        dest=${entry#*:}
+        [ -f "$REFRESH/out/$name" ] && [ -f "$dest" ] || continue
+        ! cmp -s "$REFRESH/out/$name" "$dest" || continue
+        sum=$(file_sum "$REFRESH/out/$name")
+        if [ -n "$sum" ] && grep -qx "$name $sum" "$REFUSED" 2>/dev/null; then
+            log "system files: $name as $NEW_VERSION renders it failed on this box before; the installed one stays"
+            continue
         fi
+        # A rendered updater must parse, and a rendered unit must pass
+        # systemd-analyze wherever the installed one does, so a check this
+        # box's systemd fails for every unit refuses nothing.
+        if [ "$name" = update.sh ]; then
+            if ! sh -n "$REFRESH/out/$name" 2>/dev/null; then
+                refuse "$entry"
+                log "system files: the updater $NEW_VERSION rendered does not parse; the installed one stays"
+                continue
+            fi
+        elif command -v systemd-analyze >/dev/null 2>&1 &&
+            ! timeout -k 5 30 systemd-analyze verify "$REFRESH/out/$name" >/dev/null 2>&1 &&
+            timeout -k 5 30 systemd-analyze verify "$dest" >/dev/null 2>&1; then
+            refuse "$entry"
+            log "system files: systemd-analyze refuses $name as $NEW_VERSION renders it; the installed one stays"
+            continue
+        fi
+        changed="$changed $entry"
     done
     [ -n "$changed" ] || return 0
     # Every outgoing file is kept before any is replaced, as a hard link, so a
@@ -596,6 +658,8 @@ refresh_system_files() {
             return 0
         fi
     done
+    path_enabled=$(unit_prop hyperdrop-update.path UnitFileState)
+    path_active=$(unit_prop hyperdrop-update.path ActiveState)
     for entry in $changed; do
         dest=${entry#*:}
         mode=0644
@@ -603,23 +667,59 @@ refresh_system_files() {
         if ! cp "$REFRESH/out/${entry%%:*}" "$dest.new" 2>/dev/null || ! chmod "$mode" "$dest.new" ||
             ! mv -f "$dest.new" "$dest"; then
             rm -f "$dest.new"
-            restore_kept "$changed"
-            systemctl daemon-reload || true
+            put_back "$changed"
             log "system files kept: could not write $dest"
             return 0
         fi
         command -v restorecon >/dev/null 2>&1 && restorecon "$dest" 2>/dev/null || true
     done
-    systemctl daemon-reload || true
-    # A new service unit is proved the way a new binary is: it must serve.
+    # A reload that fails leaves systemd running the units it held before, so
+    # the files on disk go back to match them.
+    if ! systemctl daemon-reload; then
+        put_back "$changed"
+        log "system files kept: systemd did not reload them"
+        return 0
+    fi
+    failed=""
+    for entry in $changed; do
+        case "${entry%%:*}" in
+        *.service | *.path)
+            if [ "$(unit_prop "${entry%%:*}" LoadState)" != loaded ] ||
+                [ "$(unit_prop "${entry%%:*}" NeedDaemonReload)" != no ]; then
+                failed="$failed $entry"
+            fi
+            ;;
+        esac
+    done
+    case "$changed " in
+    *" hyperdrop-update.path:"*) systemctl restart hyperdrop-update.path || true ;;
+    esac
+    # The path unit delivers the next update: it must stay as it was.
+    if [ "$(unit_prop hyperdrop-update.path UnitFileState)" != "$path_enabled" ] ||
+        [ "$(unit_prop hyperdrop-update.path ActiveState)" != "$path_active" ]; then
+        for entry in $changed; do
+            case "${entry%%:*}" in hyperdrop-update.path | hyperdrop-update.service) failed="$failed $entry" ;; esac
+        done
+    fi
+    if [ -n "$failed" ]; then
+        refuse "$failed"
+        put_back "$changed"
+        log "system files kept: systemd did not take$(kept_names "$failed")"
+        return 0
+    fi
+    # A new service unit is proved the way a new binary is: it must serve. One
+    # that does not is put back with the rest, and the new binary, which
+    # served under the old unit, stays.
     case "$changed " in
     *" hyperdrop.service:"*)
         systemctl restart hyperdrop || true
         if ! wait_healthy "$NEW_VERSION" 90; then
-            log "the refreshed system files never served:$(kept_names "$changed"); putting them back"
-            restore_kept "$changed"
-            systemctl daemon-reload || true
-            return 1
+            refuse " hyperdrop.service:/etc/systemd/system/hyperdrop.service"
+            put_back "$changed"
+            log "system files kept: $NEW_VERSION never served under its refreshed hyperdrop.service; the installed units stay and $NEW_VERSION with them"
+            systemctl restart hyperdrop || true
+            wait_healthy "$NEW_VERSION" 90 || return 1
+            return 0
         fi
         ;;
     esac
@@ -632,7 +732,7 @@ if wait_healthy "$NEW_VERSION" 90; then
         log "update complete: $NEW_VERSION is serving"
         exit 0
     fi
-    roll_back_binary "$NEW_VERSION under its refreshed service unit"
+    roll_back_binary "$NEW_VERSION under the system files put back"
     exit 0
 fi
 roll_back_binary "new binary"
@@ -640,7 +740,9 @@ UPDEOF
 }
 
 # A oneshot has no start timeout of its own. The installer's longest honest
-# run is three 90 s health waits and two one-minute renders, so ten minutes ends only a run that hangs.
+# run is four 90 s health waits, two one-minute renders and six 30 s
+# systemd-analyze checks, about twelve minutes, so twenty end only a run that
+# hangs.
 render_update_service() {
     cat <<EOF
 [Unit]
@@ -648,7 +750,7 @@ Description=Install a staged HyperDrop server binary
 [Service]
 Type=oneshot
 ExecStart=$UPDATER
-TimeoutStartSec=10min
+TimeoutStartSec=20min
 EOF
 }
 
@@ -695,6 +797,7 @@ if [ "${HYPERDROP_UNINSTALL:-}" = "1" ]; then
     rm -f "$UNIT" "$UNIT.old" "$UPDATE_PATH" "$UPDATE_PATH.old" \
           "$UPDATE_SERVICE" "$UPDATE_SERVICE.old" "$UPDATER" "$UPDATER.old"
     rm -rf "$(dirname "$UPDATER")"/.refresh.*
+    rm -f "$(dirname "$UPDATER")/refused"
     rmdir "$(dirname "$UPDATER")" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed hyperdrop >/dev/null 2>&1 || true
@@ -965,7 +1068,7 @@ chmod 0755 "$UPDATER"
 render_update_service > "$UPDATE_SERVICE"
 render_update_path > "$UPDATE_PATH"
 
-
+systemctl daemon-reload || fail "systemctl daemon-reload"
 systemctl enable hyperdrop >/dev/null 2>&1 || fail "systemctl enable"
 systemctl enable --now hyperdrop-update.path >/dev/null 2>&1 || \
     echo "hyperdrop-update.path could not be enabled; updates will need SSH"
