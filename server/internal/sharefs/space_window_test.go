@@ -661,3 +661,35 @@ func TestReservationsCannotOverflowThePromise(t *testing.T) {
 		t.Fatalf("the ledger wrapped to %d", l)
 	}
 }
+
+// A write admitted on its drawn budget alone meets the account's half at its
+// first window: if the account has filled its half meanwhile, that window is
+// refused, which is the one gate after a small draw.
+func TestAWriteOnItsBudgetAloneIsRefusedAtItsFirstWindow(t *testing.T) {
+	f := openTest(t)
+	f.DiskSpace = fixedDisk(1100, 10000) // 100 usable, 50 per account
+	f.ReservePercent = 10
+	if err := f.Reserve("abcdefghjk", "alice", 10); err != nil {
+		t.Fatal(err)
+	}
+	h, err := f.AdmitWrite("abcdefghjk", "alice", 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Release()
+	if c, w, _ := held(h); c != 10 || w != 0 {
+		t.Fatalf("drew %d and holds %d, want the budget alone", c, w)
+	}
+	// The account fills its half while the budget lands.
+	if err := f.Reserve("abcdefghjm", "alice", 50); err != nil || reserved(f, "abcdefghjm") != 40 {
+		t.Fatalf("the second reservation clamped to %d: %v", reserved(f, "abcdefghjm"), err)
+	}
+	r := h.Reader(strings.NewReader(strings.Repeat("x", 60)))
+	if n, err := io.ReadFull(r, make([]byte, 10)); err != nil || n != 10 {
+		t.Fatalf("the drawn budget: %d %v", n, err)
+	}
+	_, err = r.Read(make([]byte, 10))
+	if !errors.Is(err, ErrNoSpace) || hasDigit(err.Error()) {
+		t.Fatalf("the first window past the account's half: %v", err)
+	}
+}

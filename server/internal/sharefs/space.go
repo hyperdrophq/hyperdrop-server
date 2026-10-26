@@ -118,7 +118,7 @@ func (f *FS) systemReserve(total int64) int64 {
 
 // errHeld is the refusal of a window other uploads' promises leave no room
 // for. Like the two below it names no figure, since strangers and guests
-// read it; the figures go to the server log (logRefusal).
+// read it; the figures go to the server log (refusalNote).
 var errHeld = fmt.Errorf("%w: other uploads in progress hold the space this upload needs next; try again in a while", ErrNoSpace)
 
 // errAccountHeld refuses a signed-in window past the account's half.
@@ -274,11 +274,14 @@ type WriteHold struct {
 // refused at once. The write draws on the share's live reservation up to
 // its size, and holds a window of what that does not cover within the
 // owner's room: one account holds at most half the usable space (free minus
-// the system reserve) across its reservations and writes, and a room too
-// small for a window is refused with ErrNoSpace. The sums and the recording
-// happen under one resMu hold, so parallel writes cannot each pass on a
-// free space the others are about to fill. A negative size means unknown
-// and skips the check; a failing probe never blocks.
+// the system reserve) across its reservations and writes. A room too small
+// for a window refuses a write that draws nothing with ErrNoSpace; a write
+// that draws a budget is admitted on that budget alone, and its first
+// window is checked against the account's room when the budget has been
+// read (nextWindow), refused there with ErrNoSpace. The sums and the
+// recording happen under one resMu hold, so parallel writes cannot each pass
+// on a free space the others are about to fill. A negative size means
+// unknown and skips the check; a failing probe never blocks.
 func (f *FS) AdmitWrite(shareID, owner string, bytes int64) (*WriteHold, error) {
 	return f.admitWrite(shareID, owner, bytes, false)
 }
