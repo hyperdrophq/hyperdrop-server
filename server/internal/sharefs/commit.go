@@ -224,8 +224,10 @@ func pathErr(err error) error {
 	return err
 }
 
-// Open opens a stored file for serving. The type is settled before the
-// open, not after: opening a FIFO blocks until somebody writes to it.
+// Open opens a stored file for serving. A Stat settles the type, the open is
+// non-blocking, and the opened handle must be a regular file and the file
+// that was stat'ed, so a FIFO swapped in between opens at once and is
+// refused rather than holding the request until somebody writes to it.
 // Anything that is not a regular file, and any path that leaves the share,
 // answers ErrNotFound.
 func (f *FS) Open(id, rel string) (*os.File, os.FileInfo, error) {
@@ -242,12 +244,23 @@ func (f *FS) Open(id, rel string) (*os.File, os.FileInfo, error) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return nil, nil, ErrNotFound
 	}
-	fh, err := root.Open(final)
+	if afterTypeCheck != nil {
+		afterTypeCheck()
+	}
+	fh, err := root.OpenFile(final, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		return nil, nil, ErrNotFound
+	}
+	if ofi, err := fh.Stat(); err != nil || !ofi.Mode().IsRegular() || !os.SameFile(fi, ofi) {
+		fh.Close()
 		return nil, nil, ErrNotFound
 	}
 	return fh, fi, nil
 }
+
+// afterTypeCheck, when set, runs between Open's type check and its open: the
+// window a test swaps a file in.
+var afterTypeCheck func()
 
 // Stat answers a stored file's info without opening it: a regular file
 // only, through the share's root, ErrNotFound for anything else.

@@ -200,13 +200,23 @@ func Walk(root *os.Root, max int) ([]Entry, bool, error) {
 const maxLinks = 40
 
 // throughHidden reports whether resolving name inside root passes through a
-// segment Hidden refuses, at any hop: each component is Lstat'ed, a
-// symlink's target is spliced in where it stood, and a target that leaves
-// root, is absolute, cannot be read or loops past maxLinks counts as hidden,
-// since nothing can serve it anyway. A file link with an ordinary name
-// pointing into .secret or #recycle would otherwise publish what Hidden
-// keeps out of every share.
+// segment Hidden refuses, at any hop (resolveLinks). A file link with an
+// ordinary name pointing into .secret or #recycle would otherwise publish
+// what Hidden keeps out of every share.
 func throughHidden(root *os.Root, name string) bool {
+	_, ok := resolveLinks(root, name)
+	return !ok
+}
+
+// resolveLinks answers the path name resolves to inside root, every link on
+// the way replaced by its target, and ok false when the way passes through a
+// segment Hidden refuses at any hop: each component is Lstat'ed, a symlink's
+// target is spliced in where it stood, and a target that leaves root, is
+// absolute, cannot be read or loops past maxLinks counts as hidden, since
+// nothing can serve it anyway. Every component of the answer was a real
+// directory or file when it was read; a caller opening it checks that again
+// on the handles it opens (OpenEntry).
+func resolveLinks(root *os.Root, name string) (string, bool) {
 	todo := strings.Split(name, "/")
 	var done []string
 	links := 0
@@ -218,18 +228,18 @@ func throughHidden(root *os.Root, name string) bool {
 			continue
 		case "..":
 			if len(done) == 0 {
-				return true
+				return "", false
 			}
 			done = done[:len(done)-1]
 			continue
 		}
 		if Hidden(seg) {
-			return true
+			return "", false
 		}
 		cur := path.Join(append(slices.Clone(done), seg)...)
 		info, err := root.Lstat(cur)
 		if err != nil {
-			return true
+			return "", false
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
 			done = append(done, seg)
@@ -237,15 +247,18 @@ func throughHidden(root *os.Root, name string) bool {
 		}
 		links++
 		if links > maxLinks {
-			return true
+			return "", false
 		}
 		target, err := root.Readlink(cur)
 		if err != nil || path.IsAbs(target) {
-			return true
+			return "", false
 		}
 		todo = append(strings.Split(target, "/"), todo...)
 	}
-	return false
+	if len(done) == 0 {
+		return "", false
+	}
+	return path.Join(done...), true
 }
 
 // FolderDateBudget bounds how much of a folder FolderDate reads to date it.

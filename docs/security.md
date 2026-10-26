@@ -94,7 +94,11 @@ Every linked byte is opened through an `os.Root` rooted at the root that holds t
 so a symlink planted inside the folder cannot serve anything outside it: the kernel-level lookup
 refuses to leave the root. The walk never enters a symlinked directory, lists a symlinked file only
 when its target is a regular file inside the same source, and skips every name starting with `.`,
-`@` or `#`. A linked share never deletes, moves or writes anything in the folder; deleting the share
+`@` or `#`. An open reaches an entry the same way: down real directories only, each opened from its
+parent's handle and checked to be the directory that was examined, so a folder swapped for a link
+to a hidden folder after it was listed serves nothing. Every open of served bytes is non-blocking
+and checks the opened handle is the regular file it examined, so a FIFO swapped in cannot hold a
+request open. A linked share never deletes, moves or writes anything in the folder; deleting the share
 leaves the folder untouched.
 
 ## Ids and paths

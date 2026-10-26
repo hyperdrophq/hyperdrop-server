@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/text/unicode/norm"
@@ -340,17 +341,67 @@ func (o *Opener) open(rel string) (*os.File, os.FileInfo, *openSource, error) {
 		target, pin = src.sub, src.st
 	} else if inner == "" {
 		return nil, nil, nil, os.ErrNotExist
-	} else if st, err := src.root.Lstat(target); err != nil ||
-		(st.Mode()&fs.ModeSymlink != 0 && throughHidden(src.root, target)) {
-		// A file link inside a folder source serves only when no hop of
-		// the way to its target passes a hidden name, the rule Walk lists by.
-		return nil, nil, nil, os.ErrNotExist
+	} else {
+		f, fi, err := OpenEntry(src.root, target)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return f, fi, src, nil
 	}
 	f, fi, err := OpenRegular(src.root, target, pin)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	return f, fi, src, nil
+}
+
+// OpenEntry opens rel inside a folder source the way Walk reaches it: down
+// real directories only, each opened from its parent's handle and checked to
+// be the directory that was Lstat'ed (openDirectory), then the last name
+// from that directory's handle. A folder link anywhere on the way is
+// refused, since the walk never enters one, so a folder swapped for a link
+// after the listing was read serves nothing under its old name. A last name
+// that is a file link serves its target when no hop of the way to it passes
+// a hidden name (resolveLinks, the rule Walk lists by), and the target is
+// then opened down real directories the same way. Anything else answers
+// os.ErrNotExist.
+func OpenEntry(root *os.Root, rel string) (*os.File, os.FileInfo, error) {
+	f, fi, link, err := openPlain(root, rel)
+	if !link {
+		return f, fi, err
+	}
+	resolved, ok := resolveLinks(root, rel)
+	if !ok {
+		return nil, nil, os.ErrNotExist
+	}
+	f, fi, link, err = openPlain(root, resolved)
+	if link || err != nil {
+		return nil, nil, os.ErrNotExist
+	}
+	return f, fi, nil
+}
+
+// openPlain opens rel down real directories and answers its regular file,
+// or link true when the last name is a symlink, which it does not follow.
+func openPlain(root *os.Root, rel string) (f *os.File, fi os.FileInfo, link bool, err error) {
+	if !ValidRel(rel) {
+		return nil, nil, false, os.ErrNotExist
+	}
+	dir, err := openDirectory(root, path.Dir(rel))
+	if err != nil {
+		return nil, nil, false, os.ErrNotExist
+	}
+	defer dir.Close()
+	base := path.Base(rel)
+	st, err := dir.Lstat(base)
+	if err != nil {
+		return nil, nil, false, os.ErrNotExist
+	}
+	if st.Mode()&fs.ModeSymlink != 0 {
+		return nil, nil, true, nil
+	}
+	f, fi, err = OpenRegular(dir, base, st)
+	return f, fi, false, err
 }
 
 // source opens spec's boundary the first time an entry of it is asked for.
@@ -377,12 +428,13 @@ func (o *Opener) source(spec SourceSpec) *openSource {
 	return src
 }
 
-// OpenRegular opens name inside root only when it is a regular file. The
-// TYPE is settled by a Stat before the open, not after: opening a FIFO
-// blocks until somebody writes to it, which would hang the request. The
-// opened file must then be the file that was stat'ed, or pin when the
-// caller already resolved which file it means, so a file swapped in between
-// is refused rather than served.
+// OpenRegular opens name inside root only when it is a regular file: a Stat
+// settles the type, the open is non-blocking (readFlags), and the opened
+// handle must be a regular file and the file that was stat'ed, or pin when
+// the caller already resolved which file it means. A FIFO swapped in between
+// the Stat and the open therefore opens at once and is refused on its
+// handle, rather than holding the request until somebody writes to it, and
+// any other file swapped in is refused rather than served.
 func OpenRegular(root *os.Root, name string, pin os.FileInfo) (*os.File, os.FileInfo, error) {
 	st, err := root.Stat(name)
 	if err != nil || !st.Mode().IsRegular() {
@@ -391,7 +443,10 @@ func OpenRegular(root *os.Root, name string, pin os.FileInfo) (*os.File, os.File
 	if pin == nil {
 		pin = st
 	}
-	f, err := root.Open(name)
+	if afterTypeCheck != nil {
+		afterTypeCheck()
+	}
+	f, err := root.OpenFile(name, readFlags, 0)
 	if err != nil {
 		return nil, nil, os.ErrNotExist
 	}
@@ -402,6 +457,15 @@ func OpenRegular(root *os.Root, name string, pin os.FileInfo) (*os.File, os.File
 	}
 	return f, fi, nil
 }
+
+// readFlags opens linked bytes for reading without waiting on the other end
+// of a FIFO. O_NONBLOCK changes nothing for a regular file's reads, the only
+// kind OpenRegular hands out.
+const readFlags = os.O_RDONLY | syscall.O_NONBLOCK
+
+// afterTypeCheck, when set, runs between OpenRegular's type check and its
+// open: the window a test swaps a file in.
+var afterTypeCheck func()
 
 // Filtered applies one spec's filter to walked entries, in walk order.
 func Filtered(spec SourceSpec, entries []Entry) []Entry {

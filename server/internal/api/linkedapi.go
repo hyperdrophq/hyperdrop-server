@@ -3,6 +3,7 @@ package api
 import (
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -189,7 +190,14 @@ func (h *handler) serveSource(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadRequest, "bad-source", "a folder has no bytes to serve; browse it instead")
 		return
 	}
-	f, _, err := linked.OpenRegular(root, sub, st)
+	// A file inside a folder grant opens the way the walk reaches it, never
+	// through a folder link (linked.OpenEntry).
+	var f *os.File
+	if fileGrant {
+		f, _, err = linked.OpenRegular(root, sub, st)
+	} else {
+		f, st, err = linked.OpenEntry(root, sub)
+	}
 	if err != nil {
 		writeErrorCode(w, http.StatusNotFound, "source-missing", "no such file")
 		return
