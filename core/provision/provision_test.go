@@ -683,10 +683,10 @@ func TestScriptRollsBackWhenNewBinaryIsUnhealthy(t *testing.T) {
 	}
 }
 
-// Hardening + the root fallback for a box whose bounding set lacks
+// Hardening, and no ambient capability where the box's bounding set lacks
 // CAP_NET_BIND_SERVICE (some unprivileged containers drop it, and a unit that
 // demands it there never starts).
-func TestScriptUnitIsHardenedWithRootFallback(t *testing.T) {
+func TestScriptUnitIsHardened(t *testing.T) {
 	for _, want := range []string{
 		"Restart=always",
 		"NoNewPrivileges=true",
@@ -719,10 +719,10 @@ func TestScriptUnitIsHardenedWithRootFallback(t *testing.T) {
 			t.Errorf("unit missing %q", want)
 		}
 	}
-	if !strings.Contains(Script, "if ! bind_cap_bounded; then") || !strings.Contains(Script, "svc_user=root") {
-		t.Error("root fallback missing — the unit would fail to start where the bounding set lacks the capability")
+	if !strings.Contains(Script, "if ! bind_cap_bounded; then\n    caps=\"\"") {
+		t.Error("the ambient capability is not dropped where the bounding set lacks it — the unit would fail to start there")
 	}
-	// The bounding set is written whoever the service runs as, so a root
+	// The bounding set is written whatever the box's own set holds, so a
 	// service on a box without the bind capability holds no capability at all.
 	if !strings.Contains(Script, "$caps\n") || strings.Contains(Script, "caps=\"AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet") ||
 		!strings.Contains(Script, "\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\n") {
@@ -1105,9 +1105,10 @@ func TestOperatorCommandsRunAsTheServiceAccount(t *testing.T) {
 	}
 }
 
-// updaterScript is the root installer provision.sh writes, with its two
+// updaterScript is the root installer provision.sh writes, with its three
 // directories moved under dir (the data directory becomes dir itself, so the
-// staging directory is dir/update) so it can run unprivileged.
+// staging directory is dir/update, and the configuration is dir/etc) so it
+// can run unprivileged.
 func updaterScript(t *testing.T, dir string) string {
 	t.Helper()
 	const open = "cat > \"$UPDATER\" <<'UPDEOF'\n"
@@ -1118,6 +1119,7 @@ func updaterScript(t *testing.T, dir string) string {
 	}
 	body := Script[start+len(open) : end+1]
 	body = strings.ReplaceAll(body, "/usr/local/bin", filepath.Join(dir, "bin"))
+	body = strings.ReplaceAll(body, "/etc/hyperdrop", filepath.Join(dir, "etc"))
 	return strings.ReplaceAll(body, "/var/lib/hyperdrop", dir)
 }
 

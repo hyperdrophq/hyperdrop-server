@@ -253,14 +253,16 @@ echo "host: $(uname -s) $arch, systemd $(systemctl --version 2>/dev/null | head 
 # ------------------------------------------------------------------ install
 
 echo "HYPERDROP-STEP:2:install"
-# Binding :80/:443 as the unprivileged service user takes CAP_NET_BIND_SERVICE
-# as an ambient capability, which systemd can grant only from the bounding set
-# this box hands its processes. Some unprivileged containers drop it from that
-# set entirely, and a unit that asks for it there never starts, so the
-# bounding set decides: with the capability the service runs as $SVC_USER
-# holding it alone; without it, as root holding no capability at all (the
-# unit's bounding set keeps only the one this box lacks), binding the low
-# ports wherever the box lets an unprivileged process bind them.
+# The service runs as $SVC_USER, never root. Binding :80/:443 takes
+# CAP_NET_BIND_SERVICE as an ambient capability, which systemd can grant only
+# from the bounding set this box hands its processes. Some unprivileged
+# containers drop it from that set entirely, and a unit that asks for it there
+# never starts, so the bounding set decides only whether the unit asks: without
+# it the service binds the low ports wherever the box's
+# ip_unprivileged_port_start lets any account bind them. Root would gain
+# nothing there: the kernel asks for the capability, not uid 0, and the unit's
+# bounding set leaves root none, while uid 0 would still pass the owner checks
+# on root's own files and sockets.
 #
 # bind_cap_bounded reads the set from /proc/self/status: CapBnd is a hex mask
 # and CAP_NET_BIND_SERVICE is capability 10, so bit 10 of its last four hex
@@ -275,9 +277,9 @@ bind_cap_bounded() {
 svc_user="$SVC_USER"
 caps="AmbientCapabilities=CAP_NET_BIND_SERVICE"
 if ! bind_cap_bounded; then
-    echo "CAP_NET_BIND_SERVICE is not in this box's bounding set: running the service as root"
-    svc_user=root
     caps=""
+    unpriv=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || echo unknown)
+    echo "CAP_NET_BIND_SERVICE is not in this box's bounding set: the service runs without it and binds :80 and :443 only where ip_unprivileged_port_start (here $unpriv) is 80 or lower"
 fi
 
 if ! id -u "$SVC_USER" >/dev/null 2>&1; then
@@ -305,8 +307,14 @@ chmod 0755 "$BIN.new"
 # recognise means "serve", and it would block here forever. The schema step
 # below exercises it with a subcommand that exits.
 # Keep the outgoing binary: if the new one can't serve, step 5 puts it back.
+# A hard link keeps the very file that was serving, so a full disk cannot
+# leave a truncated copy to roll back to.
 if [ -f "$BIN" ]; then
-    cp -f "$BIN" "$BIN.old"
+    rm -f "$BIN.old"
+    if ! ln "$BIN" "$BIN.old"; then
+        rm -f "$BIN.new"
+        fail "could not keep the installed binary for a rollback"
+    fi
 fi
 mv -f "$BIN.new" "$BIN"
 # Give it the bin_t label (see the BIN comment above). restorecon is the
@@ -373,11 +381,10 @@ umask 022
 # keep_unit keeps the outgoing unit and the user it runs the service as, and
 # restore_unit puts both back: the unit, the data directory owned by that
 # user again, and systemd's view of it. A re-provision can change the service
-# user (a box that ran as root gains the bind capability and moves to
-# $SVC_USER, or the reverse), and the old binary under the new unit and
-# ownership cannot serve, so the health rollback restores all three or the
-# box restart-loops. Root reads the data whoever owns it; $SVC_USER reads
-# only what it owns.
+# user (a unit that runs the service as root moves to $SVC_USER), and the old
+# binary under the new unit and ownership cannot serve, so the health
+# rollback restores all three or the box restart-loops. Root reads the data
+# whoever owns it; $SVC_USER reads only what it owns.
 keep_unit() {
     old_user=""
     rm -f "$UNIT.old"
@@ -396,9 +403,9 @@ restore_unit() {
 }
 keep_unit
 
-# A re-provision that changes the service user (a box that ran as root gains
-# the bind capability, or the reverse) re-owns the whole data directory to
-# the new one, which the server cannot otherwise read ("open
+# A re-provision that changes the service user (a unit that runs the service
+# as root) re-owns the whole data directory to the new one, which the server
+# cannot otherwise read ("open
 # /var/lib/hyperdrop/secret: permission denied", a restart loop). Otherwise
 # it is already the service's, operator commands included.
 if [ "$(stat -c %u "$DATA_DIR")" != "$(id -u "$svc_user")" ]; then
@@ -493,6 +500,12 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# A read-only mount does not stop a connect() to a socket on it, so the
+# host's control sockets (D-Bus, systemd's private bus, the container
+# runtimes') are hidden outright; "-" skips a path this box does not have.
+# The server talks to none of them, and /run itself stays, since resolv.conf
+# may point into it.
+InaccessiblePaths=-/run/dbus -/run/systemd/private -/var/run/docker.sock -/run/docker.sock -/run/containerd -/run/podman
 StandardOutput=journal
 StandardError=journal
 
@@ -625,7 +638,14 @@ fi
 
 NEW_VERSION=$("$TMP" version 2>/dev/null || true)
 
-cp -f "$BIN" "$BIN.old" 2>/dev/null || true
+# The outgoing binary is kept as a hard link: the very file that was serving,
+# so no copy can come out truncated on a full disk. An updater that cannot
+# keep it changes nothing.
+rm -f "$BIN.old"
+if ! ln "$BIN" "$BIN.old"; then
+    log "could not keep the installed binary for a rollback; the update is abandoned and $BIN is unchanged"
+    exit 0
+fi
 OLD_VERSION=$("$BIN.old" version 2>/dev/null || true)
 mv -f "$TMP" "$BIN"
 # Outside /usr/local/bin a binary is labelled lib_t and SELinux denies the
@@ -637,17 +657,41 @@ log "installed a new binary, restarting"
 systemctl restart hyperdrop || true
 
 # Healthy means SERVING, not merely active: the health route is asked over
-# HTTP (served unredirected on :80, the provisioned default) and must report
-# the expected version, so a process that binds and wedges, or an old binary
-# still flapping in and out, never passes as the new one. `is-active` alone
-# cannot tell any of those apart. The window outlasts the binary's own 60 s
-# boot self-check, so a wedged start has already exited (and flapped) before
-# this gives up.
+# HTTP (served unredirected on HYPERDROP_HTTP_ADDR, :80 unless server.env
+# moves it) and must report the expected version, so a process that binds
+# and wedges, or an old binary still flapping in and out, never passes as the
+# new one. `is-active` alone cannot tell any of those apart. The window
+# outlasts the binary's own 60 s boot self-check, so a wedged start has
+# already exited (and flapped) before this gives up.
+ENV_FILE=/etc/hyperdrop/server.env
+# health_url answers the loopback URL of the health route on the address the
+# server listens on: HYPERDROP_HTTP_ADDR from the root-owned server.env, as
+# host:port or :port, :80 when it is absent or names no numeric port. An
+# unspecified host is asked on 127.0.0.1. provision.sh carries the same
+# definition for its own health step.
+health_url() {
+    addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+    case "$addr" in
+    \"*\") addr=${addr#\"}; addr=${addr%\"} ;;
+    \'*\') addr=${addr#\'}; addr=${addr%\'} ;;
+    esac
+    case "$addr" in *:*) ;; *) addr=:80 ;; esac
+    port=${addr##*:}
+    host=${addr%:*}
+    host=${host#\[}
+    host=${host%\]}
+    case "$port" in '' | *[!0-9]*) port=80 ;; esac
+    case "$host" in
+    '' | 0.0.0.0 | ::) host=127.0.0.1 ;;
+    *:*) host="[$host]" ;;
+    esac
+    echo "http://$host:$port/api/health"
+}
 probe_health() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsS --max-time 2 http://127.0.0.1:80/api/health 2>/dev/null
+        curl -fsS --max-time 2 "$(health_url)" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO- -T 2 http://127.0.0.1:80/api/health 2>/dev/null
+        wget -qO- -T 2 "$(health_url)" 2>/dev/null
     else
         # No HTTP client on the box: degrade to process liveness.
         systemctl is-active --quiet hyperdrop && printf '"version":"%s"' "$1"
@@ -671,8 +715,15 @@ if wait_healthy "$NEW_VERSION" 90; then
     exit 0
 fi
 
-# The old binary is known good: it is the one that was serving a moment ago.
+# The kept binary is the one that was serving a moment ago, and it must still
+# run before it replaces the new one: a box restarted onto a binary that
+# cannot even print its version crash-loops until someone reaches it over
+# SSH, while the new binary at least runs.
 if [ -f "$BIN.old" ]; then
+    if ! "$BIN.old" version >/dev/null 2>&1; then
+        log "new binary never served, and the kept binary does not run, so $NEW_VERSION stays installed"
+        exit 0
+    fi
     log "new binary never served, rolling back"
     mv -f "$BIN.old" "$BIN"
     command -v restorecon >/dev/null 2>&1 && restorecon "$BIN" 2>/dev/null || true
@@ -718,11 +769,34 @@ systemctl restart hyperdrop || fail "systemctl restart"
 # ------------------------------------------------------------------- health
 
 echo "HYPERDROP-STEP:5:health"
+# health_url answers the loopback URL of the health route on the address the
+# server listens on: HYPERDROP_HTTP_ADDR from the root-owned server.env, as
+# host:port or :port, :80 when it is absent or names no numeric port. An
+# unspecified host is asked on 127.0.0.1. The updater above carries the same
+# definition.
+health_url() {
+    addr=$(sed -n 's/^HYPERDROP_HTTP_ADDR=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+    case "$addr" in
+    \"*\") addr=${addr#\"}; addr=${addr%\"} ;;
+    \'*\') addr=${addr#\'}; addr=${addr%\'} ;;
+    esac
+    case "$addr" in *:*) ;; *) addr=:80 ;; esac
+    port=${addr##*:}
+    host=${addr%:*}
+    host=${host#\[}
+    host=${host%\]}
+    case "$port" in '' | *[!0-9]*) port=80 ;; esac
+    case "$host" in
+    '' | 0.0.0.0 | ::) host=127.0.0.1 ;;
+    *:*) host="[$host]" ;;
+    esac
+    echo "http://$host:$port/api/health"
+}
 probe_health() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsS http://127.0.0.1/api/health >/dev/null 2>&1
+        curl -fsS --max-time 2 "$(health_url)" >/dev/null 2>&1
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO- http://127.0.0.1/api/health >/dev/null 2>&1
+        wget -qO- -T 2 "$(health_url)" >/dev/null 2>&1
     else
         # No HTTP client on the box: fall back to systemd's own view.
         systemctl is-active --quiet hyperdrop
