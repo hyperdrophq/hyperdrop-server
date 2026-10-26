@@ -499,7 +499,7 @@ func (h *handler) routes() http.Handler {
 	// Payload bytes answer only on files.<domain>; pages and the API only on
 	// <domain>. See origins.go for why that boundary is the fix and no
 	// response header is.
-	return originRouter(h.origins, noSniff(logResponses(recoverPanics(mux))))
+	return hsts(h.origins, originRouter(h.origins, noSniff(logResponses(recoverPanics(mux)))))
 }
 
 // origins is the hostname pair for the CURRENTLY configured domain.
