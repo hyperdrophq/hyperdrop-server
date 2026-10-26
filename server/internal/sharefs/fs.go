@@ -3,12 +3,9 @@ package sharefs
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -88,45 +85,9 @@ type FS struct {
 	staged   map[string]bool
 
 	// foldsCase is whether the volume under shares/ matches names
-	// case-insensitively (probeFoldsCase), read once at Open.
-	foldsCase bool
-}
-
-// FoldsCase reports whether the data volume stores report.pdf and
-// Report.pdf as one file. Bytes are stored by name (files/<rel>), so on
-// such a volume every decision about whether two relpaths collide compares
-// them under shareid.FoldPath: the path locks here, and the database's and
-// the inbox's name checks, which the API sets from this answer.
-func (f *FS) FoldsCase() bool { return f.foldsCase }
-
-// SetFoldsCase overrides what Open's probe found, before anything is
-// served: a test runs the folded decisions on a volume that does not fold.
-func (f *FS) SetFoldsCase(folds bool) { f.foldsCase = folds }
-
-// probeFoldsCase makes a file in dir, looks for it under its upper-case
-// name and removes it: the volume folds case when that name finds the same
-// file. ext4's casefold is a per-directory attribute that new directories
-// inherit, so dir is the directory every share's directory is made in.
-func probeFoldsCase(dir string) (bool, error) {
-	f, err := os.CreateTemp(dir, ".casefold-probe-*")
-	if err != nil {
-		return false, err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	fi, err := f.Stat()
-	f.Close()
-	if err != nil {
-		return false, err
-	}
-	other, err := os.Lstat(filepath.Join(dir, strings.ToUpper(filepath.Base(name))))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return os.SameFile(fi, other), nil
+	// case-insensitively (probeFoldsCase), read once at Open; simulated is
+	// a test's SetFoldsCase, which compares names by key (SameName).
+	foldsCase, simulated bool
 }
 
 // Open prepares the data directory: shares/ exists, the secret exists, the
@@ -139,7 +100,9 @@ func Open(dataDir string) (*FS, error) {
 	if err != nil {
 		return nil, err
 	}
-	folds, err := probeFoldsCase(filepath.Join(dataDir, sharesDirName))
+	shares := filepath.Join(dataDir, sharesDirName)
+	removeStaleProbes(shares)
+	folds, err := probeFoldsCase(shares)
 	if err != nil {
 		return nil, err
 	}

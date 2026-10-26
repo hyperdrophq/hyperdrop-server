@@ -29,6 +29,57 @@ func TestOpenProbesWhetherTheVolumeFoldsCase(t *testing.T) {
 	}
 }
 
+// SameName answers what the volume itself does with a pair, on whatever
+// volume the test runs: APFS merges straße and strasse and keeps İ apart
+// from i, a case-sensitive volume merges nothing.
+func TestSameNameAnswersWhatTheVolumeDoes(t *testing.T) {
+	f := openTest(t)
+	dir := t.TempDir()
+	for _, p := range [][2]string{
+		{"Report.pdf", "report.pdf"}, {"straße", "strasse"}, {"İ", "i̇"}, {"İ", "i"},
+		{"ı", "i"}, {"ı", "I"}, {"ǅ", "ǆ"}, {"K", "k"}, {"ﬁ", "fi"}, {"a", "b"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, p[0]), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(filepath.Join(dir, p[1]))
+		os.Remove(filepath.Join(dir, p[0]))
+		if got, want := f.SameName(p[0], p[1]), err == nil; got != want {
+			t.Errorf("SameName(%q, %q) = %v, the volume says %v", p[0], p[1], got, want)
+		}
+	}
+	ents, _ := os.ReadDir(filepath.Join(f.DataDir(), sharesDirName))
+	if len(ents) != 0 {
+		t.Errorf("the probes left %v", ents)
+	}
+	f.SetFoldsCase(true)
+	if !f.SameName("straße", "STRASSE") || f.SameName("a", "b") {
+		t.Error("a simulated volume compares by key")
+	}
+}
+
+// A probe a crash interrupted is removed at the next Open.
+func TestOpenRemovesWhatAnInterruptedProbeLeft(t *testing.T) {
+	dir := t.TempDir()
+	shares := filepath.Join(dir, sharesDirName)
+	if err := os.MkdirAll(filepath.Join(shares, probePrefix+"123", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shares, probePrefix+"probe-9"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(shares, testID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(shares)
+	if len(ents) != 1 || ents[0].Name() != testID {
+		t.Fatalf("shares/ holds %v", ents)
+	}
+}
+
 // On a volume that folds case two relpaths differing only in case are one
 // file, so they take one path lock; on one that does not, two.
 func TestPathLocksFoldWhenTheVolumeDoes(t *testing.T) {
