@@ -342,9 +342,12 @@ the old key removed.
 
 **If a release key is stolen.** A server keeps trusting every key compiled into the binary it
 runs, and there is no revocation list yet. A stolen server key could sign a binary for any version
-newer than the one a server runs, which a server with automatic updates on would install within
-about a day and an administrator's Update Server would install at once. A stolen web key could
-sign a web client that runs on the app's origin for everyone who opens `/app`. Because the server
+newer than the one a server runs; a stolen web key could sign a web client that runs on the app's
+origin for everyone who opens `/app`. To reach a server, the thief also needs a way to deliver it:
+control of the release manifests a server reads (`HYPERDROP_SERVER_RELEASES`,
+`HYPERDROP_WEB_RELEASES`), which would put the forgery on every server that reads them within about
+a day (the server binary only where automatic updates are on, the web client wherever it is
+switched on), or an administrator persuaded to upload it. Because the server
 refuses a version older than its own, a server that installed a forged high version also refuses
 every genuine release after it. HyperDrop would announce a compromise through a GitHub security
 advisory and on gethyperdrop.com, and publish a release that no longer trusts the stolen key.
