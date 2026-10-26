@@ -35,8 +35,9 @@ type DB struct {
 	// read path takes the write lock only when it has something to write.
 	writes atomic.Int64
 
-	// fold is whether the data volume folds case (casefold.go).
-	fold atomic.Bool
+	// sameName is set when the data volume folds case: it answers whether
+	// the volume takes two path segments for one name (casefold.go).
+	sameName atomic.Pointer[func(a, b string) bool]
 
 	subMu sync.Mutex
 	subs  map[chan struct{}]struct{}

@@ -504,15 +504,15 @@ func (db *DB) MoveEntries(shareID, from, to string) (d Share, err error) {
 			return err
 		}
 		// On a volume that folds case, to takes the spelling of what stays
-		// (Spelling), so a destination folding onto a staying entry meets it
-		// exactly below; and a destination folding beneath from is beneath
-		// it on disk. A rename that changes only case folds onto from
-		// itself and is a rename.
+		// (Spelling), so a destination the volume takes for a staying entry
+		// meets it exactly below; and a destination the volume puts beneath
+		// from is beneath it on disk. A rename that changes only case names
+		// from itself and is a rename.
 		if db.folds() {
 			if to, err = db.spell(tx, shareID, to, from); err != nil {
 				return err
 			}
-			if ft, ff := shareid.FoldPath(to), shareid.FoldPath(from); ft != ff && under(ft, ff) {
+			if db.underFolded(to, from) {
 				return ErrIntoItself
 			}
 		}

@@ -7,7 +7,75 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"hyperdrop/server/internal/metadb"
 )
+
+// An owner's straße.pdf and strasse.pdf are one row where the volume takes
+// them for one file (APFS) and two where it keeps them apart, and every row
+// serves its own upload's bytes either way.
+func TestOnTheRealVolumeTheVolumeDecidesWhatAnUploadReplaces(t *testing.T) {
+	dir := t.TempDir()
+	b := testBackendAt(t, dir)
+	h := New(b, "2.0.0", testDomain(t), nil)
+	id := createShareBody(t, h, `{"name":"s"}`)
+	uploadFile(t, h, testToken, id, "straße.pdf", "first")
+	uploadFile(t, h, testToken, id, "strasse.pdf", "second!")
+	p := filepath.Join(dir, "probe-straße")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(dir, "probe-strasse"))
+	os.Remove(p)
+	merged := err == nil
+	got := ownerPaths(t, h, id)
+	if merged {
+		if got != "straße.pdf" || storedBytes(t, b, id, "straße.pdf") != "second!" {
+			t.Fatalf("a merging volume: paths %s", got)
+		}
+		return
+	}
+	if got != "strasse.pdf,straße.pdf" || storedBytes(t, b, id, "straße.pdf") != "first" ||
+		storedBytes(t, b, id, "strasse.pdf") != "second!" {
+		t.Fatalf("a volume keeping them apart: paths %s", got)
+	}
+}
+
+// Two first uploads into an empty share whose folders differ only in case,
+// A/x and a/y, are both spelled by the route before either commits, so each
+// stages and lands under its own spelling. The volume puts a/y in the folder
+// A/x made, and the store spells its row A/y: the row and the file agree,
+// and both files serve.
+func TestOnTheRealVolumeTwoFirstUploadsDifferingInCaseLandInOneFolder(t *testing.T) {
+	dir := t.TempDir()
+	if !volumeFolds(t, dir) {
+		t.Skip("this volume is case-sensitive")
+	}
+	hd := newHandler(testBackendAt(t, dir), "2.0.0", testDomain(t), nil, Deployment{})
+	h := hd.routes()
+	id := createShareBody(t, h, `{"name":"s"}`)
+	for rel, body := range map[string]string{"A/x": "ex", "a/y": "why"} {
+		if _, err := hd.fs.Write(id, hd.spelled(id, rel, ""), strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rel, body := range map[string]string{"A/x": "ex", "a/y": "why"} {
+		if _, err := hd.commitUpload(metadb.CommitInput{ShareID: id, Path: rel}, int64(len(body))); err != nil {
+			t.Fatalf("commit %s: %v", rel, err)
+		}
+	}
+	got := ownerPaths(t, h, id)
+	if got != "A/x,A/y" && got != "a/x,a/y" {
+		t.Fatalf("paths = %s, want one spelling of the folder", got)
+	}
+	b := Backend{DB: hd.db, FS: hd.fs}
+	for _, p := range strings.Split(got, ",") {
+		want := map[string]string{"x": "ex", "y": "why"}[p[2:]]
+		if s := storedBytes(t, b, id, p); s != want {
+			t.Errorf("%s holds %q, want %q", p, s, want)
+		}
+	}
+}
 
 // volumeFolds reports whether the filesystem under dir matches names
 // case-insensitively, asked the way a person would: make a file, look for

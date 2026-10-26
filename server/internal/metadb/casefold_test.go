@@ -1,10 +1,151 @@
 package metadb
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
+
+	"hyperdrop/server/internal/shareid"
 )
+
+// A name the volume keeps apart from a stored one keeps its own spelling,
+// whatever the fold key says, and a name it merges takes the stored one:
+// straße and strasse are two files on an upcase volume and one on a fully
+// folding one.
+func TestTheVolumeDecidesWhetherANameIsAStoredOne(t *testing.T) {
+	for _, v := range []struct {
+		name string
+		same func(a, b string) bool
+		want string
+	}{
+		{"upcase", upcaseFold, "strasse.pdf,straße.pdf"},
+		{"full", fullFold, "straße.pdf"},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			db := openTest(t)
+			db.SetFoldCase(v.same)
+			mustUser(t, db, "alice")
+			sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+			for _, p := range []string{"straße.pdf", "strasse.pdf"} {
+				if _, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: p, Size: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := paths(t, db, sh.ID); got != v.want {
+				t.Fatalf("paths = %s, want %s", got, v.want)
+			}
+			if _, err := db.CreateShare(CreateOptions{Name: "t", Owner: "alice",
+				Files: []PendingFile{{Path: "d/straße", Size: 1}, {Path: "D/strasse", Size: 1}}}); (err != nil) != (v.name == "full") {
+				t.Fatalf("a manifest of d/straße and D/strasse = %v", err)
+			}
+		})
+	}
+}
+
+// The Turkish i's land as the volume the test runs on compares them: each
+// name takes the spelling of the first stored name the volume calls it.
+func TestTurkishIsLandAsTheVolumeComparesThem(t *testing.T) {
+	db := openTest(t)
+	same := volumeSame(t)
+	db.SetFoldCase(same)
+	mustUser(t, db, "alice")
+	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+	var stored []string
+	for _, name := range []string{"İ.txt", "i̇.txt", "i.txt", "ı.txt", "I.txt"} {
+		want := name
+		for _, s := range stored {
+			if same(s, name) {
+				want = s
+				break
+			}
+		}
+		f, err := db.CommitFile(CommitInput{ShareID: sh.ID, Path: name, Size: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Path != want {
+			t.Errorf("%q landed as %q, want %q", name, f.Path, want)
+		}
+		if want == name {
+			stored = append(stored, name)
+		}
+	}
+}
+
+// A new name's lookup walks the index for its own spellings: it costs the
+// same seeks in a share of a thousand files and in one of fifty thousand.
+func TestASpellingLookupDoesNotGrowWithTheShare(t *testing.T) {
+	seeks := map[int]int64{}
+	for _, n := range []int{1000, 50000} {
+		db := openTest(t)
+		db.SetFoldCase(fullFold)
+		mustUser(t, db, "alice")
+		sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice"})
+		if err := db.commit(func(tx *sql.Tx) error {
+			for i := range n {
+				if err := insertPending(tx, sh.ID, fmt.Sprintf("Report %d.pdf", i), 1, time.Now()); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		before := walkSeeks.Load()
+		for _, rel := range []string{"report 7.PDF", "REPORT new.pdf", "other.txt"} {
+			if _, err := db.Spelling(sh.ID, rel, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := db.Spelling(sh.ID, "report 7.PDF", ""); err != nil || got != "Report 7.pdf" {
+			t.Fatalf("Spelling = %q, %v", got, err)
+		}
+		seeks[n] = walkSeeks.Load() - before
+	}
+	t.Logf("seeks by share size: %v", seeks)
+	if seeks[50000] > seeks[1000]+4 {
+		t.Fatalf("seeks grew with the share: %v", seeks)
+	}
+}
+
+// fullFold is a volume that folds the way APFS and casefold ext4 do: every
+// pair with one key is one name.
+func fullFold(a, b string) bool { return shareid.FoldPath(a) == shareid.FoldPath(b) }
+
+// upcaseFold is a volume that compares names through a one-to-one upcase
+// table, as exFAT does: straße and strasse are two names.
+func upcaseFold(a, b string) bool {
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) != len(rb) {
+		return false
+	}
+	for i := range ra {
+		if unicode.ToUpper(ra[i]) != unicode.ToUpper(rb[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// volumeSame asks the filesystem the test runs on, the way sharefs does.
+func volumeSame(t *testing.T) func(a, b string) bool {
+	dir := t.TempDir()
+	return func(a, b string) bool {
+		p := filepath.Join(dir, a)
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(p)
+		_, err := os.Stat(filepath.Join(dir, b))
+		return err == nil
+	}
+}
 
 func paths(t *testing.T, db *DB, id string) string {
 	t.Helper()
@@ -27,7 +168,7 @@ func paths(t *testing.T, db *DB, id string) string {
 // file and a folder is spelled one way.
 func TestAFoldingStoreSpellsAPathTheWayTheShareHoldsIt(t *testing.T) {
 	db := openTest(t)
-	db.SetFoldCase(true)
+	db.SetFoldCase(fullFold)
 	mustUser(t, db, "alice")
 	sh := mustShare(t, db, CreateOptions{Name: "s", Owner: "alice", Files: []PendingFile{{Path: "Docs/Report.pdf", Size: 1}}})
 	for rel, want := range map[string]string{
@@ -89,7 +230,11 @@ func TestPathsHeldFoldsWhenTheStoreDoes(t *testing.T) {
 	}
 	candidates := []string{"REPORT.pdf", "report 2.pdf", "report 3.pdf"}
 	for _, folds := range []bool{false, true} {
-		db.SetFoldCase(folds)
+		if folds {
+			db.SetFoldCase(fullFold)
+		} else {
+			db.SetFoldCase(nil)
+		}
 		got, err := db.PathsHeld(sh.ID, candidates)
 		if err != nil {
 			t.Fatal(err)

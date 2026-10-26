@@ -276,10 +276,11 @@ func newHandler(b Backend, version string, dom *domain.Manager, upd *ddns.Update
 		upd.ServerID = b.FS.ServerID
 	}
 	// Bytes are stored by name, so on a data volume that folds case every
-	// name decision folds with it: the database's spelling of a path and the
-	// inbox's claims in flight, as the file layer's path locks do.
+	// name decision folds with it: the database's spelling of a path, which
+	// asks the volume before it spells one name as another, and the inbox's
+	// claims in flight, as the file layer's path locks do.
 	if b.FS != nil && b.FS.FoldsCase() {
-		b.DB.SetFoldCase(true)
+		b.DB.SetFoldCase(b.FS.SameName)
 		h.claims.fold = true
 	}
 	h.updates = selfupdate.New(selfupdate.Config{

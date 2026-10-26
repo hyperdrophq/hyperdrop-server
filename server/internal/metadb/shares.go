@@ -280,7 +280,7 @@ func (db *DB) CreateShare(o CreateOptions) (d Share, err error) {
 		return Share{}, err
 	}
 	if db.folds() {
-		if o, err = foldManifest(o); err != nil {
+		if o, err = db.foldManifest(o); err != nil {
 			return Share{}, err
 		}
 	}
