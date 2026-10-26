@@ -150,7 +150,7 @@ type WriteHold struct {
 	f       *FS
 	shareID string
 	// anon marks a write from a stranger (a Receive Inbox upload), whose
-	// windows together stay within anonShareLocked.
+	// windows together stay within half the usable space (anonRoomLocked).
 	anon bool
 	// left is the bytes still to land; held is the window promised now.
 	left, held int64
@@ -173,7 +173,7 @@ func (f *FS) AdmitWrite(shareID string, bytes int64) (*WriteHold, error) {
 // every other anonymous write's together promise at most half the disk's
 // usable space (free minus the system reserve), at admission and at each
 // window, so dripping inbox uploads cannot crowd out the owner's own. A
-// window past that share is refused with ErrNoSpace.
+// window past that half is refused with ErrNoSpace.
 func (f *FS) AdmitAnonymousWrite(shareID string, bytes int64) (*WriteHold, error) {
 	return f.admitWrite(shareID, bytes, true)
 }
@@ -257,7 +257,7 @@ func (h *WriteHold) Release() {
 
 // nextWindow admits the hold's next window, min(left, writeWindow), against
 // a fresh probe: it must fit what the disk has usable less every other
-// promise, and an anonymous one the anonymous share too. The probe runs
+// promise, and an anonymous one within the anonymous half too. The probe runs
 // outside resMu, the sum and the record under it. A failing probe never
 // blocks.
 func (h *WriteHold) nextWindow() error {
