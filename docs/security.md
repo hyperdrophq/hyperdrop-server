@@ -317,6 +317,52 @@ though an administrator can still install an official release over it.
 the same scheme and host. The manifest decides only which version to fetch and what to remind
 administrators of; the signature decides whether it is installed.
 
+**The web client** a server serves at `/app` is a signed bundle too, and it is installed the same
+way: the server reads the web release manifest about once a day while the web client is switched
+on (the setting reads as on until an administrator turns it off), and installs a bundle only when
+its Ed25519 signature verifies against the keys in `core/webbundle` for that version, build,
+contract and archive. Automatic server updates do not gate it: a bundle is data the server serves,
+not a program it runs.
+
+## The release keys
+
+Two Ed25519 keys sign what a server installs, and each server trusts the public halves compiled
+into the binary it runs:
+
+| Key | Signs | Trusted from | Installed without an administrator |
+|---|---|---|---|
+| Server release key | server binaries | `server/internal/updatesig` | only on a server whose automatic updates are on |
+| Web release key | web client bundles | `core/webbundle` | on every server whose web client is switched on |
+
+The private halves are kept on HyperDrop's release machine and its backup, never in this
+repository, a CI system or the website's host, which receives only the signatures. A rotation adds
+the new public key beside the old one in a release and keeps the old one for at least one more
+release, so a server one release behind still verifies what the next release signs; only then is
+the old key removed.
+
+**If a release key is stolen.** A server keeps trusting every key compiled into the binary it
+runs, and there is no revocation list yet. A stolen server key could sign a binary for any version
+newer than the one a server runs, which a server with automatic updates on would install within
+about a day and an administrator's Update Server would install at once. A stolen web key could
+sign a web client that runs on the app's origin for everyone who opens `/app`. Because the server
+refuses a version older than its own, a server that installed a forged high version also refuses
+every genuine release after it. HyperDrop would announce a compromise through a GitHub security
+advisory and on gethyperdrop.com, and publish a release that no longer trusts the stolen key.
+
+**What an administrator can do.**
+
+- Keep automatic updates off and check a release before installing it: the server binaries are
+  reproducible builds (`docs/reproducible-builds.md`), so a release that does not rebuild from its
+  public tag is not one HyperDrop published from this repository, whatever its signature says.
+  `platforms/linux/verify-release.sh <version> --installed /usr/local/bin/hyperdrop-server`
+  checks the binary a server runs.
+- Turn the web client off when it is not used (`PATCH /api/server/settings` `{"webApp":false}`), or
+  stop the server fetching bundles with `HYPERDROP_WEB_RELEASES=` (`docs/configuration.md`).
+- After an announced compromise, or for a binary that does not rebuild from a public tag,
+  reinstall the server from a shell on the box: the one-line installer with
+  `HYPERDROP_RESET_ADMIN=1` replaces the binary, keeps every share and sets a new administrator
+  password. The binary installed that way is the one whose keys judge the next update.
+
 ## What leaks when
 
 **The database or a backup of it** (`hyperdrop.db`, `backups/*.db`) exposes: account names, roles

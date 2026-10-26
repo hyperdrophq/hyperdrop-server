@@ -29,6 +29,10 @@ signature against the public keys in `server/internal/updatesig`, and it refuses
 than its own. The root-owned installer copies the staged file out of the service account's reach
 before that check runs, so staging a file never equals running it.
 
+The web client a server serves at `/app` is a signed bundle as well, verified against the keys in
+`core/webbundle` before it is installed. What each release key controls, how a key is rotated, and
+what to do if one is stolen: [`docs/security.md` § The release keys](docs/security.md#the-release-keys).
+
 ## What the server defends
 
 The full model, including what a leaked database or backup does and does not expose, is in
